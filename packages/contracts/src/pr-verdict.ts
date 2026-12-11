@@ -42,6 +42,8 @@ export interface VerdictCheckRow {
 }
 
 export type VerdictRequirementResult = "proven" | "passed" | "failed" | "partly_tested" | "not_tested";
+/** How a requirement was proven, when its row does not say: a requirement whose every check only read files was proven by reading them, any other by a test. */
+const provenByOf = (requirement: Pick<VerdictRequirement, "provenBy" | "readOnly">): ProvenBy => requirement.provenBy ?? (requirement.readOnly === true ? "file-read" : "test");
 export interface VerdictRequirement {
   id: string;
   /** Raw text: made inert here. */
@@ -260,7 +262,7 @@ function resultOf(input: PrVerdictInput): { kind: VerdictResultKind; words: stri
 function requirementHeadlineWords(input: PrVerdictInput, kind: VerdictResultKind): string | undefined {
   const requirements = input.requirements;
   if (requirements === undefined || requirements.length === 0) return undefined;
-  if (kind === "checks_passed") return provenHeadlineWords(requirements, ranCode(input), input.changed?.files, input.checks);
+  if (kind === "checks_passed") return provenHeadlineWords(requirements, ranCode(input), input.checks);
   const counts = provenRequirementCount(requirements);
   return kind === "checks_failed" && !ranCode(input) && counts.proven < counts.total && requirements.every((requirement) => requirement.readOnly === true) ? readOnlyChecksProofWords(counts, input.checks) : undefined;
 }
@@ -368,10 +370,10 @@ export function checksPassedProofWords(counts: { proven: number; total: number }
 const ranCode = (input: Pick<PrVerdictInput, "checksRanCode" | "checks">): boolean => input.checksRanCode === true || input.checks.some((check) => (check.passedTests ?? 0) > 0);
 
 /** The headline words for checks that passed beside requirements that may not be proven; none when every requirement is proven by a run (the plain "checks passed" stands). */
-function provenHeadlineWords(requirements: readonly VerdictRequirement[], ranCode: boolean, changedFiles: number | undefined, checks: readonly VerdictCheckRow[]): string | undefined {
+function provenHeadlineWords(requirements: readonly VerdictRequirement[], ranCode: boolean, checks: readonly VerdictCheckRow[]): string | undefined {
   const counts = provenRequirementCount(requirements);
   // 2.9: when every check only read files, nothing ran: the headline says so, and a document proven by reading says that, instead of "checks passed" beside "0 of 2 proven". Never when a check ran the project's code.
-  if (!ranCode && requirements.every((requirement) => requirement.readOnly === true)) return counts.proven < counts.total ? readOnlyChecksProofWords(counts, checks) : `${whole(counts.proven)} of ${whole(counts.total)} requirements proven by reading the changed ${changedFiles === 1 || changedFiles === undefined ? "file" : "files"}.`;
+  if (!ranCode && requirements.every((requirement) => requirement.readOnly === true)) return counts.proven < counts.total ? readOnlyChecksProofWords(counts, checks) : [`${whole(counts.proven)} of ${whole(counts.total)} requirements proven.`, ...provenByWordsOf(requirements.map(provenByOf))].join(" ");
   return counts.proven < counts.total ? checksPassedProofWords(counts) : undefined;
 }
 
@@ -608,7 +610,9 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
     else {
       // The count, then HOW the proven ones were proven (owner 2026-12-10), then what else the requirements say.
       const [count, ...others] = requirementWords(counts, input.notChanging);
-      parts.push(count ?? "", ...provenByWordsOf(requirements.filter((requirement) => provenRequirementCount([requirement]).proven === 1).map((requirement) => requirement.provenBy ?? "test")), ...others);
+      // Never "Proven: <how>" beside a failed check (owner 2026-12-10): the record's failed checks leave the methods out.
+      const checkFailed = input.proof?.checks.some((check) => check.result === "fail") === true || input.checks.some((check) => check.status === "failed");
+      parts.push(count ?? "", ...(checkFailed ? [] : provenByWordsOf(requirements.filter((requirement) => provenRequirementCount([requirement]).proven === 1).map(provenByOf))), ...others);
     }
     if (evalCheck !== undefined && evalCheck.label !== "Not run") parts.push(`${evalCheck.label}.`);
     // Only when a check did not simply pass: a description whose checks all passed says nothing more than it did (the table below lists them).

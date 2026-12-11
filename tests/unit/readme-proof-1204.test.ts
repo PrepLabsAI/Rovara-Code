@@ -138,7 +138,7 @@ describe("a forecast never replaces the tier read from the diff", () => {
     const diff = recordTier(undefined, diffTier(hostFile("README.md", [LINE]))).flow;
     const after = recordTier(diff, estimateTier({ plannedPaths: ["repo/sample-agent-py/README.md"] }, { at: now })).flow;
     const workflow = workflowWith([reads("q1", "README contains the new line", LINE)], after);
-    expect(proofLine(bodyOf(workflow, README_PLAN, readme))).toContain("1 of 1 requirements proven. Proven: test.");
+    expect(proofLine(bodyOf(workflow, README_PLAN, readme))).toContain("1 of 1 requirements proven. Proven: file contents read.");
   });
 });
 
@@ -148,8 +148,8 @@ describe("a README text change can be proven (the beta task's shape)", () => {
   it("a one-line append to README.md, read from the diff, is 1 of 1 proven, and the task page's count is the same", () => {
     const workflow = workflowWith([reads("q1", "README contains the new line", LINE)], flowAfterBuild(hostFile("README.md", [LINE])));
     const body = bodyOf(workflow, README_PLAN, readme);
-    expect(proofLine(body)).toContain("1 of 1 requirements proven. Proven: test.");
-    expect(requirementRows(body)).toEqual([expect.stringContaining("✅ proven by reading the file")]);
+    expect(proofLine(body)).toContain("1 of 1 requirements proven. Proven: file contents read.");
+    expect(requirementRows(body)).toEqual([expect.stringContaining("✅ Proven: file contents read")]);
     expect(requirementSummaryOf(proofParts(workflow, { plan: README_PLAN, planOnly: true, checkBaseRuns: failedOnBase(README_PLAN) }, readme))).toMatchObject({ total: 1, proven: 1 });
   });
 
@@ -246,8 +246,8 @@ describe("a text requirement planned with the built-in file check is proven, and
     const check = endsWith("e1", "README ends with the new line");
     const workflow = workflowWith([check], docsFlow);
     const body = bodyOf(workflow, ENDS_PLAN, readme);
-    expect(proofLine(body)).toContain("1 of 1 requirements proven. Proven: test.");
-    expect(requirementRows(body)).toEqual([expect.stringContaining("✅ proven by reading the file")]);
+    expect(proofLine(body)).toContain("1 of 1 requirements proven. Proven: file contents read.");
+    expect(requirementRows(body)).toEqual([expect.stringContaining("✅ Proven: file contents read")]);
     expect(requirementSummaryOf(proofParts(workflow, { plan: ENDS_PLAN, planOnly: true, checkBaseRuns: failedOnBase(ENDS_PLAN) }, readme))).toMatchObject({ total: 1, proven: 1 });
   });
 
@@ -328,7 +328,7 @@ describe("a Full task whose requirements have criteria under them (PR 15's shape
     expect([...parts.criteria!]).toEqual(["1.1", "2.1", "3.1", "4.1"]);
     const body = bodyOf(workflow, PLAN, files);
     // 3.1 is covered by a check that runs the suite (not a reader): it stays "checked, not proven", and so does the requirement it sits under, never proven.
-    expect(proofLine(body)).toBe("**Proven** 3 of 4 requirements proven. Proven: test. 1 checked, not proven.");
+    expect(proofLine(body)).toBe("**Proven** 3 of 4 requirements proven. Proven: file contents read. 1 checked, not proven.");
     // Each row says why: the criterion is about the text of a document, which a run of the suite cannot show; its requirement only says nothing more is known (the suite passed, nothing shows it fails without the change).
     const unproven = requirementRows(body).filter((row) => row.includes("Checked, not proven:"));
     expect(unproven).toHaveLength(2);
@@ -341,9 +341,9 @@ describe("a Full task whose requirements have criteria under them (PR 15's shape
   it("with the criteria's checks all readers, 4 of 4 requirements are proven and the heading says the checks passed", () => {
     const plan = { ...PLAN, checks: expectingFail({ proposed: [...checks], proves: { c1: ["1"], c2: ["2"], c3: ["3"], c4: ["4"] } }) };
     const body = bodyOf(workflowWith(checks, flow), plan, files);
-    expect(proofLine(body)).toBe("**Proven** 4 of 4 requirements proven. Proven: test.");
+    expect(proofLine(body)).toBe("**Proven** 4 of 4 requirements proven. Proven: file contents read.");
     // 2.9: every requirement is proven by reading the changed files, and the heading says that.
-    expect(body.split("\n").find((line) => line.startsWith("## "))).toMatch(/^## 4 of 4 requirements proven by reading the changed files\. · /u);
+    expect(body.split("\n").find((line) => line.startsWith("## "))).toMatch(/^## 4 of 4 requirements proven\. Proven: file contents read\. · /u);
     expect(requirementRows(body)).toHaveLength(8);
   });
 
@@ -351,7 +351,7 @@ describe("a Full task whose requirements have criteria under them (PR 15's shape
     const fenced = recordTier(undefined, diffTierWithHead(hostFile("CONTRIBUTING.md", FENCED, { status: "added", patch: `@@ -0,0 +1,${FENCED.length} @@\n${FENCED.map((line) => `+${line}`).join("\n")}` }), hostFile("README.md", ["", LINK]))).flow;
     expect(fenced.tier!.reasons.map((reason) => reason.code)).toEqual(["docs_not_plain"]);
     const plan = { ...PLAN, checks: expectingFail({ proposed: [...checks], proves: { c1: ["1"], c2: ["2"], c3: ["3"], c4: ["4"] } }) };
-    expect(proofLine(bodyOf(workflowWith(checks, fenced), plan, files))).toBe("**Proven** 4 of 4 requirements proven. Proven: test.");
+    expect(proofLine(bodyOf(workflowWith(checks, fenced), plan, files))).toBe("**Proven** 4 of 4 requirements proven. Proven: file contents read.");
     // The host's list must say every file is a document, and it must be known: without it the tier alone never proves.
     expect(proofLine(bodyOf(workflowWith(checks, fenced), plan, undefined))).toContain("0 of 4 requirements proven.");
     const withScript = { files: [...files.files, { repository: "sample", path: "scripts/setup.sh", added: 1, removed: 0 }], complete: true };

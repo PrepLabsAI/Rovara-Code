@@ -112,9 +112,9 @@ describe("a docs change is proven by a file read", () => {
     const parts = proofParts(workflow, proof, readme)!;
     const record = buildProofSummary({ table: parts.table, criteria: parts.criteria, claimTexts: parts.claimTexts, checkResults: proofCheckResults(workflow) });
     expect(record.level).toBe("proven");
-    expect(record.requirements).toMatchObject([{ id: "1", status: "proven", provenBy: "test", evidence: [{ kind: "file" }] }]);
+    expect(record.requirements).toMatchObject([{ id: "1", status: "proven", provenBy: "file-read", evidence: [{ kind: "file" }] }]);
     expect(record.checks).toMatchObject([{ result: "pass" }]);
-    expect(proofLine(record)).toBe("Proven: 1 of 1 requirement. Proven: test - README.md contains the new line. Checks: 1 passed.");
+    expect(proofLine(record)).toBe("Proven: 1 of 1 requirement. Proven: file contents read - README.md contains the new line. Checks: 1 passed.");
     const body = workflowPullRequestBody(task, workflow, "# Plan\n", undefined, { changedFiles: readme, proof });
     expect(proofLineOf(body)).toContain("1 of 1 requirements proven.");
     expect(body).not.toContain("Not proven: no check covers");
@@ -204,9 +204,9 @@ describe("visual proof (FABLE-VISUAL-PROOF-1210): a picture never proves; an ass
   });
 
   it("every Proven says HOW, in the owner's exact words, from the method stored on the record", () => {
-    const words = { "browser-signed-in": "Proven: signed-in browser check", "browser-signed-out": "Proven: browser check (signed out)", "test-simulated-sign-in": "Proven: test (sign-in simulated)", test: "Proven: test" } as const;
+    const words = { "browser-signed-in": "Proven: signed-in browser check", "browser-signed-out": "Proven: browser check (signed out)", "test-simulated-sign-in": "Proven: test (sign-in simulated)", test: "Proven: test", "file-read": "Proven: file contents read" } as const;
     expect(PROVEN_BY_WORDS).toEqual(words);
-    for (const method of PROVEN_BY) {
+    for (const method of PROVEN_BY.filter((entry) => entry !== "file-read")) {
       const record = build([positive({ method })]);
       expect(record.requirements[0]).toMatchObject({ status: "proven", provenBy: method });
       expect(provedByWords(record)).toBe(`${words[method]} - Orders page test: Export button.`);
