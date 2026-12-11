@@ -4,7 +4,7 @@
 // A screenshot the store does not keep turns its route into "Not run: it could not be stored": the pack never names an object that is not there.
 // Slice 4: a failed page's video is stored the same way, as `webm` (the store's own kind: short retention, 20 MiB ceiling that this feature holds to 2 MiB, magic bytes checked, the company's partition and the task's key). One the
 // store does not keep (an adapter that holds only what fits a document, a failing disk) is "Video not kept: it could not be stored", never a reference to nothing.
-import { browserEvidenceCheck, checkedBrowserEvidenceCaptured, traceField, type ArtifactRef, type BrowserEvidenceCaptured, type BrowserEvidenceOutcome, type BrowserEvidenceRouteResult, type BrowserEvidenceVideoNotKeptReason } from "@agentx/contracts";
+import { assertionRowsField, browserEvidenceCheck, checkedBrowserEvidenceCaptured, traceField, type ArtifactRef, type BrowserEvidenceCaptured, type BrowserEvidenceOutcome, type BrowserEvidenceRouteResult, type BrowserEvidenceVideoNotKeptReason } from "@agentx/contracts";
 import { deleteEvidenceArtifacts, storeEvidenceArtifacts, type EvidenceArtifactStore, type EvidenceOwner } from "./evidence-artifacts.js";
 
 /** Stores one screenshot; its ref, or undefined when the store did not keep it (not a JPEG, the wrong digest, over the cap, the store failing). Never throws for one screenshot. */
@@ -68,6 +68,8 @@ export async function storeBrowserEvidence(store: EvidenceArtifactStore, owner: 
   const outcome: BrowserEvidenceOutcome = {
     isolation: captured.isolation, durationMs: captured.durationMs, routes, notShown: captured.notShown.map((row) => ({ ...row })), moreNotShown: captured.moreNotShown,
     ...(captured.notRun === undefined ? {} : { notRun: captured.notRun }),
+    // Rung 2: the verdicts of the plan's page assertions (ids and verdicts only), kept beside the pictures for the proof rule (`pageCheckProofOf`).
+    ...assertionRowsField(captured.assertions),
   };
   browserEvidenceCheck(outcome);
   return outcome;

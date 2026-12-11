@@ -6,7 +6,8 @@ import { planOwnerAnswers } from "../../developer/owner-answers-text.js";
 import { loadPlanSelfCheck } from "../../developer/plan-self-check.js";
 import { tidyFilePaths } from "../decisions/plan-facts.js";
 import type { ProofContext } from "../proof/proof-section.js";
-import type { ArtifactReader } from "../task-flow/deps.js";
+import type { ArtifactReader, TaskFlowDeps } from "../task-flow/deps.js";
+import type { TaskRecord } from "../task-flow/records.js";
 
 export interface ApprovedPlan {
   text: string;
@@ -85,11 +86,18 @@ async function planBaseRunsOf(artifacts: ArtifactReader | undefined, workflow: P
 }
 
 /** `proofContextOf` with what the plan's dry run found on the unchanged code: a reader that passed there (or could not run) is no proof of the change. */
-export async function proofContextWithBaseRuns(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">, fromDesign: ProofContext | undefined, plan: Pick<ApprovedPlan, "structured"> | undefined): Promise<ProofContext | undefined> {
-  const context = proofContextOf(fromDesign, plan);
-  if (context === undefined) return undefined;
+export async function proofContextWithBaseRuns(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">, fromDesign: ProofContext | undefined, plan: Pick<ApprovedPlan, "structured"> | undefined, pageAssertions?: ProofContext["pageAssertions"]): Promise<ProofContext | undefined> {
+  const base = proofContextOf(fromDesign, plan);
+  if (base === undefined) return undefined;
+  // Rung 2: the verdicts of the approved plan's page checks, as the browser evidence run kept them for exactly this code (none: the table says "could not check" for a requirement a page check was planned for).
+  const context = pageAssertions === undefined ? base : { ...base, pageAssertions };
   const checkBaseRuns = await planBaseRunsOf(artifacts, workflow);
   return Object.keys(checkBaseRuns).length === 0 ? context : { ...context, checkBaseRuns };
+}
+
+/** The page assertion verdicts of the task's current code (`browserEvidence.pageAssertionsOf`), or undefined when there are none or the read fails. Never throws. */
+export async function pageAssertionsOfTask(deps: Pick<TaskFlowDeps, "browserEvidence">, task: TaskRecord, candidateDigest: string): Promise<ProofContext["pageAssertions"]> {
+  try { return await deps.browserEvidence?.pageAssertionsOf?.(task, candidateDigest); } catch { return undefined; }
 }
 
 /**

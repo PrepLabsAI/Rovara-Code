@@ -7,7 +7,7 @@ import { workspaceKeys } from "../../core/task-flow/workspace-location.js";
 //     re-check of the same code replaces, with the documented opt-in (`overwrite: true` in `evidence-keep.ts`: one pack per task and candidate digest).
 // It is informational: a fault or a slow store only means there is no evidence for this code. It never changes a verdict and never holds a callback longer than `EVIDENCE_KEEP_MAX_MS`.
 import { scanText } from "@agentx/verifier";
-import { MODEL_HOSTS_ALLOWED_BY_SETTING_SENTENCE, SANDBOX_MODEL_HOSTS_ITEM_ID, workflowSelectedChecks, TestEnvTaskPlanSchema, browserEvidenceLines, browserEvidenceOutcomeOfPack, browserEvidencePanelOf, type CheckEntry, type EvidenceNotTested, type EvidencePack, type ObjectStorage, type WorkflowSnapshot, type EvidenceBaseline, type BrowserEvidencePanel, type ReviewBrowserEvidence } from "@agentx/contracts";
+import { MODEL_HOSTS_ALLOWED_BY_SETTING_SENTENCE, SANDBOX_MODEL_HOSTS_ITEM_ID, workflowSelectedChecks, TestEnvTaskPlanSchema, browserEvidenceLines, browserEvidenceOutcomeOfPack, browserEvidencePanelOf, pageAssertionOutcomesOfPack, type BrowserEvidenceAssertionRow, type CheckEntry, type EvidenceNotTested, type EvidencePack, type ObjectStorage, type WorkflowSnapshot, type EvidenceBaseline, type BrowserEvidencePanel, type ReviewBrowserEvidence } from "@agentx/contracts";
 import type { TestProofActions } from "../../developer/test-proof-lines.js";
 import { keepEvidence, loadEvidencePack, policyKindsOf, loadEvidenceBaseline, loadEvidenceRead, type KeepEvidenceResult } from "../../core/proof/evidence-keep.js";
 import type { TestEnvDeps } from "../../core/test-env/deps.js";
@@ -36,6 +36,8 @@ export interface LocalEvidence {
   browserEvidencePanelOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<BrowserEvidencePanel | undefined>;
   /** TE-H1: the pull request's text lines about browser evidence for exactly this code (none when there is none). Text only: never an image, an address of one or a digest. */
   browserEvidenceLinesOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined, options: { taskLink?: string | undefined }): Promise<string[]>;
+  /** Rung 2: the verdicts of the plan's page assertions of exactly this code (ids and results only), or undefined when the pack holds none for it. */
+  pageAssertionsOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<BrowserEvidenceAssertionRow[] | undefined>;
   /** TE-H1 stage 3: the browser evidence of exactly this code for a REVIEW (pages with before and after taken or why not, console errors, a few masked pictures), or undefined. Read only. */
   reviewBrowserEvidenceOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<ReviewBrowserEvidence | undefined>;
   /** TE-H1: one picture of the task's current browser evidence, for the page that shows it. The caller has already checked the reader's right to the task (its company); only a picture the CURRENT pack names as a pair is returned. */
@@ -148,6 +150,10 @@ export function createLocalEvidence(options: {
     async browserEvidenceLinesOf(task, candidateDigest, linesOptions) {
       const read = await loadEvidenceRead(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest);
       return read?.status === "v2" ? browserEvidenceLines(browserEvidenceOutcomeOfPack(read.pack, candidateDigest), linesOptions) : [];
+    },
+    async pageAssertionsOf(task, candidateDigest) {
+      const read = await loadEvidenceRead(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest);
+      return read?.status === "v2" ? pageAssertionOutcomesOfPack(read.pack, candidateDigest) : undefined;
     },
     async browserEvidenceImageOf(task, candidateDigest, sha256) {
       const owner = { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId };
