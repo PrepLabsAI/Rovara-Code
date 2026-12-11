@@ -137,7 +137,7 @@ async function startMailpitFake(): Promise<{ url: string; delivered: number }> {
     request.on("end", () => {
       response.setHeader("content-type", "application/json");
       if (url.pathname === "/deliver") { const parsed = JSON.parse(body) as { to: string; text: string }; messages.push({ ID: `m${String(messages.length + 1)}`, ...parsed }); state.delivered += 1; response.end("{}"); return; }
-      if (url.pathname === "/api/v1/search") { const to = (url.searchParams.get("query") ?? "").replace(/^to:/u, ""); response.end(JSON.stringify({ messages: messages.filter((message) => message.to === to).map((message) => ({ ID: message.ID })) })); return; }
+      if (url.pathname === "/api/v1/search") { const to = (url.searchParams.get("query") ?? "").replace(/^to:/u, ""); response.end(JSON.stringify({ messages: messages.filter((message) => message.to === to).map((message) => ({ ID: message.ID })).reverse() })); return; }
       const found = messages.find((message) => url.pathname === `/api/v1/message/${message.ID}`);
       response.statusCode = found === undefined ? 404 : 200;
       response.end(JSON.stringify(found === undefined ? {} : { Text: found.text, HTML: "" }));
@@ -166,7 +166,7 @@ async function runOnce(input: { mailer: "console" | "dir" | "mailpit"; candidate
   const sandbox = async (command: string) => {
     try { await run(command, { cwd: join(FIXTURE, "base"), env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", DATA_DIR: dataDir } }); return { exitCode: 0 }; } catch { return { exitCode: 1 }; }
   };
-  const { signUp, record } = createSignUp({ mail: source, roleCommands: input.roleCommands ?? { admin: ROLE_COMMAND }, runCommand: sandbox, mailTimeoutMs: 3_000, mailPollMs: 50, ...input.options });
+  const { signUp, record } = createSignUp({ ...(source === undefined ? {} : { mail: source }), roleCommands: input.roleCommands ?? { admin: ROLE_COMMAND }, runCommand: sandbox, mailTimeoutMs: 3_000, mailPollMs: 50, ...input.options });
   const driver = createChromiumSignedInDriver({
     browser: browser!, origin, signUp, accounts: material.accounts,
     app: {

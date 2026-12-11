@@ -79,7 +79,7 @@ export function fillRoleCommand(template: string, account: { email: string; pass
 
 /** Quoted-printable and the HTML escapes a dev mailer's text may carry, undone, so that a link in a mail reads as a link. */
 function readable(text: string): string {
-  const unfolded = /=\r?\n|=[0-9A-F]{2}/u.test(text) ? text.replace(/=\r?\n/gu, "").replace(/=([0-9A-F]{2})/gu, (_all, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))) : text;
+  const unfolded = /=\r?\n|=3D/u.test(text) ? text.replace(/=\r?\n/gu, "").replace(/=([0-9A-F]{2})/gu, (_all, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))) : text;
   return unfolded.replace(/&amp;/gu, "&").replace(/&#x2F;|&#47;/gu, "/").replace(/&#61;|&#x3D;/gu, "=");
 }
 const parse = (url: string): URL | undefined => { try { return new URL(url); } catch { return undefined; } };
@@ -131,7 +131,8 @@ export async function readMailTexts(source: MailSource, email: string): Promise<
     const get = source.fetch ?? fetch;
     const found = (await (await get(`${base}/api/v1/search?query=${encodeURIComponent(`to:${email}`)}`)).json()) as { messages?: Array<{ ID?: string }> };
     const texts: string[] = [];
-    for (const item of found.messages ?? []) {
+    // A mail catcher lists the newest first; the texts are returned oldest first, like the other sources.
+    for (const item of [...(found.messages ?? [])].reverse()) {
       if (typeof item.ID !== "string" || !/^[A-Za-z0-9_-]{1,64}$/u.test(item.ID)) continue;
       const message = (await (await get(`${base}/api/v1/message/${item.ID}`)).json()) as { Text?: string; HTML?: string };
       texts.push(`To: ${email}\n${message.Text ?? ""}\n${message.HTML ?? ""}`);
