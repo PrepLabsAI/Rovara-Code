@@ -60,7 +60,7 @@ describe("the web sink of the one notifier", () => {
     await w.settle({ workflow: { stage: "PLAN_REVIEW", state: "WAITING" } });
     w.state.view = needsYou;
     const first = await w.notifier().notify(TASK);
-    expect(first).toEqual({ sent: 2, failed: 0, skipped: 0 });
+    expect(first).toEqual({ sent: 2, failed: 0, skipped: 0, owed: 0, dropped: 0 });
     expect(w.sent.map((entry) => `${entry.person}:${entry.role}:${entry.why}`).sort()).toEqual([`${COOWNER}:owner:loud`, `${OWNER_ID}:owner:loud`].sort());
     expect(await w.told()).toEqual([`${COOWNER}:needs_you`, `${OWNER_ID}:needs_you`].sort());
     expect(await w.inbox(OWNER_ID)).toBe(1);
