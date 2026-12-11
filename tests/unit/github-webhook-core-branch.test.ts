@@ -5,7 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { IMPLICIT_COMPANY_ID, INDEX_EXPIRY_ATTRIBUTE, prHeadKey, projectRevisionKey } from "@agentx/contracts";
 import { adaptHttpApiEvent } from "../../packages/broker/src/aws/lambda.js";
 import { handleGithubWebhookRoute, GITHUB_WEBHOOK_MAX_BYTES } from "../../packages/broker/src/aws/github-webhook-route.js";
-import { GITHUB_DELIVERY_TTL_SECONDS, GITHUB_WEBHOOK_PER_MINUTE, hintTrackingRow, resetGithubWebhookWindows } from "../../packages/broker/src/aws/github-core-webhooks.js";
+import { GITHUB_DELIVERY_TTL_SECONDS, GITHUB_WEBHOOK_PER_MINUTE, ROVARA_MENTION_NAMES, hintTrackingRow, liveMentionNames, resetGithubWebhookWindows } from "../../packages/broker/src/aws/github-core-webhooks.js";
+import type { ReviewCommentEvent, ReviewRequestResult } from "../../packages/broker/src/core/sources/github-review-request.js";
 import { GithubInstallationBindings } from "../../packages/broker/src/aws/github-credentials.js";
 import { coreTaskMarkItem } from "../../packages/broker/src/core-host/core-task-mark.js";
 import { recoveryRowKey, taskRecordKey } from "../../packages/broker/src/core/merge/store.js";
@@ -46,7 +47,7 @@ function seed(db: FakeDynamoDb, input: Seed): void {
   if (input.tracking !== null) db.set({ ...recoveryRowKey(input.taskId), entityType: "WORKFLOW_MERGE_RECOVERY", kind: "tracking", taskId: input.taskId, nextAttemptAt: NOW + 240_000, attempts: 0, quiet: 3, ...input.tracking });
 }
 
-async function world(options: { perMinute?: number } = {}) {
+async function world(options: { perMinute?: number; rescuePerMinute?: number; mentionNames?: () => Promise<readonly string[]>; onReviewRequest?: (companyId: string, event: ReviewCommentEvent) => Promise<ReviewRequestResult | undefined> } = {}) {
   const db = new FakeDynamoDb();
   const bindings = new GithubInstallationBindings(db, "state");
   await bindings.claimOperator(ORG_A, { installationId: 77, accountLogin: "acct-a" });
@@ -63,7 +64,7 @@ async function world(options: { perMinute?: number } = {}) {
     const headers = { "x-github-event": event, "x-github-delivery": extra.deliveryId ?? `550e8400-e29b-41d4-a716-${String(state.sequence).padStart(12, "0")}`,
       "x-hub-signature-256": `sha256=${createHmac("sha256", extra.signWith ?? extra.secret ?? SECRET).update(raw).digest("hex")}`, ...extra.headers };
     return handleGithubWebhookRoute({ headers, body: raw, secret, isSecretMissing: () => false, now: () => state.now, log: (entry) => logs.push(entry), installation: legacy,
-      ...(extra.core === false ? {} : { core: { documentClient: db, tableName: "state", bindings, ...(options.perMinute === undefined ? {} : { perMinute: options.perMinute }) } }) });
+      ...(extra.core === false ? {} : { core: { documentClient: db, tableName: "state", bindings, ...(options.perMinute === undefined ? {} : { perMinute: options.perMinute }), ...(options.rescuePerMinute === undefined ? {} : { rescuePerMinute: options.rescuePerMinute }), ...(options.mentionNames === undefined ? {} : { mentionNames: options.mentionNames }), ...(options.onReviewRequest === undefined ? {} : { onReviewRequest: options.onReviewRequest }) } }) });
   };
   const row = (taskId = TASK_A) => db.get(recoveryRowKey(taskId).pk, recoveryRowKey(taskId).sk)!;
   const snapshot = () => JSON.stringify(db.find(() => true).sort((x, y) => `${String(x.pk)}|${String(x.sk)}`.localeCompare(`${String(y.pk)}|${String(y.sk)}`)));
@@ -727,5 +728,243 @@ describe("PR-SYNC-1: only a person's delivery is a touch of the pull request", (
     w.state.now = NOW + 9_000;
     await w.post("pull_request_review", { ...pullRequest("edited"), sender: { type: "User", login: "a-person" } });
     expect(w.row()["humanAt"]).toBe(NOW + 9_000);
+  });
+});
+
+// ONE-PLAN 1210 (lane sources): a person's review comment on Rovara's pull request is handed to the request path with IDS and the comment read from the delivery, after the wake; it never fails the delivery.
+describe("a review comment on a Rovara pull request becomes a request (lane sources)", () => {
+  const reviewComment = (overrides: Record<string, unknown> = {}, commentOverrides: Record<string, unknown> = {}) => ({
+    action: "created", installation: { id: 77 }, repository: { id: 42, full_name: "example/demo" }, pull_request: { number: 7 }, sender: { type: "User" },
+    comment: { id: 555, body: "@rovara Please rename this helper", user: { login: "maya", id: 9, type: "User" }, path: "src/a.ts", line: 12, ...commentOverrides }, ...overrides,
+  });
+
+  it("an inline review comment wakes the sweep AND is handed on once, with the task and company the delivery mapped to (not the body's say-so)", async () => {
+    const seen: Array<{ companyId: string; event: ReviewCommentEvent }> = [];
+    const w = await world({ onReviewRequest: async (companyId, event) => { seen.push({ companyId, event }); return { outcome: "requested" }; } });
+    const answer = await w.post("pull_request_review_comment", reviewComment());
+    expect(answer).toMatchObject({ status: 200, body: { delivery: "ACCEPTED" } });
+    expect(seen).toEqual([{ companyId: ORG_A, event: { taskId: TASK_A, repositoryUrl: "https://github.com/example/demo", number: 7, kind: "review_comment", commentId: "555", body: "@rovara Please rename this helper",
+      author: { login: "maya", id: "9", type: "User" }, path: "src/a.ts", line: 12 } }]);
+    expect(w.row().feedbackDueAt).toBeDefined();
+    expect(w.logs).toContainEqual(expect.objectContaining({ event: "github_webhook.review_request", outcome: "requested", kind: "review_comment" }));
+  });
+
+  it("a redelivery of the same delivery id hands nothing on twice", async () => {
+    const calls: string[] = [];
+    const w = await world({ onReviewRequest: async (_company, event) => { calls.push(event.commentId); return { outcome: "requested" }; } });
+    const deliveryId = "550e8400-e29b-41d4-a716-446655440999";
+    await w.post("pull_request_review_comment", reviewComment(), { deliveryId });
+    const again = await w.post("pull_request_review_comment", reviewComment(), { deliveryId });
+    expect(again.body).toMatchObject({ delivery: "DUPLICATE" });
+    expect(calls).toEqual(["555"]);
+  });
+
+  it("a hook that throws never fails the delivery: still accepted, the wake kept, and the log names the error class, never the comment", async () => {
+    const w = await world({ onReviewRequest: async () => { throw new Error("SECRET-COMMENT-TEXT"); } });
+    const answer = await w.post("pull_request_review_comment", reviewComment());
+    expect(answer.status).toBe(200);
+    expect(w.row().feedbackDueAt).toBeDefined();
+    expect(w.logs).toContainEqual({ event: "github_webhook.review_request_failed", error: "Error" });
+    expect(JSON.stringify(w.logs)).not.toContain("SECRET-COMMENT-TEXT");
+  });
+
+  it("explicit nulls (a null body, a null path and line) and a comment with no author are not requests, and not failures", async () => {
+    const calls: ReviewCommentEvent[] = [];
+    const w = await world({ onReviewRequest: async (_company, event) => { calls.push(event); return undefined; } });
+    expect((await w.post("pull_request_review_comment", reviewComment({}, { body: null }))).status).toBe(200);
+    expect((await w.post("pull_request_review_comment", reviewComment({}, { user: null }))).status).toBe(200);
+    expect(calls).toEqual([]);
+    expect((await w.post("pull_request_review_comment", reviewComment({}, { path: null, line: null, id: 556 }))).status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).not.toHaveProperty("path");
+    expect(calls[0]).not.toHaveProperty("line");
+  });
+
+  it("a submitted review with changes requested and words is a request; an approval, an edit and a delete are not", async () => {
+    const calls: Array<[string, string]> = [];
+    const w = await world({ onReviewRequest: async (_company, event) => { calls.push([event.kind, event.commentId]); return undefined; } });
+    const review = (action: string, state: string, body: string | null, id = 700) => ({ action, installation: { id: 77 }, repository: { id: 42, full_name: "example/demo" }, pull_request: { number: 7 }, sender: { type: "User" },
+      review: { id, state, body, user: { login: "maya", id: 9, type: "User" } } });
+    await w.post("pull_request_review", review("submitted", "changes_requested", "Needs a test"));
+    await w.post("pull_request_review", review("submitted", "approved", "Looks good", 701));
+    await w.post("pull_request_review", review("submitted", "changes_requested", null, 702));
+    await w.post("pull_request_review", review("edited", "changes_requested", "edit", 703));
+    await w.post("pull_request_review", review("submitted", "commented", "Just thinking aloud", 704));
+    await w.post("pull_request_review", review("submitted", "commented", "@rovara can you also cover 404?", 705));
+    expect(calls).toEqual([["review", "700"], ["review", "705"]]);
+  });
+
+  it("chatter is not a request: an unmentioned comment and a thread reply without a mention do nothing (the sweep still collects them); a mention counts, in a reply too", async () => {
+    const calls: Array<[string, string]> = [];
+    const w = await world({ onReviewRequest: async (_company, event) => { calls.push([event.commentId, event.body]); return undefined; } });
+    const post = (id: number, body: string, extra: Record<string, unknown> = {}) => w.post("pull_request_review_comment", reviewComment({}, { id, body, ...extra }));
+    expect((await post(600, "Nit: rename this")).status).toBe(200);
+    expect((await post(601, "Agreed, thanks", { in_reply_to_id: 600 })).status).toBe(200);
+    expect((await post(602, "mail me at ops@rovara.example")).status).toBe(200);
+    expect((await post(603, "ask @rovaraxyz instead")).status).toBe(200);
+    expect(calls).toEqual([]);
+    expect(w.row().feedbackDueAt).toBeDefined();
+    await post(604, "@rovara please fix this", { in_reply_to_id: 600 });
+    await post(605, "hey @Rovara-Beta, rename it");
+    await post(606, "(@rovara[bot]) over to you");
+    expect(calls.map(([id]) => id)).toEqual(["604", "605", "606"]);
+  });
+
+  it("a throttled delivery does not drop a person's explicit request: it is handed on (and answered) while the wake is the only thing dropped; chatter in it is dropped", async () => {
+    const calls: string[] = [];
+    const w = await world({ perMinute: 1, onReviewRequest: async (_company, event) => { calls.push(event.commentId); return undefined; } });
+    expect((await w.post("pull_request_review_comment", reviewComment({}, { id: 700, body: "@rovara first" }))).status).toBe(200);
+    const throttled = await w.post("pull_request_review_comment", reviewComment({}, { id: 701, body: "@rovara second" }));
+    expect(throttled.body).toMatchObject({ delivery: "THROTTLED" });
+    const chatter = await w.post("pull_request_review_comment", reviewComment({}, { id: 702, body: "no mention" }));
+    expect(chatter.body).toMatchObject({ delivery: "THROTTLED" });
+    expect(calls).toEqual(["700", "701"]);
+  });
+
+  it("a name in a quoted reply, in inline code or in a fenced code block is shown, not spoken to: no request (the sweep still collects it); the same words outside them are", async () => {
+    const calls: string[] = [];
+    const w = await world({ onReviewRequest: async (_company, event) => { calls.push(event.commentId); return undefined; } });
+    const post = (id: number, body: string) => w.post("pull_request_review_comment", reviewComment({}, { id, body }));
+    const quiet: Array<[number, string]> = [
+      [800, "> @rovara please rename this\nagreed"],
+      [801, "  > @rovara quoted with an indent"],
+      [802, "use `@rovara` to ask"],
+      [803, "use ``a `@rovara` b`` here"],
+      [804, "```\n@rovara fix it\n```"],
+      [805, "~~~sh\n@rovara fix it\n~~~\nthanks"],
+      [806, "```ts\n@rovara never closed\nmore"],
+      [807, "````\n```\n@rovara inside a longer fence\n```\n````"],
+      [808, "see this:\n\n    @rovara in an indented code block\n    more code\n\nthanks"],
+      [809, "    @rovara indented from the first line"],
+      [813, "\t@rovara tab indented"],
+    ];
+    for (const [id, body] of quiet) expect((await post(id, body)).status, body).toBe(200);
+    expect(calls).toEqual([]);
+    expect(w.row().feedbackDueAt).toBeDefined();
+    await post(810, "```\ncode\n```\n@rovara after the fence");
+    await post(811, "> quoted\n@rovara after the quote");
+    await post(812, "`a` then @rovara");
+    // Four spaces inside a paragraph, or under a list item, continue the text: they are not code.
+    await post(814, "first line\n    @rovara continued paragraph");
+    await post(815, "- item\n\n    @rovara under a list item");
+    await post(816, "    code\n\n@rovara after the code block");
+    expect(calls).toEqual(["810", "811", "812", "814", "815", "816"]);
+  });
+
+  it("the names come from the live App slug and its bot login, the defaults stand when the lookup fails, and a lookup is made only for a comment that could be a request", async () => {
+    const calls: string[] = [];
+    const reads = vi.fn(async () => ["acme-bot", "acme-bot[bot]"] as readonly string[]);
+    const w = await world({ onReviewRequest: async (_company, event) => { calls.push(event.commentId); return undefined; }, mentionNames: reads });
+    await w.post("pull_request", pullRequest("synchronize"));
+    await w.post("issue_comment", comment({ comment: { id: 900, body: "@acme-bot" } }));
+    expect(reads).not.toHaveBeenCalled();
+    await w.post("pull_request_review_comment", reviewComment({}, { id: 901, body: "@acme-bot please" }));
+    await w.post("pull_request_review_comment", reviewComment({}, { id: 902, body: "hey @Acme-Bot[bot]" }));
+    await w.post("pull_request_review_comment", reviewComment({}, { id: 903, body: "@rovara not me" }));
+    expect(calls).toEqual(["901", "902"]);
+    const failing = await world({ onReviewRequest: async (_company, event) => { calls.push(event.commentId); return undefined; }, mentionNames: async () => { throw new Error("github down"); } });
+    await failing.post("pull_request_review_comment", reviewComment({}, { id: 904, body: "@rovara fallback" }));
+    expect(calls).toEqual(["901", "902", "904"]);
+  });
+
+  it("liveMentionNames: the slug, its bot login and the defaults; remembered, and a failure falls back to the defaults for a short while", async () => {
+    let now = NOW;
+    const slug = vi.fn(async () => "Acme-Rovara");
+    const names = liveMentionNames(slug, () => now);
+    expect(await names()).toEqual(["acme-rovara", "acme-rovara[bot]", ...ROVARA_MENTION_NAMES]);
+    await names();
+    expect(slug).toHaveBeenCalledTimes(1);
+    const down = vi.fn(async (): Promise<string> => { throw new Error("down"); });
+    const fallback = liveMentionNames(down, () => now);
+    expect(await fallback()).toEqual(ROVARA_MENTION_NAMES);
+    await fallback();
+    expect(down).toHaveBeenCalledTimes(1);
+    now += 61_000;
+    await fallback();
+    expect(down).toHaveBeenCalledTimes(2);
+  });
+
+  it("a mention by someone who is not the owner gets ONE refusal, and neither a redelivery nor the same comment under a fresh delivery id gets a second", async () => {
+    const replies: string[] = [];
+    const w = await world({ onReviewRequest: async () => { replies.push("Only the person this task runs for can ask me for changes."); return { outcome: "not_yours", reply: replies.at(-1) }; } });
+    const deliveryId = "550e8400-e29b-41d4-a716-446655441234";
+    expect((await w.post("pull_request_review_comment", reviewComment({}, { id: 950 }), { deliveryId })).body).toMatchObject({ delivery: "ACCEPTED" });
+    expect((await w.post("pull_request_review_comment", reviewComment({}, { id: 950 }), { deliveryId })).body).toMatchObject({ delivery: "DUPLICATE" });
+    // Same comment id, other bytes, fresh delivery id (an edited copy): the comment is answered once.
+    expect((await w.post("pull_request_review_comment", reviewComment({}, { id: 950, body: "@rovara please, again" }))).status).toBe(200);
+    expect(replies).toHaveLength(1);
+    expect(w.logs).toContainEqual({ event: "github_webhook.review_request_repeated" });
+    // Another comment is another request.
+    await w.post("pull_request_review_comment", reviewComment({}, { id: 951 }));
+    expect(replies).toHaveLength(2);
+  });
+
+  it("a request that fails takes its reservation back, so the operator's redelivery is tried again", async () => {
+    let fail = true;
+    const calls: string[] = [];
+    const w = await world({ onReviewRequest: async (_company, event) => { calls.push(event.commentId); if (fail) throw new Error("store down"); return undefined; } });
+    await w.post("pull_request_review_comment", reviewComment({}, { id: 960 }));
+    fail = false;
+    await w.post("pull_request_review_comment", reviewComment({}, { id: 960, body: "@rovara retry" }));
+    expect(calls).toEqual(["960", "960"]);
+  });
+
+  describe("a throttled mention is not free", () => {
+    const reads = (w: Awaited<ReturnType<typeof world>>) => w.sentSince().filter((name) => name === "GetCommand" || name === "QueryCommand" || name === "BatchGetCommand").length;
+
+    it("repeated throttled deliveries stop at the rescue limit with no extra reads, replies or writes, and a redelivery of a throttled mention is not answered twice", async () => {
+      const calls: string[] = [];
+      const w = await world({ perMinute: 1, rescuePerMinute: 2, onReviewRequest: async (_company, event) => { calls.push(event.commentId); return { outcome: "not_linked", reply: "x" }; } });
+      expect((await w.post("pull_request_review_comment", reviewComment({}, { id: 970 }))).status).toBe(200);
+      // Two throttled mentions are handed on (within the rescue limit) ...
+      for (const id of [971, 972]) expect((await w.post("pull_request_review_comment", reviewComment({}, { id }))).body).toMatchObject({ delivery: "THROTTLED" });
+      expect(calls).toEqual(["970", "971", "972"]);
+      // ... and every one after that is dropped before any read, write or reply.
+      const before = w.sentSince().length;
+      for (let id = 973; id < 1000; id += 1) expect((await w.post("pull_request_review_comment", reviewComment({}, { id }))).body).toMatchObject({ delivery: "THROTTLED" });
+      expect(calls).toHaveLength(3);
+      expect(w.sentSince().slice(before)).toEqual([]);
+      expect(w.logs.filter((entry) => entry.where === "rescue_memory")).toHaveLength(27);
+      // The next minute starts clean, but the redelivered delivery id and the same comment under a fresh id are refused before any read.
+      w.state.now += 61_000;
+      const deliveryId = "550e8400-e29b-41d4-a716-446655449999";
+      expect((await w.post("pull_request_review_comment", reviewComment({}, { id: 1001 }), { deliveryId })).status).toBe(200);
+      const first = calls.length;
+      const readsBefore = reads(w);
+      for (const extra of [{ deliveryId }, {}]) await w.post("pull_request_review_comment", reviewComment({}, { id: 1001 }), extra);
+      expect(calls).toHaveLength(first);
+      expect(reads(w)).toBe(readsBefore);
+    });
+
+    it("a throttled mention is reserved (delivery id, body, comment id) before the mapping, so a redelivery reads and says nothing", async () => {
+      const calls: string[] = [];
+      const w = await world({ perMinute: 1, onReviewRequest: async (_company, event) => { calls.push(event.commentId); return { outcome: "not_yours", reply: "x" }; } });
+      await w.post("pull_request_review_comment", reviewComment({}, { id: 980 }));
+      const deliveryId = "550e8400-e29b-41d4-a716-446655448888";
+      expect((await w.post("pull_request_review_comment", reviewComment({}, { id: 981 }), { deliveryId })).body).toMatchObject({ delivery: "THROTTLED" });
+      expect(calls).toEqual(["980", "981"]);
+      expect(w.db.find((item) => String(item.pk).startsWith("GITHUB_RESCUE#")).length).toBe(1);
+      const readsBefore = reads(w);
+      for (const extra of [{ deliveryId }, {}]) expect((await w.post("pull_request_review_comment", reviewComment({}, { id: 981 }), extra)).body).toMatchObject({ delivery: "THROTTLED" });
+      expect(calls).toEqual(["980", "981"]);
+      expect(reads(w)).toBe(readsBefore);
+    });
+
+    it("chatter and a quoted name in a throttled delivery cost nothing: no read, no write, no reply", async () => {
+      const calls: string[] = [];
+      const w = await world({ perMinute: 1, onReviewRequest: async (_company, event) => { calls.push(event.commentId); return undefined; } });
+      await w.post("pull_request_review_comment", reviewComment({}, { id: 990 }));
+      const before = w.sentSince().length;
+      await w.post("pull_request_review_comment", reviewComment({}, { id: 991, body: "> @rovara quoted" }));
+      await w.post("pull_request_review_comment", reviewComment({}, { id: 992, body: "plain chatter" }));
+      expect(w.sentSince().length - before).toBe(0);
+      expect(calls).toEqual(["990"]);
+    });
+  });
+
+  it("without the hook (an install that does not wire it) the delivery is the same as before: accepted and woken", async () => {
+    const w = await world();
+    expect((await w.post("pull_request_review_comment", reviewComment())).status).toBe(200);
+    expect(w.row().feedbackDueAt).toBeDefined();
   });
 });

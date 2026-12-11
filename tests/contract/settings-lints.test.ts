@@ -91,7 +91,7 @@ describe("the model id lint: no model named in logic (model system, slice 1)", (
   });
 
   it("exempts exactly the data files: the stop-gap seed, the generated end-to-end list and the maker reference list, which hold literals today", () => {
-    expect(MODEL_DATA_FILES).toEqual(["packages/model-gateway/src/model-rating-seed.ts", "packages/contracts/src/stop-gap-ratings.ts", "packages/contracts/src/e2e-agent-models.generated.ts", "packages/broker/src/core-host/maker-reference-data.ts", "packages/model-gateway/src/flat-priced-models.ts"]);
+    expect(MODEL_DATA_FILES).toEqual(["packages/model-gateway/src/model-rating-seed.ts", "packages/contracts/src/stop-gap-ratings.ts", "packages/contracts/src/e2e-agent-models.generated.ts", "packages/broker/src/core-host/maker-reference-data.ts", "packages/model-gateway/src/flat-priced-models.ts", "packages/contracts/src/release-model-register.ts"]);
     for (const file of MODEL_DATA_FILES) expect(Object.keys(scan.modelIdLiteral), file).not.toContain(file);
     expect(Object.keys(scan.modelIdLiteral).some((file) => /\.test\.ts$|^tests\//u.test(file))).toBe(false);
   });

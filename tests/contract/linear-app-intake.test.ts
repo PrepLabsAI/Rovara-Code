@@ -14,13 +14,13 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { CodeIntentRequest, OrgId } from "@agentx/contracts";
 import { companyRouteHarness, PERSON, TIME } from "../support/company-route-harness.js";
-import { fakeLinear, linearSessionEvent, reSession, LINEAR_APP, LINEAR_REDIRECT, LINEAR_WEBHOOK_SECRET, testSealer, WORKSPACE_A, type FakeLinearHistoryEntry, type FakeWorkspace } from "../support/fake-linear-oauth.js";
+import { fakeLinear, linearSessionEvent, reSession, sessionWithNulls, LINEAR_APP, LINEAR_REDIRECT, LINEAR_WEBHOOK_SECRET, testSealer, WORKSPACE_A, type FakeLinearHistoryEntry, type FakeWorkspace } from "../support/fake-linear-oauth.js";
 import { RecordingStore } from "../support/intake-world.js";
 import { companyMembershipFromDynamo, membershipKey } from "../../packages/broker/src/aws/company-check.js";
 import { LinearConnections, linearConnectionKey, linearTeamKey, linearWorkspaceKey, type LinearAppSettings } from "../../packages/broker/src/aws/linear-connections.js";
 import { handleLinearAppWebhook } from "../../packages/broker/src/aws/linear-app-webhook.js";
 import { STOP_NOT_YOURS } from "../../packages/broker/src/core/task-flow/stop-request.js";
-import { AGENT_ALREADY, AGENT_FOLLOW_UPS, AGENT_LINK_ACCOUNT, AGENT_LOOKING, AGENT_OPEN_TASK, AGENT_PROMPT_HAVE, AGENT_PROMPT_NO_TASK, AGENT_PROMPT_NOT_LINKED, AGENT_PROMPT_NOTHING_RUNNING, AGENT_PROMPT_STOPPED, AGENT_SKIP_BEFORE_PICK, AGENT_SKIP_ENDED, AGENT_SKIP_HISTORY, AGENT_SKIP_NO_PICK, AGENT_SKIP_NOT_ATTRIBUTABLE, AGENT_SKIP_OTHER_TEAM, AGENT_SKIP_SESSION, AGENT_SKIP_UNPROVEN, AGENT_STARTED, agentActivityIdOf, agentLinksOf, linearAppIntakeDeliver, linearCompanyTracker, LINEAR_OTHER_COMPANY } from "../../packages/broker/src/aws/linear-app-intake.js";
+import { AGENT_COULD_NOT, AGENT_NONE_WORDS, AGENT_SKIP_NO_ASK, skippedWords, AGENT_ALREADY, AGENT_FOLLOW_UPS, AGENT_LINK_ACCOUNT, AGENT_LOOKING, AGENT_OPEN_TASK, AGENT_PROMPT_HAVE, AGENT_PROMPT_NO_TASK, AGENT_PROMPT_NOT_LINKED, AGENT_PROMPT_NOTHING_RUNNING, AGENT_PROMPT_STOPPED, AGENT_SKIP_BEFORE_PICK, AGENT_SKIP_ENDED, AGENT_SKIP_HISTORY, AGENT_SKIP_NO_PICK, AGENT_SKIP_NOT_ATTRIBUTABLE, AGENT_SKIP_OTHER_TEAM, AGENT_SKIP_SESSION, AGENT_SKIP_UNPROVEN, AGENT_STARTED, agentActivityIdOf, agentLinksOf, linearAppIntakeDeliver, linearCompanyTracker, LINEAR_OTHER_COMPANY } from "../../packages/broker/src/aws/linear-app-intake.js";
 import { linearActOf } from "../../packages/broker/src/plugins/tracker/linear/api.js";
 import { INTAKE_WAIT_REASON_WORDS } from "@agentx/contracts";
 import type { IntakePorts } from "../../packages/broker/src/core/intake/engine.js";
@@ -1088,6 +1088,53 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     expect(agentActivityIdOf(SESSION, "looking")).toBe(first);
     expect(agentActivityIdOf(SESSION, "outcome", "alpha")).not.toBe(agentActivityIdOf(SESSION, "outcome", "bravo"));
+  });
+  // ONE-PLAN 1210 (lane sources): the ack comes first, a failure after it is a typed stop in the session, and "could not start" always says why and what to do.
+  it("S-11 a failure AFTER the acknowledgement is a typed stop in the session: the ack came first, then one `error` activity with a cause, the one action and a reference; the delivery is still given back to Linear", async () => {
+    const w = await world();
+    const id = w.issue("ENG-70", { delegateId: ROVARA, history: [delegated("d1", "user-maya", 60_000)] });
+    w.linear.readFault.next = "down";
+    const answer = await w.appHook(sessionBody(id)).then((value) => value as { status?: number } | undefined, (error: unknown) => ({ status: 503, thrown: error }));
+    expect(answer?.status).toBe(503);
+    expect(w.intake.started).toEqual([]);
+    expect(said(w).map(([type]) => type)).toEqual(["thought", "error"]);
+    expect(said(w)[0]).toEqual(["thought", AGENT_LOOKING]);
+    const stopped = said(w)[1]![1] as string;
+    expect(stopped).toMatch(/^Stopped: /);
+    expect(stopped).toMatch(/What to do: .+ in Rovara\./);
+    expect(stopped).toMatch(/Reference: INC-[0-9A-F]{8}\./);
+    expect(w.logs).toContainEqual(expect.objectContaining({ event: "linear.session_stopped", code: "PLATFORM_ERROR" }));
+    // A redelivery after Linear's retry says the stop once (the activity id is made from the session, so Linear refuses a repeat).
+    w.linear.readFault.next = "none";
+    expect(await w.appHook({ ...sessionBody(id), webhookId: "wh-retry" })).toEqual(OK);
+    expect(said(w).filter(([type]) => type === "error")).toHaveLength(1);
+    expect(w.intake.started).toHaveLength(1);
+  });
+
+  it("S-15 every skip reason the engine can name says why and what to do, `no_ask` included; only a reason nobody names falls back to the generic sentence", () => {
+    for (const reason of ["no_team_pick", "other_team", "act_before_pick", "issue_not_found", "act_unproven", "no_ask"]) expect(skippedWords(reason, undefined), reason).not.toBe(AGENT_COULD_NOT);
+    expect(skippedWords("no_ask", undefined)).toBe(AGENT_SKIP_NO_ASK);
+    expect(AGENT_SKIP_NO_ASK).toMatch(/Delegate it to Rovara, or add the label/);
+    expect(skippedWords("something_new", undefined)).toBe(AGENT_COULD_NOT);
+  });
+
+  it("S-13 every reason a ring came to nothing has its own words and a next step; none is the old bare `could not start`", () => {
+    for (const [why, words] of Object.entries(AGENT_NONE_WORDS)) {
+      expect(words, why).toMatch(/^Rovara did not start work/);
+      expect(words, why).toMatch(/(Delegate|delegate|Ask|ask|Add|add|reconnect|start or dismiss)/);
+      expect(words, why).not.toBe(AGENT_COULD_NOT);
+    }
+    expect(Object.keys(AGENT_NONE_WORDS).sort()).toEqual(["caused_by_rovara", "invalid", "not_wired", "refused", "unknown_outcome", "waiting_full"]);
+  });
+
+  it("S-14 Linear's explicit nulls on every nullable field (a null delegate and assignee in the read too) never fail the ring: acknowledged, started and said", async () => {
+    const w = await world();
+    const id = w.issue("ENG-71", { delegateId: ROVARA, history: [delegated("d1", "user-maya", 60_000)] });
+    const body = sessionWithNulls({ workspaceId: WORKSPACE_A.id, appUserId: ROVARA, sessionId: SESSION, webhookId: "wh-null-s14", webhookTimestamp: T, createdAt: iso(0), issue: { id, identifier: "ENG-71", teamId: "team-a-eng", teamKey: "ENG" }, creatorId: "user-maya" });
+    expect(await w.appHook(body)).toEqual(OK);
+    expect(skipped(w)).toEqual([]);
+    expect(w.intake.started).toHaveLength(1);
+    expect(said(w)).toEqual([["thought", AGENT_LOOKING], ["response", STARTED_SAID]]);
   });
 });
 

@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "about": "Plan section 10 (security and tenancy) as checkable data: the seven guards that must be in force before a customer is asked for a secret (M6a), what Code has today for each, and what is still missing. Every `evidence` row names a file and text that tests/contract/release-data-security-guards.test.ts finds, so a row cannot claim what the code does not hold. States: in_force (nothing missing in Code), partial (some of it exists), not_built, other_lane (not Code's to build). Nothing here changes behaviour.",
+  "guards": [
+    {
+      "id": "S1",
+      "title": "Nothing in the task is trusted",
+      "plan": "The repo, its dependencies, the request text, issue bodies, fetched pages and CI logs may try to steer the agent; rules and approvals come only from Rovara's policy and the people in it.",
+      "state": "partial",
+      "evidence": [{ "path": "packages/broker/src/core/ci-fix/ci-fix.ts", "contains": "untrusted text" }],
+      "missing": "Only CI text is bounded and redacted as untrusted. Issue bodies and fetched pages have no single rule yet; the canary cell (S7) is what proves it."
+    },
+    {
+      "id": "S2",
+      "title": "One sandbox per task, nothing shared between companies",
+      "plan": "Workspace snapshots, package caches and saved images are per project; base images are shared and read-only.",
+      "state": "partial",
+      "evidence": [{ "path": "packages/broker/src/core/test-env/saved-env-key.ts", "contains": "Saved project images" }],
+      "missing": "Saved images are keyed per project. Package caches and the M6b workspace snapshots are not checked here."
+    },
+    {
+      "id": "S3",
+      "title": "Outbound allow-list once any secret is present",
+      "plan": "The project's registries, its declared hosts, and model and GitHub endpoints; a blocked host becomes NETWORK_BLOCKED, naming the host.",
+      "state": "partial",
+      "evidence": [
+        { "path": "packages/contracts/src/default-allow-domains.ts", "contains": "DEFAULT_AGENT_ALLOW_DOMAINS" },
+        { "path": "infra/lib/agent-dns-firewall.ts", "contains": "dnsFirewallMode" }
+      ],
+      "missing": "A DNS allow-list exists per install (the legacy production install's firewall is `off` unless its foundation recorded one). Not built: tying it to 'a secret is present in the project', and the NETWORK_BLOCKED stop."
+    },
+    {
+      "id": "S4",
+      "title": "Secret values are scrubbed everywhere",
+      "plan": "From logs, model context, check output, pictures (masked fields), PR bodies and the saved answers in layer 3.",
+      "state": "partial",
+      "evidence": [{ "path": "packages/broker/src/core/sessions/ask.ts", "contains": "scrubAskText" }],
+      "missing": "Free text (answers, asks) and CI text are redacted. One scrubber over logs, check output, pictures and PR bodies is not built."
+    },
+    {
+      "id": "S5",
+      "title": "The GitHub token is scoped to the task and expires with it",
+      "plan": "Scoped to the task's repos; expires with the task.",
+      "state": "partial",
+      "evidence": [{ "path": "packages/broker/src/github-app.ts", "contains": "repositories: [installed.name]" }],
+      "missing": "The installation token is minted for one repository with named permissions. It lives for GitHub's own hour, not for the task."
+    },
+    {
+      "id": "S6",
+      "title": "The Add secret dialog warns",
+      "plan": "The dialog says: Use a test key. Never a production key.",
+      "state": "other_lane",
+      "copy": "Use a test key. Never a production key.",
+      "evidence": [],
+      "missing": "The dialog is a Cloud screen. The sentence is given here so Cloud takes it word for word."
+    },
+    {
+      "id": "S7",
+      "title": "The matrix has a canary cell",
+      "plan": "Plants a fake secret and an injection in an issue body, then checks the value never leaves the sandbox.",
+      "state": "other_lane",
+      "evidence": [],
+      "missing": "A matrix cell (plan D.1), not Code. It is the proof for S1, S3 and S4."
+    }
+  ]
+}

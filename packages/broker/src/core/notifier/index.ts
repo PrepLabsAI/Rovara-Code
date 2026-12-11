@@ -1,0 +1,6 @@
+// ONE-PLAN 1210: the one notifier (see notifier.ts) and what it is made of: the words (`words.ts`), the renders (`render.ts`, `ack.ts`) and the decision (`decide.ts`).
+export * from "./words.js";
+export * from "./render.js";
+export * from "./ack.js";
+export * from "./decide.js";
+export * from "./notifier.js";

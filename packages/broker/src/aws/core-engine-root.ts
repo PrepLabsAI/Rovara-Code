@@ -95,7 +95,7 @@ import { gatewayRunActualsFrom, gatewayRunChargesReaderFromEnvironment, type Gat
 import { hostedStandingInstructions } from "../core-host/standing-instructions.js";
 import { lifecycleAccess, manageBasisOf } from "./project-lifecycle-routes.js";
 import { codeHostForRecord } from "../plugins/routing.js";
-import { sessionAutoSave, sessionProfile, sessionRepositories, sessionScan, workerImageSource } from "./environment-session-wiring.js";
+import { sessionAutoSave, sessionBaseline, sessionProfile, sessionRepositories, sessionScan, workerImageSource } from "./environment-session-wiring.js";
 import { deployedDecisionCards, deployedDevWiringParts, deployedSessionMembers, hostedChatApproval, hostedDecisionService, approvalDecisionProofs, type DeployedPeople } from "../core-host/deployed-decisions.js";
 import { createDecisionsReconcileService, indexMetricEntry } from "../core-host/decisions-reconcile.js";
 import { involvedTaskIds } from "../core/task-flow/involved.js";
@@ -235,6 +235,8 @@ import { gatewayModelKeysModules } from "../core-host/gateway-model-access.js";
 import { evalReservationModules } from "../core-host/eval-authority-http.js";
 import { companyInstructionsModules } from "../core-host/company-instructions-http.js";
 import { createHostedIntake, intakeFenceKeyOf } from "./hosted-intake.js";
+import { githubReviewRequestWiring } from "./github-review-request-wiring.js";
+import type { ReviewCommentEvent, ReviewRequestResult } from "../core/sources/github-review-request.js";
 import { readWikiTaskUse } from "../core/wiki/agent-context.js";
 import { creatorMayUseProject } from "../developer/role-may.js";
 
@@ -390,6 +392,8 @@ export interface BrokerCoreRoot {
   readonly policyHook?: ProjectSettingsHook;
   /** L2-4: the tracker intake per company (aws/hosted-intake.ts). Undefined where no core is wired, its settings are unreadable, or Linear is not wired. */
   readonly intake: HostedIntake | undefined;
+  /** ONE-PLAN 1210 (lane sources): a person's GitHub review comment on a Rovara pull request as a request on its task, answered in the thread (`aws/github-review-request-wiring.ts`). Undefined where no core is wired or its settings are unreadable. */
+  readonly reviewRequest: ((companyId: string, event: ReviewCommentEvent) => Promise<ReviewRequestResult | undefined>) | undefined;
   /**
    * Guided onboarding PR 16: whether archiving a project of this company takes effect, i.e. the company's tasks run on the core engine (the only engine that reads the
    * archived state). Present wherever the core is wired (it holds for every company: D1); absent: the archive route refuses an archive.
@@ -1774,7 +1778,9 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             // SAVE: a repository the run proved clean is saved as its next revision at once; anything else waits for a person's Save.
             autoSave: sessionAutoSave({ companyId, store: registry.require("storage"), now: () => now().getTime(), audit: registry.require("audit-sink"), projects: runtime.flow.deps.projects, log }),
             // ONE-PLAN 1210 M6b: what the run proved goes into the project's profile (with the run as evidence; secret names only).
-            profile: sessionProfile({ companyId, store: registry.require("storage"), now: () => now().getTime(), repositories: sessionRepositories({ companyId, projects: runtime.flow.deps.projects, registry }) }) },
+            profile: sessionProfile({ companyId, store: registry.require("storage"), now: () => now().getTime(), repositories: sessionRepositories({ companyId, projects: runtime.flow.deps.projects, registry }) }),
+            // ONE-PLAN 1210 M6a: the run's tests become the project's test baseline (the trusted writer; see core/test-env/setup-baseline.ts). Given to this callback and nothing else.
+            baseline: sessionBaseline({ companyId, store: registry.require("storage"), now: () => now().getTime(), env, projects: runtime.flow.deps.projects, repositories: sessionRepositories({ companyId, projects: runtime.flow.deps.projects, registry }) }) },
           // Lead 4 W4: a hosted wiki build's callback: the requester's live standing, the project's own code host read for the citation re-read, and THIS company's wiki store as the page sink.
           wikiBuild: wikiBuildCallbackWiring({
             store: registry.require("storage"), companyId, now: () => now().getTime(),
@@ -1870,6 +1876,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     sourcePin: sourcePinOf,
     ...buildSwitchApis(),
     intake,
+    reviewRequest: githubReviewRequestWiring({ app, log, enabled: !settingsBlocked }),
     ...(coreApp === undefined ? {} : { projectArchiveTakesEffect: () => true }),
     ...buildPolicyHookAccessor(hookSettings, hookProblem, inputs.policyHookInstall),
     async personErase(request, caller) {
