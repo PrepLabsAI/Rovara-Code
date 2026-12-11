@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { DeveloperTaskViewSchema, TaskViewSchema, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, orgProjectCatalogKey, projectRevisionKey, parseTaskRowView, mergeTrackingDecisionDigest, mergeTrackingKey, type JsonValue, type ProjectDefinition, type WorkflowSnapshot } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
-import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { operationKey, taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { writeInvolvedRow } from "../../packages/broker/src/core/task-flow/involved.js";
 import { overrideItem, overrideKey } from "../../packages/broker/src/core/task-flow/overrides.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
@@ -307,5 +307,28 @@ describe("the overrides on a task reach the page in the view (`overrides`)", () 
       expect(answer.body).not.toContain(REASON);
       expect(answer.body).not.toContain("overrides");
     }
+  });
+});
+
+describe("each step of a task names the model it ran on in the view (`steps`)", () => {
+  const pick = (job: string, modelId: string, extra: Record<string, unknown> = {}) => ({ job, model: { provider: "anthropic", modelId }, source: "rovara", rule: "SETUP", by: "setup", ruleVersion: 1, ...extra });
+  const seedOperation = async (world: Awaited<ReturnType<typeof hosted>>, n: number, modelChoice: unknown) => {
+    const record = (await world.store.get(taskKey(world.taskId)))!;
+    const workspaceId = record["workspaceId"] as string;
+    const id = `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    await world.store.put({ item: { ...operationKey(FAKE_COMPANY, workspaceId, id), entityType: "OPERATION", companyId: FAKE_COMPANY, workspaceId, id, status: "COMPLETED", createdAt: `2026-12-11T10:00:0${String(n)}.000Z`, updatedAt: "2026-12-11T10:30:00.000Z", modelChoice: modelChoice } as never });
+  };
+  it("lists one model per step, the name the pull request prints, on the task read and the view route alike; a task with no recorded choice has none", async () => {
+    const world = await hosted();
+    await world.put(wf({ stage: "IMPLEMENT", state: "RUNNING", revision: 4 }));
+    expect(((await world.read())["view"] as Record<string, unknown>)["steps"]).toBeUndefined();
+    await seedOperation(world, 1, { model: { provider: "anthropic", modelId: "claude-sonnet-4-6" }, pick: pick("build", "claude-sonnet-4-6") });
+    await seedOperation(world, 2, { model: { provider: "openai", modelId: "gpt-5.2" }, pick: pick("code_review", "gpt-5.2") });
+    const fromRead = (await world.read())["view"] as { steps: Array<{ job: string; label: string; model: string }> };
+    const fromRoute = (JSON.parse((await world.viewRoute())!.body) as { view: { steps: unknown } }).view;
+    expect(fromRead.steps.map((step) => [step.job, step.label])).toEqual([["build", "Build"], ["code_review", "Code review"]]);
+    for (const step of fromRead.steps) expect(step.model.length).toBeGreaterThan(0);
+    expect(fromRoute.steps).toEqual(fromRead.steps);
+    expect(TaskViewSchema.parse(fromRead).steps).toEqual(fromRead.steps);
   });
 });

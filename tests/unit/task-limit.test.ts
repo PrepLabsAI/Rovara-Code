@@ -40,7 +40,7 @@ describe("the one task limit: the ceiling, raised by an approved plan (owner dec
   });
 
   it("does not follow the model: a dearer or cheaper model on the same small task has the same ceiling", () => {
-    const limit = (rates: { input: number; output: number; cacheRead: number; cacheWrite: number }) => runEstimateOf(estimateTask({ path: "FULL", stages: sonnetStages("m", rates) })).runLimitUsd;
+    const limit = (rates: { input: number; output: number; cacheRead: number; cacheWrite: number }) => runEstimateOf(estimateTask({ path: "FULL", stages: sonnetStages("claude-model-m", rates) })).runLimitUsd;
     const cheap = limit({ input: 300_000, output: 1_500_000, cacheRead: 30_000, cacheWrite: 375_000 });
     expect(limit(SONNET_RATES)).toBe(cheap);
     expect(cheap).toBe(10);

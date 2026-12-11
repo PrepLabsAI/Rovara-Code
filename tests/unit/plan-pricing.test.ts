@@ -242,7 +242,7 @@ describe("the project's own history replaces the static budgets after 5 receipt-
     const cal = (await calibratedProfiles({ store }, { orgId: ORG, project: "web", path: "FULL", size: planSizeFrom({ files: 1, workItems: 1, checks: 1 }) }))!;
     const cheap = { ...SONNET_RATES, input: SONNET_RATES.input / 10, output: SONNET_RATES.output / 10, cacheRead: SONNET_RATES.cacheRead / 10, cacheWrite: SONNET_RATES.cacheWrite / 10 };
     const sonnet = estimateTask({ path: "FULL", scope: "rest", stages: sonnetStages(), profiles: cal });
-    const small = estimateTask({ path: "FULL", scope: "rest", stages: sonnetStages("small", cheap), profiles: cal });
+    const small = estimateTask({ path: "FULL", scope: "rest", stages: sonnetStages("claude-haiku-4-5", cheap), profiles: cal });
     expect(small.typicalMicros).toBeLessThan(sonnet.typicalMicros / 5);
   });
 });

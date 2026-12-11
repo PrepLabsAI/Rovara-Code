@@ -7,7 +7,7 @@
 // model-priced). Every figure is in whole cents rounded UP (never promises less), so the Start quote, the plan estimate and Cloud's words show the same amount. It reads nothing and writes nothing.
 import { MUTATION_EXTRA_UP_TO_CALLS, type QuoteField, type QuoteModel, type QuotePrice, type QuoteSource } from "@agentx/contracts";
 import {
-  CALL_STAGES, CAUTIOUS_RATES, MODEL_STAGE_OF, OPTIONAL_STAGES, QUOTE_STAGES, QUOTE_STAGE_OF, defaultProfiles, mutationExtraProfile, optionalProfile, profileCostMicros, scaleProfile,
+  CALL_STAGES, CAUTIOUS_RATES, MODEL_STAGE_OF, OPTIONAL_STAGES, QUOTE_STAGES, QUOTE_STAGE_OF, defaultProfiles, mutationExtraProfile, optionalProfile, pricedFor, profileCostMicros, scaleProfile,
   type CallStage, type OptionalStage, type PlanSize, type ProfilePath, type ProfileSet, type QuoteStageName, type StageProfile, type StageRates,
 } from "./token-profile.js";
 
@@ -71,8 +71,11 @@ export interface EstimateTaskInput {
 
 /** What the automatic mutation check adds to a task's "up to": one extra builder turn at the build stage's rates (the cautious rate when none is known), in whole cents rounded up. */
 export function mutationExtraUpToMicros(build: StageIdentity | undefined): number {
-  return upToCent(profileCostMicros(mutationExtraProfile(MUTATION_EXTRA_UP_TO_CALLS).upTo, build?.rates ?? CAUTIOUS_RATES));
+  return upToCent(profileCostMicros(pricedFor(mutationExtraProfile(MUTATION_EXTRA_UP_TO_CALLS).upTo, modelOf(build)), build?.rates ?? CAUTIOUS_RATES));
 }
+
+/** The model a stage runs on, when it is named. */
+export const modelOf = (identity: StageIdentity | undefined): QuoteModel | undefined => (identity?.model.state === "available" ? identity.model.value : undefined);
 
 const CENT_MICROS = 10_000;
 /** Whole cents, rounded up: an estimate never promises less than its tokens cost. */
@@ -95,8 +98,9 @@ function priceStage(stage: QuoteStageName | OptionalStage, optional: boolean, in
   for (const { profile, identity } of parts) {
     const rates = identity?.rates ?? CAUTIOUS_RATES;
     if (identity?.rates === undefined && (profile.typical.calls > 0 || profile.upTo.calls > 0)) priced = false;
-    typical += profileCostMicros(profile.typical, rates);
-    upTo += profileCostMicros(profile.upTo, rates);
+    const model = modelOf(identity);
+    typical += profileCostMicros(pricedFor(profile.typical, model), rates);
+    upTo += profileCostMicros(pricedFor(profile.upTo, model), rates);
   }
   const used = parts.filter(({ profile }) => profile.typical.calls > 0 || profile.upTo.calls > 0).map(({ identity }) => identity);
   return {

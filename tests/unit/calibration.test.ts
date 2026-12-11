@@ -64,7 +64,7 @@ describe("calibration from completed, receipt-backed tasks", () => {
     for (const i of [1, 2, 3, 4, 5]) await put(store, i, { completed: true, stageTokens: mkTokens(10) });
     const cal = (await calibratedProfiles({ store }, input))!;
     const sonnet = estimateTask({ path: "QUICK", stages: sonnetStages(), profiles: cal });
-    const cheap = estimateTask({ path: "QUICK", stages: sonnetStages("small", { input: SONNET_RATES.input / 10, output: SONNET_RATES.output / 10, cacheRead: SONNET_RATES.cacheRead / 10, cacheWrite: SONNET_RATES.cacheWrite / 10 }), profiles: cal });
+    const cheap = estimateTask({ path: "QUICK", stages: sonnetStages("claude-haiku-4-5", { input: SONNET_RATES.input / 10, output: SONNET_RATES.output / 10, cacheRead: SONNET_RATES.cacheRead / 10, cacheWrite: SONNET_RATES.cacheWrite / 10 }), profiles: cal });
     expect(sonnet.basis.kind).toBe("history");
     expect(cheap.typicalMicros).toBeLessThan(sonnet.typicalMicros / 5);
     expect(sonnet.typicalMicros).not.toBe(estimateTask({ path: "QUICK", stages: sonnetStages() }).typicalMicros);
