@@ -28,6 +28,8 @@ export interface RenderContext {
   pageWords?: string | undefined;
   /** Where the plan (or the requirements, or the design) the task waits on can be read: the Slack Canvas made for it, or its page. Said only while the view carries the plan card. */
   documentUrl?: string | undefined;
+  /** The overrides told in this task (a plan approved anyway, a hold released): one line each, said once to the chat. */
+  overrides?: Array<{ id: string; line: string }> | undefined;
   /** A ticket's own facts (the Linear sink's comment mode): the level, the task log, the stop the workflow is blocked on. */
   ticket?: TicketFacts | undefined;
 }
@@ -137,6 +139,15 @@ function actionsOfMessage(view: TaskView, ctx: RenderContext, counter: Counter, 
   return { buttons, said };
 }
 
+/** "The plan: <link>" (the Slack Canvas made for it, or its page) while the view carries the plan card, and only for a plain https address. */
+function documentLineOf(view: TaskView, ctx: RenderContext): string | undefined {
+  const document = view.card === undefined ? undefined : https(ctx.documentUrl);
+  return document === undefined ? undefined : `The plan: ${document}`;
+}
+
+/** The one sentence for a move that needs the page ("Approve anyway", "Release the hold"), with the task's link. */
+const pageNoteOf = (ctx: RenderContext, page: string | undefined, counter: Counter): string | undefined => (ctx.pageWords === undefined ? undefined : fit(`${ctx.pageWords}${page === undefined ? "" : ` ${page}`}`, counter, 400));
+
 /** The message for a task view, for a chat thread. */
 export function renderMessage(view: TaskView, ctx: RenderContext = {}): RenderedMessage {
   const counter: Counter = { cut: 0 };
@@ -150,14 +161,13 @@ export function renderMessage(view: TaskView, ctx: RenderContext = {}): Rendered
   if (adminsLine !== undefined) parts.push({ type: "section", text: fit(adminsLine, counter) });
   const meta = [view.status === "stopped" ? undefined : stageLine(view), proofLine(view), prLine(view)].filter((p): p is string => p !== undefined);
   if (meta.length > 0) parts.push({ type: "context", text: fit(meta.join("\n"), counter) });
-  const document = view.card === undefined ? undefined : https(ctx.documentUrl);
-  const documentLine = document === undefined ? undefined : `The plan: ${document}`;
+  const documentLine = documentLineOf(view, ctx);
   if (documentLine !== undefined) parts.push({ type: "context", text: documentLine });
   const page = https(ctx.taskUrl);
   const { buttons, said } = actionsOfMessage(view, ctx, counter, page);
   for (const words of said) parts.push({ type: "context", text: words });
   if (buttons.length > 0) parts.push({ type: "actions", actions: buttons });
-  const pageNote = ctx.pageWords === undefined ? undefined : fit(`${ctx.pageWords}${page === undefined ? "" : ` ${page}`}`, counter, 400);
+  const pageNote = pageNoteOf(ctx, page, counter);
   if (pageNote !== undefined) parts.splice(buttons.length > 0 ? parts.length - 1 : parts.length, 0, { type: "context", text: pageNote });
   const plain = [lead, detail, adminsLine, documentLine, ...said, pageNote].filter((p): p is string => p !== undefined).join("\n");
   return { text: plain, parts, status, headline: view.headline, actionId: view.action?.id, shortened: counter.cut };

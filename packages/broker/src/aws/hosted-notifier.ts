@@ -5,11 +5,13 @@
 //   seen      what each place was last told, in the State table's task partition (`core/notifier/seen-store.ts`), so a redeploy repeats nothing
 //   sinks     the company's chat adapter and its Linear agent-activity client
 // It is on for every company: there is no switch and no per-environment setting.
-import { OVERRIDE_WORDS, isLoginBypassHold, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { OVERRIDE_WORDS, approvedAnywayLine, holdReleasedLine, isLoginBypassHold, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { createNotifier, documentSeenStore, followersOf, chatSink, linearActivitySink, linearCommentSink, ticketFactsReader, type NotifyResult } from "../core/notifier/index.js";
 import type { TicketUpdatesDependencies } from "../core/ticket-updates/origin.js";
 import type { ChannelMemberRule } from "../core/channel/company.js";
+import { proofSummaryOfTask } from "../core/build-step/requirement-proof.js";
 import { readTask } from "../core/task-flow/reads.js";
+import { overridesOf } from "../core/task-flow/overrides.js";
 import { planApproveBlocked } from "../core/task-actions/effects/plan.js";
 import { assembleTaskView, type TaskStanding } from "../core/task-view/index.js";
 import { projectPageUrl, sessionPageUrl } from "../core/decisions/open-path.js";
@@ -26,7 +28,7 @@ export interface HostedNotifierInputs {
   /** The company's own store (the same one the thread notices and the ticket updates use). */
   store: DocumentStore;
   /** Reads the task record (the flow's own deps). */
-  flow: Pick<TaskFlowDeps, "store">;
+  flow: Pick<TaskFlowDeps, "store"> & Partial<TaskFlowDeps>;
   /** The company's chats, when it has any. */
   threads?: Pick<ChatThreads, "adapterFor" | "companyOf"> | undefined;
   isMember?: ChannelMemberRule | undefined;
@@ -62,7 +64,10 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
       const record = await readTask(flow, taskId);
       if (record === undefined || record.companyId !== companyId) return undefined;
       const served = await inputs.ownerStanding({ developerId: record.developerId, name: record.developerName }, taskId);
-      return served === undefined ? undefined : assembleTaskView(record, served.view, { prChecks: served.prChecks });
+      if (served === undefined) return undefined;
+      // The proof record of the task's current code, read the way the task page reads it (`proofSummaryOfTask`, only for a task with a candidate), so Slack and Linear say the one proof the page says.
+      const proof = record.workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow as TaskFlowDeps, record, record.workflow).catch(() => undefined);
+      return assembleTaskView(record, served.view, { prChecks: served.prChecks, ...(proof === undefined ? {} : { proof }) });
     },
     // The two moves a chat cannot take because they need a reason typed on the page: "Approve anyway" while the plan check's problems lock Approve, and "Release the hold" on a login-bypass hold. The thread is told where they are.
     async pageWords(taskId, view) {
@@ -71,6 +76,10 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
       if (view.wait?.code === "PLAN_APPROVAL" && planApproveBlocked(record)) return OVERRIDE_WORDS.onPage;
       const workflow = record.workflow;
       return workflow?.stage === "VERIFY" && workflow.state === "BLOCKED" && isLoginBypassHold(workflow.blockReason) ? OVERRIDE_WORDS.holdOnPage : undefined;
+    },
+    // The overrides recorded for the task ("Approved anyway by <name>: <reason>", "Hold released by <name>: <reason>"): the thread says each once, as its own message.
+    async overrides(taskId) {
+      return (await overridesOf(store, taskId)).map((row) => ({ id: `${row.kind}-${row.requestId}`, line: row.kind === "plan_check" ? approvedAnywayLine(row.name, row.reason) : holdReleasedLine(row.name, row.reason) }));
     },
     bindings: followersOf({
       ...(inputs.tickets === undefined ? {} : { tickets: ticketDeps }),

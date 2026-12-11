@@ -2,7 +2,7 @@
 // place, "Approve on the Rovara page", no dollars, the proof line as level and method, rate limits, the status move, a stop, the root's state) and one rule more: one change is ONE update, never a session activity and a ticket comment.
 // The world is the real intake over the fake tracker, and the real notifier pieces over a task view the test sets (tests/support/ticket-notifier-world.ts).
 import { describe, expect, it } from "vitest";
-import { agentXError, change, stopOf, stopWords, type PlanCardView, type TaskView } from "@agentx/contracts";
+import { ADMIN_WAIT_WORDS, agentXError, change, stopOf, stopWords, type PlanCardView, type TaskView } from "@agentx/contracts";
 import { FakeTracker } from "../../packages/broker/src/plugins/fake/tracker.js";
 import { approvalEntryOf, questionEntriesOf, answerEntriesOf } from "../../packages/broker/src/core/task-log/index.js";
 import { RESUMED_SENTENCE, seenKey } from "../../packages/broker/src/core/notifier/index.js";
@@ -96,6 +96,17 @@ describe("full (the default): one root comment edited in place, and replies when
     // The reply is once: the same plan again, and a later change with the plan still waiting, say nothing new.
     await w.tell({ version: 2, ...PLAN_WAIT });
     expect(w.comments().filter((write) => write.parentId !== undefined)).toHaveLength(1);
+  });
+
+  it("a plan that waits on a company admin says so in the plan-ready reply: the words only, no admin names, no button, no dollar figure", async () => {
+    const waiting = await ticketWorld();
+    await waiting.tell({ version: 2, ...PLAN_WAIT, adminWait: { adminsLine: "Admins: Ada Admin", canRemind: false } as never });
+    const reply = waiting.comments().filter((write) => write.parentId !== undefined).map((write) => write.value).find((text) => text.includes("Approve on the Rovara page"));
+    expect(reply).toContain(ADMIN_WAIT_WORDS);
+    expect(reply).not.toMatch(/\$|Remind|Admins:|Ada/u);
+    const ordinary = await ticketWorld();
+    await ordinary.tell({ version: 2, ...PLAN_WAIT });
+    expect(ordinary.comments().map((write) => write.value).join("\n")).not.toContain(ADMIN_WAIT_WORDS);
   });
 
   it("the pull request's reply and the root carry the proof line, level and method only, never a check or file name", async () => {

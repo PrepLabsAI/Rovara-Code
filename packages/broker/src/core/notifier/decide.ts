@@ -11,6 +11,7 @@
 import type { TaskView, TaskViewStatus, TicketUpdateMoment } from "@agentx/contracts";
 import { renderAck, renderLinearAck } from "./ack.js";
 import { ticketNotices } from "./ticket-notices.js";
+import { statusWordOf } from "./words.js";
 import { renderLinearActivity, renderMessage, renderWebLine, type LinearActivity, type RenderContext, type RenderedMessage } from "./render.js";
 
 export type TargetKind = "slack" | "linear" | "web" | "ticket";
@@ -26,6 +27,8 @@ export interface Seen {
   actionId: string | undefined;
   /** The pull requests as last told (number, state and CI for each), so a pull request that opens, merges or turns red is a change even when the workflow's revision did not move. Absent in a `Seen` written before this field. */
   prs?: string | undefined;
+  /** The overrides (a plan approved anyway, a hold released) a chat was told of, by request id, so each is said once. Absent in a `Seen` written before. */
+  overrides?: string | undefined;
   /** Of a ticket (the Linear sink's comment mode): the stop it was last told of, so the same stop is not told twice and going on again is. */
   stop?: string | undefined;
   /** When it was told (ms), for the Linear heartbeat. */
@@ -57,7 +60,7 @@ const codeOf = (view: TaskView): string | undefined => view.stop?.code ?? view.w
 
 const prsOf = (view: Pick<TaskView, "prs">): string => view.prs.map((pr) => `${String(pr.number)}:${pr.state}:${pr.checks}`).join("|");
 
-export const seenOf = (view: TaskView, at: number, stop?: string): Seen => ({ version: view.version, status: view.status, stage: view.stage, headline: view.headline, code: codeOf(view), actionId: view.action?.id, prs: prsOf(view), ...(stop === undefined ? {} : { stop }), at });
+export const seenOf = (view: TaskView, at: number, extra: { stop?: string | undefined; overrides?: string | undefined } = {}): Seen => ({ version: view.version, status: view.status, stage: view.stage, headline: view.headline, code: codeOf(view), actionId: view.action?.id, prs: prsOf(view), ...(extra.stop === undefined ? {} : { stop: extra.stop }), ...(extra.overrides === undefined ? {} : { overrides: extra.overrides }), at });
 
 /** A change a place is owed: the status word, the step, the headline, the action, the gate or stop, or a pull request. A `Seen` from before the pull request field counts as having seen what it sees now (no change from the field alone). */
 const changed = (prev: Seen, next: TaskView): boolean => prev.status !== next.status || prev.stage !== next.stage || prev.headline !== next.headline || prev.actionId !== next.action?.id || prev.code !== codeOf(next) || (prev.prs !== undefined && prev.prs !== prsOf(next));
@@ -115,6 +118,22 @@ export function decideNotices(input: DecideInput): Notice[] {
   const { prev, next, target } = input;
   // A ticket is owed whatever its facts say is not on it yet (the task log gained an answer, a decision or a question without the view moving): the sink drops what is already there by its own claims, so this says all of it every time.
   if (target === "ticket") return ticketNotices({ prev, next, ctx: input.ctx });
+  const said = target === "slack" ? overrideNotices(prev, next, input.ctx) : [];
+  return [...said, ...changeNotices(input)];
+}
+
+/** The lines of an override (a plan approved anyway, a hold released) the chat was not told yet, one loud message each. Their ids are in the `Seen` once told. */
+export const overrideIdsOf = (ctx: RenderContext): string => (ctx.overrides ?? []).map((entry) => entry.id).sort().join(",");
+function overrideNotices(prev: Seen | undefined, next: TaskView, ctx: RenderContext): Notice[] {
+  const told = new Set((prev?.overrides ?? "").split(",").filter((id) => id !== ""));
+  return (ctx.overrides ?? []).filter((entry) => !told.has(entry.id)).map((entry): Notice => ({
+    target: "slack", mode: "post", why: "loud", key: `override:${entry.id}`,
+    message: { text: entry.line, parts: [{ type: "section", text: entry.line }], status: statusWordOf(next), headline: next.headline, actionId: undefined, shortened: 0 },
+  }));
+}
+
+function changeNotices(input: DecideInput): Notice[] {
+  const { prev, next, target } = input;
   if (prev !== undefined && (prev.version > next.version || (prev.version === next.version && !changed(prev, next)))) return target === "linear" ? heartbeat(prev, next, input.now) : [];
   return target === "slack" ? slackNotices(input) : target === "linear" ? linearNotices(input) : webNotices(input);
 }

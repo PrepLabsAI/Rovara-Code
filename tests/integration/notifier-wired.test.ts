@@ -7,6 +7,7 @@ import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-docu
 import { FAKE_CHANNEL_CAPABILITIES, FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
 import { bindChannelSpace, recordTaskThread } from "../../packages/broker/src/core/channel/index.js";
 import { rememberLinearSession } from "../../packages/broker/src/core/notifier/index.js";
+import { overrideItem } from "../../packages/broker/src/core/task-flow/overrides.js";
 import { hostedNotifier } from "../../packages/broker/src/aws/hosted-notifier.js";
 import { sessionPageUrl } from "../../packages/broker/src/core/decisions/open-path.js";
 import { taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
@@ -242,5 +243,30 @@ describe("N6 and N2 through the real wiring: the mention is the current owner, a
     await w.writeTask();
     expect(await w.notifier.notify(TASK)).toMatchObject({ sent: 2, failed: 0 });
     expect(textOf(w.calls)).toContain("Paused at the spending limit.");
+  });
+});
+
+describe("A3: an override is said in the thread, once, through the notifier", () => {
+  it("'Approved anyway by <name>: <reason>' and 'Hold released by <name>: <reason>' are each one message in the thread, and a repeat or a redeploy says nothing more", async () => {
+    const w = await world();
+    await w.notifier().notify(TASK);
+    const before = w.chat.calls.length;
+    const put = async (kind: "plan_check" | "login_bypass", requestId: string, name: string, reason: string, extra: Record<string, unknown> = {}) => {
+      const item = overrideItem({ kind, taskId: TASK, requestId, personId: "dev_1", name, reason, at: new Date(clock.ms).toISOString(), ...extra }, new Date(clock.ms));
+      if (item.kind !== "put") throw new Error("a put");
+      await w.store.put({ item: item.item });
+    };
+    await put("plan_check", "req-1", "Dana Lee", "The check is wrong about the retry file.");
+    expect(await w.notifier().notify(TASK)).toMatchObject({ sent: 1, failed: 0 });
+    expect(chatText(w.chat.calls.slice(before))).toEqual(["Approved anyway by Dana Lee: The check is wrong about the retry file."]);
+    // Told again (or by a fresh notifier after a redeploy): nothing more.
+    await w.notifier().notify(TASK);
+    await w.notifier().notify(TASK);
+    expect(w.chat.calls.length).toBe(before + 1);
+    clock.ms += 1_000;
+    await put("login_bypass", "req-2", "Ada Admin", "The login skip is the test fixture's own.", { candidateDigest: "a".repeat(64), files: [] });
+    await w.notifier().notify(TASK);
+    expect(chatText(w.chat.calls.slice(before))).toEqual(["Approved anyway by Dana Lee: The check is wrong about the retry file.", "Hold released by Ada Admin: The login skip is the test fixture's own."]);
+    expect(w.chat.calls.length).toBe(before + 2);
   });
 });

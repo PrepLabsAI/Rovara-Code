@@ -98,6 +98,8 @@ const AGENT_SESSION_QUERY = "query($id: String!) { agentSession(id: $id) { id cr
 const OWN_ACT = { kind: "assignee" as const, value: "rovara" };
 /** One agent activity by id, with the session it is in and who wrote it (`AgentActivity`, `promptAuthor`, verified against Linear's schema 2026-12-04): a follow-up's text, signal and author as LINEAR says, never a delivery body's word. */
 const AGENT_PROMPT_QUERY = "query($id: String!) { viewer { id } agentActivity(id: $id) { id signal content { ... on AgentActivityPromptContent { body } } promptAuthor { id } user { id } agentSession { id appUser { id } issue { id identifier url } } } }";
+/** The name of the Linear port's method that writes one agent activity (`createLinearApiAccess(...).agentActivity`): the one place the name is spelled for a reader that must recognise a call to it (a source scan of who may post). */
+export const LINEAR_AGENT_ACTIVITY_METHOD = "agentActivity";
 const AGENT_ACTIVITY_MUTATION = "mutation($input: AgentActivityCreateInput!) { agentActivityCreate(input: $input) { success } }";
 /** One issue by id, with who made each change to its labels and assignee (R1 + L1 6.2b: the hosted doorbell reads exactly the issue a delivery names). */
 const ISSUE_ASKED_QUERY = `query($id: String!) { viewer { id } issue(id: $id) { id identifier title description url team { id } project { id name url } parent { id identifier title url }

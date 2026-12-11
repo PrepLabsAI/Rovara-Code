@@ -9,7 +9,7 @@
 //   - One place failing does not stop the others: a Linear outage never holds back the Slack thread.
 import { channelEventId, type ChannelAdapter, type ConversationRef, type OrgId, type TaskView, type Tracker } from "@agentx/contracts";
 import { createHash } from "node:crypto";
-import { decideNotices, seenOf, type Notice, type Seen, type TargetKind } from "./decide.js";
+import { decideNotices, overrideIdsOf, seenOf, type Notice, type Seen, type TargetKind } from "./decide.js";
 import type { RenderContext } from "./render.js";
 import { sendChatEvent } from "./sender.js";
 import type { TicketRef } from "../ticket-updates/origin.js";
@@ -39,6 +39,8 @@ export interface NotifierPorts {
   bindings(taskId: string): Promise<Binding[]>;
   /** For a task that waits on a move needing a reason typed on the page (past the plan check, release of a hold): the one sentence a chat adds, with the page's link. Undefined: nothing to add. */
   pageWords?(taskId: string, view: TaskView): Promise<string | undefined>;
+  /** The overrides recorded for a task (a plan approved anyway, a hold released): one line each, with a stable id. The chat says each once. */
+  overrides?(taskId: string): Promise<Array<{ id: string; line: string }>>;
   /**
    * What a message needs that only the host can read, asked once per place per run: for a chat message about a plan, where the plan can be read (the Slack Canvas made for it, or its page; `documentUrl`); for a ticket, its facts (the level, the task
    * log, the stop). Asked for a chat place only when a message is about to be sent. Throws when it could not be had now, so the notice is owed again (a Canvas attempt that cannot be repeated answers the page instead).
@@ -58,12 +60,15 @@ const eventIdOf = (taskId: string, binding: Binding, notice: Notice): string => 
   return `evt_${createHash("sha256").update(JSON.stringify(["notifier", taskId, binding.kind, binding.ref, notice.key, notice.mode, body]), "utf8").digest("base64url").slice(0, 32)}`;
 };
 
+/** What a run reads once for every place: the sentence for a move that needs the page, and the overrides recorded. */
+interface Said { pageWords?: string | undefined; overrides: Array<{ id: string; line: string }> }
+
 /** How many times one run re-reads the view after its sends and tells what moved meanwhile. Two is enough for any burst of changes; a later change is told by its own run. */
 const FOLLOW_UPS = 2;
 
 /** The notices a place is owed, with what the host must read first: a ticket's facts always, a chat place's document only for a message about a plan that is about to be sent. Undefined when the host could not be read now (the notice is then owed again). */
-async function decideWithHost(ports: NotifierPorts, view: TaskView, binding: Binding, prev: Seen | undefined, pageWords: string | undefined): Promise<{ notices: Notice[]; ctx: RenderContext } | undefined> {
-  let ctx: RenderContext = { ...binding.ctx, ...(pageWords === undefined || binding.kind !== "slack" ? {} : { pageWords }) };
+async function decideWithHost(ports: NotifierPorts, view: TaskView, binding: Binding, prev: Seen | undefined, said: Said): Promise<{ notices: Notice[]; ctx: RenderContext } | undefined> {
+  let ctx: RenderContext = { ...binding.ctx, ...(binding.kind !== "slack" ? {} : { ...(said.pageWords === undefined ? {} : { pageWords: said.pageWords }), overrides: said.overrides }) };
   const askHost = async (): Promise<boolean> => {
     if (ports.enrich === undefined) return true;
     try {
@@ -85,8 +90,8 @@ async function decideWithHost(ports: NotifierPorts, view: TaskView, binding: Bin
 }
 
 /** Sends the notices a place is owed for `view`, then writes what it was told. Fails (counted) at the first send that fails, with the `Seen` left as it was. */
-async function sendOwed(ports: NotifierPorts, view: TaskView, binding: Binding, sink: Sink, prev: Seen | undefined, pageWords: string | undefined): Promise<{ sent: number; failed: boolean }> {
-  const decided = await decideWithHost(ports, view, binding, prev, pageWords);
+async function sendOwed(ports: NotifierPorts, view: TaskView, binding: Binding, sink: Sink, prev: Seen | undefined, said: Said): Promise<{ sent: number; failed: boolean; seen?: Seen }> {
+  const decided = await decideWithHost(ports, view, binding, prev, said);
   if (decided === undefined) return { sent: 0, failed: true };
   const { notices, ctx } = decided;
   let sent = 0;
@@ -102,9 +107,9 @@ async function sendOwed(ports: NotifierPorts, view: TaskView, binding: Binding, 
       return { sent, failed: true };
     }
   }
-  const stop = binding.kind === "ticket" ? ticketStopIdOf(ctx.ticket?.workflow) : undefined;
-  if (notices.length > 0) await ports.seen.write(view.id, binding, seenOf(view, ports.now(), stop));
-  return { sent, failed: false };
+  const seen = seenOf(view, ports.now(), { stop: binding.kind === "ticket" ? ticketStopIdOf(ctx.ticket?.workflow) : undefined, overrides: binding.kind === "slack" ? overrideIdsOf(ctx) : undefined });
+  if (notices.length > 0) await ports.seen.write(view.id, binding, seen);
+  return { sent, failed: false, seen };
 }
 
 /**
@@ -112,22 +117,22 @@ async function sendOwed(ports: NotifierPorts, view: TaskView, binding: Binding, 
  * of the older `Seen` is refused). So after its sends a run reads the view again; when the task moved meanwhile it tells the place what changed since the view IT sent (not since the stored `Seen`, which the newer run may have written),
  * which puts the newest words back last. A notice repeated this way has the same stable id as the newer run's, so a sink that drops repeats drops it.
  */
-async function notifyBinding(ports: NotifierPorts, view: TaskView, binding: Binding, pageWords: string | undefined): Promise<Pick<NotifyResult, "sent" | "failed">> {
+async function notifyBinding(ports: NotifierPorts, view: TaskView, binding: Binding, said: Said): Promise<Pick<NotifyResult, "sent" | "failed">> {
   const sink = ports.sinks[binding.kind];
   if (sink === undefined) return { sent: 0, failed: 0 };
-  const first = await sendOwed(ports, view, binding, sink, await ports.seen.read(view.id, binding), pageWords);
+  const first = await sendOwed(ports, view, binding, sink, await ports.seen.read(view.id, binding), said);
   let sent = first.sent;
   if (first.failed) return { sent, failed: 1 };
-  let told = view;
+  let lastSeen = first.seen ?? seenOf(view, ports.now());
   // A ticket does not need it: its root is edited under a lease and compared by its words, so a late older edit cannot leave stale text.
   for (let round = 0; round < FOLLOW_UPS && sent > 0 && binding.kind !== "ticket"; round += 1) {
     const latest = await ports.viewOf(view.id);
     if (latest === undefined) break;
-    const next = await sendOwed(ports, latest, binding, sink, seenOf(told, ports.now()), pageWords);
+    const next = await sendOwed(ports, latest, binding, sink, lastSeen, said);
     sent += next.sent;
     if (next.failed) return { sent, failed: 1 };
     if (next.sent === 0) break;
-    told = latest;
+    lastSeen = next.seen ?? seenOf(latest, ports.now());
   }
   return { sent, failed: 0 };
 }
@@ -138,11 +143,11 @@ export function createNotifier(ports: NotifierPorts): { notify(taskId: string): 
       const total: NotifyResult = { sent: 0, failed: 0, skipped: 0 };
       let view: TaskView | undefined;
       let bindings: Binding[];
-      let pageWords: string | undefined;
+      let said: Said = { overrides: [] };
       try {
         view = await ports.viewOf(taskId);
         bindings = view === undefined ? [] : await ports.bindings(taskId);
-        pageWords = view === undefined || bindings.length === 0 ? undefined : await ports.pageWords?.(taskId, view);
+        said = view === undefined || bindings.length === 0 ? said : { pageWords: await ports.pageWords?.(taskId, view), overrides: (await ports.overrides?.(taskId)) ?? [] };
       } catch (error) {
         ports.log("notifier.read_failed", { task: taskId, error: error instanceof Error ? error.name : "unknown" });
         return { ...total, failed: 1 };
@@ -150,7 +155,7 @@ export function createNotifier(ports: NotifierPorts): { notify(taskId: string): 
       if (view === undefined) return { ...total, skipped: 1 };
       for (const binding of bindings) {
         try {
-          const done = await notifyBinding(ports, view, binding, pageWords);
+          const done = await notifyBinding(ports, view, binding, said);
           total.sent += done.sent;
           total.failed += done.failed;
         } catch (error) {
