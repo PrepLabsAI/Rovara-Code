@@ -589,6 +589,10 @@ function verifyBlocked(context: WorkflowMessageContext, exits: ReturnType<typeof
       : `${regressed.length === 1 ? "This test passed before this change and fails" : "These tests passed before this change and fail"} now: ${regressed.map((test) => cleanLine(test, REGRESSED_TEST_MAX)).join(", ")}. Send it back to coding, or close the task.`;
     return { text: `${what} Nothing was sent to GitHub.`, buttons: [...exits.sendBack(), exits.close] };
   }
+  // N4: the change adds a way to skip sign-in outside tests. The stop says so in its own fixed words and offers the send back that removes it; nothing is opened.
+  if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.loginBypassAdded || workflow.blockReason === WORKFLOW_BLOCK_REASONS.loginBypassStopped) {
+    return { text: `${plainBlockReason(workflow.blockReason)} Nothing was sent to GitHub.`, buttons: [...exits.sendBack(), exits.close] };
+  }
   // Rewritten history can't be checked again: a new task is the way on.
   if (rovaraWords(workflow.blockReason) === WORKFLOW_HISTORY_REWRITTEN_MESSAGE) {
     return { text: `The code is written, but I couldn't run the checks. ${plainBlockReason(workflow.blockReason)}`, buttons: [exits.close] };

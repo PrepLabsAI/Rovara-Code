@@ -1,7 +1,7 @@
 // rovara loop (#356): publishing, which the loop does itself, never the agent: push the item's branch, then open
 // its pull request (or, when it has one, say the update is pushed). It runs only after the plan was approved and
 // the checks passed. A push that would overwrite anything is refused by git, and so is ours.
-import { ROVARA_NEVER_COMMIT, neverCommitRefusal } from "@agentx/contracts";
+import { LOGIN_BYPASS_UNREADABLE_WORDS, LOGIN_BYPASS_WORDS, ROVARA_NEVER_COMMIT, isTestPath, loginBypassesBetween, neverCommitRefusal } from "@agentx/contracts";
 import { run, type Exec } from "./exec.js";
 
 export interface PublishInput {
@@ -101,9 +101,27 @@ export async function assertNoRovaraWorkingFilesPushed(exec: Exec, worktree: str
   if (first !== undefined) throw new Error(neverCommitRefusal(first));
 }
 
+/**
+ * N4 / R3-6: the loop never pushes a change that adds a way to skip sign-in outside the tests (contracts `findLoginBypasses`: an environment flag that skips authentication, a dev or test sign-in route, an import of a
+ * session-signing function, a file named like Rovara's own test sign-in helpers). Looks at what the branch ADDS since it left the pull request's base (`origin/<base>...HEAD`, the merge base), so a bypass the repository already has is
+ * not refused. A change that cannot be read stops the push, as a found bypass does.
+ */
+export async function assertNoLoginBypassPushed(exec: Exec, worktree: string, defaultBranch: string): Promise<void> {
+  const git = (args: string[]): Promise<string> => run(exec, "git", ["-C", worktree, "--no-literal-pathspecs", ...args]);
+  let found;
+  try {
+    const base = (await git(["merge-base", `origin/${defaultBranch}`, "HEAD"])).trim();
+    found = await loginBypassesBetween(git, base, "HEAD", isTestPath);
+  } catch {
+    throw new Error(LOGIN_BYPASS_UNREADABLE_WORDS);
+  }
+  if (found[0] !== undefined) throw new Error(`${LOGIN_BYPASS_WORDS} (${found[0].path.replace(/[\p{Cc}\p{Cf}]+/gu, " ").slice(0, 200)})`);
+}
+
 export async function publish(exec: Exec, input: PublishInput): Promise<Published> {
   await input.beforePush();
   await assertNoRovaraWorkingFilesPushed(exec, input.worktree, input.defaultBranch);
+  await assertNoLoginBypassPushed(exec, input.worktree, input.defaultBranch);
   await run(exec, "git", ["-C", input.worktree, "push", "--quiet", "--set-upstream", "origin", input.branch]);
   // A pull request opened before a restart lost it from the state is found, never opened twice.
   let existing = input.pullRequest;
