@@ -14,6 +14,7 @@ import type { Page } from "playwright-core";
 import type { AuthFacts } from "@agentx/contracts";
 import type { SignedInSignUp } from "./signed-in-chromium.js";
 import { externalEnvNames } from "./signed-in-egress.js";
+import type { SignedInIssuedValue } from "./signed-in-secrets.js";
 
 /** Where the app's dev mailer puts a mail. `stdout` reads the app's own output so far. `dir` is a `letter_opener` or `:file` delivery directory. `mailpit` is a mail catcher service of the run's network. */
 export type MailSource =
@@ -50,6 +51,8 @@ export type SignUpOptions = Readonly<{
   mailTimeoutMs?: number;
   mailPollMs?: number;
   stepTimeoutMs?: number;
+  /** Told the confirmation link (and the one-time values in it) BEFORE the browser opens it: it is a credential, so nothing the run writes may carry it. */
+  register?: (values: readonly SignedInIssuedValue[]) => void;
 }>;
 
 export const DEFAULT_SIGN_UP_PATHS: readonly string[] = Object.freeze(["/signup", "/sign-up", "/register", "/users/sign_up", "/accounts/signup/", "/auth/register"]);
@@ -201,10 +204,21 @@ async function signUpThroughPage({ page, origin, account }: SignUpPage, options:
   return false;
 }
 
+/** The values of a confirmation link to keep out of every output: the whole link, as it may be written (decoded or not), and each query value and last path segment of it that is long enough to be a token. */
+function linkSecrets(link: string): SignedInIssuedValue[] {
+  const url = new URL(link);
+  const values = new Set<string>([link, url.href, decodeURIComponent(url.href)]);
+  for (const value of url.searchParams.values()) values.add(value);
+  const last = url.pathname.split("/").filter((part) => part !== "").at(-1);
+  if (last !== undefined) values.add(last);
+  return [...values].filter((value) => value.length >= 8).map((value): SignedInIssuedValue => ({ kind: "cookie", name: "confirmation-link", value, httpOnly: true, minted: true }));
+}
+
 /** Reads the confirmation mail and opens its link on the app's own origin. False when no mail comes or the link does not lead into the app. */
 async function confirmByMail({ page, origin, account }: SignUpPage, mail: MailSource, options: SignUpOptions, step: number): Promise<boolean> {
   const link = await waitForLink(mail, account.email, origin, options.mailTimeoutMs ?? 10_000, options.mailPollMs ?? 250);
   if (link === undefined) return false;
+  options.register?.(linkSecrets(link));
   const opened = await page.goto(link, { waitUntil: "load", timeout: step });
   return opened !== null && opened.status() < 400 && new URL(page.url()).origin === origin;
 }

@@ -8,8 +8,8 @@
 //   - a login whose files name a URL that is not the local app, a loopback host, `app` or one of the run's own services, or whose env URL in the run points outside the run's network;
 //   - an app whose sign-in is hosted by a provider, and an app the profile says has no repo login of that kind.
 // Every value a session holds goes to the issued list, so that R3-2's register is told before the session is used. The text of the command is kept in the record: it is the repo's own script name, and holds no value of the run.
-import { readFile } from "node:fs/promises";
-import { posix } from "node:path";
+import { readFile, realpath, stat } from "node:fs/promises";
+import { isAbsolute, posix, relative, resolve, sep } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
 import { z } from "zod";
 import type { AuthFacts } from "@agentx/contracts";
@@ -289,6 +289,28 @@ export async function signInThroughForm(page: Page, origin: string, form: { path
   return true;
 }
 
+/** The largest storage-state file read (a saved browser state is a few kilobytes of cookies). */
+const STATE_FILE_MAX_BYTES = 1024 * 1024;
+
+/**
+ * Reads a file the repo names (a saved browser state) from the CHECKOUT, never from the folder the process happens to run in: the path is resolved against the checkout and refused (`undefined`) when it leaves it, by its name
+ * or by a symbolic link, or is not a plain file of a sane size. A path the repo chooses must not make the host read one of its own files.
+ */
+export async function readCheckoutFile(checkoutDir: string, path: string): Promise<string | undefined> {
+  try {
+    const root = await realpath(resolve(checkoutDir));
+    const inside = (target: string): boolean => { const from = relative(root, target); return from !== "" && from !== ".." && !from.startsWith(`..${sep}`) && !isAbsolute(from); };
+    const wanted = resolve(root, path);
+    if (!inside(wanted)) return undefined;
+    // The real path, after every link: a link inside the checkout that points outside is outside.
+    const real = await realpath(wanted);
+    if (!inside(real)) return undefined;
+    const info = await stat(real);
+    if (!info.isFile() || info.size > STATE_FILE_MAX_BYTES) return undefined;
+    return await readFile(real, "utf8");
+  } catch { return undefined; }
+}
+
 export type RepoLoginRunner = (input: { side: "base" | "candidate"; command: string; env: Readonly<Record<string, string>> }) => Promise<{ exitCode: number }>;
 export type RepoLoginRecordEntry = Readonly<{ side: "base" | "candidate"; kind: RepoLoginPlan["kind"]; command: string; exitCode: number }>;
 export type RepoLoginRecord = Readonly<{ entries(): readonly RepoLoginRecordEntry[] }>;
@@ -298,17 +320,20 @@ export type RepoLoginRecord = Readonly<{ entries(): readonly RepoLoginRecordEntr
  * is `refused` for every role (read as "couldn't check"); a command that did not end well, a role without a login, or a sign-in that did not work is `failed`.
  */
 export function createRepoLogin(input: {
+  /** The candidate's checkout in the sandbox: the saved browser state the repo names is read from here, and from nowhere else. */
+  checkoutDir: string;
   planResult: RepoLoginPlanResult;
   runEnv: Readonly<Record<string, string>>;
   run: RepoLoginRunner;
   form: { path: string; emailLabel: string; passwordLabel: string; submitName: string };
-  readState?: (path: string) => Promise<string>;
+  /** Test seam: reads the file the checkout-relative `path` names. Default: `readCheckoutFile` (the checkout, no link or `..` out of it). */
+  readState?: (path: string) => Promise<string | undefined>;
   /** Told every value the login holds BEFORE it is typed or loaded (the check's `secrets.registerIssued`). The same values are also returned in `issued`, on a throw as well. */
   register?: (values: readonly SignedInIssuedValue[]) => void;
 }): Readonly<{ repoLogin: SignedInRepoLogin; record: RepoLoginRecord }> {
   const entries: RepoLoginRecordEntry[] = [];
   const ran = new Map<string, Promise<number>>();
-  const readState = input.readState ?? ((path: string) => readFile(path, "utf8"));
+  const readState = input.readState ?? ((path: string) => readCheckoutFile(input.checkoutDir, path));
   const repoLogin: SignedInRepoLogin = async ({ side, context, page, origin, role }) => {
     if (!input.planResult.ok) return { status: "refused" };
     const plan = input.planResult.plan;
@@ -332,7 +357,9 @@ export function createRepoLogin(input: {
       }
       const file = plan.storageStates.filter((path) => path.toLowerCase().includes(role.roleRef.toLowerCase()));
       if (file.length !== 1) return { status: "failed" };
+      // A path the repo names that leaves the checkout reads nothing: the login did not work.
       const text = await readState(file[0]!);
+      if (text === undefined) return { status: "failed", issued };
       hold(storageStateIssued(text, origin));
       return { status: await loadStorageState(context, page, origin, text) ? "ok" : "failed", issued };
     } catch { return { status: "failed", issued }; }

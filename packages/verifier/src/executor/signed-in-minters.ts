@@ -76,7 +76,10 @@ export function sessionPathOf(auth: Pick<AuthFacts, "library" | "stack" | "sessi
 
 export type SandboxRunInput = Readonly<{ command: string; args: readonly string[]; cwd: string; env: Readonly<Record<string, string>>; timeoutMs: number }>;
 export type SandboxRunResult = Readonly<{ code: number | null; timedOut: boolean; stdout: string; stderr: string }>;
-/** The sandbox, as the minter sees it: a few files and one process. The real one is `createNodeSandboxRunner`; a test can use its own. */
+/**
+ * The sandbox, as the minter sees it: a few files and one process, ALWAYS supplied by the caller (the sandbox's own runner, never a default). The helper imports the customer's settings and packages, so a runner that is just
+ * `execFile` on the machine that calls it would run customer code outside the sandbox: no function of this file makes one for the caller.
+ */
 export type SandboxRunner = Readonly<{
   /** Makes the folder (and its parents) and returns the first one it made (undefined when it was all there), so that only a folder the minter made is removed. */
   ensureDir(path: string): Promise<string | undefined>;
@@ -92,6 +95,10 @@ export type SandboxRunner = Readonly<{
 }>;
 
 const OUTPUT_MAX = 64 * 1024;
+/**
+ * A runner on the machine that runs THIS code: files and `execFile` here. For code that already runs INSIDE the sandbox (and for tests); nothing in the host path calls it, and nothing defaults to it. Handing it to the minter
+ * from the e2e host would run the customer's helper on the host, outside the sandbox.
+ */
 export function createNodeSandboxRunner(): SandboxRunner {
   return Object.freeze({
     ensureDir: (path: string) => mkdir(path, { recursive: true }),
@@ -137,7 +144,8 @@ export type SignedInMinterOptions = Readonly<{
   baseEnv?: Readonly<Record<string, string>>;
   /** Where the helper is written. Default: `test` under `cwd`. */
   testDir?: string;
-  runner?: SandboxRunner;
+  /** The sandbox's runner. Required, with no default: without one there is no minter (the run is "couldn't check"). */
+  runner: SandboxRunner;
   /** The interpreters. Default `python3` and this process's own Node. */
   commands?: Readonly<{ python?: string; node?: string }>;
   timeoutMs?: number;
@@ -247,8 +255,8 @@ async function refuseExternalServices(options: SignedInMinterOptions, runner: Sa
 }
 
 /** Removes every helper left in the test folder by a run that was stopped between writing and deleting. Returns how many it removed. Fails (`cleanup_failed`) if one cannot be removed. */
-export async function sweepStaleSignedInHelpers(input: { cwd: string; testDir?: string; runner?: SandboxRunner }): Promise<number> {
-  const runner = input.runner ?? createNodeSandboxRunner();
+export async function sweepStaleSignedInHelpers(input: { cwd: string; testDir?: string; runner: SandboxRunner }): Promise<number> {
+  const runner = input.runner;
   const dir = input.testDir ?? join(input.cwd, SIGNED_IN_HELPER_DIR);
   const stale = (await runner.listDir(dir)).filter((name) => SIGNED_IN_HELPER_NAME.test(name));
   let failed = false;
@@ -287,7 +295,8 @@ async function removeMadeFolders(runner: SandboxRunner, dir: string, madeRoot: s
 /** The `minter` for session path `c` (R3-2's hook, `createChromiumSignedInDriver({ minter })`). */
 export function createSignedInMinter(options: SignedInMinterOptions): SignedInStackMinter {
   if (!SIGNED_IN_STACKS.includes(options.stack)) throw new Error("no sign-in helper for this stack");
-  const runner = options.runner ?? createNodeSandboxRunner();
+  const runner = options.runner;
+  if (runner === undefined) throw new Error("the sign-in helper needs the sandbox runner");
   const dir = options.testDir ?? join(options.cwd, SIGNED_IN_HELPER_DIR);
   const helper = signedInHelperSource(options.stack);
   const command = helper.runtime === "python" ? options.commands?.python ?? "python3" : options.commands?.node ?? process.execPath;

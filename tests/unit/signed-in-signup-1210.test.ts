@@ -120,7 +120,7 @@ describe("what the auth scan allows", () => {
 const roles = [{ profileId: "admin", roleRef: "admin", tenantRef: "tenant-a" }, { profileId: "member", roleRef: "member", tenantRef: "tenant-a" }];
 const recipe: SignedInRecipe = SignedInRecipeSchema.parse({
   schemaVersion: "signed-in-recipe/v1", origin: "project-profile", seedProfileId: E2E_ACCOUNTS_FILE_SEED_PROFILE, sessionPath: "b",
-  form: { path: "/login", emailLabel: "Email", passwordLabel: "Password", submitName: "Sign in" }, roles, network: "internal", egress: "none",
+  form: { path: "/login", emailLabel: "Email", passwordLabel: "Password", submitName: "Sign in" }, signedInMarker: { path: "/orders", by: { role: "heading", name: "Orders" } }, roles, network: "internal", egress: "none",
 });
 const exportButton = { role: "button", name: "Export CSV" } as const;
 const assertions: SignedInPageAssertion[] = [
@@ -221,6 +221,19 @@ describe.skipIf(skipWithoutChromium)("path b in a real Chromium: sign up through
     const bytes = Buffer.from(JSON.stringify({ result, record: record.entries() }));
     expect(secrets.scan(bytes)).toBe(false);
     for (const account of material.accounts) { expect(bytes.includes(account.email)).toBe(false); expect(bytes.includes(account.password)).toBe(false); }
+  }, 120_000);
+
+  it("tells the register the confirmation link, and the token in it, before the browser opens it (FF rung 3)", async () => {
+    const registered: string[] = [];
+    const { result } = await runOnce({ mailer: "console", options: { register: (values) => { registered.push(...values.map((value) => value.value)); } } });
+    expect(result.proof).toMatchObject({ status: "proven", reason: "proven" });
+    const links = registered.filter((value) => /^http:\/\/127\.0\.0\.1:\d+\//u.test(value));
+    expect(links.length).toBeGreaterThan(0);
+    expect(links.every((link) => /confirm|verif|activat|token|validate/iu.test(link))).toBe(true);
+    // The query's token is registered on its own, so a part printed alone is still caught.
+    const token = new URL(links[0]!).searchParams.values().next().value as string | undefined;
+    if (token !== undefined && token.length >= 8) expect(registered).toContain(token);
+    expect(registered.every((value) => value.length >= 8)).toBe(true);
   }, 120_000);
 
   it("proves it with the confirmation mail read from a mailpit fake on the run's network", async () => {

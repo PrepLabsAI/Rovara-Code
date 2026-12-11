@@ -5,12 +5,16 @@
 //   a  the seeded account of the role signs in through the app's own form, found by the labels the recipe names (never a test id).
 //   b  the app's own sign-up (R3-4 supplies `signUp`); without it the path reads as "unavailable", which the check reports as "couldn't check".
 //   c  a cookie Rovara minted with the run's signing secret (R3-3 supplies `minter`, one per stack); without it the path is "unavailable".
+// A sign-in counts only when the app shows a SIGNED-IN marker afterwards (signed-in-marker.ts: the recipe's own marker, or a sign-out control at "/"): leaving the form's path is not a sign-in. Assertions are read by rung 2's own guards
+// (`checkAfterLoad`): the settle, the blank or crashed page as "could not check", the time cap; a role's assertions on one route are read together on one page.
 // Every cookie and storage value the sign-in leaves is returned as an issued value, for the register to be told before the session is used. A failure of any step is "failed" with no message: the page's text and what was typed
 // never become an error.
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import type { E2EExecutorAccount, SessionPath, SignedInAssertionResult, SignedInPageAssertion, SignedInRecipe, SignedInRole } from "@agentx/contracts";
 import type { BridgeContext, PreparedStandIn } from "../hosted-auth/standin-contract.js";
+import { checkAfterLoad, type AssertionCheck } from "./browser-evidence-assertions.js";
 import { createEgressGuard, type EgressGuard } from "./signed-in-egress.js";
+import { signedInMarkerShown } from "./signed-in-marker.js";
 import type { SignedInDriver, SignedInSideName, SignedInSignInResult } from "./signed-in-check.js";
 import type { SignedInIssuedValue } from "./signed-in-secrets.js";
 
@@ -47,12 +51,14 @@ export type SignedInChromiumInput = Readonly<{
   guard?: EgressGuard;
 }>;
 
-type Session = Readonly<{ context: BrowserContext; recipe: SignedInRecipe }>;
+/** `read` holds the verdicts of a page already read for this session, by assertion id: the assertions of one role on one route are read together, once. */
+type Session = Readonly<{ context: BrowserContext; recipe: SignedInRecipe; read: Map<string, SignedInAssertionResult> }>;
 const STEP_MS = 5_000;
-const SETTLE_MS = 600;
-const VISIBLE_MS = 3_000;
+/** The time one assertion's page has for its settle and its reading, as rung 2's `checkAfterLoad` takes it (it settles for a third of it, at most 3 s, and refuses to conclude from less than 1.5 s). */
+const EVALUATE_BUDGET_MS = 12_000;
+/** A hidden assertion also lets the page go quiet (bounded) before it is read: a "does not see it" is a witness only of a page that has finished painting. */
+const QUIET_MS = 2_000;
 const LOGIN_PATH = /(?:^|\/)(?:log-?in|sign-?in|signin|sign-?up|auth)(?:\/|$)/iu;
-const fold = (text: string) => text.replace(/\s+/gu, " ").trim();
 const originOf = (url: string): string | undefined => { try { return new URL(url).origin; } catch { return undefined; } };
 
 type PageResponse = Awaited<ReturnType<Page["goto"]>>;
@@ -67,17 +73,16 @@ function pageVerdict(page: Page, response: PageResponse, assertion: SignedInPage
   return status >= 400 ? "not_run" : undefined;
 }
 
-/** The expectation itself, on a page that loaded: `visible`, `hidden`, or `text` equal to the plan's text (spaces folded). */
-async function expectationOf(page: Page, assertion: SignedInPageAssertion): Promise<SignedInAssertionResult> {
-  const target = ("name" in assertion.by ? page.getByRole(assertion.by.role as Parameters<Page["getByRole"]>[0], { name: assertion.by.name }) : page.getByText(assertion.by.text)).first();
-  if (assertion.kind === "hidden") {
-    await page.waitForTimeout(SETTLE_MS);
-    return (await target.isVisible()) ? "fail" : "pass";
-  }
-  const shown = await target.waitFor({ state: "visible", timeout: VISIBLE_MS }).then(() => true, () => false);
-  if (!shown) return "fail";
-  if (assertion.kind === "visible") return "pass";
-  return fold(await target.innerText({ timeout: STEP_MS })) === fold(assertion.equals ?? "") ? "pass" : "fail";
+/**
+ * The expectations themselves, on a page that loaded, by rung 2's own evaluation (`checkAfterLoad`, browser-evidence-assertions.ts): the positive assertions are retried together until the shared settle has passed; a settle shorter than
+ * the minimum concludes nothing; a page that crashed or shows nothing at all is "could not check" (a failed positive and a passed "hidden" are both false absences there); the whole evaluation is capped in time; and a "hidden" is read
+ * AFTER the positives of the same page have had their time, never after a fixed pause. A "hidden" alone on its page also lets the page go quiet (bounded) first. An assertion nobody evaluated is `not_run`.
+ */
+async function expectationsOf(page: Page, assertions: readonly SignedInPageAssertion[], status: number, crashed: () => boolean): Promise<Map<string, SignedInAssertionResult>> {
+  if (assertions.every((assertion) => assertion.kind === "hidden")) await page.waitForLoadState("networkidle", { timeout: QUIET_MS }).catch(() => undefined);
+  const check: AssertionCheck = { assertions, verdicts: new Map() };
+  await checkAfterLoad(check, page, status, true, EVALUATE_BUDGET_MS, crashed);
+  return new Map(assertions.map((assertion) => [assertion.id, check.verdicts.get(assertion.id) ?? ("not_run" as const)]));
 }
 
 export function createChromiumSignedInDriver(input: SignedInChromiumInput): SignedInDriver<Session> {
@@ -108,7 +113,7 @@ export function createChromiumSignedInDriver(input: SignedInChromiumInput): Sign
     const cookie = await input.minter!({ recipe, role, account, signingSecret: input.signingSecret });
     const minted: SignedInIssuedValue = { kind: "cookie", name: cookie.name, value: cookie.value, httpOnly: true, minted: true };
     await context.addCookies([{ name: cookie.name, value: cookie.value, url: origin, httpOnly: true, sameSite: "Lax" }]);
-    return { status: "ok", session: { context, recipe }, issued: [minted] };
+    return { status: "ok", session: { context, recipe, read: new Map() }, issued: [minted] };
   }
 
   /** Paths `a` (the repo's own login, else the form) and `b` (sign-up, then the form), on one page that is closed once the context holds the session. */
@@ -130,7 +135,7 @@ export function createChromiumSignedInDriver(input: SignedInChromiumInput): Sign
     }
     const issued = [...extra, ...await issuedBy(context)];
     await page.close().catch(() => undefined);
-    return { status: "ok", session: { context, recipe }, issued };
+    return { status: "ok", session: { context, recipe, read: new Map() }, issued };
   }
 
   /** Path `c` for a hosted provider: the session the stand-in made for the role, set in the context before any page is opened. Null from the stand-in is "unavailable": it cannot mint for this role. */
@@ -145,7 +150,7 @@ export function createChromiumSignedInDriver(input: SignedInChromiumInput): Sign
     if (minted.localStorage.length > 0) {
       await context.addInitScript(`(() => { if (location.origin === ${JSON.stringify(origin)}) { for (const entry of ${JSON.stringify(minted.localStorage)}) localStorage.setItem(entry.name, entry.value); } })();`);
     }
-    return { status: "ok", session: { context, recipe }, issued };
+    return { status: "ok", session: { context, recipe, read: new Map() }, issued };
   }
 
   /** Fills the app's own form by label and role, presses its button, and waits to be taken off the form. */
@@ -160,6 +165,19 @@ export function createChromiumSignedInDriver(input: SignedInChromiumInput): Sign
     // A bad password leaves the person on the form: the sign-in worked only if the page moved off it.
     await page.waitForURL((url) => url.origin === origin && url.pathname !== form.path, { timeout: STEP_MS });
     return true;
+  }
+
+  /**
+   * A sign-in is a sign-in only when the app shows the new session's person a signed-in marker (`signed-in-marker.ts`), on every path: a form that moved the person off the sign-in path, a minted cookie the app may have refused and a
+   * stand-in session may all leave a person who is in fact signed out, and a signed-out "member" passes every "does not see it" assertion. Not shown: the sign-in did not work ("couldn't check"); the values it issued stay told.
+   */
+  async function confirmed(done: SignedInSignInResult<Session>, recipe: SignedInRecipe): Promise<SignedInSignInResult<Session>> {
+    if (done.status !== "ok") return done;
+    const page = await done.session.context.newPage();
+    const shown = await signedInMarkerShown(page, origin, recipe.signedInMarker).finally(() => page.close().catch(() => undefined));
+    if (shown) return done;
+    await done.session.context.close().catch(() => undefined);
+    return { status: "failed", issued: done.issued };
   }
 
   return Object.freeze({
@@ -187,8 +205,8 @@ export function createChromiumSignedInDriver(input: SignedInChromiumInput): Sign
       let context: BrowserContext | undefined;
       try {
         context = await newContext();
-        if (path === "c") return input.hosted !== undefined ? await hostedSession(context, recipe, role) : await mintedSession(context, recipe, role, account);
-        return await pageSession(context, { side, path, recipe, role, account });
+        if (path === "c") return await confirmed(input.hosted !== undefined ? await hostedSession(context, recipe, role) : await mintedSession(context, recipe, role, account), recipe);
+        return await confirmed(await pageSession(context, { side, path, recipe, role, account }), recipe);
       } catch {
         // No message: what the page showed and what was typed never become an error.
         const issued = context === undefined ? [] : await issuedBy(context).catch(() => []);
@@ -197,13 +215,23 @@ export function createChromiumSignedInDriver(input: SignedInChromiumInput): Sign
       }
     },
 
-    async evaluate(session: Session, assertion: SignedInPageAssertion): Promise<SignedInAssertionResult> {
+    async evaluate(session: Session, assertion: SignedInPageAssertion, group: readonly SignedInPageAssertion[] = []): Promise<SignedInAssertionResult> {
+      const known = session.read.get(assertion.id);
+      if (known !== undefined) return known;
+      // The role's assertions of this route are read on ONE page, so that its "hidden" is read after its positive has had the page's time to paint.
+      const mine = [assertion, ...group.filter((other) => other.id !== assertion.id && other.route === assertion.route)];
       let page: Page | undefined;
       try {
         page = await session.context.newPage();
+        let crashed = false;
+        page.on("crash", () => { crashed = true; });
         const response = await page.goto(new URL(assertion.route, origin).href, { waitUntil: "load", timeout: STEP_MS });
-        const shown = pageVerdict(page, response, assertion, origin);
-        return shown ?? (await expectationOf(page, assertion));
+        const verdicts = new Map<string, SignedInAssertionResult>();
+        const toLook: SignedInPageAssertion[] = [];
+        for (const item of mine) { const answered = pageVerdict(page, response, item, origin); if (answered === undefined) toLook.push(item); else verdicts.set(item.id, answered); }
+        if (toLook.length > 0) for (const [id, verdict] of await expectationsOf(page, toLook, response!.status(), () => crashed)) verdicts.set(id, verdict);
+        for (const [id, verdict] of verdicts) session.read.set(id, verdict);
+        return verdicts.get(assertion.id) ?? "not_run";
       } catch { return "not_run"; } finally { await page?.close().catch(() => undefined); }
     },
 

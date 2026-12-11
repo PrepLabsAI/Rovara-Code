@@ -34,6 +34,7 @@ export type SignedInHookInput = Readonly<{
   /** The app's checkout in the sandbox, for path c's helper. */
   cwd: string;
   baseEnv?: Readonly<Record<string, string>>;
+  /** The SANDBOX's runner, for path c's helper (never the host's own `execFile`). Without it path c has no minter and no sweep: the run is "couldn't check". */
   runner?: SandboxRunner;
   /** The sandbox's own database, Redis, Django settings and service names, for path c's helper (from the sandbox recipe). */
   sandbox?: SignedInSandboxServices;
@@ -74,14 +75,18 @@ function signUpFor(input: SignedInHookInput): ReturnType<typeof createSignUp> | 
   if (!signUpAllowedBy(input.auth) || !signUpCanSetRoles(input.recipe, input.signUp)) return undefined;
   const facts = input.signUp;
   return createSignUp({
+    // The confirmation link carries a one-time credential: told to the register before the browser opens it.
+    register: (values) => input.secrets.registerIssued(values),
     ...(facts?.paths === undefined ? {} : { paths: facts.paths }), ...(facts?.extraFields === undefined ? {} : { extraFields: facts.extraFields }), ...(facts?.mail === undefined ? {} : { mail: facts.mail }),
     ...(facts?.serviceHosts === undefined ? {} : { serviceHosts: facts.serviceHosts }), ...(facts?.roleCommands === undefined ? {} : { roleCommands: facts.roleCommands }), ...(facts?.runCommand === undefined ? {} : { runCommand: facts.runCommand }),
   });
 }
 
 function minterFor(input: SignedInHookInput): SignedInStackMinter | undefined {
+  // No sandbox runner, no helper: nothing falls back to running the customer's code on this machine.
+  if (input.runner === undefined) return undefined;
   return signedInMinterFor(input.auth, {
-    cwd: input.cwd, secrets: input.secrets, appEnv: input.appEnv, ...(input.baseEnv === undefined ? {} : { baseEnv: input.baseEnv }), ...(input.runner === undefined ? {} : { runner: input.runner }),
+    cwd: input.cwd, secrets: input.secrets, appEnv: input.appEnv, ...(input.baseEnv === undefined ? {} : { baseEnv: input.baseEnv }), runner: input.runner,
     ...(input.sandbox === undefined ? {} : { sandbox: input.sandbox }),
   });
 }
@@ -89,7 +94,7 @@ function minterFor(input: SignedInHookInput): SignedInStackMinter | undefined {
 function repoLoginFor(input: SignedInHookInput): ReturnType<typeof createRepoLogin> | undefined {
   if (input.repoLogin === undefined || input.recipe.form === undefined) return undefined;
   // Every value the login holds is told to the register before it is typed or loaded.
-  return createRepoLogin({ planResult: input.repoLogin.planResult, runEnv: input.appEnv, run: input.repoLogin.run, form: input.recipe.form, register: (values) => input.secrets.registerIssued(values) });
+  return createRepoLogin({ checkoutDir: input.cwd, planResult: input.repoLogin.planResult, runEnv: input.appEnv, run: input.repoLogin.run, form: input.recipe.form, register: (values) => input.secrets.registerIssued(values) });
 }
 
 /** The hook for the recipe's own path. A path that cannot be built here gets no hook. */
@@ -102,7 +107,7 @@ export function buildSignedInHooks(input: SignedInHookInput): SignedInHooks {
     ...(minter === undefined ? {} : { minter }),
     ...(signUp === undefined ? {} : { signUp: signUp.signUp }),
     ...(repoLogin === undefined ? {} : { repoLogin: repoLogin.repoLogin }),
-    housekeeping: async () => { if (path === "c") await sweepStaleSignedInHelpers({ cwd: input.cwd, ...(input.runner === undefined ? {} : { runner: input.runner }) }); },
+    housekeeping: async () => { if (path === "c" && input.runner !== undefined) await sweepStaleSignedInHelpers({ cwd: input.cwd, runner: input.runner }); },
     record: (): SignedInRecord => ({
       grants: minter === undefined ? [] : input.recipe.roles.flatMap((role) => { const label = minter.grantLabelOf(role.profileId, role.roleRef); return label === undefined ? [] : [{ profileId: role.profileId, label }]; }),
       roleCommands: (signUp?.record.entries() ?? []).flatMap((entry) => entry.roleCommand === undefined ? [] : [{ profileId: entry.profileId, roleRef: entry.roleRef, text: entry.roleCommand.text, exitCode: entry.roleCommand.exitCode }]),

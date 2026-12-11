@@ -45,8 +45,8 @@ beforeAll(async () => { if (!skipWithoutChromium) browser = await chromium.launc
 afterAll(async () => { await browser?.close(); await Promise.all(roots.map((dir) => rm(dir, { recursive: true, force: true }))); });
 
 /** The app of one side: the project's own start command in the side's directory, with exactly the host's env (the accounts file at a temp path). */
-async function runOnce(input: { sessionPath: "a" | "c"; candidateDir: "candidate" | "leak"; minter?: SignedInMinter; wrongPassword?: boolean; mintWithWrongSecret?: boolean }) {
-  const recipe = recipeOf(input.sessionPath);
+async function runOnce(input: { sessionPath: "a" | "c"; candidateDir: "candidate" | "leak"; minter?: SignedInMinter; wrongPassword?: boolean; mintWithWrongSecret?: boolean; extraEnv?: Record<string, string>; marker?: { path?: string; by: { text: string } } }) {
+  const recipe = input.marker === undefined ? recipeOf(input.sessionPath) : SignedInRecipeSchema.parse({ ...recipeOf(input.sessionPath), signedInMarker: input.marker });
   const material: SignedInRunMaterial = createSignedInRunMaterial(recipe);
   const dir = await mkdtemp(join(tmpdir(), "signed-in-"));
   roots.push(dir);
@@ -61,7 +61,7 @@ async function runOnce(input: { sessionPath: "a" | "c"; candidateDir: "candidate
     browser: browser!, origin, originOf: () => `http://127.0.0.1:${String(port)}`,
     app: {
       async start(side, env) {
-        const started = await startProjectAppOnFreePort({ command: `"${process.execPath}" ../server.mjs`, cwd: join(FIXTURE, side === "base" ? "base" : input.candidateDir), readyPath: "/health", timeoutMs: 15_000, env: { ...env, PATH: process.env["PATH"] ?? "/usr/bin:/bin" } });
+        const started = await startProjectAppOnFreePort({ command: `"${process.execPath}" ../server.mjs`, cwd: join(FIXTURE, side === "base" ? "base" : input.candidateDir), readyPath: "/health", timeoutMs: 15_000, env: { ...env, ...input.extraEnv, PATH: process.env["PATH"] ?? "/usr/bin:/bin" } });
         if (started.status === "ready") { apps.set(side, started.app); port = started.port; }
         return started.status;
       },
@@ -123,7 +123,23 @@ describe.skipIf(skipWithoutChromium)("signed-in page checks in a real Chromium",
 
   it("path c: a session signed with another key is not accepted by the app, so the check says couldn't check", async () => {
     const { result } = await runOnce({ sessionPath: "c", candidateDir: "candidate", minter: mintWith(() => "a-key-that-is-not-the-runs-key-0123456789") });
-    expect(result.proof).toMatchObject({ status: "couldnt_check", reason: "assertion_not_run" });
+    // The app took the cookie for no session: the marker of a signed-in person is not shown, so the sign-in itself did not work.
+    expect(result.proof).toMatchObject({ status: "couldnt_check", reason: "sign_in_failed" });
+  }, 120_000);
+
+  it("path a: a form that moves the person off /login without a session is NOT a sign-in: couldn't check, even though a signed-out member would pass every \"does not see it\" (FF rung 3)", async () => {
+    const { result } = await runOnce({ sessionPath: "a", candidateDir: "candidate", extraEnv: { FIXTURE_FAKE_LOGIN: "1" } });
+    expect(result.proof).toMatchObject({ status: "couldnt_check", reason: "sign_in_failed" });
+    expect(result.output.sides?.candidate.roles["member"]).toEqual({ signIn: "failed", assertions: {} });
+    expect(result.output.sides?.candidate.roles["admin"]).toEqual({ signIn: "failed", assertions: {} });
+  }, 120_000);
+
+  it("path a: the recipe's own marker decides what a signed-in person sees, and one the page does not show is couldn't check", async () => {
+    // The fixture's orders page says "Signed in as admin" only to a person who is signed in.
+    const shown = await runOnce({ sessionPath: "a", candidateDir: "candidate", marker: { path: "/orders", by: { text: "Signed in as" } } });
+    expect(shown.result.proof).toMatchObject({ status: "proven", reason: "proven" });
+    const missing = await runOnce({ sessionPath: "a", candidateDir: "candidate", marker: { path: "/orders", by: { text: "Welcome back, Dr. Nobody" } } });
+    expect(missing.result.proof).toMatchObject({ status: "couldnt_check", reason: "sign_in_failed" });
   }, 120_000);
 
   it("path c without a minter is couldn't check, not a failure of the change", async () => {

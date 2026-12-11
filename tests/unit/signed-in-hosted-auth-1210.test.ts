@@ -21,7 +21,7 @@ chromiumMustBeInstalledOnCi();
 const roles = [{ profileId: "admin", roleRef: "admin", tenantRef: "tenant-a" }, { profileId: "member", roleRef: "member", tenantRef: "tenant-a" }];
 const recipeOf = (sessionPath: "a" | "c"): SignedInRecipe => SignedInRecipeSchema.parse({
   schemaVersion: "signed-in-recipe/v1", origin: "project-profile", seedProfileId: E2E_ACCOUNTS_FILE_SEED_PROFILE, sessionPath, secretEnv: "SESSION_SECRET",
-  ...(sessionPath === "a" ? { form: { path: "/login", emailLabel: "Email", passwordLabel: "Password", submitName: "Sign in" } } : { sessionCookieName: "sb-auth" }), roles, network: "internal", egress: "none",
+  ...(sessionPath === "a" ? { form: { path: "/login", emailLabel: "Email", passwordLabel: "Password", submitName: "Sign in" } } : { sessionCookieName: "sb-auth" }), signedInMarker: { path: "/orders", by: { role: "heading", name: "Orders" } }, roles, network: "internal", egress: "none",
 });
 const exportButton = { role: "button", name: "Export CSV" } as const;
 const assertions: SignedInPageAssertion[] = [

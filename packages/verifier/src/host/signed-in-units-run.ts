@@ -26,7 +26,7 @@ const isRowReason = (reason: string): reason is SignedInRowNotRunReason => (SIGN
 /** The row a finished run keeps: both sides when it has them (the broker judges them), else the fixed reason it could not check. */
 export function signedInRowOfResult(claimId: string, result: SignedInCheckResult): SignedInUnitRow {
   const { output } = result;
-  if (output.sides !== undefined) return { claimId, status: "ran", sessionPath: output.sessionPath, sides: output.sides };
+  if (output.sides !== undefined) return { claimId, status: "ran", sessionPath: output.sessionPath, signIn: output.signIn, sides: output.sides };
   return { claimId, status: "not_run", reason: isRowReason(output.reason) ? output.reason : "host_failed" };
 }
 

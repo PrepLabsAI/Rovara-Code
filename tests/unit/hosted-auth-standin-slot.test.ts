@@ -310,7 +310,7 @@ describe("the stand-in slot on the e2e host", () => {
     await prepared.standIn.start(new AbortController().signal);
     writeFileSync(join(runDir, "standin", "out", "supabase.jsonl"), `${JSON.stringify({ method: "POST", path: "/auth/v1/token", status: 200 })}\n${JSON.stringify({ method: "POST", path: "/auth/v1/signup", status: 404 })}\nnot json\n`);
     const ledger = await prepared.standIn.stop(new AbortController().signal);
-    expect(ledger).toEqual({ ok: true, requests: [{ method: "POST", path: "/auth/v1/token", status: 200 }, { method: "POST", path: "/auth/v1/signup", status: 404 }] });
+    expect(ledger).toEqual({ ok: true, issuedRegistered: true, requests: [{ method: "POST", path: "/auth/v1/token", status: 200 }, { method: "POST", path: "/auth/v1/signup", status: 404 }] });
     expect(prepared.standIn.observations().unservedPaths).toBe(1);
     const verbs = fake.calls.map((args) => args[0]);
     expect(verbs.indexOf("kill")).toBeGreaterThan(verbs.lastIndexOf("inspect"));

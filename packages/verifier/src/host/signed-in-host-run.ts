@@ -53,7 +53,12 @@ const DEFAULT_COOKIE: Readonly<Record<SignedInStack, string>> = Object.freeze({
 });
 
 /** The recipe Rovara derives from the profile for the chosen path (N3 will store it beside the browser-evidence recipe; until then it is derived here, from the same facts). */
-export function buildSignedInRecipe(input: { path: SessionPath; auth: AuthFacts; roles: readonly SignedInRole[]; form?: SignedInRecipe["form"]; sessionCookieName?: string }): SignedInRecipe | undefined {
+export function buildSignedInRecipe(input: { path: SessionPath; auth: AuthFacts; roles: readonly SignedInRole[]; form?: SignedInRecipe["form"]; sessionCookieName?: string; hostedSession?: true }): SignedInRecipe | undefined {
+  // An app that signs in through a hosted service whose own page the app's form does not reach (Auth0, Clerk): the session is the one Rovara's stand-in makes for the role (path c), with no signing secret and no cookie name of ours.
+  if (input.hostedSession === true) {
+    const hosted = SignedInRecipeSchema.safeParse({ schemaVersion: "signed-in-recipe/v1", origin: "project-profile", seedProfileId: E2E_ACCOUNTS_FILE_SEED_PROFILE, sessionPath: "c", hostedSession: true, roles: input.roles, network: "internal", egress: "none" });
+    return hosted.success ? hosted.data : undefined;
+  }
   const stack = signedInStackOf(input.auth);
   const secretEnv = input.auth.secretEnv;
   if (input.path === "c" && (stack === undefined || secretEnv === undefined)) return undefined;
@@ -87,6 +92,7 @@ export type SignedInHostRunInput<Session> = Readonly<{
   seededAccounts?: boolean;
   form?: SignedInRecipe["form"];
   sessionCookieName?: string;
+  /** The SANDBOX's runner for path c's minted-session helper (it imports the customer's settings and packages). No default, and no fallback on this machine: without one, path c is "couldn't check". */
   runner?: SandboxRunner;
   baseEnv?: Readonly<Record<string, string>>;
   port: number;
@@ -101,9 +107,16 @@ export type SignedInHostRunInput<Session> = Readonly<{
 /** The auth facts of a verified app, or undefined when the app did not verify or the scan read none. */
 const verifiedAuth = (app: AppCapabilityEntry): AuthFacts | undefined => (app.state === "verified" && app.value !== undefined ? app.auth : undefined);
 
+/**
+ * The services whose sign-in is a page of the service itself (Auth0's universal login, Clerk's hosted components), so the app's own form has nothing to fill: the run takes the session the stand-in makes for the role (path c).
+ * Supabase and Firebase sign in through the app's own form, which calls the stand-in (path a).
+ */
+export const STAND_IN_SESSION_PROVIDERS: readonly string[] = Object.freeze(["auth0", "clerk"]);
+
 async function runHosted<Session>(input: SignedInHostRunInput<Session>, auth: AuthFacts): Promise<SignedInCheckResult> {
-  const recipe = buildSignedInRecipe({ path: "a", auth, roles: input.roles, ...(input.form === undefined ? {} : { form: input.form }) });
-  if (recipe === undefined || input.hosted === undefined || auth.provider === undefined) return signedInCouldntCheck("a", "stand_in_unavailable");
+  const viaSession = auth.provider !== undefined && STAND_IN_SESSION_PROVIDERS.includes(auth.provider);
+  const recipe = viaSession ? buildSignedInRecipe({ path: "c", auth, roles: input.roles, hostedSession: true }) : buildSignedInRecipe({ path: "a", auth, roles: input.roles, ...(input.form === undefined ? {} : { form: input.form }) });
+  if (recipe === undefined || input.hosted === undefined || auth.provider === undefined) return signedInCouldntCheck(viaSession ? "c" : "a", "stand_in_unavailable");
   const material = createSignedInRunMaterial(recipe);
   const secrets = createSignedInSecrets(material);
   return runHostedSignedInCheck({
@@ -136,6 +149,12 @@ export async function runSignedInOnHost<Session>(input: SignedInHostRunInput<Ses
   try { return await runSignedInOnHostChecked(input); } catch { return signedInCouldntCheck("a", "host_failed"); }
 }
 
+/** The repo's own login, when path a was chosen and the repo's plan holds and the caller can run it. */
+function repoLoginOf(input: SignedInHostRunInput<unknown>, chosen: { path: SessionPath; repoPlan: RepoLoginPlanResult | undefined; auth: AuthFacts; files: Readonly<Record<string, string>>; appEnv: Readonly<Record<string, string>> }): { planResult: RepoLoginPlanResult; run: RepoLoginRunner } | undefined {
+  if (chosen.path !== "a" || chosen.repoPlan?.ok !== true || input.repoLoginRun === undefined) return undefined;
+  return { planResult: repoLoginPlanOf(input, chosen.auth, chosen.files, chosen.appEnv), run: input.repoLoginRun };
+}
+
 async function runSignedInOnHostChecked<Session>(input: SignedInHostRunInput<Session>): Promise<SignedInCheckResult> {
   const auth = verifiedAuth(input.app);
   if (auth === undefined) return signedInCouldntCheck("a", "app_did_not_start");
@@ -149,14 +168,16 @@ async function runSignedInOnHostChecked<Session>(input: SignedInHostRunInput<Ses
   const stack = signedInStackOf(auth);
   const derived = path === "c" && stack !== undefined ? signedInSandboxFor(stack, input.startedServices, files) : undefined;
   if (derived?.ok === false) return signedInCouldntCheck(path, "sandbox_services_missing");
+  // The minted-session helper runs customer code: only ever in the sandbox, through the runner the caller gives. None given is not a reason to run it here.
+  if (path === "c" && input.runner === undefined) return signedInCouldntCheck(path, "session_path_not_available");
 
   const material = createSignedInRunMaterial(recipe);
   const secrets = createSignedInSecrets(material);
   const appEnv = signedInAppEnv(recipe, material, input.port);
+  const repoLogin = repoLoginOf(input, { path, repoPlan, auth, files, appEnv });
   const hooks = buildSignedInHooks({
     recipe, auth, secrets, appEnv, cwd: input.checkoutDir, ...(input.runner === undefined ? {} : { runner: input.runner }), ...(input.baseEnv === undefined ? {} : { baseEnv: input.baseEnv }),
-    ...(derived?.ok === true ? { sandbox: derived.sandbox } : {}), ...(input.signUp === undefined ? {} : { signUp: input.signUp }),
-    ...(path === "a" && repoPlan?.ok === true && input.repoLoginRun !== undefined ? { repoLogin: { planResult: repoLoginPlanOf(input, auth, files, appEnv), run: input.repoLoginRun } } : {}),
+    ...(derived?.ok === true ? { sandbox: derived.sandbox } : {}), ...(input.signUp === undefined ? {} : { signUp: input.signUp }), ...(repoLogin === undefined ? {} : { repoLogin }),
   });
   const driver = input.makeDriver({ hooks, recipe, material, secrets });
   return runSignedInCheck({

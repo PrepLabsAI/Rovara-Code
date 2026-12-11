@@ -1,4 +1,4 @@
-import { mkdir, writeFile, chmod, rm } from "node:fs/promises";
+import { mkdir, writeFile, chmod, chown, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { DockerCli } from "../host/docker-application-host.js";
 import { openRegularFile } from "../host/regular-file.js";
@@ -51,6 +51,11 @@ export type StandInSlotInput = Readonly<{
   /** The executor's session-secret register. */
   register(value: string): void;
   readyTimeoutMs?: number;
+  /**
+   * The user the container runs as (docker's `--user`). Default `node`, the image's own user, which suits a host that is root (the run's files are handed to it) or runs as uid 1000. A host that runs as any other user
+   * passes its own `uid:gid`, because the run's files are readable by their owner alone (0600 in a 0700 folder).
+   */
+  runAsUser?: string;
   /** Test seam: the bridge's transport (the executor uses the bridge's own: global fetch for http, the run-CA-only https request for a TLS stand-in). */
   bridgeFetch?: ProviderBridgeInput["fetchImpl"];
   now?: () => number;
@@ -87,25 +92,40 @@ const layoutOf = (runDir: string): Layout => {
   return { dir, outDir: join(dir, "out"), tlsDir: join(dir, "tls"), configPath: join(dir, "config.json"), appEnvPath: join(dir, "app.env"), buildEnvPath: join(dir, "build.env"), caPath: join(dir, "ca.pem") };
 };
 
-/** Writes the run's files, all under `<runDir>/standin`: the container's config (with the secrets), the app's and the build's env files, and the TLS files when a fixed name is served. */
-async function writeRunFiles(layout: Layout, plan: StandInPlan, tls: StandInTls | null): Promise<void> {
-  await mkdir(layout.outDir, { recursive: true, mode: 0o777 });
-  await chmod(layout.dir, 0o755); await chmod(layout.outDir, 0o777);
+/** The container's user in the stand-in image (`node`): the owner of the run's files when the host runs as root, so that the container can read them. */
+const NODE_UID = 1000;
+const NODE_GID = 1000;
+
+/**
+ * Writes the run's files, all under `<runDir>/standin`: the container's config (with the signing secret and the passwords), the app's and the build's env files, the TLS leaf key and certificates when a fixed name is served.
+ * Every file is 0600 and every folder 0700, owned by whoever runs the container (a host that is root hands them to the image's `node` user; any other host runs the container as its own user, `runAsUser`): no other user of
+ * the host reads a secret of the run.
+ */
+async function writeRunFiles(layout: Layout, plan: StandInPlan, tls: StandInTls | null, owner: Owner): Promise<void> {
+  const secretFile = async (path: string, content: string): Promise<void> => { await writeFile(path, content, { mode: 0o600 }); await chmod(path, 0o600); await give(path, owner); };
+  const folder = async (path: string): Promise<void> => { await mkdir(path, { recursive: true, mode: 0o700 }); await chmod(path, 0o700); await give(path, owner); };
+  await folder(layout.dir); await folder(layout.outDir);
   const serverConfig = tls === null ? plan.serverConfig : { ...plan.serverConfig, port: TLS_PORT, tls: { certFile: `${TLS_MOUNT}/leaf.pem`, keyFile: `${TLS_MOUNT}/leaf.key` } };
-  await writeFile(layout.configPath, JSON.stringify(serverConfig), { mode: 0o644 });
-  await writeFile(layout.appEnvPath, envFileText(tls === null ? plan.runEnv : { ...plan.runEnv, NODE_EXTRA_CA_CERTS: CA_MOUNT }), { mode: 0o644 });
-  await writeFile(layout.buildEnvPath, envFileText(plan.buildEnv), { mode: 0o644 });
+  await secretFile(layout.configPath, JSON.stringify(serverConfig));
+  await secretFile(layout.appEnvPath, envFileText(tls === null ? plan.runEnv : { ...plan.runEnv, NODE_EXTRA_CA_CERTS: CA_MOUNT }));
+  await secretFile(layout.buildEnvPath, envFileText(plan.buildEnv));
   if (tls === null) return;
-  await mkdir(layout.tlsDir, { recursive: true, mode: 0o755 }); await chmod(layout.tlsDir, 0o755);
-  await writeFile(join(layout.tlsDir, "leaf.pem"), tls.leafCertificatePem, { mode: 0o644 });
-  await writeFile(join(layout.tlsDir, "leaf.key"), tls.leafKeyPem, { mode: 0o644 });
-  await writeFile(layout.caPath, tls.caCertificatePem, { mode: 0o644 });
+  await folder(layout.tlsDir);
+  await secretFile(join(layout.tlsDir, "leaf.pem"), tls.leafCertificatePem);
+  await secretFile(join(layout.tlsDir, "leaf.key"), tls.leafKeyPem);
+  await secretFile(layout.caPath, tls.caCertificatePem);
 }
+
+type Owner = Readonly<{ uid: number; gid: number }> | null;
+/** Hands a path to the container's user, when the host is root (a non-root host runs the container as itself, so the files are already its own). */
+async function give(path: string, owner: Owner): Promise<void> { if (owner !== null) await chown(path, owner.uid, owner.gid); }
+/** The owner the run's files are given: the image's `node` user when this process is root and the container runs as `node`; else nobody (the files stay this process's own). */
+const ownerOf = (runAsUser: string): Owner => (typeof process.getuid === "function" && process.getuid() === 0 && runAsUser === "node" ? { uid: NODE_UID, gid: NODE_GID } : null);
 
 /** The `docker run` of the stand-in: the run's internal network alone, every capability dropped, a read-only root, small limits, the node user, mounts only from the run's own directory, and a path (never a value) in the environment. */
 function standInRunArgs(input: StandInSlotInput, plan: StandInPlan, layout: Layout, name: string, withTls: boolean): string[] {
   return ["run", "-d", "--name", name, "--pull=never", "--cap-drop=ALL", "--security-opt", "no-new-privileges", ...input.labelArgs, "--network", input.network, "--network-alias", plan.alias,
-    "--read-only", "--init", ...limitsOf(plan), "--user", "node", "--sysctl", "net.ipv6.conf.all.disable_ipv6=1", ...(withTls ? ["--sysctl", "net.ipv4.ip_unprivileged_port_start=0"] : []),
+    "--read-only", "--init", ...limitsOf(plan), "--user", input.runAsUser ?? "node", "--sysctl", "net.ipv6.conf.all.disable_ipv6=1", ...(withTls ? ["--sysctl", "net.ipv4.ip_unprivileged_port_start=0"] : []),
     "-v", `${layout.configPath}:${CONFIG_MOUNT}:ro`, ...(withTls ? ["-v", `${layout.tlsDir}:${TLS_MOUNT}:ro`] : []), "-v", `${layout.outDir}:${OUT_MOUNT}`,
     "-e", `ROVARA_STANDIN_CONFIG=${CONFIG_MOUNT}`, "-e", `ROVARA_STANDIN_OUT=${OUT_MOUNT}`, input.executorImage, "node", STANDIN_ENTRY_POINT];
 }
@@ -147,16 +167,20 @@ const refusedEnvironment = (environment: Readonly<Record<string, string>>): Stan
 /** The check the runner calls on the recipe's merged environment, before anything starts: `"real-provider-address"` when a value names a real hosted service (a name and a host are reported by `findRealProviderAddresses`, never a value). */
 export const checkStandInEnvironment = refusedEnvironment;
 
-/** The credentials the container noted (`<provider>.issued`, one JSON string per line), read from an open regular file and bounded. */
+/**
+ * The credentials the container noted (`<provider>.issued`, one JSON string per line), read from an open regular file. No file is "nothing issued"; a file that cannot be read whole (too large, not a regular file, not readable)
+ * THROWS: a credential that was issued and could not be registered is a value the run's output scans would not know, so the caller fails the run ("couldn't check") instead of carrying on.
+ */
 async function readIssued(path: string): Promise<string[]> {
+  let opened: Awaited<ReturnType<typeof openRegularFile>>;
+  try { opened = await openRegularFile(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
+  const { handle, size } = opened;
   try {
-    const { handle, size } = await openRegularFile(path);
-    try {
-      const length = Math.min(size, ISSUED_READ_BYTES); const buffer = Buffer.alloc(length);
-      const { bytesRead } = await handle.read(buffer, 0, length, 0);
-      return buffer.subarray(0, bytesRead).toString("utf8").split("\n").flatMap((line): string[] => { try { const value: unknown = JSON.parse(line); return typeof value === "string" ? [value] : []; } catch { return []; } });
-    } finally { await handle.close(); }
-  } catch { return []; }
+    if (size > ISSUED_READ_BYTES) throw new Error("the issued-credentials file is larger than can be read whole");
+    const buffer = Buffer.alloc(size);
+    const { bytesRead } = await handle.read(buffer, 0, size, 0);
+    return buffer.subarray(0, bytesRead).toString("utf8").split("\n").flatMap((line): string[] => { try { const value: unknown = JSON.parse(line); return typeof value === "string" ? [value] : []; } catch { return []; } });
+  } finally { await handle.close(); }
 }
 
 /** The leaf key of the run's TLS, whole and line by line (a line printed alone is still the key's own bytes). */
@@ -178,7 +202,7 @@ export async function prepareStandIn(input: StandInSlotInput): Promise<PrepareSt
   const name = `rovara-standin-${input.planInput.runId}-${plan.provider}`;
   const tls = plan.fixedHostnames.length > 0 ? mintStandInTls({ hostnames: plan.fixedHostnames }) : null;
   if (tls !== null) registerLeafKey(input.register, tls.leafKeyPem);
-  await writeRunFiles(layout, plan, tls);
+  await writeRunFiles(layout, plan, tls, ownerOf(input.runAsUser ?? "node"));
 
   let address: string | null = null;
   let started = false;
@@ -200,6 +224,7 @@ export async function prepareStandIn(input: StandInSlotInput): Promise<PrepareSt
     browserBridge: bridge,
     mintSignIn: (roleRef) => plan.mintSignIn(roleRef),
     checkEnvironment: refusedEnvironment,
+    // Rejects when the container's issued credentials cannot be read whole: the caller fails the run, it never carries on with values the scans do not know.
     registerIssued: async () => { const before = issuedSeen.size; for (const value of await readIssued(join(layout.outDir, `${plan.provider}.issued`))) registerIssued(value); return issuedSeen.size - before; },
     recordAppEgress: (host) => { if (realProviderOfHost(host) !== null || input.provider.realHosts.some((pattern) => pattern.test(host))) contact.add(host.toLowerCase()); },
     async start(signal): Promise<StandInAddresses | { refused: StandInRefusal }> {
@@ -217,11 +242,11 @@ export async function prepareStandIn(input: StandInSlotInput): Promise<PrepareSt
       // Killed before the ledger is read, so nothing is appended while it is read; then removed (the host's own cleanup would too).
       await input.docker.run(["kill", name], { signal, timeoutMs: ADMIN_TIMEOUT_MS });
       const { requests, readable } = await readLedger(join(layout.outDir, `${plan.provider}.jsonl`));
-      for (const value of await readIssued(join(layout.outDir, `${plan.provider}.issued`))) registerIssued(value);
+      const issuedRegistered = await readIssued(join(layout.outDir, `${plan.provider}.issued`)).then((values) => { for (const value of values) registerIssued(value); return true; }, () => false);
       unservedPaths = requests.filter((row) => row.status === 404).length;
       await input.docker.run(["rm", "-f", name], { signal, timeoutMs: ADMIN_TIMEOUT_MS });
       await rm(layout.dir, { recursive: true, force: true }).catch(() => undefined);
-      return { requests, ok: wasRunning && readable };
+      return { requests, ok: wasRunning && readable, issuedRegistered };
     },
     observations: () => ({ providerContact: [...new Set([...contact, ...bridge.blockedProviderHosts()])].sort(), unservedPaths }),
   };

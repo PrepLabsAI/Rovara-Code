@@ -13,7 +13,9 @@
 //   6. Contrast: that positive's element is the one another role's negative says is NOT there ("the admin sees it, the member does not").
 // Browser-safe and pure: nothing here imports a Node module, reads a file or runs anything.
 import { z } from "zod";
-import { PageAssertionSchema } from "./page-checks.js";
+import { PageAssertionSchema, PageLocatorSchema } from "./page-checks.js";
+import { APP_SIGN_IN, SignInMarkSchema, signedInStandInWords, type SignInMark } from "./sign-in-mark.js";
+import type { ProvenBy } from "./proof-record.js";
 import { E2E_EXECUTOR_APP_ORIGIN, E2EExecutorAccountSchema } from "./e2e-executor.js";
 import { E2E_ACCOUNTS_FILE_SEED_PROFILE } from "./e2e-node.js";
 import { SIGNED_IN_ASSERTION_ID, SIGNED_IN_ASSERTION_RESULTS, assertionsNameTheClaimLike, isPositiveSignedInAssertion, type SignedInAssertionResult, type SignedInPageAssertion } from "./signed-in-check-reconcile.js";
@@ -49,6 +51,16 @@ export const SignedInFormSchema = z.object({
 export type SignedInForm = z.infer<typeof SignedInFormSchema>;
 
 /**
+ * What shows a person IS signed in, by the page it is on: a link or button a signed-in person sees (its role and name, or its text), on a plain path (default `/`). Without one, the run looks for a sign-out control (a link or
+ * button named "Sign out", "Log out"). A sign-in the page does not confirm this way is "couldn't check": a form that merely moved the person off the sign-in path is not a sign-in (FABLE-E2E-REVIEW-1211 2.7).
+ */
+export const SignedInMarkerSchema = z.object({
+  path: z.string().regex(/^\/[A-Za-z0-9._~\-/]{0,119}$/u).refine((path) => !path.includes("//") && !path.split("/").includes(".."), "a plain path").optional(),
+  by: PageLocatorSchema,
+}).strict();
+export type SignedInMarker = z.infer<typeof SignedInMarkerSchema>;
+
+/**
  * The recipe Rovara derives from the verified project profile. `origin` is "project-profile" and nothing else: a recipe read from the customer's repo is not this recipe, and a key that names a repo file (a contract path, a
  * login script, a `.env` file) is refused by the strict shape. The network is the run's internal one and nothing leaves it: both are literals so that no recipe can ask for less.
  */
@@ -63,11 +75,17 @@ export const SignedInRecipeSchema = z.object({
   sessionCookieName: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/u).optional(),
   /** The form of paths `a` and `b`. */
   form: SignedInFormSchema.optional(),
+  /** What shows a person is signed in (see `SignedInMarkerSchema`). Optional: the default is a sign-out control. */
+  signedInMarker: SignedInMarkerSchema.optional(),
+  /** Path `c` for an app that signs in through a hosted service: the session is the one Rovara's stand-in makes for the role, so no signing secret or cookie name is needed. */
+  hostedSession: z.literal(true).optional(),
   roles: z.array(SignedInRoleSchema).min(2).max(SIGNED_IN_ROLES_MAX),
   network: z.literal("internal"),
   egress: z.literal("none"),
 }).strict().superRefine((recipe, context) => {
   if (new Set(recipe.roles.map((role) => role.profileId)).size !== recipe.roles.length) context.addIssue({ code: "custom", path: ["roles"], message: "each role has its own account profile" });
+  if (recipe.sessionPath === "c" && recipe.hostedSession === true) return;
+  if (recipe.hostedSession === true) context.addIssue({ code: "custom", path: ["hostedSession"], message: "a stand-in session is path c" });
   if (recipe.sessionPath === "c") {
     if (recipe.secretEnv === undefined) context.addIssue({ code: "custom", path: ["secretEnv"], message: "a minted session needs the env the app signs with" });
     if (recipe.sessionCookieName === undefined) context.addIssue({ code: "custom", path: ["sessionCookieName"], message: "a minted session needs the cookie it is set under" });
@@ -134,7 +152,7 @@ export const SIGNED_IN_STATUSES = ["proven", "not_proven", "couldnt_check"] as c
 export type SignedInStatus = (typeof SIGNED_IN_STATUSES)[number];
 export const SIGNED_IN_REASONS = [
   "proven",
-  "app_did_not_start", "sign_in_failed", "session_path_not_available", "assertion_not_run", "egress_attempted", "output_leak", "recipe_refused", "stand_in_unavailable", "stand_in_failed", "sandbox_services_missing", "no_session_path",
+  "app_did_not_start", "sign_in_failed", "session_path_not_available", "assertion_not_run", "egress_attempted", "output_leak", "recipe_refused", "stand_in_unavailable", "stand_in_failed", "sandbox_services_missing", "no_session_path", "issued_not_registered",
   "candidate_fails", "passes_without_the_change", "test_does_not_name_it", "no_role_contrast",
   "host_failed",
 ] as const;
@@ -154,12 +172,20 @@ export const SIGNED_IN_WORDS: Readonly<Record<SignedInReason, string>> = Object.
   stand_in_failed: "Couldn't check: Rovara's stand-in for the app's sign-in service did not start in its sandbox.",
   sandbox_services_missing: "Couldn't check: this app keeps its sign-in sessions in a database or settings that Rovara has not set up in its sandbox.",
   no_session_path: "Couldn't check: Rovara found no way to sign in to this app inside its sandbox.",
+  issued_not_registered: "Couldn't check: Rovara could not keep track of the sign-in values its stand-in issued, so the run's output could not be shown to be clean.",
   candidate_fails: "Not proven: a signed-in check failed on the change.",
   passes_without_the_change: "Checked, not proven: the check also passes without the change.",
   test_does_not_name_it: "Checked, not proven: the check does not name what the requirement names.",
   no_role_contrast: "Checked, not proven: no role is checked not to see what another role sees.",
   host_failed: "Couldn't check: Rovara's signed-in check hit an error before it could finish.",
 });
+
+/** The sentence of a result. A proven result that signed in through a stand-in says so, from the mark (data), and never says it signed in with accounts of the app's own sign-in. */
+export function signedInSentenceOf(reason: SignedInReason, signIn: SignInMark = APP_SIGN_IN): string {
+  return reason === "proven" && signIn.by === "standin" && signIn.provider !== undefined ? signedInStandInWords(signIn.provider) : SIGNED_IN_WORDS[reason];
+}
+/** How a proven signed-in check is recorded on the proof record: a stand-in sign-in is the weaker `browser-signed-in-standin`. */
+export const signedInProvenBy = (signIn: SignInMark = APP_SIGN_IN): Extract<ProvenBy, "browser-signed-in" | "browser-signed-in-standin"> => (signIn.by === "standin" ? "browser-signed-in-standin" : "browser-signed-in");
 
 export type SignedInProof = Readonly<{ status: SignedInStatus; reason: SignedInReason; sentence: string }>;
 const outcome = (status: SignedInStatus, reason: SignedInReason): SignedInProof => ({ status, reason, sentence: SIGNED_IN_WORDS[reason] });
@@ -235,6 +261,8 @@ export const SignedInRunOutputSchema = z.object({
   reason: z.enum(SIGNED_IN_REASONS),
   sentence: z.string().max(300),
   sessionPath: SessionPathSchema,
+  /** How the run signed in: the app's own sign-in, or a Rovara stand-in for a hosted service. Every surface that words the result reads it from here. */
+  signIn: SignInMarkSchema,
   sides: z.object({ base: SignedInSideSchema, candidate: SignedInSideSchema }).strict().optional(),
   /** Requests the browser tried to make outside the app's origin, blocked. Counted, never named. */
   blockedBrowserRequests: z.number().int().min(0).max(1_000_000),

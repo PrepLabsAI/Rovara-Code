@@ -204,7 +204,7 @@ describe("visual proof (FABLE-VISUAL-PROOF-1210): a picture never proves; an ass
   });
 
   it("every Proven says HOW, in the owner's exact words, from the method stored on the record", () => {
-    const words = { "browser-signed-in": "Proven: signed-in browser check", "browser-signed-out": "Proven: browser check (signed out)", "test-simulated-sign-in": "Proven: test (sign-in simulated)", test: "Proven: test", "file-read": "Proven: file contents read" } as const;
+    const words = { "browser-signed-in": "Proven: signed-in browser check", "browser-signed-in-standin": "Proven: signed-in browser check (Rovara stand-in for the sign-in service)", "browser-signed-out": "Proven: browser check (signed out)", "test-simulated-sign-in": "Proven: test (sign-in simulated)", test: "Proven: test", "file-read": "Proven: file contents read" } as const;
     expect(PROVEN_BY_WORDS).toEqual(words);
     for (const method of PROVEN_BY.filter((entry) => entry !== "file-read")) {
       const record = build([positive({ method })]);

@@ -1,5 +1,6 @@
 import { SCENARIO_PROOF_WORDS, scenarioProofOf, type ScenarioProofInput, type ScenarioProofReason, type ScenarioProofResult } from "./scenario-proof.js";
 import { testRequirementProofOf, testRequirementSentence, type TestRequirementInput, type TestRequirementReason } from "./test-requirement-proof.js";
+import type { SignInMark } from "./sign-in-mark.js";
 import type { TestReviewOutcome } from "./test-review-verdict.js";
 import { signedInProofWords, type SignedInProofReason } from "./signed-in-plan.js";
 import { PAGE_CHECK_PROOF_WORDS, type PageCheckProofReason, type PageCheckProofResult } from "./page-checks.js";
@@ -30,6 +31,8 @@ export interface RequirementProofVerdict {
   provenBy: RequirementEvidenceKind[];
   /** The independent review of Rovara's test, when the verdict of the test kind rests on one (kept on the proof record). */
   review?: TestReviewOutcome | undefined;
+  /** Set when the signed-in check that proves the claim signed in through a Rovara stand-in for a hosted service: the claim is then proven by the weaker `browser-signed-in-standin`. */
+  signIn?: SignInMark | undefined;
 }
 
 export interface RequirementProofInput {
@@ -38,7 +41,7 @@ export interface RequirementProofInput {
   /** Rung 2: the verdicts of the plan's signed-out page checks (`pageCheckProofOf`), one per claim a check is linked to. They use the same four results, so they are ranked by the same weakest-wins rule. */
   pages?: readonly { claimId: string; result: PageCheckProofResult; reason: PageCheckProofReason }[] | undefined;
   /** Rung 3: the verdicts of the plan's signed-in page checks (`signedInRequirementProofOf`), ranked by the same weakest-wins rule. A requirement that needed one and has none is "could not check" there, never missing. */
-  signedIn?: readonly { claimId: string; result: PageCheckProofResult; reason: SignedInProofReason }[] | undefined;
+  signedIn?: readonly { claimId: string; result: PageCheckProofResult; reason: SignedInProofReason; signIn?: SignInMark | undefined }[] | undefined;
 }
 
 /** Higher is weaker: the weakest result of a claim's evidence is the claim's. A measurement against the claim (checked, not proven) outranks "could not check", which says nothing about the claim. */
@@ -54,16 +57,17 @@ export function requirementProofWords(verdict: Pick<RequirementProofVerdict, "ki
 /** The verdicts of every kind, per claim, in the order the claims first appear (tests first, then scenarios, then page checks, then signed-in checks). */
 export function requirementProofOf(input: RequirementProofInput): RequirementProofVerdict[] {
   const candidates = [
-    ...(input.tests === undefined ? [] : testRequirementProofOf(input.tests).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "test" as const, review: verdict.review }))),
-    ...(input.scenarios === undefined ? [] : scenarioProofOf(input.scenarios).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "scenario" as const, review: undefined }))),
-    ...(input.pages ?? []).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "page" as const, review: undefined })),
-    ...(input.signedIn ?? []).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "signed_in" as const, review: undefined })),
+    ...(input.tests === undefined ? [] : testRequirementProofOf(input.tests).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "test" as const, review: verdict.review, signIn: undefined }))),
+    ...(input.scenarios === undefined ? [] : scenarioProofOf(input.scenarios).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "scenario" as const, review: undefined, signIn: undefined }))),
+    ...(input.pages ?? []).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "page" as const, review: undefined, signIn: undefined })),
+    ...(input.signedIn ?? []).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "signed_in" as const, review: undefined, signIn: verdict.signIn })),
   ];
   const order = [...new Set(candidates.map((candidate) => candidate.claimId))];
   return order.map((claimId) => {
     const own = candidates.filter((candidate) => candidate.claimId === claimId);
     // The weakest reading is the claim's: a failure, then a measurement against it, then "could not check". Ties keep the first (tests, then scenarios, then page checks, then signed-in checks), so the words are stable.
     const weakest = own.reduce((top, next) => (WEAKNESS[next.result] > WEAKNESS[top.result] ? next : top));
-    return { ...weakest, provenBy: weakest.result === "proven" ? own.map((candidate) => candidate.kind) : [] };
+    const standIn = weakest.result === "proven" ? own.find((candidate) => candidate.kind === "signed_in" && candidate.signIn?.by === "standin")?.signIn : undefined;
+    return { claimId: weakest.claimId, result: weakest.result, reason: weakest.reason, kind: weakest.kind, review: weakest.review, ...(standIn === undefined ? {} : { signIn: standIn }), provenBy: weakest.result === "proven" ? own.map((candidate) => candidate.kind) : [] };
   });
 }
