@@ -66,12 +66,8 @@ async function someShown(locator: Locator, assertion: PageAssertion, stepMs: num
 export async function evaluatePageAssertions(page: Page, assertions: readonly PageAssertion[], input: { status: number | undefined; settleMs: number; crashed?: (() => boolean) | undefined }): Promise<Map<string, BrowserEvidenceAssertionResult>> {
   const verdicts = new Map<string, BrowserEvidenceAssertionResult>();
   if (assertions.length === 0) return verdicts;
-  // A page that is not there holds nothing; a page that did not answer 2xx for another reason could not be checked.
-  if (input.status === 404 || input.status === 410) { for (const assertion of assertions) verdicts.set(assertion.id, "fail"); return verdicts; }
-  if (input.status === undefined || input.status < 200 || input.status > 299) { for (const assertion of assertions) verdicts.set(assertion.id, "not_run"); return verdicts; }
-  // A wait shorter than the minimum is a truncated wait: the page may simply not have painted yet, so nothing it shows or lacks is a verdict.
-  if (input.settleMs < ASSERTION_MIN_SETTLE_MS) { for (const assertion of assertions) verdicts.set(assertion.id, "not_run"); return verdicts; }
-  const deadline = Date.now() + Math.max(0, input.settleMs);
+  const unanswered = verdictWithoutLooking(input.status, input.settleMs);
+  if (unanswered !== undefined) { for (const assertion of assertions) verdicts.set(assertion.id, unanswered); return verdicts; }
   const stepMs = Math.max(250, Math.min(2_000, input.settleMs));
   const hold = async (assertion: PageAssertion): Promise<"pass" | "fail" | "not_run"> => {
     const locator = locatorOf(page, assertion);
@@ -82,7 +78,34 @@ export async function evaluatePageAssertions(page: Page, assertions: readonly Pa
     } catch { return "not_run"; }
   };
   // Positive assertions first, retried together until each has held or the shared wait is over.
-  let waiting = assertions.filter((assertion) => assertion.kind !== "hidden");
+  await settlePositives(assertions.filter((assertion) => assertion.kind !== "hidden"), hold, verdicts, Date.now() + Math.max(0, input.settleMs));
+  // Negative assertions last, once, when the page has had its time to paint.
+  for (const assertion of assertions) if (assertion.kind === "hidden") verdicts.set(assertion.id, await hold(assertion));
+  await withholdFalseAbsence(page, assertions, verdicts, input.crashed, stepMs);
+  return verdicts;
+}
+
+/** A page that crashed, or that shows nothing at all, has not answered anything: what it "failed" to show (and the "hidden" it passes by being empty) is "could not check". A pass stays a pass. */
+async function withholdFalseAbsence(page: Page, assertions: readonly PageAssertion[], verdicts: Map<string, BrowserEvidenceAssertionResult>, crashed: (() => boolean) | undefined, stepMs: number): Promise<void> {
+  const falseAbsence = (assertion: PageAssertion): boolean => verdicts.get(assertion.id) === "fail" || (assertion.kind === "hidden" && verdicts.get(assertion.id) === "pass");
+  if (assertions.some(falseAbsence) && ((crashed?.() ?? false) || (await pageIsBlank(page, stepMs)))) {
+    for (const assertion of assertions) if (falseAbsence(assertion)) verdicts.set(assertion.id, "not_run");
+  }
+}
+
+/**
+ * The verdict every assertion gets without the page being looked at, or undefined when it is. A page that is not there holds nothing (`fail`); a page that did not answer 2xx for another reason could not be checked; and a wait shorter
+ * than the minimum is a truncated wait (the page may simply not have painted yet), so nothing it shows or lacks is a verdict.
+ */
+function verdictWithoutLooking(status: number | undefined, settleMs: number): BrowserEvidenceAssertionResult | undefined {
+  if (status === 404 || status === 410) return "fail";
+  if (status === undefined || status < 200 || status > 299) return "not_run";
+  return settleMs < ASSERTION_MIN_SETTLE_MS ? "not_run" : undefined;
+}
+
+/** Retries the positive assertions together until each has held or the shared wait is over; one that never held fails. */
+async function settlePositives(positives: readonly PageAssertion[], hold: (assertion: PageAssertion) => Promise<"pass" | "fail" | "not_run">, verdicts: Map<string, BrowserEvidenceAssertionResult>, deadline: number): Promise<void> {
+  let waiting = positives;
   for (;;) {
     const next: PageAssertion[] = [];
     for (const assertion of waiting) {
@@ -94,14 +117,6 @@ export async function evaluatePageAssertions(page: Page, assertions: readonly Pa
     await pause(POLL_MS);
   }
   for (const assertion of waiting) verdicts.set(assertion.id, "fail");
-  // Negative assertions last, once, when the page has had its time to paint.
-  for (const assertion of assertions) if (assertion.kind === "hidden") verdicts.set(assertion.id, await hold(assertion));
-  // A page that crashed, or that shows nothing at all, has not answered anything: what it "failed" to show (and the "hidden" it passes by being empty) is "could not check". A pass stays a pass.
-  const falseAbsence = (assertion: PageAssertion): boolean => verdicts.get(assertion.id) === "fail" || (assertion.kind === "hidden" && verdicts.get(assertion.id) === "pass");
-  if (assertions.some(falseAbsence) && ((input.crashed?.() ?? false) || (await pageIsBlank(page, stepMs)))) {
-    for (const assertion of assertions) if (falseAbsence(assertion)) verdicts.set(assertion.id, "not_run");
-  }
-  return verdicts;
 }
 
 // ---- the driver's use of them

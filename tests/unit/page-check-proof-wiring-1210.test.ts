@@ -155,7 +155,7 @@ describe("from the pack to the description", () => {
     expect(context?.pageAssertions).toEqual(results);
     const text = proofSection(workflow, context)!(0).join("\n");
     expect(text).toContain("Proven: browser check (signed out)");
-    expect(text).toMatch(/\| 1: The orders page has an "Export CSV" button \| Proven: browser check \(signed out\) \| ✅ proven \|/u);
+    expect(text).toMatch(/\| 1: The orders page has an "Export CSV" button \| Proven: browser check \(signed out\) \| ✅ Proven: browser check \(signed out\) \|/u);
     // Without the verdicts the same plan says it could not be checked, never proven.
     const without = proofSection(workflow, await proofContextWithBaseRuns(undefined, workflow, undefined, { structured: plan() }))!(0).join("\n");
     expect(without).not.toContain("Proven: browser check");

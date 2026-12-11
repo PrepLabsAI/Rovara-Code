@@ -206,6 +206,9 @@ export function taskActionPressHandler(deps: TaskActionPressDeps): SlackActionHa
   };
   const remaining = (action: SlackBlockAction): number => Math.max(500, TRIGGER_MS - (now() - action.requestStartedAt));
 
+  /** The task's thread says who approved and what happens next (nothing when this deployment has no way to post). */
+  const approvedPost = (action: SlackBlockAction): Promise<unknown> | undefined => (deps.post === undefined ? undefined : sendSlackPost({ post: deps.post }, { channel: action.thread.channelId, threadTs: action.thread.threadTs, text: `Approved by <@${action.userId}>, building now.` }).catch((error: unknown) => log("task_action.thread_post_failed", { errorName: errorName(error) })));
+
   /** What a result becomes: the card's line, or private words. Never anything in the channel for a refusal. */
   async function settle(action: SlackBlockAction, id: TaskActionId, taskId: string, result: ActionResult | { notLinked: true }, afterUnknown = false): Promise<void> {
     if ("notLinked" in result) { await tell(action.responseUrl, (await deps.linkNotice?.(action.thread, action.userId).catch(() => undefined)) ?? taskActionRefusalWords("not_linked")); return; }
@@ -217,7 +220,7 @@ export function taskActionPressHandler(deps: TaskActionPressDeps): SlackActionHa
     await Promise.all([
       sendSlackEdit(deps, decided).catch((error: unknown) => log("task_action.card_update_failed", { errorName: errorName(error) })),
       // The task's thread says who approved and what happens next (the presser got nothing but a card line before, and, when the core was slow, a warning that said "still confirming").
-      id === "plan.approve" && result.status === "started" ? deps.post === undefined ? undefined : sendSlackPost({ post: deps.post }, { channel: action.thread.channelId, threadTs: action.thread.threadTs, text: `Approved by <@${action.userId}>, building now.` }).catch((error: unknown) => log("task_action.thread_post_failed", { errorName: errorName(error) })) : undefined,
+      id === "plan.approve" && result.status === "started" ? approvedPost(action) : undefined,
     ]);
   }
 

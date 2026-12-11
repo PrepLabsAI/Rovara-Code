@@ -96,11 +96,20 @@ function linkCell(tally: CellTally, webHost: string): string {
   return links.join(", ");
 }
 
-function cellRow(tally: CellTally, webHost: string, needsProject: readonly string[]): string {
-  const state = stateOf(tally, needsProject);
+/** The result column: the passes of the counted trials with their interval, the expected failures, and the ENV trials. Empty when there is no trial. */
+function resultCellOf(tally: CellTally): string {
+  if (tally.trials === 0) return "";
   const counted = tally.passes + tally.fails;
   const expectedOnly = counted === 0 && (tally.expectedFails ?? 0) > 0;
-  const result = tally.trials === 0 ? "" : `${expectedOnly ? "" : `${String(tally.passes)} of ${String(counted)}`}${counted > 1 ? ` <span class="muted">(${percent(tally.interval.low)} to ${percent(tally.interval.high)})</span>` : ""}${(tally.expectedFails ?? 0) > 0 ? ` <span class="muted">${expectedOnly ? "" : "+ "}${String(tally.expectedFails)} expected fail${tally.expectedFails === 1 ? "" : "s"}</span>` : ""}${tally.envs > 0 ? ` <span class="muted">+ ${String(tally.envs)} ENV</span>` : ""}`;
+  const passes = expectedOnly ? "" : `${String(tally.passes)} of ${String(counted)}`;
+  const interval = counted > 1 ? ` <span class="muted">(${percent(tally.interval.low)} to ${percent(tally.interval.high)})</span>` : "";
+  const expectedFails = (tally.expectedFails ?? 0) > 0 ? ` <span class="muted">${expectedOnly ? "" : "+ "}${String(tally.expectedFails)} expected fail${tally.expectedFails === 1 ? "" : "s"}</span>` : "";
+  return `${passes}${interval}${expectedFails}${tally.envs > 0 ? ` <span class="muted">+ ${String(tally.envs)} ENV</span>` : ""}`;
+}
+
+function cellRow(tally: CellTally, webHost: string, needsProject: readonly string[]): string {
+  const state = stateOf(tally, needsProject);
+  const result = resultCellOf(tally);
   const defects = tally.platformDefects > 0 ? `<div><span class="bad">${String(tally.platformDefects)} platform defect${tally.platformDefects === 1 ? "" : "s"}</span></div>` : "";
   return `<tr class="${state}"><td>${code(tally.cellId)}</td><td>${escapeHtml(tally.title)}</td><td><span class="chip ${state}">${SYMBOL[state]}</span> ${result}</td><td>${causeCell(tally)}${defects}</td><td>${linkCell(tally, webHost)}</td><td class="num">${tally.meanCostUsd === undefined ? "" : `$${tally.meanCostUsd.toFixed(2)}`}</td><td class="num">${tally.meanSeconds === 0 ? "" : `${String(Math.round(tally.meanSeconds / 60))} min`}</td></tr>`;
 }

@@ -205,6 +205,9 @@ function assertionEvidence(verdict: AssertionVerdict, row: ProofRow, link: strin
   return [...new Set(verdict.proven.map((assertion) => clean(`${assertion.check}: ${assertion.target}`, NAME_MAX)))].map((label) => ({ kind: "browser" as const, label, link }));
 }
 
+/** How a requirement a test proves says so: a test that simulates the sign-in is the weaker "test-simulated-sign-in". */
+const testMethodOf = (row: ProofRow): ProvenBy => (row.ruleVerdict?.simulatedSignIn === true ? "test-simulated-sign-in" : "test");
+
 function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: ProofRequirement; why: string | undefined } {
   const text = clean(input.claimTexts?.get(row.claimId) ?? row.requirement, TEXT_MAX);
   const link = input.proofLink ?? "";
@@ -224,7 +227,7 @@ function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: 
   let fileReadRefused = false;
   if (rowCountsAsProven(row)) {
     // A requirement proven only by reading the file says so ("Proven: file contents read", the weakest method), and only a requirement about a document's or file's text may be proven that way.
-    if (row.basis !== "file_content") return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], row.ruleVerdict?.simulatedSignIn === true ? "test-simulated-sign-in" : "test"), why: undefined };
+    if (row.basis !== "file_content") return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], testMethodOf(row)), why: undefined };
     if (requirementIsAboutFileText(text)) return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], "file-read"), why: undefined };
     fileReadRefused = true;
   }

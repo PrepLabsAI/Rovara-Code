@@ -195,41 +195,46 @@ export interface PageCheckProofVerdict {
   checkIds: string[];
 }
 
+type PageCheckVerdictParts = { assertions: readonly PageAssertion[]; resultOf: (id: string) => PageAssertionOutcome };
+const checkIdOf = (assertion: Pick<PageAssertion, "id">): string => assertion.id.slice(0, assertion.id.indexOf("."));
+
+/** The witness rule (rules 2 and 4): a positive assertion that failed on the base and itself names the requirement, with each quoted text named by a positive of the same check. */
+function verdictOfWitnesses(positives: readonly PageAssertion[], claim: { text: string }, resultOf: PageCheckVerdictParts["resultOf"]): { result: PageCheckProofResult; reason: PageCheckProofReason; checkIds?: string[] } {
+  const witnesses = positives.filter((assertion) => resultOf(assertion.id).before === "fail");
+  if (witnesses.length === 0) {
+    const unchecked = positives.some((assertion) => resultOf(assertion.id).before !== "pass");
+    return unchecked ? { result: "could_not_check", reason: "base_not_run" } : { result: "checked_not_proven", reason: "passes_without_change" };
+  }
+  // Rule 4 (G8): the witness itself must name what the requirement names (a sibling that passes on the base cannot lend it a name), and each text the requirement quotes must be named by a positive assertion of the same check.
+  const naming = witnesses.filter((witness) => {
+    const siblings = positives.filter((assertion) => checkIdOf(assertion) === checkIdOf(witness));
+    return assertionNamesClaim(witness, normalised(claim.text)) && quotedTextsNamed(siblings, claim.text);
+  });
+  if (naming.length === 0) return { result: "checked_not_proven", reason: "does_not_name_requirement" };
+  return { result: "proven", reason: "failed_before_passes_now", checkIds: [...new Set(naming.map(checkIdOf))] };
+}
+
+/** The verdict of one requirement from the assertions of the checks linked to it. */
+function verdictOfClaim(claim: { claimId: string; text: string }, linkedIds: string[], parts: PageCheckVerdictParts): PageCheckProofVerdict {
+  const { assertions, resultOf } = parts;
+  const mine = assertions.filter((assertion) => linkedIds.includes(checkIdOf(assertion)));
+  const verdict = (result: PageCheckProofResult, reason: PageCheckProofReason, checkIds: string[] = linkedIds): PageCheckProofVerdict => ({ claimId: claim.claimId, result, reason, checkIds });
+  // Rule 1: every linked assertion passed on the change. A failure is the requirement's failure; a missing verdict is never read as a pass.
+  if (mine.some((assertion) => resultOf(assertion.id).after === "fail")) return verdict("failed", "candidate_failed");
+  if (mine.some((assertion) => resultOf(assertion.id).after !== "pass")) return verdict("could_not_check", "candidate_not_run");
+  // Rule 3: with no positive assertion, the requirement has only a negative to stand on, and a negative passes on the base build by nature.
+  const positives = mine.filter((assertion) => isPositivePageExpectation(assertion.kind));
+  if (positives.length === 0) return verdict("checked_not_proven", "negative_only");
+  const found = verdictOfWitnesses(positives, claim, resultOf);
+  return verdict(found.result, found.reason, found.checkIds);
+}
+
 /** One verdict per claim that has at least one linked check, in the order of `claims`. A claim no check is linked to has no verdict here (a check of another kind carries it). */
 export function pageCheckProofOf(input: PageCheckProofInput): PageCheckProofVerdict[] {
   const assertions = pageAssertionsOf(input.checks);
   const resultOf = (id: string): PageAssertionOutcome => input.results?.find((row) => row.id === id) ?? { id, before: "not_run", after: "not_run" };
-  const verdicts: PageCheckProofVerdict[] = [];
-  for (const claim of input.claims) {
-    const linked = input.checks.filter((check) => check.proves.includes(claim.claimId));
-    if (linked.length === 0) continue;
-    const linkedIds = linked.map((check) => check.id);
-    const mine = assertions.filter((assertion) => linkedIds.includes(assertion.id.slice(0, assertion.id.indexOf("."))));
-    const verdict = (result: PageCheckProofResult, reason: PageCheckProofReason, checkIds: string[] = linkedIds): PageCheckProofVerdict => ({ claimId: claim.claimId, result, reason, checkIds });
-
-    // Rule 1: every linked assertion passed on the change. A failure is the requirement's failure; a missing verdict is never read as a pass.
-    if (mine.some((assertion) => resultOf(assertion.id).after === "fail")) { verdicts.push(verdict("failed", "candidate_failed")); continue; }
-    if (mine.some((assertion) => resultOf(assertion.id).after !== "pass")) { verdicts.push(verdict("could_not_check", "candidate_not_run")); continue; }
-
-    // Rule 3: with no positive assertion, the requirement has only a negative to stand on, and a negative passes on the base build by nature.
-    const positives = mine.filter((assertion) => isPositivePageExpectation(assertion.kind));
-    if (positives.length === 0) { verdicts.push(verdict("checked_not_proven", "negative_only")); continue; }
-
-    // Rule 2: a positive assertion that failed on the base is the witness.
-    const witnesses = positives.filter((assertion) => resultOf(assertion.id).before === "fail");
-    if (witnesses.length === 0) {
-      const unchecked = positives.some((assertion) => resultOf(assertion.id).before !== "pass");
-      verdicts.push(unchecked ? verdict("could_not_check", "base_not_run") : verdict("checked_not_proven", "passes_without_change"));
-      continue;
-    }
-
-    // Rule 4 (G8): the witness itself must name what the requirement names (a sibling that passes on the base cannot lend it a name), and each text the requirement quotes must be named by a positive assertion of the same check.
-    const naming = witnesses.filter((witness) => {
-      const siblings = positives.filter((assertion) => assertion.id.slice(0, assertion.id.indexOf(".")) === witness.id.slice(0, witness.id.indexOf(".")));
-      return assertionNamesClaim(witness, normalised(claim.text)) && quotedTextsNamed(siblings, claim.text);
-    });
-    if (naming.length === 0) { verdicts.push(verdict("checked_not_proven", "does_not_name_requirement")); continue; }
-    verdicts.push(verdict("proven", "failed_before_passes_now", [...new Set(naming.map((assertion) => assertion.id.slice(0, assertion.id.indexOf("."))))]));
-  }
-  return verdicts;
+  return input.claims.flatMap((claim) => {
+    const linkedIds = input.checks.filter((check) => check.proves.includes(claim.claimId)).map((check) => check.id);
+    return linkedIds.length === 0 ? [] : [verdictOfClaim(claim, linkedIds, { assertions, resultOf })];
+  });
 }

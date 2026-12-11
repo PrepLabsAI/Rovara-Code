@@ -35,6 +35,24 @@ export function browserEvidenceStoredRefs(outcome: BrowserEvidenceOutcome): Arti
   return outcome.routes.flatMap((row): ArtifactRef[] => [...(row.status === "shown" ? [row.before, row.after] : []), ...(row.video === undefined ? [] : [row.video])]);
 }
 
+/** One route's result: its pictures (and video) stored, or its fixed reason. A side stored while the other was not goes to `halves`, to be deleted again. */
+async function storeRoute(store: EvidenceArtifactStore, owner: EvidenceOwner, row: BrowserEvidenceCaptured["routes"][number], halves: ArtifactRef[]): Promise<BrowserEvidenceRouteResult<ArtifactRef>> {
+  // A failed page's video (slice 4): stored, or its fixed reason; the page's own result is never changed by it.
+  let videoPart: { video: ArtifactRef } | { videoNotKept: BrowserEvidenceVideoNotKeptReason } | Record<string, never> = row.videoNotKept === undefined ? {} : { videoNotKept: row.videoNotKept };
+  if (row.video !== undefined) {
+    const ref = await storeVideo(store, owner, row.video);
+    videoPart = ref === undefined ? { videoNotKept: "not_stored" } : { video: ref };
+  }
+  if (row.status !== "shown") return { route: row.route, status: "not_run", reason: row.reason, ...videoPart };
+  const before = await storeShot(store, owner, row.before);
+  const after = await storeShot(store, owner, row.after);
+  if (before === undefined || after === undefined) {
+    for (const ref of [before, after]) if (ref !== undefined) halves.push(ref);
+    return { route: row.route, status: "not_run", reason: "not_stored", ...videoPart };
+  }
+  return { route: row.route, status: "shown", before, after, consoleErrors: { before: row.consoleErrors.before, after: row.consoleErrors.after }, ...traceField(row.trace), ...videoPart };
+}
+
 /**
  * Stores the run's screenshots and gives the outcome the pack and the pull request are written from (`addBrowserEvidenceToPack`, `browserEvidenceLines`). The run is checked WHOLE before the first
  * write (its shape, every shot within the screenshot cap, all of them within the run's budget): a run it refuses stores nothing. When only one side of a pair is stored, that side is deleted
@@ -44,23 +62,7 @@ export async function storeBrowserEvidence(store: EvidenceArtifactStore, owner: 
   const captured = checkedBrowserEvidenceCaptured(input);
   const routes: Array<BrowserEvidenceRouteResult<ArtifactRef>> = [];
   const halves: ArtifactRef[] = [];
-  for (const row of captured.routes) {
-    // A failed page's video (slice 4): stored, or its fixed reason; the page's own result is never changed by it.
-    let videoPart: { video: ArtifactRef } | { videoNotKept: BrowserEvidenceVideoNotKeptReason } | Record<string, never> = row.videoNotKept === undefined ? {} : { videoNotKept: row.videoNotKept };
-    if (row.video !== undefined) {
-      const ref = await storeVideo(store, owner, row.video);
-      videoPart = ref === undefined ? { videoNotKept: "not_stored" } : { video: ref };
-    }
-    if (row.status !== "shown") { routes.push({ route: row.route, status: "not_run", reason: row.reason, ...videoPart }); continue; }
-    const before = await storeShot(store, owner, row.before);
-    const after = await storeShot(store, owner, row.after);
-    if (before === undefined || after === undefined) {
-      for (const ref of [before, after]) if (ref !== undefined) halves.push(ref);
-      routes.push({ route: row.route, status: "not_run", reason: "not_stored", ...videoPart });
-      continue;
-    }
-    routes.push({ route: row.route, status: "shown", before, after, consoleErrors: { before: row.consoleErrors.before, after: row.consoleErrors.after }, ...traceField(row.trace), ...videoPart });
-  }
+  for (const row of captured.routes) routes.push(await storeRoute(store, owner, row, halves));
   // Content addressed under the task: a digest a kept route names (the same picture on two routes) stays.
   const named = new Set(routes.flatMap((row) => (row.status === "shown" ? [row.before.sha256, row.after.sha256] : [])));
   const orphans = halves.filter((ref) => !named.has(ref.sha256));

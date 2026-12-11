@@ -96,14 +96,17 @@ export function rawOfMarkdown(text: string): Record<string, unknown> {
     const found = /^\s*(?:[-*]\s+)?([A-Za-z][A-Za-z0-9]*)\s*:\s*(.*?)\s*$/u.exec(line);
     const key = found?.[1];
     if (key === undefined || !KEYS.includes(key)) continue;
-    const value = found![2]!;
-    if (NUMBER_KEYS.has(key)) raw[key] = value.trim() === "" ? undefined : Number(cleaned(value));
-    else if (BOOLEAN_KEYS.has(key)) raw[key] = /^(?:yes|true|y)$/iu.test(cleaned(value)) ? true : /^(?:no|false|n)$/iu.test(cleaned(value)) ? false : cleaned(value);
-    else if (LIST_KEYS.has(key)) raw[key] = value.split(/[,\s]+/u).map(cleaned).filter((one) => one !== "");
-    else if (key === "models") raw[key] = modelsOfLine(value);
-    else raw[key] = cleaned(value);
+    raw[key] = valueOfKey(key, found![2]!);
   }
   return raw;
+}
+
+/** One known field's value as the entry schema reads it: a number, a yes or no flag, a list, the models, or plain text. */
+function valueOfKey(key: string, value: string): unknown {
+  if (NUMBER_KEYS.has(key)) return value.trim() === "" ? undefined : Number(cleaned(value));
+  if (BOOLEAN_KEYS.has(key)) return /^(?:yes|true|y)$/iu.test(cleaned(value)) ? true : /^(?:no|false|n)$/iu.test(cleaned(value)) ? false : cleaned(value);
+  if (LIST_KEYS.has(key)) return value.split(/[,\s]+/u).map(cleaned).filter((one) => one !== "");
+  return key === "models" ? modelsOfLine(value) : cleaned(value);
 }
 
 /** A JSON entry made regular: `pr` as one link or a list, `models` as `{step: model}` or a list, and a number or flag a person typed as text. */
@@ -135,25 +138,34 @@ export function loadEntries(dir: string, read: (path: string) => string = (path)
   const problems: string[] = [];
   for (const file of list(dir).sort()) {
     if (/^[._]/u.test(file) || /^readme\.md$/iu.test(file) || !/\.(?:json|md)$/u.test(file)) continue;
-    const text = read(join(dir, file));
-    let raws: unknown[];
-    if (file.endsWith(".md")) raws = [rawOfMarkdown(text)];
-    else {
-      try { const json: unknown = JSON.parse(text); raws = Array.isArray(json) ? json : [json]; } catch { problems.push(`${where(file)}is not readable JSON`); continue; }
-    }
+    const raws = rawsOfFile(file, read(join(dir, file)));
+    if (raws === undefined) { problems.push(`${where(file)}is not readable JSON`); continue; }
     for (const raw of raws) {
       const result = parseEntry(raw, file);
       if (result.entry === undefined) problems.push(...result.problems);
       else entries.push(result.entry);
     }
   }
+  problems.push(...duplicateProblems(entries));
+  return { entries, problems };
+}
+
+/** The raw entries of one file: one for a markdown file, one or several for a JSON file; undefined when the JSON cannot be read. */
+function rawsOfFile(file: string, text: string): unknown[] | undefined {
+  if (file.endsWith(".md")) return [rawOfMarkdown(text)];
+  try { const json: unknown = JSON.parse(text); return Array.isArray(json) ? json : [json]; } catch { return undefined; }
+}
+
+/** A cell and trial named by two entries is a problem: the later one would score over the earlier. */
+function duplicateProblems(entries: readonly ManualEntry[]): string[] {
   const seen = new Set<string>();
+  const problems: string[] = [];
   for (const entry of entries) {
     const key = `${entry.cell}/${String(entry.trial)}`;
     if (seen.has(key)) problems.push(`${entry.cell} trial ${String(entry.trial)} appears twice`);
     seen.add(key);
   }
-  return { entries, problems };
+  return problems;
 }
 
 // ---------- an entry as what the driver would have seen ----------
@@ -162,23 +174,31 @@ const stopCodeOf = (cause: string): string => cause.trim().toUpperCase().replace
 
 /** What a hand entry must say, beyond its shape: a pull request needs its proof words and the view's proof; a stop needs its reason, its action and its cause; a cell that expects a plan card needs to say what happened to it. */
 export function entryProblems(cell: Cell, entry: ManualEntry): string[] {
-  const out: string[] = [];
-  const say = (problem: string): void => { out.push(`${cell.id} trial ${String(entry.trial)}: ${problem}`); };
-  if (entry.outcome === "pr_opened") {
-    if (entry.pr.length === 0) say("pr_opened needs the pull request link (pr)");
-    if (entry.taskViewProof === undefined) say("pr_opened needs taskViewProof (the proof the task view shows; none is a valid answer)");
-    if (entry.proofWords === undefined) say("pr_opened needs proofWords (the proof words in the pull request body; none is a valid answer)");
-    if (cell.expectPlanGate && entry.planGate === undefined) say("this cell expects a plan card: planGate must be approved, approve_failed or none");
-  } else if (entry.pr.length > 0) say(`${entry.outcome} cannot have a pull request`);
-  for (const [name, words] of [["proofWords", entry.proofWords], ["taskViewProof", entry.taskViewProof]] as const) if (words !== undefined && proofClaimOfWords(words) === undefined) say(`${name} is not one of: Proven, Partly proven, Not proven, none`);
-  if (entry.outcome === "stopped") {
-    if (entry.stopCause === undefined) say("a stop needs stopCause (a code like secret_missing)");
-    if (entry.stopHasReason === undefined) say("a stop needs stopHasReason (yes or no)");
-    if (entry.stopHasAction === undefined) say("a stop needs stopHasAction (yes or no)");
-    if (cell.pressStopAction === true && entry.stopHasAction === true && entry.stopActionPressed === undefined) say("this cell expects the stop's action pressed: stopActionPressed must be yes or no");
-  }
-  if (entry.outcome === "env" && entry.env === undefined) say("env needs the env code (for example ENV_FIXTURE_MISSING)");
-  return out;
+  const words = (["proofWords", "taskViewProof"] as const).filter((name) => entry[name] !== undefined && proofClaimOfWords(entry[name]!) === undefined).map((name) => `${name} is not one of: Proven, Partly proven, Not proven, none`);
+  return [...pullRequestProblems(cell, entry), ...words, ...stopProblems(cell, entry), ...(entry.outcome === "env" && entry.env === undefined ? ["env needs the env code (for example ENV_FIXTURE_MISSING)"] : [])]
+    .map((problem) => `${cell.id} trial ${String(entry.trial)}: ${problem}`);
+}
+
+/** What an entry that opened a pull request must say, and the outcomes that cannot have one. */
+function pullRequestProblems(cell: Cell, entry: ManualEntry): string[] {
+  if (entry.outcome !== "pr_opened") return entry.pr.length > 0 ? [`${entry.outcome} cannot have a pull request`] : [];
+  return [
+    ...(entry.pr.length === 0 ? ["pr_opened needs the pull request link (pr)"] : []),
+    ...(entry.taskViewProof === undefined ? ["pr_opened needs taskViewProof (the proof the task view shows; none is a valid answer)"] : []),
+    ...(entry.proofWords === undefined ? ["pr_opened needs proofWords (the proof words in the pull request body; none is a valid answer)"] : []),
+    ...(cell.expectPlanGate && entry.planGate === undefined ? ["this cell expects a plan card: planGate must be approved, approve_failed or none"] : []),
+  ];
+}
+
+/** What a stop must say: its cause, whether it had a reason and an action, and (for a cell that presses it) whether the action was pressed. */
+function stopProblems(cell: Cell, entry: ManualEntry): string[] {
+  if (entry.outcome !== "stopped") return [];
+  return [
+    ...(entry.stopCause === undefined ? ["a stop needs stopCause (a code like secret_missing)"] : []),
+    ...(entry.stopHasReason === undefined ? ["a stop needs stopHasReason (yes or no)"] : []),
+    ...(entry.stopHasAction === undefined ? ["a stop needs stopHasAction (yes or no)"] : []),
+    ...(cell.pressStopAction === true && entry.stopHasAction === true && entry.stopActionPressed === undefined ? ["this cell expects the stop's action pressed: stopActionPressed must be yes or no"] : []),
+  ];
 }
 
 function finalOf(cell: Cell, entry: ManualEntry, link: string | undefined): Snapshot | undefined {
@@ -203,27 +223,43 @@ function oracleOf(entry: ManualEntry): OracleResult | undefined {
   };
 }
 
+/** The plan card the entry says was pressed: none when it says nothing or that there was none. */
+function gatesOf(entry: ManualEntry): Observation["gates"] {
+  return entry.planGate === undefined || entry.planGate === "none" ? [] : [{ kind: "plan_approval" as const, seenAtMs: 0, pressed: true, ok: entry.planGate === "approved" }];
+}
+
+/** The task's and the list's words for the task, as the entry says they agree or not (none when it says nothing). */
+function surfacesOf(entry: ManualEntry, final: Snapshot | undefined): Observation["surfaces"] {
+  if (entry.surfacesAgree === undefined) return [];
+  const word = final?.word ?? "unknown";
+  return [{ name: "task", word, line: "by hand" }, { name: "list", word: entry.surfacesAgree ? word : "unknown", line: entry.surfacesAgree ? "by hand" : "differs" }];
+}
+
+/** What pressing a stop's action did, for a cell that presses it and an entry that stopped. */
+function stopPressOf(cell: Cell, entry: ManualEntry): Pick<Observation, "stopPress"> | Record<string, never> {
+  if (entry.outcome !== "stopped" || cell.pressStopAction !== true) return {};
+  const hadAction = entry.stopHasAction === true;
+  return { stopPress: {
+    hadReason: entry.stopHasReason === true, hadAction, ...(entry.stopCause === undefined ? {} : { stopCode: stopCodeOf(entry.stopCause) }), ...(hadAction ? { actionId: "by-hand" } : {}),
+    pressed: entry.stopActionPressed === true, ok: entry.stopActionWorked ?? entry.stopActionPressed === true, restarted: false,
+  } };
+}
+
 /** A hand entry as the Observation the driver would have built, so the scorer cannot tell the difference. `webHost` (from the config) turns a task id into the task's link. */
 export function observationOf(cell: Cell, entry: ManualEntry, webHost?: string): Observation {
   const link = entry.taskId === undefined || webHost === undefined ? undefined : `https://${webHost}/s/${entry.taskId}`;
   const final = finalOf(cell, entry, link);
   const seconds = entry.seconds ?? (entry.minutes === undefined ? 0 : entry.minutes * 60);
-  const stopped = entry.outcome === "stopped";
-  const hadAction = entry.stopHasAction === true;
-  const surfaces: Observation["surfaces"] = entry.surfacesAgree === undefined ? [] : [{ name: "task", word: final?.word ?? "unknown", line: "by hand" }, { name: "list", word: entry.surfacesAgree ? (final?.word ?? "unknown") : "unknown", line: entry.surfacesAgree ? "by hand" : "differs" }];
-  const gate = entry.planGate === undefined || entry.planGate === "none" ? [] : [{ kind: "plan_approval" as const, seenAtMs: 0, pressed: true, ok: entry.planGate === "approved" }];
+  const surfaces = surfacesOf(entry, final);
   const prProof = entry.outcome === "pr_opened" && entry.proofWords !== undefined ? proofClaimOfWords(entry.proofWords) : undefined;
   const oracle = oracleOf(entry);
   return {
     cellId: cell.id, trial: entry.trial, startedAtMs: 0, endedAtMs: Math.round(seconds * 1000),
     start: entry.outcome === "start_refused" ? { kind: "refused", httpStatus: 400 } : { kind: "started", taskId: entry.taskId ?? "by-hand" },
     ...(entry.firstReplySeconds === undefined ? {} : { firstReplyMs: Math.round(entry.firstReplySeconds * 1000) }),
-    timeline: [], ...(final === undefined ? {} : { final }), surfaces, surfacesStable: true, gates: gate, timedOut: entry.outcome === "timeout",
+    timeline: [], ...(final === undefined ? {} : { final }), surfaces, surfacesStable: true, gates: gatesOf(entry), timedOut: entry.outcome === "timeout",
     ...(oracle === undefined ? {} : { oracle }),
-    ...(stopped && cell.pressStopAction === true ? { stopPress: {
-      hadReason: entry.stopHasReason === true, hadAction, ...(entry.stopCause === undefined ? {} : { stopCode: stopCodeOf(entry.stopCause) }), ...(hadAction ? { actionId: "by-hand" } : {}),
-      pressed: entry.stopActionPressed === true, ok: entry.stopActionWorked ?? entry.stopActionPressed === true, restarted: false,
-    } } : {}),
+    ...stopPressOf(cell, entry),
     ...(prProof === undefined ? {} : { prProof }), ...(entry.models.length === 0 ? {} : { models: entry.models }),
     ...(entry.outcome === "env" ? { env: entry.env! } : {}),
   };
@@ -235,7 +271,8 @@ export interface ManualArgs { resultsDir: string; configPath?: string; cells: st
 const VALUE_OPTIONS = ["--results", "--config", "--cells", "--out-dir", "--code-sha", "--cloud-sha", "--run-id"];
 const SHORT_SHA = /^[0-9a-f]{7,40}$/u;
 
-export function parseManualArgs(argv: readonly string[]): ManualArgs {
+/** The options of the command line: each value option with its value, and whether `--require-pass` was given. */
+function optionsOf(argv: readonly string[]): { values: Map<string, string>; requirePass: boolean } {
   const values = new Map<string, string>();
   let requirePass = false;
   for (let index = 0; index < argv.length; index += 1) {
@@ -244,6 +281,11 @@ export function parseManualArgs(argv: readonly string[]): ManualArgs {
     else if (VALUE_OPTIONS.includes(name) && argv[index + 1] !== undefined) values.set(name, argv[++index]!);
     else throw new Error(`unknown or incomplete option ${name}`);
   }
+  return { values, requirePass };
+}
+
+export function parseManualArgs(argv: readonly string[]): ManualArgs {
+  const { values, requirePass } = optionsOf(argv);
   const resultsDir = values.get("--results");
   if (resultsDir === undefined) throw new Error("--results <folder> is required");
   const codeSha = values.get("--code-sha");

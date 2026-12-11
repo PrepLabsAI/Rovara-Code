@@ -150,6 +150,25 @@ export function runTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: Test
   return tierReviewTask.run({ taskId: task.taskId }, () => reviewsOf(deps, task, input));
 }
 
+/** The independent review for each requirement the rule says is owed one (a test of Rovara's own carries it); a requirement with nothing owed is not in the answer. */
+async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput, parts: ReturnType<typeof proofParts>, digest: string): Promise<Record<string, TestReviewOutcome>> {
+  const { workflow, proof } = input;
+  const owed = (parts?.table.rows ?? []).filter((row) => row.ruleVerdict?.kind === "test" && row.ruleVerdict.reason === "review_not_asked");
+  const reviews: Record<string, TestReviewOutcome> = {};
+  if (owed.length === 0 || proof === undefined) return reviews;
+  const checking = await checkingModelOf(deps, task.workspaceId).catch(() => undefined);
+  const call = deps.tierReviewCall;
+  const testDiff = input.files.filter((file) => isTestPath(file.path) && file.status !== "removed" && (file.patch ?? "") !== "").map((file) => `--- ${file.path}\n${file.patch}`).join("\n").slice(0, REVIEW_PATCH_MAX_CHARS + 1);
+  for (const row of owed) {
+    const requirement = parts?.claimTexts.get(row.claimId) ?? row.requirement;
+    // An install with no reviewer to call cannot review: that is recorded, so the requirement says "could not be reviewed" and the task never waits on it.
+    // Anything that stops a review (no reviewer, no model, a throw) is kept as "could not be reviewed": the requirement says so in words, and the task never waits on it.
+    reviews[row.claimId] = call === undefined ? { ran: false, failure: "no_reviewer" } : checking === undefined ? { ran: false, failure: "no_model" }
+      : await reviewRovaraTest({ call, model: checking, requirement, testDiff, results: resultsOf(proof, workflow, linkedChecksOf(proof, row.claimId)), meter: meterOf(deps, task, checking, digest, testDiff.length) }).catch((): TestReviewOutcome => ({ ran: false, failure: "review_error" }));
+  }
+  return reviews;
+}
+
 async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput): Promise<"reviewed" | "already" | "not_applicable" | "unavailable"> {
   const { workflow, proof, read } = input;
   const digest = workflow.candidate?.digest;
@@ -161,21 +180,8 @@ async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReview
     const live: KeptRules = { reviews: {}, testSources };
     const parts = proofParts(workflow, withTestRules(proof, live), read);
     // No requirement is carried by a test of Rovara's own: the rules have nothing to say, so nothing is asked and nothing is kept (every read of the proof is then what it was).
-    if (!(parts?.table.rows ?? []).some((row) => row.ruleVerdict !== undefined)) return "not_applicable";
-    const owed = (parts?.table.rows ?? []).filter((row) => row.ruleVerdict?.kind === "test" && row.ruleVerdict.reason === "review_not_asked");
-    const reviews: Record<string, TestReviewOutcome> = {};
-    if (owed.length > 0) {
-      const checking = await checkingModelOf(deps, task.workspaceId).catch(() => undefined);
-      const call = deps.tierReviewCall;
-      const testDiff = input.files.filter((file) => isTestPath(file.path) && file.status !== "removed" && (file.patch ?? "") !== "").map((file) => `--- ${file.path}\n${file.patch}`).join("\n").slice(0, REVIEW_PATCH_MAX_CHARS + 1);
-      for (const row of owed) {
-        const requirement = parts?.claimTexts.get(row.claimId) ?? row.requirement;
-        // An install with no reviewer to call cannot review: that is recorded, so the requirement says "could not be reviewed" and the task never waits on it.
-        // Anything that stops a review (no reviewer, no model, a throw) is kept as "could not be reviewed": the requirement says so in words, and the task never waits on it.
-        reviews[row.claimId] = call === undefined ? { ran: false, failure: "no_reviewer" } : checking === undefined ? { ran: false, failure: "no_model" }
-          : await reviewRovaraTest({ call, model: checking, requirement, testDiff, results: resultsOf(proof, workflow, linkedChecksOf(proof, row.claimId)), meter: meterOf(deps, task, checking, digest, testDiff.length) }).catch((): TestReviewOutcome => ({ ran: false, failure: "review_error" }));
-      }
-    }
+    if (!(parts?.table.rows ?? []).some((row) => row.ruleVerdict !== undefined && row.ruleVerdict.kind !== "page")) return "not_applicable";
+    const reviews = await askOwedReviews(deps, task, input, parts, digest);
     await deps.store.put({ item: { ...testReviewsKey(location.workspaceKey, digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, candidateDigest: digest, reviewedAt: (deps.now?.() ?? new Date()).toISOString(), reviews: JSON.parse(JSON.stringify(reviews)) as never, testSources: JSON.parse(JSON.stringify(testSources)) as never } });
     return "reviewed";
   } catch (error) {

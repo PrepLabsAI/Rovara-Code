@@ -329,6 +329,12 @@ function reviewVerdict(claimId: string, input: TestRequirementInput): { verdict:
   return { verdict: testReviewPasses(review.verdict) ? verdictOf("proven", "test_failed_before_passes_now") : verdictOf("checked_not_proven", "review_failed"), review };
 }
 
+/** The verdict a refusal or a visual requirement decides before any review is asked (none while the review is pending, or for any other requirement). */
+function kindVerdict(claim: TestRequirementInput["claims"][number], input: TestRequirementInput): Verdict | undefined {
+  if (input.reviewPending === true) return undefined;
+  return claim.refusal === true ? refusalVerdict(input) : claim.visual ? visualVerdict(claim, input) : undefined;
+}
+
 /**
  * One verdict per claim that a check carrying Rovara's own tests is linked to, in the order of `claims`. Any other claim has none here (its proof is the proof table's own reading). The checks of one
  * claim are judged together: the claim is only as proven as its weakest link (`measuredVerdict`), and a failure of any is the claim's failure.
@@ -338,7 +344,7 @@ export function testRequirementProofOf(input: TestRequirementInput): TestRequire
   for (const claim of input.claims) {
     const checkIds = backedChecksOf(claim.claimId, input);
     if (checkIds.length === 0) continue;
-    const early = measuredVerdict(checkIds, input) ?? (input.reviewPending === true ? undefined : claim.refusal === true ? refusalVerdict(input) : claim.visual ? visualVerdict(claim, input) : undefined);
+    const early = measuredVerdict(checkIds, input) ?? kindVerdict(claim, input);
     const decided = early === undefined ? reviewVerdict(claim.claimId, input) : { verdict: early };
     verdicts.push({ claimId: claim.claimId, ...decided.verdict, checkIds, ...(decided.review === undefined ? {} : { review: decided.review }) });
   }

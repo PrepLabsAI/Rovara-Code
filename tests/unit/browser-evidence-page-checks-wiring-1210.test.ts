@@ -1,8 +1,9 @@
 // Rung 2 of the zero-setup browser proof: the wiring around the executor. The capture program prints one verdict per assertion and nothing else; the runner asks for a page's assertions on both sides even when the picture of the base
 // side failed (a page the change adds does not exist there); the worker puts the assertions' pages first in the run and sends them only for a recipe with no sign-in; the broker sends the approved plan's checks only to a worker that can
 // take them; the worker lists the feature only while its executor image carries the label.
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL, BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS, decodeBrowserEvidenceExecutorPlan, decodeBrowserEvidenceUpload, encodeBrowserEvidenceUpload, pageAssertionsOf,
+import { BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL, canonicalPlanJson, BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS, decodeBrowserEvidenceExecutorPlan, decodeBrowserEvidenceUpload, encodeBrowserEvidenceUpload, pageAssertionsOf,
   type BrowserEvidenceExecutorLine, type BrowserEvidenceExecutorPlan, type BrowserEvidenceRecipe, type PageCheck } from "../../packages/contracts/src/index.js";
 import { runBrowserEvidence, type BrowserEvidenceCaptureAnswer, type BrowserEvidenceDriver } from "../../packages/verifier/src/executor/browser-evidence.js";
 import { runCapture, type CaptureDeps } from "../../packages/verifier/src/executor/browser-evidence-entry.js";
@@ -10,6 +11,7 @@ import { collectBrowserEvidence, parseCaptureOutput, type BrowserEvidenceWorkInp
 import { pagesWithPageChecks } from "../../packages/worker/src/browser-evidence-page-checks.js";
 import { executorImageRunsPageAssertions } from "../../packages/worker/src/browser-evidence-assertions-feature.js";
 import { browserEvidencePart, withoutUnsupportedPageChecks } from "../../packages/broker/src/core/build-step/browser-evidence-part.js";
+import { planDocument } from "../support/plan-documents.js";
 import type { OriginalCode } from "../../packages/worker/src/verification/original-code.js";
 
 const exportButton = { kind: "visible", by: { role: "button", name: "Export CSV" } } as const;
@@ -208,21 +210,35 @@ describe("the executor image and the feature", () => {
 describe("the broker's dispatch", () => {
   const task = { taskId: "t1" } as never;
   const recipe: BrowserEvidenceRecipe = { startCommand: "npm run start", port: 4321, routes: [], mask: [] };
-  const depsFor = (value: BrowserEvidenceRecipe | undefined) => ({ keepEvidence: (async () => undefined) as never, browserEvidence: { recipe: async () => value, linesOf: async () => [] } });
+  /** A workflow whose latest plan is APPROVED by a gate decision for exactly its digest, and a reader that serves it (the dispatch reads the checks from the approved plan only). */
+  const approvedWith = (pageChecks: PageCheck[] | undefined) => {
+    const text = canonicalPlanJson(planDocument(pageChecks === undefined ? {} : { pageChecks }));
+    const sha256 = createHash("sha256").update(text, "utf8").digest("hex");
+    const artifact = { id: "11111111-1111-4111-8111-111111111111", type: "plan", version: 1, sha256, producer: "agentx-worker-untrusted", objectKey: "plans/p.json", createdAt: "2026-11-09T10:00:00.000Z", format: "structured" };
+    const decision = { requestId: "r", workflowRevision: 1, decision: "APPROVE", actorId: "a".repeat(64), actorRole: "TASK_OWNER", reason: "Approved.", artifactDigest: sha256, at: "2026-11-09T10:00:00.000Z" };
+    return { workflow: { artifacts: [artifact], decisions: [decision] } as never, artifacts: { get: async (key: string) => (key === "plans/p.json" ? new TextEncoder().encode(text) : undefined) } };
+  };
+  const depsFor = (value: BrowserEvidenceRecipe | undefined, reader: ReturnType<typeof approvedWith>["artifacts"]) => ({ keepEvidence: (async () => undefined) as never, artifacts: reader as never, browserEvidence: { recipe: async () => value, linesOf: async () => [] } });
+  const partOf = (value: BrowserEvidenceRecipe | undefined, mode: "CHECKS" | "IMPLEMENT", pageChecks: PageCheck[] | undefined) => { const { workflow, artifacts } = approvedWith(pageChecks); return browserEvidencePart(depsFor(value, artifacts), task, mode, workflow); };
 
   it("sends the approved plan's checks with the recipe in a verification run, and never in a coding run", async () => {
-    const checked = await browserEvidencePart(depsFor(recipe), task, "CHECKS", [check()]);
+    const checked = await partOf(recipe, "CHECKS", [check()]);
     expect(checked.payload.browserEvidencePageChecks).toEqual([check()]);
     expect(checked.requires).not.toContain(BROWSER_EVIDENCE_ASSERTIONS_FEATURE);
-    expect((await browserEvidencePart(depsFor(recipe), task, "IMPLEMENT", [check()])).payload).not.toHaveProperty("browserEvidencePageChecks");
+    expect((await partOf(recipe, "IMPLEMENT", [check()])).payload).not.toHaveProperty("browserEvidencePageChecks");
   });
 
   it("sends none without a recipe, for a recipe with a sign-in, or with no checks", async () => {
-    expect((await browserEvidencePart(depsFor(undefined), task, "CHECKS", [check()])).payload).not.toHaveProperty("browserEvidencePageChecks");
+    expect((await partOf(undefined, "CHECKS", [check()])).payload).not.toHaveProperty("browserEvidencePageChecks");
     const signedIn = { ...recipe, signIn: { path: "/login", usernameSelector: "#u", passwordSelector: "#p", submitSelector: "#s", successPath: "/home" } } as BrowserEvidenceRecipe;
-    expect((await browserEvidencePart(depsFor(signedIn), task, "CHECKS", [check()])).payload).not.toHaveProperty("browserEvidencePageChecks");
-    expect((await browserEvidencePart(depsFor(recipe), task, "CHECKS", [])).payload).not.toHaveProperty("browserEvidencePageChecks");
-    expect((await browserEvidencePart(depsFor(recipe), task, "CHECKS")).payload).not.toHaveProperty("browserEvidencePageChecks");
+    expect((await partOf(signedIn, "CHECKS", [check()])).payload).not.toHaveProperty("browserEvidencePageChecks");
+    expect((await partOf(recipe, "CHECKS", undefined)).payload).not.toHaveProperty("browserEvidencePageChecks");
+  });
+
+  it("sends none for a plan nobody approved: the checks come from the approved plan only", async () => {
+    const { workflow, artifacts } = approvedWith([check()]);
+    const unapproved = { artifacts: (workflow as { artifacts: unknown[] }).artifacts, decisions: [] } as never;
+    expect((await browserEvidencePart(depsFor(recipe, artifacts), task, "CHECKS", unapproved)).payload).not.toHaveProperty("browserEvidencePageChecks");
   });
 
   it("drops the checks for a worker that does not list the feature, and says so; keeps them for one that does", () => {

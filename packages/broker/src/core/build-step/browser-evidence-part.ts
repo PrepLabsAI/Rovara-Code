@@ -48,6 +48,12 @@ export async function browserNotRunPart(deps: Pick<TaskFlowDeps, "artifacts" | "
   return browserNotRun === undefined ? {} : { browserNotRun };
 }
 
+/** Rung 2: the plan's page checks as the dispatch member, only for a verification run of a recipe with no sign-in (assertions are for signed-out pages only). */
+function pageChecksMember(mode: "CHECKS" | "IMPLEMENT", recipe: BrowserEvidenceRecipe | undefined, plan: PlanDocument | undefined): { browserEvidencePageChecks?: PageCheck[] } {
+  const checks = plan?.pageChecks;
+  return mode === "CHECKS" && recipe !== undefined && recipe.signIn === undefined && checks !== undefined && checks.length > 0 ? { browserEvidencePageChecks: [...checks] } : {};
+}
+
 export async function browserEvidencePart(deps: Pick<TaskFlowDeps, "keepEvidence" | "browserEvidence" | "artifacts">, task: TaskRecord, mode: "CHECKS" | "IMPLEMENT", workflow?: Pick<WorkflowSnapshot, "artifacts" | "decisions">): Promise<BrowserEvidencePart> {
   const capture = deps.keepEvidence !== undefined;
   // Read fail-closed by the seam; a fault is no recipe.
@@ -60,7 +66,7 @@ export async function browserEvidencePart(deps: Pick<TaskFlowDeps, "keepEvidence
     payload: { ...(capture ? { evidenceCapture: true as const } : {}), ...(recipe === undefined ? {} : { browserEvidence: recipe }),
       // Rung 2: the APPROVED plan's page checks (`approvedPlanOf` reads the structured plan of a recorded approval only), for a verification run of a recipe with no sign-in: assertions are for signed-out pages only. The run is never refused for them
       // (`withoutUnsupportedPageChecks` drops them for a worker that cannot take them), so a task never waits on a check that is not there.
-      ...(mode === "CHECKS" && recipe !== undefined && recipe.signIn === undefined && plan?.pageChecks !== undefined && plan.pageChecks.length > 0 ? { browserEvidencePageChecks: [...plan.pageChecks] } : {}) },
+      ...pageChecksMember(mode, recipe, plan) },
     requires: mode === "IMPLEMENT" ? [] : [...(capture ? [EVIDENCE_CAPTURE_FEATURE] : []), ...recipeFeatures(recipe)],
     extraActions: recipe === undefined ? [] : recipe.signIn === undefined ? ["browser-evidence"] : ["browser-evidence", "browser-evidence-sign-in"],
   };
