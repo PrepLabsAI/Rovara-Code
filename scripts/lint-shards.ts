@@ -55,7 +55,7 @@ export const SHARD_DIRECTORIES: readonly { name: string; directories: readonly s
   { name: "tests-unit-g-l", directories: ["tests/unit/g*.ts", "tests/unit/h*.ts", "tests/unit/i*.ts", "tests/unit/j*.ts", "tests/unit/k*.ts", "tests/unit/l*.ts"] },
   { name: "tests-unit-m", directories: ["tests/unit/m*.ts"], heapMb: 6144 },
   { name: "tests-unit-n-q", directories: ["tests/unit/n*.ts", "tests/unit/o*.ts", "tests/unit/p*.ts", "tests/unit/q*.ts"] },
-  { name: "tests-unit-r-v", directories: ["tests/unit/r*.ts", "tests/unit/s*.ts", "tests/unit/t*.ts", "tests/unit/u*.ts", "tests/unit/v*.ts"] },
+  { name: "tests-unit-r-v", directories: ["tests/unit/r*.ts", "tests/unit/s*.ts", "tests/unit/t*.ts", "tests/unit/u*.ts", "tests/unit/v*.ts"], heapMb: 6144 },
   // #1900: tests-unit-w-z ran out of the 4 GB heap on CI twice (the type graph behind the workflow-* tests grew), so it gets a bigger heap like c and m.
   { name: "tests-unit-w-z", directories: ["tests/unit/w*.ts", "tests/unit/x*.ts", "tests/unit/y*.ts", "tests/unit/z*.ts"], heapMb: 6144 },
   { name: "tests-unit-folders", directories: ["tests/unit/context-sources", "tests/unit/contracts", "tests/unit/cx-a", "tests/unit/intake", "tests/unit/knowledge", "tests/unit/knowledge-wiring", "tests/unit/lessons", "tests/unit/lessons-by-area", "tests/unit/support", "tests/unit/task-log"] },
