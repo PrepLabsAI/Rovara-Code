@@ -1,6 +1,6 @@
 // Lane L10, the build step: reading the worker's check report. Copied from Cloud's `terminal-result.ts` (`checkCommandCouldNotRun`, `regressedCheckLabels`); nothing here names a provider.
 import { posix as posixPath } from "node:path";
-import { couldNotRunReason, missingProgramIn } from "./couldnt-run.js";
+import { couldNotRunReason, missingProgramIn, missingSecretNamesIn } from "./couldnt-run.js";
 import { DISPUTED_CHECK_REASON_MAX, StatedCheckDisputesSchema, type WorkflowCheckPolicy, AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_CHECK_OUTPUT_TAIL_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, showsTestsRan, type CheckEntry, type ProjectCommand } from "@agentx/contracts";
 
 /**
@@ -71,6 +71,8 @@ export interface RecordedCheckResult {
   alreadyFailing?: true;
   /** Plain words for a check that could not run ("pnpm isn't installed", "needs secret NAME"). */
   reason?: string;
+  /** The project secrets the check needs and was not given, by name: typed here, where the output was read, so no later layer reads the words of `reason` again. */
+  missingSecrets?: string[];
   /** The last lines of the output of a check that ran and failed against the change (redacted, bounded): what the coder is told when it is sent back. */
   outputTail?: string;
   madeByRovara?: true;
@@ -81,6 +83,9 @@ type SelectedCheck = { id: string; command: Pick<ProjectCommand, "executable" | 
 /** The unchanged code was measured failing this check too. */
 const failedBefore = (entry: Pick<CheckEntry, "before">): boolean => entry.before === "failed" || entry.before === "timed_out";
 
+/** The secret names behind a "needs secret" reason: the reason is set while the output names secrets only when it is that reason (the first rule of `couldNotRunReason`). */
+const secretsOfReason = (reason: string | undefined, output: string): string[] => (reason === undefined ? [] : missingSecretNamesIn(output));
+
 /**
  * Why a failed check did not really run, if it did not: the worker's spawn errors, a command the shell refused, a missing secret or program. Three rules keep a failure of the change from being read as "could not run":
  *   - a check that PASSED on the unchanged code (class `regression`) ran there, so what stops it now is the change (it deleted a script, a dependency, a config), whatever its output says;
@@ -88,19 +93,20 @@ const failedBefore = (entry: Pick<CheckEntry, "before">): boolean => entry.befor
  *   - a missing secret clears a check only through names that read as environment variables (see `couldnt-run.ts`), and only when the unchanged code was measured failing too (and the worker found no failure line after the
  *     change that it did not have, so the same secret was missing there): with an unknown before, the change itself may have made the secret needed (it removed a default), so the check stays a failure.
  */
-function stoppedShortOf(check: SelectedCheck, entry: CheckEntry): { programNotFound: boolean; neverStarted: boolean; reason: string | undefined; broken: boolean } {
+function stoppedShortOf(check: SelectedCheck, entry: CheckEntry): { programNotFound: boolean; neverStarted: boolean; reason: string | undefined; broken: boolean; missingSecrets: string[] } {
   // The worker's report of a program it could not start, which is all the check's output then holds; any other spawn error with no exit code is the same.
   const spawnMissing = entry.output.trim() === `spawn ${check.command.executable} ENOENT`;
   const neverStarted = !spawnMissing && entry.exitCode == null && /^spawn \S+ E[A-Z]+$/u.test(entry.output.trim());
   // The same command ran on the unchanged code: this failure is the change's own.
-  if (entry.class === "regression") return { programNotFound: false, neverStarted, reason: undefined, broken: neverStarted };
+  if (entry.class === "regression") return { programNotFound: false, neverStarted, reason: undefined, broken: neverStarted, missingSecrets: [] };
   const stoppedShort = spawnMissing || neverStarted || checkCommandCouldNotRun(check.command, entry.exitCode, entry.output);
   const tool = spawnMissing ? check.command.executable : missingProgramIn(entry.output);
   // A check that names a secret it was not given could not run either: its failure says nothing about the change.
   const secret = neverStarted || !failedBefore(entry) ? undefined : couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: false });
   const commandCleared = stoppedShort && !neverStarted && (entry.before !== "unknown" || (tool !== undefined && !tool.includes("/")));
   const reason = neverStarted ? undefined : secret ?? (commandCleared ? couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: true }) : undefined);
-  return { programNotFound: spawnMissing && commandCleared, neverStarted, reason, broken: neverStarted || commandCleared || secret !== undefined };
+  // A reason that is set while the output names secrets is the missing-secret reason (it is the first rule of `couldNotRunReason`): the names go with it as their own member.
+  return { programNotFound: spawnMissing && commandCleared, neverStarted, reason, broken: neverStarted || commandCleared || secret !== undefined, missingSecrets: secretsOfReason(reason, entry.output) };
 }
 
 /**
@@ -137,11 +143,11 @@ function recordedResultOf(check: SelectedCheck, entry: CheckEntry | undefined): 
 
 /** What is known about a check that failed: why it stopped short, whether it already failed, and the last lines of its output. */
 function failedFactsOf(check: SelectedCheck, entry: CheckEntry): Partial<RecordedCheckResult> {
-  const { programNotFound, neverStarted, reason, broken } = stoppedShortOf(check, entry);
+  const { programNotFound, neverStarted, reason, broken, missingSecrets } = stoppedShortOf(check, entry);
   // The worker's own measure on the unchanged code (class `already_failing`: it failed before and still fails). A command that could not run is not "already failing": it never ran.
   const alreadyFailing = !broken && !neverStarted && entry.class === "already_failing";
   const tail = broken || neverStarted || alreadyFailing ? undefined : outputTailOf(entry.output);
-  return { ...(alreadyFailing ? { alreadyFailing: true as const } : {}), ...(reason === undefined ? {} : { reason }), ...(tail === undefined ? {} : { outputTail: tail }), ...(programNotFound ? { programNotFound: true as const } : {}), ...(broken ? { broken: true as const } : {}), ...(neverStarted ? { neverStarted: true as const } : {}) };
+  return { ...(alreadyFailing ? { alreadyFailing: true as const } : {}), ...(reason === undefined ? {} : { reason }), ...(missingSecrets.length === 0 ? {} : { missingSecrets }), ...(tail === undefined ? {} : { outputTail: tail }), ...(programNotFound ? { programNotFound: true as const } : {}), ...(broken ? { broken: true as const } : {}), ...(neverStarted ? { neverStarted: true as const } : {}) };
 }
 
 /** Words that make a command a run of a project's test suite (a package manager's test script, a runner by name). Read from the program and its arguments as written; a shell wrapper's script text counts. */

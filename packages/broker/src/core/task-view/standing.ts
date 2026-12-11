@@ -61,6 +61,6 @@ export async function taskStandingFor(env: ActionEnv, caller: ActionCaller, task
     ...(state.phase === undefined ? {} : { phase: state.phase }), ...(state.step === undefined ? {} : { step: state.step }), ...(state.steps === undefined ? {} : { steps: state.steps }),
     ...(waitingOn === undefined ? {} : { waitingOn }),
   };
-  const view = projectTaskViewCore({ facts, state, needed, actions, owner: { id: task.developerId, name: task.developerName }, readerIsOwner: standing.kind === "owner" });
+  const view = projectTaskViewCore({ facts, state, needed, actions, owner: { id: task.developerId, name: task.developerName }, readerIsOwner: standing.kind === "owner", readerIsAdmin: standing.kind === "admin" || (standing.kind === "owner" && standing.admin), incidentSeed: task.taskId });
   return { standing: members, statusView: state.status, view, prChecks: prChecksOf(facts) };
 }

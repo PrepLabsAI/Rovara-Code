@@ -1,4 +1,5 @@
 import { OPERATION_SK_PREFIX } from "../task-flow/keys.js";
+import { stepEndStopOf } from "../task-flow/step-stops.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 // Design review stage: the planner's side of a round. After a round is recorded with findings to resolve, the workflow stands at PLAN/READY "resolving". This module:
 //   - says when that is due (`designResolveDue`), so the CRITIC_REPLAN dispatch row, which a plan check makes due only with `workflow.critique`, is due here too;
@@ -175,11 +176,11 @@ export async function plannerRunSpendUsd(ports: Pick<RoundRecordPorts, "keySpend
 }
 
 /** The planning step's block for a resolve run that did not finish and was not stopped for its budget: the plan check's own reasons for rule files and leftover programs, else the planning step's. */
-function blockedByResolveEnd(workflow: WorkflowSnapshot, error: string | undefined, now: string): WorkflowSnapshot {
+function blockedByResolveEnd(workflow: WorkflowSnapshot, error: string | undefined, now: string, operationId: string): WorkflowSnapshot {
   if (error?.includes(WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE) === true) return blockWorkflow(workflow, WORKFLOW_BLOCK_REASONS.stepRuleFilesUnverified, now);
   if (error?.includes(WORKFLOW_LEFTOVER_PROCESSES_MESSAGE) === true) return blockWorkflow(workflow, WORKFLOW_BLOCK_REASONS.leftoverProcesses, now);
   // The worker's own error text: redacted before it is cut, since the reason is read by everyone who can open the task.
-  return blockWorkflow(workflow, redactBlockReason((error === undefined ? undefined : modelFailureWords(error, "planning")) ?? `Rovara stopped while planning${error === undefined ? "" : `: ${customerErrorWords(error)}`}`, 500), now);
+  return blockWorkflow(workflow, redactBlockReason((error === undefined ? undefined : modelFailureWords(error, "planning")) ?? `Rovara stopped while planning${error === undefined ? "" : `: ${customerErrorWords(error)}`}`, 500), now, { typedStop: stepEndStopOf(error, { operationId, step: "plan" }) });
 }
 
 /**
@@ -202,7 +203,7 @@ export async function designResolveOutcome(
     : WorkflowSnapshotSchema.parse({ ...stored, designReview: { ...stored.designReview, spentUsd: addDesignUsd(stored.designReview.spentUsd, planner) } });
   const expectedRevision = workflow.revision;
   const asReviewed = (): WorkflowSnapshot => closeDesignReview(workflow, { expectedRevision, outcome: "finished", now });
-  if (ended.status !== "SUCCEEDED") return ended.stop !== undefined ? asReviewed() : blockedByResolveEnd(workflow, ended.error, now);
+  if (ended.status !== "SUCCEEDED") return ended.stop !== undefined ? asReviewed() : blockedByResolveEnd(workflow, ended.error, now, operation.id);
   const text = await runtime.readArtifactText(operation, "plan.md", ANSWER_MAX_BYTES);
   if (text === undefined) return asReviewed();
   const previous = workflow.artifacts.filter((entry) => entry.type === "design").at(-1);
