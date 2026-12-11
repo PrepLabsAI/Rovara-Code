@@ -6,12 +6,16 @@
 //   sinks     the company's chat adapter and its Linear agent-activity client
 // It is on for every company: there is no switch and no per-environment setting.
 import { OVERRIDE_WORDS, isLoginBypassHold, type DocumentStore, type OrgId } from "@agentx/contracts";
-import { createNotifier, documentSeenStore, followersOf, chatSink, linearActivitySink, type NotifyResult } from "../core/notifier/index.js";
+import { createNotifier, documentSeenStore, followersOf, chatSink, linearActivitySink, linearCommentSink, ticketFactsReader, type NotifyResult } from "../core/notifier/index.js";
+import type { TicketUpdatesDependencies } from "../core/ticket-updates/origin.js";
 import type { ChannelMemberRule } from "../core/channel/company.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { planApproveBlocked } from "../core/task-actions/effects/plan.js";
 import { assembleTaskView, type TaskStanding } from "../core/task-view/index.js";
 import { projectPageUrl, sessionPageUrl } from "../core/decisions/open-path.js";
+import { taskKey } from "../core/task-flow/keys.js";
+import { threadDocumentLink, type ThreadDocumentDeps } from "../core-host/thread-documents.js";
+import type { WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { LinearAgentActivityPort } from "../plugins/tracker/linear/api.js";
 import type { ChatThreads } from "../core-host/chat-threads.js";
@@ -20,12 +24,19 @@ import { agentActivityIdOf } from "./linear-app-intake.js";
 export interface HostedNotifierInputs {
   companyId: OrgId;
   /** The company's own store (the same one the thread notices and the ticket updates use). */
-  store: Pick<DocumentStore, "get" | "put">;
+  store: DocumentStore;
   /** Reads the task record (the flow's own deps). */
   flow: Pick<TaskFlowDeps, "store">;
   /** The company's chats, when it has any. */
   threads?: Pick<ChatThreads, "adapterFor" | "companyOf"> | undefined;
   isMember?: ChannelMemberRule | undefined;
+  /**
+   * The ticket write-back (the Linear sink's comment mode), where the company has a tracker connection: which tracker a ticket is written with, whether the task is shared (a task only its owner can see is not written above `status_only`
+   * to a tracker that cannot make an internal comment), the plan summary the task log keeps, and the setup page's address. Absent: no ticket is written to.
+   */
+  tickets?: Pick<TicketUpdatesDependencies, "trackerFor" | "taskShared" | "planSummaryOf" | "setupUrl"> | undefined;
+  /** What the plan's Slack Canvas is made with (the company's artifact reader, its Canvas maker). Absent: a plan message has no document line. */
+  documents?: ThreadDocumentDeps | undefined;
   /** The web app's address, for the task's page link. */
   origin: () => string | undefined;
   /** The company's Linear agent-activity client, when it has a Linear connection. */
@@ -40,6 +51,12 @@ export interface HostedNotifierInputs {
 export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: string): Promise<NotifyResult> } {
   const { companyId, store, flow, threads } = inputs;
   const pageOf = (task: { sessionId?: string | undefined; project?: string | undefined }): string | undefined => (task.sessionId === undefined ? projectPageUrl(inputs.origin(), task.project) : sessionPageUrl(inputs.origin(), task.sessionId));
+  const ticketDeps: TicketUpdatesDependencies = {
+    store, now: inputs.now, scope: { orgId: companyId }, log: inputs.log, pageOf, taskUrl: undefined,
+    trackerFor: inputs.tickets?.trackerFor ?? (() => undefined), ...(inputs.tickets?.taskShared === undefined ? {} : { taskShared: inputs.tickets.taskShared }),
+    ...(inputs.tickets?.planSummaryOf === undefined ? {} : { planSummaryOf: inputs.tickets.planSummaryOf }), ...(inputs.tickets?.setupUrl === undefined ? {} : { setupUrl: inputs.tickets.setupUrl }),
+  };
+  const ticketFactsOf = ticketFactsReader({ store, companyId, now: inputs.now, ...(inputs.tickets?.planSummaryOf === undefined ? {} : { planSummaryOf: inputs.tickets.planSummaryOf }), ...(inputs.tickets?.setupUrl === undefined ? {} : { setupUrl: inputs.tickets.setupUrl }) });
   return createNotifier({
     async viewOf(taskId) {
       const record = await readTask(flow, taskId);
@@ -56,13 +73,29 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
       return workflow?.stage === "VERIFY" && workflow.state === "BLOCKED" && isLoginBypassHold(workflow.blockReason) ? OVERRIDE_WORDS.holdOnPage : undefined;
     },
     bindings: followersOf({
+      ...(inputs.tickets === undefined ? {} : { tickets: ticketDeps }),
       store, orgId: companyId, ...(threads === undefined ? { adapterFor: () => undefined } : { adapterFor: (channel: string) => threads.adapterFor(companyId, channel), companyOf: threads.companyOf }),
       isMember: inputs.isMember, pageOf, log: inputs.log,
     }),
+    // What a message needs that only this host reads: the plan's document link for a chat (the Canvas made for it, once, or its page, as the retired thread notice said it under the plan), and a ticket's facts.
+    async enrich(view, binding) {
+      if (binding.kind === "ticket") {
+        const ticket = await ticketFactsOf(view, binding);
+        return ticket === undefined ? undefined : { ticket };
+      }
+      if (binding.kind !== "slack" || inputs.documents === undefined) return undefined;
+      const task = await store.get(taskKey(view.id));
+      const workflow = task?.["workflow"] as WorkflowSnapshot | undefined;
+      if (task === undefined || task["companyId"] !== companyId || workflow === undefined) return undefined;
+      const sessionId = typeof task["sessionId"] === "string" ? task["sessionId"] : undefined;
+      const found = await threadDocumentLink(inputs.documents, { taskId: view.id, title: typeof task["title"] === "string" ? task["title"] : "Plan" }, workflow, binding.conversation.space, binding.conversation.tenant, sessionId === undefined ? undefined : sessionPageUrl(inputs.origin(), sessionId));
+      return found.url === undefined ? undefined : { documentUrl: found.url };
+    },
     seen: documentSeenStore(store, inputs.now),
     sinks: {
       ...(threads === undefined ? {} : { slack: chatSink((channel) => threads.adapterFor(companyId, channel), inputs.now) }),
       ...(inputs.linearActivity === undefined ? {} : { linear: linearActivitySink(inputs.linearActivity, (sessionId, eventId) => agentActivityIdOf(sessionId, "notifier", eventId)) }),
+      ...(inputs.tickets === undefined ? {} : { ticket: linearCommentSink(ticketDeps) }),
     },
     now: inputs.now,
     log: inputs.log,

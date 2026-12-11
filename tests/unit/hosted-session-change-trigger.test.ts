@@ -76,7 +76,7 @@ async function setup(options: { refresh?: "real" | "throws" | "absent" } = {}) {
     codeModules: () => ({}) as never, repositoryCredential: async () => { throw new Error("unused"); }, origin: () => "https://api.example", log: (entry) => logs.push(entry),
     now: () => new Date(world.clock.now), ciReporting: { honest: true, ciMode: async () => "sandbox_only" as const },
     services: (companyId, flow, registry, wiring) => {
-      const built = createHostedBrokerCoreServices({ companyId, flow, registry, ciMode: wiring.ciMode!, taskPeople: { documentClient: client, tableName: "state" }, ...(wiring.ticketMoments === true ? { ticketMoments: true } : {}), ...(wiring.threadMoments === true ? { threadMoments: true } : {}), ...(wiring.notification === undefined ? {} : { notification: wiring.notification }) });
+      const built = createHostedBrokerCoreServices({ companyId, flow, registry, ciMode: wiring.ciMode!, taskPeople: { documentClient: client, tableName: "state" }, ...(wiring.ticketMoments === true ? { ticketMoments: true } : {}), ...(wiring.threadMoments === true ? { threadMoments: true } : {}), ...(wiring.notifier === undefined ? {} : { notifier: wiring.notifier }), ...(wiring.notification === undefined ? {} : { notification: wiring.notification }) });
       const { "session-refresh": real, ...others } = built;
       const refresh = options.refresh === "throws" ? { pass: async () => { throw new Error("private cause"); } } : { pass: async (run: Parameters<typeof real.pass>[0]) => { refreshed.push({ companyId, changes: run.changes?.length ?? 0 }); return await real.pass(run); } };
       return { ...others, ...(options.refresh === "absent" ? {} : { "session-refresh": refresh }), "admission-hold-sweep": { pass: async () => ({}) } };

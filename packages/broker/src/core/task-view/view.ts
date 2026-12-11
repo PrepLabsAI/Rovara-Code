@@ -87,7 +87,7 @@ export function stageOf(stage: WorkflowSnapshot["stage"] | undefined, over: bool
 // ---- the offers: one primary, at most two secondary
 
 const offerOf = (actions: readonly ActionOffer[], ids: readonly string[]): ActionOffer | undefined => ids.map((id) => actions.find((offer) => offer.id === id)).find((offer) => offer !== undefined);
-const asAction = (offer: ActionOffer): TaskViewAction => ({ id: offer.id, label: offer.label, allowed: true });
+const asAction = (offer: ActionOffer): TaskViewAction => ({ id: offer.id, label: offer.label, allowed: true, binding: offer.binding, ...(offer.needsDialog ? { needsDialog: true } : {}) });
 
 interface Moves { primary: readonly string[]; secondary: readonly string[] }
 /** The moves each gate offers, first match first (the registry's own ids, `task-actions.ts`). */

@@ -7,18 +7,15 @@
 //     live; any other account is nobody, so the ticket waits;
 //   - the waiting list and "Start" / "Not this one" for the routes (core-host/intake-routes.ts, which decide WHO may); "Start" runs as the member who pressed it, through the same engine
 //     path the laptop uses (`startWaitingIntake`), so the member's own right to start work on the project is checked again by the start;
-//   - the ticket write-back: the ticket updates handler with the company's OWN Linear connection (`linearCompanyTracker(companyId)`), registered on that company's milestones. No
-//     install-wide tracker is ever used for a company's tickets.
+//   - the ticket write-back's tracker: the company's OWN Linear connection (`linearCompanyTracker(companyId)`); no install-wide tracker is ever used for a company's tickets. What is written is the one notifier's (`aws/hosted-notifier.ts`).
 // A company whose new tasks do not start on the core has no intake here (`intakeFor` is undefined, so the webhook logs `linear.intake_not_wired` and nothing starts).
 import { createHash, createHmac } from "node:crypto";
 import {
   OrgIdSchema, companyLog, type AuditSink, type DocumentStore, type IdentityProvider, type IntakeWaitingList, type OrgId, type OrgRole, type Principal, type Tracker,
 } from "@agentx/contracts";
 import { dismissIntakeItem, intakePortsOf, listWaitingIntakeItems, readIntakeItem, startWaitingIntake, type IntakePorts } from "../core/intake/index.js";
-import type { MomentTable } from "../core/ticket-updates/moments.js";
-import { ticketUpdatesHandler, type TicketUpdatesDependencies } from "../core/ticket-updates/handler.js";
-import { HOSTED_SEED_TICKET_UPDATES, refreshTicketThread, seedTicketUpdatesIfUnset, ticketStartedShared } from "../core/ticket-updates/index.js";
-import { taskLogMilestoneHandler } from "../core/task-log/milestones.js";
+import { HOSTED_SEED_TICKET_UPDATES, seedTicketUpdatesIfUnset, ticketStartedShared } from "../core/ticket-updates/index.js";
+import { taskLogMilestoneHandler, type TaskLogMilestoneDeps } from "../core/task-log/milestones.js";
 import type { TaskLogHooks } from "../core/task-log/hooks.js";
 import { taskSharedOf } from "../core/task-log/task-shared.js";
 import { taskKey } from "../core/task-flow/keys.js";
@@ -46,8 +43,8 @@ export interface HostedIntakeCompany {
   audit: Pick<AuditSink, "record">;
   /** The person's membership, read live: its role is what lets a company owner or admin stop a ticket's task from Linear, as on the website. Absent: no company role. */
   membershipOf?: ((personId: string) => Promise<{ companyId: OrgId; role: OrgRole } | undefined>) | undefined;
-  /** The company's milestones (where it has a milestones host): the ticket's `started` moment. Absent: none is written. */
-  milestones?: MomentTable["milestones"] | undefined;
+  /** Tells the company's one notifier that a task started from a ticket (it then writes the ticket's first comment). Best effort. Absent: the next change of the task tells it. */
+  told?: ((taskId: string) => Promise<void>) | undefined;
 }
 
 export interface HostedIntakeDeps {
@@ -128,7 +125,7 @@ export function createHostedIntake(deps: HostedIntakeDeps): HostedIntake {
       identity: { getPrincipal: principalOf, resolveExternalAccount },
       access: company.access, flow: company.flow, fenceKey: deps.fenceKey,
       ...(presser === undefined ? {} : { owner: presser }),
-      ...(company.milestones === undefined ? {} : { milestones: company.milestones }),
+      ...(company.told === undefined ? {} : { told: company.told }),
       // A flood of tickets nobody can start is not stored past the limit: said once in the company's log; the list says how many wait.
       notifyWaitingFull: async (_org, project) => { log({ component: "intake", event: "waiting_full", project }); },
     });
@@ -205,19 +202,15 @@ export function createHostedIntake(deps: HostedIntakeDeps): HostedIntake {
   };
 }
 
-/** What the hosted ticket write-back is made of for ONE company: what it listens to, and the thread refresh for a task whose log gained entries. */
-export interface HostedTicketUpdatesInput {
-  companyId: OrgId; store: DocumentStore; connections: Pick<LinearConnections, "accessToken">; fetch?: typeof fetch | undefined; now: () => number; log: (entry: Record<string, unknown>) => void;
+/** What the hosted task log is made of for ONE company: what it listens to, and who is told when an answer, a decision or a question lands in it. */
+export interface HostedTaskLogInput {
+  companyId: OrgId; store: DocumentStore; now: () => number; log: (entry: Record<string, unknown>) => void;
   /** The summary of the plan waiting for review for the task log's `plan_summary` (`core/task-log/plan-summary-source.ts`, over the company's own decision gate). Absent: no plan summary is logged, so none is written to a ticket. */
-  planSummaryOf?: TicketUpdatesDependencies["planSummaryOf"];
-  /** The task log's hook (`core/task-log/hooks.ts`): the ticket's thread is brought up to date when an answer, a decision or a question is committed. Absent: only a milestone updates the thread. */
+  planSummaryOf?: TaskLogMilestoneDeps["planSummaryOf"];
+  /** The task log's hook (`core/task-log/hooks.ts`): the one notifier is told when an answer, a decision or a question is committed, so the ticket's thread is brought up to date. Absent: only a change of the task tells it. */
   taskLog?: Pick<TaskLogHooks, "subscribe"> | undefined;
-  /** The task's page on the web (its session's, else its project's), for the link a stop notice carries. Absent: the notice has no link. */
-  pageOf?: TicketUpdatesDependencies["pageOf"];
-  /** UX lane I: the proof in one line (level and method, never a check or file name), read when the ticket's thread is drawn, for the pull request's reply and the root. Absent: no proof line. Nothing of it is stored in the task log. */
-  proofOf?: ((orgId: OrgId, taskId: string) => Promise<string | undefined>) | undefined;
-  /** The company's session-levels members reader (`deployedSessionMembers`): a `web` People entry counts toward "shared" only while this finds the person a live member with a grant on the task's project. Absent: web entries do not count. */
-  members?: SessionMembers | undefined;
+  /** Tells the company's one notifier of a task (it never throws). */
+  notify: (taskId: string) => Promise<void>;
 }
 
 /**
@@ -232,32 +225,20 @@ export function hostedTaskShared(input: { store: DocumentStore; now: () => numbe
 }
 
 /**
- * The ticket write-back for ONE company on a hosted install: a Linear ticket is written with the company's own OAuth connection only (`linearCompanyTracker`, which refuses any other company's scope before a token
- * is read); any other tracker has no write-back here. The handlers go on the company's milestones, the task log's first (its entries are then there when the thread is drawn) and the ticket's second, as on a laptop.
- *
- * What may leave is the project's own level (default `full`; a project that saved `status_only` keeps it). Above it, a task counts as shared when it was started from a ticket (`ticketStartedShared`, owner decision 254zzq:
- * the ticket is a shared place and the project chose the level) or when the company's own session and People records say so (`taskSharedOf`; a web People entry counts only while that person's project grant is live now, `members`); a task only its owner can see that did not start from a ticket
- * stays at `status_only`: a Linear comment is seen by everyone who can see the ticket. A refresh told of a task that is not this company's is refused before anything is read or written.
+ * The hosted task log for ONE company, on the company's milestones: it records the milestones' entries (its entries are then there when a ticket's thread is drawn), and tells the one notifier when an answer, a decision or a question is
+ * committed. What a ticket is told is the one notifier's (`core/notifier`, the Linear sink's comment mode, made by `aws/hosted-notifier.ts`), not this file's.
  */
-export function hostedTicketUpdates(input: HostedTicketUpdatesInput): CodeMilestoneHandler[] {
+export function hostedTaskLog(input: HostedTaskLogInput): CodeMilestoneHandler[] {
   const companyId = OrgIdSchema.parse(input.companyId);
   const log = companyLog(companyId, input.log);
   const emit = (event: string, fields: Record<string, unknown>): void => { log({ component: "intake", event, ...fields }); };
-  const deps: TicketUpdatesDependencies = {
-    store: input.store, now: input.now, scope: { orgId: companyId }, trackerFor: hostedTrackerFor(companyId, input.connections, input.fetch), log: emit,
-    taskShared: hostedTaskShared({ store: input.store, now: input.now, companyId, members: input.members }),
-    ...(input.planSummaryOf === undefined ? {} : { planSummaryOf: input.planSummaryOf }),
-    ...(input.pageOf === undefined ? {} : { pageOf: input.pageOf }),
-    ...(input.proofOf === undefined ? {} : { proofOf: input.proofOf }),
-  };
   input.taskLog?.subscribe(async (taskId) => {
-    // The hook is this company's own flow, but a task id is not company-scoped: a task of another company is not refreshed from here.
+    // The hook is this company's own flow, but a task id is not company-scoped: a task of another company is not told from here.
     const task = await input.store.get(taskKey(taskId));
     if ((task?.["orgId"] ?? task?.["companyId"]) !== companyId) return;
-    // An outcome that says "not yet" is caught up by the next change or milestone (a milestone is delivered again after a refusal to edit too soon).
-    await refreshTicketThread(deps, taskId);
+    await input.notify(taskId);
   });
-  return [taskLogMilestoneHandler({ store: input.store, companyId, ...(input.planSummaryOf === undefined ? {} : { planSummaryOf: input.planSummaryOf }), log: emit }), ticketUpdatesHandler(deps)];
+  return [taskLogMilestoneHandler({ store: input.store, companyId, ...(input.planSummaryOf === undefined ? {} : { planSummaryOf: input.planSummaryOf }), log: emit })];
 }
 
 /** The trackers a company's tickets are written with: Linear through the company's own connection; nothing else. */

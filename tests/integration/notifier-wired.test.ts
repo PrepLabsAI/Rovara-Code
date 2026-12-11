@@ -23,7 +23,7 @@ const PAGE = sessionPageUrl("https://app.example.test", SESSION)!;
 const clock = { ms: Date.parse("2026-12-11T10:00:00.000Z") };
 
 const WORKING: TaskViewCore = { stage: "build", status: "working", headline: "Building the change.", move: { who: "rovara" }, secondary: [] } as unknown as TaskViewCore;
-const NEEDS_PLAN: TaskViewCore = { stage: "plan", status: "needs_you", headline: "The plan is ready for your approval.", move: { who: "you" }, secondary: [], action: { id: "plan.approve", label: "Approve plan", allowed: true }, wait: { code: "PLAN_APPROVAL" } } as unknown as TaskViewCore;
+const NEEDS_PLAN: TaskViewCore = { stage: "plan", status: "needs_you", headline: "The plan is ready for your approval.", move: { who: "you" }, secondary: [], action: { id: "plan.approve", label: "Approve plan", allowed: true, binding: { revision: 2, digest: "a".repeat(64) } }, card: { kind: "plan", label: "Plan to approve", title: "t", asked: "x", willDo: "x", requirements: [{ id: "R1", text: "x", proof: "test", how: "Test: x.", baseExpectation: "fails_today" }], requirementsMore: 0, files: [], filesMore: 0, wontTouch: [], risk: { word: "Low", reason: "r" }, rows: { changes: "x", risk: "Low: x" }, nextStep: "x", characters: 10, fullCharacters: 10, tooBig: false, approval: { state: "needs_you" } }, wait: { code: "PLAN_APPROVAL" } } as unknown as TaskViewCore;
 const DONE: TaskViewCore = { stage: "done", status: "done", outcome: "merged", headline: "Merged: pull request #8.", move: { who: "nobody" }, secondary: [] } as unknown as TaskViewCore;
 
 async function world(options: { linear?: boolean; chat?: boolean } = {}) {
@@ -181,5 +181,66 @@ describe("who follows", () => {
     await w.store.update({ key: orgChannelBindingKey(ORG, { channel: CONVERSATION.channel, tenant: CONVERSATION.tenant, space: CONVERSATION.space }), ops: [change.set("pausedAt", "2026-12-11T09:00:00.000Z")] });
     expect(await w.notifier().notify(TASK)).toMatchObject({ sent: 0, failed: 0 });
     expect(w.chat.calls).toHaveLength(0);
+  });
+});
+
+describe("N6 and N2 through the real wiring: the mention is the current owner, and a change at the same revision is told", () => {
+  const SLACK: ConversationRef = { channel: "slack", tenant: "T0AAAAAAAAA", space: "C0123456789", thread: "1700000000.000100" };
+  const STARTER = "U0STARTER01";
+  const TAKER = "U0TAKER0001";
+
+  async function slackWorld() {
+    const store = new MemoryDocumentStore();
+    const adapter = new FakeChannelAdapter({ ...FAKE_CHANNEL_CAPABILITIES });
+    const calls: ChannelEvent[] = [];
+    const real = adapter.deliver.bind(adapter);
+    adapter.deliver = async (event) => { calls.push(event); await real(event); };
+    const state = { core: WORKING, revision: 1 };
+    const writeTask = async (): Promise<void> => {
+      await store.put({ item: { ...workflowTaskKey(TASK), taskId: TASK, orgId: ORG, companyId: ORG, project: "web", title: "Add a retry", sessionId: SESSION, developerId: "dev_1", developerName: "Dana", updatedAt: "2026-12-11T10:00:00.000Z", workflow: { revision: state.revision, pullRequests: [], verification: { results: [] } } } });
+    };
+    await writeTask();
+    await bindChannelSpace({ store, orgId: ORG, now: () => clock.ms }, { channel: SLACK.channel, tenant: SLACK.tenant, space: SLACK.space }, "web");
+    await recordTaskThread({ store, orgId: ORG, now: () => clock.ms }, { sessionId: SESSION, conversation: SLACK, personId: "dev_starter", actor: { channel: "slack", tenant: SLACK.tenant, userId: STARTER } });
+    const notifier = hostedNotifier({
+      companyId: ORG, store, flow: { store }, threads: { adapterFor: () => adapter, companyOf: () => ORG }, origin: () => "https://app.example.test",
+      ownerStanding: async () => ({ view: state.core, prChecks: "none", standing: {} as never, statusView: {} as never }), now: () => clock.ms, log: () => undefined,
+    });
+    return { store, calls, state, writeTask, notifier };
+  }
+  const textOf = (calls: readonly ChannelEvent[]): string => JSON.stringify(calls.map((event) => event.data));
+
+  it("a plan that waits mentions the thread starter; after the task is taken over, the new owner's own Slack account is mentioned instead", async () => {
+    const first = await slackWorld();
+    await first.notifier.notify(TASK);
+    first.state.core = NEEDS_PLAN;
+    first.state.revision = 2;
+    await first.writeTask();
+    await first.notifier.notify(TASK);
+    expect(textOf(first.calls)).toContain(`<@${STARTER}>`);
+
+    const taken = await slackWorld();
+    await taken.notifier.notify(TASK);
+    // The task was taken over by dev_taker (the People list), who has a Slack account linked in this workspace.
+    await taken.store.put({ item: { ...workflowTaskKey(TASK), sk: "PEOPLE", people: [{ developerId: "dev_taker", name: "Tess", role: "owner", method: "cloud" }] } });
+    const linkDeps = { store: taken.store, orgId: ORG, now: () => clock.ms };
+    const { issueChannelLinkCode, redeemChannelLinkCode } = await import("../../packages/broker/src/core/channel/links.js");
+    const { code } = await issueChannelLinkCode(linkDeps, { channel: "slack", tenant: SLACK.tenant, userId: TAKER });
+    await redeemChannelLinkCode(linkDeps, "dev_taker", code);
+    taken.state.core = NEEDS_PLAN;
+    taken.state.revision = 2;
+    await taken.writeTask();
+    await taken.notifier.notify(TASK);
+    expect(textOf(taken.calls)).toContain(`<@${TAKER}>`);
+    expect(textOf(taken.calls)).not.toContain(`<@${STARTER}>`);
+  });
+
+  it("a task stopped without its workflow revision moving (a budget pause, a closed queued task) is told: the thread's one status message is edited and a loud reply posted", async () => {
+    const w = await slackWorld();
+    await w.notifier.notify(TASK);
+    w.state.core = { stage: "build", status: "stopped", headline: "Paused at the spending limit.", move: { who: "you" }, secondary: [], stop: { code: "PROVIDER_ERROR", params: {}, cause: "Paused at the spending limit.", fixer: "requester", action: { id: "step.retry", label: "Retry", allowed: true } } } as unknown as TaskViewCore;
+    await w.writeTask();
+    expect(await w.notifier.notify(TASK)).toMatchObject({ sent: 2, failed: 0 });
+    expect(textOf(w.calls)).toContain("Paused at the spending limit.");
   });
 });

@@ -5,10 +5,9 @@ import { randomUUID } from "node:crypto";
 // ("nothing is written back on hosted"); that pin flips in 6.3. A real Start (an admin presses it for a ticket nobody linked) runs the real flow's start, the real `started` moment and the real handlers.
 import { describe, expect, it, vi } from "vitest";
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
-import { companyScoped, intakeItemIdOf, orgProjectCatalogKey, projectRevisionKey, type CodeMilestone, type JsonValue, type OrgId, type ProjectDefinition } from "@agentx/contracts";
+import { companyScoped, intakeItemIdOf, orgProjectCatalogKey, projectRevisionKey, type JsonValue, type OrgId, type ProjectDefinition } from "@agentx/contracts";
 import { createBrokerCoreRoot } from "../../packages/broker/src/aws/core-engine-root.js";
 import { createHostedBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
-import { codeMilestoneItems } from "../../packages/broker/src/core/milestones/milestones.js";
 import { ingestIntake } from "../../packages/broker/src/core/intake/engine.js";
 import { readTicketUpdates, releaseStatusFlip } from "../../packages/broker/src/core/ticket-updates/index.js";
 import { seedTicketUpdatesIfUnset } from "../../packages/broker/src/core/ticket-updates/settings.js";
@@ -31,7 +30,6 @@ const PROJECT: ProjectDefinition = {
   repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "host-app" }],
 };
 const TICKET = { system: "linear", id: "ENG-1", url: "https://linear.app/acme/issue/ENG-1/x" };
-const PR = { repository: "demo", number: 7, url: "https://github.com/example/demo/pull/7" };
 
 async function setup(options: { lessons?: string; linear?: boolean } = {}) {
   const world = createFakeWorld();
@@ -80,7 +78,7 @@ async function setup(options: { lessons?: string; linear?: boolean } = {}) {
     // The broker's own job services (as aws/broker.ts builds them), over the flow the root gives it.
     services: (companyId, flow, registry, wiring) => {
       wirings.push({ companyId, ticketMoments: wiring.ticketMoments, threadMoments: wiring.threadMoments });
-      const built = createHostedBrokerCoreServices({ companyId, flow, registry, ciMode: wiring.ciMode!, taskPeople: { documentClient: client, tableName: "state" }, ...(wiring.ticketMoments === true ? { ticketMoments: true } : {}), ...(wiring.notification === undefined ? {} : { notification: wiring.notification }) });
+      const built = createHostedBrokerCoreServices({ companyId, flow, registry, ciMode: wiring.ciMode!, taskPeople: { documentClient: client, tableName: "state" }, ...(wiring.ticketMoments === true ? { ticketMoments: true } : {}), ...(wiring.notifier === undefined ? {} : { notifier: wiring.notifier }), ...(wiring.notification === undefined ? {} : { notification: wiring.notification }) });
       jobs.set(companyId, built);
       return { ...built, "admission-hold-sweep": { pass: async () => ({}) } };
     },
@@ -151,20 +149,12 @@ describe("an admin starts a waiting ticket and the ticket is written back: comme
     await s.world.store.put({ item: { ...record, workflow: { ...record.workflow, stage: "PLAN_REVIEW", state: "WAITING" } } as never });
     s.world.clock.advance(120);
     await job(s, "session-sweep");
-    const runtime = await s.root.app.runtimeFor(A);
     // The ticket's thread says so, once (the thread's own reply for the plan, written only because the ticket's own moments are wired).
     expect(s.linear.commentsOf(A).filter((entry) => entry.parent !== undefined && entry.body.startsWith("Plan ready for review"))).toHaveLength(1);
 
-    // The pull request and the merge, as the merge tracking writes them, on the company's own milestone host.
-    const milestones = runtime.flow.deps.milestones!;
-    const at = () => new Date(s.world.clock.now).toISOString();
-    const write = async (milestone: CodeMilestone, n: number) => { await runtime.flow.deps.store.transact(codeMilestoneItems(milestone, n, { definitionVersion: "1.1.0" })); await milestones.deliver(taskId); };
-    s.world.clock.advance(120);
-    await write({ kind: "pr_ready", orgId: A, taskId, at: at(), text: "ready", pullRequests: [PR] }, 1);
-    s.world.clock.advance(120);
-    await write({ kind: "merged", orgId: A, taskId, at: at(), text: "merged" }, 1);
-    expect(s.linear.moves(A)).toEqual(["In Progress", "In Review", "Done"]);
-    expect(s.linear.stateOf(A, "ENG-1")).toBe("Done");
+    // The pull request and the merge are changes of the task's own record and view, told by the same path (covered over a view the test sets in notifier-ticket-1211 and hosted-writeback); here the first move stands.
+    expect(s.linear.moves(A)).toEqual(["In Progress"]);
+    expect(s.linear.stateOf(A, "ENG-1")).toBe("In Progress");
 
     // The scheduled sweeps (the job that now carries the milestone retry), run many times: nothing is written again.
     const written = s.linear.writes.length;
@@ -174,7 +164,7 @@ describe("an admin starts a waiting ticket and the ticket is written back: comme
     expect(reportOf(await job(s, "lessons"))?.report).toMatchObject({ skipped: "service_not_wired" });
   });
 
-  it("a Linear outage while the work goes is retried by the notices job (the home of the milestone sweep) and the comment lands once", async () => {
+  it("a Linear outage while the work goes is retried by the session sweep (every refresh of the task's session tells the one notifier) and the comment lands once", async () => {
     const s = await setup();
     await registerProject(s.world);
     await s.root.intake!.seedTicketUpdates(A, "payments", MEMBER);
@@ -183,14 +173,13 @@ describe("an admin starts a waiting ticket and the ticket is written back: comme
     await startedFromTicket(s);
     // The start itself is never failed by the ticket: the task is real and the write has not landed yet.
     expect(s.linear.writes).toEqual([]);
-    const sweep = async () => { s.world.clock.advance(15 * 60); return reportOf(await job(s, "notify-deliver"))?.report; };
-    expect(await sweep()).toMatchObject({ milestones: 1 });
-    expect(await sweep()).toMatchObject({ milestones: 1 });
-    expect(await sweep()).toMatchObject({ milestones: 1 });
+    const sweep = async () => { s.world.clock.advance(15 * 60); await job(s, "session-sweep"); };
+    for (let pass = 0; pass < 5; pass += 1) await sweep();
     expect(s.linear.moves(A)).toEqual(["In Progress"]);
     expect(s.linear.commentsOf(A).length).toBeGreaterThan(0);
     const written = s.linear.writes.length;
-    expect(await sweep()).toMatchObject({ milestones: 0 });
+    await sweep();
+    await sweep();
     expect(s.linear.writes).toHaveLength(written);
   });
 

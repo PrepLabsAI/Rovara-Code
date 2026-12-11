@@ -7,9 +7,13 @@
 import { orgScoped, when, type ChannelAdapter, type DocumentKey, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { taskKey } from "../task-flow/keys.js";
 import { channelLinkState } from "../channel/bindings.js";
+import { listChannelLinks } from "../channel/links.js";
 import { personIsServed, tenantIsCompanys, type ChannelCompanyOf, type ChannelMemberRule } from "../channel/company.js";
 import { readTaskThread, type TaskThread } from "../channel/threads.js";
 import type { Binding } from "./notifier.js";
+import type { RenderContext } from "./render.js";
+import { ticketBindingOf } from "./follow-ticket.js";
+import type { TicketUpdatesDependencies } from "../ticket-updates/origin.js";
 
 type Log = (event: string, fields: Record<string, unknown>) => void;
 
@@ -23,12 +27,14 @@ export async function rememberLinearSession(store: Pick<DocumentStore, "put">, o
 }
 
 export interface FollowDeps {
-  store: Pick<DocumentStore, "get">;
+  store: Pick<DocumentStore, "get" | "query">;
   orgId: OrgId;
   /** The adapter of a chat channel for this company, or undefined. */
   adapterFor(channel: string): Pick<ChannelAdapter, "deliver"> | undefined;
   companyOf?: ChannelCompanyOf | undefined;
   isMember?: ChannelMemberRule | undefined;
+  /** The ticket write-back (the Linear sink's comment mode): the ticket a task started from follows it too, where the company has a tracker connection. Absent: no ticket is written to. */
+  tickets?: TicketUpdatesDependencies | undefined;
   /** The task's page on the web, when the install has one (an https address). */
   pageOf?: ((task: { taskId: string; sessionId?: string | undefined; project?: string | undefined }) => string | undefined) | undefined;
   log?: Log | undefined;
@@ -45,6 +51,49 @@ export async function reachThread(deps: Pick<FollowDeps, "store" | "orgId" | "ad
   return deps.adapterFor(conversation.channel);
 }
 
+const SLACK_USER = /^[UW][A-Z0-9]{2,30}$/u;
+const OWNERS_MENTIONED_MAX = 3;
+
+/** The people the task's own list names as owners now (`DEVTASK#<task>/PEOPLE`, the list "take ownership" changes), or undefined when the task has no readable list. */
+async function currentOwners(store: Pick<DocumentStore, "get">, taskId: string): Promise<string[] | undefined> {
+  const list = await store.get({ ...taskKey(taskId), sk: "PEOPLE" });
+  const entries: unknown = list?.["people"];
+  if (!Array.isArray(entries)) return undefined;
+  return entries.flatMap((entry: unknown) => {
+    const { developerId, role } = (entry ?? {}) as { developerId?: unknown; role?: unknown };
+    return role === "owner" && typeof developerId === "string" ? [developerId] : [];
+  });
+}
+
+/**
+ * The chat mention of the person a gate belongs to NOW: the task's current owners (the People list, so a person who took the task over is the one told, not the person who started the thread), each as their account in this workspace. A task with
+ * no People list is its starter's. Another chat has no such form and is not mentioned. A failed read says nobody (a mention is a nicety; the message and its buttons are the notice).
+ */
+async function mentionOf(deps: Pick<FollowDeps, "store" | "orgId">, taskId: string, thread: TaskThread): Promise<string | undefined> {
+  const { conversation } = thread;
+  if (conversation.channel !== "slack") return undefined;
+  const starter = thread.actor !== undefined && SLACK_USER.test(thread.actor.userId) ? `<@${thread.actor.userId}>` : undefined;
+  try {
+    const owners = await currentOwners(deps.store, taskId);
+    if (owners === undefined) return starter;
+    const mentions: string[] = [];
+    for (const owner of owners.slice(0, OWNERS_MENTIONED_MAX)) {
+      const links = await listChannelLinks({ store: deps.store as DocumentStore, orgId: deps.orgId, now: Date.now }, owner);
+      const mine = links.find((link) => link.actor.channel === conversation.channel && link.actor.tenant === conversation.tenant && SLACK_USER.test(link.actor.userId));
+      if (mine !== undefined) mentions.push(`<@${mine.actor.userId}>`);
+    }
+    return mentions.length === 0 ? undefined : mentions.join(" ");
+  } catch {
+    return starter;
+  }
+}
+
+/** The ticket the task started from, as a place that follows it, where the install writes to tickets. */
+async function ticketOf(deps: FollowDeps, input: { taskId: string; task: Record<string, unknown>; sessionId: string; quiet: boolean; ctx: RenderContext }): Promise<Binding | undefined> {
+  if (deps.tickets === undefined || typeof input.task["project"] !== "string") return undefined;
+  return ticketBindingOf(deps.tickets, { orgId: deps.orgId, taskId: input.taskId, project: input.task["project"], sessionId: input.sessionId, quiet: input.quiet, ctx: input.ctx });
+}
+
 /** The places that follow this task now, as the notifier's bindings. */
 export function followersOf(deps: FollowDeps): (taskId: string) => Promise<Binding[]> {
   return async (taskId) => {
@@ -57,12 +106,15 @@ export function followersOf(deps: FollowDeps): (taskId: string) => Promise<Bindi
     const thread = await readTaskThread(deps.store, deps.orgId, sessionId);
     if (thread !== undefined && await reachThread(deps, thread) !== undefined) {
       const { conversation } = thread;
-      // The person the gate belongs to is mentioned so the thread notifies them (Slack's `<@U...>`); another chat has no such form and is not mentioned.
-      const mention = conversation.channel === "slack" && thread.actor !== undefined && /^[UW][A-Z0-9]{2,30}$/u.test(thread.actor.userId) ? `<@${thread.actor.userId}>` : undefined;
+      // The person the gate belongs to is mentioned so the thread notifies them (Slack's `<@U...>`): the task's current owner, not the person who started the thread.
+      const mention = await mentionOf(deps, taskId, thread);
       found.push({ kind: "slack", ref: `${conversation.channel}/${conversation.tenant}/${conversation.space}/${conversation.thread}`, conversation, ctx: { ...ctx, ...(mention === undefined ? {} : { mention }) } });
     }
     const linear = await deps.store.get(linearSessionKey(deps.orgId, sessionId));
-    if (linear !== undefined && linear["orgId"] === deps.orgId && typeof linear["linearSessionId"] === "string") found.push({ kind: "linear", ref: linear["linearSessionId"], sessionId: linear["linearSessionId"], ctx });
+    const session = linear !== undefined && linear["orgId"] === deps.orgId && typeof linear["linearSessionId"] === "string" ? linear["linearSessionId"] : undefined;
+    if (session !== undefined) found.push({ kind: "linear", ref: session, sessionId: session, ctx });
+    const ticket = await ticketOf(deps, { taskId, task, sessionId, quiet: session !== undefined, ctx });
+    if (ticket !== undefined) found.push(ticket);
     return found;
   };
 }

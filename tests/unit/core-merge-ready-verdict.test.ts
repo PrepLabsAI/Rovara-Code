@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { CodeMilestoneSchema, type ProofHoldFacts, type TestProof, type TestProofItem } from "../../packages/contracts/src/index.js";
 import { VERDICT_READ_MAX_MS, trackPullRequest, type MergeTrackingDependencies, type ProofHoldSource } from "../../packages/broker/src/core/merge/index.js";
-import { ticketUpdateText } from "../../packages/broker/src/core/ticket-updates/handler.js";
+import { ticketUpdateText } from "../../packages/broker/src/core/ticket-updates/moment-text.js";
 import { TASK_ID, mergeWorld } from "../support/merge-world.js";
 
 const DIGEST = "d".repeat(64);

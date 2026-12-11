@@ -13,7 +13,7 @@ import type { AttentionDeliveryDependencies } from "../core/notify/attention.js"
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { TaskThread } from "../core/channel/threads.js";
 import { projectPageUrl, sessionPageUrl } from "../core/decisions/open-path.js";
-import { threadCanvasCloseout } from "./thread-documents.js";
+import { threadCanvasCloseout, type ThreadDocumentDeps } from "./thread-documents.js";
 import { createCompanyArtifactReader } from "./company-artifact-reader.js";
 import { workflowDocumentTextReader } from "../core/plan/document.js";
 import { taskKey } from "../core/task-flow/keys.js";
@@ -64,13 +64,19 @@ export interface HostedThreadHandlerInputs {
   log: (event: string, fields: Record<string, unknown>) => void;
 }
 
+/** What the plan's Slack Canvas and the thread's closeout are made with: the company's store and blobs, its artifact reader, and its chat's own Canvas maker. */
+export function hostedThreadDocuments(input: Pick<HostedThreadHandlerInputs, "threads" | "registry" | "companyId" | "deps" | "now">): ThreadDocumentDeps {
+  const { threads, registry, companyId, deps } = input;
+  return { store: registry.require("storage"), blobs: registry.require("object-storage"), readArtifact: workflowDocumentTextReader(deps, createCompanyArtifactReader({ store: registry.require("storage"), blobs: registry.require("object-storage"), companyId })), companyId, now: input.now, ...(threads.documentFailure === undefined ? {} : { documentFailure: threads.documentFailure.bind(threads) }), ...(threads.createPlanCanvas === undefined ? {} : { createPlanCanvas: threads.createPlanCanvas.bind(threads) }) };
+}
+
 /**
  * What a hosted company's chat thread is told besides its task's status (the one notifier's, `aws/hosted-notifier.ts`): the setup pause with its link, and at the end of the task the cleanup of the Slack Canvases it made
  * (`core/channel/thread-notices.ts`), through this company's own chat adapter only. A cleanup still pending keeps the milestone due, so it is tried again.
  */
 export function hostedThreadHandler(input: HostedThreadHandlerInputs): CodeMilestoneHandler {
-  const { threads, registry, companyId, deps } = input;
-  const documents = { store: registry.require("storage"), blobs: registry.require("object-storage"), readArtifact: workflowDocumentTextReader(deps, createCompanyArtifactReader({ store: registry.require("storage"), blobs: registry.require("object-storage"), companyId })), companyId, now: input.now, ...(threads.documentFailure === undefined ? {} : { documentFailure: threads.documentFailure.bind(threads) }), ...(threads.createPlanCanvas === undefined ? {} : { createPlanCanvas: threads.createPlanCanvas.bind(threads) }) };
+  const { threads, registry, companyId } = input;
+  const documents = hostedThreadDocuments(input);
   const commandFor = (thread: TaskThread) => {
     const adapter = threads.adapterFor(companyId, thread.conversation.channel);
     if (adapter === undefined) throw new Error("thread adapter is unavailable");

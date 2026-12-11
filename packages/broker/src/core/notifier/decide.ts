@@ -8,11 +8,12 @@
 //           and quiet for 20 minutes gets a heartbeat `thought`, because Linear marks a session stale after 30 quiet minutes and any later activity recovers it.
 //   Web     only the loud moments (Needs you, Done, Stopped) make a notice (Today's badge and the notification row); progress is the page's own live read.
 // A view that is not newer than the last one told says nothing, so a retry or a second change event never posts twice.
-import type { TaskView, TaskViewStatus } from "@agentx/contracts";
+import type { TaskView, TaskViewStatus, TicketUpdateMoment } from "@agentx/contracts";
 import { renderAck, renderLinearAck } from "./ack.js";
+import { ticketNotices } from "./ticket-notices.js";
 import { renderLinearActivity, renderMessage, renderWebLine, type LinearActivity, type RenderContext, type RenderedMessage } from "./render.js";
 
-export type TargetKind = "slack" | "linear" | "web";
+export type TargetKind = "slack" | "linear" | "web" | "ticket";
 
 /** What a place was last told of a task: enough to decide the next notice, nothing of the words. */
 export interface Seen {
@@ -23,6 +24,10 @@ export interface Seen {
   /** The stop or wait code, so a change from one gate to another is loud. */
   code: string | undefined;
   actionId: string | undefined;
+  /** The pull requests as last told (number, state and CI for each), so a pull request that opens, merges or turns red is a change even when the workflow's revision did not move. Absent in a `Seen` written before this field. */
+  prs?: string | undefined;
+  /** Of a ticket (the Linear sink's comment mode): the stop it was last told of, so the same stop is not told twice and going on again is. */
+  stop?: string | undefined;
   /** When it was told (ms), for the Linear heartbeat. */
   at: number;
 }
@@ -30,7 +35,19 @@ export interface Seen {
 export type Notice =
   | { target: "slack"; mode: "post" | "edit"; why: "ack" | "change" | "loud"; key: string; message: RenderedMessage }
   | { target: "linear"; mode: "activity"; why: "ack" | "change" | "heartbeat"; key: string; activity: LinearActivity }
-  | { target: "web"; mode: "feed"; why: "loud"; key: string; line: ReturnType<typeof renderWebLine> };
+  | { target: "web"; mode: "feed"; why: "loud"; key: string; line: ReturnType<typeof renderWebLine> }
+  | ({ target: "ticket"; why: "change" | "loud"; key: string } & TicketNoticeBody);
+
+/** What the fixed comment of a moment is made of (`ticketUpdateText`): the title, the pull requests' links and the ready line's facts; the sink adds the status the ticket moved to, if it did. */
+export interface MomentWords { title: string; pullRequests: string[]; verdict?: string | undefined; evalLine?: string | undefined; setupLine?: string | undefined }
+
+/** What a ticket's comment is: the root edited in place, a reply under it, a comment of its own, the one fixed comment of a moment (at `status_only`, with the status move when asked) or the status move alone. */
+export type TicketNoticeBody =
+  | { mode: "root"; text: string }
+  | { mode: "reply"; text: string; reserved: boolean }
+  | { mode: "comment"; text: string }
+  | { mode: "moment"; moment: TicketUpdateMoment; words: MomentWords; status?: string | undefined }
+  | { mode: "status"; moment: TicketUpdateMoment; status: string };
 
 /** Linear marks a session stale after 30 quiet minutes; a Working task says something before then. */
 export const LINEAR_HEARTBEAT_MS = 20 * 60_000;
@@ -38,9 +55,12 @@ export const LINEAR_HEARTBEAT_MS = 20 * 60_000;
 const LOUD: ReadonlySet<TaskViewStatus> = new Set(["needs_you", "done", "stopped"]);
 const codeOf = (view: TaskView): string | undefined => view.stop?.code ?? view.wait?.code;
 
-export const seenOf = (view: TaskView, at: number): Seen => ({ version: view.version, status: view.status, stage: view.stage, headline: view.headline, code: codeOf(view), actionId: view.action?.id, at });
+const prsOf = (view: Pick<TaskView, "prs">): string => view.prs.map((pr) => `${String(pr.number)}:${pr.state}:${pr.checks}`).join("|");
 
-const changed = (prev: Seen, next: TaskView): boolean => prev.status !== next.status || prev.stage !== next.stage || prev.headline !== next.headline || prev.actionId !== next.action?.id || prev.code !== codeOf(next);
+export const seenOf = (view: TaskView, at: number, stop?: string): Seen => ({ version: view.version, status: view.status, stage: view.stage, headline: view.headline, code: codeOf(view), actionId: view.action?.id, prs: prsOf(view), ...(stop === undefined ? {} : { stop }), at });
+
+/** A change a place is owed: the status word, the step, the headline, the action, the gate or stop, or a pull request. A `Seen` from before the pull request field counts as having seen what it sees now (no change from the field alone). */
+const changed = (prev: Seen, next: TaskView): boolean => prev.status !== next.status || prev.stage !== next.stage || prev.headline !== next.headline || prev.actionId !== next.action?.id || prev.code !== codeOf(next) || (prev.prs !== undefined && prev.prs !== prsOf(next));
 const entersLoud = (prev: Seen | undefined, next: TaskView): boolean => LOUD.has(next.status) && (prev === undefined || prev.status !== next.status || prev.code !== codeOf(next));
 
 export interface DecideInput {
@@ -87,9 +107,14 @@ function webNotices(input: DecideInput): Notice[] {
   return entersLoud(prev, next) ? [{ target: "web", mode: "feed", why: "loud", key: `feed:${next.id}:${next.status}:${codeOf(next) ?? ""}`, line: renderWebLine(next) }] : [];
 }
 
-/** The notices one place is owed for the new view. Empty when it was told this version (or a newer one) already, except Linear's heartbeat for a quiet Working task. */
+/**
+ * The notices one place is owed for the new view. Empty when the view is older than the one it was told, or the same as it (no change of word, step, headline, action, gate, stop or pull request), except Linear's heartbeat for a quiet
+ * Working task. A change at the SAME version is spoken: the workflow's revision does not rise for a queued task stopped at its re-check, a budget pause, a task closed, or a pull request's CI turning red.
+ */
 export function decideNotices(input: DecideInput): Notice[] {
   const { prev, next, target } = input;
-  if (prev !== undefined && prev.version >= next.version) return target === "linear" ? heartbeat(prev, next, input.now) : [];
+  // A ticket is owed whatever its facts say is not on it yet (the task log gained an answer, a decision or a question without the view moving): the sink drops what is already there by its own claims, so this says all of it every time.
+  if (target === "ticket") return ticketNotices({ prev, next, ctx: input.ctx });
+  if (prev !== undefined && (prev.version > next.version || (prev.version === next.version && !changed(prev, next)))) return target === "linear" ? heartbeat(prev, next, input.now) : [];
   return target === "slack" ? slackNotices(input) : target === "linear" ? linearNotices(input) : webNotices(input);
 }

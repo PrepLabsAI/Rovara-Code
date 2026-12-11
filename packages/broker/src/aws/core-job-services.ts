@@ -2,7 +2,7 @@ import { readTask } from "../core/task-flow/reads.js";
 import { propagatePrFeedbackDecisions } from "../core-host/pr-feedback-routes.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 // Deployed job composition. No provider or policy store lives here.
-import { OrgIdSchema, POLICY_ORIGINS, policyDataObject, createDefaultPolicySource, DEFAULT_CODE_SETTINGS, type OrgId, type AdapterRegistry, type PolicySource, type DocumentStore, type StoredDocument } from "@agentx/contracts";
+import { OrgIdSchema, agentSessionKey, POLICY_ORIGINS, policyDataObject, createDefaultPolicySource, DEFAULT_CODE_SETTINGS, type OrgId, type AdapterRegistry, type PolicySource, type DocumentStore, type StoredDocument } from "@agentx/contracts";
 import { CI_MODE_UNREADABLE_WORDS, checkedCiReporting, type CiReporting } from "../core-host/core-wiring-guard.js";
 
 import type { CoreService } from "../core-host/core-runtime.js";
@@ -139,12 +139,19 @@ function sessionMomentHooks(input: { threadMoments: boolean; ticketMoments: bool
   return [ticketMomentsOnChange({ store, milestones: input.milestones, now, ...(input.threadMoments ? { follows: threadFollows({ store }) } : {}), ticketBindings: input.ticketMoments, companyId, log })];
 }
 
-/** The session-change hook of the one notifier: a task session whose summary changed is told to it (the notifier decides whether anyone is owed anything). */
-function notifierHook(notifier: BrokerCoreServicesOptions["notifier"]): readonly SessionChangeHook[] {
-  if (notifier === undefined) return [];
-  return [async (change) => {
-    if (change.session.subject.kind === "task") await notifier.notify(change.session.subject.taskId);
-  }];
+/**
+ * The one notifier's turn after EVERY refresh of a session (the sweep, the change-triggered refresh), changed or not: a task session is told to it (the notifier decides whether anyone is owed anything). A refresh that left something owed (a send
+ * that failed, an edit held back for a minute) throws, so the session's stamp is not kept and the next pass looks at it again: a failed notice is retried by the sweep, as the retired thread refresh was, and not only at the next change.
+ */
+function notifierAfterRefresh(notifier: BrokerCoreServicesOptions["notifier"], store: TaskFlow["deps"]["store"]): ((orgId: OrgId, sessionId: string) => Promise<void>) | undefined {
+  if (notifier === undefined) return undefined;
+  return async (orgId, sessionId) => {
+    const session = await store.get(agentSessionKey(orgId, sessionId, "META"));
+    const subject = session?.["subject"] as { kind?: unknown; taskId?: unknown } | undefined;
+    if (subject?.kind !== "task" || typeof subject.taskId !== "string") return;
+    const told = await notifier.notify(subject.taskId) as { failed?: number } | undefined;
+    if ((told?.failed ?? 0) > 0) throw new Error("the notifier has a notice still owed");
+  };
 }
 
 type JobServices = Record<"merge-tracking" | "session-sweep" | "session-refresh" | "notify-deliver", CoreService>;
@@ -220,9 +227,11 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
     } } };
     // HW5: a session that follows a chat thread gets its `plan_ready` and `closed` moments (the thread's plan card and end line). Written in THIS pass's store; the items and the delivery are the company's milestones (handlers
     // registered). A company with no milestones (no lessons) writes none. A ticket's own moments are written here only where the ticket write-back is wired (`ticketMoments`, R1 + L1 6.2): `ticketBindings` follows it.
-    const moments = [...sessionMomentHooks({ threadMoments: options.threadMoments === true, ticketMoments: options.ticketMoments === true, milestones: deps.milestones, store, now, companyId, log }), ...notifierHook(options.notifier)];
+    const moments = [...sessionMomentHooks({ threadMoments: options.threadMoments === true, ticketMoments: options.ticketMoments === true, milestones: deps.milestones, store, now, companyId, log }) ];
+    const notifyAfter = notifierAfterRefresh(options.notifier, store);
     const afterRefresh: SummaryDependencies["afterRefresh"] = async (orgId, sessionId) => {
       await settleSteerDeliveriesFor({ store, now: clock, log }, orgId, sessionId);
+      await notifyAfter?.(orgId, sessionId);
     };
     return createSessionService({ store, ...summary, afterRefresh, notices: noticesFor(store), onChange: moments, now: clock, log });
   };

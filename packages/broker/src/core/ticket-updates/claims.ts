@@ -4,7 +4,7 @@ import {
   AgentXError, INDEX_EXPIRY_ATTRIBUTE, TrackerWriteRefusedError, change, when,
   type DocumentKey, type HostScope, type OrgId,
 } from "@agentx/contracts";
-import type { TicketUpdatesDependencies } from "./handler.js";
+import type { TicketUpdatesDependencies } from "./origin.js";
 
 export const CLAIM_LEASE_MS = 60_000;
 export const KEPT_SECONDS = 400 * 86_400;

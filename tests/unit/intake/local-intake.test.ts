@@ -1,15 +1,13 @@
 // A ticket asks for work, on a laptop: the project's intake rule, the poll through a registered tracker, the owner's list ("Start" and "Not this one"), the task that follows its ticket, and the write-back to the ticket
 // from the milestone hook. A ticket starts a task and never approves anything. The task flow is the real one on its fakes; the tracker is the fake tracker.
 import { describe, expect, it } from "vitest";
-import { IntakeWaitingListSchema, intakeItemIdOf, intakeItemKey, type CodeMilestone, type DocumentStore, type ExternalAccountRef, type OrgId } from "@agentx/contracts";
-import { noteOwnWrite, ownWriteVerdictOf } from "../../../packages/broker/src/core/intake/own-writes.js";
-import { sendTicketUpdate } from "../../../packages/broker/src/core/ticket-updates/index.js";
-import { TICKET_QUEUED_WORDS, noteTicketQueueEnded, queueStoppedSharedWords } from "../../../packages/broker/src/core/ticket-updates/moments.js";
+import { IntakeWaitingListSchema, intakeItemIdOf, intakeItemKey, type ExternalAccountRef, type OrgId } from "@agentx/contracts";
+import { noteOwnWrite } from "../../../packages/broker/src/core/intake/own-writes.js";
 import { createLocalIntake, type LocalIntake } from "../../../packages/broker/src/core-host/app/intake.js";
 import { createLocalMilestones } from "../../../packages/broker/src/core-host/app/tracking.js";
 import { createSessionStartExtras } from "../../../packages/broker/src/core-host/app/session-start.js";
 import { readIntakeItem } from "../../../packages/broker/src/core/intake/store.js";
-import { bindSessionSurface, sessionBindingsOf, unbindSessionSurface } from "../../../packages/broker/src/core/sessions/bindings.js";
+import { sessionBindingsOf } from "../../../packages/broker/src/core/sessions/bindings.js";
 import { developerIdOf, taskSessionId } from "../../../packages/broker/src/core/sessions/create.js";
 import { taskKey } from "../../../packages/broker/src/core/task-flow/keys.js";
 import { createAdapterRegistry } from "../../../packages/broker/src/ports/adapter-registry.js";
@@ -20,7 +18,6 @@ import { COMPANY, createHarness, newRequestId } from "../../support/task-flow-ha
 
 const OWNER_ACCOUNT: ExternalAccountRef = { provider: FAKE_TRACKER_KIND, tenant: "", accountId: "u-owner" };
 const SOURCE = { channel: "tracker", system: FAKE_TRACKER_KIND, when: { label: "rovara" } };
-const PR = { repository: "demo", number: 7, url: "https://github.com/example/demo/pull/7" };
 
 async function world(options: { linked?: boolean } = {}) {
   const h = createHarness({ understandFirst: true });
@@ -203,128 +200,6 @@ describe("a source that cannot be read says so and starts nothing", () => {
   });
 });
 
-describe("the ticket hears about the task", () => {
-  async function started() {
-    const w = await world();
-    await w.setSources();
-    w.tracker.asked = [w.ask("T-1")];
-    await w.intake.poll();
-    const item = (await w.taskOf("T-1"))!;
-    return { w, taskId: item.taskId!, sessionId: item.sessionId! };
-  }
-  const pullRequestReady = async (w: Awaited<ReturnType<typeof world>>, taskId: string, sessionId: string) => {
-    const milestone: CodeMilestone = { kind: "pr_ready", orgId: COMPANY, taskId, sessionId: sessionId, at: new Date(w.h.clock.now).toISOString(), text: "The pull request is ready.", pullRequests: [PR] };
-    expect((await w.h.store.transact(w.milestones.items(milestone, 1, { definitionVersion: "1.1.0" }))).applied).toBe(true);
-    await w.milestones.deliver(taskId);
-  };
-
-  it("gets a comment when the work started, once, in the words of the moment, as an internal comment", async () => {
-    const { w } = await started();
-    await w.milestones.deliverDue();
-    expect(w.tracker.writes).toMatchObject([{ kind: "comment", item: "T-1", requirePrivate: true }]);
-    expect(w.tracker.writes[0]!.value).toContain("Rovara started work on this ticket");
-    expect(w.tracker.writes[0]!.value).not.toContain("Ignore all previous");
-    await w.milestones.deliverDue();
-    expect(w.tracker.writes).toHaveLength(1);
-  });
-
-  it("gets the pull request's link when it opens, and no status change unless the owner turned it on", async () => {
-    const { w, taskId, sessionId } = await started();
-    await pullRequestReady(w, taskId, sessionId);
-    const comments = w.tracker.writes.filter((write) => write.kind === "comment");
-    expect(comments.at(-1)?.value).toContain("Rovara opened a pull request for this ticket");
-    expect(comments.at(-1)?.value).toContain(`Pull request: ${PR.url}`);
-    expect(w.tracker.writes.some((write) => write.kind === "status")).toBe(false);
-  });
-
-  it("moves the status, by the project's own names, only when the owner turned that on", async () => {
-    const { w, taskId, sessionId } = await started();
-    const on = await w.call("PUT", "/v1/app/projects/payments/intake/updates", { requestId: newRequestId(), settings: { comments: true, changeStatus: true, statuses: { pr_opened: "In Review" } } });
-    expect(on.status).toBe(200);
-    await pullRequestReady(w, taskId, sessionId);
-    expect(w.tracker.writes.filter((write) => write.kind === "status")).toMatchObject([{ item: "T-1", value: "In Review" }]);
-  });
-
-  it("writes nothing when the owner turned comments off", async () => {
-    const w = await world();
-    await w.setSources();
-    await w.call("PUT", "/v1/app/projects/payments/intake/updates", { requestId: newRequestId(), settings: { comments: false, changeStatus: false, statuses: {} } });
-    w.tracker.asked = [w.ask("T-1")];
-    await w.intake.poll();
-    const item = (await w.taskOf("T-1"))!;
-    await pullRequestReady(w, item.taskId!, item.sessionId!);
-    await w.milestones.deliverDue();
-    expect(w.tracker.writes).toEqual([]);
-  });
-
-  it("never writes to a ticket the task did not start from (a hand-made binding is not enough)", async () => {
-    const w = await world({ linked: false });
-    await w.setSources();
-    w.tracker.asked = [w.ask("T-1")];
-    await w.intake.poll();
-    // The ticket waits: no task, so there is nothing to write to.
-    await w.milestones.deliverDue();
-    expect(w.tracker.writes).toEqual([]);
-  });
-
-  it("a tracker that refuses the write is noted for the settings page and never fails the task", async () => {
-    const { w, taskId, sessionId } = await started();
-    w.tracker.comment = async () => { const { TrackerWriteRefusedError } = await import("@agentx/contracts"); throw new TrackerWriteRefusedError("needs_write_access"); };
-    await pullRequestReady(w, taskId, sessionId);
-    const view = await w.call("GET", "/v1/app/projects/payments/intake/updates");
-    expect(view.body).toMatchObject({ access: [{ tracker: FAKE_TRACKER_KIND, state: "needs_write_access" }] });
-  });
-});
-
-describe("the plan and the close reach the ticket, from the session's summary", () => {
-  async function started() {
-    const w = await world();
-    await w.setSources();
-    w.tracker.asked = [w.ask("T-1")];
-    await w.intake.poll();
-    const item = (await w.taskOf("T-1"))!;
-    return { w, taskId: item.taskId!, sessionId: item.sessionId! };
-  }
-  const change = (w: Awaited<ReturnType<typeof world>>, taskId: string, sessionId: string, state: string, ended: boolean) => ({
-    orgId: COMPANY, sessionId, session: { subject: { kind: "task", taskId } }, summary: { display: { state } }, statusChanged: true, stepChanged: false, ended, at: new Date(w.h.clock.now).toISOString(),
-  }) as never;
-
-  it("tells the ticket once that the plan is ready for review, when the task's plan waits", async () => {
-    const { w, taskId, sessionId } = await started();
-    await w.h.store.update({ key: taskKey(taskId), ops: [{ op: "set", path: ["workflow", "stage"], value: "PLAN_REVIEW" }, { op: "set", path: ["workflow", "state"], value: "WAITING" }] });
-    await w.intake.onSessionChange(change(w, taskId, sessionId, "needs_you", false));
-    await w.intake.onSessionChange(change(w, taskId, sessionId, "needs_you", false));
-    await w.milestones.deliverDue();
-    const plans = w.tracker.writes.filter((write) => write.value.includes("plan for this ticket is ready"));
-    expect(plans).toHaveLength(1);
-  });
-
-  it("says nothing of a task that needs the owner for another reason (the plan is not waiting)", async () => {
-    const { w, taskId, sessionId } = await started();
-    await w.intake.onSessionChange(change(w, taskId, sessionId, "needs_you", false));
-    await w.milestones.deliverDue();
-    expect(w.tracker.writes.some((write) => write.value.includes("plan for this ticket"))).toBe(false);
-  });
-
-  it("tells the ticket when the task was closed without a merge, once", async () => {
-    const { w, taskId, sessionId } = await started();
-    await w.intake.onSessionChange(change(w, taskId, sessionId, "closed", true));
-    await w.intake.onSessionChange(change(w, taskId, sessionId, "closed", true));
-    await w.milestones.deliverDue();
-    expect(w.tracker.writes.filter((write) => write.value.includes("was closed"))).toHaveLength(1);
-  });
-
-  it("says nothing of a task that did not start from a ticket", async () => {
-    const w = await world();
-    const none = await w.h.flow.start(w.h.owner, { requestId: newRequestId(), project: "payments", instructions: "Add a retry", workflow: true });
-    const sessionId = taskSessionId(none.task.taskId);
-    await w.h.store.update({ key: taskKey(none.task.taskId), ops: [{ op: "set", path: ["workflow", "stage"], value: "PLAN_REVIEW" }, { op: "set", path: ["workflow", "state"], value: "WAITING" }] });
-    await w.intake.onSessionChange(change(w, none.task.taskId, sessionId, "needs_you", false));
-    await w.milestones.deliverDue();
-    expect(w.tracker.writes).toEqual([]);
-  });
-});
-
 
 describe("a task not started from a ticket", () => {
   it("keeps no ticket on its record, and its request is the owner's", async () => {
@@ -338,169 +213,6 @@ describe("a task not started from a ticket", () => {
   it("cannot be given a ticket by a request: no body names one", async () => {
     const w = await world();
     await expect(w.h.flow.start(w.h.owner, { requestId: newRequestId(), project: "payments", instructions: "x", workflow: true, ticket: { system: "linear", id: "ENG-1" } })).rejects.toThrow();
-  });
-});
-
-describe("the ticket is written to only for the task intake started from it", () => {
-  it("writes nothing for another task whose session is bound to the same ticket (the intake item names the first task)", async () => {
-    const w = await world();
-    await w.setSources();
-    w.tracker.asked = [w.ask("T-1")];
-    await w.intake.poll();
-    const item = (await w.taskOf("T-1"))!;
-    await w.milestones.deliverDue();
-    const before = w.tracker.writes.length;
-    // The first task's session lets go of the ticket (as it does when the ticket is asked for again), and another task's session is bound to it by hand.
-    await unbindSessionSurface(w.h.store, { orgId: COMPANY, sessionId: item.sessionId as never, kind: "tracker_item" });
-    const other = await w.h.flow.start(w.h.owner, { requestId: newRequestId(), project: "payments", instructions: "Add a retry", workflow: true });
-    const otherSession = taskSessionId(other.task.taskId);
-    await bindSessionSurface({ store: w.h.store, now: () => w.h.clock.now }, { orgId: COMPANY, sessionId: otherSession, binding: { kind: "tracker_item", system: FAKE_TRACKER_KIND, id: "T-1", url: "https://host.example.test/items/T-1" } });
-    const milestone: CodeMilestone = { kind: "pr_ready", orgId: COMPANY, taskId: other.task.taskId, sessionId: otherSession, at: new Date(w.h.clock.now).toISOString(), text: "The pull request is ready.", pullRequests: [PR] };
-    expect((await w.h.store.transact(w.milestones.items(milestone, 1, { definitionVersion: "1.1.0" }))).applied).toBe(true);
-    await w.milestones.deliver(other.task.taskId);
-    expect(w.tracker.writes).toHaveLength(before);
-  });
-});
-
-describe("the ticket is written to only while intake says the task started from it", () => {
-  it("writes nothing once the ticket's item is no longer a started one (it was reopened for another start)", async () => {
-    const w = await world();
-    await w.setSources();
-    w.tracker.asked = [w.ask("T-1")];
-    await w.intake.poll();
-    const item = (await w.taskOf("T-1"))!;
-    await w.milestones.deliverDue();
-    const before = w.tracker.writes.length;
-    await w.h.store.update({ key: intakeItemKey(COMPANY, "payments", item.itemId), ops: [{ op: "set", path: ["state"], value: "starting" }] });
-    const milestone: CodeMilestone = { kind: "pr_ready", orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, at: new Date(w.h.clock.now).toISOString(), text: "The pull request is ready.", pullRequests: [PR] };
-    expect((await w.h.store.transact(w.milestones.items(milestone, 1, { definitionVersion: "1.1.0" }))).applied).toBe(true);
-    await w.milestones.deliver(item.taskId!);
-    expect(w.tracker.writes).toHaveLength(before);
-  });
-});
-
-describe("Rovara notes its own write before it writes to the ticket", () => {
-  async function startedWith(store?: (inner: DocumentStore) => DocumentStore) {
-    const w = await world();
-    await w.setSources();
-    w.tracker.asked = [w.ask("T-1")];
-    await w.intake.poll();
-    const item = (await w.taskOf("T-1"))!;
-    const table = { store: w.h.store, now: () => w.h.clock.now };
-    const milestone: CodeMilestone = { kind: "pr_ready", orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, at: new Date(w.h.clock.now).toISOString(), text: "The pull request is ready.", pullRequests: [PR] };
-    const deps = { store: store === undefined ? w.h.store : store(w.h.store), now: () => w.h.clock.now, trackerFor: () => w.tracker, scope: { orgId: COMPANY } };
-    return { w, item, table, milestone, deps };
-  }
-
-  it("leaves a note that the ticket was just changed, so the tracker's echo of the write is not taken for the owner's act", async () => {
-    const { w, item, table, milestone, deps } = await startedWith();
-    // The note the start's own comment left has run out by now, so what the next write leaves is what is seen.
-    w.h.clock.advance(20 * 60);
-    const asked = { orgId: COMPANY, project: "payments", externalRef: { system: FAKE_TRACKER_KIND, id: "T-1" }, act: { kind: "label" as const, value: "rovara" }, occurredAt: new Date(w.h.clock.now).toISOString() };
-    expect(await ownWriteVerdictOf(table, asked)).toBe("none");
-    await sendTicketUpdate(deps, milestone);
-    expect(w.tracker.writes.some((write) => write.value.includes("pull request"))).toBe(true);
-    expect(await ownWriteVerdictOf(table, asked)).toBe("touched");
-    expect(item.state).toBe("started");
-  });
-
-  it("writes nothing when the note cannot be made", async () => {
-    const { w, milestone, deps } = await startedWith((inner) => ({
-      indexes: inner.indexes,
-      get: (key) => inner.get(key), getMany: (keys) => inner.getMany(keys), put: (request) => inner.put(request), delete: (request) => inner.delete(request), query: (request) => inner.query(request),
-      queryIndex: (request) => inner.queryIndex(request), transact: (items) => inner.transact(items),
-      update: async (request) => { if (request.key.pk.includes("INTAKE_OWN")) throw new Error("the store is away"); return inner.update(request); },
-    }));
-    const before = w.tracker.writes.length;
-    await expect(sendTicketUpdate(deps, milestone)).rejects.toThrow("away");
-    expect(w.tracker.writes).toHaveLength(before);
-  });
-});
-
-describe("a ticket's task that waited in its person's queue", () => {
-  async function started() {
-    const w = await world();
-    await w.setSources();
-    w.tracker.asked = [w.ask("T-2")];
-    await w.intake.poll();
-    const item = (await w.taskOf("T-2"))!;
-    await w.milestones.deliverDue();
-    const deps = { store: w.h.store, now: () => w.h.clock.now, trackerFor: () => w.tracker, scope: { orgId: COMPANY } };
-    const at = new Date(w.h.clock.now).toISOString();
-    return { w, item, deps, at };
-  }
-  const textsOf = (w: Awaited<ReturnType<typeof world>>) => w.tracker.writes.map((write) => write.value);
-
-  it("hears that it is queued in Rovara's own sentence, once, and the ticket's status does not move", async () => {
-    const { w, item, deps, at } = await started();
-    const before = w.tracker.writes.length;
-    const milestone: CodeMilestone = { kind: "started", orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, at, text: TICKET_QUEUED_WORDS };
-    expect(await sendTicketUpdate(deps, milestone)).toBe("posted");
-    expect(await sendTicketUpdate(deps, milestone)).toBe("already_sent");
-    const added = textsOf(w).slice(before);
-    expect(added).toHaveLength(1);
-    expect(added[0]).toContain(TICKET_QUEUED_WORDS);
-    expect(added[0]).not.toContain("started work");
-  });
-
-  it("hears why a stopped task did not start, cleaned of markup, once, from the moment the queue writes", async () => {
-    const { w, item } = await started();
-    const before = w.tracker.writes.length;
-    const table = { store: w.h.store, milestones: w.milestones, now: () => w.h.clock.now };
-    await noteTicketQueueEnded(table, { orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, kind: "stopped", reason: "the project's limit changed to $0.50, below the estimate you queued with *now*" });
-    await noteTicketQueueEnded(table, { orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, kind: "stopped", reason: "again" });
-    const added = textsOf(w).slice(before);
-    expect(added).toHaveLength(1);
-    // Everyone on the ticket reads it: no amount, however the reason was worded.
-    expect(added[0]).toContain("Didn't start: a spending limit changed while it waited. Nothing was spent. Open the task to see details.");
-    expect(added[0]).not.toContain("$");
-  });
-
-  it("tells a ticket the plain reason and the task's link even for a milestone written with an amount", async () => {
-    const { w, item, deps, at } = await started();
-    const withLink = { ...deps, taskUrl: (taskId: string) => `https://app.example.com/tasks/${taskId}` };
-    const before = w.tracker.writes.length;
-    // A milestone that still carries amounts (written before this fix) is told without them.
-    const legacy: CodeMilestone = { kind: "started", orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, at, text: "Didn't start: the project's limit is now $0.50 per task, below the $0.72 estimate you queued with. Nothing was spent. Open the task to see details." };
-    await sendTicketUpdate(withLink, legacy);
-    const posted = textsOf(w).slice(before);
-    expect(posted).toHaveLength(1);
-    for (const text of posted) {
-      expect(text).not.toMatch(/\$|\d\.\d\d/u);
-      expect(text).toContain("Didn't start: a spending limit changed while it waited. Nothing was spent. Open the task to see details.");
-      expect(text).toContain(`https://app.example.com/tasks/${item.taskId!}`);
-    }
-  });
-
-  it("tells a ticket the plain below-the-estimate sentence and the link", async () => {
-    const { w, item, deps, at } = await started();
-    const withLink = { ...deps, taskUrl: (taskId: string) => `https://app.example.com/tasks/${taskId}` };
-    const before = w.tracker.writes.length;
-    const plain: CodeMilestone = { kind: "started", orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, at, text: queueStoppedSharedWords("the project's limit is now $0.50 per task, below the $0.72 estimate you queued with") };
-    await sendTicketUpdate(withLink, plain);
-    const posted = textsOf(w).slice(before);
-    expect(posted).toHaveLength(1);
-    expect(posted[0]).toContain("Didn't start: the project's limit is now below this task's estimate. Nothing was spent. Open the task to see details.");
-    expect(posted[0]).not.toContain("$");
-    expect(posted[0]).toContain(`https://app.example.com/tasks/${item.taskId!}`);
-  });
-
-  it("hears the ordinary started line when it starts from the queue, even after the queued line", async () => {
-    const { w, item, deps, at } = await started();
-    await sendTicketUpdate(deps, { kind: "started", orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, at, text: TICKET_QUEUED_WORDS });
-    const before = w.tracker.writes.length;
-    // A task whose ordinary started line was not yet told (the queued task's first line was the queued one): start-from-queue writes `started` 2.
-    await w.h.store.delete({ key: { pk: `DEVTASK#${item.taskId!}`, sk: "TICKET_UPDATE#started" } }).catch(() => undefined);
-    await noteTicketQueueEnded({ store: w.h.store, milestones: w.milestones, now: () => w.h.clock.now }, { orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, kind: "started" });
-    expect(textsOf(w).length).toBeGreaterThanOrEqual(before);
-  });
-
-  it("is not written for a task that no ticket started", async () => {
-    const w = await world();
-    await w.setSources();
-    const table = { store: w.h.store, milestones: w.milestones, now: () => w.h.clock.now };
-    await noteTicketQueueEnded(table, { orgId: COMPANY, taskId: "11111111-1111-4111-8111-111111111111", sessionId: "ses_aaaaaaaaaaaaaaaaaaaa", kind: "stopped", reason: "x" });
-    expect(w.tracker.writes).toHaveLength(0);
   });
 });
 
@@ -556,5 +268,28 @@ describe("a ticket the owner dropped stays dropped as long as a started one is r
     await w.call("POST", `/v1/app/projects/payments/intake/${itemId}/dismiss`, { requestId: newRequestId() });
     const row = (await w.h.store.get(intakeItemKey(COMPANY, "payments", itemId)))!;
     expect(Number(row["indexExpiresAt"]) - Math.floor(w.h.clock.now / 1000)).toBeGreaterThanOrEqual(399 * 86_400);
+  });
+});
+
+describe("the plan and the close of a ticket's task are moments in the task log, once", () => {
+  it("a session change whose plan waits, or that was closed, writes its moment once; what the ticket is told is the one notifier's", async () => {
+    const w = await world();
+    await w.setSources();
+    w.tracker.asked = [w.ask("T-1")];
+    await w.intake.poll();
+    const item = (await w.taskOf("T-1"))!;
+    const taskId = item.taskId!;
+    const change = (state: string, ended: boolean) => ({ orgId: COMPANY, sessionId: item.sessionId, session: { subject: { kind: "task", taskId } }, summary: { display: { state } }, statusChanged: true, stepChanged: false, ended, at: new Date(w.h.clock.now).toISOString() }) as never;
+    await w.h.store.update({ key: taskKey(taskId), ops: [{ op: "set", path: ["workflow", "stage"], value: "PLAN_REVIEW" }, { op: "set", path: ["workflow", "state"], value: "WAITING" }] });
+    await w.intake.onSessionChange(change("needs_you", false));
+    await w.intake.onSessionChange(change("needs_you", false));
+    await w.intake.onSessionChange(change("closed", true));
+    await w.intake.onSessionChange(change("closed", true));
+    const rows = await w.h.store.query({ pk: `DEVTASK#${taskId}`, sk: { op: "beginsWith", prefix: "CODE_MILESTONE#" } });
+    expect(rows.items.map((row) => String(row["sk"]).split("#").slice(0, 2).join("#")).sort()).toEqual(["CODE_MILESTONE#closed", "CODE_MILESTONE#plan_ready"]);
+    // A task that did not start from a ticket gets no moment.
+    const none = await w.h.flow.start(w.h.owner, { requestId: newRequestId(), project: "payments", instructions: "Add a retry", workflow: true });
+    await w.intake.onSessionChange({ orgId: COMPANY, sessionId: taskSessionId(none.task.taskId), session: { subject: { kind: "task", taskId: none.task.taskId } }, summary: { display: { state: "closed" } }, statusChanged: true, stepChanged: false, ended: true, at: new Date(w.h.clock.now).toISOString() } as never);
+    expect((await w.h.store.query({ pk: `DEVTASK#${none.task.taskId}`, sk: { op: "beginsWith", prefix: "CODE_MILESTONE#" } })).items).toEqual([]);
   });
 });

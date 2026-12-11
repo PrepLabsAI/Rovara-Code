@@ -1,4 +1,4 @@
-// Whether a task is shared beyond its owner, read from the company's own records (hosted). It is the `taskShared` seam of the ticket updates (`ticket-updates/handler.ts`): a task only its owner can see is never written
+// Whether a task is shared beyond its owner, read from the company's own records (hosted). It is the `taskShared` seam of the ticket updates (`ticket-updates/origin.ts`): a task only its owner can see is never written
 // above `status_only` to a tracker that cannot make an internal comment, because a Linear comment is seen by everyone who can see the ticket (design B5). Fail closed: every answer that is not a plain "yes, shared" is `false`.
 //
 // A task is shared when someone other than its owner was given it in a record the task or its session keeps:
