@@ -19,6 +19,7 @@ export function classifyDocumentClientCommand(command: unknown): ClientCommandKi
 }
 
 /** The document client with the request memo in front of its reads of the task record, People list, project grant and workspace record. Outside a request memo it is the client itself, byte for byte. */
-export function withRequestMemo(client: CommandSender): { send(command: unknown, options?: unknown): Promise<unknown> } {
-  return memoizingClient(client, classifyDocumentClientCommand);
+export function withRequestMemo<C extends CommandSender>(client: C): C | { send(command: unknown, options?: unknown): Promise<unknown> } {
+  // A client that cannot send (a stand-in with no table behind it) has nothing to memoize.
+  return typeof (client as Partial<CommandSender> | undefined)?.send !== "function" ? client : memoizingClient(client, classifyDocumentClientCommand);
 }
