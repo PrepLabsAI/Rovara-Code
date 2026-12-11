@@ -133,7 +133,7 @@ export const SIGNED_IN_STATUSES = ["proven", "not_proven", "couldnt_check"] as c
 export type SignedInStatus = (typeof SIGNED_IN_STATUSES)[number];
 export const SIGNED_IN_REASONS = [
   "proven",
-  "app_did_not_start", "sign_in_failed", "session_path_not_available", "assertion_not_run", "egress_attempted", "output_leak", "recipe_refused",
+  "app_did_not_start", "sign_in_failed", "session_path_not_available", "assertion_not_run", "egress_attempted", "output_leak", "recipe_refused", "stand_in_unavailable", "stand_in_failed",
   "candidate_fails", "passes_without_the_change", "test_does_not_name_it", "no_role_contrast",
 ] as const;
 export type SignedInReason = (typeof SIGNED_IN_REASONS)[number];
@@ -148,6 +148,8 @@ export const SIGNED_IN_WORDS: Readonly<Record<SignedInReason, string>> = Object.
   egress_attempted: "Couldn't check: the app tried to reach a service outside Rovara's sandbox, which is not allowed during a signed-in check.",
   output_leak: "Couldn't check: the run's output held a value that must not leave the sandbox, so it was dropped.",
   recipe_refused: "Couldn't check: the sign-in plan for this app was refused.",
+  stand_in_unavailable: "Couldn't check: this app signs in through a service Rovara has no stand-in for in its sandbox yet.",
+  stand_in_failed: "Couldn't check: Rovara's stand-in for the app's sign-in service did not start in its sandbox.",
   candidate_fails: "Not proven: a signed-in check failed on the change.",
   passes_without_the_change: "Checked, not proven: the check also passes without the change.",
   test_does_not_name_it: "Checked, not proven: the check does not name what the requirement names.",

@@ -9,6 +9,7 @@
 // never become an error.
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import type { E2EExecutorAccount, SessionPath, SignedInAssertionResult, SignedInPageAssertion, SignedInRecipe, SignedInRole } from "@agentx/contracts";
+import type { BridgeContext, PreparedStandIn } from "../hosted-auth/standin-contract.js";
 import { createEgressGuard, type EgressGuard } from "./signed-in-egress.js";
 import type { SignedInDriver, SignedInSideName, SignedInSignInResult } from "./signed-in-check.js";
 import type { SignedInIssuedValue } from "./signed-in-secrets.js";
@@ -27,6 +28,11 @@ export type SignedInChromiumInput = Readonly<{
   signingSecret?: string | undefined;
   minter?: SignedInMinter;
   signUp?: SignedInSignUp;
+  /**
+   * An app that signs in through a hosted provider (R3-9, R3-10): Rovara's stand-in for it, already started on the run's internal network. The browser then loads the app's origin and the provider's named
+   * origins (answered from the stand-in by the bridge, never over the network), and nothing else. Path `c` signs in with the stand-in's own session (`mintSignIn`), never with `minter`. Without it: as before.
+   */
+  hosted?: Pick<PreparedStandIn, "browserBridge" | "mintSignIn" | "observations">;
   /** Test seam: the guard. Defaults to the one for `origin`. */
   guard?: EgressGuard;
 }>;
@@ -67,12 +73,14 @@ async function expectationOf(page: Page, assertion: SignedInPageAssertion): Prom
 export function createChromiumSignedInDriver(input: SignedInChromiumInput): SignedInDriver<Session> {
   const origin = new URL(input.origin).origin;
   const guard = input.guard ?? createEgressGuard(origin);
+  let contactCounted = 0;
   const accountOf = (profileId: string) => input.accounts.find((account) => account.profileId === profileId);
 
   const newContext = async (): Promise<BrowserContext> => {
     const context = await input.browser.newContext({ serviceWorkers: "block", acceptDownloads: false });
-    // Only the app's own origin is loaded. Anything else is refused and counted; a refused request never carries the context's cookies anywhere.
-    await context.route("**/*", (routed) => (guard.allows(routed.request().url()) ? routed.continue() : routed.abort("blockedbyclient")));
+    // Only the app's own origin is loaded (and, for a hosted provider, its named origins, answered by the stand-in). Anything else is refused and counted; a refused request never carries the context's cookies anywhere.
+    if (input.hosted !== undefined) await input.hosted.browserBridge.install(context as unknown as BridgeContext, origin);
+    else await context.route("**/*", (routed) => (guard.allows(routed.request().url()) ? routed.continue() : routed.abort("blockedbyclient")));
     return context;
   };
 
@@ -83,6 +91,21 @@ export function createChromiumSignedInDriver(input: SignedInChromiumInput): Sign
       ...state.cookies.map((cookie): SignedInIssuedValue => ({ kind: "cookie", name: cookie.name, value: cookie.value, httpOnly: cookie.httpOnly, minted: false })),
       ...state.origins.flatMap((item) => item.localStorage.map((entry): SignedInIssuedValue => ({ kind: "storage", name: entry.name, value: entry.value }))),
     ];
+  }
+
+  /** Path `c` for a hosted provider: the session the stand-in made for the role, set in the context before any page is opened. Null from the stand-in is "unavailable": it cannot mint for this role. */
+  async function hostedSession(context: BrowserContext, recipe: SignedInRecipe, role: SignedInRole): Promise<SignedInSignInResult<Session>> {
+    const minted = input.hosted!.mintSignIn(role.roleRef);
+    if (minted === null) { await context.close().catch(() => undefined); return { status: "unavailable" }; }
+    const issued: SignedInIssuedValue[] = [
+      ...minted.cookies.map((cookie): SignedInIssuedValue => ({ kind: "cookie", name: cookie.name, value: cookie.value, httpOnly: cookie.httpOnly, minted: true })),
+      ...minted.localStorage.map((entry): SignedInIssuedValue => ({ kind: "storage", name: entry.name, value: entry.value })),
+    ];
+    await context.addCookies(minted.cookies.map((cookie) => ({ name: cookie.name, value: cookie.value, url: origin, httpOnly: cookie.httpOnly, sameSite: cookie.sameSite })));
+    if (minted.localStorage.length > 0) {
+      await context.addInitScript(`(() => { if (location.origin === ${JSON.stringify(origin)}) { for (const entry of ${JSON.stringify(minted.localStorage)}) localStorage.setItem(entry.name, entry.value); } })();`);
+    }
+    return { status: "ok", session: { context, recipe }, issued };
   }
 
   /** Fills the app's own form by label and role, presses its button, and waits to be taken off the form. */
@@ -102,18 +125,25 @@ export function createChromiumSignedInDriver(input: SignedInChromiumInput): Sign
   return Object.freeze({
     startApp: (side: SignedInSideName, env: Readonly<Record<string, string>>) => input.app.start(side, env),
     stopApp: (side: SignedInSideName) => input.app.stop(side),
-    egressAttempts: (side: SignedInSideName) => input.app.egressAttempts?.(side) ?? 0,
-    blockedBrowserRequests: () => guard.blocked(),
+    // The app's own connections out (counted by the host's network), and every contact with a real provider's address the stand-in saw since the last side was counted.
+    egressAttempts(side: SignedInSideName): number {
+      const contact = input.hosted?.observations().providerContact.length ?? 0;
+      const fresh = Math.max(0, contact - contactCounted);
+      contactCounted = Math.max(contactCounted, contact);
+      return (input.app.egressAttempts?.(side) ?? 0) + fresh;
+    },
+    blockedBrowserRequests: () => guard.blocked() + (input.hosted?.browserBridge.blockedProviderHosts().length ?? 0),
 
     async signIn({ path, recipe, roleProfileId }: { side: SignedInSideName; path: SessionPath; recipe: SignedInRecipe; roleProfileId: string }): Promise<SignedInSignInResult<Session>> {
       const role = recipe.roles.find((item) => item.profileId === roleProfileId);
       const account = accountOf(roleProfileId);
       if (role === undefined || account === undefined) return { status: "failed" };
-      if (path === "c" && input.minter === undefined) return { status: "unavailable" };
+      if (path === "c" && input.minter === undefined && input.hosted === undefined) return { status: "unavailable" };
       if (path === "b" && input.signUp === undefined) return { status: "unavailable" };
       let context: BrowserContext | undefined;
       try {
         context = await newContext();
+        if (path === "c" && input.hosted !== undefined) return await hostedSession(context, recipe, role);
         if (path === "c") {
           const cookie = await input.minter!({ recipe, role, account, signingSecret: input.signingSecret });
           // Told to the register in the issued list, before the first page is opened with it.

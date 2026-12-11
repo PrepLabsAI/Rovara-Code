@@ -59,7 +59,8 @@ export type SignedInCheckResult = Readonly<{
 
 const EMPTY_SIDE: SignedInSide = { app: "app_did_not_start", roles: {}, egressAttempts: 0 };
 
-function dropped(path: SessionPath, reason: "output_leak" | "recipe_refused" | "session_path_not_available", counts: { blocked: number; egress: number }): SignedInCheckResult {
+/** The result of a run that ends "couldn't check" for a reason that is not a verdict of the sides: fixed words and counts, no sides. */
+export function signedInCouldntCheck(path: SessionPath, reason: "output_leak" | "recipe_refused" | "session_path_not_available" | "stand_in_unavailable" | "stand_in_failed", counts: { blocked: number; egress: number } = { blocked: 0, egress: 0 }): SignedInCheckResult {
   const proof: SignedInProof = { status: "couldnt_check", reason, sentence: SIGNED_IN_WORDS[reason] };
   return { proof, diagnostics: [], output: { schemaVersion: "signed-in-run/v1", ...proof, sessionPath: path, blockedBrowserRequests: counts.blocked, egressAttempts: counts.egress, sessionPathWords: SIGNED_IN_PATH_WORDS[path] } };
 }
@@ -70,8 +71,8 @@ export async function runSignedInCheck<Session>(input: SignedInCheckInput<Sessio
   const path = recipe.sessionPath;
   const none = { blocked: 0, egress: 0 };
   // The recipe and the plan's assertions must be well formed, and the app's env must stay inside the run's network, before anything starts.
-  if (signedInRoleCheckIssues(recipe, input.roleChecks, input.assertions).length > 0) return dropped(path, "recipe_refused", none);
-  if (externalEnvNames(input.appEnv, input.serviceHosts).length > 0) return dropped(path, "recipe_refused", none);
+  if (signedInRoleCheckIssues(recipe, input.roleChecks, input.assertions).length > 0) return signedInCouldntCheck(path, "recipe_refused", none);
+  if (externalEnvNames(input.appEnv, input.serviceHosts).length > 0) return signedInCouldntCheck(path, "recipe_refused", none);
 
   const diagnostics: string[] = [];
   let leaked = false;
@@ -115,12 +116,12 @@ export async function runSignedInCheck<Session>(input: SignedInCheckInput<Sessio
   const base = await runSide("base");
   const candidate = await runSide("candidate");
   const counts = { blocked: driver.blockedBrowserRequests(), egress: base.egressAttempts + candidate.egressAttempts };
-  if (leaked) return dropped(path, "output_leak", counts);
-  if (unavailable) return dropped(path, "session_path_not_available", counts);
+  if (leaked) return signedInCouldntCheck(path, "output_leak", counts);
+  if (unavailable) return signedInCouldntCheck(path, "session_path_not_available", counts);
 
   const proof = signedInProofOf({ claimText: input.claimText, recipe, assertions: input.assertions, roleChecks: input.roleChecks, base, candidate });
   const output = SignedInRunOutputSchema.parse({ schemaVersion: "signed-in-run/v1", ...proof, sessionPath: path, sides: { base, candidate }, blockedBrowserRequests: counts.blocked, egressAttempts: counts.egress, sessionPathWords: SIGNED_IN_PATH_WORDS[path] });
   // The finished output, once more, as bytes: nothing of the run may be in it, in any spelling.
-  if (secrets.scan(new TextEncoder().encode(JSON.stringify({ output, diagnostics })))) return dropped(path, "output_leak", counts);
+  if (secrets.scan(new TextEncoder().encode(JSON.stringify({ output, diagnostics })))) return signedInCouldntCheck(path, "output_leak", counts);
   return { proof, output, diagnostics };
 }
