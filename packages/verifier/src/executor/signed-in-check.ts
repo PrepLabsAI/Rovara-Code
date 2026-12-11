@@ -48,6 +48,8 @@ export type SignedInCheckInput<Session> = Readonly<{
   driver: SignedInDriver<Session>;
   /** What the sandbox ran to sign in (the hooks' records), read once after both sides ran. It goes into the output for the proof record; an entry that does not fit the schema is dropped, never repaired. */
   record?: () => SignedInRecord;
+  /** Runs before anything starts and again when the run ends (a stale helper is swept before the result is published). A throw ends the run "couldn't check": a helper that cannot be removed is a bypass left behind. */
+  housekeeping?: () => Promise<void>;
   signal?: AbortSignal;
 }>;
 
@@ -69,6 +71,15 @@ export function signedInCouldntCheck(path: SessionPath, reason: "output_leak" | 
 
 /** Runs the check. Never throws for a driver's failure: a throw from the driver is a sign-in that did not work or an assertion with no verdict. */
 export async function runSignedInCheck<Session>(input: SignedInCheckInput<Session>): Promise<SignedInCheckResult> {
+  const path = input.recipe.sessionPath;
+  const housekeeping = async (): Promise<boolean> => { try { await input.housekeeping?.(); return true; } catch { return false; } };
+  if (!(await housekeeping())) return signedInCouldntCheck(path, "session_path_not_available");
+  const result = await runChecked(input);
+  // Before the result is published: nothing the run wrote into the checkout is left behind.
+  return (await housekeeping()) ? result : signedInCouldntCheck(path, "session_path_not_available");
+}
+
+async function runChecked<Session>(input: SignedInCheckInput<Session>): Promise<SignedInCheckResult> {
   const { recipe, driver, secrets } = input;
   const path = recipe.sessionPath;
   const none = { blocked: 0, egress: 0 };
@@ -122,7 +133,7 @@ export async function runSignedInCheck<Session>(input: SignedInCheckInput<Sessio
   if (unavailable) return signedInCouldntCheck(path, "session_path_not_available", counts);
 
   const recorded = input.record === undefined ? undefined : SignedInRecordSchema.safeParse(input.record());
-  const record = recorded?.success === true && (recorded.data.roleCommands.length + recorded.data.mail.length + recorded.data.repoLogin.length) > 0 ? recorded.data : undefined;
+  const record = recorded?.success === true && (recorded.data.roleCommands.length + recorded.data.mail.length + recorded.data.repoLogin.length + recorded.data.grants.length) > 0 ? recorded.data : undefined;
   const proof = signedInProofOf({ claimText: input.claimText, recipe, assertions: input.assertions, roleChecks: input.roleChecks, base, candidate });
   const output = SignedInRunOutputSchema.parse({ schemaVersion: "signed-in-run/v1", ...proof, sessionPath: path, sides: { base, candidate }, blockedBrowserRequests: counts.blocked, egressAttempts: counts.egress, sessionPathWords: SIGNED_IN_PATH_WORDS[path], ...(record === undefined ? {} : { record }) });
   // The finished output, once more, as bytes: nothing of the run may be in it, in any spelling.

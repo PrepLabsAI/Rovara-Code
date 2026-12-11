@@ -7,7 +7,7 @@
 // `record()` is what the sandbox ran to sign in, for the proof record: role command text as written, the kind of mail source, the repo login's command and exit code. It holds no value of the run.
 import type { AuthFacts, SessionPath, SignedInRecipe, SignedInRecord } from "@agentx/contracts";
 import type { SignedInMinter, SignedInRepoLogin, SignedInSignUp } from "../executor/signed-in-chromium.js";
-import { signedInMinterFor, sessionPathOf, type SandboxRunner } from "../executor/signed-in-minters.js";
+import { signedInMinterFor, sessionPathOf, sweepStaleSignedInHelpers, type SandboxRunner, type SignedInSandboxServices, type SignedInStackMinter } from "../executor/signed-in-minters.js";
 import { createRepoLogin, type RepoLoginPlanResult, type RepoLoginRunner } from "../executor/signed-in-repo-login.js";
 import type { SignedInSecrets } from "../executor/signed-in-secrets.js";
 import { createSignUp, signUpAllowedBy, type MailSource, type SandboxCommandRunner } from "../executor/signed-in-signup.js";
@@ -35,6 +35,8 @@ export type SignedInHookInput = Readonly<{
   cwd: string;
   baseEnv?: Readonly<Record<string, string>>;
   runner?: SandboxRunner;
+  /** The sandbox's own database, Redis, Django settings and service names, for path c's helper (from the sandbox recipe). */
+  sandbox?: SignedInSandboxServices;
   signUp?: SignedInSignUpFacts;
   repoLogin?: Readonly<{ planResult: RepoLoginPlanResult; run: RepoLoginRunner }>;
 }>;
@@ -45,6 +47,8 @@ export type SignedInHooks = Readonly<{
   repoLogin?: SignedInRepoLogin;
   /** What the sandbox ran, read after the run. */
   record(): SignedInRecord;
+  /** For `runSignedInCheck`'s `housekeeping`: sweeps helpers a stopped run left in the checkout's test folder, before the run and before the result is published. */
+  housekeeping(): Promise<void>;
 }>;
 
 /**
@@ -75,13 +79,17 @@ function signUpFor(input: SignedInHookInput): ReturnType<typeof createSignUp> | 
   });
 }
 
-function minterFor(input: SignedInHookInput): SignedInMinter | undefined {
-  return signedInMinterFor(input.auth, { cwd: input.cwd, secrets: input.secrets, appEnv: input.appEnv, ...(input.baseEnv === undefined ? {} : { baseEnv: input.baseEnv }), ...(input.runner === undefined ? {} : { runner: input.runner }) });
+function minterFor(input: SignedInHookInput): SignedInStackMinter | undefined {
+  return signedInMinterFor(input.auth, {
+    cwd: input.cwd, secrets: input.secrets, appEnv: input.appEnv, ...(input.baseEnv === undefined ? {} : { baseEnv: input.baseEnv }), ...(input.runner === undefined ? {} : { runner: input.runner }),
+    ...(input.sandbox === undefined ? {} : { sandbox: input.sandbox }),
+  });
 }
 
 function repoLoginFor(input: SignedInHookInput): ReturnType<typeof createRepoLogin> | undefined {
   if (input.repoLogin === undefined || input.recipe.form === undefined) return undefined;
-  return createRepoLogin({ planResult: input.repoLogin.planResult, runEnv: input.appEnv, run: input.repoLogin.run, form: input.recipe.form });
+  // Every value the login holds is told to the register before it is typed or loaded.
+  return createRepoLogin({ planResult: input.repoLogin.planResult, runEnv: input.appEnv, run: input.repoLogin.run, form: input.recipe.form, register: (values) => input.secrets.registerIssued(values) });
 }
 
 /** The hook for the recipe's own path. A path that cannot be built here gets no hook. */
@@ -94,7 +102,9 @@ export function buildSignedInHooks(input: SignedInHookInput): SignedInHooks {
     ...(minter === undefined ? {} : { minter }),
     ...(signUp === undefined ? {} : { signUp: signUp.signUp }),
     ...(repoLogin === undefined ? {} : { repoLogin: repoLogin.repoLogin }),
+    housekeeping: async () => { if (path === "c") await sweepStaleSignedInHelpers({ cwd: input.cwd, ...(input.runner === undefined ? {} : { runner: input.runner }) }); },
     record: (): SignedInRecord => ({
+      grants: minter === undefined ? [] : input.recipe.roles.flatMap((role) => { const label = minter.grantLabelOf(role.profileId, role.roleRef); return label === undefined ? [] : [{ profileId: role.profileId, label }]; }),
       roleCommands: (signUp?.record.entries() ?? []).flatMap((entry) => entry.roleCommand === undefined ? [] : [{ profileId: entry.profileId, roleRef: entry.roleRef, text: entry.roleCommand.text, exitCode: entry.roleCommand.exitCode }]),
       mail: (signUp?.record.entries() ?? []).map((entry) => ({ profileId: entry.profileId, kind: entry.mail, confirmed: entry.confirmed })),
       repoLogin: (repoLogin?.record.entries() ?? []).map((entry) => ({ side: entry.side, kind: entry.kind, command: entry.command, exitCode: entry.exitCode })),

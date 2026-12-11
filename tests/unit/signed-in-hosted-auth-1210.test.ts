@@ -134,7 +134,7 @@ async function runWired(sessionPath: "a" | "c") {
   const result = await runHostedSignedInCheck({
     hosted: { provider: "supabase", envNames: ENV_NAMES }, recipe, assertions, roleChecks, claimText: CLAIM, material, secrets,
     appEnv: { PORT: String(port), ROVARA_ACCOUNTS_FILE: "/app/.owned/rovara-accounts.json", ROVARA_DATA_DIR: "/data" },
-    slot: { docker, runDir, executorImage: "rovara-executor:test", network: "rovara-e2e-test", labelArgs: ["--label", "rovara.run=test"] }, runId: "run-1", signal: AbortSignal.timeout(100_000),
+    slot: { docker, runDir, executorImage: "rovara-executor:test", network: "rovara-e2e-test", labelArgs: ["--label", "rovara.run=test"] }, runId: "run-1", appOrigin: `http://127.0.0.1:${String(port)}`, signal: AbortSignal.timeout(100_000),
     makeDriver(part: HostedDriverPart) {
       return createChromiumSignedInDriver({
         browser: browser!, origin: `http://127.0.0.1:${String(port)}`, accounts: material.accounts, signingSecret: material.signingSecret, hosted: part.standIn,
@@ -160,6 +160,9 @@ describe.skipIf(skipWithoutChromium)("a hosted-auth app, signed in through Rovar
   it("path a: the app's own form signs in through the stand-in, and the change is proven for the admin and not the member", async () => {
     const { result, secrets, seen, calls, material } = await runWired("a");
     expect(result.proof).toMatchObject({ status: "proven", reason: "proven" });
+    // The proof words say a Rovara stand-in was signed in to, never the real provider.
+    expect(result.proof.sentence).toContain("through a Rovara sandbox stand-in for Supabase, not the real Supabase service");
+    expect(result.output.sentence).toBe(result.proof.sentence);
     expect(result.output.egressAttempts).toBe(0);
     // The stand-in ran on the run's internal network alone, with no value in any docker argument; the app was given its env by file and its address by --add-host.
     const standInRun = calls.find((args) => args[0] === "run")!;
@@ -189,14 +192,14 @@ describe("couldn't check, never a pass or a fail, when the stand-in cannot be us
     const recipe = recipeOf("a");
     const material = createSignedInRunMaterial(recipe);
     return { hosted: { provider: "supabase", envNames: ENV_NAMES }, recipe, assertions, roleChecks, claimText: CLAIM, material, secrets: createSignedInSecrets(material),
-      appEnv: { PORT: "4317" }, slot: { docker: over.docker, runDir: over.runDir, executorImage: "rovara-executor:test", network: "rovara-e2e-test", labelArgs: [] }, runId: "run-2", signal: AbortSignal.timeout(20_000),
+      appEnv: { PORT: "4317" }, slot: { docker: over.docker, runDir: over.runDir, executorImage: "rovara-executor:test", network: "rovara-e2e-test", labelArgs: [] }, runId: "run-2", appOrigin: "http://app:4317", signal: AbortSignal.timeout(20_000),
       makeDriver: () => { throw new Error("no driver is built for a run that did not start"); }, ...over } as Parameters<typeof runHostedSignedInCheck>[0];
   };
 
   it("no stand-in exists for the provider", async () => {
     const dir = await mkdtemp(join(tmpdir(), "signed-in-hosted-")); roots.push(dir);
     const { docker, calls } = scriptedDocker();
-    for (const provider of ["clerk", "firebase", "auth0", "okta"]) {
+    for (const provider of ["okta", "cognito", "stytch", "workos"]) {
       const result = await runHostedSignedInCheck(input({ docker, runDir: dir, hosted: { provider, envNames: [] } }));
       expect(result.proof).toMatchObject({ status: "couldnt_check", reason: "stand_in_unavailable" });
       expect(result.proof.sentence).toBe(SIGNED_IN_WORDS.stand_in_unavailable);

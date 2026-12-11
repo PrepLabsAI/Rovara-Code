@@ -12,15 +12,18 @@
 // The app container's own docker flags (`--env-file`, `--add-host`, the CA) are `handle.appDockerArgs()`, for the host to add to the app's `docker run`; the build commands' are `handle.buildDockerArgs`.
 // Nothing is written outside the run's own directory, and nothing to the customer's repo.
 import type { SignedInPageAssertion, SignedInRecipe, SignedInRoleCheck } from "@agentx/contracts";
-import { HOSTED_PROVIDER_IDS, type HostedProviderId, type PreparedStandIn, type StandInAccountInput } from "../hosted-auth/standin-contract.js";
-import { findRealProviderAddresses } from "../hosted-auth/provider-origins.js";
+import { HOSTED_PROVIDER_IDS, signedInProofWords, type HostedProviderId, type PreparedStandIn, type StandInAccountInput } from "../hosted-auth/standin-contract.js";
 import { standInProviderFor } from "../hosted-auth/standin-registry.js";
-import { prepareStandIn, type StandInSlotInput } from "../hosted-auth/standin-slot.js";
+import { checkStandInEnvironment, prepareStandIn, type StandInSlotInput } from "../hosted-auth/standin-slot.js";
 import { runSignedInCheck, signedInCouldntCheck, type SignedInCheckResult, type SignedInDriver } from "../executor/signed-in-check.js";
 import type { SignedInRunMaterial, SignedInSecrets } from "../executor/signed-in-secrets.js";
 
 /** What the profile's auth (R3-1: `app.auth.library`, and the app's `env[].name` list) says about the hosted provider. */
-export type HostedAuthFacts = Readonly<{ provider: string; envNames: readonly string[]; cookieName?: string }>;
+export type HostedAuthFacts = Readonly<{
+  provider: string; envNames: readonly string[]; cookieName?: string;
+  /** Where the app's own code reads the role (R3-12, R3-13): an Auth0 claim name, or a dotted path in a Clerk token. */
+  roleClaim?: string; roleClaimShape?: "string" | "array"; authFlavors?: readonly string[];
+}>;
 
 /** What the caller's driver factory is given for a hosted run: the started stand-in, and the docker flags the host adds to the app's `docker run`. */
 export type HostedDriverPart = Readonly<{
@@ -42,6 +45,8 @@ export type HostedSignedInInput<Session> = Readonly<{
   appEnv: Readonly<Record<string, string>>;
   slot: Pick<StandInSlotInput, "docker" | "runDir" | "executorImage" | "network" | "labelArgs" | "readyTimeoutMs" | "now" | "sleep">;
   runId: string;
+  /** The app's own origin on the run's network (`http://app:4317`): Auth0 accepts a redirect or return only there, and a Clerk token names it. */
+  appOrigin: string;
   makeDriver(part: HostedDriverPart): SignedInDriver<Session>;
   signal: AbortSignal;
 }>;
@@ -56,20 +61,34 @@ function standInAccounts(recipe: SignedInRecipe, material: SignedInRunMaterial):
   });
 }
 
+/** A stand-in that did not start or was not ready is `stand_in_failed`; every other refusal (a real provider's address, a value the plan refused) is the recipe's. */
+function refusalReason(reason: string): "stand_in_failed" | "recipe_refused" {
+  return reason === "stand-in-failed" || reason === "stand-in-not-ready" ? "stand_in_failed" : "recipe_refused";
+}
+
+/** A proven result says, in the stand-in's own words, that a Rovara stand-in was signed in to, never the real provider. */
+function withStandInWords(result: SignedInCheckResult, provider: HostedProviderId): SignedInCheckResult {
+  if (result.proof.status !== "proven") return result;
+  const sentence = signedInProofWords({ verdict: "proven", signIn: { by: "standin", provider } });
+  return { ...result, proof: { ...result.proof, sentence }, output: { ...result.output, sentence } };
+}
+
 export async function runHostedSignedInCheck<Session>(input: HostedSignedInInput<Session>): Promise<SignedInCheckResult> {
   const path = input.recipe.sessionPath;
   const provider = isProviderId(input.hosted.provider) ? standInProviderFor(input.hosted.provider) : null;
   if (provider === null) return signedInCouldntCheck(path, "stand_in_unavailable");
 
   // A real hosted service's address in the app's environment never gets as far as a file or a container.
-  if (findRealProviderAddresses(input.appEnv).length > 0) return signedInCouldntCheck(path, "recipe_refused");
+  if (checkStandInEnvironment(input.appEnv) !== null) return signedInCouldntCheck(path, "recipe_refused");
   const prepared = await prepareStandIn({
     ...input.slot, provider,
-    planInput: { runId: input.runId, accounts: standInAccounts(input.recipe, input.material), envNames: input.hosted.envNames, ...(input.hosted.cookieName === undefined ? {} : { cookieName: input.hosted.cookieName }) },
+    planInput: { runId: input.runId, accounts: standInAccounts(input.recipe, input.material), envNames: input.hosted.envNames, appOrigin: input.appOrigin,
+      ...(input.hosted.cookieName === undefined ? {} : { cookieName: input.hosted.cookieName }), ...(input.hosted.roleClaim === undefined ? {} : { roleClaim: input.hosted.roleClaim }),
+      ...(input.hosted.roleClaimShape === undefined ? {} : { roleClaimShape: input.hosted.roleClaimShape }), ...(input.hosted.authFlavors === undefined ? {} : { authFlavors: input.hosted.authFlavors }) },
     // The run's session-secret register: the plan's keys, passwords and tokens are told to it before anything exists.
     register: (value) => input.secrets.registry.register(value),
   });
-  if (!prepared.ok) return signedInCouldntCheck(path, prepared.reason === "real-provider-address" ? "recipe_refused" : prepared.reason === "stand-in-failed" || prepared.reason === "stand-in-not-ready" ? "stand_in_failed" : "recipe_refused");
+  if (!prepared.ok) return signedInCouldntCheck(path, refusalReason(prepared.reason));
   const standIn = prepared.standIn;
 
   const stopped = new AbortController();
@@ -77,11 +96,17 @@ export async function runHostedSignedInCheck<Session>(input: HostedSignedInInput
     const started = await standIn.start(input.signal);
     if ("refused" in started) return signedInCouldntCheck(path, "stand_in_failed");
     const serviceHosts = [new URL(standIn.publicOrigin).hostname];
-    const driver = input.makeDriver({ standIn, appDockerArgs: () => standIn.appDockerArgs(), serviceHosts });
+    const inner = input.makeDriver({ standIn, appDockerArgs: () => standIn.appDockerArgs(), serviceHosts });
+    // The credentials the container issued are registered between steps (after each sign-in and each side), and `stop` registers the last ones.
+    const driver: SignedInDriver<Session> = {
+      ...inner,
+      async signIn(arg) { const done = await inner.signIn(arg); await standIn.registerIssued().catch(() => 0); return done; },
+      async stopApp(side) { await inner.stopApp(side); await standIn.registerIssued().catch(() => 0); },
+    };
     const result = await runSignedInCheck<Session>({ recipe: input.recipe, assertions: input.assertions, roleChecks: input.roleChecks, claimText: input.claimText, appEnv: input.appEnv, serviceHosts, secrets: input.secrets, driver, signal: input.signal });
     // A real provider's address reached by the app or the browser is never a pass, whatever the sides said.
     if (standIn.observations().providerContact.length > 0 && result.proof.status === "proven") return signedInCouldntCheck(path, "egress_attempted", { blocked: result.output.blockedBrowserRequests, egress: standIn.observations().providerContact.length });
-    return result;
+    return withStandInWords(result, input.hosted.provider as HostedProviderId);
   } finally {
     // Whatever happened, the stand-in is killed, its ledger read and its container and files removed. A stop that fails is not the check's verdict.
     await standIn.stop(stopped.signal).catch(() => undefined);

@@ -82,7 +82,7 @@ describe("a path with no hook is couldn't check, never a pass", () => {
     const appEnv = signedInAppEnv(recipe, material, 4317);
     const hooks = buildSignedInHooks({ recipe, auth: auth({ signUp: true }), secrets, appEnv, cwd: tmpdir(), ...hooksOver });
     const driver = createChromiumSignedInDriver({ browser: fakeBrowser, origin: "http://app:4317", app: { start: async () => "ready", stop: async () => undefined }, accounts: material.accounts, signingSecret: material.signingSecret, ...hooks });
-    return runSignedInCheck({ recipe, assertions, roleChecks, claimText: CLAIM, appEnv, secrets, driver, record: hooks.record });
+    return runSignedInCheck({ recipe, assertions, roleChecks, claimText: CLAIM, appEnv, secrets, driver, record: hooks.record, housekeeping: hooks.housekeeping });
   };
   it("path b when the roles cannot be told apart (the host has no role command or runner for them)", async () => {
     const result = await unavailable("b", {});
@@ -144,7 +144,7 @@ async function runWiredOnce(wired: Wired) {
       async stop(side) { await apps.get(side)?.stop(); apps.delete(side); },
     },
   });
-  const result = await runSignedInCheck({ recipe: wired.recipe, assertions, roleChecks, claimText: CLAIM, appEnv, secrets, driver, record: hooks.record });
+  const result = await runSignedInCheck({ recipe: wired.recipe, assertions, roleChecks, claimText: CLAIM, appEnv, secrets, driver, record: hooks.record, housekeeping: hooks.housekeeping });
   return { result, material, secrets };
 }
 
@@ -161,7 +161,7 @@ describe.skipIf(skipWithoutChromium)("each session path, wired by the host, thro
     const written: string[] = [];
     // The sandbox, as the minter sees it: the helper's file is written and removed, and its one good line is the fixture app's own session cookie, signed with the secret the host put in the helper's env.
     const runner: SandboxRunner = {
-      ensureDir: async () => undefined, writeFile: async (path) => { written.push(path); }, removeFile: async () => undefined, removeEmptyDir: async () => undefined,
+      ensureDir: async () => undefined, writeFile: async (path) => { written.push(path); }, removeFile: async () => undefined, removeEmptyDir: async () => undefined, listDir: async () => [], readTextIfExists: async () => undefined,
       run: async ({ env }) => {
         const body = Buffer.from(JSON.stringify({ email: env["ROVARA_MINT_EMAIL"], role: env["ROVARA_MINT_ROLE"] })).toString("base64url");
         const mac = createHmac("sha256", env["SESSION_SECRET"] ?? "").update(body).digest("base64url");
@@ -171,7 +171,8 @@ describe.skipIf(skipWithoutChromium)("each session path, wired by the host, thro
     const { result, secrets } = await runWired({ app: SESSION_APP, recipe: recipeOf("c"), hooks: () => ({ auth: auth({ library: "jsonwebtoken", sessionKind: "jwt" }), runner }) });
     provenFor(result);
     expect(written).toHaveLength(4);
-    expect(result.output.record).toBeUndefined();
+    // The record says what each role was signed in as.
+    expect(result.output.record?.grants).toEqual([{ profileId: "admin", label: "admin (role claim)" }, { profileId: "member", label: "member (role claim)" }]);
     expect(secrets.scan(Buffer.from(JSON.stringify(result)))).toBe(false);
   }, 120_000);
 
@@ -212,7 +213,7 @@ describe.skipIf(skipWithoutChromium)("each session path, wired by the host, thro
     });
     provenFor(result);
     expect(commands).toEqual(["npm run db:seed", "npm run db:seed"]);
-    expect(result.output.record).toEqual({ roleCommands: [], mail: [], repoLogin: [{ side: "base", kind: "seed", command: "npm run db:seed", exitCode: 0 }, { side: "candidate", kind: "seed", command: "npm run db:seed", exitCode: 0 }] });
+    expect(result.output.record).toEqual({ roleCommands: [], mail: [], grants: [], repoLogin: [{ side: "base", kind: "seed", command: "npm run db:seed", exitCode: 0 }, { side: "candidate", kind: "seed", command: "npm run db:seed", exitCode: 0 }] });
     expect(secrets.scan(Buffer.from("dev-password-admin"))).toBe(true);
     expect(Buffer.from(JSON.stringify(result)).includes("dev-password-admin")).toBe(false);
   }, 120_000);
