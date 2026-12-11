@@ -16,15 +16,18 @@ export interface EffectiveDesignReview {
   allowed: boolean;
   /** The project's stored setting is there but could not be read. It reads as Off, and the page says so; never Always or Auto. */
   settingUnreadable: boolean;
+  /** The project has no setting of its own (it never chose): the task runs on `auto` with the big-task default (`big-task.ts`). False for a project that chose, and for one whose stored setting could not be read. */
+  byDefault: boolean;
 }
 
 const effectiveOf = (read: ProjectPlaybookDetail, company: DesignReviewCompanyRead): EffectiveDesignReview => ({
-  setting: effectiveDesignReviewSetting(read.playbook, company.lock), settingUnreadable: read.designReviewUnreadable,
+  setting: effectiveDesignReviewSetting(read.playbook, company.lock, { unreadable: read.designReviewUnreadable }), settingUnreadable: read.designReviewUnreadable,
+  byDefault: read.playbook.designReview === undefined && !read.designReviewUnreadable,
   locked: company.lock.kind === "lock" ? lockedFields(company.lock.lock) : [], lockUnreadable: company.lock.kind === "unreadable", allowed: company.policy.allowed && company.lock.kind !== "unreadable",
 });
 
 export async function readEffectiveDesignReview(deps: ProjectPlaybookReader, orgId: OrgId, project: string): Promise<EffectiveDesignReview> {
-  const [playbook, company] = await Promise.all([readProjectPlaybookDetail(deps, orgId, project, { lenient: true }), readDesignReviewCompany(deps, orgId, { allowedWhenAbsent: deps.allowedWhenAbsent === true })]);
+  const [playbook, company] = await Promise.all([readProjectPlaybookDetail(deps, orgId, project, { lenient: true }), readDesignReviewCompany(deps, orgId, { allowedWhenAbsent: deps.allowedWhenAbsent !== false })]);
   return effectiveOf(playbook, company);
 }
 
@@ -33,7 +36,7 @@ export async function readEffectiveDesignReview(deps: ProjectPlaybookReader, org
  * is a different thing from "on" for spend, and an unreadable item must not turn design review on in every project). Nothing about the project is read then.
  */
 export async function readEffectiveWhenAllowed(deps: ProjectPlaybookReader, orgId: OrgId, project: string): Promise<EffectiveDesignReview | undefined> {
-  const company = await readDesignReviewCompany(deps, orgId, { allowedWhenAbsent: deps.allowedWhenAbsent === true });
+  const company = await readDesignReviewCompany(deps, orgId, { allowedWhenAbsent: deps.allowedWhenAbsent !== false });
   if (!company.policy.allowed || company.lock.kind === "unreadable") return undefined;
   return effectiveOf(await readProjectPlaybookDetail(deps, orgId, project, { lenient: true }), company);
 }

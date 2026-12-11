@@ -48,7 +48,7 @@ export async function saveInstallLine(h: Harness, company: OrgId, project: strin
 
 export interface World { runtime: DesignReviewRuntime; h: Harness; company: OrgId; blobs: Map<string, string>; spend: Map<string, number>; results: Map<string, string>; taskId: string; workspaceId: string; seen: Set<string> }
 
-export async function world(options: { companyId?: OrgId; price?: boolean; mode?: "always" | "auto" | "never"; allowSkip?: boolean; holdAnswerable?: boolean; tier?: "light" | "standard" | "thorough"; capUsd?: number; flag?: boolean; admission?: Admission; reasons?: string[]; /** The features the worker lists (default: all the contracts know). */ features?: readonly string[]; /** The project has a saved install line (START: a task whose Environment has nothing to run has no install phase). */ install?: boolean; /** The start takes the start box's comparison (the estimate service on the same stages), as a hosted install does. */ quote?: boolean } = {}): Promise<World> {
+export async function world(options: { companyId?: OrgId; price?: boolean; mode?: "always" | "auto" | "never"; allowSkip?: boolean; holdAnswerable?: boolean; tier?: "light" | "standard" | "thorough"; capUsd?: number; flag?: boolean; admission?: Admission; reasons?: string[]; /** The task's request text (default: a plain request; "design first: ..." asks for a design review). */ instructions?: string; /** The project has NO design review setting of its own (it never chose): the big-task default decides (owner 2026-12-11). */ noSetting?: boolean; /** The features the worker lists (default: all the contracts know). */ features?: readonly string[]; /** The project has a saved install line (START: a task whose Environment has nothing to run has no install phase). */ install?: boolean; /** The start takes the start box's comparison (the estimate service on the same stages), as a hosted install does. */ quote?: boolean } = {}): Promise<World> {
   const company = options.companyId ?? COMPANY;
   const h = createHarness({ companyId: company, understandFirst: true, machines: { features: [...(options.features ?? WORKER_INVOCATION_FEATURES)] }, ...(options.admission === undefined ? {} : { admission: options.admission }) });
   const blobs = new Map<string, string>();
@@ -76,10 +76,10 @@ export async function world(options: { companyId?: OrgId; price?: boolean; mode?
   h.deps.designReview = { ...createDesignReviewSteps(runtime), retryBlocked: (deps, task, revision) => retryBlockedReview(deps, task, revision), answerQuestions: (deps, task, input) => designAnswerMove(deps, task, input), designFirst: (text) => designFirstOf(runtime, company, text) };
   await h.registerProject();
   if (options.install === true) await saveInstallLine(h, company, "payments");
-  // The project asks for design review, always (the owner's own setting, held to a company lock that is not there).
-  await writeDesignReviewSetting({ get: (key) => h.store.get(key), transact: (items) => h.store.transact(items), now: () => h.clock.now },
+  // The project asks for design review, always (the owner's own setting, held to a company lock that is not there); with `noSetting` it chose nothing.
+  if (options.noSetting !== true) await writeDesignReviewSetting({ get: (key) => h.store.get(key), transact: (items) => h.store.transact(items), now: () => h.clock.now },
     { orgId: company, project: "payments", actorId: "local-owner", expectedRevision: 0, designReview: { mode: options.mode ?? "always", tier: options.tier ?? "light", allowSkip: options.allowSkip ?? true, capUsdPerTask: options.capUsd ?? 10, highRiskApprover: { kind: "maintainers" } } });
-  const { task } = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "Retry timed-out payments", workflow: true });
+  const { task } = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: options.instructions ?? "Retry timed-out payments", workflow: true });
   return { runtime, h, company, blobs, spend, results, taskId: task.taskId, workspaceId: task.workspaceId, seen: new Set() };
 }
 

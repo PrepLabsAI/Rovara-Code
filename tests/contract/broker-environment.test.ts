@@ -151,7 +151,7 @@ for (const env of ["staging", "a1234567890123456789"] as const) {
       expect(unset.DEVELOPER_TOKEN_ISSUER).toBe(`${resolver.getAtt(logicalIdOf(names.get(BROKER_NAMES.signInApi.code)), "ApiEndpoint")}/v1/auth`);
     });
 
-    for (const spec of Object.values(BROKER_SETTINGS).filter((each) => !("switchFlag" in each) && each.code !== BROKER_SETTINGS.installLayout.code && each.code !== BROKER_SETTINGS.publicApiUrl.code && each.code !== BROKER_SETTINGS.coreOutboxStreamRelay.code)) {
+    for (const spec of Object.values(BROKER_SETTINGS).filter((each) => !("switchFlag" in each) && each.code !== BROKER_SETTINGS.installLayout.code && each.code !== BROKER_SETTINGS.publicApiUrl.code && each.code !== BROKER_SETTINGS.coreOutboxStreamRelay.code && each.code !== BROKER_SETTINGS.coreDesignReview.code)) {
       it(`${spec.variable} (${spec.code}) is its parameter's value`, () => {
         const parameter = (settings.get(spec.code) as { Ref?: string }).Ref;
         expect(parameter, "a setting is a parameter's value").toBeDefined();
@@ -166,6 +166,12 @@ for (const env of ["staging", "a1234567890123456789"] as const) {
     it(`${BROKER_SETTINGS.coreOutboxStreamRelay.variable} (${BROKER_SETTINGS.coreOutboxStreamRelay.code}) is the constant on`, () => {
       expect(settings.get(BROKER_SETTINGS.coreOutboxStreamRelay.code)).toBe("on");
       expect(hydrated[BROKER_SETTINGS.coreOutboxStreamRelay.variable]).toBe("on");
+    });
+
+    // DESIGN-REVIEW-ON (owner 2026-12-11): the design review stage's setting is a constant too, "1" on every install (infra/lib/core-engine.ts), hydrated as the variable the broker's switch reads (switch.ts).
+    it(`${BROKER_SETTINGS.coreDesignReview.variable} (${BROKER_SETTINGS.coreDesignReview.code}) is the constant 1`, () => {
+      expect(settings.get(BROKER_SETTINGS.coreDesignReview.code)).toBe("1");
+      expect(hydrated[BROKER_SETTINGS.coreDesignReview.variable]).toBe("1");
     });
 
     // DEC 254zg (a), 254zk: a switch flag is its switch's condition as "1" or "0", and the broker reads it as "enabled" or "disabled" (the measure takes Fn::If's first branch).

@@ -15,7 +15,7 @@
  * parameter-update.ts (NAMED_ENVIRONMENT_ONLY_PARAMETERS) is DERIVED from it (L1a-1: it was a hand-kept list of 18 names the legacy templates also declare, I1-01).
  * `carriedBy` is carried.ts's column.
  */
-import { CORE_AGENT_MODEL_VARIABLE, CORE_ANSWERS_MODEL_VARIABLE, CORE_LEARNING_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE, CORE_OUTBOX_STREAM_RELAY_VARIABLE } from "../core-engine-infra.js";
+import { CORE_AGENT_MODEL_VARIABLE, CORE_ANSWERS_MODEL_VARIABLE, CORE_DESIGN_REVIEW_VARIABLE, CORE_LEARNING_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE, CORE_OUTBOX_STREAM_RELAY_VARIABLE } from "../core-engine-infra.js";
 import { CANARY_SESSION_PLACEMENT_ROWS } from "../canary-session-placement.js";
 import { PUBLIC_API_URL_MAX_LENGTH, PUBLIC_API_URL_PATTERN, PUBLIC_API_URL_VARIABLE } from "../public-api-url.js";
 import { configRow, installRow } from "./define.js";
@@ -456,6 +456,16 @@ export const INSTALL_ROWS = [
     words: "The core's outbox stream relay is on for the broker and the dispatcher, so a run is stopped at its cap (a constant the template writes, not a parameter).",
     class: "internal", declaredIn: "neither",
     packed: { key: "coreOutboxStreamRelay", code: "rl", variable: CORE_OUTBOX_STREAM_RELAY_VARIABLE, order: 18 },
+    carriedBy: ["none"],
+  }),
+  // Design review (owner 2026-12-11): not a parameter. "1" on every install the template makes, for the broker (the dispatcher never reads it), so the stage exists the same way on beta and production. A constant set in
+  // infra/lib/core-engine.ts (CORE_DESIGN_REVIEW_ON), never an operator choice; each company allows or forbids it, and each project chooses its own mode.
+  installRow({
+    key: "core.designReview", part: "control-plane",
+    type: { kind: "choice", values: ["1"] }, default: "1",
+    words: "The design review stage exists on this install, for the broker (a constant the template writes, not a parameter); each company and project still choose whether it runs.",
+    class: "internal", declaredIn: "neither",
+    packed: { key: "coreDesignReview", code: "dr", variable: CORE_DESIGN_REVIEW_VARIABLE, order: 35 },
     carriedBy: ["none"],
   }),
   installRow({

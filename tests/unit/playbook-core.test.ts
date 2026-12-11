@@ -93,7 +93,7 @@ describe("the stored item (Cloud's key and shape)", () => {
     expect(written.filter((item) => item["action"] === "playbook.file_changed")).toHaveLength(1);
   });
 
-  it("reads an unreadable stored design review setting as Off through the design review stage, never a looser one", async () => {
+  it("reads an unreadable stored design review setting as Off through the design review stage, never a looser one, and a project with none as Auto by default", async () => {
     const w = await world();
     await w.store.put({ item: { ...projectPlaybookKey(COMPANY, "web"), entityType: "PROJECT_PLAYBOOK", orgId: COMPANY, revision: 1, defaultProcess: { kind: "builtin" }, designReview: { mode: "sometimes" } } });
     expect((await readEffectiveDesignReview(w.store, COMPANY, "web")).setting.mode).toBe("never");
@@ -101,8 +101,8 @@ describe("the stored item (Cloud's key and shape)", () => {
     expect(readStoredDesignReview("auto")).toEqual({ kind: "unreadable", reason: "wrong_type" });
     expect(readStoredDesignReview(undefined)).toEqual({ kind: "missing" });
     const empty = await world();
-    // No setting stored is Off too (the owner's rule for the design review stage): a project turns it on by writing a `designReview` section.
-    expect((await readEffectiveDesignReview(empty.store, COMPANY, "web")).setting.mode).toBe("never");
+    // No setting stored is NOT Off (owner 2026-12-11: design review is on by default for big tasks): it reads Auto, flagged as the default so the big-task rule decides; Off and Always are the project's own writes.
+    expect(await readEffectiveDesignReview(empty.store, COMPANY, "web")).toMatchObject({ setting: { mode: "auto" }, byDefault: true, settingUnreadable: false });
   });
 });
 

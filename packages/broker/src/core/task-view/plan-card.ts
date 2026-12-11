@@ -14,7 +14,9 @@ import { critiqueIsOfEarlierVersion } from "../../rovara-code/critique-lines.js"
 import { decidersSentence } from "./view-more.js";
 import { loadWorkflowDocument, type LoadedDocument } from "../../developer/plan-document-reader.js";
 import { PlanCardRulesError, planOneScreenSalvaging, ruleCodeOf } from "../../developer/plan-one-screen.js";
+import { designCardFactsOf } from "../design-review/card-source.js";
 import { gradeApprovalRisk } from "../design-review/decision.js";
+import { designNotRunLine } from "../design-review/not-run.js";
 import { planFactsOf } from "../decisions/plan-risk.js";
 import { riskTierOf } from "../decisions/risk-tier.js";
 import { currentDocumentType, planBlockingProblems } from "../decisions/workflow-subject.js";
@@ -131,10 +133,35 @@ export async function planCardResultOf(read: PlanCardRead, task: TaskRecord, inp
  * (its points are about a plan that was revised since). The check records no time, so `ranAt` is never given.
  */
 export function planCheckOf(workflow: WorkflowSnapshot | undefined): PlanCardView["planCheck"] | undefined {
+  if (workflow !== undefined && currentDocumentType(workflow) === "design") return designCheckOf(workflow);
   const critique = workflow?.critique;
   if (workflow === undefined || critique === undefined || critiqueIsOfEarlierVersion(critique) || currentDocumentType(workflow) !== "plan") return undefined;
   const lines = (critique.critiques.at(-1)?.points ?? []).slice(0, 8).map((point) => ({ text: redactText(plainPointOf(point.text, 200).text), blocking: point.severity === "blocking" })).filter((line) => line.text !== "");
   return lines.length === 0 ? undefined : { lines };
+}
+
+/**
+ * The design card's check, as lines in the plan check's own shape (mock frame 04, "Design check"): what the design review found, from the stored review alone (`designCardFactsOf`, never a model's say-so). Each open blocker is a
+ * blocking line (an open blocker needs a one-line reason to approve; it never removes Approve here), each open major and each place where the planner and a reviewer differ is a note, and a review that ran with nothing open says so in
+ * one line. A review that did not run says so in the one fixed line (`designNotRunLine`); nothing is shown while no review ran or is still running (an earlier design's findings are not carried over). Never throws.
+ */
+export function designCheckOf(workflow: WorkflowSnapshot): PlanCardView["planCheck"] | undefined {
+  const review = workflow.designReview;
+  if (review === undefined || workflow.reviewPhase !== "DESIGN") return undefined;
+  const line = (text: string, blocking: boolean) => ({ text: redactText(plainPointOf(text, 200).text), blocking });
+  const notRun = designNotRunLine(review);
+  if (notRun !== undefined) return { lines: [line(notRun, false)] };
+  if (review.status !== "done" && review.status !== "stopped_at_cap") return undefined;
+  const facts = designCardFactsOf(review, []);
+  const lines = [
+    ...facts.blockers.map((blocker) => line(`${blocker.section}: ${blocker.text}`, true)),
+    ...(facts.majors === 0 ? [] : [line(`${String(facts.majors)} open major ${facts.majors === 1 ? "finding" : "findings"} the planner did not settle.`, false)]),
+    ...facts.disagreements.map((entry) => line(`The planner and a reviewer differ at ${entry.section}: ${entry.text}`, false)),
+    ...(review.status === "stopped_at_cap" ? [line("The review stopped at its cost limit.", false)] : []),
+    ...(facts.reviewers.verified < facts.reviewers.planned ? [line(`${String(facts.reviewers.verified)} of ${String(facts.reviewers.planned)} reviewers could be checked, so the review ran only in part.`, false)] : []),
+  ].filter((entry) => entry.text !== "").slice(0, 8);
+  if (lines.length > 0) return { lines };
+  return facts.reviewers.verified > 0 ? { lines: [line(`${String(facts.reviewers.verified)} fresh ${facts.reviewers.verified === 1 ? "reviewer" : "reviewers"} read the design and found no open problems.`, false)] } : undefined;
 }
 
 /** What the view layer adds to a card beyond the reader's own state: the plan check's lines, who may decide, and whether Approve is offered while blocking problems stand. */

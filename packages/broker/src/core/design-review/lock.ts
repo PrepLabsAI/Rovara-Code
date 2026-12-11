@@ -47,7 +47,7 @@ export type DesignReviewLockRead = { kind: "none" } | { kind: "lock"; lock: Desi
 /** The company item the lock and policy live on: Cloud's organisation item (`ORG#<id>`), so a hosted install and Code read the same row. */
 const orgMetaKey = (orgId: string): { pk: string; sk: "META" } => ({ pk: `ORG#${orgId}`, sk: "META" });
 export const DESIGN_REVIEW_LOCK_SK = "DESIGNREVIEW#LOCK";
-/** What the company's lock and policy are read from: the document store (the key is Cloud's, so a lock a hosted install wrote is held here too; Code itself has no writer for it). */
+/** What the company's lock and policy are read from: the document store (the key is Cloud's, so a lock a hosted install wrote is held here too; Code's one writer is `company-setting.ts`, behind `/v1/app/org/design-review`). */
 export type DesignReviewLockTable = Pick<DocumentStore, "get">;
 
 /** The condition a write puts on the lock item so that a lock set after the read refuses the write (M3). `none`: the item must still not exist; a lock: its revision must be the one read. Unreadable has none (a write is refused). */
@@ -68,7 +68,7 @@ export const DesignReviewCompanyPolicySchema = z.object({
 export type DesignReviewCompanyPolicyStored = z.infer<typeof DesignReviewCompanyPolicySchema>;
 /** The policy as it applies. */
 export interface DesignReviewCompanyPolicy { allowed: boolean }
-/** What a company with no policy (or one that cannot be read) has: design review not allowed. */
+/** What a company whose policy cannot be read has: design review not allowed (a company that never set one is allowed, `allowedWhenAbsent`). */
 export const DESIGN_REVIEW_COMPANY_POLICY_OFF: Readonly<DesignReviewCompanyPolicy> = Object.freeze({ allowed: false });
 
 /** The company item as read: the lock, the policy, and the revision they share. One read answers both. */
@@ -88,15 +88,17 @@ export interface DesignReviewCompanyRead {
  * no whole-number `revision` (the writer bumps it on every write) has an `unreadable` lock (fail closed). An item with a policy and no `lock` has no lock. A policy that does not parse counts as "not allowed". A failed read
  * is the caller's to handle: it must not be taken for "no lock".
  */
-export async function readDesignReviewCompany(table: DesignReviewLockTable, orgId: string, options: { /** What a company with no policy item has. Cloud: not allowed. Code: allowed, because its one company is the owner who switched the stage on. */ allowedWhenAbsent?: boolean } = {}): Promise<DesignReviewCompanyRead> {
+export async function readDesignReviewCompany(table: DesignReviewLockTable, orgId: string, options: { /** What a company that never set it has (no item, or an item with no `allowed`). ALLOWED unless `false` is said (owner 2026-12-11: allowed until an admin forbids it). */ allowedWhenAbsent?: boolean } = {}): Promise<DesignReviewCompanyRead> {
+  const whenAbsent = options.allowedWhenAbsent !== false;
   const found = { Item: await table.get({ pk: orgMetaKey(orgId).pk, sk: DESIGN_REVIEW_LOCK_SK }) as Record<string, unknown> | undefined };
-  if (found.Item === undefined) return { lock: { kind: "none" }, policy: { allowed: options.allowedWhenAbsent === true }, policyUnreadable: false, revision: 0 };
+  if (found.Item === undefined) return { lock: { kind: "none" }, policy: { allowed: whenAbsent }, policyUnreadable: false, revision: 0 };
   const revision = found.Item["revision"];
   const revisionOk = typeof revision === "number" && Number.isSafeInteger(revision) && revision >= 0;
   const storedPolicy = found.Item["policy"];
   const policyParsed = storedPolicy === undefined ? undefined : DesignReviewCompanyPolicySchema.safeParse(storedPolicy);
-  const policy: DesignReviewCompanyPolicy = policyParsed?.success === true
-    ? { allowed: policyParsed.data.allowed === true } : { ...DESIGN_REVIEW_COMPANY_POLICY_OFF };
+  // No policy on the item (only a lock was saved), or one with no `allowed`, is "never set": the default. Only a policy that does not parse is not allowed (fail closed).
+  const policy: DesignReviewCompanyPolicy = policyParsed === undefined ? { allowed: whenAbsent }
+    : policyParsed.success ? { allowed: policyParsed.data.allowed ?? whenAbsent } : { ...DESIGN_REVIEW_COMPANY_POLICY_OFF };
   const storedLock = found.Item["lock"] === undefined && storedPolicy !== undefined ? {} : found.Item["lock"];
   const parsed = parseStoredLock(storedLock);
   return {
@@ -150,12 +152,12 @@ export function lockedFields(lock: DesignReviewLock): LockViolation[] {
 }
 
 /**
- * The setting a task runs with: the project's own, or (with none) Off with the owner's defaults, held to the company's lock. The lock never changes the mode. An unreadable lock clamps every field it could hold to the
+ * The setting a task runs with: the project's own, or (with none) the owner's defaults, held to the company's lock. A project with no setting of its own runs on `auto` with the big-task default (owner 2026-12-11: a design
+ * review for large or high-risk tasks, `big-task.ts`); one whose stored setting could not be read (`unreadable`) is Off, never looser. The lock never changes the mode. An unreadable lock clamps every field it could hold to the
  * strictest known value (no skipping, the default cap at most, the default tier at least, the maintainers as approver). Pure.
  */
-export function effectiveDesignReviewSetting(playbook: { designReview?: DesignReviewSetting | undefined }, lock: DesignReviewLockRead): EffectiveDesignReviewSetting {
-  // A project with no setting of its own is Off: only the project's How we work turns it on.
-  const own = playbook.designReview ?? { ...DESIGN_REVIEW_DEFAULT_SETTING, mode: "never" as const, highRiskApprover: { ...DESIGN_REVIEW_DEFAULT_SETTING.highRiskApprover } };
+export function effectiveDesignReviewSetting(playbook: { designReview?: DesignReviewSetting | undefined }, lock: DesignReviewLockRead, options: { unreadable?: boolean } = {}): EffectiveDesignReviewSetting {
+  const own = playbook.designReview ?? { ...DESIGN_REVIEW_DEFAULT_SETTING, ...(options.unreadable === true ? { mode: "never" as const } : {}), highRiskApprover: { ...DESIGN_REVIEW_DEFAULT_SETTING.highRiskApprover } };
   // An unreadable lock may have set anything, so every field it could hold is clamped (L1), and the maintainers are the approver (a project's own named people could be exactly who the lock was written to replace).
   if (lock.kind === "unreadable") {
     return markEffective({

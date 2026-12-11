@@ -14,6 +14,7 @@ import { withoutApiAccessLog } from "../support/api-access-log-template.js";
 import { withoutPublicApiUrl } from "../support/public-api-url-template.js";
 import { withoutCoreOutboxStreamRelay } from "../support/core-outbox-stream-relay-template.js";
 import { withoutWebAppOrigin } from "../support/web-app-origin-template.js";
+import { withoutCoreDesignReview } from "../support/core-design-review-template.js";
 import { withoutWorkerCallbackAlarm } from "../support/worker-callback-alarm-template.js";
 import { withoutEventLog } from "../support/event-log-template.js";
 import { withoutDispatcherLessonsPeople } from "../support/dispatcher-lessons-people-template.js";
@@ -90,8 +91,9 @@ let foundation: TemplateJson;
 /** The named control-plane template as synthesized, before any test stripper (SIGNIN-STATE-TABLE reads the sign-in function's own variables). */
 let namedRaw: TemplateJson;
 
+// DESIGN-REVIEW-ON (Rule D, owner 2026-12-11): the broker's packed constant `dr` is asserted and taken out of every template read here, so every pin below holds as recorded (tests/support/core-design-review-template.ts).
 const controlPlane = (app: ReturnType<typeof buildAgentXApp>, name: string) =>
-  Template.fromStack(app.node.children.find((child): child is Stack => Stack.isStack(child) && child.stackName === name)!).toJSON() as TemplateJson;
+  withoutCoreDesignReview(Template.fromStack(app.node.children.find((child): child is Stack => Stack.isStack(child) && child.stackName === name)!).toJSON() as TemplateJson);
 const ofType = (template: TemplateJson, type: string) => Object.entries(template.Resources).filter(([, resource]) => resource.Type === type);
 const actionsOf = (statement: Statement) => [statement.Action].flat();
 const statementsIn = (document: unknown) => (document as { Statement: Statement[] }).Statement;

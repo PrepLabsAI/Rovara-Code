@@ -1,8 +1,9 @@
 import { OPERATION_SK_PREFIX } from "../task-flow/keys.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 // Design review stage: the plan check's other ends, answered for a design review. The plan check closes with `closePlanCritique` when it cannot start, or its run was lost, or its run was stopped, and the
-// plan check's moves REFUSE a workflow that is reviewing a design (`runningPlanCheck`). Each of those places calls one of these instead: for a plan check they return exactly what the call they replace returned; for a
-// design review they make the design review's own move (`closeDesignReview`), with what the round's keys already cost, and release the round (stored packets removed). Pure for a plan check; the design form reads the table.
+// plan check's moves REFUSE a workflow that is reviewing a design (`runningPlanCheck`). Each of those places in `core/plan/check.ts` calls one of these instead (and nothing there calls `closePlanCritique` itself): for a plan
+// check they return exactly what the call they replace returned; for a design review they make the design review's own move (`closeDesignReview`), with what the round's keys already cost, and release the round (stored
+// packets removed). Pure for a plan check; the design form reads the table.
 import { DesignReviewBindingSchema, closeDesignReview, closePlanCritique, queryAll, resumeBlockedDesignReview, workflowIsDesignReviewing, type DocumentStore, type WorkflowSnapshot } from "@agentx/contracts";
 import { releaseDesignReviewRound } from "./round-record.js";
 
@@ -11,6 +12,9 @@ type RoundTable = Pick<DocumentStore, "get" | "put" | "update" | "query" | "tran
 
 /** The operation fields the release reads: an `OperationRecord`, a stopped run and an item read from the table all fit. */
 export interface EndedCheckOperation { id: string; orgId?: string | undefined; designReview?: unknown }
+
+/** How a plan check that was stopped is closed: at a limit (`closePlanCritique` "stopped_at_limit", `limit` says which). A design review that was stopped at its cap closes as `stopped_at_cap`. */
+export interface StoppedCheck { stopped: true; limit?: "planning" | "other" }
 
 /**
  * The plan check cannot be started (its start was given up, or no model can serve it): for a plan check, `closePlanCritique` "done" (the plan goes to the person as not checked); for a design review the design goes to the
@@ -23,16 +27,22 @@ export function closeUnstartedCheck(workflow: WorkflowSnapshot, now: string, rea
 }
 
 /**
- * The plan check's run was lost or stopped while RUNNING (the worker's machine was lost, an owner's stop, a reconciler's end): for a plan check, `closePlanCritique` "done"; for a design review the review did not run
- * (`worker_failed`), what its keys cost is added to the total (the proxy is not asked from here, so each slot that had a key is charged its key's whole budget: never under-counted), and the stored packets are removed. The
- * operation's keys are blocked by the operation's own end, which every ended task operation has.
+ * The plan check's run ended with no result to add (the worker's machine was lost, the run failed or gave nothing readable, an owner's stop, a reconciler's end): for a plan check, `closePlanCritique` "done"; for a design
+ * review the review did not run (`worker_failed`), what its keys cost is added to the total (the proxy is not asked from here, so each slot that had a key is charged its key's whole budget: never under-counted), and the
+ * stored packets are removed. The operation's keys are blocked by the operation's own end, which every ended task operation has. `end` says the run was stopped at a limit: a plan check then closes "stopped_at_limit" with the
+ * limit's word, and a design review closes as stopped at its cost cap.
  */
-export async function closeEndedCheck(table: RoundTable, workflow: WorkflowSnapshot, operation: EndedCheckOperation, now: string): Promise<WorkflowSnapshot> {
-  if (!workflowIsDesignReviewing(workflow)) return closePlanCritique(workflow, { expectedRevision: workflow.revision, status: "done", now });
+export async function closeEndedCheck(table: RoundTable, workflow: WorkflowSnapshot, operation: EndedCheckOperation, now: string, end?: StoppedCheck): Promise<WorkflowSnapshot> {
+  if (!workflowIsDesignReviewing(workflow)) {
+    return end === undefined ? closePlanCritique(workflow, { expectedRevision: workflow.revision, status: "done", now })
+      : closePlanCritique(workflow, { expectedRevision: workflow.revision, status: "stopped_at_limit", limit: end.limit ?? "other", now });
+  }
   const binding = DesignReviewBindingSchema.safeParse(operation.designReview);
   const { spentUsd } = !binding.success || operation.orgId === undefined ? { spentUsd: 0 }
     : await releaseDesignReviewRound({ table, keySpend: async () => undefined, closeKeys: async () => undefined }, { id: operation.id, orgId: operation.orgId, designReview: binding.data });
-  return closeDesignReview(workflow, { expectedRevision: workflow.revision, outcome: "not_run", notRunReason: "worker_failed", ...(spentUsd === undefined ? {} : { addedSpendUsd: spentUsd }), now });
+  const spend = spentUsd === undefined ? {} : { addedSpendUsd: spentUsd };
+  return end === undefined ? closeDesignReview(workflow, { expectedRevision: workflow.revision, outcome: "not_run", notRunReason: "worker_failed", ...spend, now })
+    : closeDesignReview(workflow, { expectedRevision: workflow.revision, outcome: "stopped_at_cap", ...spend, now });
 }
 
 /**
