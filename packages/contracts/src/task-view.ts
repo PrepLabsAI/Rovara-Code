@@ -59,6 +59,9 @@ export type TaskAdminWait = { words: string; admins: string[]; moreAdmins?: numb
 /** One override on the record, for the task page's line "Approved anyway by <name>: <reason>" / "Hold released by <name>: <reason>": what was gone past, who, when, and the redacted reason (owner decision 2026-12-11). */
 export type TaskViewOverride = { kind: "plan_check" | "login_bypass"; by: string; at: string; reason: string };
 
+/** One step of the task and the model it ran on, as the pull request words it ("Build", "Claude Sonnet 5.5"): from the newest recorded model choice of each job. */
+export type TaskViewStep = { job: string; label: string; model: string };
+
 export type TaskView = {
   id: string;
   /** Rises on every change; the ETag is this number. */
@@ -121,6 +124,8 @@ export type TaskView = {
   adminWait?: TaskAdminWait | undefined;
   /** The overrides on this task (a plan approved past its blocking problems, a login-bypass hold released), oldest first, each with who, when and the redacted reason. Absent when none. Served to the same readers as the rest of the view. */
   overrides?: TaskViewOverride[] | undefined;
+  /** The model each step ran on (one per job, in the order the page shows them). Absent when the task recorded no model choice. */
+  steps?: TaskViewStep[] | undefined;
 };
 
 /** The merge inputs of a task now: the same list the action door and Slack offer (`mergeProofInputsOf`), with the counts they answer. */
@@ -151,6 +156,8 @@ export const TaskAdminWaitSchema: z.ZodType<TaskAdminWait, unknown> = z.looseObj
 });
 
 const OverrideSchema: z.ZodType<TaskViewOverride, unknown> = z.looseObject({ kind: z.enum(["plan_check", "login_bypass"]), by: shortText(80), at: z.string().min(1).max(64), reason: shortText(600) });
+
+const StepSchema: z.ZodType<TaskViewStep, unknown> = z.looseObject({ job: shortText(32), label: shortText(40), model: shortText(80) });
 
 export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   id: z.string().min(1).max(256),
@@ -185,6 +192,7 @@ export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   needs: maybe(TaskViewNeedsSchema),
   adminWait: maybe(TaskAdminWaitSchema),
   overrides: maybe(listOf(OverrideSchema, 20)),
+  steps: maybe(listOf(StepSchema, 8)),
 });
 
 /** Reads a task view; `undefined` when its required core does not read. */

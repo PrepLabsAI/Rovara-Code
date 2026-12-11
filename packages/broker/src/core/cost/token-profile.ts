@@ -43,16 +43,15 @@ export interface StageProfile { typical: TokenProfile; upTo: TokenProfile }
 export type ProfileSet = Readonly<Record<CallStage, StageProfile>>;
 
 /**
- * The default per-call token mix: a coding step reads a long cached context and writes an answer. The input side is the same for every stage; the OUTPUT is the stage's own (G1206-277: one flat 1,200 tokens a call priced a
+ * The default per-call token mix of a model WITH a prompt cache (Claude): a coding step reads a long cached context and writes an answer. A model with none is priced by `pricedFor` below, which counts the cached share as plain input. The input side is the same for every stage; the OUTPUT is the stage's own (G1206-277: one flat 1,200 tokens a call priced a
  * 12-06 one-line change at up to $1.10 when it cost $1.29, because a plan document, a diff and a review write several times what a classification does, and a reasoning model also writes the thinking it is billed for).
  * Output per call by stage, in tokens: the plan document and the build's edits are the largest, a review's findings next, a pull request's description and a plain check the smallest. At Sonnet's list price one default
  * call is about $0.06 to $0.12.
  */
-const CALL_INPUT = { input: 4_000, cacheRead: 40_000, cacheWrite: 4_000 } as const;
 export const CALL_OUTPUT_TOKENS: Readonly<Record<CallStage, number>> = Object.freeze({
   understand: 1_400, plan: 3_200, plan_check: 1_800, build: 2_200, checks: 600, code_review: 1_800, security_review: 1_500, pull_request: 700,
 });
-export const CALL_MIX = { ...CALL_INPUT, output: 1_200 } as const;
+export const CALL_MIX = { input: 4_000, cacheRead: 40_000, cacheWrite: 4_000, output: 1_200 } as const;
 const callsOf = (calls: number, output: number = CALL_MIX.output): TokenProfile => {
   const n = Math.ceil(calls - 1e-9);
   return { calls: n, input: Math.ceil(calls * CALL_MIX.input - 1e-9), output: Math.ceil(calls * output - 1e-9), cacheRead: Math.ceil(calls * CALL_MIX.cacheRead - 1e-9), cacheWrite: Math.ceil(calls * CALL_MIX.cacheWrite - 1e-9) };
@@ -159,6 +158,21 @@ function ratesFor(profile: TokenProfile, rates: StageRates): TokenRates {
   let chosen: TokenRates = rates;
   for (const band of rates.longContext ?? []) if (perCall > band.aboveInputTokens) chosen = band.rates;
   return chosen;
+}
+
+/**
+ * Whether calls to this model carry a prompt cache. Only Claude does (the Anthropic key, or Bedrock InvokeModel): every other model goes through Converse or Chat Completions, which drop the cache markers
+ * (model-gateway `rovara-ai-call.ts` `converseCall`, `server.ts`), so a call on one reads nothing from a cache.
+ */
+export const modelHasPromptCache = (model: { provider: string; modelId: string }): boolean => /^(?:anthropic|amazon-bedrock)$/iu.test(model.provider) && /(?:^|\.)claude-/iu.test(model.modelId);
+
+/**
+ * The profile as the named model is billed: the one per-model cache rule. A model with no prompt cache pays full input price for what a cached model reads or writes, so its cached share is folded into plain input
+ * (the default mix and a project's own history from Claude runs alike). A model not named (no rate known, priced at the cautious rate) or with a cache keeps the profile as it is.
+ */
+export function pricedFor(profile: TokenProfile, model: { provider: string; modelId: string } | undefined): TokenProfile {
+  if (model === undefined || modelHasPromptCache(model) || (profile.cacheRead === 0 && profile.cacheWrite === 0)) return profile;
+  return { calls: profile.calls, input: profile.input + profile.cacheRead + profile.cacheWrite, output: profile.output, cacheRead: 0, cacheWrite: 0 };
 }
 
 /** What a profile costs at a model's rates, in whole micro-dollars rounded UP (an estimate is never below what its tokens cost). BigInt, so a large count at a large rate loses nothing. */

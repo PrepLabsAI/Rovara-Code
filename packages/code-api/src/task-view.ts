@@ -138,6 +138,8 @@ export const TaskViewWireSchema = loose({
   }).nullish(),
   /** Why there is no `card` while the task waits on the approval of a document: one plain sentence to show, with the full plan to read. Absent when there is a card or nothing waits. */
   cardUnavailable: z.string().nullish(),
+  /** The model each step ran on: `job`, its `label` ("Build") and `model` (the name the pull request prints), one per job. Absent when the task recorded no model choice. */
+  steps: z.array(loose({ job: z.string().nullish(), label: z.string().nullish(), model: z.string().nullish() })).nullish(),
 });
 export type TaskViewWire = z.infer<typeof TaskViewWireSchema>;
 

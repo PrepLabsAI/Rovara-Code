@@ -2,7 +2,7 @@
 // nothing; the route resolves the facts (the proof, the reader's relation to the task, the merge risk) and passes them in. Every sentence is fixed words and the task's own names; nothing is model text. A member whose fact is not there is
 // left out, never made up.
 import {
-  MERGE_PROOF_WORDS, mergeProofInputsOf, mergeProofStandingOf, redactText, overrideNameOf, type ActionOffer, type ProofSummary, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewOverride,
+  MERGE_PROOF_WORDS, mergeProofInputsOf, mergeProofStandingOf, pickJobWords, pickModelName, redactText, overrideNameOf, type ActionOffer, type ModelPick, type ProofSummary, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewOverride, type TaskViewStep,
 } from "@agentx/contracts";
 import { taskOwnerKey } from "../../developer/task-records.js";
 import type { OverrideRow } from "../task-flow/overrides.js";
@@ -88,3 +88,7 @@ export function viewOverridesOf(rows: readonly OverrideRow[]): TaskViewOverride[
   const shown = rows.slice(0, 20).map((row): TaskViewOverride => ({ kind: row.kind, by: overrideNameOf(redactText(row.name)), at: row.at, reason: redactText(row.reason) }));
   return shown.length === 0 ? undefined : shown;
 }
+
+/** The model each step ran on, one per job in the order the page shows them: the newest recorded pick of each job (`picksOfTask`), the model named as the pull request names it. Nothing when the task recorded none. */
+export const viewStepsOf = (picks: readonly ModelPick[]): TaskViewStep[] | undefined =>
+  picks.length === 0 ? undefined : picks.map((pick) => ({ job: pick.job, label: pickJobWords(pick.job), model: pickModelName(pick) }));

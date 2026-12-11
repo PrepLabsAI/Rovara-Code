@@ -67,14 +67,14 @@ import { createTaskActions, type TaskActions } from "../core/task-flow/task-acti
 import type { ApprovalInput } from "../core/task-actions/index.js";
 import { CARD_UNAVAILABLE, assembleTaskView, planCardResultOf, planCardViewResultOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import { costOf as taskCostOf, type TaskViewExtras } from "../core/task-view/view-record.js";
-import { approvedByOf, decidersSentence, mergeApprovalOf, needsOf, viewOverridesOf } from "../core/task-view/view-more.js";
+import { approvedByOf, decidersSentence, mergeApprovalOf, needsOf, viewOverridesOf, viewStepsOf } from "../core/task-view/view-more.js";
 import { overridesOf } from "../core/task-flow/overrides.js";
 import { planDeciderOf, type PlanDeciderBasis } from "../core/task-flow/plan-decider.js";
 import { TASK_VIEW_PATH, taskViewAnswer } from "./task-view-route.js";
 import { TASK_ACTION_DOOR_PATH, taskActionDoorAnswer, type TaskActionDoor } from "./task-action-door.js";
 import { stopTaskOnRequest } from "../core/task-flow/stop-request.js";
 import { setTaskModelChange } from "../core/task-flow/model-change.js";
-import { modelMembersOf } from "../core/task-flow/model-picks.js";
+import { modelMembersOf, picksOfTask } from "../core/task-flow/model-picks.js";
 import { SECURITY_ACCEPT_ON_THE_PAGE } from "../core/task-flow/security-accept.js";
 import { routeDecisionCards, type DecisionCaller, type DecisionRouteDependencies } from "../core/decisions/routes.js";
 import type { SessionMembers } from "../core/sessions/access.js";
@@ -726,11 +726,17 @@ async function overridesMember(flow: TaskFlowDeps, taskId: string): Promise<Pick
   return overrides === undefined ? {} : { overrides };
 }
 
+/** The model each step ran on, from the task's recorded model choices (the same picks the pull request prints); a read that fails leaves them out. */
+async function stepsMember(flow: TaskFlowDeps, record: TaskRecord): Promise<Pick<TaskViewExtras, "steps">> {
+  const steps = viewStepsOf(await picksOfTask(flow, record));
+  return steps === undefined ? {} : { steps };
+}
+
 /**
  * ONE-PLAN 1210 (mocks 12-11): what the full view adds beyond the standing: the proof record of the task's current code (with its summary box), who approved the plan, who may decide, what Merge asks of this reader, and Home's "needs you" item.
  * Every part is read for THIS reader and fails soft (a part that cannot be read is left out; the view never fails because of one). The proof is the one `proofSummaryOfTask` builds, read only for a task that has a candidate.
  */
-async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, caller: DeployedCaller, membership: CompanyMembership): Promise<Pick<TaskViewExtras, "proof" | "approvedBy" | "deciders" | "mergeApproval" | "needs" | "overrides">> {
+async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, caller: DeployedCaller, membership: CompanyMembership): Promise<Pick<TaskViewExtras, "proof" | "approvedBy" | "deciders" | "mergeApproval" | "needs" | "overrides" | "steps">> {
   if (served === undefined) return {};
   const flow = target.runtime.flow.deps;
   const reader = { id: caller.principal.personId, name: caller.principal.displayName };
@@ -748,7 +754,7 @@ async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskSta
   const mergeApproval = mergeApprovalOf(served.view, proof, offers);
   const needs = needsOf(served.view, { taskId: record.taskId, planBasis, mergeRisk, offers });
   return {
-    ...(await overridesMember(flow, record.taskId)),
+    ...(await overridesMember(flow, record.taskId)), ...(await stepsMember(flow, record)),
     ...(proof === undefined ? {} : { proof }), ...(approvedBy === undefined ? {} : { approvedBy }),
     ...(code === "PLAN_APPROVAL" || code === "READY_TO_MERGE" ? { deciders: decidersSentence(record.developerName) } : {}),
     ...(mergeApproval === undefined ? {} : { mergeApproval }), ...(needs === undefined ? {} : { needs }),
