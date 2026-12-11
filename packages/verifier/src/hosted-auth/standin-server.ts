@@ -29,7 +29,7 @@ export type FirebaseServerSection = Readonly<{ projectId: string; emulatorPort: 
 /** One section per provider (lanes R3-10, R3-11, R3-12, R3-13): one discriminated union, one `handlerFor` switch. */
 export type StandInServerConfig = StandInServerBase & (
   | Readonly<{ provider: "supabase"; supabase: Readonly<{ jwtSecret: string; accounts: readonly GoTrueAccount[] }> }>
-  | Readonly<{ provider: "auth0"; auth0: Omit<Auth0IssuerConfig, "record" | "now" | "accessTtlSeconds"> }>
+  | Readonly<{ provider: "auth0"; auth0: Omit<Auth0IssuerConfig, "record" | "now" | "accessTtlSeconds" | "issued"> }>
   | Readonly<{ provider: "clerk"; clerk: Omit<ClerkBackendConfig, "record" | "now"> }>
   | Readonly<{ provider: "firebase"; firebase: FirebaseServerSection }>
 );
@@ -37,10 +37,11 @@ export type FirebaseServerConfig = Extract<StandInServerConfig, { provider: "fir
 export type StandInLedgerWriter = (line: GoTrueLedgerLine) => void;
 
 /** The container's request handler for the configured provider. A provider adds one `case` here when it runs a server of its own. */
-function handlerFor(config: StandInServerConfig, record: StandInLedgerWriter): GoTrueHandler {
+function handlerFor(config: StandInServerConfig, record: StandInLedgerWriter, issued: ((value: string) => void) | undefined): GoTrueHandler {
+  const noted = issued === undefined ? {} : { issued };
   switch (config.provider) {
-    case "supabase": return createGoTrueHandler({ jwtSecret: config.supabase.jwtSecret, publicOrigin: config.publicOrigin, accounts: config.supabase.accounts, record });
-    case "auth0": return createAuth0IssuerHandler({ ...config.auth0, record });
+    case "supabase": return createGoTrueHandler({ jwtSecret: config.supabase.jwtSecret, publicOrigin: config.publicOrigin, accounts: config.supabase.accounts, record, ...noted });
+    case "auth0": return createAuth0IssuerHandler({ ...config.auth0, record, ...noted });
     case "clerk": return createClerkBackendHandler({ ...config.clerk, record });
     case "firebase": return createFirebaseProxyHandler(config.firebase, record);
   }
@@ -109,7 +110,7 @@ export type RunningStandIn = Readonly<{ server: Server; port: number; close(): P
 export async function startStandInServer(config: StandInServerConfig, options: { host: string; /** A test's free port (0); the container always uses the config's. */ port?: number; record: (line: GoTrueLedgerLine) => void; readFile?: (path: string) => Buffer;
   /** Gets every credential the stand-in issues (a token, a code, a cookie value), as the answer leaves. The container writes them to a run-owned file so the host registers them as session secrets. */
   issued?: (value: string) => void }): Promise<RunningStandIn> {
-  const handler = handlerFor(config, options.record);
+  const handler = handlerFor(config, options.record, options.issued);
   const read = options.readFile ?? ((path: string) => readFileSync(path));
   const serve = (request: IncomingMessage, response: ServerResponse): void => { if (options.issued !== undefined) noteIssued(response, options.issued); void handler(request, response); };
   const server = config.tls === null ? createHttpServer(serve)

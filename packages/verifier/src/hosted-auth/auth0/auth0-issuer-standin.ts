@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { publicJwk, signRs256, verifyRs256 } from "../rs256.js";
 import { bearerOf, BodyTooLarge, configText, escapeHtml, notServed, readFields, sameText, sendAnswer, type StandInAnswer, type StandInHandler, type StandInLedgerLine } from "../standin-http.js";
 import { realProviderOfHost } from "../provider-origins.js";
+import { issuedValues } from "../standin-issued.js";
 
 // Package-free (node built-ins and sibling package-free files only): this file runs in the stand-in container.
 
@@ -30,6 +31,8 @@ export type Auth0IssuerConfig = Readonly<{
   accessTtlSeconds?: number;
   now?: () => number;
   record?: (line: StandInLedgerLine) => void;
+  /** Gets each code, token and refresh token the moment it is made, whatever the response mode carries it in (a JSON body, a redirect, an HTML form): the container writes them to `<provider>.issued`. */
+  issued?: (value: string) => void;
 }>;
 
 const CODE_TTL_SECONDS = 600;
@@ -61,6 +64,7 @@ export function createAuth0IssuerHandler(config: Auth0IssuerConfig): StandInHand
   const refreshTokens = new Map<string, { accountId: string; clientId: string; scope: string; audience: string | null }>();
   let failedSignIns = 0;
   const userinfoAudience = `${config.origin}/userinfo`;
+  const noteIssued = (value: string): string => { if (config.issued !== undefined) { try { for (const part of issuedValues(value)) config.issued(part); } catch { /* noting never changes the answer */ } } return value; };
 
   const roleClaims = (account: Auth0Account): Record<string, unknown> => ({ [config.roleClaim]: config.roleClaimShape === "array" ? [account.role] : account.role });
   const profileOf = (account: Auth0Account): Record<string, unknown> => ({ sub: account.id, name: account.name, nickname: account.name, email: account.email, email_verified: true, updated_at: new Date(0).toISOString(), ...roleClaims(account) });
@@ -69,12 +73,12 @@ export function createAuth0IssuerHandler(config: Auth0IssuerConfig): StandInHand
     const issuedAt = seconds();
     const common = { iss: config.issuer, iat: issuedAt, exp: issuedAt + ttl };
     const accessAudience = input.audience === null ? [userinfoAudience] : [input.audience, userinfoAudience];
-    const accessToken = signRs256({ ...common, sub: account.id, aud: accessAudience, azp: input.clientId, scope: input.scope, gty: "authorization_code", ...roleClaims(account) }, config.rsa.privateKeyPem, config.rsa.kid);
-    const idToken = signRs256({ ...common, ...profileOf(account), aud: input.clientId, sid: randomBytes(12).toString("base64url"), ...(input.nonce === null ? {} : { nonce: input.nonce }) }, config.rsa.privateKeyPem, config.rsa.kid);
+    const accessToken = noteIssued(signRs256({ ...common, sub: account.id, aud: accessAudience, azp: input.clientId, scope: input.scope, gty: "authorization_code", ...roleClaims(account) }, config.rsa.privateKeyPem, config.rsa.kid));
+    const idToken = noteIssued(signRs256({ ...common, ...profileOf(account), aud: input.clientId, sid: randomBytes(12).toString("base64url"), ...(input.nonce === null ? {} : { nonce: input.nonce }) }, config.rsa.privateKeyPem, config.rsa.kid));
     let refreshToken: string | undefined;
     if (input.withRefresh) {
       if (refreshTokens.size >= MAX_REFRESH_TOKENS) refreshTokens.delete(refreshTokens.keys().next().value as string);
-      refreshToken = randomBytes(24).toString("base64url");
+      refreshToken = noteIssued(randomBytes(24).toString("base64url"));
       refreshTokens.set(refreshToken, { accountId: account.id, clientId: input.clientId, scope: input.scope, audience: input.audience });
     }
     return { access_token: accessToken, id_token: idToken, ...(refreshToken === undefined ? {} : { refresh_token: refreshToken }), scope: input.scope, expires_in: ttl, token_type: "Bearer" };
@@ -134,7 +138,7 @@ export function createAuth0IssuerHandler(config: Auth0IssuerConfig): StandInHand
     const account = config.accounts.find((item) => item.email.toLowerCase() === (fields.email ?? "").trim().toLowerCase());
     if (account === undefined || !sameText(fields.password ?? "", account.password)) { failedSignIns += 1; return loginPage(echo, true); }
     if (codes.size >= MAX_CODES) codes.delete(codes.keys().next().value as string);
-    const code = randomBytes(24).toString("base64url");
+    const code = noteIssued(randomBytes(24).toString("base64url"));
     codes.set(code, { accountId: account.id, clientId: parsed.clientId, redirectUri: parsed.redirectUri, nonce: parsed.nonce, challenge: parsed.challenge, scope: parsed.scope, audience: parsed.audience, expiresAt: seconds() + CODE_TTL_SECONDS });
     return redirectWithCode(parsed, code);
   }
@@ -218,7 +222,7 @@ export function createAuth0IssuerHandler(config: Auth0IssuerConfig): StandInHand
 }
 
 /** Parses the `auth0` section of the container's config file (the host wrote it; this is the check that it is whole). */
-export function parseAuth0Section(value: unknown): Omit<Auth0IssuerConfig, "record" | "now" | "accessTtlSeconds"> {
+export function parseAuth0Section(value: unknown): Omit<Auth0IssuerConfig, "record" | "now" | "accessTtlSeconds" | "issued"> {
   const section = value as Record<string, unknown> | null;
   if (typeof section !== "object" || section === null) throw new Error("stand-in config: provider auth0 has no auth0 section");
   const rsa = section.rsa as Record<string, unknown> | null;

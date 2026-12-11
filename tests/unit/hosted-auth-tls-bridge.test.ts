@@ -1,9 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { createAuth0IssuerHandler } from "../../packages/verifier/src/hosted-auth/auth0/auth0-issuer-standin.js";
 import { auth0Provider } from "../../packages/verifier/src/hosted-auth/auth0/auth0-provider.js";
 import { createProviderBridge, type BridgedOrigin } from "../../packages/verifier/src/hosted-auth/provider-bridge.js";
 import { signedInProofWords, signedInVerdict, type BridgeRoute, type StandInPlan } from "../../packages/verifier/src/hosted-auth/standin-contract.js";
@@ -47,12 +49,12 @@ const closers: (() => Promise<void>)[] = [];
 afterEach(async () => { await Promise.all(closers.splice(0).map((close) => close())); });
 
 /** The stand-in of a plan, started over TLS on loopback exactly as the container does: the leaf and key come from files, and the plan's config names the TLS paths (the slot rewrites them the same way). */
-async function startTlsStandIn(plan: StandInPlan, tls: StandInTls = mintStandInTls({ hostnames: plan.fixedHostnames })): Promise<{ running: RunningStandIn; tls: StandInTls; ledger: { method: string; path: string; status: number }[] }> {
+async function startTlsStandIn(plan: StandInPlan, tls: StandInTls = mintStandInTls({ hostnames: plan.fixedHostnames }), issued?: (value: string) => void): Promise<{ running: RunningStandIn; tls: StandInTls; ledger: { method: string; path: string; status: number }[] }> {
   const dir = mkdtempSync(join(tmpdir(), "tls-bridge-"));
   writeFileSync(join(dir, "leaf.pem"), tls.leafCertificatePem); writeFileSync(join(dir, "leaf.key"), tls.leafKeyPem);
   const config = parseStandInServerConfig(JSON.stringify({ ...plan.serverConfig, tls: { certFile: join(dir, "leaf.pem"), keyFile: join(dir, "leaf.key") } }));
   const ledger: { method: string; path: string; status: number }[] = [];
-  const running = await startStandInServer(config, { host: "127.0.0.1", port: 0, record: (line) => ledger.push(line) });
+  const running = await startStandInServer(config, { host: "127.0.0.1", port: 0, record: (line) => ledger.push(line), ...(issued === undefined ? {} : { issued }) });
   closers.push(() => running.close());
   return { running, tls, ledger };
 }
@@ -301,6 +303,65 @@ describe("the slot's hygiene and the credentials a stand-in issues", () => {
     if (typeof login !== "object") throw new Error("not served");
     const code = new URL(login.headers.location!).searchParams.get("code")!;
     expect(registered).toContain(code);
+  });
+
+  it("reads a credential out of an HTML form's inputs, a form-encoded body, and a redirect's query and fragment, and never the state", () => {
+    const jwt = `${Buffer.from('{"alg":"RS256"}').toString("base64url")}.${Buffer.from('{"sub":"auth0|1"}').toString("base64url")}.${randomBytes(32).toString("base64url")}`;
+    const form = `<!doctype html><html><body onload="document.forms[0].submit()"><form method="post" action="http://app:4317/auth/callback?session_hint=hint-value-abcdef"><input type="hidden" name="code" value="code-form-abcdef"><input type="hidden" name="state" value="state-value-123456"><input type='hidden' value='tok&amp;en-with-amp-01' name='id_token'><input name=access_token value=unquoted-access-01><input type="hidden" name="note" value="plain-visible-text"></form></body></html>`;
+    const fromForm = issuedCredentials({ body: form });
+    expect(fromForm).toEqual(expect.arrayContaining(["code-form-abcdef", "tok&en-with-amp-01", "unquoted-access-01", "hint-value-abcdef"]));
+    expect(fromForm).not.toContain("state-value-123456");
+    expect(fromForm).not.toContain("plain-visible-text");
+    const encoded = issuedCredentials({ body: `code=code-encoded-abcdef&state=state-encoded-1234&id_token=${encodeURIComponent(jwt)}&refresh_token=refresh-encoded-01&expires_in=86400` });
+    expect(encoded).toEqual(expect.arrayContaining(["code-encoded-abcdef", jwt, jwt.split(".")[2]!, "refresh-encoded-01"]));
+    expect(encoded).not.toContain("state-encoded-1234");
+    const query = issuedCredentials({ location: "http://app:4317/auth/callback?code=code-query-abcdef&state=state-query-1234" });
+    expect(query).toEqual(["code-query-abcdef"]);
+    const fragment = issuedCredentials({ location: "http://app:4317/cb#access_token=fragment-access-01&id_token=fragment-id-token-01&state=state-fragment-1234&token_type=bearer" });
+    expect(fragment).toEqual(expect.arrayContaining(["fragment-access-01", "fragment-id-token-01"]));
+    expect(fragment).not.toContain("state-fragment-1234");
+    expect(issuedCredentials({ body: "state=state-only-value-1234&email=someone%40example.test" })).toEqual([]);
+  });
+
+  it("registers a form_post sign-in's code: the stand-in notes it as it is made, the container file and the bridge both get it, and the state is never kept", async () => {
+    const plan = planOf();
+    const config = parseStandInServerConfig(JSON.stringify(plan.serverConfig));
+    if (config.provider !== "auth0") throw new Error("not auth0");
+    const login = (port: number, fields: Record<string, string>) => fetch(`http://127.0.0.1:${port}/authorize/login`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ response_type: "code", client_id: config.auth0.clientId, redirect_uri: REDIRECT, scope: "openid", response_mode: "form_post", state: "state-post-abcdef1234", nonce: "n-3", email: accounts[0]!.email, password: accounts[0]!.password, ...fields }).toString() });
+    const codeOf = (html: string): string => /<input type="hidden" name="code" value="([^"]+)">/.exec(html)![1]!;
+
+    // 1. The issuer notes the code itself, with no help from the server's answer reader: only the handler is served.
+    const direct: string[] = [];
+    const handler = createAuth0IssuerHandler({ ...config.auth0, issued: (value) => direct.push(value) });
+    const server = createServer((request, response) => { void handler(request, response); });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    closers.push(() => new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); }));
+    const port = (server.address() as { port: number }).port;
+    const answer = await login(port, {});
+    expect(answer.status).toBe(200);
+    const html = await answer.text();
+    expect(html).toContain('name="code"');
+    const code = codeOf(html);
+    expect(direct).toContain(code);
+    expect(direct).not.toContain("state-post-abcdef1234");
+    const exchanged = await fetch(`http://127.0.0.1:${port}/oauth/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", client_id: config.auth0.clientId, client_secret: config.auth0.clientSecret, code, redirect_uri: REDIRECT }).toString() });
+    const tokens = await exchanged.json() as { access_token: string; id_token: string };
+    expect(direct).toEqual(expect.arrayContaining([tokens.access_token, tokens.id_token, tokens.id_token.split(".")[2]!]));
+
+    // 2. The container's `<provider>.issued` file and the host bridge's register: both get the code from a form_post answer.
+    const lines: string[] = []; const registered: string[] = [];
+    const { running, tls } = await startTlsStandIn(plan, undefined, (value) => lines.push(value));
+    const bridge = createProviderBridge({ origins: [{ origin: plan.publicOrigin, target: () => `https://127.0.0.1:${running.port}`, trust: { caPem: tls.caCertificatePem, serverName: NAME } }], onIssued: (value) => registered.push(value) });
+    const { context, request } = fakeContext();
+    await bridge.install(context, APP);
+    const posted = await request(`https://${NAME}/authorize/login`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ response_type: "code", client_id: config.auth0.clientId, redirect_uri: REDIRECT, scope: "openid", response_mode: "form_post", state: "state-post-abcdef1234", nonce: "n-4", email: accounts[0]!.email, password: accounts[0]!.password }).toString() });
+    if (typeof posted !== "object") throw new Error("not served");
+    expect(posted.status).toBe(200);
+    const postedCode = codeOf(posted.text);
+    expect(lines).toContain(postedCode);
+    expect(registered).toContain(postedCode);
+    expect(lines).not.toContain("state-post-abcdef1234");
+    expect(registered).not.toContain("state-post-abcdef1234");
   });
 
   it("registers what the container issues to the app's server, from its own file, in the slot", async () => {
