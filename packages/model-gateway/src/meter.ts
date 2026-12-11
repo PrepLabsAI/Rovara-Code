@@ -22,6 +22,8 @@ export interface MeterScope { iss: string; cid: string; pid: string; tid: string
  * call (the task, person, project and company rows still count it), present only when the call's caps carry `upkeepMonth`, so it can only tighten.
  */
 export type MeterItem = "task" | "person" | "project" | "company" | "upkeep";
+/** The two counter rows of a call that names its step (`ReserveInput.step`): the company's month by AI source and by step. They carry no cap, are not rows of `read`, and never refuse a call. */
+export type SplitItem = "source" | "step";
 /** How a call must fit its limits: see `ReserveInput.fit`. */
 export type Fit = "reserve" | "spend-first";
 /** The amount a call must still fit under a cap: its whole hold, or one micro for a spend-first call. */
@@ -31,8 +33,8 @@ export const fitMicros = (fit: Fit | undefined, estimateMicros: number): number 
  * against the task's limit before they run, so N of them cannot jointly pass it by N-1 calls' room (the unused part is released when the call settles). Every other row, and every call without `holdTask`
  * (the product routes' app-test limit), follows `fitMicros`.
  */
-export const fitMicrosFor = (item: MeterItem, fit: Fit | undefined, estimateMicros: number, holdTask = false): number => holdTask && item === "task" ? estimateMicros : fitMicros(fit, estimateMicros);
-export interface MeterRow { item: MeterItem; company: string; spentMicros: number; estimatedMicros: number; reservedMicros: number; committed: number; overrun: boolean; provisionalMicros?: number; overrunOwner?: string }
+export const fitMicrosFor = (item: MeterItem | SplitItem, fit: Fit | undefined, estimateMicros: number, holdTask = false): number => holdTask && item === "task" ? estimateMicros : fitMicros(fit, estimateMicros);
+export interface MeterRow { item: MeterItem | SplitItem; company: string; spentMicros: number; estimatedMicros: number; reservedMicros: number; committed: number; overrun: boolean; provisionalMicros?: number; overrunOwner?: string }
 export interface Reservation { readonly id: string; readonly appliedMaxOutputTokens?: number }
 /** Which row stopped a call and by how much: the row, and its cap minus what it would hold with this call (negative when it fails). */
 export interface CapLimit { item: MeterItem; headroomMicros: number; /** The row's settled spend and its cap: what a spend-first refusal says it went over by. */ spentMicros: number; capMicros: number }
@@ -50,6 +52,11 @@ export interface ReserveInput {
    * the dead-hold sweep, receipt revisions and corrections all follow it.
    */
   fit?: Fit;
+  /**
+   * The step the call belongs to (the task token's `stp`). A call that names one also adds, in the same transaction as its other rows, to the company's month counters by AI source and by step (`splitNames`),
+   * so what a month spent can be shown by source and by step and the parts add up to the company row. Omitted: the call adds to neither (the product routes and eval stages).
+   */
+  step?: string;
   /** LIMIT-001: the TASK row is held at the call's whole estimate even when `fit` is "spend-first" (see `fitMicrosFor`). Set for an agent task's calls, never for the product routes. */
   holdTask?: true;
   provisional?: ProvisionalContext;
@@ -157,7 +164,7 @@ export interface EstimatedCall extends MeterScope {
 export interface ExpiryInput { callKey: string; runId: string; now: number; signal?: AbortSignal }
 export interface CorrectionInput extends ExpiryInput { realMicros: number; caps: Caps; priceSource: PriceOrigin; priceVersion?: number; estimated?: boolean }
 export type CorrectionResult = { status: "corrected"; deltaMicros: number; capExceeded?: true } | { status: "already" | "missing" | "expired" | "busy" | "unknown" };
-export function costView(rows: readonly MeterRow[]): Array<{ item: MeterItem; spentMicros: number; estimated: boolean }> {
+export function costView(rows: readonly MeterRow[]): Array<{ item: MeterRow["item"]; spentMicros: number; estimated: boolean }> {
   return rows.map((row) => ({ item: row.item, spentMicros: row.spentMicros, estimated: row.estimatedMicros > 0 }));
 }
 /** `combined`: the partner (agent) meter's company row, the one combined company monthly cap (DEC 228c). */
@@ -199,8 +206,19 @@ export function validReserveShape(input: ReserveInput): boolean {
 export function validReserveParts(input: ReserveInput): boolean {
   if (input.provisional !== undefined && !validProvisionalContext(input.provisional)) return false;
   if (input.line !== undefined && !validLine(input.line)) return false;
+  if (input.step !== undefined && !STEP_NAME.test(input.step)) return false;
   if (input.review !== undefined && !(typeof input.review.jti === "string" && /^[0-9a-f-]{36}$/u.test(input.review.jti))) return false;
   return input.run === undefined || (validRunScope(input.scope, input.run.operationId) && (input.charge === undefined || input.charge.receipt.operationId === input.run.operationId));
+}
+export const STEP_NAME = /^[a-z][a-z0-9_-]{0,63}$/u;
+/** A month counter row's sort key (`ROW#[dim, month, name]`) and the prefix that lists every name of one dimension in one month (names are made of characters below "~"). */
+export const splitRowSk = (dim: SplitItem, month: string, name: string): string => `ROW#${JSON.stringify([dim, month, name])}`;
+export const splitRowRange = (dim: SplitItem, month: string): readonly [string, string] => { const low = `ROW#${JSON.stringify([dim, month]).slice(0, -1)},`; return [low, `${low}~`]; };
+/** The names a hold's two counter rows carry: its AI source (the receipt's source kind and provider, `unknown` with no receipt) and its step; undefined when the call names no step. */
+export function splitNames(input: Pick<ReserveInput, "step" | "charge">): { source: string; step: string } | undefined {
+  if (input.step === undefined) return undefined;
+  const s = input.charge?.receipt.source;
+  return { source: s === undefined ? "unknown" : `${s.kind}:${s.provider}`.toLowerCase().replace(/[^a-z0-9_.:-]/gu, "_").slice(0, 96), step: input.step };
 }
 /** A source row's count of calls in flight after `by` more (BYO-SLOTS-1209). */
 const slotsAfter = (row: SourceStop | undefined, by: 1 | -1): number => Math.max(0, (row?.slots ?? 0) + by);

@@ -133,7 +133,7 @@
     "packages/broker/src/core-host/lessons-repeats-api.ts": 18,
     "packages/broker/src/core-host/lessons-slack-switch-api.ts": 2,
     "packages/broker/src/core-host/person-erase-route.ts": 9,
-    "packages/broker/src/core-host/report-routes.ts": 21,
+    "packages/broker/src/core-host/report-routes.ts": 19,
     "packages/broker/src/core-host/start-estimates.ts": 18,
     "packages/broker/src/core-host/ticket-updates-routes.ts": 7,
     "packages/broker/src/core-host/upkeep-routes.ts": 5,

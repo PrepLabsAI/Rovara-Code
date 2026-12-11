@@ -21,7 +21,7 @@ const project = (name: string): ProjectDefinition => ({
   repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "host-app" }],
 });
 const SERVICES = () => ({ "merge-tracking": { pass: async () => ({}) }, "session-sweep": { pass: async () => ({}) }, "notify-deliver": { pass: async () => ({}) }, "admission-hold-sweep": { pass: async () => ({}) } });
-const ADMIN_PATHS = [["GET", "/v1/app/org/report/tasks?from=2026-01-01T00:00:00.000Z"], ["GET", "/v1/app/org/report/features"], ["POST", "/v1/app/org/report/features"], ["POST", "/v1/app/org/report/features/ft_00000000000000000001/rename"], ["POST", "/v1/app/org/report/features/ft_00000000000000000001/merge"], ["POST", "/v1/app/org/report/features/ft_00000000000000000001/state"]] as const;
+const ADMIN_PATHS = [["GET", "/v1/app/org/report/tasks?from=2026-01-01T00:00:00.000Z"], ["GET", "/v1/app/org/report/spend?month=2026-01"], ["GET", "/v1/app/org/report/features"], ["POST", "/v1/app/org/report/features"], ["POST", "/v1/app/org/report/features/ft_00000000000000000001/rename"], ["POST", "/v1/app/org/report/features/ft_00000000000000000001/merge"], ["POST", "/v1/app/org/report/features/ft_00000000000000000001/state"]] as const;
 const SINCE = "2000-01-01T00:00:00.000Z";
 
 function appOver(world: FakeWorld): CoreHostApp {
@@ -40,7 +40,7 @@ const post = (path: string, body: unknown = {}) => ({ method: "POST", path, head
 const body = (answer: { body: string } | undefined): Record<string, unknown> & { error?: { code: string; message: string } } => JSON.parse(answer!.body) as never;
 
 /** Who stands where on a project: `company|project|person` -> manage (a maintainer) or view. */
-async function setup(standings: Record<string, SetupRunStanding["access"]> = {}) {
+async function setup(standings: Record<string, SetupRunStanding["access"]> = {}, spend?: NonNullable<CoreDevWiring["report"]>["spend"]) {
   const world = createFakeWorld();
   for (const company of [FAKE_COMPANY, OTHER]) for (const name of ["payments", "ledger"]) await registerProject(world, company, name);
   const app = appOver(world);
@@ -49,7 +49,7 @@ async function setup(standings: Record<string, SetupRunStanding["access"]> = {})
     const access = standings[`${companyId}|${name}|${personId}`] ?? "none";
     return access === "manage" ? { access, basis: "project-admin" } : { access };
   });
-  const wiring: CoreDevWiring = { origin: () => "https://api.example", report: { standing } };
+  const wiring: CoreDevWiring = { origin: () => "https://api.example", report: { standing, ...(spend === undefined ? {} : { spend }) } };
   const routes = createCoreDevRoutes({ app, companyOf: async (caller: DeployedCaller) => members.get(caller.principal.personId + caller.principal.companyId), wiring: () => wiring });
   const as = (companyId: string, role: CompanyMembership["role"], personId: string): DeployedCaller => {
     const base: DeployedCaller = { principal: { ...testOwnerPrincipal({ companyId, personId }), roles: [] }, client: "app" };
@@ -292,5 +292,61 @@ describe("filing and moving a task", () => {
     expect(answer?.statusCode).toBe(503);
     expect(answer!.body).not.toContain("secret-canary");
     expect(await w.read()).not.toHaveProperty("feature");
+  });
+});
+
+describe("the spend split: the month by AI source and by step, and the tasks started per project", () => {
+  const WORDS = expect.any(String) as unknown as string;
+  const figure = (name: string, spentMicros: number, estimatedMicros = 0) => ({ name, spentMicros, estimatedMicros });
+  const gateway = (over: Record<string, unknown> = {}) => vi.fn(async (_company: string, month: string) => ({
+    company: FAKE_COMPANY, month, spentMicros: 10_000_000, estimatedMicros: 0, sources: [figure("rovara_ai:anthropic", 6_000_000), figure("company_key:openrouter", 3_000_000)],
+    steps: [figure("build", 5_000_000), figure("plan", 2_000_000), figure("plan_critique", 1_000_000), figure("implement", 1_000_000), figure("pull_request", 1_000_000)], ...over,
+  }));
+  const monthOf = (world: FakeWorld) => new Date(world.clock.now).toISOString().slice(0, 7);
+  const read = (routes: Awaited<ReturnType<typeof setup>>["routes"], caller: DeployedCaller, query = "") => routes.route(get(`/v1/app/org/report/spend${query}`), caller);
+  type Split = { month: string; spentUsd: number; bySource: Array<{ source: string; spentUsd: number; estimated?: boolean; note?: string }>; byStep: Array<{ step: string; spentUsd: number; estimated?: boolean }>; byProject: Array<{ project: string; taskCount: number }> };
+
+  it("answers an owner or admin: Rovara's AI and the own key apart, steps by their plain names, the leftover as one estimated `other`, and every list adding up to the month", async () => {
+    const spend = gateway();
+    const { routes, as, start, world } = await setup({}, spend);
+    await start(FAKE_COMPANY, "starter-1", "payments"); await start(FAKE_COMPANY, "starter-1", "payments"); await start(FAKE_COMPANY, "starter-1", "ledger");
+    await start(OTHER, "starter-2", "payments");
+    for (const role of ["admin", "owner"] as const) {
+      const answer = await read(routes, as(FAKE_COMPANY, role, `${role}-1`));
+      expect(answer?.statusCode).toBe(200);
+      const split = body(answer) as unknown as Split;
+      expect(split).toMatchObject({ month: monthOf(world), spentUsd: 10 });
+      expect(split.bySource).toEqual([{ source: "rovara_ai:anthropic", spentUsd: 6 }, { source: "company_key:openrouter", spentUsd: 3 }, { source: "other", spentUsd: 1, estimated: true, note: WORDS }]);
+      expect(split.byStep).toEqual([{ step: "build", spentUsd: 6 }, { step: "plan", spentUsd: 2 }, { step: "plan_check", spentUsd: 1 }, { step: "pr", spentUsd: 1 }]);
+      for (const list of [split.bySource, split.byStep]) expect(list.reduce((total, part) => total + part.spentUsd, 0)).toBeCloseTo(split.spentUsd, 6);
+      expect(split.byProject).toEqual([{ project: "payments", taskCount: 2 }, { project: "ledger", taskCount: 1 }]);
+    }
+    expect(spend).toHaveBeenCalledWith(FAKE_COMPANY, monthOf(world));
+  });
+
+  it("refuses a member before anything is read, and a month that is not one", async () => {
+    const spend = gateway();
+    const { routes, as } = await setup({}, spend);
+    const refused = await read(routes, as(FAKE_COMPANY, "member", "member-1"), "?month=2026-01");
+    expect(refused?.statusCode).toBe(403);
+    expect(body(refused).error!.message).toBe(REPORT_ADMIN_ONLY);
+    expect(spend).not.toHaveBeenCalled();
+    for (const query of ["?month=2026-13", "?month=January", "?month=2026-01&month=2026-02", "?from=2026-01-01T00:00:00.000Z"]) expect((await read(routes, as(FAKE_COMPANY, "admin", "admin-1"), query))?.statusCode, query).toBe(400);
+  });
+
+  it("reads a month with no split as one estimated `other` for the whole month, never made-up figures", async () => {
+    const { routes, as } = await setup({}, gateway({ sources: [], steps: [], spentMicros: 4_500_000, estimatedMicros: 0 }));
+    const split = body(await read(routes, as(FAKE_COMPANY, "admin", "admin-1"), "?month=2025-11")) as unknown as Split;
+    expect(split).toMatchObject({ month: "2025-11", spentUsd: 4.5, byProject: [] });
+    expect(split.bySource).toEqual([{ source: "other", spentUsd: 4.5, estimated: true, note: WORDS }]);
+    expect(split.byStep).toEqual([{ step: "other", spentUsd: 4.5, estimated: true, note: WORDS }]);
+  });
+
+  it("says the report is unavailable when the gateway cannot answer, answers another month, or adds up to more than the month", async () => {
+    const as = async (spend?: NonNullable<CoreDevWiring["report"]>["spend"]) => { const s = await setup({}, spend); return read(s.routes, s.as(FAKE_COMPANY, "admin", "admin-1"), "?month=2026-01"); };
+    for (const refused of [await as(undefined), await as(async () => { throw new Error("down"); }), await as(gateway({ month: "2026-02" })), await as(gateway({ sources: [figure("rovara_ai:anthropic", 11_000_000)] }))]) {
+      expect(refused?.statusCode).toBe(503);
+      expect(refused!.body).not.toContain(FAKE_COMPANY);
+    }
   });
 });

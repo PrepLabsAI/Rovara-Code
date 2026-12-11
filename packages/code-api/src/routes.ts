@@ -8,6 +8,7 @@ import { z } from "zod";
 import type { ClientScope } from "./scopes.js";
 import { SCAN_EXAMPLE, ScanRepoSchema } from "./environment-scan.js";
 import { ENVIRONMENT_SESSION_EXAMPLE, EnvironmentRunViewSchema, EnvironmentSessionJournalSchema, EnvironmentSessionStartRequestSchema, EnvironmentSessionStartedSchema, EnvironmentSessionStopRequestSchema, EnvironmentSessionSkipRequestSchema, EnvironmentSessionSkippedSchema } from "./environment-session.js";
+import { COMPANY_SPEND_EXAMPLE, CompanySpendSplitSchema } from "./company-spend.js";
 import { COMPANY_LIMITS_EXAMPLE, CompanyAiSourceSaveRequestSchema, CompanyAiSourceViewSchema, CompanyLearningSwitchSaveRequestSchema, CompanyLearningSwitchViewSchema, CompanyLimitsSaveRequestSchema, CompanyLimitsSavedSchema, CompanyLimitsViewSchema, CompanyRulesSaveRequestSchema, CompanyRulesViewSchema } from "./company-records.js";
 import { PROJECT_ADDRESSES_EXAMPLE, ProjectAddressChangeRequestSchema, ProjectAddressChangedSchema, ProjectAddressesViewSchema } from "./project-addresses.js";
 import { ENVIRONMENT_EXAMPLE, EnvironmentBuildStartRequestSchema, EnvironmentBuildStartedSchema, EnvironmentBuildsSchema, EnvironmentRestoreRequestSchema, EnvironmentRevisionsSchema, EnvironmentSaveRequestSchema, EnvironmentSavedSchema, EnvironmentViewSchema } from "./environment.js";
@@ -494,6 +495,8 @@ export const ROUTES: readonly Route[] = [
   // Lead 4 A1/A2: the admin portal's cost and time report. Full access only, then a live company owner or admin (reads and feature changes), or the task's starter or a project maintainer (filing a task under a feature).
   { method: "GET", path: "/v1/app/org/report/tasks", requires: "full" },
   { method: "GET", path: "/v1/app/org/report/features", requires: "full" },
+  // Code API 1.47 (SPEND-SPLIT): the month's spend by AI source and by step, and the tasks started per project (core-host/report-routes.ts); a live company owner or admin only. Code first: Cloud's Spending page reads it.
+  { id: "report.spend.read", method: "GET", path: "/v1/app/org/report/spend", requires: "full", response: CompanySpendSplitSchema, errors: [{ code: "FORBIDDEN", status: 403 }, { code: "CONFIG_INVALID", status: 400 }, { code: "RUNTIME_UNAVAILABLE", status: 503 }], example: { response: COMPANY_SPEND_EXAMPLE } },
   { method: "POST", path: "/v1/app/org/report/features", requires: "full" },
   { method: "POST", path: "/v1/app/org/report/features/{featureId}/rename", requires: "full" },
   { method: "POST", path: "/v1/app/org/report/features/{featureId}/merge", requires: "full" },

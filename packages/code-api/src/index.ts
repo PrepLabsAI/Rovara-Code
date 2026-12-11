@@ -4,6 +4,7 @@ export * from "./environment-scan.js";
 export * from "./environment-session.js";
 export * from "./company-connections.js";
 export * from "./company-records.js";
+export * from "./company-spend.js";
 export * from "./environment.js";
 export * from "./identity-linking-setting.js";
 export * from "./company-join.js";

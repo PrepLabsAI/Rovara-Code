@@ -788,7 +788,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   // COMPANY-MOVE: Code's broker reads and writes the company's limits, AI choice and lessons switch (company-records-route.ts), signed with the task key. Only where the records table is configured.
   const companyRecords = config.tables.records === undefined ? undefined : createCompanyRecordsHandler({
     verify: createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, COMPANY_RECORDS_TOKEN_KIND),
-    records: new CompanyRecords(db, config.tables.records, now), now,
+    records: new CompanyRecords(db, config.tables.records, now), spend: meter, now,
   });
   // Code tells the gateway a task ended (closed or merged): the record above, written once and never undone (task-ended-notice.ts), signed with the task key.
   const taskEnded = createTaskEndedHandler({
