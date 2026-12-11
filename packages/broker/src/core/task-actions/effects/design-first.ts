@@ -1,7 +1,9 @@
 // "Design first" (owner decision 2026-12-11, design review's second decision point): a Quick plan that waits for approval and looks bigger than Quick, or is high risk, offers a person the design review before anything is built.
 // Pressing it is the person's choice (`decidedBy: "person"`, recorded with who): the task goes back to the requirements on the Full path, so the plan is written again and its design is reviewed. The offer says that, and what it costs,
 // before the person says yes (a confirm). It is not offered where the project is Off or the company forbids design review. A Full task never needs the button: its requirements turn the review on by themselves (`design-review/second-look.ts`).
-import { WorkflowTransitionError, agentXError, enableDesignReview, planningEstimateWords, type ActionBinding, type ConfirmLines, type DesignReason, type WorkflowSnapshot } from "@agentx/contracts";
+import { OrgIdSchema, TaskLogEntrySchema, WorkflowTransitionError, agentXError, enableDesignReview, planningEstimateWords, readQuickSize, type ActionBinding, type ConfirmLines, type DesignReason, type TaskLogSurface, type WorkflowSnapshot } from "@agentx/contracts";
+import { stageAudit } from "../../task-flow/admission.js";
+import { taskLogItems } from "../../task-log/store.js";
 import { quickPlanWaits, quickSizeLines, quickSizeOffers } from "../../design-review/second-look.js";
 import { dispatchRowItem } from "../../task-flow/dispatch-rows.js";
 import { commitWorkflow, runDispatchRow } from "../../task-flow/stage-machine.js";
@@ -54,6 +56,11 @@ const readingOf = (workflow: WorkflowSnapshot): DesignReason[] => {
   return assessment?.kind === "ready" ? [...(assessment.design?.reasons ?? [])] : [];
 };
 
+const surfaceOf = (via: string | undefined): TaskLogSurface => (via === "slack" ? "slack" : "web");
+
+/** Why the plan was offered the review, as codes: the size record's reasons, then Understand's design reasons (fixed words only, never a model's). */
+const reasonCodesOf = (task: TaskRecord, workflow: WorkflowSnapshot): string[] => [...new Set([...(readQuickSize(task.quickSize)?.reasons ?? []).map((reason) => reason.code), ...readingOf(workflow)])].slice(0, 12);
+
 export async function performDesignFirst(ctx: PressContext): Promise<Performed> {
   const { deps, caller, task } = ctx;
   const workflow = task.workflow;
@@ -66,7 +73,13 @@ export async function performDesignFirst(ctx: PressContext): Promise<Performed> 
   const now = iso(deps);
   const next = enableDesignReview(workflow, { expectedRevision: workflow.revision, now, start: { decidedBy: "person", by: { actorId: person }, reasons: readingOf(workflow), tier: start.tier, capUsd: start.capUsd } });
   // The planner's turn comes with the move, as at any new planning round; the Quick plan stays on the task as history.
-  if (!(await commitWorkflow(deps, task, next, [dispatchRowItem(deps, task.taskId, next.revision, "PLAN", now)]))) throw agentXError("TASK_ACTION_STALE", "the plan changed; look at the task again", { reason: "stale", writes: "none" });
+  // The choice is on the record in the same transaction as the move: the task's log ("Chose to write a design first") and the audit event, with who, the task and the reasons.
+  const by = caller.principal.displayName.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim().slice(0, 80) || "A person";
+  const record = [
+    ...taskLogItems({ orgId: OrgIdSchema.parse(task.companyId), taskId: task.taskId, entries: [TaskLogEntrySchema.parse({ key: `design_first:${ctx.requestId}`, at: now, kind: "design_first", by, surface: surfaceOf(ctx.via) })] }),
+    ...stageAudit(deps, { eventId: `design.first_chosen:${task.taskId}:${ctx.requestId}`, actor: { type: "person", id: person }, action: "design.first_chosen", subject: { type: "task", id: task.taskId }, details: { project: task.project, reasons: reasonCodesOf(task, workflow) } }),
+  ];
+  if (!(await commitWorkflow(deps, task, next, [dispatchRowItem(deps, task.taskId, next.revision, "PLAN", now), ...record]))) throw agentXError("TASK_ACTION_STALE", "the plan changed; look at the task again", { reason: "stale", writes: "none" });
   await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: next.revision, kind: "PLAN" }).catch((error: unknown) => log(deps, { event: "design_first.row_not_run", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" }));
   return { status: "started" };
 }

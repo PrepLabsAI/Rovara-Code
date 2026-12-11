@@ -12,7 +12,7 @@
 // Before any of this, the core has read the task from the caller's OWN company (live membership, never the request) and refused anyone else as a missing task (core-host/dev-routes.ts). The person is the one the
 // broker's sign-in vouched for (the core's principal, whose id is the developer id on a deployed install); a script token never reaches here.
 import {
-  routeNotServed, REMINDED_ADMINS_WORDS,
+  routeNotServed, REMINDED_ADMINS_WORDS, DESIGN_FIRST_CHOSEN_WORDS,
   DEVELOPER_EVENTS_DEFAULT, DEVELOPER_EVENTS_MAX, DEVELOPER_EVENT_TEXT_MAX, answeredMessage, workflowAnswer, TaskPeopleAddRequestSchema, type TaskPeopleView, TaskPeopleRoleRequestSchema, TaskPeopleTakeOwnershipRequestSchema, agentXError, redactText,
   type DeveloperTaskEvent, type DocumentStore, type OrgId, type TaskLogEntry, type WorkflowSnapshot,
 } from "@agentx/contracts";
@@ -144,6 +144,7 @@ function logEvent(entry: TaskLogEntry): DeveloperTaskEvent | undefined {
     case "answer": return { at: entry.at, kind: "message", text: line(`Answer from ${entry.by}: ${entry.text}`) };
     case "pr": return { at: entry.at, kind: "status", text: line(`Pull request: ${entry.urls.join(" ")}`) };
     case "reminder": return { at: entry.at, kind: "status", text: line(`${REMINDED_ADMINS_WORDS} (${entry.by})`) };
+    case "design_first": return { at: entry.at, kind: "status", text: line(`${DESIGN_FIRST_CHOSEN_WORDS} (${entry.by})`) };
     case "approval": return undefined;
   }
 }

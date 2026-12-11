@@ -3,7 +3,11 @@
 //   - a QUICK plan that looks bigger than Quick, or is high risk, offers "Design first": the person's choice, which re-plans (the offer says so), and starts the review;
 //   - neither happens where the project is Off or the company forbids design review.
 import { readFileSync } from "node:fs";
+import { OrgIdSchema, DESIGN_FIRST_CHOSEN_WORDS } from "@agentx/contracts";
+import { readTaskLog } from "../../packages/broker/src/core/task-log/store.js";
 import { describe, expect, it } from "vitest";
+import { TASK_VIEW_SECONDARY_MAX } from "@agentx/contracts";
+import { projectTaskViewCore, stateOf, type StandingFacts } from "../../packages/broker/src/core/task-view/index.js";
 import { projectPlaybookKey, type ActionResult, type IntentAssessment, type PlanDocument, type WorkflowSnapshot } from "@agentx/contracts";
 import { runDueDispatches } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { BIG_REQUIREMENTS_MIN } from "../../packages/broker/src/core/design-review/second-look.js";
@@ -175,6 +179,29 @@ describe("a Quick plan that looks bigger than Quick, or is high risk, offers Des
     expect((await workflowOf(w)).revision).toBe(revision);
   });
 
+  it("the choice is on the record with the move: a task-log line and an audit event naming who, the task and the reasons; a refused press leaves neither", async () => {
+    const w = await quickPlanWaiting({ noSetting: true, audit: "recording" }, ["db/migrations/0042_refunds.sql"]);
+    const binding = (await actionsFor(envOf(w), caller(w), await taskOf(w))).find((offer) => offer.id === "design.first")!.binding;
+    const described = await describeAction(envOf(w), caller(w), { actionId: "design.first", taskId: w.taskId, binding });
+    const log = async () => (await readTaskLog(w.h.store, OrgIdSchema.parse(w.company), w.taskId)).filter((entry) => entry.kind === "design_first");
+    const audit = () => w.h.audit.filter((event) => event.action === "design.first_chosen");
+    // No yes to the confirm: refused, nothing written.
+    expect((await performRegistryAction(envOf(w), caller(w), { actionId: "design.first", taskId: w.taskId, binding, requestKey: "df-a0", via: "web" })).status).toBe("refused");
+    expect(await log()).toEqual([]);
+    expect(audit()).toEqual([]);
+    const result = await performRegistryAction(envOf(w), caller(w), { actionId: "design.first", taskId: w.taskId, binding, confirmDigest: described.status === "ok" ? described.confirmDigest : undefined, requestKey: "df-a1", via: "web" });
+    expect(result.status).toBe("started");
+    const entries = await log();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ kind: "design_first", surface: "web" });
+    expect(DESIGN_FIRST_CHOSEN_WORDS).toBe("Chose to write a design first");
+    expect(audit()).toHaveLength(1);
+    expect(audit()[0]).toMatchObject({ actor: { type: "person", id: w.h.owner.principal.personId }, subject: { type: "task", id: w.taskId }, details: { project: "payments" } });
+    expect((audit()[0]!.details as { reasons: string[] }).reasons).toContain("data_change");
+    // The move and its record are one write: the workflow is on the Full path with the review on.
+    expect(await workflowOf(w)).toMatchObject({ path: "FULL", designReview: { decidedBy: "person" } });
+  });
+
   it("is not offered, and not taken, where the project is Off or the company forbids design review", async () => {
     const off = await quickPlanWaiting({ mode: "never" }, ["db/migrations/0042_refunds.sql"]);
     expect(await offeredIds(off)).not.toContain("design.first");
@@ -192,6 +219,28 @@ describe("a Quick plan that looks bigger than Quick, or is high risk, offers Des
     expect(TASK_ACTION_ENTRIES.filter((entry) => entry.id === "design.first")).toHaveLength(1);
     const w = await fullTaskWithRequirements({ noSetting: true }, 3);
     expect(await offeredIds(w)).not.toContain("design.first");
+  });
+});
+
+describe("Reject never drops off the plan card", () => {
+  const view = (offers: string[], critique?: unknown) => {
+    const workflow = { path: "QUICK", reviewPhase: "IMPLEMENTATION_PLAN", stage: "PLAN_REVIEW", state: "WAITING", ...(critique === undefined ? {} : { critique }) };
+    const facts = { workflow, closed: false, budgetPaused: false, failedPrepare: false, needsPerson: true, planRevisionsUsed: 0, failedChecks: false } as unknown as StandingFacts;
+    return projectTaskViewCore({ facts, state: stateOf(facts), needed: true, actions: offers.map((id) => ({ id, label: id, allowed: true })) as never[], readerIsOwner: true, project: "orders" });
+  };
+  const blocking = { status: "done", revisions: 0, critiques: [{ verdict: "revise", points: [{ id: "p0", severity: "blocking", text: "The migration drops the table." }], model: { provider: "p", modelId: "m", company: "other" } }] };
+
+  it("three secondary moves fit, so Design first sits beside Ask for changes and Reject", () => {
+    expect(TASK_VIEW_SECONDARY_MAX).toBe(3);
+    const open = view(["plan.approve", "plan.request-changes", "design.first", "plan.reject"]);
+    expect(open.action?.id).toBe("plan.approve");
+    expect(open.secondary?.map((entry) => entry.id)).toEqual(["plan.request-changes", "design.first", "plan.reject"]);
+  });
+
+  it("while problems lock Approve, Design first, Approve anyway and Reject are all there", () => {
+    const locked = view(["plan.request-changes", "design.first", "plan.approve-anyway", "plan.reject"], blocking);
+    expect(locked.action?.id).toBe("plan.request-changes");
+    expect(locked.secondary?.map((entry) => entry.id)).toEqual(["design.first", "plan.approve-anyway", "plan.reject"]);
   });
 });
 

@@ -38,6 +38,7 @@ export function safeEntryOf(entry: TaskLogEntry): TaskLogEntry | undefined {
       rebuilt = { ...entry, by: some(entry.by, TASK_LOG_PERSON_MAX) };
       break;
     case "reminder":
+    case "design_first":
       rebuilt = { ...entry, by: some(entry.by, TASK_LOG_PERSON_MAX) };
       break;
     case "pr":

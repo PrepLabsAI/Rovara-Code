@@ -464,6 +464,8 @@ export const remindAdminsTooSoonWords = (nextAtIso: string): string => `The admi
 export const adminReminderWords = (askerName: string): string => `${askerName === "" ? "Someone" : askerName} asked for your approval of a plan. It needs a company admin because it's over the company's spending limit for one task.`;
 /** What the task's timeline says once the admins were reminded. */
 export const REMINDED_ADMINS_WORDS = "Reminded the admins";
+/** What the task's timeline says once a person chose "Design first" on a Quick plan. */
+export const DESIGN_FIRST_CHOSEN_WORDS = "Chose to write a design first";
 
 /** The retry's label, by the step that stopped. */
 export function stepRetryLabel(stage: string): string {
