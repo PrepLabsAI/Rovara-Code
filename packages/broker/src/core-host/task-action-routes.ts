@@ -5,7 +5,7 @@
 // What this file adds to the registry, and nothing else: the host's capabilities (the plan's card facts and its decision through the approval gate with the chat's method, the merge core's own press, the People moves) and the chat account
 // checks. Every right is still the registry's `who` rule and the engine's own.
 import {
-  AgentXError, WorkflowDecisionRequestSchema, type ActionDescription, type ActionOffer, type ActionResult, type ActionValues, type ActorRef, type ConversationRef, type OrgId, type OrgRole, type ConfirmLines,
+  AgentXError, WorkflowDecisionRequestSchema, type ActionBinding, type ActionDescription, type ActionOffer, type ActionResult, type ActionValues, type ActorRef, type ConversationRef, type OrgId, type OrgRole, type ConfirmLines,
 } from "@agentx/contracts";
 import { channelLinkFence } from "../core/channel/links.js";
 import { tenantIsCompanys } from "../core/channel/company.js";
@@ -52,12 +52,18 @@ export type TaskActionAnswer = { mode: "describe"; description: ActionDescriptio
 export interface TaskActionMount { runtime: CoreRuntime; wiring: CoreDevWiring }
 
 /** One press of the web's action door (`POST /v1/dev/tasks/{taskId}/actions/{actionId}`): the task and action the path names, and the body's `requestId`, the `version` the person saw and their `confirmed`. */
-export interface TaskDoorPress { taskId: string; actionId: string; requestId: string; version?: number | undefined; confirmed?: true | undefined }
+export interface TaskDoorPress {
+  taskId: string; actionId: string; requestId: string; version?: number | undefined; confirmed?: true | undefined;
+  /** The digest of the confirm the person said yes to (the one the door answered with): a held move is made only on that confirm. */
+  confirmDigest?: string | undefined;
+  /** The move's form as the person filled it (a plan approval's reason, run limit, left-out acceptance and checks): judged by the registry's own rules for the move, never trusted. */
+  values?: ActionValues | undefined;
+}
 /**
  * What the door answers, in the registry's terms. `refused`/`done` are the registry's own result. `moved`: the task is no longer at the version the person saw (nothing was done), with the version it is at. `confirm`: the move waits for the
- * person's yes (nothing was done), with the words to show. `not_served`: this deployment does not serve the owner's moves for this person's company.
+ * person's yes (nothing was done), with the words to show and the digest of what they say (`confirm_changed`: the person said yes to another confirm than the one shown now, so nothing was done and the new one is here). `not_served`: this deployment does not serve the owner's moves for this person's company.
  */
-export type TaskDoorAnswer = { kind: "result"; result: ActionResult } | { kind: "moved"; version: number } | { kind: "confirm"; words: string } | { kind: "not_served" };
+export type TaskDoorAnswer = { kind: "result"; result: ActionResult } | { kind: "moved"; version: number } | { kind: "confirm" | "confirm_changed"; words: string; digest: string } | { kind: "not_served" };
 
 /** How long a finished press is remembered, and how many are kept: a double press (a double click, a retry after a lost answer) is the same press for this long. */
 const PRESS_MEMORY_MS = 10 * 60_000;
@@ -166,6 +172,8 @@ export function webPlanHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWir
   if (decideWorkflow === undefined) return undefined;
   return {
     ...planFactsHostFor(input),
+    // The web's own decision route decides every risk: its ladder (who may approve what, the strong method) is the call's, not this file's.
+    decidesHighRisk: true,
     async decide(decision) {
       if (decision.binding.digest === undefined) return { status: "refused", reason: "stale" };
       const request = parseBody(WorkflowDecisionRequestSchema, {
@@ -254,6 +262,35 @@ function confirmWordsOf(confirm: ConfirmLines): string {
   return (words.length <= CONFIRM_WORDS_MAX ? words : `${words.slice(0, CONFIRM_WORDS_MAX - 1).trimEnd()}\u2026`) || confirm.button;
 }
 
+/** The door's fence on the view the person saw: a task whose version is not the one sent is stale (nothing is done), and `moved` says what version it is at. */
+function versionFence(press: TaskDoorPress): { between: (task: TaskRecord) => ReturnType<typeof refusal> | undefined; moved: () => number | undefined } {
+  let moved: number | undefined;
+  return {
+    between: (task) => {
+      const current = task.workflow?.revision ?? 0;
+      if (press.version === undefined || press.version === current) return undefined;
+      moved = current;
+      return refusal("TASK_ACTION_STALE", "stale");
+    },
+    moved: () => moved,
+  };
+}
+
+/**
+ * A move with a confirm is made only on the confirm the person said yes to: they send back its digest (what the heads, the risk and the limit shown were), and Code refuses a yes to any other (the registry checks it again before the write).
+ * Either the press goes on (with the digest it carries, if the move has a confirm) or the answer is here: a refusal of the describe, the confirm to show, or the new confirm of a yes that is no longer to the one shown.
+ */
+async function confirmStep(env: ActionEnv, caller: ActionCaller, press: TaskDoorPress, judged: { entry: { describe?: unknown }; binding: ActionBinding }): Promise<{ confirmDigest?: string } | { answer: TaskDoorAnswer }> {
+  if (judged.entry.describe === undefined) return {};
+  const described = await describeAction(env, caller, { actionId: press.actionId, taskId: press.taskId, binding: judged.binding, ...(press.values === undefined ? {} : { values: press.values }) });
+  if (described.status === "refused") return { answer: { kind: "result", result: { status: "refused", ...refusal(described.code, described.reason) } } };
+  if (described.confirm === undefined) return {};
+  const digest = described.confirmDigest ?? "";
+  if (press.confirmed !== true || press.confirmDigest === undefined) return { answer: { kind: "confirm", words: confirmWordsOf(described.confirm), digest } };
+  if (press.confirmDigest !== digest) return { answer: { kind: "confirm_changed", words: confirmWordsOf(described.confirm), digest } };
+  return { confirmDigest: press.confirmDigest };
+}
+
 export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
   /**
    * The door's presses by person, task, action and request id: a press that is still running, or that was made (done, started, replayed), is answered again to the same press, so a double press acts once even when the task has moved
@@ -283,8 +320,10 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
     return { deps, options: { roundCap }, ...(plan === undefined ? {} : { plan }), ...(merge === undefined ? {} : { merge }), ...(people === undefined ? {} : { people }) };
   }
 
-  async function standingOf(target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, task: TaskRecord, standingOptions?: StandingOptions): Promise<TaskStanding | undefined> {
-    const env = envOf(target, membership, target.runtime.flow.deps, undefined);
+  async function standingOf(target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, task: TaskRecord, standingOptions?: StandingOptions, web = false): Promise<TaskStanding | undefined> {
+    // The task page's own read carries the web's plan host, so a plan that waits offers Approve there (the same host the door presses with); a row of the list (decision-only) and the chat's offers are as they were.
+    const plan = web && standingOptions?.offers !== "decision-only" ? webPlanHostFor({ runtime: target.runtime, wiring: target.wiring, deployed }) : undefined;
+    const env = envOf(target, membership, target.runtime.flow.deps, plan);
     return env === undefined ? undefined : taskStandingFor(env, callerOf(deployed, membership.role), task, {}, standingOptions);
   }
 
@@ -339,7 +378,7 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
     },
 
     /** F2-B: the same, for a task a route has already read, with the membership it already resolved (the web task read serves it with every answer). */
-    standingFor: standingOf,
+    standingFor: (target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, task: TaskRecord, standingOptions?: StandingOptions) => standingOf(target, membership, deployed, task, standingOptions, true),
 
     /**
      * The web's action door: one press of a button of the task view, by the person who pressed (the caller and membership the broker resolved; never a body). It is the chat press's own path with the web's capabilities: the registry judges who
@@ -357,26 +396,18 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
         const env = envOf(target, membership, deps, plan);
         if (env === undefined) return { kind: "not_served" };
         const caller = callerOf(deployed, membership.role);
-        let moved: number | undefined;
-        const judged = await judgeNow(env, caller, press, (task) => {
-          const current = task.workflow?.revision ?? 0;
-          if (press.version === undefined || press.version === current) return undefined;
-          moved = current;
-          return refusal("TASK_ACTION_STALE", "stale");
-        });
-        if (isRefusal(judged)) return moved === undefined ? refused(judged) : { kind: "moved", version: moved };
-        const { entry, binding } = judged;
-        let confirmDigest: string | undefined;
-        if (entry.describe !== undefined) {
-          const described = await describeAction(env, caller, { actionId: press.actionId, taskId: press.taskId, binding });
-          if (described.status === "refused") return refused(refusal(described.code, described.reason));
-          if (described.confirm !== undefined) {
-            if (press.confirmed !== true) return { kind: "confirm", words: confirmWordsOf(described.confirm) };
-            confirmDigest = described.confirmDigest;
-          }
+        const fence = versionFence(press);
+        const judged = await judgeNow(env, caller, press, fence.between);
+        if (isRefusal(judged)) {
+          const moved = fence.moved();
+          return moved === undefined ? refused(judged) : { kind: "moved", version: moved };
         }
+        const { binding } = judged;
+        const held = await confirmStep(env, caller, press, judged);
+        if ("answer" in held) return held.answer;
+        const confirmDigest = held.confirmDigest;
         const result = await performRegistryAction(env, caller, {
-          actionId: press.actionId, taskId: press.taskId, binding, ...(confirmDigest === undefined ? {} : { confirmDigest }),
+          actionId: press.actionId, taskId: press.taskId, binding, ...(press.values === undefined ? {} : { values: press.values }), ...(confirmDigest === undefined ? {} : { confirmDigest }),
           requestKey: `door:${companyId}:${press.taskId}:${press.actionId}:${press.requestId.toLowerCase()}`, via: DOOR_VIA,
         });
         return { kind: "result", result };

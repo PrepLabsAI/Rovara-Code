@@ -6,7 +6,9 @@
 //   4. a view that moved on is 409 with the current version, told only to a person who may act, and nothing is written;
 //   5. a double press (one after the other, or at once) acts once, a different request id after the move is refused;
 //   6. a move with a confirm (close) waits for `confirmed`, and writes nothing until then;
-//   7. the answer is the task's view as it now stands (what Cloud reads as done).
+//   7. the answer is the task's view as it now stands (what Cloud reads as done);
+//   8. a confirm is bound: the yes carries the digest of what was shown (a merge's heads, a plan's risk and limit), and a yes to another confirm is 409 with the new one, nothing done;
+//   9. the plan decision on the hosted page: the view offers Approve, the form's values (reason, limit, left-out parts) go through the door, a high risk plan needs a reason and a confirm, a member is refused.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -25,7 +27,23 @@ import { webPlanHostFor } from "../../packages/broker/src/core-host/task-action-
 import { developerIdOf } from "../../packages/broker/src/core/sessions/create.js";
 import { testOwnerPrincipal } from "../support/test-owner.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
-import { blockedReview, code, plain, report } from "../support/task-actions-world.js";
+import type * as HostedMerge from "../../packages/broker/src/core-host/hosted-merge-routes.js";
+import { PLAN_ARTIFACT, blockedReview, code, plain, report } from "../support/task-actions-world.js";
+import type { DecisionItem } from "../../packages/broker/src/core/decisions/project.js";
+
+// The merge core is the merge world's own (tests/unit/slack-task-merge-real-host.test.ts runs the real one): here its three calls are set by the test, so the door's own rules (the confirm, its digest, the heads it binds) are what is tested.
+interface MergeReadiness { ready: boolean; risk?: string; heads?: Array<{ repositoryId: string; number: number; headSha: string }> }
+const mergeCore = vi.hoisted(() => {
+  const ready: MergeReadiness = { ready: true, risk: "low", heads: [{ repositoryId: "demo", number: 7, headSha: "a".repeat(40) }] };
+  const pressed: Array<{ requestId: string; expectedHeads: unknown; risk: string }> = [];
+  return { ready, pressed };
+});
+vi.mock("../../packages/broker/src/core-host/hosted-merge-routes.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof HostedMerge>()),
+  hostedMergeStanding: async () => ({ may: { role: "owner" } }),
+  hostedMergeReadiness: async () => mergeCore.ready,
+  hostedMergePressAsPerson: async (_input: unknown, _merge: unknown, _taskId: string, _may: unknown, body: { requestId: string; expectedHeads: unknown; risk: string }) => { mergeCore.pressed.push(body); },
+}));
 
 const PROJECT: ProjectDefinition = {
   name: "payments", revision: 1, setup: [], readiness: [], orchestratorInstructions: "Delegate work.",
@@ -41,7 +59,8 @@ interface AnswerBody { error?: { code?: string; message?: string; reason?: strin
 type Answer = { status: number; body: AnswerBody };
 
 /** A hosted core with one task started by `own` (the company's owner), and `put` to place its workflow in a state. */
-async function hosted() {
+async function hosted(options: { wiring?: Partial<CoreDevWiring> } = {}) {
+  const wired: CoreDevWiring = { ...WIRED, ...options.wiring };
   const world: FakeWorld = createFakeWorld();
   await world.store.put({ item: { ...projectRevisionKey(FAKE_COMPANY, PROJECT.name, PROJECT.revision), entityType: "PROJECT", definition: JSON.parse(JSON.stringify(PROJECT)) as JsonValue } });
   await world.store.put({ item: { ...orgProjectCatalogKey(FAKE_COMPANY, PROJECT.name), entityType: "PROJECT_CATALOG", latestRevision: PROJECT.revision } });
@@ -63,7 +82,9 @@ async function hosted() {
     member.set(personId + FAKE_COMPANY, { companyId: FAKE_COMPANY, role });
     return caller;
   };
-  const routes = createCoreDevRoutes({ app, companyOf, wiring: () => WIRED });
+  const routes = createCoreDevRoutes({ app, companyOf, wiring: () => wired });
+  /** A second instance of the broker over the same store (two containers): it shares no memory with the first. */
+  const another = () => createCoreDevRoutes({ app, companyOf, wiring: () => wired });
   const runtime = await app.runtimeFor(FAKE_COMPANY);
   const { task } = await runtime.flow.start({ principal: own.principal, client: "test", origin: "app" }, { requestId: randomUUID(), project: "payments", instructions: "Add a /health endpoint", workflow: true, workflowPath: "QUICK" });
   const put = async (workflow: WorkflowSnapshot, extra: Record<string, unknown> = {}) => {
@@ -78,8 +99,8 @@ async function hosted() {
     }
     await world.store.put({ item: { ...workspace, status: "READY", activeOperationId: null } as never });
   };
-  const call = async (request: ReturnType<typeof post>, caller: DeployedCaller = own): Promise<Answer> => {
-    const answer = (await routes.route(request, caller))!;
+  const call = async (request: ReturnType<typeof post>, caller: DeployedCaller = own, on: typeof routes = routes): Promise<Answer> => {
+    const answer = (await on.route(request, caller))!;
     return { status: answer.statusCode, body: answer.body === "" ? {} : JSON.parse(answer.body) as AnswerBody };
   };
   const taskId = task.taskId;
@@ -92,7 +113,7 @@ async function hosted() {
     return { stage: stored.workflow?.stage, state: stored.workflow?.state, revision: stored.workflow?.revision, closed: stored.closedAt !== undefined, operations: (await workspaceOperations(runtime.flow.deps, stored.workspaceId)).map((operation) => `${operation.workflowMode ?? "-"}:${operation.status}`).sort() };
   };
   const audits = () => world.audit.length;
-  return { world, own, person, put, call, door, old, record, effect, audits, taskId, runtime, routes };
+  return { world, own, person, put, call, door, old, record, effect, audits, taskId, runtime, routes, another };
 }
 
 const reviewsFailed = () => blockedReview({}, [report("CRITIC", "FAILED", []), report("SECURITY", "PASS", [])]);
@@ -157,10 +178,10 @@ describe("every action id is the registry's", () => {
     expect(door).not.toHaveBeenCalled();
   });
 
-  it("reads the body strictly: a requestId that is not a UUID, a version that is not a count and an unknown member are 400", async () => {
+  it("reads the body strictly: a requestId that is not a UUID, a version that is not a count, a confirm digest that is no digest, values that are no form and an unknown member are 400", async () => {
     const world = await hosted();
     await world.put(stoppedStep());
-    for (const body of [{ requestId: "nope" }, { requestId: randomUUID(), version: -1 }, { requestId: randomUUID(), version: 1.5 }, { requestId: randomUUID(), confirmed: false }, { requestId: randomUUID(), values: { reason: "x" } }]) {
+    for (const body of [{ requestId: "nope" }, { requestId: randomUUID(), version: -1 }, { requestId: randomUUID(), version: 1.5 }, { requestId: randomUUID(), confirmed: false }, { requestId: randomUUID(), extra: 1 }, { requestId: randomUUID(), values: "x" }, { requestId: randomUUID(), confirmDigest: "nope" }]) {
       const answer = await world.call(post(`/v1/dev/tasks/${world.taskId}/actions/step.retry`, body));
       expect([answer.status, answer.body.error?.code], JSON.stringify(body)).toEqual([400, "CONFIG_INVALID"]);
     }
@@ -222,7 +243,11 @@ describe("the same effect as the move's old route", () => {
     expect(held.body.confirm?.length).toBeLessThanOrEqual(300);
     expect(held.body["view"]).toBeUndefined();
     expect((await through.record()).closedAt).toBeUndefined();
-    const closed = await through.door("task.close", { version: 6, confirmed: true });
+    // A yes without the digest of what was shown is no yes: the confirm is answered again, nothing is written.
+    const noDigest = await through.door("task.close", { version: 6, confirmed: true });
+    expect([noDigest.status, noDigest.body.confirm]).toEqual([200, held.body.confirm]);
+    expect((await through.record()).closedAt).toBeUndefined();
+    const closed = await through.door("task.close", { version: 6, confirmed: true, confirmDigest: held.body["confirmDigest"] });
     const viaOld = await direct.old("close", { requestId: randomUUID() });
     expect([closed.status, viaOld.status]).toEqual([200, 200]);
     expect((await through.record()).closedAt).toBeDefined();
@@ -426,5 +451,213 @@ describe("the answer", () => {
     const after = await world.call(get(`/v1/dev/tasks/${world.taskId}/view`));
     expect(answer.body["view"]).toEqual(after.body["view"]);
     expect(Object.keys(answer.body)).toEqual(["view"]);
+  });
+});
+
+
+// ---- the plan decision on the hosted page
+
+const digestOfPlan = PLAN_ARTIFACT.sha256;
+const planWaiting = () => wf({ stage: "PLAN_REVIEW", state: "WAITING", path: "QUICK", revision: 4, candidate: undefined, verification: undefined, reviews: undefined, pullRequests: undefined, artifacts: [PLAN_ARTIFACT] });
+const planItem = (taskId: string, extra: Record<string, unknown> = {}): DecisionItem => ({
+  subjectId: taskId, taskId, revealMoney: true, project: "payments", title: "Add retry", createdAt: "2026-12-08T10:00:00.000Z", contentVersion: digestOfPlan, binding: { revision: 4, artifactDigest: digestOfPlan },
+  openPath: `/app/tasks/${taskId}`, kind: "approve_plan", path: "quick", files: ["src/retry.ts"], claims: 1, untestedClaims: 0, ...extra,
+});
+
+/** A hosted core whose task waits on its plan: the decision source gives the card (what `extra` makes of it), and the old decision route is a recorded call. */
+async function planWorld(extra: Record<string, unknown> = {}) {
+  const decide = vi.fn<(...args: unknown[]) => Promise<undefined>>(async () => undefined);
+  const holder = { taskId: "" };
+  const world = await hosted({ wiring: { decisions: { sources: { list: async () => [planItem(holder.taskId, extra)], locks: async () => ({}) } }, workflowDecision: decide } as unknown as Partial<CoreDevWiring> });
+  holder.taskId = world.taskId;
+  await world.put(planWaiting());
+  const decided = () => decide.mock.calls.map((call) => ({ caller: call[0] as { webApp?: true; principal: { personId: string } }, taskId: call[1] as string, request: call[2] as Record<string, unknown> }));
+  return { ...world, decide, decided };
+}
+
+describe("the plan decision on the hosted page", () => {
+  it("the task's view offers Approve (and the changes and the reject) to its owner while the plan waits, and to no one else", async () => {
+    const world = await planWorld();
+    const view = (await world.call(get(`/v1/dev/tasks/${world.taskId}/view`))).body;
+    expect(JSON.stringify(view)).toContain("plan.approve");
+    const member = (await world.call(get(`/v1/dev/tasks/${world.taskId}/view`), world.person("a-member", "member"))).body;
+    expect(JSON.stringify(member)).not.toContain("plan.approve");
+    // Without the install's decision wiring there is nothing to approve with, and nothing is offered.
+    const bare = await hosted();
+    await bare.put(planWaiting());
+    expect(JSON.stringify((await bare.call(get(`/v1/dev/tasks/${bare.taskId}/view`))).body)).not.toContain("plan.approve");
+  });
+
+  it("a low risk plan is approved with one press: the old decision call, for the person, at the revision and digest the view showed", async () => {
+    const world = await planWorld();
+    const requestId = randomUUID();
+    const answer = await world.door("plan.approve", { requestId, version: 4 });
+    expect(answer.status, JSON.stringify(answer)).toBe(200);
+    expect(world.decided()).toHaveLength(1);
+    const [made] = world.decided();
+    expect(made).toMatchObject({ taskId: world.taskId, caller: { webApp: true, principal: { personId: world.own.principal.personId } }, request: { decision: "APPROVE", expectedRevision: 4, artifactDigest: digestOfPlan } });
+    expect(WorkflowDecisionRequestSchema.safeParse(made!.request).success).toBe(true);
+    // The same press again is the same press: the decision is made once.
+    expect((await world.door("plan.approve", { requestId, version: 4 })).status).toBe(200);
+    expect(world.decided()).toHaveLength(1);
+  });
+
+  it("a high risk plan needs a line on why and a yes to a confirm that shows its risk: nothing is decided without either", async () => {
+    const world = await planWorld({ accessChange: true });
+    const held = await world.door("plan.approve", { version: 4 });
+    expect(held.status).toBe(200);
+    expect(held.body.confirm).toMatch(/high/iu);
+    expect(typeof held.body["confirmDigest"]).toBe("string");
+    expect(world.decided()).toHaveLength(0);
+    // The yes without the reason: the form is not filled.
+    const noReason = await world.door("plan.approve", { version: 4, confirmed: true, confirmDigest: held.body["confirmDigest"] });
+    expect([noReason.status, noReason.body.error?.code, noReason.body.error?.reason]).toEqual([400, "TASK_ACTION_NEEDS_INPUT", "needs_input"]);
+    expect(world.decided()).toHaveLength(0);
+    // The reason without the yes: the confirm is answered again.
+    expect((await world.door("plan.approve", { version: 4, values: { reason: "Reviewed the access change." } })).body.confirm).toBeDefined();
+    expect(world.decided()).toHaveLength(0);
+    const done = await world.door("plan.approve", { version: 4, confirmed: true, confirmDigest: held.body["confirmDigest"], values: { reason: "Reviewed the access change." } });
+    expect(done.status, JSON.stringify(done)).toBe(200);
+    expect(world.decided()).toHaveLength(1);
+    expect(world.decided()[0]!.request).toMatchObject({ decision: "APPROVE", reason: "Reviewed the access change.", expectedRevision: 4, artifactDigest: digestOfPlan });
+  });
+
+  it("a plan that raises the run limit is approved only on the limit the person accepted, after a confirm that shows it", async () => {
+    const world = await planWorld({ runLimit: { currentUsd: 5, proposedUsd: 12 } });
+    const held = await world.door("plan.approve", { version: 4 });
+    expect(held.body.confirm).toMatch(/12/u);
+    const yes = { version: 4, confirmed: true, confirmDigest: held.body["confirmDigest"] };
+    for (const values of [undefined, { limit_ack: "99" }]) {
+      const refused = await world.door("plan.approve", { ...yes, ...(values === undefined ? {} : { values }) });
+      expect([refused.status, refused.body.error?.code]).toEqual([400, "TASK_ACTION_NEEDS_INPUT"]);
+    }
+    expect(world.decided()).toHaveLength(0);
+    expect((await world.door("plan.approve", { ...yes, values: { limit_ack: "12" } })).status).toBe(200);
+    expect(world.decided()[0]!.request).toMatchObject({ decision: "APPROVE", acknowledgedRunLimitUsd: 12 });
+  });
+
+  it("a plan that leaves parts out is approved only with the person's acceptance, and the checks they chose go with it", async () => {
+    const world = await planWorld({ notInPlan: ["Export to CSV"] });
+    const refused = await world.door("plan.approve", { version: 4 });
+    expect([refused.status, refused.body.error?.code]).toEqual([400, "TASK_ACTION_NEEDS_INPUT"]);
+    expect(world.decided()).toHaveLength(0);
+    expect((await world.door("plan.approve", { version: 4, values: { left_out_ack: "yes" } })).status).toBe(200);
+    expect(world.decided()[0]!.request).toMatchObject({ decision: "APPROVE", acknowledgedNotInPlan: true });
+  });
+
+  it("requesting changes and rejecting need the person's reason, and go through the same call", async () => {
+    const world = await planWorld();
+    expect((await world.door("plan.request-changes", { version: 4 })).body.error?.code).toBe("TASK_ACTION_NEEDS_INPUT");
+    expect((await world.door("plan.request-changes", { version: 4, values: { reason: "Name it differently." } })).status).toBe(200);
+    expect(world.decided()[0]!.request).toMatchObject({ decision: "REQUEST_CHANGES", reason: "Name it differently." });
+  });
+
+  it("a member who does not run the task is refused every decision, and nothing is decided (an admin who is not the owner is refused as the registry's owner rule says)", async () => {
+    const world = await planWorld({ accessChange: true });
+    for (const who of [world.person("a-member", "member"), world.person("an-admin", "admin")]) {
+      for (const [id, values] of [["plan.approve", { reason: "ok" }], ["plan.request-changes", { reason: "no" }], ["plan.reject", { reason: "no" }]] as const) {
+        const answer = await world.door(id, { version: 4, values }, who);
+        expect(answer.status, `${who.principal.personId} ${id}`).toBeGreaterThanOrEqual(400);
+        expect(answer.body.confirm).toBeUndefined();
+      }
+    }
+    expect(world.decided()).toHaveLength(0);
+  });
+
+  it("a view that moved on is stale before anything is decided", async () => {
+    const world = await planWorld();
+    const stale = await world.door("plan.approve", { version: 3 });
+    expect([stale.status, stale.body.error?.code, stale.body.error?.version]).toEqual([409, "TASK_ACTION_STALE", 4]);
+    expect(world.decided()).toHaveLength(0);
+  });
+});
+
+// ---- the merge through the door: the yes is to the heads that were shown
+
+const mergeWaiting = () => WorkflowSnapshotSchema.parse({
+  ...blockedReview({}, [report("CRITIC", "PASS", []), report("SECURITY", "PASS", [])]), blockReason: undefined,
+  stage: "WAIT_FOR_MERGE", state: "WAITING", revision: 8,
+  pullRequests: [{ repositoryId: "demo", number: 7, url: "https://github.com/example/demo/pull/7", headSha: "a".repeat(40), candidateDigest: code.digest, required: true, state: "OPEN" }],
+});
+const heads = (sha: string) => [{ repositoryId: "demo", number: 7, headSha: sha.repeat(40) }];
+
+describe("the merge through the door", () => {
+  const mergeWorld = async () => {
+    mergeCore.pressed.length = 0;
+    mergeCore.ready = { ready: true, risk: "low", heads: heads("a") };
+    const world = await hosted({ wiring: { merge: { merge: () => ({}) } } as unknown as Partial<CoreDevWiring> });
+    await world.put(mergeWaiting());
+    return world;
+  };
+
+  it("holds the merge for a yes that names what was shown, then merges exactly those heads", async () => {
+    const world = await mergeWorld();
+    const held = await world.door("task.merge", { version: 8 });
+    expect(held.status, JSON.stringify(held)).toBe(200);
+    expect(held.body.confirm).toMatch(/merg/iu);
+    expect(typeof held.body["confirmDigest"]).toBe("string");
+    expect(mergeCore.pressed).toHaveLength(0);
+    // A yes with no digest is no yes.
+    expect((await world.door("task.merge", { version: 8, confirmed: true })).body["confirmDigest"]).toBe(held.body["confirmDigest"]);
+    expect(mergeCore.pressed).toHaveLength(0);
+    const merged = await world.door("task.merge", { version: 8, confirmed: true, confirmDigest: held.body["confirmDigest"] });
+    expect(merged.status, JSON.stringify(merged)).toBe(200);
+    expect(mergeCore.pressed.map(({ requestId, ...rest }) => [typeof requestId, rest])).toEqual([["string", { expectedHeads: heads("a"), risk: "low" }]]);
+  });
+
+  it("refuses a yes to heads that moved on since: 409 with the new confirm, nothing merged, and the new yes merges the new heads", async () => {
+    const world = await mergeWorld();
+    const seen = (await world.door("task.merge", { version: 8 })).body;
+    mergeCore.ready = { ready: true, risk: "low", heads: heads("b") };
+    const stale = await world.door("task.merge", { version: 8, confirmed: true, confirmDigest: seen["confirmDigest"] });
+    expect([stale.status, stale.body.error?.code, stale.body.error?.reason]).toEqual([409, "TASK_ACTION_STALE", "stale"]);
+    expect(typeof stale.body.confirm).toBe("string");
+    expect(stale.body["confirmDigest"]).not.toBe(seen["confirmDigest"]);
+    expect(mergeCore.pressed).toHaveLength(0);
+    const merged = await world.door("task.merge", { version: 8, confirmed: true, confirmDigest: stale.body["confirmDigest"] });
+    expect(merged.status, JSON.stringify(merged)).toBe(200);
+    expect(mergeCore.pressed.map((press) => press.expectedHeads)).toEqual([heads("b")]);
+  });
+
+  it("refuses a risk that changed under the same heads, and a digest that was never shown", async () => {
+    const world = await mergeWorld();
+    const seen = (await world.door("task.merge", { version: 8 })).body;
+    mergeCore.ready = { ready: true, risk: "high", heads: heads("a") };
+    expect((await world.door("task.merge", { version: 8, confirmed: true, confirmDigest: seen["confirmDigest"] })).status).toBe(409);
+    expect((await world.door("task.merge", { version: 8, confirmed: true, confirmDigest: "f".repeat(64) })).status).toBe(409);
+    expect(mergeCore.pressed).toHaveLength(0);
+  });
+
+  it("a digest is one person's: another person's digest for the same heads does not merge", async () => {
+    const world = await mergeWorld();
+    const mine = (await world.door("task.merge", { version: 8 })).body;
+    const other = world.person("an-admin", "admin");
+    const theirs = await world.door("task.merge", { version: 8, confirmed: true, confirmDigest: mine["confirmDigest"] }, other);
+    expect(theirs.status === 200 && theirs.body.view !== undefined, JSON.stringify(theirs)).toBe(false);
+    expect(mergeCore.pressed).toHaveLength(0);
+  });
+});
+
+// ---- two instances of the broker
+
+describe("a double press across two instances", () => {
+  it("acts once: the second instance, which remembers nothing, is answered by the engine's own idempotency or finds the task moved on", async () => {
+    const world = await hosted(); const single = await hosted();
+    await world.put(blockedReview()); await single.put(blockedReview());
+    const second = world.another();
+    const requestId = randomUUID();
+    const path = `/v1/dev/tasks/${world.taskId}/actions/work.send-back`;
+    const both = await Promise.all([world.call(post(path, { requestId, version: 6 })), world.call(post(path, { requestId, version: 6 }), world.own, second)]);
+    expect(both.map((answer) => answer.status), JSON.stringify(both)).toContain(200);
+    expect((await single.door("work.send-back", { version: 6 })).status).toBe(200);
+    expect(await world.effect()).toEqual(await single.effect());
+    // The audit row has the id of the press (`task.sent_back:<task>:<request>`): written twice it is one row in the store, as the real sink keeps it.
+    const rows = (w: typeof world) => [...new Set(w.world.audit.map((event) => `${event.action}`))];
+    expect(rows(world)).toEqual(rows(single));
+    expect(new Set(world.world.audit.filter((event) => event.action === "task.sent_back").map((event) => event.eventId)).size).toBe(1);
+    // A late repeat on the other instance changes nothing either.
+    const after = await world.effect();
+    await world.call(post(path, { requestId, version: 6 }), world.own, second);
+    expect(await world.effect()).toEqual(after);
   });
 });

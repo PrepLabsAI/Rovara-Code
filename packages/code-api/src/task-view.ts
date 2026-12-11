@@ -102,17 +102,22 @@ export const TASK_VIEW_EXAMPLE = {
 /**
  * ONE-PLAN 1210 (Code API 1.46): `POST /v1/dev/tasks/{taskId}/actions/{actionId}`, the ONE action door: a button of the view, pressed. `actionId` is the id of an action the view offered (the registry's own ids, `task-actions.ts`); a link action
  * (one with an `href`) is opened, never posted. Strict. `requestId` is the press (a double press acts once); `version` is the view's `version` the person saw (a task that has moved on since answers 409 with the current `version`);
- * `confirmed` is the person's yes to a move Code held for a confirmation (Code's first answer to such a press is `{ confirm }`, with nothing done).
+ * `confirmed` is the person's yes to a move Code held for a confirmation (Code's first answer to such a press is `{ confirm, confirmDigest }`, with nothing done); the yes counts only with that `confirmDigest`
+ * (a press that sends `confirmed` without it is answered with the confirm again). `values` is the move's form.
  */
 export const TaskActionPressRequestSchema = z.object({
   requestId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu),
   version: z.number().int().nonnegative().optional(),
   confirmed: z.literal(true).optional(),
+  /** The `confirmDigest` of the `{ confirm }` the person said yes to: a held move is made only on the confirm Code still shows (the heads of a merge, the risk of a plan); a different one is 409 with the new confirm. */
+  confirmDigest: z.string().regex(/^[a-f0-9]{16,64}$/u).optional(),
+  /** What the person gave in the move's form (a plan approval's reason, its run limit acceptance, the parts it leaves out, the checks): keyed by the form's field ids, a text or a list of chosen values. */
+  values: z.record(z.string().min(1).max(220), z.union([z.string().max(3_000), z.array(z.string().max(200)).max(100)])).refine((values) => Object.keys(values).length <= 60, "too many values").optional(),
 }).strict();
 export type TaskActionPressRequest = z.infer<typeof TaskActionPressRequestSchema>;
 
 /** The answer of the action door: the task's view as it is now for this reader, `{ confirm }` (a sentence; nothing was done) for a move that waits for the person's yes, or an empty object. */
-export const TaskActionPressReadSchema = loose({ view: TaskViewWireSchema.nullish(), confirm: z.string().nullish() });
+export const TaskActionPressReadSchema = loose({ view: TaskViewWireSchema.nullish(), confirm: z.string().nullish(), confirmDigest: z.string().nullish() });
 export type TaskActionPressRead = z.infer<typeof TaskActionPressReadSchema>;
 
 /** The example press of the action door, and its answer (the view of the example, after the retry). */

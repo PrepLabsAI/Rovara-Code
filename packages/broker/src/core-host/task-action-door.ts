@@ -1,10 +1,11 @@
-// ONE-PLAN 1210 (Code API 1.46): `POST /v1/dev/tasks/{taskId}/actions/{actionId}` `{ requestId, version?, confirmed? }`, the task view's ONE action door: what a button of the view sends back. Cloud posts each press here and turns "route not found" into 501, so
+// ONE-PLAN 1210 (Code API 1.46): `POST /v1/dev/tasks/{taskId}/actions/{actionId}` `{ requestId, version?, confirmed?, confirmDigest?, values? }`, the task view's ONE action door: what a button of the view sends back. Cloud posts each press here and turns "route not found" into 501, so
 // without this route Approve, Merge, Retry, Keep going and Close cannot work from the task page.
 //
 // This file is the route's wire: the body, the answers and their words. Who may act, the stale-view fence and the one call into the move are the registry's and the host's (`task-action-routes.ts` `taskDoor`, `core/task-actions`); nothing is
 // decided here, and nothing is widened: a caller who may not act gets the refusal the move's old route gives (the same code, reason and `writes`).
 //   - 200 `{ view }`: the move was made (or is the same press made before: a double press acts once); the view is the task as it now stands for this reader. `{}` when it cannot be read again.
-//   - 200 `{ confirm }`: the move waits for the person's yes (nothing was done); press again with `confirmed: true`.
+//   - 200 `{ confirm, confirmDigest }`: the move waits for the person's yes (nothing was done); press again with `confirmed: true` and that `confirmDigest`: the yes is to THAT confirm.
+//   - 409 TASK_ACTION_STALE with `confirm` and `confirmDigest`: the confirm the person said yes to is not the one Code shows now (a merge's heads moved); nothing was done, the new confirm is here.
 //   - 409 TASK_ACTION_STALE with `version`: the task is no longer at the `version` the person saw (nothing was done).
 //   - 404 NOT_FOUND, reason `unknown_action`: Code has no such action (words that are not the missing route's, which Cloud reads as "not served").
 //   - 400 CONFIG_INVALID, reason `link_action`: the id names a link (an `href`), which is opened and never posted.
@@ -25,6 +26,7 @@ export type TaskActionDoor = (membership: CompanyMembership, caller: DeployedCal
 /** The words of a stale view and of an id Code does not know (a client picks its own by `code` and `reason`, never by these). */
 export const DOOR_WORDS = {
   stale: "This task has moved on. Refresh to see where it stands.",
+  confirmChanged: "What you were asked to confirm has changed. Read it again.",
   unknownAction: "Rovara doesn't know that action.",
   linkAction: "That is a link. Open it instead of pressing it.",
   notServed: "That is not on the core engine on this install yet.",
@@ -74,11 +76,12 @@ export async function taskActionDoorAnswer(input: TaskActionDoorInput): Promise<
     const link = (await input.viewActions().catch(rethrowNotFound)).some((action) => action.id === input.actionId && action.href !== undefined);
     throw link ? agentXError("CONFIG_INVALID", DOOR_WORDS.linkAction, { reason: "link_action", writes: "none" }) : agentXError("NOT_FOUND", DOOR_WORDS.unknownAction, { reason: "unknown_action", writes: "none" });
   }
-  const answer = await input.door(input.membership, input.caller, { taskId: input.taskId, actionId: input.actionId, requestId: body.requestId, version: body.version, confirmed: body.confirmed });
+  const answer = await input.door(input.membership, input.caller, { taskId: input.taskId, actionId: input.actionId, requestId: body.requestId, version: body.version, confirmed: body.confirmed, confirmDigest: body.confirmDigest, values: body.values });
   switch (answer.kind) {
     case "not_served": throw routeNotServed(DOOR_WORDS.notServed);
     case "moved": return json(409, { error: { ...errorBody(agentXError("TASK_ACTION_STALE", DOOR_WORDS.stale, { reason: "stale", writes: "none" })).error, version: answer.version } });
-    case "confirm": return json(200, { confirm: answer.words });
+    case "confirm": return json(200, { confirm: answer.words, confirmDigest: answer.digest });
+    case "confirm_changed": return json(409, { error: errorBody(agentXError("TASK_ACTION_STALE", DOOR_WORDS.confirmChanged, { reason: "stale", writes: "none" })).error, confirm: answer.words, confirmDigest: answer.digest });
     case "result": {
       const { result } = answer;
       if (result.status === "refused") throw agentXError(result.code, REFUSAL_WORDS[result.reason], { reason: result.reason, writes: result.writes });

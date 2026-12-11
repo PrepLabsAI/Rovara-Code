@@ -35,6 +35,11 @@ export interface PlanFacts {
 
 /** What the host gives the plan entries: the facts of the waiting document for this person, and the decision through the approval gate (as the chat's method). */
 export interface PlanHost {
+  /**
+   * The host decides a high risk document too (the web's own decision route does: its risk ladder and its strong method are that route's). Absent (the chat's gate refuses a high risk approval), a high risk document is not offered and not decided here.
+   * Present, approving one needs a line on why and the person's yes to a confirm that shows the risk, as the web's page asks.
+   */
+  decidesHighRisk?: true | undefined;
   facts(caller: ActionCaller, task: TaskRecord): Promise<PlanFacts | undefined>;
   decide(input: {
     caller: ActionCaller; task: TaskRecord; outcome: "approve" | "reject" | "request_changes"; binding: ActionBinding; requestId: string; reason?: string;

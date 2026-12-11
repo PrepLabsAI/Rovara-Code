@@ -91,8 +91,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.43": "64256b8a52b4cb19888892fa50238d32c7ea022bcbc0bfcf63a7d15faee30f26",
   // 1.44 (ONE-PLAN 1210 M3): the row `tasks.view` (GET /v1/dev/tasks/{taskId}/view), and `view` on the task read and on every task list row; `href` on an action, `questions` on a wait, `canMessage` and `firstStepStarted` on the view.
   "1.44": "44c1eb7e72dcb9bb6e70d451b1804ef10282d054fcb112e5768b70776ad639d4",
-  // 1.46 (ONE-PLAN 1210 ACTION-DOOR; 1.45 is taken by the project profile change in flight, so the next free number): the row `tasks.action` (POST /v1/dev/tasks/{taskId}/actions/{actionId}: `{ requestId, version?, confirmed? }` -> `{ view }`, `{ confirm }` or `{}`; a stale `version` is 409 `TASK_ACTION_STALE` with the current one), and two general error reasons (`unknown_action`, `link_action`). Code first: Cloud posts a press here and until now got 501.
-  "1.46": "8ca82063856bd82c6659b496066ca43bd546bd2fe67800a44ab8ae33e1350df9",
+  // 1.46 (ONE-PLAN 1210 ACTION-DOOR; 1.45 is taken by the project profile change in flight, so the next free number): the row `tasks.action` (POST /v1/dev/tasks/{taskId}/actions/{actionId}: `{ requestId, version?, confirmed?, confirmDigest?, values? }` -> `{ view }`, `{ confirm, confirmDigest }` or `{}`; a stale `version`, or a yes to a confirm that is no longer the one shown, is 409 `TASK_ACTION_STALE` with the current `version` or the new `confirm`), and two general error reasons (`unknown_action`, `link_action`). Code first: Cloud posts a press here and until now got 501.
+  "1.46": "86261ce94b20fd0d5764eb36b3e257fa6f2a311e8a4a7e1b50125597d100c10b",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));
