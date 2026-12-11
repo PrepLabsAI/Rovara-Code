@@ -123,9 +123,11 @@ export function decideNotices(input: DecideInput): Notice[] {
 }
 
 /** The lines of an override (a plan approved anyway, a hold released) the chat was not told yet, one loud message each. Their ids are in the `Seen` once told. */
-export const overrideIdsOf = (ctx: RenderContext): string => (ctx.overrides ?? []).map((entry) => entry.id).sort().join(",");
+export const overrideIdsOf = (ctx: RenderContext): string => ((ctx.overrides ?? []).map((entry) => entry.id).sort().join(",") || "-");
 function overrideNotices(prev: Seen | undefined, next: TaskView, ctx: RenderContext): Notice[] {
-  const told = new Set((prev?.overrides ?? "").split(",").filter((id) => id !== ""));
+  // A `Seen` written before overrides were kept (no field at all) has told none of them AND must not now: the ones that exist are recorded as told, silently, and only a later one is said.
+  if (prev !== undefined && prev.overrides === undefined) return [];
+  const told = new Set((prev?.overrides ?? "").split(",").filter((id) => id !== "" && id !== "-"));
   return (ctx.overrides ?? []).filter((entry) => !told.has(entry.id)).map((entry): Notice => ({
     target: "slack", mode: "post", why: "loud", key: `override:${entry.id}`,
     message: { text: entry.line, parts: [{ type: "section", text: entry.line }], status: statusWordOf(next), headline: next.headline, actionId: undefined, shortened: 0 },

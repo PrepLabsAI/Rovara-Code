@@ -24,7 +24,12 @@ export const seenKey = (taskId: string, binding: Pick<Binding, "kind" | "ref">):
  * The notifier's `SeenStore` over the document store port. A write never moves a place BACK: it is conditional on the stored version being older (or equal, for the same version told again at a later time), so two deliveries running at once, or a late
  * one, leave the newest `Seen`. A read of an item that does not parse is "never told", which sends the current state once more rather than nothing (a repeat is safe: every notice has a stable id).
  */
-export function documentSeenStore(store: Pick<DocumentStore, "get" | "put">, now: () => number): SeenStore {
+const RetryItemSchema = z.object({ retryVersion: z.number().int().nonnegative(), attempts: z.number().int().positive(), nextAt: z.number().nonnegative() }).passthrough();
+/** The item a place's retry state is kept in (beside its `Seen`): a failed delivery's version, attempts and earliest next try. It expires soon, so a state nobody clears is gone. */
+export const retryKey = (taskId: string, binding: Pick<Binding, "kind" | "ref">): DocumentKey => ({ pk: `DEVTASK#${taskId}`, sk: `NOTIFYRETRY#${binding.kind}#${placeOf(binding as Binding)}` });
+const RETRY_KEPT_SECONDS = 7 * 86_400;
+
+export function documentSeenStore(store: Pick<DocumentStore, "get" | "put" | "delete">, now: () => number): SeenStore {
   return {
     async read(taskId, binding) {
       const item = await store.get(seenKey(taskId, binding));
@@ -32,6 +37,15 @@ export function documentSeenStore(store: Pick<DocumentStore, "get" | "put">, now
       if (parsed === undefined || !parsed.success) return undefined;
       const row = parsed.data;
       return { version: row.seenVersion, status: row.seenStatus, stage: row.seenStage, headline: row.seenHeadline, code: row.seenCode, actionId: row.seenAction, prs: row.seenPrs, stop: row.seenStop, overrides: row.seenOverrides, at: row.seenAt };
+    },
+    async readRetry(taskId, binding) {
+      const item = await store.get(retryKey(taskId, binding));
+      const parsed = item === undefined ? undefined : RetryItemSchema.safeParse(item);
+      return parsed === undefined || !parsed.success ? undefined : { version: parsed.data.retryVersion, attempts: parsed.data.attempts, nextAt: parsed.data.nextAt };
+    },
+    async writeRetry(taskId, binding, retry) {
+      if (retry === undefined) { await store.delete({ key: retryKey(taskId, binding) }); return; }
+      await store.put({ item: { ...retryKey(taskId, binding), entityType: "TASK_NOTIFY_RETRY", taskId, retryVersion: retry.version, attempts: retry.attempts, nextAt: retry.nextAt, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(now() / 1000) + RETRY_KEPT_SECONDS } });
     },
     async write(taskId, binding, seen: Seen) {
       await store.put({

@@ -13,6 +13,7 @@ import { decideNotices, overrideIdsOf, seenOf, type Notice, type Seen, type Targ
 import type { RenderContext } from "./render.js";
 import { sendChatEvent } from "./sender.js";
 import type { TicketRef } from "../ticket-updates/origin.js";
+import { isFinal } from "../ticket-updates/claims.js";
 import { ticketStopIdOf } from "../ticket-updates/stop-notice.js";
 
 /** A place that follows a task. `ref` is its stable name (the thread, the session, the person), the key its `Seen` is stored under. */
@@ -28,9 +29,15 @@ export interface Sink {
   send(binding: Binding, notice: Notice, meta: { eventId: string; taskId: string }): Promise<void>;
 }
 
+/** What a place's failed delivery keeps so it is retried with a growing wait and not for ever: the view version it failed for, how many times, and the earliest next try (ms). */
+export interface Retry { version: number; attempts: number; nextAt: number }
+
 export interface SeenStore {
   read(taskId: string, binding: Binding): Promise<Seen | undefined>;
   write(taskId: string, binding: Binding, seen: Seen): Promise<void>;
+  /** The place's retry state, and its write (undefined clears it). Absent: a failed delivery is simply owed again at the next run, as before. */
+  readRetry?(taskId: string, binding: Binding): Promise<Retry | undefined>;
+  writeRetry?(taskId: string, binding: Binding, retry: Retry | undefined): Promise<void>;
 }
 
 export interface NotifierPorts {
@@ -52,7 +59,23 @@ export interface NotifierPorts {
   log: (event: string, fields: Record<string, unknown>) => void;
 }
 
-export interface NotifyResult { sent: number; failed: number; skipped: number }
+/**
+ * `failed`: places whose delivery failed in this run. `owed`: places still owed something after this run (failed, or waiting out a backoff): whoever runs the notifier again later is to come back for them. `dropped`: places given up on
+ * (the attempts ran out) and settled, so nothing is owed for them any more.
+ */
+export interface NotifyResult { sent: number; failed: number; skipped: number; owed?: number; dropped?: number }
+
+/** How many failed runs for one view a place gets, and the wait before the next one (a minute, doubling, at most an hour): about three hours in all, then the notice is dropped and logged. */
+export const RETRY_ATTEMPTS_MAX = 8;
+export const retryWaitMs = (attempts: number): number => Math.min(60_000 * 2 ** (attempts - 1), 3_600_000);
+
+const PERMANENT_SLACK_CODES: ReadonlySet<string> = new Set(["channel_not_found", "is_archived", "not_in_channel", "account_inactive", "invalid_auth", "token_revoked", "token_expired", "message_not_found", "thread_not_found", "cant_update_message", "restricted_action", "no_permission", "missing_scope"]);
+/** A refusal that will not pass by itself: the tracker's own "no" (a deleted Linear session, a refused token), a 4xx answer other than "slow down", or the chat tool's code for an archived or gone channel. A fault that may pass is not one. */
+export function isPermanentRefusal(error: unknown): boolean {
+  if (isFinal(error)) return true;
+  const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+  return typeof code === "string" && PERMANENT_SLACK_CODES.has(code);
+}
 
 /** Stable for the same notice (a retry makes the same id) and different for an edit of the same message (same key, new words), so a sink that drops repeats never drops the edit. */
 const eventIdOf = (taskId: string, binding: Binding, notice: Notice): string => {
@@ -89,27 +112,42 @@ async function decideWithHost(ports: NotifierPorts, view: TaskView, binding: Bin
   return { notices, ctx };
 }
 
+/** One notice through the sink: sent, refused for good (an archived channel, a deleted Linear session: logged, never sent again) or failed (a fault that may pass: logged, owed again). */
+async function sendOne(ports: NotifierPorts, view: TaskView, binding: Binding, sink: Sink, notice: Notice): Promise<"sent" | "refused" | "failed"> {
+  if (notice.target === "slack" && notice.message.shortened > 0) ports.log("notifier.text_shortened", { task: view.id, target: binding.kind, count: notice.message.shortened });
+  try {
+    await sink.send(binding, notice, { eventId: eventIdOf(view.id, binding, notice), taskId: view.id });
+    return "sent";
+  } catch (error) {
+    const refused = isPermanentRefusal(error);
+    ports.log(refused ? "notifier.sink_refused" : "notifier.sink_failed", { task: view.id, target: binding.kind, why: notice.why, error: error instanceof Error ? error.name : "unknown" });
+    return refused ? "refused" : "failed";
+  }
+}
+
+/** Sends one place's notices in order. A refusal that will not pass is settled and the rest still go; a fault that may pass stops the run, counted, with the `Seen` left as it was. */
+async function sendNotices(ports: NotifierPorts, view: TaskView, binding: Binding, sink: Sink, notices: readonly Notice[]): Promise<{ sent: number; failed: boolean }> {
+  let sent = 0;
+  for (const notice of notices) {
+    const outcome = await sendOne(ports, view, binding, sink, notice);
+    if (outcome === "failed") return { sent, failed: true };
+    if (outcome === "sent") sent += 1;
+  }
+  return { sent, failed: false };
+}
+
 /** Sends the notices a place is owed for `view`, then writes what it was told. Fails (counted) at the first send that fails, with the `Seen` left as it was. */
 async function sendOwed(ports: NotifierPorts, view: TaskView, binding: Binding, sink: Sink, prev: Seen | undefined, said: Said): Promise<{ sent: number; failed: boolean; seen?: Seen }> {
   const decided = await decideWithHost(ports, view, binding, prev, said);
   if (decided === undefined) return { sent: 0, failed: true };
   const { notices, ctx } = decided;
-  let sent = 0;
-  for (const notice of notices) {
-    const cut = notice.target === "slack" ? notice.message.shortened : 0;
-    if (cut > 0) ports.log("notifier.text_shortened", { task: view.id, target: binding.kind, count: cut });
-    try {
-      await sink.send(binding, notice, { eventId: eventIdOf(view.id, binding, notice), taskId: view.id });
-      sent += 1;
-    } catch (error) {
-      // Counted and logged; the Seen is not written, so this notice is owed again at the next change.
-      ports.log("notifier.sink_failed", { task: view.id, target: binding.kind, why: notice.why, error: error instanceof Error ? error.name : "unknown" });
-      return { sent, failed: true };
-    }
-  }
+  const done = await sendNotices(ports, view, binding, sink, notices);
+  if (done.failed) return done;
   const seen = seenOf(view, ports.now(), { stop: binding.kind === "ticket" ? ticketStopIdOf(ctx.ticket?.workflow) : undefined, overrides: binding.kind === "slack" ? overrideIdsOf(ctx) : undefined });
-  if (notices.length > 0) await ports.seen.write(view.id, binding, seen);
-  return { sent, failed: false, seen };
+  // A chat's Seen written before overrides were kept has none: it is rewritten once with the overrides that exist now, as told (see `overrideNotices`), even when nothing else is owed.
+  const baseline = binding.kind === "slack" && prev !== undefined && prev.overrides === undefined;
+  if (notices.length > 0 || baseline) await ports.seen.write(view.id, binding, seen);
+  return { sent: done.sent, failed: false, seen };
 }
 
 /**
@@ -117,7 +155,7 @@ async function sendOwed(ports: NotifierPorts, view: TaskView, binding: Binding, 
  * of the older `Seen` is refused). So after its sends a run reads the view again; when the task moved meanwhile it tells the place what changed since the view IT sent (not since the stored `Seen`, which the newer run may have written),
  * which puts the newest words back last. A notice repeated this way has the same stable id as the newer run's, so a sink that drops repeats drops it.
  */
-async function notifyBinding(ports: NotifierPorts, view: TaskView, binding: Binding, said: Said): Promise<Pick<NotifyResult, "sent" | "failed">> {
+async function deliverBinding(ports: NotifierPorts, view: TaskView, binding: Binding, said: Said): Promise<Pick<NotifyResult, "sent" | "failed">> {
   const sink = ports.sinks[binding.kind];
   if (sink === undefined) return { sent: 0, failed: 0 };
   const first = await sendOwed(ports, view, binding, sink, await ports.seen.read(view.id, binding), said);
@@ -137,30 +175,63 @@ async function notifyBinding(ports: NotifierPorts, view: TaskView, binding: Bind
   return { sent, failed: 0 };
 }
 
+/**
+ * One place, with its retry state: a place that failed for this view waits out a growing backoff before it is tried again, and after `RETRY_ATTEMPTS_MAX` failed runs the notice is dropped (logged) and the place settled, so a permanent
+ * trouble does not re-send for ever. A new view (the task moved) is tried at once. A delivery that goes through clears the state.
+ */
+async function notifyBinding(ports: NotifierPorts, view: TaskView, binding: Binding, said: Said): Promise<{ sent: number; failed: number; owed: number; dropped: number }> {
+  const retry = await ports.seen.readRetry?.(view.id, binding);
+  const same = retry !== undefined && retry.version === view.version;
+  if (same && ports.now() < retry.nextAt) return { sent: 0, failed: 0, owed: 1, dropped: 0 };
+  const done = await deliverBinding(ports, view, binding, said);
+  if (done.failed === 0) {
+    if (retry !== undefined) await ports.seen.writeRetry?.(view.id, binding, undefined);
+    return { ...done, owed: 0, dropped: 0 };
+  }
+  const attempts = (same ? retry.attempts : 0) + 1;
+  if (ports.seen.writeRetry === undefined) return { ...done, owed: 1, dropped: 0 };
+  if (attempts >= RETRY_ATTEMPTS_MAX) {
+    ports.log("notifier.gave_up", { task: view.id, target: binding.kind, attempts });
+    await ports.seen.write(view.id, binding, seenOf(view, ports.now()));
+    await ports.seen.writeRetry(view.id, binding, undefined);
+    return { sent: done.sent, failed: 0, owed: 0, dropped: 1 };
+  }
+  await ports.seen.writeRetry(view.id, binding, { version: view.version, attempts, nextAt: ports.now() + retryWaitMs(attempts) });
+  return { ...done, owed: 1, dropped: 0 };
+}
+
+/** What a run reads once for every place: the task's view, who follows it, the page words and the overrides. Undefined view: nothing to tell. Throws when it could not be read now. */
+async function readRun(ports: NotifierPorts, taskId: string): Promise<{ view: TaskView; bindings: Binding[]; said: Said } | undefined> {
+  const view = await ports.viewOf(taskId);
+  if (view === undefined) return undefined;
+  const bindings = await ports.bindings(taskId);
+  const said: Said = bindings.length === 0 ? { overrides: [] } : { pageWords: await ports.pageWords?.(taskId, view), overrides: (await ports.overrides?.(taskId)) ?? [] };
+  return { view, bindings, said };
+}
+
 export function createNotifier(ports: NotifierPorts): { notify(taskId: string): Promise<NotifyResult> } {
   return {
     async notify(taskId) {
-      const total: NotifyResult = { sent: 0, failed: 0, skipped: 0 };
-      let view: TaskView | undefined;
-      let bindings: Binding[];
-      let said: Said = { overrides: [] };
+      const total = { sent: 0, failed: 0, skipped: 0, owed: 0, dropped: 0 };
+      let run: Awaited<ReturnType<typeof readRun>>;
       try {
-        view = await ports.viewOf(taskId);
-        bindings = view === undefined ? [] : await ports.bindings(taskId);
-        said = view === undefined || bindings.length === 0 ? said : { pageWords: await ports.pageWords?.(taskId, view), overrides: (await ports.overrides?.(taskId)) ?? [] };
+        run = await readRun(ports, taskId);
       } catch (error) {
         ports.log("notifier.read_failed", { task: taskId, error: error instanceof Error ? error.name : "unknown" });
-        return { ...total, failed: 1 };
+        return { ...total, failed: 1, owed: 1 };
       }
-      if (view === undefined) return { ...total, skipped: 1 };
-      for (const binding of bindings) {
+      if (run === undefined) return { ...total, skipped: 1 };
+      for (const binding of run.bindings) {
         try {
-          const done = await notifyBinding(ports, view, binding, said);
+          const done = await notifyBinding(ports, run.view, binding, run.said);
           total.sent += done.sent;
           total.failed += done.failed;
+          total.owed += done.owed;
+          total.dropped += done.dropped;
         } catch (error) {
           ports.log("notifier.binding_failed", { task: taskId, target: binding.kind, error: error instanceof Error ? error.name : "unknown" });
           total.failed += 1;
+          total.owed += 1;
         }
       }
       return total;

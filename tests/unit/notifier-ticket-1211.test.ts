@@ -8,6 +8,9 @@ import { approvalEntryOf, questionEntriesOf, answerEntriesOf } from "../../packa
 import { RESUMED_SENTENCE, seenKey } from "../../packages/broker/src/core/notifier/index.js";
 import { THREAD_ROOT_EDIT_GAP_MS } from "../../packages/broker/src/core/notifier/ticket-sink.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { ticketUpdateCallsKey } from "@agentx/contracts";
+import { FAKE_TRACKER_KIND } from "../../packages/broker/src/plugins/fake/tracker.js";
+import { COMPANY } from "../support/task-flow-harness.js";
 import { PAGE, PR_VIEW, ticketWorld, type TicketWorld } from "../support/ticket-notifier-world.js";
 
 const PR_READY: Partial<TaskView> = { stage: "pull_request", status: "needs_you", headline: "Ready to merge.", prs: [PR_VIEW] };
@@ -289,6 +292,7 @@ describe("a write never fails the task, and a fault that may pass is owed again"
     tracker.failures = 1;
     expect((await w.tell({ version: 2 })).failed).toBe(1);
     expect(w.comments()).toEqual([]);
+    w.advance(61);
     expect((await w.tell({ version: 2 })).failed).toBe(0);
     await w.tell({ version: 2 });
     expect(w.comments()).toHaveLength(1);
@@ -300,5 +304,48 @@ describe("a write never fails the task, and a fault that may pass is owed again"
     tracker.comment = async () => { throw agentXError("FORBIDDEN", "no"); };
     expect((await w.tell({ version: 2 })).failed).toBe(0);
     expect(w.comments()).toEqual([]);
+  });
+});
+
+describe("nothing a ticket is owed is lost between runs", () => {
+  it("status_only: a pull request that opened and merged between two runs still puts its link on the ticket, before the merged comment", async () => {
+    const w = await ticketWorld({ level: "status_only" });
+    await w.tell({ version: 2 });
+    await w.tell({ version: 5, stage: "done", status: "done", outcome: "merged", headline: "Merged.", prs: [{ ...PR_VIEW, state: "merged" as never }] } as never);
+    const said = w.comments().map((write) => write.value);
+    const opened = said.findIndex((text) => text.includes(PR_VIEW.url) && text.startsWith("Rovara opened a pull request"));
+    const merged = said.findIndex((text) => text.startsWith("Rovara's pull request for this ticket was merged"));
+    expect(opened).toBeGreaterThan(-1);
+    expect(merged).toBeGreaterThan(opened);
+    // Said once: the same set again, and a retry after the merge, add nothing.
+    await w.tell({ version: 5, stage: "done", status: "done", outcome: "merged", headline: "Merged.", prs: [{ ...PR_VIEW, state: "merged" as never }] } as never);
+    expect(w.comments()).toHaveLength(3);
+  });
+
+  it("with the project moving statuses, a pull request that opened and merged between runs moves In Review and then Done", async () => {
+    const w = await ticketWorld({ level: "status_only", settings: { changeStatus: true, statuses: { started: "In Progress", pr_opened: "In Review", merged: "Done" } } });
+    await w.tell({ version: 5, stage: "done", status: "done", outcome: "merged", headline: "Merged.", prs: [{ ...PR_VIEW, state: "merged" as never }] } as never);
+    expect(w.statuses()).toEqual(["In Review", "Done"]);
+  });
+
+  it("a stop comment refused by the hourly limit is told once the limit passes, and a resume line likewise", async () => {
+    const w = await ticketWorld({ level: "status_only" });
+    await w.tell({ version: 2 });
+    const hourKey = ticketUpdateCallsKey(COMPANY, FAKE_TRACKER_KIND, new Date(w.h.clock.now).toISOString().slice(0, 13));
+    await w.h.store.put({ item: { ...hourKey, count: 120 } });
+    await w.blocked();
+    const refused = await w.tell({ version: 3, status: "needs_you", headline: "Stopped by Dana.", wait: { code: "STOPPED_BY_PERSON" } as never });
+    expect(refused).toMatchObject({ failed: 1, owed: 1 });
+    expect(w.comments().filter((write) => /:stopped#/u.test(write.key ?? ""))).toHaveLength(0);
+    w.advance(3_700);
+    await w.tell({ version: 4, status: "needs_you", headline: "Stopped by Dana.", wait: { code: "STOPPED_BY_PERSON" } as never });
+    expect(w.comments().filter((write) => /:stopped#/u.test(write.key ?? ""))).toHaveLength(1);
+    // The same for the line that says the task is going on: refused under the limit, told after it.
+    await w.running(6);
+    await w.h.store.put({ item: { ...ticketUpdateCallsKey(COMPANY, FAKE_TRACKER_KIND, new Date(w.h.clock.now).toISOString().slice(0, 13)), count: 120 } });
+    expect((await w.tell({ version: 6, status: "working", headline: "Building the change.", wait: undefined })).failed).toBe(1);
+    w.advance(3_700);
+    await w.tell({ version: 7, status: "working", headline: "Building the change.", wait: undefined });
+    expect(w.comments().filter((write) => /:resumed#/u.test(write.key ?? ""))).toHaveLength(1);
   });
 });

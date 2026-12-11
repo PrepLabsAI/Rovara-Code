@@ -123,6 +123,9 @@ describe("failures: a retry after a failed send, and one channel's outage never 
     expect(await notifier.notify(TASK)).toMatchObject({ sent: 1, failed: 1 });
     expect(w.logs.some(([event]) => event === "notifier.sink_failed")).toBe(true);
     w.chat.fail = false;
+    // Inside its backoff the place is only owed; after it, told.
+    expect(await notifier.notify(TASK)).toMatchObject({ sent: 0, failed: 0, owed: 1 });
+    clock.ms += 61_000;
     expect(await notifier.notify(TASK)).toMatchObject({ sent: 1, failed: 0 });
     expect(w.adapter.delivered).toHaveLength(1);
     expect(w.linear.seen.size).toBe(1);
@@ -136,6 +139,7 @@ describe("failures: a retry after a failed send, and one channel's outage never 
     expect(await notifier.notify(TASK)).toMatchObject({ sent: 1, failed: 1 });
     expect(w.adapter.delivered).toHaveLength(1);
     w.linear.fail = false;
+    clock.ms += 61_000;
     expect(await notifier.notify(TASK)).toMatchObject({ sent: 1, failed: 0 });
     expect(w.linear.seen.size).toBe(1);
     expect(w.adapter.delivered).toHaveLength(1);
@@ -268,5 +272,31 @@ describe("A3: an override is said in the thread, once, through the notifier", ()
     await w.notifier().notify(TASK);
     expect(chatText(w.chat.calls.slice(before))).toEqual(["Approved anyway by Dana Lee: The check is wrong about the retry file.", "Hold released by Ada Admin: The login skip is the test fixture's own."]);
     expect(w.chat.calls.length).toBe(before + 2);
+  });
+});
+
+describe("a Seen written before overrides were kept does not re-post the past ones", () => {
+  it("the overrides that exist at the first run are recorded as told without a message; a later one is said, once", async () => {
+    const w = await world();
+    await w.notifier().notify(TASK);
+    const put = async (requestId: string, name: string, reason: string) => {
+      const item = overrideItem({ kind: "plan_check", taskId: TASK, requestId, personId: "dev_1", name, reason, at: new Date(clock.ms).toISOString() }, new Date(clock.ms));
+      if (item.kind !== "put") throw new Error("a put");
+      await w.store.put({ item: item.item });
+    };
+    await put("old-1", "Dana Lee", "The check is wrong about the retry file.");
+    // A row as an older deploy wrote it: no overrides field at all.
+    const keys = (await w.store.query({ pk: `DEVTASK#${TASK}`, sk: { op: "beginsWith", prefix: "NOTIFIED#" } })).items;
+    for (const row of keys) await w.store.update({ key: { pk: String(row["pk"]), sk: String(row["sk"]) }, ops: [change.remove("seenOverrides")] });
+    const before = w.chat.calls.length;
+    await w.notifier().notify(TASK);
+    await w.notifier().notify(TASK);
+    expect(w.chat.calls.length).toBe(before);
+    clock.ms += 1_000;
+    await put("new-2", "Ada Admin", "The login skip is the fixture's own.");
+    await w.notifier().notify(TASK);
+    expect(chatText(w.chat.calls.slice(before))).toEqual(["Approved anyway by Ada Admin: The login skip is the fixture's own."]);
+    await w.notifier().notify(TASK);
+    expect(w.chat.calls.length).toBe(before + 1);
   });
 });

@@ -173,7 +173,7 @@ describe("an admin starts a waiting ticket and the ticket is written back: comme
     await startedFromTicket(s);
     // The start itself is never failed by the ticket: the task is real and the write has not landed yet.
     expect(s.linear.writes).toEqual([]);
-    const sweep = async () => { s.world.clock.advance(15 * 60); await job(s, "session-sweep"); };
+    const sweep = async () => { s.world.clock.advance(15 * 60); await job(s, "session-sweep"); await job(s, "notify-deliver"); };
     for (let pass = 0; pass < 5; pass += 1) await sweep();
     expect(s.linear.moves(A)).toEqual(["In Progress"]);
     expect(s.linear.commentsOf(A).length).toBeGreaterThan(0);
@@ -181,6 +181,8 @@ describe("an admin starts a waiting ticket and the ticket is written back: comme
     await sweep();
     await sweep();
     expect(s.linear.writes).toHaveLength(written);
+    // Nothing is owed any more: the task is forgotten by the notices pass.
+    expect((await s.world.store.query({ pk: `ORG#${A}#NOTIFY_OWED` })).items).toEqual([]);
   });
 
   it("the seeded status default is turned on once by the notices job, only after the operator's go, for a project nobody chose for, and a person's saved choice is left alone", async () => {
