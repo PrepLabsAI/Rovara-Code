@@ -117,6 +117,8 @@ export function renderRoot(input: RootInput): string {
   if (open.length > 0 && input.level === "full") lines.push("Open questions:", ...open.map((entry, at) => `${String(at + 1)}. ${inertTicketLine(entry.text, LINE)}`));
   const links = of(entries, "pr").flatMap((entry) => entry.urls.flatMap((url) => plainHttpsLink(url) ?? []));
   for (const link of [...new Set(links)].slice(0, 5)) lines.push(`Pull request: ${link}`);
+  const proof = of(entries, "pr").map((entry) => entry.proof).filter((line): line is string => line !== undefined).at(-1);
+  if (proof !== undefined) lines.push(`Proof: ${inertTicketLine(proof, 500)}`);
   const detail = input.taskUrl === undefined ? undefined : plainHttpsLink(input.taskUrl);
   if (detail !== undefined) lines.push(`Full detail: ${detail}`);
   return bounded(lines, ROOT_MAX_CHARS);
@@ -160,7 +162,7 @@ export function renderReplies(input: { title: string; level: TicketUpdateLevel; 
     }
     for (const entry of of(entries, "pr")) {
       const links = [...new Set(entry.urls.flatMap((url) => plainHttpsLink(url) ?? []))];
-      if (links.length > 0) replies.push({ key: entry.key, reserved: false, at: entry.at, text: bounded(["Pull request opened:", ...links.map((link) => `Pull request: ${link}`)], REPLY_MAX_CHARS) });
+      if (links.length > 0) replies.push({ key: entry.key, reserved: false, at: entry.at, text: bounded(["Pull request opened:", ...links.map((link) => `Pull request: ${link}`), ...(entry.proof === undefined ? [] : [`Proof: ${inertTicketLine(entry.proof, 500)}`])], REPLY_MAX_CHARS) });
     }
   }
   return replies.sort((a, b) => (a.at === b.at ? (a.key < b.key ? -1 : 1) : a.at < b.at ? -1 : 1));

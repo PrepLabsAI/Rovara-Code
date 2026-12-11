@@ -27,6 +27,8 @@ export const TASK_LOG_SURFACE_WORDS: Readonly<Record<TaskLogSurface, string>> = 
 export const TASK_LOG_ENTRIES_MAX = 200;
 /** The most characters of a question or an answer in the log (design B2). */
 export const TASK_LOG_TEXT_MAX = 500;
+/** The proof line of a pull request entry. */
+export const TASK_LOG_PROOF_MAX = 600;
 export const TASK_LOG_PLAN_LINES_MAX = 5;
 export const TASK_LOG_PLAN_LINE_MAX = 200;
 export const TASK_LOG_PLAN_NEEDED_MAX = 300;
@@ -63,7 +65,9 @@ export const TaskLogEntrySchema = z.discriminatedUnion("kind", [
     /** The first characters of the digest of what was decided on (the code `/rovara approve <code>` names), when there is a document. */
     code: z.string().regex(/^[0-9a-f]{8}$/u).optional(), revision: z.number().int().min(0).optional(), by: PlainText(TASK_LOG_PERSON_MAX), surface: TaskLogSurfaceSchema,
   }).strict(),
-  z.object({ ...Base, kind: z.literal("pr"), urls: z.array(z.string().url().max(2048)).min(1).max(TASK_LOG_PULL_REQUESTS_MAX) }).strict(),
+  z.object({ ...Base, kind: z.literal("pr"), urls: z.array(z.string().url().max(2048)).min(1).max(TASK_LOG_PULL_REQUESTS_MAX),
+    /** UX lane I: the proof in one line when the pull request opened (the proof level and how it was proven, from the proof record: `proofLine`). Absent: no proof record could be read. */
+    proof: PlainText(TASK_LOG_PROOF_MAX).optional() }).strict(),
 ]);
 export type TaskLogEntry = z.infer<typeof TaskLogEntrySchema>;
 export type TaskLogEntryOf<Kind extends TaskLogKind> = Extract<TaskLogEntry, { kind: Kind }>;

@@ -86,6 +86,6 @@ export async function deliverTicketPrompt(deps: TicketPromptDeps, input: TicketP
   });
   if (posted.outcome === "not_allowed") return NOT_YOURS;
   if (posted.outcome === "refused") return { outcome: "refused", words: posted.words };
-  const planWaits = task.workflow?.stage === "PLAN_REVIEW" && task.workflow.state === "WAITING";
+  const planWaits = task?.workflow?.stage === "PLAN_REVIEW" && task.workflow.state === "WAITING";
   return { outcome: posted.repeated ? "repeated" : "saved", ...(planWaits ? { planWaits: { sessionId: session.sessionId } } : {}) };
 }

@@ -18,6 +18,8 @@ export interface TaskLogMilestoneDeps {
   store: Pick<DocumentStore, "get" | "put">;
   /** The summary of the plan waiting for review for this company's task, or undefined. Absent, or a failure: the log gets no `plan_summary` (the other entries are written). */
   planSummaryOf?: ((orgId: OrgId, taskId: string) => Promise<PlanSummaryFacts | undefined>) | undefined;
+  /** UX lane I: the proof in one line (level and how it was proven) for a pull request entry. Absent, or a failure: the entry has no proof line. */
+  proofOf?: ((orgId: OrgId, taskId: string) => Promise<string | undefined>) | undefined;
   log?: ((event: string, fields: Record<string, unknown>) => void) | undefined;
   /** The one company this handler serves (hosted: the company whose milestones it is registered on). A milestone that names another company writes nothing. Absent: the install's one company (a laptop). */
   companyId?: OrgId | undefined;
@@ -30,7 +32,8 @@ export async function recordMilestoneInLog(deps: TaskLogMilestoneDeps, milestone
   const task = await deps.store.get(taskKey(milestone.taskId));
   if (task === undefined || (task["orgId"] ?? task["companyId"]) !== milestone.orgId) return [];
   const entries: TaskLogEntry[] = [status];
-  const pr = milestone.kind === "pr_ready" ? pullRequestEntryOf(milestone) : undefined;
+  const proof = milestone.kind === "pr_ready" && deps.proofOf !== undefined ? await deps.proofOf(milestone.orgId, milestone.taskId).catch(() => undefined) : undefined;
+  const pr = milestone.kind === "pr_ready" ? pullRequestEntryOf(milestone, proof) : undefined;
   if (pr !== undefined) entries.push(pr);
   if (milestone.kind === "plan_ready" && deps.planSummaryOf !== undefined) {
     try {

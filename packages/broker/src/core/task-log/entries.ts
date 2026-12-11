@@ -5,7 +5,7 @@ import { TICKET_QUEUE_STOPPED_PREFIX, isTicketQueuedWords } from "../ticket-upda
 import { createHash } from "node:crypto";
 import { CHAT_METHOD_PREFIX } from "../../ports/policy-defaults.js";
 import {
-  TASK_LOG_ENTRIES_MAX, TASK_LOG_PERSON_MAX, TASK_LOG_PLAN_LINES_MAX, TASK_LOG_PLAN_LINE_MAX, TASK_LOG_PLAN_NEEDED_MAX, TASK_LOG_PULL_REQUESTS_MAX, TASK_LOG_TEXT_MAX, TaskLogEntrySchema, redactText,
+  TASK_LOG_ENTRIES_MAX, TASK_LOG_PERSON_MAX, TASK_LOG_PLAN_LINES_MAX, TASK_LOG_PLAN_LINE_MAX, TASK_LOG_PLAN_NEEDED_MAX, TASK_LOG_PROOF_MAX, TASK_LOG_PULL_REQUESTS_MAX, TASK_LOG_TEXT_MAX, TaskLogEntrySchema, redactText,
   type CodeMilestone, type DesignQuestion, type PlanOneScreen, type TaskLogEntry, type TaskLogSurface, type TicketUpdateMoment,
 } from "@agentx/contracts";
 
@@ -52,11 +52,12 @@ export function statusEntryOf(milestone: Pick<CodeMilestone, "kind" | "at" | "pu
 }
 
 /** The pull requests' links, once per set. Undefined when no link is a plain https address. */
-export function pullRequestEntryOf(milestone: Pick<CodeMilestone, "at" | "pullRequests">): TaskLogEntry | undefined {
+export function pullRequestEntryOf(milestone: Pick<CodeMilestone, "at" | "pullRequests">, proof?: string | undefined): TaskLogEntry | undefined {
   const requests = (milestone.pullRequests ?? []).slice(0, TASK_LOG_PULL_REQUESTS_MAX);
   const urls = requests.flatMap((request) => plainHttpsLink(request.url) ?? []);
   if (urls.length === 0) return undefined;
-  return TaskLogEntrySchema.parse({ key: `pr:${sha(requests.map((request) => `${request.repository}#${String(request.number)}`).join(","), 12)}`, at: iso(milestone.at), kind: "pr", urls });
+  const cleanProof = proof === undefined ? "" : cleanLogText(proof, TASK_LOG_PROOF_MAX);
+  return TaskLogEntrySchema.parse({ key: `pr:${sha(requests.map((request) => `${request.repository}#${String(request.number)}`).join(","), 12)}`, at: iso(milestone.at), kind: "pr", urls, ...(cleanProof === "" ? {} : { proof: cleanProof }) });
 }
 
 /** The plan summary of the plan waiting for review: the card's lines (redacted and bounded again here), its risk tier, without private cost figures. One per plan revision. */

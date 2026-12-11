@@ -9,7 +9,7 @@ import { SLACK_CAPABILITIES, SlackChannel } from "../plugins/channel/slack/index
 import { slackCallerToken, type SlackCallerWorkspaces } from "./slack-workspace-tokens.js";
 import { createTaskPlanCanvas, deleteTaskPlanCanvas, reactionsAdd, SlackPostError, postMayHaveLanded } from "./slack-web.js";
 import { channelMessageOfSlackBlocks, slackBlocksOf } from "@agentx/contracts";
-import { chatPostMessage } from "./slack-web.js";
+import { chatPostMessage, chatUpdate } from "./slack-web.js";
 import type { SlackPerson } from "./slack-person.js";
 
 export interface HostedSlackThreadsOptions {
@@ -50,7 +50,7 @@ export function hostedSlackThreads(options: HostedSlackThreadsOptions): ChatThre
       found = {
         // S1: the hosted adapter takes the task action registry's presses (the interactivity side is wired in company mode, the only mode with a core thread) and shows up to ten buttons on a card.
         capabilities: { ...SLACK_CAPABILITIES, documents: true, taskActions: true, buttons: 10 }, projects: [], stepUp: ["plan_approval", "admin"],
-        async deliver(event: ChannelEvent): Promise<void> {
+        async deliver(event: ChannelEvent): Promise<void | { messageId?: string }> {
           // A person-to-person message has no conversation here, and only a Slack conversation is ours.
           if (event.type === "direct" || event.channel !== SLACK_CHANNEL || event.conversation.channel !== SLACK_CHANNEL) throw new Error("not a Slack conversation");
           if (options.links !== undefined && await channelLinkState(options.links, companyId, { channel: SLACK_CHANNEL, tenant: event.conversation.tenant, space: event.conversation.space }) === "paused") {
@@ -59,7 +59,8 @@ export function hostedSlackThreads(options: HostedSlackThreadsOptions): ChatThre
           }
           if (event.type === "message") {
             const token = await verifiedToken(companyId, event.conversation.tenant);
-            await chatPostMessage(token, { channel: event.conversation.space, threadTs: event.conversation.thread, text: event.data.text, blocks: slackBlocksOf(event.data) }, options.fetch);
+            const posted = await chatPostMessage(token, { channel: event.conversation.space, threadTs: event.conversation.thread, text: event.data.text, blocks: slackBlocksOf(event.data) }, options.fetch);
+            return { messageId: posted.ts };
           } else await channelFor(event.conversation.tenant).deliver(event);
         },
         async command(command) {
@@ -68,6 +69,11 @@ export function hostedSlackThreads(options: HostedSlackThreadsOptions): ChatThre
           if (command.kind === "create_document") {
             const result = await createTaskPlanCanvas(token, { channel: command.space, title: command.title, taskId: command.id, version: 1, markdown: command.markdown }, options.fetch);
             return { ok: true, result: { documentId: result.canvasId, url: result.permalink } };
+          }
+          // UX lane I: a plan card a newer plan replaces is edited in place (Slack's chat.update, with the company's own token for this workspace).
+          if (command.kind === "update_message") {
+            await chatUpdate(token, { channel: command.space, ts: command.messageId, text: command.message.text, blocks: slackBlocksOf(command.message) }, options.fetch);
+            return { ok: true, result: { updated: true } };
           }
           if (command.kind === "delete_document") return { ok: true, result: { deleted: await deleteTaskPlanCanvas(token, command.documentId, options.fetch) === "deleted" } };
           throw new Error("not a Slack document command");
