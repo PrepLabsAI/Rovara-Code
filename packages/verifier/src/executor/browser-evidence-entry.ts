@@ -128,7 +128,7 @@ function videoAllowed(line: BrowserEvidenceExecutorLine): boolean {
  * would be reachable by whatever runs in the sandbox (the project's own app, a daemon a test left behind) and would hand it the browser: its masked pages, its other origins. With a pipe there is no address to connect to at all. Chromium's own sandbox
  * stays on (`chromiumSandbox: true`: the pinned seccomp profile lets it create its namespaces), and it sees only what it needs of the environment.
  */
-async function openPipeChromium(): Promise<{ browser: Browser; close(): Promise<void> }> {
+export async function openPipeChromium(): Promise<{ browser: Browser; close(): Promise<void> }> {
   const { chromium } = await import("playwright-core");
   const browser = await chromium.launch({
     executablePath: chromium.executablePath(), headless: false, chromiumSandbox: true, timeout: 30_000,

@@ -117,7 +117,7 @@ function appLinkOf(candidate: string, own: URL): string | undefined {
   if (!LOOPBACK_HOST.test(url.hostname)) return undefined;
   // The path and query are glued onto the app's origin as text, never resolved against it: a path that starts with `//` (or `\\`, which a URL reads as `/`) would otherwise be read as a host. Whatever the form, the result must
   // be on the app's own origin exactly, or it is not used.
-  const tail = `${url.pathname}${url.search}`;
+  const tail = `${url.pathname}${url.search}${url.hash}`;
   if (tail.startsWith("//") || tail.includes("\\")) return undefined;
   const rewritten = parse(`${own.origin}${tail}`);
   return rewritten !== undefined && rewritten.origin === own.origin && plainUrl(rewritten) ? rewritten.href : undefined;
@@ -204,13 +204,25 @@ async function signUpThroughPage({ page, origin, account }: SignUpPage, options:
   return false;
 }
 
+/** The fragment of a link, without its `#` (the URL class does not send it anywhere, so a server never sees it, but the page's own script reads it and the confirmation page may print it). */
+const fragmentOf = (url: URL): string => url.hash.replace(/^#/u, "");
+
 /** The values of a confirmation link to keep out of every output: the whole link, as it may be written (decoded or not), and each query value and last path segment of it that is long enough to be a token. */
-function linkSecrets(link: string): SignedInIssuedValue[] {
+export function linkSecrets(link: string): SignedInIssuedValue[] {
   const url = new URL(link);
   const values = new Set<string>([link, url.href, decodeURIComponent(url.href)]);
   for (const value of url.searchParams.values()) values.add(value);
   const last = url.pathname.split("/").filter((part) => part !== "").at(-1);
   if (last !== undefined) values.add(last);
+  // A token may ride in the #fragment (`#access_token=...`, `#/confirm/<token>`, `#token=...`): the fragment, as written and decoded, each of its `key=value` values, and its last path-like segment are kept out of every output too.
+  const fragment = fragmentOf(url);
+  if (fragment !== "") {
+    values.add(fragment);
+    try { values.add(decodeURIComponent(fragment)); } catch { /* not encoded */ }
+    for (const value of new URLSearchParams(fragment.replace(/^[/?]+/u, "")).values()) values.add(value);
+    const tail = fragment.split(/[/?&=#]/u).filter((part) => part !== "").at(-1);
+    if (tail !== undefined) values.add(tail);
+  }
   return [...values].filter((value) => value.length >= 8).map((value): SignedInIssuedValue => ({ kind: "cookie", name: "confirmation-link", value, httpOnly: true, minted: true }));
 }
 

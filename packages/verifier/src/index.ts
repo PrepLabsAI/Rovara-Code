@@ -90,3 +90,13 @@ export type { WebApiProbeModelChannelFactory, WebApiProbeModelChannelRequest } f
 export { sessionPathOf } from "./executor/signed-in-minters.js";
 export { runSignedInUnits, signedInUnitRunnerOf, signedInRowOfResult, verifiedAppOf } from "./host/signed-in-units-run.js";
 export type { SignedInUnitRunner } from "./host/signed-in-units-run.js";
+// R3R: what the worker's production signed-in runner is made of (its sandbox runner, the step's wire and the host's run).
+export { runSignedInOnHost } from "./host/signed-in-host-run.js";
+export type { SignedInHostRunInput } from "./host/signed-in-host-run.js";
+export { signedInCouldntCheck } from "./executor/signed-in-check.js";
+export type { SignedInCheckResult, SignedInDriver, SignedInSideName } from "./executor/signed-in-check.js";
+export type { SandboxRunInput, SandboxRunResult, SandboxRunner } from "./executor/signed-in-minters.js";
+export {
+  SIGNED_IN_STEP_ASSERTIONS_MAX, SIGNED_IN_STEP_ENTRY, SIGNED_IN_STEP_OUTPUT_MAX_BYTES, SIGNED_IN_STEP_PATHS, SIGNED_IN_STEP_SECRET_ENV, encodeSignedInStepPlan, encodeSignedInStepSecret, parseSignedInStepOutput, runSignedInStep,
+} from "./executor/signed-in-step.js";
+export type { SignedInStepOutput, SignedInStepPlan, SignedInStepSecret } from "./executor/signed-in-step.js";

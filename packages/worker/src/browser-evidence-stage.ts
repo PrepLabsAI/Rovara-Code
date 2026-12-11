@@ -19,7 +19,7 @@ export type StageBrowserEvidenceInput = Readonly<{
   rootPath: string;
   runners: Pick<CheckRunners, "kind" | "runProjectCommand">;
   sandboxName: string | undefined;
-  dependencies: Pick<TaskInvocationDependencies, "testProofOriginalCode" | "signedInUnitRunner" | "browserEvidenceExecutorImage" | "browserEvidenceSink" | "browserEvidenceSignIn" | "collectBrowserEvidence">;
+  dependencies: Pick<TaskInvocationDependencies, "testProofOriginalCode" | "signedInUnitRunner" | "signedInRunnerFor" | "browserEvidenceExecutorImage" | "browserEvidenceSink" | "browserEvidenceSignIn" | "collectBrowserEvidence">;
   /** Deletes the candidate's own check reports before the base code is shown (the original-code round trip leaves them where they are). */
   discardReports: () => Promise<void>;
   docker: Pick<DockerCli, "run" | "execBytes"> | undefined;
@@ -32,7 +32,7 @@ export type StageBrowserEvidenceInput = Readonly<{
 export function saveStageBrowserEvidence(input: StageBrowserEvidenceInput): Promise<boolean> {
   const { dependencies } = input;
   return saveBrowserEvidence({
-    recipe: input.recipe, ...(input.pageChecks === undefined ? {} : { pageChecks: input.pageChecks }), ...(input.signedIn === undefined ? {} : { signedIn: input.signedIn, signedInRunner: dependencies.signedInUnitRunner }), repositories: input.repositories, candidateTrees: new Map(input.candidate.map((entry) => [entry.repositoryId, entry.treeSha])), rootPath: input.rootPath, runners: input.runners, sandboxName: input.sandboxName,
+    recipe: input.recipe, ...(input.pageChecks === undefined ? {} : { pageChecks: input.pageChecks }), ...(input.signedIn === undefined ? {} : { signedIn: input.signedIn, signedInRunner: dependencies.signedInUnitRunner, signedInRunnerFor: dependencies.signedInRunnerFor }), repositories: input.repositories, candidateTrees: new Map(input.candidate.map((entry) => [entry.repositoryId, entry.treeSha])), rootPath: input.rootPath, runners: input.runners, sandboxName: input.sandboxName,
     originalCode: beforeOriginalRuns(dependencies.testProofOriginalCode ?? gitOriginalCode, input.discardReports), keepAgentTree: keepingAgentTree, docker: input.docker, executorImage: dependencies.browserEvidenceExecutorImage ?? process.env["EXECUTOR_IMAGE"], signal: input.signal,
     budgetMs: input.budgetMs, sink: dependencies.browserEvidenceSink, signIn: dependencies.browserEvidenceSignIn, progress: async (message) => { await input.progress(message); },
     ...(dependencies.collectBrowserEvidence === undefined ? {} : { collect: dependencies.collectBrowserEvidence }),

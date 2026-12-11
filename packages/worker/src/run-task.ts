@@ -93,7 +93,7 @@ import { RunnerKillUnconfirmedError } from "./collected-process.js";
 import { assertWorkspaceReset, withWorkspaceGuard } from "./workspace-quarantine.js";
 import { assertStepMayRun } from "./install-pending.js";
 import { beforeOriginalRuns, isWorkspaceUnsafe, gitOriginalCode, keepingAgentTree, recoverAgentFiles, type OriginalCode } from "./verification/original-code.js";
-import type { collectBrowserEvidence, lookAtPage } from "./browser-evidence-run.js";
+import type { BrowserEvidenceWorkInput, collectBrowserEvidence, lookAtPage } from "./browser-evidence-run.js";
 import { codingRunBrowserRecipe, saveStageBrowserEvidence } from "./browser-evidence-stage.js";
 import { lookAtPageToolFor } from "./browser-look-tool.js";
 import { newTestsComparison } from "./verification/build-test-proof-run.js";
@@ -204,6 +204,8 @@ export interface TaskInvocationDependencies {
   browserEvidenceExecutorImage?: string;
   /** Rung 3: the host's signed-in runner (`signedInUnitRunnerOf`). Absent: the plan's signed-in checks are kept as "could not check: this worker cannot run them" rows, never skipped. */
   signedInUnitRunner?: SignedInUnitRunner;
+  /** Rung 3, the worker's production runner, made per run from the run's own sandbox and executor (`createSignedInRunnerFor`). Set only while this worker's environment allows signed-in checks. */
+  signedInRunnerFor?: BrowserEvidenceWorkInput["signedInRunnerFor"];
   /** Fixed worker installation root that contains the pinned public E2E CLI package. */
   workflowE2ERuntimeRoot?: string;
   /** M1.4 Task 4.3a: the project's day budget callback, for a round whose admission has AI navigation steps. Only the worker's own wiring sets it. */

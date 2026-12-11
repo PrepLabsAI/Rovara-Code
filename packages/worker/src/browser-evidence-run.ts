@@ -23,9 +23,9 @@ import type { CheckRunners } from "./verification/checks.js";
 import type { DockerCli } from "./docker-cli.js";
 
 /** The sandbox container name a `--network container:` may name: what a task sandbox is called, nothing with a separator or an option in it. */
-const CONTAINER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u;
+export const CONTAINER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u;
 /** An image reference as `EXECUTOR_IMAGE` gives it: no space, no control character, no leading dash (it is one docker argument). */
-const IMAGE_REFERENCE = /^[^\s\p{Cc}\p{Cf}-][^\s\p{Cc}\p{Cf}]{0,511}$/u;
+export const IMAGE_REFERENCE = /^[^\s\p{Cc}\p{Cf}-][^\s\p{Cc}\p{Cf}]{0,511}$/u;
 export const EXECUTOR_LABEL = "rovara.browser-evidence";
 /** What is added to the capture's own time for the container to start and Chromium to open, and for the docker CLI to answer. */
 const START_MARGIN_MS = 10_000;
@@ -87,6 +87,11 @@ export type BrowserEvidenceWorkInput = Readonly<{
   signedIn?: SignedInDispatch | undefined;
   /** Rung 3: the host's signed-in runner (`signedInUnitRunnerOf`). Absent on a worker that has none: every signed-in requirement then keeps the row "worker cannot run" (never a silent skip). */
   signedInRunner?: SignedInUnitRunner | undefined;
+  /**
+   * Rung 3, the production runner: made for THIS run from what the run holds (its sandbox, runners, executor image and original-code provider), so the signed-in checks run in the same sandbox and executor as rung 2's pictures. `onFault` is
+   * told a fault that must stop the task (the agent's files could not be put back, a stopped command not confirmed stopped): the run throws it once the units are over, as for the pictures. Used only when `signedInRunner` is absent.
+   */
+  signedInRunnerFor?: ((work: BrowserEvidenceWorkInput, onFault: (error: Error) => void) => SignedInUnitRunner) | undefined;
   /** The task's repositories (directory, id, and the commit the task started from) and the checked tree of each. */
   repositories: ReadonlyArray<{ repositoryId: string; directory: string; baseCommitSha?: string | undefined }>;
   candidateTrees: ReadonlyMap<string, string>;
@@ -126,7 +131,7 @@ function chosenRepository(input: Pick<BrowserEvidenceWorkInput, "repositories" |
 }
 
 /** The repository the app lives in (`chosenRepository`) and where the project's commands start: its directory relative to the workspace root, in the plain form a project command's `cwd` takes. Undefined when no repository is chosen, or its directory is not a plain folder below the root. */
-function appRepository(input: Pick<BrowserEvidenceWorkInput, "repositories" | "rootPath" | "recipe">): { repository: BrowserEvidenceWorkInput["repositories"][number]; cwd: string } | undefined {
+export function appRepository(input: Pick<BrowserEvidenceWorkInput, "repositories" | "rootPath" | "recipe">): { repository: BrowserEvidenceWorkInput["repositories"][number]; cwd: string } | undefined {
   const repository = chosenRepository(input);
   if (repository === undefined) return undefined;
   const path = relative(input.rootPath, repository.directory);
@@ -150,7 +155,7 @@ async function changedFilesOfRepositories(repositories: BrowserEvidenceWorkInput
 }
 
 /** Whether anything listens on the port in the sandbox's own loopback: the same probe command runs in the sandbox, so a stale app of the other side can never be photographed as this one. */
-const PROBE_SCRIPT = "const n=require('net');const s=n.connect({host:'127.0.0.1',port:Number(process.argv[1])});s.once('connect',()=>process.exit(1));s.once('error',()=>process.exit(0));setTimeout(()=>process.exit(2),2000)";
+export const PROBE_SCRIPT = "const n=require('net');const s=n.connect({host:'127.0.0.1',port:Number(process.argv[1])});s.once('connect',()=>process.exit(1));s.once('error',()=>process.exit(0));setTimeout(()=>process.exit(2),2000)";
 
 /**
  * Takes the before and after screenshots of the changed pages. Never throws, except for the faults that must stop the task (the agent's files could not be put back, or a stopped command could not be confirmed stopped).
@@ -316,7 +321,7 @@ async function runSideForEvidence(input: SideInput): Promise<Exclude<Awaited<Ret
 }
 
 /** The candidate's side runs on the agent's own files: whatever the app writes there is undone before the next step reads the tree (the base side's swap does this for itself). */
-function keepingCandidateFiles<T>(input: Pick<BrowserEvidenceWorkInput, "keepAgentTree" | "repositories">, work: () => Promise<T>): Promise<T> {
+export function keepingCandidateFiles<T>(input: Pick<BrowserEvidenceWorkInput, "keepAgentTree" | "repositories">, work: () => Promise<T>): Promise<T> {
   return input.keepAgentTree === undefined ? work() : input.keepAgentTree(input.repositories.map((repository) => repository.directory), work);
 }
 
@@ -408,7 +413,10 @@ export async function saveBrowserEvidence(input: BrowserEvidenceWorkInput & {
   try {
     const collected = await (input.collect ?? collectBrowserEvidence)(input);
     // Rung 3: the signed-in checks run after the pictures, each in its own run of the host's runner; their rows ride on the same upload (verdicts only).
-    const signedIn = input.signedIn === undefined ? undefined : await runSignedInUnits({ dispatch: input.signedIn, run: input.signedInRunner, signal: input.signal });
+    let fault: Error | undefined;
+    const runner = input.signedInRunner ?? input.signedInRunnerFor?.(input, (error) => { fault ??= error; });
+    const signedIn = input.signedIn === undefined ? undefined : await runSignedInUnits({ dispatch: input.signedIn, run: runner, signal: input.signal });
+    if (fault !== undefined) throw fault;
     const captured: BrowserEvidenceCaptured = signedIn === undefined ? collected : { ...collected, signedIn };
     if (input.sink === undefined) return false;
     await input.sink(encodeBrowserEvidenceUpload(captured));

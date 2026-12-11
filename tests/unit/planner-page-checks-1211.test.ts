@@ -346,7 +346,7 @@ describe("rung 3: the planner writes signedInChecks when the profile has a sign-
   it("the same naming rule applies: the admin's positive must name the requirement, and the page's own title never does", () => {
     const checks = SignedInChecksSchema.parse(unit());
     const side = (admin: "pass" | "fail") => ({ app: "ready" as const, egressAttempts: 0, roles: { admin: { signIn: "ok" as const, assertions: { "pc1.1": admin, "pc1.2": "pass" as const } }, member: { signIn: "ok" as const, assertions: { "pc2.1": "pass" as const, "pc2.2": "pass" as const } } } });
-    const rows = [{ claimId: "1", status: "ran" as const, sessionPath: "c" as const, sides: { base: side("fail"), candidate: side("pass") } }];
+    const rows = [{ claimId: "1", status: "ran" as const, sessionPath: "c" as const, signIn: { by: "app" as const }, sides: { base: side("fail"), candidate: side("pass") } }];
     const prove = (text: string, as = checks) => signedInRequirementProofOf({ checks: as, claims: [{ claimId: "1", text }], rows })[0]!;
     expect(prove("An admin sees the \"Export CSV\" button on the orders page")).toMatchObject({ result: "proven" });
     expect(prove("An admin sees something on the orders page")).toMatchObject({ result: "checked_not_proven", reason: "test_does_not_name_it" });
