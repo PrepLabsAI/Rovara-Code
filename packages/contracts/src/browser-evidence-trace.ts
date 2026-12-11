@@ -33,7 +33,41 @@ export type BrowserTrace = {
 const CONTROL = /[\p{Cc}\p{Cf}]/gu;
 const QUERY_IN_URL = /(https?:\/\/[^\s?#"'`)<>]+)[?#][^\s"'`)<>]*/gu;
 const ID_SEGMENT = /^(?:\d{3,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|[A-Za-z0-9_-]{24,})$/u;
+/** The path of an address in a console line, after its origin (the query is already gone). */
+const URL_PATH = /(https?:\/\/[^\s/?#"'`)<>]+)(\/[^\s"'`)<>]*)/gu;
 const PATH_PARAMETERS = /;.*$/u;
+/** A path piece that names a one-time link (`/reset/<tok>`, `/verify-email/<tok>`, `/invitations/<tok>`, `/magic-link/<tok>`, `/confirm/<tok>`, `/token/<tok>`): the piece after it is a secret, however short. */
+const SENSITIVE_PREFIX = /^(?:reset|verif|invit|magic|token|confirm)/iu;
+/** What may follow a sensitive piece as a plain page or action name; anything else after one is taken as the token. */
+const PLAIN_AFTER_SENSITIVE = new Set(["password", "email", "phone", "account", "accept", "decline", "resend", "request", "refresh", "sms", "link", "success", "done", "complete", "completed", "sent", "new", "expired", "invalid", "login", "signup", "code"]);
+const TOKEN_CHARS = /^[A-Za-z0-9_-]{16,}$/u;
+const HIGH_ENTROPY_BITS = 3;
+
+/** Bits per character of the piece (Shannon). */
+function entropyOf(piece: string): number {
+  const counts = new Map<string, number>();
+  for (const char of piece) counts.set(char, (counts.get(char) ?? 0) + 1);
+  let bits = 0;
+  for (const count of counts.values()) bits -= (count / piece.length) * Math.log2(count / piece.length);
+  return bits;
+}
+
+/** A piece of 16 characters or more that reads as random, not as a name: it holds a digit or both cases, and its characters are spread. (Pieces of 24 or more, and long digits, hex and uuids, are caught by `ID_SEGMENT` already.) */
+const looksHighEntropy = (piece: string): boolean => TOKEN_CHARS.test(piece) && (/\d/u.test(piece) || (/[a-z]/u.test(piece) && /[A-Z]/u.test(piece))) && entropyOf(piece) >= HIGH_ENTROPY_BITS;
+
+/** The pieces of a path with every secret-looking one replaced by `:id`: an id-like piece, a long high-entropy piece, and the piece after a one-time-link word (reset, verify, invite, magic, token, confirm). */
+function maskedPieces(pieces: readonly string[]): string[] {
+  return pieces.map((piece, index) => {
+    if (piece === "") return piece;
+    if (ID_SEGMENT.test(piece) || looksHighEntropy(piece)) return ":id";
+    if (PLAIN_AFTER_SENSITIVE.has(piece.toLowerCase())) return piece;
+    // The piece before it, skipping plain words (`/verify/email/<tok>`), names a one-time link.
+    let back = index - 1;
+    while (back > 0 && PLAIN_AFTER_SENSITIVE.has((pieces[back] ?? "").toLowerCase())) back -= 1;
+    const before = pieces[back];
+    return back >= 0 && before !== undefined && SENSITIVE_PREFIX.test(before) ? ":id" : piece;
+  });
+}
 /** An email address: the redactor does not know addresses of people, and a path or a message of the app can carry one. */
 const EMAIL = /[^\s/@"'`<>()]+@[^\s/@"'`<>()]+\.[^\s/@"'`<>()]+/gu;
 const METHOD = /^[A-Z]{3,10}$/u;
@@ -41,7 +75,7 @@ const METHOD = /^[A-Z]{3,10}$/u;
 /** Console text made fit to keep: one line, no control or format character, no query string or fragment in an address, redacted, cut. Never throws. */
 export function safeTraceText(text: unknown, max: number = BROWSER_TRACE_LIMITS.text): string {
   if (typeof text !== "string") return "";
-  const flat = text.replace(CONTROL, " ").replace(/\s+/gu, " ").trim().replace(QUERY_IN_URL, "$1");
+  const flat = text.replace(CONTROL, " ").replace(/\s+/gu, " ").trim().replace(QUERY_IN_URL, "$1").replace(URL_PATH, (_match, origin: string, path: string) => `${origin}${maskedPieces(path.split("/")).join("/")}`);
   const redacted = redactText(flat).replace(EMAIL, "[email]");
   const chars = [...redacted];
   return chars.length <= max ? redacted : `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
@@ -53,10 +87,11 @@ export function safeTracePath(address: unknown): string {
   if (typeof address === "string") {
     try { pathname = new URL(address, "http://app.invalid").pathname; } catch { pathname = "/"; }
   }
-  // A path parameter (`;jsessionid=...`) is a session or a tracker, never a page: dropped from every piece. Id-like pieces become `:id` first; then the whole path goes through the redactor, so a token the id rule does not match
-  // (a JWT: its dots stop the id match; a short token) is redacted too, and an email address is replaced.
+  // A path parameter (`;jsessionid=...`) is a session or a tracker, never a page: dropped from every piece. Then a piece becomes `:id` when it is id-like, when it is 16 characters or more and looks random, or when it follows a
+  // one-time-link word (`/reset/<tok>`, however short the token). The whole path then goes through the redactor, which catches a token of a known vendor shape (a JWT: its dots stop the piece rules; a key with a prefix), and an
+  // email address is replaced. A short token that follows no such word and has no known shape is NOT recognised: the path keeps it.
   const pieces = pathname.split("/").map((piece) => piece.replace(CONTROL, "").replace(PATH_PARAMETERS, ""));
-  const cleaned = redactText(pieces.map((piece) => (ID_SEGMENT.test(piece) ? ":id" : piece)).join("/")).replace(EMAIL, ":email");
+  const cleaned = redactText(maskedPieces(pieces).join("/")).replace(EMAIL, ":email");
   const chars = [...(cleaned === "" ? "/" : cleaned)];
   return chars.length <= BROWSER_TRACE_LIMITS.path ? chars.join("") : `${chars.slice(0, BROWSER_TRACE_LIMITS.path - 1).join("")}…`;
 }

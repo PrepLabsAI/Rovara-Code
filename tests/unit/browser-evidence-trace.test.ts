@@ -75,6 +75,38 @@ describe("the trace recorder", () => {
     });
   });
 
+  describe("a short token after a one-time-link word, and a long random piece, are redacted", () => {
+    it.each([
+      ["/reset/k3j9x", "k3j9x"], ["/reset/abcdefgh", "abcdefgh"], ["/auth/verify/Zx81Qp", "Zx81Qp"], ["/verify-email/tok55a", "tok55a"], ["/invitations/winter", "winter"], ["/invite/a1b2c3", "a1b2c3"],
+      ["/magic-link/qwerty12", "qwerty12"], ["/magic/xyzzy", "xyzzy"], ["/api/token/abc12", "abc12"], ["/confirm/mellow", "mellow"], ["/Reset/AbC9", "AbC9"], ["/verify/email/k3j9x", "k3j9x"],
+      ["/files/Xk29fLq8Zr4Tn7Wp/download", "Xk29fLq8Zr4Tn7Wp"], ["/s/9fK2mQx7Lp3VbN1c", "9fK2mQx7Lp3VbN1c"],
+    ])("%s", (address, secret) => {
+      expect(safeTracePath(address)).not.toContain(secret);
+      expect(safeTracePath(`http://127.0.0.1:3000${address}?x=1`)).toContain(":id");
+      expect(safeTraceText(`Failed to load https://app.test${address}?x=1 (404)`)).not.toContain(secret);
+    });
+
+    it("keeps the words around the token and the plain pages", () => {
+      expect(safeTracePath("/reset/k3j9x/confirm")).toBe("/reset/:id/confirm");
+      expect(safeTracePath("/reset/password")).toBe("/reset/password");
+      expect(safeTracePath("/verify/email")).toBe("/verify/email");
+      expect(safeTracePath("/invitations")).toBe("/invitations");
+      expect(safeTracePath("/api/orders/pending")).toBe("/api/orders/pending");
+      expect(safeTracePath("/settings/notification")).toBe("/settings/notification");
+      expect(safeTracePath("/settings/notification-preferences")).toBe("/settings/notification-preferences");
+      expect(safeTracePath("/assets/index-4f8a9c2b.js")).toBe("/assets/index-4f8a9c2b.js");
+      expect(safeTraceText("failed https://app.test/api/orders/pending now")).toBe("failed https://app.test/api/orders/pending now");
+    });
+
+    it("the schema and the recorder apply the same rule", () => {
+      const parsed = BrowserTraceSchema.parse({ consoleLines: [], requests: [{ method: "GET", path: "/reset/k3j9x", status: 404, count: 1 }], consoleErrors: 0, consoleWarnings: 0, failedRequests: 1, truncated: false });
+      expect(parsed.requests[0]!.path).toBe("/reset/:id");
+      const recorder = createBrowserTraceRecorder();
+      recorder.request("GET", "http://127.0.0.1:3000/reset/k3j9x", 404);
+      expect(recorder.trace().requests[0]!.path).toBe("/reset/:id");
+    });
+  });
+
   it("makes console text safe: one line, no control characters, no query string in an address, redacted, cut", () => {
     expect(safeTraceText("boom\n\tat x‮")).toBe("boom at x");
     expect(safeTraceText("failed https://app.test/api/orders/1?token=abcd1234&x=1 now")).toBe("failed https://app.test/api/orders/1 now");
