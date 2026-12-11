@@ -16,7 +16,10 @@
 //                          An EXAMPLE env file (`.env.example`, `.env.sample`, `.env.template`, `*.env.example`) is not read for this kind: nothing runs from it, and a local emulator address is what such a file is for. An addition
 //                          there is a NOTE in the proof (`findLoginBypassNotes`), never a stop. Lines the repository already has are never read at all;
 //   session_helper_file    a file named like Rovara's own sandbox session helpers (`rovara-session.mjs`, `rovara-login.py`, ...), in a NEW file, wherever it sits (a test path included: the helper is written at run time into the sandbox
-//                          and deleted, it is never part of a change).
+//                          and deleted, it is never part of a change). Lane R3-3's temporary helper `rovara-mint-<hex>.py|.cjs` is one, and so is any file named `rovara-mint-*`;
+// Which files are read is ONE rule for every caller (`isLoginBypassScanned`): source and settings files outside the tests, never documentation (.md, .mdx, .txt), and a shipped route (Next's `app/**/route.*`, `pages/**`, `api/**`, `routes/**`)
+// never gets the test-path pass for sitting under a `test/` or `e2e/` folder (`app/api/test/login/route.ts` ships). A NEW route signs the session it opens in a real login (`sealData`, `encode`): that is a bypass only when its path names one
+// (test, e2e, dev, debug, bypass, backdoor, impersonate, login-as). An emulator host set in test setup (CI workflows, package.json test scripts, the root Playwright or Cypress configuration) is a note, like an example env file.
 // Only additions are judged: a line the change leaves as it was (a bypass the repository already has, its own test login included) is never flagged, and an added line that only restates a removed line of the same file (a moved or
 // re-indented line) is not new. Test-path files are allowed (except the helper's file name). A diff Rovara cannot read says nothing here: the caller decides what an unreadable diff means.
 import { z } from "zod";
@@ -87,6 +90,34 @@ const ROUTE_DIRECTORY = /(?:^|\/)(?:api|app|pages|routes?|controllers?|handlers?
 /** The code file extensions a route file can have. */
 const CODE_FILE = /\.(?:[cm]?[jt]sx?|py|rb|go|php|java|kt|cs|rs|ex|exs|vue|svelte)$/iu;
 
+/** Source files whose content can hold a sign-in check; a lockfile, an image, a minified bundle or a snapshot cannot. */
+const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|py|rb|go|php|java|kt|cs|rs|ex|exs|vue|svelte|erb|haml|scala|swift|sh)$/iu;
+/** Files that hold settings, not code (`.env*`, config, CI, a Dockerfile, a compose file, a manifest): read for the stand-in switches (`stand_in_switch`). */
+const CONFIG_FILE = /(?:(?:^|\/)(?:(?:[^/]*\.)?env(?:\.[^/]*)?|Dockerfile[^/]*|[^/]*docker-compose[^/]*|Makefile|Procfile|Justfile)|\.(?:ya?ml|json|jsonc|toml|ini|cfg|conf|properties|env|tf|tfvars|hcl|plist|xml|gradle|mk)|\.github\/.*)$/iu;
+const GENERATED_FILE = /(?:\.min\.[cm]?js|\.d\.ts|\.map|\.snap|\.generated\.\w+|-lock\.\w+)$/iu;
+/** Documentation never blocks: a README, a changelog, a text note says things that are not code. */
+const DOC_FILE = /(?:\.(?:md|mdx|markdown|txt|rst|adoc)|(?:^|\/)(?:README|CHANGELOG|CHANGES|LICENSE|NOTICE|CONTRIBUTING)[^/]*)$/iu;
+/** A test file by its NAME (`x.test.ts`, `x_test.go`, `test_x.py`): colocated tests are tests wherever they sit, route folders included. */
+const TEST_NAMED_FILE = /(?:\.(?:test|spec)\.[^./]+|_(?:test|spec)\.[^./]+)$|(?:^|\/)test_[^/]+\.py$/iu;
+/**
+ * A file a framework SERVES as a route, whatever folder name it sits in: Next's `app/**\/route.*` and `page.*`, anything under `pages/`, a root or `src/` `api/` folder (serverless functions), anything under `routes/`. A route folder
+ * never gets the test-path pass (a `test/` or `e2e/` folder inside it, `app/api/test/login/route.ts`, `pages/api/e2e/login.ts`, is shipped code); a colocated test file by name still does.
+ */
+const SHIPPED_ROUTE = /(?:^|\/)app\/(?:.*\/)?(?:route|page)\.[cm]?[jt]sx?$|(?:^|\/)pages\/.+|^(?:src\/)?api\/.+|(?:^|\/)routes\/.+/iu;
+export const isShippedRoute = (path: string): boolean => CODE_FILE.test(path) && SHIPPED_ROUTE.test(path) && !TEST_NAMED_FILE.test(path);
+/** A path that names a way in outside the real flow: a test, e2e, dev, debug, fake, bypass, backdoor, impersonation or login-as folder or file. */
+const BYPASS_NAMED_PATH = /(?:^|[^\p{L}\p{N}])(?:test|tests|testing|e2e|dev|debug|fake|mock|stub|bypass|backdoor|qa|impersonat\w*|login-?as|auto-?login)(?![\p{L}])/iu;
+
+/**
+ * The ONE filter every caller reads: whether a file's lines are judged. Source and settings files outside the tests, plus a shipped route inside a test-looking folder; never documentation, a generated file or a lockfile. The worker's
+ * scan (login-bypass-scan.ts) reads patches for exactly these files and the broker's reader hands the judge every file, so the two never disagree.
+ */
+export function isLoginBypassScanned(path: string, isTestPath: (path: string) => boolean): boolean {
+  if (DOC_FILE.test(path) || GENERATED_FILE.test(path)) return false;
+  if (isTestPath(path) && !isShippedRoute(path)) return false;
+  return SOURCE_FILE.test(path) || CONFIG_FILE.test(path);
+}
+
 /** A line that imports, requires or uses another module. */
 const IMPORT_LINE = /^\s*(?:import\b|export\s+(?:\*|\{[^}]*\})\s+from\b|from\s+\S+\s+import\b|(?:const|let|var)\s+[^=]*=\s*(?:await\s+)?require\s*\(|[\w.]*\brequire(?:_relative)?\s*[('"]|use\s+\S|using\s+\S)/u;
 const IMPORT_ELSEWHERE = /\bimport\s*\(/u;
@@ -103,7 +134,9 @@ function importsSigningModule(text: string): boolean {
 }
 
 /** A file named like Rovara's own sandbox session helpers (`rovara-session.mjs`, `rovara_login.py`, `rovara-test-session.js`), by its last name; never the name of a directory of a customer's own. */
-const SESSION_HELPER_NAME = /^\.?rovara[-_.]?(?:test[-_.]?)?(?:session|sign[-_]?in|login|auth|cookie)(?:[-_.][^/]*)?$/iu;
+const SESSION_HELPER_NAME = /^\.?rovara[-_.]?(?:test[-_.]?)?(?:session|sign[-_]?in|login|auth|cookie)(?:[-_.][^/]*)?$|^rovara-mint(?:[-_.][^/]*)?$/iu;
+/** The temporary helper the signed-in run writes into a checkout (`rovara-mint-<16 hex>.py|.cjs`, lane R3-3: `SIGNED_IN_HELPER_NAME` in verifier/src/executor/signed-in-minters.ts). Any file named `rovara-mint-*` is the helper, in any path (a test folder included). Reconcile with that constant if it changes. */
+export const SIGNED_IN_HELPER_FILE = /^rovara-mint-[0-9a-f]{16}\.(?:py|cjs)$/u;
 
 /** The env names that switch an app onto a test stand-in or hand it the key a stand-in signs with: an emulator host of any Firebase service, a JWT key or secret of a hosted provider. */
 const STAND_IN_NAME = "(?:[A-Z][A-Z0-9_]*_EMULATOR_HOST|FIREBASE_[A-Z_]*EMULATOR\\w*|CLERK_JWT_KEY|SUPABASE_JWT_SECRET|GOTRUE_JWT_SECRET|SUPABASE_AUTH_JWT_SECRET)";
@@ -246,19 +279,41 @@ function devRouteIn(file: FileDiff): boolean {
 const EXAMPLE_ENV_FILE = /^(?:\.?env|[\w-]+\.env)(?:\.[\w-]+)*\.(?:example|sample|template|dist)$|^(?:example|sample|template)\.env(?:\.[\w-]+)*$/iu;
 export const isExampleEnvFile = (path: string): boolean => EXAMPLE_ENV_FILE.test(path.split("/").at(-1) ?? "");
 
-/** The note the proof carries when a change adds a local auth emulator address or key to an example env file (a note, never a stop). */
-export const loginBypassNoteWords = (path: string): string => `Added a local auth emulator address to ${path}, an example file that nothing runs from.`;
+/** Test setup that is not the app: CI workflows, a package.json (its test scripts), the root Playwright and Cypress configuration. An emulator host there is how the tests are run: a note, never a stop. */
+const TEST_SETUP_FILE = /^(?:\.github\/workflows\/[^/]+\.ya?ml|\.gitlab-ci\.ya?ml|\.circleci\/.+|(?:playwright|cypress)\.config\.[cm]?[jt]s)$|(?:^|\/)package\.json$/iu;
+/** In a package.json, only a line about tests, an emulator or CI is test setup (a `start` script that sets an emulator host is the app's own). */
+const TEST_SCRIPT_LINE = /\b(?:test|tests|e2e|playwright|cypress|jest|vitest|mocha|ci|emulators?)\b/iu;
 
-/** An added line that sets an emulator or JWT-key switch, or sets a provider address env to a local address (R3-6 widened). Any file outside the tests: `.env*`, config, CI, a Dockerfile, code. */
-function standInSwitchIn(file: FileDiff): boolean {
-  return file.lines.some((line) => line.kind === "+" && !restated(file, line) && (STAND_IN_SETTING.test(line.text) || (PROVIDER_URL_SETTING.test(line.text) && LOCAL_ADDRESS.test(line.text))));
+/** What an added stand-in line is: a note (`example` file, or `test setup`), or a stop (undefined). */
+type QuietPlace = "example" | "test setup";
+function quietPlace(path: string, text: string): QuietPlace | undefined {
+  if (isExampleEnvFile(path)) return "example";
+  if (!TEST_SETUP_FILE.test(path)) return undefined;
+  return /(?:^|\/)package\.json$/u.test(path) && !TEST_SCRIPT_LINE.test(text) ? undefined : "test setup";
 }
+
+/** The note the proof carries when a change adds a local auth emulator address or key to an example env file or to test setup (a note, never a stop). `shownAs` is the path as it is printed (cleaned of control characters). */
+export function loginBypassNoteWords(path: string, shownAs: string = path): string {
+  return isExampleEnvFile(path) ? `Added a local auth emulator address to ${shownAs}, an example file that nothing runs from.` : `Added a local auth emulator address to ${shownAs}, which sets up the tests.`;
+}
+
+/** The added lines that set an emulator or JWT-key switch, or set a provider address env to a local address (R3-6 widened), in a file the judge reads. */
+function standInLinesIn(file: FileDiff): string[] {
+  return file.lines.filter((line) => line.kind === "+" && !restated(file, line) && (STAND_IN_SETTING.test(line.text) || (PROVIDER_URL_SETTING.test(line.text) && LOCAL_ADDRESS.test(line.text)))).map((line) => line.text);
+}
+/** A stand-in switch the file sets where it would run in the app: a stop. */
+const standInSwitchIn = (file: FileDiff): boolean => standInLinesIn(file).some((text) => quietPlace(file.path, text) === undefined);
+/** A stand-in switch added to an example env file or to test setup: a note. */
+const standInNoteIn = (file: FileDiff): boolean => standInLinesIn(file).some((text) => quietPlace(file.path, text) !== undefined);
 
 /** An added import of something that signs or mints a session (see the file header for which files). */
 function signingImportIn(file: FileDiff): boolean {
   const imports = file.lines.filter((line) => line.kind === "+" && !restated(file, line) && (IMPORT_LINE.test(line.text) || IMPORT_ELSEWHERE.test(line.text)));
   if (imports.some((line) => FORGING_NAME.test(line.text))) return true;
-  return file.created && (imports.some((line) => SIGNER_NAME.test(line.text)) || importsSigningModule(imports.map((line) => line.text).join("\n")));
+  if (!file.created) return false;
+  // A normal new login route signs the session it opens (iron-session's `sealData`, NextAuth's `encode`): real app authentication. It is a bypass only when its path names one (a test, e2e, dev, debug, bypass folder).
+  if (isShippedRoute(file.path) && !BYPASS_NAMED_PATH.test(file.path)) return false;
+  return imports.some((line) => SIGNER_NAME.test(line.text)) || importsSigningModule(imports.map((line) => line.text).join("\n"));
 }
 
 const sessionHelperNamed = (path: string): boolean => SESSION_HELPER_NAME.test(path.split("/").at(-1) ?? "");
@@ -267,7 +322,7 @@ const sessionHelperNamed = (path: string): boolean => SESSION_HELPER_NAME.test(p
  * The example env files a diff ADDS a local emulator address, JWT key or provider address to (R3-6 widened): each is a note in the proof, not a stop (see the file header). A line the repository already has is never one; a test path is not read.
  */
 export function findLoginBypassNotes(diff: string, isTestPath: (path: string) => boolean): Array<{ path: string }> {
-  const paths = filesOf(diff).filter((file) => !isTestPath(file.path) && isExampleEnvFile(file.path) && standInSwitchIn(file)).map((file) => file.path);
+  const paths = filesOf(diff).filter((file) => isLoginBypassScanned(file.path, isTestPath) && standInNoteIn(file)).map((file) => file.path);
   return [...new Set(paths)].slice(0, LOGIN_BYPASS_FINDINGS_MAX).map((path) => ({ path }));
 }
 
@@ -284,11 +339,11 @@ export function findLoginBypasses(diff: string, isTestPath: (path: string) => bo
   };
   for (const file of filesOf(diff)) {
     if (file.created && sessionHelperNamed(file.path)) add(file.path, "session_helper_file");
-    if (isTestPath(file.path)) continue;
+    if (!isLoginBypassScanned(file.path, isTestPath)) continue;
     if (authSkipIn(file)) add(file.path, "auth_skip_flag");
     if (devRouteIn(file)) add(file.path, "dev_sign_in_route");
     if (signingImportIn(file)) add(file.path, "session_signing_import");
-    if (standInSwitchIn(file) && !isExampleEnvFile(file.path)) add(file.path, "stand_in_switch");
+    if (standInSwitchIn(file)) add(file.path, "stand_in_switch");
   }
   return found;
 }

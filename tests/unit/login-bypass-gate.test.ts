@@ -49,6 +49,18 @@ describe("the diff reader marks the files that add a way past sign-in", () => {
     expect(reasons).toContain("Added a local auth emulator address to .env.example, an example file that nothing runs from.");
   });
 
+  it("a README line passes on the broker's reader as it does on the worker's; a shipped test route and a CI note are read the same", () => {
+    const read = parseChangedFiles(workspaceDiff(
+      patch("README.md", "+Set FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 or if (process.env.SKIP_AUTH) return adminUser;"),
+      patch(".github/workflows/ci.yml", "+        run: export FIREBASE_AUTH_EMULATOR_HOST=localhost:9099"),
+      ["diff --git a/app/api/test/login/route.ts b/app/api/test/login/route.ts", "new file mode 100644", "--- /dev/null", "+++ b/app/api/test/login/route.ts", "@@ -0,0 +1 @@", "+import { signSession } from '@/lib/session';"].join("\n"),
+    ));
+    expect(loginBypassFindingsOf(read.files).map((finding) => finding.path)).toEqual(["app/api/test/login/route.ts", "app/api/test/login/route.ts"]);
+    expect(Object.fromEntries(read.files.map((file) => [file.path, file.localAuthExample]))).toEqual({ "README.md": undefined, ".github/workflows/ci.yml": true, "app/api/test/login/route.ts": undefined });
+    const reasons = assessRisk({ changedFiles: read.files.filter((file) => file.localAuthExample === true), changedFilesComplete: true, report: { reviewOnly: false, passed: [{ label: "Unit tests" }], failed: [], notChecked: [], testsAdded: [] }, acceptedFindings: [], securityFindings: 0, candidateDigest: FIRST }).reasons;
+    expect(reasons).toContain("Added a local auth emulator address to .github/workflows/ci.yml, which sets up the tests.");
+  });
+
   it("marks a new untracked file named like Rovara's sandbox helper", () => {
     const text = ["## app", "### status", "?? test/rovara-session.mjs", "### diff", ""].join("\n");
     expect(loginBypassFindingsOf(parseChangedFiles(text).files)).toEqual([{ path: "test/rovara-session.mjs", kind: "session_helper_file" }]);

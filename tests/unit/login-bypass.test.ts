@@ -1,6 +1,6 @@
 // N4 / R3-6: the deterministic judge of "this change adds a way past sign-in outside the tests" (contracts/src/login-bypass.ts). Every pattern is caught, a test-path file is allowed, a bypass the repository already
 // has is never flagged (only additions are judged), and ordinary authentication work is not flagged.
-import { LOGIN_BYPASS_FINDINGS_MAX, findLoginBypassNotes, isExampleEnvFile, loginBypassNoteWords, LOGIN_BYPASS_WORDS, findLoginBypasses, isTestPath, loginBypassProblems, type LoginBypassFinding } from "@agentx/contracts";
+import { SIGNED_IN_HELPER_FILE, LOGIN_BYPASS_FINDINGS_MAX, findLoginBypassNotes, isExampleEnvFile, loginBypassNoteWords, LOGIN_BYPASS_WORDS, findLoginBypasses, isTestPath, loginBypassProblems, type LoginBypassFinding } from "@agentx/contracts";
 import { describe, expect, it } from "vitest";
 
 interface FileChange { path: string; created?: boolean; renamedFrom?: string; hunk: string[] }
@@ -26,7 +26,6 @@ describe("stand_in_switch (R3-6 widened): emulator, JWT-key and local provider a
   it.each([
     ["an emulator host in .env", ".env", "FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099"],
     ["a Firestore emulator host in a compose file", "docker-compose.yml", "      FIRESTORE_EMULATOR_HOST: firebase:8080"],
-    ["an emulator host exported in a CI step", ".github/workflows/ci.yml", "        run: export FIREBASE_AUTH_EMULATOR_HOST=localhost:9099"],
     ["an emulator host in a Dockerfile", "Dockerfile", "ENV FIREBASE_AUTH_EMULATOR_HOST host.docker.internal:9099"],
     ["a Clerk JWT key", ".env.production", "CLERK_JWT_KEY=-----BEGIN-PUBLIC-KEY-----"],
     ["a Supabase JWT secret in a JSON config", "config/app.json", '  "SUPABASE_JWT_SECRET": "abc"'],
@@ -37,6 +36,22 @@ describe("stand_in_switch (R3-6 widened): emulator, JWT-key and local provider a
     ["a Clerk API address on a test name", "wrangler.toml", 'CLERK_API_URL = "https://clerk.sandbox.test"'],
   ])("catches %s", (_name, path, line) => {
     expect(kinds(added(path, line))).toEqual([`stand_in_switch:${path}`]);
+  });
+
+  it.each([
+    ["a CI workflow", ".github/workflows/ci.yml", "        run: export FIREBASE_AUTH_EMULATOR_HOST=localhost:9099"],
+    ["a package.json test script", "package.json", '    "test:e2e": "FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 playwright test",'],
+    ["the root Playwright config", "playwright.config.ts", "  env: { SUPABASE_URL: 'http://127.0.0.1:54321' },"],
+    ["the root Cypress config", "cypress.config.js", "  FIRESTORE_EMULATOR_HOST: 'localhost:8080',"],
+  ])("test setup (%s) gets a note, not a stop", (_name, path, line) => {
+    const diff = diffOf(added(path, line));
+    expect(findLoginBypasses(diff, isTestPath)).toEqual([]);
+    expect(findLoginBypassNotes(diff, isTestPath)).toEqual([{ path }]);
+    expect(loginBypassNoteWords(path)).toBe(`Added a local auth emulator address to ${path}, which sets up the tests.`);
+  });
+
+  it("a package.json line that is not about tests is still a stop (a start script runs in the app)", () => {
+    expect(kinds(added("package.json", '    "start": "FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 next start",'))).toEqual(["stand_in_switch:package.json"]);
   });
 
   it("is flagged in a new file too, and one finding per file", () => {
@@ -81,7 +96,7 @@ describe("stand_in_switch (R3-6 widened): emulator, JWT-key and local provider a
     expect(loginBypassNoteWords(".env.example")).toBe("Added a local auth emulator address to .env.example, an example file that nothing runs from.");
   });
 
-  it.each([".env", ".env.local", ".env.production", ".environment", "config/env.ts", "docker-compose.yml"])("%s is not an example file: still a stop", (path) => {
+  it.each([".env", ".env.local", ".env.production", "config/env.ts", "docker-compose.yml"])("%s is not an example file: still a stop", (path) => {
     expect(isExampleEnvFile(path)).toBe(false);
     expect(kinds(added(path, "NEXT_PUBLIC_SUPABASE_URL=http://localhost:54321"))).toEqual([`stand_in_switch:${path}`]);
     expect(findLoginBypassNotes(diffOf(added(path, "NEXT_PUBLIC_SUPABASE_URL=http://localhost:54321")), isTestPath)).toEqual([]);
@@ -97,6 +112,57 @@ describe("stand_in_switch (R3-6 widened): emulator, JWT-key and local provider a
     const text = loginBypassProblems({ files: [{ path: ".env", kind: "stand_in_switch" }] })[0]!.text;
     expect(text).toContain(".env sets an emulator, JWT-key or local provider address switch");
     expect(text).toContain("nothing that does is ever opened as a pull request");
+  });
+});
+
+describe("route folders never get the test-path pass; a real login route is not a bypass", () => {
+  it.each([
+    ["a shipped Next route under a test folder that signs a session", "app/api/test/login/route.ts", "import { signSession } from '@/lib/session';"],
+    ["a pages route under an e2e folder that seals a session", "pages/api/e2e/login.ts", "import { sealData } from 'iron-session';"],
+    ["a dev-login route that seals with iron-session", "app/api/dev-login/route.ts", "import { sealData } from 'iron-session';"],
+    ["a debug route that encodes a NextAuth token", "src/routes/debug/session.ts", "import { encode } from 'next-auth/jwt';"],
+  ])("blocks %s", (_name, path, line) => {
+    expect([...new Set(find(created(path, line, "export async function POST() {}")).map((finding) => finding.path))]).toEqual([path]);
+  });
+
+  it("does not block a normal new login route that imports sealData or encode", () => {
+    expect(kinds(created("app/api/login/route.ts", "import { sealData } from 'iron-session';", "export async function POST() {}"))).toEqual([]);
+    expect(kinds(created("pages/api/auth/session.ts", "import { encode } from 'next-auth/jwt';"))).toEqual([]);
+    expect(kinds(created("src/routes/login.ts", "import { sealData } from 'iron-session';"))).toEqual([]);
+  });
+
+  it("still blocks a new script (not a route) that imports a session signer", () => {
+    expect(kinds(created("scripts/seed.mjs", "import { signSession } from '../src/session.js';"))).toEqual(["session_signing_import:scripts/seed.mjs"]);
+  });
+
+  it("colocated test files and tests outside route folders keep the pass", () => {
+    expect(kinds(created("app/api/login/route.test.ts", "import { signSession } from '../session';"))).toEqual([]);
+    expect(kinds(created("tests/api/login.ts", "import { signSession } from '../session';"))).toEqual([]);
+    expect(kinds(created("e2e/app/api/login.ts", "import { signSession } from '../session';"))).toEqual([]);
+  });
+});
+
+describe("Rovara's signed-in helper (R3-3: rovara-mint-<hex>.py|.cjs) is never part of a change", () => {
+  it.each(["rovara-mint-0123456789abcdef.py", "rovara-mint-0123456789abcdef.cjs", "test/rovara-mint-0123456789abcdef.py", "tests/e2e/rovara-mint-fedcba9876543210.cjs", "src/auth/rovara-mint-helper.js", "app/api/rovara-mint-x.ts"])("a new file %s is blocked, test paths included", (path) => {
+    expect(kinds(created(path, "export {};"))).toEqual([`session_helper_file:${path}`]);
+  });
+
+  it("the pattern is the one R3-3 writes, exactly", () => {
+    expect(SIGNED_IN_HELPER_FILE.test("rovara-mint-0123456789abcdef.py")).toBe(true);
+    expect(SIGNED_IN_HELPER_FILE.test("rovara-mint-0123456789abcdef.cjs")).toBe(true);
+    expect(SIGNED_IN_HELPER_FILE.test("rovara-mint-0123.py")).toBe(false);
+  });
+
+  it("a file that only changes, or merely has a similar name, is not the helper", () => {
+    expect(kinds(added("test/rovara-mint-0123456789abcdef.py", "x = 1"))).toEqual([]);
+    expect(kinds(created("src/mint-coins.ts", "export {};"))).toEqual([]);
+    expect(kinds(created("src/rovara-mintage.ts", "export {};"))).toEqual([]);
+  });
+});
+
+describe("documentation never blocks", () => {
+  it.each(["README.md", "docs/auth.md", "docs/guide.mdx", "notes.txt", "CHANGELOG"])("%s", (path) => {
+    expect(kinds(added(path, "if (process.env.SKIP_AUTH) return adminUser;", "FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099", "app.get('/dev-login', handler)"))).toEqual([]);
   });
 });
 

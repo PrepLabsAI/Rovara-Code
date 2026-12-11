@@ -194,7 +194,7 @@ export function assessRisk(input: RiskInput): RiskAssessment {
   const instruction = [...new Set(input.changedFiles.flatMap((file) => named(file).filter((path) => isInstructionFilePath(path) && !isSensitivePath(path))))];
   if (instruction.length > 0) medium.push(`Changes Rovara instruction files (${shown(instruction)}), which tell Rovara how to work in this repository; read the change.`);
   // R3-6: a local auth emulator address added to an example env file is said in the proof, never a stop (the same words as contracts' `loginBypassNoteWords`).
-  for (const path of new Set(input.changedFiles.filter((file) => file.localAuthExample === true).map((file) => file.path))) medium.push(loginBypassNoteWords(shown([path])));
+  for (const path of new Set(input.changedFiles.filter((file) => file.localAuthExample === true).map((file) => file.path))) medium.push(loginBypassNoteWords(path, shown([path])));
   const snapshots = flaggedNamed((file) => file.snapshotChanged === true);
   if (snapshots.length > 0) medium.push(`Changes snapshot files (${shown(snapshots)}), the expected output that tests compare with.`);
   const fixtures = flaggedNamed((file) => file.fixtureChanged === true);

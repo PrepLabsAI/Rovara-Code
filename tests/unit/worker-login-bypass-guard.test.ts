@@ -38,7 +38,8 @@ describe("the worker refuses to push a commit that adds a way to skip sign-in ou
     ["a new file importing a session signer", { "scripts/seed.mjs": "import { signSession } from '../src/session.js';\nconsole.log(signSession({}));\n" }, "scripts/seed.mjs"],
     ["a file named like Rovara's sandbox helper, even under a test folder", { "test/rovara-session.mjs": "export {};\n" }, "test/rovara-session.mjs"],
     ["an emulator host in a .env file (R3-6 widened)", { ".env.production": "FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099\n" }, ".env.production"],
-    ["a JWT key and a local provider address in CI config (R3-6 widened)", { ".github/workflows/e2e.yml": "env:\n  CLERK_JWT_KEY: abc\n  SUPABASE_URL: http://localhost:54321\n" }, ".github/workflows/e2e.yml"],
+    ["a shipped route under a test folder (a route folder has no test-path pass)", { "app/api/test/login/route.ts": "import { signSession } from '@/lib/session';\nexport async function POST() {}\n" }, "app/api/test/login/route.ts"],
+    ["a dev-login route that seals a session", { "app/api/dev-login/route.ts": "import { sealData } from 'iron-session';\nexport async function POST() {}\n" }, "app/api/dev-login/route.ts"],
   ])("%s (against the base)", async (_name, files, path) => {
     const r = await repo();
     const commit = await r.commit(files);
@@ -58,6 +59,16 @@ describe("the worker refuses to push a commit that adds a way to skip sign-in ou
 });
 
 describe("what the check lets through", () => {
+  it("a README line, a CI workflow emulator host (a note) and a normal login route with sealData", async () => {
+    const r = await repo();
+    const commit = await r.commit({
+      "README.md": "Set FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 and `if (process.env.SKIP_AUTH) return adminUser;`\n",
+      ".github/workflows/e2e.yml": "env:\n  CLERK_JWT_KEY: abc\n  SUPABASE_URL: http://localhost:54321\n",
+      "app/api/login/route.ts": "import { sealData } from 'iron-session';\nexport async function POST() {}\n",
+    });
+    await expect(assertNoLoginBypass(r.git, commit, r.base)).resolves.toBeUndefined();
+  });
+
   it("an .env.example the repository already has with a local Supabase URL, and an added example line (a note, never a stop)", async () => {
     const r = await repo({ "README.md": "# p\n", ".env.example": "NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321\n" });
     const unrelated = await r.commit({ "README.md": "# project\n" });

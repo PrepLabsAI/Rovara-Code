@@ -1,7 +1,7 @@
 // N4 / R3-6: the login-bypass judge (login-bypass.ts) run over a range of commits through any Git runner, so the worker's push check (worker/src/login-bypass-guard.ts) and the local loop's (cli/src/loop/publish.ts) read a change the same way.
 // Git does the diffing, with the caller's runner (which isolates Git from the repository's own configuration). The scan reads names first (a file's name is judged without its content), then the patches of the files whose content can
 // hold a sign-in check: source files outside the test paths. A patch too large to read is not skipped: it throws `LoginBypassUnreadableError`, and the caller stops the push with the fixed unreadable words.
-import { findLoginBypasses, type LoginBypassFinding } from "./login-bypass.js";
+import { findLoginBypasses, isLoginBypassScanned, type LoginBypassFinding } from "./login-bypass.js";
 
 /** Runs one Git command in the repository (arguments after `git`) and returns its output. */
 export type LoginBypassGit = (args: string[]) => Promise<string>;
@@ -15,11 +15,6 @@ export class LoginBypassUnreadableError extends Error {
 
 /** The empty tree: what a root commit is compared with. */
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-/** Source files whose content can hold a sign-in check (settings files are read too: CONFIG_FILE); a lockfile, an image, a minified bundle or a snapshot cannot. */
-const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|py|rb|go|php|java|kt|cs|rs|ex|exs|vue|svelte|erb|haml|scala|swift|sh)$/iu;
-/** Files that hold settings, not code (`.env*`, config, CI, a Dockerfile, a compose file, a manifest): read for the stand-in switches (login-bypass.ts `stand_in_switch`). */
-const CONFIG_FILE = /(?:(?:^|\/)(?:\.env[^/]*|Dockerfile[^/]*|[^/]*docker-compose[^/]*|Makefile|Procfile|Justfile)|\.(?:ya?ml|json|jsonc|toml|ini|cfg|conf|properties|env|tf|tfvars|hcl|plist|xml|gradle|mk)|\.github\/.*)$/iu;
-const GENERATED_FILE = /(?:\.min\.[cm]?js|\.d\.ts|\.map|\.snap|\.generated\.\w+|-lock\.\w+)$/iu;
 /** Paths to a `git diff` call, so no command line grows past what an environment allows. */
 const PATCH_CHUNK = 50;
 const literal = (path: string): string => `:(top,literal)${path}`;
@@ -64,7 +59,7 @@ export async function loginBypassesBetween(git: LoginBypassGit, from: string, to
   try { files = await changedFiles(git, from, to); } catch { throw new LoginBypassUnreadableError(); }
   // A name is judged without its content: a new file is announced to the judge by a header alone.
   const names = files.filter((file) => file.added).map((file) => `diff --git a/${file.path} b/${file.path}\nnew file mode 100644`);
-  const readable = files.filter((file) => !isTestPath(file.path) && (SOURCE_FILE.test(file.path) || CONFIG_FILE.test(file.path)) && !GENERATED_FILE.test(file.path)).map((file) => file.path);
+  const readable = files.filter((file) => isLoginBypassScanned(file.path, isTestPath)).map((file) => file.path);
   const content = readable.length === 0 ? "" : await patches(git, from, to, readable);
   return findLoginBypasses(`${names.join("\n")}\n${content}`, isTestPath);
 }
