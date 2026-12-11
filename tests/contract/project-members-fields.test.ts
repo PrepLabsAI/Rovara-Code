@@ -243,3 +243,58 @@ describe("PUT members/{person} with { role }", () => {
     expect(w.storedRole(MAINT, "shop")).toBe("administrator");
   });
 });
+
+describe("the last maintainer is held by the write itself", () => {
+  it("two maintainers lowering each other at the same moment: exactly one change lands, the other is refused as stale, and a maintainer is left", async () => {
+    const w = shop(true);
+    const [a, b] = await Promise.all([w.put(MAINT, "shop", MAINT2, { role: "contributor" }), w.put(MAINT2, "shop", MAINT, { role: "contributor" })]);
+    const left = [MAINT, MAINT2].filter((person) => w.storedRole(person, "shop") === "administrator" && w.sideRole(person, "shop") === "administrator");
+    expect(left).toHaveLength(1);
+    expect([a, b].filter((answer) => answer.status === 200)).toHaveLength(1);
+    // The loser is refused: stale when both read before either wrote, or the last-maintainer words when one had already landed.
+    expect([409, 400]).toContain([a, b].find((answer) => answer.status !== 200)!.status);
+    expect(w.roleAudits()).toHaveLength(1);
+  });
+
+  it("the write itself refuses when the other maintainer is lowered between the read and the write", async () => {
+    const w = shop(true);
+    // The other maintainer's project-side row changes after the route's read: the transaction's condition check cancels it.
+    w.db.injectFault({ command: "TransactWriteCommand", match: () => true, error: { name: "TransactionCanceledException", cancellationReasons: [{ Code: "None" }, { Code: "None" }, { Code: "TransactionConflict" }, { Code: "None" }] } });
+    const refused = await w.put(MAINT, "shop", MAINT2, { role: "contributor" });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ error: { code: "CHANGE_STALE" } });
+    expect(w.storedRole(MAINT2, "shop")).toBe("administrator");
+    expect(w.roleAudits()).toHaveLength(0);
+  });
+
+  it("a maintainer who has left the company is not a maintainer who stays: the last live one cannot be lowered", async () => {
+    const w = shop(true);
+    // Max's company membership is revoked (his project grant is still there); Mia is the only live maintainer.
+    const gone = { entityType: "COMPANY_MEMBERSHIP", personId: MAINT2, companyId: A, role: "member", joinedAt: TIME, revokedAt: TIME, revokedBy: OWNER };
+    w.db.set({ ...membershipKey(MAINT2), ...gone });
+    w.db.set({ ...companyMemberKey(A, MAINT2), ...gone, entityType: "COMPANY_MEMBER_VIEW" });
+    const refused = await w.put(OWNER, "shop", MAINT, { role: "contributor" });
+    expect(refused.status).toBe(400);
+    expect(w.storedRole(MAINT, "shop")).toBe("administrator");
+    expect(w.roleAudits()).toHaveLength(0);
+  });
+
+  it("the transaction holds the kept maintainer's membership: if they leave after the read, the lowering is cancelled", async () => {
+    const w = shop(true);
+    const seen: Array<Record<string, unknown>> = [];
+    const send = w.db.send;
+    w.db.send = (async (command: { constructor: { name: string }; input: { TransactItems: Array<Record<string, unknown>> } }) => {
+      if (command.constructor.name === "TransactWriteCommand") {
+        seen.push(...command.input.TransactItems);
+        // Max leaves the company right after the route read him as a live maintainer.
+        const gone = { entityType: "COMPANY_MEMBERSHIP", personId: MAINT2, companyId: A, role: "member", joinedAt: TIME, revokedAt: TIME, revokedBy: OWNER };
+        w.db.set({ ...membershipKey(MAINT2), ...gone });
+      }
+      return send(command);
+    });
+    const refused = await w.put(OWNER, "shop", MAINT, { role: "contributor" });
+    expect(seen.some((item) => "ConditionCheck" in item)).toBe(true);
+    expect(refused.status).toBe(409);
+    expect(w.storedRole(MAINT, "shop")).toBe("administrator");
+  });
+});
