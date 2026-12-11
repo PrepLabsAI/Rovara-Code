@@ -196,7 +196,7 @@ describe("the full view: the core plus the record's own facts, with a stable ETa
       { repo: "api", url: "https://example.com/pull/4", number: 4, state: "open", checks: "pass" },
       { repo: "web", url: "https://example.com/pull/9", number: 9, state: "merged", checks: "none" },
     ]);
-    expect(view.proof.checks.map((check) => [check.name, check.result])).toEqual([["unit", "pass"], ["lint", "failing_before"], ["e2e", "could_not_run"]]);
+    expect(view.proof.checks.map((check) => [check.name, check.result])).toEqual([["Check 1", "pass"], ["Check 2", "failing_before"], ["Check 3", "could_not_run"]]);
     // nothing is tied to a requirement here, so nothing is "proven" however many checks pass (never a false proven), and it says so
     expect(view.proof.level).toBe("not_proven");
     expect(view.proof.notChecked.length).toBeGreaterThan(0);

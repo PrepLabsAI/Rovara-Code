@@ -91,6 +91,8 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.43": "64256b8a52b4cb19888892fa50238d32c7ea022bcbc0bfcf63a7d15faee30f26",
   // 1.44 (ONE-PLAN 1210 M3): the row `tasks.view` (GET /v1/dev/tasks/{taskId}/view), and `view` on the task read and on every task list row; `href` on an action, `questions` on a wait, `canMessage` and `firstStepStarted` on the view.
   "1.44": "44c1eb7e72dcb9bb6e70d451b1804ef10282d054fcb112e5768b70776ad639d4",
+  // 1.45 (ONE-PLAN 1210 release blockers): the row `projects.profile` (GET /v1/dev/projects/{project}/profile: the project's profile for the setup page, per unit the five capabilities Rovara can check, tasks:read, 404 NOT_FOUND for a project not checked yet or one the reader may not read). `read.value.canPush` is present only when a check said so (absent: not checked), and a Test ran with no stored baseline is `missing`, never `verified`. Code first: an older client never calls the row.
+  "1.45": "5a0c1bd47f92be798c660ab9ec1f13dcbb53278a71bbac185764f7f1e3eba0d1",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));

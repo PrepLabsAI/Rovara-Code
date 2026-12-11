@@ -3,7 +3,7 @@
 // a worker's or a person's.
 import {
   CI_FIX_ROUNDS_MAX, CI_STATE_WORDS, blockReasonSentence, rovaraWords, WORKFLOW_BLOCK_REASONS, redactText, workflowFixRounds,
-  type MergeTrackingItem, type TaskStatus, type WorkflowSnapshot,
+  mergeBoxProofWords, proofChecksSentence, type MergeTrackingItem, type ProofSummary, type TaskStatus, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import type { AttentionView } from "../../core/page-views.js";
 import { readyToMerge, type ProjectCiMode } from "../../core/merge/merge-tracking.js";
@@ -77,13 +77,23 @@ function blockedDisplay(task: TaskRecord, workflow: WorkflowSnapshot, current: N
   if (why !== undefined) return { state: "needs_you", reason: cut(why.reason, TASK_STATUS_REASON_MAX), next: cut(why.next, TASK_STATUS_NEXT_MAX) };
   return {
     state: "needs_you",
-    reason: current === undefined ? "the task is blocked" : autoFixAskReasonSentence(current.reason, current.capUsd),
+    reason: current === undefined ? "the task is blocked" : autoFixAskReasonSentence(current.reason, current.capUsd, true, current.codes),
     next: retryableBlock(workflow) ? "Retry the step from the task page, or ask for changes." : "Look at the task page.",
   };
 }
 
+/**
+ * ONE-PLAN 1210 (PLAN.md 5.5, C.8 moment 2): the merge box's proof line, from the task's proof record (`mergeBoxProofWords`, the same words the task page, the description and Slack say), so "Ready to merge" never stands alone beside a
+ * proof that is not complete: "Proof: Proven 2 of 2." or "Proof: Not proven: no check covers 2 requirements. Ask for more checks, or mark it ready anyway." The record's checks sentence follows.
+ */
+export function mergeBoxProofLine(summary: ProofSummary): string {
+  const words = mergeBoxProofWords(summary);
+  const checks = proofChecksSentence(summary) ?? "";
+  return [`Proof: ${words.sentence.replace(/\.$/u, "")}.`, ...(words.canAskForChecks ? ["Ask for more checks, or mark it ready anyway."] : []), ...(checks === "" ? [] : [checks])].join(" ");
+}
+
 /** What the owner sees and answers, and the words the sessions use, for one task. */
-export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId" | "mergeOrderLines" | "ciWaitLines"> & Partial<Pick<TaskFlowDeps, "taskMaximumUsd" | "taskCapUsd" | "taskSpendUsd">>, task: TaskRecord, options: { ciMode?: ProjectCiMode } = {}): Promise<TaskAttention> {
+export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId" | "mergeOrderLines" | "ciWaitLines"> & Partial<Pick<TaskFlowDeps, "taskMaximumUsd" | "taskCapUsd" | "taskSpendUsd">> & { proofSummary?: ((task: TaskRecord) => Promise<ProofSummary | undefined>) | undefined }, task: TaskRecord, options: { ciMode?: ProjectCiMode } = {}): Promise<TaskAttention> {
   const workflow = task.workflow;
   if (workflow === undefined) return { view: {} };
   const view: AttentionView = {};
@@ -96,7 +106,7 @@ export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId"
     const current = ask.success && ask.data.workflowRevision === workflow.revision ? ask.data : undefined;
     const lines = [
       ...(workflow.blockReason === undefined ? [] : [blockReasonSentence(line(rovaraWords(workflow.blockReason), 400))]),
-      ...(current === undefined ? [] : [`Why I'm asking you: ${autoFixAskReasonSentence(current.reason, current.capUsd)}`, ...disputedCheckLines(workflow, current.reason), ...current.codes.slice(0, 5).map((code) => autoFixCodeSentence(code))]),
+      ...(current === undefined ? [] : [`Why I'm asking you: ${autoFixAskReasonSentence(current.reason, current.capUsd, true, current.codes)}`, ...disputedCheckLines(workflow, current.reason), ...current.codes.slice(0, 5).map((code) => autoFixCodeSentence(code))]),
     ];
     if (lines.length > 0) view.ask = { lines, retry: retryableBlock(workflow) };
     display = blockedDisplay(task, workflow, current, await keepGoingFactsOf(deps, task));
@@ -143,6 +153,8 @@ export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId"
     const ready = growth === undefined && items.length > 0 && items.length === (workflow.pullRequests ?? []).length && items.every((entry) => readyToMerge(entry, options.ciMode)) && workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING";
     if (workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING") {
       lines.push(growth !== undefined ? growth.words : ready ? "Ready to merge. Rovara never merges by itself: a person merges it on the code host." : "Rovara is watching it. It is not ready to merge yet.");
+      const recorded = await deps.proofSummary?.(task).catch(() => undefined);
+      if (recorded !== undefined) lines.push(mergeBoxProofLine(recorded));
       if (growth !== undefined) {
         step = growthStepOf(growth);
         display = { state: growth.state === "reviewing" ? "checking" : "needs_you", reason: growth.reason, next: growth.next };

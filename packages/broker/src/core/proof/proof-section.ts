@@ -5,6 +5,8 @@
 // count line; 4 shorter requirement text and bullets without text. A failed row, a partly tested row and a not-tested item are listed at every level: they are what a reader must not miss.
 import { ALREADY_FAILING_WORDS, checkedNotProvenRowWords, outsidePlanNote, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PlanClaim, type PlanDocument, type TestProof, type WorkflowSnapshot } from "@agentx/contracts";
 import { contentProofOf } from "./content-only.js";
+import { buildProofSummary, rowCountsAsProven, type ProofPictureInput } from "./proof-summary.js";
+import { browserPicturesOf } from "./proof-pictures.js";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 import { evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
 import { allAlreadyFailing, buildProofTable, changedTestFilesOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput } from "./proof-table.js";
@@ -50,10 +52,21 @@ export const PROOF_LEVEL_LAST = 4;
 
 const RESULT_WORDS: Record<ProofResult, string> = { proven: "✅ proven", passed: checkedNotProvenRowWords(), failed: "❌ failed", partly_tested: "⚠ partly tested", not_tested: "⚠ not tested" };
 /** The Result cell: a row proven only by reading a file says so (G1204-100/109), so "proven" is never read as "a test failed on the old code". */
-const resultWords = (row: ProofRow): string => (row.result === "not_tested" && allAlreadyFailing(row.evidence) ? `⚠ not proven (${ALREADY_FAILING_WORDS})` : row.result === "not_tested" && row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked") ? "⚠ not proven (its check couldn't run)" : row.result === "proven" && row.basis === "file_content" ? "✅ proven by reading the file" : row.result === "passed" ? checkedNotProvenRowWords(row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason, row.notProvenWhy) : RESULT_WORDS[row.result]);
+const checkedResultWords = (row: ProofRow): string => (row.result === "not_tested" && allAlreadyFailing(row.evidence) ? `⚠ not proven (${ALREADY_FAILING_WORDS})` : row.result === "not_tested" && row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked") ? "⚠ not proven (its check couldn't run)" : row.result === "proven" && row.basis === "file_content" ? "✅ proven by reading the file" : row.result === "passed" ? checkedNotProvenRowWords(row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason, row.notProvenWhy) : RESULT_WORDS[row.result]);
+/** ONE-PLAN 1210: the words of a row the proof record promoted to proven (a passed check covers it, or a picture of its page proves it); none for any other row. */
+const promotedWords = (row: ProofRow, provenIds: ReadonlySet<string> | undefined): string | undefined => (row.result === "proven" || provenIds?.has(row.claimId) !== true ? undefined : rowCountsAsProven(row) ? "✅ proven (a check that covers it passed)" : "✅ proven by the picture of its page");
+const resultWords = (row: ProofRow, provenIds?: ReadonlySet<string>): string => promotedWords(row, provenIds) ?? checkedResultWords(row);
 const STATE_WORDS: Record<ProofEvidence["state"], string> = { proven: "passed, fails on the original code", passed: "passed", failed: "failed", not_checked: "not checked" };
 /** One piece of evidence's state in words: a check that was already failing before the change says so, never "failed". */
 const stateWordsOf = (item: ProofEvidence): string => (item.alreadyFailing === true ? ALREADY_FAILING_WORDS : STATE_WORDS[item.state]);
+
+/** The ids of the requirements the proof record counts as proven: the one rule (`buildProofSummary`) the table's words, the verdict's count and the task page's count all read. */
+function provenIdsOf(table: ProofTable, criteria: ReadonlySet<string>, claimTexts: ReadonlyMap<string, string>, pictures: readonly ProofPictureInput[]): ReadonlySet<string> {
+  return new Set(buildProofSummary({ table, criteria, claimTexts, checkResults: [], pictures }).requirements.filter((requirement) => requirement.status === "proven").map((requirement) => requirement.id));
+}
+
+/** The "what wasn't tested" items of the table without a requirement the proof record counts as proven (a picture of its page proved it): a requirement is never both proven and listed as not tested. */
+const notTestedWithout = (table: ProofTable, provenIds: ReadonlySet<string>): ProofTable["notTested"] => table.notTested.filter((item) => !(item.kind === "claim" && provenIds.has(item.id)));
 
 /** The plan's proposed checks the task's owner removed (a retry that kept only some of them): the proposed checks the task no longer selects. */
 const droppedCheckIdsOf = (workflow: WorkflowSnapshot): string[] => {
@@ -163,6 +176,8 @@ export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | u
     checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
     ...(designLinks === undefined ? {} : { designLinks }),
   });
+  const provenIds = provenIdsOf(table, criteriaIdsOf(plan), new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim.text])), browserPicturesOf(proof?.evidence?.read, workflow.candidate?.digest));
+  const notTestedItems = notTestedWithout(table, provenIds);
   return (level) => {
     const requirementMax = level >= 4 ? 60 : level >= 3 ? 120 : level >= 2 ? 160 : level === 1 ? 200 : 300;
     const folded = level >= 3 ? table.rows.filter((row) => row.result === "proven" || row.result === "passed") : [];
@@ -173,17 +188,17 @@ export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | u
     pushReasonLines(lines, table, workflow);
     if (shown.length > 0) {
       lines.push("| Requirement | Evidence | Result |", "| --- | --- | --- |",
-        ...shown.map((row) => `| ${cell(`${row.claimId}: ${cut(row.requirement, requirementMax)}`)} | ${cell(evidenceCell(row, level))} | ${resultWords(row)} |`));
+        ...shown.map((row) => `| ${cell(`${row.claimId}: ${cut(row.requirement, requirementMax)}`)} | ${cell(evidenceCell(row, level))} | ${resultWords(row, provenIds)} |`));
     }
     if (folded.length > 0) {
       const proven = folded.filter((row) => row.result === "proven" && row.basis === undefined).length;
       lines.push("", `${foldedWords(folded, criteriaIdsOf(plan))} proven or passed${proven > 0 ? ` (${proven} also fail${proven === 1 ? "s" : ""} on the original code)` : ""}; their rows are left out to keep this description short.`);
     }
     // Proof and evidence P8: counts per kind and coverage (levels 0 and 1 only), then Environment, what was not run and the link, then the mocked and not-selected items under "What wasn't tested".
-    const evidence = evidenceLines(proof?.evidence, workflow.candidate?.digest, level, { proven: provenTestNames(proof?.testProof, workflow.candidate?.digest), testProofQualifier: testProofQualifier(proof?.testProof, workflow.candidate?.digest, { recordedCheckIds: recordedCheckIdsOf(workflow), checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun }), alreadyListed: new Set(table.notTested.map((item) => `${item.kind}:${item.id}`)) });
+    const evidence = evidenceLines(proof?.evidence, workflow.candidate?.digest, level, { proven: provenTestNames(proof?.testProof, workflow.candidate?.digest), testProofQualifier: testProofQualifier(proof?.testProof, workflow.candidate?.digest, { recordedCheckIds: recordedCheckIdsOf(workflow), checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun }), alreadyListed: new Set(notTestedItems.map((item) => `${item.kind}:${item.id}`)) });
     if (evidence.lines.length > 0) lines.push("", ...evidence.lines.map((line) => `- ${line}`));
-    if (table.notTested.length > 0 || evidence.notTested.length > 0) {
-      lines.push("", "What wasn't tested:", ...evidence.notTested, ...table.notTested.map((item) => {
+    if (notTestedItems.length > 0 || evidence.notTested.length > 0) {
+      lines.push("", "What wasn't tested:", ...evidence.notTested, ...notTestedItems.map((item) => {
         // Level 4 names the item by its ID only; the others by its words, cut.
         const noun = item.kind === "claim" ? "Requirement" : item.kind === "scenario" ? "Scenario" : "Check";
         const name = level >= 4 ? item.id : item.kind === "claim" ? `${item.id}: ${cut(item.text, level >= 2 ? 80 : 120)}` : cut(item.text, 80);
@@ -208,6 +223,10 @@ export interface ProofParts {
   /** The criteria under the plan's requirements (child claims): listed in the table, but counted inside their requirement, whose result is no better than its weakest criterion. The plan's units are its top-level requirements. */
   criteria?: ReadonlySet<string>;
   stale: boolean;
+  /** ONE-PLAN 1210 (proof record): the pictures of the change's pages from the browser run, as the record carries them. A picture whose page a visual requirement names proves it (`pictureProves`). */
+  pictures?: readonly ProofPictureInput[];
+  /** The requirements the proof record counts as proven (`buildProofSummary`): the table's words, the verdict's count and the task page's count all read this one set. */
+  provenIds?: ReadonlySet<string>;
   render(level: number): { requirements: string[]; notTested: string[]; checksEvidence: string[]; setupEvidence: string[] };
 }
 
@@ -236,8 +255,12 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
   });
   const claimTexts = new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim.text]));
   const criteria = criteriaIdsOf(plan);
+  // The one rule for "proven" (proof-summary.ts): the table's words, the verdict's count and the task page's count all read these ids.
+  const pictures = browserPicturesOf(proof?.evidence?.read, workflow.candidate?.digest);
+  const provenIds = provenIdsOf(table, criteria, claimTexts, pictures);
+  const notTestedItems = notTestedWithout(table, provenIds);
   return {
-    table, claimTexts, criteria, stale: false, notChanging: notChangingCounts({ plan, checkResults: proofCheckResults(workflow) }),
+    table, claimTexts, criteria, pictures, provenIds, stale: false, notChanging: notChangingCounts({ plan, checkResults: proofCheckResults(workflow) }),
     render(level) {
       const requirementMax = level >= 4 ? 60 : level >= 3 ? 120 : level >= 2 ? 160 : level === 1 ? 200 : 300;
       const folded = level >= 3 ? table.rows.filter((row) => row.result === "proven" || row.result === "passed") : [];
@@ -246,14 +269,14 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
       pushReasonLines(lines, table, workflow);
       if (shown.length > 0) {
         lines.push("| Requirement | Evidence | Result |", "| --- | --- | --- |",
-          ...shown.map((row) => `| ${cell(`${row.claimId}: ${cut(row.requirement, requirementMax)}`)} | ${cell(evidenceCell(row, level))} | ${resultWords(row)} |`));
+          ...shown.map((row) => `| ${cell(`${row.claimId}: ${cut(row.requirement, requirementMax)}`)} | ${cell(evidenceCell(row, level))} | ${resultWords(row, provenIds)} |`));
       }
       if (folded.length > 0) {
         const proven = folded.filter((row) => row.result === "proven" && row.basis === undefined).length;
         lines.push("", `${foldedWords(folded, criteria)} proven or passed${proven > 0 ? ` (${proven} also fail${proven === 1 ? "s" : ""} on the original code)` : ""}; their rows are left out to keep this description short.`);
       }
-      const evidence = evidenceFor(level, new Set(table.notTested.map((item) => `${item.kind}:${item.id}`)));
-      const notTested = [...evidence.notTested, ...table.notTested.map((item) => {
+      const evidence = evidenceFor(level, new Set(notTestedItems.map((item) => `${item.kind}:${item.id}`)));
+      const notTested = [...evidence.notTested, ...notTestedItems.map((item) => {
         const noun = item.kind === "claim" ? "Requirement" : item.kind === "scenario" ? "Scenario" : "Check";
         const name = level >= 4 ? item.id : item.kind === "claim" ? `${item.id}: ${cut(item.text, level >= 2 ? 80 : 120)}` : cut(item.text, 80);
         return `- ${noun} ${name} (${item.reason})`;

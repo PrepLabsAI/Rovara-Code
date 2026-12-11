@@ -3,7 +3,7 @@
 //
 // `version` is the workflow's own revision: it rises when the engine moves the task. A change the revision does not see (CI turns green, the queue moves) still changes the view, so a poller trusts the ETag, never the number.
 import { createHash } from "node:crypto";
-import { EMPTY_PROOF, proofLevelFor, taskMoneyValue, type CheckResult, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewCore, type TaskViewCost, type TaskViewPullRequest, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
+import { EMPTY_PROOF, proofLevelFor, taskMoneyValue, workflowSelectedChecks, type CheckResult, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewCore, type TaskViewCost, type TaskViewPullRequest, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskRecord } from "../task-flow/records.js";
 import { clip } from "./view.js";
 
@@ -15,6 +15,8 @@ export interface TaskViewExtras {
   prChecks?: TaskViewPullRequest["checks"] | undefined;
   /** Whether this reader may message the task now (the very judgement the message route makes); absent when the deployment does not say. */
   canMessage?: boolean | undefined;
+  /** The task's proof record (`proofSummaryOfTask`: the plan's requirements, the checks, the pictures and the candidate's counts). Absent when no record could be made; the view then falls back to `proofSummaryOf`. */
+  proof?: ProofSummary | undefined;
 }
 
 /** Where the task was asked from, in the view's five words: the origin the server wrote, else the client the task started under. */
@@ -33,19 +35,21 @@ type Verification = NonNullable<WorkflowSnapshot["verification"]>["results"][num
 const COULD_NOT_RUN_WHY = "The check could not run.";
 
 /** One recorded check result as the proof record words it: a check that could not run is never a pass or a failure of the change. */
-function checkOf(result: Verification): ProofCheck {
+function checkOf(result: Verification, name: string): ProofCheck {
   const ran = result.broken !== true && result.programNotFound !== true && result.neverStarted !== true && result.status !== "UNKNOWN";
   const outcome: CheckResult = result.status === "PASS" ? "pass" : !ran ? "could_not_run" : result.alreadyFailing === true ? "failing_before" : "fail";
-  return { name: result.checkId, result: outcome, ...(outcome === "could_not_run" ? { reason: result.reason ?? COULD_NOT_RUN_WHY } : {}), link: "" };
+  return { name, result: outcome, ...(outcome === "could_not_run" ? { reason: result.reason ?? COULD_NOT_RUN_WHY } : {}), link: "" };
 }
 
 /**
  * The proof summary from what the task already records: each check's result, and the level worked out by `proofLevelFor`. The plan's requirements are not tied to checks here (that is the proof record's lane, M4), so nothing is claimed
  * "proven" from this alone, and the "Not checked" list says so: a task with passing checks reads "not proven" until the requirement table feeds this function.
  */
-export function proofSummaryOf(workflow: Pick<WorkflowSnapshot, "verification"> | undefined): ProofSummary {
+export function proofSummaryOf(workflow: Pick<WorkflowSnapshot, "verification"> & Partial<Pick<WorkflowSnapshot, "checkPolicy">> | undefined): ProofSummary {
   if (workflow === undefined) return EMPTY_PROOF;
-  const checks = (workflow.verification?.results ?? []).map(checkOf);
+  // A check is named as the plan named it (its label), never by its internal id ("readiness:0"); one the policy does not list is "Check 3".
+  const labels = new Map(workflowSelectedChecks(workflow.checkPolicy).map((check) => [check.id, check.label]));
+  const checks = (workflow.verification?.results ?? []).map((result, index) => checkOf(result, labels.get(result.checkId) ?? `Check ${index + 1}`));
   return {
     level: proofLevelFor([], checks), requirements: [], checks, pictures: [],
     notChecked: [{ what: "Each part of the request", why: "The checks that ran are listed, but they are not yet tied to each requirement of the request." }],
@@ -87,7 +91,7 @@ export function assembleTaskView(record: TaskRecord, core: TaskViewCore, extras:
     source: { kind: sourceKindOf(record), requestedBy: { id: record.developerId, name: record.developerName } },
     asked: record.requestText ?? record.title, title: clip(record.title, 80),
     ...core, ...(questions === undefined || core.wait === undefined ? {} : { wait: { ...core.wait, questions } }),
-    proof: proofSummaryOf(record.workflow),
+    proof: extras.proof ?? proofSummaryOf(record.workflow),
     ...(cost === undefined ? {} : { cost }),
     prs: pullRequestsOf(record.workflow, extras.prChecks ?? "none"),
     proofHere: "", updatedAt: record.updatedAt, ...(extras.canMessage === undefined ? {} : { canMessage: extras.canMessage }),

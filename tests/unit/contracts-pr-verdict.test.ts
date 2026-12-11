@@ -166,7 +166,7 @@ describe("rule V2: proven means proven", () => {
     const v = verdict({ requirements: [
       { id: "R1", text: "a", result: "proven" }, { id: "R2", text: "b", result: "failed" }, { id: "R3", text: "c", result: "partly_tested" }, { id: "R4", text: "d", result: "not_tested" }, { id: "R5", text: "e", result: "passed" },
     ] });
-    expect(v.lines.proven).toBe("1 of 5 requirements proven. 1 failed. 1 only partly tested. 1 not tested. 1 checked, not proven.");
+    expect(v.lines.proven).toBe("1 of 5 requirements proven. 1 failed. 1 only partly tested. Not proven: no check covers 1 requirement. 1 checked, not proven.");
     expect(v.drawers.requirements).toBe("Requirements and proof: 1 of 5 proven, 1 failed, 1 checked, not proven, 1 partly tested, 1 not tested");
   });
   // G1204-66: a requirement whose checks passed, with no before-and-after proof, is "passed": the line says it, so "0 of 1 proven" never reads as "no check passed".

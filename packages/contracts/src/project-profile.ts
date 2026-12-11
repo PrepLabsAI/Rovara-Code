@@ -41,7 +41,8 @@ export function capabilitySchema<T>(value: z.ZodType<T, unknown>): z.ZodType<Cap
 }
 
 const strings = (max: number) => listOf(z.string().max(2000), max);
-export type ReadCapability = { rules: string[]; canPush: boolean };
+/** `canPush` is present only when a check of the host's access said so; absent means "not checked", never "no". */
+export type ReadCapability = { rules: string[]; canPush?: boolean | undefined };
 export type BuildCapability = { toolchain: Record<string, string>; install: string[]; build: string[]; resources: "small" | "medium" | "large"; docker: boolean };
 /** `baselineRef` is an object-store key, never the baseline inline. */
 export type TestCapability = { command: string; tests: number; minutes: number; baselineRef: string };
@@ -49,7 +50,7 @@ export type AppEnvKind = "rovara_makes" | "safe_fake" | "person";
 export type AppCapability = { start: string; port: number; health: string; pages: string[]; services: string[]; env: { name: string; kind: AppEnvKind }[] };
 export type CiCapability = { required: string[]; statusesReadable: boolean; logsReadable: boolean; medianMinutes?: number | undefined };
 
-const ReadValue: z.ZodType<ReadCapability, unknown> = z.looseObject({ rules: strings(200), canPush: z.boolean() });
+const ReadValue: z.ZodType<ReadCapability, unknown> = z.looseObject({ rules: strings(200), canPush: maybe(z.boolean()) });
 const BuildValue: z.ZodType<BuildCapability, unknown> = z.looseObject({
   toolchain: z.record(z.string().max(64), z.string().max(64)).catch({}), install: strings(50), build: strings(50), resources: z.enum(["small", "medium", "large"]).catch("medium"), docker: z.boolean(),
 });

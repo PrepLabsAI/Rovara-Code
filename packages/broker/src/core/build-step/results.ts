@@ -21,6 +21,8 @@ import { failedChecksStop, noteConflictFixFailed } from "../branch-sync/conflict
 import { codeHostForRecord } from "../../plugins/routing.js";
 import { recordCatch, recordCodeChanged } from "../decisions/change-tier.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
+import { alreadyFailingForResults } from "../proof/verification-result.js";
+import { withFailingBeforeUnchanged } from "./failing-before.js";
 import { isReapprovalStop, liveSteerChangeItems, liveSteerCodingStop, settleLiveSteerReapproval } from "../sessions/live-steer-reapproval.js";
 import { DISPATCH_EXHAUSTED_ERROR } from "../task-flow/dispatch.js";
 import { dispatchRowItem } from "../task-flow/dispatch-rows.js";
@@ -165,12 +167,18 @@ function withStoppedRunProgress(blocked: WorkflowSnapshot, run: { workflow: Work
 }
 
 /** The recorded results of a round's checks. The plan's own prediction for each proposed check decides which may still read "already failing" (a plan that cannot be read predicts nothing: only a run of the test suite qualifies). */
-async function measuredResultsOf(deps: TaskFlowDeps, workflow: WorkflowSnapshot, selected: ReturnType<typeof workflowSelectedChecks>, entries: Parameters<typeof verificationResultsOf>[1]): Promise<ReturnType<typeof verificationResultsOf>> {
+async function measuredResultsOf(deps: TaskFlowDeps, task: Pick<TaskRecord, "project" | "taskId">, workflow: WorkflowSnapshot, selected: ReturnType<typeof workflowSelectedChecks>, entries: Parameters<typeof verificationResultsOf>[1]): Promise<ReturnType<typeof verificationResultsOf>> {
   const proposed = workflow.checkPolicy?.proposed ?? [];
   const predicted = proposed.length === 0 ? undefined : (await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined))?.structured?.checks?.expectOnBase;
   // The detected test commands (`detected-<n>`, recorded as proposed checks of the task) count as passed only when their output shows tests ran, in this round as in the build that first ran them.
   const detected = new Set(proposed.filter((check) => DETECTED_CHECK_ID.test(check.id)).map((check) => check.id));
-  return verificationResultsOf(selected, entries, new Set(proposed.map((check) => check.id)), excusableProposedIds(proposed, predicted), detected);
+  const results = verificationResultsOf(selected, entries, new Set(proposed.map((check) => check.id)), excusableProposedIds(proposed, predicted), detected);
+  // A failed check that fails only on tests the stored baseline says failed before is "failing before, unchanged": it does not stop the task. The baseline is read only when such a check exists (and only while the four results are on).
+  const maybeOld = results.some((result) => result.status === "FAILED" && result.alreadyFailing !== true && result.broken !== true && result.programNotFound !== true && result.neverStarted !== true);
+  if (!maybeOld) return results;
+  const baseline = await alreadyFailingForResults({ store: deps.store, now: () => (deps.now?.() ?? new Date()).getTime(), env: process.env }, { companyId: deps.companyId, project: task.project, taskId: task.taskId });
+  const mustFail = new Set(Object.entries(predicted ?? {}).filter(([, expected]) => expected === "fail").map(([id]) => id));
+  return withFailingBeforeUnchanged(results, entries, baseline, mustFail);
 }
 
 /**
@@ -314,7 +322,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
     }
     // The worker reports the readiness commands it was sent as `readiness:<index>`, in the order of the selected checks; agent-claimed entries never stand in for them, and a missing one is unknown.
     const selected = workflowSelectedChecks(policied.checkPolicy);
-    const measured = await measuredResultsOf(deps, policied, selected, checks.data.checks);
+    const measured = await measuredResultsOf(deps, task, policied, selected, checks.data.checks);
     // TE-C6 (switch ROVARA_FLAKY_RERUN, 9d's decision): a check that failed ONLY on tests that passed on the worker's one rerun is recorded as passed for VERIFY, and the workflow carries the fact that B5's hold reads (the draft
     // stays a draft). Any other failure, a timeout, a check that did not run or one whose command could not run stays FAILED, exactly as before; without the seam nothing changes.
     let flakyFact: ReturnType<typeof flakyHoldFactOf>;

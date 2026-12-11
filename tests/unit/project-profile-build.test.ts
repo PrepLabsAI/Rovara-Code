@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { missingCapabilities, type CapabilityEvidence, type ProjectProfile } from "@agentx/contracts";
 import {
-  affectedUnits, boundedReader, detectAppStart, detectUnits, loopsFor, notCheckedOf, profileProject, readAppEnv, readRepoRules, reverifyProfile, scanRepository, serviceMadeNames, staleCapabilities, type UnitRun,
+  affectedUnits, boundedReader, detectAppStart, detectUnits, loopsFor, notCheckedOf, profileProject, readAppEnv, readRepoRules, reverifyProfile, scanRepository, serviceMadeNames, staleCapabilities, honestProfile, NO_BASELINE_WHY, type UnitRun,
 } from "@agentx/environment";
 
 type Files = Record<string, string>;
@@ -87,6 +87,39 @@ describe("profiles by stack", () => {
     expect(unit.build).toMatchObject({ state: "missing", gap: { fix: { id: "profile.fix_setup" } } });
     expect(unit.build?.gap?.why).toContain("lockfile out of date");
     expect(unit.test?.state).toBe("verified");
+  });
+});
+
+describe("a claim is made only when it was proved (owner 2026-12-10: no Test 'Works' without a baseline, no push access nobody checked)", () => {
+  const files = STACKS["node + express"]!.files;
+
+  it("a Test that ran with no stored baseline is not checked, with the reason, and it still blocks nothing", async () => {
+    const unit = (await profileOf(files, { ".": fullRun({ test: { ...ok, tests: 0, minutes: 1, baselineRef: "" } }) })).units[0]!;
+    expect(unit.test).toMatchObject({ state: "missing", gap: { why: NO_BASELINE_WHY } });
+    expect(unit.test?.value).toBeUndefined();
+    expect(unit.build?.state).toBe("verified");
+  });
+
+  it("push access is told only when the host was asked: no answer leaves canPush out (unknown), an answer is kept as it is", async () => {
+    const unknown = (await profileOf(files, { ".": fullRun({ access: { evidence } }) })).units[0]!;
+    expect(unknown.read?.state).toBe("verified");
+    expect(unknown.read?.value).not.toHaveProperty("canPush");
+    expect((await profileOf(files, { ".": fullRun({ access: { canPush: false, evidence } }) })).units[0]!.read?.value?.canPush).toBe(false);
+  });
+
+  it("a profile stored before this rule is told honestly too: the baseline-less Test becomes not checked, every canPush is dropped, the rest and the object stay", async () => {
+    const stored = await profileOf(files, { ".": fullRun({ test: { ...ok, tests: 0, minutes: 1, baselineRef: "baselines/c1" } }) });
+    const legacy = JSON.parse(JSON.stringify(stored)) as ProjectProfile;
+    legacy.units[0]!.test = { state: "verified", source: "scan", value: { command: "npm test", tests: 0, minutes: 1, baselineRef: "" }, evidence };
+    const told = honestProfile(legacy);
+    expect(told.units[0]!.test).toMatchObject({ state: "missing", gap: { why: NO_BASELINE_WHY } });
+    expect(told.units[0]!.test?.value).toBeUndefined();
+    expect(told.units[0]!.read?.value).not.toHaveProperty("canPush");
+    expect(told.units[0]!.build).toEqual(legacy.units[0]!.build);
+    expect(legacy.units[0]!.read?.value?.canPush).toBe(true); // the stored profile itself is not touched
+    // nothing to change: the very same object comes back
+    const honest = await profileOf(files, { ".": fullRun({ access: { evidence } }) });
+    expect(honestProfile(honest)).toBe(honest);
   });
 });
 
