@@ -531,8 +531,6 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/app/projects/{project}/intake/{itemId}/dismiss", requires: "full" },
   { method: "GET", path: "/v1/app/projects/{project}/intake/updates", requires: "full" },
   { method: "PUT", path: "/v1/app/projects/{project}/intake/updates", requires: "full" },
-  // Lead 4 PCF: the plan card's "Change" lists the open features to pick from; the same people as the filing above (the task's starter, a maintainer, an owner or admin).
-  { method: "GET", path: "/v1/app/tasks/{taskId}/feature-choices", requires: "full" },
   // L4-P3: the company's one control over Rovara's automatic runs (core-host/system-runs-routes.ts): full access only, then only a live company owner or admin reads it, allows it or withdraws it.
   { method: "GET", path: "/v1/app/company/system-runs", requires: "full" },
   { method: "PUT", path: "/v1/app/company/system-runs", requires: "full" },

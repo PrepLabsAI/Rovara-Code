@@ -756,51 +756,6 @@ it("a feature-store failure cannot turn a committed approval into an error", asy
   expect((await t.stored(taskId)).decisions.at(-1)?.decision).toBe("APPROVE");
 });
 
-// ---- lead 4 PCF: the feature line on a coding plan's card
-
-describe("the plan card's feature line (lead 4 PCF)", () => {
-  async function withFeatures() {
-    const t = await setup();
-    const { createFeatureStore } = await import("../../packages/broker/src/core/report/feature-store.js");
-    const features = (companyId: OrgId = ORG) => createFeatureStore({ store: t.world.store, companyId, audit: (companyId === ORG ? t.runtime : t.otherRuntime).flow.deps.audit, now: () => t.world.clock.now });
-    return { ...t, features };
-  }
-  const planFeature = async (t: Awaited<ReturnType<typeof withFeatures>>, personId: string, taskId: string, companyId: OrgId = ORG) => (await view(companyId === ORG ? t.deps : t.otherDeps, personId, companyId)).cards.find((card) => card.id === cardOf(taskId))?.planFeature;
-
-  it("names the Linear parent the tracker suggested; an admin may also make a feature, a member may not", async () => {
-    const t = await withFeatures();
-    const parent = await t.features().create({ name: "Checkout v2", trackerLink: { tracker: "linear", id: "PRJ-1", url: "https://linear.app/x/project/1" } }, { type: "system", id: "test" });
-    const member = await t.waitingTask("dev-a"), admin = await t.waitingTask("dev-b");
-    for (const taskId of [member, admin]) await t.features().setTaskFeature({ taskId, project: "payments", featureId: parent.id, source: "tracker" }, { type: "system", id: "tracker" });
-    expect(await planFeature(t, "dev-a", member)).toMatchObject({ line: "Feature: Checkout v2 (from the Linear parent)", feature: { id: parent.id, source: "tracker" }, canChange: true, canCreate: false });
-    expect(await planFeature(t, "dev-b", admin)).toMatchObject({ canChange: true, canCreate: true });
-  });
-
-  // ROLES 2c: who may replace a feature that was chosen on purpose is the "manager": a company owner or admin, or the project's administrator. The task's own person may file (`mayFile`) but may not replace a deliberate choice.
-  it("lets a company admin or the project's administrator who owns the task change a chosen feature, and a plain member owner not", async () => {
-    const t = await withFeatures();
-    const feature = await t.features().create({ name: "Payments" }, { type: "system", id: "test" });
-    const mine = { member: await t.waitingTask("dev-a"), admin: await t.waitingTask("dev-b") };
-    for (const taskId of Object.values(mine)) await t.features().setTaskFeature({ taskId, project: "payments", featureId: feature.id, source: "chosen" }, { type: "system", id: "test" });
-    expect(await planFeature(t, "dev-a", mine.member)).toMatchObject({ canChange: false });
-    expect(await planFeature(t, "dev-b", mine.admin)).toMatchObject({ canChange: true });
-    t.grants.set("dev-a|payments", "administrator");
-    expect(await planFeature(t, "dev-a", mine.member)).toMatchObject({ canChange: true });
-  });
-
-  it("an item whose feature line does not read is left off the card, and the card stays", () => {
-    const base = { kind: "approve_plan" as const, subjectId: randomUUID(), project: "payments", title: "t", createdAt: "2026-11-15T10:00:00.000Z", openPath: "/app/tasks/x", contentVersion: "v1", path: "quick" as const, files: [], claims: 0, untestedClaims: 0 };
-    const good = { line: "Feature: A (chosen)", feature: null, canChange: true, canCreate: false };
-    expect(projectDecisionCards([{ ...base, planFeature: good }]).cards[0]!.planFeature).toEqual(good);
-    const bad = projectDecisionCards([{ ...base, planFeature: { ...good, line: "x\u0000y" } }]);
-    expect(bad.cards).toHaveLength(1);
-    expect(bad.cards[0]!.planFeature).toBeUndefined();
-    // only a plan card carries one
-    const requirements = projectDecisionCards([{ kind: "approve_requirements", subjectId: randomUUID(), project: "payments", title: "t", createdAt: base.createdAt, openPath: "/app/tasks/x", contentVersion: "v1", claims: 0, planFeature: good } as never]);
-    expect(requirements.cards[0]!.planFeature).toBeUndefined();
-  });
-});
-
 describe("the retired workflow decision wire shape on deployed core", () => {
   it("decides through the real hosted proof and gate, replays, and rejects a stale digest", async () => {
     const { app, deps, waitingTask, stored, world } = await setup();

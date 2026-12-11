@@ -102,8 +102,6 @@ describe("the /v1/app route table", () => {
     ["GET", "/v1/app/sessions/s1/log", "tasks:read"],
     // #1589: the task's agent activity (core-host/app/session-activity.ts), for whoever may read the session; missing, hosted Code refused it "route not found" before auth.
     ["GET", "/v1/app/sessions/s1/activity", "tasks:read"],
-    // Lead 4 PCF: the plan card's "Change" lists the open features (the same people as the filing).
-    ["GET", "/v1/app/tasks/t1/feature-choices", "full"],
     // L4-P3: the company's one control over Rovara's automatic runs.
     ["GET", "/v1/app/company/system-runs", "full"], ["PUT", "/v1/app/company/system-runs", "full"],
     // What Rovara may do on its own: the maximum autonomy of the company's guardrails.

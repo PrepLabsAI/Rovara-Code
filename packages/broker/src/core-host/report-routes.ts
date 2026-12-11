@@ -7,7 +7,6 @@
 //   POST /v1/app/org/report/features/{id}/merge    merge it into another feature                                       company owner or admin
 //   POST /v1/app/org/report/features/{id}/state    mark it open or done                                                company owner or admin
 //   POST /v1/app/tasks/{taskId}/feature            file a task under a feature, or move it (null: No feature)          the task's starter files it; a maintainer, owner or admin moves it
-//   GET  /v1/app/tasks/{taskId}/feature-choices    the open features a person may file the task under (the plan card's "Change")   the same people as the filing above
 //
 // Rules:
 //  - The company is the caller's LIVE membership (the dev routes check it and mount that company's runtime), never a header, query, body or token claim; the role is membership's live role, not a claim.
@@ -18,17 +17,22 @@
 //  - Every change writes its audit record in the same transaction (who and when are there; the rows name nobody). Refusals are fixed words: nothing a caller sent is echoed.
 import { routeNotServed, errorBody,
   AgentXError, CreateFeatureBodySchema, FEATURE_ADMIN_ONLY, FeatureStateBodySchema, MergeFeatureBodySchema, OrgRoleSchema, REPORT_ADMIN_ONLY, REPORT_UNAVAILABLE, RenameFeatureBodySchema,
-  TASK_FEATURE_CHOICES_PATH_PATTERN, TASK_FEATURE_NEEDS_MAINTAINER, TASK_FEATURE_NOT_FOUND, TASK_FEATURE_PATH_PATTERN, TaskFeatureBodySchema, agentXError,
-  type AuditSink, type OrgId, type OrgRole, type FeatureChoicesResponse, type FeatureResponse, type FeaturesResponse, type TaskFeatureResponse,
+ TASK_FEATURE_NEEDS_MAINTAINER, TASK_FEATURE_NOT_FOUND, TASK_FEATURE_PATH_PATTERN, TaskFeatureBodySchema, agentXError,
+  type AuditSink, type FeatureSource, type OrgId, type OrgRole, type FeatureResponse, type FeaturesResponse, type TaskFeatureResponse,
 } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { createFeatureStore, featureView, type FeatureActor, type FeatureRecord } from "../core/report/feature-store.js";
-import { mayReplaceTaskFeature, planFeatureChoices } from "../core/report/plan-feature.js";
 import { readCompanyReportTasks } from "../core/report/read.js";
 import type { SetupRunStanding } from "./standing.js";
 import { roleMay } from "../developer/role-may.js";
+
+/**
+ * Whether a person who may file the task replaces the row it has now. A manager always may (their move is the highest rule); the starter replaces no row at all (the first filing) or a suggestion: the tracker's, or
+ * the one confirmed at plan approval. A deliberate filing (`chosen`, `moved`, `inherited`) is a manager's to move.
+ */
+const mayReplaceTaskFeature = (manager: boolean, existing: FeatureSource | undefined): boolean => manager || existing === undefined || existing === "tracker" || existing === "confirmed_at_plan";
 
 export interface HostedReportWiring {
   /** The person's standing on a project in THIS company, read live (the setup run's own read). Throws when it cannot be read: the move then refuses in fixed words. */
@@ -59,7 +63,6 @@ const BODY_REFUSED = "The request is not valid.";
 /** Whether this method and path is one of the report's. */
 export function isReportPath(path: string, method: string): boolean {
   if (REPORT_READ.test(path)) return path.endsWith("/tasks") ? method === "GET" : method === "GET" || method === "POST";
-  if (TASK_FEATURE_CHOICES_PATH_PATTERN.test(path)) return method === "GET";
   return method === "POST" && (FEATURE_ACTION.test(path) || TASK_FEATURE_PATH_PATTERN.test(path));
 }
 
@@ -149,14 +152,6 @@ export async function routeHostedReport(input: HostedReportInput): Promise<Broke
         return json(200, { feature: viewOf(target) } satisfies FeatureResponse);
       }
       return json(200, { feature: viewOf(record) } satisfies FeatureResponse);
-    }
-
-    const choices = TASK_FEATURE_CHOICES_PATH_PATTERN.exec(input.path);
-    if (choices !== null && input.request.method === "GET") {
-      // The same gate as the filing (`mayFile`): a task of another company, a missing one and a person who may not file it all answer alike, and nothing is listed.
-      await mayFile(input, mayMove, choices[1]!);
-      const body: FeatureChoicesResponse = { features: await planFeatureChoices({ store: input.flow.store, companyId: input.companyId, now: input.now }), canCreate: admin };
-      return json(200, body);
     }
 
     const move = TASK_FEATURE_PATH_PATTERN.exec(input.path);
