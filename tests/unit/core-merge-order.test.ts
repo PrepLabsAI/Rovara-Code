@@ -110,7 +110,8 @@ describe("merge all in order", () => {
     const prepared = await world.prepare();
     expect(prepared.changes).toEqual(["Merge payments-lib pull request 1 (squash)"]);
     expect("orderOverride" in prepared).toBe(false);
-    await pressAsOwner(world.deps, prepared);
+    // Tracking has not yet read the first merge, so the heads the person was shown are the tracked ones.
+    await pressAsOwner(world.deps, prepared, { expectedHeads: world.prs.map((pr) => ({ repositoryId: pr.repositoryId, number: pr.number, headSha: pr.head })) });
     expect(mergedOrder(world)).toEqual(["acme/payments-lib"]);
   });
 });

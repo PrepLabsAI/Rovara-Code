@@ -3,7 +3,7 @@
 //   1. every action id is the registry's: a known id is judged (never "unknown"), an id Code does not know is 404 `unknown_action`, a link action (an `href`) is 400 `link_action` and never posted;
 //   2. the same effect as the move's old route (send back, retry, retry the reviews, stop, close), and the plan decision is the old `workflow/decision` call;
 //   3. nobody is widened: a caller who may not act gets the very refusal the old route gives (code, status and reason), a stranger is told "no such task", a script token is not served;
-//   4. a view that moved on is 409 with the current version, told only to a person who may act, and nothing is written;
+//   4. a view that moved on is 409 with the current version, told only to a person who may act, and nothing is written; the plan's three decisions and the merge need the version at all (none is `needs_input`, nothing is written);
 //   5. a double press (one after the other, or at once) acts once, a different request id after the move is refused;
 //   6. a move with a confirm (close) waits for `confirmed`, and writes nothing until then;
 //   7. the answer is the task's view as it now stands (what Cloud reads as done);
@@ -157,7 +157,8 @@ describe("every action id is the registry's", () => {
     const before = [await world.effect(), world.audits()];
     // A running task offers its Stop and its Close (a confirm) to its owner: every other id is not on offer.
     for (const id of TASK_ACTION_IDS.filter((entry) => entry !== "task.stop" && entry !== "task.close")) {
-      const answer = await world.door(id);
+      // The four moves that need the view's version (the running task's is 4) are pressed with it, so it is "not offered" that is judged.
+      const answer = await world.door(id, { version: 4 });
       expect(answer.body.error?.reason, id).not.toBe("unknown_action");
       expect([answer.status, answer.body.error?.code, answer.body.error?.reason, answer.body.error?.writes], id).toEqual([409, "TASK_ACTION_NOT_OFFERED", "not_offered", "none"]);
     }
@@ -663,6 +664,83 @@ describe("the merge through the door", () => {
     const theirs = await world.door("task.merge", { version: 8, confirmed: true, confirmDigest: mine["confirmDigest"] }, other);
     expect(theirs.status === 200 && theirs.body.view !== undefined, JSON.stringify(theirs)).toBe(false);
     expect(mergeCore.pressed).toHaveLength(0);
+  });
+});
+
+// ---- the version is required where the yes is to what was shown
+
+/** The four moves whose press must name the view's version, with the form each needs to go through (a plan's changes and its reject say why). */
+const VERSIONED = [
+  { id: "plan.approve", version: 4, values: undefined, kind: "plan" },
+  { id: "plan.request-changes", version: 4, values: { reason: "Name it differently." }, kind: "plan" },
+  { id: "plan.reject", version: 4, values: { reason: "Not what was asked." }, kind: "plan" },
+  { id: "task.merge", version: 8, values: undefined, kind: "merge" },
+] as const;
+
+describe("the plan decisions and the merge need the version the person saw", () => {
+  const worldOf = async (kind: "plan" | "merge") => {
+    if (kind === "plan") return await planWorld();
+    mergeCore.pressed.length = 0;
+    mergeCore.hooks.onPress = undefined;
+    mergeCore.ready = { ready: true, risk: "low", heads: heads("a") };
+    const world = await hosted({ wiring: { merge: { merge: () => ({}) } } as unknown as Partial<CoreDevWiring> });
+    await world.put(mergeWaiting());
+    return world;
+  };
+  const decisions = (world: Awaited<ReturnType<typeof worldOf>>): number => ("decided" in world ? world.decided().length : mergeCore.pressed.length);
+
+  for (const { id, version, values, kind } of VERSIONED) {
+    it(`${id}: a press with no version is refused (needs_input, nothing written) even when it carries everything else`, async () => {
+      const world = await worldOf(kind);
+      const before = [await world.effect(), world.audits()];
+      const answer = await world.door(id, values === undefined ? {} : { values });
+      expect([answer.status >= 400, answer.body.error?.code, answer.body.error?.reason, answer.body.error?.writes], JSON.stringify(answer)).toEqual([true, "TASK_ACTION_NEEDS_INPUT", "needs_input", "none"]);
+      expect(answer.body.view).toBeUndefined();
+      expect(answer.body.confirm).toBeUndefined();
+      // A yes with no version is no yes either: it names no confirm to be held, and nothing is made.
+      const yes = await world.door(id, { confirmed: true, confirmDigest: "a".repeat(64), ...(values === undefined ? {} : { values }) });
+      expect([yes.body.error?.code, yes.body.error?.reason], JSON.stringify(yes)).toEqual(["TASK_ACTION_NEEDS_INPUT", "needs_input"]);
+      expect(decisions(world)).toBe(0);
+      expect([await world.effect(), world.audits()]).toEqual(before);
+    });
+
+    it(`${id}: a stale version is 409 with the current version, and nothing is done`, async () => {
+      const world = await worldOf(kind);
+      const before = [await world.effect(), world.audits()];
+      const answer = await world.door(id, { version: version - 1, ...(values === undefined ? {} : { values }) });
+      expect([answer.status, answer.body.error?.code, answer.body.error?.reason, answer.body.error?.writes, answer.body.error?.version], JSON.stringify(answer)).toEqual([409, "TASK_ACTION_STALE", "stale", "none", version]);
+      expect(decisions(world)).toBe(0);
+      expect([await world.effect(), world.audits()]).toEqual(before);
+    });
+
+    it(`${id}: the right version goes on`, async () => {
+      const world = await worldOf(kind);
+      const answer = await world.door(id, { version, ...(values === undefined ? {} : { values }) });
+      if (kind === "merge") {
+        // The merge holds for the person's yes to what was shown; the yes carries the same version and is the one that merges.
+        expect([answer.status, typeof answer.body["confirmDigest"]], JSON.stringify(answer)).toEqual([200, "string"]);
+        const merged = await world.door(id, { version, confirmed: true, confirmDigest: answer.body["confirmDigest"] });
+        expect(merged.status, JSON.stringify(merged)).toBe(200);
+        expect(mergeCore.pressed).toHaveLength(1);
+      } else {
+        expect(answer.status, JSON.stringify(answer)).toBe(200);
+        expect(decisions(world)).toBe(1);
+      }
+    });
+  }
+
+  it("the other actions keep their optional version: a press with none still goes on", async () => {
+    const world = await hosted();
+    await world.put(stoppedStep());
+    expect((await world.door("step.retry")).status).toBe(200);
+  });
+
+  it("a person who may not act is told nothing about the version: a member's press with none is refused as the registry refuses a member", async () => {
+    const world = await planWorld();
+    const member = world.person("a-member", "member");
+    const answer = await world.door("plan.approve", {}, member);
+    expect(answer.body.error?.code).not.toBe("TASK_ACTION_NEEDS_INPUT");
+    expect(world.decided()).toHaveLength(0);
   });
 });
 

@@ -264,13 +264,20 @@ function confirmWordsOf(confirm: ConfirmLines): string {
   return (words.length <= CONFIRM_WORDS_MAX ? words : `${words.slice(0, CONFIRM_WORDS_MAX - 1).trimEnd()}\u2026`) || confirm.button;
 }
 
+/**
+ * The actions whose press must name the `version` the person saw: the plan's three decisions and the merge. Their binding is "what was shown", and a routine plan has no confirm, so `version` is the only thing tying the yes to the view. A press of
+ * one of them with no `version` is refused (`needs_input`, nothing written), never taken as "the one offered now". Every other action keeps its optional `version`.
+ */
+const VERSION_REQUIRED: ReadonlySet<string> = new Set(["plan.approve", "plan.request-changes", "plan.reject", "task.merge"]);
+
 /** The door's fence on the view the person saw: a task whose version is not the one sent is stale (nothing is done), and `moved` says what version it is at. */
 function versionFence(press: TaskDoorPress): { between: (task: TaskRecord) => ReturnType<typeof refusal> | undefined; moved: () => number | undefined } {
   let moved: number | undefined;
   return {
     between: (task) => {
+      if (press.version === undefined) return VERSION_REQUIRED.has(press.actionId) ? refusal("TASK_ACTION_NEEDS_INPUT", "needs_input") : undefined;
       const current = task.workflow?.revision ?? 0;
-      if (press.version === undefined || press.version === current) return undefined;
+      if (press.version === current) return undefined;
       moved = current;
       return refusal("TASK_ACTION_STALE", "stale");
     },

@@ -19,7 +19,7 @@ import { COMPANY, TASK_ID, WORKSPACE_ID, closeWithRunHold, endReview, failAccept
 
 /** The owner presses Merge on a prepared request: `pressMergeAsPerson`, every gate of the merge and no approver proof (the same helper shape as `pressAsOwner` in merge-world). */
 const pressAsOwner = (deps: MergeDependencies, prepared: PreparedMerge) =>
-  pressMergeAsPerson(deps, { taskId: MERGE_TASK, requestId: prepared.request.requestId, presserPersonId: testOwnerPrincipal().personId });
+  pressMergeAsPerson(deps, { taskId: MERGE_TASK, requestId: prepared.request.requestId, presserPersonId: testOwnerPrincipal().personId, expectedHeads: prepared.subject.pullRequests });
 
 const boom = (name: string) => Object.assign(new Error(`${name} detail that must stay out of logs`), { name });
 

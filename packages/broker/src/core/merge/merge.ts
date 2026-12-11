@@ -670,11 +670,19 @@ export async function prepareMerge(
   };
 }
 
+/** What a press of Merge that names no heads is told (400 `TASK_ACTION_NEEDS_INPUT`, nothing merged). */
+export const MERGE_HEADS_REQUIRED = "send the heads you were shown (expectedHeads) to merge";
+
 /** `approvalWaived`: the press merged without a second approval, as the company's only person, its owner (`solo-owner.ts`); the route writes it into its result row. */
 export type MergePressResult = { status: "MERGED"; pullRequests: Array<{ repositoryId: string; number: number }>; approvalWaived?: typeof SOLO_OWNER_BASIS };
 
 /** DEC 254zzz104: the method the audit names for a press made by a person on the Rovara website, whose standing the caller checked (no approver proof). */
 export const WEBSITE_PRESS_METHOD = "rovara-website-press";
+
+/** A merge is bound to what the person saw. With no heads named it would be "whatever is offered now", so it is refused before anything is read or written. */
+function requireHeadsShown(heads: unknown): void {
+  if (!Array.isArray(heads) || heads.length === 0) throw agentXError("TASK_ACTION_NEEDS_INPUT", MERGE_HEADS_REQUIRED, { reason: "needs_input", writes: "none" });
+}
 
 /**
  * Owner DEC 254zzz94/104: a person's press of Merge with NO approver proof. The CALLER has already decided the person may merge (the hosted Merge button: the website's own client, and the task owner, a co-owner,
@@ -687,10 +695,11 @@ export async function pressMergeAsPerson(
   deps: MergeDependencies,
   input: {
     taskId: string; requestId: string; presserPersonId: string; presser?: Principal | undefined; orderOverride?: boolean | undefined;
-    /** What the person was SHOWN: the heads (a push since is "it changed", never merged) and the risk level (a different level now is "it changed"). */
-    expectedHeads?: ReadonlyArray<{ repositoryId: string; number: number; headSha: string }> | undefined; risk?: MergeRisk["level"] | undefined;
+    /** What the person was SHOWN: the heads (a push since is "it changed", never merged) and the risk level (a different level now is "it changed"). The heads are REQUIRED: a press that names none is `needs_input` and merges nothing. */
+    expectedHeads: ReadonlyArray<{ repositoryId: string; number: number; headSha: string }>; risk?: MergeRisk["level"] | undefined;
   },
 ): Promise<MergePressResult> {
+  requireHeadsShown(input.expectedHeads);
   const prepared = await prepareMerge(deps, input);
   if (input.risk !== undefined && input.risk !== prepared.risk.level) throw agentXError("MERGE_NOT_READY", M.changedAfterConfirm);
   // The approvers point's own count still holds: a merge that needs more than one approver is never one person's press.

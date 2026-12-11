@@ -63,7 +63,7 @@ describe("policy hook: decisions", () => {
     await merge.seedTracking();
     let asked = false;
     const deps = { ...merge.deps, requesterOf: async () => undefined, personPress: async () => { asked = true; return { allowed: true as const }; } };
-    await expect(pressMergeAsPerson(deps, { taskId: TASK_ID, requestId: merge.requestId(), presserPersonId: "different-presser", presser: person("different-presser") })).rejects.toThrow("someone other than the requester must merge");
+    await expect(pressMergeAsPerson(deps, { taskId: TASK_ID, requestId: merge.requestId(), presserPersonId: "different-presser", presser: person("different-presser"), expectedHeads: merge.prs.map((pr) => ({ repositoryId: pr.repositoryId, number: pr.number, headSha: pr.head })) })).rejects.toThrow("someone other than the requester must merge");
     expect(asked).toBe(false);
   });
 
