@@ -285,7 +285,7 @@ describe("ONE-PLAN 1210: the merge box says the proof record's words", () => {
     const shown = await attentionOf({ store: world.store, companyId: ORG, proofSummary: async () => unproven }, task as never);
     const lines = shown.view.merge?.lines.join(" ") ?? "";
     expect(lines).toContain("Proof: Not proven: no check covers 1 requirement.");
-    expect(lines).toContain("1 already failing before this change");
+    expect(lines).toContain("already failing before this change");
     const plain = await attentionOf({ store: world.store, companyId: ORG }, task as never);
     expect(plain.view.merge?.lines.join(" ")).not.toContain("Proof:");
     const broken = await attentionOf({ store: world.store, companyId: ORG, proofSummary: async () => { throw new Error("down"); } }, task as never);

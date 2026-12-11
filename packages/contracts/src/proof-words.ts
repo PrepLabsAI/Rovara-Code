@@ -72,17 +72,21 @@ function missingWords(counts: ProofCounts): string[] {
   return parts;
 }
 
-/** The one-line summary of the checks: "Checks: 4 passed, 1 failing before this change, 1 failed, 1 couldn't run." Nothing for a record with no check. */
+/** The one-line summary of the checks: "Checks: 4 passed, 1 already failing before this change, 1 failed, 1 couldn't run." Nothing for a record with no check. With no requirement proven, passed checks read "3 checks ran clean, but none of them proves a requirement." */
 export function proofChecksSentence(proof: ProofSummary): string | undefined {
   if (proof.checks.length === 0) return undefined;
   const counts = checkCounts(proof);
-  const parts = [
-    ...(counts.pass > 0 ? [`${counts.pass} passed`] : []),
+  const rest = [
     ...(counts.failing_before > 0 ? [`${counts.failing_before} already failing before this change`] : []),
     ...(counts.fail > 0 ? [`${counts.fail} failed`] : []),
     ...(counts.could_not_run > 0 ? [`${counts.could_not_run} couldn't run`] : []),
   ];
-  return `Checks: ${parts.join(", ")}.`;
+  // "Passed" never stands beside "0 proven": when no requirement is proven, the checks that ran clean are said to prove nothing (the one sentence every surface uses).
+  if (counts.pass > 0 && proofCounts(proof).proven === 0) {
+    const clean = counts.pass === 1 ? "1 check ran clean, but it does not prove a requirement." : `${counts.pass} checks ran clean, but none of them proves a requirement.`;
+    return rest.length === 0 ? clean : `${clean} Checks: ${rest.join(", ")}.`;
+  }
+  return `Checks: ${[...(counts.pass > 0 ? [`${counts.pass} passed`] : []), ...rest].join(", ")}.`;
 }
 
 /** The proof in one line, for a list row, a Slack or Linear message and the GitHub check: the requirements sentence, then the checks sentence when there is one. */
