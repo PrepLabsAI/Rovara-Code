@@ -349,8 +349,8 @@ export async function revokeForAccessChange(deps: ScriptTokenDependencies, recor
 }
 
 /**
- * The install's switch was found off at start: every live token is revoked (audited, `by: switch_off`), so turning the switch back on never revives a credential that was made before. Best effort per
- * token: one that cannot be revoked now is tried again at the next start with the switch off, and meanwhile no token authenticates (the switch refuses them all). Returns how many were revoked.
+ * The install's switch was found off (a request met it): every live token is revoked (audited, `by: switch_off`), so turning the switch back on never revives a credential that was made before. Best effort per
+ * token: one that cannot be revoked now is tried again at the next request that finds the switch off, and meanwhile no token authenticates (the switch refuses them all). Returns how many were revoked.
  */
 export async function revokeAllScriptTokens(deps: ScriptTokenDependencies, orgId: OrgId): Promise<number> {
   const { records } = await readTokens(deps, orgId, undefined);
@@ -409,34 +409,5 @@ export async function noteScriptTokenUse(deps: ScriptTokenDependencies, record: 
     });
   } catch (error) {
     log(deps, { event: "script_tokens.last_used_failed", orgId: record.orgId, error: errorName(error) });
-  }
-}
-
-/**
- * Every task a token starts is audited by itself, naming the token and the task (`related`), so the ledger lists what a token did. Written after the start answered; the occurrence is the token and
- * the task, so a retry of the same start (same request id, same task) writes the same event once. Fails closed with a retryable 503: the script retries with its request id, gets the same task back,
- * and the event is written then.
- */
-export async function auditScriptTokenStart(deps: ScriptTokenDependencies, token: { orgId: OrgId; tokenId: string; developerId: string }, taskId: string): Promise<void> {
-  const at = isoOf(deps.now());
-  const event = auditEvent({
-    orgId: token.orgId, at, actor: { type: "person", id: token.developerId }, action: "script_token.used", key: occurrence(token.tokenId, taskId), tokenId: token.tokenId, related: taskId, details: { day: at.slice(0, 10), permission: "start" },
-  });
-  const staged = deps.audit.stage(event);
-  if (staged.length === 0) {
-    // A sink that writes somewhere else (or none): record it on its own.
-    try { await deps.audit.record(event); } catch (error) {
-      log(deps, { event: "script_tokens.start_audit_failed", orgId: token.orgId, error: errorName(error) });
-      throw agentXError("RUNTIME_UNAVAILABLE", "The task started, but Rovara couldn't record it. Send the same request again.");
-    }
-    return;
-  }
-  try {
-    const done = await deps.store.transact(staged);
-    // The event is the same one a retry writes: a condition that fails because it is already there is the answer wanted.
-    if (!done.applied) log(deps, { event: "script_tokens.start_audit_repeat", orgId: token.orgId });
-  } catch (error) {
-    log(deps, { event: "script_tokens.start_audit_failed", orgId: token.orgId, error: errorName(error) });
-    throw agentXError("RUNTIME_UNAVAILABLE", "The task started, but Rovara couldn't record it. Send the same request again.");
   }
 }
