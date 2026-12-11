@@ -2,7 +2,7 @@ import { mkdir, writeFile, chmod, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { DockerCli } from "../host/docker-application-host.js";
 import { openRegularFile } from "../host/regular-file.js";
-import { createProviderBridge } from "./provider-bridge.js";
+import { createProviderBridge, type ProviderBridgeInput } from "./provider-bridge.js";
 import { findRealProviderAddresses, realProviderOfHost } from "./provider-origins.js";
 import { registerStandInSecrets } from "./standin-secrets.js";
 import { mintStandInTls, type StandInTls } from "./standin-tls.js";
@@ -22,6 +22,7 @@ const STANDIN_ENTRY_POINT = "/opt/agentx/packages/verifier/dist/hosted-auth/stan
 const CONFIG_MOUNT = "/standin/config.json";
 const TLS_MOUNT = "/standin/tls";
 const OUT_MOUNT = "/out/standin";
+const TLS_PORT = 443;
 const CA_MOUNT = "/etc/rovara/standin-ca.pem";
 const LEDGER_READ_BYTES = 1024 * 1024;
 const READY_POLL_MS = 50;
@@ -45,6 +46,8 @@ export type StandInSlotInput = Readonly<{
   /** The executor's session-secret register. */
   register(value: string): void;
   readyTimeoutMs?: number;
+  /** Test seam: the bridge's transport (the executor uses the bridge's own: global fetch for http, the run-CA-only https request for a TLS stand-in). */
+  bridgeFetch?: ProviderBridgeInput["fetchImpl"];
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }>;
@@ -59,6 +62,9 @@ export function runtimeOf(plan: Pick<StandInPlan, "runtime">): StandInRuntime {
   return { memoryMb: Math.floor(pick("memoryMb")), pids: Math.floor(pick("pids")), cpus: pick("cpus"), readyTimeoutMs: Math.floor(pick("readyTimeoutMs")) };
 }
 const limitsOf = (plan: StandInPlan): string[] => { const runtime = runtimeOf(plan); return ["--memory", `${runtime.memoryMb}m`, "--memory-swap", `${runtime.memoryMb}m`, "--pids-limit", String(runtime.pids), "--cpus", String(runtime.cpus)]; };
+
+/** The name the stand-in's certificate carries for a bridged origin: the origin's own host when the leaf names it, else the leaf's first name (every name on it is the same stand-in). */
+const tlsServerNameFor = (origin: string, tls: StandInTls): string => { const host = new URL(origin).hostname.toLowerCase(); return tls.hostnames.includes(host) ? host : tls.hostnames[0]!; };
 
 /** `NAME=value` lines for `docker run --env-file`. Names are plain identifiers and a value has no line break, so a line is exactly one variable and nothing is interpreted. */
 function envFileText(environment: Readonly<Record<string, string>>): string {
@@ -80,7 +86,7 @@ const layoutOf = (runDir: string): Layout => {
 async function writeRunFiles(layout: Layout, plan: StandInPlan, tls: StandInTls | null): Promise<void> {
   await mkdir(layout.outDir, { recursive: true, mode: 0o777 });
   await chmod(layout.dir, 0o755); await chmod(layout.outDir, 0o777);
-  const serverConfig = tls === null ? plan.serverConfig : { ...plan.serverConfig, port: 443, tls: { certFile: `${TLS_MOUNT}/leaf.pem`, keyFile: `${TLS_MOUNT}/leaf.key` } };
+  const serverConfig = tls === null ? plan.serverConfig : { ...plan.serverConfig, port: TLS_PORT, tls: { certFile: `${TLS_MOUNT}/leaf.pem`, keyFile: `${TLS_MOUNT}/leaf.key` } };
   await writeFile(layout.configPath, JSON.stringify(serverConfig), { mode: 0o644 });
   await writeFile(layout.appEnvPath, envFileText(tls === null ? plan.runEnv : { ...plan.runEnv, NODE_EXTRA_CA_CERTS: CA_MOUNT }), { mode: 0o644 });
   await writeFile(layout.buildEnvPath, envFileText(plan.buildEnv), { mode: 0o644 });
@@ -153,7 +159,9 @@ export async function prepareStandIn(input: StandInSlotInput): Promise<PrepareSt
   let started = false;
   const contact = new Set<string>();
   let unservedPaths = 0;
-  const bridge = createProviderBridge({ origins: plan.bridgeOrigins.map((origin) => ({ origin, target: () => `http://${address ?? "0.0.0.0"}:${plan.port}` })) });
+  // A stand-in that serves a fixed provider name does it over TLS on 443 (see `writeRunFiles`): the bridge then speaks https to its address and trusts the run's authority alone, for the name the leaf carries.
+  const bridge = createProviderBridge({ ...(input.bridgeFetch === undefined ? {} : { fetchImpl: input.bridgeFetch }), origins: plan.bridgeOrigins.map((origin) => tls === null ? ({ origin, target: () => `http://${address ?? "0.0.0.0"}:${plan.port}` })
+    : ({ origin, target: () => `https://${address ?? "0.0.0.0"}:${TLS_PORT}`, trust: { caPem: tls.caCertificatePem, serverName: tlsServerNameFor(origin, tls) } })) });
   const standIn: PreparedStandIn = {
     provider: plan.provider, publicOrigin: plan.publicOrigin,
     envNames: Object.keys(plan.runEnv).sort(),

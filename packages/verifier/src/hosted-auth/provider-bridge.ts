@@ -1,3 +1,4 @@
+import { request as httpsRequest } from "node:https";
 import { realProviderOfHost } from "./provider-origins.js";
 import type { BridgeContext, BridgeRoute, ProviderBridge } from "./standin-contract.js";
 
@@ -6,11 +7,20 @@ import type { BridgeContext, BridgeRoute, ProviderBridge } from "./standin-contr
  * request itself from the stand-in (`route.fulfill`), so Chromium never resolves the name or opens a connection to it: no DNS and no certificate authority are needed in the browser, and a hosted
  * name written into the app's code cannot leave. Every other origin is aborted, and when its host is a real hosted service the host is recorded, so the run ends "couldn't check".
  */
-export type BridgedOrigin = Readonly<{ origin: string; /** Where the stand-in is, resolved when the request is made (the container's address is only known after it starts). */ target: () => string }>;
+export type BridgedOrigin = Readonly<{
+  origin: string;
+  /** Where the stand-in is, resolved when the request is made (the container's address is only known after it starts). An `https:` target is a stand-in that serves TLS (a fixed provider name): it needs `trust`. */
+  target: () => string;
+  /** For an `https:` target: the run's own authority (the ONLY certificate authority used for it) and the name the stand-in's certificate carries. The connection goes to the target's address, never to a name. */
+  trust?: TlsTrust;
+}>;
+export type TlsTrust = Readonly<{ caPem: string; serverName: string }>;
+type BridgeFetchInit = { method: string; headers: Record<string, string>; body?: Buffer; redirect: "manual"; signal: AbortSignal; tls?: TlsTrust };
+type BridgeFetchResponse = { status: number; headers: { get(name: string): string | null }; arrayBuffer(): Promise<ArrayBuffer> };
 export type ProviderBridgeInput = Readonly<{
   origins: readonly BridgedOrigin[];
   /** Test seam; the executor uses the global fetch. */
-  fetchImpl?: (url: string, init: { method: string; headers: Record<string, string>; body?: Buffer; redirect: "manual"; signal: AbortSignal }) => Promise<{ status: number; headers: { get(name: string): string | null }; arrayBuffer(): Promise<ArrayBuffer> }>;
+  fetchImpl?: (url: string, init: BridgeFetchInit) => Promise<BridgeFetchResponse>;
 }>;
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -20,12 +30,33 @@ const FORWARDED_REQUEST_HEADERS = ["authorization", "apikey", "content-type", "a
 const ALLOWED_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 const BLOCKED_HOSTS_CAP = 64;
 
+/**
+ * One request to a TLS-mode stand-in. The socket opens to the stand-in's own address (the URL's host, an IP on the run network), and the certificate is checked against the run's authority alone
+ * (`ca` replaces the system roots) for the name the leaf carries (`servername`): a certificate from any other authority, or for another name, fails the connection. No redirect is followed, and no
+ * more than `MAX_BODY_BYTES` of the body is read.
+ */
+function fetchOverRunTls(url: string, init: BridgeFetchInit & { tls: TlsTrust }): Promise<BridgeFetchResponse> {
+  const target = new URL(url);
+  if (target.protocol !== "https:") return Promise.reject(new Error("a TLS stand-in is reached over https only"));
+  return new Promise((done, fail) => {
+    const request = httpsRequest({ host: target.hostname, port: target.port === "" ? 443 : Number(target.port), path: `${target.pathname}${target.search}`, method: init.method, servername: init.tls.serverName,
+      ca: init.tls.caPem, rejectUnauthorized: true, minVersion: "TLSv1.2", agent: false, signal: init.signal, headers: { ...init.headers, host: init.tls.serverName, ...(init.body === undefined ? {} : { "content-length": String(init.body.length) }) } }, (response) => {
+      const chunks: Buffer[] = []; let size = 0;
+      response.on("data", (chunk: Buffer) => { size += chunk.length; if (size > MAX_BODY_BYTES + 1) { request.destroy(new Error("the stand-in's answer is too large")); return; } chunks.push(chunk); });
+      response.on("error", fail);
+      response.on("end", () => done({ status: response.statusCode ?? 502, headers: { get: (name: string) => { const value = response.headers[name.toLowerCase()]; return Array.isArray(value) ? value[0] ?? null : value ?? null; } }, arrayBuffer: async () => { const body = Buffer.concat(chunks); return body.buffer.slice(body.byteOffset, body.byteOffset + body.length) as ArrayBuffer; } }));
+    });
+    request.on("error", fail);
+    request.end(init.body);
+  });
+}
+
 const originOf = (url: string): string | null => { try { const parsed = new URL(url); return parsed.origin === "null" ? null : parsed.origin; } catch { return null; } };
 
 export function createProviderBridge(input: ProviderBridgeInput): ProviderBridge {
   const named = new Map(input.origins.map((item) => [new URL(item.origin).origin, item]));
   const blocked = new Set<string>();
-  const doFetch = input.fetchImpl ?? ((url, init) => fetch(url, init));
+  const doFetch = input.fetchImpl ?? ((url: string, init: BridgeFetchInit) => (init.tls === undefined ? fetch(url, init) : fetchOverRunTls(url, { ...init, tls: init.tls })));
 
   async function answer(route: BridgeRoute, item: BridgedOrigin, appOrigin: string): Promise<void> {
     const request = route.request();
@@ -36,16 +67,20 @@ export function createProviderBridge(input: ProviderBridgeInput): ProviderBridge
     const base = item.target().replace(/\/$/, "");
     const destination = `${base}${url.pathname}${url.search}`;
     if (originOf(destination) !== originOf(base)) { await route.abort("blockedbyclient"); return; }
+    // A TLS target is reached only with the run's own authority; one without it (or a trust given for a plain target) is a wiring mistake and nothing is sent.
+    if (base.startsWith("https:") !== (item.trust !== undefined)) { await route.abort("blockedbyclient"); return; }
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(request.headers())) if (FORWARDED_REQUEST_HEADERS.includes(name.toLowerCase())) headers[name.toLowerCase()] = value;
     const body = request.postDataBuffer();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
-      const response = await doFetch(destination, { method: request.method(), headers, ...(body === null ? {} : { body }), redirect: "manual", signal: controller.signal });
+      const response = await doFetch(destination, { method: request.method(), headers, ...(body === null ? {} : { body }), redirect: "manual", signal: controller.signal, ...(item.trust === undefined ? {} : { tls: item.trust }) });
       const bytes = Buffer.from(await response.arrayBuffer());
       if (bytes.length > MAX_BODY_BYTES) { await route.abort("failed"); return; }
-      await route.fulfill({ status: response.status, headers: { ...cors, "content-type": response.headers.get("content-type") ?? "application/json" }, body: bytes });
+      // A redirect (the login answering with `302 <app callback>?code=...`) keeps its `location`; the browser's next request goes through this same route handler, so a target that is neither the app nor a named origin is aborted.
+      const location = response.status >= 300 && response.status < 400 ? response.headers.get("location") : null;
+      await route.fulfill({ status: response.status, headers: { ...cors, "content-type": response.headers.get("content-type") ?? "application/json", ...(location === null ? {} : { location }) }, body: bytes });
     } catch { await route.abort("connectionrefused"); } finally { clearTimeout(timer); }
   }
 

@@ -212,7 +212,7 @@ describe("the GoTrue stand-in", () => {
   it("serves no sign-up, no admin API and no other path", async () => {
     const { call, key } = await started();
     for (const [method, path] of [["POST", "/auth/v1/signup"], ["GET", "/auth/v1/admin/users"], ["POST", "/auth/v1/admin/users"], ["GET", "/rest/v1/profiles"], ["POST", "/auth/v1/recover"], ["GET", "/auth/v1/authorize?provider=github"]]) {
-      const answer = await call(path!, { method, body: method === "POST" ? "{}" : undefined, key });
+      const answer = await call(path!, { method, ...(method === "POST" ? { body: "{}" } : {}), key });
       expect([404], `${method} ${path}`).toContain(answer.status);
       expect(await answer.json()).toMatchObject({ msg: GOTRUE_NOT_SERVED_MESSAGE });
     }

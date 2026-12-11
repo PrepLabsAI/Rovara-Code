@@ -17,8 +17,8 @@ import { StandInPlanRefused, type BrowserCookie, type MintedSignIn, type StandIn
  *     checks bearer tokens against the issuer's key set (`express-oauth2-jwt-bearer`). `AUTH0_ISSUER_BASE_URL` (and the other address names) point at it over plain http on the run's internal network.
  *
  * What stays "couldn't check" (a fixed, honest list; see `auth0CouldntCheck`):
- *  - An app that builds `https://${AUTH0_DOMAIN}` itself (`@auth0/nextjs-auth0` v4's `AUTH0_DOMAIN`): the plan serves TLS for the stand-in's name with the per-run CA (the slot's `fixedHostnames`), which the
- *    SERVER can use; the BROWSER bridge cannot yet reach a TLS-mode stand-in (the slot's bridge speaks http to it), so a login started in the browser in that mode is "couldn't check".
+ *  - An app that builds `https://${AUTH0_DOMAIN}` itself (`@auth0/nextjs-auth0` v4's `AUTH0_DOMAIN`) is served: the plan serves TLS for the stand-in's name with the per-run CA (the slot's `fixedHostnames`),
+ *    which the SERVER trusts (`NODE_EXTRA_CA_CERTS`), and the BROWSER bridge answers the same origin by speaking https to the stand-in, trusting that per-run CA alone (see `provider-bridge.ts`).
  *  - A single-page app's browser sign-in needs a secure context (`crypto.subtle`) in the page; an app served at `http://app:4317` is not one. Such a flow is "couldn't check" until the e2e host serves the
  *    app from a secure origin.
  *  - Roles that live only in the Auth0 dashboard (an Action adds the claim). The claim is named by the profile (`roleClaim`), read from the code that reads it; with none, `roles` (a list) is used.
@@ -113,7 +113,7 @@ export const auth0Provider: StandInProvider = {
       provider: "auth0", alias: AUTH0_STANDIN_ALIAS, port: tlsMode ? 443 : AUTH0_STANDIN_PORT, publicOrigin,
       serverConfig: { schema: STANDIN_CONFIG_SCHEMA, provider: "auth0", port: tlsMode ? 443 : AUTH0_STANDIN_PORT, publicOrigin, tls: null,
         auth0: { issuer, origin: publicOrigin, rsa, clientId, clientSecret, roleClaim, roleClaimShape, accounts } },
-      runEnv, buildEnv, secrets: keys.values(), bridgeOrigins: tlsMode ? [] : [publicOrigin], fixedHostnames: tlsMode ? [AUTH0_STANDIN_ALIAS] : [],
+      runEnv, buildEnv, secrets: keys.values(), bridgeOrigins: [publicOrigin], fixedHostnames: tlsMode ? [AUTH0_STANDIN_ALIAS] : [],
       mintSignIn(roleRef: string): MintedSignIn | null {
         const account = accounts.find((item) => item.role === roleRef);
         if (account === undefined) return null;
@@ -147,10 +147,9 @@ export function auth0RunMode(envNames: readonly string[]): Readonly<{ tlsMode: b
 }
 
 /** The fixed reasons an Auth0 run says "couldn't check", chosen from what the plan and the run show. Words only, never a value. */
-export type Auth0CouldntCheck = "browser-sign-in-needs-tls-bridge" | "spa-needs-secure-origin" | "management-api-not-served";
+export type Auth0CouldntCheck = "spa-needs-secure-origin" | "management-api-not-served";
 export function auth0CouldntCheck(input: { mode: Readonly<{ tlsMode: boolean; browserSdk: boolean }>; unservedPaths: readonly string[] }): readonly Auth0CouldntCheck[] {
   const reasons: Auth0CouldntCheck[] = [];
-  if (input.mode.tlsMode && input.mode.browserSdk) reasons.push("browser-sign-in-needs-tls-bridge");
   if (input.mode.browserSdk) reasons.push("spa-needs-secure-origin");
   if (input.unservedPaths.some((path) => path.startsWith("/api/v2/"))) reasons.push("management-api-not-served");
   return reasons;

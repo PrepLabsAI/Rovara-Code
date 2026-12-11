@@ -66,7 +66,7 @@ describe("the Auth0 plan", () => {
   });
 
   it("names its fixed reasons for what it cannot check", () => {
-    expect(auth0CouldntCheck({ mode: { tlsMode: true, browserSdk: true }, unservedPaths: ["/api/v2/users"] })).toEqual(["browser-sign-in-needs-tls-bridge", "spa-needs-secure-origin", "management-api-not-served"]);
+    expect(auth0CouldntCheck({ mode: { tlsMode: true, browserSdk: true }, unservedPaths: ["/api/v2/users"] })).toEqual(["spa-needs-secure-origin", "management-api-not-served"]);
     expect(auth0CouldntCheck({ mode: { tlsMode: false, browserSdk: false }, unservedPaths: [] })).toEqual([]);
   });
 
