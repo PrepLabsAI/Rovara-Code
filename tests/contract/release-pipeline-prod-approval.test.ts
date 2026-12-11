@@ -71,16 +71,20 @@ describe("every Production deploy waits for its own approval", () => {
     expect(production.Actions[0]).toBe(codePreflight);
     expect(codePreflight.RunOrder).toBe(1);
     expect(JSON.stringify(codePreflight.Configuration.ProjectName)).toContain("ProductionCodePreflight");
-    expect(production.Actions[1]).toBe(approval);
-    expect(approval.RunOrder).toBe(2);
-    const others = production.Actions.filter((action) => action !== approval && action !== codePreflight);
+    // The one other action before the approval is the install parameters' report (read-only, its own role: release-pipeline-was-now.test.ts), after the Code Preflight has closed the gate and run the port guard.
+    const report = production.Actions.find((action) => action.Name === "ReportInstallParameters")!;
+    expect(production.Actions[1]).toBe(report);
+    expect(report.RunOrder).toBe(2);
+    expect(production.Actions[2]).toBe(approval);
+    expect(approval.RunOrder).toBe(3);
+    const others = production.Actions.filter((action) => action !== approval && action !== codePreflight && action !== report);
     expect(others.length).toBeGreaterThan(0);
     for (const action of others) expect(approval.RunOrder, `${action.Name} must run after the approval`).toBeLessThan(action.RunOrder);
     // No other action of the stage may share the approval's run order (a same-order action would start beside it, before the approval), and the run orders are contiguous.
     expect(new Set(production.Actions.map((action) => action.RunOrder)).size).toBe(production.Actions.length);
-    expect(production.Actions.map((action) => action.RunOrder)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(production.Actions.map((action) => action.RunOrder)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect(production.Actions.map((action) => `${action.RunOrder}:${action.Name}`)).toEqual([
-      "1:CodePreflight", "2:ApproveProduction", "3:ModelGatewayImage", "4:ModelGatewayDeploy", "5:ModelGatewayCheck", "6:ReleaseProduction",
+      "1:CodePreflight", "2:ReportInstallParameters", "3:ApproveProduction", "4:ModelGatewayImage", "5:ModelGatewayDeploy", "6:ModelGatewayCheck", "7:ReleaseProduction",
     ]);
   });
 
@@ -124,7 +128,7 @@ describe("every Production deploy waits for its own approval", () => {
     const granted = own.flatMap((policy) => (policy.Properties.PolicyDocument as { Statement: Statement[] }).Statement).flatMap((statement) => asList(statement.Action));
     expect(granted.length).toBeGreaterThan(0);
     for (const action of granted) {
-      expect(action, "a role that runs before the approval may only read, log, report or close the gate").toMatch(/^(codepipeline:DisableStageTransition|logs:(CreateLogGroup|CreateLogStream|PutLogEvents)|codebuild:(CreateReportGroup|CreateReport|UpdateReport|BatchPutTestCases|BatchPutCodeCoverages)|ssm:GetParameter|cloudformation:DescribeStacks|kms:Decrypt|(codeconnections|codestar-connections):UseConnection|s3:(GetObject\*|GetBucket\*|List\*))$/u);
+      expect(action, "a role that runs before the approval may only read, log, report or close the gate").toMatch(/^(codepipeline:DisableStageTransition|logs:(CreateLogGroup|CreateLogStream|PutLogEvents)|codebuild:(CreateReportGroup|CreateReport|UpdateReport|BatchPutTestCases|BatchPutCodeCoverages)|ssm:GetParameter|kms:Decrypt|(codeconnections|codestar-connections):UseConnection|s3:(GetObject\*|GetBucket\*|List\*))$/u);
     }
   });
 
@@ -154,7 +158,7 @@ describe("every Production deploy waits for its own approval", () => {
     expect(text).not.toContain("CLOUD_PROD");
     for (const name of ["CODE_RELEASE", "PIPELINE_MODE", "CODE_ROLLBACK_TARGET", "MODEL_GATEWAY_DIGEST"]) expect(text).toContain(`#{variables.${name}}`);
     for (const reference of text.match(/#\{[^}]+\}/gu) ?? []) {
-      expect(reference).toMatch(/^#\{(codepipeline\.PipelineExecutionId|CodeSource\.CommitId|variables\.(CODE_RELEASE|PIPELINE_MODE|CODE_ROLLBACK_TARGET|MODEL_GATEWAY_DIGEST)|ProductionCodePreflight\.RELEASE_PARAMETER_CHANGES)\}$/u);
+      expect(reference).toMatch(/^#\{(codepipeline\.PipelineExecutionId|CodeSource\.CommitId|variables\.(CODE_RELEASE|PIPELINE_MODE|CODE_ROLLBACK_TARGET|MODEL_GATEWAY_DIGEST)|ProductionParameterReport\.RELEASE_PARAMETER_CHANGES)\}$/u);
     }
     const resolved = text
       .replace("#{codepipeline.PipelineExecutionId}", "00000000-0000-0000-0000-000000000000")

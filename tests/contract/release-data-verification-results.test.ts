@@ -130,17 +130,19 @@ describe("the release data the control plane deploy carries", () => {
 
   it("refuses when no beta account is known: no fallback to production", () => {
     expect(() => releaseEnvironmentFor("111111111111", undefined)).toThrow(/cannot tell beta from production/u);
-    expect(() => assertReleaseEnvironmentKnown({})).toThrow(/neither BETA_RELEASE_ROLE_ARN .* nor BETA_ACCOUNT_ID/u);
-    expect(() => assertReleaseEnvironmentKnown({ BETA_ACCOUNT_ID: "not-an-account" })).toThrow(/cannot tell beta from production/u);
-    expect(() => assertReleaseEnvironmentKnown({ BETA_RELEASE_ROLE_ARN: "arn:aws:iam::111111111111:role/x" })).not.toThrow();
-    expect(() => assertReleaseEnvironmentKnown({ BETA_ACCOUNT_ID: "111111111111" })).not.toThrow();
+    expect(() => assertReleaseEnvironmentKnown({}, "222222222222")).toThrow(/neither BETA_RELEASE_ROLE_ARN .* nor BETA_ACCOUNT_ID/u);
+    expect(() => assertReleaseEnvironmentKnown({ BETA_ACCOUNT_ID: "not-an-account" }, "222222222222")).toThrow(/cannot tell beta from production/u);
+    expect(() => assertReleaseEnvironmentKnown({ BETA_RELEASE_ROLE_ARN: "arn:aws:iam::111111111111:role/x" }, "111111111111")).not.toThrow();
+    expect(() => assertReleaseEnvironmentKnown({ BETA_ACCOUNT_ID: "111111111111" }, "222222222222")).not.toThrow();
+    // The production release project never runs in the beta account: BETA_ACCOUNT_ID equal to the account refuses.
+    expect(() => assertReleaseEnvironmentKnown({ BETA_ACCOUNT_ID: "111111111111" }, "111111111111")).toThrow(/runs in/u);
     expect(knownBetaAccount({ BETA_RELEASE_ROLE_ARN: "arn:aws:iam::111111111111:role/x", BETA_ACCOUNT_ID: "222222222222" })).toBe("111111111111");
     expect(knownBetaAccount({ BETA_ACCOUNT_ID: "222222222222" })).toBe("222222222222");
   });
 
   it("the production release script refuses an unknown environment before it builds, pushes or deploys anything", () => {
     const source = readFileSync("scripts/release-production.ts", "utf8");
-    const call = source.indexOf("assertReleaseEnvironmentKnown(process.env);");
+    const call = source.indexOf("assertReleaseEnvironmentKnown(process.env, identity.Account);");
     expect(call).toBeGreaterThan(0);
     for (const first of ["ensureRepository(runner, options);", "buildAndPushWorker(", 'runner.run("npx", [\n    "cdk",\n    "deploy"']) expect(source.indexOf(first, call), first).toBeGreaterThan(call);
   });
