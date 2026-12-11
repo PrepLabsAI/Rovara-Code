@@ -4,6 +4,8 @@ import { createServer as createHttpsServer } from "node:https";
 import { join } from "node:path";
 import { createAuth0IssuerHandler, parseAuth0Section, type Auth0IssuerConfig } from "./auth0/auth0-issuer-standin.js";
 import { createClerkBackendHandler, parseClerkSection, type ClerkBackendConfig } from "./clerk/clerk-backend-standin.js";
+import { FIREBASE_TOOLS_CLI, startAuthEmulator, type EmulatorProcess } from "./firebase/firebase-emulator-process.js";
+import { createFirebaseProxyHandler, seedFirebaseAccounts, type FirebaseAccount } from "./firebase/firebase-standin.js";
 import { createGoTrueHandler, type GoTrueAccount, type GoTrueHandler, type GoTrueLedgerLine } from "./supabase/gotrue-standin.js";
 
 // Package-free (node built-ins and sibling package-free files only): this runs in the stand-in container.
@@ -21,12 +23,16 @@ type StandInServerBase = Readonly<{
   /** Where the leaf key and certificate are mounted when the stand-in answers a fixed provider hostname over TLS; null for plain HTTP on the run's internal network. */
   tls: Readonly<{ certFile: string; keyFile: string }> | null;
 }>;
-/** One section per provider (lanes R3-10, R3-12, R3-13); a provider with its own emulator (Firebase) has none here. */
+/** Firebase (lane R3-11): the container runs the official Auth emulator on loopback at `emulatorPort`, creates `accounts` in it, and serves the front (`firebase-standin.ts`) on `port`. */
+export type FirebaseServerSection = Readonly<{ projectId: string; emulatorPort: number; accounts: readonly FirebaseAccount[] }>;
+/** One section per provider (lanes R3-10, R3-11, R3-12, R3-13): one discriminated union, one `handlerFor` switch. */
 export type StandInServerConfig = StandInServerBase & (
   | Readonly<{ provider: "supabase"; supabase: Readonly<{ jwtSecret: string; accounts: readonly GoTrueAccount[] }> }>
   | Readonly<{ provider: "auth0"; auth0: Omit<Auth0IssuerConfig, "record" | "now" | "accessTtlSeconds"> }>
   | Readonly<{ provider: "clerk"; clerk: Omit<ClerkBackendConfig, "record" | "now"> }>
+  | Readonly<{ provider: "firebase"; firebase: FirebaseServerSection }>
 );
+export type FirebaseServerConfig = Extract<StandInServerConfig, { provider: "firebase" }>;
 export type StandInLedgerWriter = (line: GoTrueLedgerLine) => void;
 
 /** The container's request handler for the configured provider. A provider adds one `case` here when it runs a server of its own. */
@@ -35,6 +41,7 @@ function handlerFor(config: StandInServerConfig, record: StandInLedgerWriter): G
     case "supabase": return createGoTrueHandler({ jwtSecret: config.supabase.jwtSecret, publicOrigin: config.publicOrigin, accounts: config.supabase.accounts, record });
     case "auth0": return createAuth0IssuerHandler({ ...config.auth0, record });
     case "clerk": return createClerkBackendHandler({ ...config.clerk, record });
+    case "firebase": return createFirebaseProxyHandler(config.firebase, record);
   }
 }
 
@@ -44,12 +51,19 @@ function parseSupabaseSection(supabase: { jwtSecret?: unknown; accounts?: unknow
   const accounts = supabase.accounts.map((item: GoTrueAccount) => ({ id: text(item.id, "account id"), email: text(item.email, "account email"), password: text(item.password, "account password"), role: text(item.role, "account role") }));
   return { jwtSecret: text(supabase.jwtSecret, "jwt secret"), accounts };
 }
+function parseFirebaseSection(firebase: { projectId?: unknown; emulatorPort?: unknown; accounts?: unknown } | undefined, servedPort: number): FirebaseServerSection {
+  if (typeof firebase !== "object" || firebase === null || !Array.isArray(firebase.accounts) || firebase.accounts.length === 0) throw new Error("stand-in config: no accounts");
+  const emulatorPort = firebase.emulatorPort;
+  if (typeof emulatorPort !== "number" || !Number.isInteger(emulatorPort) || emulatorPort < 1 || emulatorPort > 65535 || emulatorPort === servedPort) throw new Error("stand-in config: emulator port is not valid");
+  const accounts = firebase.accounts.map((item: FirebaseAccount) => ({ localId: text(item.localId, "account id"), email: text(item.email, "account email"), password: text(item.password, "account password"), claims: typeof item.claims === "object" && item.claims !== null ? item.claims : {} }));
+  return { projectId: text(firebase.projectId, "project id"), emulatorPort, accounts };
+}
 export function parseStandInServerConfig(raw: string): StandInServerConfig {
   let value: unknown;
   try { value = JSON.parse(raw); } catch { throw new Error("stand-in config is not JSON"); }
-  const config = value as (Partial<StandInServerBase> & { provider?: unknown; supabase?: { jwtSecret?: unknown; accounts?: unknown }; auth0?: unknown; clerk?: unknown }) | null;
+  const config = value as (Partial<StandInServerBase> & { provider?: unknown; supabase?: { jwtSecret?: unknown; accounts?: unknown }; auth0?: unknown; clerk?: unknown; firebase?: { projectId?: unknown; emulatorPort?: unknown; accounts?: unknown } }) | null;
   if (typeof config !== "object" || config === null || config.schema !== STANDIN_CONFIG_SCHEMA) throw new Error("stand-in config has the wrong schema");
-  if (config.provider !== "supabase" && config.provider !== "auth0" && config.provider !== "clerk") throw new Error("stand-in config names a provider this image does not serve");
+  if (config.provider !== "supabase" && config.provider !== "auth0" && config.provider !== "clerk" && config.provider !== "firebase") throw new Error("stand-in config names a provider this image does not serve");
   if (!Number.isInteger(config.port) || (config.port as number) < 1 || (config.port as number) > 65535) throw new Error("stand-in config: port is not valid");
   const tls = config.tls === null || config.tls === undefined ? null : { certFile: text(config.tls.certFile, "tls certificate"), keyFile: text(config.tls.keyFile, "tls key") };
   const base = { schema: STANDIN_CONFIG_SCHEMA, port: config.port as number, publicOrigin: text(config.publicOrigin, "public origin"), tls } as const;
@@ -57,6 +71,7 @@ export function parseStandInServerConfig(raw: string): StandInServerConfig {
     case "supabase": return { ...base, provider: "supabase", supabase: parseSupabaseSection(config.supabase) };
     case "auth0": return { ...base, provider: "auth0", auth0: parseAuth0Section(config.auth0) };
     case "clerk": return { ...base, provider: "clerk", clerk: parseClerkSection(config.clerk) };
+    case "firebase": return { ...base, provider: "firebase", firebase: parseFirebaseSection(config.firebase, base.port) };
   }
 }
 
@@ -76,13 +91,29 @@ export async function startStandInServer(config: StandInServerConfig, options: {
   return { server, port: typeof address === "object" && address !== null ? address.port : config.port, close: () => new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); }) };
 }
 
+const EMULATOR_READY_TIMEOUT_MS = 60_000;
+const EMULATOR_WATCH_MS = 1000;
+
+/** Firebase's container main: the emulator first, then the run's accounts in it, then the front; the host sees `.ready` only when all three are up. If the emulator dies later the whole container exits, so the host reads "stand-in failed". */
+async function startFirebase(config: FirebaseServerConfig, options: { out: string; record: StandInLedgerWriter }): Promise<RunningStandIn> {
+  const emulator: EmulatorProcess = await startAuthEmulator({ cli: FIREBASE_TOOLS_CLI, projectId: config.firebase.projectId, port: config.firebase.emulatorPort, workDir: join(options.out, "firebase"), timeoutMs: EMULATOR_READY_TIMEOUT_MS });
+  try {
+    await seedFirebaseAccounts(config.firebase);
+    const running = await startStandInServer(config, { host: "0.0.0.0", record: options.record });
+    const watch = setInterval(() => { if (emulator.exited()) process.exit(1); }, EMULATOR_WATCH_MS);
+    watch.unref();
+    return { ...running, close: async () => { clearInterval(watch); await running.close(); await emulator.stop(); } };
+  } catch (error) { await emulator.stop(); throw error; }
+}
+
 /** The container's main: config from `ROVARA_STANDIN_CONFIG`, a ledger and the `.ready` file (written last, as the mocks do) in `ROVARA_STANDIN_OUT`. */
 export async function runStandInFromEnvironment(environment: NodeJS.ProcessEnv): Promise<RunningStandIn> {
   const configPath = text(environment.ROVARA_STANDIN_CONFIG, "ROVARA_STANDIN_CONFIG");
   const out = text(environment.ROVARA_STANDIN_OUT, "ROVARA_STANDIN_OUT");
   const config = parseStandInServerConfig(readFileSync(configPath, "utf8"));
   const ledger = join(out, `${config.provider}.jsonl`);
-  const running = await startStandInServer(config, { host: "0.0.0.0", record: (line) => appendFileSync(ledger, `${JSON.stringify(line)}\n`) });
+  const record: StandInLedgerWriter = (line) => appendFileSync(ledger, `${JSON.stringify(line)}\n`);
+  const running = config.provider === "firebase" ? await startFirebase(config, { out, record }) : await startStandInServer(config, { host: "0.0.0.0", record });
   writeFileSync(join(out, `${config.provider}.ready`), "ready\n");
   return running;
 }

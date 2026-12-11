@@ -1,0 +1,9 @@
+{
+  "name": "rovara-e2e-executor-firebase-tools",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The official Firebase Auth emulator the hosted-auth stand-in runs inside the executor image (lane R3-11). Pinned exactly; installed with no install scripts.",
+  "dependencies": {
+    "firebase-tools": "15.39.0"
+  }
+}

@@ -1,5 +1,6 @@
 import { auth0Provider } from "./auth0/auth0-provider.js";
 import { clerkProvider } from "./clerk/clerk-provider.js";
+import { firebaseProvider } from "./firebase/firebase-provider.js";
 import { supabaseProvider } from "./supabase/supabase-provider.js";
 import type { HostedProviderId, StandInProvider } from "./standin-contract.js";
 
@@ -21,3 +22,4 @@ export const registeredStandInProviders = (): readonly HostedProviderId[] => [..
 registerStandInProvider(supabaseProvider);
 registerStandInProvider(auth0Provider);
 registerStandInProvider(clerkProvider);
+registerStandInProvider(firebaseProvider);

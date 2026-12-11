@@ -6,7 +6,7 @@ import { createProviderBridge } from "./provider-bridge.js";
 import { findRealProviderAddresses, realProviderOfHost } from "./provider-origins.js";
 import { registerStandInSecrets } from "./standin-secrets.js";
 import { mintStandInTls, type StandInTls } from "./standin-tls.js";
-import { StandInPlanRefused, type PreparedStandIn, type StandInAddresses, type StandInLedger, type StandInPlan, type StandInPlanInput, type StandInProvider, type StandInRefusal } from "./standin-contract.js";
+import { StandInPlanRefused, type PreparedStandIn, type StandInAddresses, type StandInLedger, type StandInPlan, type StandInPlanInput, type StandInProvider, type StandInRefusal, type StandInRuntime } from "./standin-contract.js";
 
 /**
  * Lane R3-9: the stand-in slot on the e2e host. One Rovara container per provider, started from the executor image on the run's internal network ALONE (no default network, no published port, no
@@ -50,7 +50,15 @@ export type StandInSlotInput = Readonly<{
 }>;
 export type PrepareStandInResult = Readonly<{ ok: true; standIn: PreparedStandIn; plan: Pick<StandInPlan, "provider" | "alias" | "port" | "publicOrigin"> }> | Readonly<{ ok: false; reason: StandInRefusal | StandInPlanRefused["reason"] }>;
 
-const limits = ["--memory", "128m", "--memory-swap", "128m", "--pids-limit", "64", "--cpus", "0.5"];
+const DEFAULT_RUNTIME: StandInRuntime = { memoryMb: 128, pids: 64, cpus: 0.5, readyTimeoutMs: READY_TIMEOUT_MS };
+/** The most a provider may ask for (R3-11: an emulator beside a node front needs about 200 MB). */
+const MAX_RUNTIME: StandInRuntime = { memoryMb: 512, pids: 256, cpus: 1, readyTimeoutMs: 90_000 };
+/** The provider's runtime, each field clamped between the default and the cap. */
+export function runtimeOf(plan: Pick<StandInPlan, "runtime">): StandInRuntime {
+  const pick = (name: keyof StandInRuntime): number => { const asked = plan.runtime?.[name]; return typeof asked === "number" && Number.isFinite(asked) && asked > 0 ? Math.min(Math.max(asked, DEFAULT_RUNTIME[name]), MAX_RUNTIME[name]) : DEFAULT_RUNTIME[name]; };
+  return { memoryMb: Math.floor(pick("memoryMb")), pids: Math.floor(pick("pids")), cpus: pick("cpus"), readyTimeoutMs: Math.floor(pick("readyTimeoutMs")) };
+}
+const limitsOf = (plan: StandInPlan): string[] => { const runtime = runtimeOf(plan); return ["--memory", `${runtime.memoryMb}m`, "--memory-swap", `${runtime.memoryMb}m`, "--pids-limit", String(runtime.pids), "--cpus", String(runtime.cpus)]; };
 
 /** `NAME=value` lines for `docker run --env-file`. Names are plain identifiers and a value has no line break, so a line is exactly one variable and nothing is interpreted. */
 function envFileText(environment: Readonly<Record<string, string>>): string {
@@ -86,7 +94,7 @@ async function writeRunFiles(layout: Layout, plan: StandInPlan, tls: StandInTls 
 /** The `docker run` of the stand-in: the run's internal network alone, every capability dropped, a read-only root, small limits, the node user, mounts only from the run's own directory, and a path (never a value) in the environment. */
 function standInRunArgs(input: StandInSlotInput, plan: StandInPlan, layout: Layout, name: string, withTls: boolean): string[] {
   return ["run", "-d", "--name", name, "--pull=never", "--cap-drop=ALL", "--security-opt", "no-new-privileges", ...input.labelArgs, "--network", input.network, "--network-alias", plan.alias,
-    "--read-only", "--init", ...limits, "--user", "node", "--sysctl", "net.ipv6.conf.all.disable_ipv6=1", ...(withTls ? ["--sysctl", "net.ipv4.ip_unprivileged_port_start=0"] : []),
+    "--read-only", "--init", ...limitsOf(plan), "--user", "node", "--sysctl", "net.ipv6.conf.all.disable_ipv6=1", ...(withTls ? ["--sysctl", "net.ipv4.ip_unprivileged_port_start=0"] : []),
     "-v", `${layout.configPath}:${CONFIG_MOUNT}:ro`, ...(withTls ? ["-v", `${layout.tlsDir}:${TLS_MOUNT}:ro`] : []), "-v", `${layout.outDir}:${OUT_MOUNT}`,
     "-e", `ROVARA_STANDIN_CONFIG=${CONFIG_MOUNT}`, "-e", `ROVARA_STANDIN_OUT=${OUT_MOUNT}`, input.executorImage, "node", STANDIN_ENTRY_POINT];
 }
@@ -111,7 +119,7 @@ async function readLedger(path: string): Promise<{ requests: LedgerRow[]; readab
 async function waitUntilReady(input: StandInSlotInput, layout: Layout, plan: StandInPlan, name: string, signal: AbortSignal): Promise<StandInAddresses | { refused: StandInRefusal }> {
   const sleep = input.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const now = input.now ?? (() => Date.now());
-  const readyBy = now() + (input.readyTimeoutMs ?? READY_TIMEOUT_MS);
+  const readyBy = now() + (input.readyTimeoutMs ?? runtimeOf(plan).readyTimeoutMs);
   for (;;) {
     if (signal.aborted) return { refused: "stand-in-not-ready" };
     const ready = await openRegularFile(join(layout.outDir, `${plan.provider}.ready`)).then(async ({ handle }) => { await handle.close(); return true; }, () => false);
