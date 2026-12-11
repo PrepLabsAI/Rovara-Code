@@ -4,6 +4,7 @@
 import { z } from "zod";
 import { openEnum, type UNKNOWN } from "./forward-reader.js";
 import { EMPTY_PROOF, ProofSummarySchema, type ProofSummary } from "./proof-record.js";
+import { PlanCardViewSchema, type PlanCardView } from "./plan-one-screen.js";
 import { PersonRefSchema, TaskViewActionSchema, type PersonRef, type TaskViewAction } from "./task-view-action.js";
 import { maybe, listOf, shortText } from "./tolerant-read.js";
 import { TaskWaitSchema, TypedStopSchema, type TaskWait, type TypedStop } from "./typed-stop.js";
@@ -68,6 +69,12 @@ export type TaskView = {
   canMessage?: boolean | undefined;
   /** False while no step has started yet (a task accepted, a first step due, or waiting for a machine): the page shows "machine starting" rather than progress. Absent: this Code does not say. */
   firstStepStarted?: boolean | undefined;
+  /**
+   * The plan card (FABLE-ZERO-SETUP-AND-PLAN-UI-1210 Part 3): only while the task waits on the approval of its requirements, design or plan. What was asked, what Rovara will do, each requirement with the sentence that says how it will be proved,
+   * what changes and what stays, the risk with its reason, the cost against the limit, the time and what happens next, for this reader. Every surface draws this and keeps no plan wording of its own. Absent in every other state, so an open approval
+   * and an "Approved" badge never show together.
+   */
+  card?: PlanCardView | undefined;
 };
 
 const usd = z.number().finite().nonnegative();
@@ -104,6 +111,7 @@ export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   updatedAt: z.string().min(1).max(64),
   canMessage: maybe(z.boolean()),
   firstStepStarted: maybe(z.boolean()),
+  card: maybe(PlanCardViewSchema),
 });
 
 /** Reads a task view; `undefined` when its required core does not read. */

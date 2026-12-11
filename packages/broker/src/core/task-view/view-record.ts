@@ -3,7 +3,7 @@
 //
 // `version` is the workflow's own revision: it rises when the engine moves the task. A change the revision does not see (CI turns green, the queue moves) still changes the view, so a poller trusts the ETag, never the number.
 import { createHash } from "node:crypto";
-import { EMPTY_PROOF, proofLevelFor, taskMoneyValue, type CheckResult, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewCore, type TaskViewCost, type TaskViewPullRequest, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
+import { EMPTY_PROOF, proofLevelFor, taskMoneyValue, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewCore, type TaskViewCost, type TaskViewPullRequest, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskRecord } from "../task-flow/records.js";
 import { clip } from "./view.js";
 
@@ -15,6 +15,8 @@ export interface TaskViewExtras {
   prChecks?: TaskViewPullRequest["checks"] | undefined;
   /** Whether this reader may message the task now (the very judgement the message route makes); absent when the deployment does not say. */
   canMessage?: boolean | undefined;
+  /** The plan card the reader sees (`planCardViewOf`): present only while the task waits on the approval of a document. */
+  card?: PlanCardView | undefined;
 }
 
 /** Where the task was asked from, in the view's five words: the origin the server wrote, else the client the task started under. */
@@ -60,7 +62,7 @@ const pullRequestsOf = (workflow: Pick<WorkflowSnapshot, "pullRequests"> | undef
   });
 
 const MICROS = 1_000_000;
-function costOf(money: TaskMoneyV1 | undefined): TaskViewCost | undefined {
+export function costOf(money: TaskMoneyV1 | undefined): TaskViewCost | undefined {
   const spent = money === undefined ? undefined : taskMoneyValue(money.spentMicros);
   const limit = money === undefined ? undefined : taskMoneyValue(money.stop.taskMaximumMicros);
   return spent === undefined || limit === undefined ? undefined : { spentUsd: spent / MICROS, limitUsd: limit / MICROS };
@@ -91,6 +93,7 @@ export function assembleTaskView(record: TaskRecord, core: TaskViewCore, extras:
     ...(cost === undefined ? {} : { cost }),
     prs: pullRequestsOf(record.workflow, extras.prChecks ?? "none"),
     proofHere: "", updatedAt: record.updatedAt, ...(extras.canMessage === undefined ? {} : { canMessage: extras.canMessage }),
+    ...(extras.card === undefined ? {} : { card: extras.card }),
   };
 }
 

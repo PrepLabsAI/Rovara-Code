@@ -3,11 +3,13 @@
 import { TASK_LOG_PLAN_LINES_MAX, TASK_LOG_PLAN_LINE_MAX, untrustedDoubtedCheckIds, type DocumentStore, type OrgId, type WorkflowArtifact, type WorkflowCheckPolicy, type WorkflowSnapshot } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { textReaderOf } from "../build-step/plan-input.js";
+import { planCardOf } from "../task-view/plan-card.js";
 import { documentSummary } from "../decisions/plan-summary.js";
 import type { DecisionGate } from "../decisions/approval-gate.js";
 import { WORKFLOW_DOCUMENT_KIND, currentDocumentType } from "../decisions/workflow-subject.js";
 import type { ArtifactReader } from "../task-flow/deps.js";
 import { taskKey } from "../task-flow/keys.js";
+import type { TaskRecord } from "../task-flow/records.js";
 import type { PlanSummaryFacts } from "./milestones.js";
 
 export interface PlanSummarySourceDeps {
@@ -44,9 +46,11 @@ export function planSummarySourceOf(deps: PlanSummarySourceDeps): (orgId: OrgId,
     if (typeof task["ownerKey"] !== "string" || typeof task["workspaceId"] !== "string" || !artifact.objectKey.startsWith(`private/${task["ownerKey"]}/${task["workspaceId"]}/`)) return undefined;
     const summary = documentSummary(await loadWorkflowDocument(textReaderOf(deps.artifacts), artifact, {}).catch(() => undefined));
     if (summary === undefined) return undefined;
+    // The one card (FABLE-ZERO-SETUP-AND-PLAN-UI-1210 3.5): a ticket is read by everyone on it, so no file names and no private cost.
+    const card = await planCardOf(textReaderOf(deps.artifacts), task as unknown as TaskRecord, { paths: false, money: undefined }).catch(() => undefined);
     const found = await deps.gate.requirement(orgId, WORKFLOW_DOCUMENT_KIND, taskId);
     return {
-      revision: workflow.revision, needed: summary.needed, lines: withDoubtedLine(summary.lines, workflow.checkPolicy), risk: found?.risk ?? "high",
+      revision: workflow.revision, needed: summary.needed, lines: withDoubtedLine(summary.lines, workflow.checkPolicy), risk: found?.risk ?? "high", ...(card === undefined ? {} : { card }),
     };
   };
 }

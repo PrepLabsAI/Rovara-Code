@@ -19,8 +19,8 @@
 import { createHash } from "node:crypto";
 import { applicationNoticeText } from "../e2e/application-notices.js";
 import {
-  EVAL_CI_LINE_PATTERN, INDEX_EXPIRY_ATTRIBUTE, SESSION_RETENTION_DAYS, change, orgScoped, when,
-  type AgentSessionRecord, type ChannelEvent, type CodeMilestone, type CodeMilestoneKind, type DocumentKey, type DocumentStore, type OrgId, type RegistryView, type WorkflowSnapshot,
+  EVAL_CI_LINE_PATTERN, INDEX_EXPIRY_ATTRIBUTE, PLAN_CARD_WORDS, SESSION_RETENTION_DAYS, change, orgScoped, planCardPlainText, when,
+  type AgentSessionRecord, type ChannelEvent, type CodeMilestone, type CodeMilestoneKind, type DocumentKey, type DocumentStore, type OrgId, type PlanOneScreen, type RegistryView, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import type { CodeMilestoneHandler } from "../milestones/milestones.js";
 import type { DecisionGate } from "../decisions/approval-gate.js";
@@ -58,6 +58,11 @@ const PULL_REQUESTS_MAX = 3;
 /** What a plan card says when the plan leaves parts of the request out. With the registry's buttons Approve opens a box that lists them and asks for the person's OK; with only the older buttons there is no Approve, the task page takes the acceptance. */
 const LEAVES_OUT_WORDS = "This plan leaves out part of the request. Open the task in the Rovara web app to accept that and approve.";
 const LEAVES_OUT_BOX_WORDS = "This plan leaves out part of the request. Approve shows what is left out and asks you to accept that.";
+
+/** The first words of the plan card message: the card's own plain text, or (a task with no card) the older line. */
+const planCardHeadline = (card: PlanOneScreen | undefined, older: string): string => (card === undefined ? older : planCardPlainText(card));
+/** The document's own summary lines go under the older line only: the card already says them. */
+const cardDetail = (card: PlanOneScreen | undefined, summary: readonly string[] | undefined): string | undefined => (card === undefined ? summary?.join("\n") : undefined);
 
 /** Whether the plan waiting leaves parts of the request out; a plan that cannot be read counts as yes (no button for what nobody could check). */
 const planLeavesOut = async (deps: Pick<ThreadNoticeDeps, "leavesOut">, taskId: string, workflow: WorkflowSnapshot): Promise<boolean> =>
@@ -100,6 +105,8 @@ export interface ThreadNoticeDeps {
   plan?: { gate: Pick<DecisionGate, "requirement"> } | undefined;
   /** Whether the plan waiting leaves parts of the request out (its "Not in this plan" list is not empty). Such a plan is accepted on the task page, so its card has no Approve button. A read that fails counts as yes. Absent: no plan leaves anything out. */
   leavesOut?: ((taskId: string, workflow: WorkflowSnapshot) => Promise<boolean>) | undefined;
+  /** The plan card of the document the task waits on (`core/task-view/plan-card.ts`), read for a chat reader: no file names. Present: the chat card is exactly this card's plain text (FABLE-ZERO-SETUP-AND-PLAN-UI-1210 3.5) and the old "The plan is ready. Risk: ..." wording is not used. Absent, or a task with no card: the older line. */
+  planCard?: ((taskId: string, workflow: WorkflowSnapshot) => Promise<PlanOneScreen | undefined>) | undefined;
   /** Hosted document details, prepared inside the card's durable send claim. */
   document?: ((taskId: string, workflow: WorkflowSnapshot, thread: TaskThread) => Promise<{ url?: string; summary?: string[] }>) | undefined;
   closeout?: ((taskId: string, thread: TaskThread) => Promise<string | undefined>) | undefined;
@@ -321,7 +328,10 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
         const taskUrl = deps.taskUrl?.(taskId, taskWhere);
         // Lead 4 PCF: the task's feature as one line (no cost, no controls here: "Change" is on the task page). A read that fails leaves the line out and never holds the card back.
         const feature = await readPlanFeature({ store: deps.store, companyId: orgId, now: deps.now }, { taskId, project: typeof task["project"] === "string" ? task["project"] : "" }, { mayFile: false, manager: false, admin: false });
-        const words = `The ${ready}. Risk: ${risk}.${leavesOutWords(leavesOut, box)}${feature === undefined ? "" : `\n${feature.feature === null ? feature.line : feature.line.replace(feature.feature.name, inertTicketTitle(feature.feature.name))}`}`;
+        // The card's own words (one shape for the web, chat, tickets and the pull request); only a task whose card cannot be built keeps the plain line.
+        const card = await Promise.resolve(deps.planCard?.(taskId, workflow as WorkflowSnapshot)).catch(() => undefined);
+        const headline = planCardHeadline(card, `The ${ready}. Risk: ${risk}.`);
+        const words = `${headline}${leavesOutWords(leavesOut, box)}${feature === undefined ? "" : `\n${feature.feature === null ? feature.line : feature.line.replace(feature.feature.name, inertTicketTitle(feature.feature.name))}`}`;
         // Request changes asks "What should change?" in a form the chat opens (an adapter that declares `forms`); a chat with none sends the person to the task page for it instead, and the card offers Approve alone.
         const asks = adapter.capabilities.forms === true;
         const extra = chatTakes
@@ -329,7 +339,7 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
           : (taskUrl === undefined ? deps.footer : undefined);
         await send(orgId, sessionId, key, async () => {
           const document = await deps.document?.(taskId, workflow as WorkflowSnapshot, thread);
-          const detail = [document?.summary?.join("\n"), document?.url].filter(Boolean).join("\n");
+          const detail = [cardDetail(card, document?.summary), document?.url].filter(Boolean).join("\n");
           const cardWords = `${extra === undefined ? words : `${words}\n${extra}`}${detail === "" ? "" : `\n${detail}`}`;
           // S1: where the adapter takes the registry's presses, the plan card is the registry's: Approve, Request changes (and Reject where the approvers take it from the chat), judged again at each press.
           const registryCard = await registryPlanCard({
@@ -341,7 +351,7 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
             channel: conversation.channel, adapter, conversation, kind: "plan_approval", subject: { type: WORKFLOW_DOCUMENT_KIND, id: taskId }, revision: found.revision, artifactDigest: found.artifactDigest, risk, signInOnly: !chatTakes,
             text: cardWords,
             ...(taskUrl === undefined ? {} : { taskUrl }),
-            actions: chatTakes ? [{ decision: "APPROVE", label: "Approve" }, ...(asks ? [{ decision: "REQUEST_CHANGES" as const, label: "Request changes" }] : [])] : [],
+            actions: chatTakes ? [{ decision: "APPROVE", label: PLAN_CARD_WORDS.approve }, ...(asks ? [{ decision: "REQUEST_CHANGES" as const, label: PLAN_CARD_WORDS.askForChanges }] : [])] : [],
           });
           return { cardUntil: posted.expiresAt };
         });

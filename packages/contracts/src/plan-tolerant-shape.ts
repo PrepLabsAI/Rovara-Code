@@ -175,7 +175,7 @@ export function tolerantPlanObject(document: Json): Json {
   if (plan["decisions"] === undefined) plan["decisions"] = [];
   if (Array.isArray(plan["decisions"])) plan["decisions"] = (plan["decisions"] as unknown[]).map(normalizeDecision);
   if ("claims" in plan) plan["claims"] = normalizeClaims(plan["claims"]);
-  for (const member of ["scenarioProves", "workBreakdown"]) if (member in plan && isEmptyValue(plan[member])) delete plan[member];
+  for (const member of ["scenarioProves", "workBreakdown", "proofInWords", "noCheck"]) if (member in plan && isEmptyValue(plan[member])) delete plan[member];
   putRight(plan, "e2e", normalizeE2e);
   putRight(plan, "checks", normalizeChecks);
   return defined(plan);

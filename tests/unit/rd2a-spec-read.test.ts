@@ -184,11 +184,24 @@ describe("GET /v1/dev/tasks/{id}/spec", () => {
     const changed = await w.taskOf(owner, "QUICK");
     const changedDigest = await w.write(changed, "plan", quickPlan(), { stage: "waiting" });
     await w.decide(changed, "APPROVE", changedDigest, { answerOverrides: [{ decisionId: "d9", optionId: "five" }, { decisionId: "d1", optionId: "five" }] });
+    await w.edit(changed, (workflow) => ({ ...workflow, stage: "IMPLEMENT", state: "RUNNING" }));
     expect((await w.spec(owner, changed)).decisions).toEqual([expect.objectContaining({ id: "d1", status: "changed_by_reviewer", answer: "five" })]);
     const other = await w.taskOf(owner, "QUICK");
     const otherDigest = await w.write(other, "plan", quickPlan(), { stage: "waiting" });
     await w.decide(other, "APPROVE", otherDigest, { answerOverrides: [{ decisionId: "d9", optionId: "five" }] });
+    await w.edit(other, (workflow) => ({ ...workflow, stage: "IMPLEMENT", state: "RUNNING" }));
     expect((await w.spec(owner, other)).decisions).toEqual([expect.objectContaining({ id: "d1", status: "agreed", answer: "three" })]);
+  });
+
+  it("never reads as approved while the task is still waiting on it at the gate, so an Approved badge cannot sit beside the Approve button (ONE-PLAN 1210 plan card)", async () => {
+    const w = await world();
+    const owner = w.person(OWNER_ID, FAKE_COMPANY);
+    const taskId = await w.taskOf(owner, "QUICK");
+    const digest = await w.write(taskId, "plan", quickPlan(), { stage: "waiting" });
+    await w.decide(taskId, "APPROVE", digest);
+    expect(layerOf(await w.spec(owner, taskId), "steps")).toMatchObject({ state: "waiting", approved: false });
+    await w.edit(taskId, (workflow) => ({ ...workflow, stage: "IMPLEMENT", state: "RUNNING" }));
+    expect(layerOf(await w.spec(owner, taskId), "steps")).toMatchObject({ state: "approved", approved: true });
   });
 
   it("a plan sent back (changes requested) or rejected says so, and a plan nobody has decided while the task is elsewhere is just written", async () => {
@@ -270,6 +283,8 @@ describe("GET /v1/dev/tasks/{id}/spec", () => {
     expect(reasons).toEqual(["Changes infrastructure, IAM or data files: infra/db/migrations/0042_orders.sql.", "Touches sensitive paths: src/auth/session.ts."]);
     // The sentence is the plan card's own sentence (one reader), and the layer still reads as written.
     await w.decide(quick, "APPROVE", digest);
+    // An approved plan is no longer waiting at the gate (a document waited on at the gate never reads as approved).
+    await w.edit(quick, (workflow) => ({ ...workflow, stage: "IMPLEMENT", state: "RUNNING" }));
     expect((await w.spec(owner, quick)).biggerThanQuick).toBeUndefined();
     const small = await w.taskOf(owner, "QUICK");
     await w.write(small, "plan", planDocument({ claims: [{ id: "1", text: "Retry.", evidence: [{ kind: "code", path: "src/cart.ts", startLine: 1, endLine: 3, note: "Here." }] }] }), { stage: "waiting" });

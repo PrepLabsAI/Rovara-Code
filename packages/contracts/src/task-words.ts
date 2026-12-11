@@ -376,8 +376,8 @@ export const TASK_STATUS_WORDS: Record<TaskStatusState, string> = {
  * the move was taken ("Done in Slack: ..." is the surface's). No Slack or web markup. `label` may depend on the step (a retry's label names the step: `stepRetryLabel`).
  */
 export const ACTION_WORDS: Readonly<Record<TaskActionId, { label: string; done: string }>> = {
-  "plan.approve": { label: "Approve", done: "Approved." },
-  "plan.request-changes": { label: "Request changes", done: "Changes requested." },
+  "plan.approve": { label: "Approve and build", done: "Approved." },
+  "plan.request-changes": { label: "Ask for changes", done: "Changes requested." },
   "plan.reject": { label: "Reject", done: "Rejected." },
   "step.retry": { label: "Retry", done: "Retrying." },
   "work.send-back": { label: "Send back with instructions", done: "Sent back to coding." },

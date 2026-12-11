@@ -64,7 +64,9 @@ export function designPlanDocument(overrides: Partial<PlanDocument> = {}): PlanD
  * raw answer form, so a coding plan's checks go in as `{ checks: [...], none_reason }`, not as the stored shape.
  */
 export function planAnswer(plan: PlanDocument, extra: { checks?: RawChecksInput } = {}): string {
-  const body: PlanDocument = { ...plan };
+  // The planner is asked for a sentence on every top-level claim (ONE-PLAN 1210): a fixture that does not care about the card gets a plain one, so the plan check has nothing to send back.
+  const proofInWords = Object.fromEntries(plan.claims.filter((claim) => plan.proofInWords?.[claim.id] === undefined && plan.noCheck?.[claim.id] === undefined).map((claim) => [claim.id, "does what the claim says"]));
+  const body: PlanDocument = { ...plan, ...(Object.keys(proofInWords).length === 0 ? {} : { proofInWords: { ...plan.proofInWords, ...proofInWords } }) };
   delete body.checks;
   const block = extra.checks === undefined ? body : { ...body, checks: extra.checks };
   return `Here is the plan.\n\n\`\`\`${PLAN_DOCUMENT_INFO_STRING}\n${JSON.stringify(block, null, 2)}\n\`\`\`\n`;
