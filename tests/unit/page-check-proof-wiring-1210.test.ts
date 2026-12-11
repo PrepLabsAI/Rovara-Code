@@ -20,7 +20,7 @@ const plan = (pageChecks: PageCheck[] | undefined = [pageCheck()], extra: Partia
   claims: [{ id: "1", text: 'The orders page has an "Export CSV" button' }, { id: "2", text: "A payment is never charged twice." }],
   notChanging: [], risks: [], decisions: [], ...(pageChecks === undefined ? {} : { pageChecks }), ...extra,
 });
-const table = (over: { plan?: PlanDocument; results?: ReadonlyArray<{ id: string; before: "pass" | "fail" | "not_run"; after: "pass" | "fail" | "not_run" }> | undefined; checkResults?: Array<{ checkId: string; status: "PASS" | "FAILED" }> } = {}) => {
+const table = (over: { plan?: PlanDocument; results?: ReadonlyArray<{ id: string; before: "pass" | "fail" | "not_run" | "needs_sign_in"; after: "pass" | "fail" | "not_run" | "needs_sign_in" }> | undefined; checkResults?: Array<{ checkId: string; status: "PASS" | "FAILED" }> } = {}) => {
   const p = over.plan ?? plan();
   return buildProofTable({ plan: p, checkResults: over.checkResults ?? [], scenarioRows: [], testProof: undefined, candidateDigest: undefined, ...pageCheckInputOf(p, "results" in over ? over.results : [{ id: "pc1.1", before: "fail", after: "pass" }]) });
 };

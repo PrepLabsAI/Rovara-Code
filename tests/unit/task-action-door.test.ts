@@ -687,7 +687,7 @@ describe("the plan decisions and the merge need the version the person saw", () 
     await world.put(mergeWaiting());
     return world;
   };
-  const decisions = (world: Awaited<ReturnType<typeof worldOf>>): number => ("decided" in world ? world.decided().length : mergeCore.pressed.length);
+  const decisions = (world: Awaited<ReturnType<typeof worldOf>>): number => ("decided" in world ? (world as { decided: () => readonly unknown[] }).decided().length : mergeCore.pressed.length);
 
   for (const { id, version, values, kind } of VERSIONED) {
     it(`${id}: a press with no version is refused (needs_input, nothing written) even when it carries everything else`, async () => {
