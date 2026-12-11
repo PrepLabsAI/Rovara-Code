@@ -490,7 +490,7 @@ export async function releaseProduction(
         : "4. Create the protected VPC/EBS capacity foundation only when it does not exist.",
       "5. Refuse foundation drift on routine releases; publish the EC2 worker image and model settings to SSM.",
       "5b. Where AgentXApiAddress exists, refuse an empty or different PublicApiUrl, and a foundation firewall that does not allow its host.",
-      "5c. Where AgentXMachineImage exists, pin the machine image holding these images (or the one an earlier release baked) and start the bake for these images without waiting; a failure only warns.",
+      "5c. Deploy AgentXMachineImage (created by the first release, the same in every environment), pin the machine image holding these images (or the one an earlier release baked) and start the bake for these images without waiting; a failure only warns.",
       "6. Update the control plane after the worker settings.",
       options.createSlackOrchestrator
         ? "7. Build or reuse the Slack orchestrator image and create or update AgentXSlackOrchestrator."
@@ -593,6 +593,10 @@ export async function releaseProduction(
     "cdk.out/agentx-production-runtime-outputs.json",
   ]);
 
+  // MACHINE-IMAGE (owner pick 10, PROD-CHECKLIST F3): the pipeline's own stack is part of every release, beta and production alike, so no environment waits for a hand deploy and none boots stock while another
+  // boots the baked image. Like the bake below it never fails the release: a failure only logs the same line, and the workers boot from the stock image as before.
+  try { deployMachineImageStack(runner, options, foundation); }
+  catch (error) { process.stdout.write(`\n${MACHINE_IMAGE_NOT_BAKED_LINE}: the ${MACHINE_IMAGE_STACK_NAME} stack could not be deployed: ${error instanceof Error ? error.message : String(error)}\n`); }
   // MACHINE-IMAGE: starts the bake of the AMI holding these images and pins the one an earlier release started. It never fails the release: the import and every read are inside this promise
   // chain, and a throw anywhere only logs MACHINE-IMAGE-NOT-BAKED (the literal is repeated here because the import that holds the constant is itself inside the chain).
   await import("./release-machine-image.js")
@@ -853,6 +857,30 @@ function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation:
     "--outputs-file",
     "cdk.out/agentx-control-plane-outputs.json",
   ]);
+}
+
+const MACHINE_IMAGE_STACK_NAME = "AgentXMachineImage";
+/** The literal release-machine-image.ts logs when no image was baked (repeated here: that module is imported only inside the never-fail chain). */
+const MACHINE_IMAGE_NOT_BAKED_LINE = "MACHINE-IMAGE-NOT-BAKED";
+
+/**
+ * MACHINE-IMAGE: creates or updates the worker machine image pipeline (infra/lib/machine-image.ts) with the foundation's VPC and first private subnet, the one place it is deployed: no hand step, the same
+ * command on every environment. An unchanged stack is a no-op. The bake itself starts in the next step and is pinned by a later release.
+ */
+export function machineImageDeployArguments(region: string, profile: string | undefined, foundation: StackDescription): string[] {
+  const subnet = stackOutput(foundation, "PrivateSubnetIds").split(",")[0]?.trim() ?? "";
+  return [
+    "cdk", "deploy", MACHINE_IMAGE_STACK_NAME, "--exclusively", "--app", "node infra/dist/bin/agentx.js", "--require-approval", "never",
+    "-c", "agentxDeploymentMode=ec2-ebs", "-c", `agentxRegion=${region}`,
+    ...profileArgs(profile),
+    "--parameters", `${MACHINE_IMAGE_STACK_NAME}:VpcId=${stackOutput(foundation, "VpcId")}`,
+    "--parameters", `${MACHINE_IMAGE_STACK_NAME}:PrivateSubnetId=${subnet}`,
+    "--outputs-file", "cdk.out/agentx-machine-image-outputs.json",
+  ];
+}
+
+function deployMachineImageStack(runner: Runner, options: ReleaseOptions, foundation: StackDescription): void {
+  runner.run("npx", machineImageDeployArguments(options.region, options.profile, foundation));
 }
 
 function usage(): string {

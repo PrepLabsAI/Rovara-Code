@@ -23,9 +23,8 @@ import { AGENTX_PRODUCTION_WORKER_REPOSITORY } from "./release-pipeline.js";
  * boot.sh copies the seed into each new workspace volume. The stock image stays the fallback: without a pin, or without the seed, a worker boots exactly as it did.
  *
  * One component, static: the image refs are read from the runtime stack's settings when the build runs, so a release changes no CloudFormation here. Only the bake script's text changes the
- * component (and so its version). The stack is optional and deployed by hand (-c agentxMachineImage=enabled), like the installer and beta-access stacks.
+ * component (and so its version). The release deploys the stack in every environment before it starts the bake (see machineImageStack below).
  */
-export const MACHINE_IMAGE_CONTEXT_KEY = "agentxMachineImage";
 export const MACHINE_IMAGE_INSTANCE_TYPE = "m6i.large";
 /** Root volume of the baked image: the OS, Docker and the seed. The launch template still launches 30 GiB. */
 export const MACHINE_IMAGE_ROOT_GIB = 20;
@@ -203,9 +202,13 @@ export class MachineImageStack extends Stack {
   }
 }
 
-/** The stack selector (like agentxInstaller): present only for the legacy install, and only when asked for. */
-export function maybeMachineImageStack(app: App, naming: AgentXNaming, deploymentRegion: string | undefined): MachineImageStack | undefined {
-  if (naming.env !== undefined || app.node.tryGetContext(MACHINE_IMAGE_CONTEXT_KEY) !== "enabled") return undefined;
+/**
+ * The stack is part of the legacy install's app, the same in every environment that runs it (beta and production): the release deploys it (scripts/release-production.ts, step 5c) before it
+ * starts the bake, so no environment waits for a hand deploy and none boots from the stock image while another boots the baked one (owner pick 10, 2026-12-11; PROD-CHECKLIST F3).
+ * Named environments have no worker machine image pipeline of their own yet.
+ */
+export function machineImageStack(app: App, naming: AgentXNaming, deploymentRegion: string | undefined): MachineImageStack | undefined {
+  if (naming.env !== undefined) return undefined;
   return new MachineImageStack(app, "AgentXMachineImage", {
     description: "AgentX pre-built worker machine image (EC2 Image Builder)",
     env: { region: deploymentRegion ?? "us-east-1" },
