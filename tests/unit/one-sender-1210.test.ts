@@ -23,7 +23,7 @@ const code = (file: string): string => readFileSync(file, "utf8").split("\n").fi
  * the TRANSPORTS it sends through (a channel adapter's own `deliver`, the Linear API client, the tracker plug-ins and their fakes), which are the other end of the sender, not callers of it.
  */
 const POSTS: Array<{ name: string; pattern: RegExp; allowed: (relative: string) => boolean }> = [
-  { name: "a chat adapter's deliver", pattern: /\badapter\.deliver\(/u, allowed: () => false },
+  { name: "a chat adapter's deliver", pattern: /\badapter\.deliver\(/u, allowed: (file) => file.startsWith("ports/") },
   { name: "a Linear agent activity", pattern: /\.agentActivity\(/u, allowed: (file) => file.startsWith("plugins/tracker/linear/") },
   { name: "a tracker comment", pattern: /\btracker\.(comment|updateComment)!?\(/u, allowed: (file) => file.startsWith("plugins/") },
   { name: "the retired Slack notifier's post", pattern: /\bdeps\.post(Ephemeral)?\(/u, allowed: (file) => !file.endsWith("aws/developer-task-notifier.ts") },

@@ -11,6 +11,7 @@ import { readTaskThread } from "./threads.js";
 import { threadSender, type ThreadNoticeDeps } from "./thread-notices.js";
 import { stateOffers, type OfferCapabilities } from "../task-actions/offers.js";
 import { taskActionButtons } from "./task-action-cards.js";
+import { sendChatEvent } from "../notifier/sender.js";
 
 export function workflowThreadRefresh(deps: Pick<ThreadNoticeDeps, "store" | "registry" | "now" | "companyOf" | "isMember" | "log" | "taskUrl" | "milestones"> & { companyId: OrgId; messageOf: (message: { text: string; blocks: unknown[] }) => RichMessage | undefined; /** S1: what the host can serve of the task action registry (see `ThreadNoticeDeps.taskActions`). */ taskActions?: OfferCapabilities | undefined }) {
   const sender = threadSender(deps);
@@ -34,7 +35,7 @@ export function workflowThreadRefresh(deps: Pick<ThreadNoticeDeps, "store" | "re
     if (data === undefined) throw new Error("workflow thread message is unreadable");
     // S1: where the thread's adapter takes task action presses, what the task offers now is buttons on the notice (public: the press is judged for whoever presses).
     const withActions = await withTaskActions(deps, adapter.capabilities, data, task as unknown as TaskRecord, taskPageUrl);
-    await sender.send(orgId, sessionId, notice.key, () => adapter.deliver({ version: 1, id: notice.id, channel: thread.conversation.channel,
+    await sender.send(orgId, sessionId, notice.key, () => sendChatEvent(adapter, { version: 1, id: notice.id, channel: thread.conversation.channel,
       conversation: thread.conversation, createdAt: new Date(deps.now()).toISOString(), type: "message", data: withActions }));
   };
 }

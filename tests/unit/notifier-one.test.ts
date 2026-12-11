@@ -127,7 +127,7 @@ describe("a failure after the ack is a typed stop with a cause and an action", (
       expect(words.action.label.length).toBeGreaterThan(1);
     }
     const stop = typedStopOf(new StopError("ACCOUNT_NOT_LINKED"));
-    expect(stopNoticeText(stop, { linkUrl: "https://app.rovara.example/link/abc", format: "slack" })).toBe(`Stopped: ${stopOf("ACCOUNT_NOT_LINKED").cause} <https://app.rovara.example/link/abc|Link your account>`);
+    expect(stopNoticeText(stop, { linkUrl: "https://app.rovara.example/link/abc", format: "slack" })).toBe(`Stopped: ${stopOf("ACCOUNT_NOT_LINKED").cause} ${stopOf("ACCOUNT_NOT_LINKED").action.label}. <https://app.rovara.example/link/abc|Open the task>`);
     expect(renderStopNotice(stop, { linkUrl: "https://app.rovara.example/link/abc" }).parts).toHaveLength(2);
     expect(renderStopNotice(stop).parts).toHaveLength(1);
   });

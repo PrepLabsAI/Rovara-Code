@@ -40,7 +40,8 @@ export function stopNoticeText(stop: TypedStop, options: { linkUrl?: string | un
 export function renderStopNotice(stop: TypedStop, options: { linkUrl?: string | undefined } = {}): { text: string; parts: MessagePart[] } {
   const url = https(options.linkUrl);
   const text = stopNoticeText(stop, { format: "plain" });
-  const link: MessagePart[] = url === undefined || !stop.action.allowed ? [] : [{ type: "actions", actions: [{ type: "link", label: stop.action.label.slice(0, 75), url, actionId: "rovara_open_task" }] }];
+  // A link to the task page: the action's own label when a person takes it there, "Open the task" when it is someone's move ("Waiting on an admin.").
+  const link: MessagePart[] = url === undefined ? [] : [{ type: "actions", actions: [{ type: "link", label: (stop.action.allowed ? stop.action.label : "Open the task").slice(0, 75), url, actionId: "rovara_open_task" }] }];
   return { text, parts: [{ type: "section", text }, ...link] };
 }
 

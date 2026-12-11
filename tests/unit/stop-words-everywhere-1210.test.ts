@@ -73,8 +73,9 @@ describe("the same stop says the same sentence in Slack, Linear and the web", ()
     expect(stopSentence(secret, { format: "plain", linkUrl: PAGE })).toBe(`Stopped: ${secret.cause} ${secret.action.label}: ${PAGE}`);
     expect(stopSentence(secret)).toBe(`Stopped: ${secret.cause} To add the project secret, open the task in Rovara.`);
     expect(renderStopNotice(secret, { linkUrl: PAGE }).parts).toHaveLength(2);
-    // Nothing to press when nobody here can: no link button, just the words.
-    expect(renderStopNotice(stopOf("REPO_ACCESS_LOST"), { linkUrl: PAGE }).parts).toHaveLength(1);
+    // Nothing to press when nobody here can: the words, and a link to the task page (not an action button).
+    const waiting = renderStopNotice(stopOf("REPO_ACCESS_LOST"), { linkUrl: PAGE });
+    expect(waiting.parts[1]).toMatchObject({ type: "actions", actions: [{ type: "link", label: "Open the task", url: PAGE }] });
   });
 
   it("a reader who may not press the action reads who can, in the same words in a chat", () => {
@@ -102,7 +103,7 @@ describe("only Retry and Add the secret are pressable; every other stop is Waiti
       expect(slack.text).toContain(`${stop.action.label}.`);
       const sentence = stopNoticeText(stop, { format: "slack", linkUrl: PAGE });
       expect(sentence).toContain(`${stop.action.label}. <${PAGE}|Open the task>`);
-      expect(renderStopNotice(stop, { linkUrl: PAGE }).parts.some((part) => part.type === "actions")).toBe(false);
+      expect(renderStopNotice(stop, { linkUrl: PAGE }).parts.flatMap((part) => (part.type === "actions" ? part.actions : [])).every((action) => action.type === "link" && action.label === "Open the task")).toBe(true);
       const linear = renderLinearActivity(viewOf(stop), ctx);
       expect(linearText(linear)).toContain(`${stop.action.label}. Open the task: ${PAGE}`);
       const before = renderLinearStop(stop, { linkUrl: PAGE });
@@ -119,12 +120,13 @@ describe("only Retry and Add the secret are pressable; every other stop is Waiti
 describe("no chat has stop words of its own", () => {
   it.each([...STOP_CODES] as StopCode[])("%s: the stop raised before a task existed IS the table's stop", (code) => {
     const params = { model: "Claude Sonnet 5.5", secret: "NPM_TOKEN", check: "Unit tests", host: "example.com", service: "Postgres", role: "CRITIC", reason: "TIMEOUT" };
-    const table = stopOf(code, params);
     const raised = typedStopFor(code, params, { incidentSeed: "evt_1" });
+    const table = stopOf(code, params, raised.incidentRef === undefined ? {} : { incidentRef: raised.incidentRef });
     expect(raised.cause).toBe(table.cause);
     expect(raised.fixer).toBe(table.fixer);
     expect(raised.action).toEqual(table.action);
-    expect(stopWordsOf(code, params)).toEqual({ cause: table.cause, fixer: table.fixer, action: { id: table.action.id, label: table.action.label } });
+    const plain = stopOf(code, params);
+    expect(stopWordsOf(code, params)).toEqual({ cause: plain.cause, fixer: plain.fixer, action: { id: plain.action.id, label: plain.action.label } });
   });
 });
 
