@@ -1,12 +1,12 @@
 // The people who follow a task on the web (a `web` binding each): the owner and co-owners (`owner`), the followers and commenters (`follower`), and the company's admins while a plan waits at the spending rule (`admin`). What each role is told
 // is `decide.ts`'s; the delivery re-checks each person's live access before it sends.
-import { SessionIdSchema, agentSessionKey, type AgentSessionRecord, type DocumentStore, type OrgId } from "@agentx/contracts";
-import { waitsOnAdminRule } from "../decisions/waiting-index.js";
+import { SessionIdSchema, agentSessionKey, planNeedsAdmin, type AgentSessionRecord, type DocumentStore, type OrgId } from "@agentx/contracts";
+import { estimateHighUsdOf } from "../decisions/waiting-index.js";
 import { SessionStore } from "../sessions/store.js";
 
 export type WebRole = "owner" | "follower" | "admin";
 /** A word to a person that is not the task's status, kept on the task: the asker's reminder to the admins, an admin's stop of the owner's task. `id` is stable, so it is told once. */
-export interface WebNote { id: string; role: WebRole; kind: "plan_admin_reminder" | "stopped_by_admin"; by: string }
+export interface WebNote { id: string; role: WebRole; kind: "plan_admin_reminder" | "stopped_by_admin"; by: string; /** When it was made: a person first seen now is not told a note older than the first-sight window (a rollout). */ at?: string | undefined }
 export interface WebPerson { id: string; role: WebRole }
 /** The task's co-owners and commenters, as the ids the queue's rows and the inbox use. */
 export interface PeopleRecipients { owners: readonly string[]; commenters: readonly string[] }
@@ -33,14 +33,18 @@ export async function sessionPeople(store: Pick<DocumentStore, "query">, session
 }
 
 const ADMINS_MAX = 20;
+const overAdminRule = (record: object): boolean => { const closed = (record as { closedAt?: unknown }).closedAt; return (closed === undefined || closed === null) && planNeedsAdmin(estimateHighUsdOf(record)); };
 
-/** Who follows a task on the web now: its people, and the company's live admins while its plan waits at the spending rule. Anyone not named is told nothing, so a person removed hears no more. */
+/**
+ * Who follows a task on the web now: its people, and the company's live admins while the open task's plan is over the spending rule (waiting on them or not: an admin's view says "needs you" only while it waits, so what they last saw
+ * moves back to Working when the wait ends and a second wait, after a re-plan, is told again). Anyone not named is told nothing, so a person removed hears no more.
+ */
 export function webPeopleOf(deps: { store: Pick<DocumentStore, "get" | "put" | "query">; orgId: OrgId; peopleOf?: PeopleOf | undefined; admins?: (() => Promise<ReadonlyArray<{ noticeId: string }>>) | undefined }) {
   return async ({ sessionId, record }: { sessionId: string; record: object }): Promise<WebPerson[]> => {
     const session = await new SessionStore(deps.store).get(deps.orgId, SessionIdSchema.parse(sessionId));
     if (session === undefined || session.subject.kind !== "task") return [];
     const people = await sessionPeople(deps.store, session, deps.peopleOf);
-    const admins = deps.admins === undefined || !waitsOnAdminRule(record) ? [] : (await deps.admins()).slice(0, ADMINS_MAX);
+    const admins = deps.admins === undefined || !overAdminRule(record) ? [] : (await deps.admins()).slice(0, ADMINS_MAX);
     return [...people, ...admins.filter((admin) => !people.some((person) => person.id === admin.noticeId)).map((admin) => ({ id: admin.noticeId, role: "admin" as const }))];
   };
 }

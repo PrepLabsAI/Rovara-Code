@@ -90,8 +90,8 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
       const record = await readTask(flow, taskId);
       const safe = (id: string): string => id.replace(/[^A-Za-z0-9._:-]/gu, "_");
       const notes: WebNote[] = [];
-      if (record?.adminRemindedRequestId !== undefined && record.adminRemindedBy !== undefined) notes.push({ id: `remind-${safe(record.adminRemindedRequestId)}`, role: "admin", kind: "plan_admin_reminder", by: record.adminRemindedBy });
-      if (record?.personStop?.byAdmin !== undefined) notes.push({ id: `stop-${safe(record.personStop.at)}`, role: "owner", kind: "stopped_by_admin", by: record.personStop.byAdmin });
+      if (record?.adminRemindedRequestId !== undefined && record.adminRemindedBy !== undefined) notes.push({ id: `remind-${safe(record.adminRemindedRequestId)}`, role: "admin", kind: "plan_admin_reminder", by: record.adminRemindedBy, at: record.adminRemindedAt });
+      if (record?.personStop?.byAdmin !== undefined) notes.push({ id: `stop-${safe(record.personStop.at)}`, role: "owner", kind: "stopped_by_admin", by: record.personStop.byAdmin, at: record.personStop.at });
       return notes;
     },
     bindings: followersOf({

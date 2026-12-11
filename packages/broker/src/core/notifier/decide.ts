@@ -114,9 +114,11 @@ const FIRST_SIGHT_MS = 3_600_000;
 const toldTo = (role: WebRole | undefined, view: TaskView): boolean => (role === "follower" ? view.status !== "needs_you" : role === "owner" ? view.status !== "done" || view.outcome === "merged" : true);
 
 /** The notes (an admin's reminder, an admin's stop) this person was not told yet, whether or not the view moved. */
-function webNotes({ prev, next, ctx, role }: DecideInput): Notice[] {
+function webNotes({ prev, next, ctx, role, now }: DecideInput): Notice[] {
   const told = new Set((prev?.overrides ?? "").split(",").filter((id) => id !== ""));
-  return (ctx.notes ?? []).filter((note) => note.role === role && !told.has(note.id)).map((note): Notice => ({ target: "web", mode: "feed", why: "note", key: `note:${note.id}`, line: renderWebLine(next), note }));
+  // A reminder to the admins is told only while the plan still waits on them; a note older than the first-sight window is not told to a place seen for the first time (the rollout, a person added later). Either is kept as seen.
+  const due = (note: WebNote): boolean => (note.role !== "admin" || next.status === "needs_you") && (prev !== undefined || note.at === undefined || now - Date.parse(note.at) < FIRST_SIGHT_MS);
+  return (ctx.notes ?? []).filter((note) => note.role === role && !told.has(note.id) && due(note)).map((note): Notice => ({ target: "web", mode: "feed", why: "note", key: `note:${note.id}`, line: renderWebLine(next), note }));
 }
 
 function webNotices({ prev, next, now, role }: DecideInput): Notice[] {

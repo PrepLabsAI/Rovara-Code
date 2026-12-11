@@ -123,6 +123,31 @@ describe("the web sink of the one notifier", () => {
     expect(rows.find((row) => row["kind"] === "stopped_by_admin")).toMatchObject({ developerId: OWNER_ID, stoppedBy: "Alex Admin" });
   });
 
+  it("a plan that waits at the spending rule a second time (after a re-plan) tells the admins again, once", async () => {
+    const w = await world({ admins: [ADMIN], owners: [], task: { workflow: { stage: "PLAN_REVIEW", state: "WAITING" }, runEstimate: { lowUsd: 1, highUsd: 40 } } });
+    await w.settle({ workflow: { stage: "PLAN_REVIEW", state: "WAITING" } });
+    w.state.view = waitingOnAdmin;
+    await w.notifier().notify(TASK);
+    await w.store.put({ item: { ...taskKey(TASK), entityType: "TASK", taskId: TASK, orgId: ORG, companyId: ORG, sessionId: SESSION, workflow: { stage: "PLAN", state: "RUNNING" }, runEstimate: { lowUsd: 1, highUsd: 40 } } });
+    w.state.view = view({ version: 3, stage: "plan", headline: "Changing the plan." });
+    await w.notifier().notify(TASK);
+    await w.store.put({ item: { ...taskKey(TASK), entityType: "TASK", taskId: TASK, orgId: ORG, companyId: ORG, sessionId: SESSION, workflow: { stage: "PLAN_REVIEW", state: "WAITING" }, runEstimate: { lowUsd: 1, highUsd: 45 } } });
+    w.state.view = { ...waitingOnAdmin, version: 4 };
+    await w.notifier().notify(TASK);
+    await w.notifier().notify(TASK);
+    expect(w.sent.filter((entry) => entry.role === "admin" && entry.why === "loud")).toHaveLength(2);
+  });
+
+  it("a note kept on a task from before the rollout is not told again to a person first seen now; a fresh one is", async () => {
+    const old: WebNote = { id: "stop-old", role: "owner", kind: "stopped_by_admin", by: "Alex Admin", at: "2026-12-09T08:00:00.000Z" };
+    const w = await world({ owners: [], notes: [old] });
+    await w.notifier().notify(TASK);
+    expect(w.sent.filter((entry) => entry.why === "note")).toEqual([]);
+    w.state.notes = [old, { id: "stop-new", role: "owner", kind: "stopped_by_admin", by: "Alex Admin", at: T0 }];
+    await w.notifier().notify(TASK);
+    expect(w.sent.filter((entry) => entry.why === "note").map((entry) => entry.person)).toEqual([OWNER_ID]);
+  });
+
   it("a task that has been quiet is not announced to a person it was only just made known to", async () => {
     const w = await world();
     await w.settle({ workflow: { stage: "PLAN_REVIEW", state: "WAITING" } });
