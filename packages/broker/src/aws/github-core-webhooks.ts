@@ -248,11 +248,11 @@ async function map(input: GithubCoreWebhookInput, payload: ParsedPayload, hit: H
 // ---- the writes (only after the mapping)
 
 /** The durable per-installation window: counts one accepted delivery; true when the installation has already used its minute (the count never grows past the limit, the condition refuses it). */
-async function overDurableLimit(input: GithubCoreWebhookInput, installationId: number, limit: number, prefix = "GITHUB_RL"): Promise<boolean> {
+async function overDurableLimit(input: GithubCoreWebhookInput, installationId: number, limit: number, counter: "deliveries" | "rescue" = "deliveries"): Promise<boolean> {
   const minute = Math.floor(input.now() / 60_000);
   try {
     await input.documentClient.send(new UpdateCommand({
-      TableName: input.tableName, Key: { pk: `${prefix}#${installationId}#${minute}`, sk: "COUNT" },
+      TableName: input.tableName, Key: counter === "rescue" ? { pk: `GITHUB_RL_RESCUE#${installationId}#${minute}`, sk: "COUNT" } : { pk: `GITHUB_RL#${installationId}#${minute}`, sk: "COUNT" },
       UpdateExpression: "ADD deliveries :one SET entityType = :entity, #ttl = :expires", ConditionExpression: "attribute_not_exists(deliveries) OR deliveries < :limit",
       ExpressionAttributeNames: { "#ttl": INDEX_EXPIRY_ATTRIBUTE },
       ExpressionAttributeValues: { ":one": 1, ":entity": "GITHUB_WEBHOOK_RATE", ":expires": (minute + 1) * 60 + COUNTER_TTL_SECONDS, ":limit": limit },
@@ -465,13 +465,13 @@ async function namesOf(input: GithubCoreWebhookInput): Promise<readonly string[]
 }
 
 /** The reservation rows of one request: written once each (a conditional put), so a repeat finds them and does nothing. All expire with the delivery rows. */
-async function reserveOnce(input: GithubCoreWebhookInput, installationId: number, keys: readonly string[]): Promise<boolean> {
+async function reserveOnce(input: GithubCoreWebhookInput, installationId: number, keys: readonly RequestKey[]): Promise<boolean> {
   const nowMs = input.now();
   const expires = Math.floor(nowMs / 1000) + GITHUB_DELIVERY_TTL_SECONDS;
   const at = new Date(nowMs).toISOString();
   try {
-    await input.documentClient.send(new TransactWriteCommand({ TransactItems: keys.map((pk) => ({ Put: { TableName: input.tableName,
-      Item: { pk, sk: "META", entityType: "GITHUB_WEBHOOK_REQUEST", installationId, receivedAt: at, [INDEX_EXPIRY_ATTRIBUTE]: expires }, ConditionExpression: "attribute_not_exists(pk)" } })) }));
+    await input.documentClient.send(new TransactWriteCommand({ TransactItems: keys.map((key) => ({ Put: { TableName: input.tableName,
+      Item: { ...key, entityType: "GITHUB_WEBHOOK_REQUEST", installationId, receivedAt: at, [INDEX_EXPIRY_ATTRIBUTE]: expires }, ConditionExpression: "attribute_not_exists(pk)" } })) }));
     return true;
   } catch (error) {
     if (isConditional(error)) return false;
@@ -480,12 +480,13 @@ async function reserveOnce(input: GithubCoreWebhookInput, installationId: number
 }
 
 /** Takes the reservations back (a request that could not be handled is not taken for a repeat); best effort. */
-async function unreserve(input: GithubCoreWebhookInput, keys: readonly string[]): Promise<void> {
-  for (const pk of keys) await input.documentClient.send(new DeleteCommand({ TableName: input.tableName, Key: { pk, sk: "META" } })).catch(() => undefined);
+async function unreserve(input: GithubCoreWebhookInput, keys: readonly RequestKey[]): Promise<void> {
+  for (const key of keys) await input.documentClient.send(new DeleteCommand({ TableName: input.tableName, Key: key })).catch(() => undefined);
 }
 
 /** One comment is answered at most once, whatever delivery id carries it. */
-const commentRequestKey = (installationId: number, repositoryId: number, event: ReviewCommentEvent): string => `GITHUB_REQUEST#${installationId}#${repositoryId}#${event.kind}:${event.commentId}`;
+const commentRequestKey = (installationId: number, repositoryId: number, event: ReviewCommentEvent): RequestKey => ({ pk: `GITHUB_REQUEST#${installationId}#${repositoryId}#${event.kind}:${event.commentId}`, sk: "META" });
+type RequestKey = { pk: string; sk: "META" };
 
 /** Hands the comment to the company's runtime as a request. Everything that can go wrong is a log line with fixed words (never the comment): the wake already happened and the sweep still collects the comment. */
 async function tellReviewRequest(input: GithubCoreWebhookInput, mapped: Mapped, payload: ParsedPayload): Promise<void> {
@@ -503,7 +504,7 @@ async function tellReviewRequest(input: GithubCoreWebhookInput, mapped: Mapped, 
 }
 
 /** The one call to the company's runtime. A throw takes the reservations back (and is the caller's to log), so the operator's redelivery is tried again. */
-async function handOn(input: GithubCoreWebhookInput, mapped: Mapped, event: ReviewCommentEvent, keys: readonly string[]): Promise<void> {
+async function handOn(input: GithubCoreWebhookInput, mapped: Mapped, event: ReviewCommentEvent, keys: readonly RequestKey[]): Promise<void> {
   try {
     const result = await input.onReviewRequest!(mapped.companyId, event);
     input.log({ event: "github_webhook.review_request", outcome: result?.outcome ?? "not_served", kind: event.kind });
@@ -527,8 +528,8 @@ async function rescueRequest(input: GithubCoreWebhookInput, payload: ParsedPaylo
     const installationId = payload.installation.id;
     const limit = input.rescuePerMinute ?? GITHUB_RESCUE_PER_MINUTE;
     if (overMemoryLimit(installationId, input.now(), limit, rescueWindows)) { input.log({ event: "github_webhook.rate_limited", where: "rescue_memory" }); return; }
-    if (await overDurableLimit(input, installationId, limit, "GITHUB_RL_RESCUE")) { input.log({ event: "github_webhook.rate_limited", where: "rescue_table" }); return; }
-    const keys = [`GITHUB_RESCUE#${input.deliveryId}`, `GITHUB_RESCUE_BODY#${eventHashOf(input)}`, commentRequestKey(installationId, payload.repository.id, found)];
+    if (await overDurableLimit(input, installationId, limit, "rescue")) { input.log({ event: "github_webhook.rate_limited", where: "rescue_table" }); return; }
+    const keys: RequestKey[] = [{ pk: `GITHUB_RESCUE#${input.deliveryId}`, sk: "META" }, { pk: `GITHUB_RESCUE_BODY#${eventHashOf(input)}`, sk: "META" }, commentRequestKey(installationId, payload.repository.id, found)];
     if (!await reserveOnce(input, installationId, keys)) { input.log({ event: "github_webhook.review_request_repeated" }); return; }
     try {
       const mapped = known ?? await map(input, payload, hit);
