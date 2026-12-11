@@ -36,6 +36,9 @@ export const LOGIN_BYPASS_STOPPED_WORDS = `${LOGIN_BYPASS_WORDS} It was sent bac
 /** The block reason when the change could not be read to check it: held for a person, never a pass (and nothing was opened). */
 export const LOGIN_BYPASS_UNCHECKED_WORDS = "Rovara couldn't check this change for a way to skip sign-in, so it is held for a person. Send it back to coding for a fresh look, or close the task.";
 
+/** Whether a block reason is the gate holding a build for a person (the final stop, or a change that could not be read): the two holds a person may release. The first stop (the coder's one turn) is not a hold. */
+export const isLoginBypassHold = (blockReason: string | undefined): boolean => blockReason === LOGIN_BYPASS_STOPPED_WORDS || blockReason === LOGIN_BYPASS_UNCHECKED_WORDS;
+
 /**
  * The second layer: the question the code and security reviewers are asked beside the deterministic scan, for the ways it cannot read (an aliased environment object, a flag built from pieces, a language it has no pattern for). A
  * "yes" is an ordinary blocking finding that goes back to coding through the usual review loop; the first words of the finding say what it is.
@@ -58,6 +61,8 @@ const KIND_WORDS: Readonly<Record<LoginBypassKind, string>> = {
   session_helper_file: "is named like Rovara's own test sign-in helper",
   stand_in_switch: "sets an emulator, JWT-key or local provider address switch that only Rovara's sandbox may set",
 };
+/** What one finding says of a file, in one phrase (the release of a hold lists these for the person to read). */
+export const loginBypassKindWords = (kind: LoginBypassKind): string => KIND_WORDS[kind];
 export function loginBypassProblem(finding: LoginBypassFinding): string {
   return `${finding.path} ${KIND_WORDS[finding.kind]}. Remove it: ${LOGIN_BYPASS_WORDS.replace(" Rovara will not open it.", "")}, and nothing that does is ever opened as a pull request. Do not add a test login, a sign-in route or a session-signing helper outside the tests.`;
 }

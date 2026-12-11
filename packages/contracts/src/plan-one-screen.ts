@@ -134,7 +134,7 @@ export const PLAN_CARD_APPROVAL_STATES = ["needs_you", "waiting_on"] as const;
  * One input the approve door will require of THIS plan before it approves (`reason` for a high risk plan, `left_out_ack` when the plan leaves a request out, `limit_ack` when approving raises the run limit). Derived from the same function the door
  * validates with, so the card cannot ask for more or less than the door does. `text` is a line of words, `tick` is a box to tick (or an amount to accept).
  */
-export const PLAN_CARD_APPROVAL_FIELD_IDS = ["reason", "left_out_ack", "limit_ack", "checks", "trust_checks", "accept_unchecked", "failed_reason"] as const;
+export const PLAN_CARD_APPROVAL_FIELD_IDS = ["reason", "left_out_ack", "limit_ack", "checks", "trust_checks", "accept_unchecked", "failed_reason", "override_reason", "problems_seen"] as const;
 /**
  * `pick_many` (ONE-PLAN 1210 UX): a list of options to tick, sent as a list of the option values. `checks` is "Optional checks to run" (an unticked one does not run; `selected` is what the plan chose) and `trust_checks` is "Checks the plan
  * check doubted: trust any of these" (a ticked one counts as proof; `selected` is always false). Neither is required. The web can offer exactly what Slack offers, from the same list the door validates with.
@@ -149,7 +149,7 @@ export const PlanCardApprovalFieldSchema = z.object({ id: z.enum(PLAN_CARD_APPRO
   options: z.array(PlanCardApprovalOptionSchema).max(100).optional(), max: z.number().int().min(0).max(100).optional() }).strict();
 export type PlanCardApprovalField = z.infer<typeof PlanCardApprovalFieldSchema>;
 export const PlanCardApprovalSchema = z.object({
-  state: z.enum(PLAN_CARD_APPROVAL_STATES), waitingOn: oneLine(200).optional(), fields: z.array(PlanCardApprovalFieldSchema).max(5).optional(),
+  state: z.enum(PLAN_CARD_APPROVAL_STATES), waitingOn: oneLine(200).optional(), fields: z.array(PlanCardApprovalFieldSchema).max(9).optional(),
   /** Who may decide this card, as ONE finished sentence naming the asker and the two roles ("Dana (who asked), a project maintainer or a company admin"). Present on both states, so a reader who may not decide reads who can. */
   canApprove: oneLine(240).optional(),
   /** False while a blocking plan-check line stands: no approve action is sent and the page offers "Ask for changes" first. Absent: Approve is offered to a reader who may decide. */

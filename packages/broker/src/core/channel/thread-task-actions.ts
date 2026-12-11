@@ -1,11 +1,12 @@
 // S1: the task action buttons on the cards a thread is given at its two card moments (the plan, the pull request ready), kept out of `thread-notices.ts`. Both are offered only where the thread's adapter declares `taskActions` (the host wired
 // the press) AND the host serves the registry; otherwise the callers post exactly what they posted before. The buttons are the registry's offers for the task's state (public: no right, no price, no text a person wrote); each press is judged
 // again, for whoever presses.
-import { taskStatusText, type ApprovalRequirement, type ChannelCapabilities, type DocumentStore, type MessageAction, type MessagePart, type OrgId } from "@agentx/contracts";
+import { OVERRIDE_WORDS, taskStatusText, type ApprovalRequirement, type ChannelCapabilities, type DocumentStore, type MessageAction, type MessagePart, type OrgId } from "@agentx/contracts";
 
 type ChatChannelCapabilities = Pick<ChannelCapabilities, "buttons" | "taskActions">;
 import type { TaskRecord } from "../task-flow/records.js";
 import { stateOffers, type OfferCapabilities } from "../task-actions/offers.js";
+import { planApproveBlocked } from "../task-actions/effects/plan.js";
 import { standingFactsOf, stateOf } from "../task-view/index.js";
 import { taskActionButtons } from "./task-action-cards.js";
 import { CARD_TTL_SECONDS } from "./cards.js";
@@ -26,6 +27,8 @@ export async function registryPlanCard(input: {
   deliver(data: { text: string; parts: MessagePart[] }): Promise<void | { messageId?: string }>;
 }): Promise<{ cardUntil: number; messageId?: string } | undefined> {
   if (!takesTaskActions(input.capabilities, input.served)) return undefined;
+  // Owner decision 2026-12-11: while the plan check's problems lock Approve, the way past it ("Approve anyway", with a typed reason on the record) is on the task page: a chat cannot take a long typed reason, so it is told so, with the link.
+  if (input.taskUrl !== undefined && planApproveBlocked(input.task)) input = { ...input, text: `${input.text}\n${OVERRIDE_WORDS.onPage} ${input.taskUrl}` };
   // UX lane I: a plan the chat cannot decide (a high risk plan, or one whose approvers take no decision made here) is the SAME card with only the link to the task page, not a second kind of card with its own buttons: the old
   // card path is retired wherever the registry's presses are taken. The words (the caller's) say where to approve.
   if (!input.chatTakes) {

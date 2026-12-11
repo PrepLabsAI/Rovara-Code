@@ -336,7 +336,7 @@ export const DISPATCH_GAVE_UP_WORDS: Readonly<Record<DispatchGaveUpCode, string>
 
 /** The action ids that make the pill "Needs you" for a person who is offered one. NOT `task.merge` (a pull request that waits is "In review"), `task.stop`, `task.close`, `task.continue`, `people.*` or `pull-request.keep`. */
 export const DECISION_MOVES: readonly string[] = [
-  "plan.approve", "plan.request-changes", "plan.reject", "task.answer", "step.retry", "task.review", "work.send-back", "findings.resolve",
+  "plan.approve", "plan.approve-anyway", "plan.request-changes", "plan.reject", "hold.release", "task.answer", "step.retry", "task.review", "work.send-back", "findings.resolve",
   "feedback.fix", "feedback.dismiss", "feedback.answer", "feedback.retry-review", "pull-request.open",
 ];
 
@@ -378,8 +378,10 @@ export const TASK_STATUS_WORDS: Record<TaskStatusState, string> = {
  */
 export const ACTION_WORDS: Readonly<Record<TaskActionId, { label: string; done: string }>> = {
   "plan.approve": { label: "Approve and build", done: "Approved." },
+  "plan.approve-anyway": { label: "Approve anyway", done: "Approved anyway, with your reason on the record." },
   "plan.request-changes": { label: "Ask for changes", done: "Changes requested." },
   "plan.reject": { label: "Reject", done: "Rejected." },
+  "hold.release": { label: "Release the hold", done: "Hold released, with your reason on the record." },
   "step.retry": { label: "Retry", done: "Retrying." },
   "work.send-back": { label: "Send back with instructions", done: "Sent back to coding." },
   "findings.resolve": { label: "Resolve findings", done: "Findings resolved." },
@@ -407,8 +409,10 @@ export const ACTION_WORDS: Readonly<Record<TaskActionId, { label: string; done: 
  */
 export const NOT_ALLOWED_WORDS: Readonly<Record<TaskActionId | "task.message", string>> = {
   "plan.approve": "Only the person who asked, a project maintainer or a company admin can approve this plan.",
+  "plan.approve-anyway": "Only the person who asked, a project maintainer or a company admin can approve this plan anyway.",
   "plan.request-changes": "Only the person who asked, a project maintainer or a company admin can ask for changes to this plan.",
   "plan.reject": "Only the person who asked, a project maintainer or a company admin can reject this plan.",
+  "hold.release": "Only the person who asked, a project maintainer or a company admin can release this hold.",
   "step.retry": "Only the task's owner can retry this step.",
   "work.send-back": "Only the task's owner can send this work back.",
   "findings.resolve": "Only the task's owner can resolve these findings.",

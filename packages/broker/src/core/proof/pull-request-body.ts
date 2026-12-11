@@ -56,6 +56,11 @@ export interface PullRequestBodyContext {
   modelPickLines?: readonly string[] | undefined;
   /** Who accepted each accepted review finding and by what way (`acceptedByOf`, keyed by the finding's fingerprint): "<name> via <method>". Shown beside the finding's reason. */
   acceptedBy?: Readonly<Record<string, string>> | undefined;
+  /**
+   * Owner decision 2026-12-11: where a person who may approve went past a safety check with a typed reason, one line each, never hidden: "Approved anyway by <name>: <reason>" (the plan check's blocking problems) and "Hold released by <name>:
+   * <reason>" (the login-bypass hold, for THIS code). Built from the task's override records (`overrideLinesOf`); made inert here. Absent or empty: none.
+   */
+  overrideLines?: readonly string[] | undefined;
   /** SH34: the second review's lines (`secondReviewPullRequestLines`: already inert, none for a shadow opinion), listed at the end of the Reviews drawer. */
   secondReviewLines?: readonly string[] | undefined;
   /** L4-C: the same second review as the verdict reads it (`secondReviewPrStatus`): only for an `on` review, never for a shadow one. The verdict says "agreed" only from this; absent, it says nothing about a second review. */
@@ -266,6 +271,13 @@ export function setupChangeSection(lines: readonly string[] | undefined): string
   return kept.length === 0 ? [] : ["## Setup change", ...kept, ""];
 }
 
+/** Where a person went past a safety check, under a heading of its own: one line per override, in the words the record has them (`OVERRIDE_LINE`); nothing for none. Never shrunk away with the drawers. */
+export function overrideSection(lines: readonly string[] | undefined): string[] {
+  const kept = (lines ?? []).filter((line) => typeof line === "string" && line !== "" && !/[\r\n]/u.test(line)).map((line) => inertLine(line, OVERRIDE_LINE_MAX));
+  return kept.length === 0 ? [] : ["## Went past a safety check", ...kept, ""];
+}
+const OVERRIDE_LINE_MAX = 560;
+
 /** The "Eval" section: the project's one fixed line about an eval Rovara could not read, under a heading and a blank line after; nothing for none. */
 export function evalSetupSection(lines: readonly string[] | undefined): string[] {
   const kept = (lines ?? []).filter((line) => typeof line === "string" && line !== "" && !/[\r\n]/u.test(line)).map((line) => inertLine(line, ITEM_MAX));
@@ -302,7 +314,7 @@ export function rovaraStatusLines(workflow: WorkflowSnapshot, context: PullReque
       workflow, context, risk, parts, reviewLines, checksExtra: extra.lines, testsAdded: extra.testsAdded, reviewExtra, linearCloseLine: closeLine, asOf: context.asOf ?? workflow.updatedAt,
       // L4-SC (#916, merged over the PR redesign in batch 14): the plan's "Setup change" lines, after the verdict list and before the drawers.
       // Plan-checked test changes: the tests the plan named (with its reasons) and the unplanned ones a reviewer accepted, as their own sections after the setup ones.
-      setupChange: [...setupChangeSection(context.setupLines), ...evalSetupSection(context.evalSetupLines), ...testChangeSection(workflow)],
+      setupChange: [...setupChangeSection(context.setupLines), ...evalSetupSection(context.evalSetupLines), ...testChangeSection(workflow), ...overrideSection(context.overrideLines)],
     }, level);
     // The last guard: whatever a path let through, no line has a Linear magic word before a key but Rovara's own Fixes line. No email address on GitHub; hidden before the size is checked.
     lines = [...sealLinearText(built.lines, linearKey), ...testStrengthSection(workflow)].map((line) => hideEmailAddresses(line));

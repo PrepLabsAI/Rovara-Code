@@ -1,7 +1,7 @@
 // S1: the task action registry's internal types. The declarations a surface sees (ids, input specs, offers, results, words) are in `@agentx/contracts` (`task-actions.ts`); these are what the Code side needs: the entry
 // shape, the standing of the person pressing, and the capabilities a host wires. An entry is a plain object in one exported array (`entries.ts`): there is no registration function and no hook (the feature interface of F4
 // later lets a feature contribute entries to the same list).
-import type { ActionBinding, ActionOffer, ActionValues, ConfirmLines, InputSpec, MergeProofStanding, OrgRole, TaskActionId, TaskActionRisk } from "@agentx/contracts";
+import type { ActionBinding, ActionOffer, ActionValues, ConfirmLines, InputSpec, MergeProofStanding, OrgRole, PlanCheckOverride, TaskActionId, TaskActionRisk } from "@agentx/contracts";
 import type { TaskCaller, TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskActionsOptions, OwnerActing } from "../task-flow/owner-round.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -44,6 +44,8 @@ export interface PlanHost {
   decide(input: {
     caller: ActionCaller; task: TaskRecord; outcome: "approve" | "reject" | "request_changes"; binding: ActionBinding; requestId: string; reason?: string;
     selectedOptionalCheckIds?: readonly string[]; acknowledgedRunLimitUsd?: number; acknowledgedNotInPlan?: true; trustedCheckIds?: readonly string[];
+    /** "Approve anyway": the typed reason and what the person saw of the plan check's blocking problems (the approval gate re-checks it against the plan now). Only a host that takes typed reasons passes it. */
+    overridePlanCheck?: PlanCheckOverride;
   }): Promise<{ status: "decided" | "replayed" } | { status: "refused"; reason: string }>;
 }
 
@@ -74,6 +76,11 @@ export interface ActionEnv {
   taskUrl?: ((taskId: string) => string | undefined) | undefined;
   /** True for a press that came from a chat (Slack): it cannot type a reason for a failed requirement, so a merge with one is done on the task page (`needs_web`). Absent on the web door. */
   chat?: true | undefined;
+  /**
+   * The surface can take a typed reason (the web's door). "Approve anyway" and "Release the hold" ask the person for one, so they are offered only where this is set; a chat (Slack) cannot take a long typed reason and is given
+   * a link to the task page instead (`OVERRIDE_WORDS.onPage`).
+   */
+  takesReasons?: true | undefined;
 }
 
 /** What `describe` answers for one entry: the form, and the confirm when the move needs one (`confirmDigest` hashes `lines` plus `bound`, so a press carries what was shown). */

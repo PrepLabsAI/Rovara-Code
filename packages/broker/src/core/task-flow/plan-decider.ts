@@ -6,7 +6,7 @@
 // The pieces it reads are the ones every other rule reads, live and fail-closed: the owner rule (`TaskAccess.ownerActing`), the project's administrator grant (`TaskAccess.projectAdministers`, the engine's `maintainer`), and the company role the
 // caller passes (read live from the person's membership of THIS company, never from a token). The row of the capability table (`task.plan.decide`) says which of the three is enough.
 import { can, standingOf as capabilityStandingOf } from "@preplabsai/rovara-code-api";
-import type { Principal, TransactItem, WorkflowOwnerAuthority } from "@agentx/contracts";
+import { isLoginBypassHold, type Principal, type TransactItem, type WorkflowOwnerAuthority } from "@agentx/contracts";
 import { taskOwnerKey } from "../../developer/task-records.js";
 import { isListReadBudget } from "../ordered-reads.js";
 import type { TaskFlowDeps } from "./deps.js";
@@ -89,10 +89,12 @@ export async function planDeciderOf(deps: Pick<TaskFlowDeps, "access" | "company
  * person is the one the record names as having decided it (they decided as the project administrator, under their own key), so the page does not vanish the moment they press. Any other task, in any other state, is not shown by this way: it is
  * only a function of the stored task and the person, never a grant (the caller still asks `planDeciderOf` live).
  */
-export function planDecisionInSight(task: { taskId: string; closedAt?: unknown; workflow?: { stage: string; state: string; decisions: ReadonlyArray<{ actorId: string; actorRole: string }> } | undefined }, personId: string): "waiting" | "decided" | undefined {
+export function planDecisionInSight(task: { taskId: string; closedAt?: unknown; workflow?: { stage: string; state: string; blockReason?: string | undefined; decisions: ReadonlyArray<{ actorId: string; actorRole: string }> } | undefined }, personId: string): "waiting" | "held" | "decided" | undefined {
   const workflow = task.workflow;
   if (workflow === undefined) return undefined;
   if (task.closedAt === undefined && workflow.stage === "PLAN_REVIEW" && workflow.state === "WAITING") return "waiting";
+  // Owner decision 2026-12-11: a build the login-bypass gate holds for a person is theirs to release, by the same rule: it is shown to them while it is held.
+  if (task.closedAt === undefined && workflow.stage === "VERIFY" && workflow.state === "BLOCKED" && isLoginBypassHold(workflow.blockReason)) return "held";
   const own = taskOwnerKey(personId, task.taskId);
   return workflow.decisions.some((entry) => entry.actorRole === "PROJECT_ADMIN" && entry.actorId === own) ? "decided" : undefined;
 }

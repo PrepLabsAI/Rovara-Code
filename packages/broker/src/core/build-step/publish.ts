@@ -20,6 +20,7 @@ import { lessonsUsedOf, recordPublishedDiff, riskFromFiles, ticketIssueKeyOf, ve
 import { openBranchWriters } from "../branch-sync/branch-writers.js";
 import { linkedChangeRequestStep } from "../proof/revert/linked-change-requests.js";
 import { acceptedByOf } from "../task-flow/finding-accept.js";
+import { overrideContext, readOverrideLines, releasedHoldOf, releasedPublication } from "../task-flow/overrides.js";
 import { pullRequestTitle, workflowPullRequestBody } from "../proof/workflow-pull-request-body.js";
 import { codeHostRepositoryKey, requireRepositoryKey } from "../merge/repository-key.js";
 import { prHeadItems, recoveryRowKey } from "../merge/store.js";
@@ -48,6 +49,17 @@ function publicationWorkflow(judged: WorkflowSnapshot, ownerRetry: boolean, rece
 }
 
 // ---- starting a publication
+
+
+/** The records of going past a safety check for this code: the description's lines (a read that fails leaves them out, logged by error name only) and what the worker is told of a released hold. */
+async function overridesOfPublication(deps: TaskFlowDeps, taskId: string, candidateDigest: string): Promise<{ overrideLines: string[]; released: ReturnType<typeof releasedPublication> }> {
+  const overrideLines = await readOverrideLines(deps.store, taskId, candidateDigest).catch((error: unknown): string[] => {
+    log(deps, { event: "build_step.overrides_unreadable", taskId, error: error instanceof Error ? error.name : "unknown" });
+    return [];
+  });
+  const hold = await releasedHoldOf(deps.store, taskId, candidateDigest).catch(() => undefined);
+  return { overrideLines, released: releasedPublication(hold?.files) };
+}
 
 /**
  * Opens the draft pull request of the candidate whose checks and reviews passed, with no one asking. One repository at a time, the first without a pull request; the next is due when this
@@ -96,12 +108,14 @@ export async function startPublication(deps: TaskFlowDeps, row: RowRef, options:
     log(deps, { event: "build_step.accepted_by_unreadable", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
     return undefined;
   });
+  // Owner decision 2026-12-11: a safety check a named person went past with a reason is on the description (never hidden), and a login-bypass hold they released is told to the worker (it passes exactly those findings).
+  const { overrideLines, released } = await overridesOfPublication(deps, task.taskId, candidate.digest);
   // TE-H1: what the browser evidence run showed for exactly this code, as fixed text lines (none on an install without it, or for a run that took none).
   const browserLines: readonly string[] = await deps.browserEvidence?.linesOf(task, candidate.digest).catch((): readonly string[] => []) ?? [];
   const mergeOrderLines = await deps.mergeOrderLines?.(task, repository.repositoryId).catch(() => []) ?? [];
   // L4-U5: the one line about the setup when it was re-checked for this task (none when there was no drift).
   const setupLine = await setupPullRequestLineOf(deps, task.project, task.taskId);
-  const body = workflowPullRequestBody(task, judged, plan?.text, undefined, { ...setupContextOf(task, setupLine), ...(mergeOrderLines.length === 0 ? {} : { mergeOrderLines }), ...(acceptedBy === undefined ? {} : { acceptedBy }), ...(linearIssueKey === undefined ? {} : { linearIssueKey }), ...(lessonsUsed === undefined ? {} : { lessonsUsed }), ...(secondLines.length === 0 ? {} : { secondReviewLines: secondLines }), ...modelPickContext(modelLines), ...(secondStatus === undefined ? {} : { secondReview: secondStatus }), ...(proof === undefined ? {} : { proof }), ...(browserLines.length === 0 ? {} : { browserEvidenceLines: browserLines }) });
+  const body = workflowPullRequestBody(task, judged, plan?.text, undefined, { ...setupContextOf(task, setupLine), ...(mergeOrderLines.length === 0 ? {} : { mergeOrderLines }), ...(acceptedBy === undefined ? {} : { acceptedBy }), ...overrideContext(overrideLines), ...(linearIssueKey === undefined ? {} : { linearIssueKey }), ...(lessonsUsed === undefined ? {} : { lessonsUsed }), ...(secondLines.length === 0 ? {} : { secondReviewLines: secondLines }), ...modelPickContext(modelLines), ...(secondStatus === undefined ? {} : { secondReview: secondStatus }), ...(proof === undefined ? {} : { proof }), ...(browserLines.length === 0 ? {} : { browserEvidenceLines: browserLines }) });
   const baseCommitSha = (workflow.reviewBase ?? task.preparedBase)?.find((entry) => entry.repositoryId === repository.repositoryId)?.baseCommitSha;
   const operationId = newId(deps);
   // W-BRANCH: `rovara/<short-name>-<6 hex>`, from the task's stored (already redacted) title.
@@ -120,8 +134,9 @@ export async function startPublication(deps: TaskFlowDeps, row: RowRef, options:
       mode: "create", repository: repository.repositoryId, title, body, headBranch, candidateTreeSha: repository.treeSha, publicationMode: fence.mode,
       ...(binding.expectedCommitSha === undefined ? {} : { candidateCommitSha: binding.expectedCommitSha }),
       ...(baseCommitSha === undefined ? {} : { workflowBaseCommit: baseCommitSha }),
+      ...released.payload,
     }),
-    requires: ["publish.candidateTree", "publish.contextDigest", ...(baseCommitSha === undefined ? [] : ["publish.workflowBase"])],
+    requires: ["publish.candidateTree", "publish.contextDigest", ...(baseCommitSha === undefined ? [] : ["publish.workflowBase"]), ...released.requires],
     extra: [resolveRowItem(deps, task.taskId, row.workflowRevision), ...fence.items],
   });
   return settled(deps, row, accepted.result);

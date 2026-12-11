@@ -16,10 +16,12 @@ export function loginBypassRefusal(finding: LoginBypassFinding): string {
  * Throws (CONFIG_INVALID, the fixed words naming the first file) when `commit` adds a way to skip sign-in outside the tests. `base` is where a publication's change started; without it the commit's parents are the base (a push
  * onto an existing pull request flags only what the commit adds against every parent). A change that cannot be read fails closed.
  */
-export async function assertNoLoginBypass(git: Git, commit: string, base?: string): Promise<void> {
+export async function assertNoLoginBypass(git: Git, commit: string, base?: string, released: readonly LoginBypassFinding[] = []): Promise<void> {
   let found: LoginBypassFinding[];
   try { found = await loginBypassesAdded(git, commit, isTestPath, base); } catch (error) {
     throw agentXError("CONFIG_INVALID", error instanceof LoginBypassUnreadableError ? error.message : new LoginBypassUnreadableError().message);
   }
-  if (found.length > 0) throw agentXError("CONFIG_INVALID", loginBypassRefusal(found[0]!));
+  // Owner decision 2026-12-11: a person who may approve the plan released these very findings with a reason and their name. Only those pass (the same file and kind); anything else the commit adds still stops the push.
+  const stopped = found.filter((finding) => !released.some((seen) => seen.path === finding.path && seen.kind === finding.kind));
+  if (stopped.length > 0) throw agentXError("CONFIG_INVALID", loginBypassRefusal(stopped[0]!));
 }

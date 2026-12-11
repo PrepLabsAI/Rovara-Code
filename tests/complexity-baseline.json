@@ -195,7 +195,7 @@
     "packages/broker/src/core/decisions/risk-tier.ts": 56,
     "packages/broker/src/core/decisions/routes.ts": 101,
     "packages/broker/src/core/decisions/tier-reviewer.ts": 8,
-    "packages/broker/src/core/decisions/workflow-subject.ts": 41,
+    "packages/broker/src/core/decisions/workflow-subject.ts": 37,
     "packages/broker/src/core/design-review/choice-subject.ts": 4,
     "packages/broker/src/core/design-review/mode.ts": 10,
     "packages/broker/src/core/design-review/outcome.ts": 4,

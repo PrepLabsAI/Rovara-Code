@@ -286,7 +286,7 @@ export async function publishWorkspace(
   const neverCommitBase = publicationBase ?? (candidateTreeSha === undefined && retryingCommittedPublication ? manifestRepository.resolvedCommit : undefined);
   await assertNoRovaraWorkingFiles(git, commit, neverCommitBase);
   // N4 / R3-6: the same moment, the same commit: nothing that adds a way to skip sign-in outside the tests is opened as a pull request. Fails closed with the fixed words, before any check, credential or push.
-  await assertNoLoginBypass(git, commit, neverCommitBase);
+  await assertNoLoginBypass(git, commit, neverCommitBase, invocation.payload.loginBypassReleased);
 
   // A workflow publication runs no project command here: its checks already ran, on this same tree, before its reviews,
   // and the tree is checked again above. Only an ordinary publication runs the project's readiness checks.
