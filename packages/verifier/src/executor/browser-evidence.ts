@@ -8,8 +8,8 @@ import { createHash } from "node:crypto";
 import {
   BROWSER_EVIDENCE_ISOLATIONS, BROWSER_EVIDENCE_MASK_SELECTORS_MAX, BROWSER_EVIDENCE_NOT_SHOWN_MAX, BROWSER_EVIDENCE_NOT_SHOWN_REASONS, BROWSER_EVIDENCE_PAGE_MS, BROWSER_EVIDENCE_ROUTES_MAX, BROWSER_EVIDENCE_RUN_MS, BROWSER_EVIDENCE_TOTAL_MAX_BYTES,
   BROWSER_EVIDENCE_VIDEOS_MAX, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_TOTAL_MAX_BYTES,
-  browserEvidenceVideoEligible, isBrowserEvidenceRoute, isWebm, withDefaultMasks,
-  type BrowserEvidenceCaptured, type BrowserEvidenceIsolation, type BrowserEvidenceNotRunReason, type BrowserEvidenceNotShown, type BrowserEvidenceRouteResult, type BrowserEvidenceShot, type BrowserEvidenceVideoNotKeptReason,
+  BrowserTraceSchema, browserEvidenceVideoEligible, isBrowserEvidenceRoute, isWebm, withDefaultMasks,
+  type BrowserTrace, type BrowserEvidenceCaptured, type BrowserEvidenceIsolation, type BrowserEvidenceNotRunReason, type BrowserEvidenceNotShown, type BrowserEvidenceRouteResult, type BrowserEvidenceShot, type BrowserEvidenceVideoNotKeptReason,
 } from "@agentx/contracts";
 import { CAPTURE_SCREENSHOT_MAX_BYTES } from "./capture.js";
 
@@ -20,7 +20,7 @@ export type { BrowserEvidenceCaptured };
  * that says its app shows fixture data only), an answer may also carry the recording of that page's load, or the fixed reason there is none; the runner keeps it only for a page that failed or showed errors.
  */
 export type BrowserEvidenceVideoAnswer = { video?: Uint8Array; videoNotKept?: "over_size_cap" | "not_recorded" | "withheld" };
-export type BrowserEvidenceCaptureAnswer = ({ ok: true; bytes: Uint8Array; consoleErrors: number } | { ok: false; reason: "page_did_not_load" | "time_limit" | "capture_failed" | "masked_content" }) & BrowserEvidenceVideoAnswer;
+export type BrowserEvidenceCaptureAnswer = ({ ok: true; bytes: Uint8Array; consoleErrors: number; trace?: BrowserTrace } | { ok: false; reason: "page_did_not_load" | "time_limit" | "capture_failed" | "masked_content" }) & BrowserEvidenceVideoAnswer;
 export type BrowserEvidenceDriver = Readonly<{
   /** Starts the project's app for this side (the base checkout or the candidate) and waits until it answers. Anything but "ready" means it did not start. */
   startApp(side: BrowserEvidenceSide, options: { timeoutMs: number }): Promise<"ready" | "app_did_not_start" | "time_limit" | "sign_in_failed">;
@@ -68,12 +68,18 @@ async function within<T>(work: () => Promise<T>, ms: number): Promise<T | typeof
 }
 const lower = (given: number | undefined, most: number) => (typeof given === "number" && Number.isFinite(given) && given > 0 ? Math.min(given, most) : most);
 
-type Kept = BrowserEvidenceShot & { consoleErrors: number };
+type Kept = BrowserEvidenceShot & { consoleErrors: number; trace?: BrowserTrace };
+
+/** Whether any line or path of a trace holds what the run's credential scan knows (defence in depth: the driver's own scrub is the first line). A scan that throws counts as a match. */
+function traceHoldsCredential(trace: BrowserTrace, redactor: BrowserEvidenceRunInput["redactor"]): boolean {
+  if (redactor === undefined) return false;
+  try { return [...trace.consoleLines.map((row) => row.text), ...trace.requests.map((row) => row.path)].some((text) => redactor.contains(Buffer.from(text, "utf8"))); } catch { return true; }
+}
 
 /** One driver answer, held to what it says it is. Never throws; never keeps the driver's own words. */
 function keepShot(answer: unknown, redactor: BrowserEvidenceRunInput["redactor"]): Kept | BrowserEvidenceNotRunReason {
   if (typeof answer !== "object" || answer === null) return "capture_failed";
-  const { ok, bytes, consoleErrors, reason } = answer as Record<string, unknown>;
+  const { ok, bytes, consoleErrors, reason, trace } = answer as Record<string, unknown>;
   if (ok === false) return typeof reason === "string" && DRIVER_REASONS.has(reason) ? (reason as BrowserEvidenceNotRunReason) : "capture_failed";
   if (ok !== true || !(bytes instanceof Uint8Array) || bytes.byteLength === 0 || !Number.isInteger(consoleErrors) || (consoleErrors as number) < 0 || (consoleErrors as number) > 1_000_000) return "capture_failed";
   if (!isJpeg(bytes)) return "capture_failed";
@@ -82,7 +88,10 @@ function keepShot(answer: unknown, redactor: BrowserEvidenceRunInput["redactor"]
     if (redactor?.contains(bytes) === true) return "masked_content";
   } catch { return "masked_content"; }
   const copy = Uint8Array.from(bytes);
-  return { bytes: copy, sha256: sha256Of(copy), consoleErrors: consoleErrors as number };
+  // M10: a trace the driver gave is read whole or left out (the pictures never depend on it); its text is made safe again here, and nothing of the page's own words reaches the run otherwise.
+  const kept = BrowserTraceSchema.safeParse(trace);
+  const traceKept = kept.success && !traceHoldsCredential(kept.data, redactor) ? kept.data : undefined;
+  return { bytes: copy, sha256: sha256Of(copy), consoleErrors: consoleErrors as number, ...(traceKept === undefined ? {} : { trace: traceKept }) };
 }
 
 type VideoKept = { video: BrowserEvidenceShot } | { notKept: BrowserEvidenceVideoNotKeptReason };
@@ -189,7 +198,7 @@ export async function runBrowserEvidence(input: BrowserEvidenceRunInput): Promis
     else if (used + before.bytes.byteLength + after.bytes.byteLength > totalBytes) result = { route, status: "not_run", reason: "over_size_cap" };
     else {
       used += before.bytes.byteLength + after.bytes.byteLength;
-      result = { route, status: "shown", before: { sha256: before.sha256, bytes: before.bytes }, after: { sha256: after.sha256, bytes: after.bytes }, consoleErrors: { before: before.consoleErrors, after: after.consoleErrors } };
+      result = { route, status: "shown", before: { sha256: before.sha256, bytes: before.bytes }, after: { sha256: after.sha256, bytes: after.bytes }, consoleErrors: { before: before.consoleErrors, after: after.consoleErrors }, ...(before.trace === undefined || after.trace === undefined ? {} : { trace: { before: before.trace, after: after.trace } }) };
     }
     // The video belongs to the page's FINAL result, and only when that result is one a video may be kept for (a page whose pair was dropped over the byte budget, say, is not).
     const found = videos.get(route);

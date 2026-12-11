@@ -1,7 +1,7 @@
 // SESSION-1: how a repository stands in a Get ready run, and the run's to-do list. Both are derived on read (never stored), so a reload shows the same thing, and the words never claim a "fresh machine".
 import { describe, expect, it } from "vitest";
 import { redactText } from "@agentx/contracts";
-import { EnvironmentRunViewSchema, ENVIRONMENT_SESSION_EXAMPLE, SESSION_ASK_WORDS, SESSION_FIX_WORDS, SESSION_HEADLINES, SESSION_WORDS, packageKeyWords, packageRegistryName, reportOf, repoReadiness, summaryOf, todosOf } from "@preplabsai/rovara-code-api";
+import { EnvironmentRunViewSchema, ENVIRONMENT_SESSION_EXAMPLE, SESSION_ASK_WORDS, SESSION_CHECK_FAILED_DETAIL, SESSION_FIX_WORDS, SESSION_HEADLINES, SESSION_WORDS, packageKeyWords, packageRegistryName, reportOf, repoReadiness, summaryOf, todosOf } from "@preplabsai/rovara-code-api";
 
 describe("how a repository stands in the run", () => {
   it("says getting ready while the run goes and not started when it does not", () => {
@@ -12,6 +12,14 @@ describe("how a repository stands in the run", () => {
     expect(repoReadiness({ row: { outcome: "ok", verified: true, asks: [] }, running: false }).key).toBe("ready");
     expect(repoReadiness({ row: { outcome: "ok", verified: false, asks: [] }, running: false }).key).toBe("works_with_limits");
     expect(repoReadiness({ row: { outcome: "limits", verified: true, asks: [] }, running: false }).key).toBe("works_with_limits");
+  });
+  it("is not ready, and does not say every step passed, when a check failed on the clean copy (beta 2026-12-10: \"Ready\" beside \"a check failed\")", () => {
+    const failed = repoReadiness({ row: { outcome: "ok", verified: true, asks: [], checks: [{ result: { status: "passed" } }, { result: { status: "failed" } }] }, running: false });
+    expect(failed.key).toBe("works_with_limits");
+    expect(failed.detail).toBe(SESSION_CHECK_FAILED_DETAIL);
+    expect(failed.detail).not.toMatch(/every install line ran and passed/iu);
+    // Passing checks, a slow one and a check with no result keep the repository ready.
+    expect(repoReadiness({ row: { outcome: "ok", verified: true, asks: [], checks: [{ result: { status: "passed" } }, { result: { status: "slow" } }, {}] }, running: false }).key).toBe("ready");
   });
   it("needs you when something is asked, even if the install otherwise passed, and says failed when it could not", () => {
     expect(repoReadiness({ row: { outcome: "ok", verified: true, asks: [{ kind: "token" }] }, running: false }).key).toBe("needs_you");

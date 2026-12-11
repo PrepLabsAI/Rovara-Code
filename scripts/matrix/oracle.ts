@@ -9,7 +9,7 @@
 // Everything with a side effect goes through an injected `Exec`, so the logic is tested with a fake and the real runner is a thin shell over `docker` and `git`.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { z } from "zod";
@@ -131,6 +131,19 @@ async function clearPath(root: string, relative: string): Promise<void> {
     if (found === undefined) return;
     const last = index === parts.length - 1;
     if (found.isSymbolicLink() || (last && found.isDirectory()) || (!last && !found.isDirectory())) { await rm(current, { recursive: true, force: true }); return; }
+  }
+}
+
+/** Opens the folders the overlay made to "other" (the container's root has no capabilities, so on a Linux host with another uid it is "other" for them); links are skipped and a folder the host does not own is left as it is (the install already opened it). */
+async function openForContainer(root: string, relatives: readonly string[]): Promise<void> {
+  const folders = new Set<string>();
+  for (const relative of relatives) {
+    const parts = relative.split("/").slice(0, -1);
+    for (let depth = 1; depth <= parts.length; depth += 1) folders.add(parts.slice(0, depth).join("/"));
+  }
+  for (const folder of folders) {
+    const path = join(root, folder);
+    if ((await lstat(path).catch(() => undefined))?.isDirectory() === true) await chmod(path, 0o777).catch(() => undefined);
   }
 }
 
@@ -321,6 +334,7 @@ export class SandboxOracle implements Oracle {
     const files = join(this.deps.store.dir, "cells", cellId, "files");
     for (const relative of await listFiles(files)) await clearPath(head, relative);
     await cp(files, head, { recursive: true }).catch(() => undefined);
+    await openForContainer(head, await listFiles(files));
   }
 
   /**
@@ -336,7 +350,11 @@ export class SandboxOracle implements Oracle {
     const folderStat = await lstat(folder);
     if (folderStat.isSymbolicLink() || !folderStat.isDirectory() || !(await realpath(folder)).startsWith(`${await realpath(head)}${sep}`)) throw new Error("the checkout's .matrix is not a plain folder");
     await rm(nonceFile, { recursive: true, force: true });
-    await writeFile(nonceFile, nonce, { mode: 0o400, flag: "wx" });
+    // The container runs as root with no capabilities, and on Linux (a CI host whose uid is not 0) root with no CAP_DAC_OVERRIDE is just "other": it can read a file and delete it only if the file allows "other" to read and the folder
+    // allows "other" to write. So the file is read-only for everyone (nobody but the host can write it) and the folder is open, which lets the runner read and delete it. A write by code under test is still seen: the file is gone, or other.
+    await writeFile(nonceFile, nonce, { mode: 0o444, flag: "wx" });
+    await chmod(nonceFile, 0o444);
+    await chmod(folder, 0o777);
     const hidden = await this.runIn(spec, head, spec.run ?? "", "none");
     const after = await lstat(nonceFile).catch(() => undefined);
     if (after === undefined) return { hidden, nonce, nonceState: "gone" };

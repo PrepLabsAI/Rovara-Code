@@ -6,9 +6,12 @@ import { CAUSE_WORDS, escapeHtml, renderRecord, renderScoreboard, safeLink, stat
 import { jobsFor, runJobs } from "../../scripts/matrix/schedule.js";
 import { CAUSE_CODES, ENV_CODES, type Check, type TrialScore, type TrustId } from "../../scripts/matrix/types.js";
 
+/** The twelve v0 cells: the breadth cells (W6 and on) are listed after them, and these tests pin the scheduler's numbers on a fixed set. */
+const V0_CELLS = CELLS.slice(0, 12);
+
 describe("jobsFor", () => {
   it("lists trial 1 of every cell before trial 2 of any, in group order", () => {
-    const jobs = jobsFor(CELLS, 2);
+    const jobs = jobsFor(V0_CELLS, 2);
     expect(jobs).toHaveLength(24);
     expect(jobs.slice(0, 12).every((job) => job.trial === 1)).toBe(true);
     expect(jobs.slice(0, 12).map((job) => job.cell.group)).toEqual([...jobs.slice(0, 12).map((job) => job.cell.group)].sort());
@@ -39,13 +42,13 @@ describe("runJobs", () => {
 
   it("runs every job once", async () => {
     const seen: string[] = [];
-    await runJobs(jobsFor(CELLS, 2), { concurrency: 4, budgetUsd: 1000 }, async (job) => { seen.push(`${job.cell.id}#${String(job.trial)}`); return 0; });
+    await runJobs(jobsFor(V0_CELLS, 2), { concurrency: 4, budgetUsd: 1000 }, async (job) => { seen.push(`${job.cell.id}#${String(job.trial)}`); return 0; });
     expect(new Set(seen).size).toBe(24);
   });
 
   it("stops starting trials once what was spent leaves no room, and reports the rest as skipped", async () => {
     const started: string[] = [];
-    const result = await runJobs(jobsFor(CELLS, 1), { concurrency: 1, budgetUsd: 4 }, async (job) => { started.push(job.cell.id); return 2; });
+    const result = await runJobs(jobsFor(V0_CELLS, 1), { concurrency: 1, budgetUsd: 4 }, async (job) => { started.push(job.cell.id); return 2; });
     expect(started.length).toBe(2);
     expect(result.skipped).toHaveLength(10);
   });
@@ -65,7 +68,7 @@ const score = (cellId: string, verdict: TrialScore["verdict"], extra: Partial<Tr
 
 describe("the scoreboard", () => {
   const record = buildRecord({
-    runId: "r", startedAt: "2026-12-10T10:00:00.000Z", finishedAt: "2026-12-10T11:00:00.000Z", pair: { codeSha: "a".repeat(40), cloudSha: "b".repeat(40) }, trialsPerCell: 1, cells: CELLS,
+    runId: "r", startedAt: "2026-12-10T10:00:00.000Z", finishedAt: "2026-12-10T11:00:00.000Z", pair: { codeSha: "a".repeat(40), cloudSha: "b".repeat(40) }, trialsPerCell: 1, cells: V0_CELLS,
     scores: [
       score("W1", "PASS", { costUsd: 0.4 }),
       score("W2", "FAIL", { causes: ["HIDDEN_TESTS_FAILED"], taskLink: "https://app.beta.example.test/s/ses_2", trust: { ...NA, T2: "fail" } }),

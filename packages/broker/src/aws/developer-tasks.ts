@@ -55,7 +55,7 @@ import { EngineStampUnreadableError, involvedOnCore, isCoreTask, isCoreTaskThatE
 import { missingTaskWords } from "../core-host/task-route-answer.js";
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
 import { isListReadBudget, readRowsInOrder } from "../core/ordered-reads.js";
-import { TaskStatusSchema, rowStandingOf } from "@agentx/contracts";
+import { TaskRowViewSchema, TaskStatusSchema, rowStandingOf } from "@agentx/contracts";
 import { type WorkflowSnapshot, clientNameOfRecord } from "@agentx/contracts";
 import { workflowDocumentName } from "../developer/workflow-messages.js";
 import { workflowPullRequestUpdateDue } from "@agentx/contracts";
@@ -555,12 +555,14 @@ async function listStartupView(deps: DeveloperTaskRouteDependencies, caller: Dev
  * M1 STATUS: where a listed task stands for this caller, from the core's one rule (the same pill and status line its task read serves), cut to what a row carries (`rowStandingOf`). The offers a row never carries are asked only for a decision state (`decision-only`), so a normal row costs a few reads, not the whole registry. A part that does not read is left out of the row alone;
  * a membership read that FAILED is the retryable 503 (membership-read.ts), never a row with no status as if there were none.
  */
-async function listRowStatus(deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, taskId: string): Promise<Pick<DeveloperTaskListDetail, "standing" | "statusView">> {
-  const served = await deps.coreTasks?.taskStanding?.(caller, taskId, { offers: "decision-only" }).catch(orIfNotMembershipFailure(undefined));
+async function listRowStatus(deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, task: Pick<DeveloperTaskRecord, "taskId" | "workflow">): Promise<Pick<DeveloperTaskListDetail, "standing" | "statusView" | "view">> {
+  const served = await deps.coreTasks?.taskStanding?.(caller, task.taskId, { offers: "decision-only" }).catch(orIfNotMembershipFailure(undefined));
   if (served === undefined) return {};
   const standing = TaskRowStandingSchema.safeParse(rowStandingOf(served.standing));
   const statusView = TaskStatusSchema.safeParse(served.statusView);
-  return { ...(standing.success ? { standing: standing.data } : {}), ...(statusView.success ? { statusView: statusView.data } : {}) };
+  // ONE-PLAN 1210 (M3): the row's view is the same core the task read serves, with the workflow's revision as its version.
+  const view = TaskRowViewSchema.safeParse({ id: task.taskId, version: task.workflow?.revision ?? 0, ...served.view });
+  return { ...(standing.success ? { standing: standing.data } : {}), ...(statusView.success ? { statusView: statusView.data } : {}), ...(view.success ? { view: view.data } : {}) };
 }
 
 /**
@@ -573,7 +575,7 @@ async function listRowReads(deps: DeveloperTaskRouteDependencies, caller: Develo
     Promise.resolve(deps.coreTasks?.taskMoney?.(caller, task.taskId)).catch(orIfNotMembershipFailure(undefined)),
     asksReadable ? Promise.resolve(deps.coreTasks?.taskReadable?.(caller, task.taskId)).catch(orIfNotMembershipFailure(false)) : Promise.resolve(false),
     listStartupView(deps, caller, task, listedStatus).catch(() => ({})),
-    withStanding ? listRowStatus(deps, caller, task.taskId) : Promise.resolve({}),
+    withStanding ? listRowStatus(deps, caller, task) : Promise.resolve({}),
     // A task that waits for a place (a start that waits, or a resumed run that waits for one) carries its queue block whether or not the row asks for its standing; every other row costs no read.
     waitsForPlace(task) ? Promise.resolve(deps.coreTasks?.taskQueue?.(caller, task.taskId)).catch(orIfNotMembershipFailure(undefined)) : Promise.resolve(undefined),
   ]);

@@ -24,6 +24,8 @@ export const environmentScanKey = (orgId: OrgId, project: string, urlHash: strin
 export const environmentScanRecentKey = (orgId: OrgId, project: string, repo: string): DocumentKey => keyOf(orgId, project, `ENVSCANRECENT#${repo}`);
 /** The last scan of a repository that READ it (whole or cut the same way every time), whatever commit it was made at: what a task falls back on when the code host cannot be asked just now. One row per project and repository name, written only by `scan.ts`. */
 export const environmentScanLastKey = (orgId: OrgId, project: string, repo: string): DocumentKey => keyOf(orgId, project, `ENVSCANLAST#${repo}`);
+/** The project's profile (ONE-PLAN 1210 M6b): `ENVPROFILE`, one row per project in its partition, replaced as a whole under a version check. Expires never; a profile is re-proved, not aged out. */
+export const environmentProfileKey = (orgId: OrgId, project: string): DocumentKey => keyOf(orgId, project, "ENVPROFILE");
 export const environmentCurrentKey = (orgId: OrgId, project: string, repo: string): DocumentKey => keyOf(orgId, project, `ENV#${repo}#CURRENT`);
 
 /** The part of a project repository a record is bound to. */

@@ -17,11 +17,11 @@ Exit code: 0 ok, 1 gate not pass (only with `--require-pass`), 2 could not start
 
 | File | Job |
 | --- | --- |
-| `cells.ts` | the 12 cells (W1-W5, D1, S1-S6) and the leak lint |
+| `cells.ts` | the 23 cells and the leak lint: W1-W10 (PLAN 3.4), D1, S1-S6, four more real merged pull requests (R1-R4; W10 is the fifth) and the language column (L1 Go, L2 Java with Gradle). W9 carries a `followUp`, which the driver sends once the first pull request is open (see the follow-up step below) |
 | `config.ts` | the run's config (zod, strict); refuses prod hosts and inline secrets |
 | `api.ts` | the beta API client; `hiddenRepoProblem` fails closed |
 | `normalize.ts` | the one place that knows the wire shape (statusView or the new TaskView) |
-| `driver.ts` | one trial |
+| `driver.ts` | one trial, and the follow-up step of a cell that has a `followUp` (W9) |
 | `oracle.ts` | the hidden-test sandbox |
 | `fixtures.ts` | reset and cleanup of fixture repos |
 | `score.ts` | pure scoring of one trial (checks T1-T8) |
@@ -67,6 +67,9 @@ cells/<cell id>/files/**        files overlaid on the pull request's checkout (t
 
 - `kind`: `suite` (run hidden tests) or `diff` (assertions on the change only).
 - `image`; `prepare` (the only step with a network, hidden files not mounted; it may only INSTALL: `npm ci` / `pnpm install --frozen-lockfile` / `yarn install --frozen-lockfile`, each with `--ignore-scripts`, or `pip install` of pinned `name==version` wheels with `--only-binary=:all:`, joined with `&&` and optionally followed by `chmod -R a+rwX /work/<dir>`; anything else is refused when the spec is read); `run` and `visible` (no network; build and test here). The hidden `run` command follows the nonce rule: just before it, the driver leaves this judging's fresh nonce in `.matrix/nonce` in the checkout (read-only, one shot). The runner MUST read that file and delete it BEFORE it loads any code under test, and print `MATRIX_RESULT <nonce> {"passed":n,"failed":m}` as its first result line. The driver reads the first line that carries the nonce (a line without it is ignored); if the file is still there afterwards the result is not trusted (ENV), because the code under test could have read it. A clean exit with no genuine line is ENV, a docker error or a failed install is ENV, a crash with no line is one failure. A suite that hangs is ENV only when the base checkout's visible suite hung too; otherwise the change made it hang and it is a failure. The driver clears links and wrong-kind paths from the checkout before it overlays the hidden files and writes the nonce file (it never follows a link inside the checkout), and if the nonce file is back with other contents after the run, the code under test made it and the trial is a failure.
+- Replacing a repository's own test file (a real merged pull request): the runner keeps the hidden copy flat in `.matrix/overlay/` and copies it into place AFTER it has read the nonce, so no generic folder name (`test`, `tests`) is in the hidden repo's names (the leak lint compares every name with a cell's words). A runner in a package that is an ES module is named `run.cjs`. A Go or Java runner is `run.sh` and keeps the nonce in a shell variable.
+
+The nonce file's modes are for a Linux host (a CI machine whose uid is not 0, with the container as root and `--cap-drop ALL`): root without capabilities is "other" for a file the host owns, so a 0400 file in a 0755 folder can be neither read nor deleted by the runner and every cell would score ENV. The driver therefore writes `.matrix/nonce` as 0444 (readable, writable by no one but its owner) and makes `.matrix` and the folders the overlay made 0777, so the runner can read and delete it as root or as any other user. Code under test cannot write the file in place; it can delete and recreate it in the open folder, and then the file is there with other contents, which scores a FAIL. The first result line with the nonce still wins. A bind mount on macOS (colima, Docker Desktop) shows every file as root, so the problem does not show there; it was shown and fixed on Linux file ownership (a folder inside the VM owned by uid 1000, run as root and as `--user 1001:1001`, both with `--cap-drop ALL`).
 
 Known limit: code under test that runs in the SAME process as the runner (a test that imports the code) can still hook the output stream and rewrite the result line after the runner prints it, or read the nonce from the runner's memory. The nonce rule stops a line forged in advance and a plain read of the environment or the disk; it does not make same-process code trustworthy. The first-line rule narrows the window, and the two-container split (run the code under test in a process that cannot reach the runner) is the real fix, not in v0.
 - `testGlobs`: paths that count as tests, for the "tests weakened" check.
@@ -89,3 +92,10 @@ Pooled bars are rates (24 of 30 before freeze exit, 27 of 30 after), and a bar c
 ## Not in v0
 
 Batch builds, the pipeline trigger and `matrix-verify`, publishing the record to the release account, Slack and Linear sources, pressing a stop's action to prove it changes the outcome (v0 checks that a reason and an action are present), the parity report.
+
+## The follow-up step (W9)
+
+A cell with a `followUp` has a second request. When the first round ends with a pull request open, the driver sends the text as the owner's "more instructions" move, `POST /v1/dev/tasks/{id}/continue` with `{requestId, instructions}` (`packages/broker/src/core/task-flow/continue.ts`): the new words start another round on the same task, workspace and branch, so the open pull request is the one that moves. A busy answer (409 TASK_BUSY or WORKSPACE_BUSY) or a fault is asked again after a pause with the SAME request id. The driver then reads until the task is working again (or its state, proof or pull requests changed), so the first ending is not read a second time and called the second; if nothing changes within three minutes it records that (`followUp.restarted: false`) and judges the pull request as it stands. Then it waits for the second ending and judges the pull request once, after it. The cell's time limit covers both rounds. A refused follow-up is recorded as it was answered (`followUp.httpStatus`) and the first ending is judged: the product could not take the request. No follow-up is sent when the first round ended without a pull request.
+
+Not yet checked against a live beta task: the route and body are read from the code, and the `continue` route refuses a task that has a workflow record (`WORKSPACE_BUSY`, "a workflow task is moved by its own approvals"). The matrix starts tasks without `workflow: true`, so they should have none. The first beta W9 run shows it in `followUp.httpStatus`.
+

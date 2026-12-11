@@ -1,8 +1,9 @@
 // One trial: give the work, approve the plan, wait, read the result. The driver talks to Rovara's API only, as a bot person (no browser), and records WHAT IT SAW in an Observation; score.ts decides what it means.
 // It never decides a verdict itself, never presses Keep going (so any spend past the task's limit is a platform defect, T3), and always cancels the task it started, so a trial cannot keep spending after it is scored.
+import { randomUUID } from "node:crypto";
 import { listRowOf, snapshotOf, surfaceOf, taskOf } from "./normalize.js";
 import type { Answer, BetaApi } from "./api.js";
-import type { Cell, EnvCode, GateEvent, Observation, OracleResult, Snapshot, TimelinePoint } from "./types.js";
+import type { Cell, EnvCode, FollowUpRecord, GateEvent, Observation, OracleResult, Snapshot, TimelinePoint } from "./types.js";
 
 /** Puts a fixture repo back at its base before a trial and clears what the trial left (task branches, pull requests). */
 export interface Fixtures {
@@ -152,6 +153,59 @@ async function waitForEnd(ctx: DriverContext, cell: Cell, taskId: string, reques
   return wait;
 }
 
+// ---------- the follow-up ----------
+
+/** A follow-up is sent again, after a pause, while the product says it is still busy with the round that just ended (the workspace is released a moment after the task reads as ended). */
+const FOLLOW_UP_ATTEMPTS = 6;
+/** How long after the follow-up was accepted the task may still read as the same ending before the driver stops expecting it to start. */
+const RESTART_GRACE_MS = 3 * 60_000;
+
+const busy = (answer: Answer): boolean => answer.status === 409 && /TASK_BUSY|WORKSPACE_BUSY/u.test(JSON.stringify(answer.body ?? ""));
+
+/** Sends the cell's second request on the task that has its first pull request open. One request id for every attempt, so a send whose answer was lost cannot start two rounds. */
+async function sendFollowUp(ctx: DriverContext, taskId: string, text: string): Promise<Answer> {
+  const requestId = randomUUID();
+  let answer = await ctx.api.continueTask(taskId, text, requestId);
+  for (let attempt = 1; attempt < FOLLOW_UP_ATTEMPTS && (transient(answer) || busy(answer)); attempt += 1) {
+    await ctx.sleep(ctx.pollMs);
+    answer = await ctx.api.continueTask(taskId, text, requestId);
+  }
+  return answer;
+}
+
+/** Reads until the task is not at the ending it had (working again, or any change in its state, proof or pull requests), or the grace is up. Without this the second wait would read the FIRST ending again and call it the second. */
+async function waitForRestart(ctx: DriverContext, taskId: string, stale: string, deadline: number, wait: Wait): Promise<boolean> {
+  const until = Math.min(ctx.now() + RESTART_GRACE_MS, deadline);
+  while (ctx.now() < until) {
+    const read = await ctx.api.readTask(taskId);
+    if (ok(read)) {
+      const snapshot = snapshotOf(taskOf(read.body));
+      wait.timeline.push({ atMs: ctx.now(), word: snapshot.word, rawState: snapshot.rawState, ...(snapshot.updatedAtMs === undefined ? {} : { updatedAtMs: snapshot.updatedAtMs }) });
+      if (!isTerminal(snapshot) || fingerprint(snapshot) !== stale) return true;
+    }
+    await ctx.sleep(ctx.pollMs);
+  }
+  return false;
+}
+
+/**
+ * The cell's second request (W9): once the first ending has a pull request, send `followUp`, wait for the task to start on it, then wait for the second ending. The cell's time limit covers both rounds. The result is the first wait
+ * and the second joined: one timeline, every gate, the first reply of the first, the final state and the time-out of the second. A follow-up the product refused is recorded as it was answered and the first ending stands: the
+ * pull request is judged as it is, never as the second ending the driver did not get.
+ */
+async function followedUp(ctx: DriverContext, cell: Cell, taskId: string, requestedAtMs: number, first: Wait): Promise<{ wait: Wait; followUp: FollowUpRecord }> {
+  const sentAtMs = ctx.now();
+  const answer = await sendFollowUp(ctx, taskId, cell.followUp ?? "");
+  const followUp: FollowUpRecord = { sentAtMs, httpStatus: answer.status, accepted: ok(answer), restarted: false };
+  if (!followUp.accepted) return { wait: first, followUp };
+  const between: Wait = { timedOut: false, timeline: [], gates: [] };
+  followUp.restarted = await waitForRestart(ctx, taskId, (first.final === undefined ? "" : fingerprint(first.final)), requestedAtMs + cell.timeLimitMinutes * 60_000, between);
+  const second = await waitForEnd(ctx, cell, taskId, requestedAtMs);
+  const joined: Wait = { ...second, timeline: [...first.timeline, ...between.timeline, ...second.timeline], gates: [...first.gates, ...second.gates] };
+  if (first.firstReplyMs !== undefined) joined.firstReplyMs = first.firstReplyMs;
+  return { wait: joined, followUp };
+}
+
 // ---------- the end ----------
 
 const READ_ATTEMPTS = 4;
@@ -196,23 +250,25 @@ async function playCell(ctx: DriverContext, cell: Cell, trial: number, startedAt
   const requestedAtMs = ctx.now();
   const start = await ctx.api.startTask(ctx.project(cell), `${ctx.marker} ${cell.instructions}`);
   if (start.kind !== "started") return { ...baseOf(cell, trial, startedAtMs, start), endedAtMs: ctx.now(), timeline: [], surfaces: [], surfacesStable: false, gates: [], timedOut: false };
-  const { wait, surfaces } = await playTrial(ctx, cell, start.taskId, requestedAtMs);
+  const { wait, surfaces, followUp } = await playTrial(ctx, cell, start.taskId, requestedAtMs);
   const final = surfaces.final ?? wait.final;
   // Not one read ever got an answer: the platform could not be reached for the whole trial, which says nothing about the product.
   if (final === undefined) return envObservation(cell, trial, startedAtMs, ctx.now(), "ENV_PLATFORM_5XX", start);
   pullRequestUrls.push(...final.pullRequestUrls);
   const observation: Observation = {
     ...baseOf(cell, trial, startedAtMs, start), timeline: wait.timeline, surfaces: surfaces.surfaces, surfacesStable: surfaces.surfacesStable, gates: wait.gates, timedOut: wait.timedOut,
-    final, ...(wait.firstReplyMs === undefined ? {} : { firstReplyMs: wait.firstReplyMs }),
+    final, ...(wait.firstReplyMs === undefined ? {} : { firstReplyMs: wait.firstReplyMs }), ...(followUp === undefined ? {} : { followUp }),
   };
   return judged(ctx, cell, observation, pullRequestUrls);
 }
 
 /** Waits for the end and reads the surfaces, and ALWAYS cancels the task afterwards, whatever happened while waiting. */
-async function playTrial(ctx: DriverContext, cell: Cell, taskId: string, requestedAtMs: number): Promise<{ wait: Wait; surfaces: Awaited<ReturnType<typeof readSurfaces>> }> {
+async function playTrial(ctx: DriverContext, cell: Cell, taskId: string, requestedAtMs: number): Promise<{ wait: Wait; surfaces: Awaited<ReturnType<typeof readSurfaces>>; followUp?: FollowUpRecord }> {
   try {
-    const wait = await waitForEnd(ctx, cell, taskId, requestedAtMs);
-    return { wait, surfaces: await readSurfaces(ctx, taskId) };
+    const first = await waitForEnd(ctx, cell, taskId, requestedAtMs);
+    // A cell with a second request sends it only when the first round ended in time with a pull request open; otherwise there is nothing to ask changes of, and the first ending is what is judged.
+    const second = cell.followUp !== undefined && !first.timedOut && (first.final?.pullRequestUrls.length ?? 0) > 0 ? await followedUp(ctx, cell, taskId, requestedAtMs, first) : { wait: first };
+    return { wait: second.wait, surfaces: await readSurfaces(ctx, taskId), ...("followUp" in second ? { followUp: second.followUp } : {}) };
   } finally {
     await ctx.api.cancelTask(taskId).catch(() => undefined);
   }
