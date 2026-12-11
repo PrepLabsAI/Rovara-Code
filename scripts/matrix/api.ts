@@ -51,6 +51,13 @@ export class BetaApi {
   readTask(taskId: string): Promise<Answer> { return this.call("GET", `/v1/dev/tasks/${encodeURIComponent(taskId)}`); }
   listTasks(): Promise<Answer> { return this.call("GET", "/v1/dev/tasks"); }
   decisions(): Promise<Answer> { return this.call("GET", "/v1/app/decisions"); }
+  /**
+   * The owner's "more instructions" move on a task that has ended a round: `POST /v1/dev/tasks/{id}/continue` (`packages/broker/src/core/task-flow/continue.ts`). The new words start another round on the same task, workspace and branch,
+   * so the open pull request is the one that moves. The caller gives the request id, so an answer that was lost is asked again as the SAME follow-up and cannot start two rounds. A task that is still working answers TASK_BUSY (wait and ask again).
+   */
+  continueTask(taskId: string, instructions: string, requestId: string): Promise<Answer> {
+    return this.call("POST", `/v1/dev/tasks/${encodeURIComponent(taskId)}/continue`, { requestId, instructions });
+  }
   cancelTask(taskId: string): Promise<Answer> { return this.call("POST", `/v1/dev/tasks/${encodeURIComponent(taskId)}/cancel`, { requestId: randomUUID() }); }
 
   private decisionPath(cardId: string, action: string): string {

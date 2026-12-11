@@ -1,0 +1,95 @@
+// ONE-PLAN 1210 (PLAN.md 5.6, 7.9, 7.10 and Appendix C.7, C.11): the ONE place that decides what to post where, for the web, Slack and Linear, from a change of the task view. A pure function: the last thing a place
+// was told (`Seen`) and the new view in, the notices out. Nothing here reads a store, sends a message or words a status; `render.ts` words every notice from the view.
+//
+// Rules (one per line of the plan):
+//   Slack   the first sight of a task is the ack (one status message, posted). Every later change of the status word, the step, the headline or the primary action EDITS that one message in place. A new reply, so the
+//           thread notifies, is posted only when the task ENTERS Needs you, Done or Stopped (or moves to another gate or another stop). A change of cost alone says nothing.
+//   Linear  the first sight is a `thought` (the ack, within Linear's 10 seconds). Every change of word, step, headline or action is one typed activity (thought, action, elicitation, response, error). A task that is Working
+//           and quiet for 20 minutes gets a heartbeat `thought`, because Linear marks a session stale after 30 quiet minutes and any later activity recovers it.
+//   Web     only the loud moments (Needs you, Done, Stopped) make a notice (Today's badge and the notification row); progress is the page's own live read.
+// A view that is not newer than the last one told says nothing, so a retry or a second change event never posts twice.
+import type { TaskView, TaskViewStatus } from "@agentx/contracts";
+import { renderAck, renderLinearAck } from "./ack.js";
+import { renderLinearActivity, renderMessage, renderWebLine, type LinearActivity, type RenderContext, type RenderedMessage } from "./render.js";
+
+export type TargetKind = "slack" | "linear" | "web";
+
+/** What a place was last told of a task: enough to decide the next notice, nothing of the words. */
+export interface Seen {
+  version: number;
+  status: TaskViewStatus;
+  stage: TaskView["stage"];
+  headline: string;
+  /** The stop or wait code, so a change from one gate to another is loud. */
+  code: string | undefined;
+  actionId: string | undefined;
+  /** When it was told (ms), for the Linear heartbeat. */
+  at: number;
+}
+
+export type Notice =
+  | { target: "slack"; mode: "post" | "edit"; why: "ack" | "change" | "loud"; key: string; message: RenderedMessage }
+  | { target: "linear"; mode: "activity"; why: "ack" | "change" | "heartbeat"; key: string; activity: LinearActivity }
+  | { target: "web"; mode: "feed"; why: "loud"; key: string; line: ReturnType<typeof renderWebLine> };
+
+/** Linear marks a session stale after 30 quiet minutes; a Working task says something before then. */
+export const LINEAR_HEARTBEAT_MS = 20 * 60_000;
+
+const LOUD: ReadonlySet<TaskViewStatus> = new Set(["needs_you", "done", "stopped"]);
+const codeOf = (view: TaskView): string | undefined => view.stop?.code ?? view.wait?.code;
+
+export const seenOf = (view: TaskView, at: number): Seen => ({ version: view.version, status: view.status, stage: view.stage, headline: view.headline, code: codeOf(view), actionId: view.action?.id, at });
+
+const changed = (prev: Seen, next: TaskView): boolean => prev.status !== next.status || prev.stage !== next.stage || prev.headline !== next.headline || prev.actionId !== next.action?.id || prev.code !== codeOf(next);
+const entersLoud = (prev: Seen | undefined, next: TaskView): boolean => LOUD.has(next.status) && (prev === undefined || prev.status !== next.status || prev.code !== codeOf(next));
+
+export interface DecideInput {
+  /** What this place was last told; undefined: this place has not been told of the task. */
+  prev: Seen | undefined;
+  next: TaskView;
+  target: TargetKind;
+  ctx: RenderContext;
+  now: number;
+}
+
+const statusKey = (view: TaskView): string => `status:${view.id}`;
+const loudKey = (view: TaskView): string => `reply:${view.id}:${view.status}:${codeOf(view) ?? ""}:${String(view.version)}`;
+
+function slackNotices(input: DecideInput): Notice[] {
+  const { prev, next, ctx } = input;
+  if (prev === undefined) {
+    const first: Notice = { target: "slack", mode: "post", why: "ack", key: statusKey(next), message: renderAck(next, ctx) };
+    return entersLoud(prev, next) ? [first, { target: "slack", mode: "post", why: "loud", key: loudKey(next), message: renderMessage(next, ctx) }] : [first];
+  }
+  if (!changed(prev, next)) return [];
+  const edit: Notice = { target: "slack", mode: "edit", why: "change", key: statusKey(next), message: renderMessage(next, ctx) };
+  return entersLoud(prev, next) ? [edit, { target: "slack", mode: "post", why: "loud", key: loudKey(next), message: renderMessage(next, ctx) }] : [edit];
+}
+
+function linearNotices(input: DecideInput): Notice[] {
+  const { prev, next, ctx, now } = input;
+  const at = (why: "ack" | "change" | "heartbeat", activity: LinearActivity, key: string): Notice => ({ target: "linear", mode: "activity", why, key, activity });
+  if (prev === undefined) {
+    const ack = at("ack", renderLinearAck(next, ctx), `ack:${next.id}`);
+    return next.status === "queued" || next.status === "working" ? [ack] : [ack, at("change", renderLinearActivity(next, ctx), `v${String(next.version)}:${next.id}`)];
+  }
+  return changed(prev, next) ? [at("change", renderLinearActivity(next, ctx), `v${String(next.version)}:${next.id}`)] : heartbeat(prev, next, now);
+}
+
+/** A Working task whose session has been quiet for 20 minutes says so once per window, so Linear never marks it stale. */
+function heartbeat(prev: Seen, next: TaskView, now: number): Notice[] {
+  if (next.status !== "working" || now - prev.at < LINEAR_HEARTBEAT_MS) return [];
+  return [{ target: "linear", mode: "activity", why: "heartbeat", key: `beat:${next.id}:${String(Math.floor(now / LINEAR_HEARTBEAT_MS))}`, activity: { type: "thought", body: `Still working: ${next.headline}` } }];
+}
+
+function webNotices(input: DecideInput): Notice[] {
+  const { prev, next } = input;
+  return entersLoud(prev, next) ? [{ target: "web", mode: "feed", why: "loud", key: `feed:${next.id}:${next.status}:${codeOf(next) ?? ""}`, line: renderWebLine(next) }] : [];
+}
+
+/** The notices one place is owed for the new view. Empty when it was told this version (or a newer one) already, except Linear's heartbeat for a quiet Working task. */
+export function decideNotices(input: DecideInput): Notice[] {
+  const { prev, next, target } = input;
+  if (prev !== undefined && prev.version >= next.version) return target === "linear" ? heartbeat(prev, next, input.now) : [];
+  return target === "slack" ? slackNotices(input) : target === "linear" ? linearNotices(input) : webNotices(input);
+}

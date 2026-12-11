@@ -187,17 +187,22 @@ export const EnvironmentSessionJournalSchema = z.object({
   hosts: z.array(z.object({ host: z.string(), state: z.string() }).passthrough()).default([]),
 }).passthrough();
 
+/** The detail of a repository whose install lines passed on a clean copy but whose check did not. */
+export const SESSION_CHECK_FAILED_DETAIL = "The install lines passed on a clean copy of the code, but a check failed. Read the check before you save.";
+const anyCheckFailed = (checks: readonly unknown[] | undefined): boolean => (checks ?? []).some((check) => (check as { result?: { status?: unknown } } | null)?.result?.status === "failed");
+
 /**
  * How a repository stands, from its row and the run. ONE function: the session read and (later) the Environment read use it. A row with `ok` that was proved on a clean copy is `ready`; an `ok` that was not,
  * or `limits`, is `works_with_limits`; open asks or `needs_you` is `needs_you`; no row is `getting_ready` while the run goes and `not_started` otherwise.
  */
-export function repoReadiness(input: { row?: { outcome?: string | undefined; verified?: boolean | undefined; asks?: readonly unknown[] | undefined } | undefined; running: boolean }): SessionReadiness {
+export function repoReadiness(input: { row?: { outcome?: string | undefined; verified?: boolean | undefined; asks?: readonly unknown[] | undefined; checks?: readonly unknown[] | undefined } | undefined; running: boolean }): SessionReadiness {
   const pick = (key: SessionReadinessKey): SessionReadiness => ({ key, words: SESSION_WORDS[key].words, detail: SESSION_WORDS[key].detail });
   const row = input.row;
   if (row === undefined) return pick(input.running ? "getting_ready" : "not_started");
   if (row.outcome === "failed") return pick("failed");
   if (row.outcome === "needs_you" || (row.asks?.length ?? 0) > 0) return pick("needs_you");
-  if (row.outcome === "ok" && row.verified === true) return pick("ready");
+  // A check that failed on the clean copy is not "Ready": the words must not say every step passed while the page also says a check failed.
+  if (row.outcome === "ok" && row.verified === true) return anyCheckFailed(row.checks) ? { ...pick("works_with_limits"), detail: SESSION_CHECK_FAILED_DETAIL } : pick("ready");
   return pick("works_with_limits");
 }
 

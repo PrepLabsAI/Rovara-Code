@@ -12,7 +12,7 @@
 // A row's SOURCES are the broker's word, never the worker's: for each line the worker reports, the broker finds its text in the scan of that repository at the row's commit (SCAN's memo); a match takes the scan or
 // CI source with its file and (redacted) quote, anything else is `agent`. A line that fails the Environment's own rules for a non-person line is dropped with a note and the row is not `verified`.
 import { z } from "zod";
-import { agentXError, change, queryAll, redactText, when, type DocumentStore, type OrgId, type StoredDocument } from "@agentx/contracts";
+import { SetupTestSummarySchema, agentXError, change, queryAll, redactText, when, type DocumentStore, type OrgId, type StoredDocument } from "@agentx/contracts";
 import { lineProblem } from "@agentx/environment";
 import {
   ENVIRONMENT_LIMITS, ENVIRONMENT_TEST_PLACES, EnvironmentReviewSchema, EnvironmentRunViewSchema, SESSION_ASK_KINDS, SESSION_PACKAGE_KEY_DETAILS, SESSION_BUDGET_CENTS, SESSION_CHANGES, SESSION_OUTCOMES, SESSION_REASONS, SESSION_STARTED_FROM, SESSION_WORDS,
@@ -31,6 +31,7 @@ import { readLocations } from "./session-locations.js";
 import { pendingOf, readSkips } from "./session-skip.js";
 import type { AutoSaveRow } from "./auto-save.js";
 import { SETUP_AGENT_LIMITS_DEFAULT } from "@agentx/contracts";
+import type { SetupBaselineOutcome } from "../test-env/setup-baseline.js";
 
 /** The limits a session runs with: fixed numbers, not a setting. The run's AI total is `SESSION_BUDGET_CENTS.run` (the worker holds each repository to `repo`). */
 export const SESSION_LIMITS = { ...SETUP_AGENT_LIMITS_DEFAULT, budgetCents: SESSION_BUDGET_CENTS.run } as const;
@@ -322,6 +323,8 @@ const ReportedCheck = z.object({
   why: z.string().max(400).optional(),
   /** What the run saw when it ran the check once: only the status and seconds (a slow check reads `slow`). */
   result: z.object({ status: z.enum(["passed", "failed", "slow"]), seconds: z.number().int().min(0).max(100_000) }).strict().optional(),
+  /** M6a: the tests this check ran, from its own report (a claim: counts and test ids). Read strictly in `recordSetupBaseline`, which checks the run, the commit, the branch and the arithmetic; never kept in the row. */
+  tests: SetupTestSummarySchema.optional().catch(undefined),
 }).strict();
 // A name, host or reason that the redactor would change looks like a value: refused (an ask carries a NAME or a host, never a secret).
 const unredacted = (text: string): boolean => redactText(text) === text;
@@ -373,8 +376,8 @@ function assignSources(basis: SourceBasis, body: RepoResultBody, repositoryPath:
   let refused = false;
   const keep = <T extends { text: string }>(line: T, where: "install" | "checks", left: string): Array<T & { source: LineSource }> => {
     const source = sourceOf(basis, where, line.text, (line as { id?: string }).id);
-    const { why: _why, ...plain } = line as T & { why?: unknown };
-    void _why;
+    const { why: _why, tests: _tests, ...plain } = line as T & { why?: unknown; tests?: unknown };
+    void _why; void _tests;
     if (source.kind !== "agent" || !("problem" in lineProblem(line.text, repositoryPath, false))) return [{ ...plain, source } as unknown as T & { source: LineSource }];
     refused = true; notes.push(left); return [];
   };
@@ -387,6 +390,13 @@ export interface RepoResultDeps {
   store: Pick<DocumentStore, "get" | "put" | "update">; now: () => number; scan?: ((project: string, repo: string) => Promise<ScanRepo | undefined>) | undefined;
   /** SAVE: called once with the row that was just stored; saves it as the repository's next revision when it is clean (auto-save.ts). Best effort: whatever it does or throws, the row stands and the report is answered. */
   autoSave?: ((run: RunScope, row: AutoSaveRow) => Promise<unknown>) | undefined;
+  /** ONE-PLAN 1210 M6b: called once with the row just stored; folds what the run proved into the project's profile (profile-run.ts). Best effort: whatever it does or throws, the row stands and the report is answered. */
+  profile?: ((run: RunScope, row: Record<string, unknown>, scan: ScanRepo | undefined, baseline?: SetupBaselineOutcome) => Promise<unknown>) | undefined;
+  /**
+   * ONE-PLAN 1210 M6a: THE ONLY CALLER OF `recordSetupBaseline` (the trust boundary is in test-env/setup-baseline.ts). Called once with the stored row's own words and the checks' test claims, and answers whether a baseline was
+   * stored. It is wired only for the Get ready callback, which only a SETUP_AGENT operation reaches. Best effort: whatever it does or throws, the row stands and the report is answered.
+   */
+  baseline?: ((run: RunScope, input: { repo: string; commit: string; outcome: string; verified: boolean; checks: RepoResultBody["checks"] }) => Promise<SetupBaselineOutcome>) | undefined;
 }
 
 /**
@@ -408,7 +418,24 @@ export async function recordRepoResult(deps: RepoResultDeps, run: RunScope, rawB
   });
   if (!written.applied) return { stored: false, repeated: true };
   await Promise.resolve(deps.autoSave?.(run, row as unknown as AutoSaveRow)).catch(() => undefined);
+  const baseline = await storeBaseline(deps, run, row, body);
+  await foldIntoProfile(deps, run, row, body, baseline);
   return { stored: true };
+}
+
+/** ONE-PLAN 1210 M6b: hands the stored row (and the scan of its commit, from the memo) to the profile hook, when there is one. Best effort: a fault here never reaches the report. */
+async function foldIntoProfile(deps: RepoResultDeps, run: RunScope, row: Record<string, unknown>, body: RepoResultBody, baseline: SetupBaselineOutcome | undefined): Promise<void> {
+  if (deps.profile === undefined) return;
+  try { await deps.profile(run, row, body.startedFrom === "none" ? undefined : await scanOfRow(deps, run, body), baseline); } catch { /* the row stands */ }
+}
+
+/**
+ * M6a: hands the stored row's own words (outcome and verified AFTER the broker's checks, not the worker's) and the checks' test claims to the baseline hook, when there is one. The claims are in the body only: the stored
+ * row never holds them. Best effort: a fault here never reaches the report, and no baseline is the same as one that was refused.
+ */
+async function storeBaseline(deps: RepoResultDeps, run: RunScope, row: Record<string, unknown>, body: RepoResultBody): Promise<SetupBaselineOutcome | undefined> {
+  if (deps.baseline === undefined) return undefined;
+  try { return await deps.baseline(run, { repo: body.repo, commit: body.commit, outcome: String(row["outcome"]), verified: row["verified"] === true, checks: body.checks }); } catch { return undefined; }
 }
 
 /** The repository's pin in this run. A repository the run kept from an earlier one is not in `repos`, so the worker can never overwrite or confirm it; a start the run did not pin is refused. */

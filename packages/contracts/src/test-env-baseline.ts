@@ -1,13 +1,14 @@
 // TE-C1 (design testing-build-plan, block TE-C1; DECISIONS 160(6)): the baseline per base commit. "Before" is known per test, per commit, from a run Rovara trusts, and the pull request says which. The pure parts live here
 // (nothing imports a Node module): the row one trusted run leaves per commit, the two asked-for wire fields (the engine's candidates, the worker's claim), the stored words, and the one line.
 //
-//   row        TESTENV#BASELINE#SHA#<envRevision>#<headSha> on the project's partition, written only for a run the engine trusts (a nightly today; `readiness` and `final_round` are reserved words, nothing writes them yet)
+//   row        TESTENV#BASELINE#SHA#<envRevision>#<headSha> on the project's partition, written only for a run the engine trusts (a nightly, or the project's Get ready run as `readiness`; `final_round` is a reserved word, nothing writes it yet)
 //   candidates the newest few trusted rows, sent in the task plan to a worker that lists TEST_ENV_BASELINE_FEATURE (a shas-only list: a candidate carries no test name)
 //   claim      what the worker found at the start of its checks round: the nearest candidate that is an ancestor of the task's base commit, and how many commits back it is (`evidence-raw.json`, asked for only)
 //   words      `baselineLine`: "Compared with main at 4f2a9c1 (nightly, 2 h old, 3 commits back; partial): 3 known failing, 2 flaky"
 import { z } from "zod";
 import { inertEvidenceText } from "./evidence-inert.js";
-import { NightlyBaselineSchema, type NightlyBaseline } from "./test-env-nightly.js";
+import { NIGHTLY_FAILED_MAX, NightlyBaselineSchema, type NightlyBaseline } from "./test-env-nightly.js";
+import { TestIdSchema } from "./test-id.js";
 import { RepositoryIdSchema } from "./test-env-multi-repo.js";
 
 /** A worker lists this when it checks the engine's candidates against the task's base commit (verification/baseline-ancestry.ts). The plan carries `baselineCandidates` only for a worker that lists it. */
@@ -16,7 +17,7 @@ export const TEST_ENV_BASELINE_FEATURE = "task.testEnvBaseline.v1" as const;
 export const BASELINE_ANCESTOR_MAX = 50;
 /** The most candidates a plan carries. */
 export const BASELINE_CANDIDATES_MAX = 5;
-/** Who wrote a row. Only `nightly` is written today (readiness per-test ids need TE-D5, a final round needs TE-B1). */
+/** Who wrote a row: `nightly` (the nightly run), `readiness` (the project's Get ready run, setup-baseline.ts); a final round is reserved (it needs TE-B1). */
 export const BASELINE_WRITERS = ["nightly", "readiness", "final_round"] as const;
 export const BaselineWriterSchema = z.enum(BASELINE_WRITERS);
 export type BaselineWriter = z.infer<typeof BaselineWriterSchema>;
@@ -33,6 +34,30 @@ export type BaselineRow = z.infer<typeof BaselineRowSchema>;
 
 /** The nightly baseline's rule for a failing set that may excuse failures: every failing test is listed or counted (see `failingSetIsWhole` in the nightly). Truncated or inconsistent sets excuse nothing. */
 export const baselineSetIsWhole = (baseline: Pick<NightlyBaseline, "failed" | "failedUnlisted" | "tests">): boolean => baseline.failed.length + (baseline.failedUnlisted ?? 0) === baseline.tests.failed;
+
+/**
+ * ONE-PLAN 1210 M6a: what a Get ready run says about the test check it ran at its pinned commit, in counts and ids only (no output, no message). It comes from the check's own test report, read by the worker right after the
+ * check ran. It is a CLAIM: the broker trusts none of it until `recordSetupBaseline` has checked the run, the commit, the branch and this arithmetic (setup-baseline.ts). The failing set is whole or absent: a run
+ * with more failing tests than a baseline lists sends nothing, and a test whose id is not valid is counted in `unlisted`, as the nightly counts it.
+ */
+export const SetupTestSummarySchema = z
+  .object({
+    total: Count,
+    passed: Count,
+    failed: Count,
+    skipped: Count,
+    /** The distinct failing or erroring tests, by test id. */
+    failedIds: z.array(TestIdSchema).max(NIGHTLY_FAILED_MAX),
+    /** Failing tests whose id is not valid: counted in `failed`, left out of `failedIds`. */
+    unlisted: Count.optional(),
+  })
+  .strict()
+  .superRefine((tests, context) => {
+    if (tests.total !== tests.passed + tests.failed + tests.skipped) context.addIssue({ code: "custom", path: ["total"], message: "total is passed, failed and skipped together" });
+    if (tests.failedIds.length + (tests.unlisted ?? 0) !== tests.failed) context.addIssue({ code: "custom", path: ["failedIds"], message: "every failing test is listed or counted as unlisted" });
+    if (new Set(tests.failedIds).size !== tests.failedIds.length) context.addIssue({ code: "custom", path: ["failedIds"], message: "a test appears once" });
+  });
+export type SetupTestSummary = z.infer<typeof SetupTestSummarySchema>;
 
 /** A commit the engine offers the worker to look for among the task's ancestors. A sha and nothing else. */
 export const BaselineCandidateSchema = z.object({ sha: Sha40 }).strict();

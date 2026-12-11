@@ -3,8 +3,10 @@
 // One row per trusted run at a commit, on the project's partition: `TESTENV#BASELINE#SHA#<envRevision, 8 digits>#<headSha>` (90 days, like the nightly's history). The environment revision is in the key because an approved
 // revision is immutable and pins the check set, so a row of another revision never answers for this one; the partition is the company's and the project's, so a company never reads another's.
 //
-// TRUSTED WRITERS ONLY: `recordBaselineRow` takes a `TrustedBaselineRun`, which only `mintTrustedBaselineRun` makes, and only `recordNightlyResult` (after its slot lock and environment checks) calls that. A task, a CHECKS
-// callback, the evidence keeper and the worker's files have no way to make one (a source test names the one production caller), and the runtime check refuses a look-alike object. `writer` names who: only `nightly` today.
+// TRUSTED WRITERS ONLY: `recordBaselineRow` takes a `TrustedBaselineRun`, which only `mintTrustedBaselineRun` makes, and only TWO production callers use that, each after its own checks of the run, the environment revision, the
+// branch and the arithmetic: `recordNightlyResult` (nightly.ts; slot lock, writer `nightly`) and `recordSetupBaseline` (setup-baseline.ts; the project's current Get ready run on its default branch, writer `readiness`).
+// A task, a CHECKS callback, the evidence keeper and the worker's files have no way to make one (a source test, tests/unit/setup-baseline.test.ts, names the callers and fails when a third appears), and the runtime
+// check refuses a look-alike object. `writer` names who: `nightly` or `readiness` (`final_round` is reserved).
 //
 // LOOKUP (`baselineFor`): the exact (revision, branch, commit) row first; else the nearest row among the ancestors the WORKER verified (a list of `{ sha, commitsBack }`, at most 50 commits back), labelled partial. Else
 // nothing: today's behaviour (the nightly baseline). Never "the latest row". A row is used only when it parses, says the same revision, branch and commit as its key, has a whole failing set, is not from the future and

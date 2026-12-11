@@ -4,6 +4,7 @@
 // (no control or format characters) that readers escape for their own markup, and a pack for any other candidate digest is ignored by the broker.
 import { z } from "zod";
 import { EvidenceAiSchema, readEvidenceAi } from "./evidence-ai.js";
+import { BrowserTraceSchema } from "./browser-evidence-trace.js";
 import { CHECK_KIND_ID_PATTERN, CHECK_PARTS, PROOF_BASES, EVIDENCE_TRUST_CLASSES, isRegisteredCheckKind, partsOutsideKind, type EvidenceTrustClass } from "./check-kinds.js";
 import { inertEvidenceText } from "./evidence-inert.js";
 import { forwardReader, safePathKey, setOwnProperty, tolerantRead, type TolerantRead, type TolerantReport } from "./forward-reader.js";
@@ -769,6 +770,8 @@ function evidencePackV2Schemas(mode: Mode) {
     outputTailRef: artifact.optional(),
     measures: z.array(measure).max(EVIDENCE_MEASURES_MAX).optional(),
     pairs: z.array(pair).max(EVIDENCE_PAIRS_MAX).optional(),
+    /** One entry per page of a visual check: the console and network trace of its before and after visit (M10). The id is the page's route, as in `pairs`. */
+    traces: z.array(obj({ id: line(80), before: BrowserTraceSchema, after: BrowserTraceSchema })).max(EVIDENCE_PAIRS_MAX).optional(),
     attribution: z.enum(EVIDENCE_ATTRIBUTIONS).optional(),
     trust: z.enum(EVIDENCE_TRUST_CLASSES).optional(),
     proofBasis: z.enum(PROOF_BASES).optional(),

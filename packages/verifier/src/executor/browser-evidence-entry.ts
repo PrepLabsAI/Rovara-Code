@@ -8,7 +8,7 @@ import { request } from "node:http";
 import { fileURLToPath } from "node:url";
 import {
   BrowserEvidenceExecutorLineSchema, BROWSER_EVIDENCE_EXECUTOR_OUTPUT_MAX_BYTES, BROWSER_EVIDENCE_EXECUTOR_VIDEO_OUTPUT_MAX_BYTES, BROWSER_EVIDENCE_SIGN_IN_ENV, BROWSER_EVIDENCE_VIDEOS_MAX, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_TOTAL_MAX_BYTES,
-  browserEvidenceVideoEligible, decodeBrowserEvidenceExecutorPlan, decodeBrowserEvidenceSignInEnv, isWebm, withDefaultMasks,
+  browserEvidenceVideoEligible, decodeBrowserEvidenceExecutorPlan, traceField, decodeBrowserEvidenceSignInEnv, isWebm, withDefaultMasks,
   type BrowserEvidenceExecutorLine, type BrowserEvidenceExecutorPlan,
 } from "@agentx/contracts";
 import type { BrowserEvidenceDriver } from "./browser-evidence.js";
@@ -71,7 +71,7 @@ export async function runCapture(plan: BrowserEvidenceExecutorPlan, deps: Captur
     if (left > 0) {
       try {
         const answer = await deps.driver.capture("after", route, { maskSelectors, timeoutMs: Math.min(plan.pageMs, left), ...(recording ? { video: true as const } : {}) });
-        if (answer.ok) line = { t: "shot", route, ok: true, consoleErrors: answer.consoleErrors, jpegBase64: Buffer.from(answer.bytes).toString("base64") };
+        if (answer.ok) line = { t: "shot", route, ok: true, consoleErrors: answer.consoleErrors, ...traceField(answer.trace), jpegBase64: Buffer.from(answer.bytes).toString("base64") };
         else line = { t: "shot", route, ok: false, reason: answer.reason };
         // A page the driver calls "withheld" (a mask had to rewrite its text, or it could not be read) was not showing fixture data only, healthy or not: the line says so, and it takes every recording of this side with it.
         if (recording && answer.videoNotKept === "withheld") line = { ...line, videoNotKept: "withheld" };

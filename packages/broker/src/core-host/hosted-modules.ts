@@ -430,7 +430,12 @@ export async function runSpendState(deps: RunSpendDeps, companyId: string, taskI
 
 type RunSpendDeps = { store: DocumentStore; ledger: Pick<CostLedger, "taskCost">; settings: HostedAdmissionSettings; now: () => Date; projectTaskCap?: ProjectTaskCap | undefined; nextCallMicros?: NextCallReader | undefined };
 /** `runSpendState` and, when it is the task's own cap that was reached, what the task had spent and that cap (micro-dollars), so the stop can say them. */
-export interface RunSpendReading { state: RunSpendState; figures?: SpendFigures }
+export interface RunSpendReading {
+  state: RunSpendState;
+  figures?: SpendFigures;
+  /** A run within every limit also reports what the task had spent and the limit it is held to (the task's own: the project's when lower), so the 75% and 90% warnings can be said (money-warning.ts). */
+  taskFigures?: SpendFigures;
+}
 /**
  * The most the task's NEXT call can cost, for the pre-call check (LIMIT-001): undefined where this install has no bound reader wired (it has no pre-call check; the backstop holds), "unknown" where the reader fails, says nothing, or the task's project cannot
  * be told (never a guess: the run then stops as unknown spend). The bound is read for the task's own project (the one it runs in), so that project's model choice and rates apply, with the task's own change of its models (a person's choice for it).
@@ -452,6 +457,7 @@ export async function runSpendReading(deps: RunSpendDeps, companyId: string, tas
     // L2-5 (b): the task's cap is its project's own per-task limit when that is lower (read now, so a lowered limit stops the run at its next booking); unreadable is spend unknown.
     const taskCap = await taskCapOf(deps, companyId, taskId, projectName);
     const reached = (): RunSpendReading => ({ state: taskCap.project ? "project_task_cap" : "task_cap", figures: { spentMicros: spent.micros, limitMicros: taskCap.micros } });
+    const within = (): RunSpendReading => ({ state: "within", taskFigures: { spentMicros: spent.micros, limitMicros: taskCap.micros } });
     // The backstop: the booked spend is already at or past the limit.
     if (spent.micros >= taskCap.micros) return reached();
     // LIMIT-001, the pre-call check: the spend so far plus the most the NEXT call can cost would pass the limit, so the call is not made (a limit smaller than one call makes none). A bound that cannot be had is unknown spend and fails closed.
@@ -460,14 +466,14 @@ export async function runSpendReading(deps: RunSpendDeps, companyId: string, tas
     if (next !== undefined && spent.micros + next > taskCap.micros) return reached();
     // No daily limit exists for a customer; the staff emergency stop stops every run. Off (the default), the day is not read at all.
     if (installStopped(deps.settings)) return state("company_day_cap");
-    if (!emergencyStopOn(deps.settings)) return state("within");
+    if (!emergencyStopOn(deps.settings)) return within();
     const load = await readDayLoad(deps.store, companyId, utcDayOf(deps.now()));
     if (load === "unknown") return state("spend_unknown");
-    if (load < deps.settings.companyDayCapMicros) return state("within");
+    if (load < deps.settings.companyDayCapMicros) return within();
     // The task's own hold counts only when it is this company's and on today (a hold of an earlier day promised nothing on this one).
     const total = await deps.store.get({ pk: costPartition(companyId, taskId), sk: "TOTAL" });
     const holdId = total?.["holdId"];
-    return state(companyOfReservation(holdId) === companyId && (await openHoldRoom(deps.store, holdId, utcDayOf(deps.now()))) > 0 ? "within" : "company_day_cap");
+    return companyOfReservation(holdId) === companyId && (await openHoldRoom(deps.store, holdId, utcDayOf(deps.now()))) > 0 ? within() : state("company_day_cap");
   } catch {
     return state("spend_unknown");
   }

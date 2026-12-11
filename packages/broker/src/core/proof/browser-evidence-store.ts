@@ -4,7 +4,7 @@
 // A screenshot the store does not keep turns its route into "Not run: it could not be stored": the pack never names an object that is not there.
 // Slice 4: a failed page's video is stored the same way, as `webm` (the store's own kind: short retention, 20 MiB ceiling that this feature holds to 2 MiB, magic bytes checked, the company's partition and the task's key). One the
 // store does not keep (an adapter that holds only what fits a document, a failing disk) is "Video not kept: it could not be stored", never a reference to nothing.
-import { browserEvidenceCheck, checkedBrowserEvidenceCaptured, type ArtifactRef, type BrowserEvidenceCaptured, type BrowserEvidenceOutcome, type BrowserEvidenceRouteResult, type BrowserEvidenceVideoNotKeptReason } from "@agentx/contracts";
+import { browserEvidenceCheck, checkedBrowserEvidenceCaptured, traceField, type ArtifactRef, type BrowserEvidenceCaptured, type BrowserEvidenceOutcome, type BrowserEvidenceRouteResult, type BrowserEvidenceVideoNotKeptReason } from "@agentx/contracts";
 import { deleteEvidenceArtifacts, storeEvidenceArtifacts, type EvidenceArtifactStore, type EvidenceOwner } from "./evidence-artifacts.js";
 
 /** Stores one screenshot; its ref, or undefined when the store did not keep it (not a JPEG, the wrong digest, over the cap, the store failing). Never throws for one screenshot. */
@@ -59,7 +59,7 @@ export async function storeBrowserEvidence(store: EvidenceArtifactStore, owner: 
       routes.push({ route: row.route, status: "not_run", reason: "not_stored", ...videoPart });
       continue;
     }
-    routes.push({ route: row.route, status: "shown", before, after, consoleErrors: { before: row.consoleErrors.before, after: row.consoleErrors.after }, ...videoPart });
+    routes.push({ route: row.route, status: "shown", before, after, consoleErrors: { before: row.consoleErrors.before, after: row.consoleErrors.after }, ...traceField(row.trace), ...videoPart });
   }
   // Content addressed under the task: a digest a kept route names (the same picture on two routes) stays.
   const named = new Set(routes.flatMap((row) => (row.status === "shown" ? [row.before.sha256, row.after.sha256] : [])));

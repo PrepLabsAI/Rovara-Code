@@ -6,6 +6,9 @@ import { codeHostForRecord } from "../plugins/routing.js";
 import { autoSaveEnvironment, type AutoSaveRow } from "../core/environment/auto-save.js";
 import { scanRepositoryOf, type ScanRepositoryHandle } from "../core/environment/scan.js";
 import { environmentRepositoriesOf } from "../core/environment/store.js";
+import { recordRunInProfile, type ProfileRow } from "../core/environment/profile-run.js";
+import { recordSetupBaseline, type SetupBaselineOutcome } from "../core/test-env/setup-baseline.js";
+import { effectiveState, readProjectSecretRows } from "../core/project-secrets/store.js";
 import type { RunScope } from "../core/environment/keys.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 
@@ -85,5 +88,34 @@ export function sessionAutoSave(input: { companyId: OrgId; store: DocumentStore;
     } catch (error) {
       input.log?.({ event: "environment.auto_save", outcome: "failed", error: error instanceof Error ? error.name : "unknown" });
     }
+  };
+}
+
+/**
+ * ONE-PLAN 1210 M6b: what a stored repository row of a Get ready run proved is folded into the project's profile (profile-run.ts), with the run as evidence. The names of the project's stored secrets are read (names and
+ * states only, never a value) so an app that needs a secret nobody stored reads "needs STRIPE_KEY" and not "unknown". Best effort and never throws into the report.
+ */
+export function sessionProfile(input: { companyId: OrgId; store: DocumentStore; now: () => number; repositories: SessionRepositories }): (run: RunScope, row: Record<string, unknown>, scan: ScanRepo | undefined, baseline?: SetupBaselineOutcome) => Promise<void> {
+  return async (run, row, scan, baseline) => {
+    const found = await input.repositories(input.companyId, run.project);
+    const repo = typeof row["repo"] === "string" ? row["repo"] : "";
+    const handle = found?.handles.find((candidate) => candidate.name === repo);
+    if (found === undefined || handle === undefined) return;
+    const secretsStored = async (project: string): Promise<ReadonlySet<string>> =>
+      new Set((await readProjectSecretRows(input.store, input.companyId, project)).filter((secret) => effectiveState(secret, input.now()) === "set").map((secret) => secret.name));
+    await recordRunInProfile({ store: input.store, now: input.now, secretsStored }, { orgId: input.companyId, project: run.project, taskId: run.taskId, handle, row: row as unknown as ProfileRow, scan, repositoryCount: found.handles.length, baseline });
+  };
+}
+
+/**
+ * ONE-PLAN 1210 M6a: what a Get ready row's test checks said becomes the project's test baseline, through `recordSetupBaseline` (core/test-env/setup-baseline.ts, which holds the trust boundary and does every check). This
+ * wiring only supplies what the broker knows about the run: the company (this install's), the project and task (from the authenticated run, never the body) and the repository's default branch from the project's own record.
+ * It is passed to the Get ready callback and to nothing else.
+ */
+export function sessionBaseline(input: { companyId: OrgId; store: DocumentStore; now: () => number; env?: NodeJS.ProcessEnv | undefined; projects: Pick<TaskFlowDeps["projects"], "latest">; repositories: SessionRepositories }): (run: RunScope, row: { repo: string; commit: string; outcome: string; verified: boolean; checks: Parameters<typeof recordSetupBaseline>[1]["checks"] }) => Promise<SetupBaselineOutcome> {
+  return async (run, row) => {
+    const handle = (await input.repositories(input.companyId, run.project))?.handles.find((candidate) => candidate.name === row.repo);
+    if (handle === undefined) return { stored: false, reason: "project_unreadable" };
+    return recordSetupBaseline({ store: input.store, now: input.now, env: input.env, projects: input.projects }, { orgId: input.companyId, project: run.project, taskId: run.taskId, repo: row.repo, commit: row.commit, branch: handle.defaultBranch, outcome: row.outcome, verified: row.verified, checks: row.checks });
   };
 }

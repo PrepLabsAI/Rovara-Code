@@ -11,7 +11,7 @@ import type { ProviderRequest } from "../../packages/model-gateway/src/provider.
 import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
 import { answerRateQuote, RATE_QUOTE_AUDIENCE } from "../../packages/model-gateway/src/rate-quote.js";
 import { handleGateway } from "../../packages/model-gateway/src/server.js";
-import { answer, caps, claims, MemorySink, mint, now, requestBody, setup } from "./model-gateway-fixture.js";
+import { answer, caps, claims, MemorySink, mint, now, requestBody, setup, containing } from "./model-gateway-fixture.js";
 import { denyNetwork } from "./model-gateway-no-network.js";
 
 beforeAll(denyNetwork);
@@ -161,16 +161,18 @@ for (const path of paths) {
     expect(g.meter.billedCalls(claims.iss, claims.cid)).toMatchObject([{ line: { charge: "exempt" } }]);
     expect((await g.agentMeter.read(scope)).find(r => r.item === "company")?.spentMicros).toBe(22);
   });
-  it(`${path}: refuses missing authorization before spend, including exempt companies`, async () => {
+  it(`${path}: a missing signed price no longer refuses (D7): the call is sent and charged at the gateway's own price, with the doubt logged, including exempt companies`, async () => {
     for (const exempt of [false, true]) {
-      const g = await world(exempt);
-      expect((await g.send(path, { runPrice: undefined })).status).toBe(409);
-      expect(g.counts().sent).toBe(0); expect(g.receipts).toEqual([]);
+      const g = await world(exempt); const logs: unknown[] = []; g.deps.log = (event) => logs.push(event);
+      expect((await g.send(path, { runPrice: undefined })).status).toBe(200);
+      expect(g.counts().sent).toBe(1); expect(g.receipts).toHaveLength(1);
+      expect(g.receipts[0]).toMatchObject({ amountMicros: { state: "available", value: 22 } });
+      expect(logs.filter((line) => (line as { event?: unknown }).event === "price_doubt_charged")).toEqual([{ event: "price_doubt_charged", reasons: containing("rovara_signed_price_missing"), charge: "completed_rates" }]);
+      expect(logs.filter((line) => (line as { event?: unknown }).event === "refused")).toEqual([]);
     }
   });
-  it(`${path}: the hosted-purpose admission refusal logs which check refused, and the answer is unchanged`, async () => {
+  it(`${path}: the hosted-purpose admission refusal logs which check refused, and the answer is unchanged (only the ledger checks still refuse: D7)`, async () => {
     const cases: Array<[string, (g: Awaited<ReturnType<typeof world>>) => void, Record<string, unknown>]> = [
-      ["rovara_signed_price_missing", () => undefined, { runPrice: undefined }],
       ["receipts_unavailable", (g) => { delete g.deps.chargeReceipts; }, {}],
       ["settlement_unavailable", (g) => { Reflect.set(g.meter, "settleV2", undefined); }, {}],
     ];
@@ -184,17 +186,21 @@ for (const path of paths) {
       expect(g.counts().sent).toBe(0);
     }
   });
-  it(`${path}: unpriced or estimated rows refuse before any reservation or send`, async () => {
+  it(`${path}: unpriced or estimated rows are held and sent at the conservative price, logged and never refused (D7)`, async () => {
     for (const missing of [false, true]) {
-      const g = await world();
+      const g = await world(); const logs: unknown[] = []; g.deps.log = (event) => logs.push(event);
       const exact = g.prices.effectiveFor("bedrock", catalogModel, "chat");
       g.deps.prices = missing ? { priceFor: () => undefined } : {
         priceFor: () => undefined, quoteBasis: g.prices.quoteBasis.bind(g.prices), effectiveFor: () => ({ ...exact, estimated: true, knownTokenPrice: true }),
       };
-      expect((await g.send(path)).status).toBe(409);
-      expect(g.counts().sent).toBe(0); expect(g.receipts).toEqual([]);
-      expect(g.reserve).not.toHaveBeenCalled();
-      expect((await g.meter.read(scope)).every(r => r.committed === 0)).toBe(true);
+      expect((await g.send(path)).status).toBe(200);
+      expect(g.counts().sent).toBe(1); expect(g.receipts).toHaveLength(1);
+      expect(g.reserve).toHaveBeenCalledOnce();
+      expect(logs.filter((line) => (line as { event?: unknown }).event === "price_doubt_charged")).toEqual([expect.objectContaining({ reasons: containing("price_estimated") })]);
+      expect(logs.filter((line) => (line as { event?: unknown }).event === "refused")).toEqual([]);
+      // A model nothing prices is charged the flat ceiling's amount as an estimate (a correction follows when its own row is known); a sanity-held row with a known token price settles at that price.
+      if (missing) expect(g.receipts[0]).toMatchObject({ status: "estimated", amountMicros: { state: "available", value: 1800 } });
+      else expect(g.receipts[0]).toMatchObject({ amountMicros: { state: "available", value: 22 } });
     }
   });
   it(`${path}: a company cap stops spend`, async () => {

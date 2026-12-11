@@ -5,7 +5,7 @@
 // "Waiting on someone" for everyone else. Display contracts, read TOLERANTLY (P4). Pure zod, browser-safe.
 import { z } from "zod";
 import { PersonRefSchema, TaskViewActionSchema, type PersonRef, type TaskViewAction } from "./task-view-action.js";
-import { maybe, shortText } from "./tolerant-read.js";
+import { listOf, maybe, shortText } from "./tolerant-read.js";
 
 /** The closed list of stop codes, by group (Appendix A.2). */
 export const STOP_CODE_GROUPS = {
@@ -88,11 +88,26 @@ export const WAIT_CODES = ["PLAN_APPROVAL", "QUESTION", "REVIEW_FINDINGS", "RISK
 export type WaitCode = (typeof WAIT_CODES)[number];
 export const WaitCodeSchema = z.enum(WAIT_CODES);
 
+/** One question a person is asked at a QUESTION gate: its words, the options to pick from (two to four) and the one Rovara recommends. */
+export type TaskWaitQuestion = { id: string; text: string; options?: Array<{ id: string; label: string }> | undefined; recommended?: string | undefined };
 /** A planned gate and whose it is: a person, or a role ("an admin", "GitHub reviewers", "CI"). */
-export type TaskWait = { code: WaitCode; who?: PersonRef | undefined; role?: string | undefined; since?: string | undefined };
+export type TaskWait = { code: WaitCode; who?: PersonRef | undefined; role?: string | undefined; since?: string | undefined; /** Only at the QUESTION gate: the open questions, with their options. */ questions?: TaskWaitQuestion[] | undefined };
+/** A list that reads as absent (not empty) when it is not there or nothing in it reads: a wait with no questions stays as it was. */
+function listOrAbsent<T>(item: z.ZodType<T, unknown>, max: number): z.ZodType<T[] | undefined, unknown> {
+  return z.array(z.unknown()).optional().catch(undefined).transform((values) => {
+    if (values === undefined) return undefined;
+    const kept = listOf(item, max).parse(values);
+    return kept.length === 0 ? undefined : kept;
+  });
+}
+const TaskWaitQuestionSchema: z.ZodType<TaskWaitQuestion, unknown> = z.looseObject({
+  id: z.string().min(1).max(128), text: shortText(300),
+  options: listOrAbsent(z.looseObject({ id: z.string().min(1).max(128), label: shortText(80) }), 8), recommended: maybe(z.string().max(128)),
+});
 export const TaskWaitSchema: z.ZodType<TaskWait, unknown> = z.looseObject({
   code: WaitCodeSchema,
   who: maybe(PersonRefSchema),
   role: maybe(shortText(80)),
   since: maybe(z.string().max(64)),
+  questions: listOrAbsent(TaskWaitQuestionSchema, 10),
 });

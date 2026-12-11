@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, expect, it, vi } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
-import { call, claims, mint, now, scope, setup, sse } from "./model-gateway-fixture.js";
+import { call, claims, mint, now, scope, setup, sse, containing } from "./model-gateway-fixture.js";
 import { guardRequest } from "../../packages/model-gateway/src/guard.js";
 import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
 import { answerRateQuote, RATE_QUOTE_AUDIENCE } from "../../packages/model-gateway/src/rate-quote.js";
@@ -235,16 +235,19 @@ for (const model of [pi.model, "zai.glm-5"]) it.each([
   expect(f.calls).toHaveLength(0);
 });
 
-it.each(["all", "5m", "1h", "tier"] as const)("refuses a cached call with no snapshot cache-write price (%s) before holding or sending", async (missing) => {
+it.each(["all", "5m", "1h", "tier"] as const)("a cached call with no snapshot cache-write price (%s) is logged as cache_write_price_unknown, held and sent at the derived write rate, never refused (D7)", async (missing) => {
   const f = await world(missing);
   const reserve = vi.spyOn(f.meter, "reserve");
   const body = structuredClone(pi);
   if (missing === "tier") body.system[0]!.text = "prefix ".repeat(5_000);
   const result = await call(f.deps, body, mint({ runPrice: f.grant }));
-  expect(result.status).toBe(409);
-  expect(result.text()).toMatch(/cache.write price/iu);
-  expect(reserve).not.toHaveBeenCalled();
-  expect(f.calls).toHaveLength(0);
+  expect(result.status).toBe(200);
+  expect(f.logs.filter((line) => (line as { event?: unknown }).event === "price_doubt_charged")).toEqual([{ event: "price_doubt_charged", reasons: containing("cache_write_price_unknown"), charge: "completed_rates" }]);
+  expect(f.logs.filter((line) => (line as { event?: unknown }).event === "refused")).toEqual([]);
+  // The hold is taken, and its worst case counts the call's cache writes at the derived rate (2x input), never at nothing.
+  expect(reserve).toHaveBeenCalledTimes(1);
+  expect(reserve.mock.calls[0]![0].estimateMicros).toBeGreaterThan(0);
+  expect(f.calls).toHaveLength(1);
 });
 
 it.each([pi.model, "zai.glm-5"])("retains the hidden-charge backstop on %s when reported cost exceeds the admitted maximum", async (model) => {

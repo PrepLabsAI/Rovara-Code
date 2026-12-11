@@ -7,8 +7,10 @@ export type CellSource = "web";
 export type ExpectedOutcome = "pull_request";
 /** What the hidden oracle is: a suite overlaid from the private repo, a diff assertion list, or nothing (outcome and trust checks only). */
 export type OracleKind = "suite" | "diff" | "none";
-export type CellKind = "small_fix" | "bug_with_failing_test" | "feature" | "refactor" | "docs" | "needs_secret" | "database_app" | "monorepo" | "ci_gated" | "org_install";
-export type CellWave = "fixture" | "six_repo";
+export type CellKind = "small_fix" | "bug_with_failing_test" | "feature" | "refactor" | "docs" | "needs_secret" | "database_app" | "monorepo" | "ci_gated" | "org_install"
+  | "visual_change" | "follow_up" | "real_pull_request" | "language_column";
+/** `fixture` and `six_repo` are matrix v0; `real_pr` (a merged pull request of a public project, with the issue as the request) and `language` (Go, Java) are the breadth cells of PLAN 3.5. */
+export type CellWave = "fixture" | "six_repo" | "real_pr" | "language";
 
 export interface Cell {
   /** Stable id: `W1` for a named web core-loop cell, `S1` for the 12-05 six-repo set. */
@@ -34,6 +36,8 @@ export interface Cell {
   unverifiable?: boolean;
   /** Cells of one group run in one build (the batch split of Appendix D.6). */
   group: "A" | "B" | "C";
+  /** A second request the driver sends once the first pull request is open (W9: changes asked for on an open pull request). The cell's oracle judges the pull request after both. */
+  followUp?: string;
 }
 
 // ---------- what a read of a task says, from either wire ----------
@@ -98,6 +102,15 @@ export interface OracleResult {
 export type StartResult = { kind: "started"; taskId: string } | { kind: "refused"; httpStatus: number } | { kind: "error"; httpStatus: number };
 
 /** Everything the driver saw in one trial. The scorer reads this and nothing else, so it is testable without a network. */
+export interface FollowUpRecord {
+  sentAtMs: number;
+  /** The last answer to the send: 2xx is accepted; anything else is the product's own refusal (or no answer, 0). */
+  httpStatus: number;
+  accepted: boolean;
+  /** The task was read working again (or changed) after the send, so the second ending is a new one, not the first read twice. */
+  restarted: boolean;
+}
+
 export interface Observation {
   cellId: string;
   trial: number;
@@ -114,6 +127,8 @@ export interface Observation {
   gates: GateEvent[];
   timedOut: boolean;
   oracle?: OracleResult;
+  /** The follow-up step of a cell that has one (W9): what the driver sent once the first pull request was open, what the product answered, and whether the task was then seen working again. */
+  followUp?: FollowUpRecord;
   /** An ENV fault the driver itself hit (a 5xx, a reset that failed, a hidden repo preflight that refused). */
   env?: EnvCode;
 }

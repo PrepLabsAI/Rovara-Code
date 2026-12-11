@@ -44,6 +44,10 @@ export interface SetupAgentCallbackDeps {
   scan?: ((project: string, repo: string) => Promise<ScanRepo | undefined>) | undefined;
   /** SAVE: saves a repository's row as its next revision when the row is clean (core/environment/auto-save.ts), right after the row is stored. Absent: nothing is saved by Rovara. */
   autoSave?: RepoResultDeps["autoSave"];
+  /** ONE-PLAN 1210 M6b: folds a stored row's proof into the project's profile. Absent: no profile is kept. */
+  profile?: RepoResultDeps["profile"];
+  /** ONE-PLAN 1210 M6a: stores the project's test baseline from a Get ready row's tests (test-env/setup-baseline.ts). Absent: no baseline is kept. */
+  baseline?: RepoResultDeps["baseline"];
 }
 
 /** The authenticated operation, as the callback route read it. */
@@ -132,7 +136,7 @@ export async function handleSetupAgentCallback(deps: SetupAgentCallbackDeps, ope
       return { hosts: asks.map((ask) => ({ host: ask.host, state: ask.state })) };
     }
     case "repo_result":
-      return await recordRepoResult({ store: deps.store, now: deps.now, scan: deps.scan, autoSave: deps.autoSave }, { orgId: run.orgId, project: run.project, taskId: run.taskId }, body);
+      return await recordRepoResult({ store: deps.store, now: deps.now, scan: deps.scan, autoSave: deps.autoSave, profile: deps.profile, baseline: deps.baseline }, { orgId: run.orgId, project: run.project, taskId: run.taskId }, body);
     case "image":
       return await recordRunImage({ store: deps.store }, { orgId: run.orgId, project: run.project, taskId: run.taskId }, body);
     case "locations":

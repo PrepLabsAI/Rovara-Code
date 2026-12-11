@@ -26,4 +26,5 @@ export * from "./task-spec.js";
 export * from "./task-standing.js";
 export * from "./task-status.js";
 export * from "./task-timeline.js";
+export * from "./task-view.js";
 export * from "./version.js";

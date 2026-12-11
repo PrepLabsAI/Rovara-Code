@@ -1,23 +1,27 @@
 // The gateway's refusal log line names WHICH run-price check refused a `run_price_authorization_required` call (a fixed word per check), so a refusal can be
 // proven from logs. LOG ONLY: the client's status, code and words are pinned unchanged here. Fixed words only: no token, price, prompt or id in the line.
+// D7 (2026-12-10): price doubt never refuses a call. Only the checks that are no price doubt (the account, the source, the connection, an unbounded request) still refuse here; every price check
+// (an expired or moved price basis, a rate above the signed ceiling, a derived cache-write rate, a missing signed price) is LOGGED as `price_doubt_charged` and the call is sent and charged.
 import { readFileSync } from "node:fs";
 import { beforeAll, expect, it } from "vitest";
 import { denyNetwork } from "./model-gateway-no-network.js";
-import { call, claims, mint, now, setup } from "./model-gateway-fixture.js";
+import { call, claims, mint, now, scope, setup } from "./model-gateway-fixture.js";
 import { SnapshotPriceSource } from "../../packages/model-gateway/src/price-index.js";
 import { answerRateQuote, RATE_QUOTE_AUDIENCE } from "../../packages/model-gateway/src/rate-quote.js";
 import { parseTaskClaims, type RunPrice } from "../../packages/model-gateway/src/model-gateway-token.js";
 import { noRows } from "./model-gateway-openrouter-rows.js";
 import { runPriceDenial, type RunPriceDenial } from "../../packages/model-gateway/src/run-price.js";
 import type { RefusedLog } from "../../packages/model-gateway/src/server.js";
+import { isPriceDoubt, STILL_REFUSED_REASONS } from "../../packages/model-gateway/src/price-doubt.js";
+import { runPriceDenials } from "../../packages/model-gateway/src/run-price.js";
 
 beforeAll(denyNetwork);
 const pi = JSON.parse(readFileSync(new URL("../fixtures/model-gateway/pi-ai-1.5.2-anthropic-messages.json", import.meta.url), "utf8")) as { model: string; system: Array<Record<string, unknown>>; messages: Array<{ role: string; content: Array<Record<string, unknown>> }>; tools: Array<Record<string, unknown>>; stream: boolean; max_tokens: number };
 const catalog = "us.anthropic.claude-sonnet-4-5-v1:0";
 const CHANGED = "AI source or price changed; pause this run for fresh authorization.";
 const IMAGE = "This image can't be priced (only inline png, jpeg, gif or webp up to the size limit can be sent). Send it inline or leave it out.";
-const CACHE = "This model has no known cache-write price; pause this run for fresh authorization.";
 const refusals = (logs: readonly unknown[]) => logs.filter((line): line is RefusedLog => (line as { event?: unknown }).event === "refused");
+const doubtLines = (logs: readonly unknown[]) => logs.filter((line): line is { event: "price_doubt_charged"; reasons: string; charge: string } => (line as { event?: unknown }).event === "price_doubt_charged");
 const body = (type: string, message: string) => JSON.stringify({ error: { type, message } });
 
 /** The operator-account agent route with a signed run price (the quote the gateway itself issues). `rates` omit cache writes when `noWrite`. */
@@ -57,36 +61,59 @@ async function refusedWith(changes: Partial<RunPrice> | undefined, reason: strin
   expect(JSON.stringify(w.logs)).not.toMatch(/PROMPT-CANARY|fixture-|eyJ|AAAA/u);
 }
 
+/** D7: the price check that used to refuse now only logs: the call is sent (200), nothing is refused, and the doubt line names the reason. */
+async function chargedWith(changes: Partial<RunPrice> | undefined, reason: string, opts: { request?: (w: Awaited<ReturnType<typeof world>>) => unknown; noWrite?: boolean; now?: () => number } = {}) {
+  const w = await world(opts.noWrite);
+  const out = await w.run(changes, opts.request?.(w) ?? w.plain, opts.now);
+  expect(out.sink.status).toBe(200);
+  expect(out.lines).toEqual([]);
+  expect(out.sent).toBe(1);
+  const doubts = doubtLines(w.logs);
+  expect(doubts).toHaveLength(1);
+  expect(doubts[0]!.reasons.split(",")).toContain(reason);
+  expect(JSON.stringify(w.logs)).not.toMatch(/PROMPT-CANARY|fixture-|eyJ|AAAA/u);
+  return { ...w, out, doubt: doubts[0]! };
+}
+
 it("a signed authorization for another model, provider, source or revision is refused with its own reason", async () => {
   await refusedWith({ catalogModel: "other-model" }, "model_mismatch");
   await refusedWith({ provider: "anthropic" }, "provider_mismatch");
   await refusedWith({ sourceId: "another-account@region" }, "source_mismatch");
   await refusedWith({ connectionRevision: "rotated" }, "connection_changed");
 });
-it("an expired authorization says token_expired", async () => {
+it("an expired authorization is logged as token_expired and the call goes on (D7)", async () => {
   const w = await world();
-  await refusedWith({ expiresAt: now + 1_000 }, "token_expired", { now: () => now + 2_000 });
+  await chargedWith({ expiresAt: now + 1_000 }, "token_expired", { now: () => now + 2_000 });
   expect(w.grant.expiresAt).toBeGreaterThan(now);
 });
-it("a price basis that moved says which part: missing, hash, version", async () => {
-  await refusedWith({ snapshotHash: "0".repeat(64) }, "snapshot_mismatch");
-  await refusedWith({ snapshotVersion: 8 }, "snapshot_version_mismatch");
+it("a price basis that moved is logged with which part (hash, version, missing) and the call goes on (D7)", async () => {
+  await chargedWith({ snapshotHash: "0".repeat(64) }, "snapshot_mismatch");
+  await chargedWith({ snapshotVersion: 8 }, "snapshot_version_mismatch");
   const w = await world();
   w.deps.prices = { priceFor: w.deps.prices!.priceFor.bind(w.deps.prices) };
   const out = await w.run({});
-  expect(out.lines).toEqual([{ event: "refused", code: "run_price_authorization_required", status: 409, route: "agent", payer: "rovara", reason: "price_basis_missing" }]);
-  expect(out.sink.text()).toBe(body("run_price_authorization_required", CHANGED));
+  expect(out.lines).toEqual([]);
+  expect(out.sink.status).toBe(200);
+  expect(doubtLines(w.logs).map((line) => line.reasons)).toEqual([expect.stringContaining("price_basis_missing")]);
 });
-it("a rate above the signed ceiling says rate_above_ceiling", async () => {
+it("a rate above the signed ceiling is logged as rate_above_ceiling and the call is charged at the gateway's own, higher price (D7)", async () => {
   const w = await world();
-  await refusedWith({ inputUsdPerMillion: w.grant.inputUsdPerMillion / 2 }, "rate_above_ceiling");
+  const above = await chargedWith({ inputUsdPerMillion: w.grant.inputUsdPerMillion / 2 }, "rate_above_ceiling");
+  // The gateway's own price, above the signed one: 2 input + 5 output + 3 cache-read + 4 cache-write tokens (the dearer 1-hour write rate, as the usage does not split them) at $1 / $2 / $0.25 / $6 per million = 36.75 micros, rounded up.
+  const rows = await above.meter.read(scope);
+  expect(rows.every((row) => row.spentMicros === 37 && row.overrun === false)).toBe(true);
+  expect(above.out.sink.text()).not.toContain("price_rose");
 });
 it("a request the price cannot bound says input_unbounded, an unpriceable image image_unbounded", async () => {
   await refusedWith({}, "input_unbounded", { request: (w) => ({ ...w.plain, messages: [{ role: "user", content: [{ type: 1 }] }] }) });
   await refusedWith({}, "image_unbounded", { message: IMAGE, request: (w) => ({ ...w.plain, messages: [{ role: "user", content: [{ type: "image", source: { type: "url", url: "https://example.invalid/private" } }] }] }) });
 });
-it("a cached call with no known cache-write price says cache_write_price_unknown", async () => {
-  await refusedWith({}, "cache_write_price_unknown", { noWrite: true, message: CACHE, request: () => cached() });
+it("a cached call with no known cache-write price is logged as cache_write_price_unknown and charged at the derived write rate (D7)", async () => {
+  const charged = await chargedWith({}, "cache_write_price_unknown", { noWrite: true, request: () => cached() });
+  expect(charged.doubt.charge).toBe("completed_rates");
+  // Not refused, and the 4 cache-write tokens are counted at the derived 2x-input write rate, never at $0: 2 + 5*2 + 3*0.25 + 4*2 = 20.75 micros, rounded up.
+  const rows = await charged.meter.read(scope);
+  expect(rows.every((row) => row.spentMicros === 21)).toBe(true);
 });
 it("an admitted call logs no reason, and a mutant reason or a missing reason is caught by the exact-line pins above", async () => {
   const w = await world();
@@ -120,6 +147,22 @@ it("every direct check of the signed authorization names itself (unit)", () => {
   expect(check({ provider: "openrouter", snapshotHash: "stale" }, { provider: "openrouter", source: { ...source, source: { ...source.source, provider: "openrouter" } }, rows: noRows(now) })).toBe("tariff_snapshot_changed");
   // A token with no run price is never denied here.
   expect(runPriceDenial(parseTaskClaims({ ...claims, mdl: [pi.model] })!, "bedrock", catalog, source, price as never, now)).toBeUndefined();
+});
+
+it("D7: only the account, ledger, request-size and signed-price-required checks still refuse (an allow-list of doubt); every price check is price doubt (logged, charged, never refused)", () => {
+  const all = ["company_mismatch", "model_mismatch", "token_expired", "provider_mismatch", "source_mismatch", "connection_changed", "tariff_snapshot_changed", "price_operator_review", "price_estimated", "price_version_changed", "rate_above_ceiling",
+    "signed_price_missing", "rovara_signed_price_missing", "price_usage_estimated", "receipts_unavailable", "settlement_unavailable", "input_unbounded", "media_unsupported", "image_unbounded", "price_basis_missing", "snapshot_mismatch", "snapshot_version_mismatch", "cache_write_price_unknown"];
+  expect(all.filter((reason) => !isPriceDoubt(reason)).sort()).toEqual([...STILL_REFUSED_REASONS].sort());
+  expect(all.filter(isPriceDoubt).sort()).toEqual(["cache_write_price_unknown", "price_basis_missing", "price_estimated", "price_operator_review", "price_usage_estimated", "price_version_changed", "rate_above_ceiling", "rovara_signed_price_missing", "snapshot_mismatch", "snapshot_version_mismatch", "tariff_snapshot_changed", "token_expired"]);
+});
+it("every failing direct check is listed, so a price check that fails first never hides an account check that still refuses (D7)", () => {
+  const base: RunPrice = { companyId: claims.cid, model: pi.model, catalogModel: catalog, provider: "bedrock", sourceId: "s", connectionRevision: "r", expiresAt: now - 1, snapshotHash: "h", snapshotVersion: 8, inputUsdPerMillion: 1, outputUsdPerMillion: 2, cacheReadUsdPerMillion: 0.25, cacheWriteUsdPerMillion: 6 };
+  const source = { source: { kind: "rovara_ai" as const, id: "other", name: "Operator AI", provider: "bedrock", connectionRevision: "r" }, billing: "customer" as const };
+  const price = { estimated: true, priceVersion: 9, inputMicrosPerMTok: 1_000_000, outputMicrosPerMTok: 2_000_000, cacheReadMicrosPerMTok: 250_000, cacheWrite5mMicrosPerMTok: 4_000_000, cacheWrite1hMicrosPerMTok: 6_000_000 };
+  const denied = runPriceDenials({ ...parseTaskClaims({ ...claims, mdl: [pi.model] })!, runPrice: base }, "bedrock", catalog, source, price, now);
+  // Expired and an estimated price (both price doubt) come BEFORE the source check that refuses: the list keeps all three, in the first-failure order of runPriceDenial.
+  expect(denied).toEqual(["token_expired", "source_mismatch", "price_estimated", "price_version_changed"]);
+  expect(denied.find((reason) => !isPriceDoubt(reason))).toBe("source_mismatch");
 });
 
 it("an OpenRouter source called without a signed run price says signed_price_missing, with the same answer as ever", async () => {
