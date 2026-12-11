@@ -3513,27 +3513,6 @@ function secretField(secret: string, name: string): string | undefined {
   return undefined;
 }
 
-const GITHUB_WEBHOOK_SECRET_MISSING = "GitHub App secret does not contain a valid webhook secret";
-
-/** True for the refusal webhookSecretFromSecret raises when the App secret has no usable webhook secret. */
-export function isWebhookSecretMissing(error: unknown): boolean {
-  return isAgentXError(error) && error.code === "RUNTIME_UNAVAILABLE" && error.message.endsWith(GITHUB_WEBHOOK_SECRET_MISSING);
-}
-
-/** Reads the optional webhook HMAC secret from the same protected App secret JSON object. */
-export function webhookSecretFromSecret(secret: string): string {
-  try {
-    const value = JSON.parse(secret.trim()) as unknown;
-    if (value && typeof value === "object" && "webhookSecret" in value && typeof value.webhookSecret === "string") {
-      const webhookSecret = value.webhookSecret.trim();
-      if (webhookSecret.length >= 32 && Buffer.byteLength(webhookSecret, "utf8") <= 4_096) return webhookSecret;
-    }
-  } catch {
-    // Do not include secret material in errors.
-  }
-  throw agentXError("RUNTIME_UNAVAILABLE", GITHUB_WEBHOOK_SECRET_MISSING);
-}
-
 /** The well-formed part of what GitHub says an installation token grants: permission names with read, write or admin, the repositories' names, the selection and the expiry. */
 function grantOf(body: Record<string, unknown>): Partial<Pick<GitHubTokenIssued, "granted" | "repositorySelection" | "repositories" | "expiresAt">> {
   const out: Partial<Pick<GitHubTokenIssued, "granted" | "repositorySelection" | "repositories" | "expiresAt">> = {};

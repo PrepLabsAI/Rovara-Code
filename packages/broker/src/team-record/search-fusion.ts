@@ -80,13 +80,6 @@ function scoreByPassage(query: string, documents: readonly string[], size: numbe
   return best;
 }
 
-/**
- * BM25 (k1 1.2, b 0.75) of each document for the query, the document taken WHOLE, over exactly the documents given (the idf is theirs). Returns one score per document, 0 for a document with none of the query's
- * words. At most 12 query words count. The search no longer uses this (it scores passages: `bm25PassageScores`); it stays as the whole-row reference that the eval and the tests compare the passage scorer with.
- */
-export function bm25Scores(query: string, documents: readonly string[]): number[] {
-  return scoreByPassage(query, documents, Number.POSITIVE_INFINITY);
-}
 
 /**
  * BM25 of each document's BEST PASSAGE (the passage rule above): what the keyword side of the search uses, over the newest rows it reads (`KEYWORD_SCAN_ROWS`) and the facts. A document of at most
@@ -96,16 +89,4 @@ export function bm25PassageScores(query: string, documents: readonly string[]): 
   return scoreByPassage(query, documents, PASSAGE_TOKENS);
 }
 
-/** One ranked list's rank (1 is best) for every id in it, in the order given. */
-export function ranksOf(ids: readonly string[]): Map<string, number> {
-  const ranks = new Map<string, number>();
-  for (const id of ids) if (!ranks.has(id)) ranks.set(id, ranks.size + 1);
-  return ranks;
-}
 
-/** Reciprocal rank fusion of ranked lists of ids (best first): the score of an id is the sum of 1 / (RRF_K + rank) over the lists it is in. Ids in several lists rank above ids in one. Best first; ties keep the order of first appearance. */
-export function reciprocalRankFusion(lists: ReadonlyArray<readonly string[]>): Array<{ id: string; score: number }> {
-  const score = new Map<string, number>();
-  for (const list of lists) for (const [id, rank] of ranksOf(list)) score.set(id, (score.get(id) ?? 0) + 1 / (RRF_K + rank));
-  return [...score].map(([id, value]) => ({ id, score: value })).sort((left, right) => right.score - left.score);
-}

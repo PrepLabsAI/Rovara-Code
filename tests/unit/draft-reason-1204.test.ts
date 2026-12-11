@@ -7,7 +7,6 @@ import { MERGE_NOT_READY_MESSAGES as M, change, type AuditEvent, type CodeHost, 
 import { FakeCodeHost, type FakeHostModel } from "@agentx/broker/fakes";
 import { MARK_READY_PRESSED_AUDIT, isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "../../packages/broker/src/core-host/hosted-merge-routes.js";
 import { draftStateOf } from "../../packages/broker/src/core/merge/draft-reason.js";
-import { proofHoldKey } from "../../packages/broker/src/core/merge/proof-hold.js";
 import { MARK_READY_WORDS } from "../../packages/broker/src/core/merge/mark-ready.js";
 import { taskRecordKey } from "../../packages/broker/src/core/merge/store.js";
 import { ORG, TASK_ID, mergeWorld, type MergeWorld } from "../support/merge-world.js";
@@ -195,58 +194,5 @@ describe("who may press, which tasks, and what never happens (pre-review of G120
     await h.ready();
     expect(h.pr.model.getChangeRequest(String(h.pr.number)).state).toBe("open");
     expect(h.audited.map((event) => event.action)).toEqual([MARK_READY_PRESSED_AUDIT]);
-  });
-});
-
-describe("a draft held for the change proof is not released by this press", () => {
-  const held = { reasons: ["no_check_failed_before"] as never, holds: true, overridden: false };
-  it("says the proof hold, and points to the audited 'Mark ready anyway' instead of offering the press", () => {
-    const state = draftStateOf({ ...open, ci: "passing" }, held);
-    expect(state).toMatchObject({ code: "proof_held", markReady: { offered: false } });
-    expect(JSON.stringify(state?.markReady)).toContain("Mark ready anyway");
-    expect(M.draftProofHeld("x")).toContain("mark it ready anyway on the task page");
-    // Once a person has overridden it, it is an ordinary draft again.
-    expect(draftStateOf({ ...open, ci: "passing" }, { ...held, overridden: true })).toMatchObject({ code: "own_checks", markReady: { offered: true } });
-  });
-  it("the route refuses the press for a held head and writes nothing (the proof override stays the one audited way)", async () => {
-    const h = await hosted({ ci: "passing" });
-    await h.world.store.put({ item: { ...proofHoldKey(TASK_ID, h.pr.repositoryId, h.pr.number), entityType: "PROOF_HOLD", orgId: ORG, taskId: TASK_ID, repositoryId: h.pr.repositoryId, number: h.pr.number, headSha: h.pr.head, mode: "hold", holds: true, warns: false, relaxed: false, reasons: ["no_check_failed_before"], provenCount: 0, decidedAt: "2026-11-09T00:00:00.000Z" } });
-    const read = await h.call("GET");
-    expect(read.body["draft"]).toEqual([expect.objectContaining({ code: "proof_held", canMarkReady: false })]);
-    const answer = await h.ready();
-    expect(answer.status).toBe(409);
-    expect(JSON.stringify(answer.body)).toContain("Mark ready anyway");
-    expect(h.draftOf()).toBe(true);
-    expect(h.audited).toEqual([]);
-  });
-});
-
-describe("a proof hold is never released by this press, whatever else holds the draft (Opus review of #1884)", () => {
-  const held = { reasons: ["no_check_failed_before"] as never, holds: true, overridden: false };
-  it("a hold of autonomy, a GitHub refusal, re-running or unreadable checks on the held head: the press is not offered, and the reason's own words stay", () => {
-    for (const item of [{ ...open, readyHold: { reason: "autonomy_suggest" } as never }, { ...open, ci: "pending" as const, checksEverSeen: true }, { ...open, ci: "unreadable" as const }, { ...open, ci: "required_missing" as const }]) {
-      const state = draftStateOf(item, held)!;
-      expect(state.code).not.toBe("proof_held");
-      expect(state.markReady).toMatchObject({ offered: false });
-      expect(JSON.stringify(state.markReady)).toContain("Mark ready anyway");
-    }
-    // Overridden for this head: the press is offered again.
-    expect(draftStateOf({ ...open, readyHold: { reason: "autonomy_suggest" } as never }, { ...held, overridden: true })).toMatchObject({ markReady: { offered: true } });
-  });
-  it("the route reads the hold while checks re-run on the held head, and refuses the press", async () => {
-    const h = await hosted({ ci: "pending", checksEverSeen: true });
-    await h.world.store.put({ item: { ...proofHoldKey(TASK_ID, h.pr.repositoryId, h.pr.number), entityType: "PROOF_HOLD", orgId: ORG, taskId: TASK_ID, repositoryId: h.pr.repositoryId, number: h.pr.number, headSha: h.pr.head, mode: "hold", holds: true, warns: false, relaxed: false, reasons: ["no_check_failed_before"], provenCount: 0, decidedAt: "2026-11-09T00:00:00.000Z" } });
-    expect((await h.call("GET")).body["draft"]).toEqual([expect.objectContaining({ code: "checks_running", canMarkReady: false })]);
-    expect((await h.ready()).status).toBe(409);
-    expect(h.draftOf()).toBe(true);
-    expect(h.audited).toEqual([]);
-  });
-  it("a proof hold that cannot be read offers nothing (fail closed)", async () => {
-    const h = await hosted({ ci: "passing" });
-    const get = h.world.store.get.bind(h.world.store);
-    h.world.store.get = (async (key: { pk: string; sk: string }) => { if (key.sk.startsWith("PROOF_HOLD#")) throw new Error("store down"); return get(key); });
-    expect((await h.ready()).status).toBe(409);
-    expect(h.draftOf()).toBe(true);
-    expect(h.audited).toEqual([]);
   });
 });

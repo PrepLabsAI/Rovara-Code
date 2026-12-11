@@ -4,8 +4,9 @@
 // shows the original code (original-code.ts, with an overlay), and the same project checks that just passed on the candidate run once more
 // there. A new test that fails on the original code and passes now proves the change; one that passes on both proves nothing.
 //
-// Informational only: this never changes a check result, never blocks and never sends the work back. A timeout, a stop or a fault is only
-// "not checked". The one thing that is not survivable is failing to put the agent's files back (AgentFilesRestoreError), which is rethrown.
+// BINDING for Proven (Rung 1, owner 2026-12-10): a requirement a test Rovara wrote in its own change carries is Proven only when this run shows that test FAILING on the original code and the check passing on the candidate
+// (`contracts/test-requirement-proof.ts` reads it; the table's older "could not load there" reading no longer proves it). It still never changes a check result, never blocks and never sends the work back. A timeout, a stop or a fault is only
+// "not checked", and a requirement that rests on it then reads "Couldn't check", never proven. The one thing that is not survivable is failing to put the agent's files back (AgentFilesRestoreError), which is rethrown.
 //
 // How an old-code failure is told apart (best effort, from the check's output; the output is a redacted tail):
 //   load failure   a module, file or symbol is missing, or the code does not parse or compile (Cannot find module, does not provide an export
@@ -17,7 +18,7 @@
 // (--outputFile, --junitxml): then it is per test, for the tests in the changed files. AgentX never alters a customer's command.
 import { lstat, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { TestProofWriteSchema, isTestCommandHead, isValidTestId, redactText, testIdOf, type CheckEntry, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, TestProofWriteSchema, isTestCommandHead, isValidTestId, redactText, testIdOf, type CheckEntry, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening } from "@agentx/contracts";
 import type { ScriptedReplyFacts } from "../model-helper-round.js";
 import type { GeneralFakeFacts } from "../general-fakes-round.js";
 import { runChecks, type CheckPlan, type CheckRunners } from "./checks.js";
@@ -100,7 +101,7 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
   const started = now();
   const empty = { added: 0, changed: 0, deleted: 0 };
   const result = (status: TestProof["status"], note: TestProof["note"], changedTests = empty, items: TestProofItem[] = [], weakening: Weakened = { compared: [], notCompared: [] }): TestProof => ({
-    schemaVersion: 1, candidateDigest: options.candidateDigest, status, note, changedTests, items,
+    schemaVersion: 1, proofRules: PROOF_RULES_VERSION, candidateDigest: options.candidateDigest, status, note, changedTests, items,
     ...(weakening.compared.length === 0 ? {} : { weakening: weakening.compared.slice(0, 64) }), ...(weakening.notCompared.length === 0 ? {} : { weakeningNotCompared: weakening.notCompared.slice(0, 64) }), durationMs: Math.max(0, Math.round(now() - started)),
   });
 

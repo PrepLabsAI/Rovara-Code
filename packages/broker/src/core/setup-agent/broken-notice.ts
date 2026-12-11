@@ -29,4 +29,3 @@ export function setupBrokenSubjectOf(subjectId: string): { prefix: string; proje
   if (match === null || !AGENTX_NAME_PATTERN.test(match[2]!)) return undefined;
   return { prefix: match[1]!, project: match[2]! };
 }
-export const SETUP_BROKEN_KIND = "setup_broken" as const;

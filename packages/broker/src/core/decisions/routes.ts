@@ -13,7 +13,7 @@ import {
 } from "@agentx/contracts";
 import { StatusReply } from "./status-reply.js";
 import { decisionMadeMeasure, type DecisionMeasure } from "./measures.js";
-import { projectDecisionCards, type DecisionItem, type Projection, type Subject } from "./project.js";
+import { logDecisionOmissions, projectDecisionCards, type DecisionItem, type Projection, type Subject } from "./project.js";
 import type { DecisionLocks } from "./risk-tier.js";
 import type { DecisionRecord, DecisionStore } from "./store.js";
 
@@ -88,6 +88,8 @@ export interface DecisionRouteDependencies<C extends DecisionCaller = DecisionCa
   now: () => number;
   /** Measure lines go here (METRIC style); a failure to log never changes an answer. */
   log?: ((measure: DecisionMeasure) => void) | undefined;
+  /** Where the omissions of a card list are logged (a company-scoped logger: the host passes `companyLog`). Absent: they are counted in the projection and not logged. */
+  omissionLog?: ((entry: Record<string, unknown>) => void) | undefined;
   /**
    * Slice 2: the kinds whose HIGH-risk card is approved on the card itself, on its task page, because their handler asks for a browser session itself (no recent-sign-in step: DEC 254zzz73). For any
    * other kind a high card still has no approve route. Absent: none.
@@ -133,7 +135,9 @@ export const DECISION_REFUSALS: Record<DecisionRefusalReason, { code: "FORBIDDEN
 async function project<C extends DecisionCaller>(deps: DecisionRouteDependencies<C>, caller: C, also?: ReadonlySet<string>, only?: { subjectId: string }): Promise<Projection> {
   const [items, locks] = await Promise.all([deps.sources.list(caller, also, only), deps.sources.locks(caller)]);
   const later: readonly string[] = DECISION_KINDS_LATER;
-  return projectDecisionCards(also === undefined ? items : items.filter((item) => !later.includes(item.kind) || also.has(item.kind)), { locks });
+  const projection = projectDecisionCards(also === undefined ? items : items.filter((item) => !later.includes(item.kind) || also.has(item.kind)), { locks });
+  logDecisionOmissions(projection, deps.omissionLog);
+  return projection;
 }
 
 /** Every `also` parameter, each a comma list (`?also=a,b` and `?also=a&also=b` both name a and b). */

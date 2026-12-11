@@ -5,7 +5,7 @@ import { wilson, type CellTally } from "../../scripts/matrix/aggregate.js";
 import { freezeExitVerdict, freezeMain, type Candidate } from "../../scripts/matrix/freeze.js";
 
 const tally = (cellId: string, passes: number, fails: number, extra: Partial<CellTally> = {}): CellTally => ({
-  cellId, title: cellId, kind: "x", group: "A", trials: passes + fails, passes, fails, envs: 0, interval: wilson(passes, passes + fails), platformDefects: 0, causes: {}, red: [], meanSeconds: 0, ...extra,
+  cellId, title: cellId, kind: "x", group: "A", trials: passes + fails, passes, fails, expectedFails: 0, envs: 0, interval: wilson(passes, passes + fails), platformDefects: 0, causes: {}, red: [], meanSeconds: 0, models: {}, ...extra,
 });
 /** Ten W cells, three trials each; `passes` lists each cell's passes (W1 first). */
 const wCells = (passes: readonly number[]): CellTally[] => passes.map((count, index) => tally(`W${String(index + 1)}`, count, 3 - count));

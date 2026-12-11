@@ -255,11 +255,11 @@ describe("journey 13b: resilience, the code host, the state table and the owner'
   it("09 9.18: a large plan (twenty long claims, ten long notes and risks) is planned, approved and built from, and the task's record stays within the state table's item limit", async () => {
     world = await createJourneyWorld();
     const w = world;
-    const claims = Array.from({ length: Math.min(PLAN_CLAIMS_MAX, 20) }, (_, index) => ({ id: String(index + 1), text: `Step ${index + 1}: ${"change the greeting so it reads well; ".repeat(12)}`.slice(0, index === 0 ? 220 : 300).trim() + (index === 0 ? " The change is in health.txt, and tests/health.test.ts covers it." : "") }));
+    const claims = Array.from({ length: Math.min(PLAN_CLAIMS_MAX, 20) }, (_, index) => ({ id: String(index + 1), text: `Step ${index + 1}: ${"change the greeting so it reads well; ".repeat(12)}`.slice(0, index === 0 ? 220 : 300).trim(), ...(index === 0 ? { children: [{ id: "1.1", text: "The change is in health.txt, and tests/health.test.ts covers it." }] } : {}) }));
     const long = (length: number, index: number) => `${index + 1}. ${"Keep every greeting short and friendly for each user. ".repeat(12)}`.slice(0, length).trim();
     const big = planAnswer(planDocument({ title: "Big plan", claims, decisions: [], why: Array.from({ length: 10 }, (_, index) => ({ text: long(500, index), author: "Maya" })),
       risks: Array.from({ length: 10 }, (_, index) => long(200, index)) }),
-    { checks: { checks: [{ label: "node runs", cwd: "repo/demo", executable: "node", args: ["--version"], proves: [...claims.map((claim) => claim.id), "nc1"] }], none_reason: null } });
+    { checks: { checks: [{ label: "node runs", cwd: "repo/demo", executable: "node", args: ["--version"], proves: [...claims.map((claim) => claim.id), "1.1", "nc1"] }], none_reason: null } });
     expect(Buffer.byteLength(big, "utf8")).toBeGreaterThan(WORKFLOW_PLAN_MAX_BYTES * 0.25);
     expect(Buffer.byteLength(big, "utf8")).toBeLessThan(WORKFLOW_PLAN_MAX_BYTES);
     // (Fifty claims, the document's limit, with a check proving them all is asked again by the planner check in this fixture, so the journey uses twenty; the limit itself is a contracts unit test.)

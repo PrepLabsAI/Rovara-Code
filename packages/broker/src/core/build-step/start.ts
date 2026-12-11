@@ -1,5 +1,5 @@
 import { feedbackFixContext, feedbackForReview } from "../pr-feedback/fix-context.js";
-import { workflowCheckResultCleared } from "@agentx/contracts";
+import { reviewStartDecision, workflowCheckResultCleared } from "@agentx/contracts";
 // Lane L10, the build step: starting the steps after the plan is approved. Each start reads the task fresh, answers STALE when the task is no longer where the dispatch row left it, and
 // accepts the operation in one transaction with the workflow change that makes it RUNNING (the stage machine's `acceptStep`). The request id of each is made from the task, the revision and
 // the candidate, so a recovered or repeated row is the first one's duplicate.
@@ -266,7 +266,7 @@ export async function startImplementation(deps: TaskFlowDeps, row: RowRef, manua
   // No check is selected and the plan did not say none applies: the test commands Rovara detected stand in when the builder's own cannot be replayed (detected-checks.ts).
   const detectedChecks = await detectedChecksPart(deps, task, workflow, readiness);
   // TE-H1: a project with a saved recipe has its changed pages photographed at the end of the coding run too (best effort). No recipe: nothing is added. A worker without the feature is sent none of it (dispatch.ts) and still runs the task.
-  const browser = await browserEvidencePart(deps, task, "IMPLEMENT");
+  const browser = await browserEvidencePart(deps, task, "IMPLEMENT", workflow);
   const payload = jsonOf({
     ...(baselineSource ? { workflowE2EBaselineSource: true } : {}),
     ...browser.payload,
@@ -365,7 +365,7 @@ export async function startChecksRerun(deps: TaskFlowDeps, row: RowRef, retry: {
   const readiness = selected.map((check) => check.command);
   // Lane L12: a rerun of the checks also saves the raw parts of its evidence (test reports, coverage) for the pack, when this install keeps evidence. TE-H1 browser evidence (DEC 241): and, for a project whose owner set a recipe, asks the worker
   // to photograph the changed pages (the one function a coding run uses too); a worker without the feature is refused the step by `requires` below, never sent a field it cannot read.
-  const browser = await browserEvidencePart(deps, task, "CHECKS");
+  const browser = await browserEvidencePart(deps, task, "CHECKS", workflow);
   // The task's pinned environment: a verification run whose first commands are the environment's checks is told its selection, budget and dependencies.
   const testPlan = await testPlanFor(deps, task, "CHECKS", readiness);
   if (typeof testPlan === "string") {
@@ -473,15 +473,24 @@ export async function startReview(deps: TaskFlowDeps, row: RowRef, options: Revi
     || (verification.results.length === 0 && !(verification.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy))) || verification.results.some((result) => !workflowCheckResultCleared(result))) {
     return settled(deps, row, "STALE");
   }
+  // The review loop guard (plan 9.5): a review Rovara asks for by itself runs at most twice for the same change, and at most REVIEW_AUTOMATIC_PER_TASK_MAX times for the task. The request after that is a typed stop with a "Retry the review"
+  // action; a person's own start (the Retry button, a review they ask for) always runs and starts the count again. The stop leaves no AUTOFIX row, so nothing starts the review again behind it.
+  const automatic = options.manual === undefined && !(options.retry === true && options.automaticDecision === undefined);
+  const guard = reviewStartDecision(workflow.reviewStarts, candidate.digest, automatic);
+  if (!guard.allowed) {
+    await commitWorkflow(deps, task, blockWorkflow(workflow, guard.stop.cause, iso(deps), { typedStop: guard.stop }), [resolveRowItem(deps, task.taskId, row.workflowRevision)]);
+    log(deps, { event: "review.loop_guard_stopped", taskId: task.taskId, calls: guard.stop.params?.["calls"] });
+    return "STALE";
+  }
   const receivedAt = iso(deps);
   const roles = workflowReviewRoles(workflow);
-  const { blockReason: _blockReason, reviews: _reviews, ...base } = workflow;
-  void _blockReason; void _reviews;
+  const { blockReason: _blockReason, reviews: _reviews, blockStop: _blockStop, ...base } = workflow;
+  void _blockReason; void _reviews; void _blockStop;
   const kept = (workflow.reviews ?? []).filter((review) => !roles.includes(review.role));
   // The security review is scaled by what the change touches: the tier and why are kept on the task, and the security reviewer is sent them.
   const security = await securityStartFor(deps, task, workflow, candidate.digest, roles);
   const next: WorkflowSnapshot = {
-    ...base, ...security.flow, ...(kept.length === 0 ? {} : { reviews: kept }), revision: workflow.revision + 1, state: "RUNNING",
+    ...base, ...security.flow, ...(kept.length === 0 ? {} : { reviews: kept }), reviewStarts: guard.starts, revision: workflow.revision + 1, state: "RUNNING",
     ...(options.automaticDecision === undefined ? {} : { decisions: [...workflow.decisions, options.automaticDecision] }), updatedAt: receivedAt,
   };
   const plan = await reviewPlanOf(deps.artifacts, workflow);

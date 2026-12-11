@@ -29,8 +29,9 @@ import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { MERGE_FAILED_REASON_MAX, type MergeProofStanding } from "@agentx/contracts";
 import { routeNotServed, errorBody,
-  AgentXError, MERGE_NOT_READY_MESSAGES as M, ON_THE_WEBSITE_MESSAGE, agentXError, companyScoped, when,
+  AgentXError, MERGE_NOT_READY_MESSAGES as M, ON_THE_WEBSITE_MESSAGE, agentXError, companyScoped, notAllowedWords, when,
   type AuditEvent, type AuditSink, type DocumentKey, type OrgId, type OrgRole, type Principal,
 } from "@agentx/contracts";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
@@ -39,7 +40,7 @@ import type { TaskRecord } from "../core/task-flow/records.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { decideTaskRead } from "../core/task-flow/read-rule.js";
 import { taskNotFound } from "../core/task-flow/access.js";
-import { SCOPE_HELD, mergeStateOf, pressMergeAsPerson, proofHoldOf, requiredPullRequests, type MergeDependencies, type ReadinessCode } from "../core/merge/merge.js";
+import { SCOPE_HELD, mergeStateOf, pressMergeAsPerson, requiredPullRequests, type MergeDependencies, type ReadinessCode } from "../core/merge/merge.js";
 import { readMergeTracking, recoveryRowKey } from "../core/merge/store.js";
 import { branchStatusOf, type BranchStatus } from "../core/branch-sync/branch-status.js";
 import { noteOf, readBranchNotes } from "../core/branch-sync/branch-note.js";
@@ -85,7 +86,7 @@ export const MERGE_LOCK_MS = 15 * 60_000;
 
 /** The fixed words of this route. */
 export const HOSTED_MERGE_WORDS = {
-  notAllowed: "Only the task's owner, a co-owner, a project admin or a company admin can merge this task.",
+  notAllowed: notAllowedWords("task.merge"),
   notSetUp: "Merging from Rovara is not set up on this install yet; merge the pull request on GitHub.",
   body: "send a requestId (a UUID), the heads and the risk level you were shown, and nothing else",
   inProgress: "A merge of this task is already being made. Reload the page in a moment.",
@@ -144,7 +145,13 @@ export interface HostedMergeInput {
 
 const HeadSchema = z.object({ repositoryId: z.string().min(1).max(200), number: z.number().int().positive(), headSha: z.string().regex(/^[a-f0-9]{40}$/u) }).strict();
 /** DEC 254zzz104: a press names what the person was shown (the heads and the risk level the readiness read gave); without them nothing is merged. */
-const MergeBodySchema = z.object({ requestId: z.string().uuid(), expectedHeads: z.array(HeadSchema).min(1).max(MAX_PULL_REQUESTS), risk: z.enum(["low", "medium", "high"]) }).strict();
+const MergeBodySchema = z.object({
+  requestId: z.string().uuid(), expectedHeads: z.array(HeadSchema).min(1).max(MAX_PULL_REQUESTS), risk: z.enum(["low", "medium", "high"]),
+  /** The count of requirements that "Couldn't check" the person saw and accepts (required while the proof has any). */
+  acceptUnchecked: z.number().int().min(0).max(100_000).optional(),
+  /** Why it is OK to merge with a failed requirement (required, at least `MERGE_FAILED_REASON_MIN` characters, while the proof has one that failed). */
+  failedReason: z.string().max(MERGE_FAILED_REASON_MAX).optional(),
+}).strict();
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) });
 const wordsOf = (error: AgentXError): string => error.message.slice(error.code.length + 2);
@@ -186,7 +193,7 @@ function depsOf(wiring: HostedMergeWiring, audit: AuditSink): MergeDependencies 
 }
 
 /** The merge core's view for this person, from what tracking last read (nothing is read from GitHub here), with the scope hold the press also checks. */
-type Readiness = { ready: boolean; message?: string; reason?: ReadinessCode; approval?: typeof SOLO_OWNER_BASIS; approvalNote?: string; risk?: "low" | "medium" | "high"; heads?: Array<{ repositoryId: string; number: number; headSha: string }> };
+type Readiness = { ready: boolean; message?: string; reason?: ReadinessCode; approval?: typeof SOLO_OWNER_BASIS; approvalNote?: string; risk?: "low" | "medium" | "high"; heads?: Array<{ repositoryId: string; number: number; headSha: string }>; /** ONE-PLAN 1210 merge rules: how many requirements read "Couldn't check" and "Failed" now (additive; absent where the install reads no proof). */ proof?: MergeProofStanding };
 async function readinessView(input: HostedMergeInput, deps: MergeDependencies, record: TaskRecord): Promise<Readiness> {
   const task = mergeTaskOf(record, input.companyId);
   if (task === undefined || task.workflow === undefined) return { ready: false, message: M.changing };
@@ -201,7 +208,9 @@ async function readinessView(input: HostedMergeInput, deps: MergeDependencies, r
   const shown = { ...(view.risk === undefined ? {} : { risk: view.risk.level }), heads };
   // `reason` (optional; an older client ignores it): the one refusal a missing Checks permission explains, so the page shows that help only there.
   // `approval` and `approvalNote` (optional; an older client ignores them): the pull request is ready only because the company's one person, its owner, needs no second approval (additive, no version bump: this row carries no schema).
-  return view.ready ? { ready: true, ...approvalOf(approvalWaived), ...shown } : { ready: false, ...(view.message === undefined ? {} : { message: view.message }), ...(state.code === undefined ? {} : { reason: state.code }), ...shown };
+  // The proof's standing is read fresh, here and at the press; a read that fails leaves it out of the answer, and the press then refuses (fail closed).
+  const proof = view.ready ? await deps.proofStanding?.(task).catch(() => undefined) : undefined;
+  return view.ready ? { ready: true, ...approvalOf(approvalWaived), ...shown, ...(proof === undefined ? {} : { proof }) } : { ready: false, ...(view.message === undefined ? {} : { message: view.message }), ...(state.code === undefined ? {} : { reason: state.code }), ...shown };
 }
 
 /** `approval` and `approvalNote` of a ready answer: only when the second approval was waived. */
@@ -219,7 +228,7 @@ const DoneSchema = z.object({ personId: z.string(), status: z.literal("MERGED"),
 async function press(input: HostedMergeInput, wiring: HostedMergeWiring, taskId: string, basis: Basis, body: unknown = bodyOf(input.request)): Promise<BrokerResponse> {
   const parsed = MergeBodySchema.safeParse(body);
   if (!parsed.success) throw agentXError("CONFIG_INVALID", HOSTED_MERGE_WORDS.body);
-  const { requestId, expectedHeads, risk } = parsed.data;
+  const { requestId, expectedHeads, risk, acceptUnchecked, failedReason } = parsed.data;
   const { companyId, principal, flow } = input;
   const personId = principal.personId;
   // The same request again: the stored answer, without asking GitHub. Another person's request id: refused.
@@ -253,7 +262,7 @@ async function press(input: HostedMergeInput, wiring: HostedMergeWiring, taskId:
   let waived: typeof SOLO_OWNER_BASIS | undefined;
   try {
     // The task is read again inside the core, after the lock: every gate runs on the task as it is now.
-    const pressed = await pressMergeAsPerson(deps, { taskId, requestId, presserPersonId: personId, presser: principal, expectedHeads, risk });
+    const pressed = await pressMergeAsPerson(deps, { taskId, requestId, presserPersonId: personId, presser: principal, expectedHeads, risk, acceptUnchecked, failedReason });
     merged = pressed.pullRequests;
     waived = pressed.approvalWaived;
   } catch (error) {
@@ -366,7 +375,7 @@ async function pressUpdate(input: HostedMergeInput, wiring: HostedMergeWiring, t
 }
 
 /**
- * G1204-168: why each open draft pull request of the task is a draft (`draftStateOf`, from what tracking last read and the change proof's hold), the head the reason was read for (the page sends it back with the press), and
+ * G1204-168: why each open draft pull request of the task is a draft (`draftStateOf`, from what tracking last read), the head the reason was read for (the page sends it back with the press), and
  * whether "Mark ready for review" is offered: only to someone who may merge, and only while the task itself allows it (`gate`: not closed, not held on a scope question) and the reason allows it. A read that fails says nothing (the merge card's own words stand).
  */
 type DraftLine = { repositoryId: string; number: number; headSha: string; code: string; words: string; canMarkReady: boolean; whyNot?: string };
@@ -385,7 +394,7 @@ async function draftLinesOf(input: HostedMergeInput, deps: MergeDependencies, re
     const lines: DraftLine[] = [];
     for (const item of (await readMergeTracking(deps.store, task.taskId, input.companyId)).slice(0, MAX_PULL_REQUESTS)) {
       if (item.state !== "open" || !item.draft) continue;
-      const state = draftStateOf(item, await proofHoldOf(deps, { taskId: task.taskId, orgId: input.companyId }, item, { failClosed: true }));
+      const state = draftStateOf(item);
       if (state !== undefined) lines.push(draftLineOf(item, state, mayPress, gate));
     }
     return lines;
@@ -509,7 +518,7 @@ export async function routeHostedMerge(input: HostedMergeInput): Promise<BrokerR
 export const hostedMergeStanding = standingOf;
 export const hostedMergeReadiness = readinessView;
 export { openPullRequestsOf as hostedMergeOpenPullRequests };
-export async function hostedMergePressAsPerson(input: HostedMergeInput, wiring: HostedMergeWiring, taskId: string, basis: Basis, body: { requestId: string; expectedHeads: Array<{ repositoryId: string; number: number; headSha: string }>; risk: "low" | "medium" | "high" }): Promise<void> {
+export async function hostedMergePressAsPerson(input: HostedMergeInput, wiring: HostedMergeWiring, taskId: string, basis: Basis, body: { requestId: string; expectedHeads: Array<{ repositoryId: string; number: number; headSha: string }>; risk: "low" | "medium" | "high"; acceptUnchecked?: number | undefined; failedReason?: string | undefined }): Promise<void> {
   const answer = await press(input, wiring, taskId, basis, body);
   void answer;
 }

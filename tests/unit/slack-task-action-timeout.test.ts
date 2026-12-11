@@ -167,7 +167,7 @@ describe("a real refusal still shows its reason, in the longer wait and while Sl
     for (const handedOff of [false, true]) {
       const w = world([() => refused(reason)]);
       await (handedOff ? w.handler.handleHandedOff(press()) : w.handler.handle(press()));
-      expect(texts(w), `${reason} handedOff=${String(handedOff)}`).toEqual([taskActionRefusalWords(reason as never)]);
+      expect(texts(w), `${reason} handedOff=${String(handedOff)}`).toEqual([taskActionRefusalWords(reason as never, "none", "plan.approve")]);
       expect(w.updated).toEqual([]);
     }
   });

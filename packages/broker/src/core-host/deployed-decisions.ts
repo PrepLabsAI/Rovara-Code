@@ -21,8 +21,8 @@ import {
   type WorkflowDecisionRequest,
   type AdapterRegistry, type OrgId, type OrgRole, type Principal, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
-import { SETUP_CHANGE_CARD_WORDS, WorkflowSnapshotSchema, when } from "@agentx/contracts";
-import { WAITING_ROWS_SCAN_MAX, dropWaitingRow, listWaitingRows, nominatesDecision, renewWaitingRow, waitingIndexBackfilled, waitingRowKey, waitingRowOf, waitingRowPut } from "../core/decisions/waiting-index.js";
+import { SETUP_CHANGE_CARD_WORDS, WorkflowSnapshotSchema, companyLog, when } from "@agentx/contracts";
+import { WAITING_ROWS_SCAN_MAX, dropAdminWaitingRow, dropWaitingRow, listAdminWaitingRows, listWaitingRows, nominatesDecision, renewWaitingRow, repairAdminWaitingRow, waitingIndexBackfilled, waitingRowKey, waitingRowOf, waitingRowPut, waitsOnAdminRule } from "../core/decisions/waiting-index.js";
 import { createDecisionService, type DecisionService, type DecisionServiceOptions } from "../services/decisions.js";
 import { auditViaCaller } from "../core/audit-read/index.js";
 import { hostedKnownFailing } from "./known-failing.js";
@@ -50,6 +50,7 @@ import { involvedTaskIds } from "../core/task-flow/involved.js";
 import { waitsForKeepGoing } from "../core/task-flow/keep-going.js";
 import { keepGoingCardActs, keepGoingCardItem, needsAdminOf } from "./keep-going-card.js";
 import { listTasks, readTask } from "../core/task-flow/reads.js";
+import { ownerActingProved, planDeciderOf, type PlanDecider } from "../core/task-flow/plan-decider.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { createStoreProjectSource } from "../core/task-flow/project-source.js";
@@ -58,7 +59,7 @@ import { loadWorkflowDocument } from "../developer/plan-document-reader.js";
 import { loadPlanSelfCheck } from "../developer/plan-self-check.js";
 import { standingBlockingPoints } from "../rovara-code/critique-lines.js";
 import { planCheckPointsOf } from "../core/decisions/plan-points.js";
-import { isListReadBudget, readRowsInOrder } from "../core/ordered-reads.js";
+import { readRowsInOrder } from "../core/ordered-reads.js";
 import { rememberUnlessFailed } from "../core/request-memo.js";
 import { taskOwnerKey } from "../developer/task-records.js";
 import type { CoreRuntime } from "./core-runtime.js";
@@ -313,18 +314,7 @@ const mayDrawCard = (task: TaskRecord): boolean => task.workflow?.state === "BLO
  * gave the rule; the engine records one actor under the owner id it knows: the person's own owner key, and a rule that names another actor is not believed.
  */
 async function ownerActingFor(deps: TaskFlowDeps, principal: Principal, task: { taskId: string; developerId: string; project: string; ownerKey: string }): Promise<NonNullable<Awaited<ReturnType<NonNullable<TaskFlowDeps["access"]["ownerActing"]>>>> | undefined> {
-  const access = deps.access;
-  if (access.ownerActing === undefined || typeof principal.personId !== "string") return undefined;
-  try {
-    const acting = await access.ownerActing(principal, task);
-    if (acting === undefined) return undefined;
-    const own = taskOwnerKey(principal.personId, task.taskId);
-    return acting.authority === undefined ? (acting.actorId === task.ownerKey && own === task.ownerKey ? acting : undefined) : (acting.actorId === own ? acting : undefined);
-  } catch (error) {
-    // The read budget running out says nothing about whether the person owns the task: it goes up (the listing fails and is asked again), never a card quietly left out.
-    if (isListReadBudget(error)) throw error;
-    return undefined;
-  }
+  return await ownerActingProved(deps.access, principal, task);
 }
 
 /**
@@ -336,11 +326,16 @@ async function moneyShownTo(deps: TaskFlowDeps, task: TaskRecord, viewer: { prin
   return payer?.allowed === true && payer.owner?.personId === viewer.principal.personId && taskMay(viewer.role, "task.money.view", "requester");
 }
 
-/** The decision gate's own owner rule for a verified approver: the company's live owner rule for this approver, on the task and workflow as the decision reads them (anything unreadable is no owner). */
-function approverOwnerActing(deps: TaskFlowDeps, companyId: OrgId): NonNullable<NonNullable<DecisionServiceOptions["workflowSubject"]>["ownerActing"]> {
+/**
+ * The decision gate's own rule for a verified approver: who may decide the task's plan (`planDeciderOf`, the ONE function: the asker or a co-owner, a maintainer of the task's project, or a company owner or admin), as whom the engine records them, read live on the
+ * task and workflow as the decision reads them (anything unreadable is no one). `roleOf` is the person's LIVE company role (a removed member has none); without it only the owner and the project's maintainer can decide.
+ */
+function approverOwnerActing(deps: TaskFlowDeps, companyId: OrgId, roleOf?: (approver: Principal) => Promise<string | undefined>): NonNullable<NonNullable<DecisionServiceOptions["workflowSubject"]>["ownerActing"]> {
   return async (approver, task, workflow) => {
     if (approver.companyId !== companyId || typeof approver.personId !== "string" || typeof task["developerId"] !== "string" || typeof task["project"] !== "string") return undefined;
-    return await ownerActingFor(deps, approver, { taskId: workflow.taskId, developerId: task["developerId"], project: task["project"], ownerKey: workflow.ownerId });
+    const companyRole = roleOf === undefined ? undefined : await roleOf(approver).catch(() => undefined);
+    const found = await planDeciderOf(deps, { principal: approver, companyRole }, { taskId: workflow.taskId, companyId, developerId: task["developerId"], project: task["project"], ownerKey: workflow.ownerId });
+    return found === undefined ? undefined : { actorId: found.actor.actorId, role: found.actor.role, ...(found.authority === undefined ? {} : { authority: found.authority }), ...(found.items === undefined ? {} : { items: found.items }) };
   };
 }
 
@@ -358,7 +353,7 @@ export function hostedDecisionService(input: { deps: TaskFlowDeps; registry: Ada
       actorFor: (approver, workflow) => (approver.companyId === companyId && typeof approver.personId === "string" && taskOwnerKey(approver.personId, workflow.taskId) === workflow.ownerId
         ? { actorId: workflow.ownerId, role: "TASK_OWNER" } : undefined),
       // The task's CURRENT owner decides, not only its starter: a person the task was handed or taken over to, or a co-owner, read live (as the web's cards do).
-      ...(deps.access.ownerActing === undefined ? {} : { ownerActing: approverOwnerActing(deps, companyId) }),
+      ...(deps.access.ownerActing === undefined ? {} : { ownerActing: approverOwnerActing(deps, companyId, input.people === undefined ? undefined : liveCompanyRoleOf(input.people, companyId)) }),
     },
   });
 }
@@ -390,7 +385,6 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
   const nowMs = (): number => (deps.now?.() ?? new Date()).getTime();
   const log = (entry: Record<string, unknown>): void => { try { options.log?.(entry); } catch { /* a log never changes an answer */ } };
 
-  const ownerActingOf = (principal: Principal, task: { taskId: string; developerId: string; project: string; ownerKey: string }) => ownerActingFor(deps, principal, task);
   const isOwner = async (principal: Principal, task: TaskRecord, flow: TaskFlowDeps = deps): Promise<boolean> => (flow.access.ownerActing === undefined
     ? task.developerId === principal.personId
     : (await ownerActingFor(flow, principal, { taskId: task.taskId, developerId: task.developerId, project: task.project, ownerKey: task.workflow?.ownerId ?? task.ownerKey })) !== undefined);
@@ -405,7 +399,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       // Who decides as the task's owner: read live for each verified approver (`ownerOf`), never from the proof alone.
       actorFor: (approver, workflow) => (approver.companyId === companyId && typeof approver.personId === "string" && taskOwnerKey(approver.personId, workflow.taskId) === workflow.ownerId
         ? { actorId: workflow.ownerId, role: "TASK_OWNER" } : undefined),
-      ...(deps.access.ownerActing === undefined ? {} : { ownerActing: approverOwnerActing(deps, companyId) }),
+      ...(deps.access.ownerActing === undefined ? {} : { ownerActing: approverOwnerActing(deps, companyId, liveCompanyRoleOf(people, companyId)) }),
     },
   };
   const decisions = createDecisionService(decisionOptions);
@@ -423,6 +417,20 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     const task = await readTask(deps, taskId);
     if (task === undefined || task.companyId !== companyId || !(await isOwner(principal, task))) return undefined;
     return (await liveGrant(people, personId, task.project)) === undefined ? undefined : task;
+  };
+  /**
+   * The task, if the person may decide its plan now (owner decision 2026-12-11): a live member of this company, and for the plan decisions the ONE function `planDeciderOf` (the asker or a co-owner, a maintainer of the task's project, or a company owner
+   * or admin, each read live). The asker keeps the project grant they always needed; a maintainer's own grant and an admin's role are what `planDeciderOf` just proved. Only the plan decisions ask this: "Keep going" is still the owner's alone (`ownTask`).
+   */
+  const planDecidedTask = async (principal: Principal, taskId: string | undefined, flow: TaskFlowDeps = deps, live: DeployedPeople = people, known?: TaskRecord): Promise<{ task: TaskRecord; decider: PlanDecider } | undefined> => {
+    const personId = principal.personId;
+    const role = taskId === undefined ? undefined : await liveMemberRole(live, companyId, personId);
+    if (taskId === undefined || role === undefined) return undefined;
+    const task = known ?? await readTask(deps, taskId);
+    if (task === undefined || task.companyId !== companyId) return undefined;
+    const decider = await planDeciderOf(flow, { principal, companyRole: role }, task);
+    if (decider === undefined) return undefined;
+    return decider.basis !== "task-owner" || (await liveGrant(live, personId, task.project)) !== undefined ? { task, decider } : undefined;
   };
   /** The card for one task, or undefined when it waits on nothing the person can see. A structured document that does not read back is not offered (the decision would refuse it too). */
   /**
@@ -508,6 +516,15 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       observing = run.catch(() => undefined);
       return run;
     };
+    /** Whether the card of this task may be drawn for this person, and whether as the asker (a plan's card by `planDecidedTask`; "Keep going?" and a blocked task's card by the owner rule and the grant). Undefined: not theirs. */
+    const cardAccess = async (task: TaskRecord, taskId: string, flow: TaskFlowDeps, peopleNow: DeployedPeople, principal: Principal): Promise<{ asker: boolean } | undefined> => {
+      if (waitingDocument(task) !== undefined && !waitsForKeepGoing(task)) {
+        const decided = await planDecidedTask(principal, taskId, flow, peopleNow, task);
+        return decided === undefined ? undefined : { asker: decided.decider.basis === "task-owner" };
+      }
+      const [hasGrant, owns] = await Promise.all([granted(task.project), isOwner(principal, task, flow)]);
+      return hasGrant && owns ? { asker: false } : undefined;
+    };
     /**
      * One task's judgement, live: its card if it waits on the person's decision now (this company's, waiting, with the grant, and the person an owner of it, read live). `stale` says the task is nothing to this person's
      * list any more (gone, another company's, not waiting or blocked, or the person is no owner of it or lacks the grant): the index row that nominated it is then removed. A task that is still blocked or waiting
@@ -528,13 +545,14 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       try {
         // Not the task's owner or a People co-owner (the plan's rule): no card (D4: nobody else answers "Keep going?", an admin included).
         // The grant and the owner check do not depend on each other: both are asked together, and either failing to hold is the same answer (the row is stale). The membership and grant they share are one read for the whole listing.
-        const [hasGrant, owns] = await Promise.all([granted(task.project), isOwner(caller.principal, task, asked)]);
-        if (!hasGrant || !owns) return { stale: true };
+        // The plan decisions are the asker's, a project maintainer's or a company admin's (`planDecidedTask`); "Keep going?" is the owner's alone.
+        const access = await cardAccess(task, taskId, asked, live, caller.principal);
+        if (access === undefined) return { stale: true };
         if (task.workflow !== undefined) await observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
         if (waitsForKeepGoing(task)) return { item: await keepGoingCardItem(deps, task, async () => moneyShownTo(asked, task, viewer)), stale: false };
         // A closed task (closing leaves a blocked workflow as it was) waits on no one: nothing to nominate, and the reconcile never counts it as a missing row.
         if (waitingDocument(task) === undefined) return { stale: task.closedAt !== undefined };
-        return { item: await itemOf(task, viewer, live, asked, true, started), stale: false };
+        return { item: await itemOf(task, viewer, live, asked, access.asker, started), stale: false };
       } finally {
         // Whatever ended the judgement, the reads started for it have ended too: nothing keeps running after the listing answers.
         if (started !== undefined) await Promise.all([started.loaded, started.revealMoney, started.problems]);
@@ -623,6 +641,20 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       }, companyId);
       /** The ids not drawn yet, each marked drawn (a task listed twice is judged once). */
       const unseen = (ids: readonly string[]): string[] => ids.filter((id) => { if (seen.has(id)) return false; seen.add(id); return true; });
+      // A plan above the spending limit waits on every live company owner and admin too (the admins' pool, `waiting-index.ts`): one row per task, read only while the person is an owner or admin NOW (the live membership above, never the row).
+      // Each nominated task is judged like any card (`judge`: the live plan-decider rule makes a removed or demoted person's card nothing); a row whose task no longer waits at the rule is removed, a row a person simply may not use stays.
+      const drawAdminPool = async (): Promise<void> => {
+        if (viewer.role !== "owner" && viewer.role !== "admin") return;
+        const { rows: pool, cut: poolCut } = await listAdminWaitingRows(deps.store, companyId);
+        const nominated = await Promise.all(pool.map(async (row) => {
+          const task = await readTask(deps, row.taskId);
+          if (task !== undefined && task.companyId === companyId && waitsOnAdminRule(task)) return row.taskId;
+          await dropAdminWaitingRow(deps.store, row).catch(() => false);
+          return undefined;
+        }));
+        await drawCards(unseen(nominated.filter((id): id is string => id !== undefined)), DECISION_ROW_CONCURRENCY);
+        if (poolCut) log({ event: "core_engine.decision_cards_cut", companyId, read: pool.length });
+      };
       const cards = async (): Promise<void> => {
         if (oneTask !== undefined) { await drawCards(unseen([oneTask])); return; }
         // Until the reconcile's first complete cycle (the backfill) has ended, a task that was already waiting when the index shipped may have no row: the listing reads the person's tasks the old way (slower, never missing a
@@ -632,6 +664,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
         const [backfilled, found] = ahead.value;
         if (!backfilled) {
           for await (const ids of scanTaskIds(caller)) await drawCards(unseen(ids));
+          await drawAdminPool();
           log({ event: "decisions.index_not_backfilled", companyId });
           return;
         }
@@ -645,6 +678,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
           const removed = await dropWaitingRow(deps.store, row).catch(() => false);
           log({ event: "decisions.index_stale_dropped", companyId, removed });
         }
+        await drawAdminPool();
         // More rows are stored than a listing reads; the log says the listing was cut.
         if (cut) log({ event: "core_engine.decision_cards_cut", companyId, read: rows.length });
       };
@@ -715,6 +749,17 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     counts.nominated += judged.length;
     counts.cards += judged.filter((entry) => entry.item !== undefined).length;
     await repairMissingRows(person.personId, judged, counts);
+    await repairAdminPool(judged.map((entry) => entry.taskId));
+  };
+
+  /** A plan already waiting at the admin-only spending rule when the pool shipped has no pool row: the scan of its asker writes it (never over a newer one). The person rows' own counts are not touched. */
+  const repairAdminPool = async (taskIds: readonly string[]): Promise<void> => {
+    for (const taskId of taskIds) {
+      const task = await readTask(deps, taskId);
+      if (task?.workflow === undefined || task.companyId !== companyId || !waitsOnAdminRule(task)) continue;
+      const at = new Date(nowMs()).toISOString();
+      if (await repairAdminWaitingRow(deps.store, { companyId, taskId, revision: task.workflow.revision, at, nowMs: nowMs() }).catch(() => false)) log({ event: "decisions.admin_pool_repaired", companyId });
+    }
   };
 
   /**
@@ -777,18 +822,23 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     return false;
   };
 
+  /** Who a replayed decision is recorded as: the decider the one plan rule named, or (where the host gives no owner rule) the person as the task's owner. Undefined: nobody. */
+  const actingOf = (task: TaskRecord, principal: Principal, decider: PlanDecider | undefined): { actorId: string; role: "TASK_OWNER" | "PROJECT_ADMIN"; authority?: PlanDecider["authority"] } | undefined => {
+    if (deps.access.ownerActing === undefined) return { actorId: taskOwnerKey(principal.personId, task.taskId), role: "TASK_OWNER" };
+    return decider === undefined ? undefined : { actorId: decider.actor.actorId, role: decider.actor.role, ...(decider.authority === undefined ? {} : { authority: decider.authority }) };
+  };
   // The gate's proofs contain a fresh nonce. A dev-route retry has no proof to retain, so validate the already-recorded decision with the engine's historical transition after checking live authority again.
-  const replayWorkflow = async (task: TaskRecord, principal: Principal, request: WorkflowDecisionRequest): Promise<boolean> => {
+  const replayWorkflow = async (task: TaskRecord, principal: Principal, request: WorkflowDecisionRequest, decider: PlanDecider | undefined): Promise<boolean> => {
     const workflow = task.workflow;
     const prior = workflow?.decisions.find((entry) => entry.requestId === request.requestId);
     if (workflow === undefined || prior === undefined) return false;
-    const acting = deps.access.ownerActing === undefined ? { actorId: taskOwnerKey(principal.personId, task.taskId) } : await ownerActingOf(principal, { ...task, ownerKey: workflow.ownerId });
+    const acting = actingOf(task, principal, decider);
     if (acting === undefined) throw agentXError("TASK_NOT_FOUND", `no task ${task.taskId} of yours`);
     const artifact = workflow.artifacts.find((entry) => entry.sha256 === request.artifactDigest);
     const loaded = artifact === undefined ? undefined : await loadWorkflowDocument(textReaderOf(blobs), artifact, {}).catch(() => undefined);
     const planDecisions = loaded?.format === "structured" ? loaded.plan.decisions.map((entry) => ({ id: entry.id, optionIds: entry.options.map((option) => option.id), recommended: entry.recommended })) : undefined;
     try {
-      transitionWorkflowDecision(workflow, { ...request, workBreakdownDigest: request.workBreakdownDigest ?? prior.workBreakdownDigest }, { actorId: acting.actorId, role: "TASK_OWNER" }, { now: new Date(nowMs()).toISOString(), allowedSkipStages: [], ...(acting.authority === undefined ? {} : { authority: acting.authority }), ...(planDecisions === undefined ? {} : { decisions: planDecisions }) });
+      transitionWorkflowDecision(workflow, { ...request, workBreakdownDigest: request.workBreakdownDigest ?? prior.workBreakdownDigest }, { actorId: acting.actorId, role: acting.role }, { now: new Date(nowMs()).toISOString(), allowedSkipStages: [], ...(acting.authority === undefined ? {} : { authority: acting.authority }), ...(planDecisions === undefined ? {} : { decisions: planDecisions }) });
     } catch (error) {
       if (error instanceof WorkflowTransitionError) throw agentXError("IDEMPOTENCY_CONFLICT", error.message);
       throw error;
@@ -798,10 +848,11 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
 
   // The retired dev route's body goes to the same subject and gate as the cards; no token or body can choose an approver.
   const decideWorkflow = async (caller: DeployedDecisionCaller, taskId: string, request: WorkflowDecisionRequest): Promise<void> => {
-    const task = await ownTask(caller.principal, taskId);
+    const decided = await planDecidedTask(caller.principal, taskId);
     const personId = personOfCaller(companyId, caller);
-    if (task === undefined || personId === undefined) throw agentXError("TASK_NOT_FOUND", `no task ${taskId} of yours`);
-    if (await replayWorkflow(task, caller.principal, request)) return;
+    if (decided === undefined || personId === undefined) throw agentXError("TASK_NOT_FOUND", `no task ${taskId} of yours`);
+    const { task } = decided;
+    if (await replayWorkflow(task, caller.principal, request, decided.decider)) return;
     const artifact = task.workflow?.artifacts.find((entry) => entry.sha256 === request.artifactDigest);
     if (artifact === undefined || !["plan", "requirements", "design"].includes(artifact.type)) throw agentXError("IDEMPOTENCY_CONFLICT", "this decision is out of date; refresh the task and try again");
     if (request.decision === "SKIP") throw agentXError("CONFIG_INVALID", "this workflow stage cannot be skipped");
@@ -822,7 +873,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
   const act = (outcome: DecisionOutcome, run: NonNullable<KindHandler<ProvingCaller>["reject"]>) => async (caller: DeployedDecisionCaller, input: PerformInput & { reason?: string }): Promise<PerformOutcome> => {
     const personId = personOfCaller(companyId, caller);
     if (personId === undefined) return { kind: "refused", reason: "forbidden" };
-    const task = await ownTask(caller.principal, input.item.taskId);
+    const task = (await planDecidedTask(caller.principal, input.item.taskId))?.task;
     if (task === undefined) return { kind: "refused", reason: "forbidden" };
     const binding = input.item.binding;
     if (binding === undefined) return { kind: "refused", reason: "stale" };
@@ -859,7 +910,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
   const performer: DecisionPerformer<DeployedDecisionCaller> = createDecisionPerformer<DeployedDecisionCaller>({ ...Object.fromEntries(WORKFLOW_DOCUMENT_CARD_KINDS.map((kind) => [kind, deployedHandler])), fix_setup: { approve: kfAct("approve"), reject: kfAct("reject") }, approve_spend: keepGoingCardActs({ deps, companyId, ownTask, personOf: (caller) => personOfCaller(companyId, caller) }) });
 
   return {
-    decideWorkflow, sources, performer, store: documentDecisionStore({ store: deps.store, now: nowMs }), now: nowMs, reconcilePerson,
+    decideWorkflow, sources, performer, store: documentDecisionStore({ store: deps.store, now: nowMs }), now: nowMs, reconcilePerson, omissionLog: companyLog(companyId, log),
     // As in Code: a high-risk document is approved on its card (the gate asks the point for the strong proof itself), with its evidence opened first.
     highOnCard: new Set<string>(WORKFLOW_DOCUMENT_CARD_KINDS), evidenceFirstOnHigh: new Set<string>(WORKFLOW_DOCUMENT_CARD_KINDS),
   };

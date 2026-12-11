@@ -43,5 +43,15 @@ export const TaskBlockedWireSchema = z.object({
   moreFindings: z.number().int().min(1).max(100).optional().catch(undefined),
   /** The names of project secrets the check or the setup said were missing. Never a value. */
   missingSecrets: z.array(z.string().max(80)).max(8).optional().catch(undefined),
+  /**
+   * The typed stop of an unplanned failure: a `code` (a string, read tolerantly: a code a newer Code adds still reads), the plain `cause`, who can fix it (`fixer`: `requester`, `admin`, `owner`, `rovara` or `outside`) and the
+   * `action` that changes the outcome (`id` and `label`; `allowed: false` with `whyNot` when it is someone else's move), and when there is one the `attempts` Rovara made, an `evidence` reference and, for a last-resort failure, an
+   * `incidentRef` support can look up. A client shows the cause and the action; it never works the stop out itself. Absent for a planned gate.
+   */
+  stop: z.object({
+    code: z.string().max(40).optional(), params: z.record(z.string(), z.unknown()).optional().catch(undefined), cause: z.string().max(300).optional(), fixer: z.string().max(20).optional(),
+    action: z.object({ id: z.string().max(64).optional(), label: z.string().max(60).optional(), allowed: z.boolean().optional(), whyNot: z.string().max(200).optional() }).passthrough().optional().catch(undefined),
+    evidence: z.string().max(2048).optional().catch(undefined), attempts: z.number().int().min(0).optional().catch(undefined), incidentRef: z.string().max(128).optional().catch(undefined),
+  }).passthrough().optional().catch(undefined),
 }).passthrough();
 export type TaskBlockedWire = z.infer<typeof TaskBlockedWireSchema>;

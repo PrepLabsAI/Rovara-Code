@@ -67,12 +67,6 @@ export function addressesView(fileDomains: readonly string[] | undefined, read: 
 
 export interface AddressWriteDeps { store: DocumentStore; audit?: AuditSink | undefined }
 
-/** Why an address may not be added, in fixed words; undefined when it may (host-rules.ts: the fixed kinds, AI model hosts and the public-suffix and shared-name rules always apply; `prodDeny` is the project's list). */
-export function addressRefusal(host: string, prodDeny?: TestEnvProdDeny, sandboxDenied?: readonly string[]): string | undefined {
-  const checked = checkAddress(host, prodDeny, sandboxDenied);
-  return checked.ok ? undefined : checked.words;
-}
-
 /** The project's META must not say archived or deleted, read now and again at commit (a project whose META carries no status yet is active: this never refuses a project the others still serve). */
 async function activeCondition(store: Reader, orgId: OrgId, project: string) {
   const meta = await store.get(projectMetaKey(orgId, project));

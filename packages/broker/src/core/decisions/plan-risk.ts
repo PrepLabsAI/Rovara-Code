@@ -11,7 +11,7 @@ import type { DecisionRisk, WorkflowSnapshot } from "@agentx/contracts";
 import { planHasSetupChanges } from "@agentx/contracts";
 import type { LoadedDocument } from "../../developer/plan-document-reader.js";
 import { raiseRisk } from "@agentx/contracts";
-import { critiqueIsOfEarlierVersion } from "../../rovara-code/critique-lines.js";
+import { standingBlockingTexts } from "../../rovara-code/critique-lines.js";
 import { pathsIn, planChangedFiles, planText, planUntestedClaims, tidyFilePaths } from "./plan-facts.js";
 import { riskTierOf } from "./risk-tier.js";
 
@@ -75,12 +75,6 @@ export function planDecidedOnCard(loaded: LoadedDocument | undefined, workflow: 
   const facts = planFactsOf(loaded, workflow);
   const risk = bumpForSetupChanges(planRiskOf(facts, costHighUsd), facts.setupChange);
   return risk === "low" ? undefined : risk;
-}
-
-/** The text of the plan check's blocking points that still stand (none when the plan was revised for them since), as `standingBlockingPoints` counts them. */
-function standingBlockingTexts(critique: WorkflowSnapshot["critique"] | undefined): string[] {
-  if (critique === undefined || critiqueIsOfEarlierVersion(critique)) return [];
-  return (critique.critiques.at(-1)?.points ?? []).filter((point) => point.severity === "blocking").map((point) => point.text);
 }
 
 /** A path-like token without a file extension (`infra/iam/policy`): the directory rules read it as they read a file's path. */

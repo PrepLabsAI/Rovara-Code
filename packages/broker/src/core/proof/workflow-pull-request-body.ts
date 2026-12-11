@@ -16,6 +16,7 @@ import {
   agentRerunOutcome,
   agentRerunSentence,
   workflowIsReviewOnly,
+  planCardPlainLines,
   planSummaryLines,
   workflowFindingAccepted,
   reviewCleared,
@@ -25,16 +26,20 @@ import {
 import { GENERAL_FAKE_MADE_NOTE, ROVARA_TITLE_PREFIX } from "@agentx/contracts";
 import { PULL_REQUEST_PARTIAL_REVIEW_LINE, PULL_REQUEST_STATUS_END, PULL_REQUEST_STATUS_START, ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
 import type { LoadedDocument } from "../../developer/plan-document-reader.js";
+import { planCardOfDocument } from "../task-view/plan-card.js";
 import { developerFooter } from "../../developer/task-records.js";
 import { documentSummaryLines } from "../../developer/workflow-messages.js";
 import { breakLinearKeys, normalizeIssueKey, sealLinearText } from "./linear-close.js";
 import { inertPlanLine, publicSummaryLine } from "./inert-text.js";
 import { reviewGateLines, reviewSameModelOf } from "./review-model-lines.js";
-import { ROVARA_PULL_REQUEST_CLOSING, ROVARA_PULL_REQUEST_CLOSING_NO_APPROVAL, lessonsUsedLines, requiredReviewDidNotClear, rovaraPullRequestBody, rovaraPullRequestVerdict, rovaraStatusLines, type PullRequestBodyContext } from "./pull-request-body.js";
+import { ROVARA_PULL_REQUEST_CLOSING, ROVARA_PULL_REQUEST_CLOSING_NO_APPROVAL, lessonsUsedLines, overrideSection, requiredReviewDidNotClear, rovaraPullRequestBody, rovaraPullRequestVerdict, rovaraStatusLines, type PullRequestBodyContext } from "./pull-request-body.js";
 
 /** The task as the description needs it. */
 export interface PullRequestBodyTask {
   title: string;
+  /** The task's own words and its run estimate, as the task record keeps them: the plan card's risk word is graded from them exactly as the approval gate grades it (never printed). */
+  requestText?: string | undefined;
+  runEstimate?: { highUsd?: number | undefined } | undefined;
   /** Whether the reviews of this code ran on the build's own model (the task record's `reviewSameModel`). */
   reviewSameModel?: { candidateDigest: string } | undefined;
   /**
@@ -149,21 +154,36 @@ export function workflowPullRequestCheckVerdict(task: PullRequestBodyTask, workf
   return { resultKind: forCheck.resultKind, heading: sealed[0]!, body: sealed.slice(1) };
 }
 
+/**
+ * The plan as the pull request says it (FABLE-ZERO-SETUP-AND-PLAN-UI-1210 3.5): the plan card's plain-text layout, with no file names and no money, under no heading (the pull request has its own title). A structured plan only; a plan with no card (Markdown,
+ * or one that does not read) is the older summary.
+ */
+function planCardSummaryOf(plan: LoadedDocument | string | undefined, workflow: WorkflowSnapshot, task: Pick<PullRequestBodyTask, "requestText" | "runEstimate">): string[] | undefined {
+  if (typeof plan !== "object" || plan.format !== "structured") return undefined;
+  // The risk word is the gate's (the same request text and high estimate); the money itself is never printed here.
+  const costHighUsd = typeof task.runEstimate?.highUsd === "number" ? task.runEstimate.highUsd : undefined;
+  const card = planCardOfDocument(plan, workflow, { kind: "plan", paths: false, requestText: task.requestText, costHighUsd });
+  return card === undefined ? undefined : planCardPlainLines(card, { cost: false }).slice(1);
+}
+
+/** The summary lines of a plan: the card's, each made safe by `inert`, else `older` (the plan's top claims, or a Markdown plan's first lines). */
+const summaryLinesOf = (plan: LoadedDocument | string | undefined, workflow: WorkflowSnapshot, task: Pick<PullRequestBodyTask, "requestText" | "runEstimate">, inert: (line: string) => string, older: () => string[]): string[] => planCardSummaryOf(plan, workflow, task)?.map(inert) ?? older();
+
 function buildWorkflowPullRequestBody(task: PullRequestBodyTask, workflow: WorkflowSnapshot, plan: LoadedDocument | string | undefined, pageUrl: string | undefined, context?: PullRequestBodyContext, proofLines: readonly string[] = []): string {
   // SH34: the second review of this code (none for a shadow opinion), kept beside the workflow and never part of the first review's lines. Both versions show it.
   const secondLines = context?.secondReviewLines ?? [];
   // Rovara Code version 2 has its own description (sections, test results and a risk level); a version 1 task's is exactly as it was.
   if (workflow.definitionVersion === "1.1.0") {
     return rovaraPullRequestBody({
-      summary: typeof plan === "object" && plan.format === "structured" ? planSummaryLines(plan.plan) : documentSummaryLines(typeof plan === "string" ? plan : plan?.markdown ?? ""),
+      summary: summaryLinesOf(plan, workflow, task, (line) => line, () => (typeof plan === "object" && plan.format === "structured" ? planSummaryLines(plan.plan) : documentSummaryLines(typeof plan === "string" ? plan : plan?.markdown ?? ""))),
       fallbackTitle: task.title, workflow, context: rovaraContextOf(task, workflow, context, proofLines), reviewLines: (listed) => workflowReviewLines(workflow, listed, context?.acceptedBy), pageUrl,
     });
   }
   // A structured plan's summary is its top claims; a legacy one's is its first lines (task 18: the same as the plan's
   // Slack message). Either way each line is made inert for GitHub first.
-  const summary = (typeof plan === "object" && plan.format === "structured"
+  const summary = summaryLinesOf(plan, workflow, task, inertPlanLine, () => (typeof plan === "object" && plan.format === "structured"
     ? planSummaryLines(plan.plan).map(inertPlanLine)
-    : documentSummaryLines((typeof plan === "string" ? plan : plan?.markdown ?? "").split("\n").map(inertPlanLine).join("\n")))
+    : documentSummaryLines((typeof plan === "string" ? plan : plan?.markdown ?? "").split("\n").map(inertPlanLine).join("\n"))))
     .map((line) => publicSummaryLine(line.slice(0, WORKFLOW_PLAN_SUMMARY_LINE_MAX)));
   const reviewOnly = workflow.verification?.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy);
   const reviewDidNotClear = requiredReviewDidNotClear(workflow);
@@ -218,12 +238,15 @@ export function workflowPullRequestStatusLines(workflow: WorkflowSnapshot, conte
     return rovaraStatusLines(workflow, proofLines.length === 0 ? context ?? {} : { ...context, proofLines }, (listed) => workflowReviewLines(workflow, listed, context?.acceptedBy)).map((line) => hideEmailAddresses(line));
   }
   const checks = [...(workflow.checkPolicy?.required ?? []), ...(workflow.checkPolicy?.proposed ?? []), ...(workflow.checkPolicy?.optional ?? [])];
+  // Owner decision 2026-12-11: a safety check gone past with a typed reason is said first, by name (never hidden by the lists below).
+  const gonePast = overrideSection(context?.overrideLines).filter((line) => line !== "");
   const passed = (workflow.verification?.results ?? []).filter((result) => result.status === "PASS")
     // A proposed check's label is model-written: one line, redacted and made inert like a plan line, as every label is.
     .map((result) => `${inertPlanLine(redactText(checks.find((check) => check.id === result.checkId)?.label ?? result.checkId).replace(/\s+/gu, " "))} passed${result.madeByRovara === true ? ` (${GENERAL_FAKE_MADE_NOTE})` : ""}`);
   const reviewOnly = workflow.verification?.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy);
   // S3: also the path the status block is rewritten by after a pushed fix, so no line reaches GitHub with an email address.
   return [
+    ...gonePast,
     ...(reviewOnly ? reviewOnlyStatusLines(workflow) : [`Checks: ${passed.length > 0 ? passed.join(", ") : "none recorded"}`]),
     ...workflowReviewLines(workflow, WORKFLOW_PULL_REQUEST_ACCEPTED_LISTED, context?.acceptedBy),
     ...(context?.secondReviewLines ?? []),

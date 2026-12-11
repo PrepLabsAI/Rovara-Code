@@ -1,13 +1,14 @@
 import { queuedAnswer } from "../core/task-flow/routes.js";
 import { MEMBERSHIP_READ_FAILED_WORDS, orIfNotMembershipFailure, rethrowMembershipReadFailure } from "../core/membership-read.js";
 import { feedbackOwner, mayRetryPrFeedback } from "../core/pr-feedback/decide.js";
+import { withRequestReadMemo } from "../core/request-read-memo.js";
 import { isPrFeedbackPath, type createPrFeedbackRoutes } from "./pr-feedback-routes.js";
 import { committedResponse } from "../core/task-flow/committed-response.js";
-import type { EvidenceView, WorkflowDecisionRequest } from "@agentx/contracts";
+import type { EvidenceView, TaskView, WorkflowDecisionRequest } from "@agentx/contracts";
 import { parityTaskRoute, routeParityTask } from "./parity-task-routes.js";
 import { readTaskPlanDocument } from "../aws/task-plan-document.js";
 import { textReaderOf } from "../core/build-step/plan-input.js";
-import { routeNotServed, errorBody, PullRequestResultSchema, openAskOf, rowStandingOf, parseTaskMoneyV1, TASK_MESSAGE_MAX_CHARS } from "@agentx/contracts";
+import { routeNotServed, errorBody, type PlanCardView, PullRequestResultSchema, openAskOf, rowStandingOf, parseTaskMoneyV1, TASK_MESSAGE_MAX_CHARS } from "@agentx/contracts";
 import { mayMessage, postTaskMessage, readTaskMessages, requireMessageStanding } from "./app/task-message.js";
 import { taskNotFound } from "../core/task-flow/access.js";
 import type { OperationRecord } from "../core/task-flow/records.js";
@@ -63,8 +64,14 @@ import { routeTaskScreen, taskScreenRoute } from "./task-screen-routes.js";
 import { involvedListOptions, listInvolvedTasks, wantsInvolved, type InvolvedRowExtras } from "../core/task-flow/involved.js";
 import { FINDINGS_ACCEPT_PEOPLE_ONLY, loadTaskAsFindingsAcceptor, type TaskActionsOptions } from "../core/task-flow/owner-round.js";
 import { createTaskActions, type TaskActions } from "../core/task-flow/task-actions.js";
-import { assembleTaskView, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
+import type { ApprovalInput } from "../core/task-actions/index.js";
+import { CARD_UNAVAILABLE, assembleTaskView, planCardResultOf, planCardViewResultOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
+import { costOf as taskCostOf, type TaskViewExtras } from "../core/task-view/view-record.js";
+import { approvedByOf, decidersSentence, mergeApprovalOf, needsOf, viewOverridesOf } from "../core/task-view/view-more.js";
+import { overridesOf } from "../core/task-flow/overrides.js";
+import { planDeciderOf, type PlanDeciderBasis } from "../core/task-flow/plan-decider.js";
 import { TASK_VIEW_PATH, taskViewAnswer } from "./task-view-route.js";
+import { TASK_ACTION_DOOR_PATH, taskActionDoorAnswer, type TaskActionDoor } from "./task-action-door.js";
 import { stopTaskOnRequest } from "../core/task-flow/stop-request.js";
 import { setTaskModelChange } from "../core/task-flow/model-change.js";
 import { modelMembersOf } from "../core/task-flow/model-picks.js";
@@ -88,7 +95,7 @@ import { isProjectBrowserEvidencePath, routeProjectBrowserEvidence } from "./pro
 import { hostedTestingView, observeHostedBlockedTask } from "./known-failing.js";
 import { developerTaskView, readsOwnQueue } from "./app/task-view.js";
 import { proofIndexOf } from "./app/proof-index.js";
-import { requirementProofOf } from "../core/build-step/requirement-proof.js";
+import { proofSummaryOfTask, requirementProofOf } from "../core/build-step/requirement-proof.js";
 import { hostedBlockedWhy } from "./blocked-why.js";
 import { loadEvidencePack } from "../core/proof/evidence-keep.js";
 import { hostedEvidenceBlobs } from "./hosted-evidence.js";
@@ -129,10 +136,11 @@ import type { CompanyRecordsGateway } from "./company-records-gateway.js";
 import { isPackageRegistriesPath, routeHostedPackageRegistries, type HostedPackageRegistriesWiring } from "./package-registries-routes.js";
 import { isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "./hosted-merge-routes.js";
 import { createTaskActionRoutes, type TaskActionChat } from "./task-action-routes.js";
+import type { CompanyAdmin } from "../core/task-actions/types.js";
 import { isTicketUpdatesPath, routeHostedTicketUpdates, type HostedTicketUpdatesWiring } from "./ticket-updates-routes.js";
 import { isProjectSecretsPath, routeHostedProjectSecrets, type HostedProjectSecretsWiring } from "./project-secrets-routes.js";
 import { isIntakePath, routeHostedIntake, type HostedIntakeAppWiring } from "./intake-routes.js";
-import { roleMay } from "../developer/role-may.js";
+import { roleMay, taskMay } from "../developer/role-may.js";
 import { allInOrder, readTimer, timed, type ReadRoute, type ReadTimer } from "./read-timing.js";
 
 async function applicationReadProjection(runtime: CoreRuntime, record: TaskRecord, personId: string) {
@@ -223,6 +231,10 @@ export interface CompanyMembership {
 export interface CoreDevWiring {
   prFeedback?: ReturnType<typeof createPrFeedbackRoutes> | undefined;
   startEstimates?: (project: string) => Promise<PreviewContext>;
+  /**
+   * The company's live owners and admins, read now (names are display names, made safe): who a plan above the spending limit waits for, and who "Remind the admins" tells. Absent: nobody is named or reminded and the action is not offered.
+   */
+  companyAdmins?: () => Promise<readonly CompanyAdmin[]>;
   /** The session levels from the company's own records (lanes ID and T). Without it the session routes are not served (the laptop's default is the sole owner). */
   members?: SessionMembers;
   /** The decision cards' sources and performer (each checks the caller's live authority). */
@@ -369,7 +381,7 @@ function tokenIdOf(raw: string): string {
 }
 
 const GET_ONLY_PATHS: readonly RegExp[] = [TASK_READ, TASK_VIEW_PATH, TASK_EVIDENCE, PLAYBOOK, TEST_ENVIRONMENT, SAVED_ENV_IMAGE];
-const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_ENVIRONMENT_APPROVE, TASK_ACTION, TASK_CANCEL, TASK_PAGE_FINDINGS, TASK_MESSAGES, TASK_MODEL_CHANGE];
+const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_ENVIRONMENT_APPROVE, TASK_ACTION, TASK_ACTION_DOOR_PATH, TASK_CANCEL, TASK_PAGE_FINDINGS, TASK_MESSAGES, TASK_MODEL_CHANGE];
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
   isHostedMergePath, isHostDecidePath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
@@ -461,7 +473,7 @@ const liveGrantSeam = (target: Mounted): Pick<TaskReadSeams, "liveGrant"> => { c
  * The one read rule (core/task-flow/read-rule.ts) for one request: the company's flow, this caller and the caller's live company role, with the stored share bound as its seam (DEC 254zzz44 (a): only where the deployment wires the
  * old rules, and only for a task of the caller's own company: the rule checks the company first). Nothing else in this host decides who may read a task.
  */
-function decideRead(target: Mounted, caller: DeployedCaller, role: OrgRole | undefined, input: { read: TaskRead; seams?: TaskReadSeams } & ({ taskId: string } | { task: TaskRecord })): Promise<TaskReadDecision> {
+function decideRead(target: Mounted, caller: DeployedCaller, role: OrgRole | undefined, input: { read: TaskRead; seams?: TaskReadSeams; deciders?: boolean } & ({ taskId: string } | { task: TaskRecord })): Promise<TaskReadDecision> {
   const rules = target.wiring.taskRules;
   const seams: TaskReadSeams = {
     ...(rules === undefined ? {} : { sharedReader: (person, task) => rules.sharedReader({ person, companyId: target.runtime.companyId, task }) }),
@@ -528,6 +540,12 @@ interface Mounted {
   actions?: TaskActions;
   /** F2-B: where a task stands for this person (`taskStandingFor`), for a deployment that serves the owner's moves; `undefined` where it does not or the person has no standing. */
   standing?: (membership: CompanyMembership, caller: DeployedCaller, task: TaskRecord, options?: StandingOptions) => Promise<TaskStanding | undefined>;
+  /** ONE-PLAN 1210 (plan card): the inputs the approve door will require of this person for this task's waiting plan (the door's own list); undefined when not served. */
+  approvalInputs?: (membership: CompanyMembership, caller: DeployedCaller, task: TaskRecord) => Promise<ApprovalInput[] | undefined>;
+  /** ONE-PLAN 1210: the task view's action door (`POST /v1/dev/tasks/{taskId}/actions/{actionId}`): one press by this person, judged by the registry. */
+  door: TaskActionDoor;
+  /** ONE-PLAN 1210: the merge's risk level now for this person (Home's low-risk merge test); undefined where not served. */
+  mergeRisk?: (membership: CompanyMembership, caller: DeployedCaller, task: TaskRecord) => Promise<"low" | "medium" | "high" | undefined>;
 }
 
 /** The audit sink of one request: the deployment's own (it names the caller), else the runtime's. */
@@ -549,6 +567,14 @@ async function liveOwnerKey(target: Mounted, task: TaskRecord, caller: DeployedC
   } catch {
     return undefined;
   }
+}
+/**
+ * Which of a stop's actions THIS reader may press, from their own live roles: adding a project secret is an owner's or admin's move (`project.secrets.write`); every other action is the task owner's (`task.act`, the person it runs for).
+ * A reader who may not still sees the stop and who can act. A throw while reading People is "not the owner".
+ */
+async function stopActionRule(target: Mounted, task: TaskRecord, caller: DeployedCaller, membership: CompanyMembership): Promise<(actionId: string) => boolean> {
+  const owner = await isLiveCoOwner(target, task, caller, membership).catch(() => false);
+  return (actionId) => (actionId === "secret.add" ? roleMay(membership.role, "project.secrets.write") : taskMay(membership.role, "task.act", owner ? "owner" : undefined));
 }
 async function isLiveCoOwner(target: Mounted, task: TaskRecord, caller: DeployedCaller, membership: CompanyMembership): Promise<boolean> {
   return await liveOwnerKey(target, task, caller, membership) !== undefined;
@@ -583,7 +609,7 @@ async function moneyOf(target: Mounted, task: TaskRecord, knownCap?: { limitUsd:
  * The developer task view with the caller's share of its figures: the owner's (money, run estimate, design review money), a live co-owner's (the task's `money` alone) or none. The reads that do not depend on one another
  * (the task's own view, the co-owner proof, the money, the standing) run together; each is a round trip or more to the store, and a read that waited for them in turn paid them all.
  */
-async function taskViewFor(target: Mounted, record: TaskRecord, caller: DeployedCaller, membership: CompanyMembership, timer?: ReadTimer): Promise<Record<string, unknown>> {
+async function taskViewFor(target: Mounted, record: TaskRecord, caller: DeployedCaller, membership: CompanyMembership, timer?: ReadTimer, sourceCode = false): Promise<Record<string, unknown>> {
   const ownQueue = readsOwnQueue(record, caller.principal);
   const owner = maySeeTaskMoney(target, record, caller, membership);
   const [view, coOwner, ownerMoney, standing, messages, viewer] = await allInOrder([
@@ -600,7 +626,9 @@ async function taskViewFor(target: Mounted, record: TaskRecord, caller: Deployed
       const base = await timed(timer, "developer_view", () => developerTaskView(record, view, target.blobs, undefined, undefined, false, ownQueue));
       return withDecidedByYou(coOwner ? { ...base, money: await timed(timer, "money", () => moneyOf(target, record)) } : base, target, record, caller, membership);
     })();
-  return { ...shown, ...standingMembers(standing, record, shown["money"], typeof messages["canMessage"] === "boolean" ? messages["canMessage"] : undefined), ...messages, ...viewer, ...(await modelMembersOf(target.runtime.flow.deps, record)) };
+  const card = await timed(timer, "plan_card", () => taskPlanCard(target, record, standing, parseTaskMoneyV1(shown["money"]), sourceCode, { membership, caller }));
+  const more = await timed(timer, "view_more", () => taskViewMore(target, record, standing, caller, membership));
+  return { ...shown, ...standingMembers(standing, record, shown["money"], typeof messages["canMessage"] === "boolean" ? messages["canMessage"] : undefined, card, more), ...messages, ...viewer, ...(await modelMembersOf(target.runtime.flow.deps, record)) };
 }
 
 /** Whether the task carries a PR-feedback round the card can show: a review in flight or kept in history, or a fix that came from feedback. */
@@ -671,10 +699,66 @@ async function standingRead(target: Mounted, record: TaskRecord, caller: Deploye
   }
 }
 
-/** The members the standing adds to a task answer: the pill and the status line as before, and the ONE task view (the full view of the same call, so the page, a list row and the `view` route cannot disagree). */
-function standingMembers(served: TaskStanding | undefined, record: TaskRecord, money: unknown, canMessage?: boolean): Record<string, unknown> {
+/**
+ * The plan card for this reader (FABLE-ZERO-SETUP-AND-PLAN-UI-1210 Part 3), only while the view waits on the approval of a document. `sourceCode` is the read rule's decision for this reader (file names are shown only with it; absent: counts only), `money` the
+ * reader's share of the task's figures (absent: no cost, limit or time). A document that cannot be read, or any failure, leaves the card out: it never fails the task read.
+ */
+async function taskPlanCard(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, money: TaskMoneyV1 | undefined, sourceCode: boolean, reader: { membership: CompanyMembership; caller: DeployedCaller }): Promise<{ card?: PlanCardView; unavailable?: string }> {
+  if (served?.view.wait?.code !== "PLAN_APPROVAL") return {};
+  try {
+    const read = await planCardResultOf(textReaderOf(target.blobs), record, { paths: sourceCode, money: money === undefined ? undefined : { limitUsd: taskCostOf(money)?.limitUsd }, log: (event) => flowLog(target.runtime.flow.deps, { level: "warn", ...event }) });
+    if (read.unavailable !== undefined) return { unavailable: read.unavailable.words };
+    const card = read.card;
+    // Only a reader who may approve is told what the approve door will ask of them.
+    const fields = served.view.action?.allowed === true && target.approvalInputs !== undefined ? await target.approvalInputs(reader.membership, reader.caller, record).catch(() => undefined) : undefined;
+    const viewed = planCardViewResultOf(card, served.view, fields, { workflow: record.workflow, askedBy: record.developerName });
+    if (viewed.unavailable !== undefined) flowLog(target.runtime.flow.deps, { level: "warn", event: "plan_card.unavailable", taskId: record.taskId, code: viewed.unavailable.code, rules: viewed.unavailable.rules ?? [] });
+    return viewed.card !== undefined ? { card: viewed.card } : viewed.unavailable === undefined ? {} : { unavailable: viewed.unavailable.words };
+  } catch {
+    // Never fails the task read; the page is told there is no card (a reason code only, never a word of the plan).
+    return { unavailable: CARD_UNAVAILABLE.view.words };
+  }
+}
+
+/** Every reader of the view reads the overrides (the page's "Approved anyway by ..." lines); a read that fails leaves them out. */
+async function overridesMember(flow: TaskFlowDeps, taskId: string): Promise<Pick<TaskViewExtras, "overrides">> {
+  const overrides = viewOverridesOf(await overridesOf(flow.store, taskId).catch(() => []));
+  return overrides === undefined ? {} : { overrides };
+}
+
+/**
+ * ONE-PLAN 1210 (mocks 12-11): what the full view adds beyond the standing: the proof record of the task's current code (with its summary box), who approved the plan, who may decide, what Merge asks of this reader, and Home's "needs you" item.
+ * Every part is read for THIS reader and fails soft (a part that cannot be read is left out; the view never fails because of one). The proof is the one `proofSummaryOfTask` builds, read only for a task that has a candidate.
+ */
+async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, caller: DeployedCaller, membership: CompanyMembership): Promise<Pick<TaskViewExtras, "proof" | "approvedBy" | "deciders" | "mergeApproval" | "needs" | "overrides">> {
   if (served === undefined) return {};
-  const view = assembleTaskView(record, served.view, { money: parseTaskMoneyV1(money), prChecks: served.prChecks, canMessage });
+  const flow = target.runtime.flow.deps;
+  const reader = { id: caller.principal.personId, name: caller.principal.displayName };
+  const workflow = record.workflow;
+  const proof = workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow, record, workflow).catch(() => undefined);
+  const offers = served.standing.actions;
+  const code = served.view.wait?.code;
+  let planBasis: PlanDeciderBasis | undefined;
+  if (code === "PLAN_APPROVAL") {
+    planBasis = (await planDeciderOf(flow, { principal: caller.principal, companyRole: membership.role, ...(caller.scriptToken === undefined ? {} : { scriptToken: caller.scriptToken }) }, { taskId: record.taskId, companyId: target.runtime.companyId, developerId: record.developerId, project: record.project, ownerKey: record.ownerKey, ...(workflow === undefined ? {} : { workflow }) }).catch(() => undefined))?.basis;
+  }
+  const mergeMove = served.view.action?.id === "task.merge";
+  const mergeRisk = mergeMove && served.view.status === "needs_you" ? await target.mergeRisk?.(membership, caller, record).catch(() => undefined) : undefined;
+  const approvedBy = approvedByOf(record, reader);
+  const mergeApproval = mergeApprovalOf(served.view, proof, offers);
+  const needs = needsOf(served.view, { taskId: record.taskId, planBasis, mergeRisk, offers });
+  return {
+    ...(await overridesMember(flow, record.taskId)),
+    ...(proof === undefined ? {} : { proof }), ...(approvedBy === undefined ? {} : { approvedBy }),
+    ...(code === "PLAN_APPROVAL" || code === "READY_TO_MERGE" ? { deciders: decidersSentence(record.developerName) } : {}),
+    ...(mergeApproval === undefined ? {} : { mergeApproval }), ...(needs === undefined ? {} : { needs }),
+  };
+}
+
+/** The members the standing adds to a task answer: the pill and the status line as before, and the ONE task view (the full view of the same call, so the page, a list row and the `view` route cannot disagree). */
+function standingMembers(served: TaskStanding | undefined, record: TaskRecord, money: unknown, canMessage?: boolean, card?: { card?: PlanCardView; unavailable?: string }, more: Awaited<ReturnType<typeof taskViewMore>> = {}): Record<string, unknown> {
+  if (served === undefined) return {};
+  const view = assembleTaskView(record, served.view, { ...more, money: parseTaskMoneyV1(money), prChecks: served.prChecks, canMessage, ...(card?.card === undefined ? {} : { card: card.card }), ...(card?.unavailable === undefined ? {} : { cardUnavailable: card.unavailable }) });
   return { statusView: served.statusView, standing: served.standing, view };
 }
 
@@ -820,7 +904,7 @@ async function resolveCallerMembership(
 }
 
 function isScriptTokenHiddenTaskRoute(path: string, method: string): boolean {
-  return TASK_ANSWERS.test(path) || feedbackOrParity(path, method) || TASK_ACTION.test(path)
+  return TASK_ANSWERS.test(path) || feedbackOrParity(path, method) || TASK_ACTION.test(path) || TASK_ACTION_DOOR_PATH.test(path)
     || TASK_CANCEL.test(path) || TASK_MESSAGES.test(path) || TASK_MODEL_CHANGE.test(path) || TASK_PAGE_FINDINGS.test(path) || isHostedMergePath(path, method)
     || taskEvidenceFileRoute(path, method) !== undefined || coreTaskRuleOf(path, method) !== undefined;
 }
@@ -860,23 +944,28 @@ async function taskBrowserEvidence(ctx: RouteContext, record: TaskRecord): Promi
 
 async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<BrokerResponse | undefined> {
   if (ctx.request.method !== "GET") return undefined;
+  // LIST-SPEED 1211: the read's checks ask for the task record, People list, project grant and workspace record many times; within this one request each is read from the table once (core/request-read-memo.ts). A write the read makes empties the memo.
+  return withRequestReadMemo(() => readTaskOnce(ctx, taskId));
+}
+
+async function readTaskOnce(ctx: RouteContext, taskId: string): Promise<BrokerResponse | undefined> {
   const { timer, target } = ctx;
   // Another company's task, or none, answers the same "not found" (the rule checks the company first). A person's own read also lets the People list's commenters and viewers read it (C6, the same
   // live rule) and someone the owner shared the task with (spec 067); a script token reads exactly as before (its own closed list), never through People.
-  const { task: record } = await timed(timer, "decide_read", () => decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId }));
+  const { task: record, sourceCode } = await timed(timer, "decide_read", () => decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId, deciders: true }));
   // The three parts below read different records and write none the others read: the testing view needs the block's observation written first (so those two stay in order); the task view and the e2e projection wait for nobody. All three finish before the answer, and a failure answers as the first of them in this order (allInOrder).
   const [testing, view, e2e, evidence] = await allInOrder([
     timed(timer, "testing", async () => {
       await observeHostedBlockedTask(target.runtime.flow.deps, record, target.wiring.testEnvironment?.env);
       return hostedTestingView(target.runtime.flow.deps, target.blobs, record, target.wiring.testEnvironment?.env);
     }),
-    timed(timer, "task_view", () => taskViewFor(target, record, ctx.caller, ctx.membership, timer)),
+    timed(timer, "task_view", () => taskViewFor(target, record, ctx.caller, ctx.membership, timer, sourceCode)),
     timed(timer, "e2e", () => applicationReadProjection(target.runtime, record, ctx.caller.principal.personId)),
     // TE-H1: the before and after pictures of the current code, as `evidence.browser` rows (optional: left out when there are none; it never fails the read).
     timed(timer, "evidence", () => taskBrowserEvidence(ctx, record)),
   ]);
   // Blocked says why and what to do next (the failed check and the end of its output, or a missing project secret); nothing for a task that is not blocked.
-  const blocked = await hostedBlockedWhy(target.runtime.flow.deps, target.blobs, record, maySeeTaskMoney(target, record, ctx.caller, ctx.membership)).catch(() => undefined);
+  const blocked = await hostedBlockedWhy(target.runtime.flow.deps, target.blobs, record, maySeeTaskMoney(target, record, ctx.caller, ctx.membership), await stopActionRule(target, record, ctx.caller, ctx.membership)).catch(() => undefined);
   return json(200, { task: { ...view, ...(testing === undefined ? {} : { testing }), ...(blocked === undefined ? {} : { blocked }), ...(evidence === undefined ? {} : { evidence }), ...e2e } });
 }
 
@@ -885,12 +974,36 @@ async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<Broker
  * one `taskStandingFor` computes (the same call the task read and the list use), and the cost is shown only to a reader who sees the task's money. A deployment that does not serve the owner's moves has no view: the route is then "not on the core yet".
  */
 async function handleTaskView(ctx: RouteContext, taskId: string): Promise<BrokerResponse> {
+  return withRequestReadMemo(async () => taskViewAnswer(ctx.request, await viewOfTask(ctx, taskId)));
+}
+
+/** The task view for this reader (the read rule decides who may see it; see `handleTaskView`). The door answers the view as it is after a press with this very call. */
+async function viewOfTask(ctx: RouteContext, taskId: string): Promise<TaskView> {
   const { target } = ctx;
-  const { task: record } = await decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId });
+  const { task: record, sourceCode } = await decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId, deciders: true });
   const served = await target.standing?.(ctx.membership, ctx.caller, record);
   if (served === undefined) throw routeNotServed(NOT_ON_THE_CORE_YET);
   const money = await maySeeTaskSpend(target, record, ctx.caller, ctx.membership) ? await moneyOf(target, record).catch(() => undefined) : undefined;
-  return taskViewAnswer(ctx.request, assembleTaskView(record, served.view, { money, prChecks: served.prChecks, canMessage: await canMessageOf(target, record, ctx.caller) }));
+  const card = await taskPlanCard(target, record, served, money, sourceCode, { membership: ctx.membership, caller: ctx.caller });
+  return assembleTaskView(record, served.view, { ...(await taskViewMore(target, record, served, ctx.caller, ctx.membership)), money, prChecks: served.prChecks, canMessage: await canMessageOf(target, record, ctx.caller), ...(card.card === undefined ? {} : { card: card.card }), ...(card.unavailable === undefined ? {} : { cardUnavailable: card.unavailable }) });
+}
+
+/**
+ * ONE-PLAN 1210 (Code API 1.46): `POST /v1/dev/tasks/{taskId}/actions/{actionId}`, the task view's one action door. The registry judges who may act, exactly as for the move's old route and for Slack (`task-action-routes.ts` `taskDoor`):
+ * someone with no standing on the task (another company's, a stranger, a script token) is told the missing task's answer whatever they sent. The answer is the view as it is now.
+ */
+async function handleTaskActionDoor(ctx: RouteContext, taskId: string, actionId: string): Promise<BrokerResponse> {
+  return await taskActionDoorAnswer({
+    body: jsonBodyOf(ctx.request), taskId, actionId, door: ctx.target.door, membership: ctx.membership, caller: ctx.caller,
+    // A link action (an `href`) is opened and never pressed; any other id the registry does not know is unknown. Only such an id asks the view, and only for a reader with a standing on the task (else: no such task).
+    viewActions: async () => {
+      const record = await readTask(ctx.target.runtime.flow.deps, taskId);
+      const served = record === undefined || record.companyId !== ctx.companyId ? undefined : await ctx.target.standing?.(ctx.membership, ctx.caller, record);
+      if (served === undefined) throw taskNotFound();
+      return [served.view.action, ...(served.view.secondary ?? []), served.view.stop?.action].filter((action) => action !== undefined);
+    },
+    view: async () => await viewOfTask(ctx, taskId),
+  });
 }
 
 async function handleTaskEvidence(ctx: RouteContext, taskId: string): Promise<BrokerResponse> {
@@ -1067,6 +1180,8 @@ async function handleTaskControlRoute(ctx: RouteContext): Promise<RouteOutcome> 
   if (modelChange !== null) return await handleTaskModelChange(ctx, modelChange[1]!);
   const action = TASK_ACTION.exec(ctx.path);
   if (action !== null) return await handleTaskAction(ctx, action[1]!, action[2]!);
+  const door = TASK_ACTION_DOOR_PATH.exec(ctx.path);
+  if (door !== null) return await handleTaskActionDoor(ctx, door[1]!, door[2]!);
   const rule = coreTaskRuleOf(ctx.path, ctx.request.method);
   if (rule !== undefined) return await handleTaskRule(ctx, rule.taskId);
   const pageFindings = TASK_PAGE_FINDINGS.exec(ctx.path);
@@ -1447,6 +1562,9 @@ export function createCoreDevRoutes(options: CoreDevRoutesOptions): CoreDevRoute
           // The owner's moves need both the money cap and the company's owner rule; with either missing they are not served (never Code's laptop owner rule on a hosted company).
           ...(wiring.taskActions === undefined || runtime.flow.deps.access.ownerActing === undefined ? {} : { actions: createTaskActions(runtime.flow.deps, { roundCap: wiring.taskActions.roundCap }) }),
           standing: (membership, deployed, task, standingOptions) => taskActionRoutes.standingFor({ runtime, wiring }, membership, deployed, task, standingOptions),
+          door: (membership, deployed, press) => taskActionRoutes.taskDoor({ runtime, wiring }, membership, deployed, press),
+          approvalInputs: (membership, deployed, task) => taskActionRoutes.approvalInputsFor({ runtime, wiring }, membership, deployed, task),
+          mergeRisk: (membership, deployed, task) => taskActionRoutes.mergeRiskFor({ runtime, wiring }, membership, deployed, task),
         };
       });
       found.catch(() => mounted.delete(companyId));

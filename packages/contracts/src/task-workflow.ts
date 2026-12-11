@@ -8,10 +8,13 @@ import { E2E_PROJECT_CHECK_ID, E2EWorkflowProgressSchema } from "./e2e.js";
 import { WorkflowDependencyApprovalSchema, WorkItemProgressV1Schema } from "./workflow-dependencies.js";
 import { NO_CODE_CHANGED_REASON, NoChangeFindingsSchema } from "./no-change-findings.js";
 import { CheckKindSchema } from "./evidence.js";
+import { BlockStopSchema } from "./typed-stop-words.js";
+import { ReviewStartsSchema } from "./review-loop-guard.js";
 import { FLAKY_ON_RERUN_MAX } from "./test-flaky.js";
 import { TestIdSchema } from "./test-id.js";
 import { MutationCheckReportSchema } from "./mutation-auto.js";
 import { WorkflowTestChangesSchema } from "./test-changes.js";
+import { LOGIN_BYPASS_SENT_BACK_WORDS, LOGIN_BYPASS_STOPPED_WORDS, LOGIN_BYPASS_UNCHECKED_WORDS, WorkflowLoginBypassSchema } from "./login-bypass.js";
 import { WorkflowDesignReviewSchema } from "./design-review.js";
 import { FindingScaleSchema, WorkflowFlowSchema } from "./task-flow-tier.js";
 import { SecurityFindingKindSchema, effectiveSecurityKind, securityKindMayBlock } from "./security-review-tier.js";
@@ -75,6 +78,12 @@ export const WORKFLOW_BLOCK_REASONS = {
   regressionFound: "A test that passed before this change fails now. Send it back to coding, or close the task.",
   /** The finished change touches existing tests the approved plan did not name (deleted, skipped or changed): Rovara sends it back to coding once with the exact tests (plan-checked test changes). */
   unplannedTestChanges: "The change touches existing tests the plan did not mention. Rovara sends it back to coding once to restore them or say why the request needs the change.",
+  /** N4: the finished change adds a way to skip sign-in outside the tests: Rovara sends it back to coding once to remove it, and never opens it as a pull request. */
+  loginBypassAdded: LOGIN_BYPASS_SENT_BACK_WORDS,
+  /** N4: the one send back did not remove it: nothing is opened, and a person decides. */
+  loginBypassStopped: LOGIN_BYPASS_STOPPED_WORDS,
+  /** N4: the change could not be read to check it for a way past sign-in: held for a person (fail closed), never a pass. */
+  loginBypassUnchecked: LOGIN_BYPASS_UNCHECKED_WORDS,
   repositoriesIncomplete: "Rovara couldn't find every repository in the final code. Retry coding, or close the task.",
   /** The coding run finished, but the code is still what the task started from (WORKFLOW_NO_CODE_CHANGE_MESSAGE). */
   noCodeChanged: NO_CODE_CHANGED_REASON,
@@ -262,6 +271,8 @@ export const VerificationResultsSchema = z.object({
     alreadyFailing: z.literal(true).optional(),
     /** Why the check could not run, in plain words made by Rovara ("pnpm isn't installed", "needs secret STRIPE_TEST_KEY"); only on a result that could not run. Never output text. */
     reason: z.string().trim().min(1).max(160).regex(/^[^\p{Cc}\p{Cf}]*$/u).optional(),
+    /** The project secrets a check that could not run said it needs and was not given, by name (never a value): what the task view names to the person who can add them. Only on a result whose `reason` is a missing secret. */
+    missingSecrets: z.array(z.string().regex(/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/u).max(64)).min(1).max(4).optional(),
     /**
      * Why a check that ran and FAILED failed: the last lines of its output (redacted, control characters removed, bounded), kept so the coder it is sent back to is told what went wrong, not only which check. Only on a failed check
      * that ran and counts against the change (not one that could not run, not one already failing before it). Never shown to a person as a result.
@@ -1127,6 +1138,13 @@ export const WorkflowSnapshotShapeSchema = z.object({
    */
   stop: z.object({ limit: z.string().min(1).max(40), overMicros: z.number().int().min(0).max(1_000_000_000_000).optional(), spentMicros: z.number().int().min(0).max(1_000_000_000_000).optional(), limitMicros: z.number().int().min(0).max(1_000_000_000_000).optional() }).optional(),
   /**
+   * The typed stop (code, cause, who can fix it, action) of the block, beside `blockReason` (whose words are unchanged), with the reason it was written for: it holds only while the workflow is BLOCKED with that very reason
+   * (`taskStopOf`). Written where the failure is known (a review that did not answer, a planning step that failed) and carried unchanged to the task read.
+   */
+  blockStop: BlockStopSchema.optional(),
+  /** The review loop guard's count (`reviewStartDecision`): the reviews Rovara started for the code the task holds, and for the task. Kept by the broker when a review starts; a person's own start sets it again. */
+  reviewStarts: ReviewStartsSchema.optional(),
+  /**
    * Review only: the tests (labels or commands, worker output, untrusted) AgentX's rerun found passed before this change
    * and fail now. Kept through a send-back so the coder hears of them; the next block or verification replaces them.
    */
@@ -1137,8 +1155,13 @@ export const WorkflowSnapshotShapeSchema = z.object({
    */
   testChanges: WorkflowTestChangesSchema.optional(),
   /**
+   * N4: what this task kept about a login bypass its change added (the files it was found in, the code it was found in, whether the coder's one extra turn was used). Absent until a bypass was found, and dropped when a
+   * build of the task has none. A task from before this member has none.
+   */
+  loginBypass: WorkflowLoginBypassSchema.optional(),
+  /**
    * TE-C6: tests that failed once in the checks and passed on the rerun, and that the base was not already flaky on (count, and up to 50 ids, for the code in `candidateDigest`). Written only when the broker's
-   * flaky-rerun switch is on, with the verification that recorded the checks as passed because of them; B5's `flaky_on_change` hold reads it (`flakyOnChangeHoldInput`). Absent otherwise.
+   * flaky-rerun switch is on, with the verification that recorded the checks as passed because of them. Absent otherwise.
    */
   flakyOnChange: z.object({
     candidateDigest: DigestSchema,

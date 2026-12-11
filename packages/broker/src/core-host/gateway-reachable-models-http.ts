@@ -1,6 +1,5 @@
 import { OrgIdSchema } from "@agentx/contracts";
 import { parseReachableSnapshot, proposalInput, type ProposalInput, type ReachableSnapshot } from "@preplabsai/rovara-gateway-client/reachable-models";
-import { readGatewayUrl } from "./gateway-model-access.js";
 import { boundedText, signServiceToken, type OfferedModelsHttpInputs } from "./offered-models-http.js";
 
 /** The gateway's token audience for this route (its own: a token for another service route never opens it). */
@@ -58,13 +57,3 @@ export function reachableModelsReader(input: Omit<OfferedModelsHttpInputs, "sign
   };
 }
 
-/** The reader for a root: the gateway's origin and the task-key signer it already holds; undefined where either is missing. */
-export function reachableModelsReaderFor(gatewayUrl: string | undefined, tokens: (() => { signer: OfferedModelsHttpInputs["signer"]; issuer: string } | undefined) | undefined): ReachableModelsReader | undefined {
-  if (gatewayUrl === undefined || tokens === undefined) return undefined;
-  return reachableModelsReader({ gatewayUrl, signing: tokens });
-}
-/** As `reachableModelsReaderFor`, with the gateway's origin read from the deployment's environment (none, or a malformed one: no reader). */
-export function reachableModelsReaderFromEnvironment(env: NodeJS.ProcessEnv, tokens: (() => { signer: OfferedModelsHttpInputs["signer"]; issuer: string } | undefined) | undefined): ReachableModelsReader | undefined {
-  const url = readGatewayUrl(env);
-  return reachableModelsReaderFor(typeof url === "string" ? url : undefined, tokens);
-}

@@ -13,18 +13,13 @@
 // one is a 403 before anything is forwarded. A session or alert that is not the caller's, is spent or has expired is a 404 with the same words for each. The broker may not write the sign-in table: every route forwards to
 // DeveloperIdentity (developer/person-security.ts), naming the caller ONLY by the developer id and session id of the verified token.
 import { z } from "zod";
-import {
-  PERSON_CSRF_HEADER, PERSON_SECURITY_TEXT, SessionRefSchema, SignInAlertIdSchema, agentXError, routeNotServed,
-  type PersonSecurityAnswer, type PersonSecurityRefusal, type PersonSecurityRequest, type SignInAlertRef,
-} from "@agentx/contracts";
+import { PERSON_CSRF_HEADER, PERSON_SECURITY_TEXT, SessionRefSchema, SignInAlertIdSchema, agentXError, routeNotServed, type PersonSecurityAnswer, type PersonSecurityRefusal, type PersonSecurityRequest } from "@agentx/contracts";
 import { sameCsrf } from "../developer/session-ref.js";
 import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
 
 /** One call to DeveloperIdentity; a refusal of its own (`unavailable`) when it cannot be reached or answers something that does not read. */
 export type PersonSecurityForward = (request: PersonSecurityRequest) => Promise<PersonSecurityAnswer>;
-/** Tells the person on Slack that a sign-in method changed (best effort, never throws what could undo the change). */
-export type SignInAlertAnnounce = (alert: SignInAlertRef) => Promise<void>;
 
 export const PERSON_SECURITY_PATH = /^\/v1\/dev\/me\/(?:sessions(?:\/([^/]+))?|sign-in-alerts(?:\/([^/]+)\/(not-me|dismiss))?)$/u;
 /** The two named session routes (the rest of the sessions' paths carry a handle). */

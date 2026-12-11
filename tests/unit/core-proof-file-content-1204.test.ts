@@ -80,7 +80,7 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
     expect(proofLine(body)).not.toContain("not tested");
     expect(body).not.toContain("A requirement is not tested");
     expect(body).not.toContain("its checks only read files; nothing ran the code");
-    expect(body).toContain("| 1: README.md contains the new line | README.md contains the new line (passed) | ✅ proven by reading the file |");
+    expect(body).toContain("| 1: README.md contains the new line | README.md contains the new line (passed) | ✅ Proven: file contents read |");
     expect(body).toContain(FILE_CONTENT_PROOF_EXPLANATION);
     // The evidence index sends the count from the very table the body uses.
     const parts = proofParts(workflow, { plan: QUICK_PLAN, planOnly: true, checkBaseRuns: failedOnBase(QUICK_PLAN) }, readme);
@@ -97,11 +97,11 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
     // Nothing is called "not tested" or "partly tested" when every row lists passing checks.
     expect(parts.table.notTested).toEqual([]);
     const body = bodyOf(workflow, FULL_PLAN, readme);
-    // The plan has one requirement with criteria under it: the count is the plan's unit (1), whose result is no better than its weakest criterion (the one that runs the command). The criteria's rows still say how each was proven.
-    expect(proofLine(body)).toBe("**Proven** 0 of 1 requirements proven. 1 checked, not proven. 3 of 3 \"Not changing\" items checked.");
-    expect(body.split("\n").filter((line) => line.includes("✅ proven by reading the file"))).toHaveLength(4);
+    // Every numbered line is a requirement (owner 2026-12-11): the plan's six lines count six, four proven by reading and two that ran code and only passed.
+    expect(proofLine(body)).toBe("**Proven** 4 of 6 requirements proven. Proven: file contents read. 2 not proven (checked, but nothing shows it would fail without the change). 3 of 3 \"Not changing\" items checked.");
+    expect(body.split("\n").filter((line) => line.includes("✅ Proven: file contents read"))).toHaveLength(4);
     expect(body).not.toContain("its checks only read files; nothing ran the code");
-    expect(requirementSummaryOf(parts)).toMatchObject({ total: 1, proven: 0 });
+    expect(requirementSummaryOf(parts)).toMatchObject({ total: 6, proven: 4 });
   });
 
   it("a parent whose children are all proven is proven, and keeps no 'partly tested'", () => {
@@ -120,9 +120,9 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
     const workflow = workflowWith(QUICK_CHECKS);
     const body = bodyOf(workflow, QUICK_PLAN, readmeAndCode);
     expect(proofLine(body)).toContain("0 of 1 requirements proven.");
-    expect(proofLine(body)).toContain("1 not tested.");
+    expect(proofLine(body)).toContain("Not proven: no check covers 1 requirement.");
     expect(body).toContain("its checks only read files; nothing ran the code");
-    expect(body).not.toContain("proven by reading the file");
+    expect(body).not.toContain("Proven: file contents read");
     // No host list and no recorded tier: unknown is never read as documents only.
     expect(proofLine(bodyOf(workflow, QUICK_PLAN, undefined))).toContain("0 of 1 requirements proven.");
     // An incomplete host list is not read as documents only either.
@@ -255,7 +255,7 @@ describe("the headline says whose checks passed, and the Check says it is still 
     const body = bodyOf(workflowWith(QUICK_CHECKS), QUICK_PLAN, readme);
     const heading = body.split("\n").find((line) => line.startsWith("## "))!;
     // 2.9: a document proven by reading says so; it never says "checks passed" beside nothing that ran.
-    expect(heading).toMatch(/^## 1 of 1 requirements proven by reading the changed file\. · /u);
+    expect(heading).toMatch(/^## 1 of 1 requirements proven\. Proven: file contents read\. · /u);
     expect(body).not.toMatch(/^## Checks passed/mu);
   });
 
@@ -273,7 +273,7 @@ describe("the headline says whose checks passed, and the Check says it is still 
     expect(running.status).toBe("in_progress");
     expect(running.text.indexOf("Still running")).toBeGreaterThan(-1);
     expect(running.text.indexOf("Still running")).toBeLessThan(running.text.indexOf("Rovara's checks passed"));
-    const done = rovaraCheckOf({ ...base, proof: { kind: "proceed" as const, provenCount: 0, warns: false, reasons: [], relaxed: false }, ci: "passing" });
+    const done = rovaraCheckOf({ ...base, proof: { kind: "proceed" as const, provenCount: 0 }, ci: "passing" });
     expect(done.status).toBe("completed");
     expect(done.text).not.toContain("Still running");
   });

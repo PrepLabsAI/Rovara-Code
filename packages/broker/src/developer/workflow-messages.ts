@@ -1,12 +1,13 @@
 // Gaps 5, 12 and 10g: the one place a workflow task's thread post is worded. Each (stage, state) has one brief,
-import { workflowCheckResultCleared, PULL_REQUEST_STARTS_AS_DRAFT_WORDS, PULL_REQUEST_READY_LATER_WORDS } from "@agentx/contracts";
+import { OVERRIDE_WORDS, isLoginBypassHold, workflowCheckResultCleared, PULL_REQUEST_STARTS_AS_DRAFT_WORDS, PULL_REQUEST_READY_LATER_WORDS } from "@agentx/contracts";
 // plain message (at most 1,200 visible characters), and every blocked step carries its ways out as buttons. Every
 // value from a record, the model or a reviewer is redacted where it is free text, cut short and escaped here.
 import {
   CI_FIX_ROUNDS_MAX, CHECKS_BROKEN_LEGACY_REASON, blockReasonSentence, rovaraWords, readStepEnd, stepEndStoredReasons, type StepEndStep, isPlanUnreadableBlockReason, workflowFixRounds, isCiFixBlockReason, isBranchSyncBlockReason, WORKFLOW_AUTO_PUBLISH_FAILED_WORDS, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
   WORKFLOW_KEEP_PULL_REQUESTS_NOTE, WORKFLOW_RESOLVE_FINDINGS_MAX, openReviewFindings, redactText, workflowKeepPullRequestsOffered, sendBackProblems, workflowIsReviewOnly, workflowReviewsSawPartialDiff, workflowCheckResultBroken, workflowSelectedChecks, workflowSendBackOffered, workflowApplicationEvidenceCodes, workflowReadmitsApplicationRound, type WorkflowSnapshot,
 } from "@agentx/contracts";
-import { PLAN_UNREADABLE_NEXT, planUnreadableWords, splitTextAtLines, workflowStopOf, type PlanUnreadableCategory } from "@agentx/contracts";
+import { PLAN_UNREADABLE_NEXT, budgetExhaustedWords, legacyWorkflowStopOf, planUnreadableWords, splitTextAtLines, typedStopOf, workflowStopOf, type PlanUnreadableCategory } from "@agentx/contracts";
+import { stopSentence } from "../core/notifier/words.js";
 import { GENERAL_FAKE_MADE_NOTE, browserRunnerSentenceOf, isCandidateCaptureBlockReason } from "@agentx/contracts";
 import { E2E_OWNER_SENTENCES } from "../e2e/owner-sentences.js";
 import { WORKFLOW_ACTION_IDS } from "./workflow-actions.js";
@@ -224,6 +225,9 @@ const plainPublishFailure = (category: string) => PUBLISH_FAILURES[category] ?? 
  * One line of free text from a reviewer or the model: on one line, redacted, cut short, escaped, and never a link: a
  * zero-width joiner follows each `://` and the `www` of `www.`, so Slack does not turn a bare address into one.
  */
+/** The line a surface that cannot type a reason adds to a login-bypass hold: where the release is (the task page). Nothing for another stop. */
+const holdNote = (blockReason: string | undefined): string => (isLoginBypassHold(blockReason) ? ` ${OVERRIDE_WORDS.holdOnPage}` : "");
+
 export function cleanLine(text: string, limit: number): string {
   const line = redactText(text).replace(/\s+/g, " ").trim()
     .replaceAll("://", "://‍")
@@ -589,6 +593,11 @@ function verifyBlocked(context: WorkflowMessageContext, exits: ReturnType<typeof
       : `${regressed.length === 1 ? "This test passed before this change and fails" : "These tests passed before this change and fail"} now: ${regressed.map((test) => cleanLine(test, REGRESSED_TEST_MAX)).join(", ")}. Send it back to coding, or close the task.`;
     return { text: `${what} Nothing was sent to GitHub.`, buttons: [...exits.sendBack(), exits.close] };
   }
+  // N4: the change adds a way to skip sign-in outside tests. The stop says so in its own fixed words and offers the send back that removes it; nothing is opened.
+  if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.loginBypassAdded || workflow.blockReason === WORKFLOW_BLOCK_REASONS.loginBypassStopped || workflow.blockReason === WORKFLOW_BLOCK_REASONS.loginBypassUnchecked) {
+    // Owner decision 2026-12-11: a hold for a person may be released, with a typed reason, by the people who may approve: it is said where a surface cannot type one (the page has the move).
+    return { text: `${plainBlockReason(workflow.blockReason)} Nothing was sent to GitHub.${holdNote(workflow.blockReason)}`, buttons: [...exits.sendBack(), exits.close] };
+  }
   // Rewritten history can't be checked again: a new task is the way on.
   if (rovaraWords(workflow.blockReason) === WORKFLOW_HISTORY_REWRITTEN_MESSAGE) {
     return { text: `The code is written, but I couldn't run the checks. ${plainBlockReason(workflow.blockReason)}`, buttons: [exits.close] };
@@ -818,7 +827,9 @@ function implementBlocked(context: WorkflowMessageContext, exits: ReturnType<typ
   if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.fixChangedNothing) return fixChangedNothing(context, exits);
   return { text: workflow.blockReason === WORKFLOW_BLOCK_REASONS.noCodeChanged ? WORKFLOW_BLOCK_REASONS.noCodeChanged
     // A spending limit stopped the run: its own words (which limit, and to raise it, then Continue), never "Something went wrong on Rovara's side".
-    : workflowStopOf(workflow) !== undefined ? slackText(workflow.blockReason!)
+    // The limit's fixed words, never the stored reason: that one carries the figures ("about $X spent of $Y", "went $X over"), and a channel shows no dollars (the plan card and the Linear stop leave them out the same way).
+    // A stop a task was blocked with before the one ceiling carries the old words: read by them (`legacyWorkflowStopOf`), so it says the limit too and never falls to its stored figures.
+    : (workflowStopOf(workflow) ?? legacyWorkflowStopOf(workflow)) !== undefined ? slackText(budgetExhaustedWords((workflowStopOf(workflow) ?? legacyWorkflowStopOf(workflow))!.limit))
     // CANCELDUP: a stop the owner asked for already reads "Coding was stopped before it finished. Choose Retry ..."; saying it twice is noise.
     : stoppedByOwner(workflow.blockReason) ? plainBlockReason(workflow.blockReason)
     : `Coding stopped before it finished. ${plainBlockReason(workflow.blockReason)}`,
@@ -947,8 +958,11 @@ function laterRepliesLine(context: WorkflowMessageContext): string | undefined {
 
 /** The thread post for the task's current step, or undefined when this step has nothing to say. */
 export function workflowMessage(context: WorkflowMessageContext): WorkflowMessage | undefined {
-  const copy = copyOf(context);
-  if (copy === undefined) return undefined;
+  const found = copyOf(context);
+  if (found === undefined) return undefined;
+  // A block that carries a TYPED stop (the words table's: code, cause and the one action) says exactly that, as the task page, Linear and the web notice do. The buttons stay: they are this card's own ways out.
+  const stop = typedStopOf(context.workflow);
+  const copy = stop === undefined ? found : { ...found, text: stopSentence({ ...stop, cause: slackText(redactText(stop.cause)) }, { format: "slack", linkUrl: context.taskPageUrl }) };
   const replies = laterRepliesLine(context);
   const text = replies === undefined ? copy.text : `${copy.text}\n${replies}`;
   const buttons = context.peopleEnabled === true

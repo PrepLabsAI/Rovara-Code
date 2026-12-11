@@ -12,7 +12,6 @@ import { anthropicUsageOf, OPENAI_AGENT_MODEL, OPENAI_AGENT_UPSTREAM, type OpenA
 import type { RouteCall, UsageReader } from "./server.js";
 import type { TokenUsage } from "./usage.js";
 
-export const OPENAI_UPSTREAM_PATH = OPENAI_AGENT_UPSTREAM.openai.path;
 /** For a model with no known output limit: the most a request may ask for, and what one that names none is held at. */
 export const OPENAI_DEFAULT_MAX_OUTPUT_TOKENS = 32_768;
 const bad = (): GuardFailure => ({ ok: false, status: 400, code: "invalid_request", message: "request not allowed" });

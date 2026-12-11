@@ -140,7 +140,6 @@ export const probeFailed = (model: CatalogModel): boolean => model.probe !== und
 
 /** A model a successful list stopped showing this many runs in a row is treated as retiring now. */
 export const VANISHED_RUNS = 2;
-const DAY_MS = 86_400_000;
 /** One retirement as a fact: the first moment the provider no longer serves the model (`on`, ms UTC; absent for a model that is retiring with no date), where it came from, and the replacement a provider or operator named. */
 export interface Retirement { on?: number; source: "provider" | "operator" | "vanished" | "legacy"; replacement?: string }
 /**
@@ -168,8 +167,6 @@ export function withRetirements(source: CatalogSource, models: readonly CatalogM
 }
 /** `YYYY-MM-DD` of a retirement moment (UTC). */
 export const retirementDay = (on: number): string => new Date(on).toISOString().slice(0, 10);
-/** Days from `now` to the retirement, rounded up (0 on and after the day). */
-export const daysUntil = (on: number, now: number): number => Math.max(0, Math.ceil((on - now) / DAY_MS));
 
 /**
  * The model's state. `hidden` is the operator overlay's answer for it (true: hidden, false: explicitly shown, undefined: no overlay). A model past its dated retirement (`now` given) is `retired` and never

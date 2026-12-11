@@ -46,14 +46,14 @@ describe("the Check says the description's words", () => {
     const items = verdict.body.filter((line) => /^\d+\. \*\*/u.test(line));
     expect(items.length).toBeGreaterThanOrEqual(10);
     expect(verdict.body).toContain("### Check these before you approve");
-    const payload = rovaraCheckOf({ proof: { kind: "proceed", warns: false, relaxed: false, provenCount: 1, reasons: [] }, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2, verdict });
+    const payload = rovaraCheckOf({ proof: { kind: "proceed", provenCount: 1 }, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2, verdict });
     for (const line of items) expect(payload.text).toContain(line);
     expect(payload.text).toContain("A check failed.");
     expect(payload.text).toContain("A service was a fake made by Rovara.");
   });
   it("a clean green task titles a ready Check with its heading", () => {
     const verdict = verdictOf(SCENARIOS.find((entry) => entry.name === "green-clean")!.build())!;
-    const payload = rovaraCheckOf({ proof: { kind: "proceed", warns: false, relaxed: false, provenCount: 1, reasons: [] }, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2, verdict });
+    const payload = rovaraCheckOf({ proof: { kind: "proceed", provenCount: 1 }, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2, verdict });
     expect(payload.title).toBe("Verified · Low risk · nothing extra to check");
   });
 });

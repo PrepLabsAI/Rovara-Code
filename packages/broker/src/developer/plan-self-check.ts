@@ -100,7 +100,6 @@ export const PlanSelfCheckRecordSchema = z.object({
   /** What the worker's dry run found for each proposed check on the unchanged code (a fixed class, never output or a duration); absent when nothing was tried. */
   tried: z.array(z.object({ checkId: z.string().min(1).max(64), class: z.enum(PLAN_DRY_RUN_CLASSES) }).strict()).max(16).optional(),
 }).strict();
-export type PlanSelfCheckRecord = z.infer<typeof PlanSelfCheckRecordSchema>;
 
 /** What a reader says when a document has no usable record: never "no problems". */
 export const NOT_CHECKED_SENTENCE = "Not checked by Rovara's plan check.";
@@ -179,7 +178,7 @@ export function selfCheckNotes(outcome: PlanDryRunOutcome): PlanSelfCheckNote[] 
 }
 
 /** Findings that only a planner told about the new plan members (`scenarioProves`, `expectOnBase`) can fix. */
-const NEEDS_NEW_MEMBERS = new Set<PlanQualityFinding["code"]>(["claim-not-covered", "claim-static-only", "check-command-lint", "check-base-mismatch", "scenario-base-mismatch"]);
+const NEEDS_NEW_MEMBERS = new Set<PlanQualityFinding["code"]>(["claim-not-covered", "claim-static-only", "check-command-lint", "check-base-mismatch", "scenario-base-mismatch", "permission-server-claim-missing", "page-check-missing", "page-check-not-naming"]);
 
 /**
  * The findings an automatic revision may be spent on. A finding whose fix names the new plan members (`scenarioProves`, `expectOnBase`,

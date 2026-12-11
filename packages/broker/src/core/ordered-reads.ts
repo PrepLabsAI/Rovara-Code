@@ -39,3 +39,43 @@ export async function readRowsInOrder<Row, Result>(
     next += rowsNow.length;
   }
 }
+
+/** How many rows the task list reads at the same time (a sliding window: a row that is read starts the next one at once, so a slow row holds up one place and not a whole group). */
+export const LIST_ROW_WINDOW = 16;
+
+/**
+ * `readRowsInOrder` with a sliding window instead of groups: rows are started in index order, never more than `most` at once (and never more than the list can still use, so the list ends after the same rows as when they were read
+ * one by one; until `alone` says otherwise the first row is read alone), and a row that has been read and applied makes room for the next at once. The outcomes are applied in index order exactly as `readRowsInOrder` applies them, a read that
+ * threw reaches `apply` as a rejected outcome, and when the list stops (or `apply` throws) every read already started is waited for first, so nothing runs on after the answer.
+ */
+export async function readRowsInWindow<Row, Result>(
+  rows: readonly Row[],
+  group: { alone: () => boolean; room: () => number; most: number },
+  read: (row: Row) => Promise<Result>,
+  apply: (row: Row, outcome: PromiseSettledResult<Result>) => boolean | void,
+): Promise<void> {
+  const started = new Map<number, Promise<PromiseSettledResult<Result>>>();
+  let nextStart = 0;
+  let nextApply = 0;
+  const settle = async (row: Row): Promise<PromiseSettledResult<Result>> => {
+    try { return { status: "fulfilled", value: await read(row) }; } catch (reason) { return { status: "rejected", reason }; }
+  };
+  const fill = (): void => {
+    while (nextStart < rows.length && nextStart - nextApply < rowGroupSize({ alone: group.alone(), room: group.room(), remaining: rows.length - nextApply, most: group.most })) {
+      started.set(nextStart, settle(rows[nextStart] as Row));
+      nextStart += 1;
+    }
+  };
+  try {
+    while (nextApply < rows.length) {
+      fill();
+      const outcome = await (started.get(nextApply) as Promise<PromiseSettledResult<Result>>);
+      started.delete(nextApply);
+      const row = rows[nextApply] as Row;
+      nextApply += 1;
+      if (apply(row, outcome) === true) return;
+    }
+  } finally {
+    await Promise.all(started.values());
+  }
+}

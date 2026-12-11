@@ -4,7 +4,8 @@
 import { z } from "zod";
 import { openEnum, type UNKNOWN } from "./forward-reader.js";
 import { EMPTY_PROOF, ProofSummarySchema, type ProofSummary } from "./proof-record.js";
-import { PersonRefSchema, TaskViewActionSchema, type PersonRef, type TaskViewAction } from "./task-view-action.js";
+import { PlanCardApprovalFieldSchema, PlanCardViewSchema, type PlanCardApprovalField, type PlanCardView } from "./plan-one-screen.js";
+import { PersonRefSchema, TaskViewActionIdSchema, TaskViewActionSchema, type PersonRef, type TaskViewAction } from "./task-view-action.js";
 import { maybe, listOf, shortText } from "./tolerant-read.js";
 import { TaskWaitSchema, TypedStopSchema, type TaskWait, type TypedStop } from "./typed-stop.js";
 
@@ -28,7 +29,35 @@ export const TASK_VIEW_HEADLINE_MAX = 140;
 export const TASK_VIEW_SECONDARY_MAX = 2;
 
 export type TaskViewPullRequest = { repo: string; url: string; number: number; state: (typeof TASK_PR_STATES)[number]; checks: (typeof TASK_PR_CHECKS)[number] };
-export type TaskViewCost = { spentUsd: number; limitUsd: number; estimate?: { lowUsd: number; highUsd: number } | undefined };
+/** What a task spent through ONE AI source, in dollars: the source's id (`rovara`, `anthropic_key`, `bedrock_byo`, ...) and the amount. A source that was not used has no row. */
+export type TaskViewSpendSource = { source: string; usd: number };
+export type TaskViewCost = {
+  spentUsd: number; limitUsd: number;
+  /** What the run is expected to cost, kept with the plan; absent when no estimate was kept. */
+  estimate?: { lowUsd: number; highUsd: number } | undefined;
+  /** The spend split by the AI source that served it (Rovara's, the company's own key, ...), biggest first; absent when the ledger does not say, never a guess. The parts add up to `spentUsd` or fewer (a part with no price is left out). */
+  bySource?: TaskViewSpendSource[] | undefined;
+};
+
+/** Who decided a gate, for "Approved by <name>": the person and when. */
+export type TaskViewApproval = { by: PersonRef; at?: string | undefined };
+/** Where a queued task stands: its place in line (1 is next) and the sentence the page shows. */
+export type TaskViewQueue = { place: number; words?: string | undefined };
+
+/**
+ * What a "needs you" item on Home carries beside the task's own row: WHY it needs this reader (one fixed sentence) and the main move. `actionId` is set only when the move is low risk and this reader may press it from Home (a low-risk plan approve
+ * or a low-risk merge): Home then sends that id through the one task action door. Otherwise `href` opens the task, where the full card or proof is. Exactly one of the two is present.
+ */
+export type TaskViewNeeds = { reason: string; actionId?: string | undefined; actionLabel?: string | undefined; href?: string | undefined };
+
+/**
+ * A plan that waits on a company admin because it is over the spending limit for one task (ADMIN_WAIT_WORDS): for the asker, a co-owner and every reader who is not an admin. `admins` are display names only, at most `ADMIN_NAMES_MAX`, and
+ * `moreAdmins` counts the rest ("and N more"); `taskLink` is the task's own page for "Copy task link"; `lastRemindedAt` is when the admins were last reminded (the action "task.remind-admins" is in the reader's offers while they may remind them).
+ */
+export type TaskAdminWait = { words: string; admins: string[]; moreAdmins?: number | undefined; adminsLine?: string | undefined; taskLink?: string | undefined; lastRemindedAt?: string | undefined };
+
+/** One override on the record, for the task page's line "Approved anyway by <name>: <reason>" / "Hold released by <name>: <reason>": what was gone past, who, when, and the redacted reason (owner decision 2026-12-11). */
+export type TaskViewOverride = { kind: "plan_check" | "login_bypass"; by: string; at: string; reason: string };
 
 export type TaskView = {
   id: string;
@@ -68,19 +97,61 @@ export type TaskView = {
   canMessage?: boolean | undefined;
   /** False while no step has started yet (a task accepted, a first step due, or waiting for a machine): the page shows "machine starting" rather than progress. Absent: this Code does not say. */
   firstStepStarted?: boolean | undefined;
+  /**
+   * The plan card (FABLE-ZERO-SETUP-AND-PLAN-UI-1210 Part 3): only while the task waits on the approval of its requirements, design or plan. What was asked, what Rovara will do, each requirement with the sentence that says how it will be proved,
+   * what changes and what stays, the risk with its reason, the cost against the limit, the time and what happens next, for this reader. Every surface draws this and keeps no plan wording of its own. Absent in every other state, so an open approval
+   * and an "Approved" badge never show together.
+   */
+  card?: PlanCardView | undefined;
+  /** Why there is no plan card while the task waits on the approval of a document: one plain sentence (the plan could not be read, or one of its lines did not fit the card). The page says it and offers the full plan, never a silent fallback. Absent when there is a card, or nothing waits. */
+  cardUnavailable?: string | undefined;
+  /** "Approved by <name>": who approved the plan, once it is approved. Absent before approval and where the record does not say who. */
+  approvedBy?: TaskViewApproval | undefined;
+  /** Who may decide the gate the task waits on, as one sentence naming roles ("Dana (who asked), a project maintainer or a company admin"). Present while a decision is open. */
+  deciders?: string | undefined;
+  /** The place in line while the task is queued; absent otherwise. A queued task counts under Queued, never Running. */
+  queue?: TaskViewQueue | undefined;
+  /** True while the task is Working but no step has started yet ("Starting"): it counts under Running, and the page says it is starting. Absent: not starting, or this Code does not say. */
+  starting?: boolean | undefined;
+  /** What the merge asks of this reader before it goes: the inputs (a tick for requirements that couldn't be checked, a reason for a failed one) and the counts they answer. Present only while Merge is the move. */
+  mergeApproval?: TaskViewMergeApproval | undefined;
+  /** Why this task needs this reader and the main move, for Home's "needs you" list. Present only on the full view, only while the status is Needs you. */
+  needs?: TaskViewNeeds | undefined;
+  /** Only while a plan waits at the admin-only spending rule and this reader is not an admin: who the admins are, the task's link and when they were last reminded. Absent in every other state. */
+  adminWait?: TaskAdminWait | undefined;
+  /** The overrides on this task (a plan approved past its blocking problems, a login-bypass hold released), oldest first, each with who, when and the redacted reason. Absent when none. Served to the same readers as the rest of the view. */
+  overrides?: TaskViewOverride[] | undefined;
 };
+
+/** The merge inputs of a task now: the same list the action door and Slack offer (`mergeProofInputsOf`), with the counts they answer. */
+export type TaskViewMergeApproval = { couldNotCheck: number; failed: number; fields: PlanCardApprovalField[]; /** "Ask Rovara to fix" is offered beside Merge while a requirement failed. */ askToFix?: TaskViewAction | undefined };
 
 const usd = z.number().finite().nonnegative();
 const PullRequestSchema: z.ZodType<TaskViewPullRequest, unknown> = z.looseObject({
   repo: z.string().min(1).max(256), url: z.string().max(2048), number: z.number().int().positive(), state: z.enum(TASK_PR_STATES), checks: z.enum(TASK_PR_CHECKS).catch("none"),
 });
-const CostSchema: z.ZodType<TaskViewCost, unknown> = z.looseObject({ spentUsd: usd, limitUsd: usd, estimate: maybe(z.looseObject({ lowUsd: usd, highUsd: usd })) });
+const CostSchema: z.ZodType<TaskViewCost, unknown> = z.looseObject({
+  spentUsd: usd, limitUsd: usd, estimate: maybe(z.looseObject({ lowUsd: usd, highUsd: usd })),
+  bySource: listOf(z.looseObject({ source: shortText(64), usd }), 12),
+});
+const ApprovalSchema: z.ZodType<TaskViewApproval, unknown> = z.looseObject({ by: PersonRefSchema, at: maybe(z.string().max(64)) });
+const QueueSchema: z.ZodType<TaskViewQueue, unknown> = z.looseObject({ place: z.number().int().positive(), words: maybe(shortText(300)) });
+export const TaskViewNeedsSchema: z.ZodType<TaskViewNeeds, unknown> = z.looseObject({ reason: shortText(200), actionId: maybe(TaskViewActionIdSchema), actionLabel: maybe(shortText(60)), href: maybe(z.string().max(2048)) });
+const MergeApprovalSchema: z.ZodType<TaskViewMergeApproval, unknown> = z.looseObject({
+  couldNotCheck: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), fields: listOf(PlanCardApprovalFieldSchema, 5), askToFix: maybe(TaskViewActionSchema),
+});
 
 /**
  * The tolerant reader of a task view. Required and validated: the id, version, project, source, the request, title, stage, the status word, headline, whose move and the time.
  * Everything else (the action, the stop, the wait, cost, pull requests, secondary actions) is left out or dropped item by item when malformed; a proof that does not read is
  * `EMPTY_PROOF` (nothing proven, never a false "proven").
  */
+export const TaskAdminWaitSchema: z.ZodType<TaskAdminWait, unknown> = z.looseObject({
+  words: shortText(200), admins: listOf(shortText(80), 5), moreAdmins: maybe(z.number().int().min(0).max(100_000)), adminsLine: maybe(shortText(300)), taskLink: maybe(z.string().max(2048)), lastRemindedAt: maybe(z.string().min(1).max(64)),
+});
+
+const OverrideSchema: z.ZodType<TaskViewOverride, unknown> = z.looseObject({ kind: z.enum(["plan_check", "login_bypass"]), by: shortText(80), at: z.string().min(1).max(64), reason: shortText(600) });
+
 export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   id: z.string().min(1).max(256),
   version: z.number().int().nonnegative(),
@@ -104,6 +175,16 @@ export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   updatedAt: z.string().min(1).max(64),
   canMessage: maybe(z.boolean()),
   firstStepStarted: maybe(z.boolean()),
+  card: maybe(PlanCardViewSchema),
+  cardUnavailable: maybe(shortText(300)),
+  approvedBy: maybe(ApprovalSchema),
+  deciders: maybe(shortText(300)),
+  queue: maybe(QueueSchema),
+  starting: maybe(z.boolean()),
+  mergeApproval: maybe(MergeApprovalSchema),
+  needs: maybe(TaskViewNeedsSchema),
+  adminWait: maybe(TaskAdminWaitSchema),
+  overrides: maybe(listOf(OverrideSchema, 20)),
 });
 
 /** Reads a task view; `undefined` when its required core does not read. */

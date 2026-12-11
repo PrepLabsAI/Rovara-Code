@@ -35,7 +35,6 @@ export const E2EFeatureVerifierRecordSchema = z.object({
 });
 export type E2EFeatureVerifierRecord = z.infer<typeof E2EFeatureVerifierRecordSchema>;
 export const E2EFeatureVerifierCatalogRecordSchema = z.union([E2EFeatureVerifierRecordSchema, E2ERegisteredRuntimeSchema]);
-export type E2EFeatureVerifierCatalogRecord = E2EFeatureVerifierRecord | E2ERegisteredRuntime;
 
 export function e2eFeatureVerifierKey(runtimeCatalogId: string, profileId: string): { pk: string; sk: string } {
   return { pk: `E2E_FEATURE_VERIFIER#${runtimeCatalogId}`, sk: `PROFILE#${profileId}` };

@@ -2,11 +2,13 @@ import { readingMembership } from "../core/membership-read.js";
 import { rememberUnlessFailed } from "../core/request-memo.js";
 import { hostedAutofixDayBudgetHasRoom } from "../core-host/autofix-day-budget.js";
 import type { E2ESourceSnapshot } from "@agentx/contracts";
+import { withRequestMemo } from "./request-read-memo-client.js";
 import { hostedAuthorityStore } from "./core-e2e-authority-store.js";
 import { wireHostedApplicationE2E } from "./core-application-e2e.js";
 import { composeHostedPrFeedbackRoutes } from "../core-host/pr-feedback-routes.js";
 import { createStoreProjectSource } from "../core/task-flow/project-source.js";
-import { agentModelName, errorBody, developerTaskPolicy, mutationCheckOf, type ModelIdentifier } from "@agentx/contracts";
+import { planDeciderOf } from "../core/task-flow/plan-decider.js";
+import { OrgIdSchema, agentModelName, errorBody, developerTaskPolicy, mutationCheckOf, type ModelIdentifier } from "@agentx/contracts";
 import { prepareCoreShare } from "./core-task-sharing.js";
 import { runPriceReader } from "../core-host/run-price-http.js";
 import { withFeedbackMergeReads } from "../core/pr-feedback/service.js";
@@ -126,7 +128,7 @@ import { recordChatThread } from "../core-host/chat-thread-record.js";
 import { taskActionChatOf } from "../core-host/task-action-routes.js";
 import { webAppOriginOf } from "./slack-company-wiring.js";
 import { taskMovedOn } from "../core/channel/thread-notices.js";
-import { hostedChannelView, hostedQueueNotice, hostedSeenNotice, hostedThreadHandler, hostedThreadNotification, hostedWorkflowThreadRefresh } from "../core-host/thread-notification.js";
+import { hostedChannelView, hostedSeenNotice, hostedThreadDocuments, hostedThreadHandler, hostedThreadNotification } from "../core-host/thread-notification.js";
 import { addChatThreadInput } from "../core-host/chat-thread-input.js";
 import { addChatDirectMessage } from "../core-host/chat-direct-message.js";
 import { readSetupBrokenNotice } from "../core/setup-agent/repair-view.js";
@@ -137,6 +139,8 @@ import { upkeepCapReaderFromEnvironment } from "../core-host/upkeep-cap-http.js"
 import { CompanySignInStore } from "../developer/company-membership.js";
 import { listProjectMembers } from "./admin-actions.js";
 import { hostedMergeApprovers } from "./hosted-merge-approvers.js";
+import { hostedAdminReader, type AdminReaderSources } from "./hosted-admin-reader.js";
+import type { CompanyAdmin } from "../core/task-actions/types.js";
 import { type KnowledgeApi } from "../core-host/knowledge-api.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import { createCoreLessons, readCoreLessonsSwitch, setCoreLessonsGate, type CoreLessons, type CoreLessonsOptions } from "../core-host/lessons.js";
@@ -218,7 +222,7 @@ import { createTaskLogHooks } from "../core/task-log/hooks.js";
 import { hostedPlanSummaryOf } from "../core-host/plan-summary.js";
 import { companyMilestones } from "./milestone-home.js";
 import type { DocumentMilestones } from "../core/milestones/milestones.js";
-import { hostedTicketUpdates, hostedTrackerFor, ticketSessionStartExtras, type HostedIntake } from "./hosted-intake.js"; import { noteTicketQueueEnded } from "../core/ticket-updates/moments.js";
+import { hostedTaskLog, hostedTaskShared, hostedTrackerFor, ticketSessionStartExtras, type HostedIntake } from "./hosted-intake.js";
 import { AGENT_SEEN, agentActivityIdOf, linearCompanyApiAccess } from "./linear-app-intake.js";
 import { linearCommentAuthorResolver } from "./linear-account-links.js";
 import type { LinearConnections } from "./linear-connections.js";
@@ -239,6 +243,9 @@ import { githubReviewRequestWiring } from "./github-review-request-wiring.js";
 import type { ReviewCommentEvent, ReviewRequestResult } from "../core/sources/github-review-request.js";
 import { readWikiTaskUse } from "../core/wiki/agent-context.js";
 import { creatorMayUseProject } from "../developer/role-may.js";
+import { sendChatEvent, sendLinearActivity } from "../core/notifier/sender.js";
+import { hostedNotifier } from "./hosted-notifier.js";
+import type { TaskStanding } from "../core/task-view/index.js";
 
 type DynamoSender = { send(command: unknown): Promise<unknown> };
 
@@ -366,6 +373,8 @@ export interface BrokerCoreRoot {
    * `coreTasks` (company and role from membership). Undefined only where the install has no core wired: the developer API then answers every /v1/app/* path "route not found" and reads nothing.
    */
   readonly coreApp: CoreAppEntry | undefined;
+  /** Who may decide a core task's document, as the approvers point asks it (`hostedPlanDecider`, the ONE plan rule over this root's own access). The journey harness hands it to its approvers point, so the production wiring is what is tested. */
+  readonly planDecider: ReturnType<typeof hostedPlanDecider>;
   /**
    * Lane LM8: the Code lessons API for the developer routes (`deps.lessons`). Undefined where no core is wired, while ROVARA_CORE_LESSONS is off, or without the deployment's
    * people port: every lessons route then answers "Lessons are off." and reads nothing.
@@ -376,7 +385,7 @@ export interface BrokerCoreRoot {
    * given the fixed "off" answer, a script token is refused, and nothing is read.
    */
   readonly knowledge: KnowledgeApi | undefined;
-  /** L4-AK1H: whether a person may be told an admin notice now (they are one of the company's admins, read live). Handed to the notice delivery (`notification.adminNotice`). Undefined with `knowledge`. */
+  /** L4-AK1H: whether a person may be told an admin notice now (they are one of the company's owners or admins, read live). Handed to the notice delivery (`notification.adminNotice`). Without the lessons it is read from the sign-in table; undefined only where that is not configured either (a queued admin notice is then dropped). */
   readonly adminNotice: ((orgId: string, developerId: string) => Promise<boolean>) | undefined;
   /** The company's owners and admins now (the people an admin notice is told to, such as a model's retirement). Undefined with `adminNotice`. */
   readonly adminsOf?: ((companyId: OrgId) => Promise<string[]>) | undefined;
@@ -456,7 +465,9 @@ export function membershipWithRoleFromDynamo(client: DynamoSender, tableName: st
  * LIVE membership, or the runtime's company): `ORG#<company>#MEMBER#<person>` / `PROJECT#<name>` only (company-layout.ts), and a row there that names another company is none.
  * #1650: no company (or the built-in one) has no grant: nothing is read, so the caller refuses.
  */
-export function projectGrantRoleFromDynamo(client: DynamoSender, tableName: string): (personId: string, project: string, companyId?: string) => Promise<"developer" | "administrator" | undefined> {
+export function projectGrantRoleFromDynamo(table: DynamoSender, tableName: string): (personId: string, project: string, companyId?: string) => Promise<"developer" | "administrator" | undefined> {
+  // LIST-SPEED 1211: inside one request's read memo (a list, a task read) a person's grant on a project is read from the table once; the check still runs for every row, and a write empties the memo.
+  const client = withRequestMemo(table);
   return async (personId, project, companyId) => {
     if (typeof personId !== "string" || personId === "" || /[#\s]/u.test(personId) || typeof project !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u.test(project)) return undefined;
     const company = namedCompany(companyId);
@@ -704,6 +715,19 @@ export function hostedTaskOwner(inputs: { membershipOf: Parameters<typeof hosted
   return ({ companyId, store, principal, task }) => hostedTaskAccess({ membershipOf: inputs.membershipOf, projectGrant: inputs.projectGrant, companyId, storage: async () => store, people: inputs.people }).canAct(principal, task);
 }
 
+/**
+ * Who may decide a core task's document, for the approvers point's own re-check (owner decision 2026-12-11): the ONE plan rule (`planDeciderOf`: the asker or a People co-owner, a maintainer of the project, or a company owner or admin), over the
+ * company's own store. The company role is the person's LIVE membership of this company (a removed member has none), the maintainer read is the live project grant, and the owner is the same live rule as `hostedTaskOwner`. A read that fails throws (the point refuses).
+ */
+export function hostedPlanDecider(inputs: { membershipOf: Parameters<typeof hostedTaskAccess>[0]["membershipOf"]; projectGrant: Parameters<typeof hostedTaskAccess>[0]["projectGrant"]; projectAdmin: NonNullable<Parameters<typeof hostedTaskAccess>[0]["projectAdmin"]>; people: TaskPeopleDependencies }): NonNullable<Parameters<typeof hostedSecurityModules>[0]["planDecider"]> {
+  return async ({ companyId, store, principal, task }) => {
+    const membership = await inputs.membershipOf(principal.personId);
+    const companyRole = membership !== undefined && membership.companyId === companyId ? membership.role : undefined;
+    const access = hostedTaskAccess({ membershipOf: inputs.membershipOf, projectGrant: inputs.projectGrant, projectAdmin: inputs.projectAdmin, companyId, storage: async () => store, people: inputs.people });
+    return await planDeciderOf({ access, companyId }, { principal, companyRole }, task) !== undefined;
+  };
+}
+
 /** #1612: a caller with no membership row at all is told they are in no company (core-app-routes.ts), not to sign in again. No sign-in table: no check (the sign-in refusal). */
 function notInACompanyCheck(documentClient: DynamoSender, signInTableName: string | undefined): { notInACompany?: (caller: CoreEntryCaller) => Promise<boolean> } {
   if (signInTableName === undefined || signInTableName === "") return {};
@@ -797,6 +821,26 @@ export async function adminNoticeIdsOf(
     if (principal !== undefined) ids.push(developerIdOf(principal));
   }
   return ids;
+}
+
+/** The company's live owners and admins for one company, read through its sign-in table (`hostedAdminReader`). Undefined where there is no sign-in table: nobody can be named, and no reminder is offered or sent. */
+export function hostedCompanyAdminsOf(input: { documentClient: DynamoSender; signInTableName: string | undefined; displayNameOf: (personId: string) => Promise<string | undefined>; now: () => number }): ((company: OrgId, identity: AdminReaderSources["identity"]) => () => Promise<CompanyAdmin[]>) | undefined {
+  const tableName = input.signInTableName;
+  if (tableName === undefined || tableName === "") return undefined;
+  return (company, identity) => hostedAdminReader({ company, store: new CompanySignInStore({ documentClient: input.documentClient, tableName, now: input.now }), identity, displayNameOf: input.displayNameOf });
+}
+
+/**
+ * Whether a person may be told an admin notice now, from the sign-in table alone (the company's live owners and admins, `hostedAdminReader`: a person with no name or no identity is not one). Undefined where there is no sign-in table:
+ * a queued admin notice is then dropped (fail closed). Any fault in the read is no admin.
+ */
+export function hostedAdminNotice(input: { documentClient: DynamoSender; signInTableName: string | undefined; registry: () => Promise<{ require: (point: "identity") => AdminReaderSources["identity"] }>; displayNameOf: (personId: string) => Promise<string | undefined>; now: () => number }): ((orgId: string, developerId: string) => Promise<boolean>) | undefined {
+  const adminsOf = hostedCompanyAdminsOf(input);
+  if (adminsOf === undefined) return undefined;
+  return async (orgId, developerId) => {
+    const admins = await adminsOf(OrgIdSchema.parse(orgId), (await input.registry()).require("identity"))();
+    return admins.some((admin) => admin.noticeId === developerId);
+  };
 }
 
 /**
@@ -910,8 +954,10 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const displayNameOf = hostedDisplayNameOf(inputs.documentClient, inputs.signInTableName);
   const identity: HostedIdentityOptions = { membershipOf, displayNameOf };
   // HW5b: where the deployment serves ONE chat that can name a person (`ChatThreads.personOf`), a press in it may approve a low or medium risk plan (`hosted-approvers.ts` `chat`).
-  /** S1: what this install can serve of the task action registry on a thread card: the plan decision (the approval gate), the merge (always wired) and the People moves (where the task rules are). */
-  const taskActionCapabilities = { plan: true, merge: true, people: inputs.taskRules !== undefined } as const;
+  // Owner decision 2026-12-11: the company's live owners and admins (names and notice ids, read now) for a plan that waits on one; absent with no sign-in table (the words then name nobody and the reminder is not offered).
+  const companyAdminsOf = hostedCompanyAdminsOf({ documentClient: inputs.documentClient, signInTableName: inputs.signInTableName, displayNameOf, now: () => now().getTime() });
+  // ONE-PLAN 1210: the owner's reader of a task (the core's own `taskStanding`, asked as the task's owner), filled once the dev routes exist; every company's one notifier asks it at notice time, never before.
+  const ownerStanding: { read?: (caller: { developerId: string; name: string }, taskId: string) => Promise<TaskStanding | undefined> } = {};
   const resolveApprovalProofKey = () => (inputs.callbackSigningKey === undefined ? undefined : approvalProofKeyOf(inputs.callbackSigningKey));
   const chatApproval = hostedChatApproval(inputs.chatThreads, { membershipOf, projectGrantRole }, resolveApprovalProofKey());
   // Web task channel C8 (option b): the attention email, OFF unless ROVARA_ATTENTION_EMAIL is `on` (attention-email.ts). One attempt per invoke: a send whose answer was lost is never sent again.
@@ -1041,6 +1087,9 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const lessonsByCompany = new Map<string, CoreLessons>();
   // R1 + L1 6.2: each company's milestones host, built outside lessons (`aws/milestone-home.ts`).
   const milestonesByCompany = new Map<string, DocumentMilestones>();
+  // ONE-PLAN 1211: each company's one notifier, made with the company's services; a hook that fires before it exists says nothing (the notifier reads the task when it is told).
+  const notifiersByCompany = new Map<string, { notify(taskId: string): Promise<unknown> }>();
+  const notifyOf = (companyId: string) => async (taskId: string): Promise<void> => { await notifiersByCompany.get(companyId)?.notify(taskId); };
   // L4-HW2: the company's learning port, asked for only where the lessons switch names the company (nothing is made, no token minted, for any other), and never allowed to break the runtime: a throw is "no port".
   // DEC 254zzz63: the port reads the company's own learning model from the company's own core store (its settings row), per call.
   const learningOf = (companyId: OrgId, settings: NonNullable<HostedLearningContext["settings"]>): CoreLessonsOptions["learning"] => {
@@ -1057,17 +1106,18 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
 
   // One People rule for every core act on a task: the owner moves, the reads and the decision cards (the approvers point's own re-check uses it too, through `taskOwner`).
   const taskPeople: TaskPeopleDependencies = {
-    documentClient: inputs.documentClient, tableName: inputs.stateTableName, now: () => now().getTime(),
+    documentClient: withRequestMemo(inputs.documentClient), tableName: inputs.stateTableName, now: () => now().getTime(),
     ...(inputs.checkTaskPerson === undefined ? {} : { checkTaskPerson: inputs.checkTaskPerson }),
   };
   const taskOwner = hostedTaskOwner({ membershipOf, projectGrant, people: taskPeople });
+  const planDecider = hostedPlanDecider({ membershipOf, projectGrant, projectAdmin: async (personId, project, company) => (await projectGrantRole(personId, project, company)) === "administrator", people: taskPeople });
 
   // The read the start box and the plan's estimate both take (PRICING PR 10): what each stage of this company's install runs on right now, with its rates.
   const previewContextFor = (registry: Pick<AdapterRegistry, "require">, companyId: OrgId) => (project: string) => hostedPreviewContext({ store: registry.require("storage"), companyId, project, now, rateQuote: previewRates, ...(inputs.codeSettings === undefined ? {} : { mutationCheck: async (name: string) => mutationCheckOf(await inputs.codeSettings!.read(companyId, name)) }), workflowVersion: inputs.understandFirst === false ? "1.0.0" : "1.1.0", settings: admissionSettings, projectTaskCap, defaultRoute: async () => { const gateway = modelGateway(); return gateway === undefined ? undefined : companyEngineModelRoute({ store: registry.require("storage"), companyId, offered: engineOffered, install: gateway.flowOptions.modelAccess }).route(); } });
   const app = createCoreHostApp({
     // B5: a company the lessons switch or the system-runs flag names has its scheduled jobs before its first core task writes an in-use mark.
     alsoNamedBy: [lessonsSwitch.value, systemRunsFlag.value],
-    modules: () => [...codeAdapterModules(inputs.codeModules({ storage: async () => (await app.registry()).require("storage") })), ...hostedSecurityModules({ env, identity, log, callbackSigningKey: inputs.callbackSigningKey, runStopWired: runStopWiredFrom(env), projectTaskCap, nextCall: (store) => nextCallReaderFromEnvironment(env, taskTokens, store, now, engineOffered, noSigner), taskOwner, ...(quoteReader === undefined ? {} : { rateQuote: quoteReader }), ...(chatApproval === undefined ? {} : { chat: chatApproval }) }), ...gatewayModelKeysModules(env), ...(attention === undefined ? [] : [attentionEmailModule(attention.sender)]), ...evalReservationModules(env, taskTokens), ...companyInstructionsModules(env, taskTokens), ...savedEnvImageModules(env, inputs.savedEnvSessions ?? savedEnvRoleSessionsFromEnvironment(env)), ...(inputs.extraModules?.() ?? [])],
+    modules: () => [...codeAdapterModules(inputs.codeModules({ storage: async () => (await app.registry()).require("storage") })), ...hostedSecurityModules({ env, identity, log, callbackSigningKey: inputs.callbackSigningKey, runStopWired: runStopWiredFrom(env), projectTaskCap, nextCall: (store) => nextCallReaderFromEnvironment(env, taskTokens, store, now, engineOffered, noSigner), taskOwner, planDecider, ...(quoteReader === undefined ? {} : { rateQuote: quoteReader }), ...(chatApproval === undefined ? {} : { chat: chatApproval }) }), ...gatewayModelKeysModules(env), ...(attention === undefined ? [] : [attentionEmailModule(attention.sender)]), ...evalReservationModules(env, taskTokens), ...companyInstructionsModules(env, taskTokens), ...savedEnvImageModules(env, inputs.savedEnvSessions ?? savedEnvRoleSessionsFromEnvironment(env)), ...(inputs.extraModules?.() ?? [])],
     context: () => ({ now, env, clients: {}, log }),
     wrapStorage: (store) => hostedAuthorityStore(inputs.wrapStorage?.(store) ?? store, inputs),
     beforeSeal: (registry) => {
@@ -1151,6 +1201,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       // L4-HW4 (the laptop's `evidence.keepAfterChecks`): when a run's checks are recorded for a candidate, the evidence of that run (per-check output, the failing tests with the change that most likely broke each, the baseline words) is
       // kept for the Proof route, in the company-bound object store (only this company's own workspaces; the same data guard and caps as the laptop). A rerun of the checks also asks the worker to save the raw parts (`evidenceCapture`).
       keepEvidence: hostedKeepEvidence({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
+      // Rung 3: the EC2 delivery takes the signed-in checks guidance out of a planning prompt for a worker that does not list `task.signedInRunner.v1`, so the planner may be asked.
+      signedInChecksPerWorker: true,
       // TE-H1 browser evidence (DEC 241): a project's saved recipe is the switch (none saved: nothing is asked and nothing changes); its pictures ride the pack kept above, and the pull request description gets text lines about them.
       browserEvidence: hostedBrowserEvidence({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, env, now: () => now().getTime(), log, webAppOrigin: originOf, refused: (reason) => log({ event: "core_engine.evidence_refused", companyId, reason }) }),
       // The reviewers' summary of what the checks showed reads the same pack back (read only).
@@ -1220,34 +1272,26 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           if (inputs.linearIntake !== undefined) {
             const taskLog = createTaskLogHooks((event, fields) => { log({ component: "task_log", companyId, event, ...fields }); });
             flow.deps.taskLog = taskLog;
-            for (const handler of hostedTicketUpdates({
-              companyId, store: registry.require("storage"), connections: inputs.linearIntake.connections, fetch: inputs.linearIntake.fetch, now: () => now().getTime(), log,
-              planSummaryOf: hostedPlanSummaryOf({ flow: flow.deps, registry, companyId, now }), taskLog,
-              members: deployedSessionMembers(companyId, { membershipOf, projectGrantRole }),
+            for (const handler of hostedTaskLog({
+              companyId, store: registry.require("storage"), now: () => now().getTime(), log, planSummaryOf: hostedPlanSummaryOf({ flow: flow.deps, registry, companyId, now }), taskLog, notify: notifyOf(companyId),
             })) milestones.register(handler);
           }
           // L4-U5b: the chat thread a task was started from is told its milestones, through this company's own chat adapter only. The person who started the task must still be this company's member.
           if (inputs.chatThreads !== undefined) {
             const threads = inputs.chatThreads;
             milestones.register(hostedThreadHandler({
-              threads, registry, companyId, deps: flow.deps, now: () => now().getTime(), clock: now, origin: originOf,
+              threads, registry, companyId, deps: flow.deps, now: () => now().getTime(), origin: originOf,
               isMember: async (orgId, personId) => (await membershipOf(personId))?.companyId === orgId,
-              taskActions: taskActionCapabilities,
               log: (event, fields) => log({ component: "channel_thread", event, companyId, ...fields }),
             }));
           }
-          // A task that waited in its person's queue and then started, or was stopped at the re-check instead, tells where it came from: the Slack thread (its own company's adapter) and the Linear ticket. Each is best effort.
+          // A task that waited in its person's queue and then started, or was stopped at the re-check instead (a change the workflow's revision does not carry), is told to the one notifier, which tells the thread, the session and the
+          // ticket it came from. Best effort: the flow swallows a failure, and the notifier never throws.
           const queueNotices: Array<NonNullable<typeof flow.deps.queueNotice>> = [];
-          if (inputs.chatThreads !== undefined) {
-            queueNotices.push(hostedQueueNotice({ threads: inputs.chatThreads, registry, companyId, now: () => now().getTime(), origin: originOf, isMember: async (orgId, personId) => (await membershipOf(personId))?.companyId === orgId, log: (event, fields) => log({ component: "channel_thread", event, companyId, ...fields }) }));
-          }
-          if (inputs.linearIntake !== undefined) {
-            queueNotices.push(async (event) => {
-              if (event.kind === "queued") return;
-              await noteTicketQueueEnded({ store: registry.require("storage"), milestones, now: () => now().getTime(), companyId, log: (name, fields) => { log({ component: "ticket_update", event: name, companyId, ...fields }); } },
-                { orgId: companyId, taskId: event.task.taskId, sessionId: event.task.sessionId, kind: event.kind, ...(event.reason === undefined ? {} : { reason: event.reason }) });
-            });
-          }
+          queueNotices.push(async (event) => {
+            if (event.kind === "queued") return;
+            await notifyOf(companyId)(event.task.taskId);
+          });
           if (queueNotices.length > 0) {
             flow.deps.queueNotice = async (event) => {
               const told = await Promise.allSettled(queueNotices.map(async (notice) => notice(event)));
@@ -1267,7 +1311,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             seenIn.push(async (_taskId, notes) => {
               for (const note of notes) {
                 if (note.channel !== "linear" || note.replyRef === undefined) continue;
-                await linearCompanyApiAccess(connections, companyId, linearFetch).agentActivity({ sessionId: note.replyRef, activityId: agentActivityIdOf(note.replyRef, "seen", note.messageId), type: "thought", body: AGENT_SEEN, signal: AbortSignal.timeout(5_000) });
+                await sendLinearActivity(linearCompanyApiAccess(connections, companyId, linearFetch).agentActivity, { sessionId: note.replyRef, activityId: agentActivityIdOf(note.replyRef, "seen", note.messageId), type: "thought", body: AGENT_SEEN, signal: AbortSignal.timeout(5_000) });
               }
             });
           }
@@ -1282,19 +1326,36 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           flow.deps.milestones = milestones;
           milestonesByCompany.set(companyId, milestones);
         };
+        const remember = <Notifier extends { notify(taskId: string): Promise<unknown> }>(company: string, made: Notifier): Notifier => { notifiersByCompany.set(company, made); return made; };
         const buildProvidedServiceWiring = (milestones: DocumentMilestones | undefined, lessons: CoreLessons | undefined, upkeep: ReturnType<typeof upkeepPartsFor>): Parameters<NonNullable<BrokerCoreRootInputs["services"]>>[3] => ({
           ...wiring,
           ...(attention === undefined && inputs.chatThreads === undefined ? {} : { notification: {
             // HW5: the chat thread's notices (the company's chats, the thread, the task link, the already-told reads), and the attention email's seams beside them.
-            ...(inputs.chatThreads === undefined ? {} : hostedThreadNotification({ threads: inputs.chatThreads, registry, companyId, store: registry.require("storage"), now: () => now().getTime(), origin: originOf, threadsTold: milestones !== undefined })),
+            ...(inputs.chatThreads === undefined ? {} : hostedThreadNotification({ threads: inputs.chatThreads, registry, companyId, origin: originOf })),
             ...(attention === undefined ? {} : { address: attention.addressFor(flow.deps.store), emailLinks: attention.links, remember: attention.rememberFor(flow.deps.store) }),
             // Every way a nudge is told (the chat thread, the email) reads the task itself right before it is sent, so a "needs you" for a plan already approved is dropped.
             taskMoved: taskMovedOn({ store: registry.require("storage") }),
           } }),
-          ...(inputs.chatThreads === undefined ? {} : { threadMoments: milestones !== undefined, threadRefresh: hostedWorkflowThreadRefresh({ threads: inputs.chatThreads, registry, companyId, deps: flow.deps, now: () => now().getTime(), clock: now, origin: originOf,
-            isMember: async (orgId, personId) => (await membershipOf(personId))?.companyId === orgId, taskActions: taskActionCapabilities, log: (event, fields) => log({ component: "channel_thread", event, companyId, ...fields }) }) }),
+          ...(inputs.chatThreads === undefined ? {} : { threadMoments: milestones !== undefined }),
           // R1 + L1 6.2: a ticket's own plan-ready and closed moments are written only where the ticket write-back is wired (the company has the Linear connection).
           ticketMoments: inputs.linearIntake !== undefined && milestones !== undefined,
+          // ONE-PLAN 1210 (PLAN.md 5.6): the ONE notifier, on for every company (no switch): the chat thread and the Linear agent session a task was started from are told by it, from the task's view, once.
+          notifier: remember(companyId, hostedNotifier({
+            companyId, store: registry.require("storage"), flow: flow.deps, ...(inputs.chatThreads === undefined ? {} : { threads: inputs.chatThreads, documents: hostedThreadDocuments({ threads: inputs.chatThreads, registry, companyId, deps: flow.deps, now: () => now().getTime() }) }),
+            isMember: async (orgId, personId) => (await membershipOf(personId))?.companyId === orgId, origin: originOf,
+            ...(inputs.linearIntake === undefined ? {} : {
+              linearActivity: linearCompanyApiAccess(inputs.linearIntake.connections, companyId, inputs.linearIntake.fetch).agentActivity,
+              // The Linear sink's comment mode: the ticket a task started from, written with the company's own Linear connection only.
+              tickets: {
+                trackerFor: hostedTrackerFor(companyId, inputs.linearIntake.connections, inputs.linearIntake.fetch),
+                taskShared: hostedTaskShared({ store: registry.require("storage"), now: () => now().getTime(), companyId, members: deployedSessionMembers(companyId, { membershipOf, projectGrantRole }) }),
+                planSummaryOf: hostedPlanSummaryOf({ flow: flow.deps, registry, companyId, now }),
+                setupUrl: (project: string) => projectPageUrl(originOf(), project),
+              },
+            }),
+            ownerStanding: async (caller, taskId) => ownerStanding.read?.(caller, taskId), now: () => now().getTime(),
+            log: (event, fields) => log({ component: "notifier", event, companyId, ...fields }),
+          })),
           ...(lessons === undefined ? {} : { humanEdit: lessons.host.noteHumanEdit }),
           upkeep: { administers: upkeep.administers, setupRead: (orgId, project) => (orgId === companyId ? readSetupBrokenNotice({ flow: flow.deps }, project) : Promise.resolve(undefined)), setupLink: (project) => projectPageUrl(originOf(), project) },
         });
@@ -1310,7 +1371,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             postNote: async (conversation, text, operationId) => {
               const adapter = inputs.chatThreads?.adapterFor(companyId, conversation.channel);
               if (adapter === undefined) throw new Error("thread transport unavailable");
-              await adapter.deliver({ version: 1, id: `idle-cancel-${operationId}`, channel: conversation.channel, conversation, createdAt: now().toISOString(), type: "progress", data: { text } });
+              await sendChatEvent(adapter, { version: 1, id: `idle-cancel-${operationId}`, channel: conversation.channel, conversation, createdAt: now().toISOString(), type: "progress", data: { text } });
             } });
           report.failed += idle.failed;
           return report;
@@ -1407,6 +1468,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // Cloud #188 item 3: a core task's People, readers, events and plan comments, with the old task routes' own rules.
           ...(inputs.taskRules === undefined ? {} : { taskRules: createCoreTaskRuleRoutes(inputs.taskRules, runtime.flow.deps.artifacts) }),
           canReadProject: (personId, project, companyId) => projectGrant(personId, project, companyId),
+          // Owner decision 2026-12-11: the company's live owners and admins, for the words and the "Remind the admins" move of a plan that waits on one (names and notice ids, read now; absent with no sign-in table).
+          ...(companyAdminsOf === undefined ? {} : { companyAdmins: companyAdminsOf(runtime.companyId, registry.require("identity")) }),
           // DEC 254zzz94: the Merge button, over the root's own grant reader, the project's pinned repositories on the registry's code host, and the project's merge method (Code's default: squash).
           merge: {
             projectGrantRole: (personId, project, companyId) => projectGrantRole(personId, project, companyId),
@@ -1558,6 +1621,10 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       },
     });
     const deployedCallerOf = deployedCallerFromMembership(membershipOf);
+    ownerStanding.read = async (caller, taskId) => {
+      const deployed = await deployedCallerOf({ developerId: caller.developerId, sessionId: "", name: caller.name });
+      return deployed === undefined ? undefined : routes.taskStanding?.(deployed, taskId);
+    };
     const chatThreads = inputs.chatThreads;
     const coreTasks = coreTaskEntryFrom(routes, deployedCallerOf, chatThreads === undefined ? undefined : (deployed, input) => recordChatThread({ chatThreads, runtimeFor: (companyId) => app.runtimeFor(companyId), now: () => now().getTime() }, deployed, input),
       // L4-U5d: a later message in that thread is input for the task (one line here; the rule and the routing are core-host/chat-thread-input.ts).
@@ -1643,6 +1710,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         log,
       });
     }
+    // Where the lessons are off the sign-in table still names the company's owners and admins: the reminder a plan above the spending limit sends them is checked against the SAME live list the button offered it from.
+    adminNotice ??= hostedAdminNotice({ documentClient: inputs.documentClient, signInTableName: inputs.signInTableName, registry: async () => await app.registry(), displayNameOf, now: () => now().getTime() });
     return { coreTasks, coreApp, lessons, knowledge, adminNotice, adminsOf: adminsOfPeople };
   };
   const surfaces = settingsBlocked
@@ -1658,10 +1727,10 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     companyFor: async (companyId) => {
       const runtime = await app.runtimeFor(companyId);
       const registry = await app.registry();
-      const milestones = milestonesByCompany.get(companyId);
       return {
         store: registry.require("storage"), access: runtime.flow.deps.access, flow: runtime.flow, identity: registry.require("identity"), audit: registry.require("audit-sink"), membershipOf,
-        ...(milestones === undefined ? {} : { milestones }),
+        // A task started from a ticket is told to the one notifier, which writes the ticket's first comment.
+        told: notifyOf(companyId),
       };
     },
   });
@@ -1870,6 +1939,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     app,
     coreTasks,
     coreApp,
+    planDecider,
     lessons,
     knowledge,
     adminNotice, adminsOf,

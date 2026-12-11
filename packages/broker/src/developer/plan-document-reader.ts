@@ -1,5 +1,6 @@
 // Spec 061: a workflow document read back from storage, whichever way it was stored. The readers take a read function, so they name no store (lane L10 split them out of
 // `plan-artifacts.ts`, which also holds the S3 reader, so the task flow's core can read a plan without loading an AWS SDK).
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { PlanEvidenceBundleSchema, WORKFLOW_PLAN_MAX_BYTES, planDocumentMarkdown, readCanonicalPlan, type PlanDocument, type PlanEvidenceBundle, type PlanOwnerAnswers, type WorkflowArtifact } from "@agentx/contracts";
 
@@ -14,6 +15,17 @@ export type LoadedDocument =
   | { format: "markdown"; artifact: WorkflowArtifact; markdown: string }
   | { format: "structured"; artifact: WorkflowArtifact; plan: PlanDocument; markdown: string };
 
+/** The documents one press (or one request) has loaded so far, by what names them: while it runs, the same document is read from storage, checked against its digest and parsed once, however many steps of the press ask for it. */
+const sharedLoads = new AsyncLocalStorage<Map<string, Promise<LoadedDocument | undefined>>>();
+
+/**
+ * Runs `run` with its document loads shared: inside it `loadWorkflowDocument` answers a document (the same object, the same digest, the same answers) it has already loaded from that first load, so one press of a button reads the plan once
+ * instead of once for each of its checks (the card, the risk, the decision's facts, the work breakdown). Scoped to the call: nothing is kept after it, so a later request reads the store again. A load that failed is not kept.
+ */
+export function withSharedDocumentLoads<T>(run: () => Promise<T>): Promise<T> {
+  return sharedLoads.getStore() === undefined ? sharedLoads.run(new Map(), run) : run();
+}
+
 /**
  * The document an artifact record points at, with the bytes checked against the recorded digest. A structured document
  * is read back as a plan (its `markdown` is derived from it, never stored); a legacy artifact is Markdown, as it always
@@ -23,6 +35,22 @@ export async function loadWorkflowDocument(
   read: (objectKey: string, maxBytes: number) => Promise<string | undefined>,
   artifact: WorkflowArtifact,
   /** The owner's answers for the Markdown copy: "recommended" (AgentX's), or the answers and comments a decision recorded. */
+  input: { answers?: "recommended" | PlanOwnerAnswers },
+): Promise<LoadedDocument | undefined> {
+  const shared = sharedLoads.getStore();
+  if (shared === undefined) return await loadDocument(read, artifact, input);
+  const name = JSON.stringify([artifact.objectKey, artifact.sha256, artifact.format, artifact.type, artifact.version, input.answers ?? null]);
+  const kept = shared.get(name);
+  if (kept !== undefined) return await kept;
+  const loading = loadDocument(read, artifact, input);
+  shared.set(name, loading);
+  loading.catch(() => { if (shared.get(name) === loading) shared.delete(name); });
+  return await loading;
+}
+
+async function loadDocument(
+  read: (objectKey: string, maxBytes: number) => Promise<string | undefined>,
+  artifact: WorkflowArtifact,
   input: { answers?: "recommended" | PlanOwnerAnswers },
 ): Promise<LoadedDocument | undefined> {
   const structured = artifact.format === "structured";

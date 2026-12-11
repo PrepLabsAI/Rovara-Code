@@ -5,8 +5,10 @@
 // The action never dies with its decoration (P2): every text is shortened to fit, never dropped, and the buttons are built from the view's action and its secondary actions whatever else is long or missing. An action
 // the reader may not take is said in words with its reason (it is not a dead button); an action a chat cannot press (adding a secret, reconnecting GitHub) is a link to the task page, and with no page address the words say
 // where to go. Every shortening of a text is counted in `shortened`, so a surface can report a drop (it does not hide one).
-import { TASK_ACTION_IDS, taskActionButtonId, type MessageAction, type MessagePart, type TaskActionId, type TaskView, type TaskViewAction } from "@agentx/contracts";
-import { STAGE_ACTION_LABEL, STAGE_LABEL, STAGE_ORDER, statusWordOf } from "./words.js";
+import { proofLineForChannels as proofWordsOf, TASK_ACTION_IDS, taskActionButtonId, type MessageAction, type MessagePart, type TaskActionId, type TaskView, type TaskViewAction } from "@agentx/contracts";
+import { approveOnPageWords } from "./plan-note-words.js";
+import type { TicketFacts } from "./ticket-facts.js";
+import { STAGE_ACTION_LABEL, STAGE_LABEL, STAGE_ORDER, actionWords, statusWordOf, stopRefWords } from "./words.js";
 
 const TEXT_MAX = 1_500;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -19,6 +21,17 @@ export interface RenderContext {
   pageLinkFor?: ((action: TaskViewAction) => string | undefined) | undefined;
   /** A chat mention of the person the gate belongs to (Slack: `<@U123>`), put in front of a Needs you message so the thread notifies them. */
   mention?: string | undefined;
+  /**
+   * One sentence for a move a chat cannot take because it needs a reason typed on the page ("Approve anyway" past the plan check, "Release the hold" on a login-bypass hold): the notifier fills it where the task is in one of those
+   * states (`NotifierPorts.pageWords`), and the message adds it with the task's link. Absent: nothing to add.
+   */
+  pageWords?: string | undefined;
+  /** Where the plan (or the requirements, or the design) the task waits on can be read: the Slack Canvas made for it, or its page. Said only while the view carries the plan card. */
+  documentUrl?: string | undefined;
+  /** The overrides told in this task (a plan approved anyway, a hold released): one line each, said once to the chat. */
+  overrides?: Array<{ id: string; line: string }> | undefined;
+  /** A ticket's own facts (the Linear sink's comment mode): the level, the task log, the stop the workflow is blocked on. */
+  ticket?: TicketFacts | undefined;
 }
 
 export interface RenderedMessage {
@@ -49,18 +62,19 @@ export function stageLine(view: Pick<TaskView, "stage" | "status">): string {
   return STAGE_ORDER.map((stage, index) => `${index < at ? "✓" : index === at ? (view.status === "stopped" ? "✕" : "●") : "○"} ${STAGE_LABEL[stage]}`).join("   ");
 }
 
-/** "Proven 3 of 3 · 2 not checked": the honest line (P5). Said only once the task is at or past Proof. */
+/**
+ * The proof, from the task's proof record in the ONE set of words (contracts `proofLineForChannels`): the level (Proven, Partly proven, Not proven, Couldn't check) and how it was proven ("Proven: test"). Said only once the task is at or
+ * past Proof. The same level words the task page and the pull request say (but never a check or file name: a channel is read by everyone), so "checks passed" can never stand beside "Not proven".
+ */
 export function proofLine(view: Pick<TaskView, "proof" | "stage" | "status">): string | undefined {
   if (view.stage === "plan" || view.stage === "build") return undefined;
-  const { requirements, notChecked, level } = view.proof;
-  if (level === "could_not_run") return "Proof: could not run";
-  const proven = requirements.filter((r) => r.status === "proven").length;
-  const total = requirements.length;
-  const first = total === 0 ? "Proof: none recorded" : `Proven ${String(proven)} of ${String(total)}`;
-  return notChecked.length === 0 ? first : `${first} · ${String(notChecked.length)} not checked`;
+  return proofWordsOf(view.proof);
 }
 
-/** "$0.62 of $5". */
+/**
+ * "$0.62 of $5": the money line of a task. It is NOT drawn in a chat message or a Linear activity (UX lane I, owner 2026-12-11): a channel and a ticket are read by everyone in them, so dollar figures stay on the task page
+ * (and in the approver's own private form). Kept as the one function that words it, for the surfaces that are private to one person.
+ */
 export function costLine(view: Pick<TaskView, "cost">): string | undefined {
   return view.cost === undefined ? undefined : `${usd(view.cost.spentUsd)} of ${usd(view.cost.limitUsd)}`;
 }
@@ -74,16 +88,29 @@ const prLine = (view: Pick<TaskView, "prs">): string | undefined => {
 function stopDetail(view: TaskView): string | undefined {
   const { stop } = view;
   if (stop === undefined) return undefined;
-  const parts = [stop.cause !== view.headline ? stop.cause : undefined, stop.attempts !== undefined && stop.attempts > 1 ? `Tried ${String(stop.attempts)} times.` : undefined, stop.incidentRef === undefined ? undefined : `Reference: ${stop.incidentRef}`];
+  const parts = [stop.cause !== view.headline ? stop.cause : undefined, stop.attempts !== undefined && stop.attempts > 1 ? `Tried ${String(stop.attempts)} times.` : undefined, stopRefWords(stop)];
   const text = parts.filter((p): p is string => p !== undefined).join(" ");
   return text === "" ? undefined : text;
 }
 
-/** One chat button for an action, or undefined when it is not one a chat presses (then `linkOrWords` carries it). */
+/**
+ * Whether a plan's Approve is decided on the Rovara page rather than by a button (the old card never offered one): a high risk plan (it asks for a line on why), a plan that leaves parts of the request out (it asks for an
+ * acceptance), one that raises the run limit, or a card that could not be read. The press the button would send has none of those inputs, so the door would refuse it. The card carries the door's own list of inputs.
+ */
+const approveNeedsPage = (view: TaskView, action: TaskViewAction): boolean => {
+  if (action.id !== "plan.approve") return false;
+  const card = view.card;
+  return card === undefined || card.risk.word === "High" || (card.notInPlan?.length ?? 0) > 0 || (card.approval.fields ?? []).some((field) => field.required);
+};
+
+/**
+ * One chat button for an action, or undefined when it is not one a chat presses (then `actionPart` carries it as a link or words). The value is what the door judges the press against: the task and the offer's own binding (its revision and
+ * digest, the registry's, as the offer was shown), never the view's version: a button without the binding would be refused as stale at every press. `n` asks the surface to show the form or the confirm first.
+ */
 function pressButton(view: TaskView, action: TaskViewAction, primary: boolean): MessageAction | undefined {
-  if (!action.allowed || !isTaskActionId(action.id) || !UUID.test(view.id)) return undefined;
-  // The value names the task and the version the person was shown; Code judges the press again for whoever presses. `n` asks the surface to show the confirm first.
-  const value = JSON.stringify({ t: view.id, r: view.version, ...(action.confirm === undefined ? {} : { n: 1 }) });
+  const { binding } = action;
+  if (!action.allowed || !isTaskActionId(action.id) || !UUID.test(view.id) || binding === undefined || approveNeedsPage(view, action)) return undefined;
+  const value = JSON.stringify({ t: view.id, r: binding.revision, ...(binding.digest === undefined ? {} : { d: binding.digest }), ...(action.needsDialog === true || action.confirm !== undefined ? { n: 1 } : {}) });
   const danger = action.id === "task.close" || action.id === "task.stop";
   return { type: "button", actionId: taskActionButtonId(action.id), value, label: action.label.slice(0, 75), ...(danger ? { style: "danger" as const } : primary ? { style: "primary" as const } : {}) };
 }
@@ -91,12 +118,35 @@ function pressButton(view: TaskView, action: TaskViewAction, primary: boolean): 
 type ActionPart = { button?: MessageAction; words?: string };
 /** An action as a button, a link to the page, or (no way to press it here) words that say where to go. Never nothing. */
 function actionPart(view: TaskView, action: TaskViewAction, primary: boolean, ctx: RenderContext, counter: Counter): ActionPart {
-  if (!action.allowed) return { words: fit(`${action.label}: ${action.whyNot ?? "you can't do this one."}`, counter, 300) };
+  if (!action.allowed) return { words: fit(actionWords(action), counter, 300) };
   const button = pressButton(view, action, primary);
   if (button !== undefined) return { button };
   const url = https(ctx.pageLinkFor?.(action)) ?? https(ctx.taskUrl);
-  return url === undefined ? { words: fit(`To ${action.label.toLowerCase()}, open the task in Rovara.`, counter, 300) } : { button: { type: "link", label: action.label.slice(0, 75), url, actionId: "rovara_open_task" } };
+  return url === undefined ? { words: fit(actionWords(action), counter, 300) } : { button: { type: "link", label: action.label.slice(0, 75), url, actionId: "rovara_open_task" } };
 }
+
+/** The buttons of a message and the words for the actions that cannot be one: the view's action and its secondary ones, then the task page's own link. */
+function actionsOfMessage(view: TaskView, ctx: RenderContext, counter: Counter, page: string | undefined): { buttons: MessageAction[]; said: string[] } {
+  const all = [view.action, ...view.secondary].filter((a): a is TaskViewAction => a !== undefined);
+  const buttons: MessageAction[] = [];
+  const said: string[] = [];
+  all.forEach((action, index) => {
+    const part = actionPart(view, action, index === 0, ctx, counter);
+    if (part.button !== undefined && !buttons.some((b) => b.type === "link" && part.button?.type === "link" && b.url === part.button.url)) buttons.push(part.button);
+    if (part.words !== undefined) said.push(part.words);
+  });
+  if (page !== undefined && !buttons.some((b) => b.type === "link" && b.url === page)) buttons.push({ type: "link", label: "Open task", url: page, actionId: "rovara_open_task" });
+  return { buttons, said };
+}
+
+/** "The plan: <link>" (the Slack Canvas made for it, or its page) while the view carries the plan card, and only for a plain https address. */
+function documentLineOf(view: TaskView, ctx: RenderContext): string | undefined {
+  const document = view.card === undefined ? undefined : https(ctx.documentUrl);
+  return document === undefined ? undefined : `The plan: ${document}`;
+}
+
+/** The one sentence for a move that needs the page ("Approve anyway", "Release the hold"), with the task's link. */
+const pageNoteOf = (ctx: RenderContext, page: string | undefined, counter: Counter): string | undefined => (ctx.pageWords === undefined ? undefined : fit(`${ctx.pageWords}${page === undefined ? "" : ` ${page}`}`, counter, 400));
 
 /** The message for a task view, for a chat thread. */
 export function renderMessage(view: TaskView, ctx: RenderContext = {}): RenderedMessage {
@@ -106,21 +156,20 @@ export function renderMessage(view: TaskView, ctx: RenderContext = {}): Rendered
   const parts: MessagePart[] = [{ type: "section", text: lead }];
   const detail = stopDetail(view);
   if (detail !== undefined) parts.push({ type: "section", text: fit(detail, counter) });
-  const meta = [view.status === "stopped" ? undefined : stageLine(view), proofLine(view), costLine(view), prLine(view)].filter((p): p is string => p !== undefined);
+  // A plan that waits on a company admin names them (one line, no money): who to ask, beside the "Remind the admins" button the view's action carries.
+  const adminsLine = view.adminWait?.adminsLine === "" ? undefined : view.adminWait?.adminsLine;
+  if (adminsLine !== undefined) parts.push({ type: "section", text: fit(adminsLine, counter) });
+  const meta = [view.status === "stopped" ? undefined : stageLine(view), proofLine(view), prLine(view)].filter((p): p is string => p !== undefined);
   if (meta.length > 0) parts.push({ type: "context", text: fit(meta.join("\n"), counter) });
-  const all = [view.action, ...view.secondary].filter((a): a is TaskViewAction => a !== undefined);
-  const buttons: MessageAction[] = [];
-  const said: string[] = [];
-  all.forEach((action, index) => {
-    const part = actionPart(view, action, index === 0, ctx, counter);
-    if (part.button !== undefined && !buttons.some((b) => b.type === "link" && part.button?.type === "link" && b.url === part.button.url)) buttons.push(part.button);
-    if (part.words !== undefined) said.push(part.words);
-  });
+  const documentLine = documentLineOf(view, ctx);
+  if (documentLine !== undefined) parts.push({ type: "context", text: documentLine });
   const page = https(ctx.taskUrl);
-  if (page !== undefined && !buttons.some((b) => b.type === "link" && b.url === page)) buttons.push({ type: "link", label: "Open task", url: page, actionId: "rovara_open_task" });
+  const { buttons, said } = actionsOfMessage(view, ctx, counter, page);
   for (const words of said) parts.push({ type: "context", text: words });
   if (buttons.length > 0) parts.push({ type: "actions", actions: buttons });
-  const plain = [lead, detail, ...said].filter((p): p is string => p !== undefined).join("\n");
+  const pageNote = pageNoteOf(ctx, page, counter);
+  if (pageNote !== undefined) parts.splice(buttons.length > 0 ? parts.length - 1 : parts.length, 0, { type: "context", text: pageNote });
+  const plain = [lead, detail, adminsLine, documentLine, ...said, pageNote].filter((p): p is string => p !== undefined).join("\n");
   return { text: plain, parts, status, headline: view.headline, actionId: view.action?.id, shortened: counter.cut };
 }
 
@@ -132,9 +181,17 @@ export type LinearActivity =
 const linkLine = (label: string, url: string | undefined): string => (url === undefined ? "" : `\n${label}: ${url}`);
 const mdLinks = (view: TaskView): string => view.prs.map((pr) => `[#${String(pr.number)}](${pr.url})`).join(", ");
 const doneBody = (view: TaskView, counter: Counter): string => {
-  const lines = [fit(view.headline, counter), view.prs.length === 0 ? undefined : `Pull request: ${mdLinks(view)}`, proofLine(view), costLine(view)];
+  const lines = [fit(view.headline, counter), view.prs.length === 0 ? undefined : `Pull request: ${mdLinks(view)}`, proofLine(view)];
   return lines.filter((l): l is string => l !== undefined).join("\n");
 };
+
+/**
+ * What a person can do next, as one line in a Linear activity. A plan cannot be approved from Linear (UX lane I): its words say where, plainly ("Approve on the Rovara page: <link>").
+ */
+function doItWords(view: TaskView, ctx: RenderContext, page: string | undefined): string {
+  const act = view.action;
+  return act === undefined || !act.allowed ? "" : act.id === "plan.approve" ? `\n${approveOnPageWords(https(ctx.pageLinkFor?.(act)) ?? page)}` : page === undefined ? `\n${act.label}: open the task in Rovara.` : linkLine(act.label, https(ctx.pageLinkFor?.(act)) ?? page);
+}
 
 /**
  * The Linear activity for a task view. The same status word, headline and action as the chat message: Queued and Waiting are a `thought`, Working a step `action`, Needs you an `elicitation` (Linear then shows "awaiting
@@ -145,12 +202,13 @@ export function renderLinearActivity(view: TaskView, ctx: RenderContext = {}): L
   const status = statusWordOf(view);
   const page = https(ctx.taskUrl);
   const act = view.action;
-  const doIt = act === undefined || !act.allowed ? "" : page === undefined ? `\n${act.label}: open the task in Rovara.` : linkLine(act.label, https(ctx.pageLinkFor?.(act)) ?? page);
+  const doIt = doItWords(view, ctx, page);
   switch (view.status) {
     case "working": return { type: "action", action: STAGE_ACTION_LABEL[view.stage], parameter: fit(view.headline, counter, 300) };
     case "needs_you": return { type: "elicitation", body: `${status}: ${fit(view.headline, counter)}${doIt}` };
     case "done": return { type: "response", body: doneBody(view, counter) };
-    case "stopped": return { type: "error", body: `${status}: ${fit(view.stop?.cause ?? view.headline, counter)}${view.stop?.incidentRef === undefined ? "" : `\nReference: ${view.stop.incidentRef}`}${doIt}` };
+    // The stop's action as every chat says it (`actionWords`): a link to the page for a move a person takes, "Waiting on <who>." for one nobody here can take.
+    case "stopped": return { type: "error", body: `${status}: ${fit(view.stop?.cause ?? view.headline, counter)}${view.stop === undefined || stopRefWords(view.stop) === undefined ? "" : `\n${stopRefWords(view.stop)}`}${act === undefined ? "" : `\n${actionWords(act, { format: "plain", linkUrl: https(ctx.pageLinkFor?.(act)) ?? page })}`}` };
     default: return { type: "thought", body: `${status}: ${fit(view.headline, counter)}${linkLine("Open", page)}` };
   }
 }

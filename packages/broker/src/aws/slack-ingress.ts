@@ -8,7 +8,7 @@ import { slackWorkspaceRemovalOf, type SlackWorkspaceRemovedEvent } from "./slac
 import { slackChannelSharedOf, type SlackChannelSharedEvent } from "./slack-channel-shared.js";
 import { awsRovaraHandOffRunner, isRovaraHandOff, type RovaraHandOff } from "./slack-rovara-front.js";
 import { SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js";
-import { THREAD_INPUT_WORDS, alreadyStartedWords, isThreadInputNotice, type ThreadInputNotice } from "./slack-thread-input-words.js";
+import { alreadyStartedWords, isThreadInputNotice, threadInputWordsOf, type ThreadInputNotice } from "./slack-thread-input-words.js";
 import { answerDirectMessage, isOwnSlackMessage, parseDirectMessage, type SlackDirectAnswer, type SlackDirectDependencies, type SlackDirectMessage } from "./slack-direct-front.js";
 import { createHash } from "node:crypto";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
@@ -34,6 +34,7 @@ import {
 import { createAwsSlackInteractivityHandler } from "./slack-interactivity.js";
 import { isHandedOffSlackEvent, isHandedOffSlackPress, type HandedOffSlackEvent, type HandedOffSlackPress } from "./slack-ack-presses.js";
 import { isHandedOffTaskAction, type HandedOffTaskAction } from "./slack-task-actions.js";
+import { sendSlackPrivateNote, sendSlackThreadMessage } from "../core/notifier/sender.js";
 import { chatPostEphemeral, chatPostMessage, chatUpdate, slackWebFetch } from "./slack-web.js";
 import { chatGptCommandReply, chatGptSlackCommand, isHandedOffChatGptFinish, readBrokerAnswer, type BrokerAnswer, type ChatGptSlackCommand, type HandedOffChatGptFinish } from "./slack-chatgpt.js";
 import {
@@ -319,7 +320,7 @@ export async function recordIntakeThroughBroker(invoke: (event: Record<string, u
 /** What the broker did with a task-thread reply; `small_talk` (decision 134): not saved, the reply is small talk. */
 export type ThreadNoteOutcome = "captured" | "duplicate" | "refused" | "small_talk";
 /** L4-U5d: for a task the core owns the broker also names the notice to say back (`notice`: a code, the words are `THREAD_INPUT_WORDS`'s) and says it is the core's (`core`). */
-export interface ThreadNoteAnswer { outcome: ThreadNoteOutcome; notice?: ThreadInputNotice; core?: true; /** SLACK-UX-1207: with the notice `already_started`, the path the task runs on and its page (each only where the broker knew it). */ started?: { path?: "QUICK" | "FULL"; link?: string } }
+export interface ThreadNoteAnswer { outcome: ThreadNoteOutcome; notice?: ThreadInputNotice; core?: true; /** SLACK-UX-1207: with the notice `already_started`, the path the task runs on and its page (each only where the broker knew it). */ started?: { path?: "QUICK" | "FULL"; link?: string }; /** UX lane I: with the notice `plan_note_saved`, the task's page. */ link?: string }
 
 export async function recordThreadNoteThroughBroker(
   invoke: (event: Record<string, unknown>) => Promise<BrokerReply>,
@@ -333,7 +334,7 @@ export async function recordThreadNoteThroughBroker(
   if (body.outcome !== "captured" && body.outcome !== "duplicate" && body.outcome !== "refused" && body.outcome !== "small_talk") throw new Error("broker thread note failed");
   // The core's answers also say which fixed words to use; anything that is not one of ours is not a notice.
   const started = body.notice === "already_started" ? startedOf(body.started) : undefined;
-  return { outcome: body.outcome, ...(body.core === true && isThreadInputNotice(body.notice) ? { notice: body.notice, core: true as const } : body.core === true ? { core: true as const } : {}), ...(started === undefined ? {} : { started }) };
+  return { outcome: body.outcome, ...(body.core === true && isThreadInputNotice(body.notice) ? { notice: body.notice, core: true as const } : body.core === true ? { core: true as const } : {}), ...(started === undefined ? {} : { started }), ...(body.notice === "plan_note_saved" && typeof body.link === "string" ? { link: body.link } : {}) };
 }
 
 /** What the broker said of a task that already started: only the path's own two words and a string for the link (`alreadyStartedWords` checks the link again before it is said). */
@@ -610,7 +611,7 @@ export function createSlackMentionRouter(dependencies: SlackRouterDependencies):
     }
     const typed = slackRequestText(mention.text, mention.botUserId);
     if (/^use(?:\s|$)/i.test(typed) || chatGptSlackCommand(typed) !== undefined) {
-      await dependencies.postEphemeral?.({ channel: thread.channelId, threadTs: thread.threadTs, user: mention.userId, text: SLACK_WEB_SIGNIN_NOTICE });
+      if (dependencies.postEphemeral !== undefined) await sendSlackPrivateNote(dependencies as { postEphemeral: NonNullable<typeof dependencies.postEphemeral> }, { channel: thread.channelId, threadTs: thread.threadTs, user: mention.userId, text: SLACK_WEB_SIGNIN_NOTICE });
       return respond(200, { ok: true });
     }
     let memberCheckError: string | undefined;
@@ -927,7 +928,7 @@ async function workflowThreadReply(
   if (mention.kind === "mention") {
     // L4-U5d: a task the core owns says its own fixed words, privately, and is never sent on as a question: the question reader answers from the old task records, which a core task does not have.
     if (answer.core === true) {
-      if (outcome !== "duplicate") await ephemeral(dependencies, log, thread, mention.userId, THREAD_INPUT_WORDS[isThreadInputNotice(answer.notice) ? answer.notice : outcome === "captured" ? "note_saved" : "not_saved"]);
+      if (outcome !== "duplicate") await ephemeral(dependencies, log, thread, mention.userId, threadInputWordsOf(isThreadInputNotice(answer.notice) ? answer.notice : outcome === "captured" ? "note_saved" : "not_saved", answer.link));
       return respond(200, { ok: true });
     }
     // The note is saved. A mention that could be a question is sent to the Slack service to decide; it answers or
@@ -1213,12 +1214,12 @@ async function chatGptCommandFromMention(
 async function tellNotLinked(dependencies: { postEphemeral?: SlackIngressDependencies["postEphemeral"]; postMessage?: SlackIngressDependencies["postMessage"] }, log: SlackIngressLog, thread: SlackThread, user: string, text: string | undefined): Promise<void> {
   if (text === undefined) return;
   try {
-    if (dependencies.postEphemeral !== undefined) { await dependencies.postEphemeral({ channel: thread.channelId, threadTs: thread.threadTs, user, text }); return; }
+    if (dependencies.postEphemeral !== undefined) { await sendSlackPrivateNote(dependencies as { postEphemeral: NonNullable<typeof dependencies.postEphemeral> }, { channel: thread.channelId, threadTs: thread.threadTs, user, text }); return; }
   } catch (error) {
     log("ephemeral.failed", { errorName: errorName(error) });
   }
   try {
-    await dependencies.postMessage?.({ channel: thread.channelId, threadTs: thread.threadTs, text: NOT_LINKED_SENTENCE });
+    if (dependencies.postMessage !== undefined) await sendSlackThreadMessage(dependencies as { postMessage: NonNullable<typeof dependencies.postMessage> }, { channel: thread.channelId, threadTs: thread.threadTs, text: NOT_LINKED_SENTENCE });
   } catch (error) {
     log("link_notice.failed", { errorName: errorName(error) });
   }
@@ -1228,7 +1229,7 @@ async function tellNotLinked(dependencies: { postEphemeral?: SlackIngressDepende
 async function ephemeral(dependencies: SlackRouterDependencies, log: SlackIngressLog, thread: SlackThread, user: string, text: string, blocks?: Array<Record<string, unknown>>): Promise<void> {
   if (dependencies.postEphemeral === undefined) return;
   try {
-    await dependencies.postEphemeral({ channel: thread.channelId, threadTs: thread.threadTs, user, text, ...(blocks === undefined ? {} : { blocks }) });
+    await sendSlackPrivateNote(dependencies as { postEphemeral: NonNullable<typeof dependencies.postEphemeral> }, { channel: thread.channelId, threadTs: thread.threadTs, user, text, ...(blocks === undefined ? {} : { blocks }) });
   } catch (error) {
     log("ephemeral.failed", { errorName: errorName(error) });
   }
@@ -1304,7 +1305,7 @@ async function post(
   failureEvent = "acknowledgement.failed",
 ) {
   try {
-    await dependencies.postMessage({ channel: thread.channelId, threadTs: thread.threadTs, text });
+    await sendSlackThreadMessage(dependencies, { channel: thread.channelId, threadTs: thread.threadTs, text });
   } catch (error) {
     // The event is already claimed and handled; a failed thread post must not make Slack retry it.
     log(failureEvent, { errorName: errorName(error) });
@@ -1370,7 +1371,7 @@ async function answerOutsiderMention(deps: SlackCompanyDependencies & { workspac
     if (binding.paused === true) return ignore(log, "channel_paused");
     const text = await slackOutsiderNotice(deps, thread.teamId, thread.channelId, thread.threadTs);
     if (text === undefined) return ignore(log, "external_organization_user");
-    await slackRequestWorkspace.run(checked.workspace, () => deps.postMessage?.({ channel: thread.channelId, threadTs: thread.threadTs, text }));
+    await slackRequestWorkspace.run(checked.workspace, () => deps.postMessage === undefined ? undefined : sendSlackThreadMessage(deps as { postMessage: NonNullable<typeof deps.postMessage> }, { channel: thread.channelId, threadTs: thread.threadTs, text }));
     log("event.outsider_answered", { eventId: outsider.eventId });
     return respond(200, { ok: true });
   } catch (error) { return ignore(log, "company_check_failed", { errorName: errorName(error) }); }

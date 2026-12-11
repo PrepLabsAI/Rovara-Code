@@ -27,7 +27,6 @@ const WIKI_NOTE_ENTITY = "WIKI_NOTE";
 const WIKI_FLAG_ENTITY = "WIKI_FLAG";
 const WIKI_BUILD_ENTITY = "WIKI_BUILD";
 const WIKI_ANSWER_ENTITY = "WIKI_ANSWER";
-export const WIKI_ENTITY = { page: WIKI_PAGE_ENTITY, body: WIKI_BODY_ENTITY, note: WIKI_NOTE_ENTITY, flag: WIKI_FLAG_ENTITY, build: WIKI_BUILD_ENTITY, answer: WIKI_ANSWER_ENTITY } as const;
 /** The id a flag's person becomes when that person is erased (their reason is removed too). */
 export const WIKI_FORMER_MEMBER = "former-member";
 const ANSWER_TTL_SECONDS = WIKI_ANSWER_RETENTION_DAYS * 86_400;

@@ -10,14 +10,14 @@ import { buildWeeklyDigest } from "./digest.js";
 import type { WeeklyExtras, WeeklyRow } from "./weekly-order.js";
 import { lessonPanelRows } from "./panel.js";
 import { createLessonLiveReader, LESSON_LIVE_TIMEOUT_MS } from "./live-visibility.js";
-import { readVisible, readVisibleRanked, type LessonLog } from "./read-visible.js";
+import { readVisibleRanked, type LessonLog } from "./read-visible.js";
 import type { ApproverDirectory } from "./ports.js";
 import type { LessonsPauseStore } from "./pause.js";
 import type { LessonStore, ScopeKey } from "./store.js";
 import { proposedByOf } from "./proposal-mark.js";
 import { skillOffers } from "./skills.js";
 import type { SignalsReader } from "./signals.js";
-import { ERASED_MARK, idIn, normId, normSource, sameId, type IdentitySet, type Lesson } from "./types.js";
+import { ERASED_MARK, idIn, normId, sameId, type IdentitySet, type Lesson } from "./types.js";
 import { lessonValue } from "./value.js";
 
 export interface LessonViewDeps {
@@ -289,17 +289,6 @@ export async function buildLessonsPage(deps: LessonViewDeps, caller: LessonCalle
   return { project, list: input.list, canDecide: state.canDecide, lessons: shown.map((lesson) => toView(lesson, ctx)), ...(next === undefined ? {} : { next }), ...(partial ? { partial: true as const } : {}) };
 }
 
-/** One lesson's versions: who approved each. Only for a person who decides, and only for a lesson they may see. */
-export async function buildLessonHistory(deps: LessonViewDeps, caller: LessonCaller, project: string, lessonId: string) {
-  const key = keyOf(caller, project);
-  const state = await deciderState(deps, key, caller);
-  if (!state.canDecide) throw agentXError("FORBIDDEN", "Only a maintainer of this project, or an admin, can see a lesson's history.");
-  const head = await deps.store.getHead(key, lessonId);
-  if (head === undefined || (await readVisible({ access: deps.access, key, viewer: state.viewer, lessons: [head], where: "view", log: deps.log })).length !== 1) throw agentXError("NOT_FOUND", "This lesson isn't available.");
-  const versions = (await readVisible({ access: deps.access, key, viewer: state.viewer, lessons: await deps.store.versions(key, lessonId), where: "view", log: deps.log })).sort((a, b) => b.version - a.version).slice(0, 50);
-  const person = await namePeople(deps, caller.orgId, caller.developerId, versions.flatMap((v) => v.approvals.map((a) => a.by)));
-  return { versions: versions.map((v) => ({ version: v.version, at: v.updatedAt, status: v.status, title: v.title, body: v.body, approvedBy: v.approvals.filter((a) => a.mode !== "auto" && a.mode !== "trial").map((a) => person(a.by)) })) };
-}
 
 /** A weekly row as the API gives it: only the fields the contract names (no internal rank). */
 const weeklyRow = (r: WeeklyRow) => ({ id: r.id, title: r.title, type: r.type, ...(r.band === undefined ? {} : { band: r.band }), ...(r.cause === undefined ? {} : { cause: r.cause }), area: r.area, reason: r.reason, ...(r.repeat === undefined ? {} : { repeat: r.repeat }) });
@@ -320,11 +309,6 @@ export async function buildLessonsDigest(deps: LessonViewDeps, caller: LessonCal
   };
 }
 
-/** Does a pause key (`slack:C9`, `github:acme/api`) belong to a source row? Either the whole scope, or the source's name and the last part of its scope. */
-export function pauseMatches(pauseKey: string, source: string, scope: string): boolean {
-  const key = normSource(pauseKey).toLowerCase();
-  return key === scope.toLowerCase() || key === `${source}:${scope.split("/").pop() ?? ""}`.toLowerCase();
-}
 
 /** The lessons a task loaded, as this viewer may see them. */
 export async function buildLoadedLessons(deps: LessonViewDeps, caller: LessonCaller, project: string, taskId: string) {

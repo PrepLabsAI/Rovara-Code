@@ -4,13 +4,15 @@
 //     NOTHING: a worker that does not list `task.browserEvidenceCoding.v1` (a previous-release worker refuses both fields on a coding run) still runs the task; the dispatcher drops the recipe, the flag and the upload action
 //     for it (`browserEvidenceUnsupportedBy`). A project with no recipe is sent exactly what it was.
 // Either way the capability names the `browser-evidence` upload for THIS operation only (the saved sign-in only for a verification run).
-import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceRecipe } from "@agentx/contracts";
+import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type PlanDocument, type WorkflowSnapshot, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_SIGNED_IN_FEATURE, SignedInDispatchSchema, type PageCheck, type SignedInDispatch } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
+import { approvedCodingPlan } from "./plan-input.js";
+import { flatClaims } from "../proof/proof-table.js";
 
 export interface BrowserEvidencePart {
   /** Spread into the step's payload. */
-  payload: { evidenceCapture?: true; browserEvidence?: BrowserEvidenceRecipe };
+  payload: { evidenceCapture?: true; browserEvidence?: BrowserEvidenceRecipe; browserEvidencePageChecks?: PageCheck[]; browserEvidenceSignedIn?: SignedInDispatch };
   /** The worker features the step requires (none for a coding run). */
   requires: string[];
   /** The callback actions the step's capability names for the recipe. */
@@ -22,15 +24,65 @@ export interface BrowserEvidencePart {
 /** What a worker must be able to do for the recipe: take the pictures, and the video when the recipe asks for one. */
 const recipeFeatures = (recipe: { video?: unknown } | undefined): string[] => recipe === undefined ? [] : [BROWSER_EVIDENCE_FEATURE, ...(recipe.video === undefined ? [] : [BROWSER_EVIDENCE_VIDEO_FEATURE])];
 
-export async function browserEvidencePart(deps: Pick<TaskFlowDeps, "keepEvidence" | "browserEvidence">, task: TaskRecord, mode: "CHECKS" | "IMPLEMENT"): Promise<BrowserEvidencePart> {
+/**
+ * N3: the task's approved plan, for the pages its requirements name (a recipe derived from the project's verified profile takes its routes from them). Undefined when there is no seam to ask, the plan is not approved or
+ * cannot be read: the seam then derives nothing from the plan, and a recipe a person saved is read as it always was.
+ */
+export async function approvedPlanOf(deps: Pick<TaskFlowDeps, "artifacts" | "browserEvidence">, workflow: Pick<WorkflowSnapshot, "artifacts" | "decisions"> | undefined): Promise<PlanDocument | undefined> {
+  if (deps.browserEvidence === undefined || workflow === undefined) return undefined;
+  return (await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined))?.structured;
+}
+
+/**
+ * N3: the fixed reason a run that was sent NO recipe could not try the browser proof: the project has an app, the plan names pages and Get ready never proved the app starts (`app_not_started`). The keeper writes it into the
+ * pack as "Couldn't check: Rovara could not start the app". Never asked when a recipe was sent, and never a request for a setting: the answer is a reason, not an action.
+ */
+export async function browserNotRunOf(deps: Pick<TaskFlowDeps, "artifacts" | "browserEvidence" | "keepEvidence">, task: TaskRecord, workflow: Pick<WorkflowSnapshot, "artifacts" | "decisions">, operation: { dispatch: { payload: Record<string, unknown> } }): Promise<BrowserEvidenceNotRunReason | undefined> {
+  if (deps.keepEvidence === undefined || deps.browserEvidence?.couldntCheck === undefined || operation.dispatch.payload["browserEvidence"] !== undefined) return undefined;
+  const plan = await approvedPlanOf(deps, workflow);
+  return deps.browserEvidence.couldntCheck(task, { plan }).catch(() => undefined);
+}
+
+/** What `keepEvidence` is given for the not-run reason: `{ browserNotRun }` or nothing. Never throws. */
+export async function browserNotRunPart(deps: Pick<TaskFlowDeps, "artifacts" | "browserEvidence" | "keepEvidence">, task: TaskRecord, workflow: Pick<WorkflowSnapshot, "artifacts" | "decisions">, operation: { dispatch: { payload: Record<string, unknown> } }): Promise<{ browserNotRun?: BrowserEvidenceNotRunReason }> {
+  const browserNotRun = await browserNotRunOf(deps, task, workflow, operation).catch(() => undefined);
+  return browserNotRun === undefined ? {} : { browserNotRun };
+}
+
+/** Rung 2: the plan's page checks as the dispatch member, only for a verification run of a recipe with no sign-in (assertions are for signed-out pages only). */
+function pageChecksMember(mode: "CHECKS" | "IMPLEMENT", recipe: BrowserEvidenceRecipe | undefined, plan: PlanDocument | undefined): { browserEvidencePageChecks?: PageCheck[] } {
+  const checks = plan?.pageChecks;
+  return mode === "CHECKS" && recipe !== undefined && recipe.signIn === undefined && checks !== undefined && checks.length > 0 ? { browserEvidencePageChecks: [...checks] } : {};
+}
+
+/**
+ * Rung 3: the plan's signed-in checks with the project's verified app and its sign-in facts, as the dispatch member, only for a verification run of a recipe with no sign-in. None when the plan has no signed-in checks, the project has no verified app
+ * (the proof then says "Couldn't check"), or what would be sent does not read.
+ */
+async function signedInMember(deps: Pick<TaskFlowDeps, "browserEvidence">, task: TaskRecord, mode: "CHECKS" | "IMPLEMENT", recipe: BrowserEvidenceRecipe | undefined, plan: PlanDocument | undefined): Promise<{ browserEvidenceSignedIn?: SignedInDispatch }> {
+  const checks = plan?.signedInChecks;
+  if (mode !== "CHECKS" || recipe === undefined || recipe.signIn !== undefined || checks === undefined || checks.length === 0) return {};
+  const found = await deps.browserEvidence?.signedInApp?.(task).catch(() => undefined);
+  if (found === undefined) return {};
+  const linked = new Set(checks.flatMap((check) => check.proves));
+  const claims = flatClaims(plan?.claims ?? []).filter((claim) => linked.has(claim.id)).map((claim) => ({ claimId: claim.id, text: claim.text.replace(/\s+/gu, " ").trim().slice(0, 500) }));
+  const parsed = SignedInDispatchSchema.safeParse({ schemaVersion: "signed-in-dispatch/v1", checks, claims, app: found.app, auth: found.auth });
+  return parsed.success ? { browserEvidenceSignedIn: parsed.data } : {};
+}
+
+export async function browserEvidencePart(deps: Pick<TaskFlowDeps, "keepEvidence" | "browserEvidence" | "artifacts">, task: TaskRecord, mode: "CHECKS" | "IMPLEMENT", workflow?: Pick<WorkflowSnapshot, "artifacts" | "decisions">): Promise<BrowserEvidencePart> {
   const capture = deps.keepEvidence !== undefined;
   // Read fail-closed by the seam; a fault is no recipe.
-  const recipe = capture ? await deps.browserEvidence?.recipe(task).catch(() => undefined) : undefined;
+  const plan = capture ? await approvedPlanOf(deps, workflow ?? task.workflow) : undefined;
+  const recipe = capture ? await deps.browserEvidence?.recipe(task, { plan }).catch(() => undefined) : undefined;
   // A coding run has no sign-in and no video: a recipe that asks for either counts as NO recipe for it, so no saved sign-in value is ever read or handed to a coding run's sandbox (the laptop included), no sign-in action is named for it, and no recording is made of it.
   if (mode === "IMPLEMENT" && (recipe === undefined || recipe.signIn !== undefined || recipe.video !== undefined)) return { payload: {}, requires: [], extraActions: [], capture };
   return {
     capture,
-    payload: { ...(capture ? { evidenceCapture: true as const } : {}), ...(recipe === undefined ? {} : { browserEvidence: recipe }) },
+    payload: { ...(capture ? { evidenceCapture: true as const } : {}), ...(recipe === undefined ? {} : { browserEvidence: recipe }),
+      // Rung 2: the APPROVED plan's page checks (`approvedPlanOf` reads the structured plan of a recorded approval only), for a verification run of a recipe with no sign-in: assertions are for signed-out pages only. The run is never refused for them
+      // (`withoutUnsupportedPageChecks` drops them for a worker that cannot take them), so a task never waits on a check that is not there.
+      ...pageChecksMember(mode, recipe, plan), ...(capture ? await signedInMember(deps, task, mode, recipe, plan) : {}) },
     requires: mode === "IMPLEMENT" ? [] : [...(capture ? [EVIDENCE_CAPTURE_FEATURE] : []), ...recipeFeatures(recipe)],
     extraActions: recipe === undefined ? [] : recipe.signIn === undefined ? ["browser-evidence"] : ["browser-evidence", "browser-evidence-sign-in"],
   };
@@ -45,6 +97,20 @@ export function browserEvidenceUnsupportedBy(spec: { kind: string; payload: Reco
   const recipe = spec.payload["browserEvidence"];
   if (typeof recipe !== "object" || recipe === null) return false;
   return !features.includes(BROWSER_EVIDENCE_CODING_FEATURE) || !features.includes(BROWSER_EVIDENCE_FEATURE) || !features.includes(EVIDENCE_CAPTURE_FEATURE) || ((recipe as { video?: unknown }).video !== undefined && !features.includes(BROWSER_EVIDENCE_VIDEO_FEATURE));
+}
+
+/** A verification run's page checks go only to a worker that lists the feature (its executor image evaluates them); an older worker runs the pictures as it always did, and the assertions read "not run". The drop is logged. */
+export function withoutUnsupportedPageChecks(payload: Record<string, unknown>, features: readonly string[], log: (entry: { event: string }) => void): void {
+  if (payload["browserEvidencePageChecks"] === undefined || features.includes(BROWSER_EVIDENCE_ASSERTIONS_FEATURE)) return;
+  delete payload["browserEvidencePageChecks"];
+  log({ event: "browser_evidence_page_checks_dropped_unsupported_worker" });
+}
+
+/** Rung 3: a verification run's signed-in checks go only to a worker that lists the feature; an older worker is sent the run without the field (its strict parse would refuse it) and the signed-in checks read "Couldn't check". The drop is logged. */
+export function withoutUnsupportedSignedInChecks(payload: Record<string, unknown>, features: readonly string[], log: (entry: { event: string }) => void): void {
+  if (payload["browserEvidenceSignedIn"] === undefined || features.includes(BROWSER_EVIDENCE_SIGNED_IN_FEATURE)) return;
+  delete payload["browserEvidenceSignedIn"];
+  log({ event: "browser_evidence_signed_in_dropped_unsupported_worker" });
 }
 
 /** A coding run sent to a worker that cannot take the recipe runs as it always did: the recipe and `evidenceCapture` (which only goes with it there) are dropped, and the drop is logged. */

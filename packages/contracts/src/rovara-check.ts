@@ -2,27 +2,24 @@
 //
 // `rovaraCheckOf` turns what Rovara knows about one head into the Check's status, conclusion and words. The conclusion is a fixed table, in this order (the first that applies wins):
 //   1. a Rovara problem, or Rovara's checks did not run                -> neutral   (a Rovara fault must never block a customer's merge)
-//   2. the change proof holds the draft                                -> failure   (a required check then blocks merge, which is what a hold means)
-//      ... and a person pressed "mark ready anyway" for this head     -> success, "overridden by <person>" in the title (O30)
-//   3. the full suite after the draft failed                           -> failure
-//   4. CI not readable, "No CI", sandbox only by choice                -> neutral
-//   5. the full suite is still running                                 -> in_progress
-//   6. the full suite could not run                                    -> neutral
-//   7. the change proof was judged and does not hold                   -> success (a warning is said in the text)
-//   8. nothing judged yet                                              -> in_progress
+//   2. the full suite after the draft failed                           -> failure
+//   3. CI not readable, "No CI", sandbox only by choice                -> neutral
+//   4. the full suite is still running                                 -> in_progress
+//   5. the full suite could not run                                    -> neutral
+//   6. the change proof was judged                   -> success
+//   7. nothing judged yet                                              -> in_progress
 // An in-progress Check older than `ROVARA_CHECK_STALE_MS`, or one whose task Rovara stopped following, is neutral ("Rovara could not finish"): a required check must not hang.
 // GitHub counts `success`, `neutral` and `skipped` as passing for a required check, and `failure` as blocking.
 //
 // L4-C B4: with a `verdict` (the pull request's verdict object, rendered by the broker: `prVerdictOf`) the Check says the same words as the description. The title of a Ready (success) Check is the verdict's heading, unless the
-// verdict's result is one that failed or could not run (a green Check must never be titled "Code failed"); a hold, a neutral reason and a refusal keep their own sentence as the title. The text starts with the verdict's
+// verdict's result is one that failed or could not run (a green Check must never be titled "Code failed"); a neutral reason and a refusal keep their own sentence as the title. The text starts with the verdict's
 // lines and its "Check these before you approve" list, then the three parts above (Change proof, Your CI, Full suite), which are the gate. The verdict never changes the conclusion: the table above is the only thing that does.
 //
-// Every word is fixed except the overriding person's name, which is made inert (no mention, link, markup or secret). Input is checked at runtime: anything that does not fit is a fixed
+// Every word is fixed. Input is checked at runtime: anything that does not fit is a fixed
 // neutral refusal that echoes nothing, never a throw and never a guess.
 import { z } from "zod";
-import { inertEvidenceText } from "./evidence-inert.js";
+import { PROVEN_BY_WORDS } from "./proof-words.js";
 import type { ChangeRequestStatus } from "./plugins/code-host.js";
-import { PROOF_HOLD_REASONS, PROOF_HOLD_WORDS, proofHoldLine, type ProofHoldReason } from "./test-proof.js";
 import { NO_CI_OWN_CHECKS_WORDS } from "./rovara-code.js";
 
 /** The Check's name on the code host. One Check of this name per head, from Rovara's own App. */
@@ -31,8 +28,6 @@ export const ROVARA_CHECK_NAME = "Rovara";
 export const ROVARA_CHECK_TEXT_MAX = 65_535;
 /** The longest title written (code points). */
 export const ROVARA_CHECK_TITLE_MAX = 200;
-/** The longest overriding person's name shown (code points). */
-const OVERRIDE_NAME_MAX = 60;
 /** An in-progress Check older than this is neutral: no Rovara step on one head takes longer (the full-suite follow-up's own limit is the same four hours). */
 export const ROVARA_CHECK_STALE_MS = 4 * 3_600_000;
 
@@ -46,11 +41,8 @@ const CLOCK = z.number().int().min(0).max(8_640_000_000_000_000);
 const RovaraCheckInputSchema = z.object({
   proof: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("not_judged") }).strict(),
-    z.object({ kind: z.literal("proceed"), warns: z.boolean(), relaxed: z.boolean(), provenCount: COUNT, reasons: z.array(z.enum(PROOF_HOLD_REASONS)).max(PROOF_HOLD_REASONS.length) }).strict(),
-    z.object({ kind: z.literal("held"), reasons: z.array(z.enum(PROOF_HOLD_REASONS)).min(1).max(PROOF_HOLD_REASONS.length), provenCount: COUNT }).strict(),
+    z.object({ kind: z.literal("proceed"), provenCount: COUNT }).strict(),
   ]),
-  /** A person marked this head ready anyway: their name as Rovara knows it. */
-  override: z.object({ by: z.string().max(10_000) }).strict().optional(),
   problem: z.enum(ROVARA_CHECK_PROBLEMS).optional(),
   ci: z.enum(CI_STATES),
   ciMode: z.enum(CI_MODES),
@@ -93,7 +85,6 @@ const COULD_NOT_FINISH = "Rovara could not finish";
 export const CHECK_STILL_RUNNING_WORDS = "Still running: this is what Rovara's own checks showed so far. The result is not final.";
 /** Verdict results under which a Ready (success) Check keeps its own title: the heading would read as a failure on a green Check. */
 const VERDICT_BAD_RESULTS: ReadonlySet<string> = new Set(["code_failed", "blocked_by_environment", "checks_failed", "checks_could_not_run"]);
-const RELAXED_WORDS = "More than 10% of this project's recent pull requests were held, so this is a warning, not a hold.";
 
 const PROBLEM_TITLES: Readonly<Record<RovaraCheckProblem, string>> = Object.freeze({
   rovara_problem: "Rovara had a problem with this change (it does not block the merge)",
@@ -129,7 +120,7 @@ const agentRerunLines = (rerun: "failed" | "partly" | undefined): string[] => (r
  */
 function proceedResult(proof: Extract<RovaraCheckInput["proof"], { kind: "proceed" }>, rerun: "failed" | "partly" | undefined): { conclusion: RovaraCheckConclusion; title: string; ready: boolean } {
   if (rerun !== undefined) return { conclusion: "neutral", title: `${AGENT_RERUN_CHECK_WORDS[rerun]} (it does not block the merge)`, ready: false };
-  return { conclusion: "success", title: proof.warns ? "Ready, with a warning about the change proof" : proof.provenCount > 0 ? "Ready: the change proof holds" : "Ready", ready: !proof.warns };
+  return { conclusion: "success", title: proof.provenCount > 0 ? "Ready: the change proof holds" : "Ready", ready: true };
 }
 
 const refusal = (): RovaraCheckPayload => finish({ status: "completed", conclusion: "neutral", title: COULD_NOT_FINISH, lines: ["Rovara could not work out a result for this head, so it does not block the merge."] });
@@ -143,7 +134,7 @@ function bounded(text: string): string {
 }
 function finish(input: { status: RovaraCheckPayload["status"]; conclusion?: RovaraCheckConclusion; title: string; lines: string[]; sections?: Array<{ heading: string; lines: string[] }>; verdictLines?: string[] }): RovaraCheckPayload {
   const sections = (input.sections ?? []).filter((section) => section.lines.length > 0);
-  const text = [...input.lines, ...(input.verdictLines === undefined || input.verdictLines.length === 0 ? [] : ["", ...input.verdictLines]), ...sections.flatMap((section) => ["", `**${section.heading}**`, ...section.lines.map((line) => `- ${line}`)]), "", "Open in Rovara for the details and the actions (re-run, mark ready anyway)."].join("\n");
+  const text = [...input.lines, ...(input.verdictLines === undefined || input.verdictLines.length === 0 ? [] : ["", ...input.verdictLines]), ...sections.flatMap((section) => ["", `**${section.heading}**`, ...section.lines.map((line) => `- ${line}`)]), "", "Open in Rovara for the details and the actions (re-run)."].join("\n");
   return {
     status: input.status, ...(input.status === "completed" && input.conclusion !== undefined ? { conclusion: input.conclusion } : {}),
     title: titled(input.title), summary: bounded(input.lines.join("\n")), text: bounded(text),
@@ -152,11 +143,7 @@ function finish(input: { status: RovaraCheckPayload["status"]; conclusion?: Rova
 
 function proofLines(proof: z.infer<typeof RovaraCheckInputSchema>["proof"]): string[] {
   if (proof.kind === "not_judged") return ["Not judged yet."];
-  if (proof.kind === "held") return [proofHoldLine(proof.reasons)];
-  const lines = [proof.provenCount > 0 ? `Proven: ${String(proof.provenCount)} ${proof.provenCount === 1 ? "test fails" : "tests fail"} on the old code and ${proof.provenCount === 1 ? "passes" : "pass"} with the change.` : "Not held."];
-  if (proof.warns && proof.reasons.length > 0) lines.push(`Not proven: ${proof.reasons.map((reason: ProofHoldReason) => PROOF_HOLD_WORDS[reason]).join("; ")}.`);
-  if (proof.relaxed) lines.push(RELAXED_WORDS);
-  return lines;
+  return [proof.provenCount > 0 ? `${PROVEN_BY_WORDS.test}. ${String(proof.provenCount)} ${proof.provenCount === 1 ? "test fails" : "tests fail"} on the old code and ${proof.provenCount === 1 ? "passes" : "pass"} with the change.` : "Not held."];
 }
 
 /** The Check for one head. Never throws: input that does not fit is a fixed neutral refusal. */
@@ -185,12 +172,6 @@ export function rovaraCheckOf(raw: RovaraCheckInput): RovaraCheckPayload {
   };
 
   if (input.problem !== undefined) return done("neutral", PROBLEM_TITLES[input.problem]);
-  if (input.proof.kind === "held") {
-    if (input.fullSuite === "failed") return done("failure", FULL_SUITE_WORDS.failed);
-    if (input.override === undefined) return done("failure", proofHoldLine(input.proof.reasons));
-    const name = inertEvidenceText(input.override.by, OVERRIDE_NAME_MAX);
-    return done("success", `Ready, overridden by ${name.length === 0 ? "a person" : name}`);
-  }
   if (input.fullSuite === "failed") return done("failure", FULL_SUITE_WORDS.failed);
   if (input.ciMode === "sandbox_only") return done("neutral", "Checked in Rovara's sandbox only, by the project's choice");
   if (input.ci === "unreadable") return done("neutral", "CI not readable: Rovara won't merge until it can read this repo's CI results. Ask a GitHub org owner to give the Rovara app 'Checks' access, or merge this pull request on GitHub");

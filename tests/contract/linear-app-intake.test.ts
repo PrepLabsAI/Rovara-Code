@@ -920,6 +920,22 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     expect(JSON.stringify(w.logs)).not.toContain("Also cover the 404 case.");
   });
 
+  it("S-8a prompted while the plan waits: the comment is saved as a note and Linear says what Slack says, with the task's page (UX lane I)", async () => {
+    const w = await world();
+    w.intake.promptAnswer.next = { outcome: "saved", planWaits: { sessionId: "ses_plan_1" } };
+    recorded(w, ID1);
+    expect(await w.appHook(prompted(ID1))).toEqual(OK);
+    const [type, words] = (said(w) as unknown as Array<[string, string]>)[0]!;
+    expect(type).toBe("thought");
+    expect(words).toMatch(/^Saved as a note\. It doesn't change the plan; use Ask for changes on the Rovara page: https:\/\/\S+$/u);
+    expect(words).not.toBe(AGENT_PROMPT_HAVE);
+    // Not waiting on a plan: the older words.
+    const other = await world();
+    recorded(other, ID1);
+    await other.appHook(prompted(ID1));
+    expect(said(other)).toEqual([["thought", AGENT_PROMPT_HAVE]]);
+  });
+
   it("S-8b prompted: Linear's own stop signal is delivered as a stop, and its final response is said once", async () => {
     const w = await world();
     recorded(w, ID2, { signal: "stop", body: "" });
@@ -1101,8 +1117,10 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     expect(said(w)[0]).toEqual(["thought", AGENT_LOOKING]);
     const stopped = said(w)[1]![1] as string;
     expect(stopped).toMatch(/^Stopped: /);
-    expect(stopped).toMatch(/What to do: .+ in Rovara\./);
-    expect(stopped).toMatch(/Reference: INC-[0-9A-F]{8}\./);
+    // The one action of the stop (the words table's Retry, a button only the task page has), then the reference, said once (the cause carries it).
+    expect(stopped).toContain("To retry now, open the task in Rovara.");
+    expect(stopped.match(/INC-[0-9A-F]{8}/gu)).toHaveLength(1);
+    expect(stopped).toMatch(/\(ref INC-[0-9A-F]{8}\)/u);
     expect(w.logs).toContainEqual(expect.objectContaining({ event: "linear.session_stopped", code: "PLATFORM_ERROR" }));
     // A redelivery after Linear's retry says the stop once (the activity id is made from the session, so Linear refuses a repeat).
     w.linear.readFault.next = "none";

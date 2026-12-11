@@ -10,7 +10,6 @@ import { developerIdOf, taskSessionId } from "../sessions/create.js";
 import { bindSessionSurface, sessionForSurface, unbindSessionSurface } from "../sessions/bindings.js";
 import type { TaskStartCaller, TaskAccess } from "../task-flow/deps.js";
 import type { TaskFlow } from "../task-flow/flow.js";
-import { noteTicketTaskStarted, type MomentTable } from "../ticket-updates/moments.js";
 import type { IntakePorts } from "./engine.js";
 import { ticketFenceId, ticketRequestText } from "./ticket-text.js";
 import { cleanFeatureName, createFeatureStore, resolveFeature } from "../report/feature-store.js";
@@ -30,8 +29,8 @@ export interface IntakeWiring {
    * request). Absent (a hosted delivery): nobody is known before a tracker account resolves.
    */
   owner?: Principal | undefined;
-  /** The milestone seams, for the ticket's `started` moment. Absent: no `started` moment is written (a hosted company without a milestones host). */
-  milestones?: MomentTable["milestones"] | undefined;
+  /** Told once a ticket's task started (the one notifier writes the ticket's first comment). Best effort: the start stands without it. Absent: the next change of the task tells it. */
+  told?: ((taskId: string) => Promise<void>) | undefined;
   /** Tells the owner once that waiting tickets are not being stored (optional). */
   notifyWaitingFull?: IntakePorts["notifyWaitingFull"];
 }
@@ -59,7 +58,6 @@ export function intakePortsOf(wiring: IntakeWiring): IntakePorts {
   const table = { store: wiring.store, now: wiring.now };
   const log = wiring.log ?? (() => undefined);
   // The people this process has seen resolve (bounded): the engine names a person by `developerId` (a hash of the person's id), and the flow needs the person.
-  const milestones = wiring.milestones;
   const people = new Map<string, Principal>(wiring.owner === undefined ? [] : [[developerIdOf(wiring.owner), wiring.owner]]);
   const principalOf = async (orgId: OrgId, developerId: string): Promise<Principal | undefined> => {
     const known = people.get(developerId);
@@ -151,9 +149,9 @@ export function intakePortsOf(wiring: IntakeWiring): IntakePorts {
       });
     },
     ...(wiring.notifyWaitingFull === undefined ? {} : { notifyWaitingFull: wiring.notifyWaitingFull }),
-    // The ticket hears that work started (a `started` milestone; the ticket updates handler decides whether to write).
-    ...(milestones === undefined ? {} : { started: async (orgId: OrgId, started: { taskId: string; sessionId?: string | undefined; queued?: boolean | undefined; queuedWords?: string | undefined }) => {
-      await noteTicketTaskStarted({ store: wiring.store, milestones, now: wiring.now, log }, { orgId, taskId: started.taskId, sessionId: started.sessionId, queued: started.queued, queuedWords: started.queuedWords });
+    // The ticket hears that work started (the one notifier decides whether, and what, to write).
+    ...(wiring.told === undefined ? {} : { started: async (_orgId: OrgId, started: { taskId: string; sessionId?: string | undefined; queued?: boolean | undefined; queuedWords?: string | undefined }) => {
+      try { await wiring.told!(started.taskId); } catch (error) { log("intake.started_not_told", { taskId: started.taskId, error: error instanceof Error ? error.name : "unknown" }); }
     } }),
   };
 }

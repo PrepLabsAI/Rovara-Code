@@ -84,8 +84,6 @@ export interface UnattendedStartDeps {
   log?: ((entry: Record<string, unknown>) => void) | undefined;
 }
 
-/** The text of an unattended run's request when an event started it (the agent is told the event through its context, never through this text). */
-export const UNATTENDED_EVENT_TEXT = "Do your job for this event.";
 
 /** What the owner is told when a run is refused for want of a cap. */
 export const NO_CAP_MESSAGE = "This install has no dollar cap for work that starts with no one present (its admission does not declare that it enforces a cost limit), so nothing is started on its own. Install an admission adapter that holds a limit and declares `enforcesCost: true`, then try again.";

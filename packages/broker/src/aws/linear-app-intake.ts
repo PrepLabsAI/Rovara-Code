@@ -24,6 +24,7 @@ import { AgentXError, INTAKE_WAIT_REASON_WORDS, OrgIdSchema, TrackerSearchError,
 import { ingestIntake, type IntakeActor, type IntakeCandidate, type IntakePorts } from "../core/intake/engine.js";
 import { ROVARA_TRIGGER_LABEL, admitTrackerStart } from "../core/intake/trigger.js";
 import type { TicketPromptInput, TicketPromptOutcome } from "../core-host/ticket-messages.js";
+import { planNoteSavedWords } from "../core/notifier/plan-note-words.js";
 import { TASK_MESSAGE_WORDS } from "../core-host/app/task-message.js";
 import { STOP_NOT_YOURS } from "../core/task-flow/stop-request.js";
 import { createLinearApiAccess, workspaceOfIssueUrl } from "../plugins/tracker/linear/api.js";
@@ -32,6 +33,8 @@ import type { LinearAgentActivityInput } from "../plugins/tracker/linear/api.js"
 import { renderLinearStop, typedStopOf } from "../core/notifier/index.js";
 import type { LinearProjectEvent } from "./linear-app-webhook.js";
 import type { LinearAppSettings, LinearConnections } from "./linear-connections.js";
+import { sendLinearActivity } from "../core/notifier/sender.js";
+import { rememberLinearSession } from "../core/notifier/follow.js";
 
 /**
  * The Linear tracker's access for ONE company over its OAuth connection: every call sends that company's own access token (`Bearer`), refreshed as needed. The app acts as
@@ -208,10 +211,11 @@ export function agentActivityIdOf(...parts: string[]): string {
 async function say(wiring: LinearAppIntakeWiring, ids: Ids, activity: { sessionId: string; id: string; type: "thought" | "response" | "elicitation" | "error"; body: string }): Promise<void> {
   try {
     const input: LinearAgentActivityInput = { sessionId: activity.sessionId, activityId: activity.id, type: activity.type, body: activity.body, signal: AbortSignal.timeout(ACTIVITY_TIMEOUT_MS) };
-    const posted = await linearCompanyApiAccess(wiring.connections, ids.companyId, wiring.fetch).agentActivity(input);
+    const posted = await sendLinearActivity(linearCompanyApiAccess(wiring.connections, ids.companyId, wiring.fetch).agentActivity, input);
     wiring.log({ event: "linear.agent_activity", ...ids, activity: activity.type, posted });
   } catch (error) {
-    wiring.log({ event: "linear.agent_activity_failed", ...ids, activity: activity.type, code: error instanceof AgentXError ? error.code : error instanceof TrackerWriteRefusedError ? "TRACKER_WRITE_REFUSED" : "unknown" });
+    // Never silent: the code says what failed, and `reason` says what comes of it. A delivery that fails after the ack is given back to Linear (503), which tells it again with the same activity ids; any other post is not told again (a stop of a task is the ticket handler's, which retries).
+    wiring.log({ event: "linear.agent_activity_failed", ...ids, activity: activity.type, code: error instanceof AgentXError ? error.code : error instanceof TrackerWriteRefusedError ? "TRACKER_WRITE_REFUSED" : "unknown", reason: activity.type === "error" ? "retried_by_linear_redelivery" : "not_retried" });
   }
 }
 
@@ -286,7 +290,8 @@ function outcomeSaid(result: Ring, links: AgentLinks | undefined): { type: "resp
 /** What a prompt that was not delivered says to the session, in Code's own plain words (never the message). `undefined`: nothing to say. */
 function promptWords(outcome: TicketPromptOutcome, links: AgentLinks | undefined, stop: boolean): string | undefined {
   switch (outcome.outcome) {
-    case "saved": case "repeated": return AGENT_PROMPT_HAVE;
+    // While the plan waits the note does not change it: the same sentence Slack says, with the task's page.
+    case "saved": case "repeated": return "planWaits" in outcome && outcome.planWaits !== undefined ? planNoteSavedWords(links?.task(outcome.planWaits.sessionId)) : AGENT_PROMPT_HAVE;
     case "stopped": return AGENT_PROMPT_STOPPED;
     case "nothing_running": return AGENT_PROMPT_NOTHING_RUNNING;
     case "no_task": return AGENT_PROMPT_NO_TASK;
@@ -355,6 +360,20 @@ async function deliverSession(wiring: LinearAppIntakeWiring, ids: Ids, event: Li
   }
 }
 
+/**
+ * ONE-PLAN 1210: remembers that this Linear agent session follows the Rovara session the ring started or found, so the one notifier (`core/notifier`) tells it what the task does from then on. Best effort: the task stands without it.
+ */
+async function followSession(wiring: LinearAppIntakeWiring, ids: Ids, result: Ring, linearSessionId: string): Promise<void> {
+  const sessionId = result.kind === "started" || result.kind === "duplicate" ? result.sessionId : undefined;
+  if (sessionId === undefined) return;
+  try {
+    const ports = await wiring.intakeFor?.(ids.companyId);
+    if (ports !== undefined) await rememberLinearSession(ports.table.store, ids.companyId, { sessionId, linearSessionId }, ports.table.now);
+  } catch (error) {
+    wiring.log({ event: "linear.session_not_followed", ...ids, error: error instanceof Error ? error.name : "unknown" });
+  }
+}
+
 /** What the session is told once it is acknowledged: the issue is read and the doorbell rung, then what came of it. A session that names no issue is told so, never left on "looking". */
 async function answerSession(wiring: LinearAppIntakeWiring, ids: Ids, heard: { pick: TeamPick; connectedWorkspace: string }, session: { issueId?: string | null | undefined; issue?: { id: string } | null | undefined }, sessionId: string): Promise<void> {
   const issueId = session.issueId ?? session.issue?.id;
@@ -364,6 +383,7 @@ async function answerSession(wiring: LinearAppIntakeWiring, ids: Ids, heard: { p
     return;
   }
   const result = await ring(wiring, ids, heard, issueId, sessionId);
+  await followSession(wiring, ids, result, sessionId);
   const said = outcomeSaid(result, agentLinksOf(await wiring.app().catch(() => undefined)));
   await say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "outcome", ids.project), type: said.type, body: said.body });
 }

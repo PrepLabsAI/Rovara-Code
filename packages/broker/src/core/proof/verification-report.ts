@@ -4,7 +4,7 @@
 // it leaves this module. It is plain text for every reader: the task page, Slack and the PR body escape it for their own markup, and nothing here builds HTML.
 import {
   NOT_VERIFIED_WORDS, VerificationReportSchema, redactText, workflowCheckResultBroken, workflowIsReviewOnly, workflowSelectedChecks,
-  type VerificationReport, type WorkflowSnapshot,
+  type LoginBypassKind, type VerificationReport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { GENERAL_FAKE_MADE_NOTE } from "@agentx/contracts";
 
@@ -74,6 +74,8 @@ export interface ChangedFileEntry {
   ciScriptChanged?: true | undefined;
   /** TE-B3: a line the change adds takes tests or coverage out of a run (an ignore, deselect or exclude option in a test or coverage configuration, a `pragma: no cover` or an istanbul, c8 or v8 ignore comment). */
   testsExcluded?: true | undefined;
+  /** R3-6: an example env file (`.env.example`) the change adds a local auth emulator address, JWT key or provider address to. A note in the proof (medium at most), never a stop. */
+  localAuthExample?: true | undefined;
   /** TE-B3: the file is a test runner's or coverage tool's configuration, a Makefile or a `conftest.py` (under either name, for a rename). */
   testConfigChanged?: true | undefined;
   /** TE-B3: the file is a snapshot or golden file (under either name). */
@@ -86,6 +88,8 @@ export interface ChangedFileEntry {
   documentedCommands?: string[] | undefined;
   /** Every line the change adds or takes out of this file (read whole from its patch) is blank or a comment, or only moves whitespace: it changes no behaviour. Absent when no patch was read, or the language's comments are not known. */
   commentsOnly?: true | undefined;
+  /** N4: the lines or the name this file ADDS read as a way to skip sign-in outside the tests (contracts `findLoginBypasses`: an environment flag that skips authentication, a dev or test sign-in route, a session-signing import, a file named like Rovara's own test sign-in helper). Absent when none. */
+  loginBypass?: LoginBypassKind[] | undefined;
   /** The diff changes a route declaration or response model, or a schema, serializer, OpenAPI or protobuf file: the public API or the shape of a response may be different for existing callers. */
   apiShapeChanged?: true | undefined;
 }

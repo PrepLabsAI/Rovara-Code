@@ -33,7 +33,6 @@ export const RuntimeInstallChallengeRequestSchema = z.object({
   /** WORKER-DELIVERY-IDENTITY (WDI-SETUP): the EC2 instance at `endpoint`, if the administrator names it; kept on the challenge row (not in the challenge digest) and copied to the setup catalog row at registration. */
   instanceId: z.string().regex(/^i-[0-9a-f]{8,17}$/).optional(),
 }).strict();
-export type RuntimeInstallChallengeRequest = ReturnType<typeof RuntimeInstallChallengeRequestSchema.parse>;
 
 export interface RuntimeInstallationDependencies {
   documentClient: DynamoDBDocumentClient;

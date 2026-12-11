@@ -16,7 +16,6 @@ export const TaskCanvasCloseoutManifestSchema = z.object({
   terminalState: z.enum(["MERGED", "CLOSED", "CANCELLED"]), preparedAt: z.string().datetime(),
   artifacts: z.array(ArtifactSchema).max(100), canvases: z.array(CanvasSchema).max(100),
 }).strict();
-export type TaskCanvasCloseoutManifest = z.infer<typeof TaskCanvasCloseoutManifestSchema>;
 
 export interface TaskCanvasCloseoutTask {
   taskId: string;

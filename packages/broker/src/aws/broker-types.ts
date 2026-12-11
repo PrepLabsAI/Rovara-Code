@@ -283,7 +283,6 @@ export const FEEDBACK_REVIEW_ROUTE_KEY = "ANY /review/{proxy+}";
 /** What a chat agent is told about a project a sign-in client created; the project's administrators refine it later. */
 export const CLIENT_PROJECT_INSTRUCTIONS = "Delegate every repository read, edit, shell command, build and test to the remote AgentX worker. Before reporting a change done, run the project's test commands.";
 
-export const TASK_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
  * #1650: the company of the grant beside a revision found by name alone (the old engine's workspace and setup-run paths). Such a revision has no company, so this refuses

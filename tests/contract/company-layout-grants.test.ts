@@ -117,6 +117,8 @@ describe("DEC 254zzz80 grants: a named company's grants live only in its own par
     expect(await w.names(MEMBER)).toEqual(["demo-shop"]);
     expect(await w.start(MEMBER, "demo-shop")).toMatchObject({ access: "granted" });
     expect(((await w.members(OWNER, "demo-shop")).body.members as Array<{ developerId: string }>).map((member) => member.developerId)).toEqual([MEMBER]);
+    // ONE-PLAN 1210 mocks: the same grant is read in the words of the board, a Contributor (the stored role is unchanged; a Maintainer is the project administrator grant).
+    expect((await w.members(OWNER, "demo-shop")).body.members).toEqual([expect.objectContaining({ developerId: MEMBER, role: "developer", projectRole: "contributor" })]);
     expect((await w.put(OWNER, "demo-shop", MEMBER)).body).toMatchObject({ outcome: "already_member" });
     // Revoke.
     expect((await w.remove(OWNER, "demo-shop", MEMBER)).body).toMatchObject({ outcome: "revoked" });

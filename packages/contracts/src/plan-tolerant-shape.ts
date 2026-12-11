@@ -10,7 +10,7 @@ const isObject = (value: unknown): value is Json => typeof value === "object" &&
 const CHECK_KEYS = ["label", "cwd", "executable", "args", "timeoutSeconds", "proves", "expectOnBase", "kind", "path", "text"] as const;
 const CHECKS_BOX_KEYS = ["checks", "none_reason"] as const;
 const E2E_KEYS = ["schemaVersion", "requestedTargetIds", "portableOperationRefs", "mockFixtureRefs", "accountContextRefs", "scenarios", "semanticExportDeltas"] as const;
-const SCENARIO_KEYS = ["scenarioId", "requirementId", "requestedTargetIds", "required", "accountProfileId", "minimumEvidence", "requiredRealComponentIds", "steps", "assertions"] as const;
+const SCENARIO_KEYS = ["scenarioId", "requirementId", "requestedTargetIds", "required", "accountProfileId", "minimumEvidence", "requiredRealComponentIds", "steps", "assertions", "sessionPath", "role"] as const;
 const FILE_CHECK_KINDS = ["file-contains", "file-not-contains", "file-ends-with"] as const;
 
 /** For each list read by `parsePlanJson`, the places that hold a whole number whose JSON text is exactly that number's own text (`3`, never `3.0`, `3e0` or `-0`). */
@@ -175,7 +175,7 @@ export function tolerantPlanObject(document: Json): Json {
   if (plan["decisions"] === undefined) plan["decisions"] = [];
   if (Array.isArray(plan["decisions"])) plan["decisions"] = (plan["decisions"] as unknown[]).map(normalizeDecision);
   if ("claims" in plan) plan["claims"] = normalizeClaims(plan["claims"]);
-  for (const member of ["scenarioProves", "workBreakdown"]) if (member in plan && isEmptyValue(plan[member])) delete plan[member];
+  for (const member of ["scenarioProves", "workBreakdown", "proofInWords", "noCheck", "pageChecks", "signedInChecks"]) if (member in plan && isEmptyValue(plan[member])) delete plan[member];
   putRight(plan, "e2e", normalizeE2e);
   putRight(plan, "checks", normalizeChecks);
   return defined(plan);

@@ -87,7 +87,7 @@ describe("a setup ask (what Get ready needs from a person)", () => {
 describe("risk tiers are deterministic and only go up", () => {
   it("says a plan's cost in the start box's words: the whole range and the time, and one amount only when both ends are the same", () => {
     const plan = ITEMS.approve_plan as Extract<DecisionItem, { kind: "approve_plan" }>;
-    expect(cardOf({ ...plan, cost: { lowUsd: 1, highUsd: 3 } }).next.text).toBe("Builds in a few minutes, usually about $1.00, up to $3.00, and opens a pull request.");
+    expect(cardOf({ ...plan, cost: { lowUsd: 1, highUsd: 3 } }).next.text).toBe("Builds in a few minutes, about $1.00 to $3.00, and opens a pull request.");
     // The card says the cost in the SAME words as the start box, the tools and the plan one-screen: one function (estimateWords), never a second formatting.
     expect(cardOf({ ...plan, cost: { lowUsd: 1.234, highUsd: 2.801 } }).next.text).toBe(`Builds in a few minutes, ${estimateWords(1.234, 2.801)}, and opens a pull request.`);
     expect(estimateMoneyWords(1.234, 2.801)).toBe(estimateWords(1.234, 2.801));

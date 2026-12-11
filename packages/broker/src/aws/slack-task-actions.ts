@@ -18,6 +18,7 @@ import { isCoreTask } from "./engine-boundary.js";
 import { answeredOrThrow, slackCompanyIdentity, slackLinkNotice, slackRequestWorkspace, type SlackCompanyDependencies } from "./slack-person.js";
 import { slackWorkspaceToken } from "./slack-workspace-tokens.js";
 import { SlackWorkspaceRefused } from "./slack-workspace-binding.js";
+import { sendSlackEdit, sendSlackPost } from "../core/notifier/sender.js";
 
 /** What the press asks of the broker: the same shape the core takes, plus the answer's `notLinked` (the account is linked to nobody). */
 export type TaskActionAsk = (press: TaskActionInput, timeoutMs: number) => Promise<TaskActionAnswer | { notLinked: true }>;
@@ -205,18 +206,21 @@ export function taskActionPressHandler(deps: TaskActionPressDeps): SlackActionHa
   };
   const remaining = (action: SlackBlockAction): number => Math.max(500, TRIGGER_MS - (now() - action.requestStartedAt));
 
+  /** The task's thread says who approved and what happens next (nothing when this deployment has no way to post). */
+  const approvedPost = (action: SlackBlockAction): Promise<unknown> | undefined => approvedByPost(deps, { channel: action.thread.channelId, threadTs: action.thread.threadTs, userId: action.userId });
+
   /** What a result becomes: the card's line, or private words. Never anything in the channel for a refusal. */
   async function settle(action: SlackBlockAction, id: TaskActionId, taskId: string, result: ActionResult | { notLinked: true }, afterUnknown = false): Promise<void> {
     if ("notLinked" in result) { await tell(action.responseUrl, (await deps.linkNotice?.(action.thread, action.userId).catch(() => undefined)) ?? taskActionRefusalWords("not_linked")); return; }
     // The first look at this press never answered, so "not offered" or "out of date" may be the press itself having been taken: say that, never "the task moved on" as if it were someone else's doing.
-    if (result.status === "refused") { await tell(action.responseUrl, afterUnknown && result.writes === "none" && MAYBE_TAKEN_REASONS.has(result.reason) ? TASK_ACTION_MAYBE_TAKEN_WORDS : taskActionRefusalWords(result.reason, result.writes)); return; }
+    if (result.status === "refused") { await tell(action.responseUrl, afterUnknown && result.writes === "none" && MAYBE_TAKEN_REASONS.has(result.reason) ? TASK_ACTION_MAYBE_TAKEN_WORDS : (result.said ?? taskActionRefusalWords(result.reason, result.writes, id))); return; }
     if (result.status === "replayed") { await tell(action.responseUrl, TASK_ACTION_REPLAYED_WORDS); return; }
     if (result.said !== undefined) { const next = result.status === "done" ? result.next : undefined; await tell(action.responseUrl, result.said, next === undefined ? undefined : nextBlocks(next, taskId, result.said)); return; }
     const decided = { channel: action.thread.channelId, ts: action.messageTs, ...decidedCard(action.messageText, taskActionDoneLine(id)) };
     await Promise.all([
-      deps.update(decided).catch((error: unknown) => log("task_action.card_update_failed", { errorName: errorName(error) })),
+      sendSlackEdit(deps, decided).catch((error: unknown) => log("task_action.card_update_failed", { errorName: errorName(error) })),
       // The task's thread says who approved and what happens next (the presser got nothing but a card line before, and, when the core was slow, a warning that said "still confirming").
-      id === "plan.approve" && result.status === "started" ? deps.post?.({ channel: action.thread.channelId, threadTs: action.thread.threadTs, text: `Approved by <@${action.userId}>, building now.` }).catch((error: unknown) => log("task_action.thread_post_failed", { errorName: errorName(error) })) : undefined,
+      id === "plan.approve" && result.status === "started" ? approvedPost(action) : undefined,
     ]);
   }
 
@@ -292,7 +296,7 @@ export function taskActionPressHandler(deps: TaskActionPressDeps): SlackActionHa
     if (answer.mode !== "describe") { await show(messageTaskModal(label, NOT_TAKEN_WORDS)); return; }
     const description = answer.description;
     // A refusal is answered INSTEAD of a form: someone who may not act sees no finding, no close preview, no figure.
-    if (description.status === "refused") { await show(messageTaskModal(label, taskActionRefusalWords(description.reason))); return; }
+    if (description.status === "refused") { await show(messageTaskModal(label, taskActionRefusalWords(description.reason, "none", pressed.id))); return; }
     const context: TaskFormContext = {
       a: pressed.id, t: pressed.taskId, r: pressed.revision, ...(pressed.digest === undefined ? {} : { d: pressed.digest }), ...(description.confirmDigest === undefined ? {} : { c: description.confirmDigest }),
       s: action.thread.teamId, h: action.thread.channelId, ts: action.thread.threadTs, u: action.userId, w: action.userTeamId, m: action.messageTs, x: action.messageText,
@@ -347,7 +351,7 @@ async function submitForm(deps: TaskActionPressDeps, sent: Submitted, viewId: st
   if ("notLinked" in described) return refusedView(sent.label, taskActionRefusalWords("not_linked"));
   if (described.mode !== "describe") return refusedView(sent.label, NOT_TAKEN_WORDS);
   const description = described.description;
-  if (description.status === "refused") return refusedView(sent.label, taskActionRefusalWords(description.reason));
+  if (description.status === "refused") return refusedView(sent.label, taskActionRefusalWords(description.reason, "none", context.a));
   if (description.confirm !== undefined && description.confirmDigest !== context.c) return formAgain(sent, "Review this, then press the button again to go ahead.", description);
   const requestKey = `view:${viewId}:${context.a}:${String(context.r)}:${context.d ?? ""}`;
   // From here the move may be made: a call that fails or is waited out says nothing about it, so the person is never told to press again (the form is answered within Slack's three seconds, so it cannot wait longer).
@@ -363,15 +367,21 @@ async function submitForm(deps: TaskActionPressDeps, sent: Submitted, viewId: st
   return await settleSubmitted(deps, sent, done.result, { ...description, confirmDigest: context.c });
 }
 
+/** UX lane I: every way of approving a plan says the same thing in the thread: "Approved by <name>, building now." (a button press, and a form's submission after its box or its confirm). Nothing when this deployment has no way to post. */
+function approvedByPost(deps: Pick<TaskActionPressDeps, "post" | "log">, where: { channel: string; threadTs: string; userId: string }): Promise<unknown> | undefined {
+  return deps.post === undefined ? undefined : sendSlackPost({ post: deps.post }, { channel: where.channel, threadTs: where.threadTs, text: `Approved by <@${where.userId}>, building now.` }).catch((error: unknown) => (deps.log ?? (() => undefined))("task_action.thread_post_failed", { errorName: errorName(error) }));
+}
+
 /** What a performed submission becomes: the form closes (the card gets its one line), or it is shown again, or it says why not. */
 async function settleSubmitted(deps: TaskActionPressDeps, sent: Submitted, result: ActionResult, shown: Parameters<typeof formAgain>[2]): Promise<View> {
   const { context } = sent;
   const log = deps.log ?? (() => undefined);
   log("task_action.answered", { action: context.a, status: result.status, ...(result.status === "refused" ? { reason: result.reason, writes: result.writes } : {}) });
-  if (result.status === "refused") return result.reason === "needs_input" ? formAgain(sent, "Fill in what is needed, then press the button again.", shown) : refusedView(sent.label, taskActionRefusalWords(result.reason, result.writes));
+  if (result.status === "refused") return result.reason === "needs_input" ? formAgain(sent, "Fill in what is needed, then press the button again.", shown) : refusedView(sent.label, taskActionRefusalWords(result.reason, result.writes, context.a));
   if (result.status === "replayed") return { response_action: "clear" };
   if (result.said !== undefined) return refusedView(sent.label, result.said);
-  try { await deps.update({ channel: context.h, ts: context.m, ...decidedCard(context.x ?? "", taskActionDoneLine(context.a)) }); } catch (error) { log("task_action.card_update_failed", { errorName: errorName(error) }); }
+  try { await sendSlackEdit(deps, { channel: context.h, ts: context.m, ...decidedCard(context.x ?? "", taskActionDoneLine(context.a)) }); } catch (error) { log("task_action.card_update_failed", { errorName: errorName(error) }); }
+  if (context.a === "plan.approve" && result.status === "started") await approvedByPost(deps, { channel: context.h, threadTs: context.ts, userId: context.u });
   return { response_action: "clear" };
 }
 

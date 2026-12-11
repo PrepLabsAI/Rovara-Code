@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { WorkerInvocationSchema, agentXError, taskGraphDigest, workflowPublicationContext, workflowPublicationContextDigest, type Ec2RuntimeBinding, type WorkerInvocation } from "../../packages/contracts/src/index.js";
+import { PLAN_DRY_RUN_FEATURE, WorkerInvocationSchema, agentXError, taskGraphDigest, workflowPublicationContext, workflowPublicationContextDigest, type Ec2RuntimeBinding, type WorkerInvocation } from "../../packages/contracts/src/index.js";
 import { createDispatcherHandler, workerPingFeatures } from "../../packages/broker/src/aws/dispatcher.js";
 import { guardTaskDispatch as coreGuardTaskDispatch } from "../../packages/broker/src/aws/task-dispatch-access.js";
 import { machineFallbackMessage, createEc2Delivery, type Ec2Delivery, type Ec2DeliveryDependencies } from "../../packages/broker/src/aws/ec2-delivery.js";
@@ -361,6 +361,23 @@ describe("ec2-ebs delivery", () => {
       expect(log.mock.calls.map(([line]) => JSON.parse(String(line)) as unknown)).toContainEqual(expect.objectContaining({
         event: "dispatch.code_anchors_omitted", reason: "worker-lacks-feature", operationId: record.operationId,
       }));
+      log.mockRestore();
+    });
+
+    it("asks a planning run for signed-in checks only on a worker that lists task.signedInRunner.v1; any other is sent the prompt without that guidance", async () => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const asking = planDocumentInstructions({ kind: "plan", path: "QUICK", planQuality: true, pageChecks: true, signedInChecks: true });
+      const without = planDocumentInstructions({ kind: "plan", path: "QUICK", planQuality: true, pageChecks: true });
+      const record = taskRecord({ workflowMode: "PLAN", planFormat: "structured", prompt: `Planning phase only.\n\n${asking}\n\nRequest:\nadd it` });
+      const base = ["task.workflowMode", "task.structuredPlans", "task.browserEvidenceSignedIn.v1", PLAN_DRY_RUN_FEATURE];
+      // Parsing the checks is not running them: a worker with only the parse feature is sent no signed-in guidance.
+      const parseOnly = delivery({ workerFeatures: async () => base });
+      expect(await parseOnly.deliver(record, record.invocation)).toBe("DELIVERED");
+      expect(postedPayload(parseOnly.post).prompt).toBe(`Planning phase only.\n\n${without}\n\nRequest:\nadd it`);
+      expect(log.mock.calls.map(([line]) => JSON.parse(String(line)) as unknown)).toContainEqual(expect.objectContaining({ event: "dispatch.signed_in_checks_omitted", operationId: record.operationId }));
+      const withRunner = delivery({ workerFeatures: async () => [...base, "task.signedInRunner.v1"] });
+      expect(await withRunner.deliver(record, record.invocation)).toBe("DELIVERED");
+      expect(postedPayload(withRunner.post).prompt).toContain("Signed-in checks: this project's app starts");
       log.mockRestore();
     });
 

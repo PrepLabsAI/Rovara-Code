@@ -62,7 +62,7 @@ describe("the tool list (FR-027, FR-028, SC-010)", () => {
       await mcp.listTools();
       const result = await mcp.callTool({ name: "agentx_get_task", arguments: { task_id: TASK } });
       expect(result.isError, text(result)).not.toBe(true);
-      expect(result.structuredContent).toMatchObject({ run_estimate: { cost: "usually about $0.50, up to $2.00", low_usd: 0.5, high_usd: 2 } });
+      expect(result.structuredContent).toMatchObject({ run_estimate: { cost: "about $0.50 to $2.00", low_usd: 0.5, high_usd: 2 } });
     } finally {
       await mcp.close();
     }
@@ -594,7 +594,7 @@ describe("the other task tools (FR-030)", () => {
       const result = await (await connect({ cancelTask })).callTool({ name: "agentx_cancel_task", arguments: { task_id: TASK } });
       expect(result.structuredContent).toMatchObject({ status });
       // UX2 slice 2: the status in words, never the raw code.
-      expect(text(result), status).toMatch(/The task had already finished \((Finished its run|Failed: the run stopped with an error)\), so nothing was cancelled\./u);
+      expect(text(result), status).toMatch(/The task had already finished \((Finished its run|Stopped: the run stopped with an error)\), so nothing was cancelled\./u);
       expect(text(result)).not.toContain(status);
     }
   });

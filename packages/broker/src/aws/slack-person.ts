@@ -277,6 +277,13 @@ export async function slackCompanyToken(deps: SlackCompanyDependencies): Promise
   return context.token;
 }
 
+/**
+ * UX lane I (1211): how long one claim holds a "link your account" notice back. It used to hold for the life of the code (ten minutes), so a person who mentioned Rovara twice in that time met silence the second time. Now every
+ * mention is answered (privately, as an ephemeral, a fresh link each time), and the claim only collapses the copies of ONE mention (Slack sends a mention as a message event and an app mention event within seconds) and bounds a
+ * burst of mentions by one account to a code every few seconds.
+ */
+export const LINK_NOTICE_REPEAT_SECONDS = 15;
+
 /** A bounded, company-scoped notice claim. No EVENT, queue, counter or task is written. */
 export async function slackLinkNotice(deps: SlackCompanyDependencies, teamId: string, userId: string): Promise<string | undefined> {
   if (deps.workspaces === undefined || !slackWorkspaceTeam(teamId) || !SlackUserIdSchema.safeParse(userId).success) throw new SlackWorkspaceRefused();
@@ -287,8 +294,8 @@ export async function slackLinkNotice(deps: SlackCompanyDependencies, teamId: st
   const key = linkNoticeClaimKey(company, { channel: "slack", tenant: teamId, userId });
   const seconds = Math.floor(now() / 1000);
   const store = slackLinkStore({ workspaces: deps.workspaces, store: deps.workspaces.store, now }, started);
-  // F4: the claim holds for exactly the life of the code it went with (not an hour: a person whose code ran out got no new one for the rest of the hour), and a link deletes it (links.ts linkChatAccount).
-  const claim = await store.put({ item: { ...key, expiresAt: seconds + LINK_CODE_TTL_SECONDS }, condition: when.or(when.absent(), when.lte("expiresAt", seconds)) });
+  // The claim holds only for the copies of one mention (`LINK_NOTICE_REPEAT_SECONDS`), and a link deletes it (links.ts linkChatAccount): the next mention gets its own notice and a fresh code.
+  const claim = await store.put({ item: { ...key, expiresAt: seconds + LINK_NOTICE_REPEAT_SECONDS }, condition: when.or(when.absent(), when.lte("expiresAt", seconds)) });
   if (!claim.applied) return undefined;
   const codes = createSlackLinkCodes({ workspaces: deps.workspaces, store, now });
   const { code } = await codes.issue({ teamId, userId });

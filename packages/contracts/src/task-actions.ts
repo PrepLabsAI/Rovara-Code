@@ -6,10 +6,10 @@ import type { AgentXErrorCode, TaskActionRefusalReason, TaskActionWrites } from 
 
 /** Every action a person may take on a task from any surface (the web offers the same set). `people.add` and `people.set-role` are declared and held for the second cut (`TASK_ACTION_NOTES`). */
 export const TASK_ACTION_IDS = [
-  "plan.approve", "plan.request-changes", "plan.reject", "step.retry", "work.send-back", "findings.resolve",
+  "plan.approve", "plan.approve-anyway", "plan.request-changes", "plan.reject", "hold.release", "step.retry", "work.send-back", "findings.resolve",
   "feedback.fix", "feedback.dismiss", "feedback.answer", "feedback.retry-review", "pull-request.keep",
   "task.close", "task.stop", "task.merge", "task.continue", "task.review", "pull-request.open", "task.answer",
-  "people.view", "people.add", "people.set-role", "people.take-ownership",
+  "people.view", "people.add", "people.set-role", "people.take-ownership", "task.remind-admins",
 ] as const;
 export type TaskActionId = (typeof TASK_ACTION_IDS)[number];
 export const TaskActionIdSchema = z.enum(TASK_ACTION_IDS);
@@ -24,7 +24,7 @@ const Option = z.object({ value: z.string().min(1).max(200), label: Label, selec
 
 /** One value a person gives before a move is made. The spec is built by Code from the live task (never from anything the surface sent); untrusted text in it is made inert before it is served. */
 export const InputFieldSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("text"), id: FieldId, label: Label, required: z.boolean(), max: z.number().int().min(1).max(3_000), multiline: z.boolean().optional(), initial: z.string().max(3_000).optional() }).strict(),
+  z.object({ kind: z.literal("text"), id: FieldId, label: Label, required: z.boolean(), max: z.number().int().min(1).max(3_000), /** The fewest characters a typed answer may have (an override's reason: 10). A hint to draw; Code refuses a shorter one. */ min: z.number().int().min(1).max(3_000).optional(), multiline: z.boolean().optional(), initial: z.string().max(3_000).optional() }).strict(),
   z.object({
     kind: z.literal("choice"), id: FieldId, label: Label, options: z.array(Option).min(1).max(100), required: z.boolean(), initial: z.string().max(200).optional(),
     /** Layout hints, all optional: lines a surface shows above the field under a heading (what the person is about to accept), and a field with one option shown as a tick box rather than a menu. Code decides; a surface only draws. */
@@ -83,7 +83,7 @@ export type ActionResult =
   | { status: "done"; said?: string; /** What the person may do next (a view that offers a move): their own offers, judged again at the press. */ next?: ActionOffer[] }
   | { status: "started"; said?: string }
   | { status: "replayed" }
-  | { status: "refused"; code: AgentXErrorCode; reason: TaskActionRefusalReason; writes: TaskActionWrites };
+  | { status: "refused"; code: AgentXErrorCode; reason: TaskActionRefusalReason; writes: TaskActionWrites; /** Words that say more than the reason's fixed line (Approve off while the plan check's problems stand). */ said?: string };
 
 /** What `describeAction` answers: a refusal (never a spec, so a public card leaks no finding text, close preview or money to someone who may not act) or the form and confirm to show. */
 export type ActionDescription =

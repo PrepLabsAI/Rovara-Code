@@ -180,6 +180,16 @@ describe("the events timeline of a core task (the core's log and decisions)", ()
     for (const limit of ["0", "51", "x"]) expect((await h.dev(MAYA, "GET", `/v1/dev/tasks/${h.task.taskId}/events?limit=${limit}`)).body, limit).toEqual({ error: { code: "CONFIG_INVALID", message: "limit must be a whole number from 1 to 50" } });
   });
 
+  it("a reminder of the company's admins reads as one status line with who sent it, and no amount", async () => {
+    const h = await ruleWorld();
+    const deps = (await h.app.runtimeFor(FAKE_COMPANY)).flow.deps;
+    await appendTaskLog(deps.store, { orgId: FAKE_COMPANY, taskId: h.task.taskId, entries: [{ key: "remind:r1", at: "2026-11-15T10:05:00.000Z", kind: "reminder", what: "admins", by: "Maya Chen", surface: "slack" }] });
+    const answer = await h.dev(MAYA, "GET", `/v1/dev/tasks/${h.task.taskId}/events`);
+    const events = (answer.body as { events: Array<{ at: string; kind: string; text: string }> }).events;
+    expect(events).toEqual([{ at: "2026-11-15T10:05:00.000Z", kind: "status", text: "Reminded the admins (Maya Chen)" }]);
+    readsAsRow("tasks.events", answer.body);
+  });
+
   it("a decision with no reason of the person's own says Approved once, not \"Approved: Approved.\"", async () => {
     const h = await ruleWorld();
     await withHistory(h);

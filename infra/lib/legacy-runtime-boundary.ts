@@ -13,6 +13,8 @@ import type { AgentXNaming } from "./naming.js";
  * change Lambda code or configuration. Even if a later commit grants a runtime role
  * `cloudformation:*` or `iam:*` by mistake, the role still cannot use it (staging findings F1/F2).
  *
+ * The worker machine image stack (Image Builder's build machine role and its lifecycle role) carries its own copy too: every release deploys it, so its roles are runtime roles of the same deployment.
+ *
  * Not applied to the release pipeline stack: the release build is the deployer by design and
  * assumes the CDK bootstrap roles; that stack, the installer and the other context-gated stacks
  * are listed nowhere here.
@@ -22,9 +24,8 @@ import type { AgentXNaming } from "./naming.js";
  * control-plane copy has a PassRole exception: the session provisioner's one grant, the worker's
  * instance role passed to EC2, whose ARN is that stack's `Ec2WorkerInstanceRoleArn` parameter.
  */
-export type LegacyRuntimeBoundaryPart = "control-plane" | "foundation" | "slack";
+export type LegacyRuntimeBoundaryPart = "control-plane" | "foundation" | "slack" | "machine-image";
 
-export const LEGACY_RUNTIME_BOUNDARY_PARTS: readonly LegacyRuntimeBoundaryPart[] = ["control-plane", "foundation", "slack"];
 
 /** The stack parameter the control plane receives the worker instance role's ARN in (session-lifecycle.ts). */
 export const WORKER_ROLE_ARN_PARAMETER = "Ec2WorkerInstanceRoleArn";

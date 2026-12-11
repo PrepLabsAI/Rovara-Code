@@ -3,7 +3,7 @@
 // words of why not) and how many console errors the page printed before and after, and a few pictures, masked as stored. It is evidence of how a page looked, never proof: nothing here can establish PASS, and a reviewer is told so.
 // Browser-safe and pure: nothing here imports a Node module.
 import { z } from "zod";
-import { BROWSER_EVIDENCE_CHECK_ID, BROWSER_EVIDENCE_CONSOLE_ERRORS_UNIT, BROWSER_EVIDENCE_NOT_RUN_WORDS, BROWSER_EVIDENCE_NOT_SHOWN_WORDS, isBrowserEvidenceRoute } from "./browser-evidence.js";
+import { BROWSER_EVIDENCE_CHECK_ID, BROWSER_EVIDENCE_CONSOLE_ERRORS_UNIT, BROWSER_EVIDENCE_NOT_SHOWN_WORDS, browserEvidenceNotRunLine, isBrowserEvidenceRoute } from "./browser-evidence.js";
 import { browserEvidenceOutcomeOfPack } from "./browser-evidence-wire.js";
 import type { ArtifactRef } from "./evidence.js";
 
@@ -55,12 +55,12 @@ export function browserEvidenceReviewPages(pack: PackLike, candidateDigest: stri
   const check = (Array.isArray(pack?.checks) ? (pack.checks as readonly MeasuredCheck[]) : []).find((entry) => entry.id === BROWSER_EVIDENCE_CHECK_ID && entry.kind === "visual");
   const pages: ReviewBrowserPage[] = [];
   for (const row of outcome.routes) {
-    if (row.status === "not_run") { pages.push({ route: row.route, status: "not_run", note: `Not run: ${BROWSER_EVIDENCE_NOT_RUN_WORDS[row.reason]}` }); continue; }
+    if (row.status === "not_run") { pages.push({ route: row.route, status: "not_run", note: browserEvidenceNotRunLine(row.reason) }); continue; }
     const measure = check?.measures?.find((entry) => entry.name === row.route && entry.unit === BROWSER_EVIDENCE_CONSOLE_ERRORS_UNIT);
     pages.push({ route: row.route, status: "shown", before: row.before, after: row.after, ...(measure !== undefined && count(measure.base) && count(measure.head) ? { consoleErrors: { before: measure.base, after: measure.head } } : {}) });
   }
   for (const row of outcome.notShown) pages.push({ route: row.route, status: "not_run", note: `Not shown: ${BROWSER_EVIDENCE_NOT_SHOWN_WORDS[row.reason]}` });
-  const notRun = outcome.notRun === undefined ? undefined : `Not run: ${BROWSER_EVIDENCE_NOT_RUN_WORDS[outcome.notRun]}`;
+  const notRun = outcome.notRun === undefined ? undefined : browserEvidenceNotRunLine(outcome.notRun);
   if (pages.length === 0 && notRun === undefined) return undefined;
   return { ...(notRun === undefined ? {} : { notRun }), pages: pages.slice(0, REVIEW_BROWSER_PAGES_MAX) };
 }

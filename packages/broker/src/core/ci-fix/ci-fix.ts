@@ -3,32 +3,7 @@
 // pushing anywhere but the task's own branch. Everything CI says (a check's name, its log) is untrusted text: it is bounded, redacted, put on one line or inside a JSON string, and labelled
 // before it reaches a model, and it can change nothing about the run's tools, limits or path. A round is paid work: it is started like any coding run, so the payer, the step budget,
 // the planning limit and the run limit apply to it as to the first build.
-import {
-  CI_EVIDENCE_ASK_WORDS,
-  environmentLine,
-  CI_BLOCK_BYTES_MAX,
-  CI_FAILED_JOBS_MAX,
-  CI_FIX_ROUNDS_MAX,
-  CI_LOG_BYTES_MAX,
-  CI_OUTPUT_BLOCK_HEADER,
-  INDEX_EXPIRY_ATTRIBUTE,
-  blockWorkflowCiFix,
-  ciFixAskMessage,
-  ciFixStopMessage,
-  ciFixUnrelatedMessage,
-  hostRateLimitRetryAt,
-  redactText,
-  startWorkflowFix,
-  when,
-  workflowFixRounds,
-  type Autonomy,
-  type CodeMilestone,
-  type DocumentStore,
-  type MergeTrackingItem,
-  type OrgId,
-  type TransactItem,
-  type WorkflowSnapshot,
-} from "@agentx/contracts";
+import { CI_EVIDENCE_ASK_WORDS, environmentLine, CI_BLOCK_BYTES_MAX, CI_FAILED_JOBS_MAX, CI_FIX_ROUNDS_MAX, CI_LOG_BYTES_MAX, CI_OUTPUT_BLOCK_HEADER, INDEX_EXPIRY_ATTRIBUTE, blockWorkflowCiFix, ciFixAskMessage, ciFixStopMessage, hostRateLimitRetryAt, redactText, startWorkflowFix, when, workflowFixRounds, type Autonomy, type CodeMilestone, type DocumentStore, type MergeTrackingItem, type OrgId, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
 import { logTail } from "./log-tail.js";
 import {
   HOST_BUDGET_EXHAUSTED_ERROR_NAME, TRACKING_REQUEST_CAP_ERROR_NAME, WORKFLOW_NO_CANDIDATE_DIGEST,
@@ -325,18 +300,3 @@ export function uninstallCiFixDecider(): void {
   installed = undefined;
 }
 
-/**
- * The milestone of a round that changed nothing (its workflow is `next`): the `stuck` milestone, so a person is told the failure looks unrelated. The workflow change itself is the caller's
- * (`endWorkflowCiFixUnrelated`); the caller records the milestone through the notifications module.
- */
-export function ciFixUnrelatedMilestone(input: { orgId: OrgId; taskId: string; sessionId?: string | undefined; next: WorkflowSnapshot; at: string }): MergeMilestoneRequest {
-  const pullRequest = input.next.pullRequests?.find((entry) => entry.state === "OPEN" || entry.state === "UNKNOWN");
-  return {
-    n: input.next.revision,
-    milestone: {
-      kind: "stuck", orgId: input.orgId, taskId: input.taskId, ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }), at: input.at,
-      text: (input.next.blockReason ?? ciFixUnrelatedMessage("a check")).slice(0, 500),
-      ...(pullRequest === undefined ? {} : { pullRequests: [{ repository: pullRequest.repositoryId, number: pullRequest.number, url: pullRequest.url }] }),
-    },
-  };
-}

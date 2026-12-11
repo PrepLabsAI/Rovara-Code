@@ -14,7 +14,8 @@ import { saveStoredRecipe } from "../../packages/broker/src/core/proof/browser-e
 import { createDocumentObjectStorage } from "../../packages/broker/src/core/proof/evidence-blob-store.js";
 import { loadEvidenceRead } from "../../packages/broker/src/core/proof/evidence-keep.js";
 import { UPLOAD_CHUNK_BYTES } from "../../packages/broker/src/core/e2e/uploads-chunks.js";
-import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
+import { WORKSPACE_DIFF_ARTIFACT, artifactRowKey } from "../../packages/broker/src/core/build-step/changed-files.js";
+import { operationKey, taskKey, workspaceKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask, workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
 import { toDocument } from "../../packages/broker/src/core/task-flow/records.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
@@ -85,6 +86,11 @@ async function world(options: { recipe?: boolean; features?: readonly string[] }
   /** The worker's result for this run, recorded as the broker does (`recordBuilt`): the final checks passed on this code. Returns the code's digest. */
   const built = async (): Promise<string> => {
     const candidate = createCandidateManifest([{ repositoryId: "demo", commitSha: "a".repeat(40), treeSha: "b".repeat(40), baseCommitSha: "c".repeat(40) }]);
+    // The worker saved the diff of its run (the login-bypass gate reads it, and fails closed when it cannot): a change to a page, nothing that skips sign-in.
+    const diffBytes = new TextEncoder().encode(["## demo", "### status", "### diff", "diff --git a/src/checkout/page.ts b/src/checkout/page.ts", "--- a/src/checkout/page.ts", "+++ b/src/checkout/page.ts", "@@ -1,1 +1,1 @@", "-const a = 1;", "+const a = 2;", ""].join("\n"));
+    h.deps.artifacts = { get: async (key) => (key === "diff-object" ? diffBytes : bytes) };
+    await h.store.put({ item: { ...artifactRowKey(workspaceKey(h.deps.companyId, task.workspaceId), operation.id, WORKSPACE_DIFF_ARTIFACT), entityType: "ARTIFACT", id: "art-diff", workspaceId: task.workspaceId, operationId: operation.id, name: WORKSPACE_DIFF_ARTIFACT, objectKey: "diff-object", sha256: sha(diffBytes), byteLength: diffBytes.byteLength, createdAt: new Date(h.clock.now).toISOString() } });
+    await h.store.update({ key: operationKey(h.deps.companyId, task.workspaceId, operation.id), ops: [change.set("status", "SUCCEEDED")] });
     const fresh = (await workspaceOperations(h.deps, task.workspaceId)).find((candidateOperation) => candidateOperation.id === operation.id)!;
     const checks = { status: "verified", source: "project", preambleVersion: "v1", preambleSha256: "a".repeat(64), extraTry: "not_needed", agentClaim: "none",
       checks: [{ id: "readiness:0", label: "npm test", source: "project", before: "passed", after: "passed", class: "passing", output: " Test Files  1 passed (1)\n      Tests  5 passed (5)\n", durationMs: 5 }] };

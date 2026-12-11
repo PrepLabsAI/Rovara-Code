@@ -1,11 +1,12 @@
 // Source-backed application planning, ported from the retired broker. Source and registry ports are company-scoped by the host.
 import {
   E2EPolicySchema, E2ESetupProposalSchema, canonicalJson, verifyE2ESetupProposal,
-  type E2EPolicy, type E2ESourceSnapshot, type ProjectDefinition,
+  type AuthFacts, type E2EPolicy, type E2ESourceSnapshot, type ProjectDefinition,
 } from "@agentx/contracts";
 import { buildFeatureE2EPlanningContext, isExactFeatureE2ESourceSnapshot, type FeatureE2EPlanningContextResult } from "../../e2e/feature-plan-planning-context.js";
 import type { E2EAccountRegistryEntry } from "../../e2e/application-account-registry.js";
 import type { ReadyE2ERuntime } from "../../aws/e2e-runtime-readiness.js";
+import { signedInOfferOf } from "../../e2e/feature-plan-signed-in.js";
 import { sha256Of } from "../plan/store.js";
 import type { ApplicationE2ESeams, ApplicationTask } from "./application-seams.js";
 
@@ -23,11 +24,13 @@ export interface ApplicationPlanningPorts {
   readyRuntimes(task: ApplicationTask): Promise<readonly ReadyE2ERuntime[]>;
   accounts(task: ApplicationTask, snapshot: E2ESourceSnapshot, policy: E2EPolicy): Promise<readonly E2EAccountRegistryEntry[]>;
   agentRouteApproved?(task: ApplicationTask, policy: E2EPolicy): Promise<boolean>;
+  /** ONE-PLAN 1210: how the project's app signs people in, from the project profile (R3-1); undefined when the profile has none. Judged by `sessionPathOf` into what the planner is offered. A read that fails is "nothing known". */
+  authFacts?(task: ApplicationTask): Promise<AuthFacts | undefined>;
   /**
-   * Browser testing: whether the owner paused the project, so that tasks planned from now on get no browser check. The ONLY reader of Pause among the engine's seams: the approval and the round never
-   * read it, which is what keeps a plan that was already approved running its checks (a test lists the readers). A read that fails is "unknown", never "not paused".
+   * Whether a real signed-in runner exists for this install's workers. The planner is offered signed-in scenarios (`sessionPath` and `role`) ONLY when it is true: with no runner every signed-in row reads "Couldn't check", and weakest-wins
+   * then holds back a requirement a plain test would have proved. Absent (every host today): false, the planner is told nothing about signing in and plans as before.
    */
-  paused?(task: ApplicationTask): Promise<boolean>;
+  signedInRunner?: boolean;
   /**
    * Browser testing: renews the project's test accounts (the 90-day definitions) against the APPROVED setup's own files when they are near their expiry or have lapsed. `blocking` is true when a
    * definition has already lapsed and could not be renewed: the task is then told why instead of failing to sign in later. Never throws.
@@ -38,6 +41,9 @@ export interface ApplicationPlanningPorts {
 const MAX_SETUP_BYTES = 24 * 1024 * 1024;
 const unknown = (reason: string): Extract<FeatureE2EPlanningContextResult, { status: "unknown" }> => ({ status: "unknown", reason });
 const object = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+
+/** The signed-in offer for the profile's auth facts, only when a real signed-in runner exists (with none every signed-in row reads "Couldn't check"): otherwise nothing, and the planner plans as before. */
+const signedInOfferWhenRunnable = (ports: Pick<ApplicationPlanningPorts, "signedInRunner">, auth: AuthFacts | undefined) => (ports.signedInRunner === true ? signedInOfferOf(auth) : undefined);
 
 /** The approved setup is source only after its bytes, issuer, policy, repository, proposal and candidate have all been verified. */
 async function approvedSource(ports: ApplicationPlanningPorts, project: ApplicationPlanningProject, policy: E2EPolicy, repository: ProjectDefinition["repositories"][number], repositoryId: string): Promise<E2ESourceSnapshot | undefined> {
@@ -77,12 +83,6 @@ async function planningSource(ports: ApplicationPlanningPorts, task: Application
   return { status: "ready", snapshot, ...(setup === undefined ? {} : { approved: setup }) };
 }
 
-/** The answer while the owner has browser testing paused: none (as a project with no policy), or "unknown" when the pause cannot be read (never "not paused"). Undefined: not paused. */
-async function pausedAnswer(ports: ApplicationPlanningPorts, task: ApplicationTask): Promise<{ answer: FeatureE2EPlanningContextResult | undefined } | undefined> {
-  if (ports.paused === undefined) return undefined;
-  try { return (await ports.paused(task)) ? { answer: undefined } : undefined; } catch { return { answer: unknown("the project's browser testing pause could not be read") }; }
-}
-
 /** The test accounts' renewal against the approved setup's own files: the refusal to plan when a definition has lapsed and could not be renewed; otherwise nothing. */
 async function renewalRefusal(ports: ApplicationPlanningPorts, task: ApplicationTask, project: ApplicationPlanningProject, approved: E2ESourceSnapshot | undefined): Promise<Extract<FeatureE2EPlanningContextResult, { status: "unknown" }> | undefined> {
   if (ports.renewAccounts === undefined || approved === undefined || project.setupApproval === undefined) return undefined;
@@ -95,9 +95,6 @@ export function createApplicationPlanningContext(ports: ApplicationPlanningPorts
     const project = await ports.project(task);
     if (project === undefined || project.definition.name !== task.project || project.definition.revision !== task.startingRevision) return unknown("the task's pinned project revision is unavailable");
     if (project.definition.e2e === undefined) return undefined;
-    // Browser testing, paused by the owner: tasks planned from now on get no browser check, exactly as a project with no policy (the plan path is unchanged). A plan already approved never comes through here.
-    const held = await pausedAnswer(ports, task);
-    if (held !== undefined) return held.answer;
     const policy = E2EPolicySchema.safeParse(project.definition.e2e);
     if (!policy.success) return unknown("the task's pinned E2E policy could not be validated");
     if (project.definition.repositories.length !== 1) return unknown("source-backed planning currently requires one pinned repository");
@@ -116,7 +113,8 @@ export function createApplicationPlanningContext(ports: ApplicationPlanningPorts
     const accountRegistry = await ports.accounts(task, snapshot, policy.data).catch(() => []);
     const agentRouteApproved = policy.data.modelRouteRevision !== null && ports.agentRouteApproved !== undefined
       ? await ports.agentRouteApproved(task, policy.data).catch(() => false) : false;
+    const auth = await ports.authFacts?.(task).catch(() => undefined);
     return buildFeatureE2EPlanningContext(policy.data, snapshot, { origin: prepared === undefined ? "approved-setup" : "prepared-commit",
-      preparedCommitSha: prepared?.baseCommitSha ?? null, readyRuntimes, accountRegistry, agentRouteApproved, ...(ports.now === undefined ? {} : { now: ports.now() }) });
+      preparedCommitSha: prepared?.baseCommitSha ?? null, readyRuntimes, accountRegistry, agentRouteApproved, signedIn: signedInOfferWhenRunnable(ports, auth), ...(ports.now === undefined ? {} : { now: ports.now() }) });
   };
 }

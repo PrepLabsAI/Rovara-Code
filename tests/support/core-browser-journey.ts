@@ -42,7 +42,8 @@ import { codeSettingsReader } from "../../packages/broker/src/aws/project-code-s
 import { linearAppIntakeDeliver } from "../../packages/broker/src/aws/linear-app-intake.js";
 import type { LinearAppSettings, LinearConnections } from "../../packages/broker/src/aws/linear-connections.js";
 import { createBrokerCoreServices } from "../../packages/broker/src/aws/core-job-services.js";
-import { createBrokerCoreRoot, membershipWithRoleFromDynamo, hostedDisplayNameOf, type BrokerCoreRoot } from "../../packages/broker/src/aws/core-engine-root.js";
+import { hostedChatApproval } from "../../packages/broker/src/core-host/deployed-decisions.js";
+import { createBrokerCoreRoot, projectGrantRoleFromDynamo, membershipWithRoleFromDynamo, hostedDisplayNameOf, type BrokerCoreRoot } from "../../packages/broker/src/aws/core-engine-root.js";
 import { stateTableIndexes } from "../../packages/broker/src/core-host/code-modules.js";
 import type { CoreAdapterModule } from "../../packages/broker/src/core-host/registry.js";
 import type { ApplicationE2ESeams } from "../../packages/broker/src/core/e2e/application-seams.js";
@@ -188,9 +189,12 @@ export async function createCoreBrowserBroker(options: CoreBrowserBrokerOptions 
       storeRef = store;
       const objects = new S3ObjectStorage({ client: { send: (command) => s3.send(command as Parameters<typeof s3.send>[0]) }, bucket: "artifacts" });
       world = createFakeWorld({ store, objects, ...options.world });
+      // The chat's own approval (the real root builds it the same way, over the same chat seam): a Slack press of a plan is verified by the approvers point.
+      const chat = hostedChatApproval({ channels: ["examplechat"], ...(options.chatPerson === undefined ? {} : { personOf: options.chatPerson }), companyOf: ({ tenant }: { tenant: string }) => tenant === "journey-team" ? JOURNEY_COMPANY : undefined },
+        { membershipOf: membershipWithRoleFromDynamo(db, "signin"), projectGrantRole: projectGrantRoleFromDynamo(db, "state") }, approvalProofKeyOf(callbackSigningKey));
       world.clock.now = Date.now();
       const identity = createHostedIdentity({ membershipOf: membershipWithRoleFromDynamo(db, "signin"), displayNameOf: hostedDisplayNameOf(db, "signin"), githubLinks: githubLinkReaderOver(store) });
-      adapters.modules = world.modules.filter((module) => options.modelGateway === undefined || module.point !== "model-keys").map((module) => module.point === "identity" ? { ...module, create: () => identity } : module.point === "metering" ? { ...module, create: () => createPriceTableMetering({ currency: "USD", models: { [PLANNER_MODEL_KEY]: PRICE, [`${FAUX_MODEL.provider}/${FAUX_MODEL.modelId}`]: PRICE, ...(options.modelGateway === undefined ? {} : { [`${agentModelIdentity(options.modelGateway.model).provider}/${options.modelGateway.model}`]: PRICE }) } }) } : module.point === "approvers" ? { ...module, create: () => createHostedApprovers({ store, identity, key: approvalProofKeyOf(callbackSigningKey), now: () => new Date(world!.clock.now) }) } : module);
+      adapters.modules = world.modules.filter((module) => options.modelGateway === undefined || module.point !== "model-keys").map((module) => module.point === "identity" ? { ...module, create: () => identity } : module.point === "metering" ? { ...module, create: () => createPriceTableMetering({ currency: "USD", models: { [PLANNER_MODEL_KEY]: PRICE, [`${FAUX_MODEL.provider}/${FAUX_MODEL.modelId}`]: PRICE, ...(options.modelGateway === undefined ? {} : { [`${agentModelIdentity(options.modelGateway.model).provider}/${options.modelGateway.model}`]: PRICE }) } }) } : module.point === "approvers" ? { ...module, create: () => createHostedApprovers({ store, identity, key: approvalProofKeyOf(callbackSigningKey), now: () => new Date(world!.clock.now), planDecider: async (asked) => await core!.planDecider({ ...asked, store }), ...(chat === undefined ? {} : { chat }) }) } : module);
       core = createBrokerCoreRoot({ ...(linear === undefined ? {} : { linearIntake: { connections: linear.connections, fetch: linear.fetch } }), env: { AGENTX_E2E_FEATURE_RUNTIME_CATALOG_ID: typeof options.brokerExtra?.["e2eFeatureRuntimeCatalogId"] === "string" ? options.brokerExtra["e2eFeatureRuntimeCatalogId"] : "catalog", ...(options.modelGateway === undefined ? {} : { ROVARA_CORE_MODEL_GATEWAY_URL: options.modelGateway.url, ROVARA_CORE_AGENT_MODEL: options.modelGateway.model }) },
         ...(gatewaySigner === undefined ? {} : { taskTokens: () => ({ signer: gatewaySigner, issuer: "https://api.example/v1/auth" }) }), documentClient: db, stateTableName: "state", signInTableName: "signin", codeSettings: codeSettingsReader({ documentClient: db, tableName: "state" }), callbackSigningKey,
         ...(options.brokerExtra?.["projectSetupSource"] === undefined ? {} : { applicationSource: async (repositoryUrl, ref) => (options.brokerExtra!["projectSetupSource"] as { capture(input: { repositoryUrl: string; ref: string }): Promise<E2ESourceSnapshot> }).capture({ repositoryUrl, ref }) }),
@@ -321,8 +325,8 @@ async function seedCompanyPartitionFromLegacyRegistration(harness: Awaited<Retur
 }
 
 /** A version 2 coding plan must name the files it changes and how it is tested, or the broker asks the planner again (plan/process.ts). The journeys' claims are about the scenarios, so the first one also names both. */
-const withFilesAndTest = (claims: Array<{ id: string; text: string }>): Array<{ id: string; text: string }> =>
-  claims.map((claim, index) => index === 0 ? { ...claim, text: `${claim.text} The change is in server.mjs and public/index.html, and tests/orders.test.ts covers it.` } : claim);
+const withFilesAndTest = (claims: Array<{ id: string; text: string }>): Array<{ id: string; text: string; children?: Array<{ id: string; text: string }> }> =>
+  claims.map((claim, index) => index === 0 ? { ...claim, children: [{ id: `${claim.id}.1`, text: "The change is in server.mjs and public/index.html, and tests/orders.test.ts covers it." }] } : claim);
 
 /**
  * The plan self-check (plan/process.ts) sends back a coding plan with a claim or a "Not changing" entry that no scenario or check proves. The journeys' claims are about their scenarios, so the plan
@@ -330,7 +334,7 @@ const withFilesAndTest = (claims: Array<{ id: string; text: string }>): Array<{ 
  */
 const scenarioProvesOf = (claims: Array<{ id: string }>, intent: object): Record<string, string[]> => {
   const scenarios = (intent as { scenarios?: Array<{ scenarioId: string }> }).scenarios ?? [];
-  return scenarios[0] === undefined ? {} : { [scenarios[0].scenarioId]: [...claims.map((claim) => claim.id), "nc1"] };
+  return scenarios[0] === undefined ? {} : { [scenarios[0].scenarioId]: [...claims.map((claim) => claim.id), ...(claims[0] === undefined ? [] : [`${claims[0].id}.1`]), "nc1"] };
 };
 
 export async function startCoreBrowserJourney(journeyInput: JourneyInput, roots: string[]) {

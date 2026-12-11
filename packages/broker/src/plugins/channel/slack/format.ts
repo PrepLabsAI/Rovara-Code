@@ -30,7 +30,7 @@ export interface ChangesContext { r: string; v: number; d: string; t: string; s:
 export function changesModal(context: ChangesContext): unknown {
   return {
     type: "modal", callback_id: CHANGES_CALLBACK, private_metadata: JSON.stringify(context),
-    title: { type: "plain_text", text: "Request changes" }, submit: { type: "plain_text", text: "Send" }, close: { type: "plain_text", text: "Cancel" },
+    title: { type: "plain_text", text: "Ask for changes" }, submit: { type: "plain_text", text: "Send" }, close: { type: "plain_text", text: "Cancel" },
     blocks: [{
       type: "input", block_id: CHANGES_INPUT, label: { type: "plain_text", text: "What should change?" },
       element: { type: "plain_text_input", action_id: CHANGES_FIELD, multiline: true, max_length: 500 },

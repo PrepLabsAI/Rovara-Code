@@ -7,10 +7,10 @@ import type { HttpApiV2Event } from "./lambda.js";
 
 /** The `rovara_task:` button ids of the registry, each of which opens no form unless the press says it does (its value carries `n`, see `isNoFormPress`). */
 export const NO_FORM_TASK_BUTTON_IDS: ReadonlySet<string> = new Set([
-  "plan.approve", "plan.request-changes", "plan.reject", "step.retry", "work.send-back", "findings.resolve",
+  "plan.approve", "plan.approve-anyway", "hold.release", "plan.request-changes", "plan.reject", "step.retry", "work.send-back", "findings.resolve",
   "feedback.fix", "feedback.dismiss", "feedback.answer", "feedback.retry-review", "pull-request.keep",
   "task.close", "task.stop", "task.merge", "task.continue", "task.review", "pull-request.open", "task.answer",
-  "people.view", "people.add", "people.set-role", "people.take-ownership",
+  "people.view", "people.add", "people.set-role", "people.take-ownership", "task.remind-admins",
 ].map((id) => `rovara_task:${id}`));
 
 /**

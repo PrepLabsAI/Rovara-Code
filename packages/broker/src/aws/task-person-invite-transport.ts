@@ -1,4 +1,3 @@
-import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import {
   TaskPersonInviteClaimRequestSchema,
   TaskPersonInviteOutcomeSchema,
@@ -50,13 +49,3 @@ export function taskPersonInviteThroughLambda(input: { invoke: TaskPersonInviteI
   };
 }
 
-/** Creates a distinct one-attempt Lambda client for the optional invitation endpoint. */
-export function createTaskPersonInviteLambdaInvoker(functionName: string, region?: string): TaskPersonInviteInvoker {
-  const client = new LambdaClient({ ...(region === undefined ? {} : { region }), maxAttempts: 1 });
-  return async ({ invocationType, maxAttempts, payload, abortSignal }) => {
-    if (functionName.trim() === "" || invocationType !== "RequestResponse" || maxAttempts !== 1) throw new Error("invite endpoint is not configured");
-    const response = await client.send(new InvokeCommand({ FunctionName: functionName, InvocationType: invocationType, Payload: payload }), { abortSignal });
-    return { ...(response.FunctionError === undefined ? {} : { FunctionError: response.FunctionError }),
-      ...(response.Payload === undefined ? {} : { Payload: response.Payload }) };
-  };
-}

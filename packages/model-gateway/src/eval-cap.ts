@@ -67,7 +67,6 @@ export interface EvalCapHandlerOptions {
 export interface EvalCapAnswer { company: string; project: string; monthlyCapMicros: number; connected?: boolean }
 
 const ANSWERS = EVAL_AUTHORITY_ANSWERS;
-export const EVAL_CAP_ANSWERS = ANSWERS;
 
 type Request = { method: string; headers: Readonly<Record<string, string | string[] | undefined>>; body: AsyncIterable<Uint8Array> };
 const exactKeys = (r: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(r).length === keys.length && keys.every((k) => Object.hasOwn(r, k));

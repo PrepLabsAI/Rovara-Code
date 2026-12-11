@@ -6,10 +6,6 @@ import type { WorkspaceCharge } from "./keys.js";
 /** The key of one row in the charge's member partition. */
 export const chargeRowKey = (charge: WorkspaceCharge, sk: string): DocumentKey => ({ pk: charge.member.pk, sk });
 
-/** The first `limit` rows of the charge's member partition whose sort key starts with `prefix`. */
-export async function chargeRows(deps: Pick<TaskFlowDeps, "store">, charge: WorkspaceCharge, prefix: string, limit: number): Promise<StoredDocument[]> {
-  return (await deps.store.query({ pk: charge.member.pk, sk: { op: "beginsWith", prefix }, limit })).items;
-}
 
 /** The most rows one page of a pass reads, and the most pages one pass follows (so a person with very many parked tasks costs a bounded number of reads; a pass that reaches the end of its pages says it did not see everything). */
 export const ROWS_PAGE_MAX = 100;

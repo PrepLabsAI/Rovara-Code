@@ -31,7 +31,8 @@ describe("no repository lessons file, no bulk read of lessons", () => {
   });
 
   it("no source file is named for the lessons file, its guard, or its code-host write", () => {
-    const named = files.filter((file) => /repo-file|lessons-file-guard|commit-files|repo-eligibility|repo-reflect|repo-eligibility-report|document-repo-file/u.test(file.rel)).map((file) => file.rel);
+    // `signed-in-repo-files.ts` (the verifier's reader of a checkout's login files for a signed-in run) is the one name that matches by accident; it has nothing to do with lessons.
+    const named = files.filter((file) => /(?<!signed-in-)repo-file|lessons-file-guard|commit-files|repo-eligibility|repo-reflect|repo-eligibility-report|document-repo-file/u.test(file.rel)).map((file) => file.rel);
     expect(named).toEqual([]);
   });
 

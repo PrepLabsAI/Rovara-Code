@@ -14,7 +14,7 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   PREPARE_EVAL_HEALTH_FEATURE,
   "task.modelPolicy",
   "model.thinkingLevel", "task.readiness", "task.workflowMode", "task.workflowReview", "task.workflowChecks", "task.workflowFeedbackReview",
-  "task.workflowFeedbackApproval", "publish.reportChecks", "task.workflowBase", "publish.candidateTree", "publish.workflowBase", "publish.mode",
+  "task.workflowFeedbackApproval", "publish.reportChecks", "task.workflowBase", "publish.candidateTree", "publish.workflowBase", "publish.loginBypassRelease", "publish.mode",
   "publish.contextDigest", "task.workflowReviewChecks", "task.structuredPlans", "task.workflowReviewPlan", "task.workflowPullRequestUpdate",
   "task.codeAnchors", "task.workflowReviewFeedback", "task.workflowReviewNote", "task.workflowReviewContext.v1", "task.workflowSecurityTier.v1", "task.workflowReviewers", "model.chatgpt", "task.workflowDependencies", "task.workflowE2EAdmission",
   // M1.2 to M1.4: the application plan, application and baseline rounds, AI navigation steps, replay, and the model-free time limits and model choice (mainline's worker implements each).
@@ -79,6 +79,10 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   "task.browserEvidenceCoding.v1",
   // TE-H1 slice 4: the same run also records each page of the candidate's side and keeps the video of a page that failed, for a recipe with `video` (the project says its app shows fixture data only; browser-evidence-chromium.ts).
   "task.browserEvidenceVideo.v1",
+  // Rung 2 of the zero-setup browser proof: a CHECKS run that carries `browserEvidencePageChecks` (the approved plan's page assertions, data only, signed-out pages) evaluates them on the base code and on the change in the same run and reports a verdict per assertion (browser-evidence-page-checks.ts, the executor's browser-evidence-assertions.ts).
+  "task.browserEvidenceAssertions.v1",
+  // Rung 3: a CHECKS run that carries `browserEvidenceSignedIn` (the approved plan's signed-in checks, the verified app and its sign-in facts) keeps one row per requirement: the verdicts of the host's signed-in runner, or the fixed reason it could not run here (browser-evidence-signed-in.ts).
+  "task.browserEvidenceSignedIn.v1",
   // TE-H1 stage 3: a review's context may carry the browser evidence of the changed pages (per page: before and after taken or why not, console errors) and a few masked pictures (review.ts, browser-evidence-review.ts).
   "task.reviewBrowserEvidence.v1",
   // Learning v2 (L4): approved lessons arrive as `learnedContext`, are re-checked against the base commit and framed as inert advice (learned-run.ts, learned-context.ts).
@@ -151,3 +155,12 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   DETECTED_CHECKS_FEATURE,
   // Test services (`task.testServices.v1`) is NOT listed here: it is advertised only by a worker that has a test-services configuration (test-services-run.ts `testServicesAdvertisedFeatures`, added in main.ts).
 ] as const satisfies readonly WorkerInvocationFeature[];
+
+/** The worker features that depend on something this host has been given, not on this build: `task.signedInRunner.v1` is listed only while a real signed-in runner is injected (never inferred from the parser accepting the checks). */
+export const signedInRunnerFeatures = (runner: unknown): readonly "task.signedInRunner.v1"[] => (runner === undefined ? [] : ["task.signedInRunner.v1"]);
+
+/** The task dependencies a signed-in runner adds: its runner, or nothing (the plan's signed-in rows then read "worker cannot run"). */
+export const signedInRunnerMember = <Runner,>(runner: Runner | undefined): { signedInUnitRunner?: Runner } => (runner === undefined ? {} : { signedInUnitRunner: runner });
+
+/** The same for the production runner, which is made per run from the run's own sandbox and executor (`createSignedInRunnerFor`). */
+export const signedInRunnerForMember = <Maker,>(maker: Maker | undefined): { signedInRunnerFor?: Maker } => (maker === undefined ? {} : { signedInRunnerFor: maker });

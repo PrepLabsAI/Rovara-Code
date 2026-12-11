@@ -58,6 +58,10 @@ export class BetaApi {
   continueTask(taskId: string, instructions: string, requestId: string): Promise<Answer> {
     return this.call("POST", `/v1/dev/tasks/${encodeURIComponent(taskId)}/continue`, { requestId, instructions });
   }
+  /** Presses a button the task view offers: the one action door, `POST /v1/dev/tasks/{id}/actions/{actionId}`, with a request id (so a press whose answer was lost is the same press). */
+  pressAction(taskId: string, actionId: string, requestId: string): Promise<Answer> {
+    return this.call("POST", `/v1/dev/tasks/${encodeURIComponent(taskId)}/actions/${encodeURIComponent(actionId)}`, { requestId });
+  }
   cancelTask(taskId: string): Promise<Answer> { return this.call("POST", `/v1/dev/tasks/${encodeURIComponent(taskId)}/cancel`, { requestId: randomUUID() }); }
 
   private decisionPath(cardId: string, action: string): string {

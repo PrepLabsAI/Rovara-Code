@@ -1,7 +1,8 @@
 // S1: the task action registry's entries, one plain exported array (4.2). An entry says who may take the action (a named rule), when it is offered (pure over the stored task and the host's capability), what it asks of the person
 // (its form and confirm), and how it is performed (ONE call into the function the web already uses). There is no registration function and no hook; the feature interface of F4 later adds a feature's entries to this list.
 // The held entries (people add and role) are declared here so every surface lists them as excluded with their reason (`TASK_ACTION_NOTES`).
-import { ACTION_WORDS, mergeWaitRetryLabel, stepRetryLabel, type TaskActionId, type TaskActionRisk } from "@agentx/contracts";
+import { ACTION_WORDS, mergeWaitRetryLabel, planCardApproveLabel, stepRetryLabel, type TaskActionId, type TaskActionRisk } from "@agentx/contracts";
+import { currentDocumentType } from "../decisions/workflow-subject.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { closeRisk, closeWhen, describeClose, performClose } from "./effects/close.js";
 import { describeFix, feedbackChoiceWhen, feedbackRetryWhen, performAnswer as performFeedbackAnswer, performDismiss, performFix, performRetryReview, describeAnswer as describeFeedbackAnswer } from "./effects/feedback.js";
@@ -11,18 +12,24 @@ import {
   checkChoiceOf, continueWhen, describeContinue, describePullRequest, describeReview, describeSendBack, describeStepRetry, keepWhen, openPullRequestWhen, performContinue, performKeep, performPullRequest, performReview, performSendBack, performStepRetry, performStop,
   retryKindOf, reviewWhen, sendBackWhen, stepRetryWhen, stopWhen,
 } from "./effects/moves.js";
-import { describeApprove, describeReject, describeRequestChanges, performApprove, performReject, performRequestChanges, planApproveRisk, planWhen } from "./effects/plan.js";
+import { describeApprove, describeApproveAnyway, describeReject, describeRequestChanges, performApprove, performApproveAnyway, performReject, performRequestChanges, planApproveAnywayRisk, planApproveAnywayWhen, planApproveRisk, planApproveWhen, planWhen } from "./effects/plan.js";
+import { describeHoldRelease, holdReleaseRisk, holdReleaseWhen, performHoldRelease } from "./effects/hold.js";
+import { performRemindAdmins, remindAdminsWhen } from "./effects/remind-admins.js";
 import type { TaskActionEntry } from "./types.js";
 
 const routine = (): TaskActionRisk => "routine";
 const money = (): TaskActionRisk => "money";
 const wordsOf = (id: TaskActionId) => (): string => ACTION_WORDS[id].label;
+/** "Approve and build" only on a plan; "Approve" on a design and on the requirements (what Approve does next is the line under the button). */
+const approveLabel = (task: TaskRecord): string => (task.workflow === undefined ? ACTION_WORDS["plan.approve"].label : planCardApproveLabel(currentDocumentType(task.workflow)));
 const retryLabel = (task: TaskRecord): string => mergeWaitRetryLabel(task.workflow?.state === "BLOCKED" && task.workflow.stage === "WAIT_FOR_MERGE" ? task.workflow.blockReason : undefined) ?? (task.workflow === undefined || retryKindOf(task.workflow) === "publish" ? stepRetryLabel("PULL_REQUEST") : stepRetryLabel(task.workflow.stage));
 
 export const TASK_ACTION_ENTRIES: readonly TaskActionEntry[] = [
-  { id: "plan.approve", who: "owner", risk: planApproveRisk, dialog: () => false, label: wordsOf("plan.approve"), when: (env, task, caller) => planWhen(env, task, caller), describe: (env, caller, task) => describeApprove(env, caller, task), perform: performApprove },
-  { id: "plan.request-changes", who: "owner", risk: routine, label: wordsOf("plan.request-changes"), when: (env, task, caller) => planWhen(env, task, caller), describe: describeRequestChanges, perform: performRequestChanges },
-  { id: "plan.reject", who: "owner", risk: routine, label: wordsOf("plan.reject"), when: (env, task, caller) => planWhen(env, task, caller), describe: describeReject, perform: performReject },
+  { id: "plan.approve", who: "plan-decider", risk: planApproveRisk, dialog: () => false, label: approveLabel, when: (env, task, caller) => planApproveWhen(env, task, caller), describe: (env, caller, task) => describeApprove(env, caller, task), perform: performApprove },
+  { id: "plan.approve-anyway", who: "plan-decider", risk: planApproveAnywayRisk, label: wordsOf("plan.approve-anyway"), when: (env, task, caller) => planApproveAnywayWhen(env, task, caller), describe: (env, caller, task) => describeApproveAnyway(env, caller, task), perform: performApproveAnyway },
+  { id: "plan.request-changes", who: "plan-decider", risk: routine, label: wordsOf("plan.request-changes"), when: (env, task, caller) => planWhen(env, task, caller), describe: describeRequestChanges, perform: performRequestChanges },
+  { id: "plan.reject", who: "plan-decider", risk: routine, label: wordsOf("plan.reject"), when: (env, task, caller) => planWhen(env, task, caller), describe: describeReject, perform: performReject },
+  { id: "hold.release", who: "plan-decider", risk: holdReleaseRisk, label: wordsOf("hold.release"), when: (env, task) => holdReleaseWhen(env, task), describe: describeHoldRelease, perform: performHoldRelease },
   { id: "step.retry", who: "owner", risk: money, label: retryLabel, dialog: (task) => task.workflow !== undefined && retryKindOf(task.workflow) === "checks" && checkChoiceOf(task.workflow) !== undefined, when: (_env, task) => stepRetryWhen(task), describe: (env, _caller, task) => describeStepRetry(env, task), perform: performStepRetry },
   { id: "task.review", who: "owner", risk: money, label: () => stepRetryLabel("REVIEW"), dialog: () => false, when: (_env, task) => reviewWhen(task), describe: describeReview, perform: performReview },
   { id: "work.send-back", who: "owner", risk: money, label: wordsOf("work.send-back"), when: (_env, task) => sendBackWhen(task), describe: describeSendBack, perform: performSendBack },
@@ -40,6 +47,7 @@ export const TASK_ACTION_ENTRIES: readonly TaskActionEntry[] = [
   { id: "task.answer", who: "owner", risk: money, label: wordsOf("task.answer"), when: (_env, task) => answerWhen(task), describe: describeAnswer, perform: performAnswer },
   { id: "people.view", who: "readers", risk: routine, label: wordsOf("people.view"), when: (env, task) => (env.people === undefined ? undefined : peopleViewWhen(task)), perform: performPeopleView },
   { id: "people.take-ownership", who: "take-over", risk: routine, label: wordsOf("people.take-ownership"), when: (env, task, caller) => takeOwnershipWhen(env, task, caller), describe: describeTakeOwnership, perform: performTakeOwnership },
+  { id: "task.remind-admins", who: "owner", risk: routine, label: wordsOf("task.remind-admins"), when: (env, task, caller) => remindAdminsWhen(env, task, caller), perform: performRemindAdmins },
   // Held for the second cut: declared, never offered (a surface lists them as excluded, with their reason).
   { id: "people.add", who: "held", risk: () => "high", label: wordsOf("people.add"), when: heldWhen, perform: performHeld },
   { id: "people.set-role", who: "held", risk: () => "high", label: wordsOf("people.set-role"), when: heldWhen, perform: performHeld },

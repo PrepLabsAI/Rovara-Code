@@ -1,0 +1,29 @@
+// R3-2 (signed-in page checks): the minimal shapes this lane needs from lanes that are built in parallel and not pushed when this lane was written.
+// Nothing here is new design: each item copies the name and the meaning of the sibling's own member, so the swap at merge time is an import change and nothing else.
+//
+// RECONCILED: rung 2's page-check shapes (m2/op-rung2-1210, `page-checks.ts`, `browser-evidence.ts`) are imported below, not copied.
+// STILL OPEN (each names the file to take it from when it exists):
+//   - The plan's frozen assertions are `pageAssertionsOf(plan.pageChecks)` (page-checks.ts). The per-role pairs (`SignedInRoleCheck`) are NOT in rung 2's plan member: a planner lane must add them beside `pageChecks`, or derive
+//     them by role; until then the caller passes them.
+//   - N3 (m2/op-n3-1210, `project-profile.ts`, `browser-evidence-derived.ts`): the derived recipe does not carry a `SignedInRecipe` yet. TODO(N3): store it next to the browser-evidence recipe and read it through
+//     `SignedInRecipeSchema`; `buildSignedInRecipe` (verifier/src/host/signed-in-host-run.ts) derives it from the profile in the meantime.
+// Browser-safe and pure: nothing here imports a Node module.
+
+import type { AuthSessionKind } from "./project-profile.js";
+import { PAGE_ASSERTION_ID, pageAssertionsNameTheClaim, isPositivePageExpectation, type PageAssertion } from "./page-checks.js";
+
+// Rung 2's own exports, under the names this lane's files use.
+/** The id of one assertion of the plan's page checks: `pc1.1`, `pc2.3`. */
+export const SIGNED_IN_ASSERTION_ID = PAGE_ASSERTION_ID;
+/** The three results of one assertion on one side: `not_run` is "could not check". */
+export const SIGNED_IN_ASSERTION_RESULTS = ["pass", "fail", "not_run"] as const;
+export type SignedInAssertionResult = (typeof SIGNED_IN_ASSERTION_RESULTS)[number];
+/** One assertion of the plan: data only. */
+export type SignedInPageAssertion = PageAssertion;
+/** A positive assertion says something IS there (`visible`, `text`); a negative one (`hidden`) says it is not. */
+export const isPositiveSignedInAssertion = (assertion: Pick<SignedInPageAssertion, "kind">): boolean => isPositivePageExpectation(assertion.kind);
+/** Rung 2's naming rule (G8). */
+export const assertionsNameTheClaimLike = pageAssertionsNameTheClaim;
+
+/** How the app keeps a session: R3-1's `app.auth.sessionKind` of the profile. */
+export type SignedInAuthKind = AuthSessionKind;

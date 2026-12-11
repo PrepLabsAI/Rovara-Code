@@ -41,10 +41,6 @@ export function cloudPartRolePath(env: string, part: CloudStackPart): string {
  * release account, holds the CodeBuild project and role of every environment's Cloud steps, and is bounded as the environment that account runs.
  */
 export type CloudStackPart = "web" | "app" | "pipeline" | "gateway-images" | "gateway" | "release-actions";
-/** The parts of a per-environment stack (stack name rovara-cloud-<env>-<part>); "release-actions" is left out on purpose, it has no environment in its name. */
-export const CLOUD_STACK_PARTS: readonly CloudStackPart[] = ["web", "app", "pipeline", "gateway-images", "gateway"];
-/** The one stack that is not per environment (CloudStackPart). */
-export const RELEASE_ACTIONS_PART: CloudStackPart = "release-actions";
 /** The beta account's release role (L7, BETA-RELEASE-ROLE-PREP.md): the only role the beta build role may assume. (The production build role assumes nothing in beta: see PULL_BETA_IMAGE_ACTIONS.) */
 export const CLOUD_BETA_RELEASE_ROLE_NAME = "rovara-cloud-beta-release";
 /** The name prefix of the release actions' CodeBuild projects (the legacy runtime boundary denies release-*; the public pipeline's parameter pattern requires it). */
@@ -127,7 +123,6 @@ export const ARTIFACT_KEY_PIPELINE_CHARS = 20;
 export const ARTIFACT_KEY_NAME_CHARS = 10;
 /** Every Cloud state artifact starts with this; each environment's own starts with its own prefix. The boundary caps writes at the first, the roles hold the second. */
 export const CLOUD_STATE_ARTIFACT_PREFIX = "State";
-export const CLOUD_STATE_ARTIFACT_PREFIXES: Readonly<Record<"beta" | "production", string>> = Object.freeze({ beta: "StateBeta", production: "StateProd" });
 /** The S3 resource pattern for every object under one artifact prefix of the pipeline (`<bucket ARN>/<pipeline>/<prefix>*`). */
 export function artifactKeyPattern(bucketArn: string, artifactPrefix: string): string {
   if (artifactPrefix.length === 0 || artifactPrefix.length > ARTIFACT_KEY_NAME_CHARS || /[^A-Za-z0-9_-]/u.test(artifactPrefix)) throw new Error(`${artifactPrefix}: not an artifact prefix (1 to ${ARTIFACT_KEY_NAME_CHARS} characters of A-Z a-z 0-9 _ -)`);

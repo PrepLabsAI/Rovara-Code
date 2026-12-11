@@ -1,6 +1,6 @@
 // Matrix v0: the driver's command. Gives each cell's work to Rovara on BETA through its real API as a bot person, approves the plan, waits, reads the result, scores it and writes a scoreboard page and a JSON record.
 //
-//   asm-exec -- npx tsx scripts/matrix/run.ts --config <file> [--cells W1,S2,group:A] [--trials 1] [--out-dir matrix-out] [--code-sha <sha> --cloud-sha <sha>]
+//   asm-exec -- npx tsx scripts/matrix/run.ts --config <file> [--cells W1,S2,group:A] [--trials 3] [--out-dir matrix-out] [--code-sha <sha> --cloud-sha <sha>]
 //
 // BETA ONLY. config.ts refuses anything that is not a beta config before a request is made; the hidden repo's pre-flight (api.ts) refuses the run if the beta GitHub App can see the hidden repo; the pair (the Code commit and the
 // Cloud tag live on beta) is pinned at the start and the run refuses to finish if it moved. SECRETS: the config names environment variables (bot token, hidden-repo token, fixture token); under asm-exec, or CodeBuild's secret
@@ -16,7 +16,7 @@ import { z } from "zod";
 import { buildRecord, type RunRecord } from "./aggregate.js";
 import { BetaApi, hiddenRepoProblem } from "./api.js";
 import { CELLS, cellProblems, selectCells } from "./cells.js";
-import { missingRepoKeys, parseMatrixConfig, type MatrixConfig } from "./config.js";
+import { missingRepoKeys, parseMatrixConfig, splitNeedsProject, type MatrixConfig } from "./config.js";
 import { envObservation, runTrial, type DriverContext } from "./driver.js";
 import { GitFixtures } from "./fixtures.js";
 import { SandboxOracle, gitEnv, loadHiddenStore, readSpec, realExec, type Exec, type HiddenStore } from "./oracle.js";
@@ -136,7 +136,9 @@ export interface RunOutcome { record: RunRecord; scores: TrialScore[]; skipped: 
 
 export async function runMatrix(args: RunArgs, deps: RunDeps): Promise<RunOutcome> {
   const config = parseMatrixConfig(readFileSync(args.configPath, "utf8"));
-  const cells = selectCells(CELLS, args.cells);
+  const chosen = selectCells(CELLS, args.cells);
+  // A cell whose project does not exist on beta yet is not run and not scored: it is listed in the record as "needs project", never as a failure of the platform.
+  const { runnable: cells, needsProject } = splitNeedsProject(config, chosen);
   const missing = missingRepoKeys(config, cells.map((cell) => cell.repo));
   if (missing.length > 0) throw new Error(`the config maps no project and fixture repo for: ${missing.join(", ")}`);
   const api = new BetaApi(config.apiUrl, secretFrom(deps.env, config.bots.owner.tokenEnv), { fetch: deps.fetch, sleep: deps.sleep });
@@ -157,7 +159,7 @@ export async function runMatrix(args: RunArgs, deps: RunDeps): Promise<RunOutcom
   });
   const finishedPair = args.codeSha === undefined ? await reader.read() : pair;
   if (!samePair(pair, finishedPair)) throw new PairMovedError(scores);
-  const record = buildRecord({ runId, startedAt, finishedAt: new Date(deps.now()).toISOString(), pair, trialsPerCell: trials, cells, scores, skipped: skipped.length });
+  const record = buildRecord({ runId, startedAt, finishedAt: new Date(deps.now()).toISOString(), pair, trialsPerCell: trials, cells: chosen, scores, skipped: skipped.length, needsProject: needsProject.map((cell) => cell.id) });
   return { record, scores, skipped: skipped.length, webHost: config.webHost };
 }
 
@@ -166,7 +168,8 @@ export class PairMovedError extends Error {
   constructor(readonly scores: readonly TrialScore[]) { super("the beta pair changed during the run, so no record is written (the scores are in scores.json)"); }
 }
 
-function write(outDir: string, outcome: RunOutcome): string {
+/** Writes the record, the scoreboard and the scores into `outDir`; the name of the record (without its extension) comes back. */
+export function write(outDir: string, outcome: RunOutcome): string {
   mkdirSync(outDir, { recursive: true });
   const { record } = outcome;
   const base = `matrix-${record.pair.codeSha.slice(0, 12)}-${record.pair.cloudSha.slice(0, 12)}`;

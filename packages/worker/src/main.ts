@@ -16,6 +16,8 @@ import { removeLeftoverRegistryConfigs } from "./registry-config.js";
 import { removeLeftoverExecEnvFolders } from "./exec-env-file.js";
 import { getReadyInstallOf, privateInstallOptionsFor, registryOptionsOf, rememberRegistryTokens, removeLeftoverPrivateInstall } from "./private-install.js";
 import { runTaskInvocation } from "./run-task.js";
+import { signedInRunnerFeatures, signedInRunnerForMember } from "./implemented-features.js";
+import { createSignedInRunnerFor, signedInRunnerAvailable } from "./signed-in-runner.js";
 import { publishWorkspace } from "./publish.js";
 import { maintainPullRequest } from "./maintain-pull-request.js";
 import { WorkerCancellationController } from "./cancel.js";
@@ -133,6 +135,10 @@ const projectSetupRuntime = createReadinessGatedProjectSetupRuntime(containedRun
   evidenceRoot: requiredEnvironment("CONTAINED_FOUNDATION_EVIDENCE_DIR"),
   controlPlaneUrl: requiredEnvironment("AGENTX_CONTROL_PLANE_URL"),
 }));
+// Rung 3: this host's signed-in runner, the same in every environment: it exists where this worker has the executor image (`EXECUTOR_IMAGE`), and is made per run from the run's own sandbox and that image
+// (`createSignedInRunnerFor`: no host fallback). `task.signedInRunner.v1` is listed on /ping for exactly as long as it is set. A worker with none keeps every signed-in row "Couldn't check", which holds back requirements
+// a plain test would have proved. Production gets it by promoting the same release after beta's run passes, not by a setting.
+const signedInRunnerFor = signedInRunnerAvailable(process.env) ? createSignedInRunnerFor() : undefined;
 const applicationChecks = createApplicationChecksFeatureMonitor({ environment: process.env });
 applicationChecks.start();
 const journal = new OperationJournal(rootPath);
@@ -140,7 +146,7 @@ const cancellationController = new WorkerCancellationController();
 const state = createWorkerServerState(
   journal,
   {
-    invocationFeatures: [...projectSetupRuntime.invocationFeatures, ...testServicesAdvertisedFeatures()],
+    invocationFeatures: [...projectSetupRuntime.invocationFeatures, ...testServicesAdvertisedFeatures(), ...signedInRunnerFeatures(signedInRunnerFor)],
     invocationFeatureDiagnostics: { ...projectSetupRuntime.invocationFeatureDiagnostics, "worker.scratch": workerScratch },
     // Application CHECKS are listed on /ping only while this worker can run them, from the last background check (never a Docker call per ping).
     ...applicationChecks.executor,
@@ -258,6 +264,7 @@ const state = createWorkerServerState(
           model: session.model,
           meteredProxy: session.meteredProxy,
           ...(evalFinalCheck === undefined ? {} : { evalFinalCheck }),
+          ...signedInRunnerForMember(signedInRunnerFor),
           // SR-1: the second reviewer's models, each with its own session (and proxy route).
           ...(invocation.payload.workflowSecondReviewer === undefined ? {} : { secondReviewer: { candidates: secondReviewerRuntimes(invocation.payload, proxy, process.env, (slot) => lazyModelProxy({ baseUrl: process.env.AGENTX_MODEL_PROXY_URL || controlPlaneUrl, source: modelAccessSource({ controlPlaneUrl, capability: invocation.callbackCapability, slot }) })) ?? [], ...(invocation.payload.workflowSecondReviewer.context === undefined ? {} : { context: invocation.payload.workflowSecondReviewer.context }) } }),
           // DR5: a design review's packet source and per-reviewer model keys (only an operation that carries the binding).

@@ -20,13 +20,14 @@ import { changedFilesFromHostFiles, parseChangedFiles } from "../proof/changed-f
 import { recomputeRisk, type ChangedFilesRead, type LessonsUsedSection, type PullRequestBodyContext } from "../proof/pull-request-body.js";
 import { linearIssueKeyOfBindings } from "../proof/linear-close.js";
 import { acceptedByOf } from "../task-flow/finding-accept.js";
+import { overrideContext, readOverrideLines } from "../task-flow/overrides.js";
 import { workflowPullRequestBody } from "../proof/workflow-pull-request-body.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { workspaceOperations } from "../task-flow/reads.js";
 import { taskKey } from "../task-flow/keys.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { iso, log } from "../task-flow/support.js";
-import { approvedCodingPlan, proofContextWithBaseRuns } from "./plan-input.js";
+import { approvedCodingPlan, pageAssertionsOfTask, signedInRowsOfTask, proofContextWithBaseRuns } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews } from "./test-review-run.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
@@ -278,7 +279,10 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   await deps.store.put({ item: verifiedRow });
   // The description says what changed, read from the host, with the tier just recorded for it (G1204-100: the old snapshot holds only the forecast, which the proof table never reads, so a documents-only change would be judged
   // by the list alone here and by list and diff tier on the task page). A description a person edited is left as they left it.
-  const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest);
+  let inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest);
+  // Rung 1: before any description with a Proof table is written for this code, the independent review of each test Rovara wrote in its own change is asked for (once; kept), so a requirement a test carries is Proven only after it passed review.
+  const reviewed = await runTestReviews(deps, task, { workflow, proof: inputs.proof, read, files: tierFiles });
+  if (reviewed === "reviewed") inputs = { ...inputs, proof: await proofWithKeptTestRules(deps, task, workflow, inputs.proof) };
   const { failed } = await updateDescriptions(deps, task, { workflow: { ...workflow, flow, ...(judged.risk === undefined ? {} : { risk: judged.risk }) }, inputs, hosts, read, location, beforeRequest });
   await keepPendingDescriptions(deps, verifiedFilesKey(location.workspaceKey, candidate.digest), failed);
   return "verified";
@@ -405,6 +409,8 @@ export interface DescriptionInputs {
   secondStatus: ReturnType<NonNullable<NonNullable<TaskFlowDeps["secondReview"]>["prStatus"]>> | undefined;
   linearIssueKey: string | undefined;
   acceptedBy: Awaited<ReturnType<typeof acceptedByOf>> | undefined;
+  /** Owner decision 2026-12-11: the safety checks a named person went past with a reason ("Approved anyway by <name>: <reason>", "Hold released by <name>: <reason>"): shown on the description and the proof, never hidden. */
+  overrideLines: readonly string[];
   browserLines: readonly string[];
   /** L4-SC (#916): one line per mock the plan approved for this task (task-only, made by Rovara, not yet the project's setup). */
   setupLines: readonly string[];
@@ -426,13 +432,18 @@ export interface DescriptionInputs {
  */
 export async function descriptionInputsOf(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string): Promise<DescriptionInputs> {
   const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
-  const proof = await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan);
+  // Rung 1: the reviews of Rovara's own tests kept for this code (none yet on the pass that asks for them), so every page words a requirement the same way.
+  const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidateDigest, plan), await signedInRowsOfTask(deps, task, candidateDigest, plan)));
   const secondLines = deps.secondReview?.prLines(task, candidateDigest, workflow.acceptedFindings) ?? []; const secondStatus = deps.secondReview?.prStatus?.(task, candidateDigest, workflow.acceptedFindings);
   const linearIssueKey = await ticketIssueKeyOf(deps, task);
   // Who accepted which finding is shown when it can be read; a read that fails leaves it out of the description (logged by error name only).
   const acceptedBy = await acceptedByOf(deps.store, task.taskId, candidateDigest).catch((error: unknown) => {
     log(deps, { event: "build_step.accepted_by_unreadable", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
     return undefined;
+  });
+  const overrideLines = await readOverrideLines(deps.store, task.taskId, candidateDigest).catch((error: unknown): string[] => {
+    log(deps, { event: "build_step.overrides_unreadable", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
+    return [];
   });
   // TE-H1: what the browser evidence run showed for exactly this code, as fixed text lines (none on an install without it, or for a run that took none).
   const browserLines: readonly string[] = await deps.browserEvidence?.linesOf(task, candidateDigest).catch((): readonly string[] => []) ?? [];
@@ -442,7 +453,7 @@ export async function descriptionInputsOf(deps: TaskFlowDeps, task: TaskRecord, 
   const evalSetupLine = await evalSetupNeededLine(deps, task.project);
   const documentedSetup = await documentedSetupOf(deps, task).catch(() => undefined);
   const modelPickLines = modelPickLinesOf(await picksOfTask(deps, task));
-  return { plan, proof, documentedSetup, secondLines, modelPickLines, secondStatus, linearIssueKey, acceptedBy, browserLines, setupLines, setupLine, prepareLines: prepareLinesOf(task), setupFailure: setupFailureOf(task), evalSetupLines: evalSetupLine === undefined ? [] : [evalSetupLine] };
+  return { plan, proof, documentedSetup, secondLines, modelPickLines, secondStatus, linearIssueKey, acceptedBy, overrideLines, browserLines, setupLines, setupLine, prepareLines: prepareLinesOf(task), setupFailure: setupFailureOf(task), evalSetupLines: evalSetupLine === undefined ? [] : [evalSetupLine] };
 }
 
 /**
@@ -463,7 +474,7 @@ export async function documentedSetupOf(deps: Pick<TaskFlowDeps, "store" | "comp
 
 /** The description's context for one repository: the inputs, plus what depends on the repository (its changed files, the order lines, the lessons its readers may read). */
 export function descriptionContextOf(inputs: DescriptionInputs, own: { changedFiles?: ChangedFilesRead | undefined; mergeOrderLines: readonly string[]; lessonsUsed: LessonsUsedSection | undefined }): PullRequestBodyContext {
-  const { acceptedBy, linearIssueKey, secondLines, modelPickLines, secondStatus, proof, browserLines, setupLines, setupLine, prepareLines, setupFailure, evalSetupLines, documentedSetup } = inputs;
+  const { acceptedBy, overrideLines, linearIssueKey, secondLines, modelPickLines, secondStatus, proof, browserLines, setupLines, setupLine, prepareLines, setupFailure, evalSetupLines, documentedSetup } = inputs;
   return {
     ...(documentedSetup === undefined ? {} : { documentedCommandSetup: documentedSetup.setup, repositoryPaths: documentedSetup.repositoryPaths }),
     ...(setupLine === undefined ? {} : { setupLine }),
@@ -472,7 +483,7 @@ export function descriptionContextOf(inputs: DescriptionInputs, own: { changedFi
     ...(setupLines.length === 0 ? {} : { setupLines }),
     ...(evalSetupLines.length === 0 ? {} : { evalSetupLines }),
     ...(own.changedFiles === undefined ? {} : { changedFiles: own.changedFiles }),
-    ...(own.mergeOrderLines.length === 0 ? {} : { mergeOrderLines: own.mergeOrderLines }), ...(acceptedBy === undefined ? {} : { acceptedBy }), ...(linearIssueKey === undefined ? {} : { linearIssueKey }),
+    ...(own.mergeOrderLines.length === 0 ? {} : { mergeOrderLines: own.mergeOrderLines }), ...(acceptedBy === undefined ? {} : { acceptedBy }), ...overrideContext(overrideLines), ...(linearIssueKey === undefined ? {} : { linearIssueKey }),
     ...(own.lessonsUsed === undefined ? {} : { lessonsUsed: own.lessonsUsed }), ...(secondLines.length === 0 ? {} : { secondReviewLines: secondLines }), ...modelPickContext(modelPickLines), ...(secondStatus === undefined ? {} : { secondReview: secondStatus }),
     ...(proof === undefined ? {} : { proof }), ...(browserLines.length === 0 ? {} : { browserEvidenceLines: browserLines }),
   };

@@ -70,7 +70,6 @@ const ANSWERS = {
   ...EVAL_AUTHORITY_ANSWERS,
   forbidden: { status: 403, body: { error: { type: "forbidden", message: "the notice is not for this company" } } },
 } as const;
-export const TASK_ENDED_ANSWERS = ANSWERS;
 
 type Request = { method: string; headers: Readonly<Record<string, string | string[] | undefined>>; body: AsyncIterable<Uint8Array> };
 const exactKeys = (r: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(r).length === keys.length && keys.every((k) => Object.hasOwn(r, k));

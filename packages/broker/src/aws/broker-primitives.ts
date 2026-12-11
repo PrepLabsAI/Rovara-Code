@@ -474,11 +474,6 @@ export async function getMembership(dependencies: AwsBrokerDependencies, ownerKe
   return row === undefined || (row.pk === key.pk && row.sk === key.sk && ownPartitionRow(row as unknown as Record<string, unknown>, company)) ? row : undefined;
 }
 
-/** The company a stored record names (`companyId`), or undefined (unstamped: the built-in company's). */
-export function storedCompanyOf(record: unknown): string | undefined {
-  const company = (record as { companyId?: unknown } | undefined)?.companyId;
-  return typeof company === "string" ? company : undefined;
-}
 
 /**
  * A name-only admin project route's check: the claim, then (#1650) a refusal. The route names a project by name alone, with no company, so there is no grant to read

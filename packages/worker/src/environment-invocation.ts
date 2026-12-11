@@ -9,6 +9,7 @@ import type { PreparationManifest } from "./prepare.js";
 import { WorkerOperationCancelledError, type WorkerCancellationController } from "./cancel.js";
 import type { SetupRunResult } from "./environment-manifest.js";
 import { ENVIRONMENT_RUN_LIMITS, runEnvironmentSession, scanClone } from "./environment-run.js";
+import { appStartOfClone } from "./environment-run-app.js";
 import { findPromptLocations } from "./environment-run-locations.js";
 import { cloneAtCommit, makeTrustedRoot, restoreTracked, trustGit, trustPackageCache, removeFolder } from "./environment-run-git.js";
 import { SESSION_BUDGET_CENTS } from "@preplabsai/rovara-code-api";
@@ -110,7 +111,7 @@ export async function runEnvironmentInvocation(
         : createSetupSandbox({ rootPath: spec.rootPath, taskId: spec.id, docker, image, environment, dns: [network.helperIp], network: { name: network.name, ip: network.sandboxIp } })),
       ...(price === undefined ? {} : { openSession: (parts) => createWorkspacePiSession({ rootPath: dependencies.rootPath, model: dependencies.model, conversationId, onDiagnostic: () => undefined, extensionFactories: [], ...parts }, dependencies.piAdapter) }),
       callback: dependencies.setupAgent!,
-      locations: (repositories) => findPromptLocations(canonicalRoot, repositories), scanRepo: scanClone, copyRepo: cloneAtCommit, restore: restoreTracked, trustedCopy: trustedCopies(),
+      locations: (repositories) => findPromptLocations(canonicalRoot, repositories), scanRepo: scanClone, appStart: appStartOfClone, copyRepo: cloneAtCommit, restore: restoreTracked, trustedCopy: trustedCopies(),
       progress: async (message) => { await events.append("progress", { message }); },
       reportUsage: async (payload) => { await events.append("usage", payload, { urgent: true }); },
       register: (control) => dependencies.cancellationController?.register(invocation.operationId, { abort: () => control.abort(), steer: (text: string) => control.steer(text), streaming: () => control.streaming() }) ?? (() => undefined),

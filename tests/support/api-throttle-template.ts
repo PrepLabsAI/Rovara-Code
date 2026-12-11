@@ -1,4 +1,5 @@
 import { expect } from "vitest";
+import { withoutApiWarmUp } from "./api-warm-up-template.js";
 
 type Resource = { Type: string; Properties: Record<string, unknown>; DependsOn?: string | string[] };
 
@@ -12,6 +13,8 @@ const USER_ROUTES = ["ANY /v1/auth/{proxy+}", "ANY /v1/dev/{proxy+}", "ANY /revi
  * pin and snapshot holds as recorded. Clone first to keep the original. Removes no other filter, alarm or route setting.
  */
 export function withoutApiThrottle<T>(input: T): T {
+  // COLD-START (owner pick 9): the newest addition to the control plane's templates is stripped here too, first, so every recorded pin below it holds as before (the two helpers always ran together: both are outermost in every chain).
+  withoutApiWarmUp(input);
   const resources = (input as { Resources: Record<string, Resource> }).Resources;
   const idsOf = (type: string, matches: (resource: Resource) => boolean) => Object.keys(resources).filter((id) => resources[id]!.Type === type && matches(resource(id)));
   const resource = (id: string) => resources[id]!;

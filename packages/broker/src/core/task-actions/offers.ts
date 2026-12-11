@@ -4,9 +4,9 @@
 import { TASK_ACTION_NOTES, type ActionBinding, type ActionDescription, type ActionOffer, type ActionValues, type TaskActionId, type TaskActionRisk } from "@agentx/contracts";
 import type { TaskRecord } from "../task-flow/records.js";
 import { confirmDigestOf } from "./digest.js";
-import { isRefusal, judge, refusalOfError } from "./judge.js";
+import { isRefusal, judge, refusalOfError, type Judged } from "./judge.js";
 import { TASK_ACTION_ENTRIES } from "./entries.js";
-import { satisfies, standingOf } from "./standing.js";
+import { mayDecidePlan, satisfies, standingOf } from "./standing.js";
 import type { ActionCaller, ActionEnv, Standing, TaskActionEntry } from "./types.js";
 
 const needsDialogFor = (entry: TaskActionEntry, task: TaskRecord, risk: TaskActionRisk): boolean => risk === "high" || risk === "irreversible" || (entry.dialog === undefined ? entry.describe !== undefined : entry.dialog(task));
@@ -20,7 +20,7 @@ async function offerOf(env: ActionEnv, task: TaskRecord, entry: TaskActionEntry,
 }
 
 /** What a host can serve, for the offers a card shows before anyone presses (no person is known): a capability is only whether the host has it. */
-export interface OfferCapabilities { plan?: boolean | undefined; merge?: boolean | undefined; people?: boolean | undefined }
+export interface OfferCapabilities { plan?: boolean | undefined; merge?: boolean | undefined; people?: boolean | undefined; admins?: boolean | undefined }
 const NEVER_ASKED = (): never => { throw new Error("a state-only offer asks nobody"); };
 
 /**
@@ -33,6 +33,7 @@ export async function stateOffers(env: ActionEnv | OfferCapabilities, task: Task
     ...(env.plan === true ? { plan: { facts: NEVER_ASKED, decide: NEVER_ASKED } } : {}),
     ...(env.merge === true ? { merge: { standing: NEVER_ASKED, readiness: NEVER_ASKED, press: NEVER_ASKED } } : {}),
     ...(env.people === true ? { people: { view: NEVER_ASKED, canTakeOwnership: NEVER_ASKED, takeOwnership: NEVER_ASKED } } : {}),
+    ...(env.admins === true ? { admins: { list: NEVER_ASKED } } : {}),
   };
   const offers = await Promise.all(TASK_ACTION_ENTRIES.map((entry) => offerOf(full, task, entry, undefined)));
   return offers.filter((offer): offer is ActionOffer => offer !== undefined);
@@ -42,9 +43,16 @@ export async function stateOffers(env: ActionEnv | OfferCapabilities, task: Task
 export async function actionsFor(env: ActionEnv, caller: ActionCaller, task: TaskRecord, known?: Standing): Promise<ActionOffer[]> {
   // `known`: the standing the caller already read for this person and task (the standing's own call), so it is not read twice.
   const standing = known ?? await standingOf(env.deps, caller, task);
+  // The plan decisions are read live by their own function, once for the three entries, and only for a task whose state offers them (`when` is pure over the stored task until a plan waits): a running task asks nothing more.
+  let decidesPlan: Promise<boolean> | undefined;
+  const mayDecidePlanNow = async (entry: TaskActionEntry): Promise<boolean> => {
+    if (await Promise.resolve(entry.when(env, task, caller)).catch(() => undefined) === undefined) return false;
+    decidesPlan ??= mayDecidePlan(env.deps, caller, task);
+    return await decidesPlan;
+  };
   const offers = await Promise.all(TASK_ACTION_ENTRIES.map(async (entry) => {
     // The merge standing is a read of its own (the pull request's people and the project's admins): it is asked only for a task whose state offers the merge at all (`when` is pure over the stored task for that entry), never for every task read.
-    const may = entry.who === "merge" ? (env.merge === undefined || await Promise.resolve(entry.when(env, task, caller)).catch(() => undefined) === undefined ? false : (await env.merge.standing(caller, task).catch(() => ({ may: false }))).may) : entry.who === "take-over" ? standing !== undefined : satisfies(entry.who, standing);
+    const may = entry.who === "merge" ? (env.merge === undefined || await Promise.resolve(entry.when(env, task, caller)).catch(() => undefined) === undefined ? false : (await env.merge.standing(caller, task).catch(() => ({ may: false }))).may) : entry.who === "take-over" ? standing !== undefined : entry.who === "plan-decider" ? await mayDecidePlanNow(entry) : satisfies(entry.who, standing);
     return may ? offerOf(env, task, entry, caller) : undefined;
   }));
   return offers.filter((offer): offer is ActionOffer => offer !== undefined);
@@ -56,8 +64,8 @@ export const declaredExclusions = (): Array<{ id: TaskActionId; reason: string }
 /**
  * The form and the confirm of one press, for the person who pressed. A refusal (not found, not yours, not offered, stale) is answered INSTEAD of a spec. The confirm digest hashes what this confirm showed this person at this state.
  */
-export async function describeAction(env: ActionEnv, caller: ActionCaller, press: { actionId: string; taskId: string; binding: unknown; values?: ActionValues | undefined }): Promise<ActionDescription> {
-  const judged = await judge(env, caller, press);
+export async function describeAction(env: ActionEnv, caller: ActionCaller, press: { actionId: string; taskId: string; binding: unknown; values?: ActionValues | undefined; /** The judgment the entry point just made of this very press (the web door's), so it is not made twice. */ judged?: Judged | undefined }): Promise<ActionDescription> {
+  const judged = press.judged ?? await judge(env, caller, press);
   if (isRefusal(judged)) return { status: "refused", code: judged.code, reason: judged.reason };
   const { entry, task, binding } = judged;
   try {

@@ -20,7 +20,8 @@ import { reviewGateEntries } from "./review-model-lines.js";
 import { setupDrawerSummary, setupFailureBlock, setupSectionLines } from "./setup-section.js";
 import type { ProofParts } from "./proof-section.js";
 import { proofCheckResults } from "./proof-section.js";
-import { allAlreadyFailing } from "./proof-table.js";
+import { buildProofSummary } from "./proof-summary.js";
+import { allAlreadyFailing, type ProofRow } from "./proof-table.js";
 import { commandFieldsOf, plainText, testingTableLines } from "./testing-section.js";
 import { skippedFactsOf } from "./test-result-items.js";
 import { notComparedLines, weakeningFactsOf } from "./weakening-flags.js";
@@ -153,12 +154,26 @@ const planRecordedOf = (workflow: WorkflowSnapshot): Pick<PrVerdictInput, "planR
 /** The Test setup drawer's words when nothing was recorded: a clean run needed no special setup; anything else keeps the plain "not recorded". */
 const noSetupWords = (rows: readonly TestingRow[]): string => (rows.length > 0 && rows.every((row) => row.status === "passed") ? "No special test setup was needed." : "No test setup details were recorded for this code.");
 
+/**
+ * ONE-PLAN 1210: the proof record's rule is the only one (proof-summary.ts), and its FINAL status decides: a requirement the record counts as proven is proven (with the way it was proven), and a row the table marks proven that the record
+ * does not (a browser check that asserts it failed, or a file read for a requirement about behaviour) is not proven here either, so the verdict's count, the table's words and the task page's count agree. Undefined: the record decides nothing about the row.
+ */
+function recordDecidedRowOf(row: ProofRow, parts: NonNullable<LayoutInput["parts"]>): VerdictRequirement | undefined {
+  const fact = parts.provenIds?.get(row.claimId);
+  const text = parts.claimTexts.get(row.claimId) ?? row.requirement;
+  if (fact !== undefined) return { id: row.claimId, text, result: "proven" as const, provenBy: fact.method, ...(row.result === "proven" && row.readOnly === true ? { readOnly: true as const } : {}) };
+  if (row.result === "proven" && parts.downgraded?.has(row.claimId) === true) return { id: row.claimId, text, result: parts.downgraded.get(row.claimId)!.failed ? "failed" as const : "passed" as const };
+  return undefined;
+}
+
 /** The requirement table's rows as the verdict counts them; none when there is no table (no plan with claims, a table being updated, or no claim). */
 export function requirementsOf(parts: LayoutInput["parts"]): VerdictRequirement[] | undefined {
   if (parts === undefined || parts.stale || parts.table.rows.length === 0) return undefined;
-  // The plan's units: its requirements. A criterion under one is listed in the table but counted inside it (a requirement is no better than its weakest criterion), so the count is the plan's "4 requirements", not 8 rows.
-  return parts.table.rows.filter((row) => parts.criteria?.has(row.claimId) !== true).map((row) => {
+  // The plan's units: every numbered line (1, 1.1 and 2 are three requirements), the count the card, "covers all N" and the proof summary say.
+  return parts.table.rows.map((row) => {
     const reason = row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason;
+    const decided = recordDecidedRowOf(row, parts);
+    if (decided !== undefined) return decided;
     // A requirement none of whose checks could run is "not proven (its check couldn't run)", never "not tested"; one whose only checks were already failing before the change is "not proven (already failing before this change)", never failed.
     const noVerdict = row.result === "not_tested" && row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked");
     const alreadyFailing = noVerdict && allAlreadyFailing(row.evidence);
@@ -249,7 +264,8 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
     ...((): Pick<PrVerdictInput, "browser"> => { const summary = browserSummary(context.browserEvidenceLines); return summary === undefined ? {} : { browser: summary }; })(),
     ...((): Pick<PrVerdictInput, "used"> => { const used = context.lessonsUsed; return used === undefined || used.count <= 0 ? {} : { used: { lessons: used.count, wikiPages: 0 } }; })(),
   };
-  return prVerdictOf(verdictInput);
+  // ONE-PLAN 1210 (PLAN.md 5.5): the description's Proven line ends with the proof record's checks sentence, the words the task page, Slack and Linear say.
+  return prVerdictOf({ ...verdictInput, ...(parts === undefined ? {} : { proof: buildProofSummary({ table: parts.table, claimTexts: parts.claimTexts, checkResults: proofCheckResults(workflow), scenarioRows: context.proof?.scenarioRows, pictures: parts.pictures, ...parts.assertionFacts }) }) });
 }
 
 // ---- drawers

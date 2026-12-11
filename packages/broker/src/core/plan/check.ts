@@ -7,7 +7,7 @@ import { workspaceKeys } from "../task-flow/workspace-location.js";
 // (`planCritiqueOutcome`).
 import { createHash } from "node:crypto";
 import {
-  WORKFLOW_BLOCK_REASONS, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, blockWorkflow, closePlanCritique, readPlanCritique, gatedPlanCheck, redactText,
+  WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, closePlanCritique, readPlanCritique, gatedPlanCheck, redactText,
   retryPlanCritique, submitPlanCritique, workflowIsDesignReviewing, workflowRequestId, when, WorkflowTransitionError,
   type ModelIdentifier, type Stop, type WorkflowSnapshot,
 } from "@agentx/contracts";
@@ -22,7 +22,7 @@ import { dispatchRowItem } from "../task-flow/dispatch-rows.js";
 
 import { readTask, workspaceOperations } from "../task-flow/reads.js";
 import { baseOf, type OperationRecord, type TaskRecord } from "../task-flow/records.js";
-import { acceptStep, blockTaskWorkflow, commitWorkflow, planFeedbackOf, runDispatchRow, type StepStart } from "../task-flow/stage-machine.js";
+import { acceptStep, commitWorkflow, planFeedbackOf, runDispatchRow, type StepStart } from "../task-flow/stage-machine.js";
 import { DEFAULT_PROMPTS, iso, log } from "../task-flow/support.js";
 import { planDocumentKindOf } from "./answer.js";
 import { retriesPlanCheck } from "./check-retry.js";
@@ -165,10 +165,22 @@ async function commitVerdict(deps: TaskFlowDeps, task: TaskRecord, next: Workflo
   if (await commitWorkflow(deps, task, next, rows)) await runDispatchRow(deps, { taskId: task.taskId, workflowRevision: next.revision, kind: "CRITIC_REPLAN" });
 }
 
+/** Closes a plan check whose result could not be recorded as "not checked", read fresh, fenced on the revision it was computed from, and never throwing for a task that moved on: advice never blocks (PLAN.md 8, M4). */
+async function closeUnchecked(deps: TaskFlowDeps, taskId: string, expectedRevision: number): Promise<void> {
+  const task = await readTask(deps, taskId);
+  const workflow = task?.workflow;
+  if (task === undefined || task.closeOperationId !== undefined || task.closedAt !== undefined || workflow === undefined || workflow.revision !== expectedRevision || workflow.stage !== "PLAN_CRITIQUE") return;
+  try {
+    await commitWorkflow(deps, task, closePlanCritique(workflow, { expectedRevision, status: "done", now: iso(deps) }));
+  } catch (error) {
+    if (!(error instanceof WorkflowTransitionError)) throw error;
+  }
+}
+
 /**
  * What a plan check's result does to the workflow. A readable answer is the critic's advice: it is kept for the person (or, with a blocking point, sent to the planner once) and can do nothing else.
- * A check that could not run (it failed, was stopped, or gave no readable block) goes on to the person, who is told the plan was not checked; except a check that could not read the rules it is to
- * apply, or could not first stop the programs earlier work left running, which stops here with its own reason and the owner's Retry plan check. The critique's model is the one the operation ran on.
+ * A check that could not run (it failed, was stopped, could not read the rules it is to apply, could not stop the programs earlier work left running, or gave no readable block) goes on to the person, who is told the plan was
+ * not checked: the plan check is advisory ONLY and never blocks approval or the build (PLAN.md 8). The critique's model is the one the operation ran on.
  */
 export async function recordCritiqued(
   deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord,
@@ -184,8 +196,9 @@ export async function recordCritiqued(
     if (ended.status !== "SUCCEEDED") {
       // The check is advice: whatever goes wrong with it, the plan goes on to the person, who is told it was not checked.
       if (ended.stop !== undefined) { await move(closePlanCritique(workflow, { expectedRevision: workflow.revision, status: "stopped_at_limit", limit: "other", now })); return; }
-      if (ended.error?.includes(WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE) === true) { await move(blockWorkflow(workflow, WORKFLOW_BLOCK_REASONS.stepRuleFilesUnverified, now)); return; }
-      if (ended.error?.includes(WORKFLOW_LEFTOVER_PROCESSES_MESSAGE) === true) { await move(blockWorkflow(workflow, WORKFLOW_BLOCK_REASONS.leftoverProcesses, now)); return; }
+      // ONE-PLAN 1210 (PLAN.md 8, M4): the plan check is advisory ONLY. A check that could not read the rules it is to apply, or could not stop the programs earlier work left running, does not hold the plan: it closes as "not checked"
+      // and the person decides on the plan as it stands.
+      if (ended.error?.includes(WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE) === true || ended.error?.includes(WORKFLOW_LEFTOVER_PROCESSES_MESSAGE) === true) { await move(closePlanCritique(workflow, { expectedRevision: workflow.revision, status: "done", now })); return; }
       // The model could not serve this account: the check is made again on the next model the install's rule ranks, by a row of its own, while tries are left (`check-retry.ts`). A check on the install's
       // one model (its choice says INSTALL_MODEL), or one with no choice recorded, has no next model to ask: it closes as unavailable at once.
       if (ended.status === "FAILED" && retriesPlanCheck(operation, ended.error, (await workspaceOperations(deps, operation.workspaceId)).filter((other) => other.id !== operation.id))) {
@@ -219,7 +232,8 @@ export async function recordCritiqued(
     await commitVerdict(deps, task, next, now);
   } catch (error) {
     if (!(error instanceof WorkflowTransitionError)) throw error;
+    // The result could not be recorded (the task moved on, or the answer did not fit the workflow): the check is advice, so it is closed as not checked and never blocks the plan.
     log(deps, { event: "plan_check.unreadable_result", taskId: task.taskId });
-    await blockTaskWorkflow(deps, task.taskId, workflow.revision, "Rovara could not read the result of the plan check; retry it.");
+    await closeUnchecked(deps, task.taskId, workflow.revision);
   }
 }

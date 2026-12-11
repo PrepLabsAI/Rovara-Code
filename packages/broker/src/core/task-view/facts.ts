@@ -65,38 +65,45 @@ async function startRowOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task:
 /** The fact a standing carries when a step is due and has not started. */
 const stepDueFact = (row: { due: boolean }): { stepDue?: true } => (row.due ? { stepDue: true } : {});
 
-/** What merge tracking says of the task's pull requests, for the two facts that read it. Empty when the task has none. */
+/** What merge tracking says of the task's pull requests, for the three facts that read it. Empty when the task has none. */
 async function trackedOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord) {
   const workflow = task.workflow;
   if (workflow?.pullRequests === undefined || workflow.pullRequests.length === 0) return [];
   return readMergeTracking(store, task.taskId, orgId);
 }
 
+/** The merge tracking of one task, read AT MOST ONCE however many of its facts ask (the failing checks, whether the pull requests are ready, what a grown change owes): the first ask reads it, the others share that read. A read that failed is shared too (every fact then fails as it did when each read it itself). */
+export type TrackedReader = () => ReturnType<typeof trackedOf>;
+const trackedOnce = (store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord): TrackedReader => {
+  let kept: ReturnType<typeof trackedOf> | undefined;
+  return () => (kept ??= trackedOf(store, orgId, task));
+};
+
 /** Whether a check failed: an open pull request whose checks fail (merge tracking, from the store), or a failing result recorded for the code the task holds now. */
-export async function failedChecksOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord): Promise<boolean> {
+export async function failedChecksOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord, tracked: TrackedReader = () => trackedOf(store, orgId, task)): Promise<boolean> {
   const workflow = task.workflow;
   if (workflow === undefined) return false;
   const verification = workflow.verification;
   if (verification !== undefined && workflow.candidate !== undefined && verification.candidateDigest === workflow.candidate.digest && verification.results.some((result) => result.status === "FAILED")) return true;
-  return (await trackedOf(store, orgId, task)).some((item) => item.state === "open" && (item.ci === "failing" || item.failingChecks.length > 0));
+  return (await tracked()).some((item) => item.state === "open" && (item.ci === "failing" || item.failingChecks.length > 0));
 }
 
 /**
  * Whether the pull requests that wait are ready for a person to merge, by the one reading (`readyToMerge`): every pull request is tracked and ready, and the task waits (WAITING). Undefined where there is no pull request to read: the
  * line then says "Ready to merge" as it always did for a task that waits with none recorded.
  */
-export async function pullRequestReadyOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord): Promise<boolean | undefined> {
+export async function pullRequestReadyOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord, tracked: TrackedReader = () => trackedOf(store, orgId, task)): Promise<boolean | undefined> {
   const workflow = task.workflow;
   if (workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.pullRequests === undefined || workflow.pullRequests.length === 0) return undefined;
-  const items = await trackedOf(store, orgId, task);
+  const items = await tracked();
   return workflow.state === "WAITING" && items.length > 0 && items.length === workflow.pullRequests.length && items.every((item) => readyToMerge(item, DEFAULT_CI_MODE));
 }
 
 /** What a change that grew still owes before it can merge (TIER-GROWTH-MERGE): the one reader the merge view, the press and the sessions read too. Undefined where nothing is owed or nothing waits. */
-export async function growthOwedFor(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord): Promise<GrowthOwed | undefined> {
+export async function growthOwedFor(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord, tracked: TrackedReader = () => trackedOf(store, orgId, task)): Promise<GrowthOwed | undefined> {
   const workflow = task.workflow;
   if (workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || task.closedAt !== undefined || owedLevelOf(workflow) === undefined) return undefined;
-  return growthOwedOf(workflow, await trackedOf(store, orgId, task));
+  return growthOwedOf(workflow, await tracked());
 }
 
 /** The review round whose problems are being fixed, from the custom sequence's own count: a review step that sent findings back (`programRounds`) and the coding that follows it, until its re-review. Absent for the built-in path (it has no counted rounds). */
@@ -152,7 +159,9 @@ const isWaitingInQueue = (task: TaskRecord): boolean => task.queued !== undefine
 async function startedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord, extra: ExtraFacts): Promise<StandingFacts> {
   const workflow = task.workflow;
   const planUsed = workflow === undefined || workflow.stage !== "PLAN" ? 0 : planRevisionsUsed(task.planSelfCheck, planDocumentKindOf(workflow), workflow.artifacts.filter((entry) => entry.type === planDocumentKindOf(workflow)).length + 1);
-  const [needsPerson, failedChecks, preparing, stopped, pullRequestReady, startRow, growthOwed] = await Promise.all([needsPersonOf(task), failedChecksOf(deps.store, deps.companyId, task), failedPrepareOf(deps, task), stoppedByPersonOf(deps, task), pullRequestReadyOf(deps.store, deps.companyId, task), startRowOf(deps, task), growthOwedFor(deps.store, deps.companyId, task)]);
+  // The merge tracking is read once for the three facts that need it (they run together, so each used to read it again).
+  const tracked = trackedOnce(deps.store, deps.companyId, task);
+  const [needsPerson, failedChecks, preparing, stopped, pullRequestReady, startRow, growthOwed] = await Promise.all([needsPersonOf(task), failedChecksOf(deps.store, deps.companyId, task, tracked), failedPrepareOf(deps, task), stoppedByPersonOf(deps, task), pullRequestReadyOf(deps.store, deps.companyId, task, tracked), startRowOf(deps, task), growthOwedFor(deps.store, deps.companyId, task, tracked)]);
   const reviewRound = extra.reviewRound ?? reviewRoundOf(workflow);
   const reviewBlock = reviewBlockOf(workflow);
   const wait = extra.wait ?? startRow.retry;

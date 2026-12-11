@@ -6,5 +6,23 @@
     "step.retry",
     "task.close"
   ],
-  "primary": "step.retry"
+  "primary": "step.retry",
+  "stop": {
+    "code": "MODEL_BAD_ANSWER",
+    "params": {
+      "step": "plan"
+    },
+    "cause": "The plan the model wrote could not be read.",
+    "fixer": "rovara",
+    "action": {
+      "id": "step.retry",
+      "label": "Retry now",
+      "allowed": true
+    },
+    "attempts": 2,
+    "short": "the model gave a bad answer",
+    "tried": [
+      "Rovara tried 2 times."
+    ]
+  }
 }

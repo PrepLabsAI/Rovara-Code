@@ -107,7 +107,6 @@ const RecordCitationSchema = z.object({ kind: z.literal("record"), eventId: z.st
 const TaskCitationSchema = z.object({ kind: z.literal("task"), taskId: z.string().min(1).max(100) }).strict();
 export const LessonCitationSchema = z.discriminatedUnion("kind", [CodeCitationSchema, PrCitationSchema, RecordCitationSchema, TaskCitationSchema]);
 export type LessonCitation = z.infer<typeof LessonCitationSchema>;
-export type CodeCitationValue = z.infer<typeof CodeCitationSchema>;
 
 export const LessonScopeSchema = z.object({
   repos: z.array(z.string().min(1).max(200)).max(10).optional(),
@@ -128,7 +127,6 @@ export const LessonCandidateSchema = z.object({
   citations: z.array(LessonCitationSchema).max(6),
   evidenceSpanIds: z.array(z.string().regex(/^S\d{1,4}$/u)).min(1).max(12),
 }).strict();
-export type LessonCandidate = z.infer<typeof LessonCandidateSchema>;
 export const ReflectorOutputSchema = z.object({ candidates: z.array(z.unknown()).max(20) }).strict();
 
 /** The most people a lesson names as read from, and the most groups of co-authors: bounds of the provenance schema. A list that would pass them is never cut (see `curate.ts`). */

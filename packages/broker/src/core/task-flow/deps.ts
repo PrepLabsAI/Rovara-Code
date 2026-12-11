@@ -16,6 +16,10 @@ import type {
   AgentXErrorCode,
   Autonomy,
   AuditSink,
+  BrowserEvidenceNotRunReason,
+  BrowserEvidenceAssertionRow,
+  SignedInDispatchApp,
+  SignedInUnitRow,
   BrowserEvidenceRecipe,
   CheckEntry,
   EvidencePack,
@@ -442,7 +446,7 @@ export interface TaskFlowDeps {
    * Lane L12: keeps the evidence of a run whose checks were just recorded for a candidate (the proof page and the pull request read it). Informational: called best effort after the verification is recorded, and
    * a fault or a slow store changes nothing about the task. Absent: no evidence is kept. `dropBrowserUploadOnly`: the run's checks were not recorded (a coding run whose application checks were queued instead), so nothing is kept; only the run's browser-evidence hand-off is removed now.
    */
-  keepEvidence?: (input: { task: TaskRecord; operation: OperationRecord; workflow: WorkflowSnapshot; candidateDigest: string; checks: readonly CheckEntry[]; dropBrowserUploadOnly?: true }) => Promise<unknown>;
+  keepEvidence?: (input: { task: TaskRecord; operation: OperationRecord; workflow: WorkflowSnapshot; candidateDigest: string; checks: readonly CheckEntry[]; dropBrowserUploadOnly?: true; browserNotRun?: BrowserEvidenceNotRunReason }) => Promise<unknown>;
   /**
    * The evidence pack kept for exactly this code of this task (its per-check outcomes, test counts and failing tests), for the review's summary of what the checks showed. Read only, best effort: absent, or no pack, and the review is
    * told the checks' names and outcomes the workflow recorded instead.
@@ -464,13 +468,27 @@ export interface TaskFlowDeps {
    */
   flakyChecks?: (input: { task: TaskRecord; operation: OperationRecord; candidateDigest: string; checks: readonly CheckEntry[] }) => Promise<{ byCheck: ReadonlyMap<string, readonly string[]>; baseFlaky: readonly string[] | undefined } | undefined>;
   /**
+   * Rung 3: set by a host whose delivery withholds the signed-in checks guidance from a worker that has no signed-in runner (hosted EC2 delivery: `task.signedInRunner.v1`). Then, and only then, the coding planner is asked for `signedInChecks`
+   * (when the profile also has a sign-in path). Absent: the planner is never asked, because nothing would take that guidance away from a worker that cannot run it.
+   */
+  signedInChecksPerWorker?: boolean;
+  /**
    * TE-H1 browser evidence (DEC 241), on a laptop and on a hosted company (core-host/hosted-browser-evidence.ts). `recipe`: the project's recipe from the owner's own settings, or undefined for off; it is read fail-closed, so anything
    * unreadable is off. A rerun of the checks that carries it asks the worker for before and after screenshots of the changed pages. `linesOf`: the text lines the pull request description adds about them (never an image).
    * Absent: nothing is asked, and the description is exactly what it was.
    */
   browserEvidence?: {
-    recipe(task: TaskRecord): Promise<BrowserEvidenceRecipe | undefined>;
+    /** `context.plan`: the task's approved plan, when it is read (N3: the pages its requirements name, for a recipe derived from the project's verified profile). */
+    recipe(task: TaskRecord, context?: { plan?: PlanDocument | undefined }): Promise<BrowserEvidenceRecipe | undefined>;
+    /** N3: the fixed reason the task's browser proof could not be tried (`app_not_started`: the project has an app and no proven start), or undefined. Asked only when no recipe was sent. Never a setting to ask for. */
+    couldntCheck?(task: TaskRecord, context?: { plan?: PlanDocument | undefined }): Promise<BrowserEvidenceNotRunReason | undefined>;
     linesOf(task: TaskRecord, candidateDigest: string): Promise<readonly string[]>;
+    /** Rung 2: the verdicts of the plan's page assertions on exactly this code (ids and results only), or undefined when the run took none. A fault is no answer. Read only. */
+    pageAssertionsOf?(task: TaskRecord, candidateDigest: string, pageChecksDigest: string | undefined): Promise<readonly BrowserEvidenceAssertionRow[] | undefined>;
+    /** Rung 3: the signed-in units' rows (verdicts only) on exactly this code and exactly the signed-in checks with this digest, or undefined when the run kept none for them. A fault is no answer. Read only. */
+    signedInRowsOf?(task: TaskRecord, candidateDigest: string, signedInChecksDigest: string | undefined): Promise<readonly SignedInUnitRow[] | undefined>;
+    /** Rung 3: the project's verified app and what the scan read of its sign-in (names only), or undefined when the profile has no app whose start was verified. Asked only for a plan with signed-in checks. */
+    signedInApp?(task: TaskRecord): Promise<SignedInDispatchApp | undefined>;
   };
   /** The design review stage. Absent: no task enters it. */
   designReview?: DesignReviewSteps;

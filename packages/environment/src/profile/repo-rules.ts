@@ -3,7 +3,7 @@
 //
 // Read-only and bounded: only the paths the reader was given, at most 12 files and 64 KiB each. Nothing is written back to the repository (the owner rule: Rovara reads repo rules and never writes them). A command is
 // taken only when it is one plain line that matches a closed table of programs; free text from a rule file is never copied into a command, and never reaches a model from here.
-import type { RepositoryReader } from "../reader.js";
+import { readInOrder, type RepositoryReader } from "../reader.js";
 
 export const RULE_FILES_MAX = 12;
 export const RULE_FILE_BYTES_MAX = 64 * 1024;
@@ -68,9 +68,11 @@ export type RepoRules = { files: string[]; commands: RuleCommand[]; truncated: b
 export async function readRepoRules(reader: RepositoryReader): Promise<RepoRules> {
   const files = ruleFilesOf(reader.paths);
   const commands: RuleCommand[] = [];
-  for (const file of files) {
+  // The host reads overlap (bounded); the files are taken in the same order, so the commands and the byte budget come out as a one-by-one read gives them.
+  const texts = await readInOrder(reader, files).catch(() => [] as Array<string | undefined>);
+  for (const [index, file] of files.entries()) {
     try {
-      const text = await reader.read(file);
+      const text = texts[index];
       if (text !== undefined) commands.push(...commandsOfRuleText(text, file));
     } catch { /* a file that cannot be read gives no commands */ }
   }

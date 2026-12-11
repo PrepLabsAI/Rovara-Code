@@ -7,7 +7,6 @@ import { ACTION_WORDS, TASK_ACTION_IDS, TASK_ACTION_NOTES, TASK_ACTION_REFUSAL_R
 import { slackActionClass } from "../../packages/broker/src/aws/slack-action-classes.js";
 import { createSlackPressDispatcher } from "../../packages/broker/src/aws/slack-interactivity.js";
 import { pressedOf, taskActionPressHandler, type TaskActionPressDeps } from "../../packages/broker/src/aws/slack-task-actions.js";
-import { taskActionButtons } from "../../packages/broker/src/core/channel/task-action-cards.js";
 import { TASK_ACTION_ENTRIES, stateOffers } from "../../packages/broker/src/core/task-actions/index.js";
 import { taskActionRefusalWords, taskFormMetadata, taskActionModal, valuesOfSubmission, taskFormContextOf, TASK_ACTION_FORM } from "../../packages/broker/src/plugins/channel/slack/task-actions.js";
 import { blockedReview, code, PARSER, TOKEN, parserId, report, seed, seedPlain, taskOf } from "../support/task-actions-world.js";
@@ -59,19 +58,8 @@ describe("the registry's ids, words and Slack classes", () => {
     await add(await seed({ workflow: WorkflowSnapshotSchema.parse({ ...blockedReview({}, [report("CRITIC", "PASS", []), report("SECURITY", "PASS", [])]), stage: "WAIT_FOR_MERGE", state: "WAITING", blockReason: undefined, pullRequests: [{ repositoryId: "demo", number: 7, url: "https://example.com/pull/7", required: true, state: "OPEN", candidateDigest: code.digest, headSha: "b".repeat(40) }] }) }), { merge: true });
     await add(await seed({ workflow: WorkflowSnapshotSchema.parse({ ...blockedReview(), stage: "IMPLEMENT", state: "BLOCKED", blockReason: "the step stopped" }) }));
     // Offered elsewhere, each with its own test: the plan decision (a host's card facts), the PR feedback choices (the hosted feedback world), the questions (Understand), taking over (a person's own eligibility), the held two.
-    const elsewhere = new Set(["plan.approve", "plan.request-changes", "plan.reject", "feedback.fix", "feedback.dismiss", "feedback.answer", "feedback.retry-review", "pull-request.keep", "task.answer", "people.take-ownership", "people.add", "people.set-role"]);
+    const elsewhere = new Set(["plan.approve", "plan.approve-anyway", "hold.release", "plan.request-changes", "plan.reject", "feedback.fix", "feedback.dismiss", "feedback.answer", "feedback.retry-review", "pull-request.keep", "task.answer", "people.take-ownership", "people.add", "people.set-role", "task.remind-admins"]);
     expect(TASK_ACTION_IDS.filter((id) => !elsewhere.has(id) && !seen.has(id))).toEqual([]);
-  });
-});
-
-describe("a card's buttons", () => {
-  const offer = (id: string, risk: "routine" | "irreversible" = "routine", needsDialog = false) => ({ id, label: id, risk, needsDialog, binding: { revision: 3, digest: "a".repeat(64) } }) as never;
-  it("keeps to the declared count with the page link always in, marks an irreversible move danger, and hints a dialog only as layout", () => {
-    const buttons = taskActionButtons([offer("task.close", "irreversible", true), offer("task.stop"), offer("people.view"), offer("people.take-ownership")], { taskId: "8b579b4b-eaa7-4bf2-87bf-6da86b97c9e6", taskUrl: "https://app.example/t", limit: 3 });
-    expect(buttons.map((button) => button.type === "link" ? "link" : button.actionId)).toEqual(["rovara_task:task.close", "rovara_task:task.stop", "link"]);
-    expect(buttons[0]).toMatchObject({ style: "danger" });
-    expect(JSON.parse((buttons[0] as { value: string }).value)).toEqual({ t: "8b579b4b-eaa7-4bf2-87bf-6da86b97c9e6", r: 3, d: "a".repeat(64), n: 1 });
-    expect(taskActionButtons([offer("people.take-ownership")], { taskId: "8b579b4b-eaa7-4bf2-87bf-6da86b97c9e6", limit: 5 })).toEqual([]);
   });
 });
 

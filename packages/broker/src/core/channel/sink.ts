@@ -21,6 +21,7 @@ import { cardMayBeDecidedInChat, readApprovalCard, type ApprovalCard } from "./c
 import { channelLinkFence, issueChannelLinkCode } from "./links.js";
 import { answeredOrThrow, chatIdentityReader, resolveConnectedIdentity } from "../people/connected-identity.js";
 import { personIsServed, type ChannelCompanyOf, type ChannelMemberRule } from "./company.js";
+import { sendChatEvent } from "../notifier/sender.js";
 
 type Log = (entry: Record<string, unknown>) => void;
 
@@ -85,7 +86,7 @@ export const DECISION_REFUSAL_WORDS: Readonly<Record<string, string>> = {
   not_waiting: "That is no longer waiting for an answer.",
   link_gone: "This chat account is no longer linked to that Rovara account, so nothing was done. Link it again, or decide on the task page.",
   expired: "That request has expired. Look at the task page.",
-  empty_reason: "Say what should change: press Request changes again and type it in the box.",
+  empty_reason: "Say what should change: press Ask for changes again and type it in the box.",
 };
 const GENERIC_REFUSAL = "That could not be applied from here. Open the task page and decide there.";
 export const decisionRefusalWords = (reason: string): string => DECISION_REFUSAL_WORDS[reason] ?? GENERIC_REFUSAL;
@@ -125,7 +126,7 @@ export function createChannelSink(deps: ChannelSinkDeps): ChannelInboundSink {
     const base = { version: 1 as const, id: channelEventId(), channel: deps.channel, conversation, createdAt: new Date(deps.now()).toISOString() };
     const event = (type === "progress" ? { ...base, type, data: { text, ...(onlyTo === undefined ? {} : { onlyTo }) } } : { ...base, type, data: { code: "not_applied", text } }) as ChannelEvent;
     try {
-      await deps.adapter.deliver(event);
+      await sendChatEvent(deps.adapter, event);
       return true;
     } catch (error) {
       log({ event: "channel.reply_failed", errorName: error instanceof Error ? error.name : "unknown" });
@@ -146,7 +147,7 @@ export function createChannelSink(deps: ChannelSinkDeps): ChannelInboundSink {
   async function acknowledge(conversation: ConversationRef, inReplyTo: string): Promise<void> {
     const event = { version: 1 as const, id: channelEventId(), channel: deps.channel, conversation, createdAt: new Date(deps.now()).toISOString(), type: "ack", data: { inReplyTo } } as ChannelEvent;
     try {
-      await deps.adapter.deliver(event);
+      await sendChatEvent(deps.adapter, event);
     } catch (error) {
       log({ event: "channel.ack_failed", errorName: error instanceof Error ? error.name : "unknown" });
     }

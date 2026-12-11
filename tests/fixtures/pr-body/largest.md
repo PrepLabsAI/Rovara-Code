@@ -4,7 +4,7 @@
 ## Code failed · High risk · 11 things to check
 
 **Changed** 300 files, +50,850 -600.
-**Proven** 1 of 40 requirements proven. 1 failed. 36 not tested. 2 checked, not proven.
+**Proven** 1 of 40 requirements proven. 1 failed. Not proven: no check covers 36 requirements. 2 not proven (checked, but nothing shows it would fail without the change). Checks: 34 passed, 6 failed.
 **Tested against** Service 0 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 1 (fake written by hand, 3 made-up answers). Service 2 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 3 (fake written by hand, 3 made-up answers). Service 4 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 5 (fake written by hand, 3 made-up answers). Service 6 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 7 (fake written by hand, 3 made-up answers). Service 8 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 9 (fake written by hand, 3 made-up answers). Service 10 (recorded fake, recorded 138 days ago, 3 made-up answers). Service 11 (fake written by hand, 3 made-up answers).
 **Reviews** Code review passed after the owner accepted its findings. Security review passed. **The owner accepted 20 review findings.** **The second review did not pass.**
 **Risk** High. Changes sensitive paths: db/migrations/001.sql.
@@ -24,9 +24,9 @@
    - Package check 27
    - Package check 34
    - a check fails on this change and passed before it
-2. **A requirement is not met.**
+2. **Failed: a requirement is not met.**
    - 4: The tax line follows the customer's region.
-3. **36 requirements are not tested.**
+3. **Not proven: 36 requirements are not tested.**
    - 5: Requirement number 5 of the large change holds for every package.
    - 6: Requirement number 6 of the large change holds for every package.
    - 7: Requirement number 7 of the large change holds for every package.
@@ -85,50 +85,50 @@
     - Merge order line four.
 
 <details>
-<summary>Requirements and proof: 1 of 40 proven, 1 failed, 2 checked, not proven, 36 not tested</summary>
+<summary>Requirements and proof: 1 of 40 proven, 1 failed, 2 not proven (checked), 36 not proven (not tested)</summary>
 
 | Requirement | Evidence | Result |
 | --- | --- | --- |
-| 1: The invoice page shows subtotal, tax and total. | Unit tests (passed, fails on the original code) | ✅ proven |
-| 2: The PDF shows the same three lines. | Integration tests (passed) | Checked, not proven: it passed, but nothing shows it would fail without the change |
-| 3: An order with no tax shows a zero tax line. | Lint (passed) | Checked, not proven: it passed, but nothing shows it would fail without the change |
-| 4: The tax line follows the customer's region. | Type check (failed) | ❌ failed |
-| 5: Requirement number 5 of the large change holds for every package. | none | ⚠ not tested |
-| 6: Requirement number 6 of the large change holds for every package. | none | ⚠ not tested |
-| 7: Requirement number 7 of the large change holds for every package. | none | ⚠ not tested |
-| 8: Requirement number 8 of the large change holds for every package. | none | ⚠ not tested |
-| 9: Requirement number 9 of the large change holds for every package. | none | ⚠ not tested |
-| 10: Requirement number 10 of the large change holds for every package. | none | ⚠ not tested |
-| 11: Requirement number 11 of the large change holds for every package. | none | ⚠ not tested |
-| 12: Requirement number 12 of the large change holds for every package. | none | ⚠ not tested |
-| 13: Requirement number 13 of the large change holds for every package. | none | ⚠ not tested |
-| 14: Requirement number 14 of the large change holds for every package. | none | ⚠ not tested |
-| 15: Requirement number 15 of the large change holds for every package. | none | ⚠ not tested |
-| 16: Requirement number 16 of the large change holds for every package. | none | ⚠ not tested |
-| 17: Requirement number 17 of the large change holds for every package. | none | ⚠ not tested |
-| 18: Requirement number 18 of the large change holds for every package. | none | ⚠ not tested |
-| 19: Requirement number 19 of the large change holds for every package. | none | ⚠ not tested |
-| 20: Requirement number 20 of the large change holds for every package. | none | ⚠ not tested |
-| 21: Requirement number 21 of the large change holds for every package. | none | ⚠ not tested |
-| 22: Requirement number 22 of the large change holds for every package. | none | ⚠ not tested |
-| 23: Requirement number 23 of the large change holds for every package. | none | ⚠ not tested |
-| 24: Requirement number 24 of the large change holds for every package. | none | ⚠ not tested |
-| 25: Requirement number 25 of the large change holds for every package. | none | ⚠ not tested |
-| 26: Requirement number 26 of the large change holds for every package. | none | ⚠ not tested |
-| 27: Requirement number 27 of the large change holds for every package. | none | ⚠ not tested |
-| 28: Requirement number 28 of the large change holds for every package. | none | ⚠ not tested |
-| 29: Requirement number 29 of the large change holds for every package. | none | ⚠ not tested |
-| 30: Requirement number 30 of the large change holds for every package. | none | ⚠ not tested |
-| 31: Requirement number 31 of the large change holds for every package. | none | ⚠ not tested |
-| 32: Requirement number 32 of the large change holds for every package. | none | ⚠ not tested |
-| 33: Requirement number 33 of the large change holds for every package. | none | ⚠ not tested |
-| 34: Requirement number 34 of the large change holds for every package. | none | ⚠ not tested |
-| 35: Requirement number 35 of the large change holds for every package. | none | ⚠ not tested |
-| 36: Requirement number 36 of the large change holds for every package. | none | ⚠ not tested |
-| 37: Requirement number 37 of the large change holds for every package. | none | ⚠ not tested |
-| 38: Requirement number 38 of the large change holds for every package. | none | ⚠ not tested |
-| 39: Requirement number 39 of the large change holds for every package. | none | ⚠ not tested |
-| 40: Requirement number 40 of the large change holds for every package. | none | ⚠ not tested |
+| 1: The invoice page shows subtotal, tax and total. | Unit tests (passed, fails on the original code) | ✅ Proven: test |
+| 2: The PDF shows the same three lines. | Integration tests (passed) | Not proven: it passed, but nothing shows it would fail without the change |
+| 3: An order with no tax shows a zero tax line. | Lint (passed) | Not proven: it passed, but nothing shows it would fail without the change |
+| 4: The tax line follows the customer's region. | Type check (failed) | ❌ Failed |
+| 5: Requirement number 5 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 6: Requirement number 6 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 7: Requirement number 7 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 8: Requirement number 8 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 9: Requirement number 9 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 10: Requirement number 10 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 11: Requirement number 11 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 12: Requirement number 12 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 13: Requirement number 13 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 14: Requirement number 14 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 15: Requirement number 15 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 16: Requirement number 16 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 17: Requirement number 17 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 18: Requirement number 18 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 19: Requirement number 19 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 20: Requirement number 20 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 21: Requirement number 21 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 22: Requirement number 22 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 23: Requirement number 23 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 24: Requirement number 24 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 25: Requirement number 25 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 26: Requirement number 26 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 27: Requirement number 27 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 28: Requirement number 28 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 29: Requirement number 29 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 30: Requirement number 30 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 31: Requirement number 31 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 32: Requirement number 32 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 33: Requirement number 33 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 34: Requirement number 34 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 35: Requirement number 35 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 36: Requirement number 36 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 37: Requirement number 37 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 38: Requirement number 38 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 39: Requirement number 39 of the large change holds for every package. | none | ⚠ Not proven: not tested |
+| 40: Requirement number 40 of the large change holds for every package. | none | ⚠ Not proven: not tested |
 
 What wasn't tested:
 - Mocked service Service 0 is mocked (answered from recorded responses)

@@ -15,10 +15,13 @@ export const critiqueIsOfEarlierVersion = (critique: Pick<WorkflowCritique, "rev
   critique.revisions > 0 && critique.notRevised !== true && critique.critiques.length <= critique.revisions;
 
 /** The blocking points of the latest check that still stand for the plan a person is shown: none when the plan was revised for them since. */
-export function standingBlockingPoints(critique: WorkflowCritique | undefined): number {
-  if (critique === undefined || critiqueIsOfEarlierVersion(critique)) return 0;
-  return critique.critiques.at(-1)?.points.filter((point) => point.severity === "blocking").length ?? 0;
+export function standingBlockingTexts(critique: WorkflowCritique | undefined): string[] {
+  if (critique === undefined || critiqueIsOfEarlierVersion(critique)) return [];
+  return (critique.critiques.at(-1)?.points ?? []).filter((point) => point.severity === "blocking").map((point) => point.text);
 }
+
+/** How many blocking points stand: the card's problem count, and the same list that locks Approve (`planBlockingProblems`). */
+export const standingBlockingPoints = (critique: WorkflowCritique | undefined): number => standingBlockingTexts(critique).length;
 
 /**
  * The plain sentence for a plan check whose model is not rated to block (none when it is), the same words every surface uses. Read from the critique's own model; nothing extra is stored. A gated check is written

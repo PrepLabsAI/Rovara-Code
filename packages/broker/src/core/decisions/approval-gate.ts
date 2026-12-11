@@ -17,12 +17,13 @@
 //   - nothing a caller can send widens it: an unknown kind, subject or method is a refusal, not a default.
 // It never throws for a refusal (a refusal is an answer); it throws only for a fault of the store.
 import { createHash, randomUUID } from "node:crypto";
+import type { CodeAuditAction } from "@preplabsai/rovara-code-api";
 import { isCommentMethod, strictMethodsFor } from "./strong-methods.js";
 
 export { isCommentMethod, strictMethodsFor } from "./strong-methods.js";
 import {
   INDEX_EXPIRY_ATTRIBUTE, approvalProofKey, checkApprovalSignIn, companyScoped, when,
-  type ApprovalCardRef, type ApprovalProof, type ApprovalRequest, type ApprovalRequirement, type Approvers, type AuditSink, type Condition, type DocumentKey, type DocumentStore, type ExternalAccountRef, type IdentityProvider, type Principal,
+  type ApprovalCardRef, type AuditEvent, type ApprovalProof, type ApprovalRequest, type ApprovalRequirement, type Approvers, type AuditSink, type Condition, type DocumentKey, type DocumentStore, type ExternalAccountRef, type IdentityProvider, type JsonObject, type Principal,
   type StoredDocument, type TransactItem, type UpdateOp,
 } from "@agentx/contracts";
 
@@ -44,7 +45,7 @@ export interface LoadedSubject {
 
 /** A subject refused the decision for a reason of its own (the transition is not allowed, the outcome is not offered). Never carries a secret. */
 export class SubjectRefusal extends Error {
-  constructor(readonly code: "invalid_outcome" | "not_the_approver" | "invalid" | "spend_unreadable" | "needs_admin", message: string) {
+  constructor(readonly code: "invalid_outcome" | "not_the_approver" | "invalid" | "spend_unreadable" | "needs_admin" | "stale", message: string) {
     super(message);
     this.name = "SubjectRefusal";
   }
@@ -57,6 +58,8 @@ export interface AppliedDecision {
   extra?: readonly TransactItem[];
   /** Facts for the caller, returned as given. */
   result?: Record<string, unknown>;
+  /** More audit events written in the same transaction as the decision's own (an override: "approved anyway", with the reason). Staged with the decision's actor, subject and time. */
+  audit?: ReadonlyArray<{ eventId: string; action: CodeAuditAction; details: JsonObject }>;
 }
 
 export interface DecisionSubject {
@@ -259,6 +262,11 @@ export interface DecisionGate {
   verifyPolicy(companyId: string): Promise<void>;
   /** What the person can present for this subject now, so a surface offers the right way to answer (never decides anything). */
   requirement(companyId: string, kind: string, subjectId: string): Promise<{ requirement: ApprovalRequirement; risk: string; revision: number; artifactDigest: string } | undefined>;
+}
+
+/** The audit events a subject's change adds to the decision's own (an override), staged with the decision's company, time, actor and subject. */
+function stagedExtraAudit(sink: AuditSink, events: AppliedDecision["audit"], base: Pick<AuditEvent, "companyId" | "at" | "actor" | "subject">): ReturnType<AuditSink["stage"]> {
+  return (events ?? []).flatMap((event) => sink.stage({ ...base, eventId: event.eventId, action: event.action, details: event.details }));
 }
 
 export function createDecisionGate(deps: DecisionGateDependencies): DecisionGate {
@@ -482,6 +490,7 @@ export function createDecisionGate(deps: DecisionGateDependencies): DecisionGate
             actor: { type: "person", id: approver.personId }, action: `decision.${attempt.outcome === "approve" ? "approved" : attempt.outcome === "reject" ? "rejected" : "changes_requested"}`,
             subject: request.subject, details: { kind: attempt.kind, risk, revision: attempt.seen.revision, method: proofs[0]!.method },
           }),
+          ...stagedExtraAudit(deps.audit, applied.audit, { companyId: attempt.companyId, at: decidedAt, actor: { type: "person", id: approver.personId }, subject: request.subject }),
         ];
         // The caller's fence goes LAST, so the indexes of the steps above do not move.
         const fenceStart = items.length;

@@ -38,7 +38,6 @@ export const alarmKey = (orgId: OrgId, repository: string, number: number, envir
 export const alarmsOfWatch = (orgId: OrgId, repository: string, number: number, environment: string): { pk: string; prefix: string } => ({ pk: mainPartition(orgId), prefix: `ALARM#${repository}#${numberKey(number)}#${hashed(environment)}#` });
 export const alarmsOfPullRequest = (orgId: OrgId, repository: string, number: number): { pk: string; prefix: string } => ({ pk: mainPartition(orgId), prefix: `ALARM#${repository}#${numberKey(number)}#` });
 export const expectedKey = (orgId: OrgId, repository: string, number: number, signalKey: string): DocumentKey => ({ pk: mainPartition(orgId), sk: `EXPECTED#${repository}#${numberKey(number)}#${signalKey}` });
-export const expectedOfPullRequest = (orgId: OrgId, repository: string, number: number): { pk: string; prefix: string } => ({ pk: mainPartition(orgId), prefix: `EXPECTED#${repository}#${numberKey(number)}#` });
 export const revertKey = (orgId: OrgId, repository: string, number: number): DocumentKey => ({ pk: mainPartition(orgId), sk: `REVERT#${repository}#${numberKey(number)}` });
 export const openKey = (orgId: OrgId, project: string, repository: string, number: number, environment: string): DocumentKey => ({ pk: queuePartition(orgId), sk: `OPEN#${hashed(project)}#${repository}#${numberKey(number)}#${hashed(environment)}` });
 export const openOfProject = (orgId: OrgId, project: string): { pk: string; prefix: string } => ({ pk: queuePartition(orgId), prefix: `OPEN#${hashed(project)}#` });

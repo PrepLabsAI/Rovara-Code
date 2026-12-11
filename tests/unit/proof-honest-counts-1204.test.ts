@@ -1,11 +1,11 @@
 // G1204-173 and G1204-177 (beta walk, 4 December): the pull request's headline said "Rovara's checks passed" above "Proven 0 of 14", and the task page counted "2 requirements, 3 criteria" where the checks and the
-// description counted 14. Now: the headline carries the same count the Proven line gives, ONE rule counts requirements everywhere (a top-level claim is a requirement; a claim under it is counted inside it), and the
-// evidence index sends each requirement's own words as its title, so a page never has to make "Requirement 1.1.1" up from an id.
+// description counted 14. Now: the headline carries the same count the Proven line gives, ONE rule counts requirements everywhere, and the evidence index sends each requirement's own words as its title, so a page never
+// has to make "Requirement 1.1.1" up from an id. The ONE rule changed 2026-12-11 (owner): EVERY numbered line of the plan (1, 1.1, 1.1.1 and 2) is a requirement and counts, on the card, in "covers all N" and in the proof summary.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { VERDICT_RESULT_WORDS, checksPassedProofWords, type PlanDocument } from "@agentx/contracts";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
-import { criteriaIdsOf, proofParts, proofSection } from "../../packages/broker/src/core/proof/proof-section.js";
+import { proofParts, proofSection } from "../../packages/broker/src/core/proof/proof-section.js";
 import { requirementSummaryOf } from "../../packages/broker/src/core/build-step/requirement-proof.js";
 import { workflowPullRequestBody } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
 
@@ -43,25 +43,26 @@ const bodyOf = (plan: PlanDocument) => workflowPullRequestBody({ title: "Docs" }
 
 describe("the headline says the proof, not only that the checks passed (G1204-173)", () => {
   it("is the one count the Proven line gives", () => {
-    expect(checksPassedProofWords({ proven: 0, total: 14 })).toBe(`${VERDICT_RESULT_WORDS.checks_passed} · 0 of 14 requirements proven`);
+    expect(checksPassedProofWords({ proven: 0, total: 14 })).toBe("Not proven · 0 of 14 requirements proven");
     expect(checksPassedProofWords({ proven: 3, total: 4 })).toBe(`${VERDICT_RESULT_WORDS.checks_passed} · 3 of 4 requirements proven`);
   });
-  it("the walk's pull request: checks passed, requirement not proven, and the heading and the Proven line agree", () => {
+  it("the walk's pull request: requirement not proven (the heading never says checks passed beside 0 proven), and the heading and the Proven line agree", () => {
     const body = bodyOf(PLAN);
-    expect(headingOf(body)).toContain("checks passed · 0 of 1 requirements proven");
-    expect(body).toContain("**Proven** 0 of 1 requirements proven.");
+    expect(headingOf(body)).toContain("Not proven · 0 of 6 requirements proven");
+    expect(body).toContain("**Proven** 0 of 6 requirements proven.");
     expect(headingOf(body)).not.toMatch(/checks passed$/u);
   });
 });
 
 describe("one rule counts requirements, and each has its own words (G1204-177)", () => {
-  it("a top-level claim is a requirement; every claim under it is a criterion", () => {
-    expect([...criteriaIdsOf(PLAN)].sort()).toEqual(["1.1", "1.1.1", "1.1.2", "1.2", "1.3"]);
-  });
-  it("the evidence index counts the requirement once and sends its words as the title", () => {
+  it("every numbered line of the plan is a requirement: 1, 1.1, 1.1.1, 1.1.2, 1.2 and 1.3 are six", () => {
     const summary = requirementSummaryOf(proofParts(workflowWith(CHECKS), { plan: PLAN, planOnly: true }, readme))!;
-    expect(summary.total).toBe(1);
-    expect(summary.results).toEqual([expect.objectContaining({ id: "1", title: "README.md ends with a Running checks section" })]);
+    expect(summary.total).toBe(6);
+    expect(summary.results.map((result) => result.id).sort()).toEqual(["1", "1.1", "1.1.1", "1.1.2", "1.2", "1.3"]);
+  });
+  it("the evidence index sends each requirement's words as the title", () => {
+    const summary = requirementSummaryOf(proofParts(workflowWith(CHECKS), { plan: PLAN, planOnly: true }, readme))!;
+    expect(summary.results).toEqual(expect.arrayContaining([expect.objectContaining({ id: "1", title: "README.md ends with a Running checks section" }), expect.objectContaining({ id: "1.1.1", title: "The heading '## Running checks' is added" })]));
   });
   it("a claim with no text sends no title, and a long or multi-line one is one cut line", () => {
     const long = `${"A".repeat(300)}\nsecond line`;
@@ -72,9 +73,9 @@ describe("one rule counts requirements, and each has its own words (G1204-177)",
     expect(first).not.toContain("\n");
     expect(first.endsWith("…")).toBe(true);
   });
-  it("the folded rows say 'requirement' for the requirement and 'criteria' for the rest, never one count of every row", () => {
+  it("the folded rows are counted as requirements, one count of every row, and the word criteria is gone", () => {
     const lines = proofSection(workflowWith(CHECKS), { plan: PLAN, planOnly: true }, undefined, readme)!(3).join("\n");
-    expect(lines).not.toContain("6 more requirements");
-    if (lines.includes("proven or passed")) expect(lines).toMatch(/1 more requirement and \d criteria under it proven or passed|\d more criteria proven or passed/u);
+    expect(lines).not.toMatch(/criteri/u);
+    if (lines.includes("proven or passed")) expect(lines).toMatch(/\d+ more requirements? proven or passed/u);
   });
 });

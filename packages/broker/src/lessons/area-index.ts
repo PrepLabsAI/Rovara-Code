@@ -50,8 +50,6 @@ export function areaPlacesOf(scope: Pick<LessonScope, "repos" | "paths">): AreaP
   return [...places.values()];
 }
 
-/** `src/billing` -> `src/billing/`, "" -> "" (the whole repository). */
-export const folderLabel = (folder: string): string => (folder === "" ? "" : `${folder}/`);
 
 export interface AreaFile { name: string; lessons: number }
 export interface AreaNode {

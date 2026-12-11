@@ -4,19 +4,8 @@ import { E2EReplayResultSchema, type E2EApplicationReplay, type E2EReplayReason,
 import { verifyApplicationE2EEvidence, type ApplicationEvidenceInput, type ApplicationEvidenceVerification } from "./application-evidence.js";
 
 export const E2E_REPLAY_PURPOSE = "replay" as const;
-/** How long after its deadline a started replay is waited for before it is read as one that could not be run. */
-export const E2E_REPLAY_RUN_GRACE_MS = 5 * 60_000;
 
-export type ReplayState = "REQUESTED" | "STARTED" | "RECORDED" | "UNAVAILABLE";
-/** Why a replay has no result, as a code for the record and the log. */
-export type ReplayUnavailableReason = "start-failed" | "run-failed" | "unverified" | "timed-out" | "stopped" | "cancel-unconfirmed";
 
-export type ReplayRecord = Readonly<{
-  taskId: string; sourceRoundId: string; attempt: number; state: ReplayState; requestedAt: string;
-  /** The administrator who asked for it (their owner key), kept for the audit trail; absent on a record written before it was kept. */
-  requestedBy?: string;
-  operationId?: string; roundId?: string; admissionSha256?: string; startedAt?: string; deadlineAt?: string; recordedAt?: string; reason?: string; replay?: E2EReplayResult;
-}>;
 
 /** What the broker made of the evidence of a replay round: its verdict, the facts of each case, and the result to record. */
 export const VERIFIED_REPLAY = Symbol("verified-replay");

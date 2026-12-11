@@ -1,9 +1,6 @@
 // W-PREP: the parts of a best-effort preparation that are not the preparation's own flow (prepare.ts): the setup's time budget, how a failed step is recorded, and what the preparation reports at the end.
 // Best effort is for a task's own start only (the invocation's `setupMode: "best_effort"`); the setup check stays strict (prepare.ts, no mode).
-import {
-  BEST_EFFORT_SETUP_SECONDS, SETUP_COMMAND_SHOWN_MAX, SETUP_OUTCOME_FAILURES_MAX, redactText, setupOutputTailOf,
-  type PrivateInstallSkip, type ProjectCommand, type SetupFailureReason, type SetupLeftOut, type SetupOutcome, type SetupOutcomeFailure, type WorkerInvocation,
-} from "@agentx/contracts";
+import { BEST_EFFORT_SETUP_SECONDS, SETUP_COMMAND_SHOWN_MAX, SETUP_OUTCOME_FAILURES_MAX, redactText, setupOutputTailOf, type PrivateInstallSkip, type ProjectCommand, type SetupFailureReason, type SetupLeftOut, type SetupOutcome, type SetupOutcomeFailure } from "@agentx/contracts";
 import { describeCommandFailure, shownCommand } from "./command-failure.js";
 import type { CommandResult } from "./readiness.js";
 import { projectCheckKey } from "./verification/check-history.js";
@@ -100,5 +97,3 @@ export function setupOutcomeOf(input: { setupFailure: SetupOutcomeFailure | unde
 /** The keys of the readiness commands that passed, for the manifest. */
 export const passingKeys = (passing: readonly ProjectCommand[]): string[] => passing.map(projectCheckKey);
 
-/** The invocation's payload, for the type of {@link bestEffortOf}. */
-export type PreparePayload = Extract<WorkerInvocation, { kind: "prepare" }>["payload"];

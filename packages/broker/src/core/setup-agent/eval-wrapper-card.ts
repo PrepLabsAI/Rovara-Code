@@ -4,7 +4,7 @@
 // words; the eval's name, the file's path and its text are the repository's own and are data.
 import { EVAL_NOT_READ_LINE, EVAL_WRAPPER_COPY_REASONS, evalWrapperTitleOf, type EvalWrapperCard, type EvalWrapperCopyReason, type EvalWrapperStep, type SetupEvalDiscoveryReport } from "@agentx/contracts";
 import { readEvalDiscovery } from "../eval-plan/eval-discovery.js";
-import { EVAL_WRAPPER_FAILURE_WORDS, listEvalWrapperFiles, listEvalWrappers, needsOf, readEvalWrapperDismissed, wrapperFileFor, type EvalWrapperDeps, type EvalWrapperFileRecord, type EvalWrapperRecord, type Need } from "./eval-wrapper.js";
+import { EVAL_WRAPPER_FAILURE_WORDS, listEvalWrapperFiles, listEvalWrappers, needsOf, readEvalWrapperDismissed, type EvalWrapperDeps, type EvalWrapperFileRecord, type EvalWrapperRecord, type Need } from "./eval-wrapper.js";
 
 /** The sentence of each step. A pull request number is the host's. */
 export function evalWrapperLine(step: EvalWrapperStep, pr?: Pick<EvalWrapperRecord, "number" | "state">): string {
@@ -77,8 +77,6 @@ export async function readEvalWrapperCards(deps: Pick<EvalWrapperDeps, "store" |
   return needs.map((need) => cardOf(need, { files, prs, dismissed, canManage }));
 }
 
-/** Whether a suite's results are readable through a found wrapper file (so the eval may be approved and run through it). */
-export const suiteReadableThroughFile = (files: readonly EvalWrapperFileRecord[], need: Pick<Need, "language" | "suite" | "selection" | "firstOfFile">): boolean => wrapperFileFor(files, { repository: need.suite.repository, selection: need.selection, firstOfFile: need.firstOfFile }, need.language) !== undefined;
 
 /**
  * The one line a task's pull request carries when the project's eval card was set aside ("Not now") and an eval is still not readable: "Eval not read: setup needed". Read from this company's own rows; a read that fails says

@@ -1,7 +1,8 @@
 // Matrix v0 (scripts/matrix/cells.ts and config.ts): the twelve cells are well formed and say nothing about the hidden side, and a config that is not exactly a beta config is refused before any request.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CELLS, cellProblems, selectCells } from "../../scripts/matrix/cells.js";
-import { configProblems, missingRepoKeys, parseMatrixConfig } from "../../scripts/matrix/config.js";
+import { DEFAULT_TRIALS, configProblems, missingRepoKeys, parseMatrixConfig, splitNeedsProject } from "../../scripts/matrix/config.js";
 
 describe("the cells", () => {
   it("are the twelve v0 cells, then W6 to W10, four more real-pull-request cells and the language column, with unique ids", () => {
@@ -12,7 +13,10 @@ describe("the cells", () => {
     expect(CELLS.filter((cell) => cell.wave === "language").map((cell) => cell.id)).toEqual(["L1", "L2"]);
     for (const id of ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "W9", "W10"]) expect(CELLS.some((cell) => cell.id === id)).toBe(true);
     expect(new Set(CELLS.map((cell) => cell.id)).size).toBe(23);
-    expect(CELLS.every((cell) => cell.source === "web" && cell.expected === "pull_request")).toBe(true);
+    expect(CELLS.every((cell) => cell.source === "web")).toBe(true);
+    // The two cells that plant a missing secret end correctly with a clear stop that names it; every other cell ends with a pull request.
+    expect(CELLS.filter((cell) => cell.expected === "secret_stop").map((cell) => cell.id)).toEqual(["S3", "W7"]);
+    expect(CELLS.filter((cell) => cell.expected === "pull_request")).toHaveLength(21);
   });
 
   it("pass the lint: no word that points at the hidden side, paths and ceilings set", () => {
@@ -65,7 +69,7 @@ describe("the config locks", () => {
   it("accepts a beta config and fills the defaults", () => {
     expect(configProblems(validConfig())).toEqual([]);
     const config = parseMatrixConfig(JSON.stringify(validConfig()));
-    expect(config).toMatchObject({ concurrency: 3, perBotCap: 3, trials: 1, budgetUsd: 30, sandbox: { dockerBin: "docker" }, hidden: { ref: "main" }, pair: { cloudOutputKey: "DeployedCloudSha" } });
+    expect(config).toMatchObject({ concurrency: 3, perBotCap: 3, trials: 3, budgetUsd: 30, sandbox: { dockerBin: "docker" }, hidden: { ref: "main" }, pair: { cloudOutputKey: "DeployedCloudSha" } });
   });
 
   it("refuses an environment that is not beta", () => {
@@ -111,6 +115,40 @@ describe("the config locks", () => {
   it("names the repo keys the chosen cells need that the config does not map", () => {
     const config = parseMatrixConfig(JSON.stringify(validConfig()));
     expect(missingRepoKeys(config, ["node-small", "py-small", "py-small"])).toEqual(["py-small"]);
+  });
+});
+
+describe("projects, projects that are not there yet, and trials", () => {
+  const example = (): string => readFileSync("scripts/matrix/matrix-config.example.json", "utf8").replaceAll("<beta web host>", "app.beta.example.test").replaceAll("<prod web host>", "app.prod.example.test").replaceAll("<fixture-org>", "fixture-org")
+    .replaceAll("<private-org>/<hidden-repo>", "hidden-org/matrix-hidden").replaceAll("<beta code-released parameter>", "/example/code/beta").replaceAll("<beta web stack>", "ExampleWeb");
+
+  it("runs three trials of each cell unless told otherwise (the D1 gate reads a cell at three)", () => {
+    expect(DEFAULT_TRIALS).toBe(3);
+    expect(parseMatrixConfig(JSON.stringify(validConfig())).trials).toBe(3);
+    expect(parseMatrixConfig(JSON.stringify({ ...validConfig(), trials: 1 })).trials).toBe(1);
+  });
+
+  it("the example config names the nine projects that exist on beta with the names beta gave them, and lists the eight that do not exist yet", () => {
+    const config = parseMatrixConfig(example());
+    expect(config.projects).toMatchObject({ "node-small": "fx-node-small-sylero", "py-small": "fx-py-small-3rijh0", "known-failing": "fx-known-failing-p0z7rs", "orders-web": "fx-orders-web-vi0icu", monorepo: "fx-monorepo-s7nhhk", "db-app": "fx-db-app-18l02o", "needs-secret": "fx-needs-secret-b32h4r", "ci-gated": "fx-ci-gated-dlii8y", "org-install": "fx-org-install-7rp6aa" });
+    expect(Object.keys(config.projects)).toHaveLength(9);
+    expect(config.needsProject).toHaveLength(8);
+    expect(config.trials).toBe(3);
+  });
+
+  it("covers every cell's repo key: a project or a needs-project entry, so no cell is silently unmapped", () => {
+    const config = parseMatrixConfig(example());
+    expect(missingRepoKeys(config, CELLS.map((cell) => cell.repo))).toEqual([]);
+    const { runnable, needsProject } = splitNeedsProject(config, CELLS);
+    expect(runnable.map((cell) => cell.id).sort()).toEqual(["D1", "S1", "S2", "S3", "S4", "S5", "S6", "W1", "W2", "W3", "W4", "W5", "W7", "W8", "W9"]);
+    expect(needsProject.map((cell) => cell.id).sort()).toEqual(["L1", "L2", "R1", "R2", "R3", "R4", "W10", "W6"]);
+    expect(CELLS.slice(0, 12).every((cell) => runnable.includes(cell))).toBe(true);
+  });
+
+  it("does not call a key that is waiting for a project missing, and refuses a key that is both mapped and waiting", () => {
+    const config = parseMatrixConfig(JSON.stringify({ ...validConfig(), needsProject: ["py-small"] }));
+    expect(missingRepoKeys(config, ["node-small", "py-small", "go-small"])).toEqual(["go-small"]);
+    expect(configProblems({ ...validConfig(), needsProject: ["node-small"] }).join(" ")).toContain("node-small is in both projects and needsProject");
   });
 });
 

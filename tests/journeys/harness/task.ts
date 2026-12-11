@@ -13,14 +13,14 @@ export const fenced = (info: string, value: unknown): string => `\`\`\`${info}\n
 
 /** The plan every journey's planner writes: it names the change, the file and the test, and one check that runs code and proves each claim (or the core asks the planner again). */
 export const HEALTH_PLAN = planAnswer(
-  planDocument({ title: "Add the health endpoint", claims: [{ id: "1", text: "The service answers /health. The change is in health.txt, and tests/health.test.ts covers it." }] }),
-  { checks: { checks: [{ label: "node runs", cwd: "repo/demo", executable: "node", args: ["--version"], proves: ["1", "nc1"] }], none_reason: null } },
+  planDocument({ title: "Add the health endpoint", claims: [{ id: "1", text: "The service answers /health.", children: [{ id: "1.1", text: "The change is in health.txt, and tests/health.test.ts covers it." }] }] }),
+  { checks: { checks: [{ label: "node runs", cwd: "repo/demo", executable: "node", args: ["--version"], proves: ["1.1", "nc1"] }], none_reason: null } },
 );
 
 /** A plan whose one check passes only once health.txt exists in the repository: the first implement that writes nothing fails it. */
 export const FILE_CHECK_PLAN = planAnswer(
-  planDocument({ title: "Add the health endpoint", claims: [{ id: "1", text: "The service answers /health. The change is in health.txt, and tests/health.test.ts covers it." }] }),
-  { checks: { checks: [{ label: "health.txt exists", cwd: "repo/demo", executable: "node", args: ["-e", "process.exit(require('fs').existsSync('health.txt') ? 0 : 1)"], proves: ["1", "nc1"] }], none_reason: null } },
+  planDocument({ title: "Add the health endpoint", claims: [{ id: "1", text: "The service answers /health.", children: [{ id: "1.1", text: "The change is in health.txt, and tests/health.test.ts covers it." }] }] }),
+  { checks: { checks: [{ label: "health.txt exists", cwd: "repo/demo", executable: "node", args: ["-e", "process.exit(require('fs').existsSync('health.txt') ? 0 : 1)"], proves: ["1.1", "nc1"] }], none_reason: null } },
 );
 
 export const clean = (): ReturnType<typeof fauxAssistantMessage>[] => Array.from({ length: 4 }, () => fauxAssistantMessage('{"findings":[]}'));

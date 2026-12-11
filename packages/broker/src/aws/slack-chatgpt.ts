@@ -216,32 +216,7 @@ export async function chatGptSubmission(deps: ChatGptSubmissionDependencies, pay
   return { response_action: "update", view: chatGptResultView(CHATGPT_CONNECTING_TEXT) };
 }
 
-export interface HandedOffChatGptFinishDependencies {
-  finish: (input: { teamId: string; userId: string; callbackUrl: string }) => Promise<BrokerAnswer>;
-  updateView: (viewId: string, view: Record<string, unknown>) => Promise<void>;
-  postEphemeral: (input: { channel: string; threadTs: string; user: string; text: string }) => Promise<void>;
-  log?: (event: string, fields: Readonly<Record<string, string | number | boolean>>) => void;
-}
 
-/** Finishes a handed-off connection, then says how it went in the form and, privately, in the thread. */
-export async function runHandedOffChatGptFinish(deps: HandedOffChatGptFinishDependencies, event: HandedOffChatGptFinish): Promise<"connected" | "refused"> {
-  let answer: ReturnType<typeof readBrokerAnswer>;
-  try {
-    answer = readBrokerAnswer(await deps.finish({ teamId: event.teamId, userId: event.userId, callbackUrl: event.callbackUrl }));
-  } catch {
-    answer = { ok: false, message: "I couldn't finish connecting ChatGPT. Mention me with `connect chatgpt` to try again." };
-  }
-  const view = answer.ok ? ChatGptConnectionViewSchema.safeParse(answer.body) : undefined;
-  const text = answer.ok
-    ? view?.success === true && view.data.connected ? chatGptConnectionLine(view.data, "connected") : "I couldn't read the new connection. Mention me with `chatgpt status` to check it."
-    : escape(capital(sentence(answer.message)));
-  // Never the address or anything from it.
-  deps.log?.("chatgpt.finish", { outcome: answer.ok ? "connected" : "refused" });
-  // The form may be closed by now; the thread keeps the answer either way.
-  await deps.updateView(event.viewId, chatGptResultView(text)).catch(() => undefined);
-  await deps.postEphemeral({ channel: event.channel, threadTs: event.threadTs, user: event.userId, text }).catch(() => undefined);
-  return answer.ok ? "connected" : "refused";
-}
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};

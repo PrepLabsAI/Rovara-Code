@@ -1,9 +1,9 @@
 // ONE-PLAN 1210 (PLAN.md 5.3, 5.4, 5.6 and Appendix C.7): the words every surface says about a task, in ONE place. The status word, the "done" outcome word, the stage names, and the plain sentence for each
-// typed stop code (a cause and the one thing a person can do). Slack, Linear, the web notice and the pull request render these; none of them words a status or a stop on its own (P1, P3).
+// typed stop code (the contracts' words table: a cause and the one thing a person can do). Slack, Linear, the web notice and the pull request render these; none of them words a status or a stop on its own (P1, P3).
 //
-// The stop table is complete for the closed code list (`STOP_CODES`): a code a later release adds reads as `PLATFORM_ERROR` in the tolerant reader, and this table has a row for every code it knows, so a typed stop
-// always has a cause and an action even when no task view exists yet (a stop raised before the task started: the ack path).
-import type { StopCode, StopFixer, StopParams, TaskView, TaskViewOutcome, TaskViewStage, TaskViewStatus } from "@agentx/contracts";
+// There is ONE stop table, the contracts' (`STOP_TABLE`): it has a row for every code of the closed list (`STOP_CODES`), so a typed stop always has a cause and an action even when no task view exists yet (a stop raised
+// before the task started: the ack path). This file only reads it.
+import { stopOf, type StopCode, type StopFixer, type StopParams, type TaskView, type TaskViewAction, type TaskViewOutcome, type TaskViewStage, type TaskViewStatus, type TypedStop } from "@agentx/contracts";
 
 /** The six status words (section 5.3), one table. */
 export const STATUS_LABEL: Readonly<Record<TaskViewStatus, string>> = {
@@ -24,43 +24,63 @@ export const STAGE_ACTION_LABEL: Readonly<Record<TaskViewStage, string>> = { pla
 
 export interface StopWords { cause: string; action: { id: string; label: string }; fixer: StopFixer }
 
-const w = (cause: string, id: string, label: string, fixer: StopFixer): StopWords => ({ cause, action: { id, label }, fixer });
-const str = (params: StopParams, name: string): string | undefined => {
-  const value = params[name];
-  return typeof value === "string" && value.trim() !== "" ? value.trim().slice(0, 80) : undefined;
-};
-const named = (params: StopParams, name: string, fallback: string): string => str(params, name) ?? fallback;
-
-/** The plain cause, the fixer and the one action for each typed stop (Appendix A.2). `params` fill a name in (a secret, a host); a missing one reads as a generic word, never a gap. */
+/**
+ * The cause, the fixer and the one action of a typed stop code: the contracts' words table (`STOP_TABLE`, through `stopOf`), the same row the task page reads. This file holds no stop wording of its own, so Slack, Linear and the web
+ * cannot say different things about one stop. `params` fill a name in (a secret, a host); a missing one reads as a generic word, never a gap.
+ */
 export function stopWordsOf(code: StopCode, params: StopParams = {}): StopWords {
-  switch (code) {
-    case "SECRET_MISSING": return w(`The install needs ${named(params, "secret", "a secret")} and it is not set.`, "secret.add", "Add it", "requester");
-    case "SERVICE_MISSING": return w(`The project needs ${named(params, "service", "a service")} and none is set up.`, "service.add", "Add it", "requester");
-    case "INSTALL_FAILED": return w("Installing the project's dependencies failed.", "setup.fix", "Fix setup", "requester");
-    case "REPO_ACCESS_LOST": return w("Rovara lost access to the repository on GitHub.", "github.reconnect", "Reconnect GitHub", "admin");
-    case "NETWORK_BLOCKED": return w(`The task could not reach ${named(params, "host", "a host")} because the network blocks it.`, "network.allow", "Allow host", "admin");
-    case "PRIVATE_NETWORK_NEEDED": return w("The task needs a private network this install cannot reach.", "network.allow", "Allow host", "admin");
-    case "COMPANY_LIMIT_REACHED": return w("Your company's spending limit is reached.", "limit.raise", "Raise the limit", "owner");
-    case "AI_NOT_SET_UP": return w("No AI model is set up for this company yet.", "ai.choose", "Choose AI", "admin");
-    case "MODEL_UNAVAILABLE": return w("The AI model is not available right now.", "model.switch", "Switch model", "rovara");
-    case "MODEL_BAD_ANSWER": return w("The AI model gave an answer Rovara could not use.", "step.retry", "Retry now", "rovara");
-    case "PROVIDER_ERROR": return w("The AI provider reported an error.", "step.retry", "Retry now", "rovara");
-    case "RATE_LIMITED": return w("The AI provider is slowing requests down.", "step.retry", "Retry now", "rovara");
-    case "CHECK_FAILING_NEW": return w("A check fails because of this change, and the automatic fixes did not solve it.", "check.see", "See the failure", "requester");
-    case "REVIEW_COULD_NOT_RUN": return w("The review could not run.", "step.retry", "Retry the review", "rovara");
-    case "CHECKS_COULD_NOT_RUN": return w("The checks could not run.", "step.retry", "Retry the checks", "rovara");
-    case "CI_FAILING_AFTER_FIXES": return w("CI still fails after Rovara's fixes.", "ci.see", "See CI", "requester");
-    case "MERGE_CONFLICT": return w("The pull request conflicts with the base branch.", "pull-request.open", "Resolve on GitHub", "requester");
-    case "BRANCH_PROTECTED": return w("The branch is protected and the merge is not allowed yet.", "pull-request.open", "Open on GitHub", "outside");
-    case "CI_AWAITING_APPROVAL": return w("CI is waiting for someone to approve its workflows on GitHub.", "pull-request.open", "Approve on GitHub", "outside");
-    case "ACCOUNT_NOT_LINKED": return w("Your account is not linked to a Rovara member yet, so nothing was started.", "account.link", "Link your account", "requester");
-    case "NOT_ALLOWED": return w(str(params, "why") ?? "You are not allowed to start work here.", "admin.ask", "Ask an admin", "admin");
-    case "NO_PROGRESS": return w("The task made no progress for a while.", "step.retry", "Retry now", "rovara");
-    case "PLATFORM_ERROR": return w("Something went wrong on Rovara's side.", "step.retry", "Retry now", "rovara");
+  const stop = stopOf(code, params);
+  return { cause: stop.cause, action: { id: stop.action.id, label: stop.action.label }, fixer: stop.fixer };
+}
+
+const https = (url: string | undefined): string | undefined => (url !== undefined && /^https:\/\/[^\s<>|]{1,2000}$/u.test(url) ? url : undefined);
+
+/**
+ * What a chat says about an action it cannot press as a button. An action nobody here can take is its row's own words ("Waiting on an admin."), or, for one this reader may not press, the label and why. An action a person can take
+ * is a link to the task page (`slack`: `<url|label>`, `plain`: `label: url`), and with no page address the words say where to go. Slack, Linear and the pull request all say an action through this one function.
+ */
+export function actionWords(action: Pick<TaskViewAction, "id" | "label" | "allowed" | "whyNot">, options: { linkUrl?: string | undefined; format?: "slack" | "plain" } = {}): string {
+  const url = https(options.linkUrl);
+  if (!action.allowed) {
+    if (!action.id.startsWith("waiting.")) return `${action.label}: ${action.whyNot ?? "you can't do this one."}`;
+    // Nobody here can act: whose move it is, and the task link so the person can follow it.
+    return url === undefined ? `${action.label}.` : options.format === "slack" ? `${action.label}. <${url}|Open the task>` : `${action.label}. Open the task: ${url}`;
   }
+  if (url === undefined) return `To ${action.label.toLowerCase()}, open the task in Rovara.`;
+  return options.format === "slack" ? `<${url}|${action.label}>` : `${action.label}: ${url}`;
+}
+
+/** The incident reference of a stop as its own words, or nothing when the cause already names it (the last-resort stop's cause says "(ref INC-...)", so the reference is not printed a second time). */
+export function stopRefWords(stop: Pick<TypedStop, "cause" | "incidentRef">): string | undefined {
+  return stop.incidentRef === undefined || stop.cause.includes(stop.incidentRef) ? undefined : `Reference: ${stop.incidentRef}`;
+}
+
+/** The label of the link a stop sends a person to: "Link your account" for a person Rovara does not know yet (the link is the account link, not a task page), "Open the task" for a move nobody here can take, else the action's own label. */
+export function stopLinkLabel(stop: Pick<TypedStop, "action"> & { code?: StopCode | undefined }): string {
+  return stop.code === "ACCOUNT_NOT_LINKED" ? "Link your account" : stop.action.allowed ? stop.action.label : "Open the task";
+}
+
+/**
+ * A stop as one chat sentence: "Stopped: <cause> <action words>" and the incident ref for the catch-all (once). The cause and the action are the typed stop's own (the words table), on every surface. A person Rovara does not
+ * know yet (`ACCOUNT_NOT_LINKED`) is asked to link their account, with the link labelled so: never "Waiting on the person who asked" and never "Open the task" (the address is the account link).
+ */
+export function stopSentence(stop: Pick<TypedStop, "cause" | "action" | "incidentRef"> & { code?: StopCode | undefined }, options: { linkUrl?: string | undefined; format?: "slack" | "plain" } = {}): string {
+  const ref = stopRefWords(stop);
+  const refText = ref === undefined ? "" : ` ${ref}.`;
+  if (stop.code === "ACCOUNT_NOT_LINKED") {
+    const url = https(options.linkUrl);
+    const label = stopLinkLabel(stop);
+    return `${STATUS_LABEL.stopped}: ${stop.cause}${url === undefined ? "" : options.format === "slack" ? ` <${url}|${label}>` : ` ${label}: ${url}`}${refText}`;
+  }
+  return `${STATUS_LABEL.stopped}: ${stop.cause} ${actionWords(stop.action, options)}${refText}`;
 }
 
 /** The one sentence a person is told when they are not linked: never a promise to start later (nothing is held). */
 export const NOT_LINKED_SENTENCE = "I don't know you in Rovara yet, so I haven't started. Link your account, then mention me again.";
 /** What is said when the link has already been sent and is still good (a second mention must never meet silence). */
 export const NOT_LINKED_REMINDER = "I don't know you in Rovara yet, so I haven't started. Use the link I sent you a moment ago, then mention me again.";
+
+/** What a ticket is told when a task it started from stopped for a reason that has no typed stop and no spending limit (a block that waits for a person): the status word and one plain sentence, never the block's own words (they may name a check or a file). */
+export const NEEDS_YOU_SENTENCE = `${STATUS_LABEL.needs_you}: Rovara can't go on with this task until someone looks at it.`;
+/** The one line a ticket is told when a stopped task goes on again. */
+export const RESUMED_SENTENCE = "Rovara is working on this again.";

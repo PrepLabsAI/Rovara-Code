@@ -1,0 +1,279 @@
+// R3R, rung 3 in production: the worker's REAL signed-in unit runner. It is rung 2's own arrangement, with nothing new on the host:
+//   - the project's app runs ONLY in the task sandbox, through the sandbox's own runners (`runProjectCommand`), once per side (the base code is shown by the run's original-code provider, the candidate's own files are put back after);
+//   - Chromium runs ONLY in the executor image, in a container that shares the sandbox's network namespace and nothing else (`--network container:<sandbox>`, the pinned seccomp profile, every capability dropped, the executor's limits);
+//   - the customer's session helper (path c) runs ONLY in the sandbox (`SandboxRunner` over `runProjectCommand`): this file has no `execFile`, and the verifier's host runner is never given a default.
+// There is NO fallback: a worker with no sandbox, no docker, no executor image or no seccomp profile ends the unit "couldn't check: no way to sign in here", never a run on the worker's own machine.
+//
+// One side is one callback of the original-code provider: the app starts, each role is one STEP in one executor container (`signed-in-step.ts`: sign in, read the role's two assertions by rung 2's own guards, print verdicts and the values
+// the sign-in issued), the app stops and its files are put back. The host's `runSignedInOnHost` (the guards, the register, the rule) is unchanged: this file only gives it a driver whose `startApp` runs the whole side and whose
+// `signIn`/`evaluate` read what the side kept. Path a uses the accounts Rovara seeds into the run's own folder in the sandbox; path c a cookie the sandbox's helper minted. Paths b (sign-up) and a hosted provider are "couldn't check" here.
+import { randomBytes, randomUUID } from "node:crypto";
+import { ProjectCommandSchema, type AppCapability, type AppCapabilityEntry, type SignedInPageAssertion } from "@agentx/contracts";
+import {
+  SIGNED_IN_STEP_ENTRY, SIGNED_IN_STEP_OUTPUT_MAX_BYTES, SIGNED_IN_STEP_SECRET_ENV, encodeSignedInStepPlan, encodeSignedInStepSecret, executorContainerArgs, parseSignedInStepOutput, runSignedInOnHost, signedInCouldntCheck,
+  verifyExecutorSeccompProfile, type SandboxRunInput, type SandboxRunResult, type SandboxRunner, type SignedInDriver, type SignedInSideName, type SignedInStepOutput, type SignedInUnitRunner,
+} from "@agentx/verifier";
+import { CONTAINER_NAME, EXECUTOR_LABEL, IMAGE_REFERENCE, PROBE_SCRIPT, appRepository, keepingCandidateFiles, type BrowserEvidenceWorkInput } from "./browser-evidence-run.js";
+import { isWorkspaceUnsafe } from "./verification/original-code.js";
+
+/**
+ * Whether this worker has what a signed-in runner needs: the executor image its boot configures (`EXECUTOR_IMAGE`, an image reference). There is NO per-environment switch: beta and production run the same worker, and a worker has
+ * the runner exactly when it has the executor image. (The task sandbox, the docker client and the pinned seccomp profile are checked again per run, and a run without them is "couldn't check", never a run on the host.)
+ */
+export const signedInRunnerAvailable = (environment: Readonly<Record<string, string | undefined>>): boolean => IMAGE_REFERENCE.test(environment["EXECUTOR_IMAGE"]?.trim() ?? "");
+
+/** The time one unit has at most (both sides), and what one step may take (the app's boot is part of the first). */
+const UNIT_MS = 6 * 60_000;
+const STEP_MS = 90_000;
+const START_MARGIN_MS = 10_000;
+const CLEANUP_RESERVE_MS = 20_000;
+const FILE_OP_S = 20;
+const PROBE_MS = 5_000;
+const STOP_MS = 10_000;
+/** The removal of a side's folder has this much time of its own, whatever happened to the unit's signal (a cancel must not leave the seeded accounts behind). */
+const FOLDER_REMOVAL_MS = FILE_OP_S * 1000 + 5_000;
+/** The run's own folder inside the sandbox: the accounts and the app's data, removed when the side is over. */
+const RUN_DIR_ROOT = "/tmp";
+const CHUNK = 3_000;
+
+/**
+ * What `createSignedInRunnerFor` may be given: the clock and the names (tests), and `egressControlled`, whether a run's app is cut off from everything but the run (the sandbox on an internal-only network, or a count of the
+ * connections it makes). Production gives NONE: the task sandbox is on the gateway network (its allowlisted egress), no side runs on an internal-only one and nothing counts the app's connections, so `egressAttempts` could only
+ * ever say 0. Without a real control a unit ends "Couldn't check" (`egress_unverified`) before anything starts, and is never "proven": a candidate that called a real service would otherwise be proven.
+ */
+export type SignedInRunnerOptions = Readonly<{ now?: () => number; newName?: () => string; seccompProfile?: () => string; egressControlled?: (work: BrowserEvidenceWorkInput) => boolean }>;
+
+/** The runner for one run, from what the run holds. `onFault` is told the one kind of error that must stop the task (`isWorkspaceUnsafe`). */
+export type SignedInRunnerFor = (work: BrowserEvidenceWorkInput, onFault: (error: Error) => void) => SignedInUnitRunner;
+
+type Admitted = Readonly<{
+  sandboxName: string; executorImage: string; seccompPath: string; docker: Required<Pick<NonNullable<BrowserEvidenceWorkInput["docker"]>, "run" | "execBytes">>;
+  repositoryDirectory: string; cwd: string; originalRepositories: Array<{ directory: string; commit: string }>;
+}>;
+
+/** Where a unit can run: the task sandbox, an executor image and the pinned seccomp profile, a docker client, and the one repository the app lives in. Undefined otherwise (never a guess, never the host). */
+function admit(work: BrowserEvidenceWorkInput, options: SignedInRunnerOptions): Admitted | undefined {
+  const { docker, sandboxName, executorImage } = work;
+  if (work.runners.kind !== "sandbox" || sandboxName === undefined || !CONTAINER_NAME.test(sandboxName) || docker?.execBytes === undefined || executorImage === undefined || !IMAGE_REFERENCE.test(executorImage)) return undefined;
+  let seccompPath: string;
+  try { seccompPath = (options.seccompProfile ?? work.seccompProfile ?? verifyExecutorSeccompProfile)(); } catch { return undefined; }
+  const app = appRepository(work);
+  if (app === undefined) return undefined;
+  const originalRepositories = work.repositories.map((repository) => ({ directory: repository.directory, commit: repository.baseCommitSha ?? "" }));
+  if (originalRepositories.some((repository) => !/^[a-f0-9]{40,64}$/u.test(repository.commit))) return undefined;
+  return { sandboxName, executorImage, seccompPath, docker: docker as Admitted["docker"], repositoryDirectory: app.repository.directory, cwd: app.cwd, originalRepositories };
+}
+
+/** The `docker run` arguments of one step. Pure, so a test reads every flag. The one shared thing is the sandbox's network namespace; the account rides in ONE variable named here and valued in the docker CLI's own environment. */
+export function signedInStepArgs(input: { image: string; sandbox: string; name: string; seccompProfile: string; plan: string }): string[] {
+  if (!IMAGE_REFERENCE.test(input.image) || !CONTAINER_NAME.test(input.sandbox) || !CONTAINER_NAME.test(input.name) || !/^[A-Za-z0-9_-]{1,65536}$/u.test(input.plan)) throw new Error("signed-in step arguments are not valid");
+  return ["run", "--rm", "--pull=never", "--name", input.name, "--label", `${EXECUTOR_LABEL}=1`, "--network", `container:${input.sandbox}`, "-e", SIGNED_IN_STEP_SECRET_ENV,
+    ...executorContainerArgs(input.seccompProfile), input.image, "node", SIGNED_IN_STEP_ENTRY, input.plan];
+}
+
+/** The sandbox's own file and process operations, over the sandbox's runner: each is one small `node` command inside the sandbox (as the sandbox's user, so a file it makes is the one its processes can read). */
+export function sandboxRunnerOver(work: BrowserEvidenceWorkInput, cwd: string, signal: AbortSignal): SandboxRunner {
+  const command = (executable: string, args: readonly string[], env: Readonly<Record<string, string>>, seconds: number) => ProjectCommandSchema.parse({ cwd, executable, args: [...args], env: { ...env }, timeoutSeconds: seconds });
+  const node = async (script: string, env: Record<string, string>): Promise<{ ok: boolean; code: number | null; stdout: string }> => {
+    const result = await work.runners.runProjectCommand(command("node", ["-e", script], env, FILE_OP_S), signal);
+    return { ok: result.exitCode === 0 && !result.timedOut, code: result.exitCode, stdout: result.stdout };
+  };
+  const must = async (script: string, env: Record<string, string>): Promise<string> => { const done = await node(script, env); if (!done.ok) throw new Error("sandbox file operation failed"); return done.stdout; };
+  return Object.freeze({
+    async ensureDir(path) { const made = await must("const r=require('fs').mkdirSync(process.env.ROVARA_P,{recursive:true});if(r)process.stdout.write(r)", { ROVARA_P: path }); return made === "" ? undefined : made; },
+    async writeFile(path, content) {
+      const encoded = Buffer.from(content, "utf8").toString("base64");
+      const env: Record<string, string> = { ROVARA_P: path };
+      for (let index = 0; index * CHUNK < encoded.length; index += 1) env[`ROVARA_C${String(index)}`] = encoded.slice(index * CHUNK, (index + 1) * CHUNK);
+      if (Object.keys(env).length > 9) throw new Error("the file is too large to write into the sandbox");
+      await must("const c=[];for(let i=0;process.env['ROVARA_C'+i]!==undefined;i++)c.push(process.env['ROVARA_C'+i]);require('fs').writeFileSync(process.env.ROVARA_P,Buffer.from(c.join(''),'base64'),{mode:0o600,flag:'wx'})", env);
+    },
+    async removeFile(path) { await must("require('fs').rmSync(process.env.ROVARA_P,{force:true})", { ROVARA_P: path }); },
+    async removeEmptyDir(path) { await must("require('fs').rmdirSync(process.env.ROVARA_P)", { ROVARA_P: path }); },
+    async listDir(path) {
+      const out = await node("let n=[];try{n=require('fs').readdirSync(process.env.ROVARA_P)}catch{}process.stdout.write(JSON.stringify(n))", { ROVARA_P: path });
+      try { const parsed: unknown = JSON.parse(out.stdout); return out.ok && Array.isArray(parsed) ? parsed.filter((name): name is string => typeof name === "string") : []; } catch { return []; }
+    },
+    async readTextIfExists(path) { const out = await node("try{process.stdout.write(require('fs').readFileSync(process.env.ROVARA_P,'utf8'))}catch{process.exit(3)}", { ROVARA_P: path }); return out.ok ? out.stdout : undefined; },
+    async run(input: SandboxRunInput): Promise<SandboxRunResult> {
+      // The minter's default interpreter is this process's own Node: inside the sandbox it is the sandbox's `node`.
+      const executable = input.command === process.execPath ? "node" : input.command;
+      try {
+        const done = await work.runners.runProjectCommand(command(executable, input.args, input.env, Math.max(1, Math.ceil(input.timeoutMs / 1000))), signal);
+        return { code: done.exitCode, timedOut: done.timedOut, stdout: done.stdout, stderr: done.stderr };
+      } catch (error) { if (isWorkspaceUnsafe(error)) throw error; return { code: null, timedOut: false, stdout: "", stderr: "" }; }
+    },
+  });
+}
+
+/** One step's container: run, read its lines strictly, and always remove it (the docker CLI being killed does not stop it). Undefined when no answer could be read. */
+async function runStepContainer(admitted: Admitted, input: { name: string; plan: string; secret: string; runMs: number; assertionIds: readonly string[]; signal: AbortSignal }): Promise<SignedInStepOutput | undefined> {
+  try {
+    const run = await admitted.docker.execBytes(signedInStepArgs({ image: admitted.executorImage, sandbox: admitted.sandboxName, name: input.name, seccompProfile: admitted.seccompPath, plan: input.plan }),
+      { signal: input.signal, timeoutMs: input.runMs + START_MARGIN_MS, maxStdoutBytes: SIGNED_IN_STEP_OUTPUT_MAX_BYTES, env: { [SIGNED_IN_STEP_SECRET_ENV]: input.secret } });
+    return run.exitCode === 0 && run.tooLarge !== true && run.timedOut !== true && run.aborted !== true ? parseSignedInStepOutput(run.stdout, input.assertionIds) : undefined;
+  } catch (error) { if (isWorkspaceUnsafe(error)) throw error; return undefined; } finally {
+    await admitted.docker.run(["rm", "--force", input.name], { timeoutMs: STOP_MS }).catch(() => undefined);
+  }
+}
+
+type RoleOutcome = Readonly<{ output: SignedInStepOutput | undefined; unavailable?: true }>;
+type Session = Readonly<{ verdicts: ReadonlyMap<string, "pass" | "fail" | "not_run"> }>;
+
+/** The app capability of the verified profile, or undefined when it is not one (the host refuses those itself; this only reads the port, the start command and the ready path). */
+const appValueOf = (app: AppCapabilityEntry): AppCapability | undefined => (app.state === "verified" ? app.value : undefined);
+
+/** Whether the app reads Rovara's accounts file (the accounts-file seed profile): the profile's scan lists `ROVARA_ACCOUNTS_FILE` among the env the sign-in reads. Without it path a has no accounts the app knows. */
+const readsAccountsFile = (app: AppCapabilityEntry): boolean => app.auth?.env.some((entry) => entry.name === "ROVARA_ACCOUNTS_FILE") === true;
+
+/** The production runner. */
+export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): SignedInRunnerFor {
+  const now = options.now ?? Date.now;
+  return (work, onFault) => {
+    let faulted = false;
+    return async ({ unit, app, signal }) => {
+      // Each unit has its own window: the units of one run do not share one.
+      const unitStart = now();
+      if (faulted) return signedInCouldntCheck("a", "host_failed");
+      const admitted = admit(work, options);
+      const value = appValueOf(app);
+      if (admitted === undefined) return signedInCouldntCheck("a", "session_path_not_available");
+      if (value === undefined) return signedInCouldntCheck("a", "app_did_not_start");
+      // No real control of the app's egress, no proof: the unit is not started (see `SignedInRunnerOptions`).
+      if (options.egressControlled?.(work) !== true) return signedInCouldntCheck("a", "egress_unverified");
+      // Fixed here, so the helpers below (function declarations lose a check made above them) read them without a guess.
+      const sandboxSide: Admitted = admitted;
+      const appSide: AppCapability = value;
+      const unitDeadline = unitStart + Math.min(work.budgetMs, UNIT_MS);
+      const sandbox = sandboxRunnerOver(work, sandboxSide.cwd, signal);
+      let fault: Error | undefined;
+      const outcomes = new Map<SignedInSideName, Map<string, RoleOutcome>>();
+      let blocked = 0;
+      const base = work.originalCode(sandboxSide.originalRepositories);
+
+      const result = await runSignedInOnHost<Session>({
+        app, roles: unit.roles, assertions: unit.assertions, roleChecks: unit.roleChecks, claimText: unit.claimText, checkoutDir: sandboxSide.repositoryDirectory, startedServices: [], seededAccounts: readsAccountsFile(app),
+        runner: sandbox, baseEnv: {}, port: appSide.port, runId: randomUUID(), signal,
+        makeDriver: ({ hooks, recipe, material }): SignedInDriver<Session> => {
+          const assertionById = new Map<string, SignedInPageAssertion>(unit.assertions.map((assertion) => [assertion.id, assertion]));
+          const readyPath = /^\/[\x21-\x7e]{0,255}$/u.test(appSide.health) ? appSide.health : "/";
+
+          /** Path c: the sandbox's own helper makes the cookie (the minter tells the register before it returns). No minter: this role cannot be signed in here; a helper that fails: its sign-in failed. */
+          async function mintCookie(role: (typeof recipe.roles)[number], account: (typeof material.accounts)[number]): Promise<{ name: string; value: string } | "unavailable" | "failed"> {
+            if (hooks.minter === undefined) return "unavailable";
+            try { return await hooks.minter({ recipe, role, account, signingSecret: material.signingSecret }); } catch (error) { if (isWorkspaceUnsafe(error)) throw error; return "failed"; }
+          }
+
+          /** One role on the side whose app is up: one container. */
+          async function step(side: SignedInSideName, profileId: string, deadline: number): Promise<RoleOutcome | "app_did_not_start" | "time_limit"> {
+            const check = unit.roleChecks.find((item) => item.profileId === profileId);
+            const account = material.accounts.find((item) => item.profileId === profileId);
+            const role = recipe.roles.find((item) => item.profileId === profileId);
+            const assertions = check === undefined ? [] : [check.positive, check.negative].flatMap((id) => { const found = assertionById.get(id); return found === undefined ? [] : [found]; });
+            if (account === undefined || role === undefined || assertions.length !== 2 || (recipe.sessionPath !== "a" && recipe.sessionPath !== "c")) return { output: undefined, unavailable: true };
+            const minted = recipe.sessionPath === "c" ? await mintCookie(role, account) : undefined;
+            if (minted === "unavailable" || minted === "failed") return minted === "failed" ? { output: undefined } : { output: undefined, unavailable: true };
+            const runMs = Math.min(STEP_MS, deadline - now() - CLEANUP_RESERVE_MS - START_MARGIN_MS);
+            if (runMs < 1_000) return "time_limit";
+            const name = options.newName?.() ?? `rovara-si-${randomBytes(6).toString("hex")}`;
+            const plan = encodeSignedInStepPlan({ schemaVersion: "signed-in-step/v1", side, port: appSide.port, readyPath, path: recipe.sessionPath, recipe, roleProfileId: profileId, assertions, runMs });
+            const secret = encodeSignedInStepSecret({ account: { email: account.email, password: account.password }, ...(minted === undefined ? {} : { minted }) });
+            const parsed = await runStepContainer(sandboxSide, { name, plan, secret, runMs, assertionIds: assertions.map((assertion) => assertion.id), signal });
+            if (parsed === undefined) return { output: undefined };
+            blocked += parsed.blocked;
+            if (parsed.signIn === "app_did_not_start" || parsed.signIn === "time_limit") return parsed.signIn;
+            return { output: parsed };
+          }
+
+          /** Whether anything answers on the app's port inside the sandbox: a stale app of the other side must never be read as this one. */
+          async function portFree(): Promise<boolean> {
+            try {
+              const done = await work.runners.runProjectCommand(ProjectCommandSchema.parse({ cwd: sandboxSide.cwd, executable: "node", args: ["-e", PROBE_SCRIPT, String(appSide.port)], timeoutSeconds: Math.ceil(PROBE_MS / 1000) }), AbortSignal.any([signal, AbortSignal.timeout(PROBE_MS)]));
+              return done.exitCode === 0 && !done.timedOut;
+            } catch (error) { if (isWorkspaceUnsafe(error)) throw error; return false; }
+          }
+
+          /** One side, inside the original-code provider's callback: the run's folder, the app, every role's step, then everything taken down again. */
+          async function sideBody(side: SignedInSideName, env: Readonly<Record<string, string>>, deadline: number): Promise<"ready" | "app_did_not_start" | "time_limit"> {
+            const dir = `${RUN_DIR_ROOT}/rovara-signed-in-${randomBytes(6).toString("hex")}`;
+            let answer: "ready" | "app_did_not_start" | "time_limit";
+            const stopApp = new AbortController();
+            let ended = false;
+            let appRun: Promise<unknown> = Promise.resolve();
+            try {
+              if (!(await portFree())) return "app_did_not_start";
+              // The accounts the app reads and its data folder: made by the sandbox's own user, in a folder of its own, removed below.
+              await sandbox.ensureDir(`${dir}/data`);
+              await sandbox.writeFile(`${dir}/accounts.json`, JSON.stringify(material.accountsFile));
+              const command = ProjectCommandSchema.parse({
+                cwd: sandboxSide.cwd, executable: "/bin/sh", args: ["-c", appSide.start], timeoutSeconds: Math.max(1, Math.ceil((deadline - now()) / 1000) + 5),
+                env: { ...env, ROVARA_ACCOUNTS_FILE: `${dir}/accounts.json`, ROVARA_DATA_DIR: `${dir}/data` },
+              });
+              // The app is one long command of the sandbox's runners, ended by aborting it (the runners stop its whole process group). It ending by itself before the steps are over is an app that did not stay up.
+              appRun = work.runners.runProjectCommand(command, AbortSignal.any([signal, stopApp.signal])).then(() => { ended = true; }, (error: unknown) => { ended = true; if (isWorkspaceUnsafe(error)) throw error; });
+              appRun.catch(() => undefined);
+              const roles = new Map<string, RoleOutcome>();
+              answer = "ready";
+              for (const role of recipe.roles) {
+                signal.throwIfAborted();
+                const done = await step(side, role.profileId, deadline);
+                if (typeof done === "string") { answer = done; break; }
+                roles.set(role.profileId, done);
+              }
+              // Verdicts of a page read while the app we started was not running were read of something else.
+              if (ended && answer === "ready") answer = "app_did_not_start";
+              if (answer === "ready") outcomes.set(side, roles);
+            } catch (error) {
+              if (isWorkspaceUnsafe(error)) fault ??= error as Error;
+              answer = "app_did_not_start";
+            } finally {
+              stopApp.abort();
+              try { await appRun; } catch (error) { if (isWorkspaceUnsafe(error)) fault ??= error as Error; }
+              // The run's folder goes with the side, whatever happened (its own removal never hides an earlier result).
+              // With its own signal, which only a timeout ends: the unit's signal is the one a cancel aborts, and a removal run with it would leave the seeded accounts in the sandbox.
+              await sandboxRunnerOver(work, sandboxSide.cwd, AbortSignal.timeout(FOLDER_REMOVAL_MS)).run({ command: "node", args: ["-e", "require('fs').rmSync(process.env.ROVARA_P,{recursive:true,force:true})"], cwd: sandboxSide.repositoryDirectory, env: { ROVARA_P: dir }, timeoutMs: FILE_OP_S * 1000 }).catch(() => undefined);
+            }
+            // The port must be free again before the other side starts: an app that left its group would answer for the next code.
+            if (fault === undefined && !(await portFree().catch(() => false))) return "app_did_not_start";
+            return answer;
+          }
+
+          return Object.freeze({
+            async startApp(side: SignedInSideName, env: Readonly<Record<string, string>>) {
+              // A fault that must stop the task (the base side's files not put back): the other side is not started.
+              if (fault !== undefined) return "app_did_not_start" as const;
+              // The base side gets half of what is left, the candidate's the rest: the first side can never use the second one's time.
+              const left = unitDeadline - now();
+              const deadline = now() + (side === "base" ? Math.floor(left / 2) : left);
+              const answered = await (side === "base" ? base.run(() => sideBody(side, env, deadline)) : keepingCandidateFiles(work, () => sideBody(side, env, deadline))).catch((error: unknown) => {
+                if (isWorkspaceUnsafe(error)) { fault ??= error as Error; }
+                return "app_did_not_start" as const;
+              });
+              return answered;
+            },
+            // The side took its own app down before it answered.
+            async stopApp() { /* nothing is left running */ },
+            // No counter of the app's own connections exists on this host: the unit only gets here when `egressControlled` says the app had nowhere to go (never in production, see `SignedInRunnerOptions`).
+            egressAttempts: () => 0,
+            blockedBrowserRequests: () => blocked,
+            async signIn({ side, roleProfileId }) {
+              const outcome = outcomes.get(side)?.get(roleProfileId);
+              if (outcome === undefined) return { status: "failed" as const };
+              if (outcome.unavailable === true) return { status: "unavailable" as const };
+              const output = outcome.output;
+              if (output === undefined) return { status: "failed" as const };
+              if (output.signIn === "ok") return { status: "ok" as const, session: { verdicts: output.verdicts }, issued: output.issued };
+              return { status: output.signIn === "unavailable" ? "unavailable" as const : "failed" as const, issued: output.issued };
+            },
+            async evaluate(session: Session, assertion) { return session.verdicts.get(assertion.id) ?? "not_run"; },
+            async closeSession() { /* the step's browser is gone with its container */ },
+          });
+        },
+      });
+      // A fault that must stop the task is told after the unit; no other unit starts once it is.
+      if (fault !== undefined) { faulted = true; onFault(fault); }
+      return result;
+    };
+  };
+}
+

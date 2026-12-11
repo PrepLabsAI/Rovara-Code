@@ -17,7 +17,6 @@ import type { DeveloperCaller } from "./developer-routes.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
 import { HIDDEN, pendingEffect, type PeopleConfirmActions } from "./people-confirm-web.js";
 
-export const PEOPLE_CONFIRM_APP_PREFIX = "/v1/dev/me/people-confirm/";
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const TOKEN = new RegExp(`^(${UUID})\\.(${UUID})$`, "iu");
 const PATH = /^\/v1\/dev\/me\/people-confirm\/([^/]+)$/u;

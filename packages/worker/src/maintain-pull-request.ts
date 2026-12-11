@@ -1,4 +1,5 @@
 import { assertPushCarriesNoRovaraWorkingFiles, unstageRovaraWorkingFiles } from "./never-commit-guard.js";
+import { assertNoLoginBypass } from "./login-bypass-guard.js";
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import {
@@ -607,6 +608,8 @@ async function push(directory: string, url: string, branch: string, credential: 
   assertCredentialFreeRemote(url);
   // TE-B9: EVERY push of this file (a fix or update round, a base merge, a validation branch) goes through here, and none carries any of Rovara's own working files (`ROVARA_NEVER_COMMIT`), whatever the workspace layout.
   await assertPushCarriesNoRovaraWorkingFiles((args) => git(directory, args), "HEAD");
+  // N4 / R3-6: and none adds a way to skip sign-in outside the tests (an update to a pull request is judged like its opening).
+  await assertNoLoginBypass((args) => git(directory, args), "HEAD");
   await credentialedGit(directory, ["push", "--porcelain", url, `HEAD:refs/heads/${branch}`], credential, "Git push failed",
     { mode: "read", refs: true, after: ["update-ref", `refs/remotes/origin/${branch}`, "HEAD"] });
 }

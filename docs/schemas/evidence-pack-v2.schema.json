@@ -1126,6 +1126,77 @@
               "additionalProperties": false
             }
           },
+          "assertions": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^pc[1-9][0-9]?\\.[1-9]$"
+                },
+                "before": {
+                  "type": "string",
+                  "enum": [
+                    "pass",
+                    "fail",
+                    "not_run",
+                    "needs_sign_in"
+                  ]
+                },
+                "after": {
+                  "type": "string",
+                  "enum": [
+                    "pass",
+                    "fail",
+                    "not_run",
+                    "needs_sign_in"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "before",
+                "after"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "assertionsFor": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "signedIn": {
+            "maxItems": 6,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "claimId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 60
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "ran",
+                    "not_run"
+                  ]
+                }
+              },
+              "required": [
+                "claimId",
+                "status"
+              ],
+              "additionalProperties": {}
+            }
+          },
+          "signedInFor": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
           "attribution": {
             "type": "string",
             "enum": [

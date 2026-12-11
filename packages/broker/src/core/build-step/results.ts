@@ -21,6 +21,8 @@ import { failedChecksStop, noteConflictFixFailed } from "../branch-sync/conflict
 import { codeHostForRecord } from "../../plugins/routing.js";
 import { recordCatch, recordCodeChanged } from "../decisions/change-tier.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
+import { alreadyFailingForResults } from "../proof/verification-result.js";
+import { withFailingBeforeUnchanged } from "./failing-before.js";
 import { isReapprovalStop, liveSteerChangeItems, liveSteerCodingStop, settleLiveSteerReapproval } from "../sessions/live-steer-reapproval.js";
 import { DISPATCH_EXHAUSTED_ERROR } from "../task-flow/dispatch.js";
 import { dispatchRowItem } from "../task-flow/dispatch-rows.js";
@@ -30,9 +32,11 @@ import type { StoredSecondOpinion } from "../second-review/store.js";
 import { blockTaskWorkflow, commitWorkflow, runDispatchRow } from "../task-flow/stage-machine.js";
 import { iso, log } from "../task-flow/support.js";
 import { approvedCodingPlan } from "./plan-input.js";
+import { browserNotRunPart } from "./browser-evidence-part.js";
 import { DETECTED_CHECK_ID, recordDetectedChecks } from "./detected-checks.js";
 import { excusableProposedIds, regressedCheckLabels, reviewOnlyMarks, verificationResultsOf, withDisputedChecks } from "./check-results.js";
 import { applyTestChangeAnswers, builtTestChanges, withTestChanges } from "./test-change-gate.js";
+import { enforceLoginBypass, withLoginBypass, type BuiltLoginBypass } from "./login-bypass-gate.js";
 import { withBuildOutsidePlanNote } from "./tier-checks.js";
 import { reportedDiffRead } from "./changed-files.js";
 import { isNonCandidateRound, verifyWorkflowE2EEvidence } from "../e2e/verification.js";
@@ -165,12 +169,18 @@ function withStoppedRunProgress(blocked: WorkflowSnapshot, run: { workflow: Work
 }
 
 /** The recorded results of a round's checks. The plan's own prediction for each proposed check decides which may still read "already failing" (a plan that cannot be read predicts nothing: only a run of the test suite qualifies). */
-async function measuredResultsOf(deps: TaskFlowDeps, workflow: WorkflowSnapshot, selected: ReturnType<typeof workflowSelectedChecks>, entries: Parameters<typeof verificationResultsOf>[1]): Promise<ReturnType<typeof verificationResultsOf>> {
+async function measuredResultsOf(deps: TaskFlowDeps, task: Pick<TaskRecord, "project" | "taskId">, workflow: WorkflowSnapshot, selected: ReturnType<typeof workflowSelectedChecks>, entries: Parameters<typeof verificationResultsOf>[1]): Promise<ReturnType<typeof verificationResultsOf>> {
   const proposed = workflow.checkPolicy?.proposed ?? [];
   const predicted = proposed.length === 0 ? undefined : (await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined))?.structured?.checks?.expectOnBase;
   // The detected test commands (`detected-<n>`, recorded as proposed checks of the task) count as passed only when their output shows tests ran, in this round as in the build that first ran them.
   const detected = new Set(proposed.filter((check) => DETECTED_CHECK_ID.test(check.id)).map((check) => check.id));
-  return verificationResultsOf(selected, entries, new Set(proposed.map((check) => check.id)), excusableProposedIds(proposed, predicted), detected);
+  const results = verificationResultsOf(selected, entries, new Set(proposed.map((check) => check.id)), excusableProposedIds(proposed, predicted), detected);
+  // A failed check that fails only on tests the stored baseline says failed before is "failing before, unchanged": it does not stop the task. The baseline is read only when such a check exists (and only while the four results are on).
+  const maybeOld = results.some((result) => result.status === "FAILED" && result.alreadyFailing !== true && result.broken !== true && result.programNotFound !== true && result.neverStarted !== true);
+  if (!maybeOld) return results;
+  const baseline = await alreadyFailingForResults({ store: deps.store, now: () => (deps.now?.() ?? new Date()).getTime() }, { companyId: deps.companyId, project: task.project, taskId: task.taskId });
+  const mustFail = new Set(Object.entries(predicted ?? {}).filter(([, expected]) => expected === "fail").map(([id]) => id));
+  return withFailingBeforeUnchanged(results, entries, baseline, mustFail);
 }
 
 /**
@@ -213,6 +223,8 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
   let regressedChecks: string[] | undefined;
   // Plan-checked test changes: what the task keeps about the existing tests this code changed, and whether the coder is given its one extra turn.
   let testChanges: WorkflowTestChanges | undefined;
+  // N4: what the task keeps about a login bypass its change added (written, `null` to drop, undefined to leave as it is), and the one extra turn or the final stop that follows it.
+  let loginBypass: BuiltLoginBypass["record"];
   let failedE2ERound: NonNullable<NonNullable<WorkflowSnapshot["e2e"]>["failedRound"]> | undefined;
   let e2eFences: TransactItem[] = [];
   let passedRound = false;
@@ -294,6 +306,8 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
     }
     // A rerun of the checks is of the code the task already has: other code under the same checks (the merge of the base the host shows is not the code the worker's workspace holds, say) is not it.
     if (mode === "CHECKS" && workflow.candidate !== undefined && candidate.digest !== workflow.candidate.digest) { failure = CHECKED_OTHER_CODE_REASON; throw new Error("the checks ran on other code than the candidate"); }
+    // N4: a change that adds a way to skip sign-in outside the tests is never checked further, reviewed or opened (the same for a fix to an open pull request): the coder's one turn to remove it, then the final stop.
+    await enforceLoginBypass(deps, task, workflow, candidate.digest, { record: (record) => { loginBypass = record; }, failure: (reason) => { failure = reason; } });
     // An approved fix to an open pull request that leaves every repository's code as the pull request holds it changed nothing: there is nothing to check again or push.
     const pullRequestTrees = workflowPullRequestTrees(workflow);
     // Not a Send back from the recheck of a merge of the base (no fix is under way and the candidate is what the pull requests hold): that coding run exports the merged code so its checks (E2E included)
@@ -314,7 +328,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
     }
     // The worker reports the readiness commands it was sent as `readiness:<index>`, in the order of the selected checks; agent-claimed entries never stand in for them, and a missing one is unknown.
     const selected = workflowSelectedChecks(policied.checkPolicy);
-    const measured = await measuredResultsOf(deps, policied, selected, checks.data.checks);
+    const measured = await measuredResultsOf(deps, task, policied, selected, checks.data.checks);
     // TE-C6 (switch ROVARA_FLAKY_RERUN, 9d's decision): a check that failed ONLY on tests that passed on the worker's one rerun is recorded as passed for VERIFY, and the workflow carries the fact that B5's hold reads (the draft
     // stays a draft). Any other failure, a timeout, a check that did not run or one whose command could not run stays FAILED, exactly as before; without the seam nothing changes.
     let flakyFact: ReturnType<typeof flakyHoldFactOf>;
@@ -355,12 +369,13 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
       if (changed !== undefined) next = { ...next, flow: changed };
     }
     // Proof and evidence (lane L12): the verification is recorded, so the run's evidence is assembled for this code. Informational and bounded; a fault changes nothing.
-    await deps.keepEvidence?.({ task, operation, workflow, candidateDigest: candidate.digest, checks: checks.data.checks }).catch((error: unknown) => log(deps, { event: "build_step.evidence_not_kept", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" }));
+    await deps.keepEvidence?.({ task, operation, workflow, candidateDigest: candidate.digest, checks: checks.data.checks, ...await browserNotRunPart(deps, task, workflow, operation) }).catch((error: unknown) => log(deps, { event: "build_step.evidence_not_kept", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" }));
     // Plan-checked test changes: judged once per code (see `builtTestChanges`). A change the plan did not name, before the coder's one extra turn, blocks here as a code fault: the send-back that follows is that turn.
     const testJudged = await builtTestChanges(deps, task, workflow, candidate.digest, reported);
     testChanges = testJudged?.record;
     if (testJudged?.turn === true) { failure = WORKFLOW_BLOCK_REASONS.unplannedTestChanges; throw new Error("the change touches existing tests the plan did not name"); }
     next = withTestChanges(next, testChanges);
+    next = withLoginBypass(next, loginBypass);
     // The code files this build changed that the plan did not name: a note for the reviewers and the pull request description, known before any pull request exists (the later tier read keeps it up to date). Never blocks.
     next = await withBuildOutsidePlanNote(deps, task, next, await reportedDiffRead(deps, task.workspaceId).catch(() => undefined));
   } catch (error) {
@@ -371,7 +386,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
     } else {
       next = failure === WORKFLOW_BLOCK_REASONS.fixChangedNothing ? blockWorkflow(workflow, failure, now)
         : blockWorkflow(verifying, failure, now, { ...(regressedChecks === undefined ? {} : { regressedChecks }), ...(failedE2ERound === undefined ? {} : { failedE2ERound }) });
-      next = withTestChanges(next, testChanges);
+      next = withLoginBypass(withTestChanges(next, testChanges), loginBypass);
     }
     // PR-SYNC-3: a conflict fix that failed the project's checks the second time is given up (no third paid try).
     next = await conflictFixStop(deps, task.taskId, workflow, failure, now, next);

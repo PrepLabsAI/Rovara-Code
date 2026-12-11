@@ -17,6 +17,7 @@ import {
 } from "../../packages/broker/src/core-host/deployed-decisions.js";
 import type { CoreRuntime } from "../../packages/broker/src/core-host/core-runtime.js";
 import { HOSTED_IDENTITY_PROVIDER, createHostedIdentity } from "../../packages/broker/src/core-host/hosted-modules.js";
+import { planDeciderOf } from "../../packages/broker/src/core/task-flow/plan-decider.js";
 import { createHostedApprovers, approvalProofKeyOf } from "../../packages/broker/src/core-host/hosted-approvers.js";
 import { hostedTaskAccess } from "../../packages/broker/src/aws/core-engine-root.js";
 import { DECISION_REFUSALS, routeDecisionCards } from "../../packages/broker/src/core/decisions/routes.js";
@@ -31,7 +32,7 @@ import { writeInvolvedRow } from "../../packages/broker/src/core/task-flow/invol
 import { decisionIndexItems } from "../../packages/broker/src/core/task-flow/decision-index.js";
 import { commitWorkflow, blockTaskWorkflow } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { DECISIONS_RECONCILE_MAX_MS, createDecisionsReconcileService, reconcileCursorKey, withDecisionsReconcile } from "../../packages/broker/src/core-host/decisions-reconcile.js";
-import { WAITING_ROWS_MAX, dropWaitingRow, listWaitingRows, waitingRowKey, waitingRowPut } from "../../packages/broker/src/core/decisions/waiting-index.js";
+import { WAITING_ROWS_MAX, adminWaitingKey, adminWaitingPut, dropWaitingRow, listAdminWaitingRows, listWaitingRows, waitingRowKey, waitingRowPut } from "../../packages/broker/src/core/decisions/waiting-index.js";
 import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.js";
 import type { TaskPeopleDependencies } from "../../packages/broker/src/developer/task-people.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
@@ -87,7 +88,7 @@ async function registerProject(world: FakeWorld, companyId: string): Promise<voi
 }
 
 /** The world, with lane L2a's real approvers point (the deployed identity over the company's memberships, the proof key) unless `permissive`. */
-async function setup(options: { permissive?: boolean; people?: boolean; involved?: (caller: DeployedDecisionCaller) => Promise<readonly string[]>; /** Default true: the index's backfill has ended (false: as at deploy, before it). */ backfilled?: boolean } = {}) {
+async function setup(options: { permissive?: boolean; people?: boolean; involved?: (caller: DeployedDecisionCaller) => Promise<readonly string[]>; /** Default true: the index's backfill has ended (false: as at deploy, before it). */ backfilled?: boolean; /** The approvers point asks the ONE plan rule (the asker, a maintainer, a company owner or admin), as the hosted root wires it. */ planRule?: boolean } = {}) {
   const world = createFakeWorld({ without: ["approvers", "identity"] });
   const { memberships, grants, people } = records();
   const identity = createHostedIdentity({ membershipOf: people.membershipOf, displayNameOf: async (personId) => personId });
@@ -117,6 +118,7 @@ async function setup(options: { permissive?: boolean; people?: boolean; involved
     create: () => (options.permissive === true ? fake.approvers : createHostedApprovers({
       store: world.store, identity, key, now: () => new Date(world.clock.now),
       ...(options.people === true ? { taskOwner: ({ companyId, principal, task }) => accessFor(companyId).canAct(principal, task) } : {}),
+      ...(options.planRule === true ? { planDecider: async ({ companyId, principal, task }) => { const membership = await people.membershipOf(principal.personId); return await planDeciderOf({ access: accessFor(companyId), companyId }, { principal, companyRole: membership?.companyId === companyId ? membership.role : undefined }, task) !== undefined; } } : {}),
     })),
   }));
   await registerProject(world, ORG);
@@ -130,7 +132,7 @@ async function setup(options: { permissive?: boolean; people?: boolean; involved
       repositoryGrantKey: Buffer.alloc(32, 5), repositoryCredential: async () => ({ token: "unused" }), now: () => new Date(world.clock.now), log: () => undefined, services: SERVICES, ciReporting: HONEST_CI,
     }),
   });
-  for (const [personId, companyId, role] of [["dev-a", ORG, "member"], ["dev-b", ORG, "admin"], ["dev-x", OTHER, "owner"]] as const) {
+  for (const [personId, companyId, role] of [["dev-a", ORG, "member"], ["dev-b", ORG, "admin"], ["dev-m", ORG, "member"], ["dev-x", OTHER, "owner"]] as const) {
     memberships.set(personId, { companyId, role });
     grants.set(`${personId}|payments`, "developer");
   }
@@ -164,7 +166,7 @@ async function setup(options: { permissive?: boolean; people?: boolean; involved
   /** The index rows the real writer would have put for the task's workflow as it is stored now (its own person and the owners its People list names). */
   const keepIndex = async (flowDeps: Parameters<typeof decisionIndexItems>[0], taskId: string) => {
     const row = (await world.store.get(taskKey(taskId)))!;
-    const items = await decisionIndexItems(flowDeps, { task: { taskId, developerId: row["developerId"] as string }, after: row["workflow"] as unknown as WorkflowSnapshot });
+    const items = await decisionIndexItems(flowDeps, { task: { taskId, developerId: row["developerId"] as string, runEstimate: row["runEstimate"] as { highUsd?: unknown } | undefined }, after: row["workflow"] as unknown as WorkflowSnapshot });
     if (items.length > 0) await world.store.transact(items);
   };
   const stored = async (taskId: string) => (await world.store.get(taskKey(taskId)))!["workflow"] as unknown as WorkflowSnapshot;
@@ -254,13 +256,14 @@ describe("the deployed decision cards: what is listed", () => {
     const otherCompany = await t.waitingTask("dev-x", OTHER);
     // The owner's own one-subject read is their card alone.
     expect((await t.deps.sources.list(cardCaller("dev-a"), undefined, { subjectId: own })).map((item) => item.subjectId)).toEqual([own]);
-    // A company admin who does not own the task, a person of another company, and a task id of another company: nothing (no setup asks or known failures either).
-    expect(await t.deps.sources.list(cardCaller("dev-b"), undefined, { subjectId: own })).toEqual([]);
+    // A plain member who does not own the task, a person of another company, and a task id of another company: nothing (no setup asks or known failures either). A company admin may decide the plan (2026-12-11): the card is drawn for them.
+    expect(await t.deps.sources.list(cardCaller("dev-m"), undefined, { subjectId: own })).toEqual([]);
+    expect((await t.deps.sources.list(cardCaller("dev-b"), undefined, { subjectId: own })).map((item) => item.subjectId)).toEqual([own]);
     expect(await t.deps.sources.list(cardCaller("dev-x", OTHER), undefined, { subjectId: own })).toEqual([]);
     expect(await t.deps.sources.list(cardCaller("dev-a"), undefined, { subjectId: otherCompany })).toEqual([]);
-    // The press itself (shortcut, then the full-list fallback) is refused to the admin as a card that is not theirs, and the task is not approved.
+    // The press itself (shortcut, then the full-list fallback) is refused to the plain member as a card that is not theirs, and the task is not approved.
     const before = await t.stored(own);
-    const pressed = await call(t.deps, cardCaller("dev-b"), "POST", `${decisionCardPath(cardOf(own))}/approve`, { requestId: randomUUID(), shownDigest: "0".repeat(64) }).catch((error: unknown) => error);
+    const pressed = await call(t.deps, cardCaller("dev-m"), "POST", `${decisionCardPath(cardOf(own))}/approve`, { requestId: randomUUID(), shownDigest: "0".repeat(64) }).catch((error: unknown) => error);
     expect(pressed).toMatchObject({ code: "NOT_FOUND" });
     expect(await t.stored(own)).toEqual(before);
   });
@@ -318,12 +321,12 @@ describe("the deployed decision cards: acting", () => {
     }
   });
 
-  it("refuses another person's task, even a company admin's reach, and another company's caller", async () => {
+  it("refuses another person's task (a plain member's reach), and another company's caller", async () => {
     const t = await setup();
     const taskId = await t.waitingTask("dev-a");
     const item = await itemFor(t, taskId);
     // The last: this company's caller (orgId) carrying a principal that names another company.
-    for (const who of [cardCaller("dev-b"), cardCaller("dev-x", OTHER), { ...cardCaller("dev-a"), developerId: developerIdOf(principalOf("dev-b")) }, { ...cardCaller("dev-a"), principal: principalOf("dev-a", OTHER) }]) {
+    for (const who of [cardCaller("dev-m"), cardCaller("dev-x", OTHER), { ...cardCaller("dev-a"), developerId: developerIdOf(principalOf("dev-m")) }, { ...cardCaller("dev-a"), principal: principalOf("dev-a", OTHER) }]) {
       expect(await t.deps.performer.approve(who, { card: item.card, item: item.item, requestId: randomUUID() })).toEqual({ kind: "refused", reason: "forbidden" });
     }
     expect(t.point.proofs.issue).not.toHaveBeenCalled();
@@ -904,7 +907,7 @@ describe("the retired workflow decision wire shape on deployed core", () => {
     const taskId = await waitingTask("dev-a");
     const workflow = await stored(taskId);
     const request = { requestId: randomUUID(), expectedRevision: workflow.revision, artifactDigest: workflow.artifacts.at(-1)!.sha256, decision: "REQUEST_CHANGES" as const, reason: "Add tests" };
-    for (const caller of [cardCaller("dev-b"), cardCaller("dev-x", OTHER)]) await expect(deps.decideWorkflow(caller, taskId, request)).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+    for (const caller of [cardCaller("dev-m"), cardCaller("dev-x", OTHER)]) await expect(deps.decideWorkflow(caller, taskId, request)).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
     grants.delete("dev-a|payments");
     await expect(deps.decideWorkflow(cardCaller("dev-a"), taskId, request)).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
     grants.set("dev-a|payments", "developer");
@@ -1286,6 +1289,90 @@ describe("a plan above $25 says so on its card (owner decision 2026-12-03)", () 
     const done = await approve(t.deps, t.taskId, who);
     expect(JSON.stringify(done)).not.toMatch(/needs_admin|only a company owner/u);
     expect((await t.stored(t.taskId)).stage).not.toBe("PLAN_REVIEW");
+  });
+});
+
+// A plan above the company's spending limit for one task waits on every live company owner and admin too: they read it in "Needs you" (the admins' pool, one row per task). In the ordinary case an admin is never nominated.
+describe("a plan that only a company admin may approve is in every admin's list (owner decision 2026-12-11)", () => {
+  async function adminWorld(highUsd: number) {
+    const t = await setup({ planRule: true });
+    t.memberships.set("dev-c", { companyId: ORG, role: "admin" });
+    t.memberships.set("dev-o", { companyId: ORG, role: "owner" });
+    const taskId = await t.waitingTask("dev-a");
+    await t.world.store.put({ item: { ...(await t.world.store.get(taskKey(taskId)))!, runEstimate: { lowUsd: 1, highUsd, runLimitUsd: highUsd * 2, stopAtUsd: highUsd * 2, basis: "default", samples: 0 } } });
+    await t.indexTask(t.runtime.flow.deps, taskId);
+    const has = async (personId: string) => (await t.deps.sources.list(cardCaller(personId))).some((entry) => entry.taskId === taskId && entry.kind === "approve_plan");
+    const poolRows = async () => (await listAdminWaitingRows(t.world.store, ORG)).rows.map((row) => row.taskId);
+    return { ...t, taskId, has, poolRows };
+  }
+
+  it("an over-limit plan is in the list of every live company admin and owner, and still in its asker's", async () => {
+    const t = await adminWorld(40);
+    expect(await t.poolRows()).toEqual([t.taskId]);
+    for (const admin of ["dev-b", "dev-c", "dev-o"]) expect(await t.has(admin)).toBe(true);
+    expect(await t.has("dev-a")).toBe(true);
+    // A plain member who is not the asker, and a person of another company, never see it.
+    expect(await t.has("dev-m")).toBe(false);
+    expect((await t.otherDeps.sources.list(cardCaller("dev-x", OTHER))).some((entry) => entry.taskId === t.taskId)).toBe(false);
+  });
+
+  it("a plan under the limit is not in an admin's list, and writes no admin row", async () => {
+    const t = await adminWorld(25);
+    expect(await t.poolRows()).toEqual([]);
+    for (const admin of ["dev-b", "dev-c", "dev-o"]) expect(await t.has(admin)).toBe(false);
+    expect(await t.has("dev-a")).toBe(true);
+  });
+
+  it("a decided plan leaves every admin's list, and its row goes with the decision", async () => {
+    const t = await adminWorld(40);
+    expect(await t.has("dev-b")).toBe(true);
+    const done = await approve(t.deps, t.taskId, cardCaller("dev-b"), "dev-b");
+    expect(JSON.stringify(done)).not.toMatch(/needs_admin|refused/u);
+    expect(await t.poolRows()).toEqual([]);
+    for (const admin of ["dev-b", "dev-c", "dev-o"]) expect(await t.has(admin)).toBe(false);
+  });
+
+  it("a plan that is no longer over the limit (a new plan version) leaves the admins' lists: the writer removes the row, and a listing removes one a writer missed", async () => {
+    const t = await adminWorld(40);
+    await t.world.store.put({ item: { ...(await t.world.store.get(taskKey(t.taskId)))!, runEstimate: { lowUsd: 1, highUsd: 10, runLimitUsd: 20, stopAtUsd: 20, basis: "default", samples: 0 } } });
+    // The writer, asked about the same wait at the new figure, takes the row out.
+    await t.indexTask(t.runtime.flow.deps, t.taskId);
+    expect(await t.poolRows()).toEqual([]);
+    expect(await t.has("dev-b")).toBe(false);
+    // A row that outlived its figure (a writer that did not see the new estimate) is judged live and removed by the listing.
+    const row = (await t.world.store.get(taskKey(t.taskId)))!;
+    await t.world.store.put({ item: adminWaitingPut({ companyId: ORG, taskId: t.taskId, revision: (row["workflow"] as { revision: number }).revision, at: "2026-11-15T10:00:00.000Z", nowMs: t.world.clock.now }).item });
+    expect(await t.poolRows()).toEqual([t.taskId]);
+    expect(await t.has("dev-c")).toBe(false);
+    expect(await t.poolRows()).toEqual([]);
+  });
+
+  it("a cancelled (closed) over-limit plan leaves the admins' lists", async () => {
+    const t = await adminWorld(40);
+    await t.world.store.put({ item: { ...(await t.world.store.get(taskKey(t.taskId)))!, closedAt: "2026-11-15T10:05:00.000Z" } });
+    for (const admin of ["dev-b", "dev-c", "dev-o"]) expect(await t.has(admin)).toBe(false);
+    expect(await t.poolRows()).toEqual([]);
+  });
+
+  it("an admin who was removed from the company, or demoted, does not see it (the row is read only for a live owner or admin), while the others still do", async () => {
+    const t = await adminWorld(40);
+    expect(await t.has("dev-c")).toBe(true);
+    t.memberships.delete("dev-c");
+    expect(await t.has("dev-c")).toBe(false);
+    t.memberships.set("dev-b", { companyId: ORG, role: "member" });
+    expect(await t.has("dev-b")).toBe(false);
+    // The row is still the plan's: it is not removed because one person lost the right to read it.
+    expect(await t.poolRows()).toEqual([t.taskId]);
+    expect(await t.has("dev-o")).toBe(true);
+  });
+
+  it("a plan that was already waiting before the pool existed gets its row from the reconcile of its asker", async () => {
+    const t = await adminWorld(40);
+    await t.world.store.delete({ key: adminWaitingKey({ companyId: ORG, taskId: t.taskId }) });
+    expect(await t.has("dev-b")).toBe(false);
+    await t.deps.reconcilePerson(cardCaller("dev-a"));
+    expect(await t.poolRows()).toEqual([t.taskId]);
+    expect(await t.has("dev-b")).toBe(true);
   });
 });
 
@@ -2386,8 +2473,8 @@ describe("the 'waiting on you' index", () => {
       await expect(getOne(decisionCardPath(`approve_plan:${randomUUID()}`))).rejects.toMatchObject({ code: "NOT_FOUND" });
       await expect(getOne("/v1/app/decisions/nonsense_kind/abc")).rejects.toMatchObject({ code: "NOT_FOUND" });
       expect(DecisionCardsViewSchema.parse((await getOne("/v1/app/decisions", `task=${foreign}`))?.body).cards).toEqual([]);
-      expect(DecisionCardsViewSchema.parse((await routeDecisionCards(t.deps, cardCaller("dev-b"), { method: "GET", pathname: "/v1/app/decisions", searchParams: new URLSearchParams(`task=${own}`), body: {} }))?.body).cards).toEqual([]);
-      await expect(routeDecisionCards(t.deps, cardCaller("dev-b"), { method: "GET", pathname: decisionCardPath(cardOf(own)), searchParams: new URLSearchParams(), body: {} })).rejects.toMatchObject({ code: "NOT_FOUND" });
+      expect(DecisionCardsViewSchema.parse((await routeDecisionCards(t.deps, cardCaller("dev-m"), { method: "GET", pathname: "/v1/app/decisions", searchParams: new URLSearchParams(`task=${own}`), body: {} }))?.body).cards).toEqual([]);
+      await expect(routeDecisionCards(t.deps, cardCaller("dev-m"), { method: "GET", pathname: decisionCardPath(cardOf(own)), searchParams: new URLSearchParams(), body: {} })).rejects.toMatchObject({ code: "NOT_FOUND" });
       // A decided card reads as gone.
       expect((await approve(t.deps, own, who))?.statusCode).toBe(200);
       await expect(getOne(decisionCardPath(cardOf(own)))).rejects.toMatchObject({ code: "NOT_FOUND" });

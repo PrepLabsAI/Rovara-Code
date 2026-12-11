@@ -214,7 +214,7 @@ describe("a claim is no better than its weakest part (partly tested)", () => {
     for (let level = 0; level <= PROOF_LEVEL_LAST; level += 1) {
       const text = proofSection(workflow, { plan: bigPlan })!(level).join("\n");
       for (const id of [7, 8]) {
-        expect(text, `level ${level} row ${id}`).toMatch(new RegExp(`\\| ${id}: [^\\n]*\\| ⚠ partly tested \\|`, "u"));
+        expect(text, `level ${level} row ${id}`).toMatch(new RegExp(`\\| ${id}: [^\\n]*\\| ⚠ Not proven: part of it is not tested \\|`, "u"));
         expect(text.slice(text.indexOf("What wasn't tested")), `level ${level} bullet ${id}`).toMatch(new RegExp(`- Requirement ${id}\\b`, "u"));
       }
     }
@@ -305,9 +305,9 @@ describe("the Proof section of the version 2 pull request description", () => {
     expect(bytes(proofPart(body))).toBeLessThan(bytes(full));
     expect(big.claims).toHaveLength(50);
     const section = proofPart(body);
-    for (let id = 31; id <= 35; id += 1) expect(section, `failed ${id}`).toMatch(new RegExp(`\\| ${id}: [^\\n]*\\| ❌ failed \\|`, "u"));
+    for (let id = 31; id <= 35; id += 1) expect(section, `failed ${id}`).toMatch(new RegExp(`\\| ${id}: [^\\n]*\\| ❌ Failed \\|`, "u"));
     for (let id = 36; id <= 50; id += 1) {
-      expect(section, `not tested row ${id}`).toMatch(new RegExp(`\\| ${id}: [^\\n]*\\| ⚠ not tested \\|`, "u"));
+      expect(section, `not tested row ${id}`).toMatch(new RegExp(`\\| ${id}: [^\\n]*\\| ⚠ Not proven: not tested \\|`, "u"));
       expect(section.slice(section.indexOf("What wasn't tested")), `not tested bullet ${id}`).toMatch(new RegExp(`- [^\\n]*\\b${id}\\b`, "u"));
     }
     // The markers, the risk and the closing line stay.

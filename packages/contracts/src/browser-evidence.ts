@@ -5,6 +5,7 @@
 // Slice 4 adds video on failure: a video of a page that failed or showed errors, only for a project whose recipe says its app shows fixture data only (a video cannot be masked frame by frame), never
 // for an app behind a login, kept under the evidence store's `webm` rules, and shown only as a download behind sign-in.
 // Browser-safe and pure: nothing here imports a Node module.
+import { BROWSER_EVIDENCE_ASSERTION_RESULTS, type BrowserEvidenceAssertionResult } from "./browser-evidence-assertion-results.js";
 import { z } from "zod";
 import { ArtifactRefSchema, EVIDENCE_ARTIFACT_MAX_BYTES, EVIDENCE_CHECKS_MAX, EVIDENCE_NOT_TESTED_MAX, type ArtifactRef, type EvidenceCheckV2, type EvidencePackV2 } from "./evidence.js";
 import { matchPolicyGlob, validPolicyPath, POLICY_PATTERN_MAX } from "./policy-glob.js";
@@ -171,7 +172,7 @@ export function browserEvidenceVideoWanted(recipe: unknown): boolean {
 
 /** Why a run, or one page of it, has no before and after pictures. Fixed words, never an error's own text. */
 export const BROWSER_EVIDENCE_NOT_RUN_REASONS = ["no_recipe", "no_changed_page", "changes_unreadable", "too_many_changed_files", "app_did_not_start", "page_did_not_load", "capture_failed",
-  "over_size_cap", "masked_content", "time_limit", "not_stored", "sign_in_not_set", "sign_in_failed"] as const;
+  "over_size_cap", "masked_content", "time_limit", "not_stored", "sign_in_not_set", "sign_in_failed", "app_not_started"] as const;
 export type BrowserEvidenceNotRunReason = (typeof BROWSER_EVIDENCE_NOT_RUN_REASONS)[number];
 export const BROWSER_EVIDENCE_NOT_RUN_WORDS: Record<BrowserEvidenceNotRunReason, string> = {
   no_recipe: "no start command or pages are set for this project",
@@ -187,7 +188,22 @@ export const BROWSER_EVIDENCE_NOT_RUN_WORDS: Record<BrowserEvidenceNotRunReason,
   not_stored: "it could not be stored",
   sign_in_not_set: "no sign-in is saved for this project",
   sign_in_failed: "the sign-in did not work",
+  // N3: the project's profile holds no proven app start (Get ready has not started the app), so nothing was run. Said as "Couldn't check", never as a request for a setting.
+  app_not_started: "Rovara could not start the app",
 };
+/** The reasons a run says as "Couldn't check" and not "Not run": nothing was tried, because Rovara has no proven way to start the app. */
+export const BROWSER_EVIDENCE_COULDNT_CHECK_REASONS: readonly BrowserEvidenceNotRunReason[] = ["app_not_started"];
+export const BROWSER_EVIDENCE_COULDNT_CHECK_PREFIX = "Couldn't check: ";
+export const BROWSER_EVIDENCE_NOT_RUN_PREFIX = "Not run: ";
+/** One reason as the fixed line every surface writes ("Not run: the page did not load", "Couldn't check: Rovara could not start the app"). */
+export const browserEvidenceNotRunLine = (reason: BrowserEvidenceNotRunReason): string =>
+  `${BROWSER_EVIDENCE_COULDNT_CHECK_REASONS.includes(reason) ? BROWSER_EVIDENCE_COULDNT_CHECK_PREFIX : BROWSER_EVIDENCE_NOT_RUN_PREFIX}${BROWSER_EVIDENCE_NOT_RUN_WORDS[reason]}`;
+/** Whether a pack row's reason is written as a not-run line (either prefix); the words after it are then read by `browserEvidenceNotRunReasonOfLine`. */
+export const isBrowserEvidenceNotRunLine = (line: string): boolean => line.startsWith(BROWSER_EVIDENCE_NOT_RUN_PREFIX) || line.startsWith(BROWSER_EVIDENCE_COULDNT_CHECK_PREFIX);
+/** The reason a fixed line (`browserEvidenceNotRunLine`) says, or undefined for words that are none of the fixed ones. */
+export function browserEvidenceNotRunReasonOfLine(line: string): BrowserEvidenceNotRunReason | undefined {
+  return BROWSER_EVIDENCE_NOT_RUN_REASONS.find((reason) => browserEvidenceNotRunLine(reason) === line);
+}
 /** Why a video of a failed page is not kept. Fixed words, never an error's own text. */
 export const BROWSER_EVIDENCE_VIDEO_NOT_KEPT_REASONS = ["over_size_cap", "withheld", "not_recorded", "not_stored"] as const;
 export type BrowserEvidenceVideoNotKeptReason = (typeof BROWSER_EVIDENCE_VIDEO_NOT_KEPT_REASONS)[number];
@@ -414,6 +430,14 @@ type VideoOf<Video> = { video?: Video; videoNotKept?: BrowserEvidenceVideoNotKep
 export type BrowserEvidenceRouteResult<Shot, Video = Shot> =
   | ({ route: string; status: "shown"; before: Shot; after: Shot; consoleErrors: { before: Count; after: Count }; trace?: BrowserTracePair } & VideoOf<Video>)
   | ({ route: string; status: "not_run"; reason: BrowserEvidenceNotRunReason } & VideoOf<Video>);
+/** Rung 2: what the executor says of one page assertion on one side (`browser-evidence-assertion-results.ts`). */
+export { BROWSER_EVIDENCE_ASSERTION_RESULTS, type BrowserEvidenceAssertionResult };
+/** One assertion of the plan's page checks, with its verdict on the base code and on the change, from the same run. The assertion's own words are the plan's, never repeated here. */
+export type BrowserEvidenceAssertionRow = { id: string; before: BrowserEvidenceAssertionResult; after: BrowserEvidenceAssertionResult };
+/** The most assertion rows a run holds (`PAGE_ASSERTIONS_MAX`, page-checks.ts). */
+export const BROWSER_EVIDENCE_ASSERTIONS_MAX = 20;
+const AssertionRowSchema = z.object({ id: z.string().regex(/^pc[1-9][0-9]?\.[1-9]$/u), before: z.enum(BROWSER_EVIDENCE_ASSERTION_RESULTS), after: z.enum(BROWSER_EVIDENCE_ASSERTION_RESULTS) }).strict();
+
 type RunResult<Shot, Video = Shot> = {
   isolation: BrowserEvidenceIsolation;
   durationMs: number;
@@ -422,7 +446,20 @@ type RunResult<Shot, Video = Shot> = {
   moreNotShown: number;
   /** The whole run did not happen (no page was opened). */
   notRun?: BrowserEvidenceNotRunReason;
+  /** Rung 2: the verdicts of the plan's page assertions on both sides. Present only for a run that was sent assertions. Visual evidence only: nothing here says a requirement is proven (`pageCheckProofOf` does). */
+  assertions?: BrowserEvidenceAssertionRow[];
+  /** Rung 2: the digest of the page checks these verdicts answer (the approved plan's `pageChecks`, set by the broker from the dispatch it recorded, never by the worker). Verdicts are read only for a plan with this same digest. */
+  assertionsFor?: string;
+  /** Rung 3: one row per signed-in unit (a requirement's signed-in check), as the worker's runner kept it (`SignedInUnitRow`, signed-in-plan.ts: verdicts only). Read back only through that schema, and only for the digest in `signedInFor`. */
+  signedIn?: BrowserEvidenceSignedInRow[];
+  /** Rung 3: the digest of the signed-in checks these rows answer (set by the broker from the dispatch it recorded, never by the worker). */
+  signedInFor?: string;
 };
+/** The wire's own bound on a signed-in row: a shape (`claimId`, `status`) and a size; the strict reading is `SignedInUnitRowSchema`, applied by the broker before a row is kept and again before it is believed. */
+export type BrowserEvidenceSignedInRow = { claimId: string; status: "ran" | "not_run"; [member: string]: unknown };
+export const BROWSER_EVIDENCE_SIGNED_IN_ROWS_MAX = 6;
+export const BROWSER_EVIDENCE_SIGNED_IN_ROW_MAX_CHARS = 6_000;
+const SignedInRowWireSchema = z.looseObject({ claimId: z.string().min(1).max(60), status: z.enum(["ran", "not_run"]) }).refine((row) => JSON.stringify(row).length <= BROWSER_EVIDENCE_SIGNED_IN_ROW_MAX_CHARS, "a signed-in row is verdicts only");
 export type BrowserEvidenceCaptured = RunResult<BrowserEvidenceShot>;
 /** What the pack and the pull request are written from: the screenshots (and videos) as stored refs. */
 export type BrowserEvidenceOutcome = RunResult<ArtifactRef>;
@@ -441,14 +478,23 @@ const OutcomeBaseSchema = z.object({
   notShown: z.array(z.object({ route: RouteSchema, reason: z.enum(BROWSER_EVIDENCE_NOT_SHOWN_REASONS) }).strict()).max(BROWSER_EVIDENCE_NOT_SHOWN_MAX),
   moreNotShown: CountSchema,
   notRun: z.enum(BROWSER_EVIDENCE_NOT_RUN_REASONS).optional(),
+  assertions: z.array(AssertionRowSchema).max(BROWSER_EVIDENCE_ASSERTIONS_MAX).optional(),
+  assertionsFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+  signedIn: z.array(SignedInRowWireSchema).max(BROWSER_EVIDENCE_SIGNED_IN_ROWS_MAX).optional(),
+  signedInFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
 }).strict();
 const OutcomeSchema = OutcomeBaseSchema.superRefine((outcome, context) => {
   if (new Set(outcome.routes.map((row) => row.route)).size !== outcome.routes.length) context.addIssue({ code: "custom", message: "routes are unique" });
   if (outcome.notRun !== undefined && outcome.routes.length > 0) context.addIssue({ code: "custom", message: "a run that did not happen has no routes" });
+  if (outcome.assertions !== undefined && new Set(outcome.assertions.map((row) => row.id)).size !== outcome.assertions.length) context.addIssue({ code: "custom", message: "assertions are unique" });
   if (outcome.routes.some((row) => row.video !== undefined && row.videoNotKept !== undefined)) context.addIssue({ code: "custom", message: "a page has a video or a reason there is none, not both" });
   if (outcome.routes.filter((row) => row.video !== undefined).length > BROWSER_EVIDENCE_VIDEOS_MAX) context.addIssue({ code: "custom", message: "a run keeps at most the run's number of videos" });
   if (outcome.routes.reduce((sum, row) => sum + (row.video?.bytes ?? 0), 0) > BROWSER_EVIDENCE_VIDEO_TOTAL_MAX_BYTES) context.addIssue({ code: "custom", message: "a run keeps at most the run's video byte budget" });
 });
+
+/** The check's members for the signed-in rows (a copy), or nothing when the run kept none or none are tied to checks. */
+const signedInRowsField = (outcome: Pick<BrowserEvidenceOutcome, "signedIn" | "signedInFor">): { signedIn?: BrowserEvidenceSignedInRow[]; signedInFor?: string } =>
+  outcome.signedIn === undefined || outcome.signedInFor === undefined ? {} : { signedIn: outcome.signedIn.map((row) => ({ ...row })), signedInFor: outcome.signedInFor };
 
 const INVALID = "browser evidence outcome is not valid";
 
@@ -462,6 +508,7 @@ const CapturedSchema = OutcomeBaseSchema.extend({
 }).superRefine((captured, context) => {
   if (new Set(captured.routes.map((row) => row.route)).size !== captured.routes.length) context.addIssue({ code: "custom", message: "routes are unique" });
   if (captured.notRun !== undefined && captured.routes.length > 0) context.addIssue({ code: "custom", message: "a run that did not happen has no routes" });
+  if (captured.assertions !== undefined && new Set(captured.assertions.map((row) => row.id)).size !== captured.assertions.length) context.addIssue({ code: "custom", message: "assertions are unique" });
   const total = captured.routes.reduce((sum, row) => sum + (row.status === "shown" ? row.before.bytes.byteLength + row.after.bytes.byteLength : 0), 0);
   if (total > BROWSER_EVIDENCE_TOTAL_MAX_BYTES) context.addIssue({ code: "custom", message: "a run keeps at most the run's byte budget" });
   if (captured.routes.some((row) => row.video !== undefined && row.videoNotKept !== undefined)) context.addIssue({ code: "custom", message: "a page has a video or a reason there is none, not both" });
@@ -497,6 +544,11 @@ export function browserEvidenceCheck(outcome: BrowserEvidenceOutcome): { check: 
     id: BROWSER_EVIDENCE_CHECK_ID, kind: "visual", label: CHECK_LABEL, ...(checked.isolation === "sandbox" ? { stage: "sandbox" as const } : {}), runBy: "rovara",
     before: any ? "passed" : "not_run", after: any ? "passed" : "not_run", class: "not_rerun", durationMs: checked.durationMs,
     ...(any ? { pairs: shown.map((row) => ({ id: row.route, before: row.before, after: row.after })) } : {}),
+    // Rung 2: the plan's page assertions and their verdicts on both sides (ids and results only), whether or not a picture was shown: the page-check proof rule reads them from the pack. The check's class stays neutral.
+    ...(checked.assertions === undefined ? {} : { assertions: checked.assertions.map((row) => ({ id: row.id, before: row.before, after: row.after })) }),
+    ...(checked.assertions === undefined || checked.assertionsFor === undefined ? {} : { assertionsFor: checked.assertionsFor }),
+    // Rung 3: the signed-in units' rows (verdicts only) and the digest of the checks they answer, beside the page assertions. The check's class stays neutral.
+    ...signedInRowsField(checked),
     // M10: the console and network trace of each page's two visits, and the failed request counts beside the console error counts (so a review and a page read them the same way).
     ...(traced.length === 0 ? {} : { traces: traced.map((row) => ({ id: row.route, before: row.trace.before, after: row.trace.after })) }),
     // Stage 3: the console errors each page printed before and after (name: the page; base: before, head: after), so a review can be told them. A count is a fact about the page, not a result: the check's class stays neutral.
@@ -510,8 +562,8 @@ export function browserEvidenceCheck(outcome: BrowserEvidenceOutcome): { check: 
     before: "not_run", after: "unknown", class: "not_rerun", durationMs: checked.durationMs, pairs: videos,
   };
   const notTested: EvidencePackV2["notTested"] = [
-    ...(checked.notRun === undefined ? [] : [{ what: CHECK_LABEL, reason: `Not run: ${BROWSER_EVIDENCE_NOT_RUN_WORDS[checked.notRun]}` }]),
-    ...checked.routes.flatMap((row) => (row.status === "not_run" ? [{ what: `${CHECK_LABEL}: ${row.route}`, reason: `Not run: ${BROWSER_EVIDENCE_NOT_RUN_WORDS[row.reason]}` }] : [])),
+    ...(checked.notRun === undefined ? [] : [{ what: CHECK_LABEL, reason: browserEvidenceNotRunLine(checked.notRun) }]),
+    ...checked.routes.flatMap((row) => (row.status === "not_run" ? [{ what: `${CHECK_LABEL}: ${row.route}`, reason: browserEvidenceNotRunLine(row.reason) }] : [])),
     ...checked.notShown.map((row) => ({ what: `${CHECK_LABEL}: ${row.route}`, reason: `Not shown: ${BROWSER_EVIDENCE_NOT_SHOWN_WORDS[row.reason]}` })),
     ...(checked.moreNotShown > 0 ? [{ what: `${CHECK_LABEL}: ${String(checked.moreNotShown)} more changed pages`, reason: `Not shown: ${BROWSER_EVIDENCE_NOT_SHOWN_WORDS.over_route_cap}` }] : []),
     ...checked.routes.flatMap((row) => (row.videoNotKept === undefined ? [] : [{ what: `${VIDEO_CHECK_LABEL}: ${row.route}`, reason: `Not kept: ${BROWSER_EVIDENCE_VIDEO_NOT_KEPT_WORDS[row.videoNotKept]}` }])),
@@ -555,10 +607,10 @@ export function browserEvidenceLines(outcome: BrowserEvidenceOutcome | undefined
     : row.videoNotKept !== undefined ? ` Video of the failure: Not kept: ${BROWSER_EVIDENCE_VIDEO_NOT_KEPT_WORDS[row.videoNotKept]}.` : "");
   return [
     `${CHECK_LABEL}: ${BROWSER_EVIDENCE_RUN_BY_WORDS[checked.isolation]}. ${BROWSER_EVIDENCE_NOT_PROOF_WORDS}`,
-    ...(checked.notRun === undefined ? [] : [`- Not run: ${BROWSER_EVIDENCE_NOT_RUN_WORDS[checked.notRun]}`]),
+    ...(checked.notRun === undefined ? [] : [`- ${browserEvidenceNotRunLine(checked.notRun)}`]),
     ...checked.routes.map((row) => (row.status === "shown"
       ? `- \`${row.route}\`: before and after screenshots${errors(row.consoleErrors.after)}${fresh(row)}${where}${video(row)}`
-      : `- \`${row.route}\`: Not run: ${BROWSER_EVIDENCE_NOT_RUN_WORDS[row.reason]}${video(row)}`)),
+      : `- \`${row.route}\`: ${browserEvidenceNotRunLine(row.reason)}${video(row)}`)),
     ...checked.notShown.map((row) => `- \`${row.route}\`: Not shown: ${BROWSER_EVIDENCE_NOT_SHOWN_WORDS[row.reason]}`),
     ...(checked.moreNotShown > 0 ? [`- ${String(checked.moreNotShown)} more changed pages not shown: ${BROWSER_EVIDENCE_NOT_SHOWN_WORDS.over_route_cap}`] : []),
   ];

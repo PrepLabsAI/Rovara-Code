@@ -54,9 +54,11 @@ import type { TaskPeopleDisplayAdmission } from "../developer/task-people-displa
 import { EngineStampUnreadableError, involvedOnCore, isCoreTask, isCoreTaskThatExists, serveCoreTaskRoute, startOnCore, taskEntryOperation, type CoreTaskEntry } from "./engine-boundary.js";
 import { missingTaskWords } from "../core-host/task-route-answer.js";
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
-import { isListReadBudget, readRowsInOrder } from "../core/ordered-reads.js";
+import { LIST_ROW_WINDOW, isListReadBudget, readRowsInWindow } from "../core/ordered-reads.js";
+import { withRequestReadMemo } from "../core/request-read-memo.js";
 import { TaskRowViewSchema, TaskStatusSchema, rowStandingOf } from "@agentx/contracts";
-import { type WorkflowSnapshot, clientNameOfRecord } from "@agentx/contracts";
+import { type WorkflowSnapshot, clientNameOfRecord, typedStopOf } from "@agentx/contracts";
+import { STATUS_LABEL, actionWords } from "../core/notifier/words.js";
 import { workflowDocumentName } from "../developer/workflow-messages.js";
 import { workflowPullRequestUpdateDue } from "@agentx/contracts";
 import { isE2EPlanCorrectionBlockReason } from "../developer/task-records.js";
@@ -783,11 +785,11 @@ async function processListTaskPage(
 ): Promise<ListTasksResult | undefined> {
   let position = 0;
   let answer: ListTasksResult | undefined;
-  // A group of rows is read at the same time and its outcomes are applied in index order: the cursor only ever stands at the end of a run of rows that were all fully examined, and the first row that failed
+  // A window of rows is read at the same time and its outcomes are applied in index order: the cursor only ever stands at the end of a run of rows that were all fully examined, and the first row that failed
   // ends the page exactly where reading the rows one by one would have (the rows after it are read again by the next call). The first row of a request is read alone.
-  await readRowsInOrder(
+  await readRowsInWindow(
     rows,
-    { alone: () => state.completed === query.after, room: () => Math.min(query.limit - state.tasks.length, state.scanMax - state.scanned) },
+    { alone: () => state.completed === query.after, room: () => Math.min(query.limit - state.tasks.length, state.scanMax - state.scanned), most: LIST_ROW_WINDOW },
     (row) => examineRow(deps, caller, row, query, state),
     (row, result) => {
       if (result.status === "rejected") throw result.reason;
@@ -1642,7 +1644,8 @@ export async function routeDeveloperTaskRequest(deps: DeveloperTaskRouteDependen
   if (request.method === "GET" && url.pathname === "/v1/dev/tasks") {
     // Web task channel C5: exactly `?involved=1` lists the tasks the caller was added to, through the core (every task re-checked there). Any other query is the ordinary list, unchanged.
     if (url.searchParams.get("involved") === "1") return involvedOnCore(deps.coreTasks, request, caller);
-    return listTasks(deps, caller, url);
+    // LIST-SPEED 1211: the page's rows ask for the same task record, People list, project grant and workspace record over and over; within this one request each is read from the table once (core/request-read-memo.ts).
+    return withRequestReadMemo(() => listTasks(deps, caller, url));
   }
   const shareMode = request.method === "POST" ? TASK_SHARE_MODE_PATH.exec(url.pathname) : null;
   if (shareMode !== null) return changeShareModeAsPerson(deps, caller, request, safeDecode(shareMode[1]!));
@@ -1736,6 +1739,9 @@ function waitForMergeBlockedStage(workflow: WorkflowSnapshot): TaskPageStageView
 export function taskPageStage(workflow: WorkflowSnapshot | undefined, closed: boolean, owner: boolean, publication: "failed" | "retrying" | undefined = undefined): TaskPageStageView {
   if (closed || workflow?.stage === "CLOSED") return { status: "Closed", nextStep: "Nothing; this task is closed." };
   if (workflow === undefined) return { status: "In progress", nextStep: "Follow the task where it was started." };
+  // A block that carries a TYPED stop says what the words table says (its cause and its one action), as Slack, Linear and the web do; the stage copy below is for a block nobody typed.
+  const stop = typedStopOf(workflow);
+  if (stop !== undefined) return { status: `${STATUS_LABEL.stopped}: ${stop.cause}`, nextStep: actionWords(stop.action) };
   const name = workflowDocumentName(workflow);
   // After approved PR feedback the pull requests are already open: the fix is pushed to them.
   if (workflow.stage === "PULL_REQUEST" && (workflow.state === "READY" || workflow.state === "RUNNING") && workflowPullRequestUpdateDue(workflow)) {

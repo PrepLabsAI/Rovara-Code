@@ -284,12 +284,6 @@ function withoutOutputs(report: CheckReport): CheckReport {
   return { ...report, checks: report.checks.map((check) => ({ ...check, output: "" })) };
 }
 
-export function acceptedOperationId(value: unknown): string {
-  const response = object(value);
-  const operation = object(response.operation);
-  const parsed = OperationSchema.parse(operation);
-  return parsed.id;
-}
 
 function brokerError(value: unknown, status: number): Error {
   if (value && typeof value === "object" && "error" in value) {

@@ -1,0 +1,120 @@
+{
+  "environment": "beta",
+  "betaHosts": [
+    "<beta web host>"
+  ],
+  "prodHosts": [
+    "<prod web host>"
+  ],
+  "apiUrl": "https://<beta web host>",
+  "webHost": "<beta web host>",
+  "bots": {
+    "owner": {
+      "tokenEnv": "MATRIX_OWNER_TOKEN"
+    }
+  },
+  "projects": {
+    "node-small": "fx-node-small-sylero",
+    "py-small": "fx-py-small-3rijh0",
+    "known-failing": "fx-known-failing-p0z7rs",
+    "orders-web": "fx-orders-web-vi0icu",
+    "monorepo": "fx-monorepo-s7nhhk",
+    "db-app": "fx-db-app-18l02o",
+    "needs-secret": "fx-needs-secret-b32h4r",
+    "ci-gated": "fx-ci-gated-dlii8y",
+    "org-install": "fx-org-install-7rp6aa"
+  },
+  "needsProject": [
+    "orders-ui",
+    "go-small",
+    "java-small",
+    "rp-humanize-si",
+    "rp-strcase-camel",
+    "rp-cachetools-rr",
+    "rp-slugify-charmap",
+    "rp-cachetools-ttl"
+  ],
+  "hidden": {
+    "repo": "<private-org>/<hidden-repo>",
+    "tokenEnv": "MATRIX_HIDDEN_TOKEN",
+    "ref": "main"
+  },
+  "fixtures": {
+    "tokenEnv": "MATRIX_FIXTURE_TOKEN",
+    "repos": {
+      "node-small": {
+        "repo": "<fixture-org>/fx-node-small",
+        "baseTag": "matrix-base"
+      },
+      "py-small": {
+        "repo": "<fixture-org>/fx-py-small",
+        "baseTag": "matrix-base"
+      },
+      "known-failing": {
+        "repo": "<fixture-org>/fx-known-failing",
+        "baseTag": "matrix-base"
+      },
+      "orders-web": {
+        "repo": "<fixture-org>/fx-orders-web",
+        "baseTag": "matrix-base"
+      },
+      "monorepo": {
+        "repo": "<fixture-org>/fx-monorepo",
+        "baseTag": "matrix-base"
+      },
+      "db-app": {
+        "repo": "<fixture-org>/fx-db-app",
+        "baseTag": "matrix-base"
+      },
+      "needs-secret": {
+        "repo": "<fixture-org>/fx-needs-secret",
+        "baseTag": "matrix-base"
+      },
+      "ci-gated": {
+        "repo": "<fixture-org>/fx-ci-gated",
+        "baseTag": "matrix-base"
+      },
+      "org-install": {
+        "repo": "<fixture-org>/fx-org-install",
+        "baseTag": "matrix-base"
+      },
+      "orders-ui": {
+        "repo": "<fixture-org>/fx-orders-ui",
+        "baseTag": "matrix-base"
+      },
+      "go-small": {
+        "repo": "<fixture-org>/fx-go-small",
+        "baseTag": "matrix-base"
+      },
+      "java-small": {
+        "repo": "<fixture-org>/fx-java-small",
+        "baseTag": "matrix-base"
+      },
+      "rp-humanize-si": {
+        "repo": "<fixture-org>/fx-rp-humanize-si",
+        "baseTag": "matrix-base"
+      },
+      "rp-strcase-camel": {
+        "repo": "<fixture-org>/fx-rp-strcase-camel",
+        "baseTag": "matrix-base"
+      },
+      "rp-cachetools-rr": {
+        "repo": "<fixture-org>/fx-rp-cachetools-rr",
+        "baseTag": "matrix-base"
+      },
+      "rp-slugify-charmap": {
+        "repo": "<fixture-org>/fx-rp-slugify-charmap",
+        "baseTag": "matrix-base"
+      },
+      "rp-cachetools-ttl": {
+        "repo": "<fixture-org>/fx-rp-cachetools-ttl",
+        "baseTag": "matrix-base"
+      }
+    }
+  },
+  "pair": {
+    "codeShaParameter": "<beta code-released parameter>",
+    "cloudStackName": "<beta web stack>"
+  },
+  "trials": 3
+}

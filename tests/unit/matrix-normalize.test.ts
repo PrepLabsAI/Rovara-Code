@@ -77,3 +77,22 @@ describe("surfaces", () => {
     expect(taskOf({ a: 1 })).toEqual({ a: 1 });
   });
 });
+
+describe("the action a stop offers, and the model of each step", () => {
+  const stop = (action: unknown) => ({ status: "stopped", stop: { code: "CHECKS_COULD_NOT_RUN", cause: "x", action } });
+
+  it("reads the id of a stop's action only when a reader can press it", () => {
+    expect(snapshotOf(stop({ id: "step.retry", label: "Retry", allowed: true }))).toMatchObject({ hasAction: true, actionId: "step.retry" });
+    expect(snapshotOf(stop({ id: "step.retry", allowed: false })).actionId).toBeUndefined();
+    expect(snapshotOf(stop({ id: "open.docs", href: "https://example.test/docs" })).actionId).toBeUndefined();
+    expect(snapshotOf(stop({ id: "has space" })).actionId).toBeUndefined();
+    expect(snapshotOf({ status: "needs_you", action: { id: "plan.approve", label: "Approve" } }).actionId).toBe("plan.approve");
+  });
+
+  it("reads the model of each step from a record, a list or the steps, and drops anything that is not a plain step and model name", () => {
+    expect(snapshotOf({ status: "working", models: { plan: "model-a", build: "model-b" } }).models).toEqual([{ step: "plan", model: "model-a" }, { step: "build", model: "model-b" }]);
+    expect(snapshotOf({ status: "working", models: [{ step: "plan", model: "model-a" }] }).models).toEqual([{ step: "plan", model: "model-a" }]);
+    expect(snapshotOf({ status: "working", steps: [{ name: "review", model: "model-c" }, { name: "bad step!", model: "model-d" }, { name: "x", model: "has a sentence in it" }] }).models).toEqual([{ step: "review", model: "model-c" }]);
+    expect(snapshotOf({ status: "working" }).models).toBeUndefined();
+  });
+});

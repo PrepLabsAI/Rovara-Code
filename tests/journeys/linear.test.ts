@@ -54,7 +54,7 @@ describe("journey 3: Linear, a person who linked their own account", () => {
     expect(comments[0]).toMatchObject({ issueId: hook.issueId, workspace: WORKSPACE_A.id });
     expect(comments[0]!.authorization, "written with the company's own token").toMatch(/^Bearer /u);
     expect(comments[0]!.body).toContain("Fix the login ENG-1");
-    expect(comments[0]!.body).toContain("Working on it");
+    expect(comments[0]!.body).toContain("State: Working");
     // The one-time status move (In Progress, In Review, Done) waits for the operator's GO row, which this company does not have: nothing but the comment was written.
     expect(world.linear!.server.requests.filter((request) => request.body.includes("mutation")).map((request) => /mutation[^{]*\{\s*(\w+)/u.exec(request.body)?.[1]), "no status move without the operator's GO").toEqual(["commentCreate"]);
     world.proof.assertAllCore();

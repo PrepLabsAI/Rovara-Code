@@ -11,6 +11,7 @@
 //  - An optional `storage` wrapper is applied before anything else sees the store (a deployment's retention rule, if it keeps one).
 //  - The registry is sealed before it is handed out: after that only channel adapters may change (Code's rule).
 import type { AdapterOf, AdapterRegistry, DocumentStore, PluginPoint } from "@agentx/contracts";
+import { memoizingStore } from "../core/request-read-memo.js";
 import { createAdapterRegistry } from "../ports/adapter-registry.js";
 import type { CoreArea } from "./flags.js";
 
@@ -75,6 +76,15 @@ export function registryGaps(registry: Pick<AdapterRegistry, "names">, defaults:
 }
 
 /**
+ * LIST-SPEED 1211: the store answers the task record, People list, project grant and workspace record from a request's own read memo while a list or a task read has one open; a write through it empties the memo. The memo sits next to
+ * the store (inside any deployment wrapper), so every write a wrapper makes empties it too.
+ */
+function storeWithMemo(store: DocumentStore, wrap: BuildRegistryOptions["wrapStorage"]): DocumentStore {
+  const memoized = memoizingStore(store);
+  return wrap === undefined ? memoized : wrap(memoized);
+}
+
+/**
  * Builds and seals the registry. Modules are created in order, so a module may read an adapter an earlier one registered (the queue reads the store).
  * Throws `CoreRegistryError` when a needed point is empty or holds only Code's laptop default where a deployed adapter is required.
  */
@@ -83,7 +93,7 @@ export async function buildCoreRegistry(options: BuildRegistryOptions): Promise<
   const defaults = new Set<PluginPoint>();
   for (const module of options.modules) {
     let adapter: unknown = await module.create(options.context, registry);
-    if (module.point === "storage" && options.wrapStorage !== undefined) adapter = options.wrapStorage(adapter as DocumentStore);
+    if (module.point === "storage") adapter = storeWithMemo(adapter as DocumentStore, options.wrapStorage);
     registry.register(module.point, module.name, adapter as never, module.isDefault === true ? { isDefault: true } : {});
     // A configured adapter replaces a default of the point; the point then no longer counts as defaulted.
     if (module.isDefault === true) { if (!registry.names(module.point).some((name) => name !== module.name)) defaults.add(module.point); } else defaults.delete(module.point);

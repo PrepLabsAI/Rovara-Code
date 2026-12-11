@@ -19,7 +19,6 @@ export const REQUALIFY_LAMBDA = {
   entry: "packages/broker/src/aws/runtime-requalify-handler.ts",
   extraFiles: [{ from: "packages/worker/ec2/boot.sh", name: "boot.sh" }],
 } as const;
-export type RequalifyLambdaUnit = typeof REQUALIFY_LAMBDA.unit;
 
 /** The resources the `requalify-infra` unit adds (all of them start with this) and the CDK context that switches them on. The qualification transport stays on, as TEST runs it. */
 export const REQUALIFY_INFRA = {

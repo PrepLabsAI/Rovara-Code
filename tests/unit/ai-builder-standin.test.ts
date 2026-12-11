@@ -200,7 +200,7 @@ describe("L4-EVP: AI code was touched and no eval ran: the description says so, 
     expect(body).toContain("not a prompt location the project confirmed");
     // Advisory (owner, for the pilot): it is a thing to check in the description, and the Rovara Check stays green like for "Worse on eval" (G5).
     const payload = rovaraCheckOf({
-      proof: { kind: "proceed", warns: false, relaxed: false, provenCount: 1, reasons: [] }, ci: "passing", ciMode: "their_ci_watch", fullSuite: "not_needed", firstSeenAtMs: 1_000, nowMs: 2_000,
+      proof: { kind: "proceed", provenCount: 1 }, ci: "passing", ciMode: "their_ci_watch", fullSuite: "not_needed", firstSeenAtMs: 1_000, nowMs: 2_000,
       verdict: { resultKind: "checks_passed", heading: heading(block), body: [] },
     });
     expect(payload).toMatchObject({ status: "completed", conclusion: "success" });
@@ -289,7 +289,7 @@ describe("the check: a change that regresses one eval case", () => {
   it("KNOWN GAP (G5): Worse on eval is a thing to check in the description, but the Rovara Check on the pull request stays green", async () => {
     const { block } = await pullRequest(w, artifact);
     const payload = rovaraCheckOf({
-      proof: { kind: "proceed", warns: false, relaxed: false, provenCount: 1, reasons: [] }, ci: "passing", ciMode: "their_ci_watch", fullSuite: "not_needed", firstSeenAtMs: 1_000, nowMs: 2_000,
+      proof: { kind: "proceed", provenCount: 1 }, ci: "passing", ciMode: "their_ci_watch", fullSuite: "not_needed", firstSeenAtMs: 1_000, nowMs: 2_000,
       verdict: { resultKind: "checks_passed", heading: heading(block), body: [] },
     });
     // DECISIONS 192b says a measured regression is "red like a failing test"; nothing feeds the eval into the Check's conclusion, so it reads success, titled with the verdict heading.

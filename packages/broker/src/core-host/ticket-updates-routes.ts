@@ -109,7 +109,7 @@ export async function routeHostedTicketUpdates(input: HostedTicketUpdatesInput):
     const event: AuditEvent = {
       eventId: `ticket_updates.changed:${companyId}:${project}:${personId}:${body.requestId}:${digest}`, companyId, at: new Date(input.now()).toISOString(), actor: { type: "person", id: personId },
       action: "ticket_updates.changed", subject: { type: "project", id: project },
-      details: { project, basis, requestId: body.requestId, comments: body.settings.comments, changeStatus: body.settings.changeStatus, level: body.settings.level ?? "status_only" },
+      details: { project, basis, requestId: body.requestId, comments: body.settings.comments, changeStatus: body.settings.changeStatus, level: body.settings.level ?? "full" },
     };
     await input.audit.record(event);
     const saved = await saveTicketUpdates(table, { orgId: companyId, project, settings: body.settings, requestId: body.requestId, by: personId });

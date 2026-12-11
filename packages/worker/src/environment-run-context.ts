@@ -3,6 +3,7 @@
 // The AI is never needed to finish a repository whose lines pass. When it IS needed it must be available: the company's AI set up, the company's limits not stopping it (the gateway stops a company with no monthly AI
 // limit, and a spent limit, with typed sentences), and the run's own cap not used up. When it is not, `aiOff()` says why in fixed words and the repository ends `needs you`; the repositories that need no AI still finish.
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
+import type { AppStartCandidate } from "@agentx/environment";
 import { GATEWAY_STOP_FAILURES, SetupJournalEntrySchema, redactText, stopWords, type SetupJournalEntry } from "@agentx/contracts";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import type { RunNetwork } from "./setup-network.js";
@@ -61,6 +62,8 @@ export interface RunContext {
   /** The scan of each repository and the trusted copy of its `.git`, both taken before the first command ran. */
   scans: Map<string, ScanRepo>;
   trusted: Map<string, string>;
+  /** N3: the app start each repository's own files name, read before the first command ran (none: nothing to start, or the port is absent). */
+  appStarts: Map<string, AppStartCandidate | undefined>;
   /** The private registries each repository's files name (and whether it is untested for want of a package token), and where the preparation's package cache was copied to, both read before the first command ran. */
   packageKeys: Map<string, RepositoryPackageKeys>;
   cacheSnapshot: { path: string | undefined };
@@ -107,7 +110,7 @@ export async function createRunContext(input: EnvironmentRunInput): Promise<RunC
   return {
     input, now, checkFiles: ports.checkFiles ?? ((list) => checkTrackedFiles(list)), network, governor, watchdog, tools: createEnvironmentTools(), notes: createRunNotes(input.environmentRun.note), spend, state, over, aiOff, refreshBlocked, runSpendCents,
     usage: createSetupUsageReporter({ report: ports.reportUsage?.bind(ports), cacheRetention: input.cacheRetention, ownUsd: () => spend?.bookedUsd ?? 0 }),
-    pending: journal.pending, hostsOfRepo: [], seenHosts: new Set<string>(), scans: new Map(), trusted: new Map(), packageKeys: new Map(), cacheSnapshot: { path: undefined }, emit: (record) => { journal.add(journal.entryOf(record, state.repo)); },
+    pending: journal.pending, hostsOfRepo: [], seenHosts: new Set<string>(), scans: new Map(), trusted: new Map(), appStarts: new Map(), packageKeys: new Map(), cacheSnapshot: { path: undefined }, emit: (record) => { journal.add(journal.entryOf(record, state.repo)); },
     delegatingOps: { exec: (command, cwd, options) => { if (state.currentOps === undefined) throw new Error("no sandbox"); return state.currentOps.exec(command, cwd, options); } },
   };
 }

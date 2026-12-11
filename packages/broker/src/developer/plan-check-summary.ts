@@ -111,8 +111,10 @@ export interface PlanScenarioSummary {
 export interface PlanCheckItemSummary {
   checkId: string;
   label: string;
-  /** What it does: a built-in file check in words, any other check as its command. */
+  /** What it does, in plain words: a built-in file check says what file it reads; any other check says only that it runs its own command (the command itself is `command`, folded, never in a sentence). */
   does: string;
+  /** The command of a check that is not a built-in file check, secrets removed: shown behind a fold ("Command"), never in `does` or `line`, so a harmless command is never read in place of the check's name. */
+  command?: string;
   builtin: boolean;
   proves: string[];
   /** What the planner expects of this check on the unchanged code (its `expectOnBase`), when it said. */
@@ -224,7 +226,7 @@ function scenarioSummary(plan: PlanDocument, scenario: Scenario, limits: Limits)
 function checkSummary(plan: PlanDocument, input: PlanCheckSummaryInput, limits: Limits, check: NonNullable<PlanDocument["checks"]>["proposed"][number]): PlanCheckItemSummary {
   const builtin = builtinFileCheckOf(check.command);
   const does = builtin === undefined
-    ? `runs ${plain(shellCommandText(check.command), 100)}`
+    ? "runs its own command"
     : `checks that ${plain(builtin.path, limits.value)} ${WORKFLOW_BUILTIN_CHECK_VERBS[builtin.kind]} ${quoted(builtin.text, limits.value)}`;
   const proves = (plan.checks?.proves[check.id] ?? []).map(provedName);
   const outcome = input.triedOnCurrentCode?.[check.id] ?? input.selfCheck?.tried[check.id];
@@ -234,7 +236,7 @@ function checkSummary(plan: PlanDocument, input: PlanCheckSummaryInput, limits: 
   const direction = expectedOnBase === undefined ? undefined : DIRECTION_WORDS[expectedOnBase];
   const label = plain(check.label, 80);
   return {
-    checkId: check.id, label, does, builtin: builtin !== undefined, proves, ...(expectedOnBase === undefined ? {} : { expectedOnBase }),
+    checkId: check.id, label, does, ...(builtin === undefined ? { command: plain(shellCommandText(check.command), 400) } : {}), builtin: builtin !== undefined, proves, ...(expectedOnBase === undefined ? {} : { expectedOnBase }),
     ...(direction === undefined ? {} : { direction }), ...(tried === undefined ? {} : { tried }),
     line: `Check "${label}" ${does}${proves.length === 0 ? "" : `; proves ${joinWords(proves)}`}${direction === undefined ? "" : `; ${direction}`}${tried === undefined ? "" : `; ${tried}`}`,
   };

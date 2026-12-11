@@ -1,8 +1,8 @@
-// TE-C6 (decision of 9d, owner of B5): a check whose ONLY failures are tests that failed once and passed on the rerun is recorded as passed for VERIFY, with a typed `flakyOnChange` fact on the workflow that B5's
-// `flaky_on_change` hold reads (`flakyOnChangeHoldInput`). Anything else stays FAILED. These are the pure parts: the worker's file, the judgement of it against the broker's own check entries, the fact, and the workflow.
+// TE-C6 (decision of 9d, owner of B5): a check whose ONLY failures are tests that failed once and passed on the rerun is recorded as passed for VERIFY, with a typed `flakyOnChange` fact on the workflow that the
+// merge box can say. Anything else stays FAILED. These are the pure parts: the worker's file, the judgement of it against the broker's own check entries, the fact, and the workflow.
 import { describe, expect, it } from "vitest";
 import {
-  CandidateManifestSchema, FLAKY_RERUN_ARTIFACT, FlakyRerunFileSchema, WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, flakyHoldFactOf, flakyOnChangeHoldInput, flakyOnlyChecks,
+  CandidateManifestSchema, FLAKY_RERUN_ARTIFACT, FlakyRerunFileSchema, WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, flakyHoldFactOf, flakyOnlyChecks,
   recordWorkflowVerification, type CheckEntry,
 } from "../../packages/contracts/src/index.js";
 
@@ -72,18 +72,16 @@ describe("the workflow", () => {
   const record = (manifest: ReturnType<typeof candidate>, status: "PASS" | "FAILED", flakyOnChange?: { count: number; ids: string[] }, from: unknown = current) =>
     recordWorkflowVerification(from, { candidate: CandidateManifestSchema.parse(manifest), checks: checks(manifest.digest, status), now, ...(flakyOnChange === undefined ? {} : { flakyOnChange }) });
 
-  it("records the fact with the candidate it is for, and the hold input reads it back as ids", () => {
+  it("records the fact with the candidate it is for", () => {
     const manifest = candidate("a");
     const recorded = record(manifest, "PASS", { count: 2, ids: [ID_A, ID_B] });
     expect(recorded).toMatchObject({ stage: "REVIEW", state: "WAITING", flakyOnChange: { candidateDigest: manifest.digest, count: 2, ids: [ID_A, ID_B] } });
-    expect(flakyOnChangeHoldInput(recorded)).toEqual([ID_A, ID_B]);
     expect(WorkflowSnapshotSchema.safeParse(recorded).success).toBe(true);
   });
 
   it("without a fact the snapshot has no such key at all (today's snapshot, byte for byte)", () => {
     const recorded = record(candidate("a"), "PASS");
     expect(recorded).not.toHaveProperty("flakyOnChange");
-    expect(flakyOnChangeHoldInput(recorded)).toBeUndefined();
     expect(JSON.stringify(recorded)).not.toContain("flakyOnChange");
   });
 

@@ -105,7 +105,6 @@ export function linearReapproveFields(row: { status: string; scope?: string | un
   return missing.length === 0 ? {} : { reapprove: LINEAR_REAPPROVE_NOTICE, missing };
 }
 
-export type LinearConnectionStatus = "connected" | "needs_reconnect" | "disconnected";
 const PersonOrLinear = z.union([z.string().regex(/^[a-f0-9]{64}$/), z.literal("linear")]);
 const WorkspaceId = z.string().regex(/^[A-Za-z0-9-]{1,100}$/);
 const ConnectionRow = z.object({

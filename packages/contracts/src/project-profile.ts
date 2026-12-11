@@ -81,7 +81,8 @@ export type AuthFacts = {
   /** The run started the app and saw its sign-in surface answer as the files say. False when the facts come from files alone. */
   confirmed: boolean;
 };
-export type AppCapability = { start: string; port: number; health: string; pages: string[]; services: string[]; env: { name: string; kind: AppEnvKind }[] };
+/** `framework` (N3): the framework the proven start belongs to (`nextjs`, `django`, ...), as the app-start detector named it; a browser recipe may map page files to routes by it. Absent on a profile written before N3. */
+export type AppCapability = { start: string; port: number; health: string; pages: string[]; services: string[]; env: { name: string; kind: AppEnvKind }[]; framework?: string | undefined };
 /** The app capability. `auth` is read from the repository's files, so it is there in every state: an app that did not start (or needs a secret first) still says what its sign-in is made of. */
 export type AppCapabilityEntry = Capability<AppCapability> & { auth?: AuthFacts | undefined };
 export type CiCapability = { required: string[]; statusesReadable: boolean; logsReadable: boolean; medianMinutes?: number | undefined };
@@ -96,9 +97,24 @@ export const AuthFactsSchema: z.ZodType<AuthFacts, unknown> = z.looseObject({
   library: z.string().max(64), stack: z.string().max(64), sessionKind: z.enum(AUTH_SESSION_KINDS), provider: maybe(z.enum(AUTH_PROVIDERS)), secretEnv: maybe(z.string().max(256)),
   env: listOf(AppEnvEntry, 100), signUp: z.boolean().catch(false), repoLogin: listOf(z.enum(AUTH_REPO_LOGINS), 10), confirmed: z.boolean().catch(false),
 });
+/**
+ * The auth facts as they are DISPATCHED to the worker: a strict pick of the named fields, nothing else. `AuthFactsSchema` is loose (a profile is read tolerantly, and a newer scan may add keys), so an extra key of the profile (a
+ * `secret`, a token, a path) would otherwise ride along into the worker. Every named field is copied by name; an env entry keeps its name and kind only.
+ */
+export function pickAuthFacts(auth: AuthFacts): AuthFacts {
+  return {
+    library: auth.library, stack: auth.stack, sessionKind: auth.sessionKind,
+    ...(auth.provider === undefined ? {} : { provider: auth.provider }), ...(auth.secretEnv === undefined ? {} : { secretEnv: auth.secretEnv }),
+    env: auth.env.map((entry) => ({ name: entry.name, kind: entry.kind })), signUp: auth.signUp, repoLogin: [...auth.repoLogin], confirmed: auth.confirmed,
+  };
+}
+/** The dispatch's own reading of auth facts: the named fields only (an unknown key is dropped, never passed on). */
+export const DispatchAuthFactsSchema: z.ZodType<AuthFacts, unknown> = AuthFactsSchema.transform(pickAuthFacts);
+
 const AppValue: z.ZodType<AppCapability, unknown> = z.looseObject({
   start: z.string().max(2000), port: z.number().int().min(1).max(65_535), health: z.string().max(2048), pages: strings(100), services: strings(50),
   env: listOf(AppEnvEntry, 200),
+  framework: maybe(z.string().max(64)),
 });
 const AppEntrySchema: z.ZodType<AppCapabilityEntry, unknown> = capabilityWith(AppValue, { auth: maybe(AuthFactsSchema) });
 const CiValue: z.ZodType<CiCapability, unknown> = z.looseObject({ required: strings(100), statusesReadable: z.boolean(), logsReadable: z.boolean(), medianMinutes: maybe(z.number().nonnegative()) });

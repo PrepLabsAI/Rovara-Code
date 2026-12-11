@@ -98,17 +98,17 @@ describe("a documents-only README append (diff tier recorded) and the plan's dry
     const baseRuns = recordedBaseRuns(["failed", "passed"]);
     expect(baseRuns).toEqual({ "proposed-1": "failed", "proposed-2": "passed" });
     const body = bodyOf(DOCS_FLOW, baseRuns);
-    expect(headline(body)).toContain("1 of 1 requirements proven by reading the changed file.");
+    expect(headline(body)).toContain("1 of 1 requirements proven. Proven: file contents read.");
     expect(provenLine(body)).toContain("1 of 1 requirements proven.");
-    expect(row(body)).toContain("✅ proven by reading the file");
+    expect(row(body)).toContain("✅ Proven: file contents read");
   });
 
   it("with no dry-run report (beta's planning run, made before the install, sent none): checked, not proven, with #1995's reason", () => {
     const baseRuns = recordedBaseRuns(undefined);
     expect(baseRuns).toEqual({});
     const body = bodyOf(DOCS_FLOW, baseRuns);
-    expect(provenLine(body)).toContain("0 of 1 requirements proven. 1 checked, not proven.");
-    expect(row(body)).toContain("Checked, not proven: it passed, but nothing shows it would fail without the change");
+    expect(provenLine(body)).toContain("0 of 1 requirements proven. 1 not proven (checked, but nothing shows it would fail without the change).");
+    expect(row(body)).toContain("Not proven: it passed, but nothing shows it would fail without the change");
     expect(body).not.toContain("its checks only read files");
   });
 
@@ -120,7 +120,7 @@ describe("a documents-only README append (diff tier recorded) and the plan's dry
 
   it("beta's own state: no diff tier (only the forecast) stays strict by design (#1870), whatever the dry run recorded", () => {
     const body = bodyOf(FORECAST, recordedBaseRuns(["failed", "passed"]));
-    expect(provenLine(body)).toContain("0 of 1 requirements proven. 1 not tested.");
+    expect(provenLine(body)).toContain("0 of 1 requirements proven. Not proven: no check covers 1 requirement.");
     expect(body).toContain("its checks only read files; nothing ran the code");
   });
 });

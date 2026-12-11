@@ -14,15 +14,16 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { request } from "node:http";
-import { connect } from "node:net";
+import { connect, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page, type Video } from "playwright-core";
 import {
   BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS, BROWSER_EVIDENCE_TEXT_MASK, BROWSER_EVIDENCE_TEXT_MASKS, BROWSER_EVIDENCE_TEXT_SCAN_MAX, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_SIZE, browserEvidenceSecretMasks, browserEvidenceVideoEligible, createBrowserTraceRecorder, isBrowserEvidenceRoute, isWebm, scrubVisibleText,
-  type BrowserEvidenceExecutorSignIn, type BrowserEvidenceSignInValues,
+  type BrowserEvidenceExecutorSignIn, type BrowserEvidenceSignInValues, type PageAssertion,
 } from "@agentx/contracts";
 import type { BrowserEvidenceCaptureAnswer, BrowserEvidenceDriver, BrowserEvidenceSide } from "./browser-evidence.js";
+import { assertionCheckFor, checkAfterLoad, signedOutPathOf, withVerdicts, type AssertionCheck } from "./browser-evidence-assertions.js";
 
 /** The e2e capture's JPEG quality and screenshot timeout (web-runtime.ts). */
 const SCREENSHOT_QUALITY = 70;
@@ -33,6 +34,9 @@ const PROBE_TIMEOUT_MS = 1_000;
 const STOP_GRACE_MS = 3_000;
 const STOP_KILLED_MS = 2_000;
 const CLOSE_MS = 5_000;
+/** After the page's load, the page's own requests are given this long to finish, and then this long of quiet, before the page is read and frozen: an app prints its errors when an answer to a request it made on load comes back, which is after "load" (on a loaded machine, well after). An app that never goes quiet (polling, a stream) is read at the cap. */
+const NETWORK_SETTLE_MAX_MS = 2_000;
+const NETWORK_QUIET_MS = 150;
 /** One step of a sign-in (a field that is not there, a button that does nothing) and the wait for the signed-in page: past these it is a sign-in that did not work, not a run that ran out of time. */
 const SIGN_IN_STEP_MS = 5_000;
 const SIGN_IN_WAIT_MS = 6_000;
@@ -70,6 +74,32 @@ function answers(port: number, path: string): Promise<boolean> {
     probe.once("error", () => resolve(false));
     probe.end();
   });
+}
+
+/** A port the OS just gave out (listen on 0), on loopback. It is free now; another process can still take it before the app binds, which is why `startProjectAppOnFreePort` asks again. */
+function osFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createNetServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => { const { port } = probe.address() as { port: number }; probe.close(() => resolve(port)); });
+  });
+}
+
+/**
+ * `startProjectApp` on a port the OS chose, so that no caller picks a port first and loses a race for it. An app that exits at once (its port was taken between the OS's answer and its own bind, or it did not start) is tried
+ * again on a new port, up to `attempts` times; an app that ran but never answered (`time_limit`) is not tried again. The port it listens on is in the answer.
+ */
+export async function startProjectAppOnFreePort(input: Omit<Parameters<typeof startProjectApp>[0], "port"> & { attempts?: number }): Promise<ProjectAppStart & { port: number }> {
+  const attempts = Math.max(1, Math.min(input.attempts ?? 4, 8));
+  let last: ProjectAppStart & { port: number } = { status: "app_did_not_start", port: 0 };
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    let port: number;
+    try { port = await osFreePort(); } catch { return last; }
+    const started = await startProjectApp({ ...input, port });
+    last = { ...started, port };
+    if (started.status !== "app_did_not_start") return last;
+  }
+  return last;
 }
 
 /**
@@ -316,6 +346,21 @@ async function bounded<T>(work: Promise<T>, ms: number): Promise<T> {
     return await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new StepTimeout()), Math.max(1, ms)); })]);
   } finally { if (timer !== undefined) clearTimeout(timer); }
 }
+/** Watches the page's requests from the first one; `settled(capMs)` resolves when none is in flight and none has started or ended for `NETWORK_QUIET_MS`, or at the cap. Reads nothing from the page, so a page that never yields cannot hold it. */
+function watchNetwork(page: Page): { settled(capMs: number): Promise<void> } {
+  const inFlight = new Set<unknown>();
+  let last = Date.now();
+  page.on("request", (item) => { inFlight.add(item); last = Date.now(); });
+  const ended = (item: unknown) => { inFlight.delete(item); last = Date.now(); };
+  page.on("requestfinished", ended);
+  page.on("requestfailed", ended);
+  return {
+    async settled(capMs) {
+      const stopAt = Date.now() + Math.max(0, capMs);
+      while (Date.now() < stopAt && (inFlight.size > 0 || Date.now() - last < NETWORK_QUIET_MS)) await pause(25);
+    },
+  };
+}
 const timedOut = (error: unknown) => error instanceof Error && error.name === "TimeoutError";
 const originOf = (url: string): string | undefined => { try { return new URL(url).origin; } catch { return undefined; } };
 
@@ -367,7 +412,7 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
         if (context !== undefined) await bounded(context.close(), CLOSE_MS).catch(() => undefined);
       }
     },
-    async capture(_side: BrowserEvidenceSide, route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; video?: true }): Promise<BrowserEvidenceCaptureAnswer> {
+    async capture(_side: BrowserEvidenceSide, route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; video?: true; assertions?: readonly PageAssertion[] }): Promise<BrowserEvidenceCaptureAnswer> {
       // Nothing is recorded unless the run asks (and a run with a sign-in never asks: the recipe refuses the two together).
       if (options.video !== true || input.signIn !== undefined) return captureOnce(route, options, undefined);
       let dir: string | undefined;
@@ -400,7 +445,16 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
     },
   });
 
-  async function captureOnce(route: string, options: { maskSelectors: readonly string[]; timeoutMs: number }, recording: { dir: string; onPage(page: Page): void } | undefined, flags: { raw: boolean; scanned: boolean } = { raw: false, scanned: false }): Promise<BrowserEvidenceCaptureAnswer> {
+  /**
+   * One visit to a page: the picture (`visitPage`), and, when the run carries assertions for this page, their verdicts. The verdicts are the page's own and do not depend on the picture: a page whose picture was withheld still
+   * says whether the element was there. An assertion nobody evaluated (the page did not load, the time ran out) is `not_run`.
+   */
+  async function captureOnce(route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; assertions?: readonly PageAssertion[] }, recording: { dir: string; onPage(page: Page): void } | undefined, flags: { raw: boolean; scanned: boolean } = { raw: false, scanned: false }): Promise<BrowserEvidenceCaptureAnswer> {
+    const check = assertionCheckFor(options.assertions, route);
+    return withVerdicts(await visitPage(route, options, recording, flags, check), check);
+  }
+
+  async function visitPage(route: string, options: { maskSelectors: readonly string[]; timeoutMs: number }, recording: { dir: string; onPage(page: Page): void } | undefined, flags: { raw: boolean; scanned: boolean }, check: AssertionCheck | undefined): Promise<BrowserEvidenceCaptureAnswer> {
     if (!isBrowserEvidenceRoute(route)) return { ok: false, reason: "page_did_not_load" };
     const url = new URL(route, origin);
     if (url.origin !== origin) return { ok: false, reason: "page_did_not_load" };
@@ -418,8 +472,12 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
       // The page's own errors only: a console error about a request Rovara blocked (another origin) is not the change's.
       // M10: the same events, kept as a trace (the lines the page printed and the requests of its own origin that failed or were refused), up to the moment the page is frozen. Every other origin is blocked by Rovara, so its failures are not the change's.
       const recorder = createBrowserTraceRecorder();
+      const network = watchNetwork(page);
       page.on("console", (message) => { if ((message.type() === "error" || message.type() === "warning") && originOf(message.location().url) === origin) recorder.consoleMessage(message.type(), scrubVisibleText(message.text())); });
       page.on("pageerror", (error) => { recorder.consoleMessage("error", scrubVisibleText(error.message)); });
+      // Rung 2: a page whose renderer crashed shows nothing, and a check on it is "could not check", never a failure.
+      let crashed = false;
+      page.on("crash", () => { crashed = true; });
       page.on("response", (response) => { if (originOf(response.url()) === origin) recorder.request(response.request().method(), response.url(), response.status()); });
       page.on("requestfailed", (request) => { if (originOf(request.url()) === origin && !/ERR_ABORTED|BLOCKED_BY_CLIENT/u.test(request.failure()?.errorText ?? "")) recorder.request(request.method(), request.url(), 0); });
       const arg = (verify: boolean): PageArg => ({ masks: [...BROWSER_EVIDENCE_TEXT_MASKS.map((item) => ({ ...item })), ...secretMasks], mask: BROWSER_EVIDENCE_TEXT_MASK, maxText: BROWSER_EVIDENCE_TEXT_SCAN_MAX,
@@ -449,6 +507,8 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
           try { if ((await everyFrame(false)) !== "clean") flags.raw = true; } catch { flags.raw = true; }
           flags.scanned = true;
         }
+        // Rung 2: the plan's assertions, on the page as the app painted it (before any mask or freeze), read-only. Only verdicts are kept. A page that is not the app's own answers nothing.
+        await checkAfterLoad(check, page, response?.status(), originOf(page.url()) === origin, left(), () => crashed, signedOutPathOf(input.signIn, url));
         if (response === null || response.status() >= 400 || originOf(page.url()) !== origin) return { ok: false, reason: "page_did_not_load" };
         // Sent back to the login page: the session did not hold, and the login form is not the picture of this page.
         if (input.signIn !== undefined && url.pathname !== input.signIn.form.path && new URL(page.url()).pathname === input.signIn.form.path) return { ok: false, reason: "capture_failed" };
@@ -456,6 +516,8 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
         return { ok: false, reason: timedOut(error) ? "time_limit" : "page_did_not_load" };
       }
       try {
+        // Let what the page asked for on load come back, so the errors it prints on the answers are in the trace (and the page is the one a person sees), before it is read and frozen.
+        await bounded(network.settled(Math.min(NETWORK_SETTLE_MAX_MS, left())), left());
         if ((await everyFrame(false)) !== "clean") return { ok: false, reason: "capture_failed" };
         // Freeze, then cut the network: the page's own scripts stop, so no re-render can bring the raw text back, and no late answer brings new data; then scrub what changed since, and verify.
         // What the page did up to here is the visit; the freeze and the cut-off network that follow are Rovara's, so they are not recorded.

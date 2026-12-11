@@ -2,31 +2,26 @@
 // over the fake GitHub HTTP API (token, lookup, create, update, refusal).
 import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { ROVARA_CHECK_STALE_MS, type ProofHoldFacts, type TestProof, type TestProofItem } from "../../packages/contracts/src/index.js";
+import { ROVARA_CHECK_STALE_MS } from "../../packages/contracts/src/index.js";
 import {
-  SUMMARY_CHECK_PERMISSION_RETRY_MS, markReadyAnyway, taskRecordKey, summaryCheckKey, syncSummaryCheck, trackPullRequest, type LiveRoles, type MergeTrackingDependencies, type ProofHoldSource, type SummaryCheckSource,
+  SUMMARY_CHECK_PERMISSION_RETRY_MS, taskRecordKey, summaryCheckKey, syncSummaryCheck, trackPullRequest, type MergeTrackingDependencies, type SummaryCheckSource,
 } from "../../packages/broker/src/core/merge/index.js";
 import { githubCodeHost } from "../../packages/broker/src/plugins/code-host/github/index.js";
 import { GitHubAppCredentialProvider, rovaraCheckBody } from "../../packages/broker/src/plugins/code-host/github/client.js";
 import { GitHubFixtureApi } from "../support/ports/github-fixture-api.js";
 import { ORG, TASK_ID, mergeWorld } from "../support/merge-world.js";
 
-const DIGEST = "d".repeat(64);
-const item = (verdict: TestProofItem["verdict"], reason: TestProofItem["reason"]): TestProofItem => ({ checkId: "unit", label: "unit", granularity: "check", verdict, reason });
-const proof = (items: TestProofItem[]): TestProof => ({ schemaVersion: 1, candidateDigest: DIGEST, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, items, durationMs: 1 });
-const PROVEN: ProofHoldFacts = { proof: proof([item("proves_change", "assertion_failed_on_old")]) };
-const VACUOUS: ProofHoldFacts = { proof: proof([item("does_not_prove", "passed_on_old")]) };
-
 const source = (over: Partial<SummaryCheckSource> = {}): SummaryCheckSource => ({ enabled: () => true, personName: async () => "Priya", detailsUrl: () => "https://rovara.example.test/tasks/1", ...over });
-const holdSource = (facts: ProofHoldFacts): ProofHoldSource => ({ mode: () => "hold", facts: async () => facts });
+/** A source that says the full suite after the draft failed: the one way the Check is a failure now. */
+const FAILED_SUITE = (): SummaryCheckSource => source({ facts: async () => ({ fullSuite: "failed" }) });
 
-async function world(options: { draft?: boolean; facts?: ProofHoldFacts; check?: SummaryCheckSource | undefined } = {}) {
+async function world(options: { draft?: boolean; check?: SummaryCheckSource | undefined } = {}) {
   const w = await mergeWorld();
   const pr = w.prs[0]!;
   if (options.draft === true) pr.model.getChangeRequest(String(pr.number)).draft = true;
   const logs: Array<{ event: string; fields: Record<string, unknown> }> = [];
   const tracking: MergeTrackingDependencies = {
-    ...w.tracking, ...(options.facts === undefined ? {} : { proofHold: holdSource(options.facts) }), ...(options.check === undefined ? {} : { summaryCheck: options.check }),
+    ...w.tracking, ...(options.check === undefined ? {} : { summaryCheck: options.check }),
     log: (event, fields) => { logs.push({ event, fields }); },
   };
   const checks = () => pr.model.summaryChecks;
@@ -35,21 +30,8 @@ async function world(options: { draft?: boolean; facts?: ProofHoldFacts; check?:
 }
 
 describe("the conclusion through the pass", () => {
-  it("held, then marked ready anyway: the same run flips to success, 'overridden by Priya'", async () => {
-    const { tracking, checks, latest, w, pr } = await world({ draft: true, facts: VACUOUS, check: source() });
-    await trackPullRequest(tracking, TASK_ID);
-    const roles: LiveRoles = { read: async () => ({ orgRole: "member", projectRole: "contributor" }) };
-    await markReadyAnyway(
-      { store: w.store, audit: w.audit, roles, now: () => w.now.value, loadTask: (taskId) => w.host.loadTask(taskId), nudge: async () => undefined },
-      { companyId: ORG, taskId: TASK_ID, repositoryId: pr.repositoryId, number: pr.number, expectedHeadSha: pr.head, actorId: "owner-1" },
-    );
-    await trackPullRequest(tracking, TASK_ID);
-    expect(checks()).toHaveLength(1);
-    expect(latest()?.payload).toMatchObject({ conclusion: "success" });
-    expect(latest()?.payload.title).toContain("overridden by Priya");
-  });
   it("Rovara's own failure Check is not read as the customer's CI (no fix loop, CI stays passing)", async () => {
-    const { tracking, latest, w, pr } = await world({ draft: true, facts: VACUOUS, check: source() });
+    const { tracking, latest, w, pr } = await world({ draft: true, check: FAILED_SUITE() });
     await trackPullRequest(tracking, TASK_ID);
     expect(latest()?.payload.conclusion).toBe("failure");
     expect(pr.model.checksOf(pr.head).some((check) => check.name === "Rovara" && check.conclusion === "failure")).toBe(true);
@@ -67,7 +49,7 @@ describe("the conclusion through the pass", () => {
     expect(latest()?.payload.status).toBe("in_progress");
   });
   it("a source whose facts read throws: neutral (a Rovara problem), never failure", async () => {
-    const { tracking, latest } = await world({ draft: true, facts: VACUOUS, check: source({ facts: async () => { throw new Error("boom"); } }) });
+    const { tracking, latest } = await world({ draft: true, check: source({ facts: async () => { throw new Error("boom"); } }) });
     await trackPullRequest(tracking, TASK_ID);
     expect(latest()?.payload).toMatchObject({ status: "completed", conclusion: "neutral" });
   });
@@ -140,7 +122,7 @@ describe("writes: idempotent, one run per head, bounded", () => {
     const host = (await w.host.repository("web", 1, "app", ORG))!.codeHost;
     const result = await syncSummaryCheck({ store: w.store, now: () => w.now.value, source: source() }, {
       task: { ...(await w.task()), orgId: ORG }, pullRequest: pr, codeHost: host, repositoryUrl: "https://github.com/acme/app", scope: { orgId: ORG },
-      status: { headRevision: pr.head, draft: false, state: "closed" }, ci: "passing", ciMode: "their_ci_fix", headByRovara: true, ready: true, proofHoldOn: false,
+      status: { headRevision: pr.head, draft: false, state: "closed" }, ci: "passing", ciMode: "their_ci_fix", headByRovara: true, ready: true,
     });
     expect(result).toBe("off");
     expect(pr.model.summaryCheckWrites).toBe(0);
@@ -181,17 +163,17 @@ describe("through the real GitHub client over the fake GitHub API", () => {
     });
     const pr = w.prs[0]!;
     pr.model.getChangeRequest(String(pr.number)).draft = true;
-    return { w, pr, api: () => api!, tracking: (facts: ProofHoldFacts) => ({ ...w.tracking, proofHold: holdSource(facts), summaryCheck: source() }) };
+    return { w, pr, api: () => api!, tracking: (suite: "failed" | "not_needed") => ({ ...w.tracking, summaryCheck: source({ facts: async () => ({ fullSuite: suite }) }) }) };
   }
   it("creates the run with a checks-write-only token, updates the same run, and never reads it as CI", async () => {
     const { w, pr, api, tracking } = await githubWorld();
-    await trackPullRequest(tracking(VACUOUS), TASK_ID);
+    await trackPullRequest(tracking("failed"), TASK_ID);
     expect(api().checkRuns).toHaveLength(1);
     expect(api().checkRuns[0]).toMatchObject({ name: "Rovara", head_sha: pr.head, status: "completed", conclusion: "failure", details_url: "https://rovara.example.test/tasks/1" });
     const writers = api().tokens.filter((token) => token.permissions["checks"] === "write");
     expect(writers.length).toBeGreaterThan(0);
     expect(writers.every((token) => Object.keys(token.permissions).join() === "checks")).toBe(true);
-    await trackPullRequest(tracking(PROVEN), TASK_ID);
+    await trackPullRequest(tracking("not_needed"), TASK_ID);
     expect(api().checkRuns).toHaveLength(1);
     expect(api().checkRuns[0]).toMatchObject({ conclusion: "success" });
     expect(pr.model.getChangeRequest(String(pr.number)).draft).toBe(false);
@@ -199,15 +181,15 @@ describe("through the real GitHub client over the fake GitHub API", () => {
   });
   it("a lost record does not make a second run: the App's own run on the head is found and updated", async () => {
     const { w, pr, api, tracking } = await githubWorld();
-    await trackPullRequest(tracking(VACUOUS), TASK_ID);
+    await trackPullRequest(tracking("failed"), TASK_ID);
     await w.store.delete({ key: summaryCheckKey(ORG, TASK_ID, pr.repositoryId, pr.number) });
-    await trackPullRequest(tracking(PROVEN), TASK_ID);
+    await trackPullRequest(tracking("not_needed"), TASK_ID);
     expect(api().checkRuns).toHaveLength(1);
     expect(api().checkRuns[0]!.conclusion).toBe("success");
   });
   it("an installation without the Check permission: nothing written, the pass goes on", async () => {
     const { w, pr, api, tracking } = await githubWorld({ deny: true });
-    await trackPullRequest(tracking(PROVEN), TASK_ID);
+    await trackPullRequest(tracking("not_needed"), TASK_ID);
     expect(api().checkRuns).toEqual([]);
     expect(pr.model.getChangeRequest(String(pr.number)).draft).toBe(false);
     expect(typeof (await w.store.get(summaryCheckKey(ORG, TASK_ID, pr.repositoryId, pr.number)))?.["noPermissionAtMs"]).toBe("number");
@@ -215,7 +197,7 @@ describe("through the real GitHub client over the fake GitHub API", () => {
   it("another app's 'Rovara' check is still the customer's CI", async () => {
     const { w, pr, tracking } = await githubWorld();
     pr.model.setChecks(pr.head, [{ name: "Rovara", state: "completed", conclusion: "failure", required: false, url: "", source: "123" }]);
-    await trackPullRequest(tracking(PROVEN), TASK_ID);
+    await trackPullRequest(tracking("not_needed"), TASK_ID);
     expect(await w.trackingOf(pr)).toMatchObject({ ci: "failing" });
   });
 });

@@ -21,7 +21,6 @@ import {
   EVAL_WRAPPER_REPORT_PATH, agentXError, canonicalJson, change, evalCommandFingerprintOf, evalOutputNeedsWrapper, evalWrapperCommandOf, evalWrapperFor, evalJudgePinOf, evalPlanDigest, evalQuestionHash, evalSetHashOf, evalSettingsFingerprintOf, when,
   type DocumentStore, type EvalPlanBody, type OrgId, type Principal, type SetupEvalDiscoveryReport, type StoredDocument,
 } from "@agentx/contracts";
-import type { SetupEvalDiscoveryView } from "../page-views.js";
 import { listEvalWrapperFiles, needsOf, recordEvalWrapperTest, wrapperFileFor } from "../setup-agent/eval-wrapper.js";
 import type { SessionMembers } from "../sessions/access.js";
 import { developerIdOf } from "../sessions/create.js";
@@ -368,36 +367,4 @@ export async function readEvalDiscovery(deps: { store: DocumentStore; companyId:
   } catch { return undefined; }
 }
 
-/** The question categories, in the order the setup page counts them. */
-const CATEGORY_ORDER = ["ordinary", "safety", "refusal"] as const;
 
-/**
- * DEC 253q: what the setup page shows of the latest run's eval definition (`readEvalDiscovery`) and its spend item (`readEvalSpendItem`'s state). Pure. The suites' texts came from the repository or
- * the model; the page renders them as such. Undefined: no eval was discovered.
- */
-export function setupEvalDiscoveryView(
-  discovery: Awaited<ReturnType<typeof readEvalDiscovery>>,
-  spendState: "waiting" | "approved" | "rejected" | "approval needs renewing" | undefined,
-  cannotConfirm: string | undefined,
-): SetupEvalDiscoveryView | undefined {
-  if (discovery === undefined) return undefined;
-  const state = discovery.state === "reported" ? "waiting" as const : spendState === "waiting" || spendState === "approved" ? "confirmed" as const : "reapprove" as const;
-  const suites = discovery.report.suites.map((suite) => {
-    const counts = CATEGORY_ORDER.map((category) => [category, suite.questions.filter((q) => q.category === category).length] as const).filter(([, n]) => n > 0);
-    return {
-      selection: suite.selection, ...(suite.repository === undefined ? {} : { repository: suite.repository }),
-      files: [...new Set(suite.questions.map((q) => q.path))], questions: suite.questions.length,
-      categories: counts.map(([category, n]) => `${n} ${category}`).join(", "),
-      // The WHOLE command, each argument on its own and quoted (JSON), never cut: what is confirmed is exactly what is shown (the schema bounds it at 16 KiB).
-      command: JSON.stringify([suite.command.executable, ...suite.command.args]), commandCwd: suite.command.cwd,
-      report: suite.report.cwd === "." ? suite.report.argument : `${suite.report.cwd}/${suite.report.argument}`,
-      model: `${suite.model} (${suite.modelVersion}) through ${suite.catalogRowId}`,
-      judge: suite.judge.kind === "rule" ? `a rule, scored by ${suite.judge.scoringPath}` : `${suite.judge.model} (${suite.judge.version}), scored by ${suite.judge.scoringPath}; the same model family as the product`,
-      caps: `at most ${suite.maxCallsPerQuestion} calls and $${(suite.maxCostMicrosPerQuestion / 1_000_000).toFixed(2)} a question`,
-    };
-  });
-  return {
-    state, taskId: discovery.taskId, reportDigest: discovery.reportDigest, ...(discovery.confirmedSelection === undefined ? {} : { confirmedSelection: discovery.confirmedSelection }),
-    ...(cannotConfirm === undefined ? {} : { cannotConfirm }), suites,
-  };
-}

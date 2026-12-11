@@ -12,20 +12,20 @@ const CODE = "a".repeat(40);
 const CLOUD = "b".repeat(40);
 const TOKENS = { MATRIX_OWNER_TOKEN: "owner-credential-one", MATRIX_HIDDEN_TOKEN: "hidden-credential-two", MATRIX_FIXTURE_TOKEN: "fixture-credential-three" };
 
-const configText = (): string => JSON.stringify({
+const configText = (extra: Record<string, unknown> = {}): string => JSON.stringify({
   environment: "beta", betaHosts: ["app.beta.example.test"], prodHosts: ["app.prod.example.test"], apiUrl: "https://app.beta.example.test", webHost: "app.beta.example.test",
   bots: { owner: { tokenEnv: "MATRIX_OWNER_TOKEN" } }, projects: { "node-small": "matrix-node-small" }, pollSeconds: 5,
   hidden: { repo: "hidden-org/matrix-hidden", tokenEnv: "MATRIX_HIDDEN_TOKEN" },
   fixtures: { tokenEnv: "MATRIX_FIXTURE_TOKEN", repos: { "node-small": { repo: "fixture-org/matrix-node-small", baseTag: "base-1" } } },
-  pair: { codeShaParameter: "/example/code/beta", cloudStackName: "ExampleWeb" },
+  pair: { codeShaParameter: "/example/code/beta", cloudStackName: "ExampleWeb" }, ...extra,
 });
 
 interface Setup { deps: RunDeps; requests: string[]; logs: string[]; argv: string[]; outDir: string; pairReads: { count: number } }
 
-function setup(options: { spendUnknown?: boolean; visibleRepos?: unknown; pairs?: Array<{ codeSha: string; cloudSha: string }>; env?: Record<string, string | undefined> } = {}): Setup {
+function setup(options: { needsProject?: string[]; spendUnknown?: boolean; visibleRepos?: unknown; pairs?: Array<{ codeSha: string; cloudSha: string }>; env?: Record<string, string | undefined> } = {}): Setup {
   const dir = mkdtempSync(join(tmpdir(), "matrix-run-test-"));
   const configPath = join(dir, "config.json");
-  writeFileSync(configPath, configText());
+  writeFileSync(configPath, configText(options.needsProject === undefined ? {} : { needsProject: options.needsProject, projects: {} }));
   const requests: string[] = [];
   const logs: string[] = [];
   const clock = { now: Date.parse("2026-12-10T10:00:00.000Z") };
@@ -57,7 +57,7 @@ function setup(options: { spendUnknown?: boolean; visibleRepos?: unknown; pairs?
     fetch: fakeFetch, env: options.env ?? TOKENS, exec, now: () => clock.now, sleep: async (milliseconds) => { clock.now += milliseconds; }, workRoot: dir, log: (line) => { logs.push(line); },
     pairReader: () => ({ read: async () => reads[Math.min(pairReads.count++, reads.length - 1)]! }),
   };
-  return { deps, requests, logs, outDir: join(dir, "out"), pairReads, argv: ["--config", configPath, "--cells", "D1", "--out-dir", join(dir, "out"), "--run-id", "11111111-2222-3333-4444-555555555555"] };
+  return { deps, requests, logs, outDir: join(dir, "out"), pairReads, argv: ["--config", configPath, "--cells", "D1", "--trials", "1", "--out-dir", join(dir, "out"), "--run-id", "11111111-2222-3333-4444-555555555555"] };
 }
 
 describe("arguments and secrets", () => {
@@ -117,6 +117,28 @@ describe("runMatrix", () => {
     for (const token of Object.values(TOKENS)) expect(everything).not.toContain(token);
     expect(world.logs.at(-1)).toContain("gate: not_proven");
     expect(world.requests.every((request) => /^(?:GET|POST|PATCH|DELETE) (?:app\.beta\.example\.test|api\.github\.com)\//u.test(request))).toBe(true);
+  });
+
+  it("reports a cell whose beta project does not exist as needs project: no task started, no trial scored, and not a failure", async () => {
+    const world = setup({ needsProject: ["node-small"] });
+    expect(await matrixMain(world.argv, world.deps)).toBe(0);
+    const record = JSON.parse(readFileSync(join(world.outDir, `matrix-${CODE.slice(0, 12)}-${CLOUD.slice(0, 12)}.json`), "utf8")) as { needsProject: string[]; cells: Array<{ cellId: string; trials: number; fails: number }>; gate: { status: string; reasons: string[] }; totals: { trials: number } };
+    expect(record.needsProject).toEqual(["D1"]);
+    expect(record.cells).toEqual([expect.objectContaining({ cellId: "D1", trials: 0, fails: 0 })]);
+    expect(record.totals.trials).toBe(0);
+    expect(record.gate.reasons).toContain("CELLS_NEED_PROJECT");
+    expect(record.gate.status).not.toBe("fail");
+    expect(world.requests.some((request) => request.startsWith("POST app.beta.example.test/v1/dev/tasks"))).toBe(false);
+    expect(readFileSync(join(world.outDir, "scoreboard.html"), "utf8")).toContain("NEEDS PROJECT");
+  });
+
+  it("runs three trials of each cell when neither the config nor the command says otherwise", async () => {
+    const world = setup();
+    const argv = world.argv.filter((_, index) => index !== world.argv.indexOf("--trials") && index !== world.argv.indexOf("--trials") + 1);
+    expect(await matrixMain(argv, world.deps)).toBe(0);
+    const record = JSON.parse(readFileSync(join(world.outDir, `matrix-${CODE.slice(0, 12)}-${CLOUD.slice(0, 12)}.json`), "utf8")) as { trialsPerCell: number; cells: Array<{ trials: number }> };
+    expect(record.trialsPerCell).toBe(3);
+    expect(record.cells[0]!.trials).toBe(3);
   });
 
   it("starts no task when the hidden repo is visible to the beta GitHub App", async () => {

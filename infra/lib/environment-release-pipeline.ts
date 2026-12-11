@@ -27,7 +27,6 @@ import { environmentNaming } from "./naming.js";
 // with `-c agentxReleasePipeline=<environment>`; it knows no account id (the account is wherever it is deployed) and its region is a prop.
 // The production release pipeline (release-pipeline.ts) is a separate stack and its template does not change.
 
-export const ENVIRONMENT_RELEASE_STAGES = ["Source", "Check", "Build", "Preview", "Gates", "Decide", "Approve", "Release"] as const;
 export const APPROVE_STAGE = "Approve";
 export const MANUAL_APPROVAL_ACTION = "ApproveDeploy";
 export const AUTO_APPROVE_ACTION = "AutoApprove";
@@ -36,8 +35,6 @@ export const DECIDE_ACTION = "Decide";
 /** The pipeline variable namespaces the stages read each other through. */
 export const SOURCE_VARIABLES = "SourceVars";
 export const DECIDE_VARIABLES = "DecideVars";
-/** What the policy pin holds until the controller turns auto on: every run is MANUAL (plan section 6). */
-export const POLICY_PIN_MANUAL_ONLY = "MANUAL-ONLY";
 /** The gate pack, inside the Ops source artifact. */
 export const OPS_PACK_DIR = "ops/staging-release";
 

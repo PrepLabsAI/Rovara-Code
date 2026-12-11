@@ -9,12 +9,10 @@ import { workspaceKeys, locateWorkspace } from "./workspace-location.js";
 // A step is: [task.workflow := next (if revision = r)] + [workspace := BUSY under a new fence] + [the operation and its staged message]
 // + [whatever else must commit with it, such as resolving the dispatch row]. If the transaction does not apply, nothing happened.
 import { createHash } from "node:crypto";
-import { RUN_PRICE_REFUSED_MESSAGE } from "@agentx/model-runtime/provider-failure";
 import {
   AgentXError,
   agentXError,
-  GATEWAY_STOPS, RUN_PRICE_ROSE_MESSAGE, gatewayStopOfText, type Stop,
-  ROVARA_AI_PAUSED_MESSAGE,
+  type Stop, type TypedStop,
   WORKFLOW_BLOCK_REASONS,
   WorkflowSnapshotSchema,
   WorkflowTransitionError,
@@ -73,7 +71,10 @@ import { UNDERSTAND_SKIPS, afterUnderstand, restoredForPlanning, smallPlanRoute,
 import { isExplicitPath } from "../../rovara-code/explicit-path.js";
 import type { StepOutcome } from "./outcome.js";
 import { knowledgeCommitToStore } from "../meta-repo/prepare-meta.js";
+import type { PlanCritique } from "@agentx/contracts";
+import { planCriticBlock } from "../../rovara-code/critic.js";
 import { SETUP_AGENT_FEATURE, WIKI_BUILD_FEATURE, customerErrorWords, modelFailureWords, environmentRunFeatures, redactBlockReason, stopWords } from "@agentx/contracts";
+import { GATEWAY_REFUSALS, planUnreadableStop, workflowStepStop } from "./step-stops.js";
 import { setupAgentWireOf } from "../environment/run-state.js"; import { setupOutcomeLogOf } from "../prepare/outcome.js";
 import { endSetupAgentTask } from "../environment/end.js";
 import { endWikiBuildTask } from "../wiki-build/end.js";
@@ -393,6 +394,17 @@ async function workflowStill(deps: TaskFlowDeps, taskId: string, revision: numbe
   return fresh !== undefined && fresh.closedAt === undefined && fresh.closeOperationId === undefined && fresh.workflow?.revision === revision;
 }
 
+/** The plan's up-to figure a plan commit writes in the same transaction (`runEstimate`), so the index steps of that transaction judge the admin-only spending rule on the new figure, not the old one. */
+const planHighUsdOf = (ops: readonly ChangeOp[]): number | undefined => {
+  for (const op of ops) {
+    if (op.op === "set" && op.path.length === 1 && op.path[0] === "runEstimate") {
+      const high = (op.value as { highUsd?: unknown } | null)?.highUsd;
+      return typeof high === "number" ? high : undefined;
+    }
+  }
+  return undefined;
+};
+
 /** Applies one workflow transition with no operation (a result recorded, a block), fenced on the revision it was computed from. False when the task moved on. */
 export async function commitWorkflow(deps: TaskFlowDeps, task: TaskRecord, next: WorkflowSnapshot, extra: readonly TransactItem[] = [], taskOps: readonly ChangeOp[] = [], taskCondition?: Condition): Promise<boolean> {
   const current = task.workflow;
@@ -401,7 +413,7 @@ export async function commitWorkflow(deps: TaskFlowDeps, task: TaskRecord, next:
   const commit = async (): Promise<{ applied: boolean; fenceMoved: boolean }> => {
     // The "waiting on you" rows of this transition (a plan to approve, a block, an answer): in the same transaction, so the wait and its rows cannot come apart. A writer whose own steps already remove a row (a close in the
     // same commit: `closeParts`) keeps its step: two steps on one key would refuse the whole transaction.
-    const waiting = await decisionIndexSteps(deps, { task, before: current, after: next });
+    const waiting = await decisionIndexSteps(deps, { task, before: current, after: next, ...(planHighUsdOf(taskOps) === undefined ? {} : { highUsd: planHighUsdOf(taskOps)! }) });
     const items: TransactItem[] = combinedChecks([
       {
         kind: "update", key: taskKey(task.taskId), ops: [...write.ops, ...taskOps, change.set("updatedAt", iso(deps))],
@@ -422,12 +434,12 @@ export async function commitWorkflow(deps: TaskFlowDeps, task: TaskRecord, next:
 }
 
 /** The workflow, blocked with a reason the owner reads. A task that moved on is left alone. */
-export async function blockTaskWorkflow(deps: TaskFlowDeps, taskId: string, expectedRevision: number, reason: string, stop?: Stop): Promise<void> {
+export async function blockTaskWorkflow(deps: TaskFlowDeps, taskId: string, expectedRevision: number, reason: string, stop?: Stop, typedStop?: TypedStop): Promise<void> {
   const task = await readTask(deps, taskId);
   const workflow = task?.workflow;
   if (task === undefined || task.closeOperationId !== undefined || task.closedAt !== undefined || workflow === undefined || workflow.revision !== expectedRevision || workflow.state === "COMPLETE") return;
   try {
-    await commitWorkflow(deps, task, blockWorkflow(workflow, reason, iso(deps), { stop }));
+    await commitWorkflow(deps, task, blockWorkflow(workflow, reason, iso(deps), { stop, typedStop }));
   } catch (error) {
     if (!(error instanceof WorkflowTransitionError)) throw error;
   }
@@ -442,7 +454,17 @@ export const PLAN_FEEDBACK_MAX = 20;
 /** The newest `PLAN_FEEDBACK_MAX` requests for changes, oldest first: after a long back-and-forth the latest words are never the ones left out. */
 export async function planFeedbackOf(deps: Pick<TaskFlowDeps, "store">, taskId: string): Promise<string[]> {
   const page = await deps.store.query({ pk: `DEVTASK#${taskId}`, sk: { op: "beginsWith", prefix: PLAN_FEEDBACK_SK_PREFIX }, descending: true, limit: PLAN_FEEDBACK_MAX });
-  return page.items.reverse().flatMap((item) => (typeof item["text"] === "string" ? [item["text"]] : []));
+  return page.items.reverse().flatMap((item) => (typeof item["text"] === "string" && item["text"] !== "" ? [item["text"]] : []));
+}
+/**
+ * The plan check's points stored with the request for changes that made this workflow revision, apart from the person's words (`points` on the `PLAN_FEEDBACK` item of that revision). Only the revision that answers the request reads
+ * them, so they do not build up across later revisions.
+ */
+export async function planChangePointsOf(deps: Pick<TaskFlowDeps, "store">, taskId: string, revision: number): Promise<PlanCritique["points"]> {
+  const item = await deps.store.get(planFeedbackKey(taskId, revision));
+  const points = item?.["points"];
+  if (!Array.isArray(points)) return [];
+  return points.flatMap((text, index) => (typeof text === "string" && text !== "" ? [{ id: `p${String(index + 1)}`, severity: "blocking" as const, text }] : []));
 }
 
 type PlanKind = "requirements" | "design" | "plan";
@@ -547,12 +569,15 @@ async function buildPlanDispatchPrompt(
   };
   if (understood !== undefined) { planInput.restatement = understood.restatement; planInput.assumptions = understood.assumptions; }
   if (feedback.length > 0) planInput.feedback = feedback;
+  // The plan check's points the person's request for changes stood on: advice under the critic's header, only for the run that answers that request.
+  const points = await planChangePointsOf(deps, task.taskId, workflow.revision);
+  if (points.length > 0) planInput.revision = planCriticBlock(points);
   if (context.earlier.length > 0) planInput.earlier = context.earlier;
   if (context.previous !== undefined) planInput.previous = context.previous;
   if (structured !== undefined) {
     planInput.structured = structured;
     // Retry planning after an answer Rovara could not read: the planner is told what was wrong with it.
-    if (task.planUnreadable !== undefined) planInput.revision = planUnreadablePrompt(task.planUnreadable.errors);
+    if (task.planUnreadable !== undefined) planInput.revision = [planUnreadablePrompt(task.planUnreadable.errors), planInput.revision ?? ""].filter((part) => part !== "").join("\n\n");
   }
   const basePrompt = prompts.plan(planInput);
   const designInstructions = deps.designReview?.planInstructions(workflow);
@@ -743,9 +768,10 @@ export async function queueFirstRun(deps: TaskFlowDeps, task: TaskRecord): Promi
  */
 async function pauseInstallTask(deps: TaskFlowDeps, task: TaskRecord, operation: OperationRecord, ended: { status: string; error?: string | undefined }): Promise<boolean> {
   // Fixed gateway stops end the step with their own plain words, and the step waits for Retry: the install pause, a run whose price authorization no longer fits the call (a Retry mints a fresh one), and the gateway's table of company stops (GATEWAY_STOPS: no monthly AI limit, DEC 254zzz491).
-  const stop = gatewayStopOfText(ended.error), reason = stop !== undefined ? GATEWAY_STOPS[stop].message : [ROVARA_AI_PAUSED_MESSAGE, RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_ROSE_MESSAGE].find((words) => ended.error === `MODEL_NOT_ALLOWED: ${words}`);
+  const refusal = GATEWAY_REFUSALS.find((entry) => ended.error === entry.words || ended.error === `MODEL_NOT_ALLOWED: ${entry.words}`);
+  const reason = refusal?.words;
   if (ended.status !== "FAILED" || reason === undefined || task.workflow === undefined || operation.workflowRevision !== task.workflow.revision) return false;
-  await blockStoppedStep(deps, task.taskId, operation, reason);
+  await blockStoppedStep(deps, task.taskId, operation, reason, undefined, refusal?.stop);
   return true;
 }
 
@@ -850,7 +876,9 @@ async function handleWorkflowStepFailure(
   // A model call that did not go through is one sentence of its own (`The planning step stopped: the AI model call didn't go through. ...`); any other error follows "Rovara stopped while ...", without its code.
   const modelWords = ended.error === undefined ? undefined : modelFailureWords(ended.error, operation.workflowMode === "UNDERSTAND" ? undefined : "planning");
   const reason = reapproval ? WORKFLOW_BLOCK_REASONS.liveSteerReapproval : keepGoing !== undefined ? stopWords(keepGoing) : redactBlockReason(modelWords ?? `Rovara stopped while ${what}${detail}`, 500);
-  await blockTaskWorkflow(deps, task.taskId, workflow.revision, reason, keepGoing);
+  // A failed planning or reading step is a stop with a code, a cause and a move; a limit pause and a re-approval are planned gates, never stops.
+  const typedStop = workflowStepStop(reapproval || keepGoing !== undefined, ended.error, operation);
+  await blockTaskWorkflow(deps, task.taskId, workflow.revision, reason, keepGoing, typedStop);
   if (reapproval) await settleLiveSteerReapproval(liveSteerDeps(deps), task, ended.error);
 }
 
@@ -1013,7 +1041,7 @@ async function applyReadingStepOutcome(
   }
   if (mode === "PLAN" && outcome?.kind === "plan_unreadable") {
     // The answer could not be read and the automatic second run is spent: planning blocks, with the problems kept for Retry planning (and a fixed category for the owner's message).
-    const next = blockWorkflow(workflow, WORKFLOW_BLOCK_REASONS.planUnreadable, iso(deps));
+    const next = blockWorkflow(workflow, WORKFLOW_BLOCK_REASONS.planUnreadable, iso(deps), { typedStop: planUnreadableStop(outcome.autoRetried === true) });
     await commitWorkflow(deps, task, next, [], [change.set("planUnreadable", toDocument({ workflowRevision: next.revision, errors: outcome.errors, category: outcome.category, ...(outcome.autoRetried === true ? { autoRetried: true } : {}) }))]);
     return true;
   }

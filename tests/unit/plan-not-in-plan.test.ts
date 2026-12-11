@@ -8,6 +8,7 @@ import { planOneScreen, planOneScreenText } from "../../packages/broker/src/deve
 import { localResultOf } from "../../packages/broker/src/core/decisions/local-actions.js";
 import { planAnswer, planDocument } from "../support/plan-documents.js";
 
+const CARD = { kind: "plan", risk: "Medium" } as const;
 const LEFT_OUT = ["Paste the six network checks into the pull request: the pull request text is written by Rovara, not by this plan."];
 
 describe("Not in this plan", () => {
@@ -24,11 +25,11 @@ describe("Not in this plan", () => {
   });
 
   it("is a line on the plan card, and absent when the plan covers every ask", () => {
-    const view = planOneScreen(planDocument({ notInPlan: LEFT_OUT }));
+    const view = planOneScreen(planDocument({ notInPlan: LEFT_OUT }), CARD);
     expect(view.notInPlan).toEqual(LEFT_OUT);
-    expect(planOneScreenText(view)).toContain(`Not in this plan:\n- ${LEFT_OUT[0]}`);
+    expect(planOneScreenText(view)).toContain(`Not in this plan:\n${LEFT_OUT[0]}`);
     expect(PlanOneScreenSchema.safeParse(view).success).toBe(true);
-    const covered = planOneScreen(planDocument());
+    const covered = planOneScreen(planDocument(), CARD);
     expect(Object.hasOwn(covered, "notInPlan")).toBe(false);
     expect(planOneScreenText(covered)).not.toContain("Not in this plan");
   });
@@ -36,7 +37,7 @@ describe("Not in this plan", () => {
   it("keeps every line on the card even when a big plan has to shrink to fit", () => {
     const long = Array.from({ length: PLAN_NOT_IN_PLAN_MAX }, (_, index) => `Ask number ${String(index)} of the request: ${"this plan cannot do it because it needs a person to decide first ".repeat(3)}`.slice(0, 200));
     const claims = Array.from({ length: 12 }, (_, index) => ({ id: String(index + 1), text: `Claim ${String(index + 1)}: ${"the importer reads every row of the partner file ".repeat(4)}` }));
-    const view = planOneScreen(planDocument({ claims, notInPlan: long }));
+    const view = planOneScreen(planDocument({ claims, notInPlan: long }), CARD);
     expect(view.notInPlan).toHaveLength(PLAN_NOT_IN_PLAN_MAX);
     expect(view.characters).toBeLessThanOrEqual(PLAN_ONE_SCREEN_MAX_CHARS);
   });

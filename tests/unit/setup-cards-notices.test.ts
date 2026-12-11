@@ -2,23 +2,17 @@
 // on the pull request message and the pull request body, the admins' "Setup needs repair" notice, and the "Setup needs repair" card the web page reads. "One experience rule": silent when fine, one message when
 // someone must act, one evidence line when trust changes; Slack, Linear and the web say the SAME words; no cost figure in a chat. Mutants are listed in the PR body with the test that kills each.
 import { describe, expect, it } from "vitest";
-import { intakeItemIdOf, type ChannelEvent, type CodeMilestone, type ConversationRef, type DocumentStore, type OrgId, type StoredDocument } from "@agentx/contracts";
+import { type ChannelEvent, type CodeMilestone, type ConversationRef, type DocumentStore, type OrgId, type StoredDocument } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
 import { PENDING_PK, deliverAttention, queueSetupBroken, queueUpkeepPaused, writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
 import { attentionEmail } from "../../packages/broker/src/core/notify/email-text.js";
-import { sendTicketUpdate } from "../../packages/broker/src/core/ticket-updates/index.js";
-import { createLocalIntake } from "../../packages/broker/src/core-host/app/intake.js";
-import { createLocalMilestones } from "../../packages/broker/src/core-host/app/tracking.js";
-import { createSessionStartExtras } from "../../packages/broker/src/core-host/app/session-start.js";
-import { readIntakeItem } from "../../packages/broker/src/core/intake/store.js";
-import { testOwnerIdentity, testOwnerPrincipal } from "../support/test-owner.js";
-import { FAKE_TRACKER_KIND, FakeTracker } from "../../packages/broker/src/plugins/fake/tracker.js";
+import { PR_VIEW, ticketWorld } from "../support/ticket-notifier-world.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { SETUP_REPAIR_WORDS, driftTaskKey, plainSetupLink, recheckRowKey, setupAdminNoticeWords, setupBrokenTaskWords, SETUP_NEEDS_REPAIR_WARNING, setupRepairCardOf, setupEvidenceOf, setupMayBeOutOfDateWords, setupNotRecheckedWords, setupBrokenWarningMessage, setupPullRequestLineOf, setupStillWorksWords, setupTrustLineOf, type RecheckRow, type RecheckState } from "../../packages/broker/src/core/setup-agent/recheck-rows.js";
+import { SETUP_REPAIR_WORDS, driftTaskKey, plainSetupLink, recheckRowKey, setupAdminNoticeWords, SETUP_NEEDS_REPAIR_WARNING, setupRepairCardOf, setupEvidenceOf, setupMayBeOutOfDateWords, setupNotRecheckedWords, setupBrokenWarningMessage, setupPullRequestLineOf, setupStillWorksWords, setupTrustLineOf, type RecheckRow, type RecheckState } from "../../packages/broker/src/core/setup-agent/recheck-rows.js";
 import { repairToldKey } from "../../packages/broker/src/core/setup-agent/broken-notice.js";
-import { COMPANY, createHarness, newRequestId } from "../support/task-flow-harness.js";
+import { COMPANY, newRequestId } from "../support/task-flow-harness.js";
 import { ThreadWorld } from "./support/setup-cards-thread-world.js";
 
 const OTHER = "org_bbbbbbbbbbbbbbbbbbbb" as OrgId;
@@ -104,7 +98,6 @@ describe("the words are one set, safe for a chat, with no cost in them", () => {
 
 describe("the chat thread: one warning message when the task reaches Build under a break", () => {
   const paused = (extra: Partial<CodeMilestone> = {}, org: OrgId = COMPANY): CodeMilestone => ({ kind: "setup_paused", orgId: org, taskId: ThreadWorld.TASK, at: iso(), text: "x", ...extra });
-  const prReady = (): CodeMilestone => ({ kind: "pr_ready", orgId: COMPANY, taskId: ThreadWorld.TASK, at: iso(), text: "ready", pullRequests: [{ repository: "demo", number: 7, url: "https://github.com/example/demo/pull/7" }] });
 
   it("sends the page's own words once, to the task's own thread, with no buttons, and says it once for the same break however often it is told", async () => {
     const w = await ThreadWorld.make();
@@ -143,14 +136,6 @@ describe("the chat thread: one warning message when the task reaches Build under
     expect((w.attempts[0] as { data: { text: string } }).data.text).toBe(setupBrokenWarningMessage(STEP, "https://app.example.test/p/payments/setup"));
   });
 
-  it("still tells the thread a person must act when milestone lines are muted", async () => {
-    const w = await ThreadWorld.make({ milestones: false });
-    await seed(w.store, { taskId: ThreadWorld.TASK, state: "broken" });
-    await w.handler.on(paused());
-    expect(w.attempts).toHaveLength(1);
-    expect((w.attempts[0] as ChannelEvent & { data: { text: string } }).data.text).toBe(setupBrokenWarningMessage(STEP));
-  });
-
   it("never tells another company's thread, a closed task, or a task of another company's record", async () => {
     const foreign = await ThreadWorld.make({ companyOf: async () => OTHER });
     await seed(foreign.store, { taskId: ThreadWorld.TASK, state: "broken" });
@@ -171,70 +156,41 @@ describe("the chat thread: one warning message when the task reaches Build under
     expect(planted.attempts).toHaveLength(0);
   });
 
-  it("the pull request message carries the evidence line only when the setup could not be re-checked; a pass keeps the plain pull request card", async () => {
-    const unclear = await ThreadWorld.make();
-    await seed(unclear.store, { taskId: ThreadWorld.TASK, state: "unclear" });
-    await unclear.handler.on(prReady());
-    expect(unclear.attempts).toHaveLength(1);
-    expect(unclear.attempts[0]!.type).toBe("progress");
-    expect((unclear.attempts[0] as { data: { text: string } }).data.text).toContain(`\n${setupNotRecheckedWords(["lockfile"])}`);
-    expect((unclear.attempts[0] as { data: { text: string } }).data.text).toContain("https://github.com/example/demo/pull/7");
-    const passed = await ThreadWorld.make();
-    await seed(passed.store, { taskId: ThreadWorld.TASK, state: "passed" });
-    await passed.handler.on(prReady());
-    expect(passed.attempts).toHaveLength(1);
-    expect(passed.attempts[0]!.type).toBe("pr");
-    const plain = await ThreadWorld.make();
-    await plain.handler.on(prReady());
-    expect(plain.attempts[0]!.type).toBe("pr");
-  });
 });
 
-// ---- the ticket (Linear on a hosted install): the same words as the thread
+// ---- the ticket (Linear on a hosted install): the same words as the thread, told by the one notifier (the Linear sink's comment mode)
 
-async function intakeWorld() {
-  const h = createHarness({ understandFirst: true });
-  h.deps.startExtras = createSessionStartExtras(COMPANY);
-  await h.registerProject();
-  const owner = testOwnerPrincipal({ companyId: COMPANY });
-  const registry = createAdapterRegistry();
-  registry.register("identity", "local-owner", testOwnerIdentity({ companyId: COMPANY, linkedAccounts: [{ provider: FAKE_TRACKER_KIND, tenant: "", accountId: "u-owner" }] }));
-  const tracker = new FakeTracker();
-  registry.register("tracker", FAKE_TRACKER_KIND, tracker);
-  const milestones = createLocalMilestones({ store: h.store, now: () => h.clock.now });
-  h.deps.milestones = milestones;
-  const intake = createLocalIntake({ registry, flow: h.flow, companyId: COMPANY, owner, milestones, now: () => h.clock.now, fenceKey: Buffer.alloc(32, 7) });
-  const call = async (method: string, path: string, body?: unknown) => { const answer = await intake.routes({ method, path, headers: {}, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, h.owner); return { status: answer?.statusCode ?? 0 }; };
-  await call("PUT", "/v1/app/projects/payments/intake/sources", { sources: [{ channel: "tracker", system: FAKE_TRACKER_KIND, when: { label: "rovara" } }] });
-  tracker.addItem("T-1", { title: "Refunds fail", body: "x" });
-  tracker.asked = [{ ref: { tracker: FAKE_TRACKER_KIND, id: "T-1", url: "https://host.example.test/items/T-1" }, title: "Refunds fail", body: "Refunds over 100 fail.", reporter: "Dana", actor: { kind: "person" as const, account: { provider: FAKE_TRACKER_KIND, tenant: "", accountId: "u-owner" } } }];
-  await intake.poll();
-  const item = (await readIntakeItem({ store: h.store, now: () => h.clock.now }, COMPANY, "payments", intakeItemIdOf(FAKE_TRACKER_KIND, "T-1")))!;
-  const deps = (over: Record<string, unknown> = {}) => ({ store: h.store, now: () => h.clock.now, trackerFor: () => tracker, scope: { orgId: COMPANY }, ...over });
-  const milestone = (kind: CodeMilestone["kind"]): CodeMilestone => ({ kind, orgId: COMPANY, taskId: item.taskId!, sessionId: item.sessionId, at: iso(), text: "x", ...(kind === "pr_ready" ? { pullRequests: [{ repository: "demo", number: 7, url: "https://github.com/example/demo/pull/7" }] } : {}) });
-  const setupComments = () => tracker.writes.filter((write) => write.kind === "comment" && /setup/iu.test(write.value));
-  return { h, tracker, item, deps, milestone, setupComments, call };
-}
+/** A task started from a ticket, at the fixed-comment level (a host that cannot say the task is shared): the warning and the evidence line are the ticket's own comments. */
+const intakeWorld = async (options: { setupUrl?: (project: string) => string | undefined } = {}) => {
+  const w = await ticketWorld({ shared: false, ...options });
+  const setupComments = () => w.tracker.writes.filter((write) => write.kind === "comment" && /setup/iu.test(write.value));
+  return { ...w, item: { taskId: w.taskId }, setupComments };
+};
 
 describe("the ticket the task came from: the same message, once", () => {
-  it("comments the page's own words once, never moves the ticket's status even when the project moves statuses, and a repeat says already sent", async () => {
+  it("comments the page's own words once, and a repeat says nothing more; the setup warning itself never moves the ticket's status", async () => {
     const w = await intakeWorld();
-    await seed(w.h.store, { project: "payments", taskId: w.item.taskId!, state: "broken" });
-    await w.call("PUT", "/v1/app/projects/payments/intake/updates", { requestId: newRequestId(), settings: { comments: true, changeStatus: true, statuses: { started: "In Progress", pr_opened: "In Review", merged: "Done" } } });
-    const before = w.tracker.writes.length;
-    expect(await sendTicketUpdate(w.deps(), w.milestone("setup_paused"))).toBe("posted");
-    expect(await sendTicketUpdate(w.deps(), w.milestone("setup_paused"))).toBe("already_sent");
-    const added = w.tracker.writes.slice(before);
-    expect(added).toHaveLength(1);
-    expect(added[0]).toMatchObject({ kind: "comment", item: "T-1", value: setupBrokenWarningMessage(STEP), requirePrivate: true });
-    expect(added.some((write) => write.kind === "status")).toBe(false);
-    expect(added[0]!.value).not.toMatch(COST);
+    await seed(w.h.store, { project: "payments", taskId: w.taskId, state: "broken" });
+    await w.setLevel("status_only");
+    await w.tell({ version: 2 });
+    await w.tell({ version: 2 });
+    expect(w.setupComments()).toHaveLength(1);
+    expect(w.setupComments()[0]).toMatchObject({ kind: "comment", item: "T-1", value: setupBrokenWarningMessage(STEP), requirePrivate: true });
+    expect(w.setupComments()[0]!.key).toMatch(new RegExp(`^ticket_update:${w.taskId}:setup_paused#`, "u"));
+    expect(w.setupComments()[0]!.value).not.toMatch(COST);
+    // With the project moving statuses the moments move them, and the warning is not one of the moves.
+    const moving = await intakeWorld();
+    await seed(moving.h.store, { project: "payments", taskId: moving.taskId, state: "broken" });
+    await moving.setLevel("status_only", { changeStatus: true, statuses: { started: "In Progress", pr_opened: "In Review", merged: "Done" } });
+    await moving.tell({ version: 2 });
+    expect(moving.statuses()).toEqual(["In Progress"]);
+    expect(moving.tracker.writes.filter((write) => write.kind === "status")).toHaveLength(1);
   });
 
   it("is the same sentence the chat thread says (one experience on every surface)", async () => {
-    const w = await intakeWorld();
-    await seed(w.h.store, { project: "payments", taskId: w.item.taskId!, state: "broken" });
-    await sendTicketUpdate(w.deps({ setupUrl: () => "https://app.example.test/p/payments/setup" }), w.milestone("setup_paused"));
+    const w = await intakeWorld({ setupUrl: () => "https://app.example.test/p/payments/setup" });
+    await seed(w.h.store, { project: "payments", taskId: w.taskId, state: "broken" });
+    await w.tell({ version: 2 });
     const thread = await ThreadWorld.make();
     await seed(thread.store, { taskId: ThreadWorld.TASK, state: "broken" });
     await thread.handler.on({ kind: "setup_paused", orgId: COMPANY, taskId: ThreadWorld.TASK, at: iso(), text: "x" });
@@ -247,35 +203,35 @@ describe("the ticket the task came from: the same message, once", () => {
 
   it("says nothing when the break does not hold, when comments are off, or when the task did not come from a ticket", async () => {
     const quiet = await intakeWorld();
-    await seed(quiet.h.store, { project: "payments", taskId: quiet.item.taskId!, state: "passed" });
-    const before = quiet.tracker.writes.length;
-    expect(await sendTicketUpdate(quiet.deps(), quiet.milestone("setup_paused"))).toBe("not_broken");
-    expect(quiet.tracker.writes).toHaveLength(before);
+    await seed(quiet.h.store, { project: "payments", taskId: quiet.taskId, state: "passed" });
+    await quiet.tell({ version: 2 });
+    expect(quiet.setupComments()).toEqual([]);
     const off = await intakeWorld();
-    await seed(off.h.store, { project: "payments", taskId: off.item.taskId!, state: "broken" });
-    await off.call("PUT", "/v1/app/projects/payments/intake/updates", { requestId: newRequestId(), settings: { comments: false, changeStatus: false, statuses: {} } });
-    const offBefore = off.tracker.writes.length;
-    expect(await sendTicketUpdate(off.deps(), off.milestone("setup_paused"))).toBe("off");
-    expect(off.tracker.writes).toHaveLength(offBefore);
+    await seed(off.h.store, { project: "payments", taskId: off.taskId, state: "broken" });
+    await off.setLevel("status_only", { comments: false });
+    await off.tell({ version: 2 });
+    expect(off.tracker.writes).toEqual([]);
+    // A task that did not come from a ticket has no ticket to tell: the notifier is asked for it and follows nothing.
     const noTicket = await intakeWorld();
     const started = await noTicket.h.flow.start(noTicket.h.owner, { requestId: newRequestId(), project: "payments", instructions: "Add a retry", workflow: true });
     await seed(noTicket.h.store, { project: "payments", taskId: started.task.taskId, state: "broken" });
-    const nBefore = noTicket.tracker.writes.length;
-    expect(await sendTicketUpdate(noTicket.deps(), { kind: "setup_paused", orgId: COMPANY, taskId: started.task.taskId, at: iso(), text: "x" })).toBe("no_ticket");
-    expect(noTicket.tracker.writes).toHaveLength(nBefore);
+    const before = noTicket.tracker.writes.length;
+    await noTicket.notifier.notify(started.task.taskId);
+    expect(noTicket.tracker.writes).toHaveLength(before);
     expect((await noTicket.h.store.get(taskKey(started.task.taskId)))?.["ticket"]).toBeUndefined();
   });
 
   it("the pull request comment carries the evidence line only when the setup could not be re-checked", async () => {
+    const pr = { stage: "pull_request" as const, prs: [PR_VIEW] };
     const unclear = await intakeWorld();
-    await seed(unclear.h.store, { project: "payments", taskId: unclear.item.taskId!, state: "unclear" });
-    await sendTicketUpdate(unclear.deps(), unclear.milestone("pr_ready"));
+    await seed(unclear.h.store, { project: "payments", taskId: unclear.taskId, state: "unclear" });
+    await unclear.tell({ version: 2, ...pr });
     const text = unclear.tracker.writes.filter((write) => write.kind === "comment").at(-1)!.value;
     expect(text).toContain("pull request");
     expect(text.split("\n").at(-1)).toBe(setupNotRecheckedWords(["lockfile"]));
     const passed = await intakeWorld();
-    await seed(passed.h.store, { project: "payments", taskId: passed.item.taskId!, state: "passed" });
-    await sendTicketUpdate(passed.deps(), passed.milestone("pr_ready"));
+    await seed(passed.h.store, { project: "payments", taskId: passed.taskId, state: "passed" });
+    await passed.tell({ version: 2, ...pr });
     expect(passed.tracker.writes.filter((write) => write.kind === "comment").at(-1)!.value).not.toMatch(/Setup (re-checked|may be)|Couldn't re-check/u);
   });
 });
@@ -487,8 +443,6 @@ describe("nightly upkeep's read says why it is paused, to the people who manage 
 // ---- the once-only marker holds against a race, the requester hears once, and the wiring that carries all this is in place
 
 import { readFileSync } from "node:fs";
-import { setupPausedPosted } from "../../packages/broker/src/core/channel/thread-notices.js";
-import { taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
 
 describe("the admins' notice holds when two readers of one break meet", () => {
   it("a reader that read the marker as absent just before the other wrote it still writes nothing (the marker's own write is conditional)", async () => {
@@ -499,35 +453,6 @@ describe("the admins' notice holds when two readers of one break meet", () => {
     w.store.get = async (request) => (request.pk === key.pk && request.sk === key.sk ? undefined : realGet(request));
     expect(await w.queue(COMPANY, "payments", KEY_A)).toEqual({ queued: 0, deduped: true });
     expect(await w.pending()).toHaveLength(2);
-  });
-});
-
-describe("the requester hears the pause once: the needs-you reminder knows the thread was told", () => {
-  const session = { orgId: COMPANY, sessionId: taskSessionId(ThreadWorld.TASK), subject: { kind: "task", taskId: ThreadWorld.TASK } } as never;
-  const blocked = async (w: ThreadWorld) => { await w.store.update({ key: taskKey(ThreadWorld.TASK), ops: [{ op: "set", path: ["workflow"], value: { state: "BLOCKED", stage: "IMPLEMENT", revision: 3, blockReason: setupBrokenTaskWords(STEP) } }] }); };
-
-  it("is true only after the pause message was sent for the break that holds the task now", async () => {
-    const w = await ThreadWorld.make();
-    const told = setupPausedPosted({ store: w.store });
-    await seed(w.store, { taskId: ThreadWorld.TASK, state: "broken", key: KEY_A });
-    await blocked(w);
-    expect(await told(session)).toBe(false);
-    await w.handler.on({ kind: "setup_paused", orgId: COMPANY, taskId: ThreadWorld.TASK, at: iso(), text: "x" });
-    expect(await told(session)).toBe(true);
-    // A newer break has not been told yet.
-    await seed(w.store, { taskId: ThreadWorld.TASK, state: "broken", key: KEY_B });
-    expect(await told(session)).toBe(false);
-  });
-
-  it("is false for a task that is not blocked, another company's session and a store that fails", async () => {
-    const w = await ThreadWorld.make();
-    const told = setupPausedPosted({ store: w.store });
-    await seed(w.store, { taskId: ThreadWorld.TASK, state: "broken" });
-    await w.handler.on({ kind: "setup_paused", orgId: COMPANY, taskId: ThreadWorld.TASK, at: iso(), text: "x" });
-    expect(await told(session)).toBe(false);
-    await blocked(w);
-    expect(await told({ ...(session as object), orgId: OTHER } as never)).toBe(false);
-    await expect(setupPausedPosted({ store: { get: async () => { throw new Error("down"); } } })(session)).rejects.toThrow();
   });
 });
 
@@ -542,11 +467,11 @@ describe("the wiring that carries the lines is in place (a guard on the source: 
     expect(source("packages/broker/src/core/build-step/publish.ts")).toContain("...setupContextOf(task, setupLine)");
     expect(source("packages/broker/src/core/build-step/changed-files.ts")).toMatch(/\.\.\.\(setupLine === undefined \? \{\} : \{ setupLine \}\)/u);
   });
-  it("the hosted engine tells the admins of a break and reads the card for ITS company only, and the hosted thread notification knows when the thread was told", () => {
+  it("the hosted engine tells the admins of a break and reads the card for ITS company only, and the thread handler tells a setup pause once per break", () => {
     const root = source("packages/broker/src/aws/core-engine-root.ts");
     expect(root).toContain("flow.deps.setupBroken = async (input) => { await upkeep.setupBroken(input); };");
     expect(root).toContain("setupRead: (orgId, project) => (orgId === companyId ? readSetupBrokenNotice(");
-    expect(source("packages/broker/src/core-host/thread-notification.ts")).toContain("setupPausedTold: setupPausedPosted({ store }),");
+    expect(source("packages/broker/src/core/channel/thread-notices.ts")).toContain("const key = `setup_paused#${evidence.recheckKey}`;");
   });
   it("the Build warning stores fixed words, never the failing step, in the milestone and the session's timeline", () => {
     const start = source("packages/broker/src/core/build-step/start.ts");

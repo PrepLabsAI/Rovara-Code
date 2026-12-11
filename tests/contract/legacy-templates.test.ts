@@ -130,7 +130,9 @@ const FOUNDATION_PIN_BEFORE_WORKER_ECR_SCOPE = "488cf958acced300d08e839b759f53d0
 // Batch F adds only Outputs.ModelRunPriceVersion; the invariant below retains code/next's full pin.
 // The separate proof removes it; existing snapshots retain the capability output.
 describe("legacy production templates", () => {
-  for (const stack of legacyProductionStacks()) {
+  // AgentXMachineImage (owner pick 10) joined the legacy app with no switch. Its template is not pinned here: its recipe version is a hash of boot.sh and the bake script, so a pin would move with every edit of those
+  // files; tests/contract/machine-image-infrastructure.test.ts pins its shape.
+  for (const stack of legacyProductionStacks().filter((candidate) => candidate.stackName !== "AgentXMachineImage")) {
     if (stack.stackName === "AgentXControlPlane") {
       it("removing only Batch F additions preserves code/next's AgentXControlPlane template", () => {
         // F1 L1a-1: the two deleted invitation switches are put back innermost (Rule D, tests/support/task-people-invitations-template.ts), so this older pin holds as recorded.

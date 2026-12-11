@@ -1,5 +1,4 @@
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
-import type { DocumentStore } from "@agentx/contracts";
 import { expect, it, vi } from "vitest";
 import { SESSION_FULL_REFRESH_MS, sweepOpenSessions } from "../../packages/broker/src/core/sessions/sweep.js";
 import { deliverAttention } from "../../packages/broker/src/core/notify/attention.js";
@@ -263,57 +262,6 @@ it("delivers pending attention when no application summary reader is installed",
   expect(result.sent).toBe(1); expect(deliver).toHaveBeenCalled();
 });
 
-it("retries thread refreshes from the real company session pass even when the summary is unchanged", async () => {
-  const { host, ORG } = await import("../support/service-host.js");
-  const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
-  const w = await host();
-  const threadRefresh = vi.fn(async (_orgId: string, _sessionId: string, store: DocumentStore) => { expect(store).not.toBe(w.h.store); });
-  const services = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people,
-    summary: { facts: w.sessions.deps.facts, cost: w.sessions.deps.cost }, threadRefresh, now: () => new Date(w.clock.ms) });
-  await services["session-sweep"].pass({ budgetMs: 1000 });
-  await services["session-sweep"].pass({ budgetMs: 1000 });
-  expect(threadRefresh).toHaveBeenCalledTimes(2);
-  expect(threadRefresh.mock.calls.every(([org]) => org === ORG)).toBe(true);
-});
-
-it("the company session pass starts no session it has no room left to finish: a session's after-refresh work is never cut off half done", async () => {
-  const { host, ORG } = await import("../support/service-host.js");
-  const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
-  const w = await host();
-  // More open sessions than one pass's operation allowance covers, each with after-refresh work that fits the room a session is given.
-  for (let n = 0; n < 40; n++) await w.h.store.put({ item: { pk: "OPEN_AGENT_SESSIONS", sk: `${ORG}#ses_${String(n).padStart(20, "0")}`, orgId: ORG, sessionId: `ses_${String(n).padStart(20, "0")}` } });
-  const started = new Set<string>(), finished = new Set<string>();
-  const services = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people,
-    summary: { facts: w.sessions.deps.facts, cost: w.sessions.deps.cost }, now: () => new Date(w.clock.ms),
-    threadRefresh: async (_orgId, sessionId, store) => {
-      started.add(sessionId);
-      for (let i = 0; i < 30; i++) await store.get({ pk: `ROOM#${sessionId}`, sk: "META" });
-      finished.add(sessionId);
-    } });
-  for (let pass = 0; pass < 6; pass++) await services["session-sweep"].pass({ budgetMs: 10_000 });
-  expect(started.size).toBeGreaterThan(20);
-  expect([...started].filter((id) => !finished.has(id))).toEqual([]);
-});
-
-it("thread refresh cannot read past the company session pass deadline", async () => {
-  const { agentSessionKey } = await import("@agentx/contracts");
-  const { host, ORG, SESSION } = await import("../support/service-host.js");
-  const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
-  const w = await host();
-  let attempted = false, permitted = false;
-  const services = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people,
-    summary: { facts: w.sessions.deps.facts, cost: w.sessions.deps.cost }, now: () => new Date(w.clock.ms),
-    threadRefresh: async (_orgId, _sessionId, store) => {
-      w.clock.ms += 1001;
-      attempted = true;
-      await store.get(agentSessionKey(ORG, SESSION, "META"));
-      permitted = true;
-    } });
-  await services["session-sweep"].pass({ budgetMs: 1000 });
-  expect(attempted).toBe(true);
-  expect(permitted).toBe(false);
-});
-
 import { feedbackWorld } from "../support/pr-feedback-world.js";
 import { composeHostedPrFeedbackRoutes, servesPrFeedbackDecisions } from "../../packages/broker/src/core-host/pr-feedback-routes.js";
 import * as trackingModule from "../../packages/broker/src/services/merge-tracking.js";
@@ -370,4 +318,27 @@ it("the deployed broker gives the core job services a company-scoped log sink (a
   const source = readFileSync(new URL("../../packages/broker/src/aws/broker.ts", import.meta.url), "utf8");
   const call = /createHostedBrokerCoreServices\(\{[\s\S]*?\n {4}\}\),/u.exec(source)?.[0];
   expect(call).toContain("log: companyLog(companyId, brokerLogLine)");
+});
+
+it("a notice the one notifier still owes is remembered and told again by the notices pass, also once the session has left the sweep, and forgotten when nothing is owed", async () => {
+  const { host, ORG } = await import("../support/service-host.js");
+  const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
+  const w = await host();
+  w.clock.ms = Date.now();
+  const notify = vi.fn<(taskId: string) => Promise<{ sent: number; failed: number; owed: number }>>(async () => ({ sent: 0, failed: 1, owed: 1 }));
+  const services = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people, summary: { facts: w.sessions.deps.facts, cost: w.sessions.deps.cost }, notification: { companyOf: async () => ORG }, notifier: { notify }, now: () => new Date(w.clock.ms) });
+  await services["session-sweep"].pass({ budgetMs: 1000 });
+  expect(notify).toHaveBeenCalled();
+  // The refresh did not fail for it, and the task is written down as owed.
+  const owedPk = `ORG#${ORG}#NOTIFY_OWED`;
+  const owed = (await w.h.store.query({ pk: owedPk })).items;
+  expect(owed).toHaveLength(1);
+  // The session ends: it is no longer swept. The notices pass still comes back for the notice, and forgets it once nothing is owed.
+  for (const row of (await w.h.store.query({ pk: "OPEN_AGENT_SESSIONS" })).items) await w.h.store.delete({ key: { pk: String(row["pk"]), sk: String(row["sk"]) } });
+  notify.mockClear();
+  notify.mockResolvedValue({ sent: 1, failed: 0, owed: 0 });
+  await services["notify-deliver"].pass({ budgetMs: 1000 });
+  expect(notify).toHaveBeenCalledTimes(1);
+  expect(notify).toHaveBeenCalledWith(owed[0]!["sk"]);
+  expect((await w.h.store.query({ pk: owedPk })).items).toEqual([]);
 });

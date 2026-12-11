@@ -44,6 +44,14 @@ const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /** The documents a task's workflow waits on: its plan, its requirements and its design (S1: the chat decides all three at low and medium risk; the web's decision for them is the same gate). */
 const DOCUMENT_KINDS: ReadonlySet<string> = new Set(["plan", "requirements", "design"]);
+/** Whether a request's kind is a task's document (plan, requirements or design): the decisions the one plan rule (`planDeciderOf`) governs. */
+export const isDocumentKind = (kind: unknown): boolean => typeof kind === "string" && DOCUMENT_KINDS.has(kind);
+/** The task's owner key as its stored record holds it (the workflow's own owner id first): what the owner rule is asked about. Empty when the record names none (the rule then refuses). */
+export function ownerKeyOfTask(task: Record<string, unknown>): string {
+  const workflow = task["workflow"];
+  const own = typeof workflow === "object" && workflow !== null ? (workflow as { ownerId?: unknown }).ownerId : undefined;
+  return typeof own === "string" ? own : typeof task["ownerKey"] === "string" ? task["ownerKey"] : "";
+}
 
 /** The chat method as one more method of a request's requirement: for a task's document (plan, requirements or design) of low or medium risk only (a probe, a setup candidate, any other subject or a high risk offers none). */
 export function chatMethodsOf(chat: HostedChatApproval | undefined, request: Pick<ApprovalRequest, "subject" | "risk" | "kind"> | undefined): string[] {
@@ -59,6 +67,8 @@ export interface ChatVerifyDeps {
    * The narrower chat-only check it replaces (`developerId === the linked person`) read a co-owner as a stranger, so Slack and the web disagreed.
    */
   taskOwner?: ((input: { companyId: OrgId; principal: Principal; task: { taskId: string; developerId: string; project: string } }) => Promise<boolean>) | undefined;
+  /** The one plan rule (`planDeciderOf`, owner decision 2026-12-11): given, it decides in place of `taskOwner` (a chat press is always a document's). Only an answer of exactly `true` is a yes. */
+  planDecider?: ((input: { companyId: OrgId; principal: Principal; task: { taskId: string; developerId: string; project: string; ownerKey: string } }) => Promise<boolean>) | undefined;
 }
 
 /**
@@ -68,12 +78,18 @@ async function refuseNonOwner(deps: ChatVerifyDeps, allowed: HostedChatApproval,
   const { task, companyId, personId } = input;
   if (task === undefined || task["companyId"] !== companyId || task["taskId"] !== input.subjectId || typeof task["developerId"] !== "string" || typeof task["project"] !== "string") return "not_the_task_owner";
   if (input.projectName !== undefined && task["project"] !== input.projectName) return "not_the_task_owner";
+  const named = { taskId: input.subjectId, developerId: task["developerId"], project: task["project"] };
+  if (deps.planDecider !== undefined) return await refusalOfAsk(() => deps.planDecider!({ companyId, principal: input.person, task: { ...named, ownerKey: ownerKeyOfTask(task) } }));
   if (deps.taskOwner === undefined) {
     if (task["developerId"] !== personId) return "not_the_task_owner";
     return await allowed.holdsProjectGrant(companyId, personId, task["project"]).then((answer) => answer === true, () => false) ? undefined : "not_the_task_owner";
   }
-  // Only an answer of exactly `true` is a yes; a read that fails refuses.
-  try { return await deps.taskOwner({ companyId, principal: input.person, task: { taskId: input.subjectId, developerId: task["developerId"], project: task["project"] } }) === true ? undefined : "not_the_task_owner"; } catch { return "people_unreadable"; }
+  return await refusalOfAsk(() => deps.taskOwner!({ companyId, principal: input.person, task: named }));
+}
+
+/** A live rule's answer as a refusal: only an answer of exactly `true` is a yes (the reason is then undefined); a read that fails refuses. */
+export async function refusalOfAsk(ask: () => Promise<boolean>): Promise<string | undefined> {
+  try { return await ask() === true ? undefined : "not_the_task_owner"; } catch { return "people_unreadable"; }
 }
 
 /** A press in the chat (see the file comment). Every refusal is decided before anything is read past the checks; this writes nothing. */

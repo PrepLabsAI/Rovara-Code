@@ -50,6 +50,8 @@ const planWire = {
     { label: "Retry is in place", cwd: "repo/payments", kind: "file-contains", path: "src/charge.ts", text: AWKWARD_CHECK_TEXT, proves: ["1.1"], expectOnBase: "fail" },
     { label: "Nothing else moves", cwd: "repo/payments", kind: "file-not-contains", path: "src/refund.ts", text: "retry", proves: ["nc1"] },
   ],
+  // Rung 2: the flat locator (role and name, or text) the reader turns into `by`.
+  pageChecks: [{ id: "pc1", proves: ["1"], route: "/payments", expect: [{ kind: "visible", role: "button", name: "Retry payment" }, { kind: "text", text: "Retried once", equals: "Retried once" }] }],
 };
 
 const designWire = {
@@ -118,6 +120,7 @@ describe("every wire example reads back as a valid document", () => {
       { id: "s2", kind: "command", area: "test", repo: "payments", line: "npm test", reason: "the new test", cite: { path: "package.json", line: 4 } },
     ]);
     expect(plan.workBreakdown?.items).toHaveLength(1);
+    expect(plan.pageChecks).toEqual([{ id: "pc1", proves: ["1"], route: "/payments", expect: [{ kind: "visible", by: { role: "button", name: "Retry payment" } }, { kind: "text", by: { text: "Retried once" }, equals: "Retried once" }] }]);
     expect(plan.expectedTestChanges).toEqual([{ test: "tests/charge.test.ts", change: "update", reason: "it expects no retry" }]);
   });
 

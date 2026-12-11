@@ -1,19 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { E2EApplicationCliHostDescriptorSchema, E2EScenarioSchema, E2ERunBindingSchema, E2ERuntimeAccountRefSchema,
-  canonicalJson, buildApiSample, type E2ERuntimeAccountRef, type E2EScenario, type E2EApplicationAccountPorts,
-  type E2EApplicationSupervisorPorts, type E2EApplicationPreparedEnvironment, type E2ERunInput, type ProjectSetupRunnerToolchain } from "@agentx/contracts";
+import { E2EApplicationCliHostDescriptorSchema, E2EScenarioSchema, canonicalJson, buildApiSample, type E2ERuntimeAccountRef, type E2EScenario } from "@agentx/contracts";
 import { createE2EApplicationCaseCaptureFrame, createE2EApplicationAssertionObservationHeader,
   readValidatedE2EApplicationCliCasePlan, recordE2EApplicationCliEvidence,
   readValidatedE2EApplicationCaseObservation, type E2EApplicationCliCasePlanReader,
   type E2EApplicationCliEvidenceWriter, type E2EApplicationProtectedCaseObservationReader } from "./application-services.js";
 import type { E2EApplicationCliHost, E2EApplicationCliLaunchContext } from "./application-runtime-bootstrap.js";
-import { prepareE2EApplicationEnvironment, sealE2EApplicationEnvironment, type E2EApplicationEnvironmentPorts,
-  type E2EApplicationPreparationInputs } from "./application-services.js";
 import { assertionStepsOf, runInsideAssertionSteps } from "./assertion-steps.js";
 import { createRovaraHttpEngine } from "./rovara-http-engine.js";
-import { runIsolatedE2EApplication, type E2EApplicationRuntimePorts } from "./application-runtime.js";
-import { createE2EApplicationRuntimePorts } from "./application-services.js";
-import type { E2ECompiledApplicationSuite } from "./application-scenarios.js";
 import { E2EApplicationAssertionAssetBindingSchema, E2EApplicationAssertionObservationSchema, E2EApplicationProofBytesSchema,
   evaluateE2EApplicationAssertionObservation,
   type E2EApplicationCaseCapture, type E2EApplicationObservationBinding, type E2EApplicationProofBytes } from "./application-result-adapter.js";
@@ -382,27 +375,3 @@ export function createAPIApplicationCliHost(input: { launchContext: E2EApplicati
     } });
 }
 
-/** Compose the engine-less API adapter with the established lifecycle and protected preparation/account/supervisor ports. */
-export function createAPIRuntime(input: { compiled: E2ECompiledApplicationSuite; runInput: E2ERunInput; prepared: E2EApplicationPreparedEnvironment;
-  admissionDigest: string; runnerToolchain: ProjectSetupRunnerToolchain; accountSessionRefs: readonly string[]; modelProxyRef: string | null;
-  readActualRun(signal: AbortSignal): ReturnType<E2EApplicationRuntimePorts["readActualRun"]>;
-  environment: E2EApplicationEnvironmentPorts;
-  accounts: E2EApplicationAccountPorts; supervisor: E2EApplicationSupervisorPorts;
-  casePorts: Omit<E2EApiRuntimePorts, "openCaseSession" | "closeCaseSession"> }) {
-  const ports: E2EApiRuntimePorts = Object.freeze({ ...input.casePorts,
-    openCaseSession: ({ binding, applicationId, approvedAccountRef, origin }, signal) => input.accounts.open({
-      binding: E2ERunBindingSchema.parse(binding), applicationId, approvedAccountRef: E2ERuntimeAccountRefSchema.parse(approvedAccountRef), origin,
-    }, signal),
-    closeCaseSession: (sessionRef, signal) => input.accounts.close(sessionRef, signal),
-  });
-  const lifecycle = createE2EApplicationRuntimePorts({ compiled: input.compiled, runInput: input.runInput, prepared: input.prepared,
-    admissionDigest: input.admissionDigest, runnerToolchain: input.runnerToolchain, accountSessionRefs: input.accountSessionRefs,
-    modelProxyRef: input.modelProxyRef, supervisor: input.supervisor, readActualRun: (signal) => input.readActualRun(signal) });
-  return Object.freeze({ lifecycle, supervisor: input.supervisor,
-    run: (signal: AbortSignal) => runIsolatedE2EApplication({ input: input.runInput, compiled: input.compiled, ports: lifecycle, signal }),
-    prepare: (preparation: E2EApplicationPreparationInputs, signal: AbortSignal) => prepareE2EApplicationEnvironment(preparation, input.environment, signal),
-    seal: (request: Parameters<typeof sealE2EApplicationEnvironment>[0], signal: AbortSignal) => sealE2EApplicationEnvironment(request, input.environment, signal),
-    createCliHost: (host: { launchContext: E2EApplicationCliLaunchContext; declaration: ApiDeclaration }) =>
-      createAPIApplicationCliHost({ ...host, ports }),
-  });
-}

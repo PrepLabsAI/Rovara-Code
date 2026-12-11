@@ -1,0 +1,211 @@
+// The words table of the typed stop (one-plan 1210, section 5.4 and Appendix A.2). The TYPE (`TypedStop`, `StopError`, the code list, the tolerant schema) is the contracts lane's (typed-stop.ts); this file adds what turns a
+// code into a stop a person can act on: a plain CAUSE rendered from the code and its parameters, WHO can fix it, and an ACTION that changes the outcome (or, when nobody here can act, whose move it is, as an action that is
+// not allowed and says why). Raised where the failure happens, carried unchanged to the task read, never rewritten by a later layer. Browser-safe: nothing here imports anything but zod and the contracts lane's types.
+import { z } from "zod";
+import { StopError, TypedStopSchema, type StopCode, type StopFixer, type StopParams, type TypedStop } from "./typed-stop.js";
+import type { TaskViewAction } from "./task-view-action.js";
+import { ROVARA_AI_PAUSED_MESSAGE } from "./model-sources.js";
+import { RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_ROSE_MESSAGE } from "./run-price-rose.js";
+
+/** What a row does: a button the task's action door handles, or a move that is someone's and has no button here (`whose`: shown as waiting on them, not pressable). A fix that lives on a page this contract cannot name (limits, AI choice, GitHub, network, CI) is the second kind: the cause says where. */
+type RowAction = { id: string; label: string } | { whose: StopFixer };
+type Row = { fixer: StopFixer; action: RowAction; cause: (params: StopParams, extras: StopExtras) => string; /** The fixer and action of one state of the code, where a state of it is fixed another way (a price that moved is retried by the person, not raised by the owner). */ shape?: (params: StopParams) => { fixer: StopFixer; action: RowAction } | undefined };
+interface StopExtras { evidence?: string | undefined; attempts?: number | undefined; incidentRef?: string | undefined }
+
+const button = (id: string, label: string) => ({ id, label });
+const param = (params: StopParams, key: string): string | undefined => {
+  const value = params[key];
+  return typeof value === "string" || typeof value === "number" ? String(value) : undefined;
+};
+const modelNamed = (params: StopParams): string => param(params, "model") ?? "The model";
+const WHOSE: Record<StopFixer, string> = { requester: "the person who asked", admin: "an admin", owner: "the company owner", rovara: "Rovara", outside: "someone outside Rovara" };
+/** Whom a reader who cannot fix a stop asks (ONE-PLAN 1210 UX): a role the reader can go and find, since the view does not name people. */
+export const STOP_ASK_WORDS: Readonly<Record<StopFixer, string>> = { requester: "the person who asked for this task", admin: "a company admin", owner: "the company owner", rovara: "Rovara", outside: "someone with access to GitHub for this repository" };
+
+/** Why a review did not run, as a short phrase (the broker's wording of the recorded reasons, for the cause sentence). */
+const REVIEW_REASON_WORDS: Record<string, string> = {
+  RESPONSE_MISSING: "the reviewer gave no answer", RESPONSE_TOO_LARGE: "its answer was too long", INVALID_JSON: "its answer was not in the expected format", INVALID_SHAPE: "its answer was not in the expected format",
+  TIMEOUT: "it ran out of time", INTERRUPTED: "it was stopped", CANDIDATE_CHANGED: "the workspace changed before the review could finish", SESSION_FAILED: "the reviewer could not start",
+  USAGE_UNAVAILABLE: "its usage could not be recorded", BASE_UNAVAILABLE: "the task's starting point was not recorded", DIFF_UNAVAILABLE: "the change could not be compared with the task's starting point",
+};
+
+/** The stop in a few words, one phrase per code (the pill and the Stopped row say it; the long cause is beside it). */
+export const STOP_SHORT_WORDS: Readonly<Record<StopCode, string>> = Object.freeze({
+  SECRET_MISSING: "a secret is missing", SERVICE_MISSING: "a service is missing", INSTALL_FAILED: "setup failed", REPO_ACCESS_LOST: "no access to the repository", NETWORK_BLOCKED: "a network address is blocked",
+  PRIVATE_NETWORK_NEEDED: "it needs a private network", COMPANY_LIMIT_REACHED: "the company limit is reached", AI_NOT_SET_UP: "AI is not set up", MODEL_UNAVAILABLE: "the model is unavailable",
+  MODEL_BAD_ANSWER: "the model gave a bad answer", PROVIDER_ERROR: "the AI provider failed", RATE_LIMITED: "the AI provider is rate limiting", CHECK_FAILING_NEW: "a check still fails",
+  REVIEW_COULD_NOT_RUN: "the review couldn't run", CHECKS_COULD_NOT_RUN: "the checks couldn't run", CI_FAILING_AFTER_FIXES: "CI still fails", MERGE_CONFLICT: "a merge conflict", BRANCH_PROTECTED: "the branch is protected",
+  CI_AWAITING_APPROVAL: "CI waits for approval", ACCOUNT_NOT_LINKED: "a GitHub account is not linked", NOT_ALLOWED: "it needs someone with more access", NO_PROGRESS: "no progress", PLATFORM_ERROR: "a Rovara error",
+});
+
+/** What Rovara tried, as lines, from the attempts the record holds (none when it holds none). */
+export const stopTriedLines = (attempts: number | undefined): string[] | undefined => (attempts === undefined || attempts < 1 ? undefined : [`Rovara tried ${String(attempts)} ${attempts === 1 ? "time" : "times"}.`]);
+
+/** The causes of a model stop that only the company can fix, by the `reason` param (`modelCallStopOf` sets it from the failed call's class and signal), each naming the admin and the page. */
+const MODEL_COMPANY_CAUSE: Readonly<Record<string, (model: string) => string>> = {
+  key_rejected: (model) => `${model} did not accept your company's AI key. A company admin can check the key in Admin, AI and spending.`,
+  model_not_offered: (model) => `${model} is not offered by your company's AI account. A company admin can enable it, or choose another model, in Admin, AI and spending.`,
+  quota: (model) => `Your company's AI account has used up its quota for ${model}. A company admin can raise it with the AI provider, or choose another source, in Admin, AI and spending.`,
+};
+
+/** The words table: one row per code (Appendix A.2). */
+export const STOP_TABLE: Record<StopCode, Row> = {
+  SECRET_MISSING: {
+    fixer: "admin", action: button("secret.add", "Add the project secret"),
+    cause: (p) => {
+      const names = param(p, "secret") ?? param(p, "name") ?? "a project secret";
+      const plural = names.includes(",");
+      const who = param(p, "check") === undefined ? "Setup" : `The check "${param(p, "check")}"`;
+      return `${who} needs the secret${plural ? "s" : ""} ${names}, and ${plural ? "they aren't" : "it isn't"} set. An admin can add ${plural ? "them" : "it"} in project settings.`;
+    },
+  },
+  SERVICE_MISSING: { fixer: "requester", action: { whose: "requester" }, cause: (p) => `The task needs ${param(p, "service") ?? param(p, "name") ?? "a service"} that this project does not have. Add it in project settings, then start the step again.` },
+  INSTALL_FAILED: { fixer: "requester", action: { whose: "requester" }, cause: () => "Installing the project's dependencies failed, so nothing could be built. Fix the project's setup, then start the step again." },
+  REPO_ACCESS_LOST: { fixer: "admin", action: { whose: "admin" }, cause: () => "Rovara can no longer reach the repository on GitHub. An admin can reconnect GitHub in company settings." },
+  NETWORK_BLOCKED: { fixer: "admin", action: { whose: "admin" }, cause: (p) => `The task needed to reach ${param(p, "host") ?? "a website"}, which this project does not allow. An admin can allow it in project settings.` },
+  PRIVATE_NETWORK_NEEDED: { fixer: "admin", action: { whose: "admin" }, cause: () => "The task needs a private network address that Rovara cannot reach from its sandbox." },
+  COMPANY_LIMIT_REACHED: {
+    fixer: "owner", action: { whose: "owner" },
+    cause: (p) => {
+      // The price refusals are stops of the AI limit's family (the run's price grant no longer fits), kept in their stored words: the customer is told the price moved and that starting the step again approves it.
+      if (param(p, "state") === "price_rose") return RUN_PRICE_ROSE_MESSAGE;
+      if (param(p, "state") === "price_changed") return RUN_PRICE_REFUSED_MESSAGE;
+      return param(p, "state") === "not_set" ? "No monthly AI limit is set for your company. The company owner can set one in Admin, AI and spending." : "Your company reached its monthly AI limit. The company owner can raise it in Admin, AI and spending.";
+    },
+    shape: (p) => (param(p, "state") === "price_rose" || param(p, "state") === "price_changed" ? { fixer: "requester", action: button("step.retry", "Start the step again") } : undefined),
+  },
+  AI_NOT_SET_UP: {
+    fixer: "owner", action: { whose: "owner" },
+    cause: (p) => (param(p, "reason") === "paused" ? ROVARA_AI_PAUSED_MESSAGE : "Your company has not chosen how Rovara pays for AI yet. The company owner can choose in Admin, AI and spending."),
+    // A paused install is nobody's setup to finish: the person tries again later.
+    shape: (p) => (param(p, "reason") === "paused" ? { fixer: "rovara", action: button("step.retry", "Try again") } : undefined),
+  },
+  MODEL_UNAVAILABLE: {
+    fixer: "rovara", action: button("step.retry", "Retry now"),
+    cause: (p) => MODEL_COMPANY_CAUSE[param(p, "reason") ?? ""]?.(modelNamed(p)) ?? `${modelNamed(p)} is not available to your company right now.`,
+    // A rejected company key, a model the company's AI account does not offer and a used-up quota are the COMPANY's to fix (Admin, AI and spending), never Rovara's: the stop names the admin and carries the link.
+    shape: (p) => (param(p, "reason") !== undefined && MODEL_COMPANY_CAUSE[param(p, "reason")!] !== undefined ? { fixer: "admin", action: { whose: "admin" } } : undefined),
+  },
+  MODEL_BAD_ANSWER: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: (p) => (param(p, "step") === "plan" ? "The plan the model wrote could not be read." : `${modelNamed(p)} gave an answer Rovara could not read.`) },
+  PROVIDER_ERROR: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: () => "The AI service had an error and did not answer." },
+  RATE_LIMITED: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: (p) => `${modelNamed(p)} is rate limited right now.` },
+  CHECK_FAILING_NEW: { fixer: "rovara", action: button("step.retry", "Run the checks again"), cause: (p) => `The check "${param(p, "check") ?? "A check"}" still fails after Rovara's fix attempts.` },
+  REVIEW_COULD_NOT_RUN: {
+    fixer: "rovara", action: button("step.retry", "Retry the review"),
+    cause: (p) => {
+      const who = param(p, "role") === "SECURITY" ? "The security review" : param(p, "role") === "CRITIC" ? "The code review" : "The review";
+      return param(p, "reason") === "LOOP_CAP"
+        ? `${who} was already run ${param(p, "calls") ?? "several"} times on this task, so Rovara stopped asking for it again. Retry the review to run it once more.`
+        : `${who} could not run: ${REVIEW_REASON_WORDS[param(p, "reason") ?? ""] ?? "it gave no usable answer"}.`;
+    },
+  },
+  CHECKS_COULD_NOT_RUN: { fixer: "rovara", action: button("step.retry", "Retry the checks"), cause: () => "The checks could not run." },
+  CI_FAILING_AFTER_FIXES: { fixer: "requester", action: { whose: "requester" }, cause: () => "The project's CI still fails after Rovara's fixes. Open the pull request on GitHub to see the failure." },
+  MERGE_CONFLICT: { fixer: "requester", action: { whose: "requester" }, cause: () => "The change conflicts with the branch it merges into. Resolve the conflict on GitHub." },
+  BRANCH_PROTECTED: { fixer: "outside", action: { whose: "outside" }, cause: () => "GitHub's branch protection refused the merge." },
+  CI_AWAITING_APPROVAL: { fixer: "outside", action: { whose: "outside" }, cause: () => "GitHub is waiting for someone with write access to approve running the workflows." },
+  ACCOUNT_NOT_LINKED: { fixer: "requester", action: { whose: "requester" }, cause: () => "Rovara does not know you yet. Link your account from the link Rovara sends you." },
+  NOT_ALLOWED: { fixer: "admin", action: { whose: "admin" }, cause: () => "You are not allowed to do this here. Ask an admin." },
+  NO_PROGRESS: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: () => "The task made no progress for a long time." },
+  PLATFORM_ERROR: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: (_p, extras) => `Something failed on Rovara's side${extras.incidentRef === undefined ? "" : ` (ref ${extras.incidentRef})`}. Retry, or contact support${extras.incidentRef === undefined ? "" : ` with that ref`}.` },
+};
+
+/** What a reader needs to be given a link to the page that fixes a stop: the task's project (the addresses are the web app's own paths). */
+export interface StopLinkFacts { project?: string | undefined }
+/** The page where a stop is fixed, by the codes whose fix is on another page: the project's settings, the company's connections, or AI and spending. */
+type FixPage = "project" | "connections" | "ai_spending";
+const FIX_PAGE: Partial<Record<StopCode, { page: FixPage; label: string }>> = {
+  SECRET_MISSING: { page: "project", label: "Add the project secret" },
+  SERVICE_MISSING: { page: "project", label: "Open project settings" },
+  NETWORK_BLOCKED: { page: "project", label: "Open project settings" },
+  PRIVATE_NETWORK_NEEDED: { page: "project", label: "Open project settings" },
+  REPO_ACCESS_LOST: { page: "connections", label: "Reconnect GitHub" },
+  COMPANY_LIMIT_REACHED: { page: "ai_spending", label: "Open AI and spending" },
+  MODEL_UNAVAILABLE: { page: "ai_spending", label: "Open AI and spending" },
+  AI_NOT_SET_UP: { page: "ai_spending", label: "Open AI and spending" },
+};
+/** The addresses of the web app's pages a stop sends the person to (`/app/projects/<name>?tab=environment` is the project's setup page, where a run's result is also read). */
+export const projectSettingsPath = (project: string): string => `/app/projects/${encodeURIComponent(project)}?tab=environment`;
+const FIX_PATH: Record<FixPage, (links: StopLinkFacts) => string | undefined> = {
+  project: (links) => (links.project === undefined || links.project === "" ? undefined : projectSettingsPath(links.project)),
+  connections: () => "/app/admin/connections",
+  ai_spending: () => "/app/admin/ai-spending",
+};
+/** The link that fixes a stop, for a reader who can fix it: its label and address. Undefined for a code whose fix is not on another page. */
+export function stopFixLinkOf(code: StopCode, links: StopLinkFacts): { label: string; href: string } | undefined {
+  const fix = FIX_PAGE[code];
+  const href = fix === undefined ? undefined : FIX_PATH[fix.page](links);
+  return fix === undefined || href === undefined ? undefined : { label: fix.label, href };
+}
+/** "See what failed" (a failed install): the project's setup page, where the run and its result are read. Undefined when the project is not known. */
+export const INSTALL_FAILED_LINK_LABEL = "See what failed";
+export const installFailedLinkOf = (links: StopLinkFacts): { label: string; href: string } | undefined => (links.project === undefined || links.project === "" ? undefined : { label: INSTALL_FAILED_LINK_LABEL, href: projectSettingsPath(links.project) });
+
+/** Stop codes that no code path raises (ONE-PLAN 1210 UX, FABLE-E2E-REVIEW-1211): they stay in the table and in the Code API's code list (a client may read them), but nothing produces them yet; a test names them so a later producer removes the name from this list. */
+export const STOP_CODES_WITHOUT_PRODUCER: readonly StopCode[] = ["SERVICE_MISSING", "REPO_ACCESS_LOST", "NETWORK_BLOCKED", "PRIVATE_NETWORK_NEEDED", "MERGE_CONFLICT", "BRANCH_PROTECTED", "CI_AWAITING_APPROVAL"];
+
+/** The stop for a code: its cause rendered from the table, the fixer and the action. Every code has an action; where nobody here can act it is an action that is not allowed and says whose move it is. */
+export function stopOf(code: StopCode, params: StopParams = {}, extras: StopExtras = {}): TypedStop {
+  const row = STOP_TABLE[code];
+  const cause = row.cause(params, extras);
+  const { fixer, action: rowAction } = { fixer: row.fixer, action: row.action, ...row.shape?.(params) };
+  const action: TaskViewAction = "whose" in rowAction
+    ? { id: `waiting.${rowAction.whose}`, label: `Waiting on ${WHOSE[rowAction.whose]}`, allowed: false, whyNot: `This is ${WHOSE[rowAction.whose]}'s move. Ask ${STOP_ASK_WORDS[rowAction.whose]}.` }
+    : { ...rowAction, allowed: true };
+  return {
+    code, params, cause: cause.length > 300 ? `${cause.slice(0, 297)}...` : cause, fixer, action,
+    ...(extras.evidence === undefined ? {} : { evidence: extras.evidence.slice(0, 2000) }),
+    ...(extras.attempts === undefined ? {} : { attempts: extras.attempts }),
+    short: STOP_SHORT_WORDS[code],
+    ...(stopTriedLines(extras.attempts) === undefined ? {} : { tried: stopTriedLines(extras.attempts)! }),
+    ...(extras.incidentRef === undefined ? {} : { incidentRef: extras.incidentRef }),
+  };
+}
+
+/** The stop a `StopError` stands for; undefined for any other error. */
+export const stopOfError = (error: unknown): TypedStop | undefined => (error instanceof StopError ? stopOf(error.code, error.params) : undefined);
+
+/** A stop together with the block reason it was written for: the stop holds only while the workflow is blocked with that reason (a task that moved on, or blocked again for another reason, has none). */
+export const BlockStopSchema = z.object({ reason: z.string().min(1).max(500), stop: TypedStopSchema });
+export type BlockStop = z.infer<typeof BlockStopSchema>;
+
+/** The stop a blocked workflow carries, or undefined: only while BLOCKED with the very reason the stop was written for. */
+export function typedStopOf(workflow: { state: string; blockReason?: string | undefined; blockStop?: BlockStop | undefined }): TypedStop | undefined {
+  if (workflow.state !== "BLOCKED" || workflow.blockStop === undefined || workflow.blockStop.reason !== workflow.blockReason) return undefined;
+  return workflow.blockStop.stop;
+}
+
+// ---- the review stop
+
+/** The reasons a review that did not answer can carry (WORKFLOW_REVIEW_FAILURE_REASONS), most telling first: with two reviews failed, the first of these is the one the stop names. */
+const REVIEW_REASON_ORDER = ["SESSION_FAILED", "TIMEOUT", "RESPONSE_MISSING", "RESPONSE_TOO_LARGE", "INVALID_JSON", "INVALID_SHAPE", "CANDIDATE_CHANGED", "BASE_UNAVAILABLE", "DIFF_UNAVAILABLE", "USAGE_UNAVAILABLE"] as const;
+
+/**
+ * The stop of a review step that ended with a review that did NOT answer (its recorded failure reason), or undefined. A review that answered with findings is a gate (Needs you), never a stop, and a review a person
+ * stopped (INTERRUPTED) is not a failure. Read from the typed failure reason the worker recorded, never from any text.
+ */
+export function reviewStopOf(reports: ReadonlyArray<{ role: string; status: string; failureReason?: string | undefined }>): TypedStop | undefined {
+  const failed = reports.filter((report) => (report.status === "UNKNOWN" || report.status === "FAILED") && report.failureReason !== undefined && report.failureReason !== "INTERRUPTED");
+  if (failed.length === 0) return undefined;
+  const rank = (reason: string | undefined): number => { const at = (REVIEW_REASON_ORDER as readonly string[]).indexOf(reason ?? ""); return at < 0 ? REVIEW_REASON_ORDER.length : at; };
+  const [first] = [...failed].sort((left, right) => rank(left.failureReason) - rank(right.failureReason));
+  return stopOf("REVIEW_COULD_NOT_RUN", { role: first!.role, reason: first!.failureReason! });
+}
+
+/** The `blockStop` member a block writes (the stop beside the exact reason it was written for), or nothing when the block has no typed stop. */
+export const blockStopMember = (reason: string, stop: TypedStop | undefined): { blockStop?: BlockStop } => (stop === undefined ? {} : { blockStop: { reason, stop } });
+
+/** The `blockStop` member of a review that is blocking the step: a review that did not answer is a stop with its true reason; one held back by findings (or by the second review) is a gate and has none. */
+export function reviewBlockStop(state: { complete: boolean; failed: boolean; heldBySecond: boolean }, reason: string, reports: ReadonlyArray<{ role: string; status: string; failureReason?: string | undefined }>): { blockStop?: BlockStop } {
+  return !state.complete && state.failed && !state.heldBySecond ? blockStopMember(reason, reviewStopOf(reports)) : {};
+}
+
+/**
+ * The stop as one reader sees it: the action stays in the stop, but it is `allowed` only when THIS reader may press it (`mayPress` answers per action id, from the reader's own live roles). A reader who may not sees who can
+ * ("An admin can do this.") instead of a button that would be refused. The code, cause and fixer never change.
+ */
+export function stopForReader(stop: TypedStop, mayPress: (actionId: string) => boolean): TypedStop {
+  if (!stop.action.allowed || mayPress(stop.action.id)) return stop;
+  const who = stop.fixer === "admin" ? "An admin" : stop.fixer === "owner" ? "The company owner" : "The person who asked, or an admin,";
+  return { ...stop, action: { ...stop.action, allowed: false, whyNot: `${who} can do this.` } };
+}

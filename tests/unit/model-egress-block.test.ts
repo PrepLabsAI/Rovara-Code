@@ -301,7 +301,7 @@ describe("no callers yet", () => {
     expect(search().trim()).toBe("");
   });
   it("does not touch the files the brief names as off limits", () => {
-    for (const file of ["model-providers", "model-sources", "e2e-model-channel", "e2e-model-check", "e2e-model-spend"]) {
+    for (const file of ["model-providers", "model-sources", "e2e-model-channel", "e2e-model-check"]) {
       const text = readFileSync(`packages/contracts/src/${file}.ts`, "utf8");
       expect(text).not.toMatch(/model-catalog|model-family-|model-serve|model-egress-block/u);
     }

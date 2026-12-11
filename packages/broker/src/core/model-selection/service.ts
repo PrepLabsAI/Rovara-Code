@@ -32,8 +32,6 @@ import type { UsableModels } from "./usable-models.js";
 export const STAGE_POOL_MAX = 23;
 const SLOT_NAME: Readonly<Record<SetupSlot, string>> = { strong: "The Strong", fast: "The Fast" };
 const poolKey = (model: ModelIdentifier): string => canonicalModelName(model);
-/** The wire's word for how a step nobody pinned is decided: `install-model` (the install's one model). `different-company` is the word of a rule that no longer exists (owner decision 2026-12-07); the wire keeps it so older readers parse it. */
-export type ReviewDefault = "install-model" | "different-company";
 
 /** What the install answers for the service (the core knows no provider): which models it can call, which is its own, and how a call to one is routed. */
 export interface ModelSelectionSeams {

@@ -1,12 +1,11 @@
 // Design review stage: what the round's dispatch needs of the rest of the broker, as one small port. The broker builds it from its own dependencies (`design-review/wiring.ts`); a test builds it from fakes. Everything the
 // round reads from outside the task record comes through here, so the orchestration (round-start.ts) reads no store and calls no host by itself.
-import type { ContextSource, DesignReviewBinding, InvocationModelRoute, ModelSelection, OrgId } from "@agentx/contracts";
+import type { ContextSource, InvocationModelRoute, ModelSelection, OrgId } from "@agentx/contracts";
 import type { DocumentStore } from "@agentx/contracts";
 import type { TaskRecord as DeveloperTaskRecord } from "../task-flow/records.js";
 import type { PriceLookup } from "./estimate.js";
 import type { PacketReaders } from "./packet.js";
 import type { PacketOriginItem } from "./mcp-allowlist.js";
-import type { DesignReviewProxyCheck } from "./proxy-check.js";
 import type { ProjectPlaybookReader } from "./playbook-store.js";
 
 /** What a task's packets are read with: the broker's own readers (repository files at the pinned commits, the meta repository at its knowledgeCommit, MCP items through the allowlist), the repositories' names, and the request thread to keep out. */
@@ -18,11 +17,14 @@ export interface RoundSourceReaders {
   origin: readonly PacketOriginItem[];
 }
 
+/** Whether a review may run here: it needs a model proxy to mint reviewer keys from. */
+export type DesignReviewProxyCheck = { ok: true } | { ok: false; notRunReason: "no_verified_model" };
+
 export interface DesignReviewRoundPorts {
   /** The State table, for the packet store and the budget allocation. */
   table: Pick<DocumentStore, "get" | "put" | "update" | "query" | "transact">;
   now(): number;
-  /** Whether a model proxy exists to mint reviewer keys from (`designReviewProxyCheck`). */
+  /** Whether a model proxy exists to mint reviewer keys from. A review is run only where every reviewer can be given a key of its own; with none, the broker records the review as not run. */
   proxy(): DesignReviewProxyCheck;
   /** The catalog price of a model (a model with none is "cost unavailable", never guessed). */
   price: PriceLookup;
@@ -50,10 +52,6 @@ export interface DesignReviewResolved {
   sourceId: string | undefined;
 }
 
-/** `acceptTask`'s `designReview` option: the round's preparation, run inside `taskOperationParts` once the plan-check model is resolved and before the operation record exists. It answers the binding the operation is stored with (in the SAME write that creates it), or throws `DesignReviewRoundStop`. */
-export interface DesignReviewDispatch {
-  prepare(resolved: DesignReviewResolved): Promise<DesignReviewBinding>;
-}
 
 /** The model a design review runs on: one model, fixed by the install (a laptop has the owner's chosen model). The route is what the worker is told for each slot; the source names where the spend goes. */
 export interface DesignReviewModel { selection: ModelSelection; route: InvocationModelRoute; sourceId: string }

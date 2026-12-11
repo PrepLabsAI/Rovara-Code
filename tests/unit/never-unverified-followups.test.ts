@@ -12,7 +12,7 @@ import { partRecorder, partRecordingExtension, recordPart, rootedReplay } from "
 import { ORG, mergeWorld } from "../support/merge-world.js";
 
 const DIGEST = "d".repeat(64);
-const READY: RovaraCheckInput = { proof: { kind: "proceed", warns: false, relaxed: false, provenCount: 0, reasons: [] }, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2 };
+const READY: RovaraCheckInput = { proof: { kind: "proceed", provenCount: 0 }, ci: "passing", ciMode: "their_ci_fix", fullSuite: "not_needed", firstSeenAtMs: 1, nowMs: 2 };
 
 describe("the Rovara Check never says Ready for a head whose rerun of the builder's tests failed", () => {
   it("is neutral, says Rovara's test run failed, and names it in the text, even where the customer's CI passed", () => {
@@ -28,11 +28,10 @@ describe("the Rovara Check never says Ready for a head whose rerun of the builde
   it("is the green Ready it was when no rerun failed", () => {
     expect(rovaraCheckOf(READY).text).not.toContain("Rovara's test run");
     expect(rovaraCheckOf(READY)).toMatchObject({ conclusion: "success", title: "Ready" });
-    expect(rovaraCheckOf({ ...READY, proof: { kind: "proceed", warns: false, relaxed: false, provenCount: 2, reasons: [] } }).title).toBe("Ready: the change proof holds");
+    expect(rovaraCheckOf({ ...READY, proof: { kind: "proceed", provenCount: 2 } }).title).toBe("Ready: the change proof holds");
   });
-  it("a held proof or a failed full suite is still the failure it was", () => {
+  it("a failed full suite is still the failure it was", () => {
     expect(rovaraCheckOf({ ...READY, agentRerun: "failed", fullSuite: "failed" })).toMatchObject({ conclusion: "failure", title: "The full suite failed." });
-    expect(rovaraCheckOf({ ...READY, agentRerun: "failed", proof: { kind: "held", reasons: ["proof_failed"], provenCount: 0 } }).conclusion).toBe("failure");
   });
   it("the schema refuses any other value, and then the Check is the fixed neutral refusal", () => {
     expect(rovaraCheckOf({ ...READY, agentRerun: "bogus" as never }).title).toBe("Rovara could not finish");
@@ -45,7 +44,7 @@ describe("the Rovara Check never says Ready for a head whose rerun of the builde
     const host = (await w.host.repository("web", 1, "app", ORG))!.codeHost;
     const result = await syncSummaryCheck({ store: w.store, now: () => 5, source: { enabled: () => true } }, {
       task: { ...task, orgId: ORG, workflow: { ...task.workflow, candidate: { digest: candidateDigest }, verification } as unknown as WorkflowSnapshot }, pullRequest: pr, codeHost: host, repositoryUrl: "https://github.com/acme/app", scope: { orgId: ORG },
-      status: { headRevision: pr.head, draft: false, state: "open" }, ci: "passing", ciMode: "their_ci_fix", headByRovara: true, ready: true, proofHoldOn: false,
+      status: { headRevision: pr.head, draft: false, state: "open" }, ci: "passing", ciMode: "their_ci_fix", headByRovara: true, ready: true,
     });
     expect(result).toBe("written");
     return pr.model.summaryChecks[pr.model.summaryChecks.length - 1]!.payload;

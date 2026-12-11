@@ -95,25 +95,6 @@ export async function planEvalStandInsFromCheckout(input: { descriptor: EvalStan
   } catch { return undefined; }
 }
 
-/** The same, from the repository itself: the BASE commit is materialized by the worker (never the change's tree, never the working tree) into a folder of its own that is removed afterwards. */
-export async function planEvalStandIns(input: {
-  descriptor: EvalStandInDescriptor; repositoryDirectory: string; baseCommit: string; scratchDir: string; workspaceId: string; operationId: string; signal: AbortSignal;
-  /** Test seam; default the worker's safe git path. */
-  materialize?: ((root: string, sha: string, destination: string, signal: AbortSignal) => Promise<void>) | undefined;
-}): Promise<PlannedEvalStandIns | undefined> {
-  let folder: string | undefined;
-  try {
-    await mkdir(input.scratchDir, { recursive: true, mode: 0o700 });
-    folder = await mkdtemp(join(input.scratchDir, "standin-plan-"));
-    const checkout = join(folder, "checkout");
-    await mkdir(checkout, { mode: 0o755 });
-    await (input.materialize ?? ((root, commit, destination, signal) => createProcessCandidateGit(folder!).materializeInto(root, commit, destination, signal)))(input.repositoryDirectory, input.baseCommit, checkout, input.signal);
-    if (input.signal.aborted) return undefined;
-    return await planEvalStandInsFromCheckout({ descriptor: input.descriptor, checkoutRoot: checkout, workspaceId: input.workspaceId, operationId: input.operationId });
-  } catch { return undefined; } finally {
-    if (folder !== undefined) await rm(folder, { recursive: true, force: true }).catch(() => undefined);
-  }
-}
 
 // ---- the whole preparation of one eval check: the round, the seed files and the version
 

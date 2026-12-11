@@ -9,10 +9,7 @@
 //   - the first reason wins and is final; when two limits are met at once the order is money, time, attempts, hosts, so the same facts always give the same word.
 // A limit stop keeps everything learned: `finishStoppedRun` reads whatever proposal block the model had given (and what the folders show), and the journal lists the commands that worked.
 // Nothing here reads a command's output for meaning: the exit code, the time and the command's own words are all it looks at.
-import {
-  SETUP_AGENT_LIMITS_DEFAULT, SETUP_BLOCKED_HOSTS_MAX, SETUP_JOURNAL_MAX_ENTRIES, SETUP_JOURNAL_TAIL_BYTES, SETUP_HOST_WAIT_MAX_HOURS, SetupAgentLimitsSchema, SetupHostSchema, SetupJournalEntrySchema, SetupRunSummarySchema,
-  estimateNextTurnCents, oneLineText, setupResultOf, type SetupAgentLimits, type SetupJournalEntry, type SetupProposal, type SetupRunEndWord, type SetupRunSummary,
-} from "@agentx/contracts";
+import { SETUP_BLOCKED_HOSTS_MAX, SETUP_JOURNAL_MAX_ENTRIES, SETUP_JOURNAL_TAIL_BYTES, SETUP_HOST_WAIT_MAX_HOURS, SetupAgentLimitsSchema, SetupHostSchema, SetupJournalEntrySchema, SetupRunSummarySchema, estimateNextTurnCents, oneLineText, setupResultOf, type SetupAgentLimits, type SetupJournalEntry, type SetupProposal, type SetupRunEndWord, type SetupRunSummary } from "@agentx/contracts";
 import type { SetupAgentHooks, SetupCommandDecision, SetupCommandRecord, TrackedFilesVerdict } from "./sandbox-shell.js";
 import { readSetupProposalAnswer, type SetupDraftRepository } from "./setup-draft.js";
 import type { SetupScan } from "./environment-scan.js";
@@ -373,8 +370,6 @@ function isoOf(value: number, fallback: number): string {
   return Number.isNaN(date.getTime()) ? new Date(fallback).toISOString() : date.toISOString();
 }
 
-/** The limits a caller uses when it has none to pass (the contract's defaults). */
-export const SETUP_GOVERNOR_DEFAULT_LIMITS: SetupAgentLimits = SETUP_AGENT_LIMITS_DEFAULT;
 
 // ---- a run that stopped early keeps what it learned
 
