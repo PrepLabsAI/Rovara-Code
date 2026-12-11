@@ -117,6 +117,17 @@ function repoLoginPlanOf(input: SignedInHostRunInput<unknown>, auth: AuthFacts, 
   return planRepoLogin({ auth, files, runEnv: appEnv, serviceHosts: input.startedServices.map((service) => service.host), roleRefs: input.roles.map((role) => role.roleRef) });
 }
 
+/** The session path and the recipe for it, from the profile's facts and what the caller has (sign-up commands, a repo-login runner, seeded accounts). `recipe` is undefined when there is no path or no recipe for it. */
+function chooseRecipe(input: SignedInHostRunInput<unknown>, auth: AuthFacts, files: Readonly<Record<string, string>>): { path?: SessionPath; recipe?: SignedInRecipe; repoPlan?: RepoLoginPlanResult } {
+  const repoPlan = input.repoLoginRun === undefined ? undefined : repoLoginPlanOf(input, auth, files, { PORT: String(input.port) });
+  // A first recipe only to read the roles' shape: the path is chosen from the facts, then the recipe is derived for that path.
+  const shape = SignedInRecipeSchema.parse({ schemaVersion: "signed-in-recipe/v1", origin: "project-profile", seedProfileId: E2E_ACCOUNTS_FILE_SEED_PROFILE, sessionPath: "b", form: DEFAULT_FORM, roles: input.roles, network: "internal", egress: "none" });
+  const path = chooseSignedInPath({ auth, recipe: shape, ...(input.signUp === undefined ? {} : { signUp: input.signUp }), repoLoginOk: repoPlan?.ok === true, seededAccounts: input.seededAccounts === true });
+  if (path === undefined) return {};
+  const recipe = buildSignedInRecipe({ path, auth, roles: input.roles, ...(input.form === undefined ? {} : { form: input.form }), ...(input.sessionCookieName === undefined ? {} : { sessionCookieName: input.sessionCookieName }) });
+  return { path, ...(recipe === undefined ? {} : { recipe }), ...(repoPlan === undefined ? {} : { repoPlan }) };
+}
+
 /** The signed-in check of a hosted task, from the verified profile to a verdict. Never throws for a step that cannot be done: that is "couldn't check", with the reason. */
 export async function runSignedInOnHost<Session>(input: SignedInHostRunInput<Session>): Promise<SignedInCheckResult> {
   const auth = verifiedAuth(input.app);
@@ -124,18 +135,10 @@ export async function runSignedInOnHost<Session>(input: SignedInHostRunInput<Ses
   if (auth.sessionKind === "hosted") return runHosted(input, auth);
 
   const files = input.files ?? await readRepoTextFiles(input.checkoutDir);
-  const roles = input.roles;
-  const probeEnv = { PORT: String(input.port) };
-  const repoPlan = input.repoLoginRun === undefined ? undefined : repoLoginPlanOf(input, auth, files, probeEnv);
-  // A first recipe only to read the roles' shape: the path is chosen from the facts below, then the recipe is derived for that path.
-  const path = chooseSignedInPath({
-    auth, recipe: SignedInRecipeSchema.parse({ schemaVersion: "signed-in-recipe/v1", origin: "project-profile", seedProfileId: E2E_ACCOUNTS_FILE_SEED_PROFILE, sessionPath: "b", form: DEFAULT_FORM, roles, network: "internal", egress: "none" }),
-    ...(input.signUp === undefined ? {} : { signUp: input.signUp }), repoLoginOk: repoPlan?.ok === true, seededAccounts: input.seededAccounts === true,
-  });
-  if (path === undefined) return signedInCouldntCheck("a", "no_session_path");
-  const recipe = buildSignedInRecipe({ path, auth, roles, ...(input.form === undefined ? {} : { form: input.form }), ...(input.sessionCookieName === undefined ? {} : { sessionCookieName: input.sessionCookieName }) });
-  if (recipe === undefined) return signedInCouldntCheck(path, "no_session_path");
-
+  const chosen = chooseRecipe(input, auth, files);
+  if (chosen.recipe === undefined) return signedInCouldntCheck(chosen.path ?? "a", "no_session_path");
+  const { recipe, repoPlan } = chosen;
+  const path = recipe.sessionPath;
   const stack = signedInStackOf(auth);
   const derived = path === "c" && stack !== undefined ? signedInSandboxFor(stack, input.startedServices, files) : undefined;
   if (derived?.ok === false) return signedInCouldntCheck(path, "sandbox_services_missing");
