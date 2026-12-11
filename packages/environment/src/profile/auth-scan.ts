@@ -127,16 +127,18 @@ function djangoOf(python: string, sources: readonly Source[]): Found | undefined
 
 const DB_SESSION_STORES = ["connect-pg-simple", "connect-mongo", "connect-redis", "connect-session-sequelize", "connect-sqlite3", "connect-mongodb-session", "express-mysql-session", "session-file-store", "better-sqlite3-session-store", "@quixo3/prisma-session-store", "connect-typeorm", "connect-session-knex", "connect-dynamodb", "connect-mssql-v2"];
 
+/** Whether an express-session app keeps sessions in a database store (a store package, or a `store:` in its code that is not the memory one). */
+function hasDbSessionStore(deps: ReadonlyMap<string, string>, code: string): boolean {
+  return DB_SESSION_STORES.some((name) => deps.has(name)) || (/\bstore\s*:/u.test(code) && !/MemoryStore|memorystore/u.test(code));
+}
+
 function expressOf(deps: ReadonlyMap<string, string>, sources: readonly Source[]): Found | undefined {
   const webby = depStarts(deps, "express", "fastify", "koa", "hono", "@nestjs/core");
   const code = sources.map((source) => source.text).join("\n");
   const passport = depStarts(deps, "passport");
   const expressSession = deps.has("express-session") || deps.has("fastify-session") || deps.has("@fastify/session");
   const stack = nodeStack(deps);
-  if (expressSession) {
-    const dbStore = DB_SESSION_STORES.some((name) => deps.has(name)) || (/\bstore\s*:/u.test(code) && !/MemoryStore|memorystore/u.test(code));
-    return { library: passport ? "passport" : "express-session", stack, sessionKind: dbStore ? "db" : "memory", defaultSecret: "SESSION_SECRET" };
-  }
+  if (expressSession) return { library: passport ? "passport" : "express-session", stack, sessionKind: hasDbSessionStore(deps, code) ? "db" : "memory", defaultSecret: "SESSION_SECRET" };
   if (deps.has("cookie-session") || deps.has("@fastify/secure-session")) return { library: passport ? "passport" : "cookie-session", stack, sessionKind: "cookie-store", defaultSecret: "SESSION_SECRET" };
   if (webby && (passport || depStarts(deps, "jsonwebtoken", "jose", "passport-jwt"))) return { library: passport ? "passport" : "jsonwebtoken", stack, sessionKind: "jwt", defaultSecret: "JWT_SECRET" };
   return undefined;

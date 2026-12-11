@@ -28,14 +28,22 @@ function walk(found: Set<string>, value: unknown, name: string, depth: number): 
 function fromParams(found: Set<string>, params: URLSearchParams): void { for (const [key, value] of params) if (CREDENTIAL_NAME.test(key)) addValue(found, value); }
 
 export type IssuedAnswer = Readonly<{ body?: string | undefined; setCookie?: string | readonly string[] | undefined; location?: string | undefined }>;
+function fromBody(found: Set<string>, text: string | undefined): void {
+  const body = text?.slice(0, MAX_BODY_CHARS).trimStart();
+  if (body !== undefined && (body.startsWith("{") || body.startsWith("["))) { try { walk(found, JSON.parse(body), "", 0); } catch { /* not JSON: nothing to read */ } }
+}
+function fromCookies(found: Set<string>, setCookie: IssuedAnswer["setCookie"]): void {
+  const cookies = setCookie === undefined ? [] : typeof setCookie === "string" ? [setCookie] : setCookie;
+  for (const line of cookies) { const pair = line.split(";")[0] ?? ""; const at = pair.indexOf("="); if (at > 0) addValue(found, pair.slice(at + 1)); }
+}
+function fromLocation(found: Set<string>, location: string | undefined): void {
+  if (location === undefined) return;
+  try { const url = new URL(location, "http://x.invalid"); fromParams(found, url.searchParams); if (url.hash.length > 1) fromParams(found, new URLSearchParams(url.hash.slice(1))); } catch { /* not a URL */ }
+}
 export function issuedCredentials(answer: IssuedAnswer): string[] {
   const found = new Set<string>();
-  const body = answer.body?.slice(0, MAX_BODY_CHARS).trimStart();
-  if (body !== undefined && (body.startsWith("{") || body.startsWith("["))) { try { walk(found, JSON.parse(body), "", 0); } catch { /* not JSON: nothing to read */ } }
-  const cookies = answer.setCookie === undefined ? [] : typeof answer.setCookie === "string" ? [answer.setCookie] : answer.setCookie;
-  for (const line of cookies) { const pair = line.split(";")[0] ?? ""; const at = pair.indexOf("="); if (at > 0) addValue(found, pair.slice(at + 1)); }
-  if (answer.location !== undefined) {
-    try { const url = new URL(answer.location, "http://x.invalid"); fromParams(found, url.searchParams); if (url.hash.length > 1) fromParams(found, new URLSearchParams(url.hash.slice(1))); } catch { /* not a URL */ }
-  }
+  fromBody(found, answer.body);
+  fromCookies(found, answer.setCookie);
+  fromLocation(found, answer.location);
   return [...found];
 }

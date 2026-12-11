@@ -21,14 +21,15 @@ export type EgressGuard = Readonly<{
 }>;
 
 /** The guard for a run whose app answers at `appOrigin` (its own origin on the run's internal network, or loopback in a test). */
-export function createEgressGuard(appOrigin: string): EgressGuard {
-  const allowed = parse(appOrigin)?.origin;
-  if (allowed === undefined || !/^https?:\/\//u.test(allowed)) throw new Error("the signed-in run needs the app's own origin");
+export function createEgressGuard(appOrigin: string | (() => string)): EgressGuard {
+  // A function names the origin of the app as it is now: an app started on a port the OS chose has its origin only once it runs.
+  const originNow = (): string | undefined => { const origin = parse(typeof appOrigin === "function" ? appOrigin() : appOrigin)?.origin; return origin !== undefined && /^https?:\/\//u.test(origin) ? origin : undefined; };
+  if (originNow() === undefined) throw new Error("the signed-in run needs the app's own origin");
   let refused = 0;
   return Object.freeze({
     allows(url: string): boolean {
       const parsed = parse(url);
-      const ok = parsed !== undefined && (parsed.protocol === "data:" || parsed.protocol === "blob:" || parsed.href === "about:blank" || parsed.origin === allowed);
+      const ok = parsed !== undefined && (parsed.protocol === "data:" || parsed.protocol === "blob:" || parsed.href === "about:blank" || parsed.origin === originNow());
       if (!ok) refused += 1;
       return ok;
     },

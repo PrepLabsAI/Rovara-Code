@@ -3,13 +3,12 @@
 // secret), and the browser may load nothing but the app.
 import { createHmac } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { E2E_ACCOUNTS_FILE_SEED_PROFILE, SignedInRecipeSchema, type SignedInPageAssertion, type SignedInRecipe, type SignedInRoleCheck } from "@agentx/contracts";
-import { startProjectApp, type ProjectApp } from "../../packages/verifier/src/executor/browser-evidence-chromium.js";
+import { startProjectAppOnFreePort, type ProjectApp } from "../../packages/verifier/src/executor/browser-evidence-chromium.js";
 import { runSignedInCheck } from "../../packages/verifier/src/executor/signed-in-check.js";
 import { createChromiumSignedInDriver, type SignedInMinter } from "../../packages/verifier/src/executor/signed-in-chromium.js";
 import { createSignedInRunMaterial, createSignedInSecrets, type SignedInRunMaterial } from "../../packages/verifier/src/executor/signed-in-secrets.js";
@@ -24,11 +23,6 @@ const signSession = (secret: string, session: { email: string; role: string }) =
 };
 chromiumMustBeInstalledOnCi();
 const FIXTURE = join(process.cwd(), "tests/fixtures/signed-in-app");
-const freePort = () => new Promise<number>((resolve, reject) => {
-  const server = createServer();
-  server.once("error", reject);
-  server.listen(0, "127.0.0.1", () => { const { port } = server.address() as { port: number }; server.close(() => resolve(port)); });
-});
 
 const roles = [{ profileId: "admin", roleRef: "admin", tenantRef: "tenant-a" }, { profileId: "member", roleRef: "member", tenantRef: "tenant-a" }];
 const recipeOf = (sessionPath: "a" | "c"): SignedInRecipe => SignedInRecipeSchema.parse({
@@ -58,17 +52,17 @@ async function runOnce(input: { sessionPath: "a" | "c"; candidateDir: "candidate
   roots.push(dir);
   const accountsPath = join(dir, "rovara-accounts.json");
   await writeFile(accountsPath, JSON.stringify(material.accountsFile));
-  const port = await freePort();
+  let port = 4317; // only the first guess: the app listens on a port the OS chose when it starts
   const origin = `http://127.0.0.1:${String(port)}`;
   const appEnv = { ...signedInAppEnv(recipe, material, port), ROVARA_ACCOUNTS_FILE: accountsPath };
   const apps = new Map<string, ProjectApp>();
   const secrets = createSignedInSecrets(material);
   const driver = createChromiumSignedInDriver({
-    browser: browser!, origin,
+    browser: browser!, origin, originOf: () => `http://127.0.0.1:${String(port)}`,
     app: {
       async start(side, env) {
-        const started = await startProjectApp({ command: `"${process.execPath}" ../server.mjs`, cwd: join(FIXTURE, side === "base" ? "base" : input.candidateDir), port, readyPath: "/health", timeoutMs: 15_000, env: { ...env, PATH: process.env["PATH"] ?? "/usr/bin:/bin" } });
-        if (started.status === "ready") apps.set(side, started.app);
+        const started = await startProjectAppOnFreePort({ command: `"${process.execPath}" ../server.mjs`, cwd: join(FIXTURE, side === "base" ? "base" : input.candidateDir), readyPath: "/health", timeoutMs: 15_000, env: { ...env, PATH: process.env["PATH"] ?? "/usr/bin:/bin" } });
+        if (started.status === "ready") { apps.set(side, started.app); port = started.port; }
         return started.status;
       },
       async stop(side) { await apps.get(side)?.stop(); apps.delete(side); },

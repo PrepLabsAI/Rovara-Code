@@ -216,7 +216,7 @@ const SignedInSideSchema = z.object({ app: z.enum(["ready", "app_did_not_start",
  */
 const RecordText = z.string().min(1).max(1_000).regex(NO_HIDDEN, "one plain line");
 export const SignedInRecordSchema = z.object({
-  roleCommands: z.array(z.object({ profileId: z.string().min(1).max(40), roleRef: z.string().min(1).max(40), text: RecordText, exitCode: z.number().int().min(0).max(255) }).strict()).max(40),
+  roleCommands: z.array(z.object({ profileId: z.string().min(1).max(40), roleRef: z.string().min(1).max(40), text: RecordText, exitCode: z.number().int().min(-1).max(255) }).strict()).max(40),
   mail: z.array(z.object({ profileId: z.string().min(1).max(40), kind: z.enum(["stdout", "dir", "mailpit", "none"]), confirmed: z.boolean() }).strict()).max(40),
   /** What each role was signed in as, in words (`admin (Django staff)`); only for a path that mints. */
   grants: z.array(z.object({ profileId: z.string().min(1).max(40), label: RecordText.max(120) }).strict()).max(40).default([]),

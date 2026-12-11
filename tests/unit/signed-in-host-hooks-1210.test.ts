@@ -4,14 +4,13 @@
 import { createHmac } from "node:crypto";
 import { exec } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { chromium, type Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { E2E_ACCOUNTS_FILE_SEED_PROFILE, SIGNED_IN_WORDS, SignedInRecipeSchema, SignedInRunOutputSchema, type AuthFacts, type SessionPath, type SignedInPageAssertion, type SignedInRecipe, type SignedInRoleCheck } from "@agentx/contracts";
-import { startProjectApp, type ProjectApp } from "../../packages/verifier/src/executor/browser-evidence-chromium.js";
+import { startProjectAppOnFreePort, type ProjectApp } from "../../packages/verifier/src/executor/browser-evidence-chromium.js";
 import { runSignedInCheck } from "../../packages/verifier/src/executor/signed-in-check.js";
 import { createChromiumSignedInDriver } from "../../packages/verifier/src/executor/signed-in-chromium.js";
 import type { SandboxRunner } from "../../packages/verifier/src/executor/signed-in-minters.js";
@@ -25,11 +24,6 @@ const run = promisify(exec);
 chromiumMustBeInstalledOnCi();
 const SIGNUP_APP = join(process.cwd(), "tests/fixtures/signed-in-signup-app");
 const SESSION_APP = join(process.cwd(), "tests/fixtures/signed-in-app");
-const freePort = () => new Promise<number>((resolve, reject) => {
-  const server = createServer();
-  server.once("error", reject);
-  server.listen(0, "127.0.0.1", () => { const { port } = server.address() as { port: number }; server.close(() => resolve(port)); });
-});
 
 const auth = (over: Partial<AuthFacts> = {}): AuthFacts => ({ library: "express-session", stack: "express", sessionKind: "memory", env: [], signUp: false, repoLogin: [], confirmed: false, ...over });
 const roles = [{ profileId: "admin", roleRef: "admin", tenantRef: "tenant-a" }, { profileId: "member", roleRef: "member", tenantRef: "tenant-a" }];
@@ -113,32 +107,26 @@ afterAll(async () => { await browser?.close(); await Promise.all(roots.map((dir)
 
 type Wired = Readonly<{ app: string; recipe: SignedInRecipe; env?: (dir: string, secretsFile: string) => Record<string, string>; hooks: (input: { dir: string; port: number; side: () => string; material: ReturnType<typeof createSignedInRunMaterial>; secrets: ReturnType<typeof createSignedInSecrets>; appEnv: Record<string, string> }) => Partial<SignedInHookInput> & Pick<SignedInHookInput, "auth"> }>;
 
-/** A free port can be taken between the probe and the app's bind on a busy machine: a run whose app did not start is tried once more on a fresh port, and no other result is retried. */
 async function runWired(wired: Wired) {
-  const first = await runWiredOnce(wired);
-  return first.result.proof.reason === "app_did_not_start" ? runWiredOnce(wired) : first;
-}
-
-async function runWiredOnce(wired: Wired) {
   const material = createSignedInRunMaterial(wired.recipe);
   const secrets = createSignedInSecrets(material);
   const dir = await mkdtemp(join(tmpdir(), "signed-in-hooks-"));
   roots.push(dir);
   const accountsPath = join(dir, "rovara-accounts.json");
   await writeFile(accountsPath, JSON.stringify(material.accountsFile));
-  const port = await freePort();
+  let port = 4317; // only the first guess: the app listens on a port the OS chose when it starts
   const appEnv = { ...signedInAppEnv(wired.recipe, material, port), ROVARA_ACCOUNTS_FILE: accountsPath, MAILER: "console", MAIL_OUT: join(dir, "stdout.log") };
   let current = "base";
   const hooks = buildSignedInHooks({ recipe: wired.recipe, secrets, appEnv, cwd: dir, ...wired.hooks({ dir, port, side: () => current, material, secrets, appEnv }) });
   const apps = new Map<string, ProjectApp>();
   const driver = createChromiumSignedInDriver({
-    browser: browser!, origin: `http://127.0.0.1:${String(port)}`, accounts: material.accounts, signingSecret: material.signingSecret, ...hooks,
+    browser: browser!, origin: `http://127.0.0.1:${String(port)}`, originOf: () => `http://127.0.0.1:${String(port)}`, accounts: material.accounts, signingSecret: material.signingSecret, ...hooks,
     app: {
       async start(side, env) {
         current = side;
         await mkdir(join(dir, side), { recursive: true });
-        const started = await startProjectApp({ command: `exec "${process.execPath}" ../server.mjs > "$MAIL_OUT" 2>&1`, cwd: join(wired.app, side === "base" ? "base" : "candidate"), port, readyPath: "/health", timeoutMs: 15_000, env: { ...env, DATA_DIR: join(dir, side), PATH: process.env["PATH"] ?? "/usr/bin:/bin" } });
-        if (started.status === "ready") apps.set(side, started.app);
+        const started = await startProjectAppOnFreePort({ command: `exec "${process.execPath}" ../server.mjs > "$MAIL_OUT" 2>&1`, cwd: join(wired.app, side === "base" ? "base" : "candidate"), readyPath: "/health", timeoutMs: 15_000, env: { ...env, DATA_DIR: join(dir, side), PATH: process.env["PATH"] ?? "/usr/bin:/bin" } });
+        if (started.status === "ready") { apps.set(side, started.app); port = started.port; }
         return started.status;
       },
       async stop(side) { await apps.get(side)?.stop(); apps.delete(side); },

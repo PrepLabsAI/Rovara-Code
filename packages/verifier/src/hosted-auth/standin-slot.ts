@@ -159,6 +159,12 @@ async function readIssued(path: string): Promise<string[]> {
   } catch { return []; }
 }
 
+/** The leaf key, whole and by line (a PEM body is printed line by line), is a session secret of the run. */
+function registerTlsKey(register: (value: string) => void, leafKeyPem: string): void {
+  register(leafKeyPem);
+  for (const line of leafKeyPem.split("\n")) if (line.length >= 8 && !line.startsWith("-----")) register(line);
+}
+
 export async function prepareStandIn(input: StandInSlotInput): Promise<PrepareStandInResult> {
   if (!SAFE_NAME.test(input.planInput.runId)) throw new Error("the run id is not a safe container name part");
   let plan: StandInPlan;
@@ -171,7 +177,7 @@ export async function prepareStandIn(input: StandInSlotInput): Promise<PrepareSt
   const layout = layoutOf(input.runDir);
   const name = `rovara-standin-${input.planInput.runId}-${plan.provider}`;
   const tls = plan.fixedHostnames.length > 0 ? mintStandInTls({ hostnames: plan.fixedHostnames }) : null;
-  if (tls !== null) { input.register(tls.leafKeyPem); for (const line of tls.leafKeyPem.split("\n")) if (line.length >= 8 && !line.startsWith("-----")) input.register(line); }
+  if (tls !== null) registerTlsKey(input.register, tls.leafKeyPem);
   await writeRunFiles(layout, plan, tls);
 
   let address: string | null = null;

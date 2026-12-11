@@ -3,14 +3,13 @@
 import { exec } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
 import { createServer as createHttpServer, type Server } from "node:http";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { chromium, type Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { E2E_ACCOUNTS_FILE_SEED_PROFILE, SignedInRecipeSchema, type SignedInPageAssertion, type SignedInRecipe, type SignedInRoleCheck } from "@agentx/contracts";
-import { startProjectApp, type ProjectApp } from "../../packages/verifier/src/executor/browser-evidence-chromium.js";
+import { startProjectAppOnFreePort, type ProjectApp } from "../../packages/verifier/src/executor/browser-evidence-chromium.js";
 import { runSignedInCheck } from "../../packages/verifier/src/executor/signed-in-check.js";
 import { createChromiumSignedInDriver } from "../../packages/verifier/src/executor/signed-in-chromium.js";
 import { createSignedInRunMaterial, createSignedInSecrets } from "../../packages/verifier/src/executor/signed-in-secrets.js";
@@ -21,11 +20,6 @@ import { chromiumMustBeInstalledOnCi, skipWithoutChromium } from "../support/chr
 const run = promisify(exec);
 chromiumMustBeInstalledOnCi();
 const FIXTURE = join(process.cwd(), "tests/fixtures/signed-in-signup-app");
-const freePort = () => new Promise<number>((resolve, reject) => {
-  const server = createServer();
-  server.once("error", reject);
-  server.listen(0, "127.0.0.1", () => { const { port } = server.address() as { port: number }; server.close(() => resolve(port)); });
-});
 
 describe("the confirmation link", () => {
   const mail = (to: string, link: string) => `To: ${to}\nSubject: Confirm\n\nConfirm your account: ${link}\n`;
@@ -148,11 +142,11 @@ afterAll(async () => { await browser?.close(); for (const server of servers) ser
 
 /** A mailpit fake: the app POSTs a mail to /deliver, and the driver searches and reads it through the real API shape. */
 async function startMailpitFake(): Promise<{ url: string; delivered: number }> {
-  const port = await freePort();
   const messages: Array<{ ID: string; to: string; text: string }> = [];
-  const state = { url: `http://127.0.0.1:${String(port)}`, delivered: 0 };
+  // The fake listens on a port the OS chooses (listen on 0), and its address is read once it listens.
+  const state = { url: "http://127.0.0.1:0", delivered: 0 };
   const server = createHttpServer((request, response) => {
-    const url = new URL(request.url ?? "/", state.url);
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
     let body = "";
     request.on("data", (chunk) => { body += String(chunk); });
     request.on("end", () => {
@@ -164,7 +158,8 @@ async function startMailpitFake(): Promise<{ url: string; delivered: number }> {
       response.end(JSON.stringify(found === undefined ? {} : { Text: found.text, HTML: "" }));
     });
   });
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  state.url = `http://127.0.0.1:${String((server.address() as { port: number }).port)}`;
   servers.push(server);
   return state;
 }
@@ -173,7 +168,7 @@ async function runOnce(input: { mailer: "console" | "dir" | "mailpit"; candidate
   const material = createSignedInRunMaterial(recipe);
   const dir = await mkdtemp(join(tmpdir(), "signed-in-signup-"));
   roots.push(dir);
-  const port = await freePort();
+  let port = 4317; // only the first guess: the app listens on a port the OS chose when it starts
   const origin = `http://127.0.0.1:${String(port)}`;
   const mailOut = join(dir, "stdout.log");
   const mailDir = join(dir, "mails");
@@ -189,17 +184,17 @@ async function runOnce(input: { mailer: "console" | "dir" | "mailpit"; candidate
   };
   const { signUp, record } = createSignUp({ ...(source === undefined ? {} : { mail: source }), roleCommands: input.roleCommands ?? { admin: ROLE_COMMAND }, runCommand: sandbox, mailTimeoutMs: 3_000, mailPollMs: 50, ...input.options });
   const driver = createChromiumSignedInDriver({
-    browser: browser!, origin, signUp, accounts: material.accounts,
+    browser: browser!, origin, originOf: () => `http://127.0.0.1:${String(port)}`, signUp, accounts: material.accounts,
     app: {
       async start(side, env) {
         // Each side has its own data directory, as each side has its own database.
         dataDir = join(dir, side);
         await mkdir(dataDir, { recursive: true });
-        const started = await startProjectApp({
-          command: `exec "${process.execPath}" ../server.mjs > "$MAIL_OUT" 2>&1`, cwd: join(FIXTURE, side === "base" ? "base" : (input.candidate ?? "candidate")), port, readyPath: "/health", timeoutMs: 15_000,
+        const started = await startProjectAppOnFreePort({
+          command: `exec "${process.execPath}" ../server.mjs > "$MAIL_OUT" 2>&1`, cwd: join(FIXTURE, side === "base" ? "base" : (input.candidate ?? "candidate")), readyPath: "/health", timeoutMs: 15_000,
           env: { ...env, DATA_DIR: dataDir, PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
         });
-        if (started.status === "ready") apps.set(side, started.app);
+        if (started.status === "ready") { apps.set(side, started.app); port = started.port; }
         return started.status;
       },
       async stop(side) { await apps.get(side)?.stop(); apps.delete(side); },

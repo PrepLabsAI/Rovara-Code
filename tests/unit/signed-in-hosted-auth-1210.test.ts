@@ -3,7 +3,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser } from "playwright-core";
@@ -46,11 +45,6 @@ afterEach(async () => {
   while (apps.length > 0) { const app = apps.pop()!; await new Promise<void>((done) => { app.close(() => done()); app.closeAllConnections(); }); }
   await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
-const freePort = () => new Promise<number>((resolve, reject) => {
-  const probe = createNetServer();
-  probe.once("error", reject);
-  probe.listen(0, "127.0.0.1", () => { const { port } = probe.address() as { port: number }; probe.close(() => resolve(port)); });
-});
 
 /** The docker CLI of the run: `run -d` starts the stand-in's own server from the mounted config file (as the container does), and writes the `.ready` file; `inspect` answers a running container on loopback. */
 function scriptedDocker(options: { failRun?: boolean } = {}) {
@@ -80,7 +74,7 @@ const decodeSsr = (cookies: Record<string, string>, name: string): string | unde
 };
 
 /** A customer-style app on hosted Supabase auth: it signs in with the provider's REST API and checks the user on every page. It reads only its env, and its `fetch` goes where the host's `--add-host` sends it. */
-async function startApp(side: "base" | "candidate", port: number, env: Readonly<Record<string, string>>, route: Readonly<Record<string, string>>, witness: EgressWitness): Promise<Server> {
+async function startApp(side: "base" | "candidate", env: Readonly<Record<string, string>>, route: Readonly<Record<string, string>>, witness: EgressWitness): Promise<Server> {
   const url = env["SUPABASE_URL"] ?? "";
   const key = env["SUPABASE_ANON_KEY"] ?? "";
   const mapped = sandboxFetch(route, witness);
@@ -116,7 +110,8 @@ async function startApp(side: "base" | "candidate", port: number, env: Readonly<
       send(res, 404, page("Not found", ""));
     })();
   });
-  await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
+  // The OS chooses the port (listen on 0); the caller reads it from the server.
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   apps.push(server);
   return server;
 }
@@ -128,7 +123,7 @@ async function runWired(sessionPath: "a" | "c") {
   const runDir = await mkdtemp(join(tmpdir(), "signed-in-hosted-"));
   roots.push(runDir);
   const { docker, calls } = scriptedDocker();
-  const port = await freePort();
+  let port = 4317; // only the first guess: the app listens on a port the OS chose when it starts
   const witness: EgressWitness = { blocked: [] };
   const seen: { env: Record<string, string>; dockerArgs: readonly string[] } = { env: {}, dockerArgs: [] };
   const result = await runHostedSignedInCheck({
@@ -137,14 +132,14 @@ async function runWired(sessionPath: "a" | "c") {
     slot: { docker, runDir, executorImage: "rovara-executor:test", network: "rovara-e2e-test", labelArgs: ["--label", "rovara.run=test"] }, runId: "run-1", appOrigin: `http://127.0.0.1:${String(port)}`, signal: AbortSignal.timeout(100_000),
     makeDriver(part: HostedDriverPart) {
       return createChromiumSignedInDriver({
-        browser: browser!, origin: `http://127.0.0.1:${String(port)}`, accounts: material.accounts, signingSecret: material.signingSecret, hosted: part.standIn,
+        browser: browser!, origin: `http://127.0.0.1:${String(port)}`, originOf: () => `http://127.0.0.1:${String(port)}`, accounts: material.accounts, signingSecret: material.signingSecret, hosted: part.standIn,
         app: {
           async start(side) {
             // What the host's `docker run` of the app gets: the env file of the stand-in, and the name of the stand-in on the run's network.
             seen.dockerArgs = part.appDockerArgs();
             seen.env = Object.fromEntries(readFileSync(seen.dockerArgs[seen.dockerArgs.indexOf("--env-file") + 1]!, "utf8").split("\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
             const alias = new URL(part.standIn.publicOrigin).host;
-            await startApp(side, port, seen.env, { [alias]: "http://127.0.0.1:54321" }, witness);
+            port = ((await startApp(side, seen.env, { [alias]: "http://127.0.0.1:54321" }, witness)).address() as { port: number }).port;
             return "ready";
           },
           async stop() { const app = apps.pop(); if (app) await new Promise<void>((done) => { app.close(() => done()); app.closeAllConnections(); }); },

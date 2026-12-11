@@ -4,14 +4,13 @@
 import { readFileSync } from "node:fs";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { exec } from "node:child_process";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { E2E_ACCOUNTS_FILE_SEED_PROFILE, SignedInRecipeSchema, type AuthFacts, type SignedInPageAssertion, type SignedInRecipe, type SignedInRoleCheck } from "@agentx/contracts";
-import { startProjectApp, type ProjectApp } from "../../packages/verifier/src/executor/browser-evidence-chromium.js";
+import { startProjectAppOnFreePort, type ProjectApp } from "../../packages/verifier/src/executor/browser-evidence-chromium.js";
 import { runSignedInCheck } from "../../packages/verifier/src/executor/signed-in-check.js";
 import { createChromiumSignedInDriver } from "../../packages/verifier/src/executor/signed-in-chromium.js";
 import { configHostsIn, createRepoLogin, envNamesRead, importClosure, planRepoLogin, seedCredentialFor, seedCredentialsIn, storageStateIssued, urlHostsIn, type RepoLoginInput } from "../../packages/verifier/src/executor/signed-in-repo-login.js";
@@ -22,11 +21,6 @@ import { chromiumMustBeInstalledOnCi, skipWithoutChromium } from "../support/chr
 const run = promisify(exec);
 chromiumMustBeInstalledOnCi();
 const FIXTURE = join(process.cwd(), "tests/fixtures/signed-in-signup-app");
-const freePort = () => new Promise<number>((resolve, reject) => {
-  const server = createServer();
-  server.once("error", reject);
-  server.listen(0, "127.0.0.1", () => { const { port } = server.address() as { port: number }; server.close(() => resolve(port)); });
-});
 
 const auth = (over: Partial<AuthFacts> = {}): AuthFacts => ({ library: "devise", stack: "rails", sessionKind: "cookie-store", env: [], signUp: false, repoLogin: ["seed", "playwright_setup"], confirmed: false, ...over });
 const SEED = readFileSync(join(FIXTURE, "seed.mjs"), "utf8");
@@ -228,7 +222,7 @@ async function runOnce(planInput: RepoLoginInput, seedExit = 0) {
   const material = createSignedInRunMaterial(recipe);
   const dir = await mkdtemp(join(tmpdir(), "signed-in-repo-login-"));
   roots.push(dir);
-  const port = await freePort();
+  let port = 4317; // only the first guess: the app listens on a port the OS chose when it starts
   const origin = `http://127.0.0.1:${String(port)}`;
   let dataDir = dir;
   const appEnv = { ...signedInAppEnv(recipe, material, port), MAILER: "console", MAIL_OUT: join(dir, "stdout.log") };
@@ -246,16 +240,16 @@ async function runOnce(planInput: RepoLoginInput, seedExit = 0) {
     },
   });
   const driver = createChromiumSignedInDriver({
-    browser: browser!, origin, repoLogin, accounts: material.accounts,
+    browser: browser!, origin, originOf: () => `http://127.0.0.1:${String(port)}`, repoLogin, accounts: material.accounts,
     app: {
       async start(side, env) {
         dataDir = join(dir, side);
         await mkdir(dataDir, { recursive: true });
-        const started = await startProjectApp({
-          command: `exec "${process.execPath}" ../server.mjs > "$MAIL_OUT" 2>&1`, cwd: join(FIXTURE, side === "base" ? "base" : "candidate"), port, readyPath: "/health", timeoutMs: 15_000,
+        const started = await startProjectAppOnFreePort({
+          command: `exec "${process.execPath}" ../server.mjs > "$MAIL_OUT" 2>&1`, cwd: join(FIXTURE, side === "base" ? "base" : "candidate"), readyPath: "/health", timeoutMs: 15_000,
           env: { ...env, DATA_DIR: dataDir, PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
         });
-        if (started.status === "ready") apps.set(side, started.app);
+        if (started.status === "ready") { apps.set(side, started.app); port = started.port; }
         return started.status;
       },
       async stop(side) { await apps.get(side)?.stop(); apps.delete(side); },

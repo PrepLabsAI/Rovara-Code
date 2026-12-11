@@ -61,21 +61,31 @@ export function createProviderBridge(input: ProviderBridgeInput): ProviderBridge
   const blocked = new Set<string>();
   const doFetch = input.fetchImpl ?? ((url: string, init: BridgeFetchInit) => (init.tls === undefined ? fetch(url, init) : fetchOverRunTls(url, { ...init, tls: init.tls })));
 
+  /** Where a request to a named origin goes: the stand-in's own origin with the path and query appended as TEXT, so that a path such as `//elsewhere` cannot change the host. Null when the stand-in has no address yet or the wiring is wrong. */
+  function destinationOf(url: URL, item: BridgedOrigin): string | null {
+    const target = item.target();
+    if (target === null) return null;
+    const base = target.replace(/\/$/, "");
+    const destination = `${base}${url.pathname}${url.search}`;
+    if (originOf(destination) !== originOf(base)) return null;
+    // A TLS target is reached only with the run's own authority; one without it (or a trust given for a plain target) is a wiring mistake and nothing is sent.
+    return base.startsWith("https:") !== (item.trust !== undefined) ? null : destination;
+  }
+
+  const forwardedHeaders = (headers: Readonly<Record<string, string>>): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const [name, value] of Object.entries(headers)) if (FORWARDED_REQUEST_HEADERS.includes(name.toLowerCase())) out[name.toLowerCase()] = value;
+    return out;
+  };
+
   async function answer(route: BridgeRoute, item: BridgedOrigin, appOrigin: string): Promise<void> {
     const request = route.request();
     const url = new URL(request.url());
     const cors = { "access-control-allow-origin": appOrigin, vary: "origin", "access-control-allow-methods": ALLOWED_METHODS, "access-control-allow-headers": FORWARDED_REQUEST_HEADERS.join(", "), "access-control-max-age": "600" };
     if (request.method() === "OPTIONS") { await route.fulfill({ status: 204, headers: cors, body: Buffer.alloc(0) }); return; }
-    // The path and query are appended as TEXT to the stand-in's own origin and the result is checked to still be that origin: a path such as `//elsewhere` cannot change the host.
-    const target = item.target();
-    if (target === null) { await route.abort("blockedbyclient"); return; }
-    const base = target.replace(/\/$/, "");
-    const destination = `${base}${url.pathname}${url.search}`;
-    if (originOf(destination) !== originOf(base)) { await route.abort("blockedbyclient"); return; }
-    // A TLS target is reached only with the run's own authority; one without it (or a trust given for a plain target) is a wiring mistake and nothing is sent.
-    if (base.startsWith("https:") !== (item.trust !== undefined)) { await route.abort("blockedbyclient"); return; }
-    const headers: Record<string, string> = {};
-    for (const [name, value] of Object.entries(request.headers())) if (FORWARDED_REQUEST_HEADERS.includes(name.toLowerCase())) headers[name.toLowerCase()] = value;
+    const destination = destinationOf(url, item);
+    if (destination === null) { await route.abort("blockedbyclient"); return; }
+    const headers = forwardedHeaders(request.headers());
     const body = request.postDataBuffer();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);

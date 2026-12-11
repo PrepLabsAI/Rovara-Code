@@ -29,6 +29,8 @@ export type SignedInChromiumInput = Readonly<{
   browser: Browser;
   /** The app's own origin: `http://app:4317` on the e2e host's run network, loopback in a test. */
   origin: string;
+  /** The app's origin as it is once started, for an app that listens on a port the OS chose (`startProjectAppOnFreePort`). Read after every `app.start`; `origin` is then only the first guess. */
+  originOf?: () => string;
   app: Readonly<{ start(side: SignedInSideName, env: Readonly<Record<string, string>>): Promise<"ready" | "app_did_not_start" | "time_limit">; stop(side: SignedInSideName): Promise<void>; egressAttempts?(side: SignedInSideName): number }>;
   accounts: readonly E2EExecutorAccount[];
   signingSecret?: string | undefined;
@@ -79,8 +81,8 @@ async function expectationOf(page: Page, assertion: SignedInPageAssertion): Prom
 }
 
 export function createChromiumSignedInDriver(input: SignedInChromiumInput): SignedInDriver<Session> {
-  const origin = new URL(input.origin).origin;
-  const guard = input.guard ?? createEgressGuard(origin);
+  let origin = new URL(input.origin).origin;
+  const guard = input.guard ?? createEgressGuard(() => origin);
   let contactCounted = 0;
   const accountOf = (profileId: string) => input.accounts.find((account) => account.profileId === profileId);
 
@@ -161,7 +163,11 @@ export function createChromiumSignedInDriver(input: SignedInChromiumInput): Sign
   }
 
   return Object.freeze({
-    startApp: (side: SignedInSideName, env: Readonly<Record<string, string>>) => input.app.start(side, env),
+    async startApp(side: SignedInSideName, env: Readonly<Record<string, string>>) {
+      const started = await input.app.start(side, env);
+      if (started === "ready" && input.originOf !== undefined) origin = new URL(input.originOf()).origin;
+      return started;
+    },
     stopApp: (side: SignedInSideName) => input.app.stop(side),
     // The app's own connections out (counted by the host's network), and every contact with a real provider's address the stand-in saw since the last side was counted.
     egressAttempts(side: SignedInSideName): number {
