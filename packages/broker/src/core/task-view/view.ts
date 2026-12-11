@@ -9,7 +9,7 @@
 import {
   ROLE_WORDS, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, taskStatusFor,
   type ActionOffer, type PersonRef, type RoleKey, type StopCode, type StopFixer, type TaskStatus, type TaskViewAction, type TaskViewCore, type TaskViewOutcome, type TaskViewStage, type TaskViewStatus,
-  isCiFixBlockReason, isLoginBypassHold, stopOf as stopWordsOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode, type WorkflowSnapshot,
+  CI_FIX_STOP_PREFIX, isLoginBypassHold, stopOf as stopWordsOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { typedBlockStopOf } from "./blocked-why.js";
 import { stopRefOf } from "./stop-ref.js";
@@ -174,8 +174,9 @@ function blockedCodeOf(facts: StandingFacts): StopCode {
   if (facts.askedRole === "project_admin") return "NOT_ALLOWED";
   if (facts.reviewBlock !== undefined) return "REVIEW_COULD_NOT_RUN";
   if (facts.workflow?.stage === "VERIFY") return facts.failedChecks ? "CHECK_FAILING_NEW" : "CHECKS_COULD_NOT_RUN";
-  // The CI fix gave up on the pull request (its rounds are used): the project's CI still fails, and a person looks at GitHub.
-  if (isCiFixBlockReason(facts.workflow?.blockReason)) return "CI_FAILING_AFTER_FIXES";
+  // The CI fix gave up on the pull request (its rounds are used): the project's CI still fails after Rovara's fixes, and a person looks at GitHub. Only that block says so: the ask ("set to suggest"), the "looks unrelated" stop and a marked
+  // check's block tried no fix, so they keep their own words under the untyped code.
+  if (facts.workflow?.blockReason?.startsWith(CI_FIX_STOP_PREFIX) === true) return "CI_FAILING_AFTER_FIXES";
   return "PLATFORM_ERROR";
 }
 

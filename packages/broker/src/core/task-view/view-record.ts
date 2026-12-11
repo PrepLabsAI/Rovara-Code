@@ -106,11 +106,11 @@ function questionsOf(workflow: Pick<WorkflowSnapshot, "intent"> | undefined): Ta
 }
 
 /**
- * The capability sentence the Give work page shows ("Proof here: tests and pictures."), worked out from the ONE proof record the view carries: tests when any check ran or any requirement is tied to a check, pictures when the browser run kept
+ * The capability sentence the Give work page shows ("Proof here: tests and pictures."), worked out from the ONE proof record the view carries: tests when a check ran and passed, or a proven requirement stands on a check (a failed or could-not-run check is no proof), pictures when the browser run kept
  * any. Nothing when the record holds neither (a task before its first check), so the page never claims a kind of proof the record does not have.
  */
 export function proofHereOf(proof: ProofSummary): string {
-  const tests = proof.checks.length > 0 || proof.requirements.some((requirement) => requirement.evidence.some((item) => item.kind === "check"));
+  const tests = proof.checks.some((check) => check.result === "pass") || proof.requirements.some((requirement) => requirement.status === "proven" && requirement.evidence.some((item) => item.kind === "check"));
   const pictures = proof.pictures.length > 0;
   return !tests && !pictures ? "" : `Proof here: ${tests && pictures ? "tests and pictures" : tests ? "tests" : "pictures"}.`;
 }

@@ -59,6 +59,8 @@ describe("journey: one proof record, two surfaces", () => {
     const flow = world.harness.runtime.flow.deps;
     const line = await hostedProofLineOf(flow)(flow.companyId, taskId);
     expect(line, "the channel line").toContain("3 requirements");
+    // a channel and a ticket are read by everyone: the line names no check and no file
+    for (const leaked of ["node runs", "health.txt", "tests/health.test.ts", "node --version"]) expect(line, `the channel line leaks "${leaked}"`).not.toContain(leaked);
     // the page's own sentence about what the proof here is, from the same record
     expect(view.proofHere).toBe("Proof here: tests.");
     world.proof.assertAllCore();

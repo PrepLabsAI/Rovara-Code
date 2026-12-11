@@ -2,7 +2,7 @@
 // company admin and carries the AI and spending link; the full view's proof sentence is worked out from the one proof record it carries.
 import { describe, expect, it } from "vitest";
 import {
-  STOP_ASK_WORDS, WorkflowSnapshotSchema, blockWorkflow, createCandidateManifest, createWorkflowSnapshot, stopOf, type ActionOffer, type ProofSummary, type StopCode,
+  STOP_ASK_WORDS, WorkflowSnapshotSchema, ciFixAskMessage, ciFixUnrelatedMessage, blockWorkflow, createCandidateManifest, createWorkflowSnapshot, stopOf, type ActionOffer, type ProofSummary, type StopCode,
 } from "@agentx/contracts";
 import { modelCallStopOf } from "../../packages/model-runtime/src/provider-failure.js";
 import { proofHereOf } from "../../packages/broker/src/core/task-view/view-record.js";
@@ -40,6 +40,21 @@ describe("row 145: a pull request whose check failed does not wait on CI", () =>
     expect(core.stop).toMatchObject({ code: "CI_FAILING_AFTER_FIXES", action: { id: "step.retry", allowed: true } });
     expect(core.stop?.cause).toContain("CI still fails after 3 fixes");
     expect(core.wait).toBeUndefined();
+  });
+});
+
+describe("row 145: only a CI fix that tried and gave up says so", () => {
+  const stopOfBlock = (blockReason: string) => {
+    const facts = factsOf({ workflow: wf("WAIT_FOR_MERGE", "BLOCKED", { blockReason }), needsPerson: true, failedChecks: true, pullRequestReady: false });
+    return projectTaskViewCore({ facts, state: stateOf(facts), needed: true, actions: [offer("step.retry")] }).stop;
+  };
+  it("the ask ('set to suggest, won't change code') and the 'looks unrelated' stop tried no fix, so they are not CI_FAILING_AFTER_FIXES and keep their own words", () => {
+    for (const reason of [ciFixAskMessage("unit"), ciFixUnrelatedMessage("unit")]) {
+      const stop = stopOfBlock(reason);
+      expect(stop?.code, reason).not.toBe("CI_FAILING_AFTER_FIXES");
+      expect(stop?.cause, reason).not.toContain("after Rovara's fixes");
+    }
+    expect(stopOfBlock(ciFixAskMessage("unit"))?.cause).toContain("Rovara is set to suggest");
   });
 });
 
@@ -92,5 +107,11 @@ describe("row 209: proofHere is the sentence the proof record supports", () => {
     expect(proofHereOf(record({ pictures: [picture] }))).toBe("Proof here: pictures.");
     expect(proofHereOf(record({ checks: [{ name: "unit", result: "pass", link: "" }], pictures: [picture] }))).toBe("Proof here: tests and pictures.");
     expect(proofHereOf(record({}))).toBe("");
+  });
+  it("a check that failed, was already failing or could not run is no proof: only a check that ran and passed counts as tests", () => {
+    const failed = record({ checks: [{ name: "a", result: "fail", link: "" }, { name: "b", result: "could_not_run", link: "" }, { name: "c", result: "failing_before", link: "" }] });
+    expect(proofHereOf(failed)).toBe("");
+    expect(proofHereOf({ ...failed, pictures: [picture] })).toBe("Proof here: pictures.");
+    expect(proofHereOf({ ...failed, checks: [...failed.checks, { name: "d", result: "pass", link: "" }] })).toBe("Proof here: tests.");
   });
 });
