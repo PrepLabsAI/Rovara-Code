@@ -99,7 +99,8 @@ export const OWNER_PERSON_ID = testOwnerPrincipal().personId;
 
 /** The owner presses Merge on a prepared request (`pressMergeAsPerson`: every gate of the merge, no approver proof), on the given dependencies (the world's own by default). */
 export function pressAsOwner(deps: MergeDependencies, prepared: PreparedMerge, extra: Partial<Parameters<typeof pressMergeAsPerson>[1]> = {}): Promise<MergePressResult> {
-  return pressMergeAsPerson(deps, { taskId: TASK_ID, requestId: prepared.request.requestId, presserPersonId: OWNER_PERSON_ID, ...extra });
+  // A press names the heads it was shown; these tests were shown what was prepared.
+  return pressMergeAsPerson(deps, { taskId: TASK_ID, requestId: prepared.request.requestId, presserPersonId: OWNER_PERSON_ID, expectedHeads: prepared.subject.pullRequests, ...extra });
 }
 
 const urlOf = (repositoryId: string): string => `https://github.com/acme/${repositoryId}`;

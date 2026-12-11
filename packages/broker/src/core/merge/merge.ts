@@ -670,6 +670,9 @@ export async function prepareMerge(
   };
 }
 
+/** What a press of Merge that names no heads is told (400 `TASK_ACTION_NEEDS_INPUT`, nothing merged). */
+export const MERGE_HEADS_REQUIRED = "send the heads you were shown (expectedHeads) to merge";
+
 /** `approvalWaived`: the press merged without a second approval, as the company's only person, its owner (`solo-owner.ts`); the route writes it into its result row. */
 export type MergePressResult = { status: "MERGED"; pullRequests: Array<{ repositoryId: string; number: number }>; approvalWaived?: typeof SOLO_OWNER_BASIS };
 
@@ -687,10 +690,12 @@ export async function pressMergeAsPerson(
   deps: MergeDependencies,
   input: {
     taskId: string; requestId: string; presserPersonId: string; presser?: Principal | undefined; orderOverride?: boolean | undefined;
-    /** What the person was SHOWN: the heads (a push since is "it changed", never merged) and the risk level (a different level now is "it changed"). */
-    expectedHeads?: ReadonlyArray<{ repositoryId: string; number: number; headSha: string }> | undefined; risk?: MergeRisk["level"] | undefined;
+    /** What the person was SHOWN: the heads (a push since is "it changed", never merged) and the risk level (a different level now is "it changed"). The heads are REQUIRED: a press that names none is `needs_input` and merges nothing. */
+    expectedHeads: ReadonlyArray<{ repositoryId: string; number: number; headSha: string }>; risk?: MergeRisk["level"] | undefined;
   },
 ): Promise<MergePressResult> {
+  // A merge is bound to what the person saw. With no heads named it would be "whatever is offered now", so it is refused before anything is read or written.
+  if (!Array.isArray(input.expectedHeads) || input.expectedHeads.length === 0) throw agentXError("TASK_ACTION_NEEDS_INPUT", MERGE_HEADS_REQUIRED, { reason: "needs_input", writes: "none" });
   const prepared = await prepareMerge(deps, input);
   if (input.risk !== undefined && input.risk !== prepared.risk.level) throw agentXError("MERGE_NOT_READY", M.changedAfterConfirm);
   // The approvers point's own count still holds: a merge that needs more than one approver is never one person's press.

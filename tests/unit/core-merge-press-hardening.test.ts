@@ -5,8 +5,8 @@ import { describe, expect, it } from "vitest";
 import { MERGE_NOT_READY_MESSAGES as M, type Approvers, type CodeHost } from "../../packages/contracts/src/index.js";
 import { testOwnerPrincipal } from "../support/test-owner.js";
 import { FakeCodeHost, type FakeHostModel } from "@agentx/broker/fakes";
-import { prepareMerge } from "../../packages/broker/src/core/merge/index.js";
-import { TASK_ID, githubShapedHost, mergeWorld, pressAsOwner, wrapStore, type MergeWorld } from "../support/merge-world.js";
+import { MERGE_HEADS_REQUIRED, pressMergeAsPerson, prepareMerge } from "../../packages/broker/src/core/merge/index.js";
+import { OWNER_PERSON_ID, TASK_ID, githubShapedHost, mergeWorld, pressAsOwner, wrapStore, type MergeWorld } from "../support/merge-world.js";
 
 const rejects = async (run: () => Promise<unknown>): Promise<{ code?: string; message: string }> => {
   try { await run(); } catch (error) {
@@ -39,6 +39,22 @@ function lateAsk(): { late: { refuse: boolean }; mergeWait: () => string | undef
   let asks = 0;
   return { late, mergeWait: () => { asks += 1; return late.refuse && asks % 2 === 0 ? LATE_WORDS : undefined; } };
 }
+
+describe("a merge names the heads the person was shown", () => {
+  it("a press with no heads (absent or empty) is needs_input (400), and nothing is claimed, merged or audited; the same request with the heads merges", async () => {
+    const world = await mergeWorld();
+    await world.seedTracking();
+    const prepared = await prepareMerge(world.deps, { taskId: TASK_ID, requestId: world.requestId() });
+    const press = (extra: Record<string, unknown>) => (pressMergeAsPerson as (deps: unknown, input: unknown) => Promise<unknown>)(world.deps, { taskId: TASK_ID, requestId: prepared.request.requestId, presserPersonId: OWNER_PERSON_ID, ...extra });
+    for (const extra of [{}, { expectedHeads: undefined }, { expectedHeads: [] }, { risk: "low" }]) {
+      expect(await rejects(() => press(extra)), JSON.stringify(extra)).toMatchObject({ code: "TASK_ACTION_NEEDS_INPUT", message: MERGE_HEADS_REQUIRED });
+    }
+    expect(world.prs[0]!.model.getChangeRequest(String(world.prs[0]!.number)).state).toBe("open");
+    expect((await world.trackingOf(world.prs[0]!))!["mergeClaim"]).toBeUndefined();
+    expect(await world.auditRows()).toHaveLength(0);
+    expect((await pressAsOwner(world.deps, prepared)).status).toBe("MERGED");
+  });
+});
 
 describe("the press under pressure", () => {
   it("asks the second-review wait again right before the claim: a wait that began after the person confirmed stops the press, nothing is claimed, and the same press merges once the wait is over", async () => {
