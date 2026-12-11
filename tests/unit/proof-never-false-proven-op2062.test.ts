@@ -100,7 +100,7 @@ describe("fix 3: 'Proven: file contents read' is its own label, the weakest meth
   });
   it("a document requirement proven by reading says so on the record, the table, the verdict and the one-line proof, never 'Proven: test'", () => {
     const { parts, workflow, proof } = proofOf("README.md contains the new line");
-    const record = buildProofSummary({ table: parts.table, criteria: parts.criteria, claimTexts: parts.claimTexts, checkResults: [{ checkId: "q1", label: "README.md contains the new line", status: "PASS" }] });
+    const record = buildProofSummary({ table: parts.table, claimTexts: parts.claimTexts, checkResults: [{ checkId: "q1", label: "README.md contains the new line", status: "PASS" }] });
     expect(record.requirements).toMatchObject([{ id: "1", status: "proven", provenBy: "file-read" }]);
     expect(proofLine(record)).toContain("Proven: file contents read - README.md contains the new line.");
     expect(proofLine(record)).not.toContain("Proven: test");
@@ -114,7 +114,7 @@ describe("fix 3: 'Proven: file contents read' is its own label, the weakest meth
   it("a requirement about behaviour is not proven by reading a file, however the table reads", () => {
     const { parts } = proofOf("Users can open README.md and see the new line");
     expect(parts.table.rows[0]?.result).toBe("proven");
-    const record = buildProofSummary({ table: parts.table, criteria: parts.criteria, claimTexts: parts.claimTexts, checkResults: [] });
+    const record = buildProofSummary({ table: parts.table, claimTexts: parts.claimTexts, checkResults: [] });
     expect(record.requirements[0]?.status).toBe("not_proven");
     expect(record.notChecked.map((gap) => gap.why)).toContain(FILE_READ_NOT_TEXT_WORDS);
     expect(parts.render(0).requirements.join("\n")).toContain(`not proven (${FILE_READ_NOT_TEXT_WORDS})`);

@@ -265,10 +265,21 @@ export interface ClientProjectResponse {
   repositories: Array<{ name: string; url: string; defaultBranch: string; fullName?: string }>;
 }
 
-/** `GET /v1/dev/client/projects/{project}/members` (projects:members). */
+/**
+ * The words a project role is shown by (owner 2026-12-11): the stored grant role `administrator` is a Maintainer and `developer` a Contributor. One mapping, no new role store: a Maintainer is exactly the project administrator grant, so
+ * what a Maintainer may do is what the capability table already says of `project_admin` (add and remove people, change the project's settings, decide a task's plan). A company owner or admin can do everything a Maintainer can.
+ */
+export type ProjectMemberRole = "maintainer" | "contributor";
+export const PROJECT_MEMBER_ROLE_WORDS: Readonly<Record<ProjectMemberRole, { label: string; help: string }>> = {
+  maintainer: { label: "Maintainer", help: "Can add people to the project, change its settings and decide its tasks' plans." },
+  contributor: { label: "Contributor", help: "Can start tasks in the project and work on their own." },
+};
+export const projectMemberRoleOf = (grant: "administrator" | "developer"): ProjectMemberRole => (grant === "administrator" ? "maintainer" : "contributor");
+
+/** `GET /v1/dev/client/projects/{project}/members` (projects:members). `projectRole` is the grant in the words people read (`projectMemberRoleOf`); `role` is the stored grant, unchanged. */
 export interface ClientProjectMembersResponse {
   project: string;
-  members: Array<{ developerId: string; name: string; role: "administrator" | "developer"; grantedAt: string | null }>;
+  members: Array<{ developerId: string; name: string; role: "administrator" | "developer"; projectRole?: ProjectMemberRole; grantedAt: string | null }>;
 }
 
 /** `PUT` or `DELETE /v1/dev/client/projects/{project}/members/{developer}` (projects:members). */

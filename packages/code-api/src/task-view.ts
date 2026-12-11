@@ -67,11 +67,6 @@ const core = {
   starting: z.boolean().nullish(),
   /** The place in line while the task is queued (1 is next), with the sentence to show. */
   queue: loose({ place: z.number().nullish(), words: z.string().nullish() }).nullish(),
-  /**
-   * Home's "needs you" item (only while the status is Needs you): `reason` is one fixed sentence on why it needs THIS reader. Exactly one of `actionId` (a low-risk move this reader may press from Home: a low-risk plan approve or a low-risk
-   * merge; send it through the one task action door) or `href` (open the task, where the full card or proof is) is present.
-   */
-  needs: loose({ reason: z.string().nullish(), actionId: z.string().nullish(), actionLabel: z.string().nullish(), href: z.string().nullish() }).nullish(),
 };
 
 /** What a work-list row carries of the view: the core, with the task's id and version. The row and the task page read the same status and headline. */
@@ -96,6 +91,11 @@ export const TaskViewWireSchema = loose({
     summary: loose({ counts: loose({ total: z.number().nullish(), proven: z.number().nullish(), notProven: z.number().nullish(), couldNotCheck: z.number().nullish(), failed: z.number().nullish() }).nullish(), changed: z.string().nullish(), safe: z.string().nullish(), tone: z.string().nullish() }).nullish() }).nullish(),
   /** `bySource`: what the task spent through each AI source (`source` id and `usd`), biggest first; absent where the ledger does not say. */
   cost: loose({ spentUsd: z.number().nullish(), limitUsd: z.number().nullish(), estimate: z.unknown().nullish(), bySource: z.array(loose({ source: z.string().nullish(), usd: z.number().nullish() })).nullish() }).nullish(),
+  /**
+   * Home's "needs you" item (only while the status is Needs you): `reason` is one fixed sentence on why it needs THIS reader. Exactly one of `actionId` (a low-risk move this reader may press from Home: a low-risk plan approve or a low-risk
+   * merge; send it through the one task action door) or `href` (open the task, where the full card or proof is) is present.
+   */
+  needs: loose({ reason: z.string().nullish(), actionId: z.string().nullish(), actionLabel: z.string().nullish(), href: z.string().nullish() }).nullish(),
   /** "Approved by <name>": who approved the plan, and when. Absent before approval and where the record does not say. */
   approvedBy: loose({ by: person.nullish(), at: z.string().nullish() }).nullish(),
   /** Who may decide the gate the task waits on, as one sentence naming roles. */

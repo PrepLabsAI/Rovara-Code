@@ -84,17 +84,17 @@ const resultsOf = (plan: PlanDocument, changed: ReturnType<typeof files> | undef
 };
 
 describe("A: a passing suite run with tests added to the planned test file proves the requirements it is planned for", () => {
-  it("every requirement is proven, the headline says 4 of 4, and nothing reads 'can't prove it'", () => {
+  it("every requirement is proven, the headline says 7 of 7, and nothing reads 'can't prove it'", () => {
     const { workflow, parts, rows } = resultsOf(A_PLAN, A_FILES);
     expect(rows).toEqual({ "1": "proven", "2": "proven", "3": "proven", "3.1": "proven", "3.2": "proven", "3.3": "proven", "4": "proven" });
     expect(parts.table.rows.every((row) => row.basis === "tests_ran")).toBe(true);
-    expect(requirementSummaryOf(parts)).toMatchObject({ total: 4, proven: 4 });
+    expect(requirementSummaryOf(parts)).toMatchObject({ total: 7, proven: 7 });
     // The wire shape is unchanged: only a row proven by reading a file carries a basis.
     expect(requirementSummaryOf(parts)?.results.every((entry) => !("basis" in entry))).toBe(true);
     const body = bodyOf(workflow, A_PLAN, A_FILES);
     expect(body).toContain("## Rovara's checks passed · Low risk");
-    expect(body).toContain("<summary>Requirements and proof: 4 of 4 proven</summary>");
-    expect(proofLine(body)).toContain("4 of 4 requirements proven.");
+    expect(body).toContain("<summary>Requirements and proof: 7 of 7 proven</summary>");
+    expect(proofLine(body)).toContain("7 of 7 requirements proven.");
     expect(body).not.toContain("can't prove it");
     expect(body).not.toContain("Checked, not proven");
     expect(body).toContain("| 1: clampNumber function limits value to [min, max] range | Core package tests pass (passed) | ✅ Proven: test |");
@@ -114,7 +114,7 @@ describe("A: a passing suite run with tests added to the planned test file prove
     // Only "the tests pass" is proven by the run passing; the behaviour is checked, not proven.
     expect(rows).toEqual({ "1": "passed", "2": "passed", "3": "passed", "3.1": "passed", "3.2": "passed", "3.3": "passed", "4": "proven" });
     expect(bodyOf(workflow, A_PLAN, srcOnly)).toContain("Not proven: it passed, but nothing shows it would fail without the change");
-    expect(requirementSummaryOf(parts)).toMatchObject({ total: 4, proven: 1 });
+    expect(requirementSummaryOf(parts)).toMatchObject({ total: 7, proven: 1 });
   });
 
   it("a test file in another package, a test file with lines only taken out, a skipped test and an unknown file list prove nothing", () => {
@@ -155,7 +155,7 @@ describe("what the test proof must MEASURE before a suite run proves behaviour",
     for (const verdict of ["none", "does_not_prove", "not_checked", "not_applicable"] as const) {
       const { rows, parts } = resultsOf(A_PLAN, A_FILES, {}, verdict);
       expect(rows).toEqual({ "1": "passed", "2": "passed", "3": "passed", "3.1": "passed", "3.2": "passed", "3.3": "passed", "4": "proven" });
-      expect(requirementSummaryOf(parts)).toMatchObject({ total: 4, proven: 1 });
+      expect(requirementSummaryOf(parts)).toMatchObject({ total: 7, proven: 1 });
     }
   });
   it("a failure on the original code the worker could not tell (a crash, an environment fault) is no measurement: checked, not proven", () => {
@@ -163,7 +163,7 @@ describe("what the test proof must MEASURE before a suite run proves behaviour",
     const workflow = workflowWith(A_PLAN.checks!.proposed);
     const parts = proofParts(workflow, { plan: A_PLAN, planOnly: true, testProof: unrecognized }, A_FILES)!;
     expect(Object.fromEntries(parts.table.rows.map((row) => [row.claimId, row.result]))).toEqual({ "1": "passed", "2": "passed", "3": "passed", "3.1": "passed", "3.2": "passed", "3.3": "passed", "4": "proven" });
-    expect(requirementSummaryOf(parts)).toMatchObject({ total: 4, proven: 1 });
+    expect(requirementSummaryOf(parts)).toMatchObject({ total: 7, proven: 1 });
   });
   it("a new test that did not run at all on the original code (its own report) measured that it needed the new code", () => {
     const missing = { ...proofOf(A_PLAN, "could_not_run_on_old"), items: proofOf(A_PLAN, "could_not_run_on_old").items.map((item) => (item.verdict === "could_not_run_on_old" ? { ...item, granularity: "test" as const, test: "packages/core/test/core.test.js > clampNumber", reason: "test_missing_on_old" as const } : item)) };
@@ -210,9 +210,9 @@ describe("B: the suite linked to a requirement runs the criteria under it, so no
     const { workflow, parts, rows } = resultsOf(B_PLAN, B_FILES);
     expect(rows).toEqual({ "1": "proven", "1.1": "proven", "2": "proven", "2.1": "proven" });
     expect(parts.table.notTested).toEqual([]);
-    expect(requirementSummaryOf(parts)).toMatchObject({ total: 2, proven: 2 });
+    expect(requirementSummaryOf(parts)).toMatchObject({ total: 4, proven: 4 });
     const body = bodyOf(workflow, B_PLAN, B_FILES);
-    expect(body).toContain("2 of 2 requirements proven");
+    expect(body).toContain("4 of 4 requirements proven");
     expect(body).not.toContain("not tested");
     expect(body).not.toContain("its checks only read files");
     expect(planQualityFindings(B_PLAN, { kind: "plan" }).filter((finding) => finding.code === "claim-static-only")).toEqual([]);
@@ -221,7 +221,7 @@ describe("B: the suite linked to a requirement runs the criteria under it, so no
   it("the realistic proof of B (the updated expectation fails on an assertion on the original code) proves every row too", () => {
     const { rows, parts } = resultsOf(B_PLAN, B_FILES, {}, "proves_change");
     expect(rows).toEqual({ "1": "proven", "1.1": "proven", "2": "proven", "2.1": "proven" });
-    expect(requirementSummaryOf(parts)).toMatchObject({ total: 2, proven: 2 });
+    expect(requirementSummaryOf(parts)).toMatchObject({ total: 4, proven: 4 });
   });
 
   it("an updated test that passes on the original code too proves no behaviour", () => {

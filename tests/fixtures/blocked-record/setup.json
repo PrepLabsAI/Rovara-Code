@@ -21,6 +21,7 @@
       "id": "secret.add",
       "label": "Add the project secret",
       "allowed": true
-    }
+    },
+    "short": "a secret is missing"
   }
 }

@@ -169,8 +169,8 @@ function recordDecidedRowOf(row: ProofRow, parts: NonNullable<LayoutInput["parts
 /** The requirement table's rows as the verdict counts them; none when there is no table (no plan with claims, a table being updated, or no claim). */
 export function requirementsOf(parts: LayoutInput["parts"]): VerdictRequirement[] | undefined {
   if (parts === undefined || parts.stale || parts.table.rows.length === 0) return undefined;
-  // The plan's units: its requirements. A criterion under one is listed in the table but counted inside it (a requirement is no better than its weakest criterion), so the count is the plan's "4 requirements", not 8 rows.
-  return parts.table.rows.filter((row) => parts.criteria?.has(row.claimId) !== true).map((row) => {
+  // The plan's units: every numbered line (1, 1.1 and 2 are three requirements), the count the card, "covers all N" and the proof summary say.
+  return parts.table.rows.map((row) => {
     const reason = row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason;
     const decided = recordDecidedRowOf(row, parts);
     if (decided !== undefined) return decided;
@@ -265,7 +265,7 @@ export function verdictOfLayout(input: LayoutInput): PrVerdict {
     ...((): Pick<PrVerdictInput, "used"> => { const used = context.lessonsUsed; return used === undefined || used.count <= 0 ? {} : { used: { lessons: used.count, wikiPages: 0 } }; })(),
   };
   // ONE-PLAN 1210 (PLAN.md 5.5): the description's Proven line ends with the proof record's checks sentence, the words the task page, Slack and Linear say.
-  return prVerdictOf({ ...verdictInput, ...(parts === undefined ? {} : { proof: buildProofSummary({ table: parts.table, criteria: parts.criteria, claimTexts: parts.claimTexts, checkResults: proofCheckResults(workflow), scenarioRows: context.proof?.scenarioRows, pictures: parts.pictures, ...parts.assertionFacts }) }) });
+  return prVerdictOf({ ...verdictInput, ...(parts === undefined ? {} : { proof: buildProofSummary({ table: parts.table, claimTexts: parts.claimTexts, checkResults: proofCheckResults(workflow), scenarioRows: context.proof?.scenarioRows, pictures: parts.pictures, ...parts.assertionFacts }) }) });
 }
 
 // ---- drawers

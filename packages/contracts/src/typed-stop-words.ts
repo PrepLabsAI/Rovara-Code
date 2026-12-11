@@ -143,6 +143,8 @@ export function stopOf(code: StopCode, params: StopParams = {}, extras: StopExtr
     code, params, cause: cause.length > 300 ? `${cause.slice(0, 297)}...` : cause, fixer, action,
     ...(extras.evidence === undefined ? {} : { evidence: extras.evidence.slice(0, 2000) }),
     ...(extras.attempts === undefined ? {} : { attempts: extras.attempts }),
+    short: STOP_SHORT_WORDS[code],
+    ...(stopTriedLines(extras.attempts) === undefined ? {} : { tried: stopTriedLines(extras.attempts)! }),
     ...(extras.incidentRef === undefined ? {} : { incidentRef: extras.incidentRef }),
   };
 }

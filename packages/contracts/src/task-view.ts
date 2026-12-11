@@ -106,7 +106,7 @@ export type TaskView = {
   starting?: boolean | undefined;
   /** What the merge asks of this reader before it goes: the inputs (a tick for requirements that couldn't be checked, a reason for a failed one) and the counts they answer. Present only while Merge is the move. */
   mergeApproval?: TaskViewMergeApproval | undefined;
-  /** Why this task needs this reader and the main move, for Home's "needs you" list. Present only while the status is Needs you. */
+  /** Why this task needs this reader and the main move, for Home's "needs you" list. Present only on the full view, only while the status is Needs you. */
   needs?: TaskViewNeeds | undefined;
 };
 

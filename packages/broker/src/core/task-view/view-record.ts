@@ -3,7 +3,7 @@
 //
 // `version` is the workflow's own revision: it rises when the engine moves the task. A change the revision does not see (CI turns green, the queue moves) still changes the view, so a poller trusts the ETag, never the number.
 import { createHash } from "node:crypto";
-import { EMPTY_PROOF, proofLevelFor, taskMoneyValue, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewCore, type TaskViewCost, type TaskViewPullRequest, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
+import { EMPTY_PROOF, proofLevelFor, taskMoneyValue, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewApproval, type TaskViewCore, type TaskViewCost, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewPullRequest, type TaskViewSpendSource, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskRecord } from "../task-flow/records.js";
 import { clip } from "./view.js";
 
@@ -19,6 +19,13 @@ export interface TaskViewExtras {
   card?: PlanCardView | undefined;
   /** Why there is no card while the task waits on a document (`CARD_UNAVAILABLE` words): the view says so, and never falls back without a word. */
   cardUnavailable?: string | undefined;
+  /** The proof record of the task's current code (`proofSummaryOfTask`): the requirements with their states and reasons, the checks, the pictures and the summary box. Absent: the checks-only summary below is served. */
+  proof?: ProofSummary | undefined;
+  /** What `view-more.ts` works out from facts the route resolved: who approved, who may decide, what Merge asks, and Home's "needs you" item. Each is left out when its fact is not there. */
+  approvedBy?: TaskViewApproval | undefined;
+  deciders?: string | undefined;
+  mergeApproval?: TaskViewMergeApproval | undefined;
+  needs?: TaskViewNeeds | undefined;
 }
 
 /** Where the task was asked from, in the view's five words: the origin the server wrote, else the client the task started under. */
@@ -64,10 +71,27 @@ const pullRequestsOf = (workflow: Pick<WorkflowSnapshot, "pullRequests"> | undef
   });
 
 const MICROS = 1_000_000;
-export function costOf(money: TaskMoneyV1 | undefined): TaskViewCost | undefined {
+/** The billing a spend was booked under, as the AI source it came through: Rovara's own (billed to the company) or the company's own key (an external provider). Exempt or unreadable parts are left out, never counted as either. */
+const SOURCE_OF_BILLING: Readonly<Record<string, string>> = { customer: "rovara", external_provider: "own_key" };
+
+/** What the task spent through each AI source, from the allocations of its money record, biggest first; absent when no allocation says (a split is never guessed). */
+export function spendBySourceOf(money: TaskMoneyV1): TaskViewSpendSource[] | undefined {
+  const totals = new Map<string, number>();
+  for (const allocation of money.allocations) {
+    const source = SOURCE_OF_BILLING[allocation.billing];
+    const value = taskMoneyValue(allocation.usageValueMicros);
+    if (source !== undefined && value !== undefined) totals.set(source, (totals.get(source) ?? 0) + value);
+  }
+  const rows = [...totals].filter(([, micros]) => micros > 0).sort((a, b) => b[1] - a[1]).map(([source, micros]) => ({ source, usd: micros / MICROS }));
+  return rows.length === 0 ? undefined : rows;
+}
+
+export function costOf(money: TaskMoneyV1 | undefined, estimate?: { lowUsd: number; highUsd: number }): TaskViewCost | undefined {
   const spent = money === undefined ? undefined : taskMoneyValue(money.spentMicros);
   const limit = money === undefined ? undefined : taskMoneyValue(money.stop.taskMaximumMicros);
-  return spent === undefined || limit === undefined ? undefined : { spentUsd: spent / MICROS, limitUsd: limit / MICROS };
+  if (money === undefined || spent === undefined || limit === undefined) return undefined;
+  const bySource = spendBySourceOf(money);
+  return { spentUsd: spent / MICROS, limitUsd: limit / MICROS, ...(estimate === undefined ? {} : { estimate: { lowUsd: estimate.lowUsd, highUsd: estimate.highUsd } }), ...(bySource === undefined ? {} : { bySource }) };
 }
 
 /** The questions a QUESTION gate asks, from the task's own record (Understand's open round), with their options. Nothing when the task holds no questions. */
@@ -82,8 +106,11 @@ function questionsOf(workflow: Pick<WorkflowSnapshot, "intent"> | undefined): Ta
 }
 
 /** The full task view for one reader: the core the standing computed, and the record's own facts. No read; the caller passes the money it already holds. */
+/** The members of a record that have a value; an undefined one is left out of the view, so a reader never sees a key it cannot use. */
+const presentOnly = <T extends Record<string, unknown>>(members: T): Partial<T> => Object.fromEntries(Object.entries(members).filter(([, value]) => value !== undefined)) as Partial<T>;
+
 export function assembleTaskView(record: TaskRecord, core: TaskViewCore, extras: TaskViewExtras = {}): TaskView {
-  const cost = costOf(extras.money);
+  const cost = costOf(extras.money, record.runEstimate === undefined ? undefined : { lowUsd: record.runEstimate.lowUsd, highUsd: record.runEstimate.highUsd });
   const questions = core.wait?.code === "QUESTION" ? questionsOf(record.workflow) : undefined;
   return {
     id: record.taskId, version: record.workflow?.revision ?? 0,
@@ -91,11 +118,12 @@ export function assembleTaskView(record: TaskRecord, core: TaskViewCore, extras:
     source: { kind: sourceKindOf(record), requestedBy: { id: record.developerId, name: record.developerName } },
     asked: record.requestText ?? record.title, title: clip(record.title, 80),
     ...core, ...(questions === undefined || core.wait === undefined ? {} : { wait: { ...core.wait, questions } }),
-    proof: proofSummaryOf(record.workflow),
+    proof: extras.proof ?? proofSummaryOf(record.workflow),
     ...(cost === undefined ? {} : { cost }),
     prs: pullRequestsOf(record.workflow, extras.prChecks ?? "none"),
-    proofHere: "", updatedAt: record.updatedAt, ...(extras.canMessage === undefined ? {} : { canMessage: extras.canMessage }),
-    ...(extras.card === undefined ? {} : { card: extras.card }),
+    proofHere: "", updatedAt: record.updatedAt,
+    // The members the page may add when it has them: left out (never null or empty) when this install does not serve them.
+    ...presentOnly({ canMessage: extras.canMessage, card: extras.card, approvedBy: extras.approvedBy, deciders: extras.deciders, mergeApproval: extras.mergeApproval, needs: extras.needs }),
     ...(extras.card !== undefined || extras.cardUnavailable === undefined || core.wait?.code !== "PLAN_APPROVAL" ? {} : { cardUnavailable: extras.cardUnavailable }),
   };
 }

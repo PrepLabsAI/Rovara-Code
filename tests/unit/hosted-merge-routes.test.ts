@@ -34,7 +34,7 @@ function countingHost(model: FakeHostModel, calls: Array<{ revision: string }>, 
   }) as CodeHost;
 }
 
-interface Options { minApprovers?: number; mergeWait?: string; changeAfterPrepare?: { workflow: { revision: number } } | { closedAt: string }; scopeUnreadable?: boolean; allowSelfApproval?: boolean; wiring?: false; audit?: "fail"; mergeThrows?: boolean; pullRequests?: Array<{ repositoryId: string; number: number }> }
+interface Options { proof?: { couldNotCheck: number; failed: number } | "unreadable"; minApprovers?: number; mergeWait?: string; changeAfterPrepare?: { workflow: { revision: number } } | { closedAt: string }; scopeUnreadable?: boolean; allowSelfApproval?: boolean; wiring?: false; audit?: "fail"; mergeThrows?: boolean; pullRequests?: Array<{ repositoryId: string; number: number }> }
 
 async function hosted(options: Options = {}) {
   const merges: Array<{ revision: string }> = [];
@@ -72,7 +72,8 @@ async function hosted(options: Options = {}) {
         return "closedAt" in after ? { ...task, closedAt: after.closedAt } : { ...task, workflow: { ...task.workflow!, revision: after.workflow.revision } };
       } };
       const approvers = options.minApprovers === undefined ? world.deps.approvers : { ...world.deps.approvers, requirement: async (request: never) => ({ ...(await world.deps.approvers.requirement(request)), minApprovers: options.minApprovers! }) };
-      return { ...world.deps, store, host, approvers, requirePassingCi: true, ...(options.mergeWait === undefined ? {} : { mergeWait: () => options.mergeWait }) };
+      const proofStanding = options.proof === undefined ? {} : { proofStanding: async () => { if (options.proof === "unreadable") throw new Error("unreadable"); return options.proof; } };
+      return { ...world.deps, store, host, approvers, requirePassingCi: true, ...proofStanding, ...(options.mergeWait === undefined ? {} : { mergeWait: () => options.mergeWait }) };
     },
     afterMerge: async (taskId) => { woken.push(taskId); },
   };
@@ -345,6 +346,31 @@ describe("hosted Merge button: every merge-core gate holds (H1)", () => {
     expect(h.merges).toEqual([]);
     expect((await h.call("POST", { ...h.press(), expectedHeads: view.heads, risk: view.risk })).status).toBe(200);
     expect(h.merges).toHaveLength(1);
+  });
+
+  it("ONE-PLAN 1210 mocks: a proof with a requirement that couldn't be checked or failed is merged only with the tick (the count the person saw) and a typed reason of at least 10 characters, recorded with the presser; a count that moved merges nothing", async () => {
+    const h = await hosted({ proof: { couldNotCheck: 2, failed: 1 } });
+    expect((await h.call("GET")).body["proof"]).toEqual({ couldNotCheck: 2, failed: 1 });
+    const refusal = async (extra: Body) => ((await h.call("POST", { ...h.press(), ...extra })).body as ErrorBody).error;
+    expect(await refusal({})).toMatchObject({ code: "TASK_ACTION_NEEDS_INPUT" });
+    expect(await refusal({ acceptUnchecked: 2 })).toMatchObject({ code: "TASK_ACTION_NEEDS_INPUT" });
+    expect(await refusal({ failedReason: "a good enough reason" })).toMatchObject({ code: "TASK_ACTION_NEEDS_INPUT" });
+    expect(await refusal({ acceptUnchecked: 2, failedReason: "too short" })).toMatchObject({ code: "TASK_ACTION_NEEDS_INPUT" });
+    expect(await refusal({ acceptUnchecked: 3, failedReason: "a good enough reason" })).toMatchObject({ code: "MERGE_NOT_READY" });
+    expect(await refusal({ acceptUnchecked: 2, failedReason: "x".repeat(501) })).toHaveProperty("code");
+    expect(h.merges).toEqual([]);
+    expect((await h.call("POST", { ...h.press(), acceptUnchecked: 2, failedReason: "the failing test is a known flake" })).status).toBe(200);
+    expect(h.merges).toHaveLength(1);
+    const accepted = (await h.world.auditRows()) as Array<{ action?: string }>;
+    expect(accepted.some((row) => row.action === "task.merge_proof_accepted")).toBe(true);
+  });
+
+  it("ONE-PLAN 1210 mocks: a proof that cannot be read merges nothing, and a clean proof needs no answer", async () => {
+    const unreadable = await hosted({ proof: "unreadable" });
+    expect(((await unreadable.call("POST", unreadable.press())).body as ErrorBody).error.code).toBe("MERGE_NOT_READY");
+    expect(unreadable.merges).toEqual([]);
+    const clean = await hosted({ proof: { couldNotCheck: 0, failed: 0 } });
+    expect((await clean.call("POST", clean.press())).status).toBe(200);
   });
 
   it("a merge the approvers point says needs more than one approver is never one person's press", async () => {

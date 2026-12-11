@@ -313,9 +313,24 @@ export function projectTaskViewCore(input: ViewInput): TaskViewCore {
   const action = stop === undefined ? own.action : stop.stop.action;
   const holder: RoleKey | "ci" = draft?.code === "NOT_ALLOWED" ? "project_admin" : gate?.role ?? input.state.role;
   const wait = waitOf(gate, input);
+  const firstStepStarted = firstStepStartedOf(input);
   return {
     stage, status, headline: clip(headlineOf(status, input, draft, gate), TASK_VIEW_HEADLINE_MAX), move: moveOf(status, input, holder, stop?.stop.action.allowed === true),
     ...(action === undefined ? {} : { action }), secondary: stop === undefined ? own.secondary : stop.secondary,
-    ...(stop === undefined ? {} : { stop: stop.stop }), ...(wait === undefined ? {} : { wait }), firstStepStarted: firstStepStartedOf(input),
+    ...(stop === undefined ? {} : { stop: stop.stop }), ...(wait === undefined ? {} : { wait }), firstStepStarted,
+    ...queueMembersOf(input, status, firstStepStarted),
+  };
+}
+
+/**
+ * The queue's place and its sentence (only while the task waits in line), and "Starting": working, but no step has begun yet. A starting task counts under Running; a queued one never does. Both are absent
+ * where the facts do not say them.
+ */
+function queueMembersOf(input: ViewInput, status: TaskViewStatus, firstStepStarted: boolean): Pick<TaskViewCore, "queue" | "starting"> {
+  const queued = input.facts.queued;
+  const words = queued === undefined ? undefined : sentence(input.state.status.reason);
+  return {
+    ...(status === "working" && !firstStepStarted ? { starting: true as const } : {}),
+    ...(queued === undefined ? {} : { queue: { place: queued.position, ...(words === undefined || words === "" ? {} : { words: clip(words, 300) }) } }),
   };
 }

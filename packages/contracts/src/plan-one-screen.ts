@@ -4,7 +4,7 @@
 // block) and the person is told to ask for it in smaller pieces. Browser-safe: nothing here imports a Node module.
 import { z } from "zod";
 import { estimateWords } from "./money-words.js";
-import { NO_CHECK_KINDS } from "./workflow-plan-document.js";
+import { NO_CHECK_KINDS } from "./plan-no-check-kinds.js";
 
 /** The most characters the card's text holds. */
 export const PLAN_ONE_SCREEN_MAX_CHARS = 1_500;

@@ -1,0 +1,80 @@
+// ONE-PLAN 1210 (mocks 12-11): the parts of the full task view that need more than the core's standing: who approved the plan, who may decide, what Merge asks of this reader, and Home's "needs you" reason with its one move. Pure: it reads
+// nothing; the route resolves the facts (the proof, the reader's relation to the task, the merge risk) and passes them in. Every sentence is fixed words and the task's own names; nothing is model text. A member whose fact is not there is
+// left out, never made up.
+import {
+  MERGE_PROOF_WORDS, mergeProofInputsOf, proofShownCounts, type ActionOffer, type ProofSummary, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds,
+} from "@agentx/contracts";
+import { taskOwnerKey } from "../../developer/task-records.js";
+import type { PlanDeciderBasis } from "../task-flow/plan-decider.js";
+import type { TaskRecord } from "../task-flow/records.js";
+
+/** The reader, by the name the task page shows. */
+export interface ViewReader { id: string; name: string }
+
+/**
+ * Who may decide the gate the task waits on, as one finished sentence: the person who asked (by name), a co-owner, a project maintainer or a company admin. The same words are the plan card's `approval.canApprove`, and the merge's: both gates
+ * take the same four.
+ */
+export const decidersSentence = (askedBy: string | undefined): string => `${askedBy === undefined || askedBy === "" ? "The person who asked" : `${askedBy} (who asked)`}, a co-owner, a project maintainer or a company admin`;
+
+/** "Approved by <name>": the person who approved the plan, once it is approved. The decision records the person's key on this task; it is named only when it is the asker's or the reader's own, the two keys this read can map to a name. */
+export function approvedByOf(record: TaskRecord, reader: ViewReader | undefined): TaskViewApproval | undefined {
+  const workflow = record.workflow;
+  if (workflow === undefined || (workflow.stage === "PLAN_REVIEW" && workflow.state === "WAITING")) return undefined;
+  const decision = [...workflow.decisions].reverse().find((entry) => entry.decision === "APPROVE" && entry.actorRole !== "AGENTX");
+  if (decision === undefined) return undefined;
+  const asker = decision.actorId === record.ownerKey || decision.actorId === workflow.ownerId;
+  const own = reader !== undefined && decision.actorId === taskOwnerKey(reader.id, record.taskId);
+  if (asker) return { by: { id: record.developerId, name: record.developerName }, at: decision.at };
+  return own ? { by: { id: reader.id, name: reader.name }, at: decision.at } : undefined;
+}
+
+/** What Merge asks of this reader now: the counts and the inputs (`mergeProofInputsOf`), with the existing send-back offered beside a failed requirement. Present only while Merge is the move and the proof is a record. */
+export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: ProofSummary | undefined, offers: readonly ActionOffer[]): TaskViewMergeApproval | undefined {
+  if (core.action?.id !== "task.merge" || proof === undefined) return undefined;
+  const counts = proofShownCounts(proof);
+  const standing = { couldNotCheck: counts.couldNotCheck, failed: counts.failed };
+  const fix = counts.failed > 0 ? offers.find((offer) => offer.id === "work.send-back") : undefined;
+  return { ...standing, fields: mergeProofInputsOf(standing), ...(fix === undefined ? {} : { askToFix: { id: fix.id, label: MERGE_PROOF_WORDS.askToFix, allowed: true } }) };
+}
+
+/** Why a gate needs this reader, one fixed sentence per wait. */
+const NEEDS_WORDS: Readonly<Record<string, string>> = {
+  PLAN_APPROVAL: "The plan is waiting for your approval.",
+  QUESTION: "Rovara has questions only you can answer.",
+  REVIEW_FINDINGS: "A review found something for you to decide.",
+  RISK_ACCEPT: "A risk needs your decision.",
+  TASK_LIMIT_REACHED: "The task reached its limit and needs your go to continue.",
+  READY_TO_MERGE: "The pull request is ready for you to merge.",
+  TEAMMATE_REVIEW: "A teammate's review is waiting for you.",
+};
+
+/** The facts `needsOf` reads beyond the core. */
+export interface NeedsFacts {
+  taskId: string;
+  /** How this reader may decide the plan (`planDeciderOf`), when the task waits on one. */
+  planBasis?: PlanDeciderBasis | undefined;
+  /** The merge's own risk level now, when Merge is the move. */
+  mergeRisk?: "low" | "medium" | "high" | undefined;
+  offers: readonly ActionOffer[];
+}
+
+/** The path of the task page, the link a "needs you" item opens when its move is not one Home may press. */
+export const taskPagePath = (taskId: string): string => `/app/tasks/${encodeURIComponent(taskId)}`;
+
+/**
+ * Home's "needs you" item for this reader (owner 2026-12-11). Only while the status is Needs you. A waiting PLAN appears only for the person who asked and the task's co-owners: a project maintainer or a company admin can still decide
+ * it from the task page, but it is not put in their Home. The main move is carried as its action id only when it is low risk and this reader holds the offer (a plan approve whose risk is routine; a merge whose level is low), the same offers
+ * the one action door judges; otherwise the item carries the link that opens the task.
+ */
+export function needsOf(core: Pick<TaskViewCore, "status" | "wait" | "stop" | "action">, facts: NeedsFacts): TaskViewNeeds | undefined {
+  if (core.status !== "needs_you") return undefined;
+  const code = core.wait?.code;
+  if (code === "PLAN_APPROVAL" && facts.planBasis !== "task-owner") return undefined;
+  const reason = core.stop !== undefined ? `Stopped: ${core.stop.short ?? "it needs you"}.` : code === undefined ? undefined : NEEDS_WORDS[code];
+  if (reason === undefined) return undefined;
+  const move = core.action;
+  const offer = move === undefined || !move.allowed ? undefined : facts.offers.find((entry) => entry.id === move.id);
+  const low = offer !== undefined && ((move!.id === "plan.approve" && offer.risk === "routine") || (move!.id === "task.merge" && facts.mergeRisk === "low"));
+  return low ? { reason, actionId: offer.id, actionLabel: offer.label } : { reason, href: taskPagePath(facts.taskId) };
+}
