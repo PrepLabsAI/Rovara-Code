@@ -10,6 +10,7 @@
 import { effectiveRecipe } from "../core/proof/browser-evidence-recipe.js";
 import { deriveBrowserRecipe, planPages, type DerivedBrowserRecipe } from "../core/proof/browser-evidence-derived.js";
 import { readProjectProfile } from "../core/environment/profile-store.js";
+import { signedInAppOf } from "../core/proof/signed-in-app.js";
 import type { BrowserEvidenceNotRunReason, PlanDocument } from "@agentx/contracts";
 import { sessionPageUrl } from "../core/decisions/open-path.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
@@ -55,6 +56,14 @@ export function hostedBrowserEvidence(options: HostedBrowserEvidenceOptions): No
     async pageAssertionsOf(task, candidateDigest, pageChecksDigest) {
       if (task.companyId !== options.companyId) return undefined;
       return evidence.pageAssertionsOf(task, candidateDigest, pageChecksDigest);
+    },
+    async signedInRowsOf(task, candidateDigest, signedInChecksDigest) {
+      if (task.companyId !== options.companyId) return undefined;
+      return evidence.signedInRowsOf(task, candidateDigest, signedInChecksDigest);
+    },
+    async signedInApp(task) {
+      if (task.companyId !== options.companyId) return undefined;
+      return signedInAppOf(await readProjectProfile(options.store, options.companyId, task.project));
     },
   };
 }

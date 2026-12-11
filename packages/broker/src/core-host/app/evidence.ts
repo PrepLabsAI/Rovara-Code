@@ -7,7 +7,7 @@ import { workspaceKeys } from "../../core/task-flow/workspace-location.js";
 //     re-check of the same code replaces, with the documented opt-in (`overwrite: true` in `evidence-keep.ts`: one pack per task and candidate digest).
 // It is informational: a fault or a slow store only means there is no evidence for this code. It never changes a verdict and never holds a callback longer than `EVIDENCE_KEEP_MAX_MS`.
 import { scanText } from "@agentx/verifier";
-import { MODEL_HOSTS_ALLOWED_BY_SETTING_SENTENCE, SANDBOX_MODEL_HOSTS_ITEM_ID, workflowSelectedChecks, TestEnvTaskPlanSchema, browserEvidenceLines, browserEvidenceOutcomeOfPack, browserEvidencePanelOf, type CheckEntry, type EvidenceNotTested, type EvidencePack, type ObjectStorage, type WorkflowSnapshot, type EvidenceBaseline, type BrowserEvidencePanel, type BrowserEvidenceCaptured, type BrowserEvidenceNotRunReason, type ReviewBrowserEvidence, pageAssertionOutcomesOfPack, type BrowserEvidenceAssertionRow } from "@agentx/contracts";
+import { MODEL_HOSTS_ALLOWED_BY_SETTING_SENTENCE, SANDBOX_MODEL_HOSTS_ITEM_ID, workflowSelectedChecks, TestEnvTaskPlanSchema, browserEvidenceLines, browserEvidenceOutcomeOfPack, browserEvidencePanelOf, type CheckEntry, type EvidenceNotTested, type EvidencePack, type ObjectStorage, type WorkflowSnapshot, type EvidenceBaseline, type BrowserEvidencePanel, type BrowserEvidenceCaptured, type BrowserEvidenceNotRunReason, type ReviewBrowserEvidence, pageAssertionOutcomesOfPack, signedInRowsOfPack, type BrowserEvidenceAssertionRow, type SignedInUnitRow } from "@agentx/contracts";
 import type { TestProofActions } from "../../developer/test-proof-lines.js";
 import { keepEvidence, loadEvidencePack, policyKindsOf, loadEvidenceBaseline, loadEvidenceRead, type KeepEvidenceResult } from "../../core/proof/evidence-keep.js";
 import type { TestEnvDeps } from "../../core/test-env/deps.js";
@@ -17,7 +17,7 @@ import { baselineCacheEnabled } from "../../core/test-env/switch.js";
 import type { TaskFlowDeps } from "../../core/task-flow/deps.js";
 
 import { dropBrowserEvidenceUpload, readBrowserEvidenceUpload } from "../../core/proof/browser-evidence-upload.js";
-import { pageChecksDigestOfDispatch, withPageChecksDigest } from "../../core/proof/page-checks-digest.js";
+import { pageChecksDigestOfDispatch, signedInChecksDigestOfDispatch, withPageChecksDigest, withSignedInDigest } from "../../core/proof/page-checks-digest.js";
 import { readEvidenceArtifact, type EvidenceRead } from "../../core/proof/evidence-artifacts.js";
 import { loadReviewBrowserEvidence } from "../../core/proof/browser-evidence-review.js";
 import type { OperationRecord, TaskRecord } from "../../core/task-flow/records.js";
@@ -39,6 +39,8 @@ export interface LocalEvidence {
   browserEvidenceLinesOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined, options: { taskLink?: string | undefined }): Promise<string[]>;
   /** Rung 2: the verdicts of the plan's page assertions of exactly this code and of exactly the page checks with this digest (ids and results only), or undefined when the pack holds none for them. */
   pageAssertionsOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined, pageChecksDigest: string | undefined): Promise<BrowserEvidenceAssertionRow[] | undefined>;
+  /** Rung 3: the signed-in units' rows (verdicts only) of exactly this code and exactly the signed-in checks with this digest, or undefined when the pack holds none for them. */
+  signedInRowsOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined, signedInChecksDigest: string | undefined): Promise<SignedInUnitRow[] | undefined>;
   /** TE-H1 stage 3: the browser evidence of exactly this code for a REVIEW (pages with before and after taken or why not, console errors, a few masked pictures), or undefined. Read only. */
   reviewBrowserEvidenceOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<ReviewBrowserEvidence | undefined>;
   /** TE-H1: one picture of the task's current browser evidence, for the page that shows it. The caller has already checked the reader's right to the task (its company); only a picture the CURRENT pack names as a pair is returned. */
@@ -118,7 +120,7 @@ export function createLocalEvidence(options: {
       const uploaded = await readBrowserEvidenceUpload(uploads, operation);
       // N3: a run that was sent no recipe because Rovara has no proven way to start the app is still SAID in the proof: one "Couldn't check" row, no pictures, no setup ask (an upload, when there is one, always wins).
       // Rung 2: the verdicts are kept with the digest of the page checks the broker itself sent this run (its dispatch record, never the worker's word); verdicts it cannot tie to the checks it sent are not kept at all.
-      const browser: BrowserEvidenceCaptured | undefined = uploaded !== undefined ? withPageChecksDigest(uploaded, pageChecksDigestOfDispatch(operation.dispatch.payload)) : (input.browserNotRun === undefined ? undefined : { isolation: "sandbox", durationMs: 0, routes: [], notShown: [], moreNotShown: 0, notRun: input.browserNotRun });
+      const browser: BrowserEvidenceCaptured | undefined = uploaded !== undefined ? withSignedInDigest(withPageChecksDigest(uploaded, pageChecksDigestOfDispatch(operation.dispatch.payload)), signedInChecksDigestOfDispatch(operation.dispatch.payload)) : (input.browserNotRun === undefined ? undefined : { isolation: "sandbox", durationMs: 0, routes: [], notShown: [], moreNotShown: 0, notRun: input.browserNotRun });
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         // An approved environment the task did not use says which words apply (the pin's), instead of the generic "No approved test environment".
@@ -158,6 +160,10 @@ export function createLocalEvidence(options: {
     async pageAssertionsOf(task, candidateDigest, pageChecksDigest) {
       const read = await loadEvidenceRead(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest);
       return read?.status === "v2" ? pageAssertionOutcomesOfPack(read.pack, candidateDigest, pageChecksDigest) : undefined;
+    },
+    async signedInRowsOf(task, candidateDigest, signedInChecksDigest) {
+      const read = await loadEvidenceRead(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest);
+      return read?.status === "v2" ? signedInRowsOfPack(read.pack, candidateDigest, signedInChecksDigest) : undefined;
     },
     async browserEvidenceImageOf(task, candidateDigest, sha256) {
       const owner = { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId };

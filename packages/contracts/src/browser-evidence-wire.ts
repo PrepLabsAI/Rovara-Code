@@ -13,6 +13,7 @@ import {
   type BrowserEvidenceAssertionResult, type BrowserEvidenceCaptured, type BrowserEvidenceIsolation, type BrowserEvidenceNotRunReason, type BrowserEvidenceNotShownReason, type BrowserEvidenceOutcome, type BrowserEvidenceRecipe, type BrowserEvidenceVideoNotKeptReason,
 } from "./browser-evidence.js";
 import { PAGE_ASSERTION_ID, PAGE_ASSERTIONS_MAX, PageAssertionSchema, PageChecksSchema } from "./page-checks.js";
+import { SignedInDispatchSchema, SignedInUnitRowSchema, type SignedInUnitRow } from "./signed-in-plan.js";
 import { BrowserTraceSchema, readHeldTrace, traceErrorCounts, traceField, tracePanelRows, tracesField, type BrowserTracePair, type BrowserTracePanelRow } from "./browser-evidence-trace.js";
 import type { ArtifactRef, EvidencePackV2, EvidencePackV2Read } from "./evidence.js";
 
@@ -38,6 +39,8 @@ export const BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL = "io.rovara.browser-eviden
 export const BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL_VALUE = "v1" as const;
 /** The approved plan's `pageChecks`, as the dispatch carries them (the plan's own words, frozen with its digest). Needs the recipe beside it, and a recipe with no sign-in: assertions are for signed-out pages only. */
 export const BrowserEvidencePageChecksPayloadSchema = PageChecksSchema;
+/** Rung 3: the approved plan's signed-in checks with the verified app and its auth facts (names only), as the dispatch carries them. Needs the recipe beside it, as the page checks do. */
+export const BrowserEvidenceSignedInPayloadSchema = SignedInDispatchSchema;
 /** The invocation payload's field: the project's recipe, as the owner set it. Strict, so a worker that reads it reads exactly what was validated. */
 export const BrowserEvidencePayloadSchema = BrowserEvidenceRecipeSchema;
 export type BrowserEvidencePayload = BrowserEvidenceRecipe;
@@ -191,6 +194,25 @@ export function pageAssertionOutcomesOfPack(pack: PackLike | undefined, candidat
     if (typeof id !== "string" || !PAGE_ASSERTION_ID.test(id) || rows.some((held) => held.id === id)) return undefined;
     if (!(BROWSER_EVIDENCE_ASSERTION_RESULTS as readonly unknown[]).includes(before) || !(BROWSER_EVIDENCE_ASSERTION_RESULTS as readonly unknown[]).includes(after)) return undefined;
     rows.push({ id, before: before as BrowserEvidenceAssertionResult, after: after as BrowserEvidenceAssertionResult });
+  }
+  return rows;
+}
+
+/**
+ * Rung 3: the signed-in units' rows a v2 pack holds for exactly this code, from the browser-evidence check Rovara ran, and only for the signed-in checks with this digest (`signedInFor`). Every row is read through `SignedInUnitRowSchema`
+ * (verdicts and fixed reasons, nothing else): a row that does not read, or a claim twice, makes the whole answer undefined (never a guess).
+ */
+export function signedInRowsOfPack(pack: PackLike | undefined, candidateDigest: string | undefined, signedInChecksDigest: string | undefined): SignedInUnitRow[] | undefined {
+  if (pack === undefined || candidateDigest === undefined || pack.candidate?.digest !== candidateDigest) return undefined;
+  const check = browserEvidenceCheckOf(pack);
+  const held = (check as { signedIn?: unknown; signedInFor?: unknown; runBy?: unknown } | undefined);
+  if (check === undefined || held?.runBy !== "rovara" || !Array.isArray(held.signedIn)) return undefined;
+  if (signedInChecksDigest === undefined || held.signedInFor !== signedInChecksDigest) return undefined;
+  const rows: SignedInUnitRow[] = [];
+  for (const raw of held.signedIn) {
+    const parsed = SignedInUnitRowSchema.safeParse(raw);
+    if (!parsed.success || rows.some((row) => row.claimId === parsed.data.claimId)) return undefined;
+    rows.push(parsed.data);
   }
   return rows;
 }

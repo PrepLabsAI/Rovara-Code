@@ -209,7 +209,7 @@ async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReview
     const live: KeptRules = { reviews: {}, testSources };
     const parts = proofParts(workflow, withTestRules(proof, live), read);
     // No requirement is carried by a test of Rovara's own: the rules have nothing to say, so nothing is asked and nothing is kept (every read of the proof is then what it was).
-    if (!(parts?.table.rows ?? []).some((row) => row.ruleVerdict !== undefined && row.ruleVerdict.kind !== "page")) return "not_applicable";
+    if (!(parts?.table.rows ?? []).some((row) => row.ruleVerdict !== undefined && row.ruleVerdict.kind !== "page" && row.ruleVerdict.kind !== "signed_in")) return "not_applicable";
     const asked = await askOwedReviews(deps, task, input, parts, digest, kept);
     // What was kept and unsettled is no longer owed a review by the rule (the plan or proof moved on): nothing to ask, nothing to write.
     if (kept !== undefined && Object.keys(asked).length === 0) return "already";

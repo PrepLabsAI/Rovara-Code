@@ -81,6 +81,7 @@ export function claimProofKind(plan: PlanDocument, claim: PlanClaim): PlanOneScr
     const steps = (scenario.steps as ReadonlyArray<{ kind: string }>).map((step) => step.kind);
     kinds.add(steps.some((kind) => kind === "navigate" || kind === "click" || kind === "fill" || kind === "agent") ? "browser" : "api");
   }
+  if (signedInChecksProve(plan, claim)) kinds.add("browser");
   for (const check of provingChecks(plan, claim)) {
     const text = `${check.label} ${check.command.executable} ${check.command.args.join(" ")}`;
     kinds.add(/\b(test|tests|pytest|vitest|jest|mocha|unittest|spec)\b/iu.test(text) ? "test" : "check");
@@ -117,8 +118,14 @@ const isSignedInPlanned = (item: unknown): boolean => {
   return SessionPathSchema.safeParse(sessionPath).success || [role, roleRef].some((name) => typeof name === "string" && name.length > 0);
 };
 
+/** Rung 3: a signed-in browser check of the plan (`signedInChecks`) names this requirement or one under it. */
+const signedInChecksProve = (plan: PlanDocument, claim: PlanClaim): boolean => {
+  const ids = new Set(descendantIds(claim));
+  return (plan.signedInChecks ?? []).some((check) => check.proves.some((id) => ids.has(id)));
+};
+
 function signedInOf(plan: PlanDocument, claim: PlanClaim): boolean {
-  return [...provingChecks(plan, claim), ...provingScenarios(plan, claim)].some(isSignedInPlanned);
+  return signedInChecksProve(plan, claim) || [...provingChecks(plan, claim), ...provingScenarios(plan, claim)].some(isSignedInPlanned);
 }
 
 /** "Browser check on /orders" when a scenario that proves the claim opens a page; the bare prefix otherwise. */

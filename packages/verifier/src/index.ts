@@ -88,3 +88,5 @@ export { createDrivingNavigator, lastFailureOf, reasonCodeOf, runModelDrivingTes
 export type { DrivingChannelRequest, DrivingNavigatorDependencies, DrivingShape, DrivingTestDependencies, DrivingTestOutcome, NavigationOutcome } from "./host/model-driving-test.js";
 export type { WebApiProbeModelChannelFactory, WebApiProbeModelChannelRequest } from "./host/web-api-probe-runner.js";
 export { sessionPathOf } from "./executor/signed-in-minters.js";
+export { runSignedInUnits, signedInUnitRunnerOf, signedInRowOfResult, verifiedAppOf } from "./host/signed-in-units-run.js";
+export type { SignedInUnitRunner } from "./host/signed-in-units-run.js";

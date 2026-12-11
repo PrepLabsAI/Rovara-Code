@@ -1,9 +1,9 @@
 // Rung 2 of the zero-setup browser proof, in a real Chromium (skipped where none is installed; the CI linux-runtime job installs one). The fixture app has a base side with no "Export CSV" button and a candidate with it. The plan's page
 // checks are data; the executor's verdicts go through the proof rule (`pageCheckProofOf`) exactly as the broker will read them.
-import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { chromium, type Browser } from "playwright-core";
+import { chromiumMustBeInstalledOnCi, haveChromium, skipWithoutChromium } from "../support/chromium-required.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS } from "../../packages/contracts/src/browser-evidence.js";
 import { pageAssertionsOf, pageCheckProofOf, type PageCheck } from "../../packages/contracts/src/page-checks.js";
@@ -11,7 +11,7 @@ import { ASSERTION_MIN_SETTLE_MS, checkAfterLoad, evaluatePageAssertions } from 
 import { runBrowserEvidence } from "../../packages/verifier/src/executor/browser-evidence.js";
 import { createChromiumEvidenceDriver, startProjectApp, type ProjectApp } from "../../packages/verifier/src/executor/browser-evidence-chromium.js";
 
-const haveChromium = existsSync(chromium.executablePath());
+chromiumMustBeInstalledOnCi();
 const FIXTURE = join(process.cwd(), "tests/fixtures/page-checks-app");
 const freePort = () => new Promise<number>((resolve, reject) => {
   const server = createServer();
@@ -50,7 +50,7 @@ async function runChecks(checks: PageCheck[], claims = CLAIMS) {
   return { run, verdicts: pageCheckProofOf({ checks, claims, results: run.assertions }) };
 }
 
-describe.skipIf(!haveChromium)("page checks in a real Chromium", () => {
+describe.skipIf(skipWithoutChromium)("page checks in a real Chromium", () => {
   it("a button the change adds fails on the base code and passes on the candidate, and that proves the requirement", async () => {
     const { run, verdicts } = await runChecks([{ id: "pc1", proves: ["1"], route: "/", expect: [exportButton] }]);
     expect(run.assertions).toEqual([{ id: "pc1.1", before: "fail", after: "pass" }]);
