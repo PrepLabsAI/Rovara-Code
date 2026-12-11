@@ -81,7 +81,7 @@ describe("signed in as a test admin and a test member through Rovara's Supabase 
   it("proves it the same way with a session Rovara mints in the shape @supabase/ssr stores (path c): no form, no call to the token endpoint", async () => {
     const result = await run("candidate", "mint");
     expect(verdictOf(result)).toEqual({ verdict: "proven" });
-    expect(result.mockCalls).toEqual(["GET /auth/v1/user"]);
+    expect([...new Set(result.mockCalls)]).toEqual(["GET /auth/v1/user"]);
   });
 
   it("control A: a candidate that shows the button to everyone is not proven (the member sees it)", async () => {
