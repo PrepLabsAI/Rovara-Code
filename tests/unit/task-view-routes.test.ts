@@ -290,7 +290,7 @@ describe("the overrides on a task reach the page in the view (`overrides`)", () 
     const world = await hosted();
     await world.put(wf({ stage: "IMPLEMENT", state: "RUNNING", revision: 4 }));
     // A row written some other way, with the text as typed.
-    await world.store.put({ item: { ...overrideKey(world.taskId, "plan_check", randomUUID()), entityType: "TASK_OVERRIDE", overrideKind: "plan_check", taskId: world.taskId, requestId: randomUUID(), personId: "p", name: "Ada", reason: `Fine. Key ${SECRET} was rotated.`, at: "2026-12-11T09:00:00.000Z" } as never });
+    await world.store.put({ item: { ...overrideKey(world.taskId, "plan_check", randomUUID()), entityType: "TASK_OVERRIDE", overrideKind: "plan_check", taskId: world.taskId, requestId: randomUUID(), personId: "p", name: "Ada", reason: `Fine. Key ${SECRET} was rotated.`, at: "2026-12-11T09:00:00.000Z" } });
     const overrides = ((await world.read())["view"] as { overrides: Array<{ reason: string }> }).overrides;
     expect(overrides).toHaveLength(1);
     expect(overrides[0]!.reason).not.toContain(SECRET);

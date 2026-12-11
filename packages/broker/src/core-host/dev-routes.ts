@@ -719,6 +719,12 @@ async function taskPlanCard(target: Mounted, record: TaskRecord, served: TaskSta
   }
 }
 
+/** Every reader of the view reads the overrides (the page's "Approved anyway by ..." lines); a read that fails leaves them out. */
+async function overridesMember(flow: TaskFlowDeps, taskId: string): Promise<Pick<TaskViewExtras, "overrides">> {
+  const overrides = viewOverridesOf(await overridesOf(flow.store, taskId).catch(() => []));
+  return overrides === undefined ? {} : { overrides };
+}
+
 /**
  * ONE-PLAN 1210 (mocks 12-11): what the full view adds beyond the standing: the proof record of the task's current code (with its summary box), who approved the plan, who may decide, what Merge asks of this reader, and Home's "needs you" item.
  * Every part is read for THIS reader and fails soft (a part that cannot be read is left out; the view never fails because of one). The proof is the one `proofSummaryOfTask` builds, read only for a task that has a candidate.
@@ -740,10 +746,8 @@ async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskSta
   const approvedBy = approvedByOf(record, reader);
   const mergeApproval = mergeApprovalOf(served.view, proof, offers);
   const needs = needsOf(served.view, { taskId: record.taskId, planBasis, mergeRisk, offers });
-  // Every reader of the view reads the overrides (the page's "Approved anyway by ..." lines); a read that fails leaves them out.
-  const overrides = viewOverridesOf(await overridesOf(flow.store, record.taskId).catch(() => []));
   return {
-    ...(overrides === undefined ? {} : { overrides }),
+    ...(await overridesMember(flow, record.taskId)),
     ...(proof === undefined ? {} : { proof }), ...(approvedBy === undefined ? {} : { approvedBy }),
     ...(code === "PLAN_APPROVAL" || code === "READY_TO_MERGE" ? { deciders: decidersSentence(record.developerName) } : {}),
     ...(mergeApproval === undefined ? {} : { mergeApproval }), ...(needs === undefined ? {} : { needs }),

@@ -61,6 +61,14 @@ function mergeAnswersOf(values: PressContext["values"]): { acceptUnchecked?: num
   return { ...(ticked !== "" && Number.isSafeInteger(Number(ticked)) ? { acceptUnchecked: Number(ticked) } : {}), ...(reason === "" ? {} : { failedReason: reason }) };
 }
 
+/**
+ * A requirement or check that turned Failed after the confirm was described: the merge core asks for a reason, which a chat cannot take, so a chat is told to open the task page (as describing it would have said), never "needs input".
+ * Throws that refusal for a chat when the core's error is the needs-a-reason one; returns otherwise.
+ */
+function chatNeedsPage(chat: boolean, error: unknown): void {
+  if (chat && error instanceof AgentXError && error.code === "TASK_ACTION_NEEDS_INPUT" && error.message.endsWith(MERGE_PROOF_WORDS.needsReason)) throw needsWebRefusal(MERGE_PROOF_WORDS.needsPage);
+}
+
 export async function performMerge(ctx: PressContext): Promise<Performed> {
   // The heads and the risk the person confirmed (the confirm digest was checked against them just before this) are what is pressed: the merge core refuses unless exactly those heads are what it would merge now, so a push since never merges.
   const confirmed = ctx.confirmed as { heads?: Array<{ repositoryId: string; number: number; headSha: string }>; risk?: "low" | "medium" | "high"; proof?: MergeProofStanding } | undefined;
@@ -71,8 +79,7 @@ export async function performMerge(ctx: PressContext): Promise<Performed> {
     await ctx.env.merge!.press(ctx.caller, ctx.task, { requestId: ctx.requestId, expectedHeads: confirmed.heads, risk: confirmed.risk, ...mergeAnswersOf(ctx.values) });
   } catch (error) {
     // The merge core refused: if what it would merge now is no longer what the person confirmed (a push, a risk change), that is the registry's stale (they are shown the confirm as it is now); anything else is its own refusal.
-    // A requirement or check that turned Failed after the confirm was described: the merge core asks for a reason, which a chat cannot take, so a chat is told to open the task page (as describing it would have said), never "needs input".
-    if (ctx.env.chat === true && error instanceof AgentXError && error.code === "TASK_ACTION_NEEDS_INPUT" && error.message.endsWith(MERGE_PROOF_WORDS.needsReason)) throw needsWebRefusal(MERGE_PROOF_WORDS.needsPage);
+    chatNeedsPage(ctx.env.chat === true, error);
     if (error instanceof AgentXError && error.code === "MERGE_NOT_READY") {
       const now = await ctx.env.merge!.readiness(ctx.caller, ctx.task).catch(() => undefined);
       if (now !== undefined && JSON.stringify({ heads: now.heads, risk: now.risk, proof: now.proof }) !== JSON.stringify({ heads: confirmed.heads, risk: confirmed.risk, proof: confirmed.proof })) {

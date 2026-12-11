@@ -54,10 +54,7 @@ export async function builtLoginBypass(
     // code, and a change that could not be read only when the release was for a change that could not be read; anything else the diff holds is judged as it always was.
     const released = found.length === 0 && diff.complete ? undefined : await releasedHoldOf(deps.store, task.taskId, candidateDigest).catch(() => undefined); // an unreadable release is no release: the hold stands
     const findings = released === undefined ? found : found.filter((finding) => !(released.files ?? []).some((seen) => seen.path === finding.path && seen.kind === finding.kind));
-    // A release of findings passes a COMPLETE read that shows exactly those findings; a read cut short shows only part of the change, so it never passes on a release of findings. A release of a change that could not be read passes a read that
-    // shows nothing (it is the same unreadable change).
-    const passes = released !== undefined && findings.length === 0 && ((found.length > 0 && diff.complete) || (found.length === 0 && (released.files ?? []).length === 0));
-    if (passes) {
+    if (releasePasses(released, found.length, findings.length, diff.complete)) {
       log(deps, { event: "build_step.login_bypass_released", taskId: task.taskId, findings: found.length });
       // The hold is gone for these findings; the record of them is dropped like a clean build's (other code is judged afresh).
       return { record: workflow.loginBypass === undefined ? undefined : null };
@@ -67,6 +64,15 @@ export async function builtLoginBypass(
   } catch (error) {
     return await unchecked(deps, task, candidateDigest, error instanceof Error ? error.name : "unknown");
   }
+}
+
+/**
+ * Whether a release lets this read through. A release of findings passes a COMPLETE read whose findings are all ones it named; a read cut short shows only part of the change, so it never passes on a release of findings. A release of a
+ * change that could not be read passes a read that shows nothing (it is the same unreadable change).
+ */
+function releasePasses(released: { files?: readonly unknown[] | undefined } | undefined, foundCount: number, leftCount: number, complete: boolean): boolean {
+  if (released === undefined || leftCount > 0) return false;
+  return foundCount > 0 ? complete : (released.files ?? []).length === 0;
 }
 
 /** The held result: the diff could not be read, so nobody has looked at it for a way past sign-in. The record is left as it is. */
