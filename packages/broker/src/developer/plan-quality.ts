@@ -1,6 +1,6 @@
 import { isPermissionClaim, isServerRefusalClaim } from "./plan-permission.js";
 import {
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, isPositivePageExpectation, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, notChangingReference, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
   type PlanClaim, type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
@@ -570,10 +570,24 @@ function provedByReadingItsText(plan: PlanDocument, id: string, text: string | u
 function coverageChecksOf(plan: PlanDocument) {
   return [...(plan.checks?.proposed ?? []), ...(plan.checks?.alsoRun ?? [])];
 }
-/** The requirements (and the ones above them) a page check or a signed-in check covers: one with a positive expectation runs the app in a browser, as a scenario does. */
+/**
+ * The requirements (and the ones above them) a page check or a signed-in check covers: the checks linked to a requirement must run the app (a positive expectation) AND name what the requirement names (the proof rule's own naming rule,
+ * with the page's address words and the generic words left out), as a scenario that proves nothing about it would not. A check that names nothing the requirement says is not coverage: the proof rule would never prove it.
+ */
 function browserCheckCoverage(plan: PlanDocument): string[] {
-  const running = [...(plan.pageChecks ?? []), ...(plan.signedInChecks ?? [])].filter((check) => check.expect.some((entry) => isPositivePageExpectation(entry.kind)));
-  return running.flatMap((check) => check.proves.flatMap(withAncestors));
+  const checks = [...(plan.pageChecks ?? []), ...(plan.signedInChecks ?? [])];
+  const text = new Map(allClaims(plan.claims).map((claim) => [claim.id, claim.text]));
+  return [...new Set(checks.flatMap((check) => check.proves))].filter((id) => {
+    const claim = text.get(id);
+    const linked = checks.filter((check) => check.proves.includes(id)).flatMap((check) => check.expect.map((expectation) => ({ ...expectation, route: check.route })));
+    return claim !== undefined && pageAssertionsNameTheClaim(linked, claim);
+  }).flatMap(withAncestors);
+}
+
+/** `page-check-not-naming`: a page check that names nothing the requirements it proves name. A warning on the card, never a revision (the planner was told what a name is). */
+function pageCheckNamingFindings(plan: PlanDocument): PlanQualityFinding[] {
+  const ids = pageChecksNotNamingTheirClaims(plan.pageChecks ?? [], allClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text })));
+  return ids.length === 0 ? [] : [planQualityFinding({ code: "page-check-not-naming", checkIds: ids })];
 }
 
 /**
@@ -640,6 +654,7 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...coverageFindings(plan, needs),
     ...permissionFindings(plan),
     ...pageCheckFindings(plan, needs),
+    ...pageCheckNamingFindings(plan),
     ...newFilesTestFindings(plan),
     ...sizeFindings(plan),
   ];

@@ -98,6 +98,11 @@ export type SignedInDispatch = z.infer<typeof SignedInDispatchSchema>;
 export type SignedInDispatchApp = Pick<SignedInDispatch, "app" | "auth">;
 /** The worker feature that runs a signed-in unit: sent only to a worker whose /ping lists it (an older worker's strict parse would refuse the field), and listed only while the host has a runner for it. */
 export const BROWSER_EVIDENCE_SIGNED_IN_FEATURE = "task.browserEvidenceSignedIn.v1" as const;
+/**
+ * The worker feature that says a REAL signed-in runner (`signedInUnitRunner`) is injected on that worker. `BROWSER_EVIDENCE_SIGNED_IN_FEATURE` only says the worker parses the checks and keeps a row for each (without a runner every row reads
+ * "Could not check", and weakest-wins then holds back a requirement a plain test would have proved). So the planner is asked for `signedInChecks` only for a worker that lists THIS feature, which a worker advertises only while a runner is set.
+ */
+export const SIGNED_IN_RUNNER_FEATURE = "task.signedInRunner.v1" as const;
 
 // ---- the rows the worker keeps (verdict data only: ids and results, never a page's text)
 

@@ -5,9 +5,9 @@
 //   3.6  the page-check naming rule has a stop-word and generic-word list and needs a meaningful word: `getByText("the")` and the page's own title name nothing.
 import { describe, expect, it } from "vitest";
 import {
-  PAGE_NAME_GENERIC_WORDS, PLAN_QUALITY_CODES, SignedInChecksSchema, signedInRequirementProofOf, parsePlanDocument, planBlockFromWire, signedInUnitsOf, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, pageCheckProofOf, planQualityFinding, type OrgId, type PageCheck, type PlanDocument, type ProjectProfile,
+  PAGE_NAME_GENERIC_WORDS, PLAN_QUALITY_CODES, SignedInChecksSchema, signedInRequirementProofOf, parsePlanDocument, planBlockFromWire, signedInUnitsOf, SIGNED_IN_RUNNER_FEATURE, WORKER_INVOCATION_FEATURES, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, pageCheckProofOf, planQualityFinding, type OrgId, type PageCheck, type PlanDocument, type ProjectProfile,
 } from "@agentx/contracts";
-import { PAGE_CHECKS_GUIDANCE, SIGNED_IN_CHECKS_GUIDANCE, TEST_LOADS_ON_BASE_GUIDANCE, asksForPlanQuality, planDocumentInstructions, withoutPlanQualityText } from "../../packages/broker/src/developer/plan-instructions.js";
+import { PAGE_CHECKS_GUIDANCE, SIGNED_IN_CHECKS_GUIDANCE, asksForSignedInChecks, withoutSignedInChecksText, TEST_LOADS_ON_BASE_GUIDANCE, asksForPlanQuality, planDocumentInstructions, withoutPlanQualityText } from "../../packages/broker/src/developer/plan-instructions.js";
 import { planQualityFindings } from "../../packages/broker/src/developer/plan-quality.js";
 import { autoRevisableFindings } from "../../packages/broker/src/developer/plan-self-check.js";
 import { claimProofKind, planOneScreen } from "../../packages/broker/src/developer/plan-one-screen.js";
@@ -17,6 +17,7 @@ import { appStartsInProfile } from "../../packages/broker/src/core/proof/browser
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { writeProjectProfile } from "../../packages/broker/src/core/environment/profile-store.js";
 import { planDocument } from "../support/plan-documents.js";
+import { WORKER_IMPLEMENTED_FEATURES, signedInRunnerFeatures } from "../../packages/worker/src/implemented-features.js";
 
 const org = "org_aaaaaaaaaaaaaaaaaaaa" as OrgId;
 
@@ -322,7 +323,7 @@ describe("rung 3: the planner writes signedInChecks when the profile has a sign-
     const cookie = { library: "lucia", stack: "node", sessionKind: "db", signUp: true };
     expect(await projectBrowserFacts({ store: await storeWith(appOfAuth(hosted)), companyId: org }, { project: "p1" })).toEqual({ appStarts: true, signedIn: false });
     expect(await projectBrowserFacts({ store: await storeWith(appOfAuth(undefined)), companyId: org }, { project: "p1" })).toEqual({ appStarts: true, signedIn: false });
-    expect(await projectBrowserFacts({ store: await storeWith(appOfAuth(cookie)), companyId: org }, { project: "p1" })).toEqual({ appStarts: true, signedIn: true });
+    expect(await projectBrowserFacts({ store: await storeWith(appOfAuth(cookie)), companyId: org, signedInChecksPerWorker: true }, { project: "p1" })).toEqual({ appStarts: true, signedIn: true });
     expect(await projectBrowserFacts({ store: new MemoryDocumentStore(), companyId: org }, { project: "p1" })).toEqual({ appStarts: false, signedIn: false });
   });
 
@@ -375,5 +376,79 @@ describe("rung 3: the planner writes signedInChecks when the profile has a sign-
     const uncovered = (p: PlanDocument) => planQualityFindings(p, { kind: "plan", needs: { appStarts: true } }).filter((finding) => finding.code === "claim-not-covered").flatMap((finding) => finding.claimIds ?? []);
     expect(uncovered(plan({}))).toContain("1");
     expect(uncovered(plan({ signedInChecks: SignedInChecksSchema.parse(unit()) }))).not.toContain("1");
+  });
+});
+
+describe("rung 3 needs a real runner: no runner, no signed-in guidance", () => {
+  const prompt = () => planDocumentInstructions({ kind: "plan", path: "FULL", planQuality: true, pageChecks: true, signedInChecks: true });
+
+  it("the worker lists task.signedInRunner.v1 only while a runner is injected; the build never lists it by itself", () => {
+    expect(SIGNED_IN_RUNNER_FEATURE).toBe("task.signedInRunner.v1");
+    expect(WORKER_INVOCATION_FEATURES).toContain(SIGNED_IN_RUNNER_FEATURE);
+    expect(signedInRunnerFeatures(undefined)).toEqual([]);
+    expect(signedInRunnerFeatures({})).toEqual([SIGNED_IN_RUNNER_FEATURE]);
+    // Parsing the checks (task.browserEvidenceSignedIn.v1) is not running them.
+    expect(WORKER_IMPLEMENTED_FEATURES as readonly string[]).not.toContain(SIGNED_IN_RUNNER_FEATURE);
+  });
+
+  it("delivery takes the signed-in guidance out for a worker without the runner and keeps everything else", () => {
+    const full = prompt();
+    expect(asksForSignedInChecks(full)).toBe(true);
+    const stripped = withoutSignedInChecksText(full);
+    expect(asksForSignedInChecks(stripped)).toBe(false);
+    expect(stripped).not.toContain("signedInChecks");
+    expect(stripped).toContain(PAGE_CHECKS_GUIDANCE);
+    expect(stripped).toBe(planDocumentInstructions({ kind: "plan", path: "FULL", planQuality: true, pageChecks: true }));
+  });
+
+  it("the planner is asked only when the host takes the guidance away from a worker that cannot run it, and the profile has a sign-in path", async () => {
+    const store = new MemoryDocumentStore();
+    const cookie = { library: "lucia", stack: "node", sessionKind: "db", signUp: true };
+    await writeProjectProfile(store, org, "p1", { projectId: "p1", version: 1, updatedAt: "2026-12-10T10:00:00Z", units: [{ path: ".", language: ["typescript"], app: { state: "verified", source: "scan", auth: cookie, evidence: { runId: "r1", commit: "a".repeat(40), at: "2026-12-10T10:00:00Z", logLink: "/x" }, value: { start: "npm run dev", port: 3000, health: "/", pages: [], services: [], env: [] } } }] } as unknown as ProjectProfile, undefined);
+    // Nothing sets the flag today outside the hosted EC2 delivery: a host without it is never asked.
+    expect(await projectBrowserFacts({ store, companyId: org }, { project: "p1" })).toEqual({ appStarts: true, signedIn: false });
+    expect(await projectBrowserFacts({ store, companyId: org, signedInChecksPerWorker: false }, { project: "p1" })).toEqual({ appStarts: true, signedIn: false });
+    expect(await projectBrowserFacts({ store, companyId: org, signedInChecksPerWorker: true }, { project: "p1" })).toEqual({ appStarts: true, signedIn: true });
+  });
+});
+
+describe("review fixes: coverage needs naming, the naming check is wired, the wire form drops nothing", () => {
+  const plan = (over: Partial<PlanDocument>) => planDocument({ claims: [{ id: "1", text: "The /orders page shows an \"Export CSV\" button" }], notChanging: ["None"], decisions: [], checks: { proposed: [], proves: {} } as never, ...over });
+  const uncovered = (p: PlanDocument) => planQualityFindings(p, { kind: "plan" }).filter((finding) => finding.code === "claim-not-covered").flatMap((finding) => finding.claimIds ?? []);
+  const notNaming = (p: PlanDocument) => planQualityFindings(p, { kind: "plan" }).find((finding) => finding.code === "page-check-not-naming");
+
+  it("a positive page check covers its requirement only when it names it", () => {
+    expect(uncovered(plan({ pageChecks: [pageCheck()] }))).not.toContain("1");
+    for (const by of [{ text: "the" }, { role: "heading" as const, name: "Orders" }, { text: "Totals" }]) {
+      expect(uncovered(plan({ pageChecks: [pageCheck({ expect: [{ kind: "visible", by }] })] })), JSON.stringify(by)).toContain("1");
+    }
+  });
+
+  it("a signed-in check covers its requirement only when it names it", () => {
+    const named = SignedInChecksSchema.parse([{ id: "sc1", proves: ["1"], role: "admin", route: "/orders", expect: [{ kind: "visible", by: { role: "button", name: "Export CSV" } }, { kind: "hidden", by: { text: "Access denied" } }] }]);
+    const unnamed = SignedInChecksSchema.parse([{ id: "sc1", proves: ["1"], role: "admin", route: "/orders", expect: [{ kind: "visible", by: { text: "the" } }, { kind: "hidden", by: { text: "Access denied" } }] }]);
+    expect(uncovered(plan({ signedInChecks: named }))).not.toContain("1");
+    expect(uncovered(plan({ signedInChecks: unnamed }))).toContain("1");
+  });
+
+  it("flags a page check that names nothing its requirement names, as a warning for the card", () => {
+    expect(notNaming(plan({ pageChecks: [pageCheck()] }))).toBeUndefined();
+    const found = notNaming(plan({ pageChecks: [pageCheck({ expect: [{ kind: "visible", by: { role: "heading", name: "Orders" } }] })] }));
+    expect(found).toMatchObject({ code: "page-check-not-naming", checkIds: ["pc1"], revisable: false });
+    expect(autoRevisableFindings([found!], true)).toEqual([]);
+    expect(found!.ownerSentence).toContain("pc1");
+  });
+
+  const wire = (expect: unknown[]) => ({ title: "Export", why: [{ text: "Admins want it", author: "owner" }], claims: [{ id: "1", text: "The /orders page shows an Export CSV button" }], notChanging: ["None"], risks: ["None"], decisions: [],
+    pageChecks: [{ id: "pc1", proves: ["1"], route: "/orders", expect }] });
+  const read = (args: unknown) => parsePlanDocument(planBlockFromWire(args), { kind: "plan", repositoryPaths: [] });
+
+  it("a locator with both a role and a text, or a name with no role, is refused by the reader, never half-kept", () => {
+    expect(read(wire([{ kind: "visible", role: "button", name: "Export CSV" }])).ok).toBe(true);
+    expect(read(wire([{ kind: "visible", text: "Export CSV" }])).ok).toBe(true);
+    for (const expectation of [{ kind: "visible", role: "button", name: "Export CSV", text: "Export CSV" }, { kind: "visible", name: "Export CSV" }, { kind: "visible", role: "button", text: "Export CSV" }]) {
+      const result = read(wire([expectation]));
+      expect(result.ok, JSON.stringify(expectation)).toBe(false);
+    }
   });
 });

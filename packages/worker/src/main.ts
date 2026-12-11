@@ -1,7 +1,7 @@
 import { withWorkspaceGuard } from "./workspace-quarantine.js";
 import {taskFallbackAuthorizer} from "./model-fallback-authority.js";
 import { evalStandInsOn, type WorkerInvocation } from "@agentx/contracts";
-import { CONTAINED_RUNTIME_PROFILE, inspectContainedRuntimeReadiness, type ContainedRuntimeReadiness } from "@agentx/verifier";
+import { CONTAINED_RUNTIME_PROFILE, inspectContainedRuntimeReadiness, type ContainedRuntimeReadiness, type SignedInUnitRunner } from "@agentx/verifier";
 import { OperationJournal } from "./journal.js";
 import { prepareWorkspace, preparedBaseResult } from "./prepare.js";
 import { bestEffortOf, setupOutcomeResult } from "./prepare-best-effort.js";
@@ -16,6 +16,7 @@ import { removeLeftoverRegistryConfigs } from "./registry-config.js";
 import { removeLeftoverExecEnvFolders } from "./exec-env-file.js";
 import { getReadyInstallOf, privateInstallOptionsFor, registryOptionsOf, rememberRegistryTokens, removeLeftoverPrivateInstall } from "./private-install.js";
 import { runTaskInvocation } from "./run-task.js";
+import { signedInRunnerFeatures, signedInRunnerMember } from "./implemented-features.js";
 import { publishWorkspace } from "./publish.js";
 import { maintainPullRequest } from "./maintain-pull-request.js";
 import { WorkerCancellationController } from "./cancel.js";
@@ -133,6 +134,9 @@ const projectSetupRuntime = createReadinessGatedProjectSetupRuntime(containedRun
   evidenceRoot: requiredEnvironment("CONTAINED_FOUNDATION_EVIDENCE_DIR"),
   controlPlaneUrl: requiredEnvironment("AGENTX_CONTROL_PLANE_URL"),
 }));
+// Rung 3: this host's signed-in runner (`signedInUnitRunnerOf`). NONE is built yet, so it is undefined, `task.signedInRunner.v1` is not advertised, and a plan is never asked for signed-in checks. When a real runner is built it is set here, and the
+// feature is listed on /ping for exactly as long as it is set (a worker without one keeps every signed-in row "Could not check", which holds back requirements a plain test would have proved).
+const signedInUnitRunner: SignedInUnitRunner | undefined = undefined as SignedInUnitRunner | undefined;
 const applicationChecks = createApplicationChecksFeatureMonitor({ environment: process.env });
 applicationChecks.start();
 const journal = new OperationJournal(rootPath);
@@ -140,7 +144,7 @@ const cancellationController = new WorkerCancellationController();
 const state = createWorkerServerState(
   journal,
   {
-    invocationFeatures: [...projectSetupRuntime.invocationFeatures, ...testServicesAdvertisedFeatures()],
+    invocationFeatures: [...projectSetupRuntime.invocationFeatures, ...testServicesAdvertisedFeatures(), ...signedInRunnerFeatures(signedInUnitRunner)],
     invocationFeatureDiagnostics: { ...projectSetupRuntime.invocationFeatureDiagnostics, "worker.scratch": workerScratch },
     // Application CHECKS are listed on /ping only while this worker can run them, from the last background check (never a Docker call per ping).
     ...applicationChecks.executor,
@@ -258,6 +262,7 @@ const state = createWorkerServerState(
           model: session.model,
           meteredProxy: session.meteredProxy,
           ...(evalFinalCheck === undefined ? {} : { evalFinalCheck }),
+          ...signedInRunnerMember(signedInUnitRunner),
           // SR-1: the second reviewer's models, each with its own session (and proxy route).
           ...(invocation.payload.workflowSecondReviewer === undefined ? {} : { secondReviewer: { candidates: secondReviewerRuntimes(invocation.payload, proxy, process.env, (slot) => lazyModelProxy({ baseUrl: process.env.AGENTX_MODEL_PROXY_URL || controlPlaneUrl, source: modelAccessSource({ controlPlaneUrl, capability: invocation.callbackCapability, slot }) })) ?? [], ...(invocation.payload.workflowSecondReviewer.context === undefined ? {} : { context: invocation.payload.workflowSecondReviewer.context }) } }),
           // DR5: a design review's packet source and per-reviewer model keys (only an operation that carries the binding).

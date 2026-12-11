@@ -213,6 +213,17 @@ const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean): stri
   PLAN_QUALITY_CLOSE,
 ].join("\n");
 
+/**
+ * A planning prompt as a worker that has no signed-in runner gets it: without the signed-in checks guidance. Such a worker keeps every signed-in row "Could not check", and weakest-wins would then hold back a requirement a plain test proves, so the planner is
+ * not asked for `signedInChecks` unless the executing worker lists `task.signedInRunner.v1`.
+ */
+export function withoutSignedInChecksText(prompt: string): string {
+  return prompt.replace(`\n- ${SIGNED_IN_CHECKS_GUIDANCE}`, "");
+}
+
+/** Whether a planning prompt asks for signed-in checks. */
+export const asksForSignedInChecks = (prompt: string): boolean => prompt.includes(SIGNED_IN_CHECKS_GUIDANCE);
+
 /** A planning prompt as a worker that does not list the plan-quality feature gets it: with no mention of the new plan members. */
 export function withoutPlanQualityText(prompt: string): string {
   const start = prompt.indexOf(PLAN_QUALITY_OPEN);

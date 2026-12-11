@@ -43,6 +43,18 @@ describe("core source-backed application planning", () => {
     if (context?.status !== "available") throw new Error("expected source-backed context");
     expect(context.runtimeAccountRefs).toContainEqual(fx.accountRef);
   });
+  it("offers signed-in scenarios only when a real signed-in runner exists: with none, the planner is told nothing about signing in", async () => {
+    const { ports, task } = fixture();
+    const django = { library: "django", stack: "django", sessionKind: "db", signUp: false } as never;
+    const none = await createApplicationPlanningContext({ ...ports, authFacts: async () => django })(task);
+    if (none?.status !== "available") throw new Error("expected source-backed context");
+    expect(none.signedIn).toBeUndefined();
+    const off = await createApplicationPlanningContext({ ...ports, authFacts: async () => django, signedInRunner: false })(task);
+    expect(off).toMatchObject({ status: "available" });
+    expect((off as { signedIn?: unknown }).signedIn).toBeUndefined();
+    const withRunner = await createApplicationPlanningContext({ ...ports, authFacts: async () => django, signedInRunner: true })(task);
+    expect(withRunner).toMatchObject({ status: "available", signedIn: { sessionPath: "c" } });
+  });
   it("does not use a mismatched setup digest or capture of another commit", async () => {
     const { ports, task, fx, project } = fixture();
     project.setupApproval.proposalSha256 = "f".repeat(64);

@@ -19,12 +19,12 @@ import { signedInOfferOf } from "../../e2e/feature-plan-signed-in.js";
  * What the task's project profile says about browser proof, for the coding planner and the plan check: `appStarts` (Get ready proved the app starts: the planner is asked for page checks) and `signedIn` (and the app's auth facts give Rovara a
  * sign-in path in its sandbox: it is also asked for signed-in checks). Read fail-closed: a profile that does not read says neither.
  */
-export async function projectBrowserFacts(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "project">): Promise<{ appStarts: boolean; signedIn: boolean }> {
+export async function projectBrowserFacts(deps: Pick<TaskFlowDeps, "store" | "companyId" | "signedInChecksPerWorker">, task: Pick<TaskRecord, "project">): Promise<{ appStarts: boolean; signedIn: boolean }> {
   try {
     const unit = provenAppUnitOf(await readProjectProfile(deps.store, deps.companyId, task.project));
     if (unit === undefined) return { appStarts: false, signedIn: false };
     const offer = signedInOfferOf(unit.app?.auth);
-    return { appStarts: true, signedIn: offer !== undefined && offer.sessionPath !== null };
+    return { appStarts: true, signedIn: deps.signedInChecksPerWorker === true && offer !== undefined && offer.sessionPath !== null };
   } catch {
     return { appStarts: false, signedIn: false };
   }

@@ -254,7 +254,8 @@ function setupChangeOf(item: WireSetupChange): Json {
 /** A page check (or a signed-in check, which also has a test account `role`) as the document holds it: each expectation's flat locator (`role` and `name`, or `text`) becomes the reader's `by`. */
 function pageCheckOf(check: Json): Json {
   const expect = Array.isArray(check["expect"]) ? (check["expect"] as unknown[]).filter(isRecord).map((item) => {
-    const by = typeof item["role"] === "string" ? present({ role: item["role"], name: item["name"] }) : present({ text: item["text"] });
+    // Every locator member the planner gave is kept: a role with a text (or a name with no role) is a locator the reader refuses, in its own words, never one of them dropped without a word.
+    const by = present({ role: item["role"], name: item["name"], text: item["text"] });
     return present({ kind: item["kind"], by, equals: item["equals"] });
   }) : check["expect"];
   return { ...check, expect };

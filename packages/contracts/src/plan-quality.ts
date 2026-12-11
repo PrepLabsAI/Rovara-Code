@@ -41,6 +41,8 @@ export const PLAN_QUALITY_CODES = [
   "permission-server-claim-missing",
   /** The app starts and a requirement names a page that needs no sign-in, but no page check proves it (rung 2 has no producer if the planner never writes one). Shown on the card, never revised by itself, never blocks. */
   "page-check-missing",
+  /** A page check looks for nothing the requirement it proves names (or only for the page's own title or a common word), so it cannot prove it. Shown on the card, never revised by itself, never blocks. */
+  "page-check-not-naming",
   /** A check runs a test file, and the plan creates every file that test could load: on the unchanged code the test cannot load, so the rule will say it needed new code and never prove the claim. Shown on the card, never revised by itself, never blocks. */
   "test-needs-new-files",
   /** The plan is more than fits on one screen (about 1,500 characters): shown on the card, never blocks and is not revised by itself. */
@@ -89,6 +91,7 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "scenario-base-mismatch": true,
   "permission-server-claim-missing": true,
   "page-check-missing": false,
+  "page-check-not-naming": false,
   "test-needs-new-files": false,
   "plan-too-big": false,
 };
@@ -351,6 +354,11 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       return {
         owner: `${claimWords(input.claimIds)} is about a page that needs no sign-in, and the app starts, but no browser check of that page is planned. Without one it is proved only if a test covers it.`,
         planner: `page-check-missing: ${idList(input.claimIds)} names a page that needs no sign-in and this project's app starts, but no \`pageChecks\` entry proves it. Add one: the page's path, and a positive expectation (visible or text) that names what the requirement says, taken from the repository, that fails on the code as it is today and passes after.`,
+      };
+    case "page-check-not-naming":
+      return {
+        owner: `The browser check ${idList(input.checkIds)} looks for nothing the requirement it proves names (the page's own title or a common word does not count), so it cannot prove it.`,
+        planner: `page-check-not-naming: page check ${idList(input.checkIds)} has no positive expectation whose role name, text or equals is words of the requirement it proves (not the page's own title, not a common word). Name what the requirement names, taken from the repository.`,
       };
     case "test-needs-new-files":
       return {
