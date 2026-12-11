@@ -286,6 +286,7 @@ export * from "./outcomes.js";
 // Proof and evidence (W4/W5): the evidence pack, decision cards, the test environment and service mocks.
 export * from "./check-kinds.js";
 export * from "./browser-evidence.js";
+export * from "./browser-evidence-trace.js";
 export * from "./browser-evidence-wire.js";
 export * from "./browser-evidence-review.js";
 export * from "./device-evidence.js";

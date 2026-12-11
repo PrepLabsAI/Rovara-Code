@@ -436,7 +436,7 @@ export const AppNoteSchema = z.object({
   /** Set when the message was also given live to a running step's session (live steer): the next step shows it as already given, not as a fresh message. */
   liveDeliveredAt: z.string().datetime().optional(),
   /** Where the person sent it from: the website, a Slack thread or a Linear issue. Absent on a note from before channels (the website's). */
-  channel: z.enum(["web", "slack", "linear"]).optional(),
+  channel: z.enum(["web", "slack", "linear", "github"]).optional(),
   /** The chat's or tracker's own name for the message (a Slack timestamp, a Linear activity id): where the "Seen" receipt is posted. Never shown to a model. */
   replyRef: z.string().min(1).max(200).optional(),
   /** When Rovara read it: set when it was given live to the running step, or when the next step's prompt took it. */

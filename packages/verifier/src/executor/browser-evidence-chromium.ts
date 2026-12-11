@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page, type Video } from "playwright-core";
 import {
-  BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS, BROWSER_EVIDENCE_TEXT_MASK, BROWSER_EVIDENCE_TEXT_MASKS, BROWSER_EVIDENCE_TEXT_SCAN_MAX, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_SIZE, browserEvidenceSecretMasks, browserEvidenceVideoEligible, isBrowserEvidenceRoute, isWebm,
+  BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS, BROWSER_EVIDENCE_TEXT_MASK, BROWSER_EVIDENCE_TEXT_MASKS, BROWSER_EVIDENCE_TEXT_SCAN_MAX, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_SIZE, browserEvidenceSecretMasks, browserEvidenceVideoEligible, createBrowserTraceRecorder, isBrowserEvidenceRoute, isWebm, scrubVisibleText,
   type BrowserEvidenceExecutorSignIn, type BrowserEvidenceSignInValues,
 } from "@agentx/contracts";
 import type { BrowserEvidenceCaptureAnswer, BrowserEvidenceDriver, BrowserEvidenceSide } from "./browser-evidence.js";
@@ -416,9 +416,12 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
       const page: Page = await bounded(context.newPage(), left());
       recording?.onPage(page);
       // The page's own errors only: a console error about a request Rovara blocked (another origin) is not the change's.
-      let consoleErrors = 0;
-      page.on("console", (message) => { if (message.type() === "error" && originOf(message.location().url) === origin) consoleErrors += 1; });
-      page.on("pageerror", () => { consoleErrors += 1; });
+      // M10: the same events, kept as a trace (the lines the page printed and the requests of its own origin that failed or were refused), up to the moment the page is frozen. Every other origin is blocked by Rovara, so its failures are not the change's.
+      const recorder = createBrowserTraceRecorder();
+      page.on("console", (message) => { if ((message.type() === "error" || message.type() === "warning") && originOf(message.location().url) === origin) recorder.consoleMessage(message.type(), scrubVisibleText(message.text())); });
+      page.on("pageerror", (error) => { recorder.consoleMessage("error", scrubVisibleText(error.message)); });
+      page.on("response", (response) => { if (originOf(response.url()) === origin) recorder.request(response.request().method(), response.url(), response.status()); });
+      page.on("requestfailed", (request) => { if (originOf(request.url()) === origin && !/ERR_ABORTED|BLOCKED_BY_CLIENT/u.test(request.failure()?.errorText ?? "")) recorder.request(request.method(), request.url(), 0); });
       const arg = (verify: boolean): PageArg => ({ masks: [...BROWSER_EVIDENCE_TEXT_MASKS.map((item) => ({ ...item })), ...secretMasks], mask: BROWSER_EVIDENCE_TEXT_MASK, maxText: BROWSER_EVIDENCE_TEXT_SCAN_MAX,
         maxNodes: PAGE_NODES_MAX, maxChars: PAGE_CHARS_MAX, verify, maskedSelector: options.maskSelectors.join(", "), markers: markersOf(options.maskSelectors) });
       // Every frame the page has: the app's own (and about:/srcdoc ones) are read; a frame of another origin was aborted, so it shows only the browser's error page.
@@ -455,6 +458,8 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
       try {
         if ((await everyFrame(false)) !== "clean") return { ok: false, reason: "capture_failed" };
         // Freeze, then cut the network: the page's own scripts stop, so no re-render can bring the raw text back, and no late answer brings new data; then scrub what changed since, and verify.
+        // What the page did up to here is the visit; the freeze and the cut-off network that follow are Rovara's, so they are not recorded.
+        recorder.stop();
         const session = await bounded(context.newCDPSession(page), left());
         await bounded(session.send("Emulation.setScriptExecutionDisabled", { value: true }), left());
         // Offline only once frozen: the app's own "offline" handlers cannot run and paint a banner into the picture.
@@ -471,7 +476,8 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
         const after = await everyFrame(true);
         if (after === "dirty") return { ok: false, reason: "masked_content" };
         if (after !== "clean") return { ok: false, reason: "capture_failed" };
-        return { ok: true, bytes: Uint8Array.from(bytes), consoleErrors };
+        const trace = recorder.trace();
+        return { ok: true, bytes: Uint8Array.from(bytes), consoleErrors: trace.consoleErrors, trace };
       } catch (error) {
         return { ok: false, reason: timedOut(error) ? "time_limit" : "capture_failed" };
       }
