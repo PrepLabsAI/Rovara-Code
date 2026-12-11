@@ -31,7 +31,7 @@ import {
   aws_ssm as ssm,
 } from "aws-cdk-lib";
 import type { Construct } from "constructs";
-import { KEYED_MODEL_PROVIDERS, modelGatewayCaCertParameterName, modelGatewayWorkerEntryParameterName } from "@agentx/contracts";
+import { KEYED_MODEL_PROVIDERS, modelGatewayCaCertParameterName, modelGatewayWorkerEntryParameterName, releaseSeedLists } from "@agentx/contracts";
 import { METRICS_NAMESPACE_ROOT, PRODUCTION_SOURCE_KINDS_NAMED_REFUSAL, PRODUCTION_SOURCE_KINDS_REFUSAL, RESOURCE_PREFIX, environmentSettingsPrefix, parseSourceKindsSwitch, productionSourceKindsAllowed } from "./model-gateway-contracts.js";
 import { applyCloudBoundary, byoCustomerAssumeConditions } from "./model-gateway-boundary.js";
 import { GATEWAY_SERVICE_ARN_OUTPUT, addDeployedCodeSha } from "./model-gateway-deployed-sha.js";
@@ -117,40 +117,12 @@ export const bedrockExternalIdKeyAlias = (env: string) => `alias/rovara-bedrock-
  * 2026-11-15: every us. Claude profile lists us-east-1, us-east-2 and us-west-2). Invoking through a profile needs the
  * foundation-model ARN in each of them; the grant allows those ONLY through the named profiles (bedrock:InferenceProfileArn).
  */
-/** DEC 243: `-c rovaraModelGatewayRovaraAi=on` offers these (the gateway's agent-ai.ts ROVARA_AI_US_MODELS; a contract test holds them equal). */
-export const ROVARA_AI_US_MODELS = [
-  "claude-haiku-4-5=us.anthropic.claude-haiku-4-5-20251001-v1:0",
-  "claude-haiku-4-5-20251001=us.anthropic.claude-haiku-4-5-20251001-v1:0",
-  "claude-haiku-5-5=us.anthropic.claude-haiku-5-5",
-  "claude-sonnet-5-5=us.anthropic.claude-sonnet-5-5",
-  "claude-opus-5-5=us.anthropic.claude-opus-5-5",
-  "claude-fable-5-2=us.anthropic.claude-fable-5-2",
-].join(",");
-/** DEC 243c: the other Bedrock coding models `on` also offers (the gateway's agent-ai.ts ROVARA_AI_US_CONVERSE_MODELS; a contract test holds them equal). */
-export const ROVARA_AI_US_CONVERSE_MODELS = [
-  "qwen.qwen3-coder-480b-a35b-v1:0=qwen.qwen3-coder-480b-a35b-v1:0",
-  "qwen.qwen3-coder-30b-a3b-v1:0=qwen.qwen3-coder-30b-a3b-v1:0",
-  "qwen.qwen3-235b-a22b-2507-v1:0=qwen.qwen3-235b-a22b-2507-v1:0",
-  "mistral.devstral-2-123b=mistral.devstral-2-123b",
-  "mistral.mistral-large-3-675b-instruct=mistral.mistral-large-3-675b-instruct",
-  "deepseek.v3-v1:0=deepseek.v3-v1:0",
-  "moonshotai.kimi-k2.5=moonshotai.kimi-k2.5",
-  "zai.glm-5=zai.glm-5",
-  "zai.glm-4.7=zai.glm-4.7",
-  "us.amazon.nova-2-lite-v1:0=us.amazon.nova-2-lite-v1:0",
-  "openai.gpt-oss-120b-1:0=openai.gpt-oss-120b-1:0",
-  "openai.gpt-oss-20b-1:0=openai.gpt-oss-20b-1:0",
-  "us.amazon.nova-pro-v1:0=us.amazon.nova-pro-v1:0",
-  "moonshot.kimi-k2-thinking=moonshot.kimi-k2-thinking",
-  "minimax.minimax-m2.5=minimax.minimax-m2.5",
-  "us.moonshotai.kimi-k3=us.moonshotai.kimi-k3",
-  "us.moonshotai.kimi-k3.1=us.moonshotai.kimi-k3.1",
-  "us.amazon.ergo-1.0=us.amazon.ergo-1.0",
-  "us.openai.gpt-6.1-terra=us.openai.gpt-6.1-terra",
-  "us.openai.gpt-6.2-sol=us.openai.gpt-6.2-sol",
-  "us.openai.gpt-6-luna=us.openai.gpt-6-luna",
-  // deepseek.v3.2 stays unlisted: in the real two-turn call (2026-11-16) turn 1 ended end_turn with no tool call and no thinking.
-].join(",");
+/**
+ * DEC 243: `-c rovaraModelGatewayRovaraAi=on` (or `catalog`) offers these, and DEC 243c the other Bedrock coding models. Both lists are DERIVED from the model policy (packages/contracts/src/release-model-register.ts), the one file
+ * that says which models Rovara AI names; the gateway process reads the same rows through a generated file (a contract test holds them equal). A model is one row there, never a line here.
+ */
+export const ROVARA_AI_US_MODELS: string = releaseSeedLists().claude;
+export const ROVARA_AI_US_CONVERSE_MODELS: string = releaseSeedLists().converse;
 export const ROVARA_AI_PROFILE_REGIONS: Readonly<Record<string, readonly string[]>> = Object.freeze({ us: ["us-east-1", "us-east-2", "us-west-2"] });
 /**
  * The Bedrock providers (the vendor word of a model id) Rovara AI's IAM may invoke, and HOW each is reached: through a `<geo>.` system inference profile ("profile") and/or its own model id in this
@@ -254,7 +226,7 @@ const ROVARA_AI_COMPANY = /^org_[0-9a-z]{20}$/u;
  * GATEWAY_CATALOG_SOURCES. Rovara's OWN discovery keys (never a company's) are three secrets at fixed names in the environment's own prefix, `rovara-cloud/<env>/catalog/{openai,anthropic,openrouter}-key`
  * (catalogKeySecretName): the job's role may read exactly those three (the name plus Secrets Manager's six-character suffix; no other secret), and its environment names them. The job runs all four providers
  * every day (Bedrock, OpenAI, Anthropic, OpenRouter): a provider whose secret does not exist is skipped and reported as `no_key` in the catalog_daily line, never an error, and OpenRouter (a public list) is listed and
- * priced with no key at all (its secret only turns its probes on). Production gets none of this: no grant, no name. A secret is made by hand, once, under the default aws/secretsmanager key, in the environment's account.
+ * priced with no key at all (its secret only turns its probes on). Every environment gets the same grant and names (no per-environment difference, owner pick 4, 2026-12-11). A secret is made by hand, once, under the default aws/secretsmanager key, in the environment's account.
  */
 export interface RovaraAiCatalogProps { readonly probeDailyCapMicros?: number; /** The gating test's weekly and new-model schedule (gating-test-schedule.ts). Absent: none. Never set from context, so absent on production. */ readonly gatingTest?: RovaraAiGatingTestProps }
 
@@ -1036,10 +1008,12 @@ export class CloudModelGatewayStack extends Stack {
   private rovaraAiCatalog(catalog: RovaraAiCatalogProps, fetchRole: iam.Role, invoke: { partition: string; region: string; account: string }, env: string): Record<string, string> {
     if (catalog.probeDailyCapMicros !== undefined && (!Number.isSafeInteger(catalog.probeDailyCapMicros) || catalog.probeDailyCapMicros < 1 || catalog.probeDailyCapMicros > 100_000_000)) throw new Error(`rovaraAi.catalog: the probe cap is 1 to 100,000,000 micro-dollars`);
     fetchRole.addToPolicy(new iam.PolicyStatement({ sid: "CatalogListBedrock", actions: ["bedrock:ListFoundationModels", "bedrock:ListInferenceProfiles"], resources: ["*"] }));
+    // What this account may call (model-catalog-access.ts): one model's availability and the Bedrock quota list, read-only, no resource scope exists for either. A model it cannot call is not offered.
+    fetchRole.addToPolicy(new iam.PolicyStatement({ sid: "CatalogReadAccess", actions: ["bedrock:GetFoundationModelAvailability", "servicequotas:ListServiceQuotas"], resources: ["*"] }));
     for (const statement of rovaraAiInvokeStatements({ ...invoke, sidPrefix: "CatalogProbe" })) fetchRole.addToPolicy(statement);
-    // Rovara's own discovery keys: three fixed names in this environment's prefix, a named test environment only (production gets none). The ARN ends in `-??????` (Secrets Manager's own suffix), so the grant is
+    // Rovara's own discovery keys: three fixed names in this environment's prefix, the same in every environment. The ARN ends in `-??????` (Secrets Manager's own suffix), so the grant is
     // exactly these three secrets; a secret that does not exist is a key that is skipped at run time.
-    const keyNames = env === "production" ? [] : CATALOG_KEY_PROVIDERS.map((provider) => ({ provider, name: catalogKeySecretName(env, provider) }));
+    const keyNames = CATALOG_KEY_PROVIDERS.map((provider) => ({ provider, name: catalogKeySecretName(env, provider) }));
     if (keyNames.length > 0) fetchRole.addToPolicy(new iam.PolicyStatement({ sid: "CatalogReadDiscoveryKeys", actions: ["secretsmanager:GetSecretValue"], resources: keyNames.map(({ name }) => `arn:${invoke.partition}:secretsmanager:${invoke.region}:${invoke.account}:secret:${name}-??????`) }));
     const keyEnvironment: Record<string, string> = {};
     for (const { provider, name } of keyNames) keyEnvironment[provider === "openai" ? MODEL_GATEWAY_ENV.catalogOpenAiKeySecret : provider === "anthropic" ? MODEL_GATEWAY_ENV.catalogAnthropicKeySecret : MODEL_GATEWAY_ENV.catalogOpenRouterKeySecret] = name;

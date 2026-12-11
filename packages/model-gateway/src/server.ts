@@ -45,7 +45,7 @@ import { hasUsage, settleAmount, validUsage } from "./reported-cost.js";
 import { cutCallMicros, failedCallPhase, FAILED_CALL_RECEIVED_BYTES_PER_TOKEN, mayReasonUnseen, providerErrorReason, type FailedCallCause, type FailedCallPhase, type ProviderErrorReason, type StreamProgress } from "./failed-call.js";
 import type { ResolvedPrice } from "./price.js";
 import type { CatalogLive } from "./model-catalog-view.js";
-import type { CatalogSource, ProbeReason } from "./gateway-model-catalog.js";
+import type { AccessReason, CatalogSource, ProbeReason } from "./gateway-model-catalog.js";
 import type { EstimatedSettlement } from "./meter.js";
 import type { TokenUsage } from "./usage.js";
 import { UsageCollector } from "./usage.js";
@@ -339,15 +339,15 @@ const AGENT_UNAVAILABLE: RouteRefusal = Object.freeze({ ok: false as const, stat
 /** A Rovara AI model with no exact price right now (its price row is gone, an estimate or under review). Money is never guessed, so nothing is held or sent; the company's saved choice is kept. */
 export const ROVARA_AI_MODEL_UNPRICED: RouteRefusal = Object.freeze({ ok: false as const, status: 403, code: "no_ai_key", message: "This model has no confirmed price right now, so Rovara's AI will not run it (a price is never guessed). Your saved choice is kept: choose another model, or try again when its price is back." });
 /** The probe's fixed reason word in plain words, for the refusal below (never provider text). */
-const CHECK_FAILED_WORDS: Readonly<Record<ProbeReason | "unknown", string>> = Object.freeze({
+const CHECK_FAILED_WORDS: Readonly<Record<ProbeReason | AccessReason | "unknown", string>> = Object.freeze({
   no_tool_call: "it did not call the tool it was asked to call", wrong_tool: "it called the wrong tool", refused: "the provider refused the call", provider_error: "the provider answered with an error",
-  unreadable: "its answer could not be read", over_cost_cap: "one call costs more than the check allows", stopped_early: "it stopped before finishing its answer", unknown: "no reason was recorded",
+  unreadable: "its answer could not be read", no_access: "this account has no access to it on Bedrock", no_quota: "this account has no Bedrock quota for it", over_cost_cap: "one call costs more than the check allows", stopped_early: "it stopped before finishing its answer", unknown: "no reason was recorded",
 });
 /**
  * A saved model whose tool-calling check FAILED for its current version (the live catalog's probe): refused before any hold or send, naming the model, the reason and, when one exists, a model on the
  * same source whose check passed. The company's saved choice is kept and nothing is switched. `name` is the catalog's own name and `suggestion` a name from the source's own list (both fixed shapes).
  */
-export const agentModelCheckFailed = (name: string, reason: ProbeReason | "unknown", suggestion: string | undefined): RouteRefusal => Object.freeze({
+export const agentModelCheckFailed = (name: string, reason: ProbeReason | AccessReason | "unknown", suggestion: string | undefined): RouteRefusal => Object.freeze({
   ok: false as const, status: 403, code: "no_ai_key",
   message: `Choose another model: ${name} failed check: ${reason} (${CHECK_FAILED_WORDS[reason]}), so Rovara does not run it. Your saved choice is kept and nothing was switched.${suggestion === undefined ? "" : ` A model that passed its check: ${suggestion}.`}`,
 });

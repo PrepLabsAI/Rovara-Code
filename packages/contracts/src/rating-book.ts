@@ -1,7 +1,7 @@
 // What this process has been told about each model's ratings, by the gateway's offered list (the one reader of it, the broker's offered-models-http.ts, calls `rememberOfferedRatings` with every list it reads).
 // Code keeps no model table: the book holds only what a gateway sent, keyed by the model's canonical name so one model offered over two routes is one entry, and the review gate, the strength comparison
 // and the classifier read it through `ratingFor` and `strengthOrderFor`. A model the gateway sent NO ratings for (an older gateway, a gateway that is down or slow, a list that came by another path, a broker that has not read one yet)
-// answers from the stop-gap rows Code ships (stop-gap-ratings.ts, source "stop-gap": the same rows as the gateway's seed), never "unrated": the prod pilot's checkers must not silently drop to notes only. A model the gateway DID send ratings for
+// answers from the stop-gap rows Code ships (the ratings table of the model policy, release-model-register.ts, source "stop-gap": the same rows as the gateway's seed, which is generated from it), never "unrated": the prod pilot's checkers must not silently drop to notes only. A model the gateway DID send ratings for
 // is answered by those alone (the stored ratings win, and an operator's removal is "none"); a model in neither is unrated.
 //
 // FAIL-OPEN, ACCEPTED (an operator's removal): the book is only as new as the last list this process read. Where it has read none with ratings (a gateway older than slice 1, a gateway that cannot read its
@@ -11,7 +11,7 @@
 import { agentModelIdentity } from "./agent-model-choice.js";
 import { canonicalModelName, type ModelIdentifier } from "./models-node.js";
 import type { OfferedJobRating, OfferedRatings, RatingJob } from "./model-ratings.js";
-import { STOP_GAP_AS_OF, STOP_GAP_ROWS } from "./stop-gap-ratings.js";
+import { RELEASE_MODEL_REGISTER } from "./release-model-register.js";
 
 interface Held { ratings: OfferedRatings; strengthOrder?: number }
 const held = new Map<string, Held>();
@@ -37,7 +37,8 @@ export function rememberRatingsForTests(models: readonly ModelIdentifier[], rati
   for (const model of models) held.set(canonicalModelName(model), { ratings });
 }
 
-const stopGapRow = (key: string) => (Object.hasOwn(STOP_GAP_ROWS, key) ? STOP_GAP_ROWS[key] : undefined);
+const STOP_GAP_AS_OF = RELEASE_MODEL_REGISTER.ratingsAsOf;
+const stopGapRow = (key: string) => (Object.hasOwn(RELEASE_MODEL_REGISTER.ratings, key) ? RELEASE_MODEL_REGISTER.ratings[key] : undefined);
 
 /**
  * The rating for this model and job: the one the gateway sent when it sent ratings for the model (undefined for a job it did not rate), else the stop-gap row Code ships (source "stop-gap"), else undefined (unrated).

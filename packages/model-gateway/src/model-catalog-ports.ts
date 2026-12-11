@@ -37,7 +37,7 @@ export function catalogFailure(error: unknown): { reason: CatalogFailReason; det
 export const CATALOG_HTTP_TIMEOUT_MS = 30_000;
 export const CATALOG_HTTP_MAX_BYTES = 8 * 1024 * 1024;
 const REGION = /^[a-z]{2}(?:-gov)?-[a-z]+-\d$/u;
-const HOST = /^(?:api\.openai\.com|api\.anthropic\.com|openrouter\.ai|bedrock(?:-runtime)?\.[a-z]{2}(?:-gov)?-[a-z]+-\d\.amazonaws\.com)$/u;
+const HOST = /^(?:api\.openai\.com|api\.anthropic\.com|openrouter\.ai|(?:bedrock|bedrock-runtime|servicequotas)\.[a-z]{2}(?:-gov)?-[a-z]+-\d\.amazonaws\.com)$/u;
 
 /** The one HTTP client the catalog uses: https to the fixed hosts only (Bedrock's two, OpenAI, Anthropic, OpenRouter). */
 export function jsonFetcher(fetchFn: typeof fetch = fetch, limits: { timeoutMs?: number; maxBytes?: number } = {}): JsonFetch {
@@ -61,11 +61,13 @@ const enc = (value: string): string => encodeURIComponent(value).replace(/[!'()*
 const signGet = (input: Omit<Parameters<typeof signRequest>[0], "method">): Record<string, string> => signRequest({ ...input, method: "GET" as "POST" });
 
 export interface BedrockControl { models(): Promise<unknown>; profiles(): Promise<unknown> }
+/** The catalog's own control-plane reads: the two lists, and GetFoundationModelAvailability for one foundation model id (the answer as Bedrock gives it). */
+export interface BedrockControlReads extends BedrockControl { availability(foundationModelId: string): Promise<unknown> }
 export interface BedrockPorts { region: string; credentials: CredentialSource; http: JsonFetch; now?: () => number }
 const BEDROCK_PAGES_MAX = 10;
 
 /** Bedrock's control plane: ListFoundationModels (text output only) and ListInferenceProfiles (system defined), read-only. */
-export function bedrockControl(ports: BedrockPorts): BedrockControl {
+export function bedrockControl(ports: BedrockPorts): BedrockControlReads {
   if (!REGION.test(ports.region)) throw new CatalogCallError("refused", "region");
   const host = `bedrock.${ports.region}.amazonaws.com`;
   const get = async (path: string, query: string): Promise<{ status: number; json: unknown }> => {
@@ -76,6 +78,11 @@ export function bedrockControl(ports: BedrockPorts): BedrockControl {
   return {
     async models() {
       const answer = await get("/foundation-models", "byOutputModality=TEXT");
+      if (answer.status !== 200) throw listRefused(answer.status);
+      return answer.json;
+    },
+    async availability(foundationModelId) {
+      const answer = await get(`/foundation-model-availability/${enc(foundationModelId)}`, "");
       if (answer.status !== 200) throw listRefused(answer.status);
       return answer.json;
     },
@@ -94,6 +101,35 @@ export function bedrockControl(ports: BedrockPorts): BedrockControl {
       }
       throw new CatalogCallError("too_long", "pages");
     },
+  };
+}
+
+const QUOTA_PAGES_MAX = 20;
+/** Service Quotas' ListServiceQuotas for Bedrock (read-only, paged): every quota row as the service gives it. */
+export function bedrockQuotaList(ports: BedrockPorts): () => Promise<unknown[]> {
+  if (!REGION.test(ports.region)) throw new CatalogCallError("refused", "region");
+  const host = `servicequotas.${ports.region}.amazonaws.com`;
+  const page = async (token: string | undefined): Promise<{ rows: unknown[]; next: string | undefined }> => {
+    const listRequest: Record<string, string | number> = { ServiceCode: "bedrock", MaxResults: 100, ...(token === undefined ? {} : { NextToken: token }) };
+    const body = Buffer.from(JSON.stringify(listRequest));
+    const credentials = await ports.credentials();
+    const headers = signRequest({ method: "POST", host, path: "/", region: ports.region, service: "servicequotas", body, credentials, now: new Date((ports.now ?? Date.now)()), headers: { "content-type": "application/x-amz-json-1.1", "x-amz-target": "ServiceQuotasV20190624.ListServiceQuotas", accept: "application/json" } });
+    const answer = await ports.http({ url: `https://${host}/`, method: "POST", headers: { ...headers, "content-length": String(body.byteLength) }, body });
+    if (answer.status !== 200) throw listRefused(answer.status);
+    const parsed = record(answer.json);
+    if (parsed === undefined || (parsed.Quotas !== undefined && !Array.isArray(parsed.Quotas))) throw new CatalogCallError("bad_answer", "shape");
+    return { rows: (parsed.Quotas as unknown[] | undefined) ?? [], next: typeof parsed.NextToken === "string" && parsed.NextToken !== "" ? parsed.NextToken : undefined };
+  };
+  return async () => {
+    const rows: unknown[] = [];
+    let token: string | undefined;
+    for (let pages = 0; pages < QUOTA_PAGES_MAX; pages++) {
+      const got = await page(token);
+      rows.push(...got.rows);
+      token = got.next;
+      if (token === undefined) return rows;
+    }
+    throw new CatalogCallError("too_long", "pages");
   };
 }
 

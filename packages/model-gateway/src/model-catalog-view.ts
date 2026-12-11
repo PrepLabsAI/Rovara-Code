@@ -8,7 +8,7 @@
 //   Anthropic key  seeds (ANTHROPIC_KEY_AGENT_MODELS) + the catalog's offered models, minus hidden and minus a seed the catalog holds back.
 //   A retiring model (a provider's LEGACY word, a dated end of life from its list or an operator's row, or a model its list stopped showing for two runs), seed or discovered, is offered but listed after every model that is not retiring, so it is never the first name a default falls back to. A model past its date is retired: not offered, and the gateway names the date and the replacement (`retiredAt`).
 //   OpenRouter     its own live list, minus hidden.
-import { catalogCheck, withRetirements, isRetiring, modelOffered, modelState, retirementDay, retirementOf, shutDown, type CatalogModel, type CatalogSnapshot, type CatalogSource, type HideSource, type ProbeReason } from "./gateway-model-catalog.js";
+import { catalogCheck, type AccessReason, withRetirements, isRetiring, modelOffered, modelState, retirementDay, retirementOf, shutDown, type CatalogModel, type CatalogSnapshot, type CatalogSource, type HideSource, type ProbeReason } from "./gateway-model-catalog.js";
 import { overlayKey, type CatalogOverlay, type OperatorRetirements } from "./model-catalog-store.js";
 import { mergedRatings, ratingNameOf, strengthPositions, type ModelRatings } from "./model-rating-view.js";
 import type { RatingItem } from "./model-rating-store.js";
@@ -70,7 +70,7 @@ export class CatalogLive {
   hidden(source: HideSource, name: string): boolean | undefined { return this.#overlay.entries[overlayKey(source, name)]?.hidden; }
   /** The catalog's models of one source that are offered now (seeds are not repeated here: they come from the constants). */
   #live(source: CatalogSource): CatalogModel[] {
-    const offered = (this.#snapshots[source]?.models ?? []).filter((m) => m.origin === "discovered" && modelOffered(m, this.hidden(source, m.name), this.now()));
+    const offered = (this.#snapshots[source]?.models ?? []).filter((m) => m.origin === "discovered" && modelOffered(m, this.hidden(source, m.name), this.now(), source));
     return [...offered.filter((m) => !isRetiring(m)), ...offered.filter(isRetiring)];
   }
   /** Whether any catalog has been read: a gateway whose table holds none (the catalog is not switched on for it) names no model, so its offered list stays exactly as an older reader takes it. */
@@ -128,13 +128,13 @@ export class CatalogLive {
   /** Whether the catalog holds a seed of the source back: it knows the seed and it is not offered (no exact price, or no passed probe). No record (a gateway that never read the catalog, a seed newer than its last run) is not held back: the constants stand until a run prices and probes it. The operator's hide is read separately. */
   #seedHeld(source: CatalogSource, name: string): boolean {
     const found = this.#record(source, name);
-    return found !== undefined && found.origin === "seed" && modelState(found, undefined, this.now()) !== "offered";
+    return found !== undefined && found.origin === "seed" && modelState(found, undefined, this.now(), source) !== "offered";
   }
   /**
    * The model whose probe FAILED for its current version, with the probe's fixed reason word, or undefined (passed, waiting, unknown to the catalog, or no catalog read). The agent route refuses a call on
    * it with this reason named (never the generic "not served", never a silent switch to another model). The name returned is the catalog's own (it passed the catalog's name rule).
    */
-  checkFailed(source: CatalogSource, name: string): { name: string; reason: ProbeReason | "unknown" } | undefined {
+  checkFailed(source: CatalogSource, name: string): { name: string; reason: ProbeReason | AccessReason | "unknown" } | undefined {
     const found = this.#record(source, name);
     if (found === undefined) return undefined;
     const check = catalogCheck(found);
@@ -149,13 +149,13 @@ export class CatalogLive {
    * The model's check as a fact, or undefined when the catalog does not know the model (an offered model that is not in the catalog, OpenRouter's). `waiting_for_check` is an offered model whose check has not run
    * yet (a seed); `failed_check` carries the probe's fixed reason word. A model not offered that waits says nothing (a discovered model is offered only once it passes).
    */
-  status(source: CatalogSource, name: string): { state: "ok" } | { state: "waiting_for_check" } | { state: "failed_check"; reason: ProbeReason | "unknown" } | undefined {
+  status(source: CatalogSource, name: string): { state: "ok" } | { state: "waiting_for_check" } | { state: "failed_check"; reason: ProbeReason | AccessReason | "unknown" } | undefined {
     const found = this.#record(source, name);
     if (found === undefined) return undefined;
     const check = catalogCheck(found);
     if (check.check === "failed") return { state: "failed_check", reason: check.reason };
     if (check.check === "passed") return { state: "ok" };
-    return modelState(found, undefined, this.now()) === "offered" ? { state: "waiting_for_check" } : undefined;
+    return modelState(found, undefined, this.now(), source) === "offered" ? { state: "waiting_for_check" } : undefined;
   }
   /** The catalog's record of a model: its maker and lifecycle dates (and the rest of what discovery found). */
   modelRecord(source: CatalogSource, name: string): CatalogModel | undefined { return this.#record(source, name); }
@@ -168,10 +168,10 @@ export class CatalogLive {
   }
   /** Whether an operator hid this Rovara AI model (the admission refuses a new call on it whatever the company's saved order). */
   rovaraHidden(name: string): boolean { return this.hidden("rovara", name) === true; }
-  /** Whether a Rovara AI model the catalog knows has no exact price now (a seed that lost it, or a discovered model not yet priced): it is not offered and a call on it is refused for want of a price. (A priced seed whose probe failed is held back by the disabled set below; one still waiting for its check is not.) */
+  /** Whether a Rovara AI model the catalog knows has no exact price now and is not a seed (a discovered model not yet priced): it is not offered and a call on it is refused for want of a price. A seed with no price is still offered and charged conservatively (price-doubt.ts). (A priced seed whose probe failed is held back by the disabled set below; one still waiting for its check is not.) */
   rovaraUnpriced(name: string): boolean {
     const found = this.#record("rovara", name);
-    return found !== undefined && found.price === undefined;
+    return found !== undefined && found.origin !== "seed" && found.price === undefined;
   }
   /**
    * Rovara AI's disabled set: the deploy's list (as before), with the operator's unhide taken off it and the operator's hide put on, and every seed the catalog holds back put on (a price is never guessed
@@ -180,7 +180,7 @@ export class CatalogLive {
   #disabledSet(seed: ReadonlySet<string>): ReadonlySet<string> {
     const out = new Set([...seed].filter((name) => this.hidden("rovara", name) !== false));
     for (const [key, entry] of Object.entries(this.#overlay.entries)) if (entry.hidden && key.startsWith("rovara/")) out.add(key.slice("rovara/".length));
-    for (const m of this.#snapshots.rovara?.models ?? []) if (m.origin === "seed" && modelState(m, undefined, this.now()) !== "offered") out.add(m.name);
+    for (const m of this.#snapshots.rovara?.models ?? []) if (m.origin === "seed" && modelState(m, undefined, this.now(), "rovara") !== "offered") out.add(m.name);
     return out;
   }
   disabled(seed: ReadonlySet<string>): ReadonlySet<string> {

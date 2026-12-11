@@ -21,6 +21,7 @@
 // Every failure is a fixed answer: nothing from the request, a token or the store is echoed or logged.
 import { openRouterAdmittedPolicy, openRouterCapOrder, openRouterRates, type OpenRouterPolicy, type OpenRouterRows } from "./openrouter-policy.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { ROVARA_AI_US_MODELS } from "@preplabsai/rovara-gateway-client/rovara-ai-models";
 import { agentSourceSwitchedOn, resolveAgentSource, type AgentAiSource, type AgentAiSourceReader, type ByoBedrock } from "./agent-ai.js";
 import { BEDROCK_CLAUDE_ID } from "./bedrock-transport.js";
 import { BEDROCK_CONVERSE_ID, BEDROCK_GLOBAL_CONVERSE_ID } from "@preplabsai/rovara-gateway-client/bedrock-model-ids";
@@ -94,10 +95,15 @@ export const SERVICE_TOKEN_KIND: SignedTokenKind<ServiceClaims> = { typ: SERVICE
 
 /**
  * Anthropic's own models, named as Anthropic's API names them (the engine names Code's catalog uses): what a company that connected its
- * own Anthropic key (or saved no choice: company-key mode) may use. One name per model. A contract test holds these equal to the
- * Claude names of ROVARA_AI_US_MODELS (one per model).
+ * own Anthropic key (or saved no choice: company-key mode) may use. One name per model. DERIVED from the model policy, never typed here: the Claude names of ROVARA_AI_US_MODELS
+ * (which the policy holds in one file), the first name of each Bedrock id (the dated twin of a name is the same model). The policy's hold is Rovara's own account's: it does not apply to a company's own key.
  */
-export const ANTHROPIC_KEY_AGENT_MODELS: readonly string[] = Object.freeze(["claude-haiku-4-5", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"]);
+export const ANTHROPIC_KEY_AGENT_MODELS: readonly string[] = Object.freeze(claudeNamesOf(ROVARA_AI_US_MODELS));
+/** The first name of each distinct Bedrock id in `<name>=<id>` pairs, in order. */
+function claudeNamesOf(pairs: string): string[] {
+  const seen = new Set<string>();
+  return pairs.split(",").flatMap((pair) => { const [name, id] = pair.split("="); if (name === undefined || id === undefined || seen.has(id)) return []; seen.add(id); return [name]; });
+}
 /**
  * GATEWAY_AGENT_MODELS_DISABLED: model names an operator holds back from Rovara's AI, comma-separated; empty or absent means none. There is no typed default list any more: a model the account cannot
  * call fails its probe (a refused one is tried again each week, model-catalog-probe.ts) and is not offered until it passes, so the catalog decides. Throws on anything else.
@@ -129,14 +135,13 @@ export const OFFERED_CHAT_OFF = refusal(403, "no_ai_key", "Choose AI for your ag
  */
 export const OPENAI_KEY_AGENT_MODELS: readonly string[] = Object.freeze(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6-luna"]);
 /**
- * PROD MUST NOT CHANGE before its go: OpenAI still serves gpt-5 and gpt-5-mini until its own shutdown day, and production runs no catalog to carry that day as data, so the own-OpenAI-key list keeps
- * them (after the current models, never the default) until that day, exactly as before. After 2026-12-11 this is OPENAI_KEY_AGENT_MODELS and the rows can go. The day is OpenAI's
+ * OpenAI still serves gpt-5 and gpt-5-mini until its own shutdown day. Until a gateway has read a catalog (every environment runs the catalog job now, but a gateway that has read none yet answers as it always did) the own-OpenAI-key list keeps
+ * them (after the current models, never the default) until that day. After 2026-12-11 this is OPENAI_KEY_AGENT_MODELS and the rows can go. The day is OpenAI's
  * (https://developers.openai.com/api/docs/deprecations, checked 2026-12-06); where the catalog runs, the same day reaches people as data (an operator's `retire` row).
  */
 const OPENAI_KEY_SERVED_UNTIL: ReadonlyArray<{ model: string; on: string }> = Object.freeze([{ model: "gpt-5", on: "2026-12-11" }, { model: "gpt-5-mini", on: "2026-12-11" }]);
 /**
- * The own-OpenAI-key seeds at `nowMs`. Where a live catalog has been read (beta: the catalog job runs), retirement is the catalog's data and the seeds are the current models alone. Where none has (production: no
- * catalog), the current models, then the ones OpenAI still serves until its shutdown day, as before.
+ * The own-OpenAI-key seeds at `nowMs`. Where a live catalog has been read, retirement is the catalog's data and the seeds are the current models alone. Where none has (not read yet), the current models, then the ones OpenAI still serves until its shutdown day, as before.
  */
 export function openAiKeySeeds(nowMs: number = Date.now(), catalog?: { loaded?(): boolean }): readonly string[] {
   if (catalog?.loaded?.() === true) return OPENAI_KEY_AGENT_MODELS;

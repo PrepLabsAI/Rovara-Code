@@ -3,7 +3,7 @@
 //
 //   RatingItem { model, version, jobs: { [job]: JobRating } }
 //   JobRating  { band: full | light | none, source, at, score?, evidence?, reason?, actor? }
-//   source     stop-gap         the typed first guess (model-rating-seed.ts). Never stored: the view reads it as the floor.
+//   source     stop-gap         the typed first guess (the ratings table of the model policy, release-model-register.ts, through the generated file in the shared client package). Never stored: the view reads it as the floor.
 //              gating-test      the gating test measured it (score, and the run that did).
 //              real-tasks       enough real tasks showed it (score, and the evidence window).
 //              operator-removed an operator took the rating away (band none, with a reason and the operator's own identity).
