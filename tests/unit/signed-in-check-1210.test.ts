@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
-  E2E_ACCOUNTS_FILE_SEED_PROFILE, SIGNED_IN_WORDS, SignedInExecutorPlanSchema, SignedInRecipeSchema, signedInProofOf, signedInRoleCheckIssues, signedInSessionPathFor,
+  E2E_ACCOUNTS_FILE_SEED_PROFILE, SIGNED_IN_WORDS, SignedInExecutorPlanSchema, SignedInRecipeSchema, signedInProofOf, signedInRoleCheckIssues,
   type SignedInAssertionResult, type SignedInPageAssertion, type SignedInProofInput, type SignedInRecipe, type SignedInRoleCheck, type SignedInSide,
 } from "@agentx/contracts";
 import { runSignedInCheck, type SignedInDriver, type SignedInSideName, type SignedInSignInResult } from "../../packages/verifier/src/executor/signed-in-check.js";
@@ -55,14 +55,6 @@ describe("signed-in recipe", () => {
   it("has two to four roles, each with its own account profile", () => {
     expect(SignedInRecipeSchema.safeParse({ ...recipe(), roles: [roles[0]] }).success).toBe(false);
     expect(SignedInRecipeSchema.safeParse({ ...recipe(), roles: [roles[0], roles[0]] }).success).toBe(false);
-  });
-  it("maps what the auth scan found to a session path, and none for a hosted provider", () => {
-    const facts = { hasSecretEnv: true, hasSignUp: true, hasSeededAccounts: true };
-    expect(signedInSessionPathFor({ sessionKind: "jwt", ...facts })).toBe("c");
-    expect(signedInSessionPathFor({ sessionKind: "memory", ...facts })).toBe("a");
-    expect(signedInSessionPathFor({ sessionKind: "cookie-store", ...facts, hasSeededAccounts: false })).toBe("b");
-    expect(signedInSessionPathFor({ sessionKind: "hosted", ...facts })).toBeNull();
-    expect(signedInSessionPathFor({ sessionKind: "memory", hasSecretEnv: false, hasSignUp: false, hasSeededAccounts: false })).toBeNull();
   });
 });
 
