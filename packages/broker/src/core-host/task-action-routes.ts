@@ -5,14 +5,14 @@
 // What this file adds to the registry, and nothing else: the host's capabilities (the plan's card facts and its decision through the approval gate with the chat's method, the merge core's own press, the People moves) and the chat account
 // checks. Every right is still the registry's `who` rule and the engine's own.
 import {
-  AgentXError, WorkflowDecisionRequestSchema, type ActionBinding, type ActionDescription, type ActionOffer, type ActionResult, type ActionValues, type ActorRef, type ConversationRef, type OrgId, type OrgRole, type ConfirmLines,
+  AgentXError, WorkflowDecisionRequestSchema, companyLog, type ActionBinding, type ActionDescription, type ActionOffer, type ActionResult, type ActionValues, type ActorRef, type ConversationRef, type OrgId, type OrgRole, type ConfirmLines,
 } from "@agentx/contracts";
 import { channelLinkFence } from "../core/channel/links.js";
 import { tenantIsCompanys } from "../core/channel/company.js";
 import { auditViaCaller } from "../core/audit-read/index.js";
 import type { DecisionGate } from "../core/decisions/approval-gate.js";
 import { WORKFLOW_DOCUMENT_CARD_KINDS } from "../core/decisions/performer.js";
-import { projectDecisionCards } from "../core/decisions/project.js";
+import { logDecisionOmissions, projectDecisionCards } from "../core/decisions/project.js";
 import { WORKFLOW_DOCUMENT_KIND } from "../core/decisions/workflow-subject.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import { describeAction, performRegistryAction, type ActionCaller, type ActionEnv, type MergeHost, type PeopleHost, type PlanFacts, type PlanHost } from "../core/task-actions/index.js";
@@ -106,7 +106,9 @@ function planFactsHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWiring }
     const [items, locks] = await Promise.all([sources.list(decisionCaller, new Set(), { subjectId: task.taskId }), sources.locks(decisionCaller)]);
     const item = items.find((candidate) => candidate.taskId === task.taskId && WORKFLOW_DOCUMENT_CARD_KINDS.includes(candidate.kind));
     if (item === undefined) return undefined;
-    const card = projectDecisionCards([item], { locks }).cards[0];
+    const projection = projectDecisionCards([item], { locks });
+    logDecisionOmissions(projection, (entry) => { companyLog(companyId, runtime.flow.deps.log ?? (() => undefined))(entry); });
+    const card = projection.cards[0];
     if (card === undefined) return undefined;
     const reasonRequired = item.kind === "approve_design" && (item.review?.blockers.length ?? 0) > 0;
     const files = "files" in item ? item.files.length : undefined;
