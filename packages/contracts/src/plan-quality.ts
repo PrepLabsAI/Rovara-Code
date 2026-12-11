@@ -39,6 +39,12 @@ export const PLAN_QUALITY_CODES = [
   "scenario-base-mismatch",
   /** A requirement about who may do or see something (a role or permission) has no claim that a person without it is refused when calling the action directly (the server, not the screen), and no explicit "no check, reads Not proven" for it. A hidden button is not a locked door. */
   "permission-server-claim-missing",
+  /** The app starts and a requirement names a page that needs no sign-in, but no page check proves it (rung 2 has no producer if the planner never writes one). Shown on the card, never revised by itself, never blocks. */
+  "page-check-missing",
+  /** A page check looks for nothing the requirement it proves names (or only for the page's own title or a common word), so it cannot prove it. Shown on the card, never revised by itself, never blocks. */
+  "page-check-not-naming",
+  /** A check runs a test file, and the plan creates every file that test could load: on the unchanged code the test cannot load, so the rule will say it needed new code and never prove the claim. Shown on the card, never revised by itself, never blocks. */
+  "test-needs-new-files",
   /** The plan is more than fits on one screen (about 1,500 characters): shown on the card, never blocks and is not revised by itself. */
   "plan-too-big",
 ] as const;
@@ -84,6 +90,9 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "check-base-mismatch": true,
   "scenario-base-mismatch": true,
   "permission-server-claim-missing": true,
+  "page-check-missing": false,
+  "page-check-not-naming": false,
+  "test-needs-new-files": false,
   "plan-too-big": false,
 };
 
@@ -340,6 +349,21 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       return {
         owner: `${claimWords(input.claimIds)} is about who may do something, but the plan only proves what a person sees. It does not prove that someone without the role is refused when they call it directly.`,
         planner: `permission-server-claim-missing: ${idList(input.claimIds)} is a role or permission requirement. Plan it as two claims: (a) a person without the role does not see it (the screen) and (b) a person without the role is refused when they call it directly (the server or API). Add claim (b) with a check that calls the action as that person and expects a refusal (proofInWords \"calls <action> as a member and expects a refusal\", expectOnBase \"fail\"). If no check can prove (b), still add the claim and give it noCheck with kind \"other\" and a reason, so it reads Not proven.`,
+      };
+    case "page-check-missing":
+      return {
+        owner: `${claimWords(input.claimIds)} is about a page that needs no sign-in, and the app starts, but no browser check of that page is planned. Without one it is proved only if a test covers it.`,
+        planner: `page-check-missing: ${idList(input.claimIds)} names a page that needs no sign-in and this project's app starts, but no \`pageChecks\` entry proves it. Add one: the page's path, and a positive expectation (visible or text) that names what the requirement says, taken from the repository, that fails on the code as it is today and passes after.`,
+      };
+    case "page-check-not-naming":
+      return {
+        owner: `The browser check ${idList(input.checkIds)} looks for nothing the requirement it proves names (the page's own title or a common word does not count), so it cannot prove it.`,
+        planner: `page-check-not-naming: page check ${idList(input.checkIds)} has no positive expectation whose role name, text or equals is words of the requirement it proves (not the page's own title, not a common word). Name what the requirement names, taken from the repository.`,
+      };
+    case "test-needs-new-files":
+      return {
+        owner: `The test in check ${idList(input.checkIds)} loads only files this plan adds, so on the unchanged code it cannot load and cannot prove the claim: it will read "Checked, not proven". A test of something that already exists would.`,
+        planner: `test-needs-new-files: the test run by check ${idList(input.checkIds)} loads only files this plan creates, so on the unchanged code it cannot load. Write it against something that exists today (the existing page, route or public function) so it loads on the old code and fails on the assertion.`,
       };
     case "plan-too-big":
       return {

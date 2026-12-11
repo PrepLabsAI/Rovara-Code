@@ -17,7 +17,7 @@
   "packages/broker/src/aws/developer-tasks.ts": 6,
   "packages/broker/src/aws/dispatcher.ts": 2,
   "packages/broker/src/aws/e2e-runtime-readiness.ts": 2,
-  "packages/broker/src/aws/ec2-delivery.ts": 16,
+  "packages/broker/src/aws/ec2-delivery.ts": 17,
   "packages/broker/src/aws/event-collector.ts": 1,
   "packages/broker/src/aws/failed-preparation.ts": 1,
   "packages/broker/src/aws/github-webhooks.ts": 2,

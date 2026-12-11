@@ -155,3 +155,9 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   DETECTED_CHECKS_FEATURE,
   // Test services (`task.testServices.v1`) is NOT listed here: it is advertised only by a worker that has a test-services configuration (test-services-run.ts `testServicesAdvertisedFeatures`, added in main.ts).
 ] as const satisfies readonly WorkerInvocationFeature[];
+
+/** The worker features that depend on something this host has been given, not on this build: `task.signedInRunner.v1` is listed only while a real signed-in runner is injected (never inferred from the parser accepting the checks). */
+export const signedInRunnerFeatures = (runner: unknown): readonly "task.signedInRunner.v1"[] => (runner === undefined ? [] : ["task.signedInRunner.v1"]);
+
+/** The task dependencies a signed-in runner adds: its runner, or nothing (the plan's signed-in rows then read "worker cannot run"). */
+export const signedInRunnerMember = <Runner,>(runner: Runner | undefined): { signedInUnitRunner?: Runner } => (runner === undefined ? {} : { signedInUnitRunner: runner });

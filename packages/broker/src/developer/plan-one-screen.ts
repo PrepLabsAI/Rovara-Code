@@ -3,8 +3,8 @@
 import {
   SessionPathSchema,
   PLAN_CARD_WORDS, PLAN_ONE_SCREEN_FILES_MAX, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX, PLAN_ONE_SCREEN_REQUIREMENTS_MAX, PLAN_ONE_SCREEN_WONT_TOUCH_MAX, PlanOneScreenSchema,
-  planCardChangesRow, planCardCostRow, planCardNoCheckWords, planCardRiskRow, planOneScreenText, redactText,
-  type PlanBaseExpectation, type PlanCardKind, type PlanCardRequirement, type PlanClaim, type PlanDocument, type PlanOneScreen, type PlanOneScreenProofKind, type PlanRiskWord, type RunEstimate,
+  isPositivePageExpectation, planCardChangesRow, planCardCostRow, planCardNoCheckWords, planCardRiskRow, planOneScreenText, redactText,
+  type PageCheck, type PlanBaseExpectation, type PlanCardKind, type PlanCardRequirement, type PlanClaim, type PlanDocument, type PlanOneScreen, type PlanOneScreenProofKind, type PlanRiskWord, type RunEstimate,
 } from "@agentx/contracts";
 import { permissionKindOf } from "./plan-permission.js";
 import { pathsIn, planChangedFiles } from "../core/decisions/plan-facts.js";
@@ -74,6 +74,19 @@ function provingScenarios(plan: PlanDocument, claim: PlanClaim) {
   return Object.entries(plan.scenarioProves ?? {}).filter(([, proves]) => proves.some((id) => ids.has(id))).flatMap(([scenarioId]) => scenarios.filter((scenario) => scenario.scenarioId === scenarioId));
 }
 
+/** The page checks of the plan that name this top-level claim or a child of it (rung 2: a browser check of a page that needs no sign-in). */
+function provingPageChecks(plan: PlanDocument, claim: PlanClaim): PageCheck[] {
+  const ids = new Set(descendantIds(claim));
+  return (plan.pageChecks ?? []).filter((check) => check.proves.some((id) => ids.has(id)));
+}
+
+/** A page check's sentence when the planner wrote none: the page and the first thing it looks for, from the check's own words ("opens /orders and looks for Export CSV"). */
+function pageCheckSentence(check: PageCheck): string {
+  const first = check.expect.find((entry) => isPositivePageExpectation(entry.kind)) ?? check.expect[0]!;
+  const named = "name" in first.by ? first.by.name : first.by.text;
+  return `opens ${check.route} and looks for ${named}`;
+}
+
 /** How a top-level claim is proved: the strongest kind any check or scenario that names the claim (or a child of it) gives. API and browser scenarios beat a test; none is "not planned". */
 export function claimProofKind(plan: PlanDocument, claim: PlanClaim): PlanOneScreenProofKind {
   const kinds = new Set<PlanOneScreenProofKind>();
@@ -81,6 +94,8 @@ export function claimProofKind(plan: PlanDocument, claim: PlanClaim): PlanOneScr
     const steps = (scenario.steps as ReadonlyArray<{ kind: string }>).map((step) => step.kind);
     kinds.add(steps.some((kind) => kind === "navigate" || kind === "click" || kind === "fill" || kind === "agent") ? "browser" : "api");
   }
+  // A page check runs the page in a browser, signed out: it is a browser check.
+  if (provingPageChecks(plan, claim).length > 0) kinds.add("browser");
   if (signedInChecksProve(plan, claim)) kinds.add("browser");
   for (const check of provingChecks(plan, claim)) {
     const text = `${check.label} ${check.command.executable} ${check.command.args.join(" ")}`;
@@ -94,6 +109,8 @@ export function claimProofKind(plan: PlanDocument, claim: PlanClaim): PlanOneScr
 function baseExpectationOf(plan: PlanDocument, claim: PlanClaim): PlanBaseExpectation {
   const predicted = provingChecks(plan, claim).map((check) => plan.checks?.expectOnBase?.[check.id]);
   if (predicted.includes("fail")) return "fails_today";
+  // A page check must fail on the unchanged code through a positive expectation (the proof rule says so), so it is "fails today" by its own kind.
+  if (provingPageChecks(plan, claim).some((check) => check.expect.some((entry) => isPositivePageExpectation(entry.kind)))) return "fails_today";
   return predicted.includes("pass") ? "keeps_passing" : "none";
 }
 
@@ -105,7 +122,10 @@ const PROOF_PREFIX: Record<Exclude<PlanOneScreenProofKind, "not_planned">, strin
 /** The proof sentence of a requirement, as the planner wrote it (or, when it did not, the label of the check that proves it), one line, without its final stop. */
 function sentenceOf(plan: PlanDocument, claim: PlanClaim): string {
   const written = plan.proofInWords?.[claim.id];
-  const label = provingChecks(plan, claim)[0]?.label ?? provingScenarios(plan, claim)[0]?.scenarioId ?? claim.text;
+  const pageCheck = provingPageChecks(plan, claim)[0];
+  // The card says "Browser check" for a claim a page check proves, so its fallback sentence is the page check's, not a unit test's label.
+  const fromPage = pageCheck !== undefined && provingScenarios(plan, claim).length === 0 ? pageCheckSentence(pageCheck) : undefined;
+  const label = fromPage ?? provingChecks(plan, claim)[0]?.label ?? provingScenarios(plan, claim)[0]?.scenarioId ?? claim.text;
   return cutWords(written ?? label, SENTENCE_MAX).replace(/[.!?…]+$/u, "");
 }
 
@@ -136,7 +156,8 @@ function prefixOf(plan: PlanDocument, claim: PlanClaim, kind: Exclude<PlanOneScr
     const step = (scenario.steps as ReadonlyArray<{ kind: string; path?: unknown }>).find((item) => item.kind === "navigate" && typeof item.path === "string");
     if (step !== undefined) return `${PROOF_PREFIX.browser} on ${cutWords(String(step.path), 60)}`;
   }
-  return PROOF_PREFIX.browser;
+  const page = provingPageChecks(plan, claim)[0];
+  return page === undefined ? PROOF_PREFIX.browser : `${PROOF_PREFIX.browser} on ${cutWords(page.route, 60)}`;
 }
 
 /** Why a requirement has no check: the planner's kind for it, else "other" (a plan that waives checks as a whole has said it for every requirement). */

@@ -48,6 +48,21 @@ export function planPages(plan: Pick<PlanDocument, "claims"> | undefined): strin
 /** The units of a profile that run an app: a unit whose Run-the-app capability is not "not needed" (a library, a docs-only folder). A unit deeper than a repository's top folder is not one a recipe can start from. */
 const appUnitsOf = (profile: ProjectProfile): UnitProfile[] => profile.units.filter((unit) => unit.app !== undefined && unit.app.state !== "not_needed" && !unit.path.includes("/"));
 
+/**
+ * Whether the profile says the project's app starts: exactly one app unit whose start Get ready PROVED (verified, not stale, with its run as evidence). The same test `deriveBrowserRecipe` applies before it derives a recipe, so a planner is asked
+ * for page checks exactly when the browser run can start the app for them. No profile, no app or more than one proven app (nothing is guessed) is "no".
+ */
+export function appStartsInProfile(profile: ProjectProfile | undefined): boolean {
+  return provenAppUnitOf(profile) !== undefined;
+}
+
+/** The one unit whose start Get ready proved (verified, fresh, with its run as evidence), or undefined (none, or several: nothing is guessed). */
+export function provenAppUnitOf(profile: ProjectProfile | undefined): UnitProfile | undefined {
+  if (profile === undefined) return undefined;
+  const proven = appUnitsOf(profile).filter((unit) => unit.app?.state === "verified" && unit.app.stale !== true && unit.app.evidence !== undefined && unit.app.value !== undefined);
+  return proven.length === 1 ? proven[0] : undefined;
+}
+
 export type DerivedBrowserRecipe =
   | { status: "derived"; recipe: BrowserEvidenceRecipe }
   /** The project has an app and nothing proved it starts: nothing runs, and the proof says so. */

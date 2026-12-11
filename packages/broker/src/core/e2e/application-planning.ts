@@ -27,6 +27,11 @@ export interface ApplicationPlanningPorts {
   /** ONE-PLAN 1210: how the project's app signs people in, from the project profile (R3-1); undefined when the profile has none. Judged by `sessionPathOf` into what the planner is offered. A read that fails is "nothing known". */
   authFacts?(task: ApplicationTask): Promise<AuthFacts | undefined>;
   /**
+   * Whether a real signed-in runner exists for this install's workers. The planner is offered signed-in scenarios (`sessionPath` and `role`) ONLY when it is true: with no runner every signed-in row reads "Could not check", and weakest-wins
+   * then holds back a requirement a plain test would have proved. Absent (every host today): false, the planner is told nothing about signing in and plans as before.
+   */
+  signedInRunner?: boolean;
+  /**
    * Browser testing: whether the owner paused the project, so that tasks planned from now on get no browser check. The ONLY reader of Pause among the engine's seams: the approval and the round never
    * read it, which is what keeps a plan that was already approved running its checks (a test lists the readers). A read that fails is "unknown", never "not paused".
    */
@@ -41,6 +46,9 @@ export interface ApplicationPlanningPorts {
 const MAX_SETUP_BYTES = 24 * 1024 * 1024;
 const unknown = (reason: string): Extract<FeatureE2EPlanningContextResult, { status: "unknown" }> => ({ status: "unknown", reason });
 const object = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+
+/** The signed-in offer for the profile's auth facts, only when a real signed-in runner exists (with none every signed-in row reads "Could not check"): otherwise nothing, and the planner plans as before. */
+const signedInOfferWhenRunnable = (ports: Pick<ApplicationPlanningPorts, "signedInRunner">, auth: AuthFacts | undefined) => (ports.signedInRunner === true ? signedInOfferOf(auth) : undefined);
 
 /** The approved setup is source only after its bytes, issuer, policy, repository, proposal and candidate have all been verified. */
 async function approvedSource(ports: ApplicationPlanningPorts, project: ApplicationPlanningProject, policy: E2EPolicy, repository: ProjectDefinition["repositories"][number], repositoryId: string): Promise<E2ESourceSnapshot | undefined> {
@@ -121,6 +129,6 @@ export function createApplicationPlanningContext(ports: ApplicationPlanningPorts
       ? await ports.agentRouteApproved(task, policy.data).catch(() => false) : false;
     const auth = await ports.authFacts?.(task).catch(() => undefined);
     return buildFeatureE2EPlanningContext(policy.data, snapshot, { origin: prepared === undefined ? "approved-setup" : "prepared-commit",
-      preparedCommitSha: prepared?.baseCommitSha ?? null, readyRuntimes, accountRegistry, agentRouteApproved, signedIn: signedInOfferOf(auth), ...(ports.now === undefined ? {} : { now: ports.now() }) });
+      preparedCommitSha: prepared?.baseCommitSha ?? null, readyRuntimes, accountRegistry, agentRouteApproved, signedIn: signedInOfferWhenRunnable(ports, auth), ...(ports.now === undefined ? {} : { now: ports.now() }) });
   };
 }

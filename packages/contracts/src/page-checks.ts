@@ -6,8 +6,8 @@
 //   1. Candidate: every assertion linked to the requirement passed on the change; one that failed is the requirement's failure; one with no verdict is "could not check".
 //   2. Base: at least one positive assertion (`visible` or `text`) FAILED on the base commit in the same run. A page that does not exist on base (404 or 410) is a failed positive; an app or page that could not be reached on base is "could not check".
 //   3. A negative assertion (`hidden`) never proves: it passes on the base build by nature, so it counts only beside a positive one that meets rule 2.
-//   4. Naming: the positive assertion that carries the proof names what the requirement names: its role name, text or `equals` (three characters or more) appears in the requirement's own words; when the requirement quotes a text, each
-//      quoted text is named by an assertion.
+//   4. Naming: the positive assertion that carries the proof names what the requirement names: its role name, text or `equals` (three characters or more) appears in the requirement's own words and holds at least one MEANINGFUL
+//      word (not a stop-word, not a generic word of any control, not a word of the page's own address, which the page shows by being there); when the requirement quotes a text, each quoted text is named by an assertion.
 //   5. The assertions are the approved plan's, frozen with its digest. Nothing here reads one from anywhere else, and nothing here can change one.
 // Browser-safe and pure: nothing here imports a Node module, reads a file or runs anything.
 import { z } from "zod";
@@ -115,6 +115,30 @@ function namedTexts(assertion: Pick<PageAssertion, "by" | "equals">): string[] {
 const MIN_NAME_LENGTH = 3;
 const normalised = (text: string) => text.replace(/\s+/gu, " ").trim().toLowerCase();
 
+/**
+ * Words that say nothing of the thing a requirement names: stop-words, and the words a requirement uses of any control or page. The same job as the generic-word lists of the other naming rules (`GENERIC_WORDS` of the test rule,
+ * `GENERIC_TARGET_WORDS` of the scenario rule), kept here because this module is pure and imports neither. A name made only of these (`getByText("the")`, `getByRole("button", { name: "Add" })` for "adds a button") names nothing.
+ */
+export const PAGE_NAME_GENERIC_WORDS: ReadonlySet<string> = new Set([
+  "the", "and", "for", "with", "not", "are", "can", "see", "sees", "seen", "show", "shows", "shown", "user", "users", "page", "pages", "button", "buttons", "link", "links", "only", "when", "that", "this", "from", "have", "has",
+  "should", "must", "able", "click", "clicks", "view", "views", "into", "onto", "their", "them", "any", "all", "its", "who", "own", "one", "new", "was", "were", "been", "will", "then", "than", "also", "each", "every", "both",
+  "other", "some", "such", "what", "which", "while", "after", "before", "there", "here", "text", "title", "heading", "header", "footer", "section", "screen", "site", "app", "add", "adds", "added", "display", "displays", "displayed",
+  "list", "form", "field", "menu", "main", "home", "item", "items", "content", "data", "label", "name", "contains", "contain", "includes", "include", "exists", "exist", "appears", "appear", "visible", "present", "available",
+]);
+
+const wordsOf = (text: string): string[] => normalised(text).split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 0);
+const singularOf = (word: string): string => (word.length > 3 && word.endsWith("s") ? word.slice(0, -1) : word);
+
+/** The words of a page's own address (`/orders/new`: orders, new): the page shows them by being there, so they never name a requirement about it. */
+function routeWordsOf(route: string | undefined): ReadonlySet<string> {
+  return new Set(wordsOf(route ?? "").flatMap((word) => [word, singularOf(word)]));
+}
+
+/** Whether a name holds a meaningful word: three characters or more, not a stop-word or generic word, not a word of the page's own address. */
+function hasMeaningfulWord(text: string, routeWords: ReadonlySet<string>): boolean {
+  return wordsOf(text).some((word) => word.length >= MIN_NAME_LENGTH && !PAGE_NAME_GENERIC_WORDS.has(word) && !routeWords.has(word) && !routeWords.has(singularOf(word)));
+}
+
 /** The texts a requirement quotes, between straight or curly double quotes. */
 function quotedTextsOf(claimText: string): string[] {
   return [...claimText.matchAll(/"([^"]+)"|“([^”]+)”/gu)].map((match) => normalised(match[1] ?? match[2] ?? "")).filter((text) => text.length > 0);
@@ -126,19 +150,24 @@ function quotedTextsNamed(positives: ReadonlyArray<Pick<PageAssertion, "by" | "e
   return quotedTextsOf(claimText).every((quoted) => named.includes(quoted));
 }
 
-/** Whether one assertion names something the requirement says: its role name, text or `equals` (three characters or more) appears in the requirement's own words, any case. */
-function assertionNamesClaim(assertion: Pick<PageAssertion, "by" | "equals">, claim: string): boolean {
-  return namedTexts(assertion).map(normalised).some((text) => text.length >= MIN_NAME_LENGTH && claim.includes(text));
+/**
+ * Whether one assertion names something the requirement says: its role name, text or `equals` (three characters or more) appears in the requirement's own words, any case, and holds a meaningful word (G8, 3.6): a name of stop-words,
+ * generic words or the words of the page's own address (the page's own title on a page the base does not have) names nothing.
+ */
+function assertionNamesClaim(assertion: Pick<PageAssertion, "by" | "equals"> & { route?: string | undefined }, claim: string): boolean {
+  const routeWords = routeWordsOf(assertion.route);
+  return namedTexts(assertion).map(normalised).some((text) => text.length >= MIN_NAME_LENGTH && claim.includes(text) && hasMeaningfulWord(text, routeWords));
 }
 
 /**
- * Whether a set of assertions names what the requirement names (G8): some positive assertion's role name, text or `equals` (three characters or more) appears in the requirement's own words, any case. When the requirement
- * quotes a text, each quoted text must also be named, exactly, by a positive assertion: a requirement that says `"Export CSV"` is not met by a check of "Download".
+ * Whether a set of assertions names what the requirement names (G8): some positive assertion's role name, text or `equals` (three characters or more, with a meaningful word in it) appears in the requirement's own words, any case. When the
+ * requirement quotes a text, each quoted text must also be named, exactly, by a positive assertion: a requirement that says `"Export CSV"` is not met by a check of "Download". `route` is the page the assertions look at: its own words never name.
  */
-export function pageAssertionsNameTheClaim(assertions: ReadonlyArray<Pick<PageAssertion, "kind" | "by" | "equals">>, claimText: string): boolean {
+export function pageAssertionsNameTheClaim(assertions: ReadonlyArray<Pick<PageAssertion, "kind" | "by" | "equals"> & { route?: string | undefined }>, claimText: string, route?: string): boolean {
   const positives = assertions.filter((assertion) => isPositivePageExpectation(assertion.kind));
   const claim = normalised(claimText);
-  return quotedTextsNamed(positives, claimText) && positives.some((assertion) => assertionNamesClaim(assertion, claim));
+  // An assertion that carries its own page (the executor's, and a signed-in check's) is judged against that page's words, so the signed-in rule is this rule.
+  return quotedTextsNamed(positives, claimText) && positives.some((assertion) => assertionNamesClaim({ ...assertion, route: route ?? assertion.route }, claim));
 }
 
 /** The plan's checks that do not name the requirement they prove: the plan check can ask for a sharper requirement or a sharper check (the rule above would not count them). */
@@ -146,7 +175,7 @@ export function pageChecksNotNamingTheirClaims(checks: readonly PageCheck[], cla
   const textOf = new Map(claims.map((claim) => [claim.claimId, claim.text]));
   return checks.filter((check) => !check.proves.some((claimId) => {
     const text = textOf.get(claimId);
-    return text !== undefined && pageAssertionsNameTheClaim(check.expect, text);
+    return text !== undefined && pageAssertionsNameTheClaim(check.expect, text, check.route);
   })).map((check) => check.id);
 }
 
