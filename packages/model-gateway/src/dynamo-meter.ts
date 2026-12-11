@@ -98,17 +98,37 @@ function targetsFor(scope: MeterScope, caps: Caps, month: string, combined = fal
 }
 const scopeFields = (scope: MeterScope): Item => ({ iss: scope.iss, cid: scope.cid, pid: scope.pid, tid: scope.tid, ...(scope.per === undefined ? {} : { per: scope.per }) });
 const targetsPlain = (targets: readonly Target[]): Plain => targets.map((t) => ({ sk: t.sk, item: t.item, ...(t.cap === undefined ? {} : { cap: t.cap }), ...(t.combined === true ? { combined: true } : {}) }));
+const isSplit = (t: Target): boolean => t.item === "source" || t.item === "step";
+/**
+ * A hold's or ledger row's targets as stored: the capped rows in `targets` (the shape every gateway reads) and the month counters (SPEND-SPLIT) in their own `split` list, so an older gateway after a rollback still reads `targets` and settles,
+ * revises, corrects and sweeps the money rows (only the counters then miss that call, and the report's `other` holds it).
+ */
+const storedTargets = (targets: readonly Target[]): Item => { const split = targets.filter(isSplit); return { targets: targetsPlain(targets.filter((t) => !isSplit(t))), ...(split.length === 0 ? {} : { split: targetsPlain(split) }) }; };
 /** `combined`: whether this meter combines; a stored combined target on a meter that does not is unreadable (fail closed). */
 function readTargets(value: unknown, combined = false): Target[] | undefined {
-  if (!Array.isArray(value) || value.length < 3 || value.length > (combined ? 9 : 8)) return undefined;
+  if (!Array.isArray(value) || value.length < 3 || value.length > (combined ? 7 : 6)) return undefined;
   const targets: Target[] = [];
   for (const entry of value) {
     const t = record(entry);
-    if (t === undefined || typeof t.sk !== "string" || !t.sk.startsWith("ROW#") || !["task", "person", "project", "upkeep", "company", "source", "step"].includes(t.item as string) || (t.cap !== undefined && !whole(t.cap))) return undefined;
+    if (t === undefined || typeof t.sk !== "string" || !t.sk.startsWith("ROW#") || !["task", "person", "project", "upkeep", "company"].includes(t.item as string) || (t.cap !== undefined && !whole(t.cap))) return undefined;
     if (t.combined !== undefined && (t.combined !== true || !combined || t.item !== "company")) return undefined;
     targets.push({ sk: t.sk, item: t.item as Target["item"], ...(t.cap === undefined ? {} : { cap: t.cap }), ...(t.combined === true ? { combined: true as const } : {}) });
   }
   return targets;
+}
+/** Every target of a stored hold or ledger row: `targets`, then the month counters of `split` (at most one source and one step row); undefined when either does not read. */
+function readStored(item: Item, combined: boolean): Target[] | undefined {
+  const targets = readTargets(item.targets, combined);
+  if (targets === undefined || item.split === undefined) return targets;
+  const split = item.split;
+  if (!Array.isArray(split) || split.length !== 2) return undefined;
+  const counters: Target[] = [];
+  for (const entry of split) {
+    const t = record(entry);
+    if (t === undefined || typeof t.sk !== "string" || !t.sk.startsWith("ROW#") || (t.item !== "source" && t.item !== "step") || t.cap !== undefined || t.combined !== undefined) return undefined;
+    counters.push({ sk: t.sk, item: t.item });
+  }
+  return [...targets, ...counters];
 }
 /** The month's counters by AI source and by step (none when the call names no step): more rows of the hold's transaction, with no cap (so they never refuse a call), settled, corrected and swept with its other rows. */
 function splitTargets(input: ReserveInput, month: string): Target[] {
@@ -126,7 +146,7 @@ const slotHeld = (e: Expr, slotted: boolean, owner: string): string => slotted ?
 function readHold(item: Item | undefined, combined: boolean): Hold | undefined {
   if (item === undefined) return undefined;
   const scope = { iss: item.iss, cid: item.cid, pid: item.pid, tid: item.tid, ...(item.per === undefined ? {} : { per: item.per }) };
-  const targets = readTargets(item.targets, combined);
+  const targets = readStored(item, combined);
   if (!validScope(scope) || targets === undefined || typeof item.month !== "string" || !whole(item.estimateMicros) || typeof item.status !== "string") throw new Error("settlement unavailable");
   // A billable line (DEC 240b) that does not read keeps the hold open (the sweep retries): it is never dropped from the ledger row.
   if (item.provisional !== undefined && !validProvisionalContext(item.provisional)) throw new Error("settlement unavailable");
@@ -387,7 +407,7 @@ export class DynamoMeter implements Meter {
         ...(input.provisional === undefined ? {} : { provisional: JSON.parse(JSON.stringify(input.provisional)) as Plain }),
         ...(input.charge === undefined ? {} : { charge: JSON.parse(JSON.stringify(input.charge)) as Plain }),
         perProject: true, ...(input.fit === "spend-first" ? { fit: input.fit } : {}), ...(customerSource === undefined ? {} : { customerSource, slotted: true }), ...(input.routeClass === undefined ? {} : { routeClass: input.routeClass }),
-        pk, sk: `HOLD#${id}`, status: "open", ...scopeFields(scope), month, estimateMicros, targets: targetsPlain(items), createdAt: now,
+        pk, sk: `HOLD#${id}`, status: "open", ...scopeFields(scope), month, estimateMicros, ...storedTargets(items), createdAt: now,
         // In the open-holds index until settled, so the sweep can close a hold whose settle failed.
         openAll: GATEWAY_OPEN_PARTITION, openAt: openAt(openFrom, pk, id), ...(openFrom === now ? {} : { openFrom }),
         ...(input.appliedMaxOutputTokens === undefined ? {} : { appliedMaxOutputTokens: input.appliedMaxOutputTokens }),
@@ -520,7 +540,7 @@ export class DynamoMeter implements Meter {
       ...(provisional === undefined ? {} : { ...provisional, estimateStatus: "estimated", provisionalHeld: true, cutoffAt: now }),
       ...(receipt === undefined ? { chargeStatus: estimated === undefined && !swept ? "legacy_unknown" : "estimated", reason: "legacy_unknown" } : { receipt: JSON.parse(JSON.stringify(receipt)) as Plain, kind: hold.charge?.kind ?? estimated?.kind ?? "chat", revision: receipt.revision, chargeStatus: receipt.status, reason: receipt.reason }),
       ...(hold.charge === undefined ? {} : { requestFingerprint: hold.charge.requestFingerprint }),
-      ...(hold.fit === "spend-first" ? { fit: hold.fit } : {}), ...(hold.routeClass === undefined ? {} : { routeClass: hold.routeClass }), pk, sk: `CALL#${id}`, callKey, ...scopeFields(hold.scope), month: hold.month, settledMicros: actualMicros, estimated: estimated !== undefined || swept, targets: targetsPlain(hold.targets),
+      ...(hold.fit === "spend-first" ? { fit: hold.fit } : {}), ...(hold.routeClass === undefined ? {} : { routeClass: hold.routeClass }), pk, sk: `CALL#${id}`, callKey, ...scopeFields(hold.scope), month: hold.month, settledMicros: actualMicros, estimated: estimated !== undefined || swept, ...storedTargets(hold.targets),
       ...(swept ? { swept: true } : {}),
       // An estimate settled without usage (failed-call.ts) is never re-priced by a correction: it stays what it was settled at.
       ...(receipt?.neverConfirmed === true ? { neverConfirmed: true } : {}),
@@ -622,7 +642,7 @@ export class DynamoMeter implements Meter {
         }
         return { callId: r.callId, appliedRevision: old.revision, result, deltaMicros: 0 };
       }
-      const targets = readTargets(stored.targets, this.#combined !== undefined);
+      const targets = readStored(stored, this.#combined !== undefined);
       if (targets === undefined) throw new Error("charge targets unreadable");
       if (!whole(stored.settledMicros)) throw new Error("charge accounting unavailable");
       const priorAmount = stored.settledMicros, amount = chargeValue(r.amountMicros)!;
@@ -769,7 +789,7 @@ export class DynamoMeter implements Meter {
     if (where !== undefined) {
       try {
         const observed = await this.#db.get(this.#t.ledger, ledgerKey(where));
-        const targets = observed === undefined ? undefined : readTargets(observed.targets, this.#combined !== undefined);
+        const targets = observed === undefined ? undefined : readStored(observed, this.#combined !== undefined);
         if (targets !== undefined) observedRows = (await this.#rows(where.pk, targets)).map((row, i) => rowOf(row, targets[i]!, where.cid));
       } catch { observedRows = undefined; }
     }
@@ -784,7 +804,7 @@ export class DynamoMeter implements Meter {
       if (item.status !== "pending") return { status: "already" };
       if (item.neverConfirmed === true) return { status: "already" };
       if (item.chargeStatus === "awaiting_usage" || item.receipt !== undefined) return { status: "busy" };
-      let call: EstimatedCall; const targets = readTargets(item.targets, this.#combined !== undefined);
+      let call: EstimatedCall; const targets = readStored(item, this.#combined !== undefined);
       try { call = toCall(item); } catch { return { status: "busy" }; }
       if (targets === undefined || call.cid !== where.cid || call.iss !== where.iss) return { status: "busy" };
       const expire = input.now - call.settledAt > PENDING_RETENTION_DAYS * DAY_MS;

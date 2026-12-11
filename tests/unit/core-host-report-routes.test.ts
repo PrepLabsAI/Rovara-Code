@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
-  FEATURE_ADMIN_ONLY, FEATURE_IS_DONE, FEATURE_NOT_FOUND, REPORT_ADMIN_ONLY, TASK_FEATURE_NEEDS_MAINTAINER, TASK_FEATURE_NOT_FOUND, orgProjectCatalogKey, projectRevisionKey,
+  FEATURE_ADMIN_ONLY, FEATURE_IS_DONE, FEATURE_NOT_FOUND, REPORT_ADMIN_ONLY, agentXError, TASK_FEATURE_NEEDS_MAINTAINER, TASK_FEATURE_NOT_FOUND, orgProjectCatalogKey, projectRevisionKey,
   type JsonValue, type ProjectDefinition, type ReportTasksResponse,
 } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
@@ -344,7 +344,7 @@ describe("the spend split: the month by AI source and by step, and the tasks sta
 
   it("says the report is unavailable when the gateway cannot answer, answers another month, or adds up to more than the month", async () => {
     const as = async (spend?: NonNullable<CoreDevWiring["report"]>["spend"]) => { const s = await setup({}, spend); return read(s.routes, s.as(FAKE_COMPANY, "admin", "admin-1"), "?month=2026-01"); };
-    for (const refused of [await as(undefined), await as(async () => { throw new Error("down"); }), await as(gateway({ month: "2026-02" })), await as(gateway({ sources: [figure("rovara_ai:anthropic", 11_000_000)] }))]) {
+    for (const refused of [await as(undefined), await as(async () => { throw new Error("down"); }), await as(async () => { throw agentXError("CONFIG_INVALID", "The gateway did not know the op."); }), await as(gateway({ month: "2026-02" })), await as(gateway({ sources: [figure("rovara_ai:anthropic", 11_000_000)] }))]) {
       expect(refused?.statusCode).toBe(503);
       expect(refused!.body).not.toContain(FAKE_COMPANY);
     }

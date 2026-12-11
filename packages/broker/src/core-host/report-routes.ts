@@ -127,7 +127,8 @@ async function readSpend(input: HostedReportInput): Promise<CompanySpendSplit> {
   if (input.wiring.spend === undefined) throw unavailable();
   const [year, month] = [Number(asked.slice(0, 4)), Number(asked.slice(5))];
   const [spend, counts] = await Promise.all([
-    input.wiring.spend(input.companyId, asked),
+    // Any refusal of the gateway's (an older gateway that does not know `spend.read` answers 400) is the report's one "unavailable", never a 400 the caller did not cause.
+    input.wiring.spend(input.companyId, asked).catch(() => { throw unavailable(); }),
     countReportTasksByProject(input.flow.store, input.companyId, `${asked}-01T00:00:00.000Z`, new Date(Date.UTC(year, month, 1) - 1).toISOString()),
   ]);
   if (spend.month !== asked) throw unavailable();

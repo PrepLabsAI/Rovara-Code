@@ -71,6 +71,23 @@ describe("the month's counters by AI source and by step", () => {
     expect([sum(split.sources), sum(split.steps)]).toEqual([60, 60]);
   });
 
+  it("keep the hold's and the ledger row's `targets` readable by an older gateway (the counters ride in their own `split` list), so a rollback still settles, revises and corrects them", async () => {
+    const { meter, wire } = world();
+    const OLD_ITEMS = ["task", "person", "project", "upkeep", "company"];
+    const oldReads = (targets: unknown): boolean => Array.isArray(targets) && targets.length >= 3 && targets.length <= 6 && targets.every((t: { item?: unknown; sk?: unknown }) => OLD_ITEMS.includes(t.item as string) && typeof t.sk === "string" && t.sk.startsWith("ROW#"));
+    const receipt = chargeReceipt({ callId: id(1), source: { kind: "rovara_ai", id: "src-anthropic", name: "Source", provider: "anthropic", connectionRevision: "1" }, originalReservationMicros: available(80), amountMicros: available(80) });
+    const held = await meter.reserve({ scope, caps, estimateMicros: 80, step: "build", charge: { receipt, requestFingerprint: "a".repeat(64) } });
+    if (!held.ok) throw new Error("reserve");
+    const hold = wire.items(tables.meter).find((item) => typeof item.sk === "string" && item.sk.startsWith("HOLD#"))!;
+    expect(oldReads(hold.targets)).toBe(true);
+    expect(hold.split).toHaveLength(2);
+    await meter.settleV2({ reservationId: held.reservation.id, receipt });
+    const ledger = [...wire.items(tables.ledger), ...wire.items(tables.meter)].find((item) => typeof item.sk === "string" && item.sk.startsWith("CALL#"))!;
+    expect(oldReads(ledger.targets)).toBe(true);
+    const split = await meter.monthSplit(scope.iss, scope.cid, "2026-01");
+    expect([sum(split.sources), sum(split.steps), split.spentMicros]).toEqual([80, 80, 80]);
+  });
+
   it("never refuse a call: a step name that is not a step name refuses it before any hold", async () => {
     const { meter, wire } = world();
     const refused = await meter.reserve({ scope, caps, estimateMicros: 10, step: "Not A Step" });
