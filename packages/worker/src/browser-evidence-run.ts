@@ -12,7 +12,7 @@ import { randomBytes } from "node:crypto";
 import { relative } from "node:path";
 import {
   BrowserEvidenceSignInAnswerSchema, BROWSER_EVIDENCE_EXECUTOR_ENTRY, BROWSER_EVIDENCE_EXECUTOR_OUTPUT_MAX_BYTES, BROWSER_EVIDENCE_EXECUTOR_VIDEO_OUTPUT_MAX_BYTES, BROWSER_EVIDENCE_RUN_MS, BROWSER_EVIDENCE_SIGN_IN_ENV, BrowserEvidenceExecutorLineSchema, ProjectCommandSchema, encodeBrowserEvidenceExecutorPlan, encodeBrowserEvidenceSignInEnv,
-  browserEvidenceVideoWanted, encodeBrowserEvidenceUpload, isBrowserEvidenceRoute, pickChangedRoutes, recipeMaskSelectors, BROWSER_EVIDENCE_SCREENSHOT_MAX_BYTES,
+  browserEvidenceVideoWanted, encodeBrowserEvidenceUpload, traceField, isBrowserEvidenceRoute, pickChangedRoutes, recipeMaskSelectors, BROWSER_EVIDENCE_SCREENSHOT_MAX_BYTES,
   type BrowserEvidenceCaptured, type BrowserEvidenceExecutorLine, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type BrowserEvidenceSignInAnswer, type BrowserEvidenceSignInValues,
 } from "@agentx/contracts";
 import { executorContainerArgs, runBrowserEvidence, verifyExecutorSeccompProfile, type BrowserEvidenceCaptureAnswer, type BrowserEvidenceDriver, type BrowserEvidenceSide } from "@agentx/verifier";
@@ -358,7 +358,7 @@ async function runSide(input: SideInput): Promise<Map<string, BrowserEvidenceCap
       for (const route of input.routes) {
         const shot = parsed.shots.get(route);
         picked.set(route, shot === undefined ? { ok: false, reason: "capture_failed" }
-          : shot.ok ? { ok: true, bytes: new Uint8Array(Buffer.from(shot.jpegBase64, "base64")), consoleErrors: shot.consoleErrors, ...videoOf(shot) } : { ok: false, reason: shot.reason, ...videoOf(shot) });
+          : shot.ok ? { ok: true, bytes: new Uint8Array(Buffer.from(shot.jpegBase64, "base64")), consoleErrors: shot.consoleErrors, ...traceField(shot.trace), ...videoOf(shot) } : { ok: false, reason: shot.reason, ...videoOf(shot) });
       }
       answer = picked;
     }

@@ -28,6 +28,8 @@ import { TASK_MESSAGE_WORDS } from "../core-host/app/task-message.js";
 import { STOP_NOT_YOURS } from "../core/task-flow/stop-request.js";
 import { createLinearApiAccess, workspaceOfIssueUrl } from "../plugins/tracker/linear/api.js";
 import { linearTracker, type LinearTrackerAccess } from "../plugins/tracker/linear/index.js";
+import type { LinearAgentActivityInput } from "../plugins/tracker/linear/api.js";
+import { renderLinearStop, typedStopOf } from "../core/notifier/index.js";
 import type { LinearProjectEvent } from "./linear-app-webhook.js";
 import type { LinearAppSettings, LinearConnections } from "./linear-connections.js";
 
@@ -148,8 +150,10 @@ function provenItem(wiring: LinearAppIntakeWiring, ids: Ids, asked: Asked, pick:
 
 /** What the doorbell's one ring came to (the log's words; a Linear session is told them). `sessionId` is the ticket's running task's session, when it has one. */
 type Skipped = { reason: string; why?: string | undefined };
-type Ring = { kind: "skipped"; reason: string; why?: string | undefined } | { kind: "started"; sessionId?: string | undefined } | { kind: "waiting"; reason: IntakeWaitReason } | { kind: "duplicate"; state: string; sessionId?: string | undefined; linked: boolean } | { kind: "none" };
-const NOTHING: Ring = { kind: "none" };
+type Ring = { kind: "skipped"; reason: string; why?: string | undefined } | { kind: "started"; sessionId?: string | undefined } | { kind: "waiting"; reason: IntakeWaitReason } | { kind: "duplicate"; state: string; sessionId?: string | undefined; linked: boolean } | { kind: "none"; why: NoneWhy };
+/** Why a ring came to nothing: said to the session in its own words, never the generic "could not start" (ONE-PLAN 1210: "Could not start" always carries a reason and a next step). */
+type NoneWhy = "not_wired" | "refused" | "caused_by_rovara" | "invalid" | "waiting_full" | "unknown_outcome";
+const none = (why: NoneWhy): Ring => ({ kind: "none", why });
 
 /**
  * One issue's ring: the issue is read from Linear by id through the company's token, and the engine is given what Linear says. A failure that may pass throws, so the webhook gives the delivery back (503) and Linear
@@ -161,9 +165,10 @@ async function ring(wiring: LinearAppIntakeWiring, ids: Ids, heard: { pick: Team
   if (await wiring.intakeFor?.(companyId) === undefined) {
     if (wiring.rootBuilt?.() === false) throw agentXError("RUNTIME_UNAVAILABLE", "the core is not built yet");
     wiring.log({ event: "linear.intake_not_wired", ...ids });
-    return NOTHING;
+    return none("not_wired");
   }
   const asked = await readAsk(wiring, ids, { companyId, issueId, workspace: heard.connectedWorkspace, ...(session === undefined ? {} : { session }) });
+  if (asked === REFUSED_READ) return none("refused");
   if (asked === undefined) return { kind: "skipped", reason: "issue_not_found" };
   // What Linear's own data looked like for a delegation (flags only, no ids or names), so a live run shows its real shape.
   if (asked.trace !== undefined) wiring.log({ event: "linear.act_trace", ...ids, ...asked.trace });
@@ -171,7 +176,7 @@ async function ring(wiring: LinearAppIntakeWiring, ids: Ids, heard: { pick: Team
   if ("skipped" in proven) return { kind: "skipped", ...proven.skipped };
   const { item } = proven;
   const ports = await wiring.intakeFor?.(companyId, { actAt: item.occurredAt });
-  if (ports === undefined) return NOTHING;
+  if (ports === undefined) return none("not_wired");
   return ingestAsked(wiring, ports, ids, { item, issueId });
 }
 
@@ -200,9 +205,10 @@ export function agentActivityIdOf(...parts: string[]): string {
 }
 
 /** One activity into the session, best effort: a failure is logged by its code and never stops the intake (the session may show Rovara as unresponsive, the ticket is not lost). */
-async function say(wiring: LinearAppIntakeWiring, ids: Ids, activity: { sessionId: string; id: string; type: "thought" | "response" | "elicitation"; body: string }): Promise<void> {
+async function say(wiring: LinearAppIntakeWiring, ids: Ids, activity: { sessionId: string; id: string; type: "thought" | "response" | "elicitation" | "error"; body: string }): Promise<void> {
   try {
-    const posted = await linearCompanyApiAccess(wiring.connections, ids.companyId, wiring.fetch).agentActivity({ sessionId: activity.sessionId, activityId: activity.id, type: activity.type, body: activity.body, signal: AbortSignal.timeout(ACTIVITY_TIMEOUT_MS) });
+    const input: LinearAgentActivityInput = { sessionId: activity.sessionId, activityId: activity.id, type: activity.type, body: activity.body, signal: AbortSignal.timeout(ACTIVITY_TIMEOUT_MS) };
+    const posted = await linearCompanyApiAccess(wiring.connections, ids.companyId, wiring.fetch).agentActivity(input);
     wiring.log({ event: "linear.agent_activity", ...ids, activity: activity.type, posted });
   } catch (error) {
     wiring.log({ event: "linear.agent_activity_failed", ...ids, activity: activity.type, code: error instanceof AgentXError ? error.code : error instanceof TrackerWriteRefusedError ? "TRACKER_WRITE_REFUSED" : "unknown" });
@@ -213,6 +219,16 @@ export const AGENT_LOOKING = "Rovara is looking at this.";
 export const AGENT_STARTED = "Rovara started a task for this issue. Follow it, and answer its questions, in the Rovara task thread on this issue.";
 export const AGENT_ALREADY = "Rovara already has a task for this issue. Follow it in the Rovara task thread on this issue.";
 export const AGENT_COULD_NOT = "Rovara could not start work from this request.";
+export const AGENT_NONE_WORDS: Readonly<Record<NoneWhy, string>> = {
+  not_wired: "Rovara did not start work: Linear is not set up to start tasks for this company yet. Ask an admin to finish the Linear setup in Rovara, then delegate the issue again.",
+  refused: "Rovara did not start work: Linear did not let Rovara read this issue (its access may have been removed). An admin can reconnect Linear in Rovara, then you can delegate the issue again.",
+  caused_by_rovara: "Rovara did not start work: this change was made by Rovara itself. Delegate the issue to Rovara yourself to start.",
+  invalid: "Rovara did not start work: the issue has no title. Add a title, then delegate it again.",
+  waiting_full: "Rovara did not start work: too many tickets are already waiting in this project. A project admin can start or dismiss some in Rovara, then you can delegate this one again.",
+  unknown_outcome: "Rovara did not start work and could not say why. Delegate the issue again; if it happens twice, ask an admin to check Rovara.",
+};
+export const AGENT_SKIP_NO_ISSUE = "Rovara could not tell which issue this session is on, so it did not start work. Delegate the issue to Rovara again from the issue itself.";
+export const AGENT_SKIP_NO_ASK = "Rovara did not start work: this issue is not delegated or assigned to Rovara and does not carry the rovara label. Delegate it to Rovara, or add the label, then ask again.";
 export const AGENT_SKIP_NO_PICK = "Rovara did not start work: no team is picked for this project in Rovara yet. Pick a team in Rovara setup, then ask again.";
 export const AGENT_SKIP_OTHER_TEAM = "Rovara did not start work: this issue is in a team that is not picked for this project in Rovara. Pick that team in Rovara setup, or move the issue to the picked team.";
 export const AGENT_SKIP_BEFORE_PICK = "Rovara did not start work: this request was made before the team was picked for this project in Rovara. Ask again now.";
@@ -245,9 +261,10 @@ export function agentLinksOf(app: Pick<LinearAppSettings, "redirectUri"> | undef
 const withLink = (words: string, label: string, url: string | undefined): string => (url === undefined ? words : `${words} ${label} ${url}`);
 
 /** Why nothing started, in plain words for the session: what Linear's data did not show, and what a person can do. Anything else is the generic sentence. */
-function skippedWords(reason: string, why: string | undefined): string {
+export function skippedWords(reason: string, why: string | undefined): string {
   switch (reason) {
     case "no_team_pick": return AGENT_SKIP_NO_PICK;
+    case "no_ask": return AGENT_SKIP_NO_ASK;
     case "other_team": return AGENT_SKIP_OTHER_TEAM;
     case "act_before_pick": return AGENT_SKIP_BEFORE_PICK;
     case "issue_not_found": return AGENT_SKIP_NOT_FOUND;
@@ -263,7 +280,7 @@ function outcomeSaid(result: Ring, links: AgentLinks | undefined): { type: "resp
   if (result.kind === "started") return { type: "response", body: withLink(AGENT_STARTED, AGENT_OPEN_TASK, task(result.sessionId)) };
   if (result.kind === "waiting") return { type: "elicitation", body: withLink(AGENT_WAITING + INTAKE_WAIT_REASON_WORDS[result.reason], AGENT_LINK_ACCOUNT, result.reason === "unlinked" ? links?.account : undefined) };
   if (result.kind === "duplicate") return result.state === "waiting" || result.state === "starting" ? { type: "elicitation", body: AGENT_WAITING_DUPLICATE } : { type: "response", body: withLink(AGENT_ALREADY, AGENT_OPEN_TASK, result.linked ? task(result.sessionId) : undefined) };
-  return { type: "response", body: AGENT_COULD_NOT };
+  return { type: "response", body: AGENT_NONE_WORDS[result.why] };
 }
 
 /** What a prompt that was not delivered says to the session, in Code's own plain words (never the message). `undefined`: nothing to say. */
@@ -329,11 +346,35 @@ async function deliverSession(wiring: LinearAppIntakeWiring, ids: Ids, event: Li
   if (event.action === "prompted") { await deliverPrompted(wiring, ids, heard, named.data.agentActivity?.id ?? undefined, sessionId); return; }
   // The acknowledgement goes first, before any read of the issue (a read may take longer than Linear's window).
   await say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "looking"), type: "thought", body: AGENT_LOOKING });
-  const issueId = named.data.agentSession.issueId ?? named.data.agentSession.issue?.id;
-  if (issueId === undefined) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "no_issue" }); return; }
+  try {
+    await answerSession(wiring, ids, heard, named.data.agentSession, sessionId);
+  } catch (error) {
+    // A failure after the ack is a typed stop in the session (ONE-PLAN 1210): Linear shows the session as errored and any later activity recovers it. The delivery is still given back (503) so Linear retries it.
+    await sayStop(wiring, ids, sessionId, error);
+    throw error;
+  }
+}
+
+/** What the session is told once it is acknowledged: the issue is read and the doorbell rung, then what came of it. A session that names no issue is told so, never left on "looking". */
+async function answerSession(wiring: LinearAppIntakeWiring, ids: Ids, heard: { pick: TeamPick; connectedWorkspace: string }, session: { issueId?: string | null | undefined; issue?: { id: string } | null | undefined }, sessionId: string): Promise<void> {
+  const issueId = session.issueId ?? session.issue?.id;
+  if (issueId === undefined) {
+    wiring.log({ event: "linear.intake_skipped", ...ids, reason: "no_issue" });
+    await say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "outcome", ids.project), type: "response", body: AGENT_SKIP_NO_ISSUE });
+    return;
+  }
   const result = await ring(wiring, ids, heard, issueId, sessionId);
   const said = outcomeSaid(result, agentLinksOf(await wiring.app().catch(() => undefined)));
   await say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "outcome", ids.project), type: said.type, body: said.body });
+}
+
+/** The typed stop of a failure in a session, as Linear's `error` activity: a code, a cause and the one action, with an incident ref made from the session (the same failure has the same ref in the session and in the log). */
+async function sayStop(wiring: LinearAppIntakeWiring, ids: Ids, sessionId: string, error: unknown): Promise<void> {
+  const stop = typedStopOf(error, { incidentSeed: `linear:${sessionId}` });
+  wiring.log({ event: "linear.session_stopped", ...ids, code: stop.code, ...(stop.incidentRef === undefined ? {} : { incidentRef: stop.incidentRef }) });
+  const links = agentLinksOf(await wiring.app().catch(() => undefined));
+  const activity = renderLinearStop(stop, { linkUrl: stop.code === "ACCOUNT_NOT_LINKED" ? links?.account : undefined });
+  await say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "stopped", ids.project), type: "error", body: activity.type === "error" ? activity.body : stop.cause });
 }
 
 /** A new session on a project with no team picked: told why, once (the body is read for the session's id only). */
@@ -378,7 +419,8 @@ function actorOf(item: ProvenItem): IntakeActor {
 async function ringOf(ports: IntakePorts, item: ProvenItem, outcome: Awaited<ReturnType<typeof ingestIntake>>, orgId: OrgId, linked: boolean): Promise<Ring> {
   if (outcome.outcome === "started") return { kind: "started", ...(outcome.sessionId === undefined ? {} : { sessionId: outcome.sessionId }) };
   if (outcome.outcome === "waiting") return { kind: "waiting", reason: outcome.reason };
-  if (outcome.outcome !== "duplicate") return NOTHING;
+  if (outcome.outcome === "skipped") return none(outcome.reason === "waiting_full" ? "waiting_full" : outcome.reason === "invalid" ? "invalid" : "caused_by_rovara");
+  if (outcome.outcome !== "duplicate") return none("unknown_outcome");
   const running = outcome.state === "started" ? await ports.sessionOfTicket(orgId, { kind: "tracker_item", system: item.ref.tracker, id: item.ref.id, url: item.ref.url ?? "" }).catch(() => undefined) : undefined;
   return { kind: "duplicate", state: outcome.state, linked, ...(running === undefined ? {} : { sessionId: running.sessionId }) };
 }
@@ -408,10 +450,12 @@ async function ingestAsked(wiring: LinearAppIntakeWiring, ports: IntakePorts, id
     const permanent = error instanceof TrackerWriteRefusedError || (error instanceof AgentXError && PERMANENT_CODES.has(error.code));
     wiring.log({ event: "linear.intake_failed", ...ids, code: error instanceof AgentXError ? error.code : error instanceof TrackerWriteRefusedError ? "TRACKER_WRITE_REFUSED" : "unknown", retry: !permanent });
     if (!permanent) throw error;
-    return NOTHING;
+    return none("refused");
   }
 }
 
+/** The read of an issue that Linear refused for good (the company's grant is gone): not "issue not found", which would send the person looking for the wrong fault. */
+const REFUSED_READ = "refused" as const;
 /** The doorbell's one read: the issue by id through the company's own token. Permanent refusals are said once and read as nothing; a fault that may pass is thrown. */
 async function readAsk(wiring: LinearAppIntakeWiring, ids: Ids, input: { companyId: OrgId; issueId: string; workspace: string; session?: string }) {
   const app = await wiring.app();
@@ -424,7 +468,7 @@ async function readAsk(wiring: LinearAppIntakeWiring, ids: Ids, input: { company
   } catch (error) {
     const permanent = error instanceof TrackerSearchError && (error.code === "CONNECTION_MISSING" || error.code === "CONNECTION_REFUSED");
     wiring.log({ event: "linear.intake_failed", ...ids, code: error instanceof TrackerSearchError ? error.code : error instanceof AgentXError ? error.code : "unknown", retry: !permanent });
-    if (permanent) return undefined;
+    if (permanent) return REFUSED_READ;
     throw error;
   }
 }

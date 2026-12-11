@@ -235,6 +235,8 @@ import { gatewayModelKeysModules } from "../core-host/gateway-model-access.js";
 import { evalReservationModules } from "../core-host/eval-authority-http.js";
 import { companyInstructionsModules } from "../core-host/company-instructions-http.js";
 import { createHostedIntake, intakeFenceKeyOf } from "./hosted-intake.js";
+import { githubReviewRequestWiring } from "./github-review-request-wiring.js";
+import type { ReviewCommentEvent, ReviewRequestResult } from "../core/sources/github-review-request.js";
 import { readWikiTaskUse } from "../core/wiki/agent-context.js";
 import { creatorMayUseProject } from "../developer/role-may.js";
 
@@ -390,6 +392,8 @@ export interface BrokerCoreRoot {
   readonly policyHook?: ProjectSettingsHook;
   /** L2-4: the tracker intake per company (aws/hosted-intake.ts). Undefined where no core is wired, its settings are unreadable, or Linear is not wired. */
   readonly intake: HostedIntake | undefined;
+  /** ONE-PLAN 1210 (lane sources): a person's GitHub review comment on a Rovara pull request as a request on its task, answered in the thread (`aws/github-review-request-wiring.ts`). Undefined where no core is wired or its settings are unreadable. */
+  readonly reviewRequest: ((companyId: string, event: ReviewCommentEvent) => Promise<ReviewRequestResult | undefined>) | undefined;
   /**
    * Guided onboarding PR 16: whether archiving a project of this company takes effect, i.e. the company's tasks run on the core engine (the only engine that reads the
    * archived state). Present wherever the core is wired (it holds for every company: D1); absent: the archive route refuses an archive.
@@ -1871,6 +1875,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     sourcePin: sourcePinOf,
     ...buildSwitchApis(),
     intake,
+    reviewRequest: githubReviewRequestWiring({ app, log, enabled: !settingsBlocked }),
     ...(coreApp === undefined ? {} : { projectArchiveTakesEffect: () => true }),
     ...buildPolicyHookAccessor(hookSettings, hookProblem, inputs.policyHookInstall),
     async personErase(request, caller) {

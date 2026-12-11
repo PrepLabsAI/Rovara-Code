@@ -29,7 +29,8 @@ import { readTask } from "../../core/task-flow/reads.js";
 import type { TaskRecord } from "../../core/task-flow/records.js";
 import { MESSAGE_RATE_LIMITED, takeToken } from "./host.js";
 
-export type MessageChannel = "web" | "slack" | "linear";
+/** `github`: a review comment on Rovara's pull request (core/sources/github-review-request.ts). It is stored as its own channel but shown on the web as a web message (the task read's `source` is a strict list the web app's older readers know). */
+export type MessageChannel = "web" | "slack" | "linear" | "github";
 
 /** The words a refusal says (plain, never a reason code, never the message). */
 export const TASK_MESSAGE_WORDS = {
@@ -119,7 +120,7 @@ export function taskMessageViewOf(note: AppNote, fedThrough?: string): TaskMessa
   const readByStep = seenAt === undefined && fedThrough !== undefined && note.receivedAt <= fedThrough;
   const state = note.answeredAt !== undefined ? "answered" : seenAt !== undefined || readByStep ? "seen" : "sent";
   return {
-    messageId: note.messageId, source: note.channel ?? (note.source === "linear" ? "linear" : "web"), author: { developerId: note.developerId, name: plainName(note.name) ?? "A teammate" },
+    messageId: note.messageId, source: note.channel === undefined || note.channel === "github" ? (note.source === "linear" ? "linear" : "web") : note.channel, author: { developerId: note.developerId, name: plainName(note.name) ?? "A teammate" },
     text: redactText(note.text), at: note.receivedAt, state, ...(seenAt === undefined ? {} : { seenAt }), ...(note.answeredAt === undefined ? {} : { answeredAt: note.answeredAt }),
     ...(state === "sent" && note.waitingSince !== undefined ? { detail: TASK_MESSAGE_WORDS.waiting } : {}),
   };
@@ -239,7 +240,7 @@ async function afterSaved(flow: TaskFlowDeps, input: PostTaskMessageInput, messa
   // The chat that sent it hears "Seen" now (a step that reads it later tells it too, once: the receipt is claimed per message). A receipt that fails changes nothing: the message stays seen.
   if (seenAt !== undefined) await flow.onNotesSeen?.(input.taskId, [{ messageId, channel: input.channel, ...(input.replyRef === undefined ? {} : { replyRef: input.replyRef }) }]).catch(() => undefined);
   const message: TaskMessageView = {
-    messageId, source: input.channel, author: { developerId: input.person.developerId, name: plainName(input.person.name) ?? "A teammate" }, text: redactText(text), at: receivedAt,
+    messageId, source: input.channel === "github" ? "web" : input.channel, author: { developerId: input.person.developerId, name: plainName(input.person.name) ?? "A teammate" }, text: redactText(text), at: receivedAt,
     state: seenAt === undefined ? "sent" : "seen", ...(seenAt === undefined ? {} : { seenAt }),
   };
   return { outcome: "saved", message, repeated: false, live: seenAt !== undefined };
