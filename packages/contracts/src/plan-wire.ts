@@ -117,6 +117,22 @@ const WireWorkBreakdownSchema = z.object({
   items: z.array(z.object({ id: z.string(), title: z.string(), description: z.string(), repository: z.string(), dependsOn: z.array(z.string()) }).strict()),
 }).strict();
 
+/** One expectation of a page check, flat: the reader's locator is a union (`{ role, name }` or `{ text }`), which no strict schema carries, so the role and name, or the text, sit beside `kind`. */
+const WirePageExpectSchema = z.object({
+  kind: z.enum(["visible", "hidden", "text"]).describe("visible: an element is shown; hidden: no such element is shown; text: a shown element's text is exactly `equals`"),
+  role: z.string().optional().describe("the element's ARIA role (button, heading, link...), with `name`; leave out when you use `text`"),
+  name: z.string().optional().describe("with `role`: the element's accessible name, as the page shows it"),
+  text: z.string().optional().describe("instead of role and name: text any element shows"),
+  equals: z.string().optional().describe("kind text only: the exact text expected"),
+}).strict();
+
+const WirePageCheckSchema = z.object({
+  id: z.string().describe("pc1, pc2 and so on"),
+  proves: z.array(z.string()).describe("the IDs of the requirements this check proves"),
+  route: z.string().describe("the page's path on the app's own address, such as /orders"),
+  expect: z.array(WirePageExpectSchema),
+}).strict();
+
 const whyEntry = z.object({ text: z.string(), author: z.string() }).strict();
 
 /** The members every kind of document has. */
@@ -141,6 +157,7 @@ const planShape = {
   noChecksReason: z.string().optional().describe("one sentence saying why no check applies"),
   proofInWords: z.array(z.object({ claimId: z.string(), words: z.string() }).strict()).optional().describe("for each top-level claim a check proves: one plain sentence, at most 90 characters, saying what the proof does"),
   noCheck: z.array(z.object({ claimId: z.string(), kind: z.enum(["appearance", "other", "hosted_auth"]), reason: z.string() }).strict()).optional().describe("for each top-level claim no check can prove: why (appearance when it is about how something looks)"),
+  pageChecks: z.array(WirePageCheckSchema).optional().describe("only when the prompt asks for page checks: what a page of the running app must show, tied to the requirements it proves"),
 };
 
 const RequirementsWireSchema = z.object(commonShape).strict();
@@ -161,7 +178,7 @@ function present(entry: Json): Json {
 }
 
 /** The optional lists a strict provider may fill with an empty list to say "none": an empty one is the same as one left out (the reader wants at least one entry in each). */
-const OPTIONAL_LISTS: readonly string[] = ["filesChanged", "notInPlan", "expectedTestChanges", "setupChanges", "interfaces", "alternatives", "risks", "proofInWords", "noCheck"];
+const OPTIONAL_LISTS: readonly string[] = ["filesChanged", "notInPlan", "expectedTestChanges", "setupChanges", "interfaces", "alternatives", "risks", "proofInWords", "noCheck", "pageChecks"];
 /** The plan's own `risks` is required (it may hold "None"); only the design's `risks` is optional. */
 const isOptionalList = (key: string, inside: string | undefined): boolean => OPTIONAL_LISTS.includes(key) && (key !== "risks" || inside === "design");
 
@@ -225,6 +242,15 @@ function setupChangeOf(item: WireSetupChange): Json {
   }
 }
 
+/** A page check as the document holds it: each expectation's flat locator (`role` and `name`, or `text`) becomes the reader's `by`. */
+function pageCheckOf(check: Json): Json {
+  const expect = Array.isArray(check["expect"]) ? (check["expect"] as unknown[]).filter(isRecord).map((item) => {
+    const by = typeof item["role"] === "string" ? present({ role: item["role"], name: item["name"] }) : present({ text: item["text"] });
+    return present({ kind: item["kind"], by, equals: item["equals"] });
+  }) : check["expect"];
+  return { ...check, expect };
+}
+
 /**
  * The document a planner would have written, from the answer tool's arguments (already checked against `planWireSchema`; a value of the wrong shape is passed on as it is, for the reader to name). A member the
  * wire form leaves out is left out here. The result is JSON for `parsePlanDocument`, not a stored plan.
@@ -252,6 +278,7 @@ export function planFromWire(args: unknown): Json {
   };
   set("proofInWords", byClaim(wire["proofInWords"], (item) => item["words"]));
   set("noCheck", byClaim(wire["noCheck"], (item) => present({ kind: item["kind"], reason: item["reason"] })));
+  set("pageChecks", Array.isArray(wire["pageChecks"]) ? (wire["pageChecks"] as unknown[]).filter(isRecord).map(pageCheckOf) : wire["pageChecks"]);
   set("setupChanges", Array.isArray(wire["setupChanges"]) ? (wire["setupChanges"] as unknown[]).filter(isRecord).map((item) => setupChangeOf(item as unknown as WireSetupChange)) : wire["setupChanges"]);
   set("workBreakdown", isRecord(wire["workBreakdown"]) ? { schemaVersion: 1, ...wire["workBreakdown"] } : wire["workBreakdown"]);
   set("noChangeNeeded", wire["noChangeNeeded"]);

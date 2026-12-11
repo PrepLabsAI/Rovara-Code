@@ -11,6 +11,17 @@ import type { StructuredPlanContext, StructuredPlanInput } from "./prompts.js";
 
 import type { ApplicationE2ESeams } from "../e2e/application-seams.js";
 import { offersApplicationE2EPlan } from "../../e2e/feature-plan-executable-kinds.js";
+import { readProjectProfile } from "../environment/profile-store.js";
+import { appStartsInProfile } from "../proof/browser-evidence-derived.js";
+
+/** Whether the task's project profile says its app starts (Get ready proved it): the coding planner is then asked for page checks, and the plan check flags a page requirement with none. Read fail-closed: a profile that does not read is "no". */
+export async function projectAppStarts(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "project">): Promise<boolean> {
+  try {
+    return appStartsInProfile(await readProjectProfile(deps.store, deps.companyId, task.project));
+  } catch {
+    return false;
+  }
+}
 
 const ORDER: readonly PlanDocumentKind[] = ["requirements", "design", "plan"];
 
@@ -61,8 +72,11 @@ export async function structuredPlanContextOf(deps: Omit<TaskFlowDeps, "applicat
   const previous = previousPlanContext(workflow, base, base === same);
   const policy = workflow.checkPolicy;
   const e2ePlanningContext = kind === "plan" ? await deps.applicationE2E?.planning.context({ ...task, workflow }) : undefined;
+  // Rung 2: only a coding plan of a project whose app is known to start is asked for page checks.
+  const appStarts = kind === "plan" && await projectAppStarts(deps, task);
   return {
     rules: {
+      ...(appStarts ? { appStarts: true } : {}),
       ...(e2ePlanningContext === undefined ? {} : { e2ePlanningContext }),
       kind, path: workflow.path, rovaraV2: workflow.definitionVersion === "1.1.0", retired: [...retiredClaimIds(earlier.map((entry) => entry.plan))],
       ...(policy === undefined || project === undefined ? {} : { checks: { repositoryPaths: project.definition.repositories.map((repository) => repository.path), required: policy.required } }),

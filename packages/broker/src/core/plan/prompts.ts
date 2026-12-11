@@ -29,6 +29,8 @@ export interface StructuredPlanInput {
   e2ePlanningContext?: FeatureE2EPlanningContextResult;
   /** Claim numbers the task's earlier documents dropped: they may not come back. */
   retired?: readonly string[] | undefined;
+  /** Rung 2: the project's verified profile says its app starts, so a coding plan is asked for page checks. */
+  appStarts?: boolean | undefined;
   /** Present for a task with a check policy: the repositories the checks run in and the checks that always run. */
   checks?: { repositoryPaths: readonly string[]; required: readonly Pick<WorkflowCheck, "label" | "command">[] } | undefined;
 }
@@ -38,6 +40,7 @@ export function structuredPlanRules(input: StructuredPlanInput): string {
   const instructions = planDocumentInstructions({
     kind: input.kind, path: input.path, anchors: true, planQuality: true,
     ...(input.kind !== "plan" || input.e2ePlanningContext === undefined ? {} : { e2ePlanningContext: input.e2ePlanningContext }),
+    ...(input.kind === "plan" && input.appStarts === true ? { pageChecks: true } : {}),
     ...(input.rovaraV2 ? { noChangeOption: true, requiredParts: true, setupChanges: true } : {}),
     ...(input.retired === undefined || input.retired.length === 0 ? {} : { retired: input.retired }),
   });

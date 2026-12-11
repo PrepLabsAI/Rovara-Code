@@ -1,11 +1,13 @@
 import { isPermissionClaim, isServerRefusalClaim } from "./plan-permission.js";
 import {
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, notChangingReference, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, isPositivePageExpectation, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, notChangingReference, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
   type PlanClaim, type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
 import { kindsAreDocuments } from "../core/proof/content-only.js";
 import { planFullCharacters } from "./plan-one-screen.js";
+import { planChangedFiles } from "../core/decisions/plan-facts.js";
+import { planPages } from "../core/proof/browser-evidence-derived.js";
 import { scriptEscapedQuoteLints } from "./plan-script-quotes.js";
 import { scriptSplitArgumentLints } from "./plan-script-split.js";
 
@@ -38,6 +40,8 @@ export interface PlanQualityNeeds {
   maxActions?: number;
   /** The task's change is documentation only (its tier kinds are all `docs`): a text check is then the honest proof, so no claim is called "static-only". */
   docsOnly?: boolean;
+  /** The project's verified profile says its app starts (Get ready proved it): the planner was asked for page checks, and a page requirement with none is flagged. Absent or false: no page check is asked for or flagged. */
+  appStarts?: boolean;
 }
 
 const PORTABLE_STEP_KINDS = new Set(["invoke-contract", "inspect-contract"]);
@@ -591,6 +595,8 @@ function coverageFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQual
       if (runs) scenariosProving.set(id, [...(scenariosProving.get(id) ?? []), scenario]);
     }
   }
+  // A page check with a positive expectation runs the app in a browser: it covers the requirements it names (and the ones above them), as a scenario does.
+  for (const check of plan.pageChecks ?? []) if (check.expect.some((entry) => isPositivePageExpectation(entry.kind))) for (const id of check.proves.flatMap(withAncestors)) runtime.add(id);
   for (const check of coverageChecksOf(plan)) {
     // A run of the project's test suite planned for a requirement runs the tests of the criteria under it too (a parent's suite run is not "a check that only reads files" for its children); any other check covers a claim and the claims above it.
     const suite = isTestSuiteRun(check);
@@ -628,6 +634,8 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...commandLintFindings(plan),
     ...coverageFindings(plan, needs),
     ...permissionFindings(plan),
+    ...pageCheckFindings(plan, needs),
+    ...newFilesTestFindings(plan),
     ...sizeFindings(plan),
   ];
 }
@@ -641,6 +649,63 @@ export function permissionFindings(plan: PlanDocument): PlanQualityFinding[] {
   if (refusal.length > 0) return [];
   const wanting = plan.claims.filter(isPermissionClaim).map((claim) => claim.id);
   return wanting.length === 0 ? [] : [planQualityFinding({ code: "permission-server-claim-missing", claimIds: wanting.slice(0, CLAIM_FINDING_IDS_MAX) })];
+}
+
+/** Words that say a requirement is about who sees or does something, so its page is behind a sign-in (or a role): a page check, which runs signed out, cannot prove it. */
+const SIGN_IN_WORDS = /\b(?:sign(?:ed|s)?[ -]?in|log(?:ged|s)?[ -]?in|authenticat\w*|admins?|administrators?|members?|roles?|permissions?|owners?|managers?|accounts?|my\s+\w+|dashboard)\b/iu;
+
+/**
+ * `page-check-missing` (rung 2, FABLE-E2E-REVIEW-1211 2.1): the project's app starts, and a top-level requirement names a page (`/orders`) that needs no sign-in, but no page check proves it or a claim under it. A requirement the plan gave
+ * a `noCheck` reason, one that is about who may see or do something, and one a page check already proves are left alone. Shown on the card, never revised by itself: the planner was asked for page checks up front.
+ */
+function pageCheckFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQualityFinding[] {
+  if (needs.appStarts !== true) return [];
+  const proved = new Set((plan.pageChecks ?? []).flatMap((check) => check.proves.flatMap(withAncestors)));
+  const missing = plan.claims.filter((claim) => plan.noCheck?.[claim.id] === undefined && !proved.has(claim.id) && !SIGN_IN_WORDS.test(claim.text) && !isPermissionClaim(claim)
+    && planPages({ claims: [{ ...claim, children: [] }] }).length > 0).map((claim) => claim.id);
+  return missing.length === 0 ? [] : [planQualityFinding({ code: "page-check-missing", claimIds: missing.slice(0, CLAIM_FINDING_IDS_MAX) })];
+}
+
+/** A test file by its name, in the common stacks: `x.test.ts`, `x.spec.tsx`, `test_x.py`, `x_test.go`, `XTest.java`. */
+const TEST_FILE = /(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.(?:py|go|rb|exs?)|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?|[^/]+(?:Test|Tests|Spec)\.(?:java|kt|scala|php))$/u;
+const isTestFile = (path: string): boolean => TEST_FILE.test(path);
+
+/** The test file a check runs (a program's argument that is a test file, a test id such as `path::name` cut at the name), or undefined. */
+function testFileOf(check: WorkflowCheck): string | undefined {
+  return check.command.args.map((arg) => arg.replace(/::.*$/u, "").replace(/:\d+$/u, "")).find((arg) => isTestFile(arg));
+}
+
+/** The paths the `code` evidence of a claim and every claim under it cites: files the planner read, so files that exist today. */
+function citedPathsUnder(claim: PlanClaim): string[] {
+  return [...(claim.evidence ?? []).flatMap((item) => (item.kind === "code" ? [item.path] : [])), ...(claim.children ?? []).flatMap(citedPathsUnder)];
+}
+
+/** The claim with this ID at any depth. */
+function findClaim(claims: PlanDocument["claims"], id: string): PlanClaim | undefined {
+  for (const claim of claims) {
+    if (claim.id === id) return claim;
+    const inner = findClaim(claim.children ?? [], id);
+    if (inner !== undefined) return inner;
+  }
+  return undefined;
+}
+
+/**
+ * `test-needs-new-files` (FABLE-E2E-REVIEW-1211 2.4): a check runs a test file the plan adds, and every file the plan changes outside tests is one the planner never read (the plan creates it), while the requirements the check proves cite
+ * no existing code. On the unchanged code that test cannot load, and the proof rule says a test that could not load never proves. The plan cannot read a test that is not written yet, so this reads the plan's own facts (the files it changes,
+ * the code it cites, the tests it lists as existing); it is a warning on the card, never a revision.
+ */
+function newFilesTestFindings(plan: PlanDocument): PlanQualityFinding[] {
+  const created = planChangedFiles(plan).filter((path) => !isTestFile(path));
+  if (created.length === 0) return [];
+  const existingTests = (plan.expectedTestChanges ?? []).map((entry) => entry.test);
+  const flagged = (plan.checks?.proposed ?? []).filter((check) => {
+    const test = testFileOf(check);
+    if (test === undefined || existingTests.some((known) => samePathEnd(known, test))) return false;
+    const cited = (plan.checks?.proves[check.id] ?? []).flatMap((id) => { const claim = findClaim(plan.claims, id); return claim === undefined ? [] : citedPathsUnder(claim); }).filter((path) => !isTestFile(path));
+    return cited.length === 0;
+  }).map((check) => check.id);
+  return flagged.length === 0 ? [] : [planQualityFinding({ code: "test-needs-new-files", checkIds: flagged })];
 }
 
 /** `plan-too-big`: the plan would not read on one screen. Shown on the card, never revised by itself, never blocks; the same plan always gives the same finding. */
