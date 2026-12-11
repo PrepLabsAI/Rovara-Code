@@ -136,7 +136,7 @@ import { answerSlackCorePress, isSlackCorePressEvent } from "./slack-core-decisi
 import { recordRetiredSlackButtonNote } from "./slack-retired-buttons.js";
 import { RETIRED_SLACK_BUTTON_ANSWER } from "./slack-retired-buttons.js";
 import { isStoredAdministratorGrant } from "../developer/task-project-access.js";
-import { channelBindingAttributes, companyLog } from "@agentx/contracts";
+import { channelBindingAttributes, companyLog, notAllowedWords } from "@agentx/contracts";
 import { observeConnectorRoute } from "./connector-metrics.js";
 import { channelThreadReleaseItems } from "./channel-conversation.js";
 import { withCoreRoutes } from "./core-engine-root.js";
@@ -885,7 +885,7 @@ const SLACK_PRESS_NOT_SAVED = "I couldn't save that. Try again.";
  * signed in to Rovara hears the sign-in notice, as before.
  */
 /** The words a refused Stop press hears (what the old Slack workflow said to a person who is not the task's owner). */
-const SLACK_STOP_NOT_OWNER_WORDS = "Only the task owner can do that.";
+const SLACK_STOP_NOT_OWNER_WORDS = notAllowedWords("task.stop");
 
 function corePressRefusalMessage(error: AgentXError): string | undefined {
   if (error.code === "FORBIDDEN") return SLACK_STOP_NOT_OWNER_WORDS;
@@ -954,7 +954,7 @@ async function answerCoreTaskLegacyPress(
       return kept === undefined ? undefined : json(kept, "slack-ingress");
     }
     // The other eight buttons: a core task was never served by these events (its cards act through the channel path); the refusal is the one it always got.
-    return await refuse(SLACK_STOP_NOT_OWNER_WORDS);
+    return await refuse(notAllowedWords());
   } catch (error) {
     return await handleCoreTaskLegacyPressError(dependencies, event, attemptId, error, refuse);
   }

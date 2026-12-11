@@ -170,7 +170,7 @@ function plainTaskStatus(facts: SessionTaskFacts): { status: SessionStatus; last
     case "STARTING": return { status: "starting" };
     case "RUNNING": return { status: "running" };
     case "CANCELLED": return { status: "stopped" };
-    case "FAILED": case "INTERRUPTED": return { status: "waiting", lastRunFailed: true, step: `Failed: ${failureCause(facts.failureCategory)}` };
+    case "FAILED": case "INTERRUPTED": return { status: "waiting", lastRunFailed: true, step: `Stopped: ${failureCause(facts.failureCategory)}` };
     default: return { status: "waiting" };
   }
 }
@@ -237,7 +237,7 @@ export async function computeSessionSummary(deps: SummaryDependencies, session: 
 // ---- the refresh
 
 /** What an ended session with no status-model words says on its timeline. */
-const ENDED_WORDS: Partial<Record<SessionStatus, string>> = { succeeded: "Finished", failed: "Failed: the run stopped with an error", cancelled: "Closed" };
+const ENDED_WORDS: Partial<Record<SessionStatus, string>> = { succeeded: "Finished", failed: "Stopped: the run stopped with an error", cancelled: "Closed" };
 
 function changeEvent(session: AgentSessionRecord, next: SessionSummary, revision: number, statusChanged: boolean, stepChanged: boolean, ending: boolean): SessionEvent | undefined {
   if (!statusChanged && !stepChanged) return undefined;

@@ -2,7 +2,7 @@
 // back from a submission, and says a refusal in words picked by its stable reason. It imports nothing from `core/task-flow` or `core/task-actions` and holds no who, when or stage logic (a test fails on either): Code decides, this renders.
 // Text that came from the task (a finding, a title) was made inert by Code before it was served; it is still escaped here for Slack's markup.
 import {
-  ACTION_WORDS, taskActionOfButtonId, type ActionValues, type ConfirmLines, type InputField, type InputSpec, type TaskActionId, type TaskActionRefusalReason, type TaskActionWrites,
+  ACTION_WORDS, notAllowedWords, taskActionOfButtonId, type ActionValues, type ConfirmLines, type InputField, type InputSpec, type TaskActionId, type TaskActionRefusalReason, type TaskActionWrites,
 } from "@agentx/contracts";
 import { escapeText } from "./format.js";
 
@@ -139,7 +139,8 @@ export function taskFormContextOf(view: Record<string, unknown>): TaskFormContex
 const REFUSAL_WORDS: Record<TaskActionRefusalReason, string> = {
   not_linked: "Link your Slack account to Rovara first, then press the button again.",
   not_found: "That task is not available to you here.",
-  not_yours: "Only the task's owner can do that.",
+  // The move's own words come from the one table (`notAllowedWords`); this is the fallback when no move is named.
+  not_yours: notAllowedWords(),
   not_offered: "That is not available now: the task has moved on.",
   stale: "This card is out of date. Use the latest message in this thread.",
   busy: "A step is running right now. Try again in a moment.",
@@ -149,8 +150,9 @@ const REFUSAL_WORDS: Record<TaskActionRefusalReason, string> = {
   closed: "This task is closed.",
   unavailable: "Something went wrong. Try again in a moment.",
 };
-export function taskActionRefusalWords(reason: TaskActionRefusalReason, writes: TaskActionWrites = "none"): string {
-  return writes === "none" ? REFUSAL_WORDS[reason] : `${REFUSAL_WORDS[reason]} Check the task before you press it again: it may already have been done.`;
+export function taskActionRefusalWords(reason: TaskActionRefusalReason, writes: TaskActionWrites = "none", actionId?: string): string {
+  const words = reason === "not_yours" ? notAllowedWords(actionId) : REFUSAL_WORDS[reason];
+  return writes === "none" ? words : `${words} Check the task before you press it again: it may already have been done.`;
 }
 
 /** The one line a card shows once its move was taken in Slack. */

@@ -30,7 +30,7 @@ export interface ProofContext {
   scenarioRows?: readonly ProofScenarioRow[] | undefined;
   /** Rung 2: the verdicts of the approved plan's page checks on the base code and on the change (ids and results only), as the browser evidence run kept them for this code. Absent: the run took none (a requirement a page check was planned for is then "could not check"). */
   pageAssertions?: readonly PageAssertionOutcome[] | undefined;
-  /** Rung 3: the signed-in units' rows the browser evidence run kept for exactly this code and exactly the plan's signed-in checks. Absent: none (every signed-in check then reads "Could not check"). */
+  /** Rung 3: the signed-in units' rows the browser evidence run kept for exactly this code and exactly the plan's signed-in checks. Absent: none (every signed-in check then reads "Couldn't check"). */
   signedInRows?: readonly SignedInUnitRow[] | undefined;
   /** What the plan's dry run found for each proposed check on the unchanged code (see `ProofTableInput.checkBaseRuns`); absent when none was recorded. */
   checkBaseRuns?: ProofTableInput["checkBaseRuns"];
@@ -71,7 +71,7 @@ export const PROOF_STALE_LINE = "Proof is being updated for the latest change.";
 /** The last shrink level (0 is the full section). */
 export const PROOF_LEVEL_LAST = 4;
 
-const RESULT_WORDS: Record<ProofResult, string> = { proven: `✅ ${PROVEN_BY_WORDS.test}`, passed: checkedNotProvenRowWords(), failed: "❌ failed", partly_tested: "⚠ partly tested", not_tested: "⚠ not tested" };
+const RESULT_WORDS: Record<ProofResult, string> = { proven: `✅ ${PROVEN_BY_WORDS.test}`, passed: checkedNotProvenRowWords(), failed: "❌ Failed", partly_tested: "⚠ Not proven: part of it is not tested", not_tested: "⚠ Not proven: not tested" };
 /** The Result cell: a row proven only by reading a file says so (G1204-100/109), so "proven" is never read as "a test failed on the old code". */
 /** A row the rule kept from Proven says why, in the rule's own words. */
 const ruledWords = (row: ProofRow): string | undefined => (row.result === "passed" && row.ruleVerdict !== undefined && row.ruleVerdict.result !== "proven" ? row.ruleVerdict.words : undefined);
@@ -88,8 +88,8 @@ const provenWordsOf = (row: ProofRow): string | undefined => {
 /** A row nothing tested says why when its checks were already failing or could not run. */
 const notTestedWordsOf = (row: ProofRow): string | undefined => {
   if (row.result !== "not_tested") return undefined;
-  if (allAlreadyFailing(row.evidence)) return `⚠ not proven (${ALREADY_FAILING_WORDS})`;
-  return row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked") ? "⚠ not proven (its check couldn't run)" : undefined;
+  if (allAlreadyFailing(row.evidence)) return `⚠ Not proven (${ALREADY_FAILING_WORDS})`;
+  return row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked") ? "⚠ Couldn't check: its check couldn't run" : undefined;
 };
 const checkedResultWords = (row: ProofRow): string => ruledWords(row) ?? provenWordsOf(row) ?? notTestedWordsOf(row)
   ?? (row.result === "passed" ? checkedNotProvenRowWords(row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason, row.notProvenWhy) : RESULT_WORDS[row.result]);

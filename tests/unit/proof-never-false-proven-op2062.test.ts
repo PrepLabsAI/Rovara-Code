@@ -49,11 +49,11 @@ describe("fix 1: no 'Proven: <how>' beside a failed check", () => {
   it("the one-line proof, the merge box and the how-proven words leave the method out when any check failed", () => {
     expect(provedByWords(record)).toBeUndefined();
     const line = proofLine(record);
-    expect(line).toContain("Not proven: a check failed.");
+    expect(line).toContain("Failed: a check failed.");
     expect(line).not.toMatch(/Proven: /u);
     expect(line).not.toContain("Proven: test");
     const box = mergeBoxProofLine(record);
-    expect(box).toContain("Not proven: a check failed.");
+    expect(box).toContain("Failed: a check failed.");
     expect(box).not.toMatch(/Proven: /u);
     expect(mergeBoxProofWords(record).sentence).not.toMatch(/Proven: /u);
   });

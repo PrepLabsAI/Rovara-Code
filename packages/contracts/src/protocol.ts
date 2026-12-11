@@ -738,7 +738,7 @@ export const WorkerInvocationSchema = z.discriminatedUnion("kind", [
         browserEvidencePageChecks: BrowserEvidencePageChecksPayloadSchema.optional(),
         /**
          * Rung 3: the approved plan's signed-in checks, with the project's verified app and the facts about its sign-in (names only, never a value). Verification (checks) mode only, beside `browserEvidence` with no sign-in of its own. Sent only to a
-         * worker whose /ping lists "task.browserEvidenceSignedIn.v1"; the dispatcher drops it for an older worker (its strict parse would refuse the field), and the signed-in checks then read "Could not check".
+         * worker whose /ping lists "task.browserEvidenceSignedIn.v1"; the dispatcher drops it for an older worker (its strict parse would refuse the field), and the signed-in checks then read "Couldn't check".
          */
         browserEvidenceSignedIn: BrowserEvidenceSignedInPayloadSchema.optional(),
         evalRequest: EvalRequestSchema.optional(),

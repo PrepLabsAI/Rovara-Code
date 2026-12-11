@@ -17,6 +17,8 @@ export interface TaskViewExtras {
   canMessage?: boolean | undefined;
   /** The plan card the reader sees (`planCardViewOf`): present only while the task waits on the approval of a document. */
   card?: PlanCardView | undefined;
+  /** Why there is no card while the task waits on a document (`CARD_UNAVAILABLE` words): the view says so, and never falls back without a word. */
+  cardUnavailable?: string | undefined;
 }
 
 /** Where the task was asked from, in the view's five words: the origin the server wrote, else the client the task started under. */
@@ -94,6 +96,7 @@ export function assembleTaskView(record: TaskRecord, core: TaskViewCore, extras:
     prs: pullRequestsOf(record.workflow, extras.prChecks ?? "none"),
     proofHere: "", updatedAt: record.updatedAt, ...(extras.canMessage === undefined ? {} : { canMessage: extras.canMessage }),
     ...(extras.card === undefined ? {} : { card: extras.card }),
+    ...(extras.card !== undefined || extras.cardUnavailable === undefined || core.wait?.code !== "PLAN_APPROVAL" ? {} : { cardUnavailable: extras.cardUnavailable }),
   };
 }
 

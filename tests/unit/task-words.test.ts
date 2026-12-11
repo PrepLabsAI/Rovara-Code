@@ -90,7 +90,8 @@ describe("the actions", () => {
     const labels = TASK_ACTION_IDS.map((id) => ACTION_WORDS[id].label);
     expect(new Set(labels).size).toBe(labels.length);
     for (const id of TASK_ACTION_IDS) { expect(ACTION_WORDS[id].label.length, id).toBeGreaterThan(0); expect(ACTION_WORDS[id].label.length, id).toBeLessThanOrEqual(120); }
-    expect(ACTION_WORDS["plan.approve"].label).toBe("Approve");
+    // The registry's default; a design and the requirements say "Approve" (`planCardApproveLabel`).
+    expect(ACTION_WORDS["plan.approve"].label).toBe("Approve and build");
     expect(ACTION_WORDS["work.send-back"].label).toBe("Send back with instructions");
     expect(ACTION_WORDS["task.stop"].label).toBe("Stop here and keep the work");
     expect(ACTION_WORDS["task.close"].label).toBe("Close task");

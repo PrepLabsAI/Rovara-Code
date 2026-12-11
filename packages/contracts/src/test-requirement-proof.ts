@@ -54,17 +54,17 @@ export type TestRequirementReason = (typeof TEST_REQUIREMENT_REASONS)[number];
 export const TEST_REQUIREMENT_WORDS: Readonly<Record<TestRequirementReason, string>> = {
   test_failed_before_passes_now: "Test in the change: failed before, passes now",
   test_failed_now: "Test in the change: it fails on the change",
-  test_not_run: "Could not check: the test did not run on the change",
-  test_passes_without_change: "Checked, not proven: the test also passes without the change",
-  test_needed_new_code: "Checked, not proven: on the unchanged code the test could not load, so it did not show the requirement failing",
-  test_old_run_unclear: "Could not check: the run on the unchanged code gave no clear answer",
-  test_weakened_existing: "Checked, not proven: the change weakened an existing test",
-  test_does_not_name_requirement: "Checked, not proven: the test does not name what the requirement names",
-  test_not_about_the_change: "Checked, not proven: the test does not use the code the change touched",
-  test_negative_only: "Checked, not proven: the test only shows something is absent, and that is true without the change",
-  test_not_a_refusal: "Checked, not proven: no test calls the action as a member and expects a refusal",
-  review_not_asked: "Could not check: nobody has reviewed Rovara's test yet",
-  review_not_checked: "Could not check: Rovara's test could not be reviewed",
+  test_not_run: "Couldn't check: the test did not run on the change",
+  test_passes_without_change: "Not proven: the test also passes without the change",
+  test_needed_new_code: "Not proven: on the unchanged code the test could not load, so it did not show the requirement failing",
+  test_old_run_unclear: "Couldn't check: the run on the unchanged code gave no clear answer",
+  test_weakened_existing: "Not proven: the change weakened an existing test",
+  test_does_not_name_requirement: "Not proven: the test does not name what the requirement names",
+  test_not_about_the_change: "Not proven: the test does not use the code the change touched",
+  test_negative_only: "Not proven: the test only shows something is absent, and that is true without the change",
+  test_not_a_refusal: "Not proven: no test calls the action as a member and expects a refusal",
+  review_not_asked: "Couldn't check: nobody has reviewed Rovara's test yet",
+  review_not_checked: "Couldn't check: Rovara's test could not be reviewed",
   /** The start of the sentence; `testRequirementSentence` adds the reviewer's one line. */
   review_failed: "Not proven: Rovara's test didn't pass review",
 };
@@ -101,7 +101,10 @@ export function isVisualRequirement(text: string, proofSentence?: string): boole
   return !isRefusalRequirement(text, proofSentence) && VISUAL_TEXT.test(text);
 }
 
-/** The test renders or calls as a role, with the session simulated in the test ("Component test (sign-in simulated)"): the requirement names a role or a permission. */
+/**
+ * The requirement's own words name a role or a permission. ONE-PLAN 1210 UX: this word match alone no longer labels a proof "sign-in simulated" ("The owner field is required" is not about who may do what): the proof table also requires the
+ * plan's permission split (`permissionKindOf`: the claim is a permission requirement, a not-visible or refused half) before it says so.
+ */
 export const simulatesSignIn = (claimText: string): boolean => ROLE_TEXT.test(claimText);
 
 export interface TestRequirementCheckResult {

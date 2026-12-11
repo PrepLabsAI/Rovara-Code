@@ -2,7 +2,7 @@
 // (`POST /v1/dev/tasks/{id}/cancel`, S1) as the Slack person's linked Rovara person, so the rule is the core's (the task's owner, or a live owner/admin of the task's company), never
 // weaker; a refusal reads as the workflow's own "not the owner" answer. On purpose, the workflow's thread checks (this task's own thread, a view-only share) are not added: the core's rule
 // alone decides, and a refusal never says which check failed. `undefined`: not the core's, and the broker runs exactly what it ran before.
-import { agentXError, type SharedTaskRecord, type SlackChannelBinding } from "@agentx/contracts";
+import { agentXError, notAllowedWords, type SharedTaskRecord, type SlackChannelBinding } from "@agentx/contracts";
 import { isCoreTask, stopCoreTaskAs, type CoreEntryCaller, type CoreTaskEntry, type EngineStateTable } from "./engine-boundary.js";
 import type { CoreStopOutcome } from "./core-stop-entry.js";
 
@@ -20,7 +20,7 @@ export async function coreThreadStop(table: EngineStateTable, entry: CoreTaskEnt
 
 
 /** The Stop button's refusal for a person who may not stop the task (the words the old Slack workflow gave, kept). */
-export const CORE_STOP_BUTTON_REFUSAL = "only a current task owner can close this task";
+export const CORE_STOP_BUTTON_REFUSAL = notAllowedWords("task.stop");
 
 /**
  * The Slack Stop button (`workflow-close` with `stop`) on a task the core owns: its running step is stopped; the core closes nothing here yet. `checks` is the press's own Slack checks

@@ -468,7 +468,7 @@ function shareText(task: DeveloperTaskClientView): string {
 
 /** UX2 slice 2: a task's status in the one status model's words ("Needs you: the checks didn't pass"), never the raw code. A server from before the model is read through the same words. */
 const PLAIN_STATUS_WORDS: Record<string, string> = {
-  STARTING: "Understanding the request", RUNNING: "Building", SUCCEEDED: "Finished its run", FAILED: "Failed: the run stopped with an error", CANCELLED: "Stopped", INTERRUPTED: "Failed: the run was interrupted", CLOSED: "Closed",
+  STARTING: "Understanding the request", RUNNING: "Building", SUCCEEDED: "Finished its run", FAILED: "Stopped: the run stopped with an error", CANCELLED: "Stopped", INTERRUPTED: "Stopped: the run was interrupted", CLOSED: "Closed",
 };
 export function taskStatusWords(task: Pick<DeveloperTaskClientView, "status" | "statusView">): string {
   return plainText(task.statusView === undefined ? PLAIN_STATUS_WORDS[task.status] ?? "Status unavailable" : taskStatusText(task.statusView), "Status unavailable");

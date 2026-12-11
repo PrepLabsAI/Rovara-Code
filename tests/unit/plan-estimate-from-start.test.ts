@@ -50,9 +50,9 @@ describe("the words of an estimate that was updated after planning", () => {
   });
 
   it("the card names the start figure plainly and an updated one as updated", () => {
-    expect(cardOfItem(plan({ lowUsd: 4, highUsd: 9.86 }))!.card.next.text).toContain("usually about $4.00, up to $9.86");
+    expect(cardOfItem(plan({ lowUsd: 4, highUsd: 9.86 }))!.card.next.text).toContain("about $4.00 to $9.86");
     expect(cardOfItem(plan({ lowUsd: 4, highUsd: 9.86 }))!.card.next.text).not.toContain("updated after planning");
-    expect(cardOfItem(plan({ lowUsd: 4, highUsd: 9.96, updatedAfterPlanning: true }))!.card.next.text).toContain("updated after planning: usually about $4.00, up to $9.96");
+    expect(cardOfItem(plan({ lowUsd: 4, highUsd: 9.96, updatedAfterPlanning: true }))!.card.next.text).toContain("updated after planning: about $4.00 to $9.96");
   });
 
   it("the plan card says the same range, in its own words (ONE-PLAN 1210 3.5)", () => {

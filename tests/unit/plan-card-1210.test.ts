@@ -403,7 +403,7 @@ describe("the fields the approve door will require, listed on the card", () => {
   it("is accepted by the door exactly: every listed field is needed and nothing else is", async () => {
     const host = hostFor(facts);
     const inputs = approvalInputsOf(host, facts as never);
-    const given = { reason: "Reviewed the schema change.", left_out_ack: "yes", limit_ack: "20" };
+    const given: Record<string, string> = { reason: "Reviewed the schema change.", left_out_ack: "yes", limit_ack: "20" };
     expect(await performApprove(press(host, given) as never)).toEqual({ status: "started" });
     expect(host.decide).toHaveBeenCalledTimes(1);
     for (const input of inputs) {

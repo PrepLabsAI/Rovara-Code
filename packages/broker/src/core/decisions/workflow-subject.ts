@@ -14,6 +14,7 @@ import {
   type DecisionRisk, type DocumentKey, type DocumentStore, type OrgId, type PolicySubject, type Principal, type TransactItem, type WorkflowArtifact, type WorkflowOwnerAuthority, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { WORKFLOW_BREAKDOWN_REFUSALS } from "../../developer/workflow-actions.js";
+import { standingBlockingTexts } from "../../rovara-code/critique-lines.js";
 import { SubjectRefusal, type AppliedDecision, type DecisionAttempt, type DecisionSubject, type LoadedSubject } from "./approval-gate.js";
 import { workflowWriteOps } from "../task-flow/flow-guard.js";
 import { combinedChecks } from "../task-flow/transaction-checks.js";
@@ -54,6 +55,11 @@ export interface WorkflowDecisionDetails {
   planDecisions?: ReadonlyArray<{ id: string; optionIds: readonly string[]; recommended: string }>;
   /** The current plan's `noChangeNeeded`, read from the checked document; needed to close a plan as answered. */
   noChangeNeeded?: unknown;
+}
+
+/** The plan check's blocking problems lock Approve on every door; nothing is recorded. */
+function refuseBlockedPlan(outcome: string, workflow: WorkflowSnapshot): void {
+  if (outcome === "approve" && planBlockingProblems(workflow).length > 0) throw new SubjectRefusal("invalid_outcome", PLAN_BLOCKED_WORDS);
 }
 
 /** A plan that leaves parts of the request out is approved only by a person who accepted that, whatever surface asks: the stored plan says what is left out, the surface only says it was accepted. */
@@ -113,6 +119,20 @@ export function currentDocumentType(workflow: WorkflowSnapshot): "plan" | "requi
   if (workflow.path === "QUICK" || workflow.reviewPhase === "IMPLEMENTATION_PLAN") return "plan";
   return workflow.reviewPhase === "REQUIREMENTS" ? "requirements" : "design";
 }
+
+/**
+ * The problems the plan check found that would stop the build (owner decision 2026-12-11): the blocking points of the latest check of a PLAN. While there are any, Approve is not offered and the door refuses it. The points were already
+ * rated by the engine (a check by a model not rated for it, and a point about one of Rovara's own checks, are recorded as notes), so every `blocking` point left is one. A design, the requirements and a plan nobody checked have none.
+ */
+export function planBlockingProblems(workflow: WorkflowSnapshot | undefined): string[] {
+  // Only while the plan waits for its decision: an approval already taken is replayed as it is, never refused for a problem the check once found.
+  if (workflow === undefined || workflow.stage !== "PLAN_REVIEW" || workflow.state !== "WAITING" || currentDocumentType(workflow) !== "plan") return [];
+  // The same rule as the card's count: a check of an earlier version of the plan (revised since, the second check never landed) stands for nothing.
+  return standingBlockingTexts(workflow.critique);
+}
+
+/** Why Approve is off while the plan check's blocking problems stand; "Ask for changes" is still offered. Every door (the task's buttons, the decision route, chat) refuses an approval with these words. */
+export const PLAN_BLOCKED_WORDS = "Approve is off: the plan check found a problem that would stop the build. Ask for changes and Rovara will fix it.";
 
 /** The digest of the document the person is deciding, or undefined when the workflow has none yet. */
 export function waitingDocumentDigest(workflow: WorkflowSnapshot): string | undefined {
@@ -230,6 +250,8 @@ export function createWorkflowDocumentSubject(options: WorkflowSubjectOptions): 
       }
       const details: WorkflowDecisionDetails = { ...surface, ...(facts === undefined || facts === "unreadable" ? {} : facts) };
       refuseUnacceptedLeftOut(attempt.outcome, details);
+      // Owner decision 2026-12-11: the plan check's blocking problems lock Approve on every door; nothing is written (`plan_approved` is never recorded).
+      refuseBlockedPlan(attempt.outcome, workflow);
       const decision = attempt.outcome === "approve" ? "APPROVE" : attempt.outcome === "reject" ? "REJECT" : "REQUEST_CHANGES";
       // The work breakdown of the plan being approved (spec 059): derived from the stored document the approval binds by its digest. A digest the surface sent must be that one; a plan with none takes none.
       let workBreakdownDigest = details.workBreakdownDigest;

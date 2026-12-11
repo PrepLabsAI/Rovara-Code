@@ -230,7 +230,7 @@ describe("a press of a button on a CORE task's card, arriving as the legacy invo
       if (name === "Keep pull requests") continue;
       const answer = await w.handler(build());
       const body = JSON.parse(answer.body) as Record<string, unknown>;
-      expect(body, name).toMatchObject({ refused: true, message: "Only the task owner can do that." });
+      expect(body, name).toMatchObject({ refused: true, message: "Only the task's owner can do that." });
       expect(body, name).not.toHaveProperty("code");
     }
     expect(route).not.toHaveBeenCalled();

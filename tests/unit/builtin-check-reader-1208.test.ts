@@ -107,8 +107,8 @@ describe("a documents-only README append (diff tier recorded) and the plan's dry
     const baseRuns = recordedBaseRuns(undefined);
     expect(baseRuns).toEqual({});
     const body = bodyOf(DOCS_FLOW, baseRuns);
-    expect(provenLine(body)).toContain("0 of 1 requirements proven. 1 checked, not proven.");
-    expect(row(body)).toContain("Checked, not proven: it passed, but nothing shows it would fail without the change");
+    expect(provenLine(body)).toContain("0 of 1 requirements proven. 1 not proven (checked, but nothing shows it would fail without the change).");
+    expect(row(body)).toContain("Not proven: it passed, but nothing shows it would fail without the change");
     expect(body).not.toContain("its checks only read files");
   });
 

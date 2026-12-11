@@ -174,9 +174,9 @@ export const SIGNED_IN_WORDS: Readonly<Record<SignedInReason, string>> = Object.
   no_session_path: "Couldn't check: Rovara found no way to sign in to this app inside its sandbox.",
   issued_not_registered: "Couldn't check: Rovara could not keep track of the sign-in values its stand-in issued, so the run's output could not be shown to be clean.",
   candidate_fails: "Not proven: a signed-in check failed on the change.",
-  passes_without_the_change: "Checked, not proven: the check also passes without the change.",
-  test_does_not_name_it: "Checked, not proven: the check does not name what the requirement names.",
-  no_role_contrast: "Checked, not proven: no role is checked not to see what another role sees.",
+  passes_without_the_change: "Not proven: the check also passes without the change.",
+  test_does_not_name_it: "Not proven: the check does not name what the requirement names.",
+  no_role_contrast: "Not proven: no role is checked not to see what another role sees.",
   host_failed: "Couldn't check: Rovara's signed-in check hit an error before it could finish.",
 });
 

@@ -64,7 +64,7 @@ import { involvedListOptions, listInvolvedTasks, wantsInvolved, type InvolvedRow
 import { FINDINGS_ACCEPT_PEOPLE_ONLY, loadTaskAsFindingsAcceptor, type TaskActionsOptions } from "../core/task-flow/owner-round.js";
 import { createTaskActions, type TaskActions } from "../core/task-flow/task-actions.js";
 import type { ApprovalInput } from "../core/task-actions/index.js";
-import { assembleTaskView, planCardOf, planCardViewOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
+import { CARD_UNAVAILABLE, assembleTaskView, planCardResultOf, planCardViewResultOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import { costOf as taskCostOf } from "../core/task-view/view-record.js";
 import { TASK_VIEW_PATH, taskViewAnswer } from "./task-view-route.js";
 import { TASK_ACTION_DOOR_PATH, taskActionDoorAnswer, type TaskActionDoor } from "./task-action-door.js";
@@ -691,22 +691,27 @@ async function standingRead(target: Mounted, record: TaskRecord, caller: Deploye
  * The plan card for this reader (FABLE-ZERO-SETUP-AND-PLAN-UI-1210 Part 3), only while the view waits on the approval of a document. `sourceCode` is the read rule's decision for this reader (file names are shown only with it; absent: counts only), `money` the
  * reader's share of the task's figures (absent: no cost, limit or time). A document that cannot be read, or any failure, leaves the card out: it never fails the task read.
  */
-async function taskPlanCard(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, money: TaskMoneyV1 | undefined, sourceCode: boolean, reader: { membership: CompanyMembership; caller: DeployedCaller }): Promise<PlanCardView | undefined> {
-  if (served?.view.wait?.code !== "PLAN_APPROVAL") return undefined;
+async function taskPlanCard(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, money: TaskMoneyV1 | undefined, sourceCode: boolean, reader: { membership: CompanyMembership; caller: DeployedCaller }): Promise<{ card?: PlanCardView; unavailable?: string }> {
+  if (served?.view.wait?.code !== "PLAN_APPROVAL") return {};
   try {
-    const card = await planCardOf(textReaderOf(target.blobs), record, { paths: sourceCode, money: money === undefined ? undefined : { limitUsd: taskCostOf(money)?.limitUsd } });
+    const read = await planCardResultOf(textReaderOf(target.blobs), record, { paths: sourceCode, money: money === undefined ? undefined : { limitUsd: taskCostOf(money)?.limitUsd }, log: (event) => flowLog(target.runtime.flow.deps, { level: "warn", ...event }) });
+    if (read.unavailable !== undefined) return { unavailable: read.unavailable.words };
+    const card = read.card;
     // Only a reader who may approve is told what the approve door will ask of them.
     const fields = served.view.action?.allowed === true && target.approvalInputs !== undefined ? await target.approvalInputs(reader.membership, reader.caller, record).catch(() => undefined) : undefined;
-    return planCardViewOf(card, served.view, fields);
+    const viewed = planCardViewResultOf(card, served.view, fields);
+    if (viewed.unavailable !== undefined) flowLog(target.runtime.flow.deps, { level: "warn", event: "plan_card.unavailable", taskId: record.taskId, code: viewed.unavailable.code, rules: viewed.unavailable.rules ?? [] });
+    return viewed.card !== undefined ? { card: viewed.card } : viewed.unavailable === undefined ? {} : { unavailable: viewed.unavailable.words };
   } catch {
-    return undefined;
+    // Never fails the task read; the page is told there is no card (a reason code only, never a word of the plan).
+    return { unavailable: CARD_UNAVAILABLE.view.words };
   }
 }
 
 /** The members the standing adds to a task answer: the pill and the status line as before, and the ONE task view (the full view of the same call, so the page, a list row and the `view` route cannot disagree). */
-function standingMembers(served: TaskStanding | undefined, record: TaskRecord, money: unknown, canMessage?: boolean, card?: PlanCardView): Record<string, unknown> {
+function standingMembers(served: TaskStanding | undefined, record: TaskRecord, money: unknown, canMessage?: boolean, card?: { card?: PlanCardView; unavailable?: string }): Record<string, unknown> {
   if (served === undefined) return {};
-  const view = assembleTaskView(record, served.view, { money: parseTaskMoneyV1(money), prChecks: served.prChecks, canMessage, ...(card === undefined ? {} : { card }) });
+  const view = assembleTaskView(record, served.view, { money: parseTaskMoneyV1(money), prChecks: served.prChecks, canMessage, ...(card?.card === undefined ? {} : { card: card.card }), ...(card?.unavailable === undefined ? {} : { cardUnavailable: card.unavailable }) });
   return { statusView: served.statusView, standing: served.standing, view };
 }
 
@@ -928,7 +933,7 @@ async function viewOfTask(ctx: RouteContext, taskId: string): Promise<TaskView> 
   if (served === undefined) throw routeNotServed(NOT_ON_THE_CORE_YET);
   const money = await maySeeTaskSpend(target, record, ctx.caller, ctx.membership) ? await moneyOf(target, record).catch(() => undefined) : undefined;
   const card = await taskPlanCard(target, record, served, money, sourceCode, { membership: ctx.membership, caller: ctx.caller });
-  return assembleTaskView(record, served.view, { money, prChecks: served.prChecks, canMessage: await canMessageOf(target, record, ctx.caller), ...(card === undefined ? {} : { card }) });
+  return assembleTaskView(record, served.view, { money, prChecks: served.prChecks, canMessage: await canMessageOf(target, record, ctx.caller), ...(card.card === undefined ? {} : { card: card.card }), ...(card.unavailable === undefined ? {} : { cardUnavailable: card.unavailable }) });
 }
 
 /**

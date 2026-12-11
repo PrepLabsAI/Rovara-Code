@@ -146,7 +146,7 @@ describe("the dispatch carries the plan's signed-in checks with the verified app
     expect((await browserEvidencePart(deps, task, "CHECKS", unapproved)).payload).not.toHaveProperty("browserEvidenceSignedIn");
   });
 
-  it("an app with no verified start sends nothing, and that reads 'Could not check', never Proven", async () => {
+  it("an app with no verified start sends nothing, and that reads 'Couldn't check', never Proven", async () => {
     const table = tableOf(plan(), undefined);
     expect(table.rows.find((row) => row.claimId === "1")).toMatchObject({ result: "not_tested", evidence: [{ kind: "signed_in", state: "not_checked" }] });
   });
@@ -227,7 +227,7 @@ describe("from the plan to 'Proven: signed-in browser check'", () => {
     expect(signedInRowsOfPack(pack, DIGEST, undefined)).toBeUndefined();
     const text = await sectionFor(pack, changed);
     expect(text).not.toContain("Proven: signed-in browser check");
-    expect(text).toContain("Could not check: the signed-in browser check did not run for this change.");
+    expect(text).toContain("Couldn't check: the signed-in browser check did not run for this change.");
   });
 
   // Kills: the worker's own digest or verdict being believed.
@@ -242,28 +242,28 @@ describe("from the plan to 'Proven: signed-in browser check'", () => {
   });
 });
 
-describe("a signed-in check that did not run reads 'Could not check', never Proven and never missing", () => {
+describe("a signed-in check that did not run reads 'Couldn't check', never Proven and never missing", () => {
   it("a worker with no runner keeps a row for every requirement, with the fixed reason", async () => {
     const { pack } = await packFor({ runner: undefined });
     const rows = signedInRowsOfPack(pack, DIGEST, signedInChecksDigestOf(CHECKS));
     expect(rows).toEqual([{ claimId: "1", status: "not_run", reason: "worker_cannot_run" }]);
     const text = await sectionFor(pack);
     expect(text).not.toContain("Proven: signed-in browser check");
-    expect(text).toContain("Could not check: Rovara's signed-in browser check cannot run for this task yet.");
+    expect(text).toContain("Couldn't check: Rovara's signed-in browser check cannot run for this task yet.");
   });
 
-  it("no rows at all (an older worker, or a run that never uploaded) reads 'Could not check' too", async () => {
+  it("no rows at all (an older worker, or a run that never uploaded) reads 'Couldn't check' too", async () => {
     const text = await sectionFor(basePack());
-    expect(text).toContain("Could not check: the signed-in browser check did not run for this change.");
+    expect(text).toContain("Couldn't check: the signed-in browser check did not run for this change.");
     expect(text).not.toContain("Proven: signed-in browser check");
   });
 
-  it("a signed-in scenario planned with no signed-in check to run it reads 'Could not check', and a proving scenario beside it does not make the requirement Proven", () => {
+  it("a signed-in scenario planned with no signed-in check to run it reads 'Couldn't check', and a proving scenario beside it does not make the requirement Proven", () => {
     const scenarioPlan = plan("none", { e2e: { scenarios: [{ scenarioId: "s1", sessionPath: "c", role: "admin" }] } as never, scenarioProves: { s1: ["1"] } });
     const verdicts = signedInInputOf(scenarioPlan, undefined).signedIn;
     expect(verdicts).toEqual([{ claimId: "1", result: "could_not_check", reason: "no_check_planned" }]);
     const table = tableOf(scenarioPlan, undefined);
-    expect(table.rows.find((row) => row.claimId === "1")).toMatchObject({ evidence: expect.arrayContaining([{ kind: "signed_in", state: "not_checked", label: "Could not check: the plan asks for a signed-in scenario but names no signed-in browser check to run." }]) });
+    expect(table.rows.find((row) => row.claimId === "1")).toMatchObject({ evidence: expect.arrayContaining([{ kind: "signed_in", state: "not_checked", label: "Couldn't check: the plan asks for a signed-in scenario but names no signed-in browser check to run." }]) });
     expect(table.rows.find((row) => row.claimId === "1")!.result).not.toBe("proven");
   });
 

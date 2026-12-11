@@ -75,6 +75,8 @@ export type TaskView = {
    * and an "Approved" badge never show together.
    */
   card?: PlanCardView | undefined;
+  /** Why there is no plan card while the task waits on the approval of a document: one plain sentence (the plan could not be read, or one of its lines did not fit the card). The page says it and offers the full plan, never a silent fallback. Absent when there is a card, or nothing waits. */
+  cardUnavailable?: string | undefined;
 };
 
 const usd = z.number().finite().nonnegative();
@@ -112,6 +114,7 @@ export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   canMessage: maybe(z.boolean()),
   firstStepStarted: maybe(z.boolean()),
   card: maybe(PlanCardViewSchema),
+  cardUnavailable: maybe(shortText(300)),
 });
 
 /** Reads a task view; `undefined` when its required core does not read. */

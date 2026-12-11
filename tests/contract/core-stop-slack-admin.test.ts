@@ -156,7 +156,7 @@ describe("the Slack Stop button on a core task", () => {
     const { stopButton, status } = await coreWorld();
     for (const who of [SLACK.colleague, SLACK.foreign, "U0NOBODY001"]) {
       // The broker's own refusal for a workflow press that is not the owner's.
-      expect(await stopButton(who), who).toMatchObject({ status: 200, body: { refused: true, message: "Only the task owner can do that." } });
+      expect(await stopButton(who), who).toMatchObject({ status: 200, body: { refused: true, message: "Only the task's owner or a company admin can stop this task." } });
     }
     expect(await status()).not.toBe("CANCELLED");
   });

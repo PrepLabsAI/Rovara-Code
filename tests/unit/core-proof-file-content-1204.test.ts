@@ -98,7 +98,7 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
     expect(parts.table.notTested).toEqual([]);
     const body = bodyOf(workflow, FULL_PLAN, readme);
     // The plan has one requirement with criteria under it: the count is the plan's unit (1), whose result is no better than its weakest criterion (the one that runs the command). The criteria's rows still say how each was proven.
-    expect(proofLine(body)).toBe("**Proven** 0 of 1 requirements proven. 1 checked, not proven. 3 of 3 \"Not changing\" items checked.");
+    expect(proofLine(body)).toBe("**Proven** 0 of 1 requirements proven. 1 not proven (checked, but nothing shows it would fail without the change). 3 of 3 \"Not changing\" items checked.");
     expect(body.split("\n").filter((line) => line.includes("✅ Proven: file contents read"))).toHaveLength(4);
     expect(body).not.toContain("its checks only read files; nothing ran the code");
     expect(requirementSummaryOf(parts)).toMatchObject({ total: 1, proven: 0 });

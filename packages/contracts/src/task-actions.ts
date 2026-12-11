@@ -83,7 +83,7 @@ export type ActionResult =
   | { status: "done"; said?: string; /** What the person may do next (a view that offers a move): their own offers, judged again at the press. */ next?: ActionOffer[] }
   | { status: "started"; said?: string }
   | { status: "replayed" }
-  | { status: "refused"; code: AgentXErrorCode; reason: TaskActionRefusalReason; writes: TaskActionWrites };
+  | { status: "refused"; code: AgentXErrorCode; reason: TaskActionRefusalReason; writes: TaskActionWrites; /** Words that say more than the reason's fixed line (Approve off while the plan check's problems stand). */ said?: string };
 
 /** What `describeAction` answers: a refusal (never a spec, so a public card leaks no finding text, close preview or money to someone who may not act) or the form and confirm to show. */
 export type ActionDescription =

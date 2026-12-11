@@ -19,6 +19,8 @@ const param = (params: StopParams, key: string): string | undefined => {
 };
 const modelNamed = (params: StopParams): string => param(params, "model") ?? "The model";
 const WHOSE: Record<StopFixer, string> = { requester: "the person who asked", admin: "an admin", owner: "the company owner", rovara: "Rovara", outside: "someone outside Rovara" };
+/** Whom a reader who cannot fix a stop asks (ONE-PLAN 1210 UX): a role the reader can go and find, since the view does not name people. */
+export const STOP_ASK_WORDS: Readonly<Record<StopFixer, string>> = { requester: "the person who asked for this task", admin: "a company admin", owner: "the company owner", rovara: "Rovara", outside: "someone with access to GitHub for this repository" };
 
 /** Why a review did not run, as a short phrase (the broker's wording of the recorded reasons, for the cause sentence). */
 const REVIEW_REASON_WORDS: Record<string, string> = {
@@ -63,7 +65,7 @@ export const STOP_TABLE: Record<StopCode, Row> = {
   MODEL_BAD_ANSWER: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: (p) => (param(p, "step") === "plan" ? "The plan the model wrote could not be read." : `${modelNamed(p)} gave an answer Rovara could not read.`) },
   PROVIDER_ERROR: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: () => "The AI service had an error and did not answer." },
   RATE_LIMITED: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: (p) => `${modelNamed(p)} is rate limited right now.` },
-  CHECK_FAILING_NEW: { fixer: "rovara", action: button("step.retry", "Retry"), cause: (p) => `The check "${param(p, "check") ?? "A check"}" still fails after Rovara's fix attempts.` },
+  CHECK_FAILING_NEW: { fixer: "rovara", action: button("step.retry", "Run the checks again"), cause: (p) => `The check "${param(p, "check") ?? "A check"}" still fails after Rovara's fix attempts.` },
   REVIEW_COULD_NOT_RUN: {
     fixer: "rovara", action: button("step.retry", "Retry the review"),
     cause: (p) => {
@@ -84,13 +86,46 @@ export const STOP_TABLE: Record<StopCode, Row> = {
   PLATFORM_ERROR: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: (_p, extras) => `Something failed on Rovara's side${extras.incidentRef === undefined ? "" : ` (ref ${extras.incidentRef})`}. Retry, or contact support${extras.incidentRef === undefined ? "" : ` with that ref`}.` },
 };
 
+/** What a reader needs to be given a link to the page that fixes a stop: the task's project (the addresses are the web app's own paths). */
+export interface StopLinkFacts { project?: string | undefined }
+/** The page where a stop is fixed, by the codes whose fix is on another page: the project's settings, the company's connections, or AI and spending. */
+type FixPage = "project" | "connections" | "ai_spending";
+const FIX_PAGE: Partial<Record<StopCode, { page: FixPage; label: string }>> = {
+  SECRET_MISSING: { page: "project", label: "Add the project secret" },
+  SERVICE_MISSING: { page: "project", label: "Open project settings" },
+  NETWORK_BLOCKED: { page: "project", label: "Open project settings" },
+  PRIVATE_NETWORK_NEEDED: { page: "project", label: "Open project settings" },
+  REPO_ACCESS_LOST: { page: "connections", label: "Reconnect GitHub" },
+  COMPANY_LIMIT_REACHED: { page: "ai_spending", label: "Open AI and spending" },
+  AI_NOT_SET_UP: { page: "ai_spending", label: "Open AI and spending" },
+};
+/** The addresses of the web app's pages a stop sends the person to (`/app/projects/<name>?tab=environment` is the project's setup page, where a run's result is also read). */
+export const projectSettingsPath = (project: string): string => `/app/projects/${encodeURIComponent(project)}?tab=environment`;
+const FIX_PATH: Record<FixPage, (links: StopLinkFacts) => string | undefined> = {
+  project: (links) => (links.project === undefined || links.project === "" ? undefined : projectSettingsPath(links.project)),
+  connections: () => "/app/admin/connections",
+  ai_spending: () => "/app/admin/ai-spending",
+};
+/** The link that fixes a stop, for a reader who can fix it: its label and address. Undefined for a code whose fix is not on another page. */
+export function stopFixLinkOf(code: StopCode, links: StopLinkFacts): { label: string; href: string } | undefined {
+  const fix = FIX_PAGE[code];
+  const href = fix === undefined ? undefined : FIX_PATH[fix.page](links);
+  return fix === undefined || href === undefined ? undefined : { label: fix.label, href };
+}
+/** "See what failed" (a failed install): the project's setup page, where the run and its result are read. Undefined when the project is not known. */
+export const INSTALL_FAILED_LINK_LABEL = "See what failed";
+export const installFailedLinkOf = (links: StopLinkFacts): { label: string; href: string } | undefined => (links.project === undefined || links.project === "" ? undefined : { label: INSTALL_FAILED_LINK_LABEL, href: projectSettingsPath(links.project) });
+
+/** Stop codes that no code path raises (ONE-PLAN 1210 UX, FABLE-E2E-REVIEW-1211): they stay in the table and in the Code API's code list (a client may read them), but nothing produces them yet; a test names them so a later producer removes the name from this list. */
+export const STOP_CODES_WITHOUT_PRODUCER: readonly StopCode[] = ["SERVICE_MISSING", "REPO_ACCESS_LOST", "NETWORK_BLOCKED", "PRIVATE_NETWORK_NEEDED", "CI_FAILING_AFTER_FIXES", "MERGE_CONFLICT", "BRANCH_PROTECTED", "CI_AWAITING_APPROVAL"];
+
 /** The stop for a code: its cause rendered from the table, the fixer and the action. Every code has an action; where nobody here can act it is an action that is not allowed and says whose move it is. */
 export function stopOf(code: StopCode, params: StopParams = {}, extras: StopExtras = {}): TypedStop {
   const row = STOP_TABLE[code];
   const cause = row.cause(params, extras);
   const { fixer, action: rowAction } = { fixer: row.fixer, action: row.action, ...row.shape?.(params) };
   const action: TaskViewAction = "whose" in rowAction
-    ? { id: `waiting.${rowAction.whose}`, label: `Waiting on ${WHOSE[rowAction.whose]}`, allowed: false, whyNot: `This is ${WHOSE[rowAction.whose]}'s move.` }
+    ? { id: `waiting.${rowAction.whose}`, label: `Waiting on ${WHOSE[rowAction.whose]}`, allowed: false, whyNot: `This is ${WHOSE[rowAction.whose]}'s move. Ask ${STOP_ASK_WORDS[rowAction.whose]}.` }
     : { ...rowAction, allowed: true };
   return {
     code, params, cause: cause.length > 300 ? `${cause.slice(0, 297)}...` : cause, fixer, action,

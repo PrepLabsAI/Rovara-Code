@@ -9,7 +9,7 @@
 import {
   ROLE_WORDS, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, taskStatusFor,
   type ActionOffer, type PersonRef, type RoleKey, type StopCode, type StopFixer, type TaskStatus, type TaskViewAction, type TaskViewCore, type TaskViewOutcome, type TaskViewStage, type TaskViewStatus,
-  stopOf as stopWordsOf, type TaskWait, type TypedStop, type WaitCode, type WorkflowSnapshot,
+  stopOf as stopWordsOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { typedBlockStopOf } from "./blocked-why.js";
 import { stopRefOf } from "./stop-ref.js";
@@ -29,6 +29,8 @@ export interface ViewInput {
   readerIsAdmin?: boolean | undefined;
   /** What the incident ref of a stop nobody typed is made from (the task's id), so the same failure has the same ref on every surface. */
   incidentSeed?: string | undefined;
+  /** The task's project: the page a stop that is fixed elsewhere sends the reader to (project settings, setup). Absent: no link is given and the stop says where to go. */
+  project?: string | undefined;
 }
 
 /** What a task's pull requests' checks say, in the view's four words, from the standing's facts: failing, ready (passing), still pending, or nothing read. */
@@ -93,6 +95,8 @@ const GATE_MOVES: Readonly<Record<string, Moves>> = {
   STOPPED_BY_PERSON: { primary: ["step.retry"], secondary: ["task.close"] },
   STOP: { primary: ["step.retry", "feedback.retry-review", "task.review", "work.send-back"], secondary: ["work.send-back", "task.close"] },
   STOP_CLOSE: { primary: ["task.close"], secondary: [] },
+  /** A failed install: Try again (the step's own retry, when the reader is offered it), then the close. "See what failed" is a link the view adds. */
+  STOP_INSTALL: { primary: ["step.retry"], secondary: ["task.close"] },
 };
 
 /** The reader's primary and secondary action for a set of moves: the offers they hold, never a button they cannot press. */
@@ -163,7 +167,7 @@ const blockedIsGate = (facts: StandingFacts): boolean => facts.reviewBlock === "
 
 function stopOf({ facts, state }: ViewInput): StopDraft | undefined {
   if (state.pill === "merged" || state.pill === "closed" || facts.queued !== undefined) return undefined;
-  if (facts.failedPrepare) return { code: "INSTALL_FAILED", cause: causeOf(state.status, undefined), moves: "STOP_CLOSE" };
+  if (facts.failedPrepare) return { code: "INSTALL_FAILED", cause: causeOf(state.status, undefined), moves: "STOP_INSTALL" };
   if (state.status.state === "failed") return { code: "PLATFORM_ERROR", cause: causeOf(state.status, undefined), moves: "STOP" };
   const workflow = facts.workflow;
   if (state.pill !== "decision" || workflow?.state !== "BLOCKED" || blockedIsGate(facts)) return undefined;
@@ -176,12 +180,45 @@ function stopOf({ facts, state }: ViewInput): StopDraft | undefined {
 /** Who fixes an untyped stop: the words table's own fixer for its code, so the page and every other surface name the same one. */
 const fixerOf = (code: StopCode): StopFixer => stopWordsOf(code).fixer;
 
-/** The action of a typed stop for this reader: a move that is someone else's stays as the stop says it; adding a secret is the admin's; every other action is the step's own Retry, offered or not by the reader's own offers. */
+/** The action of a typed stop for this reader: a move that is someone else's stays as the stop says it; every other action is the step's own Retry, offered or not by the reader's own offers. Adding a secret is a LINK (`typedLinkOf`), not a registry action. */
 function typedActionOf(typed: TypedStop, own: TaskViewAction | undefined, fallback: TaskViewAction): TaskViewAction {
   if (!typed.action.allowed) return typed.action;
   if (typed.action.id === "secret.add") return typed.action;
   const base = own ?? fallback;
   return base.id === typed.action.id ? { ...base, label: typed.action.label } : base;
+}
+
+/** Whether this reader is the one who can fix a stop with this fixer: an admin's or the owner's fix is an admin's; the requester's is the task owner's (or an admin's). */
+const readerFixes = (fixer: StopFixer, input: ViewInput): boolean => (fixer === "admin" || fixer === "owner" ? input.readerIsAdmin === true : fixer === "requester" ? input.readerIsOwner === true || input.readerIsAdmin === true : false);
+const linkAction = (id: string, label: string, href: string): TaskViewAction => ({ id, label, allowed: true, href });
+
+/**
+ * ONE-PLAN 1210 UX: where the fix lives on another page, the reader who can fix it gets a LINK to that page (an action with an `href`, never a registry id the door does not know), not a disabled "Waiting on an admin". A reader who cannot
+ * keeps the waiting line and is told whom to ask (the words table's `whyNot`). `secret.add` is such a link too.
+ */
+function typedLinkOf(typed: TypedStop, shownBefore: TaskViewAction, input: ViewInput): TaskViewAction {
+  const facts: StopLinkFacts = { project: input.project };
+  const link = stopFixLinkOf(typed.code, facts);
+  if (typed.action.id === "secret.add") {
+    // Adding a secret is the admin's: a link to the project's settings for an admin (when the project is known), and for anyone else the waiting words with whom to ask.
+    if (input.readerIsAdmin === true) return link === undefined ? typed.action : linkAction("secret.add", typed.action.label, link.href);
+    return { ...typed.action, allowed: false, whyNot: `An admin can do this. Ask ${STOP_ASK_WORDS.admin}.` };
+  }
+  if (typed.action.allowed || !typed.action.id.startsWith("waiting.")) return shownBefore;
+  if (link !== undefined && readerFixes(typed.fixer, input)) return linkAction("link.fix", link.label, link.href);
+  const asked = stopWordsOf(typed.code, typed.params).action;
+  return asked.allowed ? shownBefore : { ...typed.action, ...(asked.whyNot === undefined ? {} : { whyNot: asked.whyNot }) };
+}
+
+/** A failed install: "Try again" (the step's own retry, when the reader is offered it) and "See what failed" (a link to the project's setup page), beside the close. A reader offered no retry has the link first. */
+function installFailedStop(draft: StopDraft, input: ViewInput, own: ReturnType<typeof actionsFor>, closeFallback: TaskViewAction): { stop: TypedStop; secondary: TaskViewAction[] } {
+  const link = installFailedLinkOf({ project: input.project });
+  const seeWhat = link === undefined ? undefined : linkAction("link.setup", link.label, link.href);
+  const retry = own.action === undefined ? undefined : { ...own.action, label: "Try again" };
+  const close = own.secondary.find((offer) => offer.id === "task.close") ?? (retry === undefined && seeWhat === undefined ? closeFallback : undefined);
+  const [first, ...rest] = [retry, seeWhat, close].filter((entry): entry is TaskViewAction => entry !== undefined);
+  const action = first ?? closeFallback;
+  return { stop: { code: draft.code, params: {}, cause: draft.cause, fixer: fixerOf(draft.code), action }, secondary: rest.slice(0, TASK_VIEW_SECONDARY_MAX) };
 }
 
 function typedStopOf(draft: StopDraft, input: ViewInput): { stop: TypedStop; secondary: TaskViewAction[] } {
@@ -190,10 +227,13 @@ function typedStopOf(draft: StopDraft, input: ViewInput): { stop: TypedStop; sec
   const action: TaskViewAction = own.action ?? { id, label: id === "task.close" ? VIEW_WORDS.closeLabel : VIEW_WORDS.retryLabel, allowed: false, whyNot: input.readerIsOwner === true ? VIEW_WORDS.notNow : VIEW_WORDS.notYours };
   const { typed } = draft;
   if (typed !== undefined) {
-    const mayAdd = input.readerIsAdmin === true;
     const typedAction = typedActionOf(typed, own.action, action);
-    const shown = typedAction.id === "secret.add" && !mayAdd ? { ...typedAction, allowed: false, whyNot: "An admin can do this." } : typedAction;
+    const shown = typedLinkOf(typed, typedAction, input);
     return { stop: { ...typed, cause: draft.cause, action: shown }, secondary: own.secondary };
+  }
+  if (draft.code === "INSTALL_FAILED") {
+    const close = actionsFor(GATE_MOVES["STOP_CLOSE"]!, input.actions).action ?? { id: "task.close", label: VIEW_WORDS.closeLabel, allowed: false, whyNot: input.readerIsOwner === true ? VIEW_WORDS.notNow : VIEW_WORDS.notYours };
+    return installFailedStop(draft, input, own, close);
   }
   const ref = draft.code === "PLATFORM_ERROR" && input.incidentSeed !== undefined ? { incidentRef: stopRefOf(`${input.incidentSeed}:${String(input.facts.workflow?.revision ?? "")}`) } : {};
   return { stop: { code: draft.code, params: {}, cause: draft.cause, fixer: fixerOf(draft.code), action, ...ref }, secondary: own.secondary };

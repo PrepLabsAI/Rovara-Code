@@ -93,8 +93,17 @@ export const TaskViewWireSchema = loose({
     limitUsd: z.number().nullish(), cost: loose({ lowUsd: z.number().nullish(), highUsd: z.number().nullish() }).nullish(), minutes: loose({ low: z.number().nullish(), high: z.number().nullish() }).nullish(),
     rows: loose({ changes: z.string().nullish(), wontTouch: z.string().nullish(), risk: z.string().nullish(), cost: z.string().nullish() }).nullish(),
     nextStep: z.string().nullish(), characters: z.number().nullish(), fullCharacters: z.number().nullish(), tooBig: z.boolean().nullish(),
-    approval: loose({ state: z.string().nullish(), waitingOn: z.string().nullish() }).nullish(),
+    /**
+     * `state`: `needs_you` or `waiting_on`. `fields` (only for a reader who may approve): every input the approve door accepts for THIS plan, from the door's own list: `reason` and the `left_out_ack` / `limit_ack` ticks (required), and the two lists
+     * `checks` ("Optional checks to run") and `trust_checks` ("Checks the plan check doubted: trust any of these"), each a `pick_many` with its `options` ({ value, label, selected }), never required; a `pick_many` is sent as the list of ticked values.
+     */
+    approval: loose({
+      state: z.string().nullish(), waitingOn: z.string().nullish(),
+      fields: z.array(loose({ id: z.string().nullish(), kind: z.string().nullish(), label: z.string().nullish(), required: z.boolean().nullish(), value: z.string().nullish(), max: z.number().nullish(), options: z.array(loose({ value: z.string().nullish(), label: z.string().nullish(), selected: z.boolean().nullish() })).nullish() })).nullish(),
+    }).nullish(),
   }).nullish(),
+  /** Why there is no `card` while the task waits on the approval of a document: one plain sentence to show, with the full plan to read. Absent when there is a card or nothing waits. */
+  cardUnavailable: z.string().nullish(),
 });
 export type TaskViewWire = z.infer<typeof TaskViewWireSchema>;
 
@@ -131,7 +140,7 @@ export const TaskActionPressRequestSchema = z.object({
 export type TaskActionPressRequest = z.infer<typeof TaskActionPressRequestSchema>;
 
 /** The answer of the action door: the task's view as it is now for this reader, `{ confirm }` (a sentence; nothing was done) for a move that waits for the person's yes, or an empty object. */
-export const TaskActionPressReadSchema = loose({ view: TaskViewWireSchema.nullish(), confirm: z.string().nullish(), confirmDigest: z.string().nullish() });
+export const TaskActionPressReadSchema = loose({ view: TaskViewWireSchema.nullish(), confirm: z.string().nullish(), confirmDigest: z.string().nullish(), confirmLines: loose({ title: z.string().nullish(), lines: z.array(z.string()).nullish(), button: z.string().nullish(), danger: z.boolean().nullish() }).nullish() });
 export type TaskActionPressRead = z.infer<typeof TaskActionPressReadSchema>;
 
 /** The example press of the action door, and its answer (the view of the example, after the retry). */

@@ -3,10 +3,13 @@
 // changes and what stays, the risk with its reason, the cost against the limit, the time and what happens when they approve. The whole text is capped at about 1,500 characters; a plan that does not fit is "too big" (a finding, never a
 // block) and the person is told to ask for it in smaller pieces. Browser-safe: nothing here imports a Node module.
 import { z } from "zod";
+import { estimateWords } from "./money-words.js";
 import { NO_CHECK_KINDS } from "./workflow-plan-document.js";
 
 /** The most characters the card's text holds. */
 export const PLAN_ONE_SCREEN_MAX_CHARS = 1_500;
+/** The most plan-check problems a card lists. */
+export const PLAN_ONE_SCREEN_PROBLEMS_MAX = 3;
 /** The most requirements, files and "won't touch" lines the card lists. */
 export const PLAN_ONE_SCREEN_REQUIREMENTS_MAX = 5;
 export const PLAN_ONE_SCREEN_FILES_MAX = 8;
@@ -90,6 +93,8 @@ const planOneScreenShape = {
   cost: z.object({ lowUsd: usd, highUsd: usd }).strict().optional(),
   minutes: z.object({ low: minutes, high: minutes }).strict().optional(),
   rows: PlanCardRowsSchema,
+  /** The problems the plan check found that would stop the build (at most three, one line each); absent when it found none. While any shows, Approve is off and "Ask for changes" is the way on. */
+  problems: z.array(oneLine(200)).min(1).max(PLAN_ONE_SCREEN_PROBLEMS_MAX).optional(),
   /** What happens when the person approves ("After you approve, Rovara writes the code and opens a pull request. Nothing merges without you."). */
   nextStep: oneLine(200),
   /** The characters the text below takes on screen (always at most the cap). */
@@ -115,12 +120,19 @@ export const PLAN_CARD_APPROVAL_STATES = ["needs_you", "waiting_on"] as const;
  * One input the approve door will require of THIS plan before it approves (`reason` for a high risk plan, `left_out_ack` when the plan leaves a request out, `limit_ack` when approving raises the run limit). Derived from the same function the door
  * validates with, so the card cannot ask for more or less than the door does. `text` is a line of words, `tick` is a box to tick (or an amount to accept).
  */
-export const PLAN_CARD_APPROVAL_FIELD_IDS = ["reason", "left_out_ack", "limit_ack"] as const;
-export const PlanCardApprovalFieldSchema = z.object({ id: z.enum(PLAN_CARD_APPROVAL_FIELD_IDS), kind: z.enum(["text", "tick"]), label: oneLine(200), required: z.boolean(),
+export const PLAN_CARD_APPROVAL_FIELD_IDS = ["reason", "left_out_ack", "limit_ack", "checks", "trust_checks"] as const;
+/**
+ * `pick_many` (ONE-PLAN 1210 UX): a list of options to tick, sent as a list of the option values. `checks` is "Optional checks to run" (an unticked one does not run; `selected` is what the plan chose) and `trust_checks` is "Checks the plan
+ * check doubted: trust any of these" (a ticked one counts as proof; `selected` is always false). Neither is required. The web can offer exactly what Slack offers, from the same list the door validates with.
+ */
+export const PlanCardApprovalOptionSchema = z.object({ value: oneLine(200), label: oneLine(400), selected: z.boolean() }).strict();
+export const PlanCardApprovalFieldSchema = z.object({ id: z.enum(PLAN_CARD_APPROVAL_FIELD_IDS), kind: z.enum(["text", "tick", "pick_many"]), label: oneLine(200), required: z.boolean(),
   /** For a tick: the exact value to send (`yes`, or the proposed run limit as a plain number string), so a client never parses it out of the label. */
-  value: oneLine(40).optional() }).strict();
+  value: oneLine(40).optional(),
+  /** For a `pick_many`: the options to tick, and the most that may be ticked. */
+  options: z.array(PlanCardApprovalOptionSchema).max(100).optional(), max: z.number().int().min(0).max(100).optional() }).strict();
 export type PlanCardApprovalField = z.infer<typeof PlanCardApprovalFieldSchema>;
-export const PlanCardApprovalSchema = z.object({ state: z.enum(PLAN_CARD_APPROVAL_STATES), waitingOn: oneLine(200).optional(), fields: z.array(PlanCardApprovalFieldSchema).max(3).optional() }).strict();
+export const PlanCardApprovalSchema = z.object({ state: z.enum(PLAN_CARD_APPROVAL_STATES), waitingOn: oneLine(200).optional(), fields: z.array(PlanCardApprovalFieldSchema).max(5).optional() }).strict();
 export type PlanCardApproval = z.infer<typeof PlanCardApprovalSchema>;
 
 /** The card as the task view serves it: the card and where this reader stands. */
@@ -148,17 +160,28 @@ export const PLAN_CARD_WORDS = {
   permissionDetail: { not_visible: "A member does not see it on the screen.", refused: "A member calling the action gets a refusal." } satisfies Record<PlanCardPermissionKind, string>,
   hostedAuth: "Not proven in a browser: this app signs in through another service, and Rovara's sandbox could not stand in for it.",
   rows: { changes: "Changes", wontTouch: "Won't touch", risk: "Risk", cost: "Cost" },
+  /** The button of a PLAN reads "Approve and build" (approving starts the code); the button of a design or of the requirements reads "Approve" (it only moves to the next document): `planCardApproveLabel`. */
   approve: "Approve and build",
+  approveDocument: "Approve",
   askForChanges: "Ask for changes",
   nextStep: {
     plan: "After you approve, Rovara writes the code and opens a pull request. Nothing merges without you.",
     design: "After you approve, Rovara writes the plan. Nothing merges without you.",
     requirements: "After you approve, Rovara moves on to the design. Nothing merges without you.",
   } satisfies Record<PlanCardKind, string>,
+  /** The plan check found problems that would stop the build (owner decision 2026-12-11): the heading of their list, and the line under the buttons (Approve is not offered). */
+  problemsHeading: "The plan check found problems that would stop the build:",
+  blockedNextStep: "Approve is off until these are fixed. Ask for changes and Rovara will fix them.",
   tooBig: "This plan is longer than one screen. Consider asking for it in smaller pieces.",
   showFull: "Show the full plan",
   giveWork: "Rovara shows you what it will build and how it will prove it before it writes code.",
 } as const;
+
+/** The approve button's words for the document the card asks about: "Approve and build" only on a plan; "Approve" on a design and on the requirements (the line under it says what approving does next). */
+export const planCardApproveLabel = (kind: PlanCardKind | undefined): string => (kind === "design" || kind === "requirements" ? PLAN_CARD_WORDS.approveDocument : PLAN_CARD_WORDS.approve);
+
+/** The line a card with more requirements than it lists says: "Approving covers all 8 requirements." The card lists at most `PLAN_ONE_SCREEN_REQUIREMENTS_MAX`; the approval is for every one of them. */
+export const planCardApprovalCovers = (total: number): string => `Approving covers all ${String(total)} requirements.`;
 
 /** "Counts together with 1." */
 export const planCardCountsWith = (id: string): string => `Counts together with ${id}.`;
@@ -193,13 +216,15 @@ export const planTooBigSentence = (_characters?: number): string => PLAN_CARD_WO
 /** Dollars as a person reads them on the card: always two places ("$0.40", "$5.00"). */
 export const planCardUsd = (value: number): string => `$${value.toFixed(2)}`;
 
+const capitalFirst = (words: string): string => `${words.slice(0, 1).toUpperCase()}${words.slice(1)}`;
 const minutesWords = (low: number, high: number): string => (low === high ? `${String(low)} minutes` : `${String(low)} to ${String(high)} minutes`);
 
 /** "About $0.40 to $0.90 of your $5.00 limit · 10 to 20 minutes", or what of it is known; undefined when nothing is. */
 export function planCardCostRow(input: { cost?: { lowUsd: number; highUsd: number } | undefined; limitUsd?: number | undefined; minutes?: { low: number; high: number } | undefined }): string | undefined {
   const { cost, limitUsd, minutes: time } = input;
+  // The same function Start's words call (`estimateWords`): one range, the same on the card and in the Start box, and a re-priced plan shows its new range.
   const money = cost === undefined ? undefined
-    : `${cost.lowUsd === cost.highUsd ? `About ${planCardUsd(cost.highUsd)}` : `About ${planCardUsd(cost.lowUsd)} to ${planCardUsd(cost.highUsd)}`}${limitUsd === undefined ? "" : ` of your ${planCardUsd(limitUsd)} limit`}`;
+    : `${capitalFirst(estimateWords(cost.lowUsd, cost.highUsd))}${limitUsd === undefined ? "" : ` of your ${planCardUsd(limitUsd)} limit`}`;
   const parts = [money, time === undefined ? undefined : minutesWords(time.low, time.high)].filter((part): part is string => part !== undefined);
   return parts.length === 0 ? undefined : parts.join(" · ");
 }
@@ -238,7 +263,7 @@ export function planCardRequirementLine(requirement: PlanCardRequirement, positi
 export function planCardSummaryLine(card: Pick<PlanOneScreen, "files" | "filesMore" | "risk" | "cost" | "minutes">, options: { cost?: boolean } = {}): string {
   const count = card.files.length + card.filesMore;
   const money = options.cost === false || card.cost === undefined ? undefined
-    : card.cost.lowUsd === card.cost.highUsd ? `about ${planCardUsd(card.cost.highUsd)}` : `about ${planCardUsd(card.cost.lowUsd)} to ${planCardUsd(card.cost.highUsd)}`;
+    : estimateWords(card.cost.lowUsd, card.cost.highUsd);
   return [
     count === 0 ? undefined : `${String(count)} ${count === 1 ? "file" : "files"}`,
     `${card.risk.word} risk`,
@@ -258,7 +283,7 @@ export function planCardPlainLines(card: Pick<PlanOneScreen, "kind" | "title" | 
     "",
     ...card.requirements.map((requirement, index) => planCardRequirementLine(requirement, index + 1)),
     ...(card.requirements.some((requirement) => requirement.signedIn === true) ? [PLAN_CARD_WORDS.signedInMuted] : []),
-    ...(card.requirementsMore > 0 ? [`and ${String(card.requirementsMore)} more`] : []),
+    ...(card.requirementsMore > 0 ? [`and ${String(card.requirementsMore)} more`, planCardApprovalCovers(card.requirements.length + card.requirementsMore)] : []),
     ...(card.notInPlan === undefined ? [] : ["", "Not in this plan:", ...card.notInPlan.map((line) => `- ${line}`)]),
     "",
     planCardSummaryLine(card, options),
@@ -270,7 +295,7 @@ export function planCardPlainLines(card: Pick<PlanOneScreen, "kind" | "title" | 
 export const planCardPlainText = (card: Parameters<typeof planCardPlainLines>[0], options: { cost?: boolean } = {}): string => planCardPlainLines(card, options).join("\n");
 
 /** The text the cap counts: every word the card draws on the page (the same lines a chat or a ticket gets, with the labelled rows). */
-export function planOneScreenText(card: Pick<PlanOneScreen, "kind" | "title" | "asked" | "willDo" | "requirements" | "requirementsMore" | "notInPlan" | "rows" | "nextStep">): string {
+export function planOneScreenText(card: Pick<PlanOneScreen, "kind" | "title" | "asked" | "willDo" | "requirements" | "requirementsMore" | "notInPlan" | "rows" | "nextStep"> & { problems?: readonly string[] | undefined }): string {
   return [
     `${PLAN_CARD_WORDS.label[card.kind]}`,
     `${PLAN_CARD_WORDS.asked}: ${card.asked}`,
@@ -283,6 +308,7 @@ export function planOneScreenText(card: Pick<PlanOneScreen, "kind" | "title" | "
     ...(card.rows.wontTouch === undefined ? [] : [`${PLAN_CARD_WORDS.rows.wontTouch}: ${card.rows.wontTouch}`]),
     `${PLAN_CARD_WORDS.rows.risk}: ${card.rows.risk}`,
     ...(card.rows.cost === undefined ? [] : [`${PLAN_CARD_WORDS.rows.cost}: ${card.rows.cost}`]),
+    ...(card.problems === undefined || card.problems.length === 0 ? [] : [PLAN_CARD_WORDS.problemsHeading, ...card.problems.map((problem) => `- ${problem}`)]),
     card.nextStep,
   ].join("\n");
 }
