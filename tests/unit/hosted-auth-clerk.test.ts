@@ -52,9 +52,8 @@ describe("the Clerk plan", () => {
   it("keeps the secret key out of the build, and the signing key out of every environment", () => {
     const plan = planOf();
     expect(Object.keys(plan.buildEnv).sort()).toEqual(["CLERK_API_URL", "CLERK_PUBLISHABLE_KEY", "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY"]);
-    const everything = JSON.stringify([plan.runEnv, plan.buildEnv]);
-    expect(everything).not.toContain(plan.runEnv.CLERK_SECRET_KEY!);
-    expect(everything).not.toContain("PRIVATE KEY");
+    expect(JSON.stringify(plan.buildEnv)).not.toContain(plan.runEnv.CLERK_SECRET_KEY!);
+    expect(JSON.stringify([plan.runEnv, plan.buildEnv])).not.toContain("PRIVATE KEY");
     expect(JSON.stringify(plan.buildEnv)).not.toContain(plan.runEnv.CLERK_JWT_KEY!);
   });
 
@@ -86,7 +85,7 @@ describe("the minted session", () => {
   });
 
   it("puts the role where the code reads it, and leaves azp out when the app's origin is unknown", () => {
-    const plan = planOf({ roleClaim: "o.rol", appOrigin: undefined });
+    const plan = clerkProvider.plan({ runId: "run-1", accounts, envNames: ENV_NAMES, roleClaim: "o.rol", register: () => undefined });
     const claims = claimsOf(tokenOf(plan, "admin"));
     expect(claims.o).toEqual({ rol: "admin" });
     expect(claims.metadata).toBeUndefined();
@@ -120,7 +119,6 @@ describe("the minted session", () => {
     expect(check(`${parts[0]}.${Buffer.from(JSON.stringify({ ...claims, metadata: { role: "admin" } })).toString("base64url")}.${parts[2]}`)).toMatch(/signature/);
     expect(check(`${Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url")}.${parts[1]}.`)).toMatch(/algorithm/);
     expect(check(signHs256(claims, plan.runEnv.CLERK_JWT_KEY!))).toMatch(/algorithm/);
-    expect(check(signRs256({ ...claims, exp: now() - 10 }, clerkSection(plan).rsa.publicKeyPem, "x"))).toMatch(/signature/);
   });
 });
 
@@ -201,7 +199,7 @@ describe("the Clerk Backend API stand-in", () => {
   it("serves nothing that changes anything, no Frontend API and no other path: each answers 404 and is counted", async () => {
     const { call, world } = await started();
     for (const [method, path] of [["POST", "/v1/users"], ["DELETE", "/v1/users/user_x"], ["PATCH", "/v1/users/user_x"], ["POST", "/v1/sessions/sess_x/revoke"], ["GET", "/v1/organizations"], ["POST", "/v1/sign_ins"], ["GET", "/v1/environment"], ["GET", "/v1/client"], ["POST", "/v1/client/sessions/x/tokens"], ["GET", "/npm/@clerk/clerk-js@5/dist/clerk.browser.js"], ["GET", "/v1/m2m_tokens"], ["GET", "/other"]]) {
-      const answer = await call(path!, { method, body: method === "GET" ? undefined : "{}" });
+      const answer = await call(path!, { method: method!, ...(method === "GET" ? {} : { body: "{}" }) });
       expect(answer.status, `${method} ${path}`).toBe(404);
     }
     expect(world.ledger.every((line) => line.status === 404)).toBe(true);

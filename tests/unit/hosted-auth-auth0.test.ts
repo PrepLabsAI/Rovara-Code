@@ -72,7 +72,7 @@ describe("the Auth0 plan", () => {
 
   it("is generic: the role claim, its shape and the claim default are the profile's, nothing is guessed", () => {
     expect(planOf({ roleClaimShape: "string" }).mintSignIn("admin")).not.toBeNull();
-    const section = auth0Section(planOf({ roleClaim: undefined }));
+    const section = auth0Section(auth0Provider.plan({ runId: "run-1", accounts, envNames: SERVER_ENV, register: () => undefined }));
     expect(section.roleClaim).toBe("roles");
     expect(section.roleClaimShape).toBe("array");
     expect(auth0Section(planOf({ roleClaimShape: "string" })).roleClaimShape).toBe("string");
@@ -81,8 +81,8 @@ describe("the Auth0 plan", () => {
 
 describe("the minted session for server-rendered apps", () => {
   const sessionOf = (plan: StandInPlan, roleRef: string, minted: MintedSignIn | null = plan.mintSignIn(roleRef)) => {
-    const cookies = minted!.cookies;
-    const whole = cookies.length === 1 ? cookies[0]!.value : cookies.map((cookie) => cookie.value).join("");
+    const cookies = minted!.cookies.filter((cookie) => cookie.name.startsWith("appSession") || minted!.cookies.every((item) => !item.name.startsWith("appSession")));
+    const whole = cookies.map((cookie) => cookie.value).join("");
     return { cookies, opened: decryptSessionCookie(whole, plan.runEnv.AUTH0_SECRET!) };
   };
 
@@ -321,7 +321,7 @@ describe("the Auth0 issuer", () => {
       expect((await token({ grant_type, client_id: section.clientId, client_secret: section.clientSecret, username: accounts[0]!.email, password: accounts[0]!.password })).status, grant_type).toBe(400);
     }
     for (const [method, path] of [["GET", "/api/v2/users"], ["POST", "/api/v2/users"], ["POST", "/dbconnections/signup"], ["POST", "/oauth/ro"], ["POST", "/passwordless/start"], ["GET", "/u/login"], ["GET", "/.well-known/other"]]) {
-      const answer = await get(path!, { method, body: method === "POST" ? "{}" : undefined });
+      const answer = await get(path!, { method: method!, ...(method === "POST" ? { body: "{}" } : {}) });
       expect(answer.status, `${method} ${path}`).toBe(404);
       expect(await answer.json()).toMatchObject({ error: "not_found" });
     }
