@@ -14,7 +14,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { request } from "node:http";
-import { connect } from "node:net";
+import { connect, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page, type Video } from "playwright-core";
@@ -71,6 +71,32 @@ function answers(port: number, path: string): Promise<boolean> {
     probe.once("error", () => resolve(false));
     probe.end();
   });
+}
+
+/** A port the OS just gave out (listen on 0), on loopback. It is free now; another process can still take it before the app binds, which is why `startProjectAppOnFreePort` asks again. */
+function osFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createNetServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => { const { port } = probe.address() as { port: number }; probe.close(() => resolve(port)); });
+  });
+}
+
+/**
+ * `startProjectApp` on a port the OS chose, so that no caller picks a port first and loses a race for it. An app that exits at once (its port was taken between the OS's answer and its own bind, or it did not start) is tried
+ * again on a new port, up to `attempts` times; an app that ran but never answered (`time_limit`) is not tried again. The port it listens on is in the answer.
+ */
+export async function startProjectAppOnFreePort(input: Omit<Parameters<typeof startProjectApp>[0], "port"> & { attempts?: number }): Promise<ProjectAppStart & { port: number }> {
+  const attempts = Math.max(1, Math.min(input.attempts ?? 4, 8));
+  let last: ProjectAppStart & { port: number } = { status: "app_did_not_start", port: 0 };
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    let port: number;
+    try { port = await osFreePort(); } catch { return last; }
+    const started = await startProjectApp({ ...input, port });
+    last = { ...started, port };
+    if (started.status !== "app_did_not_start") return last;
+  }
+  return last;
 }
 
 /**

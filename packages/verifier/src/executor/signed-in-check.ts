@@ -10,8 +10,8 @@
 //   - The app is only started with env the recipe allows (`signedInAppEnv`, host side), and a run whose env points outside the run's network never starts (`recipe_refused`).
 // The check writes nothing to the customer's repo and holds no value of the run after it returns.
 import {
-  SIGNED_IN_PATH_WORDS, SIGNED_IN_WORDS, SignedInRunOutputSchema, signedInProofOf, signedInRoleCheckIssues,
-  type SessionPath, type SignedInAssertionResult, type SignedInPageAssertion, type SignedInProof, type SignedInRecipe, type SignedInRoleCheck, type SignedInRunOutput, type SignedInSide,
+  SIGNED_IN_PATH_WORDS, SIGNED_IN_WORDS, SignedInRecordSchema, SignedInRunOutputSchema, signedInProofOf, signedInRoleCheckIssues,
+  type SessionPath, type SignedInAssertionResult, type SignedInPageAssertion, type SignedInProof, type SignedInRecipe, type SignedInRecord, type SignedInRoleCheck, type SignedInRunOutput, type SignedInSide,
 } from "@agentx/contracts";
 import { externalEnvNames } from "./signed-in-egress.js";
 import type { SignedInIssuedValue, SignedInSecrets } from "./signed-in-secrets.js";
@@ -46,6 +46,10 @@ export type SignedInCheckInput<Session> = Readonly<{
   serviceHosts?: readonly string[];
   secrets: SignedInSecrets;
   driver: SignedInDriver<Session>;
+  /** What the sandbox ran to sign in (the hooks' records), read once after both sides ran. It goes into the output for the proof record; an entry that does not fit the schema is dropped, never repaired. */
+  record?: () => SignedInRecord;
+  /** Runs before anything starts and again when the run ends (a stale helper is swept before the result is published). A throw ends the run "couldn't check": a helper that cannot be removed is a bypass left behind. */
+  housekeeping?: () => Promise<void>;
   signal?: AbortSignal;
 }>;
 
@@ -59,19 +63,29 @@ export type SignedInCheckResult = Readonly<{
 
 const EMPTY_SIDE: SignedInSide = { app: "app_did_not_start", roles: {}, egressAttempts: 0 };
 
-function dropped(path: SessionPath, reason: "output_leak" | "recipe_refused" | "session_path_not_available", counts: { blocked: number; egress: number }): SignedInCheckResult {
+/** The result of a run that ends "couldn't check" for a reason that is not a verdict of the sides: fixed words and counts, no sides. */
+export function signedInCouldntCheck(path: SessionPath, reason: "output_leak" | "recipe_refused" | "session_path_not_available" | "stand_in_unavailable" | "stand_in_failed" | "egress_attempted" | "sandbox_services_missing" | "no_session_path" | "app_did_not_start", counts: { blocked: number; egress: number } = { blocked: 0, egress: 0 }): SignedInCheckResult {
   const proof: SignedInProof = { status: "couldnt_check", reason, sentence: SIGNED_IN_WORDS[reason] };
   return { proof, diagnostics: [], output: { schemaVersion: "signed-in-run/v1", ...proof, sessionPath: path, blockedBrowserRequests: counts.blocked, egressAttempts: counts.egress, sessionPathWords: SIGNED_IN_PATH_WORDS[path] } };
 }
 
 /** Runs the check. Never throws for a driver's failure: a throw from the driver is a sign-in that did not work or an assertion with no verdict. */
 export async function runSignedInCheck<Session>(input: SignedInCheckInput<Session>): Promise<SignedInCheckResult> {
+  const path = input.recipe.sessionPath;
+  const housekeeping = async (): Promise<boolean> => { try { await input.housekeeping?.(); return true; } catch { return false; } };
+  if (!(await housekeeping())) return signedInCouldntCheck(path, "session_path_not_available");
+  const result = await runChecked(input);
+  // Before the result is published: nothing the run wrote into the checkout is left behind.
+  return (await housekeeping()) ? result : signedInCouldntCheck(path, "session_path_not_available");
+}
+
+async function runChecked<Session>(input: SignedInCheckInput<Session>): Promise<SignedInCheckResult> {
   const { recipe, driver, secrets } = input;
   const path = recipe.sessionPath;
   const none = { blocked: 0, egress: 0 };
   // The recipe and the plan's assertions must be well formed, and the app's env must stay inside the run's network, before anything starts.
-  if (signedInRoleCheckIssues(recipe, input.roleChecks, input.assertions).length > 0) return dropped(path, "recipe_refused", none);
-  if (externalEnvNames(input.appEnv, input.serviceHosts).length > 0) return dropped(path, "recipe_refused", none);
+  if (signedInRoleCheckIssues(recipe, input.roleChecks, input.assertions).length > 0) return signedInCouldntCheck(path, "recipe_refused", none);
+  if (externalEnvNames(input.appEnv, input.serviceHosts).length > 0) return signedInCouldntCheck(path, "recipe_refused", none);
 
   const diagnostics: string[] = [];
   let leaked = false;
@@ -115,12 +129,14 @@ export async function runSignedInCheck<Session>(input: SignedInCheckInput<Sessio
   const base = await runSide("base");
   const candidate = await runSide("candidate");
   const counts = { blocked: driver.blockedBrowserRequests(), egress: base.egressAttempts + candidate.egressAttempts };
-  if (leaked) return dropped(path, "output_leak", counts);
-  if (unavailable) return dropped(path, "session_path_not_available", counts);
+  if (leaked) return signedInCouldntCheck(path, "output_leak", counts);
+  if (unavailable) return signedInCouldntCheck(path, "session_path_not_available", counts);
 
+  const recorded = input.record === undefined ? undefined : SignedInRecordSchema.safeParse(input.record());
+  const record = recorded?.success === true && (recorded.data.roleCommands.length + recorded.data.mail.length + recorded.data.repoLogin.length + recorded.data.grants.length) > 0 ? recorded.data : undefined;
   const proof = signedInProofOf({ claimText: input.claimText, recipe, assertions: input.assertions, roleChecks: input.roleChecks, base, candidate });
-  const output = SignedInRunOutputSchema.parse({ schemaVersion: "signed-in-run/v1", ...proof, sessionPath: path, sides: { base, candidate }, blockedBrowserRequests: counts.blocked, egressAttempts: counts.egress, sessionPathWords: SIGNED_IN_PATH_WORDS[path] });
+  const output = SignedInRunOutputSchema.parse({ schemaVersion: "signed-in-run/v1", ...proof, sessionPath: path, sides: { base, candidate }, blockedBrowserRequests: counts.blocked, egressAttempts: counts.egress, sessionPathWords: SIGNED_IN_PATH_WORDS[path], ...(record === undefined ? {} : { record }) });
   // The finished output, once more, as bytes: nothing of the run may be in it, in any spelling.
-  if (secrets.scan(new TextEncoder().encode(JSON.stringify({ output, diagnostics })))) return dropped(path, "output_leak", counts);
+  if (secrets.scan(new TextEncoder().encode(JSON.stringify({ output, diagnostics })))) return signedInCouldntCheck(path, "output_leak", counts);
   return { proof, output, diagnostics };
 }

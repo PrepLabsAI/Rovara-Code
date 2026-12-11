@@ -55,13 +55,16 @@ export class SignedInMintError extends Error {
 export function signedInStackOf(auth: Pick<AuthFacts, "library" | "stack" | "sessionKind"> | undefined): SignedInStack | undefined {
   if (auth === undefined) return undefined;
   const { library, stack, sessionKind } = auth;
-  if (sessionKind === "hosted" || sessionKind === "memory" || stack === "rails") return undefined;
+  if (sessionKind === "hosted" || sessionKind === "memory" || stack === "rails" || library === "cookie-session") return undefined;
   if (stack === "django") return sessionKind === "db" || sessionKind === "cookie-store" ? "django-session" : undefined;
-  if (library === "next-auth") return sessionKind === "jwt" ? "nextauth-jwt" : sessionKind === "db" ? "nextauth-db" : undefined;
-  if (library === "cookie-session") return undefined;
+  if (library === "next-auth") return nextAuthStack(sessionKind);
   if (sessionKind === "jwt") return "express-jwt";
-  if (sessionKind === "db" && (library === "express-session" || library === "passport")) return "express-session-db";
-  return undefined;
+  return sessionKind === "db" && (library === "express-session" || library === "passport") ? "express-session-db" : undefined;
+}
+
+function nextAuthStack(sessionKind: AuthFacts["sessionKind"]): SignedInStack | undefined {
+  if (sessionKind === "jwt") return "nextauth-jwt";
+  return sessionKind === "db" ? "nextauth-db" : undefined;
 }
 
 /** The session path the run uses for this app, from the profile's `auth`: `c` when a helper exists for its stack, else `b` when the app has a sign-up, else none (rung 4's sentence). Path `a` is lane R3-5's. */
@@ -218,20 +221,29 @@ function helperEnv(options: SignedInMinterOptions, recipe: SignedInRecipe, role:
   };
 }
 
+/** The checkout's own env files, read for the service names the helper's env does not set. */
+async function serviceEntriesFromEnvFiles(options: SignedInMinterOptions, runner: SandboxRunner, env: Readonly<Record<string, string>>): Promise<Record<string, string>> {
+  const fromFiles: Record<string, string> = {};
+  for (const name of ENV_FILES) {
+    const text = await runner.readTextIfExists(join(options.cwd, name));
+    if (text === undefined) continue;
+    for (const [key, value] of Object.entries(serviceEntriesOf(text))) if (env[key] === undefined) fromFiles[key] = value;
+  }
+  return fromFiles;
+}
+
+/** The stacks that write to a database must be told which one: the checkout's own settings and env files are never the source. */
+function sandboxServiceMissing(stack: SignedInStack, env: Readonly<Record<string, string>>): boolean {
+  if (stack === "nextauth-db" || stack === "express-session-db") return env["DATABASE_URL"] === undefined;
+  return stack === "django-session" && env["DJANGO_SETTINGS_MODULE"] === undefined;
+}
+
 /** Refuses a helper run that could reach a database, cache or service outside the sandbox: the env it would get, and the checkout's own env files for the names the env does not set. */
 async function refuseExternalServices(options: SignedInMinterOptions, runner: SandboxRunner, env: Readonly<Record<string, string>>): Promise<void> {
   const hosts = options.sandbox?.serviceHosts ?? [];
   if (externalServiceNames(env, hosts).length > 0) throw new SignedInMintError("external_service");
-  // The stacks that write to a database must be told which one: the checkout's own settings and env files are never the source.
-  const needsDatabase = options.stack === "nextauth-db" || options.stack === "express-session-db";
-  if (needsDatabase && env["DATABASE_URL"] === undefined) throw new SignedInMintError("no_sandbox_service");
-  if (options.stack === "django-session" && env["DJANGO_SETTINGS_MODULE"] === undefined) throw new SignedInMintError("no_sandbox_service");
-  const fromFiles: Record<string, string> = {};
-  for (const name of ENV_FILES) {
-    const text = await runner.readTextIfExists(join(options.cwd, name));
-    if (text !== undefined) for (const [key, value] of Object.entries(serviceEntriesOf(text))) if (env[key] === undefined) fromFiles[key] = value;
-  }
-  if (externalServiceNames(fromFiles, hosts).length > 0) throw new SignedInMintError("external_service");
+  if (sandboxServiceMissing(options.stack, env)) throw new SignedInMintError("no_sandbox_service");
+  if (externalServiceNames(await serviceEntriesFromEnvFiles(options, runner, env), hosts).length > 0) throw new SignedInMintError("external_service");
 }
 
 /** Removes every helper left in the test folder by a run that was stopped between writing and deleting. Returns how many it removed. Fails (`cleanup_failed`) if one cannot be removed. */
@@ -265,6 +277,14 @@ export type SignedInStackMinter = SignedInMinter & Readonly<{
 }>;
 
 /** The `minter` for session path `c` (R3-2's hook, `createChromiumSignedInDriver({ minter })`). */
+/** Only the folders the minter made, leaf first, and only while they are empty: a folder with something else in it is left alone. */
+async function removeMadeFolders(runner: SandboxRunner, dir: string, madeRoot: string): Promise<void> {
+  for (let path = dir; path.length >= madeRoot.length; path = dirname(path)) {
+    if (await runner.removeEmptyDir(path).then(() => false, () => true)) break;
+    if (path === madeRoot) break;
+  }
+}
+
 export function createSignedInMinter(options: SignedInMinterOptions): SignedInStackMinter {
   if (!SIGNED_IN_STACKS.includes(options.stack)) throw new Error("no sign-in helper for this stack");
   const runner = options.runner ?? createNodeSandboxRunner();
@@ -305,13 +325,7 @@ export function createSignedInMinter(options: SignedInMinterOptions): SignedInSt
     // The helper goes whether or not it worked. A helper that cannot be removed fails the mint, even a good one.
     let removed = true;
     if (written) removed = await runner.removeFile(file).then(() => true, () => false);
-    if (removed && madeRoot !== undefined) {
-      // Only the folders the minter made, leaf first, and only while they are empty: a folder with something else in it is left alone.
-      for (let path = dir; path.length >= madeRoot.length; path = dirname(path)) {
-        if (await runner.removeEmptyDir(path).then(() => false, () => true)) break;
-        if (path === madeRoot) break;
-      }
-    }
+    if (removed && madeRoot !== undefined) await removeMadeFolders(runner, dir, madeRoot);
     if (!removed) throw new SignedInMintError("cleanup_failed");
     if (failure !== undefined) throw failure;
     return minted!;

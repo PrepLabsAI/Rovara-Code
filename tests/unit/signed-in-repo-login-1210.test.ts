@@ -1,31 +1,26 @@
 // R3-5: path a, the repo's own test login. The plan (what is refused before anything runs: a CI secret, a URL that is not the local app, a hosted provider) and, in a real Chromium (skipped where none is installed),
 // a whole signed-in check in which the repo's own seed (`npm run db:seed`) is run in the sandbox and the admin and the member sign in through the app's own form with the credentials of that seed; and a Playwright
 // setup project's storage state put into a role's context.
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { exec } from "node:child_process";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { E2E_ACCOUNTS_FILE_SEED_PROFILE, SignedInRecipeSchema, type AuthFacts, type SignedInPageAssertion, type SignedInRecipe, type SignedInRoleCheck } from "@agentx/contracts";
-import { startProjectApp, type ProjectApp } from "../../packages/verifier/src/executor/browser-evidence-chromium.js";
+import { startProjectAppOnFreePort, type ProjectApp } from "../../packages/verifier/src/executor/browser-evidence-chromium.js";
 import { runSignedInCheck } from "../../packages/verifier/src/executor/signed-in-check.js";
 import { createChromiumSignedInDriver } from "../../packages/verifier/src/executor/signed-in-chromium.js";
 import { configHostsIn, createRepoLogin, envNamesRead, importClosure, planRepoLogin, seedCredentialFor, seedCredentialsIn, storageStateIssued, urlHostsIn, type RepoLoginInput } from "../../packages/verifier/src/executor/signed-in-repo-login.js";
 import { createSignedInRunMaterial, createSignedInSecrets } from "../../packages/verifier/src/executor/signed-in-secrets.js";
 import { signedInAppEnv } from "../../packages/verifier/src/host/signed-in-host-plan.js";
+import { chromiumMustBeInstalledOnCi, skipWithoutChromium } from "../support/chromium-required.js";
 
 const run = promisify(exec);
-const haveChromium = existsSync(chromium.executablePath());
+chromiumMustBeInstalledOnCi();
 const FIXTURE = join(process.cwd(), "tests/fixtures/signed-in-signup-app");
-const freePort = () => new Promise<number>((resolve, reject) => {
-  const server = createServer();
-  server.once("error", reject);
-  server.listen(0, "127.0.0.1", () => { const { port } = server.address() as { port: number }; server.close(() => resolve(port)); });
-});
 
 const auth = (over: Partial<AuthFacts> = {}): AuthFacts => ({ library: "devise", stack: "rails", sessionKind: "cookie-store", env: [], signUp: false, repoLogin: ["seed", "playwright_setup"], confirmed: false, ...over });
 const SEED = readFileSync(join(FIXTURE, "seed.mjs"), "utf8");
@@ -220,14 +215,14 @@ const CLAIM = 'Admins see an "Export CSV" button on the orders page and members 
 
 let browser: Browser | undefined;
 const roots: string[] = [];
-beforeAll(async () => { if (haveChromium) browser = await chromium.launch(); });
+beforeAll(async () => { if (!skipWithoutChromium) browser = await chromium.launch(); });
 afterAll(async () => { await browser?.close(); await Promise.all(roots.map((dir) => rm(dir, { recursive: true, force: true }))); });
 
 async function runOnce(planInput: RepoLoginInput, seedExit = 0) {
   const material = createSignedInRunMaterial(recipe);
   const dir = await mkdtemp(join(tmpdir(), "signed-in-repo-login-"));
   roots.push(dir);
-  const port = await freePort();
+  let port = 4317; // only the first guess: the app listens on a port the OS chose when it starts
   const origin = `http://127.0.0.1:${String(port)}`;
   let dataDir = dir;
   const appEnv = { ...signedInAppEnv(recipe, material, port), MAILER: "console", MAIL_OUT: join(dir, "stdout.log") };
@@ -245,16 +240,16 @@ async function runOnce(planInput: RepoLoginInput, seedExit = 0) {
     },
   });
   const driver = createChromiumSignedInDriver({
-    browser: browser!, origin, repoLogin, accounts: material.accounts,
+    browser: browser!, origin, originOf: () => `http://127.0.0.1:${String(port)}`, repoLogin, accounts: material.accounts,
     app: {
       async start(side, env) {
         dataDir = join(dir, side);
         await mkdir(dataDir, { recursive: true });
-        const started = await startProjectApp({
-          command: `exec "${process.execPath}" ../server.mjs > "$MAIL_OUT" 2>&1`, cwd: join(FIXTURE, side === "base" ? "base" : "candidate"), port, readyPath: "/health", timeoutMs: 15_000,
+        const started = await startProjectAppOnFreePort({
+          command: `exec "${process.execPath}" ../server.mjs > "$MAIL_OUT" 2>&1`, cwd: join(FIXTURE, side === "base" ? "base" : "candidate"), readyPath: "/health", timeoutMs: 15_000,
           env: { ...env, DATA_DIR: dataDir, PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
         });
-        if (started.status === "ready") apps.set(side, started.app);
+        if (started.status === "ready") { apps.set(side, started.app); port = started.port; }
         return started.status;
       },
       async stop(side) { await apps.get(side)?.stop(); apps.delete(side); },
@@ -264,7 +259,7 @@ async function runOnce(planInput: RepoLoginInput, seedExit = 0) {
   return { result, record, commands, secrets, planResult };
 }
 
-describe.skipIf(!haveChromium)("path a in a real Chromium: the repo's own seed", () => {
+describe.skipIf(skipWithoutChromium)("path a in a real Chromium: the repo's own seed", () => {
   it("runs the seed in the sandbox on each side and proves it with the seed's own admin and member", async () => {
     const { result, record, commands, secrets } = await runOnce(input());
     expect(result.proof).toMatchObject({ status: "proven", reason: "proven" });
@@ -299,7 +294,7 @@ describe.skipIf(!haveChromium)("path a in a real Chromium: the repo's own seed",
   }, 120_000);
 });
 
-describe.skipIf(!haveChromium)("path a in a real Chromium: a Playwright storage state", () => {
+describe.skipIf(skipWithoutChromium)("path a in a real Chromium: a Playwright storage state", () => {
   it("puts the cookies of the app's own host into the context and drops the rest", async () => {
     const { loadStorageState } = await import("../../packages/verifier/src/executor/signed-in-repo-login.js");
     const context = await browser!.newContext();

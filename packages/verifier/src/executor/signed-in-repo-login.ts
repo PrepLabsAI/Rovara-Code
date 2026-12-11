@@ -68,22 +68,26 @@ export function urlHostsIn(text: string): string[] {
     .map((match) => (match[1] ?? "").replace(/:\d{1,5}$/u, "").toLowerCase());
 }
 
+/** A file that reads the env of a person, or a secret-looking name the run does not itself provide, is a CI secret. */
+function readsCiSecret(texts: readonly string[], person: ReadonlySet<string>, runEnv: Readonly<Record<string, string>>): boolean {
+  return texts.some((text) => envNamesRead(text).some((name) => person.has(name) || (!(name in runEnv) && SECRETISH.test(name))));
+}
+
+/** Whether any of the texts names a host that is neither the local app nor one of the run's own services. */
+function namesForeignHost(hostsOf: (text: string) => string[], texts: readonly string[], own: ReadonlySet<string>): boolean {
+  return texts.some((text) => hostsOf(text).some((host) => !LOCAL_HOST.test(host) && !own.has(host)));
+}
+
 /** The first reason the login's files must be refused, or undefined. `serviceHosts` are the run's own services. */
 export function refusalOfLoginFiles(input: Pick<RepoLoginInput, "auth" | "runEnv" | "serviceHosts">, texts: readonly string[], configTexts: readonly string[] = []): "ci_secret" | "non_local_url" | undefined {
   const person = new Set((input.auth?.env ?? []).filter((entry) => entry.kind === "person").map((entry) => entry.name));
   const own = new Set((input.serviceHosts ?? []).map((host) => host.toLowerCase()));
   // The run's own env: a URL in it that is outside the run's network is refused like a literal one.
   if (externalEnvNames(input.runEnv, input.serviceHosts).length > 0) return "non_local_url";
-  for (const text of texts) {
-    for (const name of envNamesRead(text)) {
-      if (person.has(name)) return "ci_secret";
-      if (!(name in input.runEnv) && SECRETISH.test(name)) return "ci_secret";
-    }
-  }
-  for (const text of texts) for (const host of urlHostsIn(text)) if (!LOCAL_HOST.test(host) && !own.has(host)) return "non_local_url";
+  if (readsCiSecret(texts, person, input.runEnv)) return "ci_secret";
+  if (namesForeignHost(urlHostsIn, texts, own)) return "non_local_url";
   // Env files and the framework's own database and cache configs: the hosts they name must be the local app or one of the run's services.
-  for (const text of configTexts) for (const host of configHostsIn(text)) if (!LOCAL_HOST.test(host) && !own.has(host)) return "non_local_url";
-  return undefined;
+  return namesForeignHost(configHostsIn, configTexts, own) ? "non_local_url" : undefined;
 }
 
 /** `.env*` files and the framework configs that name a database, cache, queue or API host. */
@@ -120,15 +124,26 @@ export function resolveImport(from: string, specifier: string, files: Readonly<R
   return undefined;
 }
 
+/** The files of the repo that one file imports (a package and a file that is not among the files are left out). */
+function importsOf(path: string, files: Readonly<Record<string, string>>): string[] {
+  const found: string[] = [];
+  for (const pattern of IMPORT_SPECIFIERS) {
+    for (const match of (files[path] ?? "").matchAll(pattern)) {
+      const target = match[1] === undefined ? undefined : resolveImport(path, match[1], files);
+      if (target !== undefined) found.push(target);
+    }
+  }
+  return found;
+}
+
 /** The entry files and every file they import, inside the repo, to a bounded depth and number of files. A login hides its env reads one import away as easily as in its own file. */
 export function importClosure(entries: readonly string[], files: Readonly<Record<string, string>>): string[] {
   const seen = new Set<string>(entries.filter((path) => path in files));
   let frontier = [...seen];
   for (let depth = 0; depth < CLOSURE_DEPTH && frontier.length > 0 && seen.size < CLOSURE_FILES; depth += 1) {
     const next: string[] = [];
-    for (const path of frontier) for (const pattern of IMPORT_SPECIFIERS) for (const match of (files[path] ?? "").matchAll(pattern)) {
-      const found = match[1] === undefined ? undefined : resolveImport(path, match[1], files);
-      if (found !== undefined && !seen.has(found) && seen.size < CLOSURE_FILES) { seen.add(found); next.push(found); }
+    for (const target of frontier.flatMap((path) => importsOf(path, files))) {
+      if (!seen.has(target) && seen.size < CLOSURE_FILES) { seen.add(target); next.push(target); }
     }
     frontier = next;
   }
@@ -163,6 +178,39 @@ export function seedCredentialsIn(text: string, roleRefs: readonly string[]): Se
 const setupProjectName = (config: string): string | undefined => /name\s*:\s*["']([\w.-]*setup[\w.-]*)["']/iu.exec(config)?.[1];
 const jsonPathsIn = (text: string): string[] => [...new Set([...text.matchAll(/["'`]([\w./-]*(?:auth|state|session)[\w./-]*\.json)["'`]/giu)].map((match) => match[1] ?? ""))].filter((path) => path.length > 0 && !path.startsWith("/") && !path.includes(".."));
 
+type PackageScripts = { scripts?: Record<string, string>; prisma?: { seed?: string } };
+const packageScriptsOf = (packageJson: string | undefined): PackageScripts => { try { return JSON.parse(packageJson ?? "{}") as PackageScripts; } catch { return {}; } };
+
+/** The command that runs the repo's seed, by the name its package gives it (or Rails'), or undefined. */
+function seedCommandOf(scripts: PackageScripts, paths: readonly string[]): string | undefined {
+  if (scripts.scripts?.["db:seed"] !== undefined) return "npm run db:seed";
+  if (scripts.prisma?.seed !== undefined) return "npx prisma db seed";
+  if (scripts.scripts?.["seed"] !== undefined) return "npm run seed";
+  return paths.includes("db/seeds.rb") ? "bin/rails db:seed" : undefined;
+}
+
+type LoginFiles = Readonly<{ input: RepoLoginInput; configTexts: readonly string[]; refuse(reason: RepoLoginRefusal): RepoLoginPlanResult }>;
+
+/** The Playwright setup plan, or undefined when it names no storage state file (the seed is then tried). A refusal is a plan result. */
+function planPlaywrightSetup(ctx: LoginFiles, setups: readonly string[], config: string | undefined, project: string | undefined): RepoLoginPlanResult | undefined {
+  const { input } = ctx;
+  const read = importClosure([...setups, ...(config === undefined ? [] : [config])], input.files).map((path) => input.files[path] ?? "");
+  const refused = refusalOfLoginFiles(input, read, ctx.configTexts);
+  if (refused !== undefined) return ctx.refuse(refused);
+  const storageStates = [...new Set(setups.flatMap((path) => jsonPathsIn(input.files[path] ?? "")))];
+  return storageStates.length > 0 ? { ok: true, plan: { kind: "playwright_setup", command: `npx playwright test --project=${project}`, storageStates } } : undefined;
+}
+
+function planSeed(ctx: LoginFiles, seeds: readonly string[], scripts: PackageScripts, seedCommand: string): RepoLoginPlanResult {
+  const { input } = ctx;
+  const scriptFiles = [scripts.scripts?.["db:seed"], scripts.prisma?.seed, scripts.scripts?.["seed"]].flatMap((command) => scriptFilesOf(command, input.files));
+  const read = importClosure([...seeds, ...scriptFiles, ...(input.files["package.json"] === undefined ? [] : ["package.json"])], input.files).map((path) => input.files[path] ?? "");
+  const refused = refusalOfLoginFiles(input, read, ctx.configTexts);
+  if (refused !== undefined) return ctx.refuse(refused);
+  const credentials = seeds.flatMap((path) => seedCredentialsIn(input.files[path] ?? "", input.roleRefs));
+  return credentials.length === 0 ? ctx.refuse("no_credentials") : { ok: true, plan: { kind: "seed", command: seedCommand, credentials } };
+}
+
 /** The plan the repo's own login makes for this app, or the reason it is refused. Pure: reads the files it is given and runs nothing. */
 export function planRepoLogin(input: RepoLoginInput): RepoLoginPlanResult {
   const refuse = (reason: RepoLoginRefusal): RepoLoginPlanResult => ({ ok: false, reason });
@@ -173,32 +221,17 @@ export function planRepoLogin(input: RepoLoginInput): RepoLoginPlanResult {
   const config = paths.find((path) => playwrightConfigPath.test(path));
   const project = config === undefined ? undefined : setupProjectName(input.files[config] ?? "");
   const seeds = paths.filter((path) => seedFilePath.test(path));
-  const packageJson = input.files["package.json"];
-  const scripts = (() => { try { return (JSON.parse(packageJson ?? "{}") as { scripts?: Record<string, string>; prisma?: { seed?: string } }); } catch { return {}; } })() as { scripts?: Record<string, string>; prisma?: { seed?: string } };
-
-  const configTexts = paths.filter((path) => ENV_FILE_PATH.test(path) || DB_CONFIG_PATH.test(path)).map((path) => input.files[path] ?? "");
+  const scripts = packageScriptsOf(input.files["package.json"]);
+  const ctx: LoginFiles = { input, refuse, configTexts: paths.filter((path) => ENV_FILE_PATH.test(path) || DB_CONFIG_PATH.test(path)).map((path) => input.files[path] ?? "") };
   const wantsPlaywright = input.auth.repoLogin.includes("playwright_setup") && setups.length > 0 && project !== undefined;
-  const seedCommand = scripts.scripts?.["db:seed"] !== undefined ? "npm run db:seed" : scripts.prisma?.seed !== undefined ? "npx prisma db seed" : scripts.scripts?.["seed"] !== undefined ? "npm run seed" : paths.includes("db/seeds.rb") ? "bin/rails db:seed" : undefined;
+  const seedCommand = seedCommandOf(scripts, paths);
   const wantsSeed = input.auth.repoLogin.includes("seed") && seedCommand !== undefined && seeds.length > 0;
   if (!wantsPlaywright && !wantsSeed) return refuse("no_repo_login");
-
   if (wantsPlaywright) {
-    const read = importClosure([...setups, ...(config === undefined ? [] : [config])], input.files).map((path) => input.files[path] ?? "");
-    const refused = refusalOfLoginFiles(input, read, configTexts);
-    if (refused !== undefined) return refuse(refused);
-    const storageStates = [...new Set(setups.flatMap((path) => jsonPathsIn(input.files[path] ?? "")))];
-    if (storageStates.length > 0) return { ok: true, plan: { kind: "playwright_setup", command: `npx playwright test --project=${project}`, storageStates } };
+    const planned = planPlaywrightSetup(ctx, setups, config, project);
+    if (planned !== undefined) return planned;
   }
-  if (wantsSeed) {
-    const scriptFiles = [scripts.scripts?.["db:seed"], scripts.prisma?.seed, scripts.scripts?.["seed"]].flatMap((command) => scriptFilesOf(command, input.files));
-    const read = importClosure([...seeds, ...scriptFiles, ...(packageJson === undefined ? [] : ["package.json"])], input.files).map((path) => input.files[path] ?? "");
-    const refused = refusalOfLoginFiles(input, read, configTexts);
-    if (refused !== undefined) return refuse(refused);
-    const credentials = seeds.flatMap((path) => seedCredentialsIn(input.files[path] ?? "", input.roleRefs));
-    if (credentials.length === 0) return refuse("no_credentials");
-    return { ok: true, plan: { kind: "seed", command: seedCommand!, credentials } };
-  }
-  return refuse("no_credentials");
+  return wantsSeed ? planSeed(ctx, seeds, scripts, seedCommand!) : refuse("no_credentials");
 }
 
 /** The seed user for a role: the one whose seed text names the role, else the one whose email does. Never a guess between two. */

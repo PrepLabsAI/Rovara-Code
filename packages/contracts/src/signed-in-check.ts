@@ -13,6 +13,7 @@
 //   6. Contrast: that positive's element is the one another role's negative says is NOT there ("the admin sees it, the member does not").
 // Browser-safe and pure: nothing here imports a Node module, reads a file or runs anything.
 import { z } from "zod";
+import { PageAssertionSchema } from "./page-checks.js";
 import { E2E_EXECUTOR_APP_ORIGIN, E2EExecutorAccountSchema } from "./e2e-executor.js";
 import { E2E_ACCOUNTS_FILE_SEED_PROFILE } from "./e2e-node.js";
 import { SIGNED_IN_ASSERTION_ID, SIGNED_IN_ASSERTION_RESULTS, assertionsNameTheClaimLike, isPositiveSignedInAssertion, type SignedInAssertionResult, type SignedInPageAssertion } from "./signed-in-check-reconcile.js";
@@ -133,7 +134,7 @@ export const SIGNED_IN_STATUSES = ["proven", "not_proven", "couldnt_check"] as c
 export type SignedInStatus = (typeof SIGNED_IN_STATUSES)[number];
 export const SIGNED_IN_REASONS = [
   "proven",
-  "app_did_not_start", "sign_in_failed", "session_path_not_available", "assertion_not_run", "egress_attempted", "output_leak", "recipe_refused",
+  "app_did_not_start", "sign_in_failed", "session_path_not_available", "assertion_not_run", "egress_attempted", "output_leak", "recipe_refused", "stand_in_unavailable", "stand_in_failed", "sandbox_services_missing", "no_session_path",
   "candidate_fails", "passes_without_the_change", "test_does_not_name_it", "no_role_contrast",
 ] as const;
 export type SignedInReason = (typeof SIGNED_IN_REASONS)[number];
@@ -148,6 +149,10 @@ export const SIGNED_IN_WORDS: Readonly<Record<SignedInReason, string>> = Object.
   egress_attempted: "Couldn't check: the app tried to reach a service outside Rovara's sandbox, which is not allowed during a signed-in check.",
   output_leak: "Couldn't check: the run's output held a value that must not leave the sandbox, so it was dropped.",
   recipe_refused: "Couldn't check: the sign-in plan for this app was refused.",
+  stand_in_unavailable: "Couldn't check: this app signs in through a service Rovara has no stand-in for in its sandbox yet.",
+  stand_in_failed: "Couldn't check: Rovara's stand-in for the app's sign-in service did not start in its sandbox.",
+  sandbox_services_missing: "Couldn't check: this app keeps its sign-in sessions in a database or settings that Rovara has not set up in its sandbox.",
+  no_session_path: "Couldn't check: Rovara found no way to sign in to this app inside its sandbox.",
   candidate_fails: "Not proven: a signed-in check failed on the change.",
   passes_without_the_change: "Checked, not proven: the check also passes without the change.",
   test_does_not_name_it: "Checked, not proven: the check does not name what the requirement names.",
@@ -208,6 +213,20 @@ const RoleSideSchema = z.object({ signIn: z.enum(["ok", "failed"]), assertions: 
 const SignedInSideSchema = z.object({ app: z.enum(["ready", "app_did_not_start", "time_limit"]), roles: z.record(z.string().regex(PLAIN_ID), RoleSideSchema), egressAttempts: z.number().int().min(0).max(1_000_000) }).strict();
 
 /** What a signed-in run puts out: verdicts and counts, fixed words, and nothing else. Strict, so the run cannot carry a page text, an account or a value of the run to a reader. */
+/**
+ * What the sandbox ran to get signed in, for the PROOF RECORD (R3-4, R3-5): the agent-written role command as written (placeholders unfilled, so no value of the run), the kind of mail source that confirmed a sign-up, and the
+ * repo's own login command with its exit code. Plain one-line words only; the output is scanned for the run's secrets before it is returned, like everything else.
+ */
+const RecordText = z.string().min(1).max(1_000).regex(NO_HIDDEN, "one plain line");
+export const SignedInRecordSchema = z.object({
+  roleCommands: z.array(z.object({ profileId: z.string().min(1).max(40), roleRef: z.string().min(1).max(40), text: RecordText, exitCode: z.number().int().min(-1).max(255) }).strict()).max(40),
+  mail: z.array(z.object({ profileId: z.string().min(1).max(40), kind: z.enum(["stdout", "dir", "mailpit", "none"]), confirmed: z.boolean() }).strict()).max(40),
+  /** What each role was signed in as, in words (`admin (Django staff)`); only for a path that mints. */
+  grants: z.array(z.object({ profileId: z.string().min(1).max(40), label: RecordText.max(120) }).strict()).max(40).default([]),
+  repoLogin: z.array(z.object({ side: z.enum(["base", "candidate"]), kind: z.enum(["playwright_setup", "seed"]), command: RecordText, exitCode: z.number().int().min(0).max(255) }).strict()).max(8),
+}).strict();
+export type SignedInRecord = z.infer<typeof SignedInRecordSchema>;
+
 export const SignedInRunOutputSchema = z.object({
   schemaVersion: z.literal("signed-in-run/v1"),
   status: z.enum(SIGNED_IN_STATUSES),
@@ -220,6 +239,8 @@ export const SignedInRunOutputSchema = z.object({
   egressAttempts: z.number().int().min(0).max(1_000_000),
   /** What the sandbox ran, as fixed words (no value of the run). */
   sessionPathWords: z.string().max(120),
+  /** What the sandbox ran to sign in (path a's repo login, path b's role commands and mail). Absent when the run ran none. */
+  record: SignedInRecordSchema.optional(),
 }).strict();
 export type SignedInRunOutput = z.infer<typeof SignedInRunOutputSchema>;
 export const SIGNED_IN_PATH_WORDS: Readonly<Record<SessionPath, string>> = Object.freeze({
@@ -228,18 +249,8 @@ export const SIGNED_IN_PATH_WORDS: Readonly<Record<SessionPath, string>> = Objec
   c: "signed in with a session Rovara made for the run",
 });
 
-/** One assertion of the plan as the executor takes it (rung 2's `PageAssertionSchema`, which this one must be swapped for: see signed-in-check-reconcile.ts). Data only. */
-const AssertionText = z.string().min(1).max(120).regex(NO_HIDDEN, "one plain line");
-export const SignedInPageAssertionSchema = z.object({
-  id: z.string().regex(SIGNED_IN_ASSERTION_ID),
-  route: z.string().regex(/^\/[A-Za-z0-9._~\-/]{0,119}$/u).refine((path) => !path.includes("//") && !path.split("/").includes(".."), "a path on the app's own origin"),
-  kind: z.enum(["visible", "hidden", "text"]),
-  by: z.union([z.object({ role: z.string().regex(/^[a-z]{3,30}$/u), name: AssertionText }).strict(), z.object({ text: AssertionText }).strict()]),
-  equals: AssertionText.optional(),
-}).strict().superRefine((value, context) => {
-  if (value.kind === "text" && value.equals === undefined) context.addIssue({ code: "custom", path: ["equals"], message: "a text expectation says the text it expects" });
-  if (value.kind !== "text" && value.equals !== undefined) context.addIssue({ code: "custom", path: ["equals"], message: "only a text expectation has equals" });
-});
+/** One assertion of the plan as the executor takes it: rung 2's own schema. */
+export const SignedInPageAssertionSchema = PageAssertionSchema;
 
 /**
  * What the host mounts read-only into the executor for a signed-in run (the e2e host's own plan mount). It holds the credentials of the run, so it is read once and never copied into any file the executor writes. The recipe is the

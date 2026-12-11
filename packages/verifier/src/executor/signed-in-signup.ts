@@ -97,19 +97,27 @@ export function confirmationLinkFor(texts: readonly string[], email: string, app
     if (at < 0) continue;
     const urls = [...text.slice(at, at + 4_000).matchAll(/https?:\/\/[^\s"'<>)\]]+/gu)].map((match) => match[0].replace(/[.,;:!?]+$/u, ""));
     for (const candidate of urls.filter((url) => CONFIRM_LINK.test(url))) {
-      const url = parse(candidate);
-      if (url === undefined) continue;
-      if (url.origin === own.origin && url.username === "" && url.password === "") return url.href;
-      if (!LOOPBACK_HOST.test(url.hostname)) continue;
-      // The path and query are glued onto the app's origin as text, never resolved against it: a path that starts with `//` (or `\\`, which a URL reads as `/`) would otherwise be read as a host. Whatever the form, the result must
-      // be on the app's own origin exactly, or it is not used.
-      const tail = `${url.pathname}${url.search}`;
-      if (tail.startsWith("//") || tail.includes("\\")) continue;
-      const rewritten = parse(`${own.origin}${tail}`);
-      if (rewritten !== undefined && rewritten.origin === own.origin && rewritten.username === "" && rewritten.password === "") return rewritten.href;
+      const link = appLinkOf(candidate, own);
+      if (link !== undefined) return link;
     }
   }
   return undefined;
+}
+
+const plainUrl = (url: URL): boolean => url.username === "" && url.password === "";
+
+/** The link on the app's own origin that a mail's URL stands for: itself when it is already there, or a loopback or `app` URL moved onto the app's origin. Anything else is undefined. */
+function appLinkOf(candidate: string, own: URL): string | undefined {
+  const url = parse(candidate);
+  if (url === undefined) return undefined;
+  if (url.origin === own.origin && plainUrl(url)) return url.href;
+  if (!LOOPBACK_HOST.test(url.hostname)) return undefined;
+  // The path and query are glued onto the app's origin as text, never resolved against it: a path that starts with `//` (or `\\`, which a URL reads as `/`) would otherwise be read as a host. Whatever the form, the result must
+  // be on the app's own origin exactly, or it is not used.
+  const tail = `${url.pathname}${url.search}`;
+  if (tail.startsWith("//") || tail.includes("\\")) return undefined;
+  const rewritten = parse(`${own.origin}${tail}`);
+  return rewritten !== undefined && rewritten.origin === own.origin && plainUrl(rewritten) ? rewritten.href : undefined;
 }
 
 async function filesUnder(dir: string, depth: number): Promise<Array<{ path: string; mtimeMs: number }>> {
@@ -180,46 +188,51 @@ async function fillSignUpForm(page: Page, account: { email: string; password: st
 /**
  * The sign-up hook of path b, and the record of what it did. `runCommand` is the sandbox's runner. Without `mail`, no confirmation is read (an app that does not confirm). Without a role command for a role, the app's default role stays.
  */
+type SignUpPage = Parameters<SignedInSignUp>[0];
+
+/** Opens the first sign-up page that answers with a password field and fills it in. */
+async function signUpThroughPage({ page, origin, account }: SignUpPage, options: SignUpOptions, step: number): Promise<boolean> {
+  for (const path of options.paths ?? DEFAULT_SIGN_UP_PATHS) {
+    const response = await page.goto(new URL(path, origin).href, { waitUntil: "load", timeout: step }).catch(() => null);
+    if (response === null || response.status() >= 400 || new URL(page.url()).origin !== origin) continue;
+    if ((await page.getByLabel(/password/iu).count()) === 0) continue;
+    return fillSignUpForm(page, account, options, step);
+  }
+  return false;
+}
+
+/** Reads the confirmation mail and opens its link on the app's own origin. False when no mail comes or the link does not lead into the app. */
+async function confirmByMail({ page, origin, account }: SignUpPage, mail: MailSource, options: SignUpOptions, step: number): Promise<boolean> {
+  const link = await waitForLink(mail, account.email, origin, options.mailTimeoutMs ?? 10_000, options.mailPollMs ?? 250);
+  if (link === undefined) return false;
+  const opened = await page.goto(link, { waitUntil: "load", timeout: step });
+  return opened !== null && opened.status() < 400 && new URL(page.url()).origin === origin;
+}
+
+/** Runs the agent-written role command, and records its text and end. A runner that threw is recorded all the same, without a value of the run (an exec error repeats the command line, email included). */
+async function runRoleCommand(command: string, run: SandboxCommandRunner, account: SignUpPage["account"], roleRef: string): Promise<NonNullable<SignUpRecordEntry["roleCommand"]>> {
+  const filled = fillRoleCommand(command, account, roleRef)!;
+  try { return { text: command, exitCode: (await run(filled)).exitCode }; } catch (failure) {
+    const said = failure instanceof Error ? failure.message : String(failure);
+    return { text: command, exitCode: -1, error: said.replaceAll(account.email, "<email>").replaceAll(account.password, "<password>").replace(/\s+/gu, " ").slice(0, 200) };
+  }
+}
+
 export function createSignUp(options: SignUpOptions = {}): Readonly<{ signUp: SignedInSignUp; record: SignUpRecord }> {
   const entries: SignUpRecordEntry[] = [];
   const step = options.stepTimeoutMs ?? 5_000;
-  const signUp: SignedInSignUp = async ({ page, origin, role, account }) => {
+  const signUp: SignedInSignUp = async (input) => {
+    const { role, account } = input;
     try {
       if (options.mail !== undefined && !mailSourceIsLocal(options.mail, options.serviceHosts)) return false;
       const command = options.roleCommands?.[role.roleRef];
       if (command !== undefined && (options.runCommand === undefined || fillRoleCommand(command, account, role.roleRef) === undefined)) return false;
-      let signedUp = false;
-      for (const path of options.paths ?? DEFAULT_SIGN_UP_PATHS) {
-        const response = await page.goto(new URL(path, origin).href, { waitUntil: "load", timeout: step }).catch(() => null);
-        if (response === null || response.status() >= 400 || new URL(page.url()).origin !== origin) continue;
-        if ((await page.getByLabel(/password/iu).count()) === 0) continue;
-        signedUp = await fillSignUpForm(page, account, options, step);
-        break;
-      }
-      if (!signedUp) return false;
-      let confirmed = false;
-      if (options.mail !== undefined) {
-        const link = await waitForLink(options.mail, account.email, origin, options.mailTimeoutMs ?? 10_000, options.mailPollMs ?? 250);
-        if (link === undefined) return false;
-        const opened = await page.goto(link, { waitUntil: "load", timeout: step });
-        if (opened === null || opened.status() >= 400 || new URL(page.url()).origin !== origin) return false;
-        confirmed = true;
-      }
-      let roleCommand: SignUpRecordEntry["roleCommand"];
-      if (command !== undefined) {
-        const filled = fillRoleCommand(command, account, role.roleRef)!;
-        let exitCode = -1;
-        let error: string | undefined;
-        try { exitCode = (await options.runCommand!(filled)).exitCode; } catch (failure) {
-          // A runner that threw is recorded all the same: the command's text and what it said, without a value of the run (an exec error repeats the command line, email included).
-          const said = failure instanceof Error ? failure.message : String(failure);
-          error = said.replaceAll(account.email, "<email>").replaceAll(account.password, "<password>").replace(/\s+/gu, " ").slice(0, 200);
-        }
-        roleCommand = error === undefined ? { text: command, exitCode } : { text: command, exitCode, error };
-        if (exitCode !== 0) { entries.push({ profileId: role.profileId, roleRef: role.roleRef, mail: options.mail?.kind ?? "none", confirmed, roleCommand }); return false; }
-      }
+      if (!(await signUpThroughPage(input, options, step))) return false;
+      const confirmed = options.mail !== undefined;
+      if (options.mail !== undefined && !(await confirmByMail(input, options.mail, options, step))) return false;
+      const roleCommand = command === undefined ? undefined : await runRoleCommand(command, options.runCommand!, account, role.roleRef);
       entries.push({ profileId: role.profileId, roleRef: role.roleRef, mail: options.mail?.kind ?? "none", confirmed, ...(roleCommand === undefined ? {} : { roleCommand }) });
-      return true;
+      return roleCommand === undefined || roleCommand.exitCode === 0;
     } catch { return false; }
   };
   return Object.freeze({ signUp, record: Object.freeze({ entries: () => [...entries] }) });
