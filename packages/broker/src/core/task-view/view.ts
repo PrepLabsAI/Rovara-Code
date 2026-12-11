@@ -9,7 +9,7 @@
 import {
   ROLE_WORDS, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, taskStatusFor,
   type ActionOffer, type PersonRef, type RoleKey, type StopCode, type StopFixer, type TaskStatus, type TaskViewAction, type TaskViewCore, type TaskViewOutcome, type TaskViewStage, type TaskViewStatus,
-  isLoginBypassHold, stopOf as stopWordsOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode, type WorkflowSnapshot,
+  CI_FIX_STOP_PREFIX, isLoginBypassHold, stopOf as stopWordsOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { typedBlockStopOf } from "./blocked-why.js";
 import { stopRefOf } from "./stop-ref.js";
@@ -138,9 +138,13 @@ const decisionGate = (input: ViewInput): Gate => {
 /** What the headline adds for a reader who may decide a plan that waits on someone else. */
 const ALSO_DECIDES_WORDS = "You can also decide.";
 
-/** A pull request that waits: ready to merge is the reader's (when they may merge) or someone else's; not ready yet is CI's. */
+/**
+ * A pull request that waits: ready to merge is the reader's (when they may merge) or someone else's; not ready yet is CI's. A check that FAILED is not CI running: no "Waiting on CI" gate then (Rovara is fixing it, or the CI fix has
+ * stopped and the task is a Stopped one, `CI_FAILING_AFTER_FIXES`). The status line says the checks are failing and the move is Rovara's.
+ */
 function mergeGate(input: ViewInput): Gate | undefined {
   if (input.facts.growthOwed !== undefined) return undefined;
+  if (input.facts.pullRequestReady === false && input.facts.failedChecks) return undefined;
   if (input.facts.pullRequestReady === false) return { moves: "READY_TO_MERGE", code: "CI_RUNNING", canAct: false, role: "ci" };
   return { moves: "READY_TO_MERGE", code: "READY_TO_MERGE", canAct: offerOf(input.actions, GATE_MOVES["READY_TO_MERGE"]!.primary) !== undefined, role: input.state.role };
 }
@@ -170,6 +174,9 @@ function blockedCodeOf(facts: StandingFacts): StopCode {
   if (facts.askedRole === "project_admin") return "NOT_ALLOWED";
   if (facts.reviewBlock !== undefined) return "REVIEW_COULD_NOT_RUN";
   if (facts.workflow?.stage === "VERIFY") return facts.failedChecks ? "CHECK_FAILING_NEW" : "CHECKS_COULD_NOT_RUN";
+  // The CI fix gave up on the pull request (its rounds are used): the project's CI still fails after Rovara's fixes, and a person looks at GitHub. Only that block says so: the ask ("set to suggest"), the "looks unrelated" stop and a marked
+  // check's block tried no fix, so they keep their own words under the untyped code.
+  if (facts.workflow?.blockReason?.startsWith(CI_FIX_STOP_PREFIX) === true) return "CI_FAILING_AFTER_FIXES";
   return "PLATFORM_ERROR";
 }
 
@@ -244,7 +251,9 @@ function typedStopOf(draft: StopDraft, input: ViewInput): { stop: TypedStop; sec
   if (typed !== undefined) {
     const typedAction = typedActionOf(typed, own.action, action);
     const shown = typedLinkOf(typed, typedAction, input);
-    return { stop: { ...typed, cause: draft.cause, action: shown }, secondary: own.secondary };
+    // A model stop only the company can fix (a rejected key, a model not offered, a used-up quota) keeps the step's own "Try again" beside the admin's link: the person presses it once the admin has fixed it.
+    const retry = typed.code === "MODEL_UNAVAILABLE" && !typed.action.allowed && own.action?.id === "step.retry" ? [{ ...own.action, label: "Try again" }] : [];
+    return { stop: { ...typed, cause: draft.cause, action: shown }, secondary: [...retry, ...own.secondary].slice(0, TASK_VIEW_SECONDARY_MAX) };
   }
   if (draft.code === "INSTALL_FAILED") {
     const close = actionsFor(GATE_MOVES["STOP_CLOSE"]!, input.actions).action ?? { id: "task.close", label: VIEW_WORDS.closeLabel, allowed: false, whyNot: input.readerIsOwner === true ? VIEW_WORDS.notNow : VIEW_WORDS.notYours };
