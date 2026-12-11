@@ -24,6 +24,7 @@ import { TASK_EXISTING_READ_EXAMPLES, TaskCommentCreateRequestSchema, TaskCommen
 import { TASK_SPEC_EXAMPLE, TaskSpecReadSchema } from "./task-spec.js";
 import { TaskListRowStatusSchema, TaskReadViewMemberSchema, TaskStandingWireSchema, TaskStopReadSchema } from "./task-standing.js";
 import { TASK_VIEW_EXAMPLE, TaskViewReadSchema } from "./task-view.js";
+import { PROJECT_PROFILE_EXAMPLE, ProjectProfileReadSchema } from "./project-profile.js";
 import { TASK_TIMELINE_EXAMPLE, TaskTimelineReadSchema } from "./task-timeline.js";
 
 /**
@@ -82,6 +83,8 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/dev/company/connections/impact", requires: "full" },
   { method: "POST", path: "/v1/dev/projects/{project}/start-estimates", requires: "tasks:read" },
   { method: "GET", path: "/v1/dev/projects/{project}/machine-size", requires: "tasks:read" },
+  // ONE-PLAN 1210 (Code API 1.45): the project's profile for the setup page (what Rovara can read, build, test, run and see of CI, per unit). A project Rovara has not checked yet, and one the reader may not read, answer the same 404.
+  { id: "projects.profile", method: "GET", path: "/v1/dev/projects/{project}/profile", requires: "tasks:read", response: ProjectProfileReadSchema, errors: [{ code: "NOT_FOUND", status: 404 }], example: { response: PROJECT_PROFILE_EXAMPLE, refusal: { error: { code: "NOT_FOUND", message: "Rovara has not checked this project yet." } } } },
   { method: "POST", path: "/v1/dev/projects/{project}/machine-size", requires: "full" },
   { method: "GET", path: "/v1/dev/projects/{name}/settings", requires: "full" },
   { method: "PUT", path: "/v1/dev/projects/{name}/settings", requires: "full" },

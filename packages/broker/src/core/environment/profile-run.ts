@@ -3,7 +3,7 @@
 // the scan uses) and builds the profile of the unit the run covered. Best effort: the run's report never waits on, or fails because of, this.
 //
 // What the run did NOT prove stays missing and is listed as "Not checked" (P5): a Get ready run does not start the app, so Run-the-app stays missing with its fix until a later run proves it; the test COUNT and the
-// baseline are not in a run's row, so a verified Test carries `tests: 0` (not counted) and an empty `baselineRef` (no baseline stored yet).
+// baseline are not in a run's row, so the Test carries `tests: 0` (not counted) and an empty `baselineRef` (no baseline stored yet): the profile builder then reports Test as not checked, never "Works", and push access is left unknown.
 import { boundedReader, profileProject, type StepProof, type UnitRun } from "@agentx/environment";
 import type { CapabilityEvidence, DocumentStore, OrgId } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
@@ -43,7 +43,8 @@ export function unitRunOfRow(row: ProfileRow, evidence: CapabilityEvidence, now:
     ...(stepOf(build, evidence) === undefined ? {} : { build: stepOf(build, evidence)! }),
     ...(testStep === undefined || test?.result === undefined ? {} : { test: { ...testStep, tests: 0, minutes: Math.ceil(test.result.seconds / 60), baselineRef: "" } }),
     cleanCopy: row.verified,
-    access: { canPush: true, evidence: { ...evidence, at: now } },
+    // The run did not ask the host whether the bot may push, so the profile says nothing about it (unknown), never "yes".
+    access: { evidence: { ...evidence, at: now } },
   };
 }
 

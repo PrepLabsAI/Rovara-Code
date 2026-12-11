@@ -3077,6 +3077,12 @@ async function forwardToCore(deps: DeveloperRouteDependencies, caller: Developer
   return coreAnswerValue(answer);
 }
 
+/** ONE-PLAN 1210 (Code API 1.45): `GET /v1/dev/projects/{project}/profile` is the core's. No core, or no answer: "not checked yet" (a 404 the setup page reads as exactly that). */
+function routeProjectProfilePath(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
+  if (request.method !== "GET" || !/^\/v1\/dev\/projects\/[^/]+\/profile$/u.test(url.pathname)) return undefined;
+  return forwardToCore(deps, caller, request, "Rovara has not checked this project yet.");
+}
+
 const routeStartEstimates = (deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest): Promise<unknown> => forwardToCore(deps, caller, request, "Start estimates are not available on this install.");
 
 /**
@@ -3102,7 +3108,7 @@ function routeProjectSecretsPath(deps: DeveloperRouteDependencies, caller: Devel
 
 /** The paths the core host alone serves that are not the environment's: a project's secrets and the company record's Preview and Save. */
 const routeCoreOwnedPaths = (deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined =>
-  routeProjectSecretsPath(deps, caller, request, url) ?? routeModelPolicyPath(deps, caller, request, url);
+  routeProjectSecretsPath(deps, caller, request, url) ?? routeModelPolicyPath(deps, caller, request, url) ?? routeProjectProfilePath(deps, caller, request, url);
 
 /** MODEL POLICY (slice 3): `GET /v1/dev/company/model-policy` (the record now), `GET .../model-policy/preview` and `PUT /v1/dev/company/model-policy` are the core host's alone (core-host/agent-model-routes.ts): the core reads the live role, plans Preview and Save the same way, and audits the Save. */
 function routeModelPolicyPath(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {

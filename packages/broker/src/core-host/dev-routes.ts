@@ -16,7 +16,7 @@ import { shareTask } from "../core/task-flow/share.js";
 import { parsePreviewRequestV2, restrictPreviewV2 } from "@agentx/contracts";
 import { startEstimates, type PreviewContext } from "../core/cost/start-estimates.js";
 import { readTaskMoney } from "../core/cost/task-money.js";
-import type { TaskMoneyV1 } from "@agentx/contracts";
+import type { ProofSummary, TaskMoneyV1 } from "@agentx/contracts";
 // Engine host (lane E2): the core's own handlers, mounted on the deployed developer API (every new task of a member company starts on the core: #1275).
 //
 // The controller decided that, once the host is deployed, these answers come from the core itself, not from adapters on the old broker:
@@ -74,7 +74,7 @@ import type { SessionMembers } from "../core/sessions/access.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { log as flowLog } from "../core/task-flow/support.js";
 import { answerTaskOnRequest, mayAnswerQuestions } from "../core/task-flow/answer-request.js";
-import { developerIdOf } from "../core/sessions/create.js";
+import { developerIdOf, taskSessionId } from "../core/sessions/create.js";
 import type { PlaybookService } from "../core/playbook/service.js";
 import { createScriptToken, listScriptTokens, readScriptToken, scriptTokenStatus, revokeScriptToken, scriptTokensEnabled, type ScriptTokenCaller } from "../core/script-tokens/index.js";
 import { SCRIPT_TOKEN_CREATE_ADMIN_ONLY } from "../core/script-tokens/store.js";
@@ -88,7 +88,10 @@ import { isProjectBrowserEvidencePath, routeProjectBrowserEvidence } from "./pro
 import { hostedTestingView, observeHostedBlockedTask } from "./known-failing.js";
 import { developerTaskView, readsOwnQueue } from "./app/task-view.js";
 import { proofIndexOf } from "./app/proof-index.js";
-import { requirementProofOf } from "../core/build-step/requirement-proof.js";
+import { honestProfile } from "@agentx/environment";
+import { readProjectProfile } from "../core/environment/profile-store.js";
+import { proofSummaryOfTask, requirementProofOf } from "../core/build-step/requirement-proof.js";
+import { sessionPageUrl } from "../core/decisions/open-path.js";
 import { hostedBlockedWhy } from "./blocked-why.js";
 import { loadEvidencePack } from "../core/proof/evidence-keep.js";
 import { hostedEvidenceBlobs } from "./hosted-evidence.js";
@@ -168,6 +171,9 @@ const DECISIONS = /^\/v1\/app\/decisions(?:\/|$)/u;
 const TASK_ANSWERS = /^\/v1\/dev\/tasks\/([0-9a-f-]{36})\/answers$/u;
 const PLAYBOOK = /^\/v1\/app\/projects\/([A-Za-z0-9][A-Za-z0-9._-]{0,99})\/(?:how-we-work|playbook)$/u;
 const SCRIPT_TOKENS = /^\/v1\/app\/script-tokens(?:\/([^/]+)\/revoke)?$/u;
+/** ONE-PLAN 1210 (Code API 1.45): `GET /v1/dev/projects/<p>/profile`, the project's profile for the setup page. */
+const PROJECT_PROFILE = /^\/v1\/dev\/projects\/([A-Za-z0-9][A-Za-z0-9._-]{0,99})\/profile$/u;
+const PROFILE_NOT_CHECKED = "Rovara has not checked this project yet.";
 const START_ESTIMATES = /^\/v1\/dev\/projects\/([a-z][a-z0-9-]{0,62})\/start-estimates$/u;
 const SAVED_ENV_IMAGE = /^\/v1\/app\/projects\/([A-Za-z0-9][A-Za-z0-9._-]{0,99})\/environment-image$/u;
 const TEST_ENVIRONMENT = /^\/v1\/app\/projects\/([A-Za-z0-9][A-Za-z0-9._-]{0,99})\/test-environment$/u;
@@ -269,6 +275,8 @@ export interface CoreDevWiring {
   modelChoice?: AgentModelChoice;
   /** The URL clients reach the API at (a session's `link`). */
   origin: () => string; unsubscribeKey?: Buffer;
+  /** The web app's own https origin (WEB_APP_ORIGIN), or none: the task view's proof then carries no link (never the API's address, which is no page anyone can open). */
+  webAppOrigin?: () => string | undefined;
   /** Hosted wiring (d): the audit sink for one request, naming the caller it came through (`auditSinkForDeployedCaller`). Absent: the registry's sink as it is. */
   auditFor?: (caller: DeployedCaller, sink: AuditSink) => AuditSink;
   /** Guided onboarding L2-3: the hosted setup run (`/v1/app/projects/<p>/setup-agent...`, setup-run-routes.ts). Absent: those paths say "not on the core yet". */
@@ -368,7 +376,7 @@ function tokenIdOf(raw: string): string {
   try { return decodeURIComponent(raw); } catch { throw routeNotServed(); }
 }
 
-const GET_ONLY_PATHS: readonly RegExp[] = [TASK_READ, TASK_VIEW_PATH, TASK_EVIDENCE, PLAYBOOK, TEST_ENVIRONMENT, SAVED_ENV_IMAGE];
+const GET_ONLY_PATHS: readonly RegExp[] = [TASK_READ, TASK_VIEW_PATH, TASK_EVIDENCE, PLAYBOOK, TEST_ENVIRONMENT, SAVED_ENV_IMAGE, PROJECT_PROFILE];
 const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_ENVIRONMENT_APPROVE, TASK_ACTION, TASK_CANCEL, TASK_PAGE_FINDINGS, TASK_MESSAGES, TASK_MODEL_CHANGE];
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
   isHostedMergePath, isHostDecidePath, isWikiMapPath, isReportPath, isKnownFailingPath,
@@ -586,13 +594,14 @@ async function moneyOf(target: Mounted, task: TaskRecord, knownCap?: { limitUsd:
 async function taskViewFor(target: Mounted, record: TaskRecord, caller: DeployedCaller, membership: CompanyMembership, timer?: ReadTimer): Promise<Record<string, unknown>> {
   const ownQueue = readsOwnQueue(record, caller.principal);
   const owner = maySeeTaskMoney(target, record, caller, membership);
-  const [view, coOwner, ownerMoney, standing, messages, viewer] = await allInOrder([
+  const [view, coOwner, ownerMoney, standing, messages, viewer, proof] = await allInOrder([
     timed(timer, "task_view_of", () => taskViewOf(target.runtime.flow.deps, record)),
     owner ? Promise.resolve(false) : timed(timer, "co_owner", () => isLiveCoOwner(target, record, caller, membership)),
     owner ? timed(timer, "money", () => moneyOf(target, record)) : Promise.resolve(undefined),
     timed(timer, "standing", () => standingRead(target, record, caller, membership)),
     timed(timer, "messages", () => messageMembers(target, record, caller)),
     timed(timer, "viewer_flags", () => viewerFlagMembers(target, record, caller)),
+    timed(timer, "proof", () => taskProofOf(target, record)),
   ]);
   const shown = owner
     ? await withDecidedByYou(await timed(timer, "developer_view", () => developerTaskView(record, view, target.blobs, undefined, ownerMoney, true, ownQueue)), target, record, caller, membership)
@@ -600,7 +609,7 @@ async function taskViewFor(target: Mounted, record: TaskRecord, caller: Deployed
       const base = await timed(timer, "developer_view", () => developerTaskView(record, view, target.blobs, undefined, undefined, false, ownQueue));
       return withDecidedByYou(coOwner ? { ...base, money: await timed(timer, "money", () => moneyOf(target, record)) } : base, target, record, caller, membership);
     })();
-  return { ...shown, ...standingMembers(standing, record, shown["money"], typeof messages["canMessage"] === "boolean" ? messages["canMessage"] : undefined), ...messages, ...viewer, ...(await modelMembersOf(target.runtime.flow.deps, record)) };
+  return { ...shown, ...standingMembers(standing, record, shown["money"], typeof messages["canMessage"] === "boolean" ? messages["canMessage"] : undefined, proof), ...messages, ...viewer, ...(await modelMembersOf(target.runtime.flow.deps, record)) };
 }
 
 /** Whether the task carries a PR-feedback round the card can show: a review in flight or kept in history, or a fix that came from feedback. */
@@ -671,10 +680,19 @@ async function standingRead(target: Mounted, record: TaskRecord, caller: Deploye
   }
 }
 
+/**
+ * ONE-PLAN 1210: the task's proof record for the view (`proofSummaryOfTask`: the plan's requirements, each check by its name, the pictures, the candidate's counts and a link to the task page), the very record the pull request description and the
+ * merge line are written from. Undefined when none can be made (no candidate yet, a read that failed): the view then keeps the proof it can state from the record alone. Never throws.
+ */
+async function taskProofOf(target: Mounted, record: TaskRecord): Promise<ProofSummary | undefined> {
+  const link = sessionPageUrl(target.wiring.webAppOrigin?.(), record.sessionId ?? taskSessionId(record.taskId));
+  return proofSummaryOfTask(target.runtime.flow.deps, record, record.workflow, link === undefined ? {} : { proofLink: link });
+}
+
 /** The members the standing adds to a task answer: the pill and the status line as before, and the ONE task view (the full view of the same call, so the page, a list row and the `view` route cannot disagree). */
-function standingMembers(served: TaskStanding | undefined, record: TaskRecord, money: unknown, canMessage?: boolean): Record<string, unknown> {
+function standingMembers(served: TaskStanding | undefined, record: TaskRecord, money: unknown, canMessage?: boolean, proof?: ProofSummary): Record<string, unknown> {
   if (served === undefined) return {};
-  const view = assembleTaskView(record, served.view, { money: parseTaskMoneyV1(money), prChecks: served.prChecks, canMessage });
+  const view = assembleTaskView(record, served.view, { money: parseTaskMoneyV1(money), prChecks: served.prChecks, canMessage, proof });
   return { statusView: served.statusView, standing: served.standing, view };
 }
 
@@ -890,7 +908,7 @@ async function handleTaskView(ctx: RouteContext, taskId: string): Promise<Broker
   const served = await target.standing?.(ctx.membership, ctx.caller, record);
   if (served === undefined) throw routeNotServed(NOT_ON_THE_CORE_YET);
   const money = await maySeeTaskSpend(target, record, ctx.caller, ctx.membership) ? await moneyOf(target, record).catch(() => undefined) : undefined;
-  return taskViewAnswer(ctx.request, assembleTaskView(record, served.view, { money, prChecks: served.prChecks, canMessage: await canMessageOf(target, record, ctx.caller) }));
+  return taskViewAnswer(ctx.request, assembleTaskView(record, served.view, { money, prChecks: served.prChecks, canMessage: await canMessageOf(target, record, ctx.caller), proof: await taskProofOf(target, record) }));
 }
 
 async function handleTaskEvidence(ctx: RouteContext, taskId: string): Promise<BrokerResponse> {
@@ -1355,7 +1373,21 @@ async function handleSavedEnvImage(ctx: RouteContext, project: string): Promise<
   return json(200, SavedEnvPanelSchema.parse(panel.panel));
 }
 
+/**
+ * ONE-PLAN 1210: the project's stored profile, as the setup page reads it. Scoped as the other project reads are: a person the company lets read the project (or a live company owner or admin of a project that exists in their company); a project they may
+ * not read and one that does not exist answer the same words. A project nobody has profiled yet is "not checked yet" (404), never a failure. What is told is `honestProfile`: no Test "Works" without a stored baseline, no push access nobody checked.
+ */
+async function handleProjectProfile(ctx: RouteContext, project: string): Promise<BrokerResponse> {
+  requireWired(ctx.target.wiring.canReadProject);
+  if (!(await mayReadProject(ctx.target, ctx.caller, ctx.membership, project))) throw agentXError("NOT_FOUND", PROJECT_NOT_FOUND);
+  const stored = await readProjectProfile(ctx.target.runtime.flow.deps.store, ctx.target.runtime.companyId, project);
+  if (stored === undefined) throw agentXError("NOT_FOUND", PROFILE_NOT_CHECKED);
+  return json(200, honestProfile(stored));
+}
+
 async function handleProjectStateRoute(ctx: RouteContext): Promise<RouteOutcome> {
+  const profile = PROJECT_PROFILE.exec(ctx.path);
+  if (profile !== null) return await handleProjectProfile(ctx, profile[1]!);
   const preview = START_ESTIMATES.exec(ctx.path);
   if (preview !== null) return await handleStartEstimates(ctx, preview[1]!);
   const playbook = PLAYBOOK.exec(ctx.path);

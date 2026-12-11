@@ -57,6 +57,7 @@ describe("the route table", () => {
     ["POST", "/v1/dev/tasks", "tasks:start"],
     ["GET", "/v1/dev/tasks/t1", "tasks:read"],
     ["POST", "/v1/dev/projects/payments/start-estimates", "tasks:read"],
+    ["GET", "/v1/dev/projects/payments/profile", "tasks:read"],
     ["POST", "/v1/dev/tasks/t1/cancel", "tasks:act"],
     ["POST", "/v1/dev/tasks/t1/close", "tasks:act"],
     ["GET", "/v1/dev/tasks/t1/people", "tasks:read"],

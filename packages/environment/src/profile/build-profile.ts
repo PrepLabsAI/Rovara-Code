@@ -2,7 +2,7 @@
 // RUNNING (the Get ready run's install, build and test, the app probe, the services, the CI read), each proof with its evidence. A capability is `verified` only when a run says so, `missing` with one gap and one fix when
 // it could not be, and `not_needed` when the repository does not call for it (a library has no app, a docs site may have no tests). A missing capability LOWERS PROOF and is listed as "Not checked"; it never blocks a task (P7).
 // Pure: no clock, no store, no network. `now` and every proof come in as arguments.
-import type { AppCapability, BuildCapability, Capability, CapabilityEvidence, CapabilitySource, CiCapability, ReadCapability, TaskViewAction, TestCapability, UnitProfile } from "@agentx/contracts";
+import type { AppCapability, BuildCapability, Capability, CapabilityEvidence, CapabilitySource, CiCapability, ProjectProfile, ReadCapability, TaskViewAction, TestCapability, UnitProfile } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { missingSecretNames, type AppEnvName } from "./app-env.js";
 import type { AppStartCandidate } from "./app-start.js";
@@ -41,7 +41,7 @@ export type UnitRun = {
   /** The clean re-run of install, build and test on a new clone gave the same result. */
   cleanCopy?: boolean | undefined;
   /** What the repository host says about the bot's access (read from the host, not guessed). */
-  access?: { canPush: boolean; evidence: CapabilityEvidence } | undefined;
+  access?: { /** Whether the host said the bot may push; absent when no check asked it (unknown, never "yes"). */ canPush?: boolean | undefined; evidence: CapabilityEvidence } | undefined;
   /** Versions the run actually used, by tool. */
   toolchainUsed?: Record<string, string> | undefined;
   resources?: "small" | "medium" | "large" | undefined;
@@ -76,7 +76,7 @@ const ruleCommand = (reading: UnitReading, kind: RuleCommand["kind"]): RuleComma
 /** Read: the repository's own rules were read and the host says whether the bot may push. Missing when the host was not asked. */
 export function readCapability(reading: UnitReading, run: UnitRun): Capability<ReadCapability> {
   if (run.access === undefined) return missing("repo_rules", "Repository access was not confirmed.", fix(PROFILE_FIX.runSetup));
-  return { state: "verified", source: reading.rules.files.length > 0 ? "repo_rules" : "scan", evidence: run.access.evidence, value: { rules: reading.rules.files, canPush: run.access.canPush } };
+  return { state: "verified", source: reading.rules.files.length > 0 ? "repo_rules" : "scan", evidence: run.access.evidence, value: { rules: reading.rules.files, ...(run.access.canPush === undefined ? {} : { canPush: run.access.canPush }) } };
 }
 
 // ---- Build
@@ -109,6 +109,36 @@ export function buildCapability(reading: UnitReading, run: UnitRun): Capability<
 
 // ---- Test
 
+/** Why a Test that ran is still not "Works": no baseline of the tests that already fail is stored yet. */
+export const NO_BASELINE_WHY = "The tests ran, but no baseline of the tests that already fail is stored yet, so Rovara cannot tell an old failure from a new one.";
+const NO_BASELINE_FIX: TaskViewAction = { id: "profile.none", label: "Nothing to do", allowed: false, whyNot: "Rovara stores the baseline after a full run of the tests." };
+
+/**
+ * A stored profile as it is told to a reader. Rows written before a claim was made honest still carry it: a Test "verified" with no baseline stored (`baselineRef` empty) is "not checked" with its reason, and a `canPush` no check
+ * recorded is left out (unknown). No run records a push check yet, so every `canPush` is dropped; when one does, this function must keep the value that check wrote. Pure; the same object when nothing changes.
+ */
+export function honestProfile(profile: ProjectProfile): ProjectProfile {
+  let changed = false;
+  const units = profile.units.map((unit) => {
+    let next = unit;
+    const read = unit.read;
+    if (read?.value !== undefined && read.value.canPush !== undefined) {
+      const { canPush: _unchecked, ...value } = read.value;
+      void _unchecked;
+      next = { ...next, read: { ...read, value } };
+    }
+    const test = unit.test;
+    if (test?.state === "verified" && test.value?.baselineRef === "") {
+      const { value: _ran, evidence: _evidence, stale: _stale, ...rest } = test;
+      void _ran; void _evidence; void _stale;
+      next = { ...next, test: { ...rest, state: "missing", gap: { why: NO_BASELINE_WHY, fix: NO_BASELINE_FIX } } };
+    }
+    if (next !== unit) changed = true;
+    return next;
+  });
+  return changed ? { ...profile, units } : profile;
+}
+
 /** Where the unit's test command comes from: the scan's own test check, else a plain command the repository's rules name. */
 function testCommandOf(reading: UnitReading): { command: string; source: CapabilitySource } | undefined {
   const scanned = reading.scan.checks.find((check) => check.kind === "test");
@@ -123,6 +153,8 @@ export function testCapability(reading: UnitReading, run: UnitRun): Capability<T
   if (found === undefined) return reading.kind === "docs_site" ? notNeeded("scan") : missing("scan", "No test command was found.", fix(PROFILE_FIX.addTest));
   if (run.test === undefined) return missing(found.source, "The tests have not been run yet.", fix(PROFILE_FIX.runSetup));
   if (!run.test.ok) return missing(found.source, `The tests could not run${run.test.why === undefined ? "" : `: ${run.test.why}`}`, fix(PROFILE_FIX.fixSetup));
+  // The tests ran, but without a stored baseline Rovara cannot tell an old failure from a new one: "Works" would claim more than was proved.
+  if (run.test.baselineRef === "") return missing(found.source, NO_BASELINE_WHY, NO_BASELINE_FIX);
   return { state: "verified", source: found.source, evidence: run.test.evidence, value: { command: found.command, tests: run.test.tests, minutes: run.test.minutes, baselineRef: run.test.baselineRef } };
 }
 
