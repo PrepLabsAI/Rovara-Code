@@ -20,23 +20,30 @@ export interface AdminReaderSources {
   displayNameOf: (personId: string) => Promise<string | undefined>;
 }
 
-export function hostedAdminReader(input: AdminReaderSources): () => Promise<CompanyAdmin[]> {
-  const { company, store, identity, displayNameOf } = input;
-  return async () => {
-    const found: string[] = [];
-    let cursor: string | undefined;
-    for (let page = 0; ; page += 1) {
-      if (page >= PAGES_MAX) throw new Error("the company's member list is longer than the cap");
-      const answer = await store.listMembers(company, cursor, PAGE);
-      for (const member of answer.members) {
-        if (member.companyId !== company) throw new Error("a member row of another company");
-        if (member.revokedAt === undefined && (member.role === "owner" || member.role === "admin") && !found.includes(member.personId)) found.push(member.personId);
-      }
-      if (!answer.more) break;
-      cursor = answer.cursor;
+const isLiveAdmin = (member: { revokedAt?: unknown; role: string }): boolean => member.revokedAt === undefined && (member.role === "owner" || member.role === "admin");
+
+/** The ids of the company's live owners and admins, read page by page (a longer list than the cap, or a row of another company, throws: a short list would be a wrong answer). */
+async function adminIdsOf(input: AdminReaderSources): Promise<string[]> {
+  const { company, store } = input;
+  const found: string[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; ; page += 1) {
+    if (page >= PAGES_MAX) throw new Error("the company's member list is longer than the cap");
+    const answer = await store.listMembers(company, cursor, PAGE);
+    for (const member of answer.members) {
+      if (member.companyId !== company) throw new Error("a member row of another company");
+      if (isLiveAdmin(member) && !found.includes(member.personId)) found.push(member.personId);
     }
+    if (!answer.more) return found;
+    cursor = answer.cursor;
+  }
+}
+
+export function hostedAdminReader(input: AdminReaderSources): () => Promise<CompanyAdmin[]> {
+  const { company, identity, displayNameOf } = input;
+  return async () => {
     const admins: CompanyAdmin[] = [];
-    for (const personId of found) {
+    for (const personId of await adminIdsOf(input)) {
       const [name, principal] = await Promise.all([displayNameOf(personId).catch(() => undefined), identity.getPrincipal(company, personId).catch(() => undefined)]);
       const shown = name?.trim();
       if (shown === undefined || shown === "" || principal === undefined) continue;

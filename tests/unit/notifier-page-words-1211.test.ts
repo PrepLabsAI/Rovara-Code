@@ -4,7 +4,7 @@
 //   a login-bypass hold says where to release it; any other task says neither.
 import { describe, expect, it } from "vitest";
 import {
-  OVERRIDE_WORDS, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, createWorkflowSnapshot, taskActionButtonId, type ChannelEvent, type ConversationRef, type OrgId, type TaskView, type TaskViewCore,
+  OVERRIDE_WORDS, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, createWorkflowSnapshot, taskActionButtonId, type ChannelEvent, type ConversationRef, type JsonValue, type OrgId, type TaskView, type TaskViewCore,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { FAKE_CHANNEL_CAPABILITIES, FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
@@ -60,7 +60,7 @@ async function said(core: TaskViewCore, workflow: unknown): Promise<string> {
   const calls: ChannelEvent[] = [];
   const real = adapter.deliver.bind(adapter);
   adapter.deliver = async (event) => { calls.push(event); await real(event); };
-  const record = (flow: unknown) => ({ ...workflowTaskKey(TASK), taskId: TASK, orgId: ORG, companyId: ORG, project: "web", title: "Add a retry", sessionId: SESSION, developerId: "dev_1", developerName: "Dana", updatedAt: NOW, workflow: flow });
+  const record = (flow: unknown) => ({ ...workflowTaskKey(TASK), taskId: TASK, orgId: ORG, companyId: ORG, project: "web", title: "Add a retry", sessionId: SESSION, developerId: "dev_1", developerName: "Dana", updatedAt: NOW, workflow: flow as JsonValue });
   await store.put({ item: record({ revision: 1 }) });
   await bindChannelSpace({ store, orgId: ORG, now: () => clock.ms }, { channel: CONVERSATION.channel, tenant: CONVERSATION.tenant, space: CONVERSATION.space }, "web");
   await recordTaskThread({ store, orgId: ORG, now: () => clock.ms }, { sessionId: SESSION, conversation: CONVERSATION, personId: "dev_1" });

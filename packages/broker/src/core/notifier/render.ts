@@ -105,6 +105,20 @@ function actionPart(view: TaskView, action: TaskViewAction, primary: boolean, ct
   return url === undefined ? { words: fit(actionWords(action), counter, 300) } : { button: { type: "link", label: action.label.slice(0, 75), url, actionId: "rovara_open_task" } };
 }
 
+/** The buttons of a message and the words for the actions that cannot be one: the view's action and its secondary ones, then the task page's own link. */
+function actionsOfMessage(view: TaskView, ctx: RenderContext, counter: Counter, page: string | undefined): { buttons: MessageAction[]; said: string[] } {
+  const all = [view.action, ...view.secondary].filter((a): a is TaskViewAction => a !== undefined);
+  const buttons: MessageAction[] = [];
+  const said: string[] = [];
+  all.forEach((action, index) => {
+    const part = actionPart(view, action, index === 0, ctx, counter);
+    if (part.button !== undefined && !buttons.some((b) => b.type === "link" && part.button?.type === "link" && b.url === part.button.url)) buttons.push(part.button);
+    if (part.words !== undefined) said.push(part.words);
+  });
+  if (page !== undefined && !buttons.some((b) => b.type === "link" && b.url === page)) buttons.push({ type: "link", label: "Open task", url: page, actionId: "rovara_open_task" });
+  return { buttons, said };
+}
+
 /** The message for a task view, for a chat thread. */
 export function renderMessage(view: TaskView, ctx: RenderContext = {}): RenderedMessage {
   const counter: Counter = { cut: 0 };
@@ -114,25 +128,17 @@ export function renderMessage(view: TaskView, ctx: RenderContext = {}): Rendered
   const detail = stopDetail(view);
   if (detail !== undefined) parts.push({ type: "section", text: fit(detail, counter) });
   // A plan that waits on a company admin names them (one line, no money): who to ask, beside the "Remind the admins" button the view's action carries.
-  const adminsLine = view.adminWait?.adminsLine;
-  if (adminsLine !== undefined && adminsLine !== "") parts.push({ type: "section", text: fit(adminsLine, counter) });
+  const adminsLine = view.adminWait?.adminsLine === "" ? undefined : view.adminWait?.adminsLine;
+  if (adminsLine !== undefined) parts.push({ type: "section", text: fit(adminsLine, counter) });
   const meta = [view.status === "stopped" ? undefined : stageLine(view), proofLine(view), prLine(view)].filter((p): p is string => p !== undefined);
   if (meta.length > 0) parts.push({ type: "context", text: fit(meta.join("\n"), counter) });
-  const all = [view.action, ...view.secondary].filter((a): a is TaskViewAction => a !== undefined);
-  const buttons: MessageAction[] = [];
-  const said: string[] = [];
-  all.forEach((action, index) => {
-    const part = actionPart(view, action, index === 0, ctx, counter);
-    if (part.button !== undefined && !buttons.some((b) => b.type === "link" && part.button?.type === "link" && b.url === part.button.url)) buttons.push(part.button);
-    if (part.words !== undefined) said.push(part.words);
-  });
   const page = https(ctx.taskUrl);
-  if (page !== undefined && !buttons.some((b) => b.type === "link" && b.url === page)) buttons.push({ type: "link", label: "Open task", url: page, actionId: "rovara_open_task" });
+  const { buttons, said } = actionsOfMessage(view, ctx, counter, page);
   for (const words of said) parts.push({ type: "context", text: words });
   if (buttons.length > 0) parts.push({ type: "actions", actions: buttons });
   const pageNote = ctx.pageWords === undefined ? undefined : fit(`${ctx.pageWords}${page === undefined ? "" : ` ${page}`}`, counter, 400);
   if (pageNote !== undefined) parts.splice(buttons.length > 0 ? parts.length - 1 : parts.length, 0, { type: "context", text: pageNote });
-  const plain = [lead, detail, adminsLine === undefined || adminsLine === "" ? undefined : adminsLine, ...said, pageNote].filter((p): p is string => p !== undefined).join("\n");
+  const plain = [lead, detail, adminsLine, ...said, pageNote].filter((p): p is string => p !== undefined).join("\n");
   return { text: plain, parts, status, headline: view.headline, actionId: view.action?.id, shortened: counter.cut };
 }
 

@@ -59,21 +59,29 @@ function filesOf(value: unknown): LoginBypassFinding[] {
   }).slice(0, LOGIN_BYPASS_FINDINGS_MAX);
 }
 
+const isText = (value: unknown): value is string => typeof value === "string";
+const optionalOf = <K extends string, T>(key: K, value: T | undefined): { [P in K]?: T } => (value === undefined ? {} : ({ [key]: value } as { [P in K]?: T }));
+
+/** One stored override row as the typed row, or undefined for a row that does not read. */
+function overrideRowOf(row: Record<string, unknown>, taskId: string): OverrideRow | undefined {
+  const kind = row["overrideKind"];
+  if (kind !== "plan_check" && kind !== "login_bypass") return undefined;
+  const { name, reason, requestId, at, personId } = row;
+  if (!isText(name) || !isText(reason) || !isText(requestId) || !isText(at) || !isText(personId)) return undefined;
+  const number = (value: unknown): number | undefined => (typeof value === "number" ? value : undefined);
+  const text = (value: unknown): string | undefined => (isText(value) ? value : undefined);
+  return {
+    kind, taskId, requestId, personId, name, reason, at,
+    ...optionalOf("revision", number(row["revision"])), ...optionalOf("artifactDigest", text(row["artifactDigest"])),
+    ...optionalOf("problemCount", number(row["problemCount"])), ...optionalOf("problemsDigest", text(row["problemsDigest"])),
+    ...optionalOf("candidateDigest", text(row["candidateDigest"])), ...optionalOf("files", row["files"] === undefined ? undefined : filesOf(row["files"])),
+  };
+}
+
 /** Every override kept for a task, oldest first. A row that does not read is left out. */
 export async function overridesOf(store: Pick<DocumentStore, "get" | "query">, taskId: string): Promise<OverrideRow[]> {
   const rows = await queryAll(store, { pk: `DEVTASK#${taskId}`, sk: { op: "beginsWith", prefix: PREFIX } });
-  const found: OverrideRow[] = [];
-  for (const row of rows) {
-    const kind = row["overrideKind"];
-    if ((kind !== "plan_check" && kind !== "login_bypass") || typeof row["name"] !== "string" || typeof row["reason"] !== "string" || typeof row["requestId"] !== "string" || typeof row["at"] !== "string" || typeof row["personId"] !== "string") continue;
-    found.push({
-      kind, taskId, requestId: row["requestId"], personId: row["personId"], name: row["name"], reason: row["reason"], at: row["at"],
-      ...(typeof row["revision"] === "number" ? { revision: row["revision"] } : {}), ...(typeof row["artifactDigest"] === "string" ? { artifactDigest: row["artifactDigest"] } : {}),
-      ...(typeof row["problemCount"] === "number" ? { problemCount: row["problemCount"] } : {}), ...(typeof row["problemsDigest"] === "string" ? { problemsDigest: row["problemsDigest"] } : {}),
-      ...(typeof row["candidateDigest"] === "string" ? { candidateDigest: row["candidateDigest"] } : {}), ...(row["files"] === undefined ? {} : { files: filesOf(row["files"]) }),
-    });
-  }
-  return found.sort((a, b) => a.at.localeCompare(b.at));
+  return rows.flatMap((row) => overrideRowOf(row, taskId) ?? []).sort((a, b) => a.at.localeCompare(b.at));
 }
 
 /**
