@@ -230,40 +230,8 @@ async function listItems(deps: Pick<OrgConnectionDeps, "store">, orgId: OrgId): 
   return items.filter((item): item is Item => item !== undefined);
 }
 
-/** The vendor account ids this org's connections of one type have checked as, to tell their own writes from a person's. */
-export async function connectionActorIds(deps: Pick<OrgConnectionDeps, "store">, orgId: string, type: ConnectionType): Promise<Set<string>> {
-  const org = parseOrg(orgId);
-  const ids = new Set<string>();
-  for (const item of await listItems(deps, org)) {
-    if (item.type === type && typeof item.actorId === "string" && item.actorId !== "") ids.add(item.actorId);
-  }
-  return ids;
-}
 
-/**
- * The vendor account ids of this org's connections of one type that are marked as service identities: the accounts only Rovara uses, so what they make is Rovara's. A connection
- * made with a person's own key, or not marked, is left out, because that person's tickets are not Rovara's.
- */
-export async function connectionServiceActorIds(deps: Pick<OrgConnectionDeps, "store">, orgId: string, type: ConnectionType): Promise<Set<string>> {
-  const org = parseOrg(orgId);
-  const ids = new Set<string>();
-  for (const item of await listItems(deps, org)) {
-    if (item.type === type && item.identity === "service" && typeof item.actorId === "string" && item.actorId !== "") ids.add(item.actorId);
-  }
-  return ids;
-}
 
-/**
- * The Linear workspace url keys this org's Linear connections have checked as (`acme`), to tell which workspace an issue key belongs to. A connection that was never checked, or whose check did not say, adds none.
- */
-export async function connectionWorkspaceKeys(deps: Pick<OrgConnectionDeps, "store">, orgId: string): Promise<Set<string>> {
-  const org = parseOrg(orgId);
-  const keys = new Set<string>();
-  for (const item of await listItems(deps, org)) {
-    if (item.type === "linear" && typeof item.workspaceKey === "string" && LINEAR_WORKSPACE_KEY.test(item.workspaceKey)) keys.add(item.workspaceKey);
-  }
-  return keys;
-}
 
 /** Who a change is by: Rovara's own changes say `"system"`; anything else is a person's id. */
 const auditActorOf = (by: string): AuditEvent["actor"] => (by === "system" ? { type: "system", id: "rovara" } : { type: "person", id: by });

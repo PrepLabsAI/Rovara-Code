@@ -23,9 +23,7 @@ export const MODEL_HELPER_ROWS_PATH = `${MODEL_HELPER_RUN_DIR}/rows.json`;
 export const MODEL_HELPER_REPLIES_PATH = `${MODEL_HELPER_RUN_DIR}/replies.json`;
 export const MODEL_HELPER_LEDGER_DIR = "/rovara/ledger";
 export const MODEL_HELPER_LEDGER_PATH = `${MODEL_HELPER_LEDGER_DIR}/model-ledger.jsonl`;
-export const MODEL_HELPER_ENTRY = "/opt/agentx/packages/worker/dist/model-helper.js";
 export const MODEL_HELPER_DEFAULT_PORT = 8080;
-export const MODEL_HELPER_DEFAULT_META_PORT = 8081;
 
 const DIGEST = /^[a-f0-9]{64}$/u;
 const FILE_PATH = /^\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+){0,12}$/u;

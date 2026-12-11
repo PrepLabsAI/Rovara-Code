@@ -14,11 +14,7 @@
 import { z } from "zod";
 import { SetupTestSummarySchema, agentXError, change, queryAll, redactText, when, type DocumentStore, type OrgId, type StoredDocument } from "@agentx/contracts";
 import { lineProblem } from "@agentx/environment";
-import {
-  ENVIRONMENT_LIMITS, ENVIRONMENT_TEST_PLACES, EnvironmentReviewSchema, EnvironmentRunViewSchema, SESSION_ASK_KINDS, SESSION_PACKAGE_KEY_DETAILS, SESSION_BUDGET_CENTS, SESSION_CHANGES, SESSION_OUTCOMES, SESSION_REASONS, SESSION_STARTED_FROM, SESSION_WORDS,
-  EnvironmentSessionStartRequestSchema, EnvironmentSessionStopRequestSchema, continueFor, packageKeyWords, packageRegistryName, repoReadiness, reportOf, summaryOf, todosOf,
-  type EnvironmentRunView, type EnvironmentSessionStarted, type ScanRepo, type SessionRepo,
-} from "@preplabsai/rovara-code-api";
+import { ENVIRONMENT_LIMITS, ENVIRONMENT_TEST_PLACES, EnvironmentReviewSchema, EnvironmentRunViewSchema, SESSION_ASK_KINDS, SESSION_PACKAGE_KEY_DETAILS, SESSION_BUDGET_CENTS, SESSION_CHANGES, SESSION_OUTCOMES, SESSION_REASONS, SESSION_STARTED_FROM, EnvironmentSessionStartRequestSchema, EnvironmentSessionStopRequestSchema, continueFor, packageKeyWords, packageRegistryName, repoReadiness, reportOf, summaryOf, todosOf, type EnvironmentRunView, type EnvironmentSessionStarted, type ScanRepo, type SessionRepo } from "@preplabsai/rovara-code-api";
 import { taskKey } from "../task-flow/keys.js";
 import type { EnvironmentRunDescriptor, TaskRecord } from "../task-flow/records.js";
 import { SETUP_AGENT_BUSY, SETUP_AGENT_FAILURES, readState, type SetupAgentReadDeps } from "./run-state.js";
@@ -357,7 +353,6 @@ export const REPORTED_APP_START = z.object({
   health: z.string().min(1).max(500).regex(/^\/[^\p{Cc}\p{Cf}\s?#]*$/u),
   status: z.number().int().min(200).max(299),
 }).strict();
-export type ReportedAppStart = z.infer<typeof REPORTED_APP_START>;
 /** The body of the worker's `repo_result` callback. Strict: nothing else is read. */
 export const RepoResultBodySchema = z.object({
   kind: z.literal("repo_result"), repo: z.string().min(1).max(200), commit: z.string().regex(/^[a-f0-9]{40,64}$/u), startedFrom: z.enum(["record", "draft", "scan", "none"]),
@@ -490,4 +485,3 @@ export async function startLinesFor(deps: Pick<RepoResultDeps, "store">, run: Ru
 }
 
 export type { OrgId };
-export const SESSION_WORDS_BUSY = SESSION_WORDS.busy;

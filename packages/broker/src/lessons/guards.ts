@@ -250,10 +250,6 @@ export function polarity(text: string): "positive" | "negative" | "none" {
   // A negation anywhere flips the direction of the advice ("never use X" contains "use"), so it wins.
   return NEGATIVE.test(text) ? "negative" : POSITIVE.test(text) ? "positive" : "none";
 }
-/** True when exactly one of two texts carries a negation, so that a high embedding similarity cannot be trusted to mean "the same advice". */
-export function oppositePolarity(a: string, b: string): boolean {
-  return (polarity(a) === "negative") !== (polarity(b) === "negative");
-}
 
 /** A quoted, forwarded or pasted block inside a person's text carries the trust of its author, which is unknown here: treat it as an outsider's (C3). */
 const QUOTED: readonly RegExp[] = [

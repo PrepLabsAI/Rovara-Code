@@ -11,7 +11,6 @@ import {
   AgentXError, ProjectDefinitionSchema, RegistrationPreflightSchema, agentXError, environmentStackName,
   type ConnectorPreflight, type Ec2RuntimeBinding, type ProjectDefinition,
 } from "@agentx/contracts";
-import { listCredentials } from "../admin/credential.js";
 import { cliRuntimeBinding, registerProject } from "../admin/register.js";
 import { loadProjectConfig } from "../config.js";
 import { recordRegisteredLoopEnrollment } from "../loop/enrollment-cli.js";
@@ -43,12 +42,6 @@ export function ec2Binding(outputs: StackOutputs | undefined, stackName: string)
   return cliRuntimeBinding("ec2-ebs", { launchTemplateId: launchTemplateId!, subnets: subnets!, volumeSizeGib: VOLUME_SIZE_GIB, volumeType: VOLUME_TYPE });
 }
 
-export async function builtInGitHubRef(session: AdminSession, fetchImplementation: typeof fetch): Promise<string> {
-  const listed = (await listCredentials(session, fetchImplementation)) as { credentials?: Array<{ ref?: unknown; type?: unknown; builtIn?: unknown }> };
-  const ref = listed.credentials?.find((entry) => entry.builtIn === true && entry.type === "github-app")?.ref;
-  if (typeof ref !== "string") throw agentXError("RUNTIME_UNAVAILABLE", "the control plane lists no GitHub App credential; check the control-plane stack's GitHubAppId parameter");
-  return ref;
-}
 
 export function projectFilePath(configDir: string, name: string): string {
   return join(configDir, `${name}.yaml`);

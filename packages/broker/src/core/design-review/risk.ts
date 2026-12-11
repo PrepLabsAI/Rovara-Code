@@ -6,15 +6,7 @@ import { DESIGN_REVIEW_HIGH_RISK_REASONS, type DesignReason } from "@agentx/cont
 
 /** Areas that make a design high risk: it needs the configured high-risk approver (a strong sign-in method), and the requester may not approve it (unless the sole owner). */
 export const DESIGN_TIER_HIGH_CODES: readonly DesignReason[] = DESIGN_REVIEW_HIGH_RISK_REASONS;
-/** Areas that make a design at least medium: the approver opens the evidence first. */
-export const DESIGN_TIER_MEDIUM_CODES: readonly DesignReason[] = ["new_api", "api_change", "new_dependency"];
 
-/** Fixed words for each area, used in the card's risk reasons. */
-export const DESIGN_AREA_WORDS: Readonly<Record<DesignReason, string>> = {
-  new_api: "adds a new API", api_change: "changes an existing API", data_model: "changes the data model", cross_repo_or_service: "works across repositories or other services",
-  new_dependency: "adds a new dependency", auth: "changes who can do what (auth)", money: "touches money", pii: "touches personal data", infrastructure: "changes infrastructure",
-  small_change: "is a small change", bug_fix: "is a bug fix",
-};
 
 export const isHighRiskCodes = (codes: readonly DesignReason[]): boolean => codes.some((code) => DESIGN_TIER_HIGH_CODES.includes(code));
 

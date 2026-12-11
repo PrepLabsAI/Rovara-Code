@@ -32,8 +32,6 @@ export const TASK_END_RECONCILE_ROWS = 12;
 export const TASK_END_WAIT_MS = 2_000;
 const SWEEP_PAGES_MAX = 8;
 
-/** What a host's seam answers: nothing (delivered) or `"pending"` (not delivered; the host's own reconcile sends it again). */
-export type TaskEndAnswer = void | "pending";
 
 const dueKey = (time: number): string => String(Math.max(0, Math.trunc(time))).padStart(15, "0");
 const dueSk = (time: number, taskId: string): string => `${dueKey(time)}#${taskId}`;

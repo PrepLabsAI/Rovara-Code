@@ -8,25 +8,7 @@
 //   - what is shown to people (notes, questions, services) is one plain line each.
 // The draft is stored under the project, keyed by the setup draft's task (a newer setup draft makes an older one stale), and expires with the proposal's own life.
 import { z } from "zod";
-import {
-  SETUP_RECIPE_OFFERS_MAX,
-  SetupRecipeIdSchema,
-  parseSetupRecipeSource,
-  TEST_ENV_DRAFT_MAX_BYTES,
-  TEST_ENV_DRAFT_NONE_KEY,
-  TEST_ENV_DRAFT_RESULT_KEY,
-  TEST_ENV_ROUND_BUDGET_MIN,
-  TestEnvDraftSchema,
-  projectPk,
-  queryAll,
-  redactText,
-  testEnvLessSafeChanges,
-  type OrgId,
-  type TransactItem,
-  type TestEnvDependencyCandidate,
-  type TestEnvDraft,
-  type TestEnvironmentBody,
-} from "@agentx/contracts";
+import { SETUP_RECIPE_OFFERS_MAX, SetupRecipeIdSchema, parseSetupRecipeSource, TEST_ENV_DRAFT_MAX_BYTES, TEST_ENV_DRAFT_NONE_KEY, TEST_ENV_DRAFT_RESULT_KEY, TEST_ENV_ROUND_BUDGET_MIN, TestEnvDraftSchema, projectPk, redactText, testEnvLessSafeChanges, type OrgId, type TransactItem, type TestEnvDraft, type TestEnvironmentBody } from "@agentx/contracts";
 import type { DeveloperTaskRecord } from "../../developer/task-records.js";
 import { TEST_ENV_PROPOSAL_TTL_MS } from "./environment.js";
 import { documentOf, expired, expiryOf, type StoreOnly } from "./deps.js";
@@ -241,19 +223,6 @@ export async function readTestEnvDraft(client: StoreOnly, orgId: OrgId, project:
   return { draft: sanitized.draft, routedSeeds: sanitized.routed, at: stored["at"], recipeOffers: offers.success ? offers.data : [] };
 }
 
-/**
- * The dependency candidates (a family and a major version each, with where they were seen) of the project's NEWEST kept setup draft, read again through the sanitizer; none when there is no draft, it expired, or test services
- * are off (the candidates are dropped then). Test services use this to PROPOSE the images a project asks for: reading it approves nothing.
- */
-export async function latestDraftCandidates(client: StoreOnly, orgId: OrgId, project: string, nowMs: number, env: NodeJS.ProcessEnv = process.env): Promise<TestEnvDependencyCandidate[]> {
-  const rows = await queryAll(client.store, { pk: projectPk(orgId, project), sk: { op: "beginsWith", prefix: "TESTENV#DRAFT#" } });
-  const drafts = rows
-    .filter((row) => row["entityType"] === "TEST_ENV_DRAFT" && row["orgId"] === orgId && row["project"] === project && typeof row["at"] === "string" && !expired(row, nowMs))
-    .sort((a, b) => ((a["at"] as string) < (b["at"] as string) ? 1 : -1));
-  const newest = drafts[0];
-  if (newest === undefined) return [];
-  return sanitizeTestEnvDraft(newest["draft"], { env })?.dependencies ?? [];
-}
 
 /**
  * The fixed note for why the task's look left no draft : the recorded reason's note; for a kept draft that can no longer be read (for example test services were switched since), the "unreadable" note;

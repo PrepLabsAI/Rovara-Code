@@ -7,7 +7,7 @@ import {
   type AuditSink, type ChainDefinition, type ChainId, type OrgId, type PinnedChainDefinition,
 } from "@agentx/contracts";
 import { coded, commit, iso, overwriteRow, putRow, strip, updateRow, type Item, type RequestMark, type Table } from "../automation/kit.js";
-import { chainGraphProblems, formatChainProblem } from "./validate.js";
+import { formatChainProblem } from "./validate.js";
 
 export interface ChainRecord {
   orgId: OrgId;
@@ -153,5 +153,3 @@ export class ChainStore {
   }
 }
 
-/** The graph problems of a draft, without pinning anything (what a page shows while the owner edits). */
-export const draftProblems = (definition: ChainDefinition) => chainGraphProblems(definition).map(formatChainProblem);

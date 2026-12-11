@@ -15,15 +15,7 @@ export interface GitCredential {
   ssh?: { privateKey: string; url: string; knownHosts: string; forUrl: string };
 }
 
-let sshProgram = "ssh";
-/** Test seam: the program git runs as ssh, so a test can stand in a local "server". Returns the undo. */
-export function useSshProgramForTests(program: string): () => void {
-  const previous = sshProgram;
-  sshProgram = program;
-  return () => {
-    sshProgram = previous;
-  };
-}
+const sshProgram = "ssh";
 
 const shellQuote = (value: string): string => `'${value.replace(/'/gu, "'\\''")}'`;
 

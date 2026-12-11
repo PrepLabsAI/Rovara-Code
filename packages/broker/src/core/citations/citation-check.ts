@@ -203,7 +203,6 @@ export interface CitationRef { repo: string; path: string; commit: string; line?
 export const PROSE_QUOTE_MIN_CHARS = 20;
 
 export type CitationCheckMode = "prose" | "plain";
-export type CitationOutcome = "source_found" | "source_not_found" | "unreadable";
 /** Fixed reasons, never text from the file or the model. */
 export type CitationNotFoundReason = "quote_not_at_line" | "file_missing" | "no_usable_quote" | "quote_too_short" | "line_required" | "bad_line" | "commit_not_bound" | "path_not_safe";
 export type CitationUnreadableReason = CitedFileUnreadReason | "commit_not_readable" | "over_citation_limit" | "over_file_limit" | "no_reader";

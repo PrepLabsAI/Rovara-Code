@@ -22,7 +22,6 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 type Obj = { [key: string]: Json };
 
 export interface ExtractSelection { path: string; method: "get" | "post" | "put" | "patch" | "delete" }
-export interface ExtractInfo { title: string; version: string }
 
 export const STRIPE_OPERATIONS: readonly ExtractSelection[] = [
   { path: "/v1/charges", method: "post" },

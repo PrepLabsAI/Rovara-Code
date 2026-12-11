@@ -418,4 +418,3 @@ export function createSessionAccess(deps: { store: Pick<DocumentStore, "get" | "
   };
 }
 
-export type SessionAccessReader = ReturnType<typeof createSessionAccess>;

@@ -57,6 +57,3 @@ async function holderOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, marker:
   return { taskId: task.taskId, sessionId: taskSessionId(task.taskId), title: task.title, needsPerson: waitsOnPerson(task.workflow) || task.personStop !== undefined, chargedAt: typeof marker["chargedAt"] === "string" ? marker["chargedAt"] : "" };
 }
 
-export async function placeHoldersOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, charge: WorkspaceCharge, max = PLACE_HOLDERS_MAX): Promise<PlaceHolder[]> {
-  return (await placeHoldingOf(deps, charge)).holders.slice(0, max);
-}

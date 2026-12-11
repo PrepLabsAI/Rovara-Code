@@ -29,7 +29,6 @@ const Answer = z.union([
   z.object({ state: z.literal("unknown"), reason: z.enum(NEXT_CALL_UNKNOWN_REASONS) }).strict(),
 ]);
 const Envelope = z.object({ statusCode: z.literal(200), body: z.string() }).passthrough();
-export const NEXT_CALL_BOUND_FAILED = "the broker could not work out the most the task's next model call can cost";
 
 /** The company and task an event names (and the project it says the task runs in, when it says one), or undefined when the event is anything else (including a malformed one). */
 export function nextCallBoundEventOf(event: unknown): { companyId: OrgId; taskId: string; project?: string } | undefined {

@@ -24,7 +24,6 @@ import type { AgentXNaming } from "./naming.js";
  */
 export type LegacyRuntimeBoundaryPart = "control-plane" | "foundation" | "slack";
 
-export const LEGACY_RUNTIME_BOUNDARY_PARTS: readonly LegacyRuntimeBoundaryPart[] = ["control-plane", "foundation", "slack"];
 
 /** The stack parameter the control plane receives the worker instance role's ARN in (session-lifecycle.ts). */
 export const WORKER_ROLE_ARN_PARAMETER = "Ec2WorkerInstanceRoleArn";

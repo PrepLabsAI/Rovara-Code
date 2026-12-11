@@ -15,12 +15,6 @@ export const SETUP_MODEL_STALL_MS = 300_000;
 export const SETUP_ABORT_CONFIRM_MS = 30_000;
 const TICK_MS = 5_000;
 
-/** What the live view says when the model, not a limit, ended the run: fixed words, never the provider's. */
-export const SETUP_HANG_WORDS = {
-  stalled: "Rovara ended the setup run: the AI model stopped answering.",
-  notStopped: "Rovara ended the setup run: the AI model did not stop when asked, so Rovara stopped waiting for it.",
-  modelFailed: "Rovara ended the setup run: a call to the AI model failed and could not be retried.",
-} as const;
 
 export interface SetupWatchdogInput {
   now: () => number;

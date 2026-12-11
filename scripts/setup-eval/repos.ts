@@ -68,7 +68,6 @@ export const SetupEvalReposFileSchema = z.object({ version: z.literal(1), repos:
   seen("forks", file.repos.flatMap((entry) => entry.repositories.map((repository) => repository.fork)));
 });
 
-export type SetupEvalReposFile = z.infer<typeof SetupEvalReposFileSchema>;
 export type SetupEvalRepo = z.infer<typeof EntrySchema>;
 
 /** The entries of the small pass, in the file's order. */

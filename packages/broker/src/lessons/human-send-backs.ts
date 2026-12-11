@@ -11,5 +11,3 @@ export function isHumanSendBack(decision: Pick<Decision, "source" | "decision" |
   return decision.source === "SEND_BACK" || (decision.source === "FINDINGS" && decision.decision === "REQUEST_CHANGES");
 }
 
-/** How many human send-backs the task's decisions hold. */
-export const humanSendBackCount = (workflow: Pick<WorkflowSnapshot, "decisions">): number => workflow.decisions.filter(isHumanSendBack).length;

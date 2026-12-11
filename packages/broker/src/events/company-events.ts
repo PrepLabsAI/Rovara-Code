@@ -35,7 +35,6 @@ export const COMPANY_EVENT_ACTIONS = {
   "company-slack-link": "company.slack_linked",
   "company-slack-unlink": "company.slack_unlinked",
 } as const satisfies Record<string, CodeAuditAction>;
-export type CompanyEventKind = keyof typeof COMPANY_EVENT_ACTIONS;
 
 type Change = NonNullable<AuditEventV2["changes"]>[number];
 type Value = string | number | boolean | null;

@@ -1,12 +1,5 @@
 // Service mocks (E8): how a request is keyed and found in a recorded fixture set. Shared by the server and the recorder so both address a request the same way.
-import {
-  SERVICE_MOCK_BODY_MAX_BYTES,
-  ServiceMockFixtureSetSchema,
-  serviceMockFixtureSetDigest,
-  serviceMockRequestHash,
-  type ServiceMockEntry,
-  type ServiceMockFixtureSet,
-} from "@agentx/contracts";
+import { ServiceMockFixtureSetSchema, serviceMockFixtureSetDigest, serviceMockRequestHash, type ServiceMockFixtureSet } from "@agentx/contracts";
 
 type Kind = ServiceMockFixtureSet["service"]["kind"];
 
@@ -45,8 +38,4 @@ export function hashOfRequest(set: ServiceMockFixtureSet, request: MockRequestPa
   return serviceMockRequestHash({ service: set.service.kind, target: mockRequestTarget(set.service.kind, set.service, request.pathAndQuery), method: request.method, contentType: request.contentType, body: request.body });
 }
 
-export function indexEntries(set: ServiceMockFixtureSet): Map<string, ServiceMockEntry> {
-  return new Map(set.entries.map((entry) => [entry.requestHash, entry]));
-}
 
-export const MOCK_BODY_MAX_BYTES = SERVICE_MOCK_BODY_MAX_BYTES;

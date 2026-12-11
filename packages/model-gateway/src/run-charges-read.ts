@@ -68,7 +68,6 @@ const ANSWERS = {
   refused: { status: 401, body: { error: { type: "unauthorized", message: "the service call is not signed" } } },
   unavailable: { status: 503, body: { error: { type: "unavailable", message: "model access unavailable" } } },
 } as const;
-export const RUN_CHARGES_ANSWERS = ANSWERS;
 
 /** The text every person-level or customer-named field is replaced by (the receipt contract's own word for "withheld": `unavailable`/`restricted`). */
 const WITHHELD = "restricted";

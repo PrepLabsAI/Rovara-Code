@@ -14,5 +14,3 @@ export interface RevertedTasksReader {
   since(workspaceId: string, project: string, sinceMs: number): Promise<{ taskIds: string[]; truncated: boolean }>;
 }
 
-export const MAX_REVERT_PAGES = 30;
-export const REVERT_PAGE_ROWS = 500;

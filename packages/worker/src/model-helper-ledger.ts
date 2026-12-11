@@ -14,7 +14,6 @@ export const MODEL_LEDGER_MAX_ROWS = 10_000;
 export const MODEL_LEDGER_MAX_BYTES = 8 * 1024 * 1024;
 export const MODEL_SUMMARY_MAX_ESCAPE_HOSTS = 256;
 export const MODEL_LEDGER_KINDS = ["scripted", "failure_pack", "unmatched", "refused", "not_served", "backend", "escape", "escape_host"] as const;
-export type ModelLedgerKind = (typeof MODEL_LEDGER_KINDS)[number];
 /** Why a call was refused before it reached a row: the fixed words, never the refused text. */
 export const MODEL_REFUSAL_REASONS = ["caller", "connect", "upgrade", "target", "headers", "too_large", "ledger_full", "mode", "timeout"] as const;
 export type ModelRefusalReason = (typeof MODEL_REFUSAL_REASONS)[number];

@@ -1,8 +1,7 @@
 import { types } from "node:util";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { APPLICATION_E2E_TEST_PATH, E2EExecutionPlanSchema, canonicalJson,
-  e2eApplicationUpstreamTestIdFromIdentity, type E2EExecutionPlan, type E2EExpectedCase } from "@agentx/contracts";
+import { APPLICATION_E2E_TEST_PATH, E2EExecutionPlanSchema, canonicalJson, e2eApplicationUpstreamTestIdFromIdentity, type E2EExecutionPlan } from "@agentx/contracts";
 import { copyBoundedE2EJsonData } from "@agentx/contracts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -107,4 +106,3 @@ export function compareE2EApplicationPublicList(packetInput: E2EApplicationSelec
   return { selected: Object.freeze([...packet.tuples]), filtered: Object.freeze([]) };
 }
 
-export type E2EApplicationExpectedCase = E2EExpectedCase;

@@ -35,7 +35,6 @@ import { packagedFunction } from "./control-plane.js";
 export const TEST_SERVICES_PARAMETER = "TestServices";
 /** DEC 254zm: the stack parameter that says the install's copies of the starter images are in place (`mirrored`), so Code's workers run test services. */
 export const TEST_SERVICE_IMAGES_PARAMETER = "TestServiceImages";
-export const SAVED_ENVIRONMENTS_PARAMETER_NAME = SAVED_ENVIRONMENTS_PARAMETER;
 
 /** The broker's actions on the core dispatch queue and its dead letters. */
 export const CORE_BROKER_QUEUE_ACTIONS = ["sqs:SendMessage", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes"] as const;

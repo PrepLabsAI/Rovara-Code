@@ -4,7 +4,6 @@
 import { when, type DocumentStore, type E2ERegisteredRuntimeSchema, type TransactItem } from "@agentx/contracts";
 import type { z } from "zod";
 import { e2eRegisteredRuntimeKey } from "../../aws/e2e-runtime-readiness.js";
-import { e2eFeatureVerifierKey } from "../../aws/e2e-feature-verifier-catalog.js";
 
 export {
   admitE2ERegisteredRuntime, e2eRegisteredRuntimeKey, projectE2ERuntimeReadiness, readE2ERuntimeStatus, readExpiredE2ERuntimes, readProjectAdmittedE2ERuntimes, readProjectReadyE2ERuntimes,
@@ -19,10 +18,6 @@ export function runtimeRowReader(store: Pick<DocumentStore, "get">): (key: { pk:
   return (key) => store.get(key);
 }
 
-/** The catalog row of the feature verifier of a profile (the per-profile row, without a kind), or undefined. Pass it to `admitE2EFeatureVerifier`, which re-checks it whole. */
-export function readFeatureVerifierRow(store: Pick<DocumentStore, "get">, runtimeCatalogId: string, profileId: string): Promise<unknown> {
-  return store.get(e2eFeatureVerifierKey(runtimeCatalogId, profileId));
-}
 
 /**
  * The conditions that keep each runtime row an application approval selected exactly as it was read, until the transaction that records the approval (or a verdict

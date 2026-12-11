@@ -24,7 +24,6 @@ import { designRowItem } from "./steps.js";
 import { designWaitArmItems } from "./wait.js";
 
 export const DESIGN_CHOICE_KIND = "design-review-choice";
-export type DesignChoiceName = "run_unpriced" | "raise_cap" | "lower_tier" | "skip";
 
 /** What one choice would do, worked out from the stored review. `newCapUsd` and `tier` are the CODE's numbers, never a caller's. */
 export type DesignChoice = { choice: "run_unpriced" } | { choice: "raise_cap"; newCapUsd: number } | { choice: "lower_tier"; tier: DesignReviewTier } | { choice: "skip" };

@@ -214,33 +214,6 @@ function classifyReach(reach: Reach, secrets: readonly string[], route: ModelRou
   return host === undefined ? undefined : { kind: "service", host, port: reach.port };
 }
 
-/**
- * L4-E12: EVERY distinct thing the eval tried to reach (no cap of 3), for the dry run's dependency list: databases by port, outside hosts by name with the port when the error named one. The same closed shapes, the same
- * model-route exclusion and the same host allow-list as `findBlockedReach`. Never throws.
- */
-export function findAllReaches(text: string, secrets: readonly string[] = [], route?: ModelRoute): { databases: Array<{ port: number | undefined }>; databaseHosts: string[]; hosts: Array<{ name: string; port: number | undefined }> } {
-  const databases: Array<{ port: number | undefined }> = [];
-  // The databases' own host names (private to the project): kept ONLY to tell a database's name from an outside service when the name server also recorded it. They never leave the worker.
-  const databaseHosts = new Set<string>();
-  const hosts: Array<{ name: string; port: number | undefined }> = [];
-  try {
-    for (const reach of reachesOf(text)) {
-      const item = classifyReach(reach, secrets, route);
-      if (item === undefined) continue;
-      if (item.kind === "database") {
-        if (reach.host !== undefined) databaseHosts.add(normalHost(reach.host));
-        if (!databases.some(d => d.port === item.port)) databases.push({ port: item.port });
-      } else {
-        const known = hosts.find(h => h.name === item.host);
-        if (known === undefined) hosts.push({ name: item.host, port: item.port });
-        else if (known.port === undefined && item.port !== undefined) known.port = item.port;
-      }
-    }
-  } catch { /* an unreadable text names nothing */ }
-  // A database seen with no port is the same one as a database seen with a port (a driver names the host in one line and the port in another).
-  const withPort = databases.some(d => d.port !== undefined);
-  return { databases: databases.filter(d => !(withPort && d.port === undefined)), databaseHosts: [...databaseHosts], hosts };
-}
 
 /** What the eval tried to reach, from the command's own output: up to 3 items (databases by port, outside services by host name), in the order the output names them. Undefined when nothing nameable was found. */
 export function findBlockedReach(text: string, secrets: readonly string[] = [], route?: ModelRoute): EvalBlockedReach | undefined {

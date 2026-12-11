@@ -10,33 +10,7 @@
 // PR-SYNC-3: conflict fixes stop on no progress (conflict-progress.ts: the same files a third time, a fix that fails the project's checks twice), not on a count; the 6 rounds of `CONFLICT_ROUNDS_MAX` are a hidden backstop.
 // A merge is pushed only to the task's own branch, on the head Rovara recorded (a person's push wins), by the existing maintain path. With the agent set to `suggest` Rovara changes nothing on its own, a merge
 // of the base included. This file holds the decisions, the plan of what a finished merge is, and the slots' deciders; the broker does the reads and the writes.
-import {
-  BRANCH_SYNCS_PER_DAY_MAX,
-  CONFLICT_ROUNDS_BACKSTOP,
-  BRANCH_WORKFLOW_FILES_MESSAGE,
-  baseBranchFailingMessage,
-  branchConflictAskMessage,
-  branchSyncGiveUpMessage,
-  SYNC_FAILURES_MAX,
-  type Autonomy,
-  CONFLICT_PATHS_BLOCK_HEADER,
-  WorkflowTransitionError,
-  blockWorkflowBranchSync,
-  branchConflictStopMessage,
-  endWorkflowBranchSync,
-  recordWorkflowBranchSync,
-  redactText,
-  recordWorkflowSyncConflict,
-  startWorkflowBranchSync,
-  workflowRequestId,
-  type BranchSyncReason,
-  type CodeMilestone,
-  type MergeTrackingItem,
-  type PullRequestLifecycleResult,
-  type WorkflowBranchSync,
-  type WorkflowSnapshot,
-  COMMIT_ID_PATTERN,
-} from "@agentx/contracts";
+import { BRANCH_SYNCS_PER_DAY_MAX, CONFLICT_ROUNDS_BACKSTOP, BRANCH_WORKFLOW_FILES_MESSAGE, baseBranchFailingMessage, branchConflictAskMessage, branchSyncGiveUpMessage, SYNC_FAILURES_MAX, type Autonomy, CONFLICT_PATHS_BLOCK_HEADER, WorkflowTransitionError, blockWorkflowBranchSync, branchConflictStopMessage, endWorkflowBranchSync, recordWorkflowBranchSync, redactText, recordWorkflowSyncConflict, startWorkflowBranchSync, workflowRequestId, type BranchSyncReason, type CodeMilestone, type MergeTrackingItem, type PullRequestLifecycleResult, type WorkflowSnapshot, COMMIT_ID_PATTERN } from "@agentx/contracts";
 import { HOST_BUDGET_EXHAUSTED_ERROR_NAME, TRACKING_REQUEST_CAP_ERROR_NAME, WORKFLOW_NO_CANDIDATE_DIGEST, type MergeActionContext, type MergeActionInput, type MergeActionRequest, type RegisterMergeActionDecider } from "./merge-action.js";
 import { HOLD_LINES, baseWords } from "./branch-status.js";
 import { appendConflictRun, repeatedConflictStop, type ConflictRun } from "./conflict-progress.js";
@@ -469,5 +443,3 @@ export function uninstallBranchSyncDeciders(): void {
   installed = undefined;
 }
 
-/** The marker a merge in flight carries, as the dispatch reads it. */
-export type BranchSyncMark = WorkflowBranchSync;

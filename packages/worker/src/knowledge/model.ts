@@ -8,7 +8,6 @@
 /** The stages that load knowledge. Understand, plan, plan check and review judge; build writes. */
 export type KnowledgeStage = "understand" | "plan" | "plan_check" | "build" | "review";
 
-export const KNOWLEDGE_STAGES: readonly KnowledgeStage[] = ["understand", "plan", "plan_check", "build", "review"];
 
 /** Plan check and review decide on someone else's change: the `auto` set they see is the plan's, never their own choice (Q9). */
 export const JUDGING_STAGES_FOR_AUTO: ReadonlySet<KnowledgeStage> = new Set<KnowledgeStage>(["plan_check", "review"]);

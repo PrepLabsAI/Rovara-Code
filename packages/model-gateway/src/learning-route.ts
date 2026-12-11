@@ -54,7 +54,6 @@ export const LEARNING_PROVIDERS = ["anthropic", "gemini", "vertex", "openai"] as
 export type LearningProvider = typeof LEARNING_PROVIDERS[number];
 /** A company account the key source may hold: the learning providers, and OpenRouter, which only the agent route uses (DEC 254t, agent-openai.ts). */
 export type CompanyKeyProvider = LearningProvider | "openrouter" | "endpoint";
-export const LEARNING_OPENAI_PATH = "/v1/learning/openai/chat/completions";
 /** The product route's Gemini and Vertex paths, which parseGeminiPath and parseVertexPath read: a learning path is the same with this prefix. */
 const PRODUCT_PREFIX_OF: Readonly<Record<"gemini" | "vertex", string>> = { gemini: "/v1/product/gemini/", vertex: "/v1/product/vertex/" };
 /** DEC 226: $20 a month per company, in micro-dollars: the learning month when the company's settings carry no learning cap of their own. */

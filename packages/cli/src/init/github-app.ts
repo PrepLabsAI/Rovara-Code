@@ -137,8 +137,6 @@ export function githubAppJwt(input: { appId: string; privateKey: string; nowSeco
  * finished). The App's settings page lists them as checkboxes; GitHub's API cannot tick them, so the CLI only reports the ones the App lacks.
  */
 export const GITHUB_WEBHOOK_EVENTS = ["pull_request", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread", "issue_comment", "check_suite", "check_run"] as const;
-/** Needs the App's optional "Commit statuses" read permission, so it is never reported as missing: the owner ticks it only when the repository's CI reports through commit statuses. */
-export const GITHUB_WEBHOOK_OPTIONAL_EVENTS = ["status"] as const;
 
 /** Where the control plane receives GitHub's deliveries, from its API endpoint. */
 export const githubWebhookUrl = (apiEndpoint: string) => `${apiEndpoint.replace(/\/+$/, "")}/v1/github/webhooks`;

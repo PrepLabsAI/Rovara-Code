@@ -21,15 +21,6 @@ export function promptComments(comments: readonly TaskComment[]): PromptComment[
 
 const attribute = (value: string) => value.replace(/["<>&\s]+/gu, " ").trim();
 
-/**
- * The included comments for a model prompt: marked untrusted, each in its own tag carrying this section's id (see
- * promptTagId), which the header names, so a comment cannot forge a tag or close the section. Angle brackets in the text
- * are made inert. Each text is cut to max(200, 7000 / n) characters, and the whole section is at most 8,000 bytes; when
- * the rest do not fit, a last line says how many were left out. "" when there are none.
- */
-export function pageCommentsPromptSection(comments: readonly PromptComment[], nonce: string): string {
-  return pageCommentsPrompt(comments, nonce).text;
-}
 
 /**
  * The same section, and how many of the comments it shows (the first `shown`, by their refs). A comment cut for room

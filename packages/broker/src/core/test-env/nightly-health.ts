@@ -52,7 +52,6 @@ export const NightlyHealthInputSchema = z
     const { total, passed, failures, errors, skipped } = input.tests;
     if (total !== passed + failures + errors + skipped) context.addIssue({ code: "custom", path: ["tests", "total"], message: "total is passed, failures, errors and skipped together" });
   });
-export type NightlyHealthInput = z.infer<typeof NightlyHealthInputSchema>;
 
 export const NIGHTLY_ENVIRONMENT_CAUSES = [
   "pull_failed", "update_failed", "setup_failed", "build_failed", "boot_failed", "mocks_failed", "preprod_unreachable",

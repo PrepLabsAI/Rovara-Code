@@ -82,7 +82,6 @@ export const InitAnswersSchema = z.object({
 export type InitAnswers = z.infer<typeof InitAnswersSchema>;
 
 const StepRecordSchema = z.object({ status: z.enum(["done", "waiting"]), at: z.iso.datetime(), note: z.string().max(300).optional() }).strict();
-export type StepRecord = z.infer<typeof StepRecordSchema>;
 
 /** A Slack bot handle as AgentX stores it; the Slack app step leaves out any other (slack-app.ts). */
 export const SLACK_BOT_HANDLE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,79}$/;

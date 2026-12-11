@@ -71,7 +71,6 @@ export function loadFloors(ports: Ports, path = FLOORS_PATH): Floors {
 }
 
 export const gatewayCodeFloors = (floors: Floors): Floor[] => floors.floors.filter((floor) => floor.group === "gatewayCode");
-export const codeFloors = (floors: Floors): Floor[] => floors.floors.filter((floor) => floor.group === "code");
 
 export function judgeDigest(floors: Floors, digest: string): string[] {
   const hit = floors.belowFloorDigests.find((entry) => entry.digest === digest);
@@ -112,9 +111,3 @@ export async function judgeGatewayCodeSha(ports: Ports, floors: Floors, repo: st
   return { failures, notes: [] };
 }
 
-export async function judgeCodeTarget(ports: Ports, floors: Floors, repo: string, target: string): Promise<FloorVerdict> {
-  const list = codeFloors(floors);
-  if (list.length === 0) return { failures: [], notes: [`no code floors configured for ${target.slice(0, 12)}`] };
-  const failures = await judgeCommitList(ports, list, repo, target, `the Code rollback target ${target.slice(0, 12)}`, "code");
-  return { failures, notes: [] };
-}

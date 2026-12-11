@@ -78,7 +78,6 @@ export const SetupAgentCallbackBodySchema = z.discriminatedUnion("kind", [
   /** SESSION-2: the image of the machine the run is on, kept once and copied onto each row (a Continue keeps a row only on the image workers use now). Best effort: an older broker refuses the kind and the worker goes on. */
   z.object({ kind: z.literal("image") }).passthrough(),
 ]);
-export type SetupAgentCallbackBody = z.infer<typeof SetupAgentCallbackBodySchema>;
 
 /** The statuses of an operation whose worker has it: handed over (this install's dispatch does not wait for a worker's own "running" report), or running. */
 const RUNNING_STATUSES: ReadonlySet<string> = new Set(["DISPATCHING", "RUNNING"]);

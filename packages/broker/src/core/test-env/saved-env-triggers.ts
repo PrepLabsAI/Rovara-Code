@@ -7,13 +7,11 @@
 // Everything is inert while the saved-environments switch is off, and nothing here throws into its caller: a trigger that fails is logged by name and the next one tries again.
 import { NightlyFireSchema } from "@agentx/contracts";
 import { abandonQueuedJob, checkRebuild, runPoll, sweepDeleted, type SavedEnvDeps } from "./saved-env.js";
-import { startSavedEnvRebuild, type RebuildStartDeps, type SavedEnvBuildInputs } from "./saved-env-rebuild.js";
+import { startSavedEnvRebuild, type RebuildStartDeps } from "./saved-env-rebuild.js";
 import { savedEnvEnabled } from "./saved-env-switch.js";
 
 /** The projects one periodic pass looks at. */
 export const SAVED_ENV_POLL_LIMIT = 10;
-/** The ideal gap between periodic passes (the install's timer calls `runSavedEnvPoll` this often). */
-export const SAVED_ENV_POLL_INTERVAL_MS = 5 * 60_000;
 /** Why a start was refused for a reason that will not mend itself: the queued job is ended, so the project does not wait out its lease. */
 const PERMANENT: ReadonlySet<string> = new Set(["no_owner", "no_build_inputs", "approved_moved", "commits_mismatch", "no_project"]);
 
@@ -25,7 +23,6 @@ export interface SavedEnvTriggerDeps extends Omit<RebuildStartDeps, "saved"> {
 
 const defaultLog = (event: string, extra: Record<string, unknown> = {}): void => { console.log(JSON.stringify({ component: "broker", event, ...extra })); };
 
-export type BuildInputsProvider = (orgId: string, project: string) => Promise<SavedEnvBuildInputs | undefined>;
 
 /** The registry's `onQueued`: starts the job as a pinned preparation. A refusal that will not mend ends the job with its word. Never throws. */
 export function savedEnvOnQueued(deps: SavedEnvTriggerDeps): NonNullable<SavedEnvDeps["onQueued"]> {

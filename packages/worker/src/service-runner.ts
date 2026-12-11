@@ -22,9 +22,7 @@ import {
   askHelperHealth, startHelpers, sweepServicesNetworksAtWorkerStart,
   type HelperFiles, type HelperRequest, type StartedHelper, type StartHelpersInput,
 } from "./service-helpers.js";
-import type { ProvePorts } from "./prove.js";
 import type { DockerCli } from "./docker-cli.js";
-import type { TestEnvironmentBody } from "@agentx/contracts";
 
 export type ServiceRunnerFailure = "unknown_dependency" | "attach_failed" | "reset_unsupported" | "reset_failed" | "not_answering" | "stopped";
 
@@ -312,56 +310,5 @@ export function createDockerServiceRunner(docker: DockerCli): ServiceRunner {
 
 // ---- Prove's ports, filled from a runner (TS17)
 
-type ProveService = TestEnvironmentBody["services"][number];
 
-export interface ProveServicePlan {
-  /** The run's helpers and where they live; the signal is Prove's own. */
-  start: Omit<ServiceRunnerStartInput, "signal">;
-  /** The dependency (a helper request id in `start.helpers`) a Prove service stands for. Undefined: this runner does not serve it. */
-  dependencyIdOf(service: ProveService): string | undefined;
-  /** How many requests the dependency's fake answered with no recording (the fake server's ledger, TS23). Absent: none are known, so none are counted. */
-  unmatchedOf?(id: string): Promise<number>;
-}
 
-/**
- * Prove's service ports from a runner. Inert until Prove is given them: a Prove run with no dependencies never calls any of them and never starts the runner, and `release` has nothing to stop.
- *   startMock      starts the run's helpers (once, on the first call) and checks the one this service stands for answers; a service the plan does not know is refused (Prove reports `boot_failed`);
- *   probePreprod   asks a running helper again; with nothing started it answers false, so an `auto` service falls back to its mock and a `preprod` one is reported unreachable (a test account has no helper here);
- *   mockUnmatched  the plan's unmatched counts for the services Prove started;
- *   release        stops the session, whatever Prove did.
- */
-export function createProveServicePorts(runner: ServiceRunner, plan: ProveServicePlan): Pick<ProvePorts, "startMock" | "probePreprod" | "mockUnmatched" | "release"> {
-  let starting: Promise<ServiceSession> | undefined;
-  let session: ServiceSession | undefined;
-  const served = new Map<string, string>();
-  const ensure = (signal: AbortSignal): Promise<ServiceSession> => {
-    starting ??= runner.start({ ...plan.start, signal }).then((started) => { session = started; return started; }, (error: unknown) => { starting = undefined; throw error; });
-    return starting;
-  };
-  return {
-    async startMock(service, signal) {
-      const id = plan.dependencyIdOf(service);
-      if (id === undefined) throw new ServiceRunnerError("unknown_dependency");
-      const running = await ensure(signal);
-      if (!(await running.probe(id))) throw new ServiceRunnerError("not_answering");
-      served.set(id, service.name);
-    },
-    async probePreprod(service) {
-      const id = plan.dependencyIdOf(service);
-      if (id === undefined || session === undefined) return false;
-      return session.probe(id).catch(() => false);
-    },
-    async mockUnmatched() {
-      const rows: Array<{ service: string; unmatchedFailed: number }> = [];
-      for (const [id, service] of served) rows.push({ service, unmatchedFailed: plan.unmatchedOf === undefined ? 0 : await plan.unmatchedOf(id) });
-      return rows;
-    },
-    async release() {
-      const pending = starting;
-      starting = undefined;
-      session = undefined;
-      served.clear();
-      if (pending !== undefined) await (await pending.catch(() => undefined))?.stop();
-    },
-  };
-}

@@ -79,7 +79,3 @@ export function designProofLine(design: ProofDesignContext): string {
   return [`${reviewed}.`, approved, ...(blockers === undefined ? [] : [blockers])].join(" ");
 }
 
-/** The spec pull request's one line of counts: "Design reviewed: 3 reviewers, 0 open blockers". Counts only; the findings stay on the task page. */
-export function designReviewedLine(review: WorkflowDesignReview | undefined, openBlockers: number): string {
-  return `Design reviewed: ${plural(designProofFacts(review).verified, "reviewer")}, ${plural(Math.max(0, openBlockers), "open blocker")}`;
-}

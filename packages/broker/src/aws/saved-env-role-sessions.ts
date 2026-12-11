@@ -106,7 +106,6 @@ const STS_MINIMUM_SECONDS = 900;
 /** AssumeRole's limit on the inline session policy (plain text characters). The policies here are under a third of it; a bigger one is refused rather than cut. */
 const SESSION_POLICY_MAX_CHARACTERS = 2048;
 
-const NOT_SET_UP = "saved environments are not set up on this install";
 const REFUSED = "this saved environment call is not one this install makes";
 const UNAVAILABLE = "the saved environment registry could not give a session now";
 
@@ -258,4 +257,3 @@ export function savedEnvRoleSessionsFromEnvironment(environment: Readonly<Record
   return createSavedEnvRoleSessions({ settings, assumeRole: options.assumeRole ?? realSavedEnvAssumeRole(settings.region), ...(options.describeRepositories === undefined ? {} : { describeRepositories: options.describeRepositories }), ...(options.now === undefined ? {} : { now: options.now }) });
 }
 
-export const SAVED_ENV_NOT_SET_UP = NOT_SET_UP;

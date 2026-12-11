@@ -7,14 +7,7 @@
 // the input, the effect, a token or an error's own text.
 import { randomUUID } from "node:crypto";
 import { GetCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import {
-  routeNotServed,
-  ADMIN_CHANGE_APPLYING_STALE_MS, ADMIN_CHANGE_EFFECT_MAX, ADMIN_CHANGE_ENDED, ADMIN_CHANGE_UNEXPECTED_MESSAGE, adminChangeFailedMessage, SlackChannelIdSchema, ADMIN_LIST_MAX, ADMIN_CHANGE_TTL_MS, AdminChangeOutcomeSchema, AdminChangePendingRecordSchema, AgentXError, AgentXErrorCodeSchema,
-  ApplyAdminChangeRequestSchema, ConfigChangeOutcomeRequestSchema, DeclineAdminChangeRequestSchema, RecordConfigChangeRequestSchema, SECRET_CONFIG_ERROR_MESSAGE, SECRET_CONFIG_KEYS, INDEX_EXPIRY_ATTRIBUTE, ProposeAdminChangeRequestSchema, SlackUserIdSchema,
-  adminChangeItemExpiresAt, adminChangeKey, adminChangeRequestKey, agentXError, outcomeOfStatus, redactSecrets, redactText,
-  type AdminChangeAuditRecord, type AdminChangeInput, type AdminChangePressEvent, type AdminChangeStatus, type AdminChangeView, type AdminMeResponse, type ConfirmationMethod,
-  type AdminChangeOutcome, type PendingChange, type RefusedAttemptReason,
-} from "@agentx/contracts";
+import { routeNotServed, ADMIN_CHANGE_APPLYING_STALE_MS, ADMIN_CHANGE_EFFECT_MAX, ADMIN_CHANGE_ENDED, ADMIN_CHANGE_UNEXPECTED_MESSAGE, adminChangeFailedMessage, SlackChannelIdSchema, ADMIN_LIST_MAX, ADMIN_CHANGE_TTL_MS, AdminChangeOutcomeSchema, AdminChangePendingRecordSchema, AgentXError, AgentXErrorCodeSchema, ApplyAdminChangeRequestSchema, ConfigChangeOutcomeRequestSchema, DeclineAdminChangeRequestSchema, RecordConfigChangeRequestSchema, SECRET_CONFIG_ERROR_MESSAGE, SECRET_CONFIG_KEYS, INDEX_EXPIRY_ATTRIBUTE, ProposeAdminChangeRequestSchema, SlackUserIdSchema, adminChangeItemExpiresAt, adminChangeKey, adminChangeRequestKey, agentXError, outcomeOfStatus, redactSecrets, redactText, type AdminChangeAuditRecord, type AdminChangeInput, type AdminChangeStatus, type AdminChangeView, type AdminMeResponse, type ConfirmationMethod, type AdminChangeOutcome, type PendingChange, type RefusedAttemptReason } from "@agentx/contracts";
 import type { AuthenticatedIdentity } from "../auth.js";
 import { adminChangeEventStep, type AdminChangeEnding } from "../events/admin-change-events.js";
 import { auditStepItem, listAudit, logChangeStep, proposalItem, readAudit, recordRefusedAttempt, writeProposal, type AuditStep, type AuditStore, type TransactItem } from "./admin-change-audit.js";
@@ -50,8 +43,6 @@ export interface AdminChangeDependencies {
   log: (entry: Record<string, unknown>) => void;
 }
 export type { PendingChange } from "@agentx/contracts";
-/** `unavailable`: nothing applied and the change is still pending, so the admin may press again. */
-export type PressOutcome = "applied" | "declined" | "refused" | "expired" | "not_pending" | "stale" | "failed" | "unavailable" | "not_found";
 type Answer = { status: number; body: unknown };
 /** How a confirmation arrived: the method, the Slack presser, and the client's own times. */
 type Confirmation = { method: ConfirmationMethod; pressedBy?: string; requestedAt?: string; answeredAt?: string };
@@ -245,13 +236,6 @@ function refusalFor(change: PendingChange): AgentXError {
 }
 const refusedReason = (change: PendingChange): RefusedAttemptReason => (change.status === "expired" ? "expired" : "not_pending");
 
-/**
- * R6, honest limit (accepted): a Slack press carries no token, so it applies under the planning
- * admin's stored identity with the admin claim as it was at planning. An admin claim removed at the
- * identity provider within the 10 minutes is not re-checked; project administrator membership is,
- * inside the handler at apply.
- */
-const storedIdentity = (change: PendingChange): AuthenticatedIdentity => ({ issuer: change.admin.issuer, subject: change.admin.subject, ownerKey: change.admin.ownerKey, isAdministrator: true, claims: {} });
 
 async function requireOwn(deps: AdminChangeDependencies, identity: AuthenticatedIdentity, changeId: string): Promise<PendingChange> {
   const change = await getPending(deps, changeId);
@@ -624,58 +608,7 @@ async function startSlack(deps: AdminChangeDependencies, identity: Authenticated
   return { status: 200, body: { change: viewOf(deps, { ...change, slackRequestedAt: requestedAt }, true) } };
 }
 
-/** The press's outcome for a confirmation that did not apply. */
-async function pressFailure(deps: AdminChangeDependencies, change: PendingChange, error: unknown): Promise<PressOutcome> {
-  if (error instanceof AgentXError && error.code === "CHANGE_STALE") return "stale";
-  const current = await getPending(deps, change.changeId);
-  // The re-plan could not read the state: nothing applied, and the change stays pending.
-  if (current?.status === "pending" && error instanceof AgentXError && error.code === "RUNTIME_UNAVAILABLE") return "unavailable";
-  if (current?.status === "expired") return "expired";
-  if (current?.status === "failed") return "failed";
-  return "not_pending";
-}
 
-/**
- * E14, FR-041: a Confirm or Cancel press, from the ingress. Only the change's own Slack user, in
- * this environment's team, after the Slack step started; anything else is refused and recorded,
- * and the change stays pending. A press applies at once, even after the tool stopped waiting (D7).
- */
-export async function pressAdminChange(deps: AdminChangeDependencies, event: AdminChangePressEvent): Promise<{ outcome: PressOutcome; changeId: string; traceId?: string }> {
-  const found = await getPending(deps, event.changeId);
-  if (found === undefined) {
-    deps.log({ event: "admin_change.press_not_found", changeId: event.changeId });
-    return { outcome: "not_found", changeId: event.changeId };
-  }
-  const answer = (outcome: PressOutcome) => ({ outcome, changeId: found.changeId, traceId: found.traceId });
-  const refuse = async (reason: RefusedAttemptReason, outcome: PressOutcome) => {
-    await refuseAttempt(deps, found.changeId, reason, event.slackUserId);
-    logChangeStep(deps.log, "press_refused", { ...traced(found), error: reason });
-    return answer(outcome);
-  };
-  // Any press is a touch: an expired change is recorded expired first (E3).
-  const change = await settle(deps, found);
-  // C12: where the environment records its team, a press must name it.
-  if (deps.slackTeamId !== undefined && event.teamId !== deps.slackTeamId) return refuse("wrong_team", "refused");
-  if (change.slackUserId === undefined || event.slackUserId !== change.slackUserId) return refuse("another_person", "refused");
-  if (change.status !== "pending") return refuse(refusedReason(change), refusedReason(change) === "expired" ? "expired" : "not_pending");
-  if (!change.methodsOffered.includes("slack") || !deps.confirm.slack) return refuse("method_not_offered", "refused");
-  if (change.slackRequestedAt === undefined) return refuse("not_pending", "not_pending");
-  const at = iso(deps.now());
-  if (event.click === "cancel") {
-    if (!(await transition(deps, change, "pending", "declined", { answeredAt: at, methodUsed: "slack", pressedBy: event.slackUserId }, { methodUsed: "slack", pressedBy: event.slackUserId }))) {
-      await refuseAsItIs(deps, change, event.slackUserId);
-      return answer(await pressFailure(deps, change, undefined));
-    }
-    logChangeStep(deps.log, "declined", { ...traced(change), outcome: "declined" });
-    return answer("declined");
-  }
-  try {
-    await applyOnce(deps, change, storedIdentity(change), { method: "slack", pressedBy: event.slackUserId, answeredAt: at });
-    return answer("applied");
-  } catch (error) {
-    return answer(await pressFailure(deps, change, error));
-  }
-}
 
 /** E3: every read after its expiry shows a change expired (and one stuck applying failed), recording it on the way. */
 async function settleRecord(deps: AdminChangeDependencies, record: AdminChangeAuditRecord, now: number): Promise<AdminChangeAuditRecord> {

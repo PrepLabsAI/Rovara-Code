@@ -43,7 +43,6 @@ export const WorkerReportSchema = z.object({
   /** How many characters of system text the harness added after the role prompt. A record, not a check. */
   harnessSystemChars: z.number().int().min(0).max(1_000_000).optional(),
 }).strict();
-export type WorkerReport = z.infer<typeof WorkerReportSchema>;
 
 /**
  * The model proxy's record of one key's first call. `undefined` means the proxy has no record for the key. A reader that cannot answer throws; that counts as no record.

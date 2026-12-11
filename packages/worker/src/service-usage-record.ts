@@ -42,8 +42,6 @@ import type { ResetOutcome, ServiceSession } from "./service-runner.js";
 import type { DockerCli } from "./docker-cli.js";
 
 export type ServiceUsageRecord = TestServicesUsageRecord;
-export type DependencyUsageRecord = TestServicesDependencyUsage;
-export type UsageFailure = TestServicesStartFailure;
 type UnknownCalls = TestServicesUsageRecord["unknownCalls"];
 
 const USAGE_LIMITS = TEST_SERVICES_USAGE_LIMITS;
