@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { JwtRefused, signHs256, verifyHs256 } from "../jwt-hs256.js";
+import { issuedValues } from "../standin-issued.js";
 
 // Package-free (node built-ins and sibling package-free files only): this file runs in the stand-in container, which has a small memory limit.
 
@@ -20,6 +21,8 @@ export type GoTrueStandInConfig = Readonly<{
   now?: () => number;
   /** Called once per request with the method, path and status only: never a body, a header or a token. */
   record?: (line: GoTrueLedgerLine) => void;
+  /** Gets each access token and refresh token the moment it is made. */
+  issued?: (value: string) => void;
 }>;
 export type GoTrueHandler = (request: IncomingMessage, response: ServerResponse) => Promise<void>;
 
@@ -82,12 +85,13 @@ export function createGoTrueHandler(config: GoTrueStandInConfig): GoTrueHandler 
   const revokedSessions = new Set<string>();
   let failedSignIns = 0;
   const seconds = (): number => Math.floor(now() / 1000);
+  const noteIssued = (value: string): string => { if (config.issued !== undefined) { try { for (const part of issuedValues(value)) config.issued(part); } catch { /* noting never changes the answer */ } } return value; };
 
   function issueSession(account: GoTrueAccount, sessionId: string) {
     const issuedAt = seconds();
-    const accessToken = gotrueAccessToken(account, { issuer, secret: config.jwtSecret, sessionId, issuedAt, ttlSeconds: ttl });
+    const accessToken = noteIssued(gotrueAccessToken(account, { issuer, secret: config.jwtSecret, sessionId, issuedAt, ttlSeconds: ttl }));
     if (refreshTokens.size >= MAX_REFRESH_TOKENS) refreshTokens.delete(refreshTokens.keys().next().value as string);
-    const refreshToken = randomBytes(12).toString("base64url");
+    const refreshToken = noteIssued(randomBytes(12).toString("base64url"));
     refreshTokens.set(refreshToken, { accountId: account.id, sessionId });
     return { access_token: accessToken, token_type: "bearer", expires_in: ttl, expires_at: issuedAt + ttl, refresh_token: refreshToken, user: gotrueUserOf(account) };
   }
