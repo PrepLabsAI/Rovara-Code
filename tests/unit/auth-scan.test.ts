@@ -15,7 +15,7 @@ const kindOf = (auth: AuthFacts | undefined, name: string) => auth?.env.find((en
 
 /** Values that must never appear anywhere in a profile. */
 // Built from pieces so no key-shaped literal sits in the source (the secret scanners read added lines).
-const REAL_VALUES = [["sk", "_live_REALLYSECRET0123456789"], ["gh", "p_abcdefghijklmnopqrstuvwxyz0123456789"], ["AK", "IAABCDEFGHIJKLMNOP"], ["hunter2-", "super-secret-password"], ["s3cr3t-", "hardcoded-django-key-9f8e7d"]].map((parts) => parts.join(""));
+const REAL_VALUES = [["sk", "_live_REALLYSECRET0123456789"], ["gh", "p_abcdefghijklmnopqrstuvwxyz0123456789"], ["AK", "IAABCDEFGHIJKLMNOP"], ["hunter2-", "super-secret-password"], ["s3cr3t-", "hardcoded-django-key-9f8e7d"], ["dotenv-only-", "value-77c1e0a4b9"]].map((parts) => parts.join(""));
 
 const FIXTURES: Record<string, { files: Files; expect: Partial<AuthFacts> & { envHas?: string[] } }> = {
   "NextAuth JWT": {
@@ -167,7 +167,8 @@ describe("no env value is ever stored", () => {
     "mysite/settings.py": `SECRET_KEY = "${REAL_VALUES[4]}"\nPASSWORD = "${REAL_VALUES[3]}"\n`,
     "requirements.txt": "django\n",
     ".env.example": `NEXTAUTH_SECRET=${REAL_VALUES[3]}\nSESSION_SECRET=${REAL_VALUES[4]}\nSTRIPE_KEY=${REAL_VALUES[0]}\nGITHUB_TOKEN=${REAL_VALUES[1]}\nAWS_ACCESS_KEY_ID=${REAL_VALUES[2]}\nJWT_SECRET=${REAL_VALUES[3]}\n`,
-    ".env": `NEXTAUTH_SECRET=${REAL_VALUES[0]}\n`,
+    // A real `.env` is never read: its name and value are in no example file, so they appear nowhere only if the scan never opened it.
+    ".env": `DOTENV_ONLY_SESSION_TOKEN=${REAL_VALUES[5]}\nNEXTAUTH_SECRET=${REAL_VALUES[0]}\n`,
   };
   const evidence: CapabilityEvidence = { runId: "run1", commit: "a".repeat(40), at: "2026-12-10T10:00:00Z", logLink: "/runs/run1/log" };
   const ok = { ok: true, evidence } as const;
@@ -181,6 +182,7 @@ describe("no env value is ever stored", () => {
     const profile = await profileProject({ projectId: "p1", reader: r, scan, runs: { ".": run }, context: { secretsStored: new Set(["STRIPE_KEY", "GITHUB_TOKEN", "AWS_ACCESS_KEY_ID"]) }, now: "2026-12-10T10:00:00Z" });
     const text = JSON.stringify({ auth, env: withAuthEnv(example, auth), profile });
     for (const value of REAL_VALUES) expect(text, value).not.toContain(value);
+    expect(text).not.toContain("DOTENV_ONLY_SESSION_TOKEN");
     expect(profile.units[0]!.app?.auth).toMatchObject({ library: "next-auth", confirmed: true });
     // Only names, kinds and fixed words are in the facts.
     for (const entry of auth!.env) expect(Object.keys(entry).sort()).toEqual(["kind", "name"]);
