@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
-  ROVARA_CODE_AGENT_ID, TASK_MESSAGE_MAX_CHARS, change, orgProjectCatalogKey, projectRevisionKey, when,
+  ROVARA_CODE_AGENT_ID, ROVARA_REPLY_MARKER, TASK_MESSAGE_MAX_CHARS, change, orgProjectCatalogKey, projectRevisionKey, when,
   type JsonValue, type ProjectDefinition,
 } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
@@ -13,6 +13,7 @@ import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { retryBlockedStep } from "../../packages/broker/src/core/task-flow/retry.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
+import { deliverReviewRequest, type ReviewCommentEvent } from "../../packages/broker/src/core/sources/github-review-request.js";
 import { TASK_MESSAGE_WORDS, messageStandingOf } from "../../packages/broker/src/core-host/app/task-message.js";
 import { claimLiveDelivery, endLiveClaim, notesFedUpdate, stepNotes } from "../../packages/broker/src/core/sessions/notes.js";
 import { stopTaskOnRequest } from "../../packages/broker/src/core/task-flow/stop-request.js";
@@ -679,3 +680,94 @@ describe("canMessage on the task read: the same answer as the message route, for
     expect((await t.send(t.owner, "too late"))?.statusCode).toBe(400);
   });
 });
+
+// ONE-PLAN 1210 (lane sources): a person's review comment on Rovara's pull request is a request on the task, through the one message path.
+describe("a GitHub review comment on Rovara's pull request is a request on the task", () => {
+  const GITHUB_OWNER = "gh-owner";
+  const event = (overrides: Partial<ReviewCommentEvent> = {}, taskId = ""): ReviewCommentEvent => ({
+    taskId, repositoryUrl: "https://github.com/example/demo", number: 7, kind: "review_comment", commentId: "555", body: "Please rename this helper",
+    author: { login: "maya", id: GITHUB_OWNER, type: "User" }, path: "src/a.ts", line: 12, ...overrides,
+  });
+  async function review(options: { permission?: string | undefined } = {}) {
+    const t = await running();
+    const accounts = new Map<string, { principal: ReturnType<typeof testOwnerPrincipal> }>([
+      [GITHUB_OWNER, t.owner], ["gh-reader", t.reader], ["gh-other", t.outsider],
+    ].map(([id, caller]) => [id as string, { principal: (caller as { principal: ReturnType<typeof testOwnerPrincipal> }).principal }]));
+    const permissions: Array<[string, string]> = [];
+    const deps = {
+      flow: t.deps,
+      permissionOf: async (url: string, login: string) => { permissions.push([url, login]); return "permission" in options ? options.permission : "write"; },
+      personOf: async (account: { accountId: string; provider: string; tenant: string }) => account.provider === "github" ? accounts.get(account.accountId)?.principal : undefined,
+      taskUrl: (taskId: string) => `https://app.example/tasks/${taskId}`,
+    };
+    const deliver = (overrides: Partial<ReviewCommentEvent> = {}) => deliverReviewRequest(deps, event(overrides, t.task.taskId));
+    return { t, deliver, permissions };
+  }
+  const SAID_LIMIT = (reply: string | undefined) => { if (reply !== undefined) { expect(reply.length).toBeLessThanOrEqual(200); expect(reply).not.toMatch(/[\p{Cc}@]/u); } };
+
+  it("a linked owner with write access: the comment is saved as the task's message (shown as a web message), and one fixed reply with the task link is the answer", async () => {
+    const { t, deliver, permissions } = await review();
+    const result = await deliver();
+    expect(result.outcome).toBe("requested");
+    expect(result.reply).toContain("I'll work it into this task's next step.");
+    expect(result.reply).toContain(`https://app.example/tasks/${t.task.taskId}`);
+    SAID_LIMIT(result.reply);
+    expect(permissions).toEqual([["https://github.com/example/demo", "maya"]]);
+    expect(await t.noteKeys()).toHaveLength(1);
+    const read = await t.read();
+    expect(read.task.messages).toEqual([expect.objectContaining({ source: "web", text: "GitHub review comment on src/a.ts:12: Please rename this helper" })]);
+  });
+
+  it("the same comment again is the same message: nothing more is saved or said", async () => {
+    const { t, deliver } = await review();
+    expect((await deliver()).outcome).toBe("requested");
+    const again = await deliver();
+    expect(again).toEqual({ outcome: "repeated" });
+    expect(await t.noteKeys()).toHaveLength(1);
+  });
+
+  it("a person without write access (or whose access cannot be read) is not acted on and not answered: nothing saved", async () => {
+    for (const permission of ["read", "none", undefined]) {
+      const { t, deliver } = await review({ permission });
+      expect(await deliver(), String(permission)).toEqual({ outcome: "no_write_access" });
+      expect(await t.noteKeys()).toEqual([]);
+    }
+  });
+
+  it("a bot, an app, and Rovara's own reply are never a request, and the host is not even asked about them", async () => {
+    const { t, deliver, permissions } = await review();
+    expect(await deliver({ author: { login: "dependabot[bot]", id: GITHUB_OWNER, type: "Bot" } })).toEqual({ outcome: "not_a_person" });
+    expect(await deliver({ body: `Got your comment.\n\n${ROVARA_REPLY_MARKER}` })).toEqual({ outcome: "not_a_person" });
+    expect(permissions).toEqual([]);
+    expect(await t.noteKeys()).toEqual([]);
+  });
+
+  it("a writer who is not linked to a Rovara member is told once, in fixed words, how to link; one linked in another company is the same", async () => {
+    const { t, deliver } = await review();
+    const unlinked = await deliver({ author: { login: "zed", id: "gh-nobody", type: "User" } });
+    expect(unlinked.outcome).toBe("not_linked");
+    expect(unlinked.reply).toContain("Link your GitHub account in Rovara");
+    SAID_LIMIT(unlinked.reply);
+    expect((await deliver({ author: { login: "otto", id: "gh-other", type: "User" } })).outcome).toBe("not_linked");
+    expect(await t.noteKeys()).toEqual([]);
+  });
+
+  it("a linked member who only READS the task is told it is the owner's to ask for, and nothing is saved", async () => {
+    const { t, deliver } = await review();
+    const result = await deliver({ author: { login: "rae", id: "gh-reader", type: "User" } });
+    expect(result.outcome).toBe("not_yours");
+    expect(result.reply).toContain("Only the person this task runs for");
+    SAID_LIMIT(result.reply);
+    expect(await t.noteKeys()).toEqual([]);
+  });
+
+  it("an empty comment is nothing, and a finished task answers in its own fixed words (never a silent drop)", async () => {
+    const { t, deliver } = await review();
+    expect(await deliver({ body: "   " })).toEqual({ outcome: "empty" });
+    await t.world.store.update({ key: taskKey(t.task.taskId), ops: [change.set("closedAt", new Date(t.world.clock.now).toISOString())] });
+    const closed = await deliver({ commentId: "556" });
+    expect(closed.outcome).toBe("refused");
+    expect(closed.reply).toBe(TASK_MESSAGE_WORDS.closed);
+  });
+});
+

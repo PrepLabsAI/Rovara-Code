@@ -55,6 +55,7 @@ import { linearCompanyWiring } from "./linear-wiring.js";
 import { boundedCompanyReads, ownPartitionRow, recordInCompany } from "./company-check.js"; import { grantKeyFor, noCompanyRefusal, requireNamedCompany, revisionKeyFor } from "./company-layout.js";
 
 import { handleGithubWebhookRoute } from "./github-webhook-route.js";
+import { liveMentionNames } from "./github-core-webhooks.js";
 
 import { CredentialUnavailable } from "@agentx/gateway";
 import { unsupportedThinkingLevels } from "@agentx/model-runtime/thinking-levels";
@@ -695,13 +696,24 @@ function webhookGithubBindings(dependencies: AwsBrokerDependencies): GithubInsta
   return dependencies.githubBindings ?? dependencies.clientProjects?.bindings;
 }
 
+const mentionNameReaders = new WeakMap<object, () => Promise<readonly string[]>>();
+/** One reader per App client, so the live slug is remembered across deliveries (a flood of deliveries does not ask GitHub per delivery). */
+function mentionNamesFor(github: { appSlug(): Promise<string> }): () => Promise<readonly string[]> {
+  let reader = mentionNameReaders.get(github);
+  if (reader === undefined) { reader = liveMentionNames(() => github.appSlug()); mentionNameReaders.set(github, reader); }
+  return reader;
+}
+
 async function routeGithubWebhook(dependencies: AwsBrokerDependencies, request: BrokerHttpRequest): Promise<ReturnType<typeof json>> {
   if (request.method !== "POST") return json(errorBody(routeNotServed()), request.requestId, 404);
   const bindings = webhookGithubBindings(dependencies);
+  const appSlugReader = dependencies.developer?.githubConnect?.github;
   // Webhook lane W0: the route's front half (shape, secret, HMAC over the raw body, then the core branch) is aws/github-webhook-route.ts; the installation lifecycle handler runs with the secret that verified.
   const answer = await handleGithubWebhookRoute({
     headers: request.headers, body: request.body, secret: dependencies.githubWebhookSecret, isSecretMissing: isWebhookSecretMissing, now: Date.now, log: brokerLogLine,
-    ...(bindings === undefined ? {} : { core: { documentClient: dependencies.documentClient, tableName: dependencies.tableName, bindings } }),
+    ...(bindings === undefined ? {} : { core: { documentClient: dependencies.documentClient, tableName: dependencies.tableName, bindings, onReviewRequest: async (companyId, event) => await builtCoreRoot?.reviewRequest?.(companyId, event),
+      // A comment is a request only when it mentions the App: its LIVE slug and bot login (read lazily, remembered), the product's names as the fallback.
+      ...(appSlugReader === undefined ? {} : { mentionNames: mentionNamesFor(appSlugReader) }) } }),
     // Guided onboarding PR 3: an `installation` event (uninstalled, suspended, unsuspended) marks the binding; it is verified by the same signature check first. D1: the old workflow engine's
     // pull request handler is gone: every other delivery that maps to no core task is answered 202 IGNORED by the route.
     installation: bindings === undefined ? undefined : (webhookSecret) => handleGithubInstallationWebhook({ rawBody: request.body ?? "", headers: request.headers, secret: webhookSecret, bindings, log: brokerLogLine }),
