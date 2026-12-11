@@ -45,7 +45,6 @@ export * from "./project-learning.js";
 export * from "./how-we-work.js";
 export * from "./how-we-work-track-record.js";
 export * from "./second-review.js";
-export * from "./app-diagnosis.js";
 export * from "./app-model-selection.js";
 export * from "./app-model-selection-lines.js";
 export * from "./app-second-review.js";
@@ -150,7 +149,6 @@ export * from "./e2e-runtime-registration.js";
 export * from "./e2e-application.js";
 export * from "./e2e-application-services.js";
 export * from "./e2e-application-accounts.js";
-export * from "./e2e-native-recipes.js";
 export * from "./e2e-application-metadata.js";
 export { APPLICATION_E2E_TEST_PATH, e2eApplicationUpstreamTestIdFromIdentity } from "./e2e-case-identity.js";
 export type { E2EApplicationPlanSelectionInput, E2EApplicationPortableProjection } from "./e2e-application-execution-plan.js";
@@ -205,7 +203,6 @@ export * from "./agent-node.js";
 export * from "./connections.js";
 export * from "./connection-types-observability.js";
 export * from "./agent-recipe-node.js";
-export * from "./comment-triggers.js";
 export * from "./agent-run-node.js";
 export * from "./agent-guardrails.js";
 export * from "./agent-templates.js";
@@ -226,9 +223,7 @@ export * from "./forward-reader-unknown.js";
 export * from "./chain-session.js";
 export * from "./trigger-specs.js";
 export * from "./triggers.js";
-export * from "./builtin-triggers.js";
 export * from "./event-hooks.js";
-export * from "./session-views-node.js";
 export * from "./script-tokens.js";
 
 
@@ -429,7 +424,6 @@ export * from "./test-id.js";
 export * from "./verification-result.js";
 export * from "./pr-verdict.js";
 export * from "./pull-request-words.js";
-export * from "./e2e-model-spend.js";
 
 // Learning v2: the Team record and lessons (R1).
 export * from "./app-lessons.js";
