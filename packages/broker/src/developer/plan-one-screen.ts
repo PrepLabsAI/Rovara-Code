@@ -366,5 +366,3 @@ function withoutLines(draft: Draft, drops: ReadonlyArray<{ list: (typeof DROPPAB
   };
 }
 
-/** How many top-level claims no check or scenario proves ("not planned"): the same reading as the card's proof line. */
-export const planUntestedClaims = (plan: PlanDocument): number => plan.claims.filter((claim) => claimProofKind(plan, claim) === "not_planned").length;

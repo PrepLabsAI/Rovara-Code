@@ -220,8 +220,4 @@ export async function fetchLiveFacts(deps: ReplayDependencies, input: { orgId: O
 
 export { SOURCE_ONLY_NOTE, downgradeSourceOnlyFindings } from "@agentx/contracts";
 
-/** The call fetched for display: one cited item, with whatever the page shows about it. */
-export async function readCitation(store: Pick<CitationStore, "list">, orgId: OrgId, taskId: string, sourceId: string, itemRef: string): Promise<StoredCitation | undefined> {
-  return (await store.list(orgId, taskId)).find((entry) => entry.citation.sourceId === sourceId && entry.citation.itemRef === itemRef);
-}
 

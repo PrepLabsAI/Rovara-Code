@@ -8,7 +8,7 @@ import {
   type E2EApplicationSelectionRecord, type RequalifyDrainRead,
 } from "@agentx/contracts";
 import { isConditional } from "../aws/broker-shared.js";
-import { ApplicationDispatchRefusal, applicationSelectionStillCurrent } from "./application-dispatch-check.js";
+import { applicationSelectionStillCurrent } from "./application-dispatch-check.js";
 
 /**
  * AUTOREQUALIFY (AR-3): what the renewal of the browser and API test machine asks of the work around it.
@@ -168,8 +168,6 @@ export async function requalifyDrainCount(store: RequalifyHoldStore, now: number
 
 // ---- a renewal is not any other change of the selection ----------------------------------------------------------------------------------------------------------------------
 
-/** A dispatch refused only because the test machine was renewed. Its message begins with `WORKFLOW_APPLICATION_RUNTIME_RENEWED_PREFIX`. */
-export class ApplicationRuntimeRenewed extends ApplicationDispatchRefusal {}
 
 type SelectionRow = E2EApplicationSelectionRecord["runtimeRows"][number];
 

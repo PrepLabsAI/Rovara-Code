@@ -8,7 +8,6 @@ import type { HumanEditJob } from "./capture-types.js";
 
 /** `sent_back`: a person sent the still-open task back with their words (learn on send-back): reflected now, so the correction can help the next task before this one ends. */
 export const REFLECT_OUTCOMES = ["merged", "closed", "abandoned", "reverted", "sent_back"] as const;
-export type ReflectOutcome = (typeof REFLECT_OUTCOMES)[number];
 
 /** The most send-backs of ONE task that are reflected on while it is open (each is one paid learning call, inside the company's monthly learning cap); later ones are learned at the task's end. */
 export const SEND_BACK_REFLECTIONS_MAX = 3;

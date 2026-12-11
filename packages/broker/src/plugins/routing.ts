@@ -33,13 +33,6 @@ function connectionNamed(registry: RegistryView, name: PluginKind): CodeHost | u
   return registry.get("code-host", name) ?? defaultConnectionOf(registry, name);
 }
 
-/** The default connection of a provider (item C2): the one a repository that names no code host uses. Throws CONFIG_INVALID (a fixed sentence) when the provider has none. */
-export function defaultCodeHostFor(registry: RegistryView, provider: PluginKind): CodeHost {
-  requireKind(provider);
-  const host = defaultConnectionOf(registry, provider);
-  if (host === undefined) throw agentXError("CONFIG_INVALID", NO_CODE_HOST_MESSAGE);
-  return host;
-}
 
 /** The code host registered under this name (a connection), or the default connection of the provider of that name; throws CONFIG_INVALID (a fixed sentence) when there is none. */
 export function codeHostForKind(registry: RegistryView, kind: PluginKind): CodeHost {

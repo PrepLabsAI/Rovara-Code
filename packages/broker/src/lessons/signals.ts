@@ -32,7 +32,6 @@ export interface ProjectSignals {
   at: number;
   truncated: boolean;
 }
-export const NO_SIGNALS: Omit<ProjectSignals, "at"> = Object.freeze({ cleanMergeRate: null, evidence: new Map<string, LessonEvidence>(), repeats: new Map<string, { matched: number; back: number }>(), questions: new Map<string, QuestionInfo>(), underQuestion: new Set<string>(), askedToKeep: new Map<string, number>(), truncated: false });
 
 export interface SignalsReader { read(key: ScopeKey): Promise<ProjectSignals | undefined> }
 

@@ -151,8 +151,6 @@ export interface LessonsHost {
   ownTask(taskId: string): Promise<TaskRecord | undefined>;
 }
 
-/** The replay check's name for the live load's plan reading (#1051): the same function as `taskPlanFacts` (#1029), one implementation. */
-export const taskPlanLoadFacts = taskPlanFacts;
 
 export function createLessonsHost(input: LessonsHostInput): LessonsHost {
   const { flow, runtime, companyId, now, log, enabled } = input;

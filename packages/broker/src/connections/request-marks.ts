@@ -30,14 +30,6 @@ export function requestMarkStep(deps: MarkDeps, request: RequestMark, result?: u
   };
 }
 
-/** What an earlier request of this developer's with this id did, or undefined when it did nothing or its item has expired. */
-export async function readRequestMark(deps: MarkDeps, orgId: OrgId, developerId: string, requestId: string): Promise<{ fingerprint: string; result: unknown } | undefined> {
-  const earlier = await deps.store.get(agentRequestKey(orgId, developerId, requestId));
-  const expires = earlier?.[INDEX_EXPIRY_ATTRIBUTE];
-  if (earlier === undefined || (typeof expires === "number" && expires <= Math.floor(deps.now() / 1000))) return undefined;
-  const fingerprint = earlier["fingerprint"];
-  return { fingerprint: typeof fingerprint === "string" ? fingerprint : "", result: earlier["result"] };
-}
 
 /**
  * One transaction. A refused condition becomes the error `refuse` picks from the indexes that failed; the request's own step failing is a reused request id. With `request`, its item is added

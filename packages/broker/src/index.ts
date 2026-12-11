@@ -1,8 +1,6 @@
 export * from "./auth.js";
 export * from "./authorization.js";
 export * from "./callbacks.js";
-export * from "./conversations.js";
-export * from "./diagnostics.js";
 export * from "./dispatcher.js";
 export * from "./events.js";
 export * from "./github-app.js";
@@ -15,7 +13,6 @@ export * from "./projects.js";
 export * from "./repository-access.js";
 export * from "./resume.js";
 export * from "./registry.js";
-export * from "./tasks.js";
 export * from "./workspaces.js";
 export * from "./worker-callbacks.js";
 export * from "./ports/index.js";
