@@ -13,6 +13,7 @@ import { decideNotices, overrideIdsOf, seenOf, type Notice, type Seen, type Targ
 import type { RenderContext } from "./render.js";
 import { sendChatEvent } from "./sender.js";
 import type { WebNote, WebRole } from "./web-people.js";
+import type { CompanyTelling, Told } from "./web-sink.js";
 import type { TicketRef } from "../ticket-updates/origin.js";
 import { ticketStopIdOf } from "../ticket-updates/stop-notice.js";
 
@@ -60,7 +61,7 @@ export interface NotifyResult { sent: number; failed: number; skipped: number }
 
 /** Stable for the same notice (a retry makes the same id) and different for an edit of the same message (same key, new words), so a sink that drops repeats never drops the edit. */
 const eventIdOf = (taskId: string, binding: Binding, notice: Notice): string => {
-  const body = notice.target === "slack" ? notice.message : notice.target === "linear" ? notice.activity : notice.target === "ticket" ? notice : notice.line;
+  const body = notice.target === "slack" ? notice.message : notice.target === "linear" ? notice.activity : notice.target === "ticket" ? notice : notice.why === "company" ? notice.telling : notice.line;
   return `evt_${createHash("sha256").update(JSON.stringify(["notifier", taskId, binding.kind, binding.ref, notice.key, notice.mode, body]), "utf8").digest("base64url").slice(0, 32)}`;
 };
 
@@ -180,6 +181,29 @@ export function createNotifier(ports: NotifierPorts): { notify(taskId: string): 
       return total;
     },
   };
+}
+
+/**
+ * Tells people a notice that is not about a task's view (an admin's knowledge or model notice, upkeep paused, setup broken, a stale wait's reminder), through the web sink: each person is a company-scoped `web` binding of their own, the
+ * subject (not a task) is what the row is keyed by, and what is told is the telling's kind, in the drain's fixed words. A send that fails is a counted, logged `notifier.sink_failed` and the rest are still told; the caller decides what a
+ * failure owes (its own marker given back, so the notice is tried again). Never throws.
+ */
+export async function tellPeople(ports: Pick<NotifierPorts, "sinks" | "log">, telling: CompanyTelling, people: readonly string[]): Promise<Told> {
+  const sink = ports.sinks.web;
+  const told: Told = { told: 0, failed: 0 };
+  for (const personId of new Set(people)) {
+    const binding: Binding = { kind: "web", ref: personId, personId, sessionId: telling.subjectId, role: "admin" };
+    const notice: Notice = { target: "web", mode: "feed", why: "company", key: `company:${telling.kind}:${telling.subjectId}`, telling };
+    try {
+      if (sink === undefined) throw new Error("no web sink");
+      await sink.send(binding, notice, { eventId: eventIdOf(telling.subjectId, binding, notice), taskId: telling.subjectId });
+      told.told += 1;
+    } catch (error) {
+      ports.log("notifier.sink_failed", { subject: telling.subjectId, target: "web", why: notice.why, kind: telling.kind, error: error instanceof Error ? error.name : "unknown" });
+      told.failed += 1;
+    }
+  }
+  return told;
 }
 
 /**

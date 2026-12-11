@@ -7,9 +7,10 @@
 //     upkeep only: chains, triggers and custom agents stay hidden).
 //   - the PAUSE: `upkeepPauseHooks` writes the admins' notice (once per company, project, month and reason) when the limit read says paused before a start, and when the gateway pauses a started run.
 import { createHash } from "node:crypto";
-import { AGENTX_NAME_PATTERN, UPKEEP_TARGET_KIND, change, when, type DocumentStore, type DueSchedule, type OrgId, type ScheduleSubscription, type Scheduler, type UpkeepPauseReason } from "@agentx/contracts";
+import { AGENTX_NAME_PATTERN, UPKEEP_TARGET_KIND, change, when, type DocumentStore, type DueSchedule, type OrgId, type RealtimePublisher, type ScheduleSubscription, type Scheduler, type UpkeepPauseReason } from "@agentx/contracts";
 import type { AutomationSwitch } from "../automation/switch.js";
-import { queueUpkeepPaused } from "../notify/attention.js";
+import { webTeller } from "../notifier/web-sink.js";
+import { tellUpkeepPaused } from "./pause-notice.js";
 import { upkeepNightKey, type UpkeepScope } from "./keys.js";
 import { runUpkeepNight, type UpkeepNightDeps, type UpkeepNightResult } from "./night.js";
 import { upkeepIsOn } from "./settings.js";
@@ -65,14 +66,15 @@ export interface UpkeepPauseHooksDeps {
   now: () => number;
   /** Who is told: the project's admins and the company's owners and admins, as the host reads them now (64-hex person ids). */
   recipients(orgId: OrgId, project: string): Promise<readonly string[]>;
-  realtime?: Parameters<typeof queueUpkeepPaused>[0]["realtime"];
+  realtime?: Pick<RealtimePublisher, "publish"> | undefined;
   log?: (entry: Record<string, unknown>) => void;
 }
 
 /** The two places a pause is written: before a start (`UpkeepNightDeps.paused`) and when a started run is paused by the gateway (`WikiPageLoopDeps.onUpkeepPaused`). Each writes the same one-per-month-and-reason notice. */
 export function upkeepPauseHooks(deps: UpkeepPauseHooksDeps): { paused(input: { orgId: OrgId; project: string; reason: UpkeepPauseReason }): Promise<void>; onRunPaused(scope: { orgId: OrgId; project: string }, reason: UpkeepPauseReason): Promise<void> } {
+  const tell = webTeller({ store: deps.store, orgId: deps.companyId, now: deps.now, canNotify: () => true, realtime: () => deps.realtime, ...(deps.log === undefined ? {} : { log: deps.log }) });
   const write = async (project: string, reason: UpkeepPauseReason): Promise<void> => {
-    await queueUpkeepPaused({ store: deps.store, now: () => new Date(deps.now()), ...(deps.log === undefined ? {} : { log: deps.log }), realtime: deps.realtime, recipients: (orgId, project) => deps.recipients(orgId, project) }, { orgId: deps.companyId, project, reason });
+    await tellUpkeepPaused({ store: deps.store, tell, now: () => new Date(deps.now()), ...(deps.log === undefined ? {} : { log: deps.log }), recipients: (orgId, project) => deps.recipients(orgId, project) }, { orgId: deps.companyId, project, reason });
   };
   return {
     paused: async ({ orgId, project, reason }) => { if (orgId === deps.companyId) await write(project, reason); },

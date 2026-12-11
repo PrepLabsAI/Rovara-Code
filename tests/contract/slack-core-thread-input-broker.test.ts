@@ -4,7 +4,7 @@
 // Mutants are listed in briefs/lead4/L4-U5d-MUTANTS-20261118.md with the test that kills each.
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { SLACK_CHANNEL as SLACK, sharedTaskKey } from "@agentx/contracts";
+import { sharedTaskKey } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { issueChannelLinkCode, redeemChannelLinkCode } from "../../packages/broker/src/core/channel/links.js";
 import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.js";
@@ -38,10 +38,8 @@ async function world(options: { entry?: "none" | "no-thread-input"; stamp?: bool
   await redeemChannelLinkCode({ store, orgId: company, now: Date.now }, PERSON, code.code);
   const calls: Array<{ caller: unknown; input: Record<string, unknown> }> = [];
   const answerWith: { value: ChatThreadInputResult | Error } = { value: { outcome: "captured", notice: "note_saved" } };
-  const decisions: unknown[] = [];
   const entry: CoreTaskEntry = {
     route: vi.fn(async () => undefined),
-    chatDecision: vi.fn(async (caller: CoreEntryCaller) => { decisions.push(caller); return { outcome: "decided" as const }; }),
     ...(options.entry === "no-thread-input" ? {} : {
       threadInput: vi.fn(async (caller: CoreEntryCaller, input: ChatThreadInput) => {
         calls.push({ caller, input: { ...input } });
@@ -64,32 +62,18 @@ async function world(options: { entry?: "none" | "no-thread-input"; stamp?: bool
   const note = (extra: Record<string, unknown> = {}) => handler({
     source: "agentx.slack-ingress", action: "thread-note", taskId: TASK, userId: USER, thread, eventId: "EvNote0001", messageTs: "1700000001.000100", text: "Also cover the 404 case.", ...extra,
   });
-  /** A core plan press (the interactivity Lambda's invoke), APPROVE in this thread. */
-  const press = (actorTenant = SLACK_TEAM) => handler({ source: "agentx.slack-ingress", action: "core-plan-press", press: {
-    conversation: { channel: SLACK, tenant: SLACK_TEAM, space: SLACK_CHANNEL, thread: thread.threadTs }, actor: { channel: SLACK, tenant: actorTenant, userId: USER },
-    eventId: "EvPress0001", requestId: randomUUID(), expectedRevision: 1, artifactDigest: "c".repeat(64), decision: "APPROVE", reason: "",
-  } });
-  return { ...h, handler, entry, calls, answerWith, note, press, decisions, store, workspaces };
+  return { ...h, handler, entry, calls, answerWith, note, store, workspaces };
 }
 
 describe("DEC 254zzz95: the install team of a NAMED company runs its thread follow-ups as that company", () => {
 
-  it("a core plan press whose actor names another workspace is not switched, and is refused before the core", async () => {
-    const w = await world({ installTeam: true });
-    const result = await w.press("T0ELSEWHERE");
-    expect(JSON.parse(result.body)).toEqual({ status: "refused", reason: "not_allowed" });
-    expect(w.decisions).toEqual([]);
-  });
-
   // #1650: an install team with no company (unbound, unreadable, or still the built-in company's) is refused like any other team; there is no legacy view to fall back to.
-  it("an install team with no company reaches nothing: neither the core's input nor a press decision", async () => {
+  it("an install team with no company reaches nothing in the core", async () => {
     const w = await world({ installTeam: true });
     w.workspaces.requireCompany = async () => { throw new Error("refused"); };
     const result = await w.note({ mention: true });
     expect(JSON.parse(result.body)).toEqual({ outcome: "refused" });
     expect(w.calls).toEqual([]);
-    expect(JSON.parse((await w.press()).body)).toMatchObject({ status: "refused" });
-    expect(w.decisions).toEqual([]);
   });
 });
 

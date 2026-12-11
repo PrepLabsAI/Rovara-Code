@@ -15,6 +15,7 @@ import { ticketNotices } from "./ticket-notices.js";
 import { statusWordOf } from "./words.js";
 import { renderLinearActivity, renderMessage, renderWebLine, type LinearActivity, type RenderContext, type RenderedMessage } from "./render.js";
 import type { WebNote, WebRole } from "./web-people.js";
+import type { CompanyTelling } from "./web-sink.js";
 
 export type TargetKind = "slack" | "linear" | "web" | "ticket";
 
@@ -41,6 +42,8 @@ export type Notice =
   | { target: "slack"; mode: "post" | "edit"; why: "ack" | "change" | "loud"; key: string; message: RenderedMessage }
   | { target: "linear"; mode: "activity"; why: "ack" | "change" | "heartbeat"; key: string; activity: LinearActivity }
   | { target: "web"; mode: "feed"; why: "loud" | "note"; key: string; line: ReturnType<typeof renderWebLine>; /** A note (not the task's status): what it is and the name it carries. */ note?: Pick<WebNote, "kind" | "by"> }
+  /** A notice that is not about a task's view (`tellPeople`): the words are the drain's own, fixed by the kind. */
+  | { target: "web"; mode: "feed"; why: "company"; key: string; telling: CompanyTelling }
   | ({ target: "ticket"; why: "change" | "loud"; key: string } & TicketNoticeBody);
 
 /** What the fixed comment of a moment is made of (`ticketUpdateText`): the title, the pull requests' links and the ready line's facts; the sink adds the status the ticket moved to, if it did. */

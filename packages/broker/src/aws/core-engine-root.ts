@@ -100,7 +100,6 @@ import { sessionAutoSave, sessionBaseline, sessionProfile, sessionRepositories, 
 import { deployedDecisionCards, deployedDevWiringParts, deployedSessionMembers, hostedChatApproval, hostedDecisionService, approvalDecisionProofs, type DeployedPeople } from "../core-host/deployed-decisions.js";
 import { createDecisionsReconcileService, indexMetricEntry } from "../core-host/decisions-reconcile.js";
 import { involvedTaskIds } from "../core/task-flow/involved.js";
-import { decideFromChat } from "../core-host/chat-decision.js";
 import { createEvalPlanSources } from "../core/eval-plan/eval-plan-source.js";
 import { createEvalStandInDescriptorSource } from "../core/eval-plan/eval-stand-in-descriptor.js";
 import { createEvalEnvironmentSource, evalSavedEnvDepsOf, repositoryPathsOf, type EvalEnvironmentSource } from "../core/eval-plan/eval-environment-source.js";
@@ -118,7 +117,8 @@ import { createKnowledgeSwitchApi, type KnowledgeSwitchApi } from "../core-host/
 import { createHostedSystemRuns, effectiveSystemRunsGateOf, hostedSystemRunsFor, hostedUpkeepOn, readSystemRunsSwitch, upkeepAvailableFor } from "../core-host/system-runs.js";
 import { createHostedAutomationStop, createHostedWikiRefresh } from "../core-host/wiki-refresh.js";
 import { createUpkeepAdministers, createUpkeepRecipients } from "../core-host/upkeep-recipients.js";
-import { queueSetupBroken } from "../core/notify/attention.js";
+import { tellSetupBroken } from "../core/setup-agent/broken-notice.js";
+import { webTeller } from "../core/notifier/index.js";
 import type { ChatThreads } from "../core-host/chat-threads.js";
 import { projectPageUrl } from "../core/decisions/open-path.js";
 import { createCoreTaskRuleRoutes } from "./core-task-rule-routes.js";
@@ -1047,9 +1047,11 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     };
     const recipients = createUpkeepRecipients(companyId, sources);
     const administers = createUpkeepAdministers(companyId, sources);
-    const pauses = upkeepPauseHooks({ store, companyId, now: () => now().getTime(), recipients, realtime: registry.get("realtime", registry.names("realtime")[0] ?? ""), log: (entry) => log({ event: "core_engine.upkeep", ...entry }) });
-    // L4-U5: the admins' one "Setup needs repair" notice (queued once per re-check), over the same recipients and attention queue as the pause notice.
-    const setupBroken = (input: { project: string; recheckKey: string }): Promise<unknown> => queueSetupBroken({ store, now: () => now(), recipients, realtime: registry.get("realtime", registry.names("realtime")[0] ?? ""), log: (entry) => log({ event: "core_engine.setup_broken", ...entry }) }, { orgId: companyId, project: input.project, recheckKey: input.recheckKey });
+    const realtime = registry.get("realtime", registry.names("realtime")[0] ?? "");
+    const pauses = upkeepPauseHooks({ store, companyId, now: () => now().getTime(), recipients, realtime, log: (entry) => log({ event: "core_engine.upkeep", ...entry }) });
+    // L4-U5: the admins' one "Setup needs repair" notice (told once per re-check), over the same recipients and the same notifier sink as the pause notice.
+    const tell = webTeller({ store, orgId: companyId, now: () => now().getTime(), canNotify: () => true, realtime: () => realtime, log: (entry) => log({ event: "core_engine.setup_broken", ...entry }) });
+    const setupBroken = (input: { project: string; recheckKey: string }): Promise<unknown> => tellSetupBroken({ store, tell, now: () => now(), recipients, log: (entry) => log({ event: "core_engine.setup_broken", ...entry }) }, { orgId: companyId, project: input.project, recheckKey: input.recheckKey });
     return { gate, administers, pauses, setupBroken };
   };
   // The "waiting on you" index's reconcile and backfill (core-host/decisions-reconcile.ts): the old full scan of each member's tasks, a few people a pass, off the request path. It needs the sign-in table's member list; without it nothing
@@ -1635,16 +1637,6 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     const coreTasks = coreTaskEntryFrom(routes, deployedCallerOf, chatThreads === undefined ? undefined : (deployed, input) => recordChatThread({ chatThreads, runtimeFor: (companyId) => app.runtimeFor(companyId), now: () => now().getTime() }, deployed, input),
       // L4-U5d: a later message in that thread is input for the task (one line here; the rule and the routing are core-host/chat-thread-input.ts).
       chatThreads === undefined ? undefined : (deployed, input) => addChatThreadInput({ chatThreads, runtimeFor: (companyId) => app.runtimeFor(companyId), now: () => now().getTime(), origin: originOf }, deployed, input),
-      // HW5b: a press of Approve, or the words for Request changes, on the plan card (one line here; the rule is core-host/chat-decision.ts and the approvers' `chat-<channel>` method).
-      chatApproval === undefined || chatThreads?.personOf === undefined ? undefined : (deployed, press) => decideFromChat({
-        chatThreads, proofKey: approvalProofKeyOf(inputs.callbackSigningKey), now: () => now().getTime(), log: (entry) => log({ ...entry, companyId: deployed.principal.companyId }),
-        companyFor: async (companyId) => {
-          const runtime = await app.runtimeFor(companyId);
-          const registry = await app.registry();
-          // The same gate as the web's decision cards (the company's approvers point, with the policy hook's wrapper); it is rebuilt per press, as the card routes' is per company.
-          return { store: runtime.flow.deps.store, gate: hostedDecisionService({ deps: runtime.flow.deps, registry, companyId, now, people: { membershipOf, projectGrantRole } }).gate };
-        },
-      }, deployed, press),
       // A direct message to Rovara: a reply in a task card's thread, or the person's only running task (core-host/chat-direct-message.ts; the same rule and delivery path as a thread reply).
       chatThreads === undefined ? undefined : (deployed, input) => addChatDirectMessage({ chatThreads, runtimeFor: (companyId) => app.runtimeFor(companyId), now: () => now().getTime() }, deployed, input));
     // Lane L12: the same routes and caller mapping on /v1/app/*, with the person erase (below) next to them.
@@ -1791,7 +1783,6 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       ...(entry.taskStanding === undefined ? {} : { taskStanding: entry.taskStanding.bind(entry) }),
       // A queued task's block on the same list's rows (its place, the cause and the tasks that hold the person's places).
       ...(entry.taskQueue === undefined ? {} : { taskQueue: entry.taskQueue.bind(entry) }),
-      ...(entry.chatDecision === undefined ? {} : { chatDecision: (caller: CoreEntryCaller, press: Parameters<NonNullable<CoreTaskEntry["chatDecision"]>>[1]) => entry.chatDecision!(caller, press) }),
       // S1: the task action registry's two methods (a method left out here is dropped silently: tests/unit/task-actions-surfaces.test.ts fails when the three places disagree).
       ...taskActionMethodsOf(entry),
       stopWorkspaceForAdmin,

@@ -1,6 +1,5 @@
 // L4-HW5b (owner decision 2026-11-18): the hosted Slack plan card matches the laptop's. A low or medium risk plan's card has Approve and Request changes in Slack; a high risk plan keeps "Open the task". Everything below runs the REAL
-// pieces over the memory store: the hosted approvers with their `chat-slack` method, the company's decision gate (`hostedDecisionService`), the hosted Slack seam over a fake web API, the person resolver over real link rows, the core entry
-// (`coreTaskEntryFrom` -> `chatDecision`), the broker's route (`slackCorePress`) and the interactivity handlers (`corePlanPressHandler`, `corePlanSubmission`). Mutants are listed in the PR body with the test that kills each.
+// pieces over the memory store: the hosted approvers with their `chat-slack` method, the company's decision gate (`hostedDecisionService`), the hosted Slack seam over a fake web API, the person resolver over real link rows, the interactivity handlers (`corePlanPressHandler`, `corePlanSubmission`). Mutants are listed in the PR body with the test that kills each.
 import { linkSpace } from "../support/channel-link-seed.js";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -15,11 +14,9 @@ import { coreAdapter } from "../../packages/broker/src/core-host/registry.js";
 import { HOSTED_IDENTITY_PROVIDER, createHostedIdentity } from "../../packages/broker/src/core-host/hosted-modules.js";
 import { createHostedApprovers, approvalProofKeyOf } from "../../packages/broker/src/core-host/hosted-approvers.js";
 import { hostedChatApproval, hostedDecisionService, type DeployedPeople } from "../../packages/broker/src/core-host/deployed-decisions.js";
-import { decideFromChat } from "../../packages/broker/src/core-host/chat-decision.js";
 import { createTaskActionRoutes, relinkedBefore } from "../../packages/broker/src/core-host/task-action-routes.js";
 import { chatPressToken } from "../../packages/broker/src/core-host/hosted-chat-approval.js";
-import { coreTaskEntryFrom, type CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
-import { deployedCallerFromMembership, hostedTaskAccess } from "../../packages/broker/src/aws/core-engine-root.js";
+import { hostedTaskAccess } from "../../packages/broker/src/aws/core-engine-root.js";
 import { hostedSlackThreads } from "../../packages/broker/src/aws/slack-thread-channel.js";
 import { createSlackPersonResolver } from "../../packages/broker/src/aws/slack-person.js";
 import { CORE_APPROVE_ACTION, CORE_CHANGES_ACTION, OUT_OF_DATE_WORDS, corePlanPressHandler, corePlanSubmission, type CorePlanPressDeps } from "../../packages/broker/src/aws/slack-core-plan-press.js";
@@ -177,22 +174,6 @@ async function world(options: { kind?: Kind; post?: boolean; withChat?: boolean;
   memberships.delete("dev-gone");
   const milestone = { kind: "plan_ready", orgId: ORG, taskId: task.taskId, at: new Date(fake.clock.now).toISOString(), text: "x" } as never;
   const gateOf = (companyId: OrgId = ORG) => hostedDecisionService({ deps: runtime.flow.deps, registry, companyId, now: () => new Date(fake.clock.now) }).gate;
-  // The core entry, as the root builds it: the caller's live membership, then `decideFromChat` over the company's own store and gate.
-  const decisionLog: Array<Record<string, unknown>> = [];
-  const entry: CoreTaskEntry = coreTaskEntryFrom(
-    { route: async () => undefined }, deployedCallerFromMembership(people.membershipOf), undefined, undefined,
-    (deployed, press) => decideFromChat({
-      chatThreads: threads, proofKey: PROOF_KEY, now: () => fake.clock.now, log: (entry) => decisionLog.push(entry),
-      companyFor: async (companyId) => ({ store: (await app.runtimeFor(companyId)).flow.deps.store, gate: hostedDecisionService({ deps: (await app.runtimeFor(companyId)).flow.deps, registry, companyId, now: () => new Date(fake.clock.now) }).gate }),
-    }, deployed, press),
-  );
-  // The broker's own mapping of a Slack account to a caller (`companySlackCaller`): a linked member of the workspace's company, or a refusal.
-  const resolve = createSlackPersonResolver({ workspaces: bindings, store: fake.store, companies, now: () => fake.clock.now });
-  const callerOf = (teamId: string, userId: string) => async () => {
-    const person = await resolve({ teamId, userId });
-    if (person.kind !== "linked") throw new Error("not linked");
-    return { developerId: person.personId, sessionId: "s", name: "Rovara member" };
-  };
   const post = slack.posts[0];
   const button = (id: string): Record<string, unknown> | undefined => buttonsOf(post).find((entryButton) => entryButton["action_id"] === id);
   const calls: string[] = [];
@@ -218,7 +199,7 @@ async function world(options: { kind?: Kind; post?: boolean; withChat?: boolean;
     } while (cursor !== undefined);
     return JSON.stringify(rows.map((row) => JSON.stringify(row)).sort());
   };
-  return { fake, cards, bindings, companies, teams, app, registry, storage, runtime, deps, memberships, grants, people, task, sessionId, slack, threads, milestone, approvers, entry, decisionLog, callerOf, post, button, pressDeps, action, calls, ephemerals, stepWorkflow, cardId, gateOf, snapshot, link };
+  return { fake, cards, bindings, companies, teams, app, registry, storage, runtime, deps, memberships, grants, people, task, sessionId, slack, threads, milestone, approvers, post, button, pressDeps, action, calls, ephemerals, stepWorkflow, cardId, gateOf, snapshot, link };
 }
 type World = Awaited<ReturnType<typeof world>>;
 
@@ -355,7 +336,7 @@ describe("the approvers' chat method on its own", () => {
   const requestOf = (w: World, over: Record<string, unknown> = {}) => ({
     companyId: ORG, requestId: "req-1.x", kind: "plan", subject: { type: "task", id: w.task.taskId }, revision: 1, artifactDigest: "a".repeat(64), risk: "medium" as const, outcome: "approve" as const, projectName: "payments", settlesClaims: true as const, ...over,
   });
-  /** The broker's own proof for this request and account (what `decideFromChat` makes), or a given token. */
+  /** The broker's own proof for this request and account (what the task action route makes), or a given token. */
   const proofOf = (request: { companyId: string; requestId: string; revision: number; artifactDigest: string; outcome?: string }, account: { provider: string; tenant: string; accountId: string } | undefined, token?: string) => ({
     proofId: randomUUID(), method: "chat-slack", requestId: request.requestId, revision: request.revision, artifactDigest: request.artifactDigest,
     token: token ?? (account === undefined ? "x" : chatPressToken(PROOF_KEY, { companyId: request.companyId, requestId: request.requestId.split(".")[0]!, revision: request.revision, artifactDigest: request.artifactDigest, outcome: request.outcome ?? "approve", tenant: account.tenant, userId: account.accountId })),
@@ -419,14 +400,11 @@ describe("the approvers' chat method on its own", () => {
 describe("the wiring (guards on the source, beside the behaviour above)", () => {
   const read = (path: string): string => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 
-  it("the hosted root builds the chat approval from its chat seam and passes it to the approvers; the entry's chat decision is wired", () => {
+  it("the hosted root builds the chat approval from its chat seam and passes it to the approvers", () => {
     const root = read("packages/broker/src/aws/core-engine-root.ts");
     expect(root).toContain("const chatApproval = hostedChatApproval(inputs.chatThreads, { membershipOf, projectGrantRole }, ");
     expect(root).toContain("...(chatApproval === undefined ? {} : { chat: chatApproval })");
-    expect(root).toMatch(/decideFromChat\(\{\s+chatThreads, proofKey: approvalProofKeyOf\(inputs\.callbackSigningKey\), now/u);
-    expect(root).toContain("chatDecision: (caller: CoreEntryCaller, press");
     const broker = read("packages/broker/src/aws/broker.ts");
-    expect(broker).toContain("isSlackCorePressEvent(event)");
     expect(broker).toContain("createSlackPersonResolver({ workspaces: slackCompany.workspaces");
     const interactivity = read("packages/broker/src/aws/slack-interactivity.ts");
     expect(interactivity).toContain("corePlanPressHandler(corePlan)");

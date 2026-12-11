@@ -132,7 +132,6 @@ import { dispatchAdminHttpRoute, dispatchCoreAndOperatorEvent, dispatchPreAuthHt
 export { PROJECT_SETUP_CAPTURE_POLICY, NAMED_COMPANY_CANDIDATE_WAITING, type RegisteredProjectRecord, type AwsBrokerInput } from "./broker-types.js";
 export { type SlackStopTaskEvent, type SlackWorkflowStartEvent, type SlackWorkflowDecisionEvent, type SlackWorkflowRetryEvent, type SlackWorkflowSendBackEvent, type SlackWorkflowResolveFindingsEvent, type SlackWorkflowCloseEvent, type SlackWorkflowReviewRetryEvent, type SlackWorkflowFeedbackFindingsDecisionEvent, type SlackWorkflowFeedbackNoteEvent, type SlackTaskAuthorizationEvent, type SlackTaskPeopleConfirmEvent, type SlackTaskPeopleReadEvent, type SlackTaskPeopleChangeEvent, type SlackTaskPeopleTakeOwnershipEvent, isSlackTaskPeopleReadEvent, isSlackTaskPeopleChangeEvent, isSlackTaskPeopleTakeOwnershipEvent, isSlackTaskPeopleConfirmEvent, isSlackTaskAuthorizationEvent, isSlackWorkflowStartEvent, type SlackIntakeRecordEvent, isSlackIntakeRecordEvent, isSlackWorkflowDecisionEvent, isSlackWorkflowRetryEvent, isSlackWorkflowSendBackEvent, isSlackWorkflowResolveFindingsEvent, isSlackWorkflowCloseEvent, isSlackWorkflowReviewRetryEvent, type SlackWorkflowPublishRetryEvent, isSlackWorkflowPublishRetryEvent, type SlackWorkflowKeepPullRequestsEvent, isSlackWorkflowKeepPullRequestsEvent, isSlackWorkflowFeedbackFindingsDecisionEvent, isSlackWorkflowFeedbackNoteEvent, type SlackWorkflowFeedbackReviewRetryEvent, isSlackWorkflowFeedbackReviewRetryEvent, type SlackThreadNoteEvent, isSlackThreadNoteEvent, isSlackStopTaskEvent } from "./slack-broker-events.js";
 export { channelLinkRouteDependencies } from "./broker-primitives.js";
-import { answerSlackCorePress, isSlackCorePressEvent } from "./slack-core-decision.js";
 import { recordRetiredSlackButtonNote } from "./slack-retired-buttons.js";
 import { RETIRED_SLACK_BUTTON_ANSWER } from "./slack-retired-buttons.js";
 import { isStoredAdministratorGrant } from "../developer/task-project-access.js";
@@ -819,7 +818,6 @@ function brokerEventHandler(core: AwsBrokerInput["core"], dependencies: AwsBroke
     stopSlackThreadTask, authorizeSlackTaskAction,
     startSlackWorkflow, recordSlackIntake, companySlackCaller, recordSlackThreadNote, recordSlackDirectMessage,
     answerCoreTaskLegacyPress, answerRetiredSlackPress,
-    dispatchSlackCorePress: async (slackView: AwsBrokerDependencies, event: unknown) => (isSlackCorePressEvent(event) ? answerSlackCorePress(slackView.developer?.coreTasks, event, (thread, userId) => companySlackCaller(slackView, thread, userId)) : undefined),
   };
   const preAuthHooks = {
     routeGithubWebhook, handleProjectSetupCallback, handleProjectSetupExecutionRead,

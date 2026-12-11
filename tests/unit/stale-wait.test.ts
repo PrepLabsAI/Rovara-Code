@@ -15,7 +15,8 @@ import { closeLoadedTask } from "../../packages/broker/src/core/task-flow/close.
 import { pullRequestRecordKey } from "../../packages/broker/src/core/build-step/records.js";
 import { CLOSED_WITH_TASK_COMMENT, openRovaraPullRequests } from "../../packages/broker/src/core/task-flow/close-pull-requests.js";
 import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionTaskFacts } from "../../packages/broker/src/core/sessions/index.js";
-import { PENDING_PK, deliverAttention, writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
+import { writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
+import { PENDING_PK, drainWebSink } from "../../packages/broker/src/core/notifier/index.js";
 import { pendingRowKey } from "../../packages/broker/src/core/notify/pending-keys.js";
 import { closePullRequestsPendingKey, markPullRequestsToClose } from "../../packages/broker/src/core/task-flow/close-pull-request-retry.js";
 import { staleWaitStatus } from "../../packages/broker/src/core/notify/stale-wait-words.js";
@@ -174,7 +175,7 @@ describe("reminders", () => {
     const conversation = { channel: "examplechat", tenant: "team1", space: "room1", thread: "main" };
     await writeNotifyPrefs({ store: w.h.store, now: () => new Date(w.h.clock.now) }, w.h.deps.companyId, w.ownerId, { targets: [{ channel: "examplechat", conversation }], muted: false });
     w.h.clock.advance(60 * 60);
-    await deliverAttention({ store: w.h.store, registry, now: () => w.h.clock.now, log: () => undefined, link: (session) => `https://example.test/sessions/${session.sessionId}` });
+    await drainWebSink({ store: w.h.store, registry, now: () => w.h.clock.now, log: () => undefined, link: (session) => `https://example.test/sessions/${session.sessionId}` });
     expect(adapter.delivered).toHaveLength(1);
     expect(JSON.stringify(adapter.delivered[0])).toContain("It has waited a day.");
     expect(JSON.stringify(adapter.delivered[0])).toContain("Add retry");
@@ -768,7 +769,7 @@ describe("a stale-wait row never replaces an ordinary pending row", () => {
     registry.register("channel", "examplechat", adapter);
     await writeNotifyPrefs({ store: w.h.store, now: () => new Date(w.h.clock.now) }, w.h.deps.companyId, w.ownerId, { targets: [{ channel: "examplechat", conversation: { channel: "examplechat", tenant: "team1", space: "room1", thread: "main" } }], muted: false });
     w.h.clock.advance(60 * 60);
-    await deliverAttention({ store: w.h.store, registry, now: () => w.h.clock.now, log: () => undefined, link: (session) => `https://example.test/sessions/${session.sessionId}` });
+    await drainWebSink({ store: w.h.store, registry, now: () => w.h.clock.now, log: () => undefined, link: (session) => `https://example.test/sessions/${session.sessionId}` });
     expect(adapter.delivered).toHaveLength(1);
     expect(JSON.stringify(adapter.delivered[0])).toContain("It has waited a day.");
     expect(await w.pending()).toHaveLength(0);
@@ -786,7 +787,7 @@ describe("a stale-wait row never replaces an ordinary pending row", () => {
     registry.register("channel", "examplechat", adapter);
     await writeNotifyPrefs({ store: w.h.store, now: () => new Date(w.h.clock.now) }, w.h.deps.companyId, w.ownerId, { targets: [{ channel: "examplechat", conversation: { channel: "examplechat", tenant: "team1", space: "room1", thread: "main" } }], muted: false });
     w.h.clock.advance(60 * 60);
-    await deliverAttention({ store: w.h.store, registry, now: () => w.h.clock.now, log: () => undefined, link: () => undefined });
+    await drainWebSink({ store: w.h.store, registry, now: () => w.h.clock.now, log: () => undefined, link: () => undefined });
     expect(adapter.delivered).toHaveLength(0);
   });
 });
@@ -860,7 +861,7 @@ async function chat(w: World) {
   registry.register("channel", "examplechat", adapter);
   const prefs = { targets: [{ channel: "examplechat", conversation: { channel: "examplechat", tenant: "team1", space: "room1", thread: "main" } }], muted: false };
   const setPrefs = (extra: Record<string, unknown> = {}) => writeNotifyPrefs({ store: w.h.store, now: () => new Date(w.h.clock.now) }, w.h.deps.companyId, w.ownerId, { ...prefs, ...extra });
-  const deliver = async () => { w.h.clock.advance(60 * 60); await deliverAttention({ store: w.h.store, registry, now: () => w.h.clock.now, log: () => undefined, link: (session) => `https://example.test/sessions/${session.sessionId}` }); };
+  const deliver = async () => { w.h.clock.advance(60 * 60); await drainWebSink({ store: w.h.store, registry, now: () => w.h.clock.now, log: () => undefined, link: (session) => `https://example.test/sessions/${session.sessionId}` }); };
   return { adapter, setPrefs, deliver };
 }
 

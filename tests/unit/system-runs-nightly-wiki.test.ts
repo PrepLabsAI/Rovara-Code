@@ -14,7 +14,7 @@ import { createHostedAutomationStop, createHostedWikiRefresh } from "../../packa
 import { createHostedSystemRuns, effectiveSystemRunsGateOf } from "../../packages/broker/src/core-host/system-runs.js";
 import { UPKEEP_CAP_BODY_MAX_BYTES, UPKEEP_CAP_READ_FAILED, upkeepCapHttpReader, upkeepCapReaderFromEnvironment } from "../../packages/broker/src/core-host/upkeep-cap-http.js";
 import { parseCoreSwitch } from "../../packages/broker/src/core-host/flags.js";
-import { PENDING_PK } from "../../packages/broker/src/core/notify/index.js";
+import { PENDING_PK } from "../../packages/broker/src/core/notifier/index.js";
 import { systemRunsConsentKey } from "../../packages/broker/src/core/system-runs/consent.js";
 import { knownTaskCostMicros, readSystemRunSpend, recordSystemRunSpend, systemRunSpendKey, systemRunSpendPartition } from "../../packages/broker/src/core/system-runs/spend.js";
 import { costPartition } from "../../packages/broker/src/core/cost/ledger.js";

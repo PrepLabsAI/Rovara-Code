@@ -153,7 +153,7 @@ describe("the health route's grants (A13)", () => {
       "packages/broker/src/aws/channel-links.ts",
       // The Code port lanes' core (packages/broker/src/core, on the document store port). Each file was read for it: every one writes a row that is meant to expire after a named retention, none a durable record.
       // L6b: the notice batch rows (pending and sent), the run cost estimate history and the cost ledger's entry and once-markers, the approval proofs and their used/spent markers, the decision records, and the task sessions' events, requests, messages and ended summaries.
-      "packages/broker/src/core/notify/attention.ts", "packages/broker/src/core/notifier/web-sink.ts", "packages/broker/src/core/cost/estimate.ts", "packages/broker/src/core/cost/ledger.ts", "packages/broker/src/core/cost/run-usage.ts",
+      "packages/broker/src/core/notifier/web-drain.ts", "packages/broker/src/core/notifier/web-sink.ts", "packages/broker/src/core/cost/estimate.ts", "packages/broker/src/core/cost/ledger.ts", "packages/broker/src/core/cost/run-usage.ts",
       // PRICING PR8: the per-task estimate-versus-actual row (ESTIMATE_ACTUAL, kept 365 days like RUN_USAGE), then expired. A measurement for the weekly accuracy report, not a durable record.
       "packages/broker/src/core/cost/estimate-actual.ts",
       "packages/broker/src/core/decisions/approval-gate.ts", "packages/broker/src/core/decisions/store.ts",
@@ -242,9 +242,6 @@ describe("the health route's grants (A13)", () => {
       // Web task channel C8 (option b): the attention email's reverse index, one ATTENTION_PERSON row per company and hashed person id, kept 90 days after it was last written, then expired. Not a
       // durable record (each new attention row for the person writes it again).
       "packages/broker/src/core/notify/person-index.ts",
-      // L4-HW5b (#1047), owner DEC 254zzz45: the hosted chat decision's CHANNEL_CLAIM row, one per pressed button event, kept EVENT_DEDUPE_SECONDS so a replayed press is a no-op, then expired.
-      // The hosted twin of the core/channel rows above; not a durable record (the decision itself is stored by the approval gate, with no expiry).
-      "packages/broker/src/core-host/chat-decision.ts",
       // Webhook lane W0: the GitHub delivery rows (GITHUB_DELIVERY#, kept 7 days: GitHub lets an operator redeliver for 3), the replay-guard rows (GITHUB_BODY#<sha256>) and the per-installation minute counters
       // (GITHUB_RL#), each a numeric epoch-SECONDS expiry, then expired. Not durable records: a delivery's effect is stored on the task, and these rows only say "seen".
       "packages/broker/src/aws/github-core-webhooks.ts", "packages/broker/src/aws/github-webhooks.ts",

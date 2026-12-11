@@ -19,7 +19,7 @@ import {
 import type { CodeMilestoneHandler } from "../milestones/milestones.js";
 import { taskKey } from "../task-flow/keys.js";
 import { statusOfTask } from "../task-view/status.js";
-import type { AttentionKind } from "../notify/attention.js";
+import type { AttentionKind } from "../notifier/web-drain.js";
 import { taskSessionId } from "../sessions/create.js";
 import { setupEvidenceOf, setupBrokenWarningMessage } from "../setup-agent/recheck-rows.js";
 import { reachThread } from "../notifier/follow.js";
@@ -69,7 +69,7 @@ async function claim(store: Pick<DocumentStore, "put" | "get">, orgId: OrgId, se
 }
 
 /**
- * Whether the task's own record, read NOW, shows it moved past the state a queued notice tells (`deliverAttention`'s `taskMoved`): a "needs you" for a plan that was approved (or questions that were answered) while the notice waited, or a
+ * Whether the task's own record, read NOW, shows it moved past the state a queued notice tells (`drainWebSink`'s `taskMoved`): a "needs you" for a plan that was approved (or questions that were answered) while the notice waited, or a
  * "ready to merge" for a pull request that is no longer waiting for the merge. The session summary the delivery reads first can lag the task by a refresh, so this reads the task itself. True only when the task's workflow says it moved
  * on; a task that cannot be read, or has no workflow, is "not moved" (the notice is judged by the summary alone, as before).
  */

@@ -4,7 +4,8 @@ import { IMPLICIT_COMPANY_ID, type ConversationRef, type OrgId } from "@agentx/c
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
-import { ADMIN_NOTICE_LINE, PENDING_PK, deliverAttention, queueAdminNotice, writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
+import { writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
+import { ADMIN_NOTICE_LINE, PENDING_PK, drainWebSink, tellAdminNotice } from "../../packages/broker/src/core/notifier/index.js";
 import { RETIREMENT_NOTICE_LATE_DAYS, retirementNoticeStage, sweepModelRetirement, type RetirementSweepPorts } from "../../packages/broker/src/core/notify/model-retirement-notice.js";
 
 const ORG = IMPLICIT_COMPANY_ID as OrgId;
@@ -20,7 +21,7 @@ function world(over: Partial<RetirementSweepPorts> = {}) {
   const queued: Array<{ noticeId: string; kind: string; developerIds: readonly string[] }> = [];
   const ports: RetirementSweepPorts = {
     store, pinned: async () => "gpt-5", list: async () => ({ retiring: [{ model: "gpt-5", on: ON }] }), adminsOf: async () => [ADMIN],
-    queueAdmin: async (notice) => { queued.push({ noticeId: notice.noticeId, kind: notice.kind, developerIds: notice.developerIds }); return queueAdminNotice({ store, now: () => new Date(clock.ms) }, notice); },
+    tellAdmins: async (notice) => { queued.push({ noticeId: notice.noticeId, kind: notice.kind, developerIds: notice.developerIds }); return tellAdminNotice({ store, orgId: ORG, now: () => clock.ms, canNotify: () => true }, notice); },
     now: () => clock.ms, ...over,
   };
   return { store, clock, queued, ports, sweep: () => sweepModelRetirement(ports, ORG) };
@@ -93,11 +94,11 @@ describe("the sweep, with the clock moved", () => {
     expect(await w.sweep()).toBe(0);
     admins = [ADMIN];
     expect(await w.sweep()).toBe(1);
-    const none = world({ queueAdmin: async () => 0 }); none.clock.ms = RETIRES - 5 * DAY;
+    const none = world({ tellAdmins: async () => 0 }); none.clock.ms = RETIRES - 5 * DAY;
     expect(await none.sweep()).toBe(0);
-    const again = world(); again.clock.ms = RETIRES - 5 * DAY; again.ports.queueAdmin = async () => 0;
+    const again = world(); again.clock.ms = RETIRES - 5 * DAY; again.ports.tellAdmins = async () => 0;
     expect(await again.sweep()).toBe(0);
-    again.ports.queueAdmin = async (n) => queueAdminNotice({ store: again.store, now: () => new Date(again.clock.ms) }, n);
+    again.ports.tellAdmins = async (n) => tellAdminNotice({ store: again.store, orgId: ORG, now: () => again.clock.ms, canNotify: () => true }, n);
     expect(await again.sweep()).toBe(1);
   });
   it("never throws on a store fault", async () => {
@@ -114,13 +115,13 @@ describe("the notice that reaches the admin", () => {
     registry.register("channel", "examplechat", adapter);
     await writeNotifyPrefs({ store: w.store, now: () => new Date(w.clock.ms) }, ORG, ADMIN, { targets: [{ channel: "examplechat", conversation: CONVERSATION }], muted: false });
     expect(await w.sweep()).toBe(1);
-    const deliver = (adminNotice: (org: string, who: string) => Promise<boolean>) => deliverAttention({ store: w.store, registry, now: () => w.clock.ms, log: () => undefined, adminNotice });
+    const deliver = (adminNotice: (org: string, who: string) => Promise<boolean>) => drainWebSink({ store: w.store, registry, now: () => w.clock.ms, log: () => undefined, adminNotice });
     expect(await deliver(async () => false)).toMatchObject({ sent: 0, dropped: 1 });
     expect(adapter.delivered).toHaveLength(0);
     const again = world(); again.clock.ms = RETIRES - 5 * DAY;
     await writeNotifyPrefs({ store: again.store, now: () => new Date(again.clock.ms) }, ORG, ADMIN, { targets: [{ channel: "examplechat", conversation: CONVERSATION }], muted: false });
     await again.sweep();
-    const sent = await deliverAttention({ store: again.store, registry, now: () => again.clock.ms, log: () => undefined, adminNotice: async (_org, who) => who === ADMIN });
+    const sent = await drainWebSink({ store: again.store, registry, now: () => again.clock.ms, log: () => undefined, adminNotice: async (_org, who) => who === ADMIN });
     expect(sent).toMatchObject({ people: 1, sent: 1, dropped: 0 });
     const text = (adapter.delivered[0]!.data as { text: string }).text;
     expect(text).toContain(ADMIN_NOTICE_LINE.model_retiring.title);

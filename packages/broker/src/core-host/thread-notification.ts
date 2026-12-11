@@ -8,7 +8,7 @@ import { channelThreadHandler, messageSeenThreadNotice } from "../core/channel/t
 import type { CodeMilestoneHandler } from "../core/milestones/milestones.js";
 import { PendingMilestoneDelivery } from "../core/milestones/pending-delivery.js";
 import type { ChannelMemberRule } from "../core/channel/company.js";
-import type { AttentionDeliveryDependencies } from "../core/notify/attention.js";
+import type { WebDrainDeps } from "../core/notifier/index.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { TaskThread } from "../core/channel/threads.js";
 import { projectPageUrl, sessionPageUrl } from "../core/decisions/open-path.js";
@@ -41,7 +41,7 @@ export function hostedChannelView(threads: Pick<ChatThreads, "adapterFor" | "cha
  * How the people-facing notices (`core/notify`: a person's chosen chat, their email) reach this company's chats. The thread a task was started from is NOT one of their places any more (ONE-PLAN 1211): it is told by the one notifier
  * from the task's view (`aws/hosted-notifier.ts`), so the delivery has no thread and a "needs you" is never sent to it twice.
  */
-export function hostedThreadNotification(input: HostedThreadNotificationInputs): Pick<AttentionDeliveryDependencies, "registry" | "companyOf" | "link"> {
+export function hostedThreadNotification(input: HostedThreadNotificationInputs): Pick<WebDrainDeps, "registry" | "companyOf" | "link"> {
   const { threads, registry, companyId } = input;
   return {
     registry: hostedChannelView(threads, registry, companyId),

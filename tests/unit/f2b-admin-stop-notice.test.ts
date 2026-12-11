@@ -8,7 +8,8 @@ import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-r
 import { FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, taskSessionId } from "../../packages/broker/src/core/sessions/index.js";
-import { deliverAttention, writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
+import { writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
+import { drainWebSink } from "../../packages/broker/src/core/notifier/index.js";
 import { STOPPED_BY_ADMIN, pendingRowKey } from "../../packages/broker/src/core/notify/pending-keys.js";
 
 const ORG = TEST_COMPANY as OrgId;
@@ -28,7 +29,7 @@ async function world() {
   registry.register("channel", "examplechat", adapter);
   await writeNotifyPrefs({ store, now: () => new Date(NOW_MS) }, ORG, OWNER_ID, { targets: [{ channel: CONVERSATION.channel, conversation: CONVERSATION }], muted: false });
   const row = (developerId: string, stoppedBy = "Alex Admin") => store.put({ item: { ...pendingRowKey(ORG, developerId, SESSION, STOPPED_BY_ADMIN), entityType: "NOTIFY_PENDING", orgId: ORG, developerId, sessionId: SESSION, kind: STOPPED_BY_ADMIN, at: T0, stoppedBy, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(NOW_MS / 1000) + 86_400 } });
-  const deliver = () => deliverAttention({ store, registry, now: () => NOW_MS, log: () => undefined, link: (session) => `https://example.test/sessions/${session.sessionId}` });
+  const deliver = () => drainWebSink({ store, registry, now: () => NOW_MS, log: () => undefined, link: (session) => `https://example.test/sessions/${session.sessionId}` });
   return { store, adapter, row, deliver };
 }
 

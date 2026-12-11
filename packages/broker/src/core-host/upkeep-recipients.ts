@@ -1,4 +1,4 @@
-// Engine host (lead 4 L4-P2): WHO IS TOLD when nightly upkeep pauses (the admins' notice, core/notify/attention.ts `queueUpkeepPaused`, and the delivery's live "do they still administer this project" read). The people are the
+// Engine host (lead 4 L4-P2): WHO IS TOLD when nightly upkeep pauses (the admins' notice, core/upkeep/pause-notice.ts `tellUpkeepPaused`, and the delivery's live "do they still administer this project" read). The people are the
 // project's administrators and the company's owners and admins, and nobody else, read from the install's own records and re-checked LIVE for this company:
 //   - a company owner or admin counts only while their membership is live, in THIS company, with that role now;
 //   - a project administrator counts only while their membership is live in THIS company AND their grant on THIS project is still `administrator`;

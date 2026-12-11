@@ -9,9 +9,8 @@ import { FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel
 import { queueAttention } from "../support/queue-attention.js";
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
-import {
-  ATTENTION_TARGET_TRIES_MAX, attentionText, batchEventId, deliverAttention, writeNotifyPrefs, writeQueuedRows, PENDING_PK,
-} from "../../packages/broker/src/core/notify/index.js";
+import { writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
+import { ATTENTION_TARGET_TRIES_MAX, attentionText, batchEventId, drainWebSink, writeQueuedRows, PENDING_PK } from "../../packages/broker/src/core/notifier/index.js";
 
 const ORG = TEST_COMPANY as OrgId;
 const OWNER = testOwnerPrincipal();
@@ -37,7 +36,7 @@ async function world() {
   registry.register("channel", "examplechat", adapter);
   const pending = async () => (await store.query({ pk: PENDING_PK })).items;
   const move = async (facts: Partial<SessionTaskFacts>, onChange?: SummaryDependencies["onChange"]) => { state.facts = { ...state.facts, ...facts }; clock.ms += 1_000; return refreshSessionSummary(onChange === undefined ? deps : { ...deps, onChange }, ORG, SESSION); };
-  const deliver = (overrides: Record<string, unknown> = {}) => deliverAttention({ store, registry, now: () => clock.ms, log: () => undefined, link: (session) => `https://example.test/sessions/${session.sessionId}`, ...overrides });
+  const deliver = (overrides: Record<string, unknown> = {}) => drainWebSink({ store, registry, now: () => clock.ms, log: () => undefined, link: (session) => `https://example.test/sessions/${session.sessionId}`, ...overrides });
   const prefs = (targets: unknown[], muted = false) => writeNotifyPrefs({ store, now: () => new Date(clock.ms) }, ORG, OWNER_ID, { targets, muted });
   return { store, state, deps, registry, adapter, pending, move, deliver, prefs, logs };
 }

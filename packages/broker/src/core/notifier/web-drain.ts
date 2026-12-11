@@ -1,57 +1,53 @@
-// Notifications (lanes L6b and P4; the hosted product's UX2 slice 2 item 5, experience items S-11 and S-12): every event that needs a person reaches them, wherever the task was started. The message goes out
-// through the plug-in registry: the `channel` adapters (`ChannelAdapter.deliver(ChannelEvent)`) and the `email` point (`EmailSender.send`), never through a provider's own code. Code's email point sends nothing
-// (decision 101), so in Code notices go through the chats; the hosted product plugs its email service into the same point.
+// The web sink's drain (`web-sink.ts`): what the one notifier tells a person on the web reaches them, wherever the task was started. The message goes out through the plug-in registry: the `channel` adapters
+// (`ChannelAdapter.deliver(ChannelEvent)`) and the `email` point (`EmailSender.send`), never through a provider's own code. Code's email point sends nothing (decision 101), so in Code notices go through the chats; the hosted
+// product plugs its email service into the same point. This file decides and words nothing new: the notifier (`decide.ts`) decided who is told, and the sink wrote one pending row per person; this drains those rows.
 //
-//   queue    The one notifier's web sink (`notifier/web-sink.ts`) writes one pending row and one inbox row per person to tell (`writeQueuedRows`), from the task's view: who is told, and when, is `notifier/decide.ts`'s. A later
-//            notice of the same kind for the same person and session replaces the row, so nothing piles up. The person's open pages hear a realtime hint (ids only). The notices that have no task view (admin, upkeep, setup) are
-//            queued below.
-//   deliver  The session sweep calls `deliverAttention`. Each person gets at most one message per target every `NOTIFY_BATCH_MINUTES`: everything pending is batched into it. Their quiet hours hold what is not
-//            urgent until they end; a digest time holds it for one list a day (`schedule.ts`). Before anything is sent, each row is checked again: the session still exists, it still stands in the state the row
+//   sink     The web sink (`web-sink.ts`) writes one pending row and one inbox row per person to tell (`writeQueuedRows`). A later notice of the same kind for the same person and subject replaces the row, so nothing piles up.
+//   drain    The session sweep calls `drainWebSink`. Each person gets at most one message per target every `NOTIFY_BATCH_MINUTES`: everything pending is batched into it. Their quiet hours hold what is not
+//            urgent until they end; a digest time holds it for one list a day (`notify/schedule.ts`). Before anything is sent, each row is checked again: the session still exists, it still stands in the state the row
 //            was written for, and the person may still READ it. Rows that fail any check are dropped silently.
 //
-// A TARGET is a conversation on a channel the person chose (`NotifyTarget`), or their email (`EMAIL_TARGET`) when they chose it and it can be sent (`prefs.ts`). The event id is derived from the batch it carries,
+// A TARGET is a conversation on a channel the person chose (`NotifyTarget`), or their email (`EMAIL_TARGET`) when they chose it and it can be sent (`notify/prefs.ts`). The event id is derived from the batch it carries,
 // so a retry of the same batch is the same event and the adapter drops a repeat (the channel protocol: `event.id` is stable across retries); an email is claimed on the rows before it is sent, so it goes at most
 // once. That is at most once, not exactly once: when the transport took an email but its answer was lost, or giving a failed claim back fails, that email is not sent again. A message holds the task's title, its
 // status sentence (fixed words) and a link supplied by the surface that serves the task page. Chat may also carry the safe captured E2E summary, after recipient checks. Logs carry fixed codes and counts only.
 import { createHash } from "node:crypto";
 import { applicationNoticeText } from "../e2e/application-notices.js";
 import {
-  NOTICE_WORDS, OrgIdSchema, adminReminderWords, DOCUMENT_STORE_LIMITS, companyScoped, EmailError, INDEX_EXPIRY_ATTRIBUTE, NOTIFY_BATCH_MINUTES, NOTIFY_ITEMS_MAX, UPKEEP_NOTICE_WORDS, change, defaultNotifyChannel, effectiveNotify, hideEmailAddresses, isPlainEmailAddress, isRealtimeNotice,
-  sessionTaskStatus, taskStatusText, upkeepMonthOf, upkeepSubjectId, upkeepSubjectOf, when,
-  type AgentSessionRecord, type ChannelAdapter, type ChannelEvent, type DocumentStore, type EmailSender, type OrgId, type RealtimeEntry, type RealtimePublisher, type RegistryView,
-  type SessionSummary, type SortKeyRange, type StoredDocument, type UpkeepPauseReason,
+  NOTICE_WORDS, OrgIdSchema, adminReminderWords, DOCUMENT_STORE_LIMITS, companyScoped, EmailError, INDEX_EXPIRY_ATTRIBUTE, NOTIFY_BATCH_MINUTES, NOTIFY_ITEMS_MAX, UPKEEP_NOTICE_WORDS, change, defaultNotifyChannel, effectiveNotify, hideEmailAddresses, isPlainEmailAddress,
+  sessionTaskStatus, taskStatusText, upkeepSubjectOf, when,
+  type AgentSessionRecord, type ChannelAdapter, type ChannelEvent, type DocumentStore, type EmailSender, type OrgId, type RegistryView,
+  type SessionSummary, type SortKeyRange, type StoredDocument,
 } from "@agentx/contracts";
 import { SessionStore } from "../sessions/store.js";
-import { upkeepExpiryOf, upkeepNoticeKey } from "../upkeep/keys.js";
 import { taskKey } from "../task-flow/keys.js";
-import { attentionEmail, type AttentionEmailLinks } from "./email-text.js";
-import { PENDING_PK, PLAN_ADMIN_REMINDER, STALE_WAIT_SK_SUFFIX, STOPPED_BY_ADMIN, pendingRowKey, pendingStaleWaitKey } from "./pending-keys.js";
+import { attentionEmail, type AttentionEmailLinks } from "../notify/email-text.js";
+import { PENDING_PK, PLAN_ADMIN_REMINDER, STALE_WAIT_SK_SUFFIX, STOPPED_BY_ADMIN } from "../notify/pending-keys.js";
 import { waitsOnAdminRule } from "../decisions/waiting-index.js";
-import { NOTIFY_TARGETS_MAX, notifyTargetKey as targetKey, readNotifyPrefs, type NotifyTarget } from "./prefs.js";
-import { digestSlotDay, holdOf } from "./schedule.js"; import { projectNoticeRow, putInboxRow } from "./inbox-rows.js";
+import { NOTIFY_TARGETS_MAX, notifyTargetKey as targetKey, readNotifyPrefs, type NotifyTarget } from "../notify/prefs.js";
+import { digestSlotDay, holdOf } from "../notify/schedule.js";
 import { tenantIsCompanys, type ChannelCompanyOf } from "../channel/company.js";
-import { repairToldExpiryOf, repairToldKey, setupBrokenSubjectId, setupBrokenSubjectOf } from "../setup-agent/broken-notice.js";
+import { setupBrokenSubjectOf } from "../setup-agent/broken-notice.js";
 import { setupAdminNoticeWords } from "../setup-agent/recheck-rows.js";
 import { STALE_WAIT_CLOSE_AFTER_DAYS } from "../stale-wait/timings.js";
-import { staleWaitNoteOf, staleWaitStatus, type StaleWaitNote } from "./stale-wait-words.js";
-import { sendChatEvent } from "../notifier/sender.js";
-import { sessionPeople, type PeopleOf } from "../notifier/web-people.js";
+import { staleWaitNoteOf, staleWaitStatus, type StaleWaitNote } from "../notify/stale-wait-words.js";
+import { sendChatEvent } from "./sender.js";
 
 type Log = (entry: Record<string, unknown>) => void;
 
 /**
- * What a person is told about. `setup_broken` (lead 4 U5) is the same kind of project notice: the project's setup stopped working (`queueSetupBroken`); it names a project and a re-check where a task's row names a session.
- * `upkeep_paused` (lead 4 N1) is not about a session: it tells a project's admins that nightly upkeep stopped at its cap (`queueUpkeepPaused`). Its row names a project, a month and a
+ * What a person is told about. `setup_broken` (lead 4 U5) is the same kind of project notice: the project's setup stopped working (`tellSetupBroken`); it names a project and a re-check where a task's row names a session.
+ * `upkeep_paused` (lead 4 N1) is not about a session: it tells a project's admins that nightly upkeep stopped at its cap (`tellUpkeepPaused`). Its row names a project, a month and a
  * reason where a task's row names a session, and it is delivered by its own checks (the person may still administer the project), never by a session read.
  */
 export type AttentionKind = "needs_you" | "paused" | "ready" | "failed" | "done" | "upkeep_paused" | "setup_broken";
 
 /**
- * A notice for the company's admins that is not about a task (owner decision 2026-11-17: one person's tools were served an unusual amount of team knowledge in a day). It rides the same pending queue, so it is batched,
+ * A notice for the company's admins that is not about a task (owner decision 2026-11-17: one person's tools were served an unusual amount of team knowledge in a day). It rides the same pending rows (the web sink writes them), so it is batched,
  * held for quiet hours, tried again and told through the same chats and email as a task notice; it has no session, so nothing is read for it and it makes no inbox row. The words are fixed here: no name, no text.
  */
 export type AdminNoticeKind = "knowledge_read" | "model_retiring";
-type PendingKind = AttentionKind | AdminNoticeKind | typeof STOPPED_BY_ADMIN | typeof PLAN_ADMIN_REMINDER;
+export type PendingKind = AttentionKind | AdminNoticeKind | typeof STOPPED_BY_ADMIN | typeof PLAN_ADMIN_REMINDER;
 export const ADMIN_NOTICE_KINDS: readonly AdminNoticeKind[] = ["knowledge_read", "model_retiring"];
 export const ADMIN_NOTICE_LINE: Readonly<Record<AdminNoticeKind, { title: string; status: string }>> = {
   knowledge_read: { title: "Team knowledge", status: "An AI tool was given an unusual amount of team knowledge today. The audit record has the details." },
@@ -60,10 +56,7 @@ export const ADMIN_NOTICE_LINE: Readonly<Record<AdminNoticeKind, { title: string
 };
 
 export { PENDING_PK };
-const PENDING_KEEP_SECONDS = 3 * 86_400;
 const SENT_KEEP_SECONDS = 86_400;
-/** The most people one message names (the owner and the people needed). */
-const RECIPIENTS_MAX = 50;
 /** The most people one sweep messages (chosen among those due now, oldest waiting first). */
 const PEOPLE_PER_SWEEP_MAX = 40;
 const TITLE_MAX = 100;
@@ -77,7 +70,6 @@ export const ATTENTION_READ_MAX = 2000;
 
 /** The row of what was last sent to a person (exported for the person erase). */
 export const notifySentKey = (orgId: string, developerId: string) => ({ pk: `NOTIFY_SENT#${orgId}`, sk: `DEV#${developerId}` });
-const pendingKey: (orgId: string, developerId: string, sessionId: string, kind: PendingKind) => { pk: string; sk: string } = pendingRowKey;
 
 /** The kind of message a status calls for, or undefined for a status nobody is told about. */
 export function attentionKindOf(summary: Pick<SessionSummary, "status" | "lastRunFailed"> & { display?: unknown }): AttentionKind | undefined {
@@ -91,177 +83,9 @@ export function attentionKindOf(summary: Pick<SessionSummary, "status" | "lastRu
   }
 }
 
-// ---- queue
-
-/**
- * Tells each person's open pages that what waits for them changed, so they read again. A hint only: the notice carries the session id and the kind, never a title, a person's words or a secret
- * (`attentionNotice`). Never throws (a push is never a reason for the queue to fail).
- */
-export function attentionNotice(sessionId: string, kind: AttentionKind): { type: string; sessionId: string; kind: AttentionKind } {
-  return { type: "attention.changed", sessionId, kind };
-}
-
-export async function publishAttentionChanged(realtime: Pick<RealtimePublisher, "publish"> | undefined, companyId: string, people: readonly string[], sessionId: string, kind: AttentionKind): Promise<void> {
-  if (realtime === undefined || people.length === 0) return;
-  const notice = attentionNotice(sessionId, kind);
-  if (!isRealtimeNotice(notice)) return;
-  const entries: RealtimeEntry[] = people.map((personId) => ({ audience: { kind: "person", personId }, notice }));
-  try { await realtime.publish({ companyId, entries, deadline: Date.now() + 1_000 }); } catch { /* a push never fails the queue */ }
-}
-
-/** One pending row (what the delivery drains) and one inbox row per person, for a session's kind. `pending: false` (a host that can message nobody) keeps only the inbox rows. The one writer of both: the web sink and the stale-wait notice. */
-export async function writeQueuedRows(
-  deps: { store: Pick<DocumentStore, "put">; log?: Log; pending?: boolean },
-  at: { orgId: OrgId; sessionId: string; at: string },
-  kind: AttentionKind,
-  people: readonly string[],
-  nowMs: number,
-  staleWait?: { note: StaleWaitNote; revision: number },
-): Promise<void> {
-  for (const developerId of people) {
-    if (deps.pending !== false) await deps.store.put({
-      item: { ...(staleWait === undefined ? pendingKey : pendingStaleWaitKey)(at.orgId, developerId, at.sessionId, kind), entityType: "NOTIFY_PENDING", orgId: at.orgId, developerId, sessionId: at.sessionId, kind, at: at.at, ...(staleWait === undefined ? {} : { staleWait: staleWait.note, staleWaitRevision: staleWait.revision }), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + PENDING_KEEP_SECONDS },
-    });
-    if (kind !== "upkeep_paused" && kind !== "setup_broken") await putInboxRow(deps.store, deps.log, { orgId: at.orgId, developerId, sessionId: at.sessionId, kind, at: at.at, nowMs }, INDEX_EXPIRY_ATTRIBUTE);
-  }
-}
-
-/**
- * A task that has waited on a person for days (core/stale-wait): the reminder, the notice that it closes tomorrow, or the last reminder of a task that was not closed. It is written the way the notifier's web sink writes a notice
- * (`writeQueuedRows`), in the state the session stands in now, so it is batched, held for quiet hours, tried again and told through the same chats and email. The row names the note (`staleWait`), and delivery puts its words on the status
- * line. Only a session that stands in a state somebody is asked to act on gets one: any other answers 0. The owner and co-owners are told (the followers too for a failure). Never throws. Answers how many people were queued.
- */
-export async function queueStaleWaitNotice(
-  deps: { store: Pick<DocumentStore, "put" | "query">; now?: () => Date; log?: Log; realtime?: Pick<RealtimePublisher, "publish"> | undefined; peopleOf?: PeopleOf; pending?: boolean },
-  input: { session: AgentSessionRecord; note: StaleWaitNote; /** The workflow revision of the wait the notice is about. */ revision: number },
-): Promise<number> {
-  const { session } = input;
-  try {
-    if (session.subject.kind !== "task" || session.endedAt !== undefined) return 0;
-    const kind = attentionKindOf(session.summary);
-    if (kind === undefined || kind === "done") return 0;
-    const nowMs = (deps.now ?? (() => new Date()))().getTime();
-    const people = (await sessionPeople(deps.store, session, deps.peopleOf)).filter((person) => person.role === "owner" || kind === "failed").map((person) => person.id);
-    await writeQueuedRows(deps, { orgId: session.orgId, sessionId: session.sessionId, at: new Date(nowMs).toISOString() }, kind, people, nowMs, { note: input.note, revision: input.revision });
-    await publishAttentionChanged(deps.realtime, session.orgId, people, session.sessionId, kind);
-    return people.length;
-  } catch (error) {
-    (deps.log ?? ((entry) => console.log(JSON.stringify({ component: "broker", ...entry }))))({ event: "attention.stale_wait_queue_failed", sessionId: session.sessionId, error: error instanceof Error ? error.name : "unknown" });
-    return 0;
-  }
-}
-
-
-/**
- * Lead 4 N1: nightly upkeep stopped at its limit (the gateway refused an upkeep call with `upkeep_paused`, or the limit read says so before one was made). Tells the project's admins ONCE per company, project,
- * month and reason, in fixed words, in the same inbox and chats as every other attention: a marker row (`NOTICE#<month>#<reason>`) is written first and only while absent, so a second pause of the same kind in
- * the month writes nothing, however many nights or workers see it; the winner writes one pending row per person `recipients` names (the project's admins and the company's owners and admins, as the host reads them
- * now). Nobody to tell, or a recipient read that failed, gives the marker back so a later night tries again. Never throws: a notice is never a reason for the night to fail. Answers how many people were queued.
- */
-export async function queueUpkeepPaused(
-  deps: { store: Pick<DocumentStore, "put" | "delete" | "transact">; now?: () => Date; log?: Log; realtime?: Pick<RealtimePublisher, "publish"> | undefined; recipients(orgId: OrgId, project: string): Promise<readonly string[]> },
-  input: { orgId: OrgId; project: string; reason: UpkeepPauseReason; month?: string },
-): Promise<{ queued: number; deduped: boolean }> {
-  const log = deps.log ?? ((): void => undefined);
-  const clock = deps.now ?? (() => new Date());
-  try {
-    const orgId = OrgIdSchema.parse(input.orgId);
-    const nowMs = clock().getTime();
-    const month = input.month ?? upkeepMonthOf(nowMs);
-    const subjectId = upkeepSubjectId({ project: input.project, month, reason: input.reason });
-    const marker = upkeepNoticeKey({ orgId, project: input.project }, month, input.reason);
-    const first = await deps.store.put({ item: { ...marker, entityType: "UPKEEP_NOTICE", orgId, project: input.project, month, reason: input.reason, at: new Date(nowMs).toISOString(), ...upkeepExpiryOf(nowMs) }, condition: when.absent() });
-    if (!first.applied) return { queued: 0, deduped: true };
-    let people: string[];
-    try {
-      people = [...new Set((await deps.recipients(orgId, input.project)).filter((id) => /^[a-f0-9]{64}$/u.test(id)))].slice(0, RECIPIENTS_MAX);
-    } catch (error) {
-      await deps.store.delete({ key: marker }).catch(() => undefined);
-      log({ event: "upkeep.notice_recipients_failed", error: error instanceof Error ? error.name : "unknown" });
-      return { queued: 0, deduped: false };
-    }
-    if (people.length === 0) { await deps.store.delete({ key: marker }).catch(() => undefined); return { queued: 0, deduped: false }; }
-    // All the rows or none, so a partial failure never leaves some admins told and the marker standing over the rest.
-    const written = await deps.store.transact(people.flatMap((developerId) => [{
-      kind: "put" as const,
-      item: { ...pendingKey(orgId, developerId, subjectId, "upkeep_paused"), entityType: "NOTIFY_PENDING", orgId, developerId, sessionId: subjectId, kind: "upkeep_paused", at: new Date(nowMs).toISOString(), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + PENDING_KEEP_SECONDS },
-    }, { kind: "put" as const, item: projectNoticeRow({ orgId, developerId, subjectId, kind: "upkeep_paused", at: new Date(nowMs).toISOString(), nowMs }, INDEX_EXPIRY_ATTRIBUTE) }])).catch(() => ({ applied: false as const }));
-    if (!written.applied) { await deps.store.delete({ key: marker }).catch(() => undefined); return { queued: 0, deduped: false }; }
-    await publishAttentionChanged(deps.realtime, orgId, people, subjectId, "upkeep_paused");
-    return { queued: people.length, deduped: false };
-  } catch (error) {
-    log({ event: "upkeep.notice_failed", error: error instanceof Error ? error.name : "unknown" });
-    return { queued: 0, deduped: false };
-  }
-}
-
-/**
- * Queues one admin notice for each person named (the caller says who the admins are). `noticeId` makes the row: the same notice again (the same day's alert) replaces it, so nothing piles up. Never throws.
- * `pending: false` (a host that can tell nobody) writes nothing. Answers how many rows were written.
- */
-export async function queueAdminNotice(deps: { store: Pick<DocumentStore, "put">; now?: () => Date; log?: Log; pending?: boolean }, notice: { orgId: string; developerIds: readonly string[]; noticeId: string; kind: AdminNoticeKind }): Promise<number> {
-  if (deps.pending === false || !/^[A-Za-z0-9_-]{1,64}$/u.test(notice.noticeId) || !ADMIN_NOTICE_KINDS.includes(notice.kind)) return 0;
-  let written = 0;
-  try {
-    const nowMs = (deps.now ?? (() => new Date()))().getTime();
-    for (const developerId of [...new Set(notice.developerIds)].slice(0, RECIPIENTS_MAX)) {
-      await deps.store.put({
-        item: { ...pendingKey(notice.orgId, developerId, notice.noticeId, notice.kind), entityType: "NOTIFY_PENDING", orgId: notice.orgId, developerId, sessionId: notice.noticeId, kind: notice.kind, at: new Date(nowMs).toISOString(), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + PENDING_KEEP_SECONDS },
-      });
-      written += 1;
-    }
-  } catch (error) {
-    deps.log?.({ event: "attention.admin_notice_failed", error: error instanceof Error ? error.name : "unknown" });
-  }
-  return written;
-}
-
-/**
- * Lead 4 U5: the project's setup stopped working (a re-check settled as broken). Tells the project's admins ONCE per company, project and re-check, in fixed words and in the same chats and email as every other
- * attention: a marker row (`REPAIR_TOLD#<re-check key>`) is written first and only while absent, so a second reader of the same break writes nothing, however many tasks or workers see it; the winner writes one pending row
- * per person `recipients` names (the project's admins and the company's owners and admins, as the host reads them now). Nobody to tell, or a recipient read that failed, gives the marker back so a later read tries again. Never
- * throws: a notice is never a reason for a re-check to fail. Answers how many people were queued.
- */
-export async function queueSetupBroken(
-  deps: { store: Pick<DocumentStore, "get" | "put" | "delete" | "transact">; now?: () => Date; log?: Log; realtime?: Pick<RealtimePublisher, "publish"> | undefined; recipients(orgId: OrgId, project: string): Promise<readonly string[]> },
-  input: { orgId: OrgId; project: string; recheckKey: string },
-): Promise<{ queued: number; deduped: boolean }> {
-  const log = deps.log ?? ((): void => undefined);
-  const clock = deps.now ?? (() => new Date());
-  try {
-    const orgId = OrgIdSchema.parse(input.orgId);
-    const nowMs = clock().getTime();
-    const subjectId = setupBrokenSubjectId({ project: input.project, recheckKey: input.recheckKey });
-    const marker = repairToldKey(orgId, input.project, input.recheckKey);
-    // A read first (cheap), so a break read many times costs one write at most.
-    if ((await deps.store.get(marker)) !== undefined) return { queued: 0, deduped: true };
-    const first = await deps.store.put({ item: { ...marker, entityType: "SETUP_REPAIR_TOLD", orgId, project: input.project, key: input.recheckKey, at: new Date(nowMs).toISOString(), ...repairToldExpiryOf(nowMs) }, condition: when.absent() });
-    if (!first.applied) return { queued: 0, deduped: true };
-    let people: string[];
-    try {
-      people = [...new Set((await deps.recipients(orgId, input.project)).filter((id) => /^[a-f0-9]{64}$/u.test(id)))].slice(0, RECIPIENTS_MAX);
-    } catch (error) {
-      await deps.store.delete({ key: marker }).catch(() => undefined);
-      log({ event: "setup_broken.notice_recipients_failed", error: error instanceof Error ? error.name : "unknown" });
-      return { queued: 0, deduped: false };
-    }
-    if (people.length === 0) { await deps.store.delete({ key: marker }).catch(() => undefined); return { queued: 0, deduped: false }; }
-    const written = await deps.store.transact(people.flatMap((developerId) => [{
-      kind: "put" as const,
-      item: { ...pendingKey(orgId, developerId, subjectId, "setup_broken"), entityType: "NOTIFY_PENDING", orgId, developerId, sessionId: subjectId, kind: "setup_broken", at: new Date(nowMs).toISOString(), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + PENDING_KEEP_SECONDS },
-    }, { kind: "put" as const, item: projectNoticeRow({ orgId, developerId, subjectId, kind: "setup_broken", at: new Date(nowMs).toISOString(), nowMs }, INDEX_EXPIRY_ATTRIBUTE) }])).catch(() => ({ applied: false as const }));
-    if (!written.applied) { await deps.store.delete({ key: marker }).catch(() => undefined); return { queued: 0, deduped: false }; }
-    await publishAttentionChanged(deps.realtime, orgId, people, subjectId, "setup_broken");
-    return { queued: people.length, deduped: false };
-  } catch (error) {
-    log({ event: "setup_broken.notice_failed", error: error instanceof Error ? error.name : "unknown" });
-    return { queued: 0, deduped: false };
-  }
-}
-
 // ---- deliver
 
-export interface AttentionDeliveryDependencies {
+export interface WebDrainDeps {
   /** Captured E2E blocks for the task; read only for a currently allowed chat recipient. */
   e2e?: (session: AgentSessionRecord) => Promise<unknown[] | undefined>;
   store: DocumentStore;
@@ -356,7 +180,7 @@ export function batchEventId(orgId: string, developerId: string, target: string,
 /** The email route's key among a person's targets (a chat target's key always has a `:`). */
 export const EMAIL_TARGET = "email";
 
-interface PendingRow { key: { pk: string; sk: string }; orgId: OrgId; developerId: string; sessionId: string; kind: PendingKind; at: string; done: Set<string>; /** `stopped_by_admin` only: the admin's name as the stop wrote it. */ stoppedBy?: string; /** `plan_admin_reminder` only: the asker's name as the reminder wrote it. */ remindedBy?: string; /** A reminder of a task that waits on a person for days (`queueStaleWaitNotice`): its words go on the status line. */ staleWait?: StaleWaitNote; /** The workflow revision of the wait that reminder is about: a row is told only while the task is still in that wait. */ staleWaitRevision?: number }
+interface PendingRow { key: { pk: string; sk: string }; orgId: OrgId; developerId: string; sessionId: string; kind: PendingKind; at: string; done: Set<string>; /** `stopped_by_admin` only: the admin's name as the stop wrote it. */ stoppedBy?: string; /** `plan_admin_reminder` only: the asker's name as the reminder wrote it. */ remindedBy?: string; /** A reminder of a task that waits on a person for days (`tellStaleWait`): its words go on the status line. */ staleWait?: StaleWaitNote; /** The workflow revision of the wait that reminder is about: a row is told only while the task is still in that wait. */ staleWaitRevision?: number }
 
 /** The stale-wait fields of a stored row: its note, its wait revision and its own key ending, all three, or none of them (an ordinary row). Any mix is not one of ours: undefined. */
 function staleWaitFieldsOf(item: StoredDocument, sk: string): { staleWait?: StaleWaitNote; staleWaitRevision?: number } | undefined {
@@ -433,7 +257,7 @@ function emailSenderOf(registry: Pick<RegistryView, "get" | "names">): EmailSend
 export interface AttentionBudget { deadlineMs?: number | undefined; companyId?: OrgId; maxItems?: number; resume?: boolean }
 export interface AttentionOutcome { complete?: boolean; people: number; sent: number; emails: number; dropped: number; failed: number; gaveUp: number; unreachable: number; held: number }
 
-async function withApplicationNoticeSummaries(deps: AttentionDeliveryDependencies, owed: ReadonlyArray<{ row: PendingRow }>, allowedSessions: ReadonlyMap<string, AgentSessionRecord>, text: string, maxLength: number): Promise<string> {
+async function withApplicationNoticeSummaries(deps: WebDrainDeps, owed: ReadonlyArray<{ row: PendingRow }>, allowedSessions: ReadonlyMap<string, AgentSessionRecord>, text: string, maxLength: number): Promise<string> {
   if (deps.e2e === undefined) return text;
   const summaries: string[] = [];
   for (const sessionId of new Set(owed.map(({ row }) => row.sessionId))) {
@@ -451,7 +275,7 @@ const isNoticeKind = (kind: string): kind is AdminNoticeKind | typeof STOPPED_BY
  * The asker's reminder of a plan that waits on a company admin: told only to a person who is an admin now, while the task is open and its plan still waits at the spending rule. Plain words, the asker's name, no dollar figure.
  * No admin reader wired, a reader that fails or a session that ended: no line (the row goes).
  */
-async function adminReminderLineOf(deps: { store: Pick<DocumentStore, "get">; adminNotice: AttentionDeliveryDependencies["adminNotice"]; link: AttentionDeliveryDependencies["link"] }, orgId: OrgId, developerId: string, row: PendingRow, session: AgentSessionRecord | undefined): Promise<Line | undefined> {
+async function adminReminderLineOf(deps: { store: Pick<DocumentStore, "get">; adminNotice: WebDrainDeps["adminNotice"]; link: WebDrainDeps["link"] }, orgId: OrgId, developerId: string, row: PendingRow, session: AgentSessionRecord | undefined): Promise<Line | undefined> {
   const stillAdmin = deps.adminNotice === undefined ? false : await deps.adminNotice(orgId, developerId).catch(() => false);
   if (!stillAdmin || session === undefined || session.endedAt !== undefined || session.subject.kind !== "task") return undefined;
   const task = await deps.store.get(taskKey(session.subject.taskId)).catch(() => undefined);
@@ -463,7 +287,7 @@ async function adminReminderLineOf(deps: { store: Pick<DocumentStore, "get">; ad
  * The line of a notice that is not a task's status. The admin notice has no session: it is told only to a person who is an admin now (read at delivery; no reader means no one), in its own fixed words. F2-B: an admin's stop is told to the
  * task's owner only, once, in plain words from the shared table, while the session is still open and theirs; not a "needs you": nobody is asked. Undefined (the row goes) for anyone else or an ended session.
  */
-async function noticeLineOf(deps: { store: Pick<DocumentStore, "get">; sessions: SessionStore; adminNotice: AttentionDeliveryDependencies["adminNotice"]; access: AttentionDeliveryDependencies["access"]; link: AttentionDeliveryDependencies["link"] }, orgId: OrgId, developerId: string, row: PendingRow): Promise<Line | undefined> {
+async function noticeLineOf(deps: { store: Pick<DocumentStore, "get">; sessions: SessionStore; adminNotice: WebDrainDeps["adminNotice"]; access: WebDrainDeps["access"]; link: WebDrainDeps["link"] }, orgId: OrgId, developerId: string, row: PendingRow): Promise<Line | undefined> {
   if (row.kind === "knowledge_read" || row.kind === "model_retiring") {
     const still = deps.adminNotice === undefined ? false : await deps.adminNotice(orgId, developerId).catch(() => false);
     return still ? { ...ADMIN_NOTICE_LINE[row.kind], kind: row.kind } : undefined;
@@ -496,7 +320,7 @@ interface BatchSummary {
   allDone: boolean;
 }
 interface PersonDeliveryContext {
-  deps: AttentionDeliveryDependencies;
+  deps: WebDrainDeps;
   email: EmailSender | undefined;
   orgId: OrgId;
   developerId: string;
@@ -573,7 +397,7 @@ function scanRanges(companyId: OrgId | undefined, after: string | undefined): Pe
 }
 
 /** Keeps the place the pass stopped at, for the next one. A pass that read the whole queue starts the next one at the top again (the place is removed). */
-async function keepScanPlace(deps: AttentionDeliveryDependencies, companyId: OrgId, after: string | undefined, last: string | undefined, finished: boolean): Promise<void> {
+async function keepScanPlace(deps: WebDrainDeps, companyId: OrgId, after: string | undefined, last: string | undefined, finished: boolean): Promise<void> {
   if (finished) {
     if (after !== undefined) await deps.store.delete({ key: notifyScanKey(companyId) }).catch(() => undefined);
     return;
@@ -600,7 +424,7 @@ async function readRange(
 }
 
 async function scanPendingQueue(
-  deps: AttentionDeliveryDependencies,
+  deps: WebDrainDeps,
   budget: AttentionBudget,
   nowMs: number,
   late: () => boolean,
@@ -623,7 +447,7 @@ async function scanPendingQueue(
 }
 
 async function urgentRowsOf(
-  urgent: AttentionDeliveryDependencies["urgent"],
+  urgent: WebDrainDeps["urgent"],
   orgId: OrgId,
   developerId: string,
   rows: readonly PendingRow[],
@@ -640,7 +464,7 @@ async function urgentRowsOf(
 }
 
 async function evaluateDuePerson(
-  deps: AttentionDeliveryDependencies,
+  deps: WebDrainDeps,
   rows: PendingRow[],
   nowMs: number,
   outcome: AttentionOutcome,
@@ -662,7 +486,7 @@ async function evaluateDuePerson(
 }
 
 async function selectDuePeople(
-  deps: AttentionDeliveryDependencies,
+  deps: WebDrainDeps,
   byPerson: ReadonlyMap<string, PendingRow[]>,
   nowMs: number,
   late: () => boolean,
@@ -678,7 +502,7 @@ async function selectDuePeople(
   return due;
 }
 
-async function resolveUpkeepRow(deps: AttentionDeliveryDependencies, orgId: OrgId, developerId: string, row: PendingRow): Promise<RowResolution> {
+async function resolveUpkeepRow(deps: WebDrainDeps, orgId: OrgId, developerId: string, row: PendingRow): Promise<RowResolution> {
   // Not a session's row: the notice is about a project. Still theirs to read only while they administer it.
   const subject = upkeepSubjectOf(row.sessionId);
   // No upkeep wiring on this host: the row waits (it expires by itself) instead of being dropped over a notice that was written once for the month.
@@ -688,7 +512,7 @@ async function resolveUpkeepRow(deps: AttentionDeliveryDependencies, orgId: OrgI
   return { state: "current", line: { title: oneLine(subject.project, TITLE_MAX) || "A project", status: UPKEEP_NOTICE_WORDS[subject.reason], link: deps.upkeep.link?.(subject.project), kind: "upkeep_paused" } };
 }
 
-async function resolveSetupBrokenRow(deps: AttentionDeliveryDependencies, orgId: OrgId, developerId: string, row: PendingRow): Promise<RowResolution> {
+async function resolveSetupBrokenRow(deps: WebDrainDeps, orgId: OrgId, developerId: string, row: PendingRow): Promise<RowResolution> {
   // Lead 4 U5: a project notice too. Still theirs to read only while they administer the project, and only while the setup it names is STILL broken (the re-check's own key, read now).
   const subject = setupBrokenSubjectOf(row.sessionId);
   if (deps.upkeep?.setupRead === undefined) return { state: "skip" };
@@ -699,7 +523,7 @@ async function resolveSetupBrokenRow(deps: AttentionDeliveryDependencies, orgId:
 }
 
 async function resolveTaskRow(
-  deps: AttentionDeliveryDependencies,
+  deps: WebDrainDeps,
   sessions: SessionStore,
   orgId: OrgId,
   developerId: string,
@@ -745,7 +569,7 @@ async function staleWaitGate(store: Pick<DocumentStore, "get">, session: AgentSe
 }
 
 async function resolvePendingRow(
-  deps: AttentionDeliveryDependencies,
+  deps: WebDrainDeps,
   sessions: SessionStore,
   orgId: OrgId,
   developerId: string,
@@ -764,7 +588,7 @@ async function resolvePendingRow(
 }
 
 async function resolvePersonRows(
-  deps: AttentionDeliveryDependencies,
+  deps: WebDrainDeps,
   sessions: SessionStore,
   orgId: OrgId,
   developerId: string,
@@ -784,7 +608,7 @@ async function resolvePersonRows(
 }
 
 async function resolvePersonRoutes(
-  deps: AttentionDeliveryDependencies,
+  deps: WebDrainDeps,
   email: EmailSender | undefined,
   orgId: OrgId,
   developerId: string,
@@ -829,7 +653,7 @@ function formatChatText(batch: BatchSummary, maxLength: number, footer: string |
 }
 
 async function sendAttentionEmail(
-  deps: AttentionDeliveryDependencies,
+  deps: WebDrainDeps,
   email: EmailSender,
   orgId: OrgId,
   developerId: string,
@@ -867,7 +691,7 @@ function buildChatEvent(
 }
 
 async function sendAttentionChat(
-  deps: AttentionDeliveryDependencies,
+  deps: WebDrainDeps,
   adapter: ChannelAdapter,
   orgId: OrgId,
   developerId: string,
@@ -948,7 +772,7 @@ async function recordRouteOutcome(
 }
 
 async function checkChatTarget(
-  deps: AttentionDeliveryDependencies,
+  deps: WebDrainDeps,
   orgId: OrgId,
   tkey: string,
   target: NotifyTarget | undefined,
@@ -1039,7 +863,7 @@ async function finalizePersonDelivery(
 }
 
 async function deliverForPerson(
-  deps: AttentionDeliveryDependencies,
+  deps: WebDrainDeps,
   sessions: SessionStore,
   email: EmailSender | undefined,
   person: DuePerson,
@@ -1075,7 +899,7 @@ async function deliverForPerson(
  * the sender refuses gives up at once). A chat whose adapter cannot message first (`proactive` false) or is not registered is not tried. Rows go once every target has them. Never past `deadlineMs`.
  * Answers counts only.
  */
-export async function deliverAttention(deps: AttentionDeliveryDependencies, budget: AttentionBudget = {}): Promise<AttentionOutcome> {
+export async function drainWebSink(deps: WebDrainDeps, budget: AttentionBudget = {}): Promise<AttentionOutcome> {
   const log = deps.log ?? ((entry: Record<string, unknown>) => console.log(JSON.stringify({ component: "broker", ...entry })));
   const outcome: AttentionOutcome = { people: 0, sent: 0, emails: 0, dropped: 0, failed: 0, gaveUp: 0, unreachable: 0, held: 0 };
   const nowMs = deps.now();

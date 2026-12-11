@@ -1,10 +1,12 @@
 // L4-U5b: the project notices in a person's own inbox. "Setup needs repair" and "Nightly upkeep is paused" are about a PROJECT, and the admins who must act are told through the attention queue (chat, email). An admin with
-// neither still finds them here: the writers (`queueSetupBroken`, `queueUpkeepPaused`) keep one inbox row per person they queue, and `GET /v1/app/inbox/project-notices` lists them, each checked again now against the
+// neither still finds them here: the writers (`tellSetupBrokenIn`, `tellUpkeepPausedIn`) keep one inbox row per person they queue, and `GET /v1/app/inbox/project-notices` lists them, each checked again now against the
 // project (the person still administers it; a setup notice only while the setup is still broken). What each test would catch if the code were changed is listed in the PR body (mutants).
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { AgentXError, IMPLICIT_COMPANY_ID, UPKEEP_NOTICE_WORDS, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { INBOX_KEEP_SECONDS, deliverAttention, eraseInboxRows, inboxPartition, listProjectNotices, projectNoticeKey, queueSetupBroken, queueUpkeepPaused, type ProjectNoticeDeps } from "../../packages/broker/src/core/notify/index.js";
+import { INBOX_KEEP_SECONDS, eraseInboxRows, inboxPartition, listProjectNotices, projectNoticeKey, type ProjectNoticeDeps } from "../../packages/broker/src/core/notify/index.js";
+import { tellSetupBrokenIn, tellUpkeepPausedIn } from "../support/tell-notice.js";
+import { drainWebSink } from "../../packages/broker/src/core/notifier/index.js";
 import { createHash } from "node:crypto";
 import { createInboxRoutes } from "../../packages/broker/src/core-host/inbox-routes.js";
 import { setupAdminNoticeWords } from "../../packages/broker/src/core/setup-agent/recheck-rows.js";
@@ -61,13 +63,13 @@ function world(): World {
 /** The people the writers queue: the project's admins. */
 const recipientsOf = (people: string[]) => async () => people;
 const tell = (w: World, input: { project?: string; recheckKey?: string; people?: string[]; orgId?: OrgId } = {}) =>
-  queueSetupBroken({ store: w.store, now: () => new Date(w.clock.ms), recipients: recipientsOf(input.people ?? [ADMIN]) }, { orgId: input.orgId ?? ORG, project: input.project ?? "payments", recheckKey: input.recheckKey ?? BREAK_ID });
+  tellSetupBrokenIn({ store: w.store, now: () => new Date(w.clock.ms), recipients: recipientsOf(input.people ?? [ADMIN]) }, { orgId: input.orgId ?? ORG, project: input.project ?? "payments", recheckKey: input.recheckKey ?? BREAK_ID });
 
 describe("what the two project notices write for the inbox", () => {
   it("setup_broken: one inbox row per queued person, in the person's own partition, beside the pending row, with the queue's expiry", async () => {
     const w = world();
     const answer = await tell(w, { people: [ADMIN, ADMIN_TWO] });
-    expect(answer).toEqual({ queued: 2, deduped: false });
+    expect(answer).toEqual({ told: 2, deduped: false });
     const subjectId = setupBrokenSubjectId({ project: "payments", recheckKey: BREAK_ID });
     for (const person of [ADMIN, ADMIN_TWO]) {
       const row = await w.store.get(projectNoticeKey(ORG, person, subjectId, "setup_broken"));
@@ -80,28 +82,30 @@ describe("what the two project notices write for the inbox", () => {
 
   it("a second reader of the same break writes no second row (the marker holds), and nobody-to-tell leaves no row at all", async () => {
     const w = world();
-    expect(await tell(w)).toEqual({ queued: 1, deduped: false });
-    expect(await tell(w)).toEqual({ queued: 0, deduped: true });
+    expect(await tell(w)).toEqual({ told: 1, deduped: false });
+    expect(await tell(w)).toEqual({ told: 0, deduped: true });
     expect((await w.store.query({ pk: inboxPartition(ORG, ADMIN) })).items).toHaveLength(1);
     const empty = world();
-    expect(await tell(empty, { people: [] })).toEqual({ queued: 0, deduped: false });
+    expect(await tell(empty, { people: [] })).toEqual({ told: 0, deduped: false });
     expect((await empty.store.query({ pk: inboxPartition(ORG, ADMIN) })).items).toHaveLength(0);
   });
 
-  it("the rows and the pending rows are written together or not at all (a transaction that fails leaves neither, and gives the marker back)", async () => {
+  it("a notice whose pending row cannot be written leaves no inbox row and gives the marker back: a later read writes both", async () => {
     const w = world();
-    vi.spyOn(w.store, "transact").mockResolvedValueOnce({ applied: false } as never);
-    expect(await tell(w)).toEqual({ queued: 0, deduped: false });
+    const put = w.store.put.bind(w.store);
+    let fail = true;
+    w.store.put = async (input) => { if (fail && input.item["entityType"] === "NOTIFY_PENDING") { fail = false; throw new Error("store down"); } return put(input); };
+    expect(await tell(w)).toEqual({ told: 0, deduped: false });
     expect((await w.store.query({ pk: inboxPartition(ORG, ADMIN) })).items).toHaveLength(0);
     // The marker was given back: a later read tries again and now writes both.
-    expect(await tell(w)).toEqual({ queued: 1, deduped: false });
+    expect(await tell(w)).toEqual({ told: 1, deduped: false });
     expect((await w.store.query({ pk: inboxPartition(ORG, ADMIN) })).items).toHaveLength(1);
   });
 
   it("the inbox row stays after the chat message went (the pending row is delivered and dropped, the inbox row is the person's until it expires)", async () => {
     const w = world();
     await tell(w);
-    await deliverAttention({ store: w.store, registry: createAdapterRegistry(), now: () => NOW + 3_600_000, log: () => undefined, upkeep: { administers: async () => true, setupRead: async () => w.broken.value } });
+    await drainWebSink({ store: w.store, registry: createAdapterRegistry(), now: () => NOW + 3_600_000, log: () => undefined, upkeep: { administers: async () => true, setupRead: async () => w.broken.value } });
     expect((await w.store.query({ pk: "NOTIFY_PENDING" })).items).toHaveLength(0);
     w.admins.set("payments", new Set([ADMIN]));
     expect((await w.get(ADMIN)).body.items).toHaveLength(1);
@@ -114,7 +118,7 @@ describe("GET /v1/app/inbox/project-notices", () => {
     const w = world();
     w.admins.set("payments", new Set([ADMIN]));
     for (const reason of ["no_budget", "monthly_limit", "cost_too_high"] as const) {
-      await queueUpkeepPaused({ store: w.store, now: () => new Date(NOW), recipients: recipientsOf([ADMIN]) }, { orgId: ORG, project: "payments", reason });
+      await tellUpkeepPausedIn({ store: w.store, now: () => new Date(NOW), recipients: recipientsOf([ADMIN]) }, { orgId: ORG, project: "payments", reason });
     }
     const answer = await w.get(ADMIN);
     expect(answer.body.items.map((item) => item.status).sort()).toEqual([UPKEEP_NOTICE_WORDS.no_budget, UPKEEP_NOTICE_WORDS.monthly_limit, UPKEEP_NOTICE_WORDS.cost_too_high].sort());
@@ -135,7 +139,7 @@ describe("GET /v1/app/inbox/project-notices", () => {
 
   it("an upkeep notice needs only the live admin standing (the pause is the month's, not the project's repair)", async () => {
     const w = world();
-    await queueUpkeepPaused({ store: w.store, now: () => new Date(NOW), recipients: recipientsOf([ADMIN]) }, { orgId: ORG, project: "other-project", reason: "no_budget" });
+    await tellUpkeepPausedIn({ store: w.store, now: () => new Date(NOW), recipients: recipientsOf([ADMIN]) }, { orgId: ORG, project: "other-project", reason: "no_budget" });
     expect((await w.get(ADMIN)).body).toEqual({ items: [] });
     w.admins.set("other-project", new Set([ADMIN]));
     expect((await w.get(ADMIN)).body.items).toHaveLength(1);

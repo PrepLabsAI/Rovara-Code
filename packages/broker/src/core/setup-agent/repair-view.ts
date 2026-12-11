@@ -21,7 +21,7 @@ export interface SetupRepairView {
   actions: Array<{ id: "fix_setup" | "approve_new_setup"; label: string }>;
 }
 
-/** What the admins' notice reads at delivery (`AttentionDeliveryDependencies.upkeep.setupRead`): the open card's re-check key, the failing step and whether a checked fix waits. Undefined when the setup is no longer broken. */
+/** What the admins' notice reads at delivery (`WebDrainDeps.upkeep.setupRead`): the open card's re-check key, the failing step and whether a checked fix waits. Undefined when the setup is no longer broken. */
 export async function readSetupBrokenNotice(deps: { flow: TaskFlowDeps }, project: string): Promise<{ key: string; failedStep: string; fixReady: boolean } | undefined> {
   const card = await readSetupRepairCard(deps.flow, project);
   return card === undefined ? undefined : { key: card.key, failedStep: card.failedStep, fixReady: false };
