@@ -1688,7 +1688,7 @@ describe("a reply in a thread whose task the core owns (L4-U5d)", () => {
     signedEvent(mention({ eventId, event: { thread_ts: "1695500000.000001", ts, text, ...event } }));
   const words = {
     answers_saved: "Thanks. I gave your answers to the task, and it is planning again.",
-    plan_note_saved: "Saved as a note for the plan. To ask for changes to it, use Request changes on the task page.",
+    plan_note_saved: "Saved as a note. It doesn't change the plan; use Ask for changes on the Rovara page.",
     note_saved: "Saved for the next step.",
     not_allowed: "Only the person who owns this task can add to it from Slack. Ask them, or open the task page.",
     answers_unclear: "This task is waiting for answers. Reply with one numbered line for each question, like `1. a` or `2. your own words`, or say `your call`. You can also answer on the task page.",
@@ -1703,6 +1703,17 @@ describe("a reply in a thread whose task the core owns (L4-U5d)", () => {
     expect(h.routed).toEqual([]);
     expect(h.posts).toEqual([]);
     expect([...h.pending.values()]).toEqual([]);
+  });
+
+  it("a comment while the plan waits is answered with the same words Linear gets, ending with the task's page, privately to the sender", async () => {
+    const link = "https://app.example.test/tasks/11111111-1111-4111-8111-111111111111";
+    const h = harness({ shared: { threads }, threadNote: { outcome: "captured", extra: { notice: "plan_note_saved", core: true, link } } });
+    expect((await send(h.handler, reply("EvCore-plan-link", "1695500002.000001", `<@${bot}> please keep it public`))).status).toBe(200);
+    expect(h.ephemerals).toEqual([{ channel, threadTs: "1695500000.000001", user: pratik, text: `Saved as a note. It doesn't change the plan; use Ask for changes on the Rovara page: ${link}` }]);
+    // A link that is not a plain https address is never printed.
+    const bad = harness({ shared: { threads }, threadNote: { outcome: "captured", extra: { notice: "plan_note_saved", core: true, link: "javascript:alert(1)" } } });
+    await send(bad.handler, reply("EvCore-plan-bad", "1695500002.000002", `<@${bot}> a note`));
+    expect(bad.ephemerals[0]!.text).toBe("Saved as a note. It doesn't change the plan; use Ask for changes on the Rovara page.");
   });
 
   it("tells the broker that a mention is a mention, and that a plain reply is not", async () => {

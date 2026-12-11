@@ -25,6 +25,11 @@ export interface TaskLogMilestoneDeps {
   companyId?: OrgId | undefined;
 }
 
+/** The proof line for a pull request entry (UX lane I): the host's reader, or nothing when there is none or it fails. */
+async function proofOfPullRequest(deps: TaskLogMilestoneDeps, milestone: CodeMilestone): Promise<string | undefined> {
+  return deps.proofOf === undefined ? undefined : deps.proofOf(milestone.orgId, milestone.taskId).catch(() => undefined);
+}
+
 /** Writes the entries a milestone calls for. Returns the entries it made (written now or before). Never writes for a task of another company (the milestone names the company and the task's own record must agree). */
 export async function recordMilestoneInLog(deps: TaskLogMilestoneDeps, milestone: CodeMilestone): Promise<TaskLogEntry[]> {
   const status = statusEntryOf(milestone);
@@ -32,8 +37,7 @@ export async function recordMilestoneInLog(deps: TaskLogMilestoneDeps, milestone
   const task = await deps.store.get(taskKey(milestone.taskId));
   if (task === undefined || (task["orgId"] ?? task["companyId"]) !== milestone.orgId) return [];
   const entries: TaskLogEntry[] = [status];
-  const proof = milestone.kind === "pr_ready" && deps.proofOf !== undefined ? await deps.proofOf(milestone.orgId, milestone.taskId).catch(() => undefined) : undefined;
-  const pr = milestone.kind === "pr_ready" ? pullRequestEntryOf(milestone, proof) : undefined;
+  const pr = milestone.kind === "pr_ready" ? pullRequestEntryOf(milestone, await proofOfPullRequest(deps, milestone)) : undefined;
   if (pr !== undefined) entries.push(pr);
   if (milestone.kind === "plan_ready" && deps.planSummaryOf !== undefined) {
     try {

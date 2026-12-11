@@ -79,6 +79,10 @@ describe("what an entry is made of", () => {
   it("keeps only plain https links for the pull request and a status entry for each moment, once per set", () => {
     const base = { at: AT, pullRequests: [{ repository: "demo", number: 7, url: "https://github.com/example/demo/pull/7" }, { repository: "demo", number: 8, url: "http://insecure.example/8" }, { repository: "demo", number: 9, url: "https://user:pw@host.example/9" }] };
     expect(pullRequestEntryOf(base)).toMatchObject({ kind: "pr", urls: ["https://github.com/example/demo/pull/7"] });
+    // UX lane I: the proof line rides on the entry, cleaned like every other log text, and is left out when empty.
+    expect(pullRequestEntryOf(base, "Proven: test.")).toMatchObject({ kind: "pr", proof: "Proven: test." });
+    expect(pullRequestEntryOf(base, "   ")).not.toHaveProperty("proof");
+    expect(pullRequestEntryOf(base)).not.toHaveProperty("proof");
     expect(pullRequestEntryOf({ at: AT, pullRequests: [{ repository: "demo", number: 8, url: "http://insecure.example/8" }] })).toBeUndefined();
     expect(statusEntryOf({ kind: "started", at: AT })).toMatchObject({ key: "status:started", moment: "started" });
     expect(statusEntryOf({ kind: "pr_ready", at: AT, pullRequests: base.pullRequests })!.key).toMatch(/^status:pr_opened#[0-9a-f]{12}$/u);

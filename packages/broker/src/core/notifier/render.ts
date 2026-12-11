@@ -139,6 +139,14 @@ const doneBody = (view: TaskView, counter: Counter): string => {
 };
 
 /**
+ * What a person can do next, as one line in a Linear activity. A plan cannot be approved from Linear (UX lane I): its words say where, plainly ("Approve on the Rovara page: <link>").
+ */
+function doItWords(view: TaskView, ctx: RenderContext, page: string | undefined): string {
+  const act = view.action;
+  return act === undefined || !act.allowed ? "" : act.id === "plan.approve" ? `\n${approveOnPageWords(https(ctx.pageLinkFor?.(act)) ?? page)}` : page === undefined ? `\n${act.label}: open the task in Rovara.` : linkLine(act.label, https(ctx.pageLinkFor?.(act)) ?? page);
+}
+
+/**
  * The Linear activity for a task view. The same status word, headline and action as the chat message: Queued and Waiting are a `thought`, Working a step `action`, Needs you an `elicitation` (Linear then shows "awaiting
  * input"), Done a `response` (it completes the turn), Stopped an `error` with the cause and the action. A link to the task page carries every action a person takes.
  */
@@ -147,8 +155,7 @@ export function renderLinearActivity(view: TaskView, ctx: RenderContext = {}): L
   const status = statusWordOf(view);
   const page = https(ctx.taskUrl);
   const act = view.action;
-  // A plan cannot be approved from Linear: its words say where, plainly (UX lane I).
-  const doIt = act === undefined || !act.allowed ? "" : act.id === "plan.approve" ? `\n${approveOnPageWords(https(ctx.pageLinkFor?.(act)) ?? page)}` : page === undefined ? `\n${act.label}: open the task in Rovara.` : linkLine(act.label, https(ctx.pageLinkFor?.(act)) ?? page);
+  const doIt = doItWords(view, ctx, page);
   switch (view.status) {
     case "working": return { type: "action", action: STAGE_ACTION_LABEL[view.stage], parameter: fit(view.headline, counter, 300) };
     case "needs_you": return { type: "elicitation", body: `${status}: ${fit(view.headline, counter)}${doIt}` };

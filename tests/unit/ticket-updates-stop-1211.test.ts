@@ -50,7 +50,7 @@ async function world(tracker: FakeTracker = new FakeTracker()) {
   const deps: TicketUpdatesDependencies = { store: h.store, now: () => h.clock.now, trackerFor: () => tracker, scope: { orgId: COMPANY }, taskShared: async () => true, pageOf };
   milestones.register(ticketUpdatesHandler(deps));
   const table: MomentTable = { store: h.store, milestones, now: () => h.clock.now, companyId: COMPANY };
-  const setWorkflow = async (workflow: Record<string, unknown>): Promise<void> => { await h.store.update({ key: taskKey(taskId), ops: [change.set("workflow", workflow)] }); };
+  const setWorkflow = async (workflow: Record<string, unknown>): Promise<void> => { await h.store.update({ key: taskKey(taskId), ops: [change.set("workflow", workflow as never)] }); };
   const block = (stop: TypedStop | undefined, revision: number, extra: Record<string, unknown> = {}) => setWorkflow({
     stage: "BUILD", state: "BLOCKED", revision, blockReason: "npm test failed in src/payments/refund.ts (token ghp_secretvalue)", ...(stop === undefined ? {} : { blockStop: { reason: "npm test failed in src/payments/refund.ts (token ghp_secretvalue)", stop } }), ...extra,
   });

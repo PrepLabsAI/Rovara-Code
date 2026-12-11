@@ -106,6 +106,13 @@ function answerOf(question: IntentQuestion, words: string): IntentAnswer | undef
   return option === undefined ? { questionId: question.id, text: [...said].slice(0, INTENT_ANSWER_MAX_CHARS).join("") } : { questionId: question.id, optionId: option.id };
 }
 
+/** What a saved note is told as: while the plan waits it says the note does not change the plan, and names the task's page (UX lane I), where there is one. */
+function noteSavedResult(deps: Pick<ChatThreadInputDeps, "origin">, task: { taskId: string; sessionId?: unknown }, planReview: boolean): ChatThreadInputResult {
+  if (!planReview) return { outcome: "captured", notice: "note_saved" };
+  const page = sessionPageUrl(deps.origin?.(), typeof task.sessionId === "string" ? task.sessionId : taskSessionId(task.taskId));
+  return { outcome: "captured", notice: "plan_note_saved", ...(page === undefined ? {} : { link: page }) };
+}
+
 /**
  * The answers a reply gives to the questions asked. One question: the whole reply. More: one numbered line (`1. a`, `2) words`, `q3: your call`) for EVERY question, each number once, and nothing before the first;
  * a line that is not numbered goes on the line above it. Anything else is no answer (undefined): the task is not guessed at.
@@ -217,9 +224,7 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   if (posted.outcome === "refused") return posted.reason === "rate_limited" ? { outcome: "refused", notice: "rate_limited" } : NOT_SAVED;
   // Already saved (a repeat, or the other copy of the same mention): nothing was written.
   if (posted.repeated) return { outcome: "duplicate" };
-  if (!planReview) return { outcome: "captured", notice: "note_saved" };
-  const page = sessionPageUrl(deps.origin?.(), typeof task.sessionId === "string" ? task.sessionId : taskSessionId(task.taskId));
-  return { outcome: "captured", notice: "plan_note_saved", ...(page === undefined ? {} : { link: page }) };
+  return noteSavedResult(deps, task, planReview);
 }
 
 /** A Slack direct message with Rovara: its conversation id starts with `D` (a channel is `C`, a private channel `G`). */

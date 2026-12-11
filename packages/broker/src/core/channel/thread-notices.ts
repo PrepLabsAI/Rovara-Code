@@ -162,9 +162,27 @@ const latestPlanCardKey = (orgId: OrgId, sessionId: string): DocumentKey => clai
 /** What a plan card that has been replaced says in place of its words (no buttons). */
 export const PLAN_REPLACED_WORDS = "Replaced by a newer plan.";
 
-/** Keeps where the newest plan card of this session is (its message), so a newer plan can edit it in place. Best effort: a card nobody remembers is simply not replaced. */
-async function rememberPlanCard(deps: Pick<ThreadNoticeDeps, "store" | "now">, scope: { orgId: OrgId; sessionId: string }, card: { key: string; messageId: string; docType: string; revision: number }): Promise<void> {
-  await deps.store.put({ item: { ...latestPlanCardKey(scope.orgId, scope.sessionId), entityType: "CHANNEL_NOTICE", state: "done", cardKey: card.key, messageId: card.messageId, docType: card.docType, revision: card.revision, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(deps.now() / 1000) + SESSION_RETENTION_DAYS * 86_400 } }).catch(() => undefined);
+/** Keeps where the newest plan card of this session is (its message), so a newer plan can edit it in place. Best effort: a card nobody remembers is simply not replaced. Answers the card it was given. */
+async function rememberPlanCard<T extends { messageId?: string }>(deps: Pick<ThreadNoticeDeps, "store" | "now">, scope: { orgId: OrgId; sessionId: string }, card: { key: string; docType: string; revision: number }, posted: T): Promise<T> {
+  if (posted.messageId === undefined) return posted;
+  await deps.store.put({ item: { ...latestPlanCardKey(scope.orgId, scope.sessionId), entityType: "CHANNEL_NOTICE", state: "done", cardKey: card.key, messageId: posted.messageId, docType: card.docType, revision: card.revision, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(deps.now() / 1000) + SESSION_RETENTION_DAYS * 86_400 } }).catch(() => undefined);
+  return posted;
+}
+
+/**
+ * The line under the plan card's words. Where the chat decides the plan: details, or where to ask for changes. Where it cannot (a high risk plan, a sign-in only one) and the chat takes the registry's presses: "Approve on the Rovara page:
+ * <link>" (UX lane I: one card, one set of words). Elsewhere: the host's footer, when there is no link.
+ */
+function planCardExtra(input: { chatTakes: boolean; asks: boolean; taskUrl: string | undefined; footer: string | undefined; registry: boolean }): string | undefined {
+  const { chatTakes, asks, taskUrl, footer } = input;
+  if (chatTakes) return asks ? (taskUrl === undefined ? undefined : `Details: ${taskUrl}`) : `To ask for changes, open the task page.${taskUrl !== undefined ? ` ${taskUrl}` : footer !== undefined ? `\n${footer}` : ""}`;
+  if (input.registry) return `${approveOnPageWords(taskUrl)}${taskUrl === undefined && footer !== undefined ? `\n${footer}` : ""}`;
+  return taskUrl === undefined ? footer : undefined;
+}
+
+/** The proof words for the pull request line: the proof record's own (level, then how), where the host reads it; the milestone's heading only where there is no reader (a laptop); nothing when the record cannot be read. */
+async function proofWordsOf(deps: Pick<ThreadNoticeDeps, "proofOf">, orgId: OrgId, taskId: string, milestone: CodeMilestone): Promise<string | undefined> {
+  return deps.proofOf === undefined ? milestone.verdict : deps.proofOf(orgId, taskId).catch(() => undefined);
 }
 
 /**
@@ -375,9 +393,7 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
         const words = `${headline}${leavesOutWords(leavesOut, box)}${feature === undefined ? "" : `\n${feature.feature === null ? feature.line : feature.line.replace(feature.feature.name, inertTicketTitle(feature.feature.name))}`}`;
         // Request changes asks "What should change?" in a form the chat opens (an adapter that declares `forms`); a chat with none sends the person to the task page for it instead, and the card offers Approve alone.
         const asks = adapter.capabilities.forms === true;
-        const extra = chatTakes
-          ? (asks ? (taskUrl === undefined ? undefined : `Details: ${taskUrl}`) : `To ask for changes, open the task page.${taskUrl !== undefined ? ` ${taskUrl}` : deps.footer !== undefined ? `\n${deps.footer}` : ""}`)
-          : (takesTaskActions(adapter.capabilities, deps.taskActions) ? `${approveOnPageWords(taskUrl)}${taskUrl === undefined && deps.footer !== undefined ? `\n${deps.footer}` : ""}` : taskUrl === undefined ? deps.footer : undefined);
+        const extra = planCardExtra({ chatTakes, asks, taskUrl, footer: deps.footer, registry: takesTaskActions(adapter.capabilities, deps.taskActions) });
         const docType = currentDocumentType(workflow as WorkflowSnapshot);
         await send(orgId, sessionId, key, async () => {
           // A revised plan: the card of the older one is edited in place first, so it is not pressable; then the new card is posted.
@@ -390,10 +406,7 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
             capabilities: adapter.capabilities, served: deps.taskActions, chatTakes, requirement: found.requirement, chatMethod: `${CHAT_METHOD_PREFIX}${conversation.channel}`,
             task: task as unknown as TaskRecord, taskUrl, text: cardWords, leavesOut, nowMs: deps.now(), deliver: (data) => sendChatEventAnswered(adapter, { ...base(key), type: "message", data }),
           });
-          if (registryCard !== undefined) {
-            if (registryCard.messageId !== undefined) await rememberPlanCard(deps, { orgId, sessionId }, { key, messageId: registryCard.messageId, docType, revision: found.revision });
-            return registryCard;
-          }
+          if (registryCard !== undefined) return rememberPlanCard(deps, { orgId, sessionId }, { key, docType, revision: found.revision }, registryCard);
           const posted = await postApprovalCard({ store: deps.store, orgId, now: deps.now, companyOf: deps.companyOf }, {
             channel: conversation.channel, adapter, conversation, kind: "plan_approval", subject: { type: WORKFLOW_DOCUMENT_KIND, id: taskId }, revision: found.revision, artifactDigest: found.artifactDigest, risk, signInOnly: !chatTakes,
             text: cardWords,
@@ -416,7 +429,7 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
         // not exactly Rovara's own words is not sent). The typed pull request card has no place for either line, so a ready line that carries one is the plain progress text (which keeps the verdict heading).
         const evalLine = milestone.evalLine !== undefined && EVAL_CI_LINE_PATTERN.test(milestone.evalLine) ? milestone.evalLine : undefined;
         // The proof, from the proof record in the one set of words, in place of the pull request heading (which can say "checks passed" where the task page says Not proven).
-        const proof = deps.proofOf === undefined ? milestone.verdict : await deps.proofOf(orgId, taskId).catch(() => undefined);
+        const proof = await proofWordsOf(deps, orgId, taskId, milestone);
         const e2e = applicationNoticeText(await deps.e2e?.(taskId, deps.taskUrl?.(taskId, taskWhere)).catch(() => undefined));
         await send(orgId, sessionId, key, () => tell(links.length === 1 && trust === undefined && evalLine === undefined && e2e === ""
           ? { ...base(key), type: "pr", data: { url: links[0]!, title, action: "opened", ...(proof === undefined ? {} : { verdict: proof }) } }

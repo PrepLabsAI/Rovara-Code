@@ -60,7 +60,7 @@ function fakeLinear() {
   return { fetch: impl, comments, writes };
 }
 
-async function world(options: { planSummary?: boolean } = {}) {
+async function world(options: { planSummary?: boolean; proof?: string } = {}) {
   const store = new MemoryDocumentStore();
   const linear = fakeLinear();
   const clock = { now: Date.parse("2026-11-17T12:00:00.000Z") };
@@ -70,6 +70,7 @@ async function world(options: { planSummary?: boolean } = {}) {
   const summaries: Array<[string, string]> = [];
   const handlersOf = (company: OrgId) => hostedTicketUpdates({
     companyId: company, store, connections: { accessToken: async (asked: string) => `tok-${asked}` }, fetch: linear.fetch, now: () => clock.now, log: (entry) => logs.push(entry), taskLog: hook(company),
+    ...(options.proof === undefined ? {} : { proofOf: async () => options.proof }),
     ...(options.planSummary === true ? { planSummaryOf: async (org: OrgId, taskId: string) => { summaries.push([org, taskId]); return { revision: 1, needed: "Add a cap to campaigns", lines: ["Add a field", "Check it"], risk: "medium", estimate: "$4 to $10" }; } } : {}),
   });
   const handlerTable = new Map<string, ReturnType<typeof handlersOf>>([[A, handlersOf(A)], [B, handlersOf(B)]]);
@@ -119,10 +120,10 @@ type World = Awaited<ReturnType<typeof world>>;
 const qa = (w: World, round = 1) => [...questionEntriesOf({ round, at: w.at(), questions: QUESTIONS }), ...answerEntriesOf({ round, at: w.at(), by: "Ana Ruiz", surface: "slack", questions: QUESTIONS, answers: [{ questionId: "q1", optionId: "a" }] })];
 
 describe("hosted: status only is today's one-shot comment, byte for byte", () => {
-  it("writes the fixed words once, to the company's own workspace, whatever the log holds and even for a shared task (no level set, and a level of status_only)", async () => {
-    for (const level of [undefined, "status_only"] as const) {
+  it("writes the fixed words once, to the company's own workspace, whatever the log holds and even for a shared task (a level of status_only saved on purpose)", async () => {
+    for (const level of ["status_only"] as const) {
       const w = await world();
-      if (level !== undefined) await w.setLevel(A, "payments", level);
+      await w.setLevel(A, "payments", level);
       const t = await w.task(A, "payments", "ENG-1", { shared: true });
       await t.log(qa(w));
       await t.send(t.milestone("started"));
@@ -132,6 +133,30 @@ describe("hosted: status only is today's one-shot comment, byte for byte", () =>
       await w.hook(A).changed(t.taskId);
       expect(w.linear.writes).toHaveLength(1);
     }
+  });
+});
+
+describe("hosted: UX lane I, the pull request's proof line reaches the ticket from the proof record", () => {
+  it("the root and the pull request reply say the level and how it was proven (the host's proof reader), never a claim the task page contradicts", async () => {
+    const w = await world({ proof: "Not proven: no check covers 2 requirements." });
+    await w.setLevel(A, "payments", "full");
+    const t = await w.task(A, "payments", "ENG-1");
+    await t.send(t.milestone("started"));
+    w.clock.now += THREAD_ROOT_EDIT_GAP_MS + 1;
+    await t.send(t.milestone("pr_ready", { pullRequests: [{ repository: "demo", number: 7, url: "https://github.com/example/demo/pull/7" }] }));
+    await w.hook(A).changed(t.taskId);
+    const bodies = [...w.linear.comments.values()].map((comment) => comment.body);
+    expect(bodies.some((body) => body.includes("Proof: Not proven: no check covers 2 requirements."))).toBe(true);
+    expect(bodies.join("\n")).not.toMatch(/checks passed/u);
+    // No proof reader (older host): no proof line, nothing made up.
+    const bare = await world();
+    await bare.setLevel(A, "payments", "full");
+    const u = await bare.task(A, "payments", "ENG-1");
+    await u.send(u.milestone("started"));
+    bare.clock.now += THREAD_ROOT_EDIT_GAP_MS + 1;
+    await u.send(u.milestone("pr_ready", { pullRequests: [{ repository: "demo", number: 7, url: "https://github.com/example/demo/pull/7" }] }));
+    await bare.hook(A).changed(u.taskId);
+    expect([...bare.linear.comments.values()].map((comment) => comment.body).join("\n")).not.toContain("Proof:");
   });
 });
 
@@ -251,10 +276,10 @@ describe("hosted: a task started from a ticket is shared for the ticket's thread
     expect([...w.linear.comments.values()].filter((c) => c.parent !== undefined)).toHaveLength(1);
   });
 
-  it("at status_only (or no level saved, or a level saved before the levels) the same ticket-started task gets today's one-shot comment: no thread, whatever the log holds", async () => {
-    for (const level of [undefined, "status_only"] as const) {
+  it("at status_only saved on purpose the same ticket-started task gets today's one-shot comment: no thread, whatever the log holds", async () => {
+    for (const level of ["status_only"] as const) {
       const w = await world();
-      if (level !== undefined) await w.setLevel(A, "payments", level);
+      await w.setLevel(A, "payments", level);
       const t = await w.task(A, "payments", "ENG-1");
       await t.log(qa(w));
       await t.send(t.milestone("started"));
@@ -278,8 +303,8 @@ describe("hosted: a task started from a ticket is shared for the ticket's thread
 describe("ticketStartedShared: the rule itself", () => {
   const sharedOf = (w: World, scope: { orgId: OrgId } = { orgId: A }) => ticketStartedShared({ store: w.store, now: () => w.clock.now, scope });
 
-  it("is true for a task intake started from a ticket above status_only (each level), and false at status_only, with no level saved, or with a level that does not parse", async () => {
-    for (const [level, expected] of [["decisions", true], ["plan_decisions", true], ["full", true], ["status_only", false], [undefined, false]] as const) {
+  it("is true for a task intake started from a ticket above status_only (each level), and false at status_only only (no level saved is Full now), or with a level that does not parse", async () => {
+    for (const [level, expected] of [["decisions", true], ["plan_decisions", true], ["full", true], ["status_only", false], [undefined, true]] as const) {
       const w = await world();
       if (level !== undefined) await w.setLevel(A, "payments", level);
       const t = await w.task(A, "payments", "ENG-1");
@@ -288,7 +313,8 @@ describe("ticketStartedShared: the rule itself", () => {
     const bad = await world();
     await bad.store.put({ item: { ...ticketUpdatesSettingsKey(A, "payments"), entityType: "TICKET_UPDATES", orgId: A, project: "payments", settings: { level: "everything" }, revision: 1 } });
     const t = await bad.task(A, "payments", "ENG-1");
-    expect(await sharedOf(bad)(A, t.taskId)).toBe(false);
+    // A setting that does not parse is read as no setting at all: the default, Full.
+    expect(await sharedOf(bad)(A, t.taskId)).toBe(true);
   });
 
   it("is false for a task whose ticket was linked by hand, a raced start, a task with no ticket, a missing task and a task with no project or session", async () => {
@@ -343,6 +369,7 @@ describe("ticketStartedShared: the rule itself", () => {
     // B at status_only while A is at full: B's level is B's own.
     const w2 = await world();
     await w2.setLevel(A, "payments", "full");
+    await w2.setLevel(B, "payments", "status_only");
     const tb2 = await w2.task(B, "payments", "ENG-1");
     expect(await ticketStartedShared({ store: w2.store, now: () => w2.clock.now, scope: { orgId: B } })(B, tb2.taskId)).toBe(false);
   });

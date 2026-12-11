@@ -82,8 +82,8 @@ describe("status only is today's behaviour, byte for byte", () => {
     { kind: "comment", item: "T-1", value: 'Rovara started work on this ticket: "Refunds fail".', key: `ticket_update:${w.taskId}:started`, requirePrivate: true },
   ];
 
-  it("writes the five fixed words with the title and the pull request's link, as an internal comment, with the same keys (no level set)", async () => {
-    const w = await world();
+  it("writes the five fixed words with the title and the pull request's link, as an internal comment, with the same keys (a project that saved status_only on purpose)", async () => {
+    const w = await world({ level: "status_only" });
     await sendTicketUpdate(w.deps(), w.milestone("started"));
     expect(w.tracker.writes).toEqual(expected(w));
     await sendTicketUpdate(w.deps(), w.milestone("pr_ready", { pullRequests: [PR] }));
@@ -109,12 +109,13 @@ describe("status only is today's behaviour, byte for byte", () => {
     expect(w.tracker.writes).toEqual(expected(w));
   });
 
-  it("is still the default for a project that saved settings before the levels existed (no `level` in them)", async () => {
+  it("is no longer the default: a project that saved settings before the levels existed (no `level` in them) gets the Full thread, one root comment", async () => {
     const w = await world();
     await w.setLevel(undefined);
     await w.log([...questionsAt(w), ...answersAt(w)]);
     await sendTicketUpdate(w.deps(), w.milestone("started"));
-    expect(w.tracker.writes).toEqual(expected(w));
+    expect(w.tracker.writes.map((write) => write.key)).toEqual([`ticket_update:${w.taskId}:thread_root`, expect.stringMatching(/^ticket_update:.*:reply#/u)]);
+    expect(rootOf(w)).toContain("Decisions:");
   });
 
   it("moves the status as before, and a comment off still writes nothing", async () => {
@@ -204,6 +205,22 @@ describe("the level is the gate, by kind", () => {
     return w;
   }
 
+  it("UX lane I: the pull request's reply and the root carry the proof line (the level and how it was proven), as plain text", async () => {
+    const w = await world({ level: "full" });
+    const at = new Date(w.h.clock.now + 5_000).toISOString();
+    await w.log([pullRequestEntryOf({ at, pullRequests: [PR] }, "Partly proven: 2 of 3 requirements. Proven by test.")!]);
+    await sendTicketUpdate(w.deps(), w.milestone("started"));
+    expect(rootOf(w)).toContain("Proof: Partly proven: 2 of 3 requirements. Proven by test.");
+    const pr = w.comments().slice(1).map((write) => write.value).find((text) => text.startsWith("Pull request opened:"))!;
+    expect(pr).toContain("Pull request: https://github.com/example/demo/pull/7");
+    expect(pr).toContain("Proof: Partly proven: 2 of 3 requirements. Proven by test.");
+    // A pull request logged before proof lines existed has no proof line, and a made-up claim is not added.
+    const old = await world({ level: "full" });
+    await old.log([pullRequestEntryOf({ at: new Date(old.h.clock.now + 5_000).toISOString(), pullRequests: [PR] })!]);
+    await sendTicketUpdate(old.deps(), old.milestone("started"));
+    expect(rootOf(old)).not.toContain("Proof:");
+  });
+
   it("Decisions: no plan summary, no replies for questions, the plan or the pull request", async () => {
     const w = await drawn("decisions");
     expect(rootOf(w)).not.toContain("Plan:");
@@ -224,7 +241,7 @@ describe("the level is the gate, by kind", () => {
     const replies = w.comments().slice(1).map((write) => write.value);
     expect(replies).toHaveLength(3);
     expect(replies.some((text) => text.startsWith("Rovara needs an answer:\n1. Cap value?"))).toBe(true);
-    expect(replies.some((text) => text.startsWith('Plan ready for review: "Refunds fail". Risk: medium. Approve or ask for changes on the Rovara page: https://app.example.test/tasks/'))).toBe(true);
+    expect(replies.some((text) => text.startsWith('Plan ready for review: "Refunds fail". Risk: medium. Approve on the Rovara page: https://app.example.test/tasks/'))).toBe(true);
     expect(replies.some((text) => text.startsWith("Pull request opened:\nPull request: https://github.com/example/demo/pull/7"))).toBe(true);
     for (const reply of w.comments().slice(1)) expect(reply.parentId).toBe("c1");
   });
@@ -608,12 +625,13 @@ describe("two companies and two projects", () => {
     expect(key.pk).not.toBe(ticketUpdateCallsKey(COMPANY, FAKE_TRACKER_KIND, hour).pk);
   });
 
-  it("applies each project's own level: payments at Full writes the thread while billing, with no settings, writes the one-shot comment", async () => {
+  it("applies each project's own level: payments at Full writes the thread while billing, saved at status_only on purpose, writes the one-shot comment", async () => {
     const w = await world({ level: "full" });
     await w.h.registerProject({ ...definition, name: "billing" });
     const put = (project: string, body: unknown) => w.intake.routes({ method: "PUT", path: `/v1/app/projects/${project}/intake/sources`, headers: {}, body: JSON.stringify(body) }, w.h.owner);
     await put("payments", { sources: [] });
     await put("billing", { sources: [SOURCE] });
+    await saveTicketUpdates({ store: w.h.store, now: () => w.h.clock.now }, { orgId: COMPANY, project: "billing", requestId: newRequestId(), by: "owner", settings: { comments: true, changeStatus: false, statuses: {}, level: "status_only" } });
     w.tracker.addItem("T-2", { title: "Invoices fail" });
     w.tracker.asked = [{ ref: { tracker: FAKE_TRACKER_KIND, id: "T-2", url: "https://host.example.test/items/T-2" }, title: "Invoices fail", body: "x", reporter: "Dana", actor: { kind: "person", account: OWNER_ACCOUNT } }];
     w.h.clock.advance(3 * 60);
@@ -636,15 +654,16 @@ describe("two companies and two projects", () => {
 });
 
 describe("the contract's defaults", () => {
-  it("is status only for every setting that exists and for the laptop, and Full only for a new hosted project", async () => {
+  it("is Full for every project with no level saved and for the laptop; a level saved on purpose (status_only too) is kept", async () => {
     const { DEFAULT_TICKET_UPDATES, NEW_HOSTED_TICKET_UPDATES, ticketUpdateLevelOf, TicketUpdatesSettingsSchema } = await import("@agentx/contracts");
-    expect(ticketUpdateLevelOf(DEFAULT_TICKET_UPDATES)).toBe("status_only");
-    expect(ticketUpdateLevelOf({})).toBe("status_only");
+    expect(ticketUpdateLevelOf(DEFAULT_TICKET_UPDATES)).toBe("full");
+    expect(ticketUpdateLevelOf({})).toBe("full");
+    expect(ticketUpdateLevelOf({ level: "status_only" })).toBe("status_only");
     expect(ticketUpdateLevelOf(NEW_HOSTED_TICKET_UPDATES)).toBe("full");
     expect(TicketUpdatesSettingsSchema.safeParse(NEW_HOSTED_TICKET_UPDATES).success).toBe(true);
-    // A setting saved before the levels existed still parses and reads as status only.
+    // A setting saved before the levels existed still parses and now reads as Full.
     const legacy = TicketUpdatesSettingsSchema.parse({ comments: true, changeStatus: false, statuses: {} });
-    expect(ticketUpdateLevelOf(legacy)).toBe("status_only");
+    expect(ticketUpdateLevelOf(legacy)).toBe("full");
     expect(TicketUpdatesSettingsSchema.safeParse({ comments: true, changeStatus: false, statuses: {}, level: "everything" }).success).toBe(false);
   });
 });

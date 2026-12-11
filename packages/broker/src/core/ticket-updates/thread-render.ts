@@ -133,6 +133,15 @@ export interface ReplyDraft {
   text: string;
 }
 
+/** The reply when a pull request opens: its links, and (UX lane I) the proof line, the level and how it was proven, from the proof record. */
+function pullRequestReplies(entries: readonly TaskLogEntry[]): ReplyDraft[] {
+  return of(entries, "pr").flatMap((entry) => {
+    const links = [...new Set(entry.urls.flatMap((url) => plainHttpsLink(url) ?? []))];
+    const proof = entry.proof === undefined ? [] : [`Proof: ${inertTicketLine(entry.proof, 500)}`];
+    return links.length === 0 ? [] : [{ key: entry.key, reserved: false, at: entry.at, text: bounded(["Pull request opened:", ...links.map((link) => `Pull request: ${link}`), ...proof], REPLY_MAX_CHARS) }];
+  });
+}
+
 /**
  * The replies the log calls for at this level, oldest first. `decisions` and up: one "Decision recorded" for each set of answers and for each approval. `full`: the open questions of a round, the plan ready (only while it
  * is the newest state), and the pull request. A reply for a question that has been answered, or a plan that has moved on, is not drawn (it would only be noise).
@@ -160,10 +169,7 @@ export function renderReplies(input: { title: string; level: TicketUpdateLevel; 
       const settled = of(entries, "approval").some((entry) => entry.at >= newest.at && entry.what !== "pull_request");
       if (!settled) replies.push({ key: newest.key, reserved: true, at: newest.at, text: planReadyReply(plan, input.title, detail) });
     }
-    for (const entry of of(entries, "pr")) {
-      const links = [...new Set(entry.urls.flatMap((url) => plainHttpsLink(url) ?? []))];
-      if (links.length > 0) replies.push({ key: entry.key, reserved: false, at: entry.at, text: bounded(["Pull request opened:", ...links.map((link) => `Pull request: ${link}`), ...(entry.proof === undefined ? [] : [`Proof: ${inertTicketLine(entry.proof, 500)}`])], REPLY_MAX_CHARS) });
-    }
+    replies.push(...pullRequestReplies(entries));
   }
   return replies.sort((a, b) => (a.at === b.at ? (a.key < b.key ? -1 : 1) : a.at < b.at ? -1 : 1));
 }

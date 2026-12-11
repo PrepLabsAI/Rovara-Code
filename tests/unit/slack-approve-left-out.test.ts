@@ -83,6 +83,20 @@ describe("the box Approve opens on a plan that leaves parts out", () => {
     expect(w.updated).toHaveLength(1);
   });
 
+  it("UX lane I: approving through the box says the same thing in the thread as the one-click button: 'Approved by <person>, building now.'; a refusal or a repeat says nothing", async () => {
+    const posted: string[] = [];
+    const w = world(LEFT_OUT, "Approve this plan?", () => ({ status: "started" }));
+    const deps: TaskActionPressDeps = { ...w.deps, post: async (message) => { posted.push(message.text); } };
+    await taskActionPressHandler(deps).handle(press());
+    expect(await taskActionSubmission(deps)(submissionOf(w.views.at(-1)!.view, [{ value: "yes" }]))).toEqual({ response_action: "clear" });
+    expect(posted).toEqual(["Approved by <@U0OWNER0001>, building now."]);
+    const refused = world(LEFT_OUT, "Approve this plan?", () => ({ status: "refused", code: "TASK_ACTION_STALE" as never, reason: "stale", writes: "none" }));
+    const refusedDeps: TaskActionPressDeps = { ...refused.deps, post: async (message) => { posted.push(message.text); } };
+    await taskActionPressHandler(refusedDeps).handle(press());
+    await taskActionSubmission(refusedDeps)(submissionOf(refused.views.at(-1)!.view, [{ value: "yes" }]));
+    expect(posted).toHaveLength(1);
+  });
+
   it("an approve without the tick is not made: the core is not asked to perform it as accepted, and the form is shown again with its title", async () => {
     const w = world(LEFT_OUT, "Approve this plan?", (values) => (values["left_out_ack"] === "yes" ? { status: "started" } : { status: "refused", code: "TASK_ACTION_NEEDS_INPUT" as never, reason: "needs_input", writes: "none" }));
     await taskActionPressHandler(w.deps).handle(press());

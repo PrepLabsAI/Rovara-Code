@@ -68,6 +68,8 @@ interface WorldOptions {
   leavesOut?: () => Promise<boolean>;
   /** The thread's chat takes the task action registry's presses and the host serves it: the plan card is the registry's. */
   registry?: boolean;
+  /** The task's proof in one line, from the proof record (UX lane I); absent: the milestone's own heading. */
+  proofOf?: (orgId: OrgId, taskId: string) => Promise<string | undefined>;
   log?: (event: string, fields: Record<string, unknown>) => void;
   /** The plan's document (a Canvas in Slack): what a plan card asks the host to make. */
   document?: NonNullable<Parameters<typeof channelThreadHandler>[0]>["document"];
@@ -104,6 +106,7 @@ async function world(options: WorldOptions = {}) {
     ...(options.milestones === undefined ? {} : { milestones: options.milestones }), ...(options.taskUrl === false ? {} : { taskUrl: () => PAGE }), footer: "Open it with `rovara open`.",
     ...(options.withGate === false ? {} : { plan: { gate } }), ...(options.leavesOut === undefined ? {} : { leavesOut: options.leavesOut }),
     ...(options.registry === true ? { taskActions: { plan: true } } : {}),
+    ...(options.proofOf === undefined ? {} : { proofOf: options.proofOf }),
     ...(options.log === undefined ? {} : { log: options.log }),
     ...(options.document === undefined ? {} : { document: options.document }),
     ...(options.planCard === undefined ? {} : { planCard: options.planCard }),
@@ -889,5 +892,116 @@ describe("a message sent from Slack is marked Seen with an eyes reaction, and to
     await seen(TASK, [channelNote]);
     expect(react).toHaveBeenCalledTimes(2);
     expect(lines(w)).toEqual([]);
+  });
+});
+
+
+// UX lane I (1211): the Slack side of the one plan.
+describe("UX lane I: the plan card in a channel", () => {
+  const sample = planOneScreen(planDocument({ title: "Retry failed payments", noCheck: { "1": { kind: "other", reason: "A wording change." }, "2": { kind: "appearance", reason: "Judged by eye." } } }), { kind: "plan", risk: "Medium", paths: false });
+  const withCost = { ...sample, cost: { lowUsd: 0.4, highUsd: 0.9 } } as typeof sample;
+
+  /** An adapter that says where each message landed (Slack's message time) and takes an edit. */
+  function placed(w: Awaited<ReturnType<typeof world>>) {
+    const edits: Array<Record<string, unknown>> = [];
+    let n = 0;
+    const adapter = w.adapter as unknown as { deliver(event: ChannelEvent): Promise<unknown>; command: (command: unknown) => Promise<unknown> };
+    const deliver = adapter.deliver.bind(w.adapter);
+    adapter.deliver = async (event) => { await deliver(event); return { messageId: `1700000000.00000${String(++n)}` }; };
+    adapter.command = async (command) => { edits.push(command as Record<string, unknown>); return { ok: true }; };
+    return edits;
+  }
+  const lastMessage = (w: Awaited<ReturnType<typeof world>>) => ofType(w.deliveries, "message").at(-1) as { data: { text: string; parts?: Array<{ type: string; actions?: Array<{ actionId: string; label: string }> }> } };
+  const actionIds = (w: Awaited<ReturnType<typeof world>>) => (lastMessage(w).data.parts ?? []).flatMap((part) => (part.type === "actions" ? part.actions ?? [] : [])).map((action) => action.actionId);
+
+  it("hides every dollar figure in the channel post and keeps the risk word", async () => {
+    const w = await world({ risk: "medium", planCard: async () => withCost, registry: true });
+    await w.handler.on(milestone("plan_ready"));
+    const text = lastMessage(w).data.text;
+    expect(text).not.toContain("$");
+    expect(text).toMatch(/medium/iu);
+    expect(JSON.stringify(lastMessage(w).data)).not.toContain("$");
+    // The same card as the card's own text WITH the cost (the task page and the approver's private form keep it).
+    expect(planCardPlainText(withCost)).toContain("$0.40");
+    // The older card path (a host with no registry presses) hides it too.
+    const older = await world({ risk: "medium", planCard: async () => withCost });
+    const event = await card(older);
+    expect(event?.data.text).not.toContain("$");
+  });
+
+  it("a high risk plan gets the same card with only the link and 'Approve on the Rovara page: <link>': no older buttons, no Approve", async () => {
+    const w = await world({ risk: "high", planCard: async () => sample, registry: true });
+    await w.handler.on(milestone("plan_ready"));
+    expect(ofType(w.deliveries, "approval_request")).toEqual([]);
+    expect(lastMessage(w).data.text).toContain(`Approve on the Rovara page: ${PAGE}`);
+    expect(actionIds(w)).toEqual(["rovara_open_task"]);
+    expect(JSON.stringify(lastMessage(w).data)).not.toContain("rovara_decide");
+  });
+
+  it("a plan whose approvers take no chat decision (sign-in only) gets the same link-only card, never the older buttons", async () => {
+    const w = await world({ risk: "low", chatApprovers: false, planCard: async () => sample, registry: true });
+    await w.handler.on(milestone("plan_ready"));
+    expect(ofType(w.deliveries, "approval_request")).toEqual([]);
+    expect(lastMessage(w).data.text).toContain(`Approve on the Rovara page: ${PAGE}`);
+    expect(actionIds(w)).toEqual(["rovara_open_task"]);
+  });
+
+  it("a revised plan edits the older card in place ('Replaced by a newer plan.', no buttons) with its stored message time, then posts the new card", async () => {
+    const w = await world({ risk: "low", planCard: async () => sample, registry: true });
+    const edits = placed(w);
+    await w.handler.on(milestone("plan_ready"));
+    expect(edits).toEqual([]);
+    expect(actionIds(w)).toContain("rovara_task:plan.approve");
+    const before = await workflowOf(w);
+    const replaced = { ...before, revision: before.revision + 1, artifacts: [...before.artifacts, { ...before.artifacts.at(-1)!, id: "plan-v2", version: 2, sha256: DIGEST_2 }] };
+    await w.store.update({ key: workflowTaskKey(TASK), ops: [change.set("workflow", JSON.parse(JSON.stringify(replaced)) as JsonValue)] });
+    await w.handler.on(milestone("plan_ready"));
+    expect(edits).toHaveLength(1);
+    expect(edits[0]).toMatchObject({ kind: "update_message", space: "room1", messageId: "1700000000.000001", message: { text: "Replaced by a newer plan." } });
+    expect(JSON.stringify(edits[0]!["message"])).not.toContain("actions");
+    // The new card is a second message, with its own buttons; told again, nothing more is edited or posted.
+    expect(ofType(w.deliveries, "message")).toHaveLength(2);
+    expect(actionIds(w)).toContain("rovara_task:plan.approve");
+    await w.handler.on(milestone("plan_ready"));
+    expect(edits).toHaveLength(1);
+    expect(ofType(w.deliveries, "message")).toHaveLength(2);
+  });
+
+  it("an edit that fails never holds the new card back", async () => {
+    const logged: string[] = [];
+    const w = await world({ risk: "low", planCard: async () => sample, registry: true, log: (event) => { logged.push(event); } });
+    placed(w);
+    (w.adapter as unknown as { command: () => Promise<unknown> }).command = async () => { throw new Error("message_not_found"); };
+    await w.handler.on(milestone("plan_ready"));
+    const before = await workflowOf(w);
+    await w.store.update({ key: workflowTaskKey(TASK), ops: [change.set("workflow", JSON.parse(JSON.stringify({ ...before, revision: before.revision + 1, artifacts: [...before.artifacts, { ...before.artifacts.at(-1)!, id: "plan-v2", version: 2, sha256: DIGEST_2 }] })) as JsonValue)] });
+    await w.handler.on(milestone("plan_ready"));
+    expect(ofType(w.deliveries, "message")).toHaveLength(2);
+    expect(logged).toContain("channel_thread.plan_card_not_replaced");
+  });
+});
+
+describe("UX lane I: the end-of-task message says what the proof record says", () => {
+  const PR = { repository: "acme/web", number: 7, url: "https://git.example.test/acme/web/pull/7" };
+  const heading = "Code passed checks · Low risk";
+  it("uses the proof level and how it was proven in place of the pull request heading, so 'checks passed' never stands beside Not proven", async () => {
+    const w = await world({ withGate: false, proofOf: async () => "Not proven: no check covers 2 requirements." });
+    await w.handler.on(milestone("pr_ready", { pullRequests: [PR], verdict: heading }));
+    const pr = w.deliveries[0] as { data: { verdict?: string } };
+    expect(pr.data.verdict).toBe("Not proven: no check covers 2 requirements.");
+    expect(JSON.stringify(w.deliveries)).not.toContain("checks passed");
+    const two = await world({ withGate: false, proofOf: async () => "Proven: test." });
+    await two.handler.on(milestone("pr_ready", { pullRequests: [PR, { ...PR, number: 8, url: "https://git.example.test/acme/web/pull/8" }], verdict: heading }));
+    expect((two.deliveries[0] as { data: { text: string } }).data.text).toContain("Proven: test.");
+    expect((two.deliveries[0] as { data: { text: string } }).data.text).not.toContain("Code passed checks");
+  });
+
+  it("leaves the proof out when the record cannot be read (never the older heading), and keeps the older heading only where the host gives no proof reader", async () => {
+    const unreadable = await world({ withGate: false, proofOf: async () => { throw new Error("store down"); } });
+    await unreadable.handler.on(milestone("pr_ready", { pullRequests: [PR], verdict: heading }));
+    expect((unreadable.deliveries[0] as { data: Record<string, unknown> }).data).not.toHaveProperty("verdict");
+    const laptop = await world({ withGate: false });
+    await laptop.handler.on(milestone("pr_ready", { pullRequests: [PR], verdict: heading }));
+    expect((laptop.deliveries[0] as { data: { verdict?: string } }).data.verdict).toBe(heading);
   });
 });
