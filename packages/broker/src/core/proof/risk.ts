@@ -4,7 +4,7 @@
 // At launch this is deliberately simple. Later (owner, 2026-10-22) it should also weigh how often each file changes, how far a change reaches, each project's own sensitive-path settings
 // and what past reverts of Rovara's merged pull requests teach.
 import { ALREADY_FAILING_REPORT_REASON } from "./verification-report.js";
-import { RISK_LARGE_CHANGE_LINES, RiskAssessmentSchema, type RiskAssessment, type VerificationReport } from "@agentx/contracts";
+import { RISK_LARGE_CHANGE_LINES, RiskAssessmentSchema, loginBypassNoteWords, type RiskAssessment, type VerificationReport } from "@agentx/contracts";
 import type { EvidenceRiskSignal } from "./evidence-risk.js";
 import { reportRanNothing } from "./agent-rerun.js";
 import { inertLine } from "./inert-text.js";
@@ -108,6 +108,8 @@ export interface RiskFile {
   ciScriptChanged?: true | undefined;
   /** TE-B3: a line the change adds takes tests or coverage out of a run (a config ignore or exclude option, a coverage pragma). */
   testsExcluded?: true | undefined;
+  /** R3-6: an example env file the change adds a local auth emulator address, JWT key or provider address to: a note, medium at most. */
+  localAuthExample?: true | undefined;
   /** TE-B3: the file is a snapshot or golden file. */
   snapshotChanged?: true | undefined;
   /** TE-B3: the file is a fixture, mock or recorded-answer file. */
@@ -191,6 +193,8 @@ export function assessRisk(input: RiskInput): RiskAssessment {
   const flaggedNamed = (pick: (file: RiskFile) => boolean): string[] => [...new Set(input.changedFiles.filter(pick).flatMap(named))];
   const instruction = [...new Set(input.changedFiles.flatMap((file) => named(file).filter((path) => isInstructionFilePath(path) && !isSensitivePath(path))))];
   if (instruction.length > 0) medium.push(`Changes Rovara instruction files (${shown(instruction)}), which tell Rovara how to work in this repository; read the change.`);
+  // R3-6: a local auth emulator address added to an example env file is said in the proof, never a stop (the same words as contracts' `loginBypassNoteWords`).
+  for (const path of new Set(input.changedFiles.filter((file) => file.localAuthExample === true).map((file) => file.path))) medium.push(loginBypassNoteWords(shown([path])));
   const snapshots = flaggedNamed((file) => file.snapshotChanged === true);
   if (snapshots.length > 0) medium.push(`Changes snapshot files (${shown(snapshots)}), the expected output that tests compare with.`);
   const fixtures = flaggedNamed((file) => file.fixtureChanged === true);

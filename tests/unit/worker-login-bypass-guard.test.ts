@@ -58,6 +58,14 @@ describe("the worker refuses to push a commit that adds a way to skip sign-in ou
 });
 
 describe("what the check lets through", () => {
+  it("an .env.example the repository already has with a local Supabase URL, and an added example line (a note, never a stop)", async () => {
+    const r = await repo({ "README.md": "# p\n", ".env.example": "NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321\n" });
+    const unrelated = await r.commit({ "README.md": "# project\n" });
+    await expect(assertNoLoginBypass(r.git, unrelated, r.base)).resolves.toBeUndefined();
+    const added = await r.commit({ ".env.example": "NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321\nFIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099\n" });
+    await expect(assertNoLoginBypass(r.git, added, r.base)).resolves.toBeUndefined();
+  });
+
   it("test-path files (a test login, a signer imported by an end-to-end test)", async () => {
     const r = await repo();
     const commit = await r.commit({

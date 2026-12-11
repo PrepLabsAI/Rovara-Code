@@ -8,6 +8,7 @@ import {
 import { autoFixCodeSentence } from "../../packages/broker/src/developer/autofix-messages.js";
 import { reviewPrompt } from "../../packages/broker/src/core/build-step/prompts.js";
 import { builtLoginBypass, decideLoginBypass, loginBypassFindingsOf, withLoginBypass } from "../../packages/broker/src/core/build-step/login-bypass-gate.js";
+import { assessRisk } from "../../packages/broker/src/core/proof/risk.js";
 import { parseChangedFiles } from "../../packages/broker/src/core/proof/changed-files.js";
 import type { ChangedFileEntry } from "../../packages/broker/src/core/proof/verification-report.js";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
@@ -34,6 +35,18 @@ describe("the diff reader marks the files that add a way past sign-in", () => {
     const marked = Object.fromEntries(read.files.map((file) => [file.path, file.loginBypass]));
     expect(marked).toEqual({ "src/auth/session.ts": ["auth_skip_flag"], "src/old.ts": undefined, "test/helpers.ts": undefined, "src/auth/middleware.ts": undefined });
     expect(loginBypassFindingsOf(read.files)).toEqual(FOUND);
+  });
+
+  it("an added local auth address in an example env file is a note in the risk, not a finding; in a real env file it is a finding", () => {
+    const read = parseChangedFiles(workspaceDiff(
+      patch(".env.example", "+NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321"),
+      patch(".env.local", "+NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321"),
+      patch("README.md", " # p", "+Set up the emulator."),
+    ));
+    expect(Object.fromEntries(read.files.map((file) => [file.path, file.localAuthExample]))).toEqual({ ".env.example": true, ".env.local": undefined, "README.md": undefined });
+    expect(loginBypassFindingsOf(read.files)).toEqual([{ path: ".env.local", kind: "stand_in_switch" }]);
+    const reasons = assessRisk({ changedFiles: read.files.filter((file) => file.path === ".env.example"), changedFilesComplete: true, report: { reviewOnly: false, passed: [{ label: "Unit tests" }], failed: [], notChecked: [], testsAdded: [] }, acceptedFindings: [], securityFindings: 0, candidateDigest: FIRST }).reasons;
+    expect(reasons).toContain("Added a local auth emulator address to .env.example, an example file that nothing runs from.");
   });
 
   it("marks a new untracked file named like Rovara's sandbox helper", () => {

@@ -13,6 +13,8 @@
 //   stand_in_switch        (R3-6, widened) a switch that only Rovara's sandbox stand-in for a hosted sign-in provider may set, written into ANY file outside the tests (`.env*`, config, CI, a Dockerfile, code): an emulator host
 //                          (`FIREBASE_AUTH_EMULATOR_HOST=...`), a JWT key or secret (`CLERK_JWT_KEY=...`, `SUPABASE_JWT_SECRET=...`), or a provider address env set to a local address (`SUPABASE_URL=http://127.0.0.1:54321`). In a
 //                          deployed environment each one is an account takeover. Reading one (`process.env.CLERK_JWT_KEY`) is not setting it;
+//                          An EXAMPLE env file (`.env.example`, `.env.sample`, `.env.template`, `*.env.example`) is not read for this kind: nothing runs from it, and a local emulator address is what such a file is for. An addition
+//                          there is a NOTE in the proof (`findLoginBypassNotes`), never a stop. Lines the repository already has are never read at all;
 //   session_helper_file    a file named like Rovara's own sandbox session helpers (`rovara-session.mjs`, `rovara-login.py`, ...), in a NEW file, wherever it sits (a test path included: the helper is written at run time into the sandbox
 //                          and deleted, it is never part of a change).
 // Only additions are judged: a line the change leaves as it was (a bypass the repository already has, its own test login included) is never flagged, and an added line that only restates a removed line of the same file (a moved or
@@ -240,6 +242,13 @@ function devRouteIn(file: FileDiff): boolean {
   return file.lines.some((line) => line.kind === "+" && !restated(file, line) && ROUTE_CALL.test(line.text) && /['"`]/u.test(line.text) && DEV_SIGN_IN_NAME.test(line.text.replace(/^[^'"`]*(?=['"`])/u, "")));
 }
 
+/** An example env file: `.env.example`, `.env.local.example`, `.env.sample`, `.env.template`, `.env.dist`, `env.example`, `example.env`, `app.env.example`. Nothing runs from it. */
+const EXAMPLE_ENV_FILE = /^(?:\.?env|[\w-]+\.env)(?:\.[\w-]+)*\.(?:example|sample|template|dist)$|^(?:example|sample|template)\.env(?:\.[\w-]+)*$/iu;
+export const isExampleEnvFile = (path: string): boolean => EXAMPLE_ENV_FILE.test(path.split("/").at(-1) ?? "");
+
+/** The note the proof carries when a change adds a local auth emulator address or key to an example env file (a note, never a stop). */
+export const loginBypassNoteWords = (path: string): string => `Added a local auth emulator address to ${path}, an example file that nothing runs from.`;
+
 /** An added line that sets an emulator or JWT-key switch, or sets a provider address env to a local address (R3-6 widened). Any file outside the tests: `.env*`, config, CI, a Dockerfile, code. */
 function standInSwitchIn(file: FileDiff): boolean {
   return file.lines.some((line) => line.kind === "+" && !restated(file, line) && (STAND_IN_SETTING.test(line.text) || (PROVIDER_URL_SETTING.test(line.text) && LOCAL_ADDRESS.test(line.text))));
@@ -253,6 +262,14 @@ function signingImportIn(file: FileDiff): boolean {
 }
 
 const sessionHelperNamed = (path: string): boolean => SESSION_HELPER_NAME.test(path.split("/").at(-1) ?? "");
+
+/**
+ * The example env files a diff ADDS a local emulator address, JWT key or provider address to (R3-6 widened): each is a note in the proof, not a stop (see the file header). A line the repository already has is never one; a test path is not read.
+ */
+export function findLoginBypassNotes(diff: string, isTestPath: (path: string) => boolean): Array<{ path: string }> {
+  const paths = filesOf(diff).filter((file) => !isTestPath(file.path) && isExampleEnvFile(file.path) && standInSwitchIn(file)).map((file) => file.path);
+  return [...new Set(paths)].slice(0, LOGIN_BYPASS_FINDINGS_MAX).map((path) => ({ path }));
+}
 
 /**
  * The login bypasses a diff adds, each as its file and kind (a file once per kind, in the diff's order, at most `LOGIN_BYPASS_FINDINGS_MAX`). `isTestPath` is the repository's test-path rule (test-paths.ts): a file under it is
@@ -271,7 +288,7 @@ export function findLoginBypasses(diff: string, isTestPath: (path: string) => bo
     if (authSkipIn(file)) add(file.path, "auth_skip_flag");
     if (devRouteIn(file)) add(file.path, "dev_sign_in_route");
     if (signingImportIn(file)) add(file.path, "session_signing_import");
-    if (standInSwitchIn(file)) add(file.path, "stand_in_switch");
+    if (standInSwitchIn(file) && !isExampleEnvFile(file.path)) add(file.path, "stand_in_switch");
   }
   return found;
 }

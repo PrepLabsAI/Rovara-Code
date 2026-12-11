@@ -74,6 +74,8 @@ export interface ChangedFileEntry {
   ciScriptChanged?: true | undefined;
   /** TE-B3: a line the change adds takes tests or coverage out of a run (an ignore, deselect or exclude option in a test or coverage configuration, a `pragma: no cover` or an istanbul, c8 or v8 ignore comment). */
   testsExcluded?: true | undefined;
+  /** R3-6: an example env file (`.env.example`) the change adds a local auth emulator address, JWT key or provider address to. A note in the proof (medium at most), never a stop. */
+  localAuthExample?: true | undefined;
   /** TE-B3: the file is a test runner's or coverage tool's configuration, a Makefile or a `conftest.py` (under either name, for a rename). */
   testConfigChanged?: true | undefined;
   /** TE-B3: the file is a snapshot or golden file (under either name). */

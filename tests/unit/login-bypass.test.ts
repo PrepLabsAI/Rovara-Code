@@ -1,6 +1,6 @@
 // N4 / R3-6: the deterministic judge of "this change adds a way past sign-in outside the tests" (contracts/src/login-bypass.ts). Every pattern is caught, a test-path file is allowed, a bypass the repository already
 // has is never flagged (only additions are judged), and ordinary authentication work is not flagged.
-import { LOGIN_BYPASS_FINDINGS_MAX, LOGIN_BYPASS_WORDS, findLoginBypasses, isTestPath, loginBypassProblems, type LoginBypassFinding } from "@agentx/contracts";
+import { LOGIN_BYPASS_FINDINGS_MAX, findLoginBypassNotes, isExampleEnvFile, loginBypassNoteWords, LOGIN_BYPASS_WORDS, findLoginBypasses, isTestPath, loginBypassProblems, type LoginBypassFinding } from "@agentx/contracts";
 import { describe, expect, it } from "vitest";
 
 interface FileChange { path: string; created?: boolean; renamedFrom?: string; hunk: string[] }
@@ -59,6 +59,38 @@ describe("stand_in_switch (R3-6 widened): emulator, JWT-key and local provider a
     expect(kinds(added("tests/setup.ts", "process.env.FIREBASE_AUTH_EMULATOR_HOST = 'localhost:9099';"))).toEqual([]);
     expect(kinds({ path: ".env", hunk: [" FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099", "+OTHER=1"] })).toEqual([]);
     expect(kinds({ path: ".env", hunk: ["-FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099", "+FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099"] })).toEqual([]);
+  });
+
+  it("an existing .env.example with a local Supabase URL passes (only added lines count)", () => {
+    const existing = { path: ".env.example", hunk: [" NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321", " FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099", "+SENTRY_DSN=" ] };
+    const diff = diffOf(existing);
+    expect(findLoginBypasses(diff, isTestPath)).toEqual([]);
+    expect(findLoginBypassNotes(diff, isTestPath)).toEqual([]);
+    // The same lines in a file that runs in the app, left as they were, are no more flagged.
+    expect(kinds({ path: ".env.local", hunk: [" NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321", "+SENTRY_DSN="] })).toEqual([]);
+  });
+
+  it.each([".env.example", ".env.sample", ".env.template", ".env.local.example", "env.example", "example.env", "apps/web/.env.example", "app.env.example"])("an added local address in %s is a note, not a stop", (path) => {
+    const diff = diffOf(added(path, "NEXT_PUBLIC_SUPABASE_URL=http://localhost:54321", "FIREBASE_AUTH_EMULATOR_HOST=localhost:9099"));
+    expect(isExampleEnvFile(path)).toBe(true);
+    expect(findLoginBypasses(diff, isTestPath)).toEqual([]);
+    expect(findLoginBypassNotes(diff, isTestPath)).toEqual([{ path }]);
+  });
+
+  it("says the note in fixed words that name the file", () => {
+    expect(loginBypassNoteWords(".env.example")).toBe("Added a local auth emulator address to .env.example, an example file that nothing runs from.");
+  });
+
+  it.each([".env", ".env.local", ".env.production", ".environment", "config/env.ts", "docker-compose.yml"])("%s is not an example file: still a stop", (path) => {
+    expect(isExampleEnvFile(path)).toBe(false);
+    expect(kinds(added(path, "NEXT_PUBLIC_SUPABASE_URL=http://localhost:54321"))).toEqual([`stand_in_switch:${path}`]);
+    expect(findLoginBypassNotes(diffOf(added(path, "NEXT_PUBLIC_SUPABASE_URL=http://localhost:54321")), isTestPath)).toEqual([]);
+  });
+
+  it("an emulator host added to source is blocked, not noted", () => {
+    expect(kinds(added("src/lib/firebase.ts", "process.env.FIREBASE_AUTH_EMULATOR_HOST = 'localhost:9099';"))).toEqual(["stand_in_switch:src/lib/firebase.ts"]);
+    expect(kinds(added("next.config.js", "  env: { FIREBASE_AUTH_EMULATOR_HOST: 'localhost:9099' },"))).toEqual(["stand_in_switch:next.config.js"]);
+    expect(kinds(added("Dockerfile", "ENV NEXT_PUBLIC_SUPABASE_URL=http://host.docker.internal:54321"))).toEqual(["stand_in_switch:Dockerfile"]);
   });
 
   it("tells the coder what it is", () => {

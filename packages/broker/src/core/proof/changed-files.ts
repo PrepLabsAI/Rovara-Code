@@ -1,7 +1,7 @@
 // Rovara Code (Plan 6 Task 13): the files a task's workspace diff names, read the way the risk rules and the pull request description need them. The shared `diffStat` (the task view's list) drops a file whose
 // header Git printed in quotes, records only the new name of a rename, and counts a file it cannot count as 0 lines. A risk judged on that list could miss a sensitive file or call a big change small, so this
 // reader keeps the real names (unquoted, both names of a rename) and leaves a count out when the diff has none to give (a new unstaged file, a binary patch, a change of mode or name only): unknown is not 0.
-import { findLoginBypasses, isTestPath as isSharedTestPath, redactText, type ChangeRequestFile, type LoginBypassKind } from "@agentx/contracts";
+import { findLoginBypassNotes, findLoginBypasses, isTestPath as isSharedTestPath, redactText, type ChangeRequestFile, type LoginBypassKind } from "@agentx/contracts";
 import { documentedCommandsOfPatch, isCommandDocument } from "./documented-command-text.js";
 import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
 import { isFixturePath, isSnapshotPath, isTestConfigPath } from "./weakening-paths.js";
@@ -405,8 +405,9 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
     if (!added && names.some(isFixturePath)) file.fixtureChanged = true;
   }
   const bypasses = loginBypassMarks(text);
+  const examples = new Set(findLoginBypassNotes(text, isSharedTestPath).map((note) => note.path));
   const files = all.slice(0, CHANGED_FILES_MAX).map((file) => ({
-    ...file, repository: redactText(file.repository), path: redactText(file.path), ...loginBypassOf(bypasses, file.path),
+    ...file, repository: redactText(file.repository), path: redactText(file.path), ...loginBypassOf(bypasses, file.path), ...(examples.has(file.path) ? { localAuthExample: true as const } : {}),
     ...(file.renamedFrom === undefined ? {} : { renamedFrom: redactText(file.renamedFrom) }),
   }));
   return { files, complete: all.length < CHANGED_FILES_MAX && !INCOMPLETE_NOTES.some((note) => note.test(text)) };
