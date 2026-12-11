@@ -13,6 +13,7 @@ import {
 } from "aws-cdk-lib";
 import type { Construct } from "constructs";
 import { MACHINE_IMAGE_PINNED_TAG, MACHINE_IMAGE_PURPOSE_TAG, MACHINE_IMAGE_RETAIN_COUNT, MACHINE_IMAGE_STACK, WORKER_SETTING_PARAMETERS, verifierImageOf } from "@agentx/contracts";
+import { applyLegacyRuntimeBoundary } from "./legacy-runtime-boundary.js";
 import { type AgentXNaming, legacyNaming } from "./naming.js";
 import { AGENTX_PRODUCTION_WORKER_REPOSITORY } from "./release-pipeline.js";
 
@@ -209,10 +210,13 @@ export class MachineImageStack extends Stack {
  */
 export function machineImageStack(app: App, naming: AgentXNaming, deploymentRegion: string | undefined): MachineImageStack | undefined {
   if (naming.env !== undefined) return undefined;
-  return new MachineImageStack(app, "AgentXMachineImage", {
+  const stack = new MachineImageStack(app, "AgentXMachineImage", {
     description: "AgentX pre-built worker machine image (EC2 Image Builder)",
     env: { region: deploymentRegion ?? "us-east-1" },
     terminationProtection: true,
     naming,
   });
+  // The release deploys this stack every time, so its two roles (the build machines' and the lifecycle's) carry the legacy deny-only runtime boundary like the other legacy roles.
+  applyLegacyRuntimeBoundary(stack, naming, "machine-image");
+  return stack;
 }

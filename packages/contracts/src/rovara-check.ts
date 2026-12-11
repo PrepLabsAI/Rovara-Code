@@ -6,7 +6,7 @@
 //   3. CI not readable, "No CI", sandbox only by choice                -> neutral
 //   4. the full suite is still running                                 -> in_progress
 //   5. the full suite could not run                                    -> neutral
-//   6. the change proof was judged                   -> success (a warning is said in the text)
+//   6. the change proof was judged                   -> success
 //   7. nothing judged yet                                              -> in_progress
 // An in-progress Check older than `ROVARA_CHECK_STALE_MS`, or one whose task Rovara stopped following, is neutral ("Rovara could not finish"): a required check must not hang.
 // GitHub counts `success`, `neutral` and `skipped` as passing for a required check, and `failure` as blocking.
