@@ -43,11 +43,10 @@ interface Outcome { answer: string; allowed: boolean; refused: boolean }
 /** Who presses: a person's core caller (the broker resolves it from the sign-in; the front's route table does not list the door's path, so the door is asked in process, as the deployed web host's own front does). */
 type Presser = "maya" | "priya" | "omar";
 const CALLERS = { maya: MAYA_CALLER, priya: PRIYA_CALLER, omar: { developerId: OMAR.developerId, sessionId: "core", name: OMAR.name } } as const;
-const ASK = { maya: (w: JourneyWorld) => w.maya, priya: (w: JourneyWorld) => w.priya, omar: (w: JourneyWorld) => w.omar } as const;
 
 /** The task page's own door: the plan card's button (`POST /v1/dev/tasks/{id}/actions/{actionId}`); a move that waits for the person's yes is pressed again with it, as the page does. */
 async function door(w: JourneyWorld, who: Presser, taskId: string, actionId: string, values?: Record<string, string>): Promise<Outcome> {
-  const press = async (extra: Record<string, unknown>) => await w.harness.core.coreTasks!.route!({ method: "POST", path: `/v1/dev/tasks/${taskId}/actions/${actionId}`, headers: {}, body: JSON.stringify({ requestId: randomUUID(), ...(values === undefined ? {} : { values }), ...extra }) } as never, CALLERS[who] as never);
+  const press = async (extra: Record<string, unknown>) => await w.harness.core.coreTasks!.route({ method: "POST", path: `/v1/dev/tasks/${taskId}/actions/${actionId}`, headers: {}, body: JSON.stringify({ requestId: randomUUID(), ...(values === undefined ? {} : { values }), ...extra }) }, CALLERS[who]);
   let reply = await press({});
   if (reply?.statusCode === 200) { const asked = JSON.parse(reply.body) as { confirmDigest?: string }; if (asked.confirmDigest !== undefined) reply = await press({ confirmed: true, confirmDigest: asked.confirmDigest }); }
   if (reply === undefined) return { answer: "not answered by the core", allowed: false, refused: true };
@@ -211,7 +210,7 @@ describe("who may decide a task's plan (the asker, a project maintainer, a compa
   it("(removed maintainer) a maintainer removed from the company is refused, and the asker still decides", async () => {
     const w = await newWorld({ role: "member", grant: "administrator" });
     const taskId = await planned(w);
-    removeFromCompany(w, PRIYA as never);
+    removeFromCompany(w, PRIYA);
     const refused = await asRemovedPerson(w, () => door(w, "priya", taskId, "plan.approve"));
     expect(refused, refused.answer).toMatchObject({ allowed: false, refused: true });
     const viaSlack = await asRemovedPerson(w, () => slack(w, "priya", taskId, "plan.approve"));

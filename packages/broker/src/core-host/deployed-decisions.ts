@@ -59,7 +59,7 @@ import { loadWorkflowDocument } from "../developer/plan-document-reader.js";
 import { loadPlanSelfCheck } from "../developer/plan-self-check.js";
 import { standingBlockingPoints } from "../rovara-code/critique-lines.js";
 import { planCheckPointsOf } from "../core/decisions/plan-points.js";
-import { isListReadBudget, readRowsInOrder } from "../core/ordered-reads.js";
+import { readRowsInOrder } from "../core/ordered-reads.js";
 import { rememberUnlessFailed } from "../core/request-memo.js";
 import { taskOwnerKey } from "../developer/task-records.js";
 import type { CoreRuntime } from "./core-runtime.js";

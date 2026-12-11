@@ -190,7 +190,7 @@ export async function createCoreBrowserBroker(options: CoreBrowserBrokerOptions 
       const objects = new S3ObjectStorage({ client: { send: (command) => s3.send(command as Parameters<typeof s3.send>[0]) }, bucket: "artifacts" });
       world = createFakeWorld({ store, objects, ...options.world });
       // The chat's own approval (the real root builds it the same way, over the same chat seam): a Slack press of a plan is verified by the approvers point.
-      const chat = hostedChatApproval({ channels: ["examplechat"], ...(options.chatPerson === undefined ? {} : { personOf: options.chatPerson }), companyOf: ({ tenant }: { tenant: string }) => tenant === "journey-team" ? JOURNEY_COMPANY : undefined } as never,
+      const chat = hostedChatApproval({ channels: ["examplechat"], ...(options.chatPerson === undefined ? {} : { personOf: options.chatPerson }), companyOf: ({ tenant }: { tenant: string }) => tenant === "journey-team" ? JOURNEY_COMPANY : undefined },
         { membershipOf: membershipWithRoleFromDynamo(db, "signin"), projectGrantRole: projectGrantRoleFromDynamo(db, "state") }, approvalProofKeyOf(callbackSigningKey));
       world.clock.now = Date.now();
       const identity = createHostedIdentity({ membershipOf: membershipWithRoleFromDynamo(db, "signin"), displayNameOf: hostedDisplayNameOf(db, "signin"), githubLinks: githubLinkReaderOver(store) });

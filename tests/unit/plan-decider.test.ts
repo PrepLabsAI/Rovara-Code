@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { WorkflowSnapshotSchema, createWorkflowSnapshot, type ActionResult, type Principal } from "@agentx/contracts";
+import { WorkflowSnapshotSchema, createWorkflowSnapshot, type ActionResult } from "@agentx/contracts";
 import { TASK_ACTION_ENTRIES, actionsFor, describeAction, performRegistryAction, type ActionCaller, type ActionEnv, type PlanHost } from "../../packages/broker/src/core/task-actions/index.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
@@ -101,7 +101,7 @@ describe("who may decide a plan: the asker, a project maintainer, a company owne
     const w = await world();
     const { plan, decide } = host();
     const env = envOf(w, plan);
-    const foreign: ActionCaller = { principal: { ...w.h.owner.principal, personId: ADMIN, roles: [], companyId: "another-company" as Principal["companyId"] }, companyRole: "admin" };
+    const foreign: ActionCaller = { principal: { ...w.h.owner.principal, personId: ADMIN, roles: [], companyId: "another-company" }, companyRole: "admin" };
     for (const id of PLAN_MOVES) expect(refused(await performRegistryAction(env, foreign, press(id, { values: VALUES }))), id).toMatchObject({ code: "TASK_NOT_FOUND", reason: "not_found", writes: "none" });
     const key: ActionCaller = { ...personOf(w, ADMIN, "admin"), scriptToken: { permissions: ["read"], projects: ["payments"] } as never };
     for (const id of PLAN_MOVES) expect(refused(await performRegistryAction(env, key, press(id, { values: VALUES }))), id).toMatchObject({ reason: "not_found", writes: "none" });
@@ -153,7 +153,7 @@ describe("the one function, `planDeciderOf`", () => {
     expect(await planDeciderOf(w.h.deps, personOf(w, MEMBER, "member"), task)).toBeUndefined();
     expect(await planDeciderOf(w.h.deps, personOf(w, MEMBER, undefined), task)).toBeUndefined();
     expect(await planDeciderOf(w.h.deps, personOf(w, REMOVED, "auditor" as never), task)).toBeUndefined();
-    expect(await planDeciderOf(w.h.deps, { principal: { ...w.h.owner.principal, personId: ADMIN, roles: [], companyId: "another-company" as Principal["companyId"] }, companyRole: "admin" }, task)).toBeUndefined();
+    expect(await planDeciderOf(w.h.deps, { principal: { ...w.h.owner.principal, personId: ADMIN, roles: [], companyId: "another-company" }, companyRole: "admin" }, task)).toBeUndefined();
     expect(await planDeciderOf(w.h.deps, { ...personOf(w, ADMIN, "admin"), scriptToken: {} }, task)).toBeUndefined();
     // A task of another company is nobody's.
     expect(await planDeciderOf(w.h.deps, personOf(w, ADMIN, "admin"), { ...task, companyId: "another-company" })).toBeUndefined();

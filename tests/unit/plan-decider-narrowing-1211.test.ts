@@ -30,7 +30,7 @@ async function readAs(workflow: unknown, personId: string, role: "member" | "adm
   const task = await taskOf(w.h);
   const principal = { ...w.h.owner.principal, personId, roles: [] };
   const read = await decideTaskRead(w.h.deps, { caller: { principal }, role, read: "task", deciders: true, task }).then(() => "shown", (e: { code?: string }) => `refused:${e.code}`);
-  const standing = await standingOf(w.h.deps, { principal, companyRole: role } as never, task);
+  const standing = await standingOf(w.h.deps, { principal, companyRole: role }, task);
   return { read, standing: standing?.kind ?? "none", task };
 }
 
