@@ -3,6 +3,7 @@ import { z } from "zod";
 import { TaskStatusSchema } from "./task-status.js";
 import { QUEUE_REASONS } from "./task-words.js";
 import { TaskStandingReaderSchema } from "./task-standing.js";
+import { TaskViewSchema } from "./task-view.js";
 import {ModelFallbacksSchema} from "./stage-model-shared.js";
 import { DeveloperShareModeSchema } from "./project.js";
 import { AGENT_RUN_STATES, AGENT_RUN_STEP_STATUSES, AgentStepToolsSchema } from "./agent-run.js";
@@ -149,6 +150,11 @@ export const DeveloperTaskViewSchema = z.object({
    * key a newer Code adds still reads (strings, not enums), an action this build does not know is skipped, and a value that does not read at all is left out (`catch`), so it can never fail the whole task answer. Absent from older servers.
    */
   standing: TaskStandingReaderSchema.optional().catch(undefined),
+  /**
+   * ONE-PLAN 1210 (M3): THE task view for the person reading (stage, one of six status words, headline, whose move, the one action, the stop or the wait, the proof summary, the pull requests, the cost), from the same call as `standing`. Served only
+   * on the task read, never stored. Read tolerantly (P4): a view whose required core does not read is left out, so it never fails the whole task answer; the old members stay for older readers. Absent from older servers.
+   */
+  view: TaskViewSchema.optional().catch(undefined),
   /** The messages people sent to Rovara while it worked, oldest first, each with whether Rovara has read it (`state`). Read tolerantly: a value that does not read is left out. Absent when there are none, and from older servers. */
   messages: z.array(TaskMessageViewSchema).max(100).optional().catch(undefined),
   /** Whether the caller may message Rovara on this task now (the owner or a People owner, while the task is open and building), judged by the same rule as the message route. Absent from older servers. */

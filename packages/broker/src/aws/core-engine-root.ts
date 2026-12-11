@@ -95,7 +95,7 @@ import { gatewayRunActualsFrom, gatewayRunChargesReaderFromEnvironment, type Gat
 import { hostedStandingInstructions } from "../core-host/standing-instructions.js";
 import { lifecycleAccess, manageBasisOf } from "./project-lifecycle-routes.js";
 import { codeHostForRecord } from "../plugins/routing.js";
-import { sessionAutoSave, sessionRepositories, sessionScan, workerImageSource } from "./environment-session-wiring.js";
+import { sessionAutoSave, sessionProfile, sessionRepositories, sessionScan, workerImageSource } from "./environment-session-wiring.js";
 import { deployedDecisionCards, deployedDevWiringParts, deployedSessionMembers, hostedChatApproval, hostedDecisionService, approvalDecisionProofs, type DeployedPeople } from "../core-host/deployed-decisions.js";
 import { createDecisionsReconcileService, indexMetricEntry } from "../core-host/decisions-reconcile.js";
 import { involvedTaskIds } from "../core/task-flow/involved.js";
@@ -1772,7 +1772,9 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // L4-E7: and the stand-in writer's sample data goes to this install's object storage (the broker's own bucket access; keys are `private/<company>/standins/<project>/<digest>`).
           setupAgent: { standInObjects: fixtureObjectPortOf(registry.require("object-storage")), scan: sessionScan({ companyId, store: registry.require("storage"), now: () => now().getTime(), repositories: sessionRepositories({ companyId, projects: runtime.flow.deps.projects, registry }), log }),
             // SAVE: a repository the run proved clean is saved as its next revision at once; anything else waits for a person's Save.
-            autoSave: sessionAutoSave({ companyId, store: registry.require("storage"), now: () => now().getTime(), audit: registry.require("audit-sink"), projects: runtime.flow.deps.projects, log }) },
+            autoSave: sessionAutoSave({ companyId, store: registry.require("storage"), now: () => now().getTime(), audit: registry.require("audit-sink"), projects: runtime.flow.deps.projects, log }),
+            // ONE-PLAN 1210 M6b: what the run proved goes into the project's profile (with the run as evidence; secret names only).
+            profile: sessionProfile({ companyId, store: registry.require("storage"), now: () => now().getTime(), repositories: sessionRepositories({ companyId, projects: runtime.flow.deps.projects, registry }) }) },
           // Lead 4 W4: a hosted wiki build's callback: the requester's live standing, the project's own code host read for the citation re-read, and THIS company's wiki store as the page sink.
           wikiBuild: wikiBuildCallbackWiring({
             store: registry.require("storage"), companyId, now: () => now().getTime(),

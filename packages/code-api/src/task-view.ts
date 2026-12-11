@@ -1,0 +1,100 @@
+// ONE-PLAN 1210 (PLAN.md 5.2, 5.7, Appendix A.1; M3): the task view as a CLIENT reads it. Code computes ONE view per task and reader (`GET /v1/dev/tasks/{taskId}/view`, also the task read's `view` and each list row's `view`); web, Slack,
+// Linear and the pull request render it and never work out a status, a "needs you" or an action of their own (P1). Read TOLERANTLY (P4): every member is optional (`nullish`), unknown members pass through, a value a newer Code may widen
+// is a plain string (not an enum), and nothing is transformed, so a view a newer Code serves never fails an older client. A client that needs a member checks it is there.
+//
+// The reader of record is `@agentx/contracts` `TaskViewSchema` (`task-view.ts`); this package imports nothing of Code's, so the words a client may want to recognise are written out below, and
+// `tests/contract/code-api-task-view.test.ts` proves they equal the ones Code computes with and that a view Code serves reads with these schemas.
+//
+// Conditional reads: the answer carries an `ETag`; a request with `If-None-Match` naming it gets a bodiless `304`. A visible task page asks every 3 seconds, a hidden one every 30 (PLAN D6).
+import { z } from "zod";
+import { loose } from "./task-read-common.js";
+
+/** The six status words, in the order of the precedence (first match wins): Done, Stopped, Needs you, Waiting on someone, Queued, Working. */
+export const TASK_VIEW_STATUS_KEYS = ["queued", "working", "needs_you", "waiting", "done", "stopped"] as const;
+/** The five stages a task is at. */
+export const TASK_VIEW_STAGE_KEYS = ["plan", "build", "proof", "pull_request", "done"] as const;
+/** Whose move it is. */
+export const TASK_VIEW_MOVE_KEYS = ["you", "person", "role", "rovara", "nobody"] as const;
+export const TASK_VIEW_OUTCOME_KEYS = ["merged", "answered", "closed"] as const;
+/** The stop codes Code raises today and the planned gates it waits on (a newer Code may add one: read `stop.code` and `wait.code` as strings). */
+export const TASK_VIEW_STOP_CODES = [
+  "SECRET_MISSING", "SERVICE_MISSING", "INSTALL_FAILED", "REPO_ACCESS_LOST", "NETWORK_BLOCKED", "PRIVATE_NETWORK_NEEDED", "COMPANY_LIMIT_REACHED", "AI_NOT_SET_UP",
+  "MODEL_UNAVAILABLE", "MODEL_BAD_ANSWER", "PROVIDER_ERROR", "RATE_LIMITED", "CHECK_FAILING_NEW", "REVIEW_COULD_NOT_RUN", "CHECKS_COULD_NOT_RUN",
+  "CI_FAILING_AFTER_FIXES", "MERGE_CONFLICT", "BRANCH_PROTECTED", "CI_AWAITING_APPROVAL", "ACCOUNT_NOT_LINKED", "NOT_ALLOWED", "NO_PROGRESS", "PLATFORM_ERROR",
+] as const;
+export const TASK_VIEW_WAIT_CODES = ["PLAN_APPROVAL", "QUESTION", "REVIEW_FINDINGS", "RISK_ACCEPT", "TASK_LIMIT_REACHED", "READY_TO_MERGE", "TEAMMATE_REVIEW", "CI_RUNNING", "QUEUED_CAPACITY"] as const;
+
+const person = loose({ id: z.string().nullish(), name: z.string().nullish() });
+
+/** One button: its id (the id the one action door takes: `POST /v1/dev/tasks/{taskId}/actions/{actionId}`), its label, whether THIS reader may press it and why not, and the confirm sentence when the press needs one. */
+export const TaskViewActionWireSchema = loose({ id: z.string().nullish(), label: z.string().nullish(), allowed: z.boolean().nullish(), whyNot: z.string().nullish(), confirm: z.string().nullish(), /** A link action: open this address instead of pressing. */ href: z.string().nullish() });
+
+/** A stop: an unplanned failure, typed where it happened. `action` is always present (it may be turned off, with `whyNot`, for a reader who cannot fix it). */
+export const TaskViewStopWireSchema = loose({
+  code: z.string().nullish(), params: z.record(z.string(), z.unknown()).nullish(), cause: z.string().nullish(), fixer: z.string().nullish(),
+  action: TaskViewActionWireSchema.nullish(), evidence: z.string().nullish(), attempts: z.number().nullish(), incidentRef: z.string().nullish(),
+});
+
+/** A planned gate (Needs you for the reader who can act, Waiting on someone for everyone else): never a stop. */
+/** One question at a QUESTION gate: its words, the options (two to four) and the recommended option id. */
+export const TaskViewWaitQuestionWireSchema = loose({ id: z.string().nullish(), text: z.string().nullish(), options: z.array(loose({ id: z.string().nullish(), label: z.string().nullish() })).nullish(), recommended: z.string().nullish() });
+export const TaskViewWaitWireSchema = loose({ code: z.string().nullish(), who: person.nullish(), role: z.string().nullish(), since: z.string().nullish(), /** Only at the QUESTION gate. */ questions: z.array(TaskViewWaitQuestionWireSchema).nullish() });
+
+export const TaskViewMoveWireSchema = loose({ who: z.string().nullish(), person: person.nullish(), role: z.string().nullish() });
+
+const core = {
+  stage: z.string().nullish(),
+  /** One of the six status words (`TASK_VIEW_STATUS_KEYS`). */
+  status: z.string().nullish(),
+  /** Only with `done`: merged, answered or closed. */
+  outcome: z.string().nullish(),
+  /** One sentence, at most 140 characters, from Code's words table. Draw it as it is. */
+  headline: z.string().nullish(),
+  move: TaskViewMoveWireSchema.nullish(),
+  /** The ONE primary action for this reader, if any. */
+  action: TaskViewActionWireSchema.nullish(),
+  /** At most two. */
+  secondary: z.array(TaskViewActionWireSchema).nullish(),
+  stop: TaskViewStopWireSchema.nullish(),
+  wait: TaskViewWaitWireSchema.nullish(),
+  /** False while no step has started yet (a first step is due, or the task waits for a machine): show "machine starting", not progress. Absent: this Code does not say. */
+  firstStepStarted: z.boolean().nullish(),
+};
+
+/** What a work-list row carries of the view: the core, with the task's id and version. The row and the task page read the same status and headline. */
+export const TaskRowViewWireSchema = loose({ id: z.string().nullish(), version: z.number().nullish(), ...core });
+export type TaskRowViewWire = z.infer<typeof TaskRowViewWireSchema>;
+
+/** The full view: the core and what the task record holds. `version` is the workflow's revision; trust the `ETag`, not the number, to know whether anything changed. */
+export const TaskViewWireSchema = loose({
+  id: z.string().nullish(), version: z.number().nullish(),
+  project: loose({ id: z.string().nullish(), name: z.string().nullish() }).nullish(),
+  source: loose({ kind: z.string().nullish(), link: z.string().nullish(), requestedBy: person.nullish() }).nullish(),
+  /** The request as given, never rewritten. */
+  asked: z.string().nullish(),
+  title: z.string().nullish(),
+  ...core,
+  proof: loose({ level: z.string().nullish(), requirements: z.array(z.unknown()).nullish(), checks: z.array(z.unknown()).nullish(), pictures: z.array(z.unknown()).nullish(), notChecked: z.array(z.unknown()).nullish(), candidate: z.unknown().nullish() }).nullish(),
+  cost: loose({ spentUsd: z.number().nullish(), limitUsd: z.number().nullish(), estimate: z.unknown().nullish() }).nullish(),
+  prs: z.array(loose({ repo: z.string().nullish(), url: z.string().nullish(), number: z.number().nullish(), state: z.string().nullish(), checks: z.string().nullish() })).nullish(),
+  proofHere: z.string().nullish(),
+  updatedAt: z.string().nullish(),
+  /** Whether THIS reader may message the task now. Absent: this Code does not say. */
+  canMessage: z.boolean().nullish(),
+});
+export type TaskViewWire = z.infer<typeof TaskViewWireSchema>;
+
+/** `GET /v1/dev/tasks/{taskId}/view`: `{ view }`, or a `304` with no body when `If-None-Match` names the view's `ETag`. */
+export const TaskViewReadSchema = loose({ view: TaskViewWireSchema.nullish() });
+export type TaskViewRead = z.infer<typeof TaskViewReadSchema>;
+
+/** The example answer of the view route (a stopped task whose reader may retry). */
+export const TASK_VIEW_EXAMPLE = {
+  view: {
+    id: "11111111-1111-4111-8111-111111111111", version: 7, project: { id: "payments", name: "payments" }, source: { kind: "web", requestedBy: { id: "dev-1", name: "Ada" } },
+    asked: "Add a retry to the payment webhook", title: "Retry the payment webhook", stage: "proof", status: "stopped", headline: "Stopped. The checks couldn't run.", move: { who: "you" },
+    action: { id: "step.retry", label: "Retry", allowed: true }, secondary: [{ id: "task.close", label: "Close the task", allowed: true }],
+    stop: { code: "CHECKS_COULD_NOT_RUN", params: {}, cause: "The checks couldn't run.", fixer: "requester", action: { id: "step.retry", label: "Retry", allowed: true } },
+    proof: { level: "could_not_run", requirements: [], checks: [], pictures: [], notChecked: [] }, prs: [], proofHere: "", updatedAt: "2026-12-10T12:00:00.000Z", canMessage: true, firstStepStarted: true,
+  },
+} as const;

@@ -89,8 +89,10 @@ const DIGESTS: Readonly<Record<string, string>> = {
   "1.42": "7718673cd159273ed9d6f9b4dc9145b15124e2193d58f9dc369eea1ee167d5a3",
   // 1.43 (TE-H1 BROWSER-EVIDENCE): the rows `project.browserEvidence.read`, `.save` and `.delete` (GET, PUT and DELETE /v1/app/projects/{project}/browser-evidence: a project's browser-evidence recipe, kept in the app; company owner or admin only; the save and the delete are the web app's own client only (`webAppOnly`, as `project.rules.save`); the save is fenced by `expectedVersion`), and the audit actions `project.browser_evidence_set` and `project.browser_evidence_cleared`. Code first: nothing existing changes; a client that does not know the rows never calls them. The task read's existing optional `evidence` member now also carries the `browser[]` rows of the TE-H1 pictures on the hosted read (no schema change).
   "1.43": "64256b8a52b4cb19888892fa50238d32c7ea022bcbc0bfcf63a7d15faee30f26",
-  // 1.45 (ONE-PLAN STOPS; 1.44 is the one-plan view, queued ahead of this change, so this takes the next free number): the task read's `blocked` member names `stop` (the typed stop of an unplanned failure: code, params, cause, fixer, action, attempts, evidence, incidentRef), optional and read tolerantly. Code first: an older client ignores it. Re-record this line when 1.44 lands, as the surface then includes both.
-  "1.45": "95eb53914dced2c9e48c3f62018010b9ddf0f4df72d4900b1b5c6653879a2fe5",
+  // 1.44 (ONE-PLAN 1210 M3): the row `tasks.view` (GET /v1/dev/tasks/{taskId}/view), and `view` on the task read and on every task list row; `href` on an action, `questions` on a wait, `canMessage` and `firstStepStarted` on the view.
+  "1.44": "44c1eb7e72dcb9bb6e70d451b1804ef10282d054fcb112e5768b70776ad639d4",
+  // 1.45 (ONE-PLAN STOPS): the task read's `blocked` member names `stop` (the typed stop of an unplanned failure: code, params, cause, fixer, action, attempts, evidence, incidentRef), optional and read tolerantly. Code first: an older client ignores it.
+  "1.45": "27ed581bcb765460eacf39cc49d06da7cc9049b2ea3b75cd28a6d1f020bbe674",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));
