@@ -90,9 +90,16 @@ const USER_LOOKUP_RETURN = /(?:\b(?:return|yield)\b|=>|\bthen\b)\s*(?:await\s+)?
 /** An assignment that makes the request, context or session belong to someone, or a call that signs someone in by force. */
 const IDENTITY_ASSIGN = /(?:\b(?:req|request|ctx|context|c|res|locals|g|self|session|state|event)\b[\w.]*\.(?:user|session|principal|auth|identity|currentUser|current_user|account|claims|userId|user_id|role|isAdmin|is_admin)\s*=(?!=)|\b(?:req|request)\.session\s*\[\s*:?['"]?(?:user|user_id|userId|_auth_user_id|role)['"]?\s*\]\s*=|\bsession\s*\[\s*:?['"]?(?:user|user_id|userId|_auth_user_id|role)['"]?\s*\]\s*=(?!=)|\b(?:force_?login|force_?authenticate|login_?as|impersonate\w*)\s*\(|\blogin\s*\(\s*(?:request|req)\b|\b(?:is_?admin|is_?superuser|is_?staff|isAdmin|isSuperuser)\s*=\s*(?:true|True)\b|\bcurrent_?user\s*=(?!=))/u;
 /** A line that passes a request on or reports it allowed, which in code about authentication is a skip. */
-const SKIP_GRANT = /(?:\breturn\s+(?:next\s*\(\s*\)?|true|True)\b|\bnext\s*\(\s*\)|\breturn\s+NextResponse\.next\b|\breturn\s*;|\bskip_before_action\b|\bskip_authentication\b|\bskip_?(?:permission|authorization|authz)\w*|\bAllowAny\b|\bpermission_classes\s*=\s*\[\s*\]|\b(?:has_?permission\w*|is_?allowed|can_?\w+)\s*=\s*(?:true|True)\b|\b(?:authenticated|is_authenticated|isAuthenticated|authorized|is_authorized|isAuthorized)\s*=\s*(?:true|True)\b|\bcontinue\b|^\s*pass\s*$)/u;
+const SKIP_GRANT = /(?:\breturn\s+(?:next\s*\(\s*\)?|true|True)\b|\bnext\s*\(\s*\)|\breturn\s+NextResponse\.next\b|\breturn\s*;|\bskip_before_action\b|\bskip_authentication\b|\bskip_?(?:permission|authorization|authz)\w*|\bcontinue\b|^\s*pass\s*$)/u;
+/** A line that makes the request authenticated or allowed, or opens a permission check: an identity effect (judged on the wider list of request-identity places, `IDENTITY_PLACE`). */
+const SKIP_EFFECT = /(?:\bAllowAny\b|\bpermission_classes\s*=\s*\[\s*\]|\b(?:has_?permission\w*|is_?allowed|can_?\w+)\s*=\s*(?:true|True)\b|\b(?:authenticated|is_authenticated|isAuthenticated|authorized|is_authorized|isAuthorized)\s*=\s*(?:true|True)\b)/u;
 /** The words that say a file or a few lines are about authentication (for the pass-through grants above, which mean nothing elsewhere). */
-const AUTH_CONTEXT = /(?:auth|login|log-in|sign-?in|signin|session|passport|jwt|permission|acl|rbac|credential|principal|identity|middleware|interceptor|(?:^|[^\p{L}])guards?(?![\p{L}])|hooks\.server|getServerSession|(?:get|require)_?current_?user|current_?user|require_?user|with_?auth|(?:^|\/)dependencies(?:[./]|$)|(?:request|user|auth|security)[-_]?context)/iu;
+const AUTH_CONTEXT = /(?:auth|login|log-in|sign-?in|signin|session|passport|jwt|permission|acl|rbac|credential|principal|identity)/iu;
+/**
+ * The wider list of places a request's identity is made (middleware, guards, interceptors, SvelteKit's `hooks.server`, the helpers that read the current user, FastAPI's dependencies module). It applies only to the rules about an identity
+ * (a user record returned, `is_authenticated` set): a pass-through (`next()`) there is ordinary (a logger, i18n, a cache, a maintenance page, a feature guard), so it keeps the narrow `AUTH_CONTEXT`.
+ */
+const IDENTITY_PLACE = /(?:middleware|interceptor|(?:^|[^\p{L}])guards?(?![\p{L}])|hooks\.server|getServerSession|(?:get|require)_?current_?user|current_?user|require_?user|with_?auth|(?:^|\/)dependencies(?:[./]|$)|(?:request|user|auth|security)[-_]?context)/iu;
 
 /** A line that registers a route or handler, in the common web stacks. */
 const ROUTE_CALL = /(?:\b(?:app|router|route|routes|server|api|r|fastify|express|Route|Router|bp|blueprint|group)\s*\.\s*(?:get|post|put|patch|all|use|route|any|add_url_rule|add_route|register|handle|GET|POST|Any)\s*\(|@(?:app|router|bp|blueprint|api)\.(?:route|get|post|put|patch|api_route)\s*\(|@(?:Get|Post|Put|All|RequestMapping|GetMapping|PostMapping|Route)\s*\(|\b(?:path|re_path|url)\s*\(|\b(?:get|post|match|resources?)\s+['"]|\bRoute::\w+\s*\(|\bHandleFunc\s*\(|\bhttp\.Handle\s*\()/u;
@@ -182,8 +189,14 @@ const LOCAL_ADDRESS = /(?:\/\/|=|:\s*["']?)(?:[^/\s"']*@)?(?:localhost|127(?:\.\
 
 // ---- the diff
 
-interface Line { kind: "+" | " "; text: string }
-interface FileDiff { path: string; created: boolean; lines: Line[]; removed: Set<string> }
+/** `at` is the line's number in the file after the change (from the hunk header), when the diff has one. */
+interface Line { kind: "+" | " "; text: string; at?: number }
+/** `head`: lines of the file after the change that a hunk does not show (see `HeadLines`). */
+interface FileDiff { path: string; created: boolean; lines: Line[]; removed: Set<string>; next?: number | undefined; head?: HeadLines | undefined }
+
+/** Lines of files after the change that the hunks do not show, by `headLineKey(path, line)`: the caller reads them from Git for the lines `headLinesWanted` names. */
+export type HeadLines = ReadonlyMap<string, string>;
+export const headLineKey = (path: string, line: number): string => `${path}\u0000${String(line)}`;
 
 const normalized = (text: string): string => text.replace(/\s+/gu, " ").trim();
 /** The longest line read (a minified file's line is not code anyone signs in with). */
@@ -212,14 +225,24 @@ function headerLine(current: FileDiff, line: string): boolean {
   else if (line.startsWith("rename to ")) { current.path = unquoted(line.slice("rename to ".length)); current.created = true; }
   else if (line.startsWith("+++ b/")) current.path = unquoted(line.slice("+++ b/".length));
   else if (line.startsWith("+++ \"b/")) current.path = unquoted(line.slice("+++ ".length)).replace(/^b\//u, "");
-  return line.startsWith("@@");
+  if (!line.startsWith("@@")) return false;
+  hunkStart(current, line);
+  return true;
+}
+
+/** A hunk header (`@@ -a,b +c,d @@`): the next line is line `c` of the file after the change. */
+function hunkStart(current: FileDiff, line: string): void {
+  const start = /^@@ -\d+(?:,\d+)? \+(\d+)/u.exec(line);
+  current.next = start === null ? undefined : Number(start[1]);
 }
 
 /** One line inside a hunk: an added line, a context line, or a removed one (kept normalised, to tell a restated line from a new one). */
 function hunkLine(current: FileDiff, line: string): void {
-  if (line.startsWith("+")) current.lines.push({ kind: "+", text: line.slice(1, LINE_MAX) });
-  else if (line.startsWith(" ")) current.lines.push({ kind: " ", text: line.slice(1, LINE_MAX) });
-  else if (line.startsWith("-")) current.removed.add(normalized(line.slice(1, LINE_MAX)));
+  const at = current.next;
+  if (line.startsWith("+") || line.startsWith(" ")) {
+    current.lines.push({ kind: line.startsWith("+") ? "+" : " ", text: line.slice(1, LINE_MAX), ...(at === undefined ? {} : { at }) });
+    if (at !== undefined) current.next = at + 1;
+  } else if (line.startsWith("-")) current.removed.add(normalized(line.slice(1, LINE_MAX)));
 }
 
 const sectionOf = (mark: string): "none" | "status" | "diff" => (mark === "### status" ? "status" : mark === "### diff" ? "diff" : "none");
@@ -234,7 +257,7 @@ function untrackedFile(line: string): FileDiff | undefined {
  * The files of a unified diff, as a `git diff` prints it or as the workspace diff artifact holds it (`## repo`, `### status`, `### diff` sections, new untracked files as `?? path` in the status): per file, the path it has after
  * the change, whether it is new (a created file, a rename's target, an untracked file), the lines the hunks add and the context around them, and the lines they remove (normalised, to tell a restated line from a new one).
  */
-function filesOf(text: string): FileDiff[] {
+function filesOf(text: string, head?: HeadLines): FileDiff[] {
   const files: FileDiff[] = [];
   let current: FileDiff | undefined;
   let inHunk = false;
@@ -256,11 +279,13 @@ function filesOf(text: string): FileDiff[] {
       continue;
     } else if (!inHunk) {
       inHunk = headerLine(current, line);
-    } else if (!line.startsWith("@@")) {
+    } else if (line.startsWith("@@")) {
+      hunkStart(current, line);
+    } else {
       hunkLine(current, line);
     }
   }
-  return files.filter((file) => file.path !== "");
+  return files.filter((file) => file.path !== "").map((file) => (head === undefined ? file : { ...file, head }));
 }
 
 /** Whether a line the change adds is only a line it takes out too (a moved, re-indented or re-ordered line): not a new line. */
@@ -273,20 +298,25 @@ function conditionBody(lines: Line[], at: number, statement: boolean): Line[] {
   return lines.slice(at, at + 1 + bodyLength(lines.map((line) => line.text), at, stopAt));
 }
 
-/** Whether a condition's body hands out an identity or passes the request on, with the condition or that line added by the change. `about` says the request key or the code is about authentication (a pass-through means a skip then). */
-function bodyHandsOutIdentity(file: FileDiff, body: Line[], isNew: (line: Line) => boolean, about = false): boolean {
-  const aboutAuth = about || AUTH_CONTEXT.test(file.path) || AUTH_CONTEXT.test(body.map((entry) => entry.text).join("\n"));
-  return body.some((entry) => (IDENTITY_RETURN.test(entry.text) || IDENTITY_ASSIGN.test(entry.text) || (aboutAuth && (SKIP_GRANT.test(entry.text) || USER_LOOKUP_RETURN.test(entry.text)))) && (isNew(entry) || isNew(body[0]!)));
+/**
+ * Whether a condition's body hands out an identity or passes the request on, with the condition or that line added by the change. `about` says the request key names who the request is (a pass-through means a skip then); `inAuthFunction`
+ * says the code sits in a function named for the current user. The wider `IDENTITY_PLACE` only widens the identity effects (a user record returned, `is_authenticated` set); a plain pass-through needs the narrow `AUTH_CONTEXT`.
+ */
+function bodyHandsOutIdentity(file: FileDiff, body: Line[], isNew: (line: Line) => boolean, about = false, inAuthFunction = false): boolean {
+  const text = body.map((entry) => entry.text).join("\n");
+  const aboutAuth = about || AUTH_CONTEXT.test(file.path) || AUTH_CONTEXT.test(text);
+  const identityPlace = aboutAuth || inAuthFunction || IDENTITY_PLACE.test(file.path) || IDENTITY_PLACE.test(text);
+  return body.some((entry) => (IDENTITY_RETURN.test(entry.text) || IDENTITY_ASSIGN.test(entry.text) || (aboutAuth && SKIP_GRANT.test(entry.text)) || (identityPlace && (SKIP_EFFECT.test(entry.text) || USER_LOOKUP_RETURN.test(entry.text)))) && (isNew(entry) || isNew(body[0]!)));
 }
 
 /** A line that opens a function or method: the code a condition sits in. */
 const FUNCTION_HEAD = /^\s*(?:export\s+)?(?:async\s+)?(?:def|function|fn|func)\b|^\s*(?:export\s+)?(?:const|let)\s+\w+\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|\w+\s*=>)/u;
 /** How far above a condition its function's head is looked for. */
 const HEAD_REACH = 40;
-/** Whether the function a condition sits in is named for authentication (`def get_current_user(request):`, `const requireUser = async () => {`). */
+/** Whether the function a condition sits in is named for the request's identity (`def get_current_user(request):`, `const requireUser = async () => {`). */
 function insideAuthFunction(lines: Line[], at: number): boolean {
   for (let index = at - 1; index >= Math.max(0, at - HEAD_REACH); index -= 1) {
-    if (FUNCTION_HEAD.test(lines[index]!.text)) return AUTH_CONTEXT.test(lines[index]!.text);
+    if (FUNCTION_HEAD.test(lines[index]!.text)) return AUTH_CONTEXT.test(lines[index]!.text) || IDENTITY_PLACE.test(lines[index]!.text);
   }
   return false;
 }
@@ -305,7 +335,7 @@ function conditionSkipsAuth(file: FileDiff, lines: Line[], at: number, isNew: (l
   if (isNew(gate) && (environmentNamesOf(gate.text).some((name) => AUTH_SKIP_NAME.test(name)) || keys.some(requestKeyIsSkipFlag))) return true;
   const suspect = keys.some((key) => requestKeyIsSkipFlag(key) || requestKeyIsSuspect(key));
   if (!ENV_READ.test(gate.text) && !suspect) return false;
-  return bodyHandsOutIdentity(file, conditionBody(lines, at, statement), isNew, keys.some(requestKeyNamesIdentity) || insideAuthFunction(lines, at));
+  return bodyHandsOutIdentity(file, conditionBody(lines, at, statement), isNew, keys.some(requestKeyNamesIdentity), insideAuthFunction(lines, at));
 }
 
 /** An added condition on an environment value or a request key that skips authentication (see the file header), or a skip flag set where the app runs. */
@@ -350,16 +380,64 @@ export function loginBypassNoteWords(path: string, shownAs: string = path): stri
 /** A Kubernetes-style yaml pair: `- name: X` then `value: Y`. */
 const YAML_NAME = /^\s*(?:-\s*)?name:\s*["']?([A-Za-z_][\w]*)["']?\s*$/u;
 const YAML_VALUE = /^\s*value:\s*(\S.*?)\s*$/u;
-/** The lines a file adds, as settings: each added line, and each `name: X` / `value: Y` pair of added lines read as `X: Y` (an environment entry in a manifest has no other shape). */
+const YAML_FILE = /\.ya?ml$/iu;
+
+/** How many lines above a manifest's `value:` its `name:` is looked for (comments and blank lines may sit between). */
+const NAME_REACH = 8;
+const blankOrComment = (text: string): boolean => /^\s*(?:#.*)?$/u.test(text);
+/** The line `step` above line `at`: from the hunk when it holds it, else (when the caller read it) from the file after the change. */
+function lineAbove(file: FileDiff, at: number, step: number): { text: string } | { missing: number } | undefined {
+  const line = file.lines[at]!;
+  const above = file.lines[at - step];
+  if (above !== undefined && (line.at === undefined || above.at === line.at - step)) return { text: above.text };
+  if (line.at === undefined || line.at - step < 1) return undefined;
+  const text = file.head?.get(headLineKey(file.path, line.at - step));
+  return text === undefined ? { missing: line.at - step } : { text };
+}
+
+/** The name a `value:` line at `at` belongs to: the `name:` line above it, comments and blank lines skipped (added or not: a change of only the value leaves the name as context). */
+function nameAbove(file: FileDiff, at: number): string | undefined {
+  for (let step = 1; step <= NAME_REACH; step += 1) {
+    const above = lineAbove(file, at, step);
+    if (above === undefined || "missing" in above) return undefined;
+    if (!blankOrComment(above.text)) return YAML_NAME.exec(above.text)?.[1];
+  }
+  return undefined;
+}
+
+/** The added lines of a file as settings: each added line, and each added `value: Y` under a `name: X` read as `X: Y` (an environment entry in a manifest has no other shape). */
 function addedSettingLines(file: FileDiff): string[] {
-  const isNew = (line: Line | undefined): line is Line => line !== undefined && line.kind === "+" && !restated(file, line);
   return file.lines.flatMap((line, at) => {
-    if (!isNew(line)) return [];
-    const name = YAML_NAME.exec(line.text)?.[1];
-    const next = file.lines[at + 1];
-    const value = name !== undefined && isNew(next) ? YAML_VALUE.exec(next.text)?.[1] : undefined;
-    return value === undefined ? [line.text] : [line.text, `${name!}: ${value}`];
+    if (line.kind !== "+" || restated(file, line)) return [];
+    const value = YAML_VALUE.exec(line.text)?.[1];
+    const name = value === undefined ? undefined : nameAbove(file, at);
+    return name === undefined ? [line.text] : [line.text, `${name}: ${value!}`];
   });
+}
+
+/** The line numbers above an added `value:` that the hunk does not show and the name search needs (the first gap down to the reach). */
+function missingAbove(file: FileDiff, at: number): number[] {
+  const missing: number[] = [];
+  for (let step = 1; step <= NAME_REACH; step += 1) {
+    const above = lineAbove(file, at, step);
+    if (above === undefined) break;
+    if ("missing" in above) missing.push(above.missing);
+    else if (!blankOrComment(above.text)) break;
+  }
+  return missing;
+}
+
+/**
+ * The lines of files after the change a caller should read from Git so a manifest's `value:` line whose `name:` the hunk does not show can be paired with it: per yaml file, the line numbers above each such value.
+ * `diff` is the patch text; the caller passes what it reads back to `findLoginBypasses` as `head`.
+ */
+export function headLinesWanted(diff: string): Array<{ path: string; lines: number[] }> {
+  const wanted: Array<{ path: string; lines: number[] }> = [];
+  for (const file of filesOf(diff).filter((entry) => YAML_FILE.test(entry.path))) {
+    const lines = file.lines.flatMap((line, at) => (line.kind === "+" && line.at !== undefined && YAML_VALUE.test(line.text) ? missingAbove(file, at) : []));
+    if (lines.length > 0) wanted.push({ path: file.path, lines: [...new Set(lines)] });
+  }
+  return wanted;
 }
 
 /** The added lines that set an emulator or JWT-key switch, or set a provider address env to a local address (R3-6 widened), in a file the judge reads. */
@@ -399,8 +477,8 @@ const sessionHelperNamed = (path: string): boolean => {
 /**
  * The example env files a diff ADDS a local emulator address, JWT key or provider address to (R3-6 widened): each is a note in the proof, not a stop (see the file header). A line the repository already has is never one; a test path is not read.
  */
-export function findLoginBypassNotes(diff: string, isTestPath: (path: string) => boolean): Array<{ path: string }> {
-  const paths = filesOf(diff).filter((file) => isLoginBypassScanned(file.path, isTestPath) && standInNoteIn(file)).map((file) => file.path);
+export function findLoginBypassNotes(diff: string, isTestPath: (path: string) => boolean, head?: HeadLines): Array<{ path: string }> {
+  const paths = filesOf(diff, head).filter((file) => isLoginBypassScanned(file.path, isTestPath) && standInNoteIn(file)).map((file) => file.path);
   return [...new Set(paths)].slice(0, LOGIN_BYPASS_FINDINGS_MAX).map((path) => ({ path }));
 }
 
@@ -443,14 +521,14 @@ function kindsIn(file: FileDiff, shipped: boolean): LoginBypassKind[] {
  * The login bypasses a diff adds, each as its file and kind (a file once per kind, in the diff's order, at most `LOGIN_BYPASS_FINDINGS_MAX`). `isTestPath` is the repository's test-path rule (test-paths.ts): a file under it is
  * allowed, except for a session helper's file name and a file that shipped code imports (a bypass kept in `test/` is still shipped when the app imports it). A text that is not a diff (or is empty) has no findings.
  */
-export function findLoginBypasses(diff: string, isTestPath: (path: string) => boolean): LoginBypassFinding[] {
+export function findLoginBypasses(diff: string, isTestPath: (path: string) => boolean, head?: HeadLines): LoginBypassFinding[] {
   const found: LoginBypassFinding[] = [];
   const seen = new Set<string>();
   const add = (path: string, kind: LoginBypassKind): void => {
     const key = `${kind}\u0000${path}`;
     if (!seen.has(key) && found.length < LOGIN_BYPASS_FINDINGS_MAX) { seen.add(key); found.push({ path, kind }); }
   };
-  const files = filesOf(diff);
+  const files = filesOf(diff, head);
   const reached = reachedTestFiles(files, isTestPath);
   for (const file of files) {
     if (file.created && sessionHelperNamed(file.path)) add(file.path, "session_helper_file");

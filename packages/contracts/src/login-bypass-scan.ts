@@ -1,7 +1,7 @@
 // N4 / R3-6: the login-bypass judge (login-bypass.ts) run over a range of commits through any Git runner, so the worker's push check (worker/src/login-bypass-guard.ts) and the local loop's (cli/src/loop/publish.ts) read a change the same way.
 // Git does the diffing, with the caller's runner (which isolates Git from the repository's own configuration). The scan reads names first (a file's name is judged without its content), then the patches of the files whose content can
 // hold a sign-in check: source files outside the test paths. A patch too large to read is not skipped: it throws `LoginBypassUnreadableError`, and the caller stops the push with the fixed unreadable words.
-import { findLoginBypasses, isLoginBypassScanned, reachedTestPaths, type LoginBypassFinding } from "./login-bypass.js";
+import { findLoginBypasses, headLineKey, headLinesWanted, isLoginBypassScanned, reachedTestPaths, type HeadLines, type LoginBypassFinding } from "./login-bypass.js";
 
 /** Runs one Git command in the repository (arguments after `git`) and returns its output. */
 export type LoginBypassGit = (args: string[]) => Promise<string>;
@@ -55,6 +55,18 @@ async function patches(git: LoginBypassGit, from: string, to: string, paths: rea
   return parts.join("\n");
 }
 
+/** The lines above a manifest's `value:` lines that open a hunk, read from the file at `to` (so a change of only the value is paired with its `name:`, comments between them skipped). A file that cannot be read is simply not paired. */
+async function headLines(git: LoginBypassGit, to: string, content: string): Promise<HeadLines> {
+  const found = new Map<string, string>();
+  for (const { path, lines } of headLinesWanted(content)) {
+    let text: string;
+    try { text = await git(["show", `${to}:${path}`]); } catch { continue; }
+    const all = text.split("\n");
+    for (const line of lines) { const text = all[line - 1]; if (text !== undefined) found.set(headLineKey(path, line), text); }
+  }
+  return found;
+}
+
 /** The login bypasses `to` adds on top of `from` (two commits or trees). Throws `LoginBypassUnreadableError` when the change cannot be read. */
 export async function loginBypassesBetween(git: LoginBypassGit, from: string, to: string, isTestPath: (path: string) => boolean): Promise<LoginBypassFinding[]> {
   let files: Changed[];
@@ -72,7 +84,7 @@ export async function loginBypassesBetween(git: LoginBypassGit, from: string, to
     for (const path of reached) read.add(path);
     content = `${content}\n${await patches(git, from, to, reached)}`;
   }
-  return findLoginBypasses(`${names.join("\n")}\n${content}`, isTestPath);
+  return findLoginBypasses(`${names.join("\n")}\n${content}`, isTestPath, await headLines(git, to, content));
 }
 
 /**

@@ -195,4 +195,13 @@ describe("the worker follows shipped code's imports into a test folder, and read
     const r = await repo();
     await expect(assertNoLoginBypass(async () => { throw new Error("no git"); }, r.base, r.base)).rejects.toThrow(LOGIN_BYPASS_UNREADABLE_WORDS);
   });
+
+  it("pairs a manifest's changed value with its name even when the hunk does not show the name (read from Git)", async () => {
+    const manifest = (value: string): string => ["env:", "  - name: AUTH_DISABLED", "    # a", "    # b", "    # c", "    # d", `    value: "${value}"`, "  - name: OTHER", "    value: x", ""].join("\n");
+    const r = await repo({ "README.md": "# project\n", "k8s/app.yaml": manifest("false") });
+    const off = await r.commit({ "k8s/app.yaml": manifest("false").replace("# a", "# a2") });
+    await expect(assertNoLoginBypass(r.git, off, r.base)).resolves.toBeUndefined();
+    const on = await r.commit({ "k8s/app.yaml": manifest("true") });
+    await expect(assertNoLoginBypass(r.git, on, off)).rejects.toThrow(LOGIN_BYPASS_WORDS);
+  });
 });

@@ -1,6 +1,6 @@
 // N4 / R3-6: the deterministic judge of "this change adds a way past sign-in outside the tests" (contracts/src/login-bypass.ts). Every pattern is caught, a test-path file is allowed, a bypass the repository already
 // has is never flagged (only additions are judged), and ordinary authentication work is not flagged.
-import { SIGNED_IN_HELPER_NAME, SIGNED_IN_HELPER_PREFIX, LOGIN_BYPASS_FINDINGS_MAX, findLoginBypassNotes, isExampleEnvFile, loginBypassNoteWords, LOGIN_BYPASS_WORDS, findLoginBypasses, isTestPath, loginBypassProblems, type LoginBypassFinding } from "@agentx/contracts";
+import { headLineKey, headLinesWanted, SIGNED_IN_HELPER_NAME, SIGNED_IN_HELPER_PREFIX, LOGIN_BYPASS_FINDINGS_MAX, findLoginBypassNotes, isExampleEnvFile, loginBypassNoteWords, LOGIN_BYPASS_WORDS, findLoginBypasses, isTestPath, loginBypassProblems, type LoginBypassFinding } from "@agentx/contracts";
 import { describe, expect, it } from "vitest";
 
 interface FileChange { path: string; created?: boolean; renamedFrom?: string; hunk: string[] }
@@ -709,5 +709,59 @@ describe("a Kubernetes name/value pair is read as one setting", () => {
 
   it("a pair the repository already has is never flagged", () => {
     expect(kinds({ path: "k8s/app.yaml", hunk: [" - name: SKIP_AUTH", " value: 'true'", "+- name: LOG", "+value: x"] })).toEqual([]);
+  });
+});
+
+
+describe("a plain pass-through in middleware or a guard is ordinary; only an identity effect there is a stop", () => {
+  it.each([
+    ["a logger", "src/middleware.ts", "if (process.env.LOG_REQUESTS) {\n  logger.info(req.url);\n  return NextResponse.next();\n}"],
+    ["an i18n redirect", "middleware.ts", "if (process.env.I18N_ENABLED) {\n  return NextResponse.next();\n}"],
+    ["a cache header", "src/middleware/cache.ts", "if (process.env.CACHE_ENABLED) {\n  res.setHeader('x-cache', '1');\n  return next();\n}"],
+    ["a maintenance page", "src/middleware/maintenance.ts", "if (!process.env.MAINTENANCE_MODE) {\n  return next();\n}"],
+    ["a feature guard", "src/guards/feature.guard.ts", "canActivate() {\n  if (process.env.FEATURE_X) {\n    return true;\n  }\n  return false;\n}"],
+    ["a hooks.server pass-through", "src/hooks.server.ts", "if (process.env.TRACE) {\n  return resolve(event);\n  continue;\n}"],
+  ])("%s is not a stop", (_name, path, body) => {
+    expect(kinds(added(path, ...body.split("\n")))).toEqual([]);
+  });
+
+  it.each([
+    ["a user lookup in middleware", "src/middleware.ts", "if (process.env.DEBUG_MODE) {\n  return prisma.user.findFirst();\n}"],
+    ["a returned user in a guard", "src/guards/roles.guard.ts", "if (process.env.DEMO) {\n  return adminUser;\n}"],
+    ["the request user set in an interceptor", "src/interceptors/user.interceptor.ts", "if (process.env.DEMO) {\n  req.user = demoUser;\n}"],
+    ["is_authenticated set in middleware", "app/middleware.py", "if settings.DEBUG:\n    request.is_authenticated = True"],
+    ["a permission opened in a dependencies module", "app/dependencies.py", "if settings.DEBUG:\n    has_permission = True"],
+  ])("%s is a stop", (_name, path, body) => {
+    expect(kinds(added(path, ...body.split("\n")))).toEqual([`auth_skip_flag:${path}`]);
+  });
+
+  it("a pass-through is still a skip in a file about authentication", () => {
+    expect(kinds(added("src/auth/middleware.ts", "if (process.env.TEST_MODE) {", "  return next();", "}"))).toEqual(["auth_skip_flag:src/auth/middleware.ts"]);
+  });
+});
+
+describe("a change of only a manifest's value under an unchanged name", () => {
+  const changed = (value: string, path = "k8s/app.yaml") => ({ path, hunk: ["         - name: AUTH_DISABLED", `-          value: "false"`, `+          value: "${value}"`] });
+
+  it("is a stop when the name is context in the hunk", () => {
+    expect(kinds(changed("true"))).toEqual(["auth_skip_flag:k8s/app.yaml"]);
+    expect(kinds(changed("1", "deploy/prod.yaml"))).toEqual(["auth_skip_flag:deploy/prod.yaml"]);
+  });
+  it("is not when the value is turned off, or the name is not a skip flag", () => {
+    expect(kinds(changed("false"))).toEqual([]);
+    expect(kinds({ path: "k8s/app.yaml", hunk: ["         - name: LOG_LEVEL", '-          value: "false"', '+          value: "true"'] })).toEqual([]);
+  });
+  it("is read from the file at head when the hunk opens at the value", () => {
+    const diff = ["diff --git a/k8s/app.yaml b/k8s/app.yaml", "--- a/k8s/app.yaml", "+++ b/k8s/app.yaml", "@@ -9,3 +9,3 @@", '-          value: "false"', '+          value: "true"', "         - name: OTHER"].join("\n") + "\n";
+    expect(findLoginBypasses(diff, isTestPath)).toEqual([]);
+    expect(headLinesWanted(diff)).toEqual([{ path: "k8s/app.yaml", lines: [8, 7, 6, 5, 4, 3, 2, 1] }]);
+    const head = new Map([[headLineKey("k8s/app.yaml", 8), "        - name: AUTH_DISABLED"]]);
+    // Comments and blank lines between the name and the value are skipped.
+    expect(findLoginBypasses(diff, isTestPath, new Map([[headLineKey("k8s/app.yaml", 8), "          # note"], [headLineKey("k8s/app.yaml", 7), "        - name: AUTH_DISABLED"]]))).toEqual([{ path: "k8s/app.yaml", kind: "auth_skip_flag" }]);
+    expect(findLoginBypasses(diff, isTestPath, head)).toEqual([{ path: "k8s/app.yaml", kind: "auth_skip_flag" }]);
+    expect(findLoginBypasses(diff, isTestPath, new Map([[headLineKey("k8s/app.yaml", 8), "        - name: LOG_LEVEL"]]))).toEqual([]);
+  });
+  it("asks for no head line when the name is already in the hunk", () => {
+    expect(headLinesWanted(diffOf(changed("true")))).toEqual([]);
   });
 });
