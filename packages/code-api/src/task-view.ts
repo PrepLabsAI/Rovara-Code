@@ -18,7 +18,7 @@ export const TASK_VIEW_MOVE_KEYS = ["you", "person", "role", "rovara", "nobody"]
 export const TASK_VIEW_OUTCOME_KEYS = ["merged", "answered", "closed"] as const;
 /** The stop codes Code raises today and the planned gates it waits on (a newer Code may add one: read `stop.code` and `wait.code` as strings). */
 export const TASK_VIEW_STOP_CODES = [
-  "SECRET_MISSING", "SERVICE_MISSING", "INSTALL_FAILED", "REPO_ACCESS_LOST", "NETWORK_BLOCKED", "PRIVATE_NETWORK_NEEDED", "COMPANY_LIMIT_REACHED", "AI_NOT_SET_UP",
+  "SECRET_MISSING", "INSTALL_FAILED", "COMPANY_LIMIT_REACHED", "AI_NOT_SET_UP",
   "MODEL_UNAVAILABLE", "MODEL_BAD_ANSWER", "PROVIDER_ERROR", "RATE_LIMITED", "CHECK_FAILING_NEW", "REVIEW_COULD_NOT_RUN", "CHECKS_COULD_NOT_RUN",
   "CI_FAILING_AFTER_FIXES", "MERGE_CONFLICT", "BRANCH_PROTECTED", "CI_AWAITING_APPROVAL", "ACCOUNT_NOT_LINKED", "NOT_ALLOWED", "NO_PROGRESS", "PLATFORM_ERROR",
 ] as const;

@@ -21,13 +21,13 @@
     {
       "id": "S3",
       "title": "Outbound allow-list once any secret is present",
-      "plan": "The project's registries, its declared hosts, and model and GitHub endpoints; a blocked host becomes NETWORK_BLOCKED, naming the host.",
+      "plan": "The project's registries, its declared hosts, and model and GitHub endpoints; a blocked host stops the task, naming the host.",
       "state": "partial",
       "evidence": [
         { "path": "packages/contracts/src/default-allow-domains.ts", "contains": "DEFAULT_AGENT_ALLOW_DOMAINS" },
         { "path": "infra/lib/agent-dns-firewall.ts", "contains": "dnsFirewallMode" }
       ],
-      "missing": "A DNS allow-list exists per install (the legacy production install's firewall is `off` unless its foundation recorded one). Not built: tying it to 'a secret is present in the project', and the NETWORK_BLOCKED stop."
+      "missing": "A DNS allow-list exists per install (the legacy production install's firewall is `off` unless its foundation recorded one). Not built: tying it to 'a secret is present in the project', and a stop that names the blocked host."
     },
     {
       "id": "S4",

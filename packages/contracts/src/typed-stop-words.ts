@@ -31,8 +31,7 @@ const REVIEW_REASON_WORDS: Record<string, string> = {
 
 /** The stop in a few words, one phrase per code (the pill and the Stopped row say it; the long cause is beside it). */
 export const STOP_SHORT_WORDS: Readonly<Record<StopCode, string>> = Object.freeze({
-  SECRET_MISSING: "a secret is missing", SERVICE_MISSING: "a service is missing", INSTALL_FAILED: "setup failed", REPO_ACCESS_LOST: "no access to the repository", NETWORK_BLOCKED: "a network address is blocked",
-  PRIVATE_NETWORK_NEEDED: "it needs a private network", COMPANY_LIMIT_REACHED: "the company limit is reached", AI_NOT_SET_UP: "AI is not set up", MODEL_UNAVAILABLE: "the model is unavailable",
+  SECRET_MISSING: "a secret is missing", INSTALL_FAILED: "setup failed", COMPANY_LIMIT_REACHED: "the company limit is reached", AI_NOT_SET_UP: "AI is not set up", MODEL_UNAVAILABLE: "the model is unavailable",
   MODEL_BAD_ANSWER: "the model gave a bad answer", PROVIDER_ERROR: "the AI provider failed", RATE_LIMITED: "the AI provider is rate limiting", CHECK_FAILING_NEW: "a check still fails",
   REVIEW_COULD_NOT_RUN: "the review couldn't run", CHECKS_COULD_NOT_RUN: "the checks couldn't run", CI_FAILING_AFTER_FIXES: "CI still fails", MERGE_CONFLICT: "a merge conflict", BRANCH_PROTECTED: "the branch is protected",
   CI_AWAITING_APPROVAL: "CI waits for approval", ACCOUNT_NOT_LINKED: "a GitHub account is not linked", NOT_ALLOWED: "it needs someone with more access", NO_PROGRESS: "no progress", PLATFORM_ERROR: "a Rovara error",
@@ -59,11 +58,7 @@ export const STOP_TABLE: Record<StopCode, Row> = {
       return `${who} needs the secret${plural ? "s" : ""} ${names}, and ${plural ? "they aren't" : "it isn't"} set. An admin can add ${plural ? "them" : "it"} in project settings.`;
     },
   },
-  SERVICE_MISSING: { fixer: "requester", action: { whose: "requester" }, cause: (p) => `The task needs ${param(p, "service") ?? param(p, "name") ?? "a service"} that this project does not have. Add it in project settings, then start the step again.` },
   INSTALL_FAILED: { fixer: "requester", action: { whose: "requester" }, cause: () => "Installing the project's dependencies failed, so nothing could be built. Fix the project's setup, then start the step again." },
-  REPO_ACCESS_LOST: { fixer: "admin", action: { whose: "admin" }, cause: () => "Rovara can no longer reach the repository on GitHub. An admin can reconnect GitHub in company settings." },
-  NETWORK_BLOCKED: { fixer: "admin", action: { whose: "admin" }, cause: (p) => `The task needed to reach ${param(p, "host") ?? "a website"}, which this project does not allow. An admin can allow it in project settings.` },
-  PRIVATE_NETWORK_NEEDED: { fixer: "admin", action: { whose: "admin" }, cause: () => "The task needs a private network address that Rovara cannot reach from its sandbox." },
   COMPANY_LIMIT_REACHED: {
     fixer: "owner", action: { whose: "owner" },
     cause: (p) => {
@@ -96,7 +91,7 @@ export const STOP_TABLE: Record<StopCode, Row> = {
       const who = param(p, "role") === "SECURITY" ? "The security review" : param(p, "role") === "CRITIC" ? "The code review" : "The review";
       return param(p, "reason") === "LOOP_CAP"
         ? `${who} was already run ${param(p, "calls") ?? "several"} times on this task, so Rovara stopped asking for it again. Retry the review to run it once more.`
-        : `${who} could not run: ${REVIEW_REASON_WORDS[param(p, "reason") ?? ""] ?? "it gave no usable answer"}.`;
+        : `${who} could not run: ${REVIEW_REASON_WORDS[param(p, "reason") ?? ""] ?? "it gave no usable answer"}${param(p, "usage") === "unrecorded" ? `, and ${REVIEW_REASON_WORDS["USAGE_UNAVAILABLE"]}` : ""}.`;
     },
   },
   CHECKS_COULD_NOT_RUN: { fixer: "rovara", action: button("step.retry", "Retry the checks"), cause: () => "The checks could not run." },
@@ -112,14 +107,10 @@ export const STOP_TABLE: Record<StopCode, Row> = {
 
 /** What a reader needs to be given a link to the page that fixes a stop: the task's project (the addresses are the web app's own paths). */
 export interface StopLinkFacts { project?: string | undefined }
-/** The page where a stop is fixed, by the codes whose fix is on another page: the project's settings, the company's connections, or AI and spending. */
-type FixPage = "project" | "connections" | "ai_spending";
+/** The page where a stop is fixed, by the codes whose fix is on another page: the project's settings, or AI and spending. */
+type FixPage = "project" | "ai_spending";
 const FIX_PAGE: Partial<Record<StopCode, { page: FixPage; label: string }>> = {
   SECRET_MISSING: { page: "project", label: "Add the project secret" },
-  SERVICE_MISSING: { page: "project", label: "Open project settings" },
-  NETWORK_BLOCKED: { page: "project", label: "Open project settings" },
-  PRIVATE_NETWORK_NEEDED: { page: "project", label: "Open project settings" },
-  REPO_ACCESS_LOST: { page: "connections", label: "Reconnect GitHub" },
   COMPANY_LIMIT_REACHED: { page: "ai_spending", label: "Open AI and spending" },
   MODEL_UNAVAILABLE: { page: "ai_spending", label: "Open AI and spending" },
   AI_NOT_SET_UP: { page: "ai_spending", label: "Open AI and spending" },
@@ -128,7 +119,6 @@ const FIX_PAGE: Partial<Record<StopCode, { page: FixPage; label: string }>> = {
 export const projectSettingsPath = (project: string): string => `/app/projects/${encodeURIComponent(project)}?tab=environment`;
 const FIX_PATH: Record<FixPage, (links: StopLinkFacts) => string | undefined> = {
   project: (links) => (links.project === undefined || links.project === "" ? undefined : projectSettingsPath(links.project)),
-  connections: () => "/app/admin/connections",
   ai_spending: () => "/app/admin/ai-spending",
 };
 /** The link that fixes a stop, for a reader who can fix it: its label and address. Undefined for a code whose fix is not on another page. */
@@ -141,8 +131,8 @@ export function stopFixLinkOf(code: StopCode, links: StopLinkFacts): { label: st
 export const INSTALL_FAILED_LINK_LABEL = "See what failed";
 export const installFailedLinkOf = (links: StopLinkFacts): { label: string; href: string } | undefined => (links.project === undefined || links.project === "" ? undefined : { label: INSTALL_FAILED_LINK_LABEL, href: projectSettingsPath(links.project) });
 
-/** Stop codes that no code path raises (ONE-PLAN 1210 UX, FABLE-E2E-REVIEW-1211): they stay in the table and in the Code API's code list (a client may read them), but nothing produces them yet; a test names them so a later producer removes the name from this list. */
-export const STOP_CODES_WITHOUT_PRODUCER: readonly StopCode[] = ["SERVICE_MISSING", "REPO_ACCESS_LOST", "NETWORK_BLOCKED", "PRIVATE_NETWORK_NEEDED", "MERGE_CONFLICT", "BRANCH_PROTECTED", "CI_AWAITING_APPROVAL"];
+/** The merge-time stop codes that no code path raises yet (kept until merge tracking maps to stops): they stay in the table and in the Code API's code list (a client may read them); a test names them so a later producer removes the name from this list. */
+export const STOP_CODES_WITHOUT_PRODUCER: readonly StopCode[] = ["MERGE_CONFLICT", "BRANCH_PROTECTED", "CI_AWAITING_APPROVAL"];
 
 /** The stop for a code: its cause rendered from the table, the fixer and the action. Every code has an action; where nobody here can act it is an action that is not allowed and says whose move it is. */
 export function stopOf(code: StopCode, params: StopParams = {}, extras: StopExtras = {}): TypedStop {
@@ -184,19 +174,19 @@ const REVIEW_REASON_ORDER = ["SESSION_FAILED", "TIMEOUT", "RESPONSE_MISSING", "R
  * The stop of a review step that ended with a review that did NOT answer (its recorded failure reason), or undefined. A review that answered with findings is a gate (Needs you), never a stop, and a review a person
  * stopped (INTERRUPTED) is not a failure. Read from the typed failure reason the worker recorded, never from any text.
  */
-export function reviewStopOf(reports: ReadonlyArray<{ role: string; status: string; failureReason?: string | undefined }>): TypedStop | undefined {
+export function reviewStopOf(reports: ReadonlyArray<{ role: string; status: string; failureReason?: string | undefined; usageUnrecorded?: boolean | undefined }>): TypedStop | undefined {
   const failed = reports.filter((report) => (report.status === "UNKNOWN" || report.status === "FAILED") && report.failureReason !== undefined && report.failureReason !== "INTERRUPTED");
   if (failed.length === 0) return undefined;
   const rank = (reason: string | undefined): number => { const at = (REVIEW_REASON_ORDER as readonly string[]).indexOf(reason ?? ""); return at < 0 ? REVIEW_REASON_ORDER.length : at; };
   const [first] = [...failed].sort((left, right) => rank(left.failureReason) - rank(right.failureReason));
-  return stopOf("REVIEW_COULD_NOT_RUN", { role: first!.role, reason: first!.failureReason! });
+  return stopOf("REVIEW_COULD_NOT_RUN", { role: first!.role, reason: first!.failureReason!, ...(first!.usageUnrecorded === true && first!.failureReason !== "USAGE_UNAVAILABLE" ? { usage: "unrecorded" } : {}) });
 }
 
 /** The `blockStop` member a block writes (the stop beside the exact reason it was written for), or nothing when the block has no typed stop. */
 export const blockStopMember = (reason: string, stop: TypedStop | undefined): { blockStop?: BlockStop } => (stop === undefined ? {} : { blockStop: { reason, stop } });
 
 /** The `blockStop` member of a review that is blocking the step: a review that did not answer is a stop with its true reason; one held back by findings (or by the second review) is a gate and has none. */
-export function reviewBlockStop(state: { complete: boolean; failed: boolean; heldBySecond: boolean }, reason: string, reports: ReadonlyArray<{ role: string; status: string; failureReason?: string | undefined }>): { blockStop?: BlockStop } {
+export function reviewBlockStop(state: { complete: boolean; failed: boolean; heldBySecond: boolean }, reason: string, reports: ReadonlyArray<{ role: string; status: string; failureReason?: string | undefined; usageUnrecorded?: boolean | undefined }>): { blockStop?: BlockStop } {
   return !state.complete && state.failed && !state.heldBySecond ? blockStopMember(reason, reviewStopOf(reports)) : {};
 }
 

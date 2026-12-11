@@ -209,8 +209,10 @@ const REVIEW_FAILURES: Record<string, string> = {
   BASE_UNAVAILABLE: "the task's starting point wasn't recorded",
   DIFF_UNAVAILABLE: "the change couldn't be compared with the task's starting point",
 };
-const plainReviewFailure = (reason: string | undefined, status: string) =>
-  (reason === undefined ? undefined : REVIEW_FAILURES[reason]) ?? (status === "INTERRUPTED" ? "it was stopped" : "it gave no usable answer");
+const plainReviewFailure = (reason: string | undefined, status: string, usageUnrecorded?: boolean) => {
+  const why = (reason === undefined ? undefined : REVIEW_FAILURES[reason]) ?? (status === "INTERRUPTED" ? "it was stopped" : "it gave no usable answer");
+  return usageUnrecorded === true && reason !== "USAGE_UNAVAILABLE" ? `${why}, and ${REVIEW_FAILURES["USAGE_UNAVAILABLE"]}` : why;
+};
 
 /** Why AgentX's draft pull request did not open, by the failure's category. */
 const PUBLISH_FAILURES: Record<string, string> = {
@@ -540,7 +542,7 @@ function reviewBlocked(context: WorkflowMessageContext, exits: ReturnType<typeof
   }
   const unfinished = reviews.filter((review) => ["UNKNOWN", "FAILED", "INTERRUPTED"].includes(review.status));
   const text = unfinished.length > 0
-    ? `A review couldn't finish (${unfinished.map((review) => `${review.role === "SECURITY" ? "security" : "code"} review: ${plainReviewFailure(review.failureReason, review.status)}`).join("; ")}). Nothing was sent to GitHub.`
+    ? `A review couldn't finish (${unfinished.map((review) => `${review.role === "SECURITY" ? "security" : "code"} review: ${plainReviewFailure(review.failureReason, review.status, review.usageUnrecorded)}`).join("; ")}). Nothing was sent to GitHub.`
     : `${context.workflow.verification?.reviewOnly === true && workflowIsReviewOnly(context.workflow.checkPolicy) ? `${reviewOnlyMessages(context.workflow).allPassed} But` : `The checks passed${madeChecksNote(context.workflow)}, but`} the reviews couldn't finish. ${plainBlockReason(context.workflow.blockReason)} Nothing was sent to GitHub.`;
   return { text, buttons: [...exits.retryReviews(), exits.close] };
 }

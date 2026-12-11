@@ -73,7 +73,7 @@ describe("TaskView: a tolerant read", () => {
 
 describe("typed stops and waits", () => {
   it("has the closed list of Appendix A.2, each code in one group with a fixer, and PLATFORM_ERROR as the only catch-all", () => {
-    expect(STOP_CODES).toHaveLength(23);
+    expect(STOP_CODES).toHaveLength(19);
     expect(new Set(STOP_CODES).size).toBe(STOP_CODES.length);
     expect(STOP_CODE_GROUPS.last_resort).toEqual(["PLATFORM_ERROR"]);
     for (const code of STOP_CODES) expect(STOP_GROUP_FIXERS[stopGroupOf(code)].length).toBeGreaterThan(0);
