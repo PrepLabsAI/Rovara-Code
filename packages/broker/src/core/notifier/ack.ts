@@ -6,19 +6,14 @@
 //   The stop after the ack. A failure after the ack is a TYPED stop (`typedStopOf`): a code from the closed list, its cause and the one action, in the same words as the task page (`stopWordsOf`), said in the same
 //   thread or session (`renderStopNotice`, `stopNoticeText`). `StopError` keeps its code; a person-facing refusal maps to `NOT_ALLOWED` or `ACCOUNT_NOT_LINKED`; anything else is `PLATFORM_ERROR`, which carries an
 //   incident ref support can look up and is never explained by guessing at the error's words (P3: no logic reads a message).
-import { createHash } from "node:crypto";
 import { AgentXError, StopError, stopOf, type MessagePart, type StopCode, type StopParams, type TaskView, type TypedStop } from "@agentx/contracts";
+import { stopRefOf } from "../task-view/stop-ref.js";
 import { renderMessage, type LinearActivity, type RenderContext, type RenderedMessage } from "./render.js";
 import { statusWordOf, stopSentence } from "./words.js";
 
-/** The ref a person can quote to support: made from the event or task it belongs to, so the same failure has the same ref in the thread and in the log. Never the error's words. */
-export function incidentRefOf(seed: string): string {
-  return `INC-${createHash("sha256").update(seed, "utf8").digest("hex").slice(0, 8).toUpperCase()}`;
-}
-
 /** A typed stop for a code: the contracts' words table's own stop (cause, fixer, action), and for the catch-all the incident ref support looks up. */
 export function typedStopFor(code: StopCode, params: StopParams = {}, extra: { incidentSeed?: string; attempts?: number } = {}): TypedStop {
-  return stopOf(code, params, { ...(extra.attempts === undefined ? {} : { attempts: extra.attempts }), ...(code === "PLATFORM_ERROR" ? { incidentRef: incidentRefOf(extra.incidentSeed ?? "platform") } : {}) });
+  return stopOf(code, params, { ...(extra.attempts === undefined ? {} : { attempts: extra.attempts }), ...(code === "PLATFORM_ERROR" ? { incidentRef: stopRefOf(extra.incidentSeed ?? "platform") } : {}) });
 }
 
 /**

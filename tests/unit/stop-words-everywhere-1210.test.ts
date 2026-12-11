@@ -4,8 +4,9 @@
 import { describe, expect, it } from "vitest";
 import { STOP_CODES, WorkflowSnapshotSchema, blockWorkflow, createCandidateManifest, createWorkflowSnapshot, stopOf, type StopCode, type TaskView, type TypedStop } from "@agentx/contracts";
 import {
-  actionWords, renderLinearActivity, renderLinearStop, renderMessage, renderStopNotice, renderWebLine, stopNoticeText, stopSentence, stopWordsOf, typedStopFor,
+  actionWords, renderLinearActivity, renderLinearStop, renderMessage, renderStopNotice, renderWebLine, stopNoticeText, stopSentence, stopWordsOf, typedStopFor, typedStopOf,
 } from "../../packages/broker/src/core/notifier/index.js";
+import { stopRefOf } from "../../packages/broker/src/core/task-view/stop-ref.js";
 import { workflowMessage } from "../../packages/broker/src/developer/workflow-messages.js";
 import { taskPageStage } from "../../packages/broker/src/aws/developer-tasks.js";
 
@@ -81,6 +82,37 @@ describe("the same stop says the same sentence in Slack, Linear and the web", ()
     const refused = { ...secret, action: { ...secret.action, allowed: false, whyNot: "An admin can do this." } };
     expect(actionWords(refused.action)).toBe("Add the project secret: An admin can do this.");
     expect(renderMessage(viewOf(refused), ctx).text).toContain("Add the project secret: An admin can do this.");
+  });
+});
+
+describe("only Retry and Add the secret are pressable; every other stop is Waiting on X plus the task link", () => {
+  it("across the whole code list, an allowed action is step.retry or secret.add, and a limit, setup, GitHub, network, link or ask stop is never a button", () => {
+    const params = { model: "Claude Sonnet 5.5", secret: "NPM_TOKEN", check: "Unit tests", host: "example.com", service: "Postgres", role: "CRITIC", reason: "TIMEOUT" };
+    for (const code of STOP_CODES) {
+      const stop = typedStopFor(code, params, { incidentSeed: "evt_1" });
+      if (stop.action.allowed) expect(["step.retry", "secret.add"], code).toContain(stop.action.id);
+    }
+    for (const code of ["COMPANY_LIMIT_REACHED", "AI_NOT_SET_UP", "INSTALL_FAILED", "SERVICE_MISSING", "REPO_ACCESS_LOST", "NETWORK_BLOCKED", "ACCOUNT_NOT_LINKED", "NOT_ALLOWED"] as const) {
+      const stop = typedStopFor(code, { state: "reached" });
+      expect(stop.action.allowed, code).toBe(false);
+      expect(stop.action.label, code).toMatch(/^Waiting on /u);
+      // Slack (a view, and a stop before a task), Linear (a view, and a stop before a task): the words and the task link, no pressable action.
+      const slack = renderMessage(viewOf(stop), ctx);
+      expect(JSON.stringify(slack.parts)).not.toContain(`rovara_task:${stop.action.id}`);
+      expect(slack.text).toContain(`${stop.action.label}.`);
+      const sentence = stopNoticeText(stop, { format: "slack", linkUrl: PAGE });
+      expect(sentence).toContain(`${stop.action.label}. <${PAGE}|Open the task>`);
+      expect(renderStopNotice(stop, { linkUrl: PAGE }).parts.some((part) => part.type === "actions")).toBe(false);
+      const linear = renderLinearActivity(viewOf(stop), ctx);
+      expect(linearText(linear)).toContain(`${stop.action.label}. Open the task: ${PAGE}`);
+      const before = renderLinearStop(stop, { linkUrl: PAGE });
+      expect(before.type === "error" ? before.body : "").toContain(`${stop.action.label}. Open the task: ${PAGE}`);
+    }
+  });
+
+  it("the incident reference is the one stopRefOf makes, in the notifier and on the page", () => {
+    expect(typedStopFor("PLATFORM_ERROR", {}, { incidentSeed: "evt_abc" }).incidentRef).toBe(stopRefOf("evt_abc"));
+    expect(typedStopOf(new Error("boom"), { incidentSeed: "evt_abc" }).incidentRef).toBe(stopRefOf("evt_abc"));
   });
 });
 

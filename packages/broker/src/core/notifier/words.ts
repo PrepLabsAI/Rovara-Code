@@ -40,8 +40,12 @@ const https = (url: string | undefined): string | undefined => (url !== undefine
  * is a link to the task page (`slack`: `<url|label>`, `plain`: `label: url`), and with no page address the words say where to go. Slack, Linear and the pull request all say an action through this one function.
  */
 export function actionWords(action: Pick<TaskViewAction, "id" | "label" | "allowed" | "whyNot">, options: { linkUrl?: string | undefined; format?: "slack" | "plain" } = {}): string {
-  if (!action.allowed) return action.id.startsWith("waiting.") ? `${action.label}.` : `${action.label}: ${action.whyNot ?? "you can't do this one."}`;
   const url = https(options.linkUrl);
+  if (!action.allowed) {
+    if (!action.id.startsWith("waiting.")) return `${action.label}: ${action.whyNot ?? "you can't do this one."}`;
+    // Nobody here can act: whose move it is, and the task link so the person can follow it.
+    return url === undefined ? `${action.label}.` : options.format === "slack" ? `${action.label}. <${url}|Open the task>` : `${action.label}. Open the task: ${url}`;
+  }
   if (url === undefined) return `To ${action.label.toLowerCase()}, open the task in Rovara.`;
   return options.format === "slack" ? `<${url}|${action.label}>` : `${action.label}: ${url}`;
 }
