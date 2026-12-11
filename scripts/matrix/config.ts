@@ -4,6 +4,9 @@
 import { z } from "zod";
 import { ENV_NAME, normalizeHost } from "../test-deploy-smoke-config.js";
 
+/** Trials per cell when nothing says otherwise: the D1 gate reads a cell only at three judged trials. */
+export const DEFAULT_TRIALS = 3;
+
 const envName = z.string().regex(ENV_NAME, "must be the NAME of an environment variable (capitals, digits and underscores); the value is not shown");
 const hostName = z.string().regex(/^[A-Za-z0-9.-]+$/u, "must hold host names only (no scheme, path or port)");
 const slug = z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u, "must be owner/name");
@@ -21,8 +24,10 @@ export const MatrixConfigSchema = z.object({
   webHost: hostName,
   /** The signed-in bot people. v0 needs the owner; the other roles come with the control cells. */
   bots: z.object({ owner: z.object({ tokenEnv: envName }).strict() }).strict(),
-  /** Repo key (the cells') to the beta project's name. */
+  /** Repo key (the cells') to the beta project's name AS IT IS ON BETA (the project's id: the fixture's name with the suffix beta gave it). */
   projects: z.record(z.string(), z.string().min(1).max(100)),
+  /** Repo keys whose beta project does not exist yet. A cell on one of these is reported "needs project": it is not run, not scored, and never counts as a platform failure. */
+  needsProject: z.array(z.string().min(1).max(100)).default([]),
   hidden: z.object({ repo: slug, tokenEnv: envName, ref: z.string().min(1).max(100).default("main") }).strict(),
   fixtures: z.object({ tokenEnv: envName, repos: z.record(z.string(), fixtureRepo) }).strict(),
   pair: z.object({ codeShaParameter: z.string().min(1), cloudStackName: z.string().min(1), cloudOutputKey: z.string().min(1).default("DeployedCloudSha"), region: z.string().min(1).optional() }).strict(),
@@ -32,7 +37,8 @@ export const MatrixConfigSchema = z.object({
   pollSeconds: z.number().int().min(2).max(60).default(8),
   /** The run stops starting trials once this much has been spent. */
   budgetUsd: z.number().positive().max(1000).default(30),
-  trials: z.number().int().min(1).max(10).default(1),
+  /** Trials per cell. The freeze-exit gate (D1) needs three judged trials of each of W1 to W10, so three is the default. */
+  trials: z.number().int().min(1).max(10).default(DEFAULT_TRIALS),
   sandbox: z.object({ dockerBin: z.string().min(1).default("docker") }).strict().default({ dockerBin: "docker" }),
 }).strict();
 export type MatrixConfig = z.infer<typeof MatrixConfigSchema>;
@@ -53,6 +59,7 @@ function lockProblems(config: MatrixConfig): string[] {
   else if (!beta.has(apiHost)) problems.push(`apiUrl points at ${apiHost}, which is not in betaHosts`);
   if (prod.has(normalizeHost(config.webHost))) problems.push("webHost is a prod host");
   const fixtureOwners = new Set(Object.values(config.fixtures.repos).map((fixture) => ownerOf(fixture.repo)));
+  for (const key of config.needsProject) if (config.projects[key] !== undefined) problems.push(`${key} is in both projects and needsProject: it has a beta project or it does not`);
   if (fixtureOwners.has(ownerOf(config.hidden.repo))) problems.push("the hidden repo is in an organization that also holds fixture repos: it must live where the beta GitHub App is not installed");
   return problems;
 }
@@ -73,7 +80,12 @@ export function parseMatrixConfig(text: string): MatrixConfig {
   return MatrixConfigSchema.parse(raw);
 }
 
-/** The repo keys the chosen cells need that the config does not map to a project or a fixture repo. */
+/** The repo keys the chosen cells need that the config does not map to a project or a fixture repo. A key listed in `needsProject` is known to have no project yet: it is reported apart (see `cellsNeedingProject`), not as missing. */
 export function missingRepoKeys(config: MatrixConfig, keys: readonly string[]): string[] {
-  return [...new Set(keys)].filter((key) => config.projects[key] === undefined || config.fixtures.repos[key] === undefined);
+  return [...new Set(keys)].filter((key) => !config.needsProject.includes(key) && (config.projects[key] === undefined || config.fixtures.repos[key] === undefined));
+}
+
+/** Splits cells into those that can run and those whose repo key is waiting for a beta project ("needs project"). */
+export function splitNeedsProject<T extends { repo: string }>(config: Pick<MatrixConfig, "needsProject">, cells: readonly T[]): { runnable: T[]; needsProject: T[] } {
+  return { runnable: cells.filter((cell) => !config.needsProject.includes(cell.repo)), needsProject: cells.filter((cell) => config.needsProject.includes(cell.repo)) };
 }

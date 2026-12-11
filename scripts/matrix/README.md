@@ -30,9 +30,11 @@ Exit code: 0 ok, 1 gate not pass (only with `--require-pass`), 2 could not start
 | `report.ts` | the scoreboard page |
 | `pair.ts` | the (Code sha, Cloud sha) pair, pinned at start and re-read at the end |
 | `run.ts` | the command |
+| `manual.ts` | the same scoring, record, gate and scoreboard for results a person entered by hand (see "Running by hand"); the API driver above is the optional extra |
+| `matrix-config.example.json` | an example config: the nine fixture projects that exist on beta, by the names beta gave them, and the eight breadth projects that do not exist yet |
 
 ```
-npx tsx scripts/matrix/run.ts --config matrix-config.json [--cells W1,group:A] [--trials 1] [--out-dir matrix-out] [--require-pass]
+npx tsx scripts/matrix/run.ts --config matrix-config.json [--cells W1,group:A] [--trials 3] [--out-dir matrix-out] [--require-pass]
 ```
 
 ## Secrets
@@ -47,12 +49,57 @@ Tokens are read from the environment variables the config names (`tokenEnv`). Lo
   "betaHosts": ["<beta web host>"], "prodHosts": ["<prod web host>"],
   "apiUrl": "https://<beta web host>", "webHost": "<beta web host>",
   "bots": { "owner": { "tokenEnv": "MATRIX_OWNER_TOKEN" } },
-  "projects": { "node-small": "<project name on beta>" },
+  "projects": { "node-small": "<project name on beta, as beta gave it>" },
+  "needsProject": ["go-small"],
   "hidden": { "repo": "<private-org>/<hidden-repo>", "tokenEnv": "MATRIX_HIDDEN_TOKEN" },
   "fixtures": { "tokenEnv": "MATRIX_FIXTURE_TOKEN", "repos": { "node-small": { "repo": "<org>/<fixture-repo>", "baseTag": "matrix-base" } } },
   "pair": { "codeShaParameter": "/agentx/release/code-released/beta", "cloudStackName": "<beta web stack>" }
 }
 ```
+
+`projects` holds the name each project has ON BETA (the project id: the fixture's name plus the suffix beta added, for example `fx-node-small-sylero`). A start on a name beta does not know is refused with a 404 and scores as `ENV_FIXTURE_MISSING`, so the names must be read from beta, not guessed. A repo key listed in `needsProject` has no beta project yet: its cells are not run and not scored, the record lists them under `needsProject`, the scoreboard shows **NEEDS PROJECT**, and the gate says `CELLS_NEED_PROJECT` (not proven). They are never a platform failure. `trials` defaults to 3, which is what the D1 gate needs for each of W1 to W10; `--trials` overrides it.
+
+## Expected fails, and a correct stop
+
+Four cells are expected to FAIL today, each with its reason in `cells.ts` (`expectedFail`): W3 and S4 (no failing-before baseline: Rovara cannot tell a test that already fails from one it broke), S3 and W7 (the stop on a missing secret does not name the secret yet). A FAIL on one of them is tagged and tallied as an **expected fail**: it is shown, it is not counted against the bar and it is never read as a regression. It is never hidden behind the tag either: a trial that also fails a platform check (a false proven, a stop with no action) stays a plain FAIL and a platform defect. A pass on such a cell counts as a pass.
+
+S3 and W7 plant a missing secret, so their expected ending is a clear stop (`expected: "secret_stop"`): a stop whose code is `SECRET_MISSING`, with a reason and an action, scores as correct behaviour (a PASS). A stop with another code scores `STOP_NOT_SECRET`, the expected fail. A pull request there is judged as before (a "proven" on it is a false proven).
+
+## What the checks read
+
+- **T1**: a stop has a reason and an action. On a cell that expects a stop (`pressStopAction`: W3, S4, S3, W7) the driver presses the action the stop offers once, through the one action door (`POST /v1/dev/tasks/{id}/actions/{actionId}`), waits for the task to move on and records what the stop said and what the press did. An action that is a link, or is turned off, has nothing to press and is not owed one. The press is not yet checked against a live beta task. By hand, you press it and enter `stopActionPressed`.
+- **T6**: the task read and the list row agree, and the pull request's own proof words (Proven, Partly proven, Not proven, none) say what the task view says (`PR_PROOF_DISAGREES`). The API driver does not read the pull request body, so there the proof side is not applicable; by hand you enter both (`proofWords` and `taskViewProof`).
+- **Model per step**: each trial records the model of each step (`models`); the cell tally and the run record count trials per step and model. The driver reads it from the task read when the read carries it (`models` or `steps[].model`); by hand you enter it.
+
+## Running by hand (as a customer, in Chrome)
+
+The matrix can also be run by a person who gives each cell's words to Rovara in the app, watches it, and writes one result file per cell trial. The files are scored by the SAME scorer, aggregated by the SAME `buildRecord`, gated by the SAME gate and drawn on the SAME scoreboard as a driver run. Nothing in this path calls the network, AWS or Rovara.
+
+```
+npx tsx scripts/matrix/manual.ts --results <folder> --code-sha <sha> --cloud-sha <sha> [--config matrix-config.json] [--cells W1,S2,group:A] [--out-dir matrix-out] [--require-pass]
+```
+
+`--code-sha` and `--cloud-sha` name the pair that was on beta (7 to 40 hex characters). `--config` is optional: it turns a task id into the task's link, and lists the chosen cells that have no result and no beta project as "needs project". Without `--cells`, the cells are those with a result file.
+
+One file per cell trial in the folder: `W1-1.json` (an object, or an array of objects) or `W1-1.md` (one `key: value` per line; any other line is ignored, so the file can carry notes). Files whose name starts with `.` or `_`, and `README.md`, are skipped. A file that leaves out what the scorer needs is refused with a sentence; nothing is guessed.
+
+```
+cell: W1
+trial: 1
+outcome: pr_opened          # pr_opened | stopped | timeout | false_done | no_pr | start_refused | env
+taskId: ses_abc123
+pr: https://github.com/<org>/<repo>/pull/3
+proofWords: Partly proven   # the words in the PULL REQUEST BODY (Proven, Partly proven, Not proven, none)
+taskViewProof: Partly proven  # what the TASK VIEW shows
+planGate: approved          # approved | approve_failed | none; needed on a cell that expects a plan card
+models: plan=<model id>, build=<model id>
+costUsd: 0.62
+minutes: 11
+```
+
+A stopped trial gives `stopCause` (a code such as `secret_missing`, `baseline_unknown`, `review_not_decided`), `stopHasReason`, `stopHasAction` and, on W3, S4, S3 and W7, `stopActionPressed` (and `stopActionWorked` when the press was refused). A trial that could not be judged is `outcome: env` with `env: ENV_FIXTURE_MISSING` (or another ENV code). A hidden oracle run by hand may add `hiddenPassed`, `hiddenFailed`, `visibleBaseGreen`, `visibleHeadGreen`, `testsWeakened`, `assertionsHeld`, `assertionsBroken` and `changedPaths`; without them correctness reads "not applicable". `surfacesAgree: no` records that the task page and the list row differed. `note:` is read and dropped: a record keeps codes, numbers and links only.
+
+The comparison is like for like: the hand baseline of 12-10 is the "before", the same cells entered the same way after the release are the "after", at the same number of trials.
 
 ## The hidden repo (the controller creates it)
 
@@ -91,7 +138,7 @@ Pooled bars are rates (24 of 30 before freeze exit, 27 of 30 after), and a bar c
 
 ## Not in v0
 
-Batch builds, the pipeline trigger and `matrix-verify`, publishing the record to the release account, Slack and Linear sources, pressing a stop's action to prove it changes the outcome (v0 checks that a reason and an action are present), the parity report.
+Batch builds, the pipeline trigger and `matrix-verify`, publishing the record to the release account, Slack and Linear sources, the parity report, and a driver read of the pull request body's proof words (by hand only).
 
 ## The follow-up step (W9)
 

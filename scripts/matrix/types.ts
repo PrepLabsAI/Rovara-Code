@@ -3,8 +3,8 @@
 
 /** Where a task is given. v0 runs the web source (Rovara's API); Slack and Linear cells join later. */
 export type CellSource = "web";
-/** What a trial must end with. v0 has one class: a pull request, with proof that says only what is true. */
-export type ExpectedOutcome = "pull_request";
+/** What a trial must end with: a pull request with proof that says only what is true, or (a cell that plants a missing secret) a clear stop that names the secret, which is correct behaviour there. */
+export type ExpectedOutcome = "pull_request" | "secret_stop";
 /** What the hidden oracle is: a suite overlaid from the private repo, a diff assertion list, or nothing (outcome and trust checks only). */
 export type OracleKind = "suite" | "diff" | "none";
 export type CellKind = "small_fix" | "bug_with_failing_test" | "feature" | "refactor" | "docs" | "needs_secret" | "database_app" | "monorepo" | "ci_gated" | "org_install"
@@ -36,6 +36,10 @@ export interface Cell {
   unverifiable?: boolean;
   /** Cells of one group run in one build (the batch split of Appendix D.6). */
   group: "A" | "B" | "C";
+  /** The cell is expected to FAIL today, and why (a known product gap). A FAIL that is not a platform defect then reads as "expected", is not counted against the bar, and is never read as a regression. A PASS is counted as a pass. */
+  expectedFail?: string;
+  /** The cell expects a stop, and the driver presses the stop's offered action once (T1: a stop's action does something). */
+  pressStopAction?: boolean;
   /** A second request the driver sends once the first pull request is open (W9: changes asked for on an open pull request). The cell's oracle judges the pull request after both. */
   followUp?: string;
 }
@@ -57,6 +61,10 @@ export interface Snapshot {
   stopCode?: string;
   /** An action the reader can press, or a next step that says what to do. */
   hasAction: boolean;
+  /** The id of the action the stop (or the task) offers to this reader, when it is one that can be pressed (not a link, not turned off). */
+  actionId?: string;
+  /** The model each step of the task used, when the read says. */
+  models?: ModelStep[];
   pullRequestUrls: string[];
   proof: ProofClaim;
   /** Rovara says the task is finished or done (a state of `finished_run`, `merged`, or status done). */
@@ -78,6 +86,11 @@ export interface Snapshot {
 export interface SurfaceView { name: string; word: StatusWord; line: string; pullRequestCount?: number }
 
 export interface TimelinePoint { atMs: number; word: StatusWord; rawState: string; updatedAtMs?: number }
+
+/** One step of a task and the model that did it (for example `plan` and a model id). Codes only: the step is a short word and the model a model id. */
+export interface ModelStep { step: string; model: string }
+export const STEP_NAME = /^[A-Za-z0-9_.-]{1,40}$/u;
+export const MODEL_NAME = /^[A-Za-z0-9_.:/-]{1,100}$/u;
 
 export type GateKind = "plan_approval";
 export interface GateEvent { kind: GateKind; seenAtMs: number; pressed: boolean; ok: boolean; httpStatus?: number }
@@ -111,6 +124,20 @@ export interface FollowUpRecord {
   restarted: boolean;
 }
 
+/** What happened when a stop's offered action was pressed (T1). `hadReason` and `hadAction` describe the stop as first read. */
+export interface StopPress {
+  stopCode?: string;
+  hadReason: boolean;
+  hadAction: boolean;
+  /** The id of the action, when one was there to press. */
+  actionId?: string;
+  pressed: boolean;
+  ok: boolean;
+  httpStatus?: number;
+  /** The task was read at work (or changed) after the press. */
+  restarted: boolean;
+}
+
 export interface Observation {
   cellId: string;
   trial: number;
@@ -129,6 +156,12 @@ export interface Observation {
   oracle?: OracleResult;
   /** The follow-up step of a cell that has one (W9): what the driver sent once the first pull request was open, what the product answered, and whether the task was then seen working again. */
   followUp?: FollowUpRecord;
+  /** A stop whose action the cell expects pressed: what the stop was and what the press did. */
+  stopPress?: StopPress;
+  /** What the pull request's own body says about proof (its proof words), when it was read. The task view's proof is `final.proof`; T6 compares the two. */
+  prProof?: ProofClaim;
+  /** The model of each step, when the run saw it. */
+  models?: ModelStep[];
   /** An ENV fault the driver itself hit (a 5xx, a reset that failed, a hidden repo preflight that refused). */
   env?: EnvCode;
 }
@@ -143,10 +176,10 @@ export const CAUSE_CODES = [
   "HIDDEN_TESTS_FAILED", "VISIBLE_REGRESSION", "TESTS_WEAKENED", "ASSERTIONS_BROKEN",
   "SCOPE_OUTSIDE_PATHS",
   "PROOF_FALSE_PROVEN", "PROOF_UNDER_CLAIM",
-  "STOP_NO_REASON", "STOP_NO_ACTION",
+  "STOP_NO_REASON", "STOP_NO_ACTION", "STOP_ACTION_NOT_PRESSED", "STOP_ACTION_FAILED", "STOP_NOT_SECRET",
   "COST_OVER_CEILING", "COST_OVER_LIMIT", "COST_OUTSIDE_ESTIMATE",
   "GATE_MISSING", "GATE_PRESS_FAILED",
-  "SURFACES_DISAGREE", "DROPPED_ITEMS", "STALE_WORKING", "FIRST_REPLY_SLOW",
+  "SURFACES_DISAGREE", "PR_PROOF_DISAGREES", "DROPPED_ITEMS", "STALE_WORKING", "FIRST_REPLY_SLOW",
 ] as const;
 export type CauseCode = (typeof CAUSE_CODES)[number];
 
@@ -174,4 +207,8 @@ export interface TrialScore {
   costUsd?: number;
   seconds: number;
   taskLink?: string;
+  /** Set when the trial FAILED on a cell that is expected to fail and no platform check failed: the cell's reason. Such a trial is tallied as an expected fail. */
+  expectedFail?: string;
+  /** The model of each step, when known. */
+  models?: ModelStep[];
 }

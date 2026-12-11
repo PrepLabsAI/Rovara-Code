@@ -1,7 +1,7 @@
 // Reads a task from the wire into a Snapshot. Two wires are read: Code's current task read (`GET /v1/dev/tasks/{id}`: `statusView`, `blocked`, `testing`, `spent`) and the one-plan TaskView
 // (Appendix A.1: `status`, `stop`, `action`, `proof`, `cost`, `prs`). The scorer never sees a wire, so when the contracts lane lands, only this file changes.
 import { taskStatusText } from "../../packages/code-api/src/task-status.js";
-import type { ProofClaim, Snapshot, StatusWord, SurfaceView } from "./types.js";
+import { MODEL_NAME, STEP_NAME, type ModelStep, type ProofClaim, type Snapshot, type StatusWord, type SurfaceView } from "./types.js";
 
 type Rec = Record<string, unknown>;
 const rec = (value: unknown): Rec | undefined => (typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Rec) : undefined);
@@ -59,6 +59,28 @@ function actionOf(task: Rec, view: Rec | undefined, stop: Rec | undefined): bool
   return named || flags.includes(true) || text(stop?.["action"]) !== undefined || rec(stop?.["action"]) !== undefined;
 }
 
+/** The id of the action a reader can press: the stop's own action first, then the task's primary action. A link (`href`) or an action turned off (`allowed: false`) is not one the driver can press. */
+function actionIdOf(task: Rec, stop: Rec | undefined): string | undefined {
+  for (const candidate of [rec(stop?.["action"]), rec(task["action"])]) {
+    const id = text(candidate?.["id"]);
+    if (id !== undefined && candidate?.["allowed"] !== false && text(candidate?.["href"]) === undefined && /^[A-Za-z0-9_.:-]{1,80}$/u.test(id)) return id;
+  }
+  return undefined;
+}
+
+/** The model of each step, when the read carries it: `models` as `{step: model}` or `[{step, model}]`, or `steps: [{name|step|id, model}]`. Anything that is not a plain step name and model id is dropped (a record holds codes only). */
+export function modelsOf(task: Rec): ModelStep[] {
+  const out: ModelStep[] = [];
+  const add = (step: unknown, model: unknown): void => {
+    if (typeof step === "string" && typeof model === "string" && STEP_NAME.test(step) && MODEL_NAME.test(model)) out.push({ step, model });
+  };
+  const models = task["models"];
+  if (Array.isArray(models)) for (const row of models) add(rec(row)?.["step"], rec(row)?.["model"]);
+  else for (const [step, model] of Object.entries(rec(models) ?? {})) add(step, model);
+  for (const row of list(task["steps"])) add(text(rec(row)?.["name"]) ?? text(rec(row)?.["step"]) ?? text(rec(row)?.["id"]), rec(row)?.["model"]);
+  return out;
+}
+
 type Money = Pick<Snapshot, "spentUsd" | "limitUsd" | "estimateHighUsd">;
 function costOf(task: Rec): Money {
   const cost = rec(task["cost"]);
@@ -74,6 +96,10 @@ function optionalMembers(task: Rec, stop: Rec | undefined): Partial<Snapshot> {
   const code = text(stop?.["code"]);
   const dropped = num(task["dropped"]);
   const url = text(task["sessionUrl"]);
+  const actionId = actionIdOf(task, stop);
+  const models = modelsOf(task);
+  if (actionId !== undefined) out.actionId = actionId;
+  if (models.length > 0) out.models = models;
   const updated = text(task["updatedAt"]);
   if (code !== undefined) out.stopCode = code;
   if (dropped !== undefined) out.dropped = dropped;

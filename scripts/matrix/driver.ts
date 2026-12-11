@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { listRowOf, snapshotOf, surfaceOf, taskOf } from "./normalize.js";
 import type { Answer, BetaApi } from "./api.js";
-import type { Cell, EnvCode, FollowUpRecord, GateEvent, Observation, OracleResult, Snapshot, TimelinePoint } from "./types.js";
+import type { Cell, EnvCode, FollowUpRecord, GateEvent, Observation, OracleResult, Snapshot, StopPress, TimelinePoint } from "./types.js";
 
 /** Puts a fixture repo back at its base before a trial and clears what the trial left (task branches, pull requests). */
 export interface Fixtures {
@@ -206,6 +206,36 @@ async function followedUp(ctx: DriverContext, cell: Cell, taskId: string, reques
   return { wait: joined, followUp };
 }
 
+// ---------- the stop's action ----------
+
+/** The press is asked again, after a pause, with the same request id, while the answer is a blip or the task still busy. */
+const PRESS_ATTEMPTS = 4;
+
+/**
+ * T1, on a cell that expects a stop (`pressStopAction`): once the task ends stopped, press the action the stop offers, once, and wait for the task to move on. The first stop is kept in a StopPress (what it said, what the
+ * press did); the ending that follows is the one judged. A stop whose action is a link, or is turned off, has nothing to press: the record says so (`actionId` absent) and the scorer does not ask for a press.
+ * The driver presses nothing else: never Keep going, never a merge.
+ */
+async function pressedStop(ctx: DriverContext, cell: Cell, taskId: string, requestedAtMs: number, first: Wait): Promise<{ wait: Wait; stopPress: StopPress }> {
+  const stop = first.final!;
+  const base: StopPress = { hadReason: stop.hasReason, hadAction: stop.hasAction, pressed: false, ok: false, restarted: false, ...(stop.stopCode === undefined ? {} : { stopCode: stop.stopCode }), ...(stop.actionId === undefined ? {} : { actionId: stop.actionId }) };
+  if (stop.actionId === undefined) return { wait: first, stopPress: base };
+  const requestId = randomUUID();
+  let answer = await ctx.api.pressAction(taskId, stop.actionId, requestId);
+  for (let attempt = 1; attempt < PRESS_ATTEMPTS && (transient(answer) || busy(answer)); attempt += 1) {
+    await ctx.sleep(ctx.pollMs);
+    answer = await ctx.api.pressAction(taskId, stop.actionId, requestId);
+  }
+  const stopPress: StopPress = { ...base, pressed: true, ok: ok(answer), httpStatus: answer.status };
+  if (!stopPress.ok) return { wait: first, stopPress };
+  const between: Wait = { timedOut: false, timeline: [], gates: [] };
+  stopPress.restarted = await waitForRestart(ctx, taskId, fingerprint(stop), requestedAtMs + cell.timeLimitMinutes * 60_000, between);
+  const second = await waitForEnd(ctx, cell, taskId, requestedAtMs);
+  const joined: Wait = { ...second, timeline: [...first.timeline, ...between.timeline, ...second.timeline], gates: [...first.gates, ...second.gates] };
+  if (first.firstReplyMs !== undefined) joined.firstReplyMs = first.firstReplyMs;
+  return { wait: joined, stopPress };
+}
+
 // ---------- the end ----------
 
 const READ_ATTEMPTS = 4;
@@ -250,7 +280,7 @@ async function playCell(ctx: DriverContext, cell: Cell, trial: number, startedAt
   const requestedAtMs = ctx.now();
   const start = await ctx.api.startTask(ctx.project(cell), `${ctx.marker} ${cell.instructions}`);
   if (start.kind !== "started") return { ...baseOf(cell, trial, startedAtMs, start), endedAtMs: ctx.now(), timeline: [], surfaces: [], surfacesStable: false, gates: [], timedOut: false };
-  const { wait, surfaces, followUp } = await playTrial(ctx, cell, start.taskId, requestedAtMs);
+  const { wait, surfaces, followUp, stopPress } = await playTrial(ctx, cell, start.taskId, requestedAtMs);
   const final = surfaces.final ?? wait.final;
   // Not one read ever got an answer: the platform could not be reached for the whole trial, which says nothing about the product.
   if (final === undefined) return envObservation(cell, trial, startedAtMs, ctx.now(), "ENV_PLATFORM_5XX", start);
@@ -258,17 +288,21 @@ async function playCell(ctx: DriverContext, cell: Cell, trial: number, startedAt
   const observation: Observation = {
     ...baseOf(cell, trial, startedAtMs, start), timeline: wait.timeline, surfaces: surfaces.surfaces, surfacesStable: surfaces.surfacesStable, gates: wait.gates, timedOut: wait.timedOut,
     final, ...(wait.firstReplyMs === undefined ? {} : { firstReplyMs: wait.firstReplyMs }), ...(followUp === undefined ? {} : { followUp }),
+    ...(stopPress === undefined ? {} : { stopPress }), ...(final.models === undefined ? {} : { models: final.models }),
   };
   return judged(ctx, cell, observation, pullRequestUrls);
 }
 
 /** Waits for the end and reads the surfaces, and ALWAYS cancels the task afterwards, whatever happened while waiting. */
-async function playTrial(ctx: DriverContext, cell: Cell, taskId: string, requestedAtMs: number): Promise<{ wait: Wait; surfaces: Awaited<ReturnType<typeof readSurfaces>>; followUp?: FollowUpRecord }> {
+async function playTrial(ctx: DriverContext, cell: Cell, taskId: string, requestedAtMs: number): Promise<{ wait: Wait; surfaces: Awaited<ReturnType<typeof readSurfaces>>; followUp?: FollowUpRecord; stopPress?: StopPress }> {
   try {
-    const first = await waitForEnd(ctx, cell, taskId, requestedAtMs);
+    const opening = await waitForEnd(ctx, cell, taskId, requestedAtMs);
+    // A cell that expects a stop has the stop's action pressed once, so T1 can say that the action works, not only that it is shown.
+    const pressed = cell.pressStopAction === true && !opening.timedOut && opening.final?.stopped === true ? await pressedStop(ctx, cell, taskId, requestedAtMs, opening) : undefined;
+    const first = pressed?.wait ?? opening;
     // A cell with a second request sends it only when the first round ended in time with a pull request open; otherwise there is nothing to ask changes of, and the first ending is what is judged.
     const second = cell.followUp !== undefined && !first.timedOut && (first.final?.pullRequestUrls.length ?? 0) > 0 ? await followedUp(ctx, cell, taskId, requestedAtMs, first) : { wait: first };
-    return { wait: second.wait, surfaces: await readSurfaces(ctx, taskId), ...("followUp" in second ? { followUp: second.followUp } : {}) };
+    return { wait: second.wait, surfaces: await readSurfaces(ctx, taskId), ...("followUp" in second ? { followUp: second.followUp } : {}), ...(pressed === undefined ? {} : { stopPress: pressed.stopPress }) };
   } finally {
     await ctx.api.cancelTask(taskId).catch(() => undefined);
   }
