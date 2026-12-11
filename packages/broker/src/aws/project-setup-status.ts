@@ -6,7 +6,8 @@
 //
 // "Progress is read from the real state, not a saved wizard position": every row is derived on each request, from records Code already keeps:
 //   repos        the project's latest revision (the same row `GET /v1/dev/client/projects/{project}` reads)
-//   setupRun     the project's saved Environment (SETUP-AGENT-REMOVAL: Get ready is the only way a project is set up now): every repository saved (`set_up`) is done; a Get ready run going is running; else needs you
+//   setupRun     the project's saved Environment (SETUP-AGENT-REMOVAL: Get ready is the only way a project is set up now): every repository saved (`set_up`) is done; a Get ready run going is running; else needs you, with the last run's real
+//                status (`ready` or `failed`, its stop word, its fixed failure sentence and its cost) and `none` only when no run ever started
 //   evalConfirm  done by itself: nothing finds evals to confirm any more (the setup agent that reported them is gone)
 //   aiAndSpend   the project's settings row (its own per-task model budget) and the company's model choice row; neither saved means the install's defaults apply (prefilled: done)
 //   slackChannel the project's Slack channel bindings (the existing binding rows, injected by the route)
@@ -165,6 +166,23 @@ async function reposRow(input: SetupStatusInput, client: Client, companyId: OrgI
 }
 
 /**
+ * Row 139: a run that ended says how, from the run's own record (a limit stop that kept a partial proposal reads as failed, as the contract words it). Only a project nothing ever ran for is `none`.
+ * The words are the broker's fixed ones (the stop word and the failure sentence), clipped to the contract's bounds; the cost is the run's own.
+ */
+function endedRunRow(view: Awaited<ReturnType<typeof readState>>["view"]): ProjectSetupChecklist["setupRun"] | undefined {
+  if (view.status !== "ready" && view.status !== "failed") return undefined;
+  const summary = view.summary;
+  const status = view.status === "ready" && summary?.partial === true ? "failed" as const : view.status;
+  return {
+    state: "needs_you", status, approval: "none",
+    ...(view.startedAt === undefined ? {} : { startedAt: view.startedAt }),
+    ...(summary === undefined ? {} : { elapsedMs: summary.elapsedMs, costCents: summary.spendCents, commandsRun: summary.commandsRun, partial: summary.partial }),
+    ...(view.stop === undefined ? {} : { stop: view.stop.slice(0, 60) }),
+    ...(view.failure === undefined ? {} : { failure: view.failure.slice(0, 1_000) }),
+  };
+}
+
+/**
  * The "Setup" row's state, from the saved Environment (SETUP-AGENT-REMOVAL): done when the project has repositories and every one is saved (`set_up`), with the "no automated tests" end state when the repositories
  * say so; running while a Get ready run goes; else needs you. The shape is the one Cloud's reader already takes (approval and check words), so an older Cloud reads it unchanged.
  */
@@ -178,6 +196,8 @@ async function setupRunRow(input: SetupStatusInput, client: Client, companyId: O
     return { state: "done", status: "ready", approval: "approved", check: { status: "ready" }, ...(noTests === undefined ? {} : { endState: "ready_no_tests", noAutomatedTests: { at: noTests.at, looked: [...noTests.looked] } }) };
   }
   if (view.status === "running") return { state: "running", status: "running", approval: "none", ...(view.startedAt === undefined ? {} : { startedAt: view.startedAt }) };
+  const ended = endedRunRow(view);
+  if (ended !== undefined) return ended;
   return { state: "needs_you", status: "none", approval: "none" };
 }
 
@@ -246,7 +266,8 @@ export async function readProjectSetupStatus(input: SetupStatusInput): Promise<P
     const setupRun = await setupRunRow(input, client, companyId);
     const evalConfirm = evalConfirmRow();
     const skipped = (row: SetupSkippableRow) => skips.skipped.includes(row);
-    const canStart = setupRun.state === "done" && evalConfirm.state === "done" && aiAndSpend.state === "done";
+    // N5 (owner: tasks are never blocked by setup): a first task can start whenever a model call is possible, with no finished setup run and no eval step.
+    const canStart = aiAndSpend.state === "done";
     const rows: Record<SetupStatusRow, { state: SetupRowState }> = {
       repos, setupRun, evalConfirm, aiAndSpend,
       slackChannel: { state: optionalState(channels.length > 0, skipped("slackChannel")) },

@@ -73,7 +73,7 @@ import { machineReasonWords } from "@agentx/contracts";
 import { CHOOSABLE_MACHINE_ROWS, machineSizeView, setMachineChoice, type MachineSizeView } from "../core/test-env/machine-size.js";
 import { DynamoDocumentStore } from "@rovara/aws-adapters";
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
-import { environmentRoute } from "./environment-routes.js";
+import { GET_READY_AUTO_START_AT_ONCE, environmentRoute, profileRoute, startGetReadyBestEffort } from "./environment-routes.js";
 import { addressesRoute } from "./addresses-routes.js";
 import { environmentRepositoriesOf } from "../core/environment/store.js";
 import { confirmTaskPeopleProposal, getTaskPeopleProposal, getTaskPeopleProposalMetadata, routeDeveloperTaskRequest, type DeveloperTaskRouteDependencies } from "./developer-tasks.js";
@@ -1751,6 +1751,7 @@ async function routeClientProjectsBulk(
     ...(creator.companyId === undefined ? {} : { companyId: creator.companyId }), asked: parsed.data.repositories.length,
     created: answer.results.filter((row) => row.outcome === "created").length,
   });
+  await getReadyAfterClientCreate(deps, creator, answer.results.flatMap((row) => (row.outcome === "created" ? [row.project] : [])));
   return answer;
 }
 
@@ -1785,6 +1786,7 @@ async function createClientMultiRepoProject(
     event: "client.project_created", clientId: creator.client.clientId, by: creator.developerId, project: created.name, repositories: many.data.repositories.length,
     ...(creator.companyId === undefined ? {} : { companyId: creator.companyId }),
   });
+  await getReadyAfterClientCreate(deps, creator, [created.name]);
   return readClientProject(deps, creator.developerId, created.name, namedCompany(created.companyId) ?? creator.companyId);
 }
 
@@ -1803,6 +1805,7 @@ async function routeClientCreateProjectBody(
   if (!parsed.success) throw agentXError("CONFIG_INVALID", `invalid project: ${parsed.error.issues[0]?.path.join(".") || "request"}: ${parsed.error.issues[0]?.message ?? "invalid"}`);
   const created = await deps.createClientProject(creator.developerId, parsed.data, ...naming);
   console.log(JSON.stringify({ component: "broker", event: "client.project_created", clientId: creator.client.clientId, by: creator.developerId, project: created.name }));
+  await getReadyAfterClientCreate(deps, creator, [created.name]);
   return readClientProject(deps, creator.developerId, created.name, namedCompany(created.companyId) ?? creator.companyId);
 }
 
@@ -2892,6 +2895,49 @@ async function routeEnvironment(deps: DeveloperRouteDependencies, caller: Develo
   }
 }
 
+/**
+ * Row 140: Get ready starts by itself when a project is created. Every create path (web single and multi-repository, bulk, and the CLI's `project add`) calls this once, after the project exists, with the names it made. Each start is
+ * the core's own `POST .../environment/session` as the person who created it (so the person's standing, the admission and the open-workspace limits apply as for a button press), with one fresh request id per project, best
+ * effort: nothing here throws, and a project that is not started is the one the person can still start with the button.
+ */
+async function getReadyAfterCreate(deps: DeveloperRouteDependencies, caller: DeveloperCaller, projects: readonly string[]): Promise<void> {
+  try {
+    await mapLimit([...new Set(projects)], GET_READY_AUTO_START_AT_ONCE, (project) => startGetReadyBestEffort({
+      project, requestId: randomUUID(), log: logDeveloperEvent,
+      start: (body) => forwardToCore(deps, caller, { method: "POST", path: `/v1/dev/projects/${encodeURIComponent(project)}/environment/session`, headers: {}, body: JSON.stringify(body), requestId: body.requestId }, "The Get ready session is not available on this install."),
+    }));
+  } catch {
+    logDeveloperEvent({ event: "project.get_ready_auto_start_failed", reason: "error" });
+  }
+}
+
+/** The same, for a create made as a sign-in client acting as its person: the person is read here, and a person that cannot be read starts nothing. */
+async function getReadyAfterClientCreate(deps: DeveloperRouteDependencies, creator: Awaited<ReturnType<typeof authenticateClientToken>>, projects: readonly string[]): Promise<void> {
+  if (projects.length === 0) return;
+  try {
+    const developer = await getSignIn<Pick<DeveloperRecord, "displayName" | "provider" | "subject" | "slackUserId" | "email" | "revoked">>(deps, `DEVELOPER#${creator.developerId}`);
+    if (developer === undefined || developer.revoked) return;
+    await getReadyAfterCreate(deps, buildClientDeveloperCaller(creator, developer), projects);
+  } catch {
+    logDeveloperEvent({ event: "project.get_ready_auto_start_failed", reason: "error" });
+  }
+}
+
+/** Row 141: `GET .../profile` (any member who may use the project; another company's project, an unknown one and an unreadable name are one 404 "project not found"). */
+async function routeProjectProfile(deps: DeveloperRouteDependencies, caller: DeveloperCaller, rawProject: string): Promise<unknown> {
+  try {
+    const companyId = await resolveCompany(deps.companies, caller.developerId);
+    const project = decodeClientProjectName(rawProject);
+    const projects = await listProjects(deps, caller, companyId);
+    if (!projects.projects.some((entry) => entry.name === project)) throw agentXError("NOT_FOUND", "project not found");
+    const store = new DynamoDocumentStore({ client: deps.documentClient, tableName: deps.tableName });
+    return await profileRoute({ store, orgId: requireNamedCompany(companyId), project });
+  } catch (error) {
+    if (error instanceof AgentXError) throw error;
+    throw agentXError("RUNTIME_UNAVAILABLE", "The project's profile is unavailable. Try again in a moment.");
+  }
+}
+
 /** The row `project.addresses.change` (its own row: NOT the website-approval row browser testing uses): a live owner or admin of THIS company, or this project's administrator, read now. */
 export async function mayChangeAddresses(deps: DeveloperRouteDependencies, caller: DeveloperCaller, companyId: string | undefined, orgId: string, project: string): Promise<boolean> {
   const membership = await deps.companies?.membershipOf?.(caller.developerId);
@@ -3207,8 +3253,11 @@ async function routeDeveloperTasksRequest(deps: DeveloperRouteDependencies, call
   return result;
 }
 
-/** ENVREC: GET `/v1/dev/projects/{project}/environment` and PUT `.../environment/{repo}`; SAVE: GET `.../{repo}/revisions` and POST `.../{repo}/restore`. Any other method or shape is not this route's. */
+/** ENVREC: GET `/v1/dev/projects/{project}/environment` and PUT `.../environment/{repo}`; SAVE: GET `.../{repo}/revisions` and POST `.../{repo}/restore`; row 141: GET `/v1/dev/projects/{project}/profile`. Any other method or shape is not this route's. */
 function routeEnvironmentPath(deps: DeveloperRouteDependencies, caller: DeveloperCaller, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
+  // Row 141: the project's profile, the end of a Get ready run's own record, is read beside the Environment.
+  const profile = request.method === "GET" ? /^\/v1\/dev\/projects\/([^/]+)\/profile$/u.exec(url.pathname) : null;
+  if (profile !== null) return routeProjectProfile(deps, caller, profile[1]!);
   const match = /^\/v1\/dev\/projects\/([^/]+)\/environment(?:\/([^/]+)(?:\/(revisions|restore))?)?$/u.exec(url.pathname);
   if (match === null) return undefined;
   const tail = match[3] as "revisions" | "restore" | undefined;
@@ -3249,7 +3298,12 @@ async function routePersonProjectRegistration(deps: DeveloperRouteDependencies, 
   if (deps.registerPersonProject === undefined) throw agentXError("NOT_FOUND", "adding projects is not set up in this deployment");
   const companyId = await deps.companyProjectCreator?.(caller.developerId);
   if (companyId === undefined || !await companyMayCreateProjects(deps, { developerId: caller.developerId, companyId })) throw agentXError("FORBIDDEN", PERSON_PROJECT_ADD_REFUSED);
-  return deps.registerPersonProject(caller.developerId, companyId, jsonBody(request));
+  const registered = await deps.registerPersonProject(caller.developerId, companyId, jsonBody(request));
+  // Only a project's first revision is a create (a later revision of an existing project, or a repeat of one already registered, starts nothing).
+  const made = registered as { duplicate?: unknown; project?: { definition?: { name?: unknown; revision?: unknown } } } | null;
+  const definition = made?.project?.definition;
+  if (made?.duplicate !== true && definition?.revision === 1 && typeof definition.name === "string") await getReadyAfterCreate(deps, caller, [definition.name]);
+  return registered;
 }
 
 /** NETWORK-B: the project's allowed-address rows (`GET`/`POST .../addresses`, `POST .../addresses/remove`); undefined for any other path. */
