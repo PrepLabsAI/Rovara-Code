@@ -4,7 +4,7 @@
 // Stacks: package.json scripts (and the framework's default port), Python (uvicorn, Flask, Django), Go (an HTTP server in a `main` package), Java and Kotlin with Gradle or Maven (Spring Boot, Quarkus, Micronaut), a Procfile
 // `web:` line, and a docker-compose service that publishes a port. Rovara never runs a compose file as written, so a compose candidate only says the port and the service, and is `runnable: false`.
 import { ownEntries, ownGet, parseSafeYaml } from "../safe-yaml.js";
-import type { RepositoryReader } from "../reader.js";
+import { readInOrder, type RepositoryReader } from "../reader.js";
 
 export type AppStartConfidence = "high" | "medium" | "low";
 export type AppStartCandidate = {
@@ -80,9 +80,7 @@ const PY_MANIFESTS = ["pyproject.toml", "requirements.txt", "setup.py", "Pipfile
 const mentions = (text: string, word: string): boolean => new RegExp(`(?:^|[\\s"'=<>~^\\[(,])${word}(?:[\\s"'=<>~^\\]),;\\[]|$)`, "imu").test(text);
 
 async function pythonManifestText(reader: RepositoryReader): Promise<string> {
-  const texts: string[] = [];
-  for (const file of PY_MANIFESTS) if (reader.paths.includes(file)) texts.push((await reader.read(file)) ?? "");
-  return texts.join("\n");
+  return (await readInOrder(reader, PY_MANIFESTS.filter((file) => reader.paths.includes(file)))).map((text) => text ?? "").join("\n");
 }
 
 const PY_ENTRY_FILES = ["main.py", "app.py", "server.py", "api.py", "wsgi.py", "asgi.py", "src/main.py", "app/main.py", "src/app.py", "app/app.py", "app/__init__.py"] as const;
