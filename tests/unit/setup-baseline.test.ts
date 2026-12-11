@@ -27,6 +27,8 @@ const RUN = "00000000-0000-4000-8000-000000000001";
 const NOW = Date.parse("2026-12-10T12:00:00Z");
 const DAY = 86_400_000;
 const ENV = { ROVARA_VERIFICATION_RESULTS: "1", ROVARA_BASELINE_CACHE: "1" } as const;
+/** The reason words of a result that excused only old failures. */
+const KNOWN: unknown = expect.arrayContaining(["known_failing_only"]);
 const BAD = "tests/test_cart.py::TestRules::test_discount";
 
 const summary = (over: Record<string, unknown> = {}) => SetupTestSummarySchema.parse({ total: 10, passed: 8, failed: 1, skipped: 1, failedIds: [BAD], ...over });
@@ -73,7 +75,7 @@ describe("after Get ready, what already failed is told apart from what is new", 
     const w = await world();
     await w.record();
     expect(await alreadyFailingForResults({ store: w.store, now: w.now, env: ENV }, { companyId: ORG, project: PROJECT, taskId: RUN })).toEqual([BAD]);
-    expect(await classify(w, [BAD])).toMatchObject({ decided: true, result: "partially_verified", reasons: expect.arrayContaining(["known_failing_only"]) });
+    expect(await classify(w, [BAD])).toMatchObject({ decided: true, result: "partially_verified", reasons: KNOWN });
   });
 
   it("a new failure is still a failure, with or without the baseline", async () => {
@@ -81,15 +83,15 @@ describe("after Get ready, what already failed is told apart from what is new", 
     await w.record();
     const withBaseline = await classify(w, ["tests/test_cart.py::TestRules::test_brand_new"], "regression");
     expect(withBaseline).not.toMatchObject({ result: "verified" });
-    expect(withBaseline).not.toMatchObject({ reasons: expect.arrayContaining(["known_failing_only"]) });
+    expect(withBaseline).not.toMatchObject({ reasons: KNOWN });
     // A failure named like an old one but that the pack does not class as already failing before is not excused either.
-    expect(await classify(w, [BAD, "tests/test_cart.py::TestRules::test_brand_new"])).not.toMatchObject({ reasons: expect.arrayContaining(["known_failing_only"]) });
+    expect(await classify(w, [BAD, "tests/test_cart.py::TestRules::test_brand_new"])).not.toMatchObject({ reasons: KNOWN });
   });
 
   it("with no baseline stored nothing is excused: the same already-failing test is not 'known'", async () => {
     const w = await world();
     expect(await alreadyFailingForResults({ store: w.store, now: w.now, env: ENV }, { companyId: ORG, project: PROJECT, taskId: RUN })).toEqual([]);
-    expect(await classify(w, [BAD])).not.toMatchObject({ reasons: expect.arrayContaining(["known_failing_only"]) });
+    expect(await classify(w, [BAD])).not.toMatchObject({ reasons: KNOWN });
   });
 
   it("a baseline older than 7 days is not used, and the same one is used again at 6 days", async () => {
@@ -99,7 +101,7 @@ describe("after Get ready, what already failed is told apart from what is new", 
     expect(await alreadyFailingForResults({ store: w.store, now: w.now, env: ENV }, { companyId: ORG, project: PROJECT, taskId: RUN })).toEqual([BAD]);
     w.advance(2 * DAY);
     expect(await alreadyFailingForResults({ store: w.store, now: w.now, env: ENV }, { companyId: ORG, project: PROJECT, taskId: RUN })).toEqual([]);
-    expect(await classify(w, [BAD])).not.toMatchObject({ reasons: expect.arrayContaining(["known_failing_only"]) });
+    expect(await classify(w, [BAD])).not.toMatchObject({ reasons: KNOWN });
   });
 
   it("a baseline of a branch that is not the project's default is refused, and one stored under a branch the project has since left is not used", async () => {
@@ -228,7 +230,7 @@ describe("the callback hands the baseline hook the stored row's own words and ke
     const seen: Array<Record<string, unknown>> = [];
     const body = { kind: "repo_result", repo: REPO, commit: COMMIT, startedFrom: "none", outcome: "ok", install: [{ text: "npm ci" }], checks: [{ id: "unit", label: "Unit", text: "npm test", kind: "test", result: { status: "failed", seconds: 3 }, tests: summary() }], verified: true, asks: [], aiCents: 0, notes: [] };
     const baseline = async (_run: unknown, input: Record<string, unknown>) => { seen.push(input); throw new Error("the store is down"); };
-    expect(await recordRepoResult({ store, now: () => NOW, baseline: baseline as never }, { orgId: ORG, project: PROJECT, taskId: RUN }, body)).toEqual({ stored: true });
+    expect(await recordRepoResult({ store, now: () => NOW, baseline }, { orgId: ORG, project: PROJECT, taskId: RUN }, body)).toEqual({ stored: true });
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({ repo: REPO, commit: COMMIT, outcome: "ok", verified: true });
     expect((seen[0]!["checks"] as Array<{ tests?: unknown }>)[0]!.tests).toEqual(summary());
@@ -237,7 +239,7 @@ describe("the callback hands the baseline hook the stored row's own words and ke
     expect(JSON.stringify(stored)).not.toContain(BAD);
     expect(JSON.stringify(stored)).not.toContain("failedIds");
     // A repeat of the row is the first row again: the hook is not called twice.
-    await recordRepoResult({ store, now: () => NOW, baseline: baseline as never }, { orgId: ORG, project: PROJECT, taskId: RUN }, body);
+    await recordRepoResult({ store, now: () => NOW, baseline }, { orgId: ORG, project: PROJECT, taskId: RUN }, body);
     expect(seen).toHaveLength(1);
   });
 
@@ -277,8 +279,8 @@ describe("the profile says Test is verified only when a baseline is stored", () 
 
   it("the profile builder itself refuses a verified Test with no baseline reference or no counted tests", () => {
     const base = { ok: true, evidence: evidenceOf } as const;
-    expect(testCapability(reading, { test: { ...base, tests: 0, minutes: 1, baselineRef: "k" } } as never)).toMatchObject({ state: "missing" });
-    expect(testCapability(reading, { test: { ...base, tests: 4, minutes: 1, baselineRef: "" } } as never)).toMatchObject({ state: "missing" });
+    expect(testCapability(reading, { test: { ...base, tests: 0, minutes: 1, baselineRef: "k" } })).toMatchObject({ state: "missing" });
+    expect(testCapability(reading, { test: { ...base, tests: 4, minutes: 1, baselineRef: "" } })).toMatchObject({ state: "missing" });
   });
 });
 
