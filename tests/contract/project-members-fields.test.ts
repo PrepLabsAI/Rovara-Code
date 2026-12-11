@@ -283,9 +283,9 @@ describe("the last maintainer is held by the write itself", () => {
     const w = shop(true);
     const seen: Array<Record<string, unknown>> = [];
     const send = w.db.send;
-    w.db.send = (async (command: { constructor: { name: string }; input: { TransactItems: Array<Record<string, unknown>> } }) => {
+    w.db.send = (async (command: Parameters<typeof send>[0]) => {
       if (command.constructor.name === "TransactWriteCommand") {
-        seen.push(...command.input.TransactItems);
+        seen.push(...((command.input as { TransactItems: Array<Record<string, unknown>> }).TransactItems));
         // Max leaves the company right after the route read him as a live maintainer.
         const gone = { entityType: "COMPANY_MEMBERSHIP", personId: MAINT2, companyId: A, role: "member", joinedAt: TIME, revokedAt: TIME, revokedBy: OWNER };
         w.db.set({ ...membershipKey(MAINT2), ...gone });
