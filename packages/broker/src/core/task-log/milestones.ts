@@ -18,16 +18,9 @@ export interface TaskLogMilestoneDeps {
   store: Pick<DocumentStore, "get" | "put">;
   /** The summary of the plan waiting for review for this company's task, or undefined. Absent, or a failure: the log gets no `plan_summary` (the other entries are written). */
   planSummaryOf?: ((orgId: OrgId, taskId: string) => Promise<PlanSummaryFacts | undefined>) | undefined;
-  /** UX lane I: the proof in one line (level and how it was proven) for a pull request entry. Absent, or a failure: the entry has no proof line. */
-  proofOf?: ((orgId: OrgId, taskId: string) => Promise<string | undefined>) | undefined;
   log?: ((event: string, fields: Record<string, unknown>) => void) | undefined;
   /** The one company this handler serves (hosted: the company whose milestones it is registered on). A milestone that names another company writes nothing. Absent: the install's one company (a laptop). */
   companyId?: OrgId | undefined;
-}
-
-/** The proof line for a pull request entry (UX lane I): the host's reader, or nothing when there is none or it fails. */
-async function proofOfPullRequest(deps: TaskLogMilestoneDeps, milestone: CodeMilestone): Promise<string | undefined> {
-  return deps.proofOf === undefined ? undefined : deps.proofOf(milestone.orgId, milestone.taskId).catch(() => undefined);
 }
 
 /** Writes the entries a milestone calls for. Returns the entries it made (written now or before). Never writes for a task of another company (the milestone names the company and the task's own record must agree). */
@@ -37,7 +30,7 @@ export async function recordMilestoneInLog(deps: TaskLogMilestoneDeps, milestone
   const task = await deps.store.get(taskKey(milestone.taskId));
   if (task === undefined || (task["orgId"] ?? task["companyId"]) !== milestone.orgId) return [];
   const entries: TaskLogEntry[] = [status];
-  const pr = milestone.kind === "pr_ready" ? pullRequestEntryOf(milestone, await proofOfPullRequest(deps, milestone)) : undefined;
+  const pr = milestone.kind === "pr_ready" ? pullRequestEntryOf(milestone) : undefined;
   if (pr !== undefined) entries.push(pr);
   if (milestone.kind === "plan_ready" && deps.planSummaryOf !== undefined) {
     try {

@@ -205,20 +205,31 @@ describe("the level is the gate, by kind", () => {
     return w;
   }
 
-  it("UX lane I: the pull request's reply and the root carry the proof line (the level and how it was proven), as plain text", async () => {
+  it("UX lane I: the pull request's reply and the root carry the proof line, read when the thread is drawn (level and method), not stored in the log", async () => {
     const w = await world({ level: "full" });
     const at = new Date(w.h.clock.now + 5_000).toISOString();
-    await w.log([pullRequestEntryOf({ at, pullRequests: [PR] }, "Partly proven: 2 of 3 requirements. Proven by test.")!]);
-    await sendTicketUpdate(w.deps(), w.milestone("started"));
-    expect(rootOf(w)).toContain("Proof: Partly proven: 2 of 3 requirements. Proven by test.");
+    await w.log([pullRequestEntryOf({ at, pullRequests: [PR] })!]);
+    const reads: string[] = [];
+    const deps = { ...w.deps(), proofOf: async (_org: string, taskId: string) => { reads.push(taskId); return "Partly proven: 2 of 3 requirements. Proven: test."; } };
+    await sendTicketUpdate(deps, w.milestone("started"));
+    expect(rootOf(w)).toContain("Proof: Partly proven: 2 of 3 requirements. Proven: test.");
     const pr = w.comments().slice(1).map((write) => write.value).find((text) => text.startsWith("Pull request opened:"))!;
     expect(pr).toContain("Pull request: https://github.com/example/demo/pull/7");
-    expect(pr).toContain("Proof: Partly proven: 2 of 3 requirements. Proven by test.");
-    // A pull request logged before proof lines existed has no proof line, and a made-up claim is not added.
-    const old = await world({ level: "full" });
-    await old.log([pullRequestEntryOf({ at: new Date(old.h.clock.now + 5_000).toISOString(), pullRequests: [PR] })!]);
-    await sendTicketUpdate(old.deps(), old.milestone("started"));
-    expect(rootOf(old)).not.toContain("Proof:");
+    expect(pr).toContain("Proof: Partly proven: 2 of 3 requirements. Proven: test.");
+    expect(reads).toEqual([w.taskId]);
+    // The log's own entry has no proof, so a deployment still on the older log reader loses no entry.
+    expect(JSON.stringify(await readTaskLog(w.h.store, COMPANY, w.taskId))).not.toContain("Proof");
+    // No proof reader, a reader that fails, or a task with no pull request yet: no proof line, nothing made up.
+    for (const proofOf of [undefined, async () => { throw new Error("store down"); }]) {
+      const other = await world({ level: "full" });
+      await other.log([pullRequestEntryOf({ at: new Date(other.h.clock.now + 5_000).toISOString(), pullRequests: [PR] })!]);
+      await sendTicketUpdate({ ...other.deps(), ...(proofOf === undefined ? {} : { proofOf }) }, other.milestone("started"));
+      expect(rootOf(other)).not.toContain("Proof:");
+    }
+    const none = await world({ level: "full" });
+    const unread: string[] = [];
+    await sendTicketUpdate({ ...none.deps(), proofOf: async (_org, taskId) => { unread.push(taskId); return "Proven: 1 of 1 requirement."; } }, none.milestone("started"));
+    expect(unread).toEqual([]);
   });
 
   it("Decisions: no plan summary, no replies for questions, the plan or the pull request", async () => {

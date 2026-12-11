@@ -5,7 +5,7 @@ import { planCardPlainText, type PlanOneScreen } from "@agentx/contracts";
 import { planOneScreen } from "../../packages/broker/src/developer/plan-one-screen.js";
 import { planDocument } from "../support/plan-documents.js";
 import {
-  change, createWorkflowSnapshot, submitWorkflowArtifact, type ActorRef, type ChannelDecision, type ChannelEvent, type CodeMilestone, type ConversationRef, type DecisionRisk, type JsonValue, type OrgId, type WorkflowSnapshot,
+  change, createWorkflowSnapshot, proofLineForChannels, submitWorkflowArtifact, type ActorRef, type ChannelDecision, type ChannelEvent, type CodeMilestone, type ConversationRef, type DecisionRisk, type JsonValue, type OrgId, type ProofSummary, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { orgChannelBindingKey } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
@@ -994,6 +994,24 @@ describe("UX lane I: the end-of-task message says what the proof record says", (
     await two.handler.on(milestone("pr_ready", { pullRequests: [PR, { ...PR, number: 8, url: "https://git.example.test/acme/web/pull/8" }], verdict: heading }));
     expect((two.deliveries[0] as { data: { text: string } }).data.text).toContain("Proven: test.");
     expect((two.deliveries[0] as { data: { text: string } }).data.text).not.toContain("Code passed checks");
+  });
+
+  it("a real proof record with labelled evidence puts the level and the method in the channel, and no check name, evidence label or file name", async () => {
+    const record: ProofSummary = {
+      level: "proven",
+      requirements: [
+        { id: "1", text: "Refunds over 100 work", status: "proven", provenBy: "test", evidence: [{ kind: "check", label: "pytest unit tests", link: "https://ci.example.test/1" }] },
+        { id: "2", text: "The README names the flag", status: "proven", provenBy: "file-read", evidence: [{ kind: "file", label: "README.md contains the new line", link: "https://git.example.test/README.md" }] },
+      ],
+      checks: [{ name: "pytest unit tests", result: "pass", link: "https://ci.example.test/1" }], pictures: [], notChecked: [],
+    };
+    for (const prs of [[PR], [PR, { ...PR, number: 8, url: "https://git.example.test/acme/web/pull/8" }]]) {
+      const w = await world({ withGate: false, proofOf: async () => proofLineForChannels(record) });
+      await w.handler.on(milestone("pr_ready", { pullRequests: prs, verdict: heading }));
+      const said = JSON.stringify(w.deliveries);
+      expect(said).toContain("Proven: 2 of 2 requirements. Proven: test. Proven: file contents read");
+      expect(said).not.toMatch(/pytest|README|\.md\b|contains the new line|ci\.example/u);
+    }
   });
 
   it("leaves the proof out when the record cannot be read (never the older heading), and keeps the older heading only where the host gives no proof reader", async () => {

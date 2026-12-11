@@ -80,6 +80,12 @@ export interface ThreadContext {
 /** What a thread refresh did, in fixed words. `too_soon` and `busy` mean the root was not brought up to date yet. */
 export type ThreadOutcome = "posted" | "edited" | "unchanged" | "too_soon" | "busy" | "rate_limited" | "edit_limit" | "no_comment_id" | "thread_elsewhere" | "needs_write_access" | "not_found" | "not_connected" | "refused";
 
+/** The proof line, read now and only for a task that has a pull request (nothing is read for one that has none, and a reader that fails says nothing). */
+async function proofLineOf(deps: TicketUpdatesDependencies, orgId: OrgId, taskId: string, entries: readonly TaskLogEntry[]): Promise<string | undefined> {
+  if (deps.proofOf === undefined || !entries.some((entry) => entry.kind === "pr")) return undefined;
+  return deps.proofOf(orgId, taskId).catch(() => undefined);
+}
+
 /**
  * Brings the ticket's thread up to date with the task's log: the root (created once, then edited when its words changed) and the replies the log calls for that were not written yet. Throws only a fault that may pass
  * (and, in `milestone` mode, a root edit that came too soon), so the milestone is delivered again.
@@ -90,7 +96,8 @@ export async function refreshThread(deps: TicketUpdatesDependencies, input: Thre
   const log = await readTaskLog(deps.store, orgId, taskId);
   const entries = visibleEntries(input.level, log, input.since);
   const taskUrl = deps.taskUrl?.(taskId);
-  const text = renderRoot({ title: input.title, level: input.level, entries, taskUrl });
+  const proof = await proofLineOf(deps, orgId, taskId, entries);
+  const text = renderRoot({ title: input.title, level: input.level, entries, taskUrl, proof });
   const state = await readState(deps, orgId, taskId);
   // A thread another ticket began is never written to from this one (the ticket a task started from does not change; a row that says otherwise is not trusted).
   if (state !== undefined && (state.tracker !== ticket.tracker || state.ticket !== ticket.id)) return "thread_elsewhere";
@@ -109,7 +116,7 @@ export async function refreshThread(deps: TicketUpdatesDependencies, input: Thre
   if (commentId === undefined) return root;
 
   // ---- the replies: each once, within the task's budget
-  const replied = await postReplies(deps, { ...input, ref, entries, taskUrl, commentId, note });
+  const replied = await postReplies(deps, { ...input, ref, entries, taskUrl, proof, commentId, note });
   if (replied === "rate_limited" && root !== "too_soon" && root !== "busy") return "rate_limited";
   if ((root === "too_soon" || root === "busy") && input.mode === "milestone") throw agentXError("TOO_MANY_REQUESTS", "the ticket's root comment was edited a moment ago");
   return root;
@@ -219,10 +226,10 @@ async function editRoot(
 
 async function postReplies(
   deps: TicketUpdatesDependencies,
-  input: ThreadContext & { ref: { tracker: string; id: string; url: string }; entries: readonly TaskLogEntry[]; taskUrl: string | undefined; commentId: string; note: () => Promise<void> },
+  input: ThreadContext & { ref: { tracker: string; id: string; url: string }; entries: readonly TaskLogEntry[]; taskUrl: string | undefined; proof: string | undefined; commentId: string; note: () => Promise<void> },
 ): Promise<"ok" | "rate_limited"> {
   const { orgId, taskId, ticket, tracker } = input;
-  const drafts = renderReplies({ title: input.title, level: input.level, entries: input.entries, taskUrl: input.taskUrl }).filter((draft) => input.since === undefined || draft.at >= input.since);
+  const drafts = renderReplies({ title: input.title, level: input.level, entries: input.entries, taskUrl: input.taskUrl, proof: input.proof }).filter((draft) => input.since === undefined || draft.at >= input.since);
   for (const draft of drafts) {
     const name = `reply#${sha(draft.key)}`;
     const claimed = await claim(deps, taskId, name);

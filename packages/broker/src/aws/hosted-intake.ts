@@ -214,7 +214,7 @@ export interface HostedTicketUpdatesInput {
   taskLog?: Pick<TaskLogHooks, "subscribe"> | undefined;
   /** The task's page on the web (its session's, else its project's), for the link a stop notice carries. Absent: the notice has no link. */
   pageOf?: TicketUpdatesDependencies["pageOf"];
-  /** UX lane I: the proof in one line (level and how it was proven) when a pull request opens, for the task log's `pr` entry and so the ticket's end message. Absent: the message has no proof line. */
+  /** UX lane I: the proof in one line (level and method, never a check or file name), read when the ticket's thread is drawn, for the pull request's reply and the root. Absent: no proof line. Nothing of it is stored in the task log. */
   proofOf?: ((orgId: OrgId, taskId: string) => Promise<string | undefined>) | undefined;
   /** The company's session-levels members reader (`deployedSessionMembers`): a `web` People entry counts toward "shared" only while this finds the person a live member with a grant on the task's project. Absent: web entries do not count. */
   members?: SessionMembers | undefined;
@@ -248,6 +248,7 @@ export function hostedTicketUpdates(input: HostedTicketUpdatesInput): CodeMilest
     taskShared: hostedTaskShared({ store: input.store, now: input.now, companyId, members: input.members }),
     ...(input.planSummaryOf === undefined ? {} : { planSummaryOf: input.planSummaryOf }),
     ...(input.pageOf === undefined ? {} : { pageOf: input.pageOf }),
+    ...(input.proofOf === undefined ? {} : { proofOf: input.proofOf }),
   };
   input.taskLog?.subscribe(async (taskId) => {
     // The hook is this company's own flow, but a task id is not company-scoped: a task of another company is not refreshed from here.
@@ -256,7 +257,7 @@ export function hostedTicketUpdates(input: HostedTicketUpdatesInput): CodeMilest
     // An outcome that says "not yet" is caught up by the next change or milestone (a milestone is delivered again after a refusal to edit too soon).
     await refreshTicketThread(deps, taskId);
   });
-  return [taskLogMilestoneHandler({ store: input.store, companyId, ...(input.proofOf === undefined ? {} : { proofOf: input.proofOf }), ...(input.planSummaryOf === undefined ? {} : { planSummaryOf: input.planSummaryOf }), log: emit }), ticketUpdatesHandler(deps)];
+  return [taskLogMilestoneHandler({ store: input.store, companyId, ...(input.planSummaryOf === undefined ? {} : { planSummaryOf: input.planSummaryOf }), log: emit }), ticketUpdatesHandler(deps)];
 }
 
 /** The trackers a company's tickets are written with: Linear through the company's own connection; nothing else. */

@@ -63,6 +63,11 @@ export interface TicketUpdatesDependencies {
   pageOf?: ((task: { taskId: string; sessionId?: string | undefined; project?: string | undefined }) => string | undefined) | undefined;
   /** The summary of the plan waiting for review, for the task log's `plan_summary` (`core/task-log`). Absent: no plan summary is logged, so none is written to a ticket. */
   planSummaryOf?: TaskLogMilestoneDeps["planSummaryOf"];
+  /**
+   * UX lane I: the task's proof in one line (the level and the method, never a check or file name), read when the thread is drawn and only once the task has a pull request. It is NOT stored in the task log, so an older reader of
+   * the log (a deployment still rolling out) loses nothing. Absent, a failure or undefined: the thread has no proof line.
+   */
+  proofOf?: ((orgId: OrgId, taskId: string) => Promise<string | undefined>) | undefined;
 }
 
 type Item = Record<string, unknown>;

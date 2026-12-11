@@ -95,7 +95,7 @@ function planReadyReply(plan: TaskLogEntryOf<"plan_summary"> | undefined, title:
   return bounded([...planCardTicketLines(plan.card), approve], REPLY_MAX_CHARS);
 }
 
-export interface RootInput { title: string; level: TicketUpdateLevel; entries: readonly TaskLogEntry[]; taskUrl?: string | undefined }
+export interface RootInput { title: string; level: TicketUpdateLevel; entries: readonly TaskLogEntry[]; taskUrl?: string | undefined; /** UX lane I: the proof line, read when the thread is drawn (level and method, no check or file names). */ proof?: string | undefined }
 
 /** The root comment: what the ticket reads first. */
 export function renderRoot(input: RootInput): string {
@@ -117,8 +117,7 @@ export function renderRoot(input: RootInput): string {
   if (open.length > 0 && input.level === "full") lines.push("Open questions:", ...open.map((entry, at) => `${String(at + 1)}. ${inertTicketLine(entry.text, LINE)}`));
   const links = of(entries, "pr").flatMap((entry) => entry.urls.flatMap((url) => plainHttpsLink(url) ?? []));
   for (const link of [...new Set(links)].slice(0, 5)) lines.push(`Pull request: ${link}`);
-  const proof = of(entries, "pr").map((entry) => entry.proof).filter((line): line is string => line !== undefined).at(-1);
-  if (proof !== undefined) lines.push(`Proof: ${inertTicketLine(proof, 500)}`);
+  if (input.proof !== undefined && of(entries, "pr").length > 0) lines.push(`Proof: ${inertTicketLine(input.proof, 500)}`);
   const detail = input.taskUrl === undefined ? undefined : plainHttpsLink(input.taskUrl);
   if (detail !== undefined) lines.push(`Full detail: ${detail}`);
   return bounded(lines, ROOT_MAX_CHARS);
@@ -133,11 +132,11 @@ export interface ReplyDraft {
   text: string;
 }
 
-/** The reply when a pull request opens: its links, and (UX lane I) the proof line, the level and how it was proven, from the proof record. */
-function pullRequestReplies(entries: readonly TaskLogEntry[]): ReplyDraft[] {
+/** The reply when a pull request opens: its links, and (UX lane I) the proof line, the level and the method, read when the thread is drawn (never stored in the log). */
+function pullRequestReplies(entries: readonly TaskLogEntry[], proofLine: string | undefined): ReplyDraft[] {
   return of(entries, "pr").flatMap((entry) => {
     const links = [...new Set(entry.urls.flatMap((url) => plainHttpsLink(url) ?? []))];
-    const proof = entry.proof === undefined ? [] : [`Proof: ${inertTicketLine(entry.proof, 500)}`];
+    const proof = proofLine === undefined ? [] : [`Proof: ${inertTicketLine(proofLine, 500)}`];
     return links.length === 0 ? [] : [{ key: entry.key, reserved: false, at: entry.at, text: bounded(["Pull request opened:", ...links.map((link) => `Pull request: ${link}`), ...proof], REPLY_MAX_CHARS) }];
   });
 }
@@ -146,7 +145,7 @@ function pullRequestReplies(entries: readonly TaskLogEntry[]): ReplyDraft[] {
  * The replies the log calls for at this level, oldest first. `decisions` and up: one "Decision recorded" for each set of answers and for each approval. `full`: the open questions of a round, the plan ready (only while it
  * is the newest state), and the pull request. A reply for a question that has been answered, or a plan that has moved on, is not drawn (it would only be noise).
  */
-export function renderReplies(input: { title: string; level: TicketUpdateLevel; entries: readonly TaskLogEntry[]; taskUrl?: string | undefined }): ReplyDraft[] {
+export function renderReplies(input: { title: string; level: TicketUpdateLevel; entries: readonly TaskLogEntry[]; taskUrl?: string | undefined; proof?: string | undefined }): ReplyDraft[] {
   const { entries } = input;
   const detail = input.taskUrl === undefined ? undefined : plainHttpsLink(input.taskUrl);
   const page = detail === undefined ? "on the Rovara page" : `on the Rovara page: ${detail}`;
@@ -169,7 +168,7 @@ export function renderReplies(input: { title: string; level: TicketUpdateLevel; 
       const settled = of(entries, "approval").some((entry) => entry.at >= newest.at && entry.what !== "pull_request");
       if (!settled) replies.push({ key: newest.key, reserved: true, at: newest.at, text: planReadyReply(plan, input.title, detail) });
     }
-    replies.push(...pullRequestReplies(entries));
+    replies.push(...pullRequestReplies(entries, input.proof));
   }
   return replies.sort((a, b) => (a.at === b.at ? (a.key < b.key ? -1 : 1) : a.at < b.at ? -1 : 1));
 }

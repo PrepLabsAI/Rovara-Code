@@ -5,7 +5,7 @@
 // The action never dies with its decoration (P2): every text is shortened to fit, never dropped, and the buttons are built from the view's action and its secondary actions whatever else is long or missing. An action
 // the reader may not take is said in words with its reason (it is not a dead button); an action a chat cannot press (adding a secret, reconnecting GitHub) is a link to the task page, and with no page address the words say
 // where to go. Every shortening of a text is counted in `shortened`, so a surface can report a drop (it does not hide one).
-import { proofLine as proofWordsOf, TASK_ACTION_IDS, taskActionButtonId, type MessageAction, type MessagePart, type TaskActionId, type TaskView, type TaskViewAction } from "@agentx/contracts";
+import { proofLineForChannels as proofWordsOf, TASK_ACTION_IDS, taskActionButtonId, type MessageAction, type MessagePart, type TaskActionId, type TaskView, type TaskViewAction } from "@agentx/contracts";
 import { approveOnPageWords } from "./plan-note-words.js";
 import { STAGE_ACTION_LABEL, STAGE_LABEL, STAGE_ORDER, actionWords, statusWordOf, stopRefWords } from "./words.js";
 
@@ -51,8 +51,8 @@ export function stageLine(view: Pick<TaskView, "stage" | "status">): string {
 }
 
 /**
- * The proof, from the task's proof record in the ONE set of words (contracts `proofLine`): the level (Proven, Partly proven, Not proven, Couldn't check) and how it was proven ("Proven: test"). Said only once the task is at or
- * past Proof. The same sentence the task page and the pull request say, so "checks passed" can never stand beside "Not proven".
+ * The proof, from the task's proof record in the ONE set of words (contracts `proofLineForChannels`): the level (Proven, Partly proven, Not proven, Couldn't check) and how it was proven ("Proven: test"). Said only once the task is at or
+ * past Proof. The same level words the task page and the pull request say (but never a check or file name: a channel is read by everyone), so "checks passed" can never stand beside "Not proven".
  */
 export function proofLine(view: Pick<TaskView, "proof" | "stage" | "status">): string | undefined {
   if (view.stage === "plan" || view.stage === "build") return undefined;
