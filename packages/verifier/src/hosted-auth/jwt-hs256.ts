@@ -19,7 +19,7 @@ export function signHs256(payload: Readonly<Record<string, unknown>>, secret: st
 }
 
 /** The three parts of a token, its header and its claims, or `malformed`. */
-function parseToken(token: string): { head: string; body: string; signature: string; header: Record<string, unknown>; payload: Record<string, unknown> } {
+export function parseToken(token: string): { head: string; body: string; signature: string; header: Record<string, unknown>; payload: Record<string, unknown> } {
   if (typeof token !== "string" || token.length > MAX_TOKEN_CHARS) throw new JwtRefused("malformed");
   const parts = token.split(".");
   if (parts.length !== 3 || parts.some((part) => !/^[A-Za-z0-9_-]*$/.test(part)) || parts[0] === "" || parts[1] === "") throw new JwtRefused("malformed");

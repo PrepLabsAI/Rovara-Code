@@ -2,6 +2,8 @@ import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { join } from "node:path";
+import { createAuth0IssuerHandler, parseAuth0Section, type Auth0IssuerConfig } from "./auth0/auth0-issuer-standin.js";
+import { createClerkBackendHandler, parseClerkSection, type ClerkBackendConfig } from "./clerk/clerk-backend-standin.js";
 import { createGoTrueHandler, type GoTrueAccount, type GoTrueHandler, type GoTrueLedgerLine } from "./supabase/gotrue-standin.js";
 
 // Package-free (node built-ins and sibling package-free files only): this runs in the stand-in container.
@@ -11,33 +13,51 @@ import { createGoTrueHandler, type GoTrueAccount, type GoTrueHandler, type GoTru
  * a path and never with the values: no key is in any docker argument or in the container's environment. One server per container; a provider adds one entry to `HANDLERS`.
  */
 export const STANDIN_CONFIG_SCHEMA = "rovara-standin/v1" as const;
-export type StandInServerConfig = Readonly<{
+type StandInServerBase = Readonly<{
   schema: typeof STANDIN_CONFIG_SCHEMA;
-  provider: "supabase";
   port: number;
   /** The origin the app and the browser know it by: it names the token issuer. */
   publicOrigin: string;
   /** Where the leaf key and certificate are mounted when the stand-in answers a fixed provider hostname over TLS; null for plain HTTP on the run's internal network. */
   tls: Readonly<{ certFile: string; keyFile: string }> | null;
-  supabase: Readonly<{ jwtSecret: string; accounts: readonly GoTrueAccount[] }>;
 }>;
-const HANDLERS: Readonly<Record<StandInServerConfig["provider"], (config: StandInServerConfig, record: (line: GoTrueLedgerLine) => void) => GoTrueHandler>> = {
-  supabase: (config, record) => createGoTrueHandler({ jwtSecret: config.supabase.jwtSecret, publicOrigin: config.publicOrigin, accounts: config.supabase.accounts, record }),
-};
+/** One section per provider (lanes R3-10, R3-12, R3-13); a provider with its own emulator (Firebase) has none here. */
+export type StandInServerConfig = StandInServerBase & (
+  | Readonly<{ provider: "supabase"; supabase: Readonly<{ jwtSecret: string; accounts: readonly GoTrueAccount[] }> }>
+  | Readonly<{ provider: "auth0"; auth0: Omit<Auth0IssuerConfig, "record" | "now" | "accessTtlSeconds"> }>
+  | Readonly<{ provider: "clerk"; clerk: Omit<ClerkBackendConfig, "record" | "now"> }>
+);
+export type StandInLedgerWriter = (line: GoTrueLedgerLine) => void;
+
+/** The container's request handler for the configured provider. A provider adds one `case` here when it runs a server of its own. */
+function handlerFor(config: StandInServerConfig, record: StandInLedgerWriter): GoTrueHandler {
+  switch (config.provider) {
+    case "supabase": return createGoTrueHandler({ jwtSecret: config.supabase.jwtSecret, publicOrigin: config.publicOrigin, accounts: config.supabase.accounts, record });
+    case "auth0": return createAuth0IssuerHandler({ ...config.auth0, record });
+    case "clerk": return createClerkBackendHandler({ ...config.clerk, record });
+  }
+}
 
 const text = (value: unknown, label: string): string => { if (typeof value !== "string" || value === "") throw new Error(`stand-in config: ${label} is missing`); return value; };
+function parseSupabaseSection(supabase: { jwtSecret?: unknown; accounts?: unknown } | undefined): { jwtSecret: string; accounts: readonly GoTrueAccount[] } {
+  if (typeof supabase !== "object" || supabase === null || !Array.isArray(supabase.accounts) || supabase.accounts.length === 0) throw new Error("stand-in config: no accounts");
+  const accounts = supabase.accounts.map((item: GoTrueAccount) => ({ id: text(item.id, "account id"), email: text(item.email, "account email"), password: text(item.password, "account password"), role: text(item.role, "account role") }));
+  return { jwtSecret: text(supabase.jwtSecret, "jwt secret"), accounts };
+}
 export function parseStandInServerConfig(raw: string): StandInServerConfig {
   let value: unknown;
   try { value = JSON.parse(raw); } catch { throw new Error("stand-in config is not JSON"); }
-  const config = value as Partial<StandInServerConfig> | null;
+  const config = value as (Partial<StandInServerBase> & { provider?: unknown; supabase?: { jwtSecret?: unknown; accounts?: unknown }; auth0?: unknown; clerk?: unknown }) | null;
   if (typeof config !== "object" || config === null || config.schema !== STANDIN_CONFIG_SCHEMA) throw new Error("stand-in config has the wrong schema");
-  if (config.provider !== "supabase") throw new Error("stand-in config names a provider this image does not serve");
+  if (config.provider !== "supabase" && config.provider !== "auth0" && config.provider !== "clerk") throw new Error("stand-in config names a provider this image does not serve");
   if (!Number.isInteger(config.port) || (config.port as number) < 1 || (config.port as number) > 65535) throw new Error("stand-in config: port is not valid");
-  const supabase = config.supabase;
-  if (typeof supabase !== "object" || supabase === null || !Array.isArray(supabase.accounts) || supabase.accounts.length === 0) throw new Error("stand-in config: no accounts");
-  const accounts = supabase.accounts.map((item: GoTrueAccount) => ({ id: text(item.id, "account id"), email: text(item.email, "account email"), password: text(item.password, "account password"), role: text(item.role, "account role") }));
   const tls = config.tls === null || config.tls === undefined ? null : { certFile: text(config.tls.certFile, "tls certificate"), keyFile: text(config.tls.keyFile, "tls key") };
-  return { schema: STANDIN_CONFIG_SCHEMA, provider: "supabase", port: config.port as number, publicOrigin: text(config.publicOrigin, "public origin"), tls, supabase: { jwtSecret: text(supabase.jwtSecret, "jwt secret"), accounts } };
+  const base = { schema: STANDIN_CONFIG_SCHEMA, port: config.port as number, publicOrigin: text(config.publicOrigin, "public origin"), tls } as const;
+  switch (config.provider) {
+    case "supabase": return { ...base, provider: "supabase", supabase: parseSupabaseSection(config.supabase) };
+    case "auth0": return { ...base, provider: "auth0", auth0: parseAuth0Section(config.auth0) };
+    case "clerk": return { ...base, provider: "clerk", clerk: parseClerkSection(config.clerk) };
+  }
 }
 
 export type RunningStandIn = Readonly<{ server: Server; port: number; close(): Promise<void> }>;
@@ -46,7 +66,7 @@ export type RunningStandIn = Readonly<{ server: Server; port: number; close(): P
  * `127.0.0.1` in a test. `port: 0` picks a free one.
  */
 export async function startStandInServer(config: StandInServerConfig, options: { host: string; /** A test's free port (0); the container always uses the config's. */ port?: number; record: (line: GoTrueLedgerLine) => void; readFile?: (path: string) => Buffer }): Promise<RunningStandIn> {
-  const handler = HANDLERS[config.provider](config, options.record);
+  const handler = handlerFor(config, options.record);
   const read = options.readFile ?? ((path: string) => readFileSync(path));
   const server = config.tls === null ? createHttpServer((request, response) => { void handler(request, response); })
     : createHttpsServer({ cert: read(config.tls.certFile), key: read(config.tls.keyFile), minVersion: "TLSv1.2" }, (request, response) => { void handler(request, response); });

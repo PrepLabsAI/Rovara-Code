@@ -133,7 +133,7 @@ describe("the Supabase plan", () => {
   it("writes a container config the container's own parser accepts, with the accounts' roles", () => {
     const plan = planOf();
     const config = parseStandInServerConfig(JSON.stringify(plan.serverConfig));
-    expect(config.supabase.accounts.map((account) => account.role)).toEqual(["admin", "member"]);
+    expect(config.provider === "supabase" ? config.supabase.accounts.map((account) => account.role) : null).toEqual(["admin", "member"]);
     expect(() => parseStandInServerConfig(JSON.stringify({ ...plan.serverConfig, schema: "other" }))).toThrow(/schema/);
     expect(() => parseStandInServerConfig(JSON.stringify({ ...plan.serverConfig, provider: "clerk" }))).toThrow(/provider/);
   });

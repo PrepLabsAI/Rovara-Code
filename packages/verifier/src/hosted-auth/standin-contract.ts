@@ -27,6 +27,15 @@ export type StandInPlanInput = Readonly<{
   envNames: readonly string[];
   /** A cookie name the app's own code sets (`cookieOptions: { name }`), when it does; otherwise the library's derivation is used. */
   cookieName?: string;
+  /**
+   * Lane R3-12/13 hints from the profile (all optional; a provider that does not use one ignores it). `roleClaim` is where the app's own code reads the role: an exact claim name for Auth0 (often a URL),
+   * a dotted path inside the session token for Clerk (`metadata.role`). `roleClaimShape` is whether the app reads a string or a list. `authFlavors` names the SDKs the app uses (Auth0:
+   * `express-openid-connect`, `nextjs-auth0-v3`, `nextjs-auth0-v4`), so only their session cookies are minted; none given means every flavor. `appOrigin` is the app's own origin (a Clerk token's `azp`).
+   */
+  roleClaim?: string;
+  roleClaimShape?: "string" | "array";
+  authFlavors?: readonly string[];
+  appOrigin?: string;
   /** The executor's session-secret register: every value the provider makes for the run is told to it the moment it exists. */
   register(value: string): void;
   /** Test seam: where the run's random bytes come from. */
