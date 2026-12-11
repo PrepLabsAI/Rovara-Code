@@ -43,6 +43,10 @@ export const DECISION_MOVE_WAITS: Readonly<Record<string, { stage: WorkflowStage
   "plan.approve": { stage: "PLAN_REVIEW", state: "WAITING" },
   "plan.request-changes": { stage: "PLAN_REVIEW", state: "WAITING" },
   "plan.reject": { stage: "PLAN_REVIEW", state: "WAITING" },
+  // Offered only while the plan check's lock stands, on the plan that waits for the owner: the same wait as Approve.
+  "plan.approve-anyway": { stage: "PLAN_REVIEW", state: "WAITING" },
+  // Offered while the login-bypass gate holds the build for a person (`holdOf`: the VERIFY stage, BLOCKED): a stop, which waits on a person at every stage.
+  "hold.release": { stage: "VERIFY", state: "BLOCKED" },
   "task.answer": { stage: "UNDERSTAND", state: "WAITING" },
   "step.retry": { stage: "IMPLEMENT", state: "BLOCKED" },
   "task.review": { stage: "REVIEW", state: "BLOCKED" },
