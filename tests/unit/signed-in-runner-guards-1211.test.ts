@@ -10,12 +10,12 @@ import { AgentFilesRestoreError } from "../../packages/worker/src/verification/o
 const SANDBOX = "agentx-task-guard-abcd1234";
 const IMAGE = "rovara-e2e-executor:test";
 const exportButton = { role: "button", name: "Export CSV" } as const;
-const checksOf = (claim: string, suffix: string): SignedInCheck[] => [
-  { id: `a${suffix}`, proves: [claim], role: "admin", route: "/orders", expect: [{ kind: "visible", by: exportButton }, { kind: "hidden", by: { text: "Access denied" } }] },
-  { id: `m${suffix}`, proves: [claim], role: "member", route: "/orders", expect: [{ kind: "visible", by: { role: "heading", name: "Orders" } }, { kind: "hidden", by: exportButton }] },
+const checksOf = (claim: string, first: number): SignedInCheck[] => [
+  { id: `sc${String(first)}`, proves: [claim], role: "admin", route: "/orders", expect: [{ kind: "visible", by: exportButton }, { kind: "hidden", by: { text: "Access denied" } }] },
+  { id: `sc${String(first + 1)}`, proves: [claim], role: "member", route: "/orders", expect: [{ kind: "visible", by: { role: "heading", name: "Orders" } }, { kind: "hidden", by: exportButton }] },
 ];
 const dispatch = SignedInDispatchSchema.parse({
-  schemaVersion: "signed-in-dispatch/v1", checks: [...checksOf("1", "1"), ...checksOf("2", "2")],
+  schemaVersion: "signed-in-dispatch/v1", checks: [...checksOf("1", 1), ...checksOf("2", 3)],
   claims: [{ claimId: "1", text: "Admins see an Export CSV button." }, { claimId: "2", text: "Members do not see an Export CSV button." }],
   app: { start: "node server.mjs", port: 4311, health: "/health", pages: ["/orders"], services: [], env: [] },
   auth: { library: "custom", stack: "node", sessionKind: "cookie-store", secretEnv: "SESSION_SECRET", env: [{ name: "ROVARA_ACCOUNTS_FILE", kind: "rovara_makes" }, { name: "SESSION_SECRET", kind: "rovara_makes" }], signUp: false, repoLogin: [], confirmed: false },

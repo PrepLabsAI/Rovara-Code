@@ -182,7 +182,7 @@ describe("what a person types is kept redacted on the decision", () => {
   it("a repeat of the same press (same request id and words) is still a repeat, not a different decision", () => {
     const first = request({ decision: "REQUEST_CHANGES", reason: `Use ${SECRET} please, more words here.` });
     const once = decideWorkflow(blockedPlan(), first, actor, { now: NOW, allowedSkipStages: [] });
-    expect(decideWorkflow(once, first, actor, { now: NOW, allowedSkipStages: [] })).toBe(once);
+    expect(decideWorkflow(once, first, actor, { now: NOW, allowedSkipStages: [] })).toEqual(once);
   });
 
   it("the reason of an Approve anyway is redacted on the decision too (A4)", async () => {

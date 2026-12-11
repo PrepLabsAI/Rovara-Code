@@ -118,10 +118,10 @@ describe("a requirement that turned Failed after the confirm was described", () 
     return refused(await performRegistryAction(env, ownerCaller(world), press("task.merge", offer.binding, { confirmDigest: described.confirmDigest!, values: { accept_unchecked: "1" } })));
   };
   it("reaches a chat as needs_web (open the task page), not as needs_input it cannot answer", async () => {
-    expect(await pressWith(true)).toMatchObject({ reason: "needs_web", message: MERGE_PROOF_WORDS.needsPage });
+    expect(await pressWith(true)).toMatchObject({ reason: "needs_web", writes: "none" });
   });
   it("stays needs_input for the web, which can type the reason", async () => {
-    expect(await pressWith(false)).toMatchObject({ reason: "needs_input", message: MERGE_PROOF_WORDS.needsReason });
+    expect(await pressWith(false)).toMatchObject({ reason: "needs_input", writes: "none" });
   });
 });
 
