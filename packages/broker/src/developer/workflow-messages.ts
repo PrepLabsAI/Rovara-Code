@@ -591,7 +591,7 @@ function verifyBlocked(context: WorkflowMessageContext, exits: ReturnType<typeof
     return { text: `${what} Nothing was sent to GitHub.`, buttons: [...exits.sendBack(), exits.close] };
   }
   // N4: the change adds a way to skip sign-in outside tests. The stop says so in its own fixed words and offers the send back that removes it; nothing is opened.
-  if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.loginBypassAdded || workflow.blockReason === WORKFLOW_BLOCK_REASONS.loginBypassStopped) {
+  if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.loginBypassAdded || workflow.blockReason === WORKFLOW_BLOCK_REASONS.loginBypassStopped || workflow.blockReason === WORKFLOW_BLOCK_REASONS.loginBypassUnchecked) {
     return { text: `${plainBlockReason(workflow.blockReason)} Nothing was sent to GitHub.`, buttons: [...exits.sendBack(), exits.close] };
   }
   // Rewritten history can't be checked again: a new task is the way on.

@@ -2432,7 +2432,7 @@ export function workflowSendBackOffered(workflow: {
     // Review only: a rerun of the agent's own tests regressed, and no result was recorded for it.
     // Plan-checked test changes: the change touched existing tests the plan did not name; sending it back to coding is the way on.
     // N4: the change adds a way past sign-in: the owner may send it back too, to have it removed.
-    if ([WORKFLOW_BLOCK_REASONS.regressionFound, WORKFLOW_BLOCK_REASONS.unplannedTestChanges, WORKFLOW_BLOCK_REASONS.loginBypassAdded, WORKFLOW_BLOCK_REASONS.loginBypassStopped].includes(workflow.blockReason as never)) return true;
+    if ([WORKFLOW_BLOCK_REASONS.regressionFound, WORKFLOW_BLOCK_REASONS.unplannedTestChanges, WORKFLOW_BLOCK_REASONS.loginBypassAdded, WORKFLOW_BLOCK_REASONS.loginBypassStopped, WORKFLOW_BLOCK_REASONS.loginBypassUnchecked].includes(workflow.blockReason as never)) return true;
     // The base branch was merged into the pull request and the merged code needs its checks again: a coding run on the workspace that holds the merge may leave the code as it is, and exports it so the checks (a
     // required E2E round included) can run on it. It is the way on where Retry checks cannot.
     if (workflow.blockReason === WORKFLOW_BLOCK_REASONS.baseMergedRecheck) return true;
@@ -2569,7 +2569,7 @@ function personOnlyBlock(blockReason: string | undefined): boolean {
   // A snapshot the worker could not take, after it repaired what it can and tried again (REPORTS-FOLLOWUPS): new code does not fix it, and the same workspace gives the same answer, so a retry is a person's choice.
   const now = rovaraWords(blockReason);
   return now === WORKFLOW_HISTORY_REWRITTEN_MESSAGE || now === WORKFLOW_BLOCK_REASONS.leftoverProcesses || blockReason === WORKFLOW_BLOCK_REASONS.setupChangedFiles
-    || isCandidateCaptureBlockReason(blockReason) || blockReason === WORKFLOW_BLOCK_REASONS.loginBypassStopped
+    || isCandidateCaptureBlockReason(blockReason) || blockReason === WORKFLOW_BLOCK_REASONS.loginBypassStopped || blockReason === WORKFLOW_BLOCK_REASONS.loginBypassUnchecked
     || [WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_PLAN_NOT_APPROVABLE_PREFIX]
       .some((prefix) => blockReason?.startsWith(prefix) === true);
 }

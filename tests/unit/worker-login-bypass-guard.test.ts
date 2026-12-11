@@ -155,3 +155,44 @@ describe("a change that cannot be read stops the push", () => {
     expect(calls.filter((args) => args.includes(":(top,literal)src/a.ts")).length).toBeGreaterThan(1);
   });
 });
+
+
+describe("the worker follows shipped code's imports into a test folder, and reads request-keyed bypasses", () => {
+  const HELPER = "export function loginAs(req) {\n  if (process.env.E2E_LOGIN) { req.user = { id: 'u1', role: 'admin' }; }\n}\n";
+
+  it("refuses a bypass kept in test/ that shipped code imports (and names the test file)", async () => {
+    const r = await repo();
+    const commit = await r.commit({ "test/helpers/auth.ts": HELPER, "src/server.ts": "import { loginAs } from '../test/helpers/auth';\nloginAs({});\n" });
+    await expect(assertNoLoginBypass(r.git, commit, r.base)).rejects.toThrow(loginBypassRefusal({ path: "test/helpers/auth.ts", kind: "auth_skip_flag" }));
+  });
+
+  it("follows the import through a second test file", async () => {
+    const r = await repo();
+    const commit = await r.commit({ "test/helpers/auth.ts": HELPER, "test/helpers/index.ts": "export * from './auth';\n", "src/server.ts": "import { loginAs } from '../test/helpers';\n" });
+    await expect(assertNoLoginBypass(r.git, commit, r.base)).rejects.toThrow(LOGIN_BYPASS_WORDS);
+  });
+
+  it("lets the same helper through when no shipped file imports it", async () => {
+    const r = await repo();
+    const commit = await r.commit({ "test/helpers/auth.ts": HELPER, "test/server.test.ts": "import { loginAs } from './helpers/auth';\n", "src/server.ts": "export const x = 1;\n" });
+    await expect(assertNoLoginBypass(r.git, commit, r.base)).resolves.toBeUndefined();
+  });
+
+  it("refuses a bypass keyed on a header", async () => {
+    const r = await repo();
+    const commit = await r.commit({ "src/auth/session.ts": SESSION_TS.replace("  return req.user;", "  if (req.headers['x-test-user']) {\n    req.user = { id: 'u', role: 'admin' };\n  }\n  return req.user;") });
+    await expect(assertNoLoginBypass(r.git, commit, r.base)).rejects.toThrow(LOGIN_BYPASS_WORDS);
+  });
+
+  it("refuses a skip flag set in a shipped env file and lets a local one through", async () => {
+    const r = await repo();
+    await expect(assertNoLoginBypass(r.git, await r.commit({ ".env.production": "AUTH_DISABLED=true\n" }), r.base)).rejects.toThrow(LOGIN_BYPASS_WORDS);
+    const local = await repo();
+    await expect(assertNoLoginBypass(local.git, await local.commit({ ".env.local": "AUTH_DISABLED=true\nNEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321\n" }), local.base)).resolves.toBeUndefined();
+  });
+
+  it("an unreadable change still fails closed", async () => {
+    const r = await repo();
+    await expect(assertNoLoginBypass(async () => { throw new Error("no git"); }, r.base, r.base)).rejects.toThrow(LOGIN_BYPASS_UNREADABLE_WORDS);
+  });
+});
