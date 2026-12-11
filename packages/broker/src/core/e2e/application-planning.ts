@@ -32,11 +32,6 @@ export interface ApplicationPlanningPorts {
    */
   signedInRunner?: boolean;
   /**
-   * Browser testing: whether the owner paused the project, so that tasks planned from now on get no browser check. The ONLY reader of Pause among the engine's seams: the approval and the round never
-   * read it, which is what keeps a plan that was already approved running its checks (a test lists the readers). A read that fails is "unknown", never "not paused".
-   */
-  paused?(task: ApplicationTask): Promise<boolean>;
-  /**
    * Browser testing: renews the project's test accounts (the 90-day definitions) against the APPROVED setup's own files when they are near their expiry or have lapsed. `blocking` is true when a
    * definition has already lapsed and could not be renewed: the task is then told why instead of failing to sign in later. Never throws.
    */
@@ -88,12 +83,6 @@ async function planningSource(ports: ApplicationPlanningPorts, task: Application
   return { status: "ready", snapshot, ...(setup === undefined ? {} : { approved: setup }) };
 }
 
-/** The answer while the owner has browser testing paused: none (as a project with no policy), or "unknown" when the pause cannot be read (never "not paused"). Undefined: not paused. */
-async function pausedAnswer(ports: ApplicationPlanningPorts, task: ApplicationTask): Promise<{ answer: FeatureE2EPlanningContextResult | undefined } | undefined> {
-  if (ports.paused === undefined) return undefined;
-  try { return (await ports.paused(task)) ? { answer: undefined } : undefined; } catch { return { answer: unknown("the project's browser testing pause could not be read") }; }
-}
-
 /** The test accounts' renewal against the approved setup's own files: the refusal to plan when a definition has lapsed and could not be renewed; otherwise nothing. */
 async function renewalRefusal(ports: ApplicationPlanningPorts, task: ApplicationTask, project: ApplicationPlanningProject, approved: E2ESourceSnapshot | undefined): Promise<Extract<FeatureE2EPlanningContextResult, { status: "unknown" }> | undefined> {
   if (ports.renewAccounts === undefined || approved === undefined || project.setupApproval === undefined) return undefined;
@@ -106,9 +95,6 @@ export function createApplicationPlanningContext(ports: ApplicationPlanningPorts
     const project = await ports.project(task);
     if (project === undefined || project.definition.name !== task.project || project.definition.revision !== task.startingRevision) return unknown("the task's pinned project revision is unavailable");
     if (project.definition.e2e === undefined) return undefined;
-    // Browser testing, paused by the owner: tasks planned from now on get no browser check, exactly as a project with no policy (the plan path is unchanged). A plan already approved never comes through here.
-    const held = await pausedAnswer(ports, task);
-    if (held !== undefined) return held.answer;
     const policy = E2EPolicySchema.safeParse(project.definition.e2e);
     if (!policy.success) return unknown("the task's pinned E2E policy could not be validated");
     if (project.definition.repositories.length !== 1) return unknown("source-backed planning currently requires one pinned repository");
