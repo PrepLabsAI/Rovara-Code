@@ -13,9 +13,9 @@ import { relative } from "node:path";
 import {
   BrowserEvidenceSignInAnswerSchema, BROWSER_EVIDENCE_EXECUTOR_ENTRY, BROWSER_EVIDENCE_EXECUTOR_OUTPUT_MAX_BYTES, BROWSER_EVIDENCE_EXECUTOR_VIDEO_OUTPUT_MAX_BYTES, BROWSER_EVIDENCE_RUN_MS, BROWSER_EVIDENCE_SIGN_IN_ENV, BrowserEvidenceExecutorLineSchema, ProjectCommandSchema, encodeBrowserEvidenceExecutorPlan, encodeBrowserEvidenceSignInEnv,
   browserEvidenceVideoWanted, encodeBrowserEvidenceUpload, traceField, isBrowserEvidenceRoute, pickChangedRoutes, recipeMaskSelectors, BROWSER_EVIDENCE_SCREENSHOT_MAX_BYTES,
-  type BrowserEvidenceAssertionResult, type BrowserEvidenceCaptured, type BrowserEvidenceExecutorLine, type PageAssertion, type PageCheck, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type BrowserEvidenceSignInAnswer, type BrowserEvidenceSignInValues,
+  type SignedInDispatch, type BrowserEvidenceAssertionResult, type BrowserEvidenceCaptured, type BrowserEvidenceExecutorLine, type PageAssertion, type PageCheck, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type BrowserEvidenceSignInAnswer, type BrowserEvidenceSignInValues,
 } from "@agentx/contracts";
-import { executorContainerArgs, runBrowserEvidence, verifyExecutorSeccompProfile, type BrowserEvidenceCaptureAnswer, type BrowserEvidenceDriver, type BrowserEvidenceSide } from "@agentx/verifier";
+import { executorContainerArgs, runBrowserEvidence, runSignedInUnits, verifyExecutorSeccompProfile, type SignedInUnitRunner, type BrowserEvidenceCaptureAnswer, type BrowserEvidenceDriver, type BrowserEvidenceSide } from "@agentx/verifier";
 import { assertionIdsOf, assertionsField, pageChecksRun, takeAssertionLine, verdictsOnPage } from "./browser-evidence-page-checks.js";
 import { isWorkspaceUnsafe, type OriginalCode, type OriginalCodeRepository } from "./verification/original-code.js";
 import { candidateChanges } from "./verification/diff.js";
@@ -83,6 +83,10 @@ export type BrowserEvidenceWorkInput = Readonly<{
   recipe: BrowserEvidenceRecipe;
   /** Rung 2: the approved plan's page checks. Evaluated on the base code and on the change in this run, for a recipe with no sign-in (assertions are for signed-out pages only); every page they name is visited whether a changed file picked it or not. Absent: none. */
   pageChecks?: readonly PageCheck[] | undefined;
+  /** Rung 3: the approved plan's signed-in checks with the verified app and its sign-in facts (a verification run's `browserEvidenceSignedIn`). Each requirement gets one row in the upload: the runner's verdicts, or the fixed reason it could not run. Absent: none. */
+  signedIn?: SignedInDispatch | undefined;
+  /** Rung 3: the host's signed-in runner (`signedInUnitRunnerOf`). Absent on a worker that has none: every signed-in requirement then keeps the row "worker cannot run" (never a silent skip). */
+  signedInRunner?: SignedInUnitRunner | undefined;
   /** The task's repositories (directory, id, and the commit the task started from) and the checked tree of each. */
   repositories: ReadonlyArray<{ repositoryId: string; directory: string; baseCommitSha?: string | undefined }>;
   candidateTrees: ReadonlyMap<string, string>;
@@ -402,7 +406,10 @@ export async function saveBrowserEvidence(input: BrowserEvidenceWorkInput & {
   collect?: typeof collectBrowserEvidence;
 }): Promise<boolean> {
   try {
-    const captured = await (input.collect ?? collectBrowserEvidence)(input);
+    const collected = await (input.collect ?? collectBrowserEvidence)(input);
+    // Rung 3: the signed-in checks run after the pictures, each in its own run of the host's runner; their rows ride on the same upload (verdicts only).
+    const signedIn = input.signedIn === undefined ? undefined : await runSignedInUnits({ dispatch: input.signedIn, run: input.signedInRunner, signal: input.signal });
+    const captured: BrowserEvidenceCaptured = signedIn === undefined ? collected : { ...collected, signedIn };
     if (input.sink === undefined) return false;
     await input.sink(encodeBrowserEvidenceUpload(captured));
     const shown = captured.routes.filter((row) => row.status === "shown").length;

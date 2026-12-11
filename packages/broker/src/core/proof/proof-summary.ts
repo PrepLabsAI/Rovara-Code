@@ -6,7 +6,7 @@
 // element, text or behaviour the requirement NAMES, run against the candidate build (`ProofAssertionInput`). A picture is evidence beside a requirement and never proves it (owner 2026-12-10: "complete and proper verification"); a visual
 // requirement with only a picture reads "needs a check". Any failing assertion for a requirement makes it not proven. A check that only read files proves nothing about what code does (G1206-286: reading a code file's text is not proof, and Rovara does not
 // plan such checks); a pass that stands on a Rovara-made mock, a doubted check or unconfirmed scripted replies is "checked, not proven". Pure: reads nothing, writes nothing, calls no model.
-import { PICTURE_ONLY_WORDS, PROVEN_BY, proofLevelFor, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofRequirement, type ProofSummary, type ProvenBy } from "@agentx/contracts";
+import { PICTURE_ONLY_WORDS, PROVEN_BY, proofLevelFor, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofRequirement, type ProofSummary, type ProvenBy } from "@agentx/contracts";
 import type { NotTestedItem, ProofCheckResult, ProofEvidence, ProofRow, ProofScenarioRow, ProofTable } from "./proof-table.js";
 import { inertLine } from "./inert-text.js";
 
@@ -205,8 +205,9 @@ function assertionEvidence(verdict: AssertionVerdict, row: ProofRow, link: strin
   return [...new Set(verdict.proven.map((assertion) => clean(`${assertion.check}: ${assertion.target}`, NAME_MAX)))].map((label) => ({ kind: "browser" as const, label, link }));
 }
 
-/** How a requirement a test proves says so: a test that simulates the sign-in is the weaker "test-simulated-sign-in". */
-const testMethodOf = (row: ProofRow): ProvenBy => (row.ruleVerdict?.simulatedSignIn === true ? "test-simulated-sign-in" : "test");
+/** How a requirement the table proves says so: the one mapping from the kinds the rule says proved it (`provenByOfRuleKinds`: a test, a scenario, a signed-out page check, a signed-in check; the weakest label wins). A row with no rule verdict is a plain test. */
+const testMethodOf = (row: ProofRow): ProvenBy => (row.ruleVerdict?.result === "proven" ? provenByOfRuleKinds(row.ruleVerdict.provenBy, { simulatedSignIn: row.ruleVerdict.simulatedSignIn, scenarioSignedIn: row.ruleVerdict.scenarioSignedIn })
+  : provenByOfRuleKinds(["test"], { simulatedSignIn: row.ruleVerdict?.simulatedSignIn }));
 
 function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: ProofRequirement; why: string | undefined } {
   const text = clean(input.claimTexts?.get(row.claimId) ?? row.requirement, TEXT_MAX);

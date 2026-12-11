@@ -73,6 +73,8 @@ export async function storeBrowserEvidence(store: EvidenceArtifactStore, owner: 
     // Rung 2: the verdicts of the plan's page assertions (ids and verdicts only), kept beside the pictures for the proof rule (`pageCheckProofOf`).
     ...assertionRowsField(captured.assertions),
     ...(captured.assertions === undefined || captured.assertionsFor === undefined ? {} : { assertionsFor: captured.assertionsFor }),
+    // Rung 3: the signed-in units' rows (verdicts only) and the digest of the signed-in checks they answer, kept beside the page assertions for the signed-in rule.
+    ...(captured.signedIn === undefined || captured.signedInFor === undefined ? {} : { signedIn: captured.signedIn.map((row) => ({ ...row })), signedInFor: captured.signedInFor }),
   };
   browserEvidenceCheck(outcome);
   return outcome;

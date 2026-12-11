@@ -1,6 +1,7 @@
 // ONE-PLAN 1210 (PLAN.md section 5.5, P5): the words of a proof, written ONCE from the proof record (`ProofSummary`). The task page, the pull request description, the Slack and Linear messages and the GitHub check all say
 // their proof sentence by calling these functions, so no surface can say "passed" beside "0 proven": the record is made consistent first (`consistentProof`), then every sentence is derived from the same counts.
 // Pure, browser-safe, no model text: every sentence is fixed words and numbers. Free text (a requirement's own words) is only ever returned as data (`unprovenRequirements`), for the caller to make inert.
+import type { RequirementEvidenceKind } from "./requirement-proof-rule.js";
 import { PROVEN_BY, proofLevelFor, type CheckResult, type ProofLevel, type ProofRequirement, type ProofSummary, type ProvenBy } from "./proof-record.js";
 
 /** The four proof words a person meets (PLAN.md 7.2). */
@@ -14,6 +15,19 @@ export const PROVEN_BY_WORDS: Readonly<Record<ProvenBy, string>> = Object.freeze
   test: "Proven: test",
   "file-read": "Proven: file contents read",
 });
+
+/**
+ * THE one mapping from the kinds of evidence the one rule says proved a requirement (`RequirementProofVerdict.provenBy`) to how it was proven. Every surface that says "Proven: <how>" reads this: the proof table, the proof record, the
+ * pull request verdict line, the task page, Slack, Linear and the GitHub check. A test is "test" (or "test, sign-in simulated" when the requirement is about a role); a signed-out page check is "browser check (signed out)"; a browser scenario is
+ * signed in or out by the scenario's own session path; a signed-in page check is "signed-in browser check". When several kinds prove it, the WEAKEST label wins (the last of `PROVEN_BY`), never more than every kind behind it shows.
+ */
+export function provenByOfRuleKinds(kinds: readonly RequirementEvidenceKind[], facts: { simulatedSignIn?: boolean | undefined; scenarioSignedIn?: boolean | undefined } = {}): ProvenBy {
+  const labelOf = (kind: RequirementEvidenceKind): ProvenBy => kind === "test" ? (facts.simulatedSignIn === true ? "test-simulated-sign-in" : "test")
+    : kind === "scenario" ? (facts.scenarioSignedIn === true ? "browser-signed-in" : "browser-signed-out")
+      : kind === "page" ? "browser-signed-out" : "browser-signed-in";
+  const labels = kinds.map(labelOf);
+  return PROVEN_BY.filter((method) => labels.includes(method)).at(-1) ?? "test";
+}
 
 /** The distinct methods, in the fixed order of `PROVEN_BY` (strongest first), so the same record always reads the same. */
 export const distinctProvenBy = (methods: Iterable<ProvenBy>): ProvenBy[] => {

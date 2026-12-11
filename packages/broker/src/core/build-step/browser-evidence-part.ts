@@ -4,14 +4,15 @@
 //     NOTHING: a worker that does not list `task.browserEvidenceCoding.v1` (a previous-release worker refuses both fields on a coding run) still runs the task; the dispatcher drops the recipe, the flag and the upload action
 //     for it (`browserEvidenceUnsupportedBy`). A project with no recipe is sent exactly what it was.
 // Either way the capability names the `browser-evidence` upload for THIS operation only (the saved sign-in only for a verification run).
-import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type PlanDocument, type WorkflowSnapshot, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, type PageCheck } from "@agentx/contracts";
+import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type PlanDocument, type WorkflowSnapshot, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_SIGNED_IN_FEATURE, SignedInDispatchSchema, type PageCheck, type SignedInDispatch } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { approvedCodingPlan } from "./plan-input.js";
+import { flatClaims } from "../proof/proof-table.js";
 
 export interface BrowserEvidencePart {
   /** Spread into the step's payload. */
-  payload: { evidenceCapture?: true; browserEvidence?: BrowserEvidenceRecipe; browserEvidencePageChecks?: PageCheck[] };
+  payload: { evidenceCapture?: true; browserEvidence?: BrowserEvidenceRecipe; browserEvidencePageChecks?: PageCheck[]; browserEvidenceSignedIn?: SignedInDispatch };
   /** The worker features the step requires (none for a coding run). */
   requires: string[];
   /** The callback actions the step's capability names for the recipe. */
@@ -54,6 +55,21 @@ function pageChecksMember(mode: "CHECKS" | "IMPLEMENT", recipe: BrowserEvidenceR
   return mode === "CHECKS" && recipe !== undefined && recipe.signIn === undefined && checks !== undefined && checks.length > 0 ? { browserEvidencePageChecks: [...checks] } : {};
 }
 
+/**
+ * Rung 3: the plan's signed-in checks with the project's verified app and its sign-in facts, as the dispatch member, only for a verification run of a recipe with no sign-in. None when the plan has no signed-in checks, the project has no verified app
+ * (the proof then says "Could not check"), or what would be sent does not read.
+ */
+async function signedInMember(deps: Pick<TaskFlowDeps, "browserEvidence">, task: TaskRecord, mode: "CHECKS" | "IMPLEMENT", recipe: BrowserEvidenceRecipe | undefined, plan: PlanDocument | undefined): Promise<{ browserEvidenceSignedIn?: SignedInDispatch }> {
+  const checks = plan?.signedInChecks;
+  if (mode !== "CHECKS" || recipe === undefined || recipe.signIn !== undefined || checks === undefined || checks.length === 0) return {};
+  const found = await deps.browserEvidence?.signedInApp?.(task).catch(() => undefined);
+  if (found === undefined) return {};
+  const linked = new Set(checks.flatMap((check) => check.proves));
+  const claims = flatClaims(plan?.claims ?? []).filter((claim) => linked.has(claim.id)).map((claim) => ({ claimId: claim.id, text: claim.text.replace(/\s+/gu, " ").trim().slice(0, 500) }));
+  const parsed = SignedInDispatchSchema.safeParse({ schemaVersion: "signed-in-dispatch/v1", checks, claims, app: found.app, auth: found.auth });
+  return parsed.success ? { browserEvidenceSignedIn: parsed.data } : {};
+}
+
 export async function browserEvidencePart(deps: Pick<TaskFlowDeps, "keepEvidence" | "browserEvidence" | "artifacts">, task: TaskRecord, mode: "CHECKS" | "IMPLEMENT", workflow?: Pick<WorkflowSnapshot, "artifacts" | "decisions">): Promise<BrowserEvidencePart> {
   const capture = deps.keepEvidence !== undefined;
   // Read fail-closed by the seam; a fault is no recipe.
@@ -66,7 +82,7 @@ export async function browserEvidencePart(deps: Pick<TaskFlowDeps, "keepEvidence
     payload: { ...(capture ? { evidenceCapture: true as const } : {}), ...(recipe === undefined ? {} : { browserEvidence: recipe }),
       // Rung 2: the APPROVED plan's page checks (`approvedPlanOf` reads the structured plan of a recorded approval only), for a verification run of a recipe with no sign-in: assertions are for signed-out pages only. The run is never refused for them
       // (`withoutUnsupportedPageChecks` drops them for a worker that cannot take them), so a task never waits on a check that is not there.
-      ...pageChecksMember(mode, recipe, plan) },
+      ...pageChecksMember(mode, recipe, plan), ...(capture ? await signedInMember(deps, task, mode, recipe, plan) : {}) },
     requires: mode === "IMPLEMENT" ? [] : [...(capture ? [EVIDENCE_CAPTURE_FEATURE] : []), ...recipeFeatures(recipe)],
     extraActions: recipe === undefined ? [] : recipe.signIn === undefined ? ["browser-evidence"] : ["browser-evidence", "browser-evidence-sign-in"],
   };
@@ -88,6 +104,13 @@ export function withoutUnsupportedPageChecks(payload: Record<string, unknown>, f
   if (payload["browserEvidencePageChecks"] === undefined || features.includes(BROWSER_EVIDENCE_ASSERTIONS_FEATURE)) return;
   delete payload["browserEvidencePageChecks"];
   log({ event: "browser_evidence_page_checks_dropped_unsupported_worker" });
+}
+
+/** Rung 3: a verification run's signed-in checks go only to a worker that lists the feature; an older worker is sent the run without the field (its strict parse would refuse it) and the signed-in checks read "Could not check". The drop is logged. */
+export function withoutUnsupportedSignedInChecks(payload: Record<string, unknown>, features: readonly string[], log: (entry: { event: string }) => void): void {
+  if (payload["browserEvidenceSignedIn"] === undefined || features.includes(BROWSER_EVIDENCE_SIGNED_IN_FEATURE)) return;
+  delete payload["browserEvidenceSignedIn"];
+  log({ event: "browser_evidence_signed_in_dropped_unsupported_worker" });
 }
 
 /** A coding run sent to a worker that cannot take the recipe runs as it always did: the recipe and `evidenceCapture` (which only goes with it there) are dropped, and the drop is logged. */

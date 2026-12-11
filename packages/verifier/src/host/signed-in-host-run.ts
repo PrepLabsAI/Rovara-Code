@@ -128,8 +128,15 @@ function chooseRecipe(input: SignedInHostRunInput<unknown>, auth: AuthFacts, fil
   return { path, ...(recipe === undefined ? {} : { recipe }), ...(repoPlan === undefined ? {} : { repoPlan }) };
 }
 
-/** The signed-in check of a hosted task, from the verified profile to a verdict. Never throws for a step that cannot be done: that is "couldn't check", with the reason. */
+/**
+ * The signed-in check of a hosted task, from the verified profile to a verdict. Never throws: a step that cannot be done is "couldn't check" with its reason, and an error nobody planned for (a recipe that does not parse, a file that
+ * cannot be read, a hook that throws on build) is "couldn't check: host_failed", a named reason, never a throw out of the host.
+ */
 export async function runSignedInOnHost<Session>(input: SignedInHostRunInput<Session>): Promise<SignedInCheckResult> {
+  try { return await runSignedInOnHostChecked(input); } catch { return signedInCouldntCheck("a", "host_failed"); }
+}
+
+async function runSignedInOnHostChecked<Session>(input: SignedInHostRunInput<Session>): Promise<SignedInCheckResult> {
   const auth = verifiedAuth(input.app);
   if (auth === undefined) return signedInCouldntCheck("a", "app_did_not_start");
   if (auth.sessionKind === "hosted") return runHosted(input, auth);

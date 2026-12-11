@@ -276,7 +276,6 @@ export type SignedInStackMinter = SignedInMinter & Readonly<{
   sweep(): Promise<number>;
 }>;
 
-/** The `minter` for session path `c` (R3-2's hook, `createChromiumSignedInDriver({ minter })`). */
 /** Only the folders the minter made, leaf first, and only while they are empty: a folder with something else in it is left alone. */
 async function removeMadeFolders(runner: SandboxRunner, dir: string, madeRoot: string): Promise<void> {
   for (let path = dir; path.length >= madeRoot.length; path = dirname(path)) {
@@ -285,6 +284,7 @@ async function removeMadeFolders(runner: SandboxRunner, dir: string, madeRoot: s
   }
 }
 
+/** The `minter` for session path `c` (R3-2's hook, `createChromiumSignedInDriver({ minter })`). */
 export function createSignedInMinter(options: SignedInMinterOptions): SignedInStackMinter {
   if (!SIGNED_IN_STACKS.includes(options.stack)) throw new Error("no sign-in helper for this stack");
   const runner = options.runner ?? createNodeSandboxRunner();
