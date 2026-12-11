@@ -130,7 +130,7 @@ async function setup(options: { permissive?: boolean; people?: boolean; involved
       repositoryGrantKey: Buffer.alloc(32, 5), repositoryCredential: async () => ({ token: "unused" }), now: () => new Date(world.clock.now), log: () => undefined, services: SERVICES, ciReporting: HONEST_CI,
     }),
   });
-  for (const [personId, companyId, role] of [["dev-a", ORG, "member"], ["dev-b", ORG, "admin"], ["dev-x", OTHER, "owner"]] as const) {
+  for (const [personId, companyId, role] of [["dev-a", ORG, "member"], ["dev-b", ORG, "admin"], ["dev-m", ORG, "member"], ["dev-x", OTHER, "owner"]] as const) {
     memberships.set(personId, { companyId, role });
     grants.set(`${personId}|payments`, "developer");
   }
@@ -254,13 +254,14 @@ describe("the deployed decision cards: what is listed", () => {
     const otherCompany = await t.waitingTask("dev-x", OTHER);
     // The owner's own one-subject read is their card alone.
     expect((await t.deps.sources.list(cardCaller("dev-a"), undefined, { subjectId: own })).map((item) => item.subjectId)).toEqual([own]);
-    // A company admin who does not own the task, a person of another company, and a task id of another company: nothing (no setup asks or known failures either).
-    expect(await t.deps.sources.list(cardCaller("dev-b"), undefined, { subjectId: own })).toEqual([]);
+    // A plain member who does not own the task, a person of another company, and a task id of another company: nothing (no setup asks or known failures either). A company admin may decide the plan (2026-12-11): the card is drawn for them.
+    expect(await t.deps.sources.list(cardCaller("dev-m"), undefined, { subjectId: own })).toEqual([]);
+    expect((await t.deps.sources.list(cardCaller("dev-b"), undefined, { subjectId: own })).map((item) => item.subjectId)).toEqual([own]);
     expect(await t.deps.sources.list(cardCaller("dev-x", OTHER), undefined, { subjectId: own })).toEqual([]);
     expect(await t.deps.sources.list(cardCaller("dev-a"), undefined, { subjectId: otherCompany })).toEqual([]);
-    // The press itself (shortcut, then the full-list fallback) is refused to the admin as a card that is not theirs, and the task is not approved.
+    // The press itself (shortcut, then the full-list fallback) is refused to the plain member as a card that is not theirs, and the task is not approved.
     const before = await t.stored(own);
-    const pressed = await call(t.deps, cardCaller("dev-b"), "POST", `${decisionCardPath(cardOf(own))}/approve`, { requestId: randomUUID(), shownDigest: "0".repeat(64) }).catch((error: unknown) => error);
+    const pressed = await call(t.deps, cardCaller("dev-m"), "POST", `${decisionCardPath(cardOf(own))}/approve`, { requestId: randomUUID(), shownDigest: "0".repeat(64) }).catch((error: unknown) => error);
     expect(pressed).toMatchObject({ code: "NOT_FOUND" });
     expect(await t.stored(own)).toEqual(before);
   });
@@ -318,12 +319,12 @@ describe("the deployed decision cards: acting", () => {
     }
   });
 
-  it("refuses another person's task, even a company admin's reach, and another company's caller", async () => {
+  it("refuses another person's task (a plain member's reach), and another company's caller", async () => {
     const t = await setup();
     const taskId = await t.waitingTask("dev-a");
     const item = await itemFor(t, taskId);
     // The last: this company's caller (orgId) carrying a principal that names another company.
-    for (const who of [cardCaller("dev-b"), cardCaller("dev-x", OTHER), { ...cardCaller("dev-a"), developerId: developerIdOf(principalOf("dev-b")) }, { ...cardCaller("dev-a"), principal: principalOf("dev-a", OTHER) }]) {
+    for (const who of [cardCaller("dev-m"), cardCaller("dev-x", OTHER), { ...cardCaller("dev-a"), developerId: developerIdOf(principalOf("dev-m")) }, { ...cardCaller("dev-a"), principal: principalOf("dev-a", OTHER) }]) {
       expect(await t.deps.performer.approve(who, { card: item.card, item: item.item, requestId: randomUUID() })).toEqual({ kind: "refused", reason: "forbidden" });
     }
     expect(t.point.proofs.issue).not.toHaveBeenCalled();
@@ -904,7 +905,7 @@ describe("the retired workflow decision wire shape on deployed core", () => {
     const taskId = await waitingTask("dev-a");
     const workflow = await stored(taskId);
     const request = { requestId: randomUUID(), expectedRevision: workflow.revision, artifactDigest: workflow.artifacts.at(-1)!.sha256, decision: "REQUEST_CHANGES" as const, reason: "Add tests" };
-    for (const caller of [cardCaller("dev-b"), cardCaller("dev-x", OTHER)]) await expect(deps.decideWorkflow(caller, taskId, request)).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+    for (const caller of [cardCaller("dev-m"), cardCaller("dev-x", OTHER)]) await expect(deps.decideWorkflow(caller, taskId, request)).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
     grants.delete("dev-a|payments");
     await expect(deps.decideWorkflow(cardCaller("dev-a"), taskId, request)).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
     grants.set("dev-a|payments", "developer");
@@ -2386,8 +2387,8 @@ describe("the 'waiting on you' index", () => {
       await expect(getOne(decisionCardPath(`approve_plan:${randomUUID()}`))).rejects.toMatchObject({ code: "NOT_FOUND" });
       await expect(getOne("/v1/app/decisions/nonsense_kind/abc")).rejects.toMatchObject({ code: "NOT_FOUND" });
       expect(DecisionCardsViewSchema.parse((await getOne("/v1/app/decisions", `task=${foreign}`))?.body).cards).toEqual([]);
-      expect(DecisionCardsViewSchema.parse((await routeDecisionCards(t.deps, cardCaller("dev-b"), { method: "GET", pathname: "/v1/app/decisions", searchParams: new URLSearchParams(`task=${own}`), body: {} }))?.body).cards).toEqual([]);
-      await expect(routeDecisionCards(t.deps, cardCaller("dev-b"), { method: "GET", pathname: decisionCardPath(cardOf(own)), searchParams: new URLSearchParams(), body: {} })).rejects.toMatchObject({ code: "NOT_FOUND" });
+      expect(DecisionCardsViewSchema.parse((await routeDecisionCards(t.deps, cardCaller("dev-m"), { method: "GET", pathname: "/v1/app/decisions", searchParams: new URLSearchParams(`task=${own}`), body: {} }))?.body).cards).toEqual([]);
+      await expect(routeDecisionCards(t.deps, cardCaller("dev-m"), { method: "GET", pathname: decisionCardPath(cardOf(own)), searchParams: new URLSearchParams(), body: {} })).rejects.toMatchObject({ code: "NOT_FOUND" });
       // A decided card reads as gone.
       expect((await approve(t.deps, own, who))?.statusCode).toBe(200);
       await expect(getOne(decisionCardPath(cardOf(own)))).rejects.toMatchObject({ code: "NOT_FOUND" });

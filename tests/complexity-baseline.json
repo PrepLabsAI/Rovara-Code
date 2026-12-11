@@ -120,7 +120,7 @@
     "packages/broker/src/core-host/context-tools.ts": 17,
     "packages/broker/src/core-host/deployed-decisions.ts": 16,
     "packages/broker/src/core-host/gateway-answers.ts": 12,
-    "packages/broker/src/core-host/hosted-approvers.ts": 54,
+    "packages/broker/src/core-host/hosted-approvers.ts": 44,
     "packages/broker/src/core-host/hosted-chat-approval.ts": 17,
     "packages/broker/src/core-host/hosted-merge-routes.ts": 10,
     "packages/broker/src/core-host/hosted-modules.ts": 19,

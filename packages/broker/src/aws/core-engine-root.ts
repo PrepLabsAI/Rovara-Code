@@ -6,6 +6,7 @@ import { hostedAuthorityStore } from "./core-e2e-authority-store.js";
 import { wireHostedApplicationE2E } from "./core-application-e2e.js";
 import { composeHostedPrFeedbackRoutes } from "../core-host/pr-feedback-routes.js";
 import { createStoreProjectSource } from "../core/task-flow/project-source.js";
+import { planDeciderOf } from "../core/task-flow/plan-decider.js";
 import { agentModelName, errorBody, developerTaskPolicy, mutationCheckOf, type ModelIdentifier } from "@agentx/contracts";
 import { prepareCoreShare } from "./core-task-sharing.js";
 import { runPriceReader } from "../core-host/run-price-http.js";
@@ -705,6 +706,19 @@ export function hostedTaskOwner(inputs: { membershipOf: Parameters<typeof hosted
   return ({ companyId, store, principal, task }) => hostedTaskAccess({ membershipOf: inputs.membershipOf, projectGrant: inputs.projectGrant, companyId, storage: async () => store, people: inputs.people }).canAct(principal, task);
 }
 
+/**
+ * Who may decide a core task's document, for the approvers point's own re-check (owner decision 2026-12-11): the ONE plan rule (`planDeciderOf`: the asker or a People co-owner, a maintainer of the project, or a company owner or admin), over the
+ * company's own store. The company role is the person's LIVE membership of this company (a removed member has none), the maintainer read is the live project grant, and the owner is the same live rule as `hostedTaskOwner`. A read that fails throws (the point refuses).
+ */
+export function hostedPlanDecider(inputs: { membershipOf: Parameters<typeof hostedTaskAccess>[0]["membershipOf"]; projectGrant: Parameters<typeof hostedTaskAccess>[0]["projectGrant"]; projectAdmin: NonNullable<Parameters<typeof hostedTaskAccess>[0]["projectAdmin"]>; people: TaskPeopleDependencies }): NonNullable<Parameters<typeof hostedSecurityModules>[0]["planDecider"]> {
+  return async ({ companyId, store, principal, task }) => {
+    const membership = await inputs.membershipOf(principal.personId);
+    const companyRole = membership !== undefined && membership.companyId === companyId ? membership.role : undefined;
+    const access = hostedTaskAccess({ membershipOf: inputs.membershipOf, projectGrant: inputs.projectGrant, projectAdmin: inputs.projectAdmin, companyId, storage: async () => store, people: inputs.people });
+    return await planDeciderOf({ access, companyId }, { principal, companyRole }, task) !== undefined;
+  };
+}
+
 /** #1612: a caller with no membership row at all is told they are in no company (core-app-routes.ts), not to sign in again. No sign-in table: no check (the sign-in refusal). */
 function notInACompanyCheck(documentClient: DynamoSender, signInTableName: string | undefined): { notInACompany?: (caller: CoreEntryCaller) => Promise<boolean> } {
   if (signInTableName === undefined || signInTableName === "") return {};
@@ -1062,13 +1076,14 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     ...(inputs.checkTaskPerson === undefined ? {} : { checkTaskPerson: inputs.checkTaskPerson }),
   };
   const taskOwner = hostedTaskOwner({ membershipOf, projectGrant, people: taskPeople });
+  const planDecider = hostedPlanDecider({ membershipOf, projectGrant, projectAdmin: async (personId, project, company) => (await projectGrantRole(personId, project, company)) === "administrator", people: taskPeople });
 
   // The read the start box and the plan's estimate both take (PRICING PR 10): what each stage of this company's install runs on right now, with its rates.
   const previewContextFor = (registry: Pick<AdapterRegistry, "require">, companyId: OrgId) => (project: string) => hostedPreviewContext({ store: registry.require("storage"), companyId, project, now, rateQuote: previewRates, ...(inputs.codeSettings === undefined ? {} : { mutationCheck: async (name: string) => mutationCheckOf(await inputs.codeSettings!.read(companyId, name)) }), workflowVersion: inputs.understandFirst === false ? "1.0.0" : "1.1.0", settings: admissionSettings, projectTaskCap, defaultRoute: async () => { const gateway = modelGateway(); return gateway === undefined ? undefined : companyEngineModelRoute({ store: registry.require("storage"), companyId, offered: engineOffered, install: gateway.flowOptions.modelAccess }).route(); } });
   const app = createCoreHostApp({
     // B5: a company the lessons switch or the system-runs flag names has its scheduled jobs before its first core task writes an in-use mark.
     alsoNamedBy: [lessonsSwitch.value, systemRunsFlag.value],
-    modules: () => [...codeAdapterModules(inputs.codeModules({ storage: async () => (await app.registry()).require("storage") })), ...hostedSecurityModules({ env, identity, log, callbackSigningKey: inputs.callbackSigningKey, runStopWired: runStopWiredFrom(env), projectTaskCap, nextCall: (store) => nextCallReaderFromEnvironment(env, taskTokens, store, now, engineOffered, noSigner), taskOwner, ...(quoteReader === undefined ? {} : { rateQuote: quoteReader }), ...(chatApproval === undefined ? {} : { chat: chatApproval }) }), ...gatewayModelKeysModules(env), ...(attention === undefined ? [] : [attentionEmailModule(attention.sender)]), ...evalReservationModules(env, taskTokens), ...companyInstructionsModules(env, taskTokens), ...savedEnvImageModules(env, inputs.savedEnvSessions ?? savedEnvRoleSessionsFromEnvironment(env)), ...(inputs.extraModules?.() ?? [])],
+    modules: () => [...codeAdapterModules(inputs.codeModules({ storage: async () => (await app.registry()).require("storage") })), ...hostedSecurityModules({ env, identity, log, callbackSigningKey: inputs.callbackSigningKey, runStopWired: runStopWiredFrom(env), projectTaskCap, nextCall: (store) => nextCallReaderFromEnvironment(env, taskTokens, store, now, engineOffered, noSigner), taskOwner, planDecider, ...(quoteReader === undefined ? {} : { rateQuote: quoteReader }), ...(chatApproval === undefined ? {} : { chat: chatApproval }) }), ...gatewayModelKeysModules(env), ...(attention === undefined ? [] : [attentionEmailModule(attention.sender)]), ...evalReservationModules(env, taskTokens), ...companyInstructionsModules(env, taskTokens), ...savedEnvImageModules(env, inputs.savedEnvSessions ?? savedEnvRoleSessionsFromEnvironment(env)), ...(inputs.extraModules?.() ?? [])],
     context: () => ({ now, env, clients: {}, log }),
     wrapStorage: (store) => hostedAuthorityStore(inputs.wrapStorage?.(store) ?? store, inputs),
     beforeSeal: (registry) => {

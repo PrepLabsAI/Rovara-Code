@@ -45,6 +45,9 @@ for (const persona of ["owner", "co-owner", "commenter", "viewer"]) CHANGED[`${p
 // open pull request about keeping it up to date (from the same tracking facts and workflow block the task read serves them; `updateNow` is false for them, and their POST is still refused). Who may read or act is unchanged.
 for (const persona of ["commenter", "viewer"]) CHANGED[`${persona} | merge`] = { now: { status: 200, shape: "branch,mayMerge,pullRequests,ready" }, why: "PR-SYNC-2: the read-only merge answer adds the status line `branch` (no button for a reader); access unchanged" };
 
+// PLAN-DECIDER (owner decision 2026-12-11): a company owner or admin, who may now decide a task's plan, is shown the task page (GET the task), so its plan card offers them Approve. No other read, and no action's own check, changes.
+CHANGED["company admin | task"] = { now: { status: 200, shape: "task | task:money" }, why: "PLAN-DECIDER: a company admin may decide the plan, so the task page is shown to them" };
+
 describe("RD-2.0-READ-RULE: every read answers every kind of person as it did on the base (but the named cells)", () => {
   it("matches the recorded answers", async () => {
     const w = await readRuleWorld();

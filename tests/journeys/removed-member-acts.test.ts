@@ -203,7 +203,7 @@ describe("a person who started a task (no People list) and is then removed canno
       // Imported here, after the world exists: these modules pull in the registry's import cycle in a different order if they load first.
       const { deployedCallerFromMembership, membershipWithRoleFromDynamo } = await import("../../packages/broker/src/aws/core-engine-root.js");
       const { TASK_ACTION_ENTRIES } = await import("../../packages/broker/src/core/task-actions/entries.js");
-      const { satisfies, standingOf } = await import("../../packages/broker/src/core/task-actions/standing.js");
+      const { satisfies, standingOf, mayDecidePlan } = await import("../../packages/broker/src/core/task-actions/standing.js");
       const { readTask } = await import("../../packages/broker/src/core/task-flow/reads.js");
       const taskId = await startTask(w);
       await planUntilCard(w, taskId);
@@ -215,8 +215,12 @@ describe("a person who started a task (no People list) and is then removed canno
       const task = (await readTask(deps, taskId))!;
       const standing = await standingOf(deps, { principal, companyRole: "member" } as never, task);
       // `merge` and `take-over` are the host's own check (the Merge press above), `held` is never offered.
-      const allowed = TASK_ACTION_ENTRIES.filter((entry) => !["merge", "take-over", "held"].includes(entry.who) && satisfies(entry.who, standing)).map((entry) => entry.id);
+      const allowed = TASK_ACTION_ENTRIES.filter((entry) => !["merge", "take-over", "held", "plan-decider"].includes(entry.who) && satisfies(entry.who, standing)).map((entry) => entry.id);
       expect(allowed, `registry actions whose who rule passes for the removed person (standing ${JSON.stringify(standing)})`).toEqual([]);
+      // The plan decisions are read live by their own function (the asker, a maintainer or a company admin): a removed member, or one whose project grant was removed, is none of them. (The live company role: a removed member has none.)
+      const deciders = TASK_ACTION_ENTRIES.filter((entry) => entry.who === "plan-decider");
+      expect(deciders.length, "the plan decisions are registry entries").toBeGreaterThan(0);
+      expect(await mayDecidePlan(deps, { principal, companyRole: scenario === "company" ? undefined : "member" } as never, task), "the removed person may decide the plan").toBe(false);
       w.proof.assertAllCore();
     }, 240_000);
   }
