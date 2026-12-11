@@ -15,7 +15,7 @@ import { developerIdOf } from "../sessions/create.js";
 import type { TaskCaller } from "../task-flow/deps.js";
 import { startIdempotencyKey, taskKey } from "../task-flow/keys.js";
 import { takeRate } from "./rate.js";
-import { noteScriptTokenUse, readScriptToken, revokeForAccessChange, scriptTokenStatus, type ScriptTokenDependencies, type ScriptTokenRecord } from "./store.js";
+import { noteScriptTokenUse, readScriptToken, revokeAllScriptTokens, revokeForAccessChange, scriptTokenStatus, type ScriptTokenDependencies, type ScriptTokenRecord } from "./store.js";
 import { scriptTokensEnabled } from "./switch.js";
 import { parseScriptTokenHeader, scriptTokenMatches } from "./token-format.js";
 import { rethrowMembershipReadFailure } from "../membership-read.js";
@@ -127,7 +127,11 @@ async function creatorStillHolds(deps: ScriptTokenAuthDependencies, record: Scri
  * token, the route or the project.
  */
 export async function authenticateScriptToken(deps: ScriptTokenAuthDependencies, request: BrokerRequest): Promise<AuthenticatedScriptToken> {
-  if (!(deps.enabled ?? scriptTokensEnabled)()) throw agentXError("AUTH_REQUIRED", "Script tokens are turned off here.");
+  if (!(deps.enabled ?? scriptTokensEnabled)()) {
+    // Found off: every token of the company is revoked now (best effort), so turning the switch back on never revives one made before.
+    await revokeAllScriptTokens(deps, deps.companyId).catch(() => undefined);
+    throw agentXError("AUTH_REQUIRED", "Script tokens are turned off here.");
+  }
   const parsed = parseScriptTokenHeader(request.headers.authorization);
   if (parsed === undefined || parsed.orgId !== deps.companyId) throw invalid();
   const record = await readScriptToken(deps, parsed.orgId, parsed.tokenId);
