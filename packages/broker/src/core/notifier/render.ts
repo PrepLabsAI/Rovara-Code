@@ -6,7 +6,7 @@
 // the reader may not take is said in words with its reason (it is not a dead button); an action a chat cannot press (adding a secret, reconnecting GitHub) is a link to the task page, and with no page address the words say
 // where to go. Every shortening of a text is counted in `shortened`, so a surface can report a drop (it does not hide one).
 import { TASK_ACTION_IDS, taskActionButtonId, type MessageAction, type MessagePart, type TaskActionId, type TaskView, type TaskViewAction } from "@agentx/contracts";
-import { STAGE_ACTION_LABEL, STAGE_LABEL, STAGE_ORDER, actionWords, statusWordOf } from "./words.js";
+import { STAGE_ACTION_LABEL, STAGE_LABEL, STAGE_ORDER, actionWords, statusWordOf, stopRefWords } from "./words.js";
 
 const TEXT_MAX = 1_500;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -74,7 +74,7 @@ const prLine = (view: Pick<TaskView, "prs">): string | undefined => {
 function stopDetail(view: TaskView): string | undefined {
   const { stop } = view;
   if (stop === undefined) return undefined;
-  const parts = [stop.cause !== view.headline ? stop.cause : undefined, stop.attempts !== undefined && stop.attempts > 1 ? `Tried ${String(stop.attempts)} times.` : undefined, stop.incidentRef === undefined ? undefined : `Reference: ${stop.incidentRef}`];
+  const parts = [stop.cause !== view.headline ? stop.cause : undefined, stop.attempts !== undefined && stop.attempts > 1 ? `Tried ${String(stop.attempts)} times.` : undefined, stopRefWords(stop)];
   const text = parts.filter((p): p is string => p !== undefined).join(" ");
   return text === "" ? undefined : text;
 }
@@ -151,7 +151,7 @@ export function renderLinearActivity(view: TaskView, ctx: RenderContext = {}): L
     case "needs_you": return { type: "elicitation", body: `${status}: ${fit(view.headline, counter)}${doIt}` };
     case "done": return { type: "response", body: doneBody(view, counter) };
     // The stop's action as every chat says it (`actionWords`): a link to the page for a move a person takes, "Waiting on <who>." for one nobody here can take.
-    case "stopped": return { type: "error", body: `${status}: ${fit(view.stop?.cause ?? view.headline, counter)}${view.stop?.incidentRef === undefined ? "" : `\nReference: ${view.stop.incidentRef}`}${act === undefined ? "" : `\n${actionWords(act, { format: "plain", linkUrl: https(ctx.pageLinkFor?.(act)) ?? page })}`}` };
+    case "stopped": return { type: "error", body: `${status}: ${fit(view.stop?.cause ?? view.headline, counter)}${view.stop === undefined || stopRefWords(view.stop) === undefined ? "" : `\n${stopRefWords(view.stop)}`}${act === undefined ? "" : `\n${actionWords(act, { format: "plain", linkUrl: https(ctx.pageLinkFor?.(act)) ?? page })}`}` };
     default: return { type: "thought", body: `${status}: ${fit(view.headline, counter)}${linkLine("Open", page)}` };
   }
 }

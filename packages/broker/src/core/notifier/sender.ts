@@ -6,7 +6,7 @@
 // repeat-drop of every path behave exactly as before. It never decides who may be told (the callers' company and member checks come first) and it never changes a permission.
 //
 // What is a task-status message here is every send to a conversation (`ChannelAdapter.deliver`), a Linear agent session (`agentActivity`), a ticket comment (`Tracker.comment`, `updateComment`) and the retired Slack notifier's own
-// posts (`SlackPost`). The Slack and Linear transports themselves (the adapters, the Web API clients) are what this sends THROUGH.
+// posts and edits (`SlackPost`, `SlackEdit`), and the Slack router's thread notices (`SlackThreadMessage`) and private notes. The Slack and Linear transports themselves (the adapters, the Web API clients) are what this sends THROUGH.
 import type { ChannelAdapter, ChannelEvent, HostScope, Tracker, TrackerCommentOptions, TrackerCommentResult, TrackerItemRef, UntrustedText } from "@agentx/contracts";
 import type { LinearAgentActivityInput } from "../../plugins/tracker/linear/api.js";
 
@@ -35,6 +35,16 @@ export function sendTicketCommentEdit(tracker: Pick<Tracker, "updateComment">, r
 /** One post of the retired Slack notifier (a notice into a channel or thread), through the `post` its dependencies name (called as a method of them, as before). */
 export function sendSlackPost<Input, Result>(transport: { post(input: Input): Promise<Result> }, input: Input): Promise<Result> {
   return transport.post(input);
+}
+
+/** One edit in place of a message the retired Slack notifier or a Slack card handler posted (`update`: an approval card marked decided, a status line changed), called as a method of its dependencies. */
+export function sendSlackEdit<Input>(transport: { update(input: Input): Promise<void> }, input: Input): Promise<void> {
+  return transport.update(input);
+}
+
+/** One message into a Slack thread through the router's transport (`postMessage`: a start notice, a queued notice, a stop notice), called as a method of it. */
+export function sendSlackThreadMessage<Input, Result>(transport: { postMessage(input: Input): Promise<Result> }, input: Input): Promise<Result> {
+  return transport.postMessage(input);
 }
 
 /** One private note in a thread of the retired Slack notifier (`postEphemeral`). */

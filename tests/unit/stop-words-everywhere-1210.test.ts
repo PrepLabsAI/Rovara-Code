@@ -59,12 +59,17 @@ describe("the same stop says the same sentence in Slack, Linear and the web", ()
       for (const text of [slack.text, linearText(linear), slackBefore, linearBefore.type === "error" ? linearBefore.body : ""]) expect(text).toContain(`${stop.action.label}.`);
       expect(JSON.stringify(slack.parts)).not.toContain("rovara_task:waiting");
     } else {
-      expect(slack.parts.some((part) => part.type === "actions" && part.actions.some((a) => a.label === stop.action.label))).toBe(true);
+      expect(slack.parts.some((part) => part.type === "actions" && part.actions.some((a) => a.type !== "select" && a.label === stop.action.label))).toBe(true);
       expect(linearText(linear)).toContain(words);
       expect(slackBefore).toContain(`<${PAGE}|${stop.action.label}>`);
       expect(linearBefore.type === "error" ? linearBefore.body : "").toContain(words);
     }
-    if (stop.incidentRef !== undefined) for (const text of [slack.text, linearText(linear), slackBefore]) expect(text).toContain(stop.incidentRef);
+    // The incident reference is said once, never twice: the catch-all's cause already carries it.
+    if (stop.incidentRef !== undefined) {
+      for (const text of [linearText(linear), slackBefore, linearBefore.type === "error" ? linearBefore.body : ""]) expect(text.split(stop.incidentRef)).toHaveLength(2);
+      for (const text of [slack.text, linearText(linear), slackBefore, linearBefore.type === "error" ? linearBefore.body : ""]) expect(text).not.toContain("Reference:");
+      expect(slack.text).toContain(stop.incidentRef);
+    }
   });
 
   it("an action a chat cannot press is a link to the task page; with no page address the words say where to go", () => {
@@ -93,7 +98,7 @@ describe("only Retry and Add the secret are pressable; every other stop is Waiti
       const stop = typedStopFor(code, params, { incidentSeed: "evt_1" });
       if (stop.action.allowed) expect(["step.retry", "secret.add"], code).toContain(stop.action.id);
     }
-    for (const code of ["COMPANY_LIMIT_REACHED", "AI_NOT_SET_UP", "INSTALL_FAILED", "SERVICE_MISSING", "REPO_ACCESS_LOST", "NETWORK_BLOCKED", "ACCOUNT_NOT_LINKED", "NOT_ALLOWED"] as const) {
+    for (const code of ["COMPANY_LIMIT_REACHED", "AI_NOT_SET_UP", "INSTALL_FAILED", "SERVICE_MISSING", "REPO_ACCESS_LOST", "NETWORK_BLOCKED", "NOT_ALLOWED"] as const) {
       const stop = typedStopFor(code, { state: "reached" });
       expect(stop.action.allowed, code).toBe(false);
       expect(stop.action.label, code).toMatch(/^Waiting on /u);
@@ -109,6 +114,24 @@ describe("only Retry and Add the secret are pressable; every other stop is Waiti
       const before = renderLinearStop(stop, { linkUrl: PAGE });
       expect(before.type === "error" ? before.body : "").toContain(`${stop.action.label}. Open the task: ${PAGE}`);
     }
+  });
+
+  it("a person Rovara does not know yet is asked to link their account, and the link says so: never \"Waiting on the person who asked\", never \"Open the task\"", () => {
+    const LINK = "https://app.rovara.example/link/abc";
+    const stop = typedStopFor("ACCOUNT_NOT_LINKED", {});
+    expect(stop.cause).toContain("Link your account");
+    const slack = stopNoticeText(stop, { format: "slack", linkUrl: LINK });
+    const linear = renderLinearStop(stop, { linkUrl: LINK });
+    expect(slack).toBe(`Stopped: ${stop.cause} <${LINK}|Link your account>`);
+    expect(linear).toEqual({ type: "error", body: `Stopped: ${stop.cause} Link your account: ${LINK}` });
+    for (const text of [slack, linear.type === "error" ? linear.body : "", stopNoticeText(stop)]) {
+      expect(text).not.toContain("Waiting on");
+      expect(text).not.toContain("Open the task");
+    }
+    expect(stopNoticeText(stop)).toBe(`Stopped: ${stop.cause}`);
+    const link = renderStopNotice(stop, { linkUrl: LINK });
+    expect(link.parts[1]).toMatchObject({ type: "actions", actions: [{ type: "link", label: "Link your account", url: LINK }] });
+    expect(link.text).not.toContain("Waiting on");
   });
 
   it("the incident reference is the one stopRefOf makes, in the notifier and on the page", () => {

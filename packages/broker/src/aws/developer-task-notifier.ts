@@ -37,7 +37,7 @@ import { SlackPostError, chatPostEphemeral, chatPostMessage, chatUpdate, createT
 import { readWorkflowE2ENotifierProjection } from "./workflow-e2e-notifier-projection.js";
 import { renderE2ENotifierSlackBlocks, renderE2EUnavailableSlackBlock } from "../e2e-presentation.js";
 import { slackCompanyDependenciesFromEnvironment } from "./slack-company-wiring.js";
-import { sendSlackPost, sendSlackPrivateNote } from "../core/notifier/sender.js";
+import { sendSlackEdit, sendSlackPost, sendSlackPrivateNote } from "../core/notifier/sender.js";
 
 type Client = { send(command: unknown): Promise<unknown> };
 const errorName = (error: unknown) => (error instanceof Error ? error.name : "unknown");
@@ -296,7 +296,7 @@ async function updateWorkflowApprovalCard(deps: NotifierDependencies, task: Deve
   // context block, and the next workflow notice reports the new step separately.
   const text = marker.postedText;
   try {
-    await deps.update({ ...taskScope(deps, task), channel: marker.postedChannelId, ts: marker.postedTs, text, blocks: [
+    await sendSlackEdit(deps as Required<Pick<NotifierDependencies, "update">>, { ...taskScope(deps, task), channel: marker.postedChannelId, ts: marker.postedTs, text, blocks: [
       ...slackSectionTexts(text).map((section) => ({ type: "section", text: { type: "mrkdwn", text: section } })),
       { type: "context", elements: [{ type: "mrkdwn", text: decisionStatusLine(decision, task.slackUserId) }] },
     ] });
@@ -361,7 +361,7 @@ async function retireButtonCards(deps: NotifierDependencies, task: DeveloperTask
     if (marker.workflowDecisionRevision !== undefined || (marker.postedArtifactDigest !== undefined
       && (workflow.decisions ?? []).some((decision) => decision.workflowRevision === marker.postedWorkflowRevision && decision.artifactDigest === marker.postedArtifactDigest))) continue;
     try {
-      await deps.update({ ...taskScope(deps, task), channel: marker.postedChannelId, ts: marker.postedTs, text: marker.postedText,
+      await sendSlackEdit(deps as Required<Pick<NotifierDependencies, "update">>, { ...taskScope(deps, task), channel: marker.postedChannelId, ts: marker.postedTs, text: marker.postedText,
         blocks: answeredWorkflowCard(marker.postedText, movedOnStatusLine(workflow, closed)) });
     } catch (error) {
       if (passingSlackError(error)) throw error;
@@ -907,7 +907,7 @@ async function deliverAdminChange(deps: NotifierDependencies, notice: Notice): P
     // Only a stored end edits the message: a still-pending change keeps its buttons (C13).
     const message = adminChangeOutcomeMessage(change);
     if (message === undefined) return "stale";
-    await deps.update({ channel: change.dm.channel, ts: change.dm.ts, ...message });
+    await sendSlackEdit(deps as Required<Pick<NotifierDependencies, "update">>, { channel: change.dm.channel, ts: change.dm.ts, ...message });
     try {
       // Ruling B2: a top-level attribute, so the fake and DynamoDB agree on it.
       await deps.documentClient.send(new UpdateCommand({
@@ -1012,7 +1012,7 @@ async function editExpired(deps: NotifierDependencies, change: PendingChange): P
   if (change.dmEditedAt !== undefined) return "delivered";
   if (change.status !== "pending" || deps.update === undefined) return "stale";
   if (deps.now() < Date.parse(change.expiresAt) + ADMIN_CHANGE_EXPIRY_GRACE_MS) throw new ExpiryPending();
-  await deps.update({ channel: change.dm.channel, ts: change.dm.ts, ...adminChangeExpiredMessage(change) });
+  await sendSlackEdit(deps as Required<Pick<NotifierDependencies, "update">>, { channel: change.dm.channel, ts: change.dm.ts, ...adminChangeExpiredMessage(change) });
   if (await markEdited(deps, change.changeId, "pending")) {
     deps.log({ event: "admin_change.dm_expired", changeId: change.changeId, traceId: change.traceId });
     return "posted";
@@ -1029,7 +1029,7 @@ async function editExpired(deps: NotifierDependencies, change: PendingChange): P
   }
   const outcome = adminChangeOutcomeMessage(current);
   if (outcome === undefined) return "delivered";
-  await deps.update({ channel: current.dm.channel, ts: current.dm.ts, ...outcome });
+  await sendSlackEdit(deps as Required<Pick<NotifierDependencies, "update">>, { channel: current.dm.channel, ts: current.dm.ts, ...outcome });
   await markEdited(deps, current.changeId);
   deps.log({ event: "admin_change.dm_edited", changeId: current.changeId, traceId: current.traceId, status: current.status });
   return "posted";

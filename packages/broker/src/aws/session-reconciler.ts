@@ -1,6 +1,7 @@
 import { readWorkspaceMeta } from "./worker-machines/workspace-company.js";
 import { slackCallerToken, type SlackCallerWorkspaces } from "./slack-workspace-tokens.js";
 import { chatPostMessage } from "./slack-web.js";
+import { sendSlackPost } from "../core/notifier/sender.js";
 import { namedCompanySlackBinding } from "./slack-company-layout.js";
 import {
   CreateTagsCommand,
@@ -554,7 +555,7 @@ export function createSlackThreadPoster(options: { workspaces?: SlackCallerWorks
         return;
       }
     }
-    await chatPostMessage(token, { channel: thread.channelId, threadTs: thread.threadTs, text }, options.fetch);
+    await sendSlackPost({ post: (input: { channel: string; threadTs: string; text: string }) => chatPostMessage(token, input, options.fetch) }, { channel: thread.channelId, threadTs: thread.threadTs, text });
   };
 }
 

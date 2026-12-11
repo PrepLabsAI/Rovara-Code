@@ -9,7 +9,7 @@
 import { AgentXError, StopError, stopOf, type MessagePart, type StopCode, type StopParams, type TaskView, type TypedStop } from "@agentx/contracts";
 import { stopRefOf } from "../task-view/stop-ref.js";
 import { renderMessage, type LinearActivity, type RenderContext, type RenderedMessage } from "./render.js";
-import { statusWordOf, stopSentence } from "./words.js";
+import { statusWordOf, stopLinkLabel, stopSentence } from "./words.js";
 
 /** A typed stop for a code: the contracts' words table's own stop (cause, fixer, action), and for the catch-all the incident ref support looks up. */
 export function typedStopFor(code: StopCode, params: StopParams = {}, extra: { incidentSeed?: string; attempts?: number } = {}): TypedStop {
@@ -40,8 +40,8 @@ export function stopNoticeText(stop: TypedStop, options: { linkUrl?: string | un
 export function renderStopNotice(stop: TypedStop, options: { linkUrl?: string | undefined } = {}): { text: string; parts: MessagePart[] } {
   const url = https(options.linkUrl);
   const text = stopNoticeText(stop, { format: "plain" });
-  // A link to the task page: the action's own label when a person takes it there, "Open the task" when it is someone's move ("Waiting on an admin.").
-  const link: MessagePart[] = url === undefined ? [] : [{ type: "actions", actions: [{ type: "link", label: (stop.action.allowed ? stop.action.label : "Open the task").slice(0, 75), url, actionId: "rovara_open_task" }] }];
+  // A link: the action's own label when a person takes it to the task page, "Open the task" when it is someone's move ("Waiting on an admin."), "Link your account" for a person Rovara does not know yet.
+  const link: MessagePart[] = url === undefined ? [] : [{ type: "actions", actions: [{ type: "link", label: stopLinkLabel(stop).slice(0, 75), url, actionId: "rovara_open_task" }] }];
   return { text, parts: [{ type: "section", text }, ...link] };
 }
 

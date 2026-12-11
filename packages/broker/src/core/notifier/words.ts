@@ -50,10 +50,29 @@ export function actionWords(action: Pick<TaskViewAction, "id" | "label" | "allow
   return options.format === "slack" ? `<${url}|${action.label}>` : `${action.label}: ${url}`;
 }
 
-/** A stop as one chat sentence: "Stopped: <cause> <action words>" and the incident ref for the catch-all. The cause and the action are the typed stop's own (the words table), on every surface. */
-export function stopSentence(stop: Pick<TypedStop, "cause" | "action" | "incidentRef">, options: { linkUrl?: string | undefined; format?: "slack" | "plain" } = {}): string {
-  const ref = stop.incidentRef === undefined ? "" : ` Reference: ${stop.incidentRef}.`;
-  return `${STATUS_LABEL.stopped}: ${stop.cause} ${actionWords(stop.action, options)}${ref}`;
+/** The incident reference of a stop as its own words, or nothing when the cause already names it (the last-resort stop's cause says "(ref INC-...)", so the reference is not printed a second time). */
+export function stopRefWords(stop: Pick<TypedStop, "cause" | "incidentRef">): string | undefined {
+  return stop.incidentRef === undefined || stop.cause.includes(stop.incidentRef) ? undefined : `Reference: ${stop.incidentRef}`;
+}
+
+/** The label of the link a stop sends a person to: "Link your account" for a person Rovara does not know yet (the link is the account link, not a task page), "Open the task" for a move nobody here can take, else the action's own label. */
+export function stopLinkLabel(stop: Pick<TypedStop, "action"> & { code?: StopCode | undefined }): string {
+  return stop.code === "ACCOUNT_NOT_LINKED" ? "Link your account" : stop.action.allowed ? stop.action.label : "Open the task";
+}
+
+/**
+ * A stop as one chat sentence: "Stopped: <cause> <action words>" and the incident ref for the catch-all (once). The cause and the action are the typed stop's own (the words table), on every surface. A person Rovara does not
+ * know yet (`ACCOUNT_NOT_LINKED`) is asked to link their account, with the link labelled so: never "Waiting on the person who asked" and never "Open the task" (the address is the account link).
+ */
+export function stopSentence(stop: Pick<TypedStop, "cause" | "action" | "incidentRef"> & { code?: StopCode | undefined }, options: { linkUrl?: string | undefined; format?: "slack" | "plain" } = {}): string {
+  const ref = stopRefWords(stop);
+  const refText = ref === undefined ? "" : ` ${ref}.`;
+  if (stop.code === "ACCOUNT_NOT_LINKED") {
+    const url = https(options.linkUrl);
+    const label = stopLinkLabel(stop);
+    return `${STATUS_LABEL.stopped}: ${stop.cause}${url === undefined ? "" : options.format === "slack" ? ` <${url}|${label}>` : ` ${label}: ${url}`}${refText}`;
+  }
+  return `${STATUS_LABEL.stopped}: ${stop.cause} ${actionWords(stop.action, options)}${refText}`;
 }
 
 /** The one sentence a person is told when they are not linked: never a promise to start later (nothing is held). */

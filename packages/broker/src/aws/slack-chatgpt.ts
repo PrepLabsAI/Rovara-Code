@@ -8,6 +8,7 @@ import {
   AgentXError, CHATGPT_CALLBACK_URL, CHATGPT_CONNECT_STATE_SECONDS, ChatGptConnectionViewSchema, SlackMessageTimestampSchema,
   SlackChannelIdSchema, SlackTeamIdSchema, SlackUserIdSchema, agentXError, parseChatGptCommand, type ChatGptCommand, type ChatGptConnectionView,
 } from "@agentx/contracts";
+import { sendSlackPrivateNote } from "../core/notifier/sender.js";
 import type { ChatGptConnections } from "../chatgpt/connections.js";
 import { parseChatGptCallback } from "../chatgpt/oauth.js";
 import { developerIdForSlackUser } from "./admin-actions.js";
@@ -239,7 +240,7 @@ export async function runHandedOffChatGptFinish(deps: HandedOffChatGptFinishDepe
   deps.log?.("chatgpt.finish", { outcome: answer.ok ? "connected" : "refused" });
   // The form may be closed by now; the thread keeps the answer either way.
   await deps.updateView(event.viewId, chatGptResultView(text)).catch(() => undefined);
-  await deps.postEphemeral({ channel: event.channel, threadTs: event.threadTs, user: event.userId, text }).catch(() => undefined);
+  await sendSlackPrivateNote(deps, { channel: event.channel, threadTs: event.threadTs, user: event.userId, text }).catch(() => undefined);
   return answer.ok ? "connected" : "refused";
 }
 
