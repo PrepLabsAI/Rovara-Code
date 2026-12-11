@@ -6,7 +6,6 @@ import type { TaskRecord as DeveloperTaskRecord } from "../task-flow/records.js"
 import type { PriceLookup } from "./estimate.js";
 import type { PacketReaders } from "./packet.js";
 import type { PacketOriginItem } from "./mcp-allowlist.js";
-import type { DesignReviewProxyCheck } from "./proxy-check.js";
 import type { ProjectPlaybookReader } from "./playbook-store.js";
 
 /** What a task's packets are read with: the broker's own readers (repository files at the pinned commits, the meta repository at its knowledgeCommit, MCP items through the allowlist), the repositories' names, and the request thread to keep out. */
@@ -18,11 +17,14 @@ export interface RoundSourceReaders {
   origin: readonly PacketOriginItem[];
 }
 
+/** Whether a review may run here: it needs a model proxy to mint reviewer keys from. */
+export type DesignReviewProxyCheck = { ok: true } | { ok: false; notRunReason: "no_verified_model" };
+
 export interface DesignReviewRoundPorts {
   /** The State table, for the packet store and the budget allocation. */
   table: Pick<DocumentStore, "get" | "put" | "update" | "query" | "transact">;
   now(): number;
-  /** Whether a model proxy exists to mint reviewer keys from (`designReviewProxyCheck`). */
+  /** Whether a model proxy exists to mint reviewer keys from. A review is run only where every reviewer can be given a key of its own; with none, the broker records the review as not run. */
   proxy(): DesignReviewProxyCheck;
   /** The catalog price of a model (a model with none is "cost unavailable", never guessed). */
   price: PriceLookup;

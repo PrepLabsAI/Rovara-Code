@@ -2,7 +2,7 @@
 // (`DEVTASK#<taskId>`), never inside the task item, and every write is conditional: comments on `rev`, the comment counter
 // on its cap, rate items on their window. The writer's name and owner flag come from the session and its role.
 import { GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import { AGENTX_ANSWER_MAX_CHARS, AGENTX_ASK_RATE, COMMENT_RATE, COMMENT_THREAD_REPLIES_MAX, NUDGE_WINDOW_MS, TASK_COMMENT_ITEMS_MAX, TaskCommentSchema, agentXError, agentxAnswerCommentId, cleanCommentText, pageCommentId, planClaimIds, redactText, type AgentXError, type AgentXErrorCode, type CommentDocument, type CommentTarget, type TaskComment, type WorkflowSnapshot } from "@agentx/contracts";
+import { AGENTX_ANSWER_MAX_CHARS, COMMENT_RATE, COMMENT_THREAD_REPLIES_MAX, NUDGE_WINDOW_MS, TASK_COMMENT_ITEMS_MAX, TaskCommentSchema, agentXError, agentxAnswerCommentId, cleanCommentText, pageCommentId, planClaimIds, redactText, type AgentXError, type AgentXErrorCode, type CommentDocument, type CommentTarget, type TaskComment, type WorkflowSnapshot } from "@agentx/contracts";
 import type { DeveloperCaller } from "../aws/developer-routes.js";
 import type { DeveloperTaskRouteDependencies } from "../aws/developer-tasks.js";
 import { isConditional } from "../aws/broker-shared.js";
@@ -480,17 +480,6 @@ async function setAsk(
   return { ...comment, ask };
 }
 
-
-/** The per-person limit on questions to AgentX over all of a person's tasks: its own item, outside any task. */
-const askRateAcrossTasksKey = (developerId: string) => ({ pk: `ASKRATE#${developerId}`, sk: "RATE#ask" });
-
-/** Counts one question to AgentX against `developerId`'s limit over all their tasks (30 an hour). */
-export function takeAskRateAcrossTasks(deps: TableDependencies & Pick<DeveloperTaskRouteDependencies, "now">, developerId: string): Promise<boolean> {
-  return takeRateAt(deps, askRateAcrossTasksKey(developerId), AGENTX_ASK_RATE.perPersonAllTasksPerHour, HOUR_MS);
-}
-
-
-const HOUR_MS = 3_600_000;
 
 /**
  * AgentX's answer to an asked comment, from the task's own thread identity (checked by the caller): ANSWERED writes
