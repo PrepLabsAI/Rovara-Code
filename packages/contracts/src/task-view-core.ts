@@ -2,13 +2,13 @@
 // the status word, the headline, whose move it is, the ONE action, and the stop or the wait. The full `TaskView` is this plus what the task record holds (the request, the pull requests, the proof, the cost). A work-list row carries
 // `TaskRowView` (this plus the id and version), so a list row and the task page read the SAME status and headline, and can never disagree. Display contract, read TOLERANTLY (P4). Pure zod, browser-safe.
 import { z } from "zod";
-import { TASK_MOVE_WHO, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_OUTCOMES, TASK_VIEW_SECONDARY_MAX, TASK_VIEW_STAGES, TASK_VIEW_STATUSES, type TaskView } from "./task-view.js";
+import { TASK_MOVE_WHO, TaskViewNeedsSchema, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_OUTCOMES, TASK_VIEW_SECONDARY_MAX, TASK_VIEW_STAGES, TASK_VIEW_STATUSES, type TaskView } from "./task-view.js";
 import { PersonRefSchema, TaskViewActionSchema } from "./task-view-action.js";
 import { listOf, maybe, shortText } from "./tolerant-read.js";
 import { TaskWaitSchema, TypedStopSchema } from "./typed-stop.js";
 
 /** What the projector decides: the members of a task view that depend on the reader and the task's standing, and nothing the record alone holds. */
-export type TaskViewCore = Pick<TaskView, "stage" | "status" | "outcome" | "headline" | "move" | "action" | "secondary" | "stop" | "wait" | "firstStepStarted">;
+export type TaskViewCore = Pick<TaskView, "stage" | "status" | "outcome" | "headline" | "move" | "action" | "secondary" | "stop" | "wait" | "firstStepStarted" | "needs" | "starting" | "queue">;
 
 /** What a work-list row carries of the view: the core with the task's id and version. Cloud and the CLI read the status and headline of a row from here, never from their own rule. */
 export type TaskRowView = TaskViewCore & Pick<TaskView, "id" | "version">;
@@ -26,6 +26,9 @@ export const TaskRowViewSchema: z.ZodType<TaskRowView, unknown> = z.looseObject(
   stop: maybe(TypedStopSchema),
   wait: maybe(TaskWaitSchema),
   firstStepStarted: maybe(z.boolean()),
+  needs: maybe(TaskViewNeedsSchema),
+  starting: maybe(z.boolean()),
+  queue: maybe(z.looseObject({ place: z.number().int().positive(), words: maybe(shortText(300)) })),
 });
 
 /** Reads a row's view; `undefined` when its required core does not read (a row then shows the old status, or "Status unavailable"). */

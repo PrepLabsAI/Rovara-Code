@@ -5,6 +5,7 @@ import { z } from "zod";
 import { SignInMarkSchema, type SignInMark } from "./sign-in-mark.js";
 import { TaskViewActionSchema, type TaskViewAction } from "./task-view-action.js";
 import { TestReviewVerdictSchema, type TestReviewOutcome } from "./test-review-verdict.js";
+import { BrowserTraceSchema, type BrowserTrace } from "./browser-evidence-trace.js";
 import { listOf, maybe, shortText } from "./tolerant-read.js";
 
 export const PROOF_LEVELS = ["proven", "partly_proven", "not_proven", "could_not_run"] as const;
@@ -48,9 +49,26 @@ export type ProofRequirement = {
   reason?: string | undefined;
 };
 export type ProofCheck = { name: string; command?: string | undefined; result: CheckResult; reason?: string | undefined; link: string };
-export type ProofPicture = { page: string; before?: string | undefined; after: string; consoleErrors: { before: number; after: number }; failedRequests: { before: number; after: number } };
+/**
+ * What the page printed and requested during the before and the after visit, as the browser run kept it (`BrowserTracePair`: at most 8 console lines and 8 requests each side, redacted, the query never kept). Present only where the run
+ * captured a trace; an older run, or a page that was not shown, has none, and the counts beside it are all there is.
+ */
+export type ProofPictureTrace = { before: BrowserTrace; after: BrowserTrace };
+/**
+ * A picture pair of one page. `trace`, `bytes`, `capturedAt` and `signedInAs` are ABSENT where the run did not record them (never a made-up value): `signedInAs` is the role the page was seen as, only when a signed-in check of the plan names one;
+ * `bytes` is each picture's size; `capturedAt` is when the browser run took them. `failedRequests` is the trace's count when there is a trace, else 0 both sides with `trace` absent (not measured).
+ */
+export type ProofPicture = { page: string; before?: string | undefined; after: string; consoleErrors: { before: number; after: number }; failedRequests: { before: number; after: number }; signedInAs?: string | undefined; bytes?: { before: number; after: number } | undefined; capturedAt?: string | undefined; trace?: ProofPictureTrace | undefined };
 export type NotCheckedItem = { what: string; why: string; fix?: TaskViewAction | undefined };
 export type ProofCandidate = { repos: string[]; files: number; plus: number; minus: number; setupFilesExcluded: number };
+
+/** How many requirements are in each of the four states a person reads. `total` counts EVERY numbered line of the plan (1, 1.1 and 2 are three), so the card's "covers all N", the proof and the pull request say one number. */
+export type ProofShownCounts = { total: number; proven: number; notProven: number; couldNotCheck: number; failed: number };
+/**
+ * The proof summary box (ONE-PLAN 1210 mock 06): the four counts, one sentence on what changed and one on why it is, or is not, safe to merge. Built by Code from fixed parts and numbers (`proofSummaryLineOf`, proof-words.ts), never by a model.
+ * `tone`: `safe` (every requirement proven, nothing failed), `check` (something could not be checked or is not proven: look before you merge) or `blocked` (a requirement or a check failed: Merge needs a reason).
+ */
+export type ProofSummaryLine = { counts: ProofShownCounts; changed?: string | undefined; safe: string; tone: "safe" | "check" | "blocked" };
 
 /** The proof of one task (Appendix A.4's `ProofSummary`). `ProofRecord` is the same type under the name the build briefs use. */
 export type ProofSummary = {
@@ -60,6 +78,8 @@ export type ProofSummary = {
   pictures: ProofPicture[];
   notChecked: NotCheckedItem[];
   candidate?: ProofCandidate | undefined;
+  /** The summary box's counts and two sentences. Absent in a record an older Code wrote: a client then counts the requirements itself. */
+  summary?: ProofSummaryLine | undefined;
 };
 export type ProofRecord = ProofSummary;
 
@@ -68,8 +88,14 @@ const beforeAfter = z.looseObject({ before: count, after: count });
 const TestReviewSchema: z.ZodType<ProofTestReview, unknown> = z.union([z.object({ ran: z.literal(true), verdict: TestReviewVerdictSchema }).strict(), z.object({ ran: z.literal(false), failure: z.string().min(1).max(40) }).strict()]);
 const RequirementSchema: z.ZodType<ProofRequirement, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), status: z.enum(REQUIREMENT_STATUSES), evidence: listOf(EvidenceRefSchema, 20), provenBy: maybe(z.enum(PROVEN_BY)), signIn: maybe(SignInMarkSchema), testReview: maybe(TestReviewSchema), state: maybe(z.enum(PROOF_SHOWN_STATES)), reason: maybe(shortText(300)) });
 const CheckSchema: z.ZodType<ProofCheck, unknown> = z.looseObject({ name: shortText(120), command: maybe(shortText(1000)), result: z.enum(CHECK_RESULTS), reason: maybe(shortText(300)), link: z.string().max(2048) });
-const PictureSchema: z.ZodType<ProofPicture, unknown> = z.looseObject({ page: shortText(300), before: maybe(z.string().max(2048)), after: z.string().max(2048), consoleErrors: beforeAfter, failedRequests: beforeAfter });
+const PictureTraceSchema: z.ZodType<ProofPictureTrace, unknown> = z.looseObject({ before: BrowserTraceSchema, after: BrowserTraceSchema });
+const PictureSchema: z.ZodType<ProofPicture, unknown> = z.looseObject({
+  page: shortText(300), before: maybe(z.string().max(2048)), after: z.string().max(2048), consoleErrors: beforeAfter, failedRequests: beforeAfter,
+  signedInAs: maybe(shortText(80)), bytes: maybe(beforeAfter), capturedAt: maybe(z.string().max(64)), trace: maybe(PictureTraceSchema),
+});
 const NotCheckedSchema: z.ZodType<NotCheckedItem, unknown> = z.looseObject({ what: shortText(200), why: shortText(300), fix: maybe(TaskViewActionSchema) });
+const ShownCountsSchema: z.ZodType<ProofShownCounts, unknown> = z.looseObject({ total: count, proven: count, notProven: count, couldNotCheck: count, failed: count });
+const SummaryLineSchema: z.ZodType<ProofSummaryLine, unknown> = z.looseObject({ counts: ShownCountsSchema, changed: maybe(shortText(300)), safe: shortText(400), tone: z.enum(["safe", "check", "blocked"]) });
 const CandidateSchema: z.ZodType<ProofCandidate, unknown> = z.looseObject({ repos: listOf(z.string().max(256), 50), files: count, plus: count, minus: count, setupFilesExcluded: count });
 
 /** Tolerant: a malformed requirement, check, picture or gap is dropped, not the whole proof. The level is required (a proof without a level is not a proof). */
@@ -80,6 +106,7 @@ export const ProofSummarySchema: z.ZodType<ProofSummary, unknown> = z.looseObjec
   pictures: listOf(PictureSchema, 30),
   notChecked: listOf(NotCheckedSchema, 50),
   candidate: maybe(CandidateSchema),
+  summary: maybe(SummaryLineSchema),
 });
 export const ProofRecordSchema = ProofSummarySchema;
 

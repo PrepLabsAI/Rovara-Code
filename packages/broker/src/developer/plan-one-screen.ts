@@ -2,9 +2,9 @@
 // one line and cut at a word; nothing here is markup. The shape and the words are `@agentx/contracts` `plan-one-screen.ts` (FABLE-ZERO-SETUP-AND-PLAN-UI-1210 sections 3.5 to 3.7).
 import {
   SessionPathSchema,
-  PLAN_CARD_WORDS, PLAN_ONE_SCREEN_FILES_MAX, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX, PLAN_ONE_SCREEN_PROBLEMS_MAX, PLAN_ONE_SCREEN_REQUIREMENTS_MAX, PLAN_ONE_SCREEN_WONT_TOUCH_MAX, PlanOneScreenSchema,
+  PLAN_CARD_WORDS, PLAN_ONE_SCREEN_FILES_MAX, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX, PLAN_ONE_SCREEN_PROBLEMS_MAX, PLAN_ONE_SCREEN_REQUIREMENTS_MAX, PLAN_ONE_SCREEN_SUBS_MAX, PLAN_ONE_SCREEN_WONT_TOUCH_MAX, PlanOneScreenSchema,
   isPositivePageExpectation, planCardApprovalCovers, planCardChangesRow, planCardCostRow, planCardNoCheckWords, planCardRiskRow, planOneScreenText, redactText,
-  type PageCheck, type PlanBaseExpectation, type PlanCardKind, type PlanCardRequirement, type PlanClaim, type PlanDocument, type PlanOneScreen, type PlanOneScreenProofKind, type PlanRiskWord, type RunEstimate,
+  type PageCheck, type PlanBaseExpectation, type PlanCardKind, type PlanCardRequirement, type PlanCardSubRequirement, type PlanClaim, type PlanDocument, type PlanOneScreen, type PlanOneScreenProofKind, type PlanRiskWord, type RunEstimate,
 } from "@agentx/contracts";
 import { permissionKindOf } from "./plan-permission.js";
 import { pathsIn, planChangedFiles } from "../core/decisions/plan-facts.js";
@@ -169,6 +169,16 @@ function partnerOf(earlier: readonly PlanCardRequirement[], claim: PlanClaim, ba
   return [...earlier].reverse().find((entry) => entry.baseExpectation === "fails_today");
 }
 
+/** Every numbered line below a claim (1.1, 1.1.1, ...), in plan order. */
+const descendantsOf = (claim: PlanClaim): PlanClaim[] => (claim.children ?? []).flatMap((child) => [child, ...descendantsOf(child)]);
+/** Every numbered line of the plan (1, 1.1 and 2 are three): the one number the card, the proof and the pull request count with. */
+export const planRequirementTotal = (plan: Pick<PlanDocument, "claims">): number => plan.claims.reduce((sum, claim) => sum + 1 + descendantsOf(claim).length, 0);
+/** The numbered lines under a listed requirement, at most `PLAN_ONE_SCREEN_SUBS_MAX`; none when it has none. */
+const subsOf = (claim: PlanClaim, textMax: number): { subs?: PlanCardSubRequirement[] } => {
+  const subs = descendantsOf(claim).slice(0, PLAN_ONE_SCREEN_SUBS_MAX).map((child) => ({ id: child.id, text: cutWords(child.text, textMax) }));
+  return subs.length === 0 ? {} : { subs };
+};
+
 function requirementsOf(plan: PlanDocument, claims: readonly PlanClaim[], textMax: number): PlanCardRequirement[] {
   const waived = plan.checks?.noneReason !== undefined && plan.checks.proposed.length === 0 && (plan.e2e?.scenarios ?? []).length === 0;
   const out: PlanCardRequirement[] = [];
@@ -189,6 +199,7 @@ function requirementsOf(plan: PlanDocument, claims: readonly PlanClaim[], textMa
       ...(noCheck === undefined ? {} : { noCheck }),
       ...(proof === "browser" && signedInOf(plan, claim) ? { signedIn: true as const } : {}),
       ...(permission === undefined ? {} : { permission }),
+      ...subsOf(claim, textMax),
     });
   }
   return out;
@@ -242,7 +253,7 @@ function finish(draft: Draft, kind: PlanCardKind): Omit<PlanOneScreen, "characte
   return {
     ...draft, label: PLAN_CARD_WORDS.label[kind],
     // The card lists at most five requirements, but the yes covers all of them: said in the line under the button, beside what approving does next.
-    nextStep: draft.problems !== undefined ? PLAN_CARD_WORDS.blockedNextStep : draft.requirementsMore > 0 ? `${planCardApprovalCovers(draft.requirements.length + draft.requirementsMore)} ${PLAN_CARD_WORDS.nextStep[kind]}` : PLAN_CARD_WORDS.nextStep[kind],
+    nextStep: draft.problems !== undefined ? PLAN_CARD_WORDS.blockedNextStep : draft.requirementsMore > 0 ? `${planCardApprovalCovers(draft.requirementsTotal)} ${PLAN_CARD_WORDS.nextStep[kind]}` : PLAN_CARD_WORDS.nextStep[kind],
     rows: { changes: planCardChangesRow(draft.files, draft.filesMore), ...(wontTouch === undefined ? {} : { wontTouch }), risk: planCardRiskRow(draft.risk), ...(cost === undefined ? {} : { cost }) },
   };
 }
@@ -264,6 +275,7 @@ function draftOf(plan: PlanDocument, options: PlanOneScreenOptions, everything: 
     willDo: cutWords(willDoOf(plan.title), WILL_DO_MAX),
     requirements: requirementsOf(plan, top, REQUIREMENT_MAX),
     requirementsMore: plan.claims.length - top.length,
+    requirementsTotal: planRequirementTotal(plan),
     files,
     filesMore: count - files.length,
     wontTouch: (everything ? wont : wont.slice(0, PLAN_ONE_SCREEN_WONT_TOUCH_MAX)).map((entry) => cutWords(entry, WONT_TOUCH_MAX)),
