@@ -66,6 +66,7 @@ const GRID: Readonly<Record<CapabilityId, string>> = {
   "company.agent_model":                 "YY. .... .... ... .",
   "company.guardrails.set":              "YY. .... .... ... .",
   "company.identity_linking":            "YY. .... .... ... .",
+  "company.design_review":               "YY. .... .... ... .",
   "company.join.manage":                 "YY. .... .... ... .",
   "company.agent_directory":             "YY. .... .... ... .",
   "company.sources":                     "YY. .... .... ... .",

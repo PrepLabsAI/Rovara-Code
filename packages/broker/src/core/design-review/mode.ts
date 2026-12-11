@@ -57,6 +57,9 @@ export type DesignModeDecision =
     skip: SkipVerdict;
   };
 
+/** Whether Auto turns the review on: Understand says the design is needed, or (a project with no setting of its own) the task is big. */
+const needsDesign = (design: { needed: boolean } | undefined, byDefault: { big: boolean } | undefined): boolean => design?.needed === true || byDefault?.big === true;
+
 /**
  * The resolution of the mode, in the order the table gives it. Understand must have returned `ready` first: `answer` (a Just-answer) and `questions` are not decided, so a task that was
  * answered never gets a design review, and `design first:` waits for Understand to be ready like everything else.
@@ -96,7 +99,7 @@ export function resolveDesignMode(input: DesignModeInput): DesignModeDecision {
   }
   if (setting.mode === "never") return off("never", "setting_never");
   if (setting.mode === "always") return on("always");
-  if (design?.needed === true || input.byDefault?.big === true) return quick ? off("auto", "quick_chosen") : on("auto");
+  if (needsDesign(design, input.byDefault)) return quick ? off("auto", "quick_chosen") : on("auto");
   return off("auto", "not_needed");
 }
 

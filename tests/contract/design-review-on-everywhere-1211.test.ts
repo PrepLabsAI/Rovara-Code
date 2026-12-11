@@ -43,7 +43,7 @@ describe("DESIGN_REVIEW_ENABLED is 1 on every install", () => {
         const variables = variablesOf(broker[1]);
         expect(packedPiecesOf(variables["AGENTX_SETTINGS"]).get("dr")).toBe(CORE_DESIGN_REVIEW_ON);
         expect(variables).not.toHaveProperty(CORE_DESIGN_REVIEW_VARIABLE);
-        const read = unpackedBrokerVariables(variables, json as never);
+        const read = unpackedBrokerVariables(variables, json);
         expect(read[CORE_DESIGN_REVIEW_VARIABLE]).toBe("1");
         expect(designReviewEnabled(read as NodeJS.ProcessEnv)).toBe(true);
       });

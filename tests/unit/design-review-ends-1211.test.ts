@@ -22,17 +22,9 @@ async function toPlanCheck(w: World): Promise<void> {
   await finish(w, planning.operation, plannedStructured(w, planning.operation, planDocument({ claims: [{ id: "1", text: "x" }] }), 1));
 }
 
+// "Cannot start" for a plan check (a plan that cannot be read back when the check's row runs) is the one end the fakes cannot reach: the row runs inside the planning step's own commit. It is held by the source test below
+// (the call is `closeUnstartedCheck`) and by the helper test at the end (what `closeUnstartedCheck` returns for a plan check).
 describe("the plan check's ends, for a plan check", () => {
-  it("cannot start: a plan that cannot be read back goes to the person as not checked", async () => {
-    const w = await world({ mode: "never" });
-    await toPlanCheck(w);
-    // The plan is gone from the store before the check's row runs: the check cannot be given the plan, so it is not started.
-    w.h.deps.artifacts = { get: async () => undefined };
-    await w.h.flow.relayOnce();
-    await w.h.flow.dispatchOnce({ maxMessages: 10 });
-    expect(await workflowOf(w)).toMatchObject({ stage: "PLAN_REVIEW", state: "WAITING", critique: { status: "done", critiques: [] } });
-  });
-
   it("is lost or failed: the plan goes to the person as not checked", async () => {
     const w = await world({ mode: "never" });
     await toPlanCheck(w);

@@ -148,7 +148,7 @@ describe("who may change it, and what is refused", () => {
     const w = world();
     const refused = await w.call("POST", lockOf({ approverGroupId: "g1" }));
     expect({ status: refused.status, code: code(refused) }).toEqual({ status: 400, code: "CONFIG_INVALID" });
-    expect(refused.body["error"].message).toMatch(/groups/u);
+    expect((refused.body["error"] as { message: string }).message).toMatch(/groups/u);
     expect(await orgRow(w.store)).toBeUndefined();
     expect(w.staged).toEqual([]);
   });

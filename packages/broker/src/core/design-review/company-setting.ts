@@ -54,6 +54,19 @@ export interface SaveDesignReviewCompanyInput {
 /** The lock's fields that differ between two locks, by name only (never a value), for the audit event. */
 const changedFields = (from: DesignReviewLock, to: DesignReviewLock): string[] => (["tierAtLeast", "allowSkip", "capCeilingUsd", "approverGroupId"] as const).filter((field) => from[field] !== to[field]);
 
+/** The setting after the change and the audit facts that name it (by field, never by value), or undefined when it changes nothing. A lock Code refuses throws `CONFIG_INVALID`. */
+function applyChange(current: DesignReviewCompanyView, request: DesignReviewCompanyChange, groups: boolean): { next: DesignReviewCompanyView; facts: Record<string, string | number | boolean | string[]> } | undefined {
+  if (request.action === "allow") {
+    return current.allowed === request.allowed ? undefined : { next: { ...current, allowed: request.allowed }, facts: { setting: "allowed", from: current.allowed, to: request.allowed } };
+  }
+  const lock = DesignReviewLockSchema.safeParse(request.lock);
+  if (!lock.success) throw agentXError("CONFIG_INVALID", DESIGN_REVIEW_COMPANY_WORDS.invalid);
+  const checked = checkDesignReviewLockWrite(lock.data, groups);
+  if (!checked.ok) throw agentXError("CONFIG_INVALID", checked.message);
+  const fields = changedFields(current.lock, lock.data);
+  return fields.length === 0 ? undefined : { next: { ...current, lock: lock.data }, facts: { setting: "lock", changedFields: fields } };
+}
+
 /**
  * A company owner's or admin's change. `CHANGE_STALE` for a save made from another revision, `CONFIG_INVALID` for a lock Code refuses (a group where there are none), `CONFIG_INVALID` with the unreadable words for a stored row
  * that does not read (nothing is written over it). Answers the setting as it is after. The caller has proved who may change it.
@@ -63,27 +76,15 @@ export async function saveDesignReviewCompany(deps: SaveDesignReviewCompanyDeps,
   const current = await readDesignReviewCompanyView(deps.store, orgId);
   if (current.unreadable) throw agentXError("CONFIG_INVALID", DESIGN_REVIEW_COMPANY_WORDS.unreadable);
   if (current.revision !== request.expectedRevision) throw agentXError("CHANGE_STALE", DESIGN_REVIEW_COMPANY_WORDS.stale);
-  let next: DesignReviewCompanyView;
-  let facts: Record<string, string | number | boolean | string[]>;
-  if (request.action === "allow") {
-    if (current.allowed === request.allowed) return current;
-    next = { ...current, allowed: request.allowed };
-    facts = { setting: "allowed", from: current.allowed, to: request.allowed };
-  } else {
-    const lock = DesignReviewLockSchema.safeParse(request.lock);
-    if (!lock.success) throw agentXError("CONFIG_INVALID", DESIGN_REVIEW_COMPANY_WORDS.invalid);
-    const checked = checkDesignReviewLockWrite(lock.data, input.groups === true);
-    if (!checked.ok) throw agentXError("CONFIG_INVALID", checked.message);
-    const fields = changedFields(current.lock, lock.data);
-    if (fields.length === 0) return current;
-    next = { ...current, lock: lock.data };
-    facts = { setting: "lock", changedFields: fields };
-  }
+  const applied = applyChange(current, request, input.groups === true);
+  if (applied === undefined) return current;
+  const { next, facts } = applied;
   const revision = current.revision + 1;
   const at = new Date(deps.now()).toISOString();
   const key = orgKey(orgId);
   // `lock` is always written whole (an empty lock locks nothing), so a row with a policy and no lock never exists after a save.
-  const fields = { revision, lock: next.lock, policy: { allowed: next.allowed }, updatedBy: input.by, updatedAt: at } as const;
+  const lock = Object.fromEntries(Object.entries(next.lock).filter(([, value]) => value !== undefined)) as Record<string, string | number | boolean>;
+  const fields = { revision, lock, policy: { allowed: next.allowed }, updatedBy: input.by, updatedAt: at } as const;
   const items: TransactItem[] = [
     current.revision === 0
       ? { kind: "put", item: { ...key, ...fields }, condition: when.absent() }
