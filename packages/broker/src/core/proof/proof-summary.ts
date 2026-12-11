@@ -6,7 +6,7 @@
 // element, text or behaviour the requirement NAMES, run against the candidate build (`ProofAssertionInput`). A picture is evidence beside a requirement and never proves it (owner 2026-12-10: "complete and proper verification"); a visual
 // requirement with only a picture reads "needs a check". Any failing assertion for a requirement makes it not proven. A check that only read files proves nothing about what code does (G1206-286: reading a code file's text is not proof, and Rovara does not
 // plan such checks); a pass that stands on a Rovara-made mock, a doubted check or unconfirmed scripted replies is "checked, not proven". Pure: reads nothing, writes nothing, calls no model.
-import { PICTURE_ONLY_WORDS, PROVEN_BY, proofLevelFor, proofReasonOf, proofSummaryLineOf, shownProofStateOf, type ProofShownState, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofPictureTrace, type ProofRequirement, type ProofSummary, type ProvenBy, type SignInMark } from "@agentx/contracts";
+import { PICTURE_ONLY_WORDS, checkedNotProvenRowWords, PROVEN_BY, proofLevelFor, proofReasonOf, proofSummaryLineOf, shownProofStateOf, type ProofShownState, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofPictureTrace, type ProofRequirement, type ProofSummary, type ProvenBy, type SignInMark } from "@agentx/contracts";
 import type { NotTestedItem, ProofCheckResult, ProofEvidence, ProofRow, ProofScenarioRow, ProofTable } from "./proof-table.js";
 import { inertLine } from "./inert-text.js";
 
@@ -191,6 +191,11 @@ function whyNotProven(row: ProofRow): string {
   if (row.result === "failed") return "a check for it failed";
   if (row.result === "partly_tested") return "part of it is not tested";
   if (row.readOnly === true) return "its checks only read files; nothing ran the code";
+  // A check that PASSED for it says so, in the words of the pull request's row (never "no check covers it" beside a passing check): the table, the pull request and the task page read one reason.
+  if (row.result === "passed") {
+    const mocked = row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason;
+    return proofReasonOf(checkedNotProvenRowWords(mocked, row.notProvenWhy)) ?? "it passed, but nothing shows it would fail without the change";
+  }
   if (row.notProvenWhy !== undefined) return "the check that passed cannot tell the change from no change";
   if (row.evidence.some((item) => item.notProvenReason !== undefined)) return "the pass stands on a mock, a doubted check or unconfirmed scripted replies";
   return "no check or scenario covers it";
