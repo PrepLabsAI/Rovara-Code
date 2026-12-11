@@ -1,6 +1,6 @@
 // N4 / R3-6: the deterministic judge of "this change adds a way past sign-in outside the tests" (contracts/src/login-bypass.ts). Every pattern is caught, a test-path file is allowed, a bypass the repository already
 // has is never flagged (only additions are judged), and ordinary authentication work is not flagged.
-import { SIGNED_IN_HELPER_FILE, LOGIN_BYPASS_FINDINGS_MAX, findLoginBypassNotes, isExampleEnvFile, loginBypassNoteWords, LOGIN_BYPASS_WORDS, findLoginBypasses, isTestPath, loginBypassProblems, type LoginBypassFinding } from "@agentx/contracts";
+import { SIGNED_IN_HELPER_NAME, SIGNED_IN_HELPER_PREFIX, LOGIN_BYPASS_FINDINGS_MAX, findLoginBypassNotes, isExampleEnvFile, loginBypassNoteWords, LOGIN_BYPASS_WORDS, findLoginBypasses, isTestPath, loginBypassProblems, type LoginBypassFinding } from "@agentx/contracts";
 import { describe, expect, it } from "vitest";
 
 interface FileChange { path: string; created?: boolean; renamedFrom?: string; hunk: string[] }
@@ -142,21 +142,47 @@ describe("route folders never get the test-path pass; a real login route is not 
   });
 });
 
-describe("Rovara's signed-in helper (R3-3: rovara-mint-<hex>.py|.cjs) is never part of a change", () => {
-  it.each(["rovara-mint-0123456789abcdef.py", "rovara-mint-0123456789abcdef.cjs", "test/rovara-mint-0123456789abcdef.py", "tests/e2e/rovara-mint-fedcba9876543210.cjs", "src/auth/rovara-mint-helper.js", "app/api/rovara-mint-x.ts"])("a new file %s is blocked, test paths included", (path) => {
+describe("Rovara's signed-in helper (R3-3: rovara-session-mint-<hex>.py|.cjs) is never part of a change", () => {
+  it.each(["rovara-session-mint-0123456789abcdef.py", "rovara-session-mint-0123456789abcdef.cjs", "test/rovara-session-mint-0123456789abcdef.py", "tests/e2e/rovara-session-mint-fedcba9876543210.cjs", "src/auth/rovara-session-mint-helper.js", "app/api/rovara-session-mint-x.ts"])("a new file %s is blocked, test paths included", (path) => {
     expect(kinds(created(path, "export {};"))).toEqual([`session_helper_file:${path}`]);
   });
 
-  it("the pattern is the one R3-3 writes, exactly", () => {
-    expect(SIGNED_IN_HELPER_FILE.test("rovara-mint-0123456789abcdef.py")).toBe(true);
-    expect(SIGNED_IN_HELPER_FILE.test("rovara-mint-0123456789abcdef.cjs")).toBe(true);
-    expect(SIGNED_IN_HELPER_FILE.test("rovara-mint-0123.py")).toBe(false);
+  it("the pattern is the shared one R3-3 writes, exactly", () => {
+    expect(SIGNED_IN_HELPER_NAME.test("rovara-session-mint-0123456789abcdef.py")).toBe(true);
+    expect(SIGNED_IN_HELPER_NAME.test("rovara-session-mint-0123456789abcdef.cjs")).toBe(true);
+    expect(SIGNED_IN_HELPER_NAME.test("rovara-session-mint-0123.py")).toBe(false);
+    expect(SIGNED_IN_HELPER_PREFIX).toBe("rovara-session-mint-");
   });
 
   it("a file that only changes, or merely has a similar name, is not the helper", () => {
-    expect(kinds(added("test/rovara-mint-0123456789abcdef.py", "x = 1"))).toEqual([]);
+    expect(kinds(added("test/rovara-session-mint-0123456789abcdef.py", "x = 1"))).toEqual([]);
     expect(kinds(created("src/mint-coins.ts", "export {};"))).toEqual([]);
     expect(kinds(created("src/rovara-mintage.ts", "export {};"))).toEqual([]);
+  });
+});
+
+describe("a route-named folder under a test root is a test helper, not a shipped route", () => {
+  it.each([
+    ["e2e/pages/login.page.ts", "import { signSession } from '../../src/session';"],
+    ["tests/routes/auth.ts", "import { signSession } from '../../src/session';"],
+    ["tests/api/test/login.ts", "import { sealData } from 'iron-session';"],
+    ["cypress/support/routes/login.ts", "if (process.env.E2E_LOGIN) return adminUser;"],
+    ["playwright/pages/login.ts", "import { signSession } from '../session';"],
+    ["__tests__/app/api/login/route.ts", "import { signSession } from '../session';"],
+  ])("%s keeps the test-path pass", (path, line) => {
+    expect(kinds(created(path, line))).toEqual([]);
+  });
+
+  it.each([
+    ["app/api/test/login/route.ts", "import { signSession } from '@/lib/session';"],
+    ["src/app/api/e2e/login/route.ts", "import { signSession } from '@/lib/session';"],
+    ["pages/api/e2e/login.ts", "import { sealData } from 'iron-session';"],
+    ["src/pages/api/test/session.ts", "import { sealData } from 'iron-session';"],
+    ["src/routes/test/login.ts", "import { sealData } from 'iron-session';"],
+    ["apps/web/app/api/test/login/route.ts", "import { signSession } from '@/lib/session';"],
+    ["packages/site/src/api/e2e/login.ts", "import { signSession } from '@/lib/session';"],
+  ])("%s, at a source root with a test folder below it, is blocked", (path, line) => {
+    expect([...new Set(find(created(path, line)).map((finding) => finding.path))]).toEqual([path]);
   });
 });
 

@@ -296,6 +296,7 @@ export * from "./never-commit.js";
 export * from "./test-paths.js";
 export * from "./login-bypass.js";
 export * from "./login-bypass-scan.js";
+export * from "./signed-in-helper-name.js";
 export * from "./evidence-inert.js";
 export * from "./evidence-ai.js";
 export * from "./evidence-public.js";
