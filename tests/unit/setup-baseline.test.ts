@@ -5,12 +5,14 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  EvidencePackSchema, SetupTestSummarySchema, WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, orgProjectCatalogKey, projectPk, projectRevisionKey, wholeTaskSpendUsd, type OrgId,
+  EvidencePackSchema, SetupTestSummarySchema, TestEnvironmentBodySchema, testEnvDigest, WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, orgProjectCatalogKey, projectPk, projectRevisionKey, wholeTaskSpendUsd, type OrgId,
 } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { environmentRepoRowKey, setupAgentKey } from "../../packages/broker/src/core/environment/keys.js";
 import { recordRepoResult } from "../../packages/broker/src/core/environment/session.js";
+import { testEnvLatestKey, testEnvRevisionKey } from "../../packages/broker/src/core/test-env/environment.js";
+import { documentOf } from "../../packages/broker/src/core/test-env/deps.js";
 import { baselineFor } from "../../packages/broker/src/core/test-env/baseline-cache.js";
 import { recordSetupBaseline, readSetupBaseline, setupBaselineKey, type SetupBaselineInput } from "../../packages/broker/src/core/test-env/setup-baseline.js";
 import { usableBaselineForResults, usableNightlyBaseline } from "../../packages/broker/src/core/test-env/nightly-usable.js";
@@ -49,6 +51,18 @@ async function world(options: { branch?: string; repositories?: Array<{ name: st
   const input = (over: Partial<SetupBaselineInput> = {}): SetupBaselineInput => ({ orgId: ORG, project: PROJECT, taskId: RUN, repo: REPO, commit: COMMIT, branch: "main", outcome: "ok", verified: true, checks: checks(), ...over });
   const record = (over: Partial<SetupBaselineInput> = {}) => recordSetupBaseline(deps(), input(over));
   return { store, deps, input, record, advance: (ms: number) => { clock += ms; }, now: () => clock };
+}
+
+/** An approved test environment at `revision` (a number that is NOT the project's own revision, 3, so a mix-up of the two shows). */
+async function approveEnvironment(store: MemoryDocumentStore, revision: number): Promise<void> {
+  const cmd = { cwd: "repo/svc", executable: "npm", args: ["test"], timeoutSeconds: 600 };
+  const environment = TestEnvironmentBodySchema.parse({
+    tier: "sandbox", repos: [{ repositoryId: REPO, setupCommands: [], checks: [{ id: "unit", label: "Unit tests", command: cmd, kind: "test" }] }], roundBudgetMin: 30, selection: { method: "full", alwaysRun: [], fullSuiteOn: [] },
+    nightly: { enabled: true, cronUtc: "0 6 * * *", branch: "main" }, services: [], data: { seeds: [], generator: "faker_seeded", seed: 7 }, accounts: [], prodDeny: { accountIds: ["111122223333"], hosts: [], arnPrefixes: [] }, capture: { screenshots: "failed", video: false, traces: false },
+  });
+  const digest = testEnvDigest(environment);
+  await store.put({ item: documentOf({ ...testEnvRevisionKey(ORG, PROJECT, revision), entityType: "TEST_ENV_REVISION", orgId: ORG, project: PROJECT, revision, approvedAt: "2026-11-09T09:00:00.000Z", approvedBy: "owner", digest, requestId: "r1", lessSafe: [], environment }) });
+  await store.put({ item: documentOf({ ...testEnvLatestKey(ORG, PROJECT), entityType: "TEST_ENV_LATEST", orgId: ORG, project: PROJECT, revision, digest }) });
 }
 
 // The rule's fixture: a candidate whose unit check failed on the original code and fails the same way on the candidate.
@@ -180,14 +194,30 @@ describe("only Rovara's own Get ready run may write the baseline", () => {
     expect(await alreadyFailingForResults({ store: w.store, now: w.now, env: ENV }, { companyId: ORG, project: PROJECT, taskId: RUN })).toEqual([]);
   });
 
-  it("the per-commit row goes through the trusted path (writer: readiness) when the baseline cache is on, and is not written when it is off", async () => {
+  it("the per-commit row goes through the trusted path (writer: readiness), keyed by the APPROVED environment revision, and is not written when the cache is off", async () => {
     const on = await world();
+    await approveEnvironment(on.store, 7);
     await on.record();
-    const found = await baselineFor(on.deps(), { orgId: ORG, project: PROJECT, envRevision: 3, branch: "main", baseCommit: COMMIT, ancestry: [] });
-    expect(found).toMatchObject({ partial: false, row: { writer: "readiness", headSha: COMMIT, failed: [BAD] } });
+    const found = await baselineFor(on.deps(), { orgId: ORG, project: PROJECT, envRevision: 7, branch: "main", baseCommit: COMMIT, ancestry: [] });
+    expect(found).toMatchObject({ partial: false, row: { writer: "readiness", headSha: COMMIT, failed: [BAD], envRevision: 7 } });
     const off = await world();
+    await approveEnvironment(off.store, 7);
     expect(await recordSetupBaseline({ ...off.deps(), env: {} }, off.input())).toMatchObject({ stored: true });
-    expect(await baselineFor(off.deps(), { orgId: ORG, project: PROJECT, envRevision: 3, branch: "main", baseCommit: COMMIT, ancestry: [] })).toBeUndefined();
+    expect(await baselineFor(off.deps(), { orgId: ORG, project: PROJECT, envRevision: 7, branch: "main", baseCommit: COMMIT, ancestry: [] })).toBeUndefined();
+  });
+
+  it("a row never answers for another revision: the project's own revision (3) and an older approved revision get nothing", async () => {
+    const w = await world();
+    await approveEnvironment(w.store, 7);
+    await w.record();
+    for (const envRevision of [3, 6, 8]) expect(await baselineFor(w.deps(), { orgId: ORG, project: PROJECT, envRevision, branch: "main", baseCommit: COMMIT, ancestry: [] })).toBeUndefined();
+  });
+
+  it("a project with no approved environment gets the setup baseline but no per-commit row (not even under the project's revision)", async () => {
+    const w = await world();
+    expect(await w.record()).toMatchObject({ stored: true });
+    expect(await readSetupBaseline(w.deps(), ORG, PROJECT)).toMatchObject({ failed: [BAD] });
+    for (const envRevision of [1, 3, 7]) expect(await baselineFor(w.deps(), { orgId: ORG, project: PROJECT, envRevision, branch: "main", baseCommit: COMMIT, ancestry: [] })).toBeUndefined();
   });
 
   it("the baseline is one company's: another company's project of the same name reads none", async () => {

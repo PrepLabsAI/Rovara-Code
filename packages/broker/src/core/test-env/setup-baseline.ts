@@ -12,7 +12,9 @@
 // Get ready run is Rovara's own, pinned by the broker, and it is where the tests are first run on a clean copy. So this function asks the SAME four questions, in the Get ready run's own terms, and refuses on the first no:
 //   slot lock             -> the run lock: the report is for the project's CURRENT Get ready run (the project's run pointer names this task), the task is a setup run of this company and project, and the broker's own pin of the
 //                            repository at that commit exists (the worker cannot name a commit the broker did not pin);
-//   environment revision  -> the project's current revision is read here, from the broker's own record, and written into the row (it is the revision a row's key holds); the repository must still be in it;
+//   environment revision  -> TWO different numbers, never mixed. The project's own revision (its catalog's `latestRevision`, a count of project versions) is read here from the broker's own record and only checks that the
+//                            repository is still in the project; the stored SETUP baseline carries it as information (nothing reads it back). The per-commit row is keyed by the APPROVED TEST-ENVIRONMENT revision (the number the
+//                            nightly's rows and `baselineFor` use, so a row of another environment revision never answers for this one); a project with no approved environment gets NO per-commit row, only the setup baseline;
 //   branch                -> the branch is the project's default branch from the broker's own record. The run is pinned at that branch's head by the broker, never by the worker. A caller that names any other branch is refused;
 //   arithmetic            -> the numbers are re-parsed here (`SetupTestSummarySchema` and `NightlyBaselineSchema`): total is passed, failed and skipped; every failing test is listed or counted; the failing set is whole.
 // And two more that only a Get ready run needs: the repository's row must be a CLEAN verified run (`ok` and `verified`: the install proved on a new copy at the pinned commit, no tracked file changed), and a project of
@@ -30,6 +32,7 @@ import { mintTrustedBaselineRun, recordBaselineRow } from "./baseline-cache.js";
 import { documentOf, type TestEnvDeps } from "./deps.js";
 import { baselineCacheEnabled } from "./switch.js";
 import { failingSetIsWhole } from "./nightly.js";
+import { readApprovedTestEnvironment } from "./environment.js";
 
 /** The key of the project's setup baseline (the Get ready run's), beside the nightly's `TESTENV#BASELINE#LATEST`. */
 export const setupBaselineKey = (orgId: OrgId, project: string): DocumentKey => ({ pk: projectPk(orgId, project), sk: "TESTENV#BASELINE#SETUP#LATEST" });
@@ -120,7 +123,7 @@ export async function recordSetupBaseline(deps: Pick<TestEnvDeps, "store" | "now
     const { summary } = one;
     const at = new Date(deps.now()).toISOString();
     const baseline = NightlyBaselineSchema.parse({
-      recordedAt: at, envRevision: facts.revision, branch: facts.branch, headSha: input.commit, finishedAt: at,
+      recordedAt: at, envRevision: facts.revision /* the PROJECT's revision, information only; the per-commit row takes the approved environment's */, branch: facts.branch, headSha: input.commit, finishedAt: at,
       tests: { total: summary.total, passed: summary.passed, failed: summary.failed, skipped: summary.skipped }, failed: [...summary.failedIds].sort(), flaky: [],
       ...(summary.unlisted === undefined || summary.unlisted === 0 ? {} : { failedUnlisted: summary.unlisted }),
     });
@@ -134,13 +137,19 @@ export async function recordSetupBaseline(deps: Pick<TestEnvDeps, "store" | "now
   }
 }
 
-/** The per-commit row, through the same trusted path as the nightly's (switch `ROVARA_BASELINE_CACHE`, as the nightly's row; the install's environment is passed in, never read from the process, so no environment given means off). A fault here does not undo the baseline, which is what the rule reads. */
+/**
+ * The per-commit row, through the same trusted path as the nightly's (switch `ROVARA_BASELINE_CACHE`, as the nightly's row; the install's environment is passed in, never read from the process, so no environment given
+ * means off). Its key holds the APPROVED TEST-ENVIRONMENT revision, because `baselineFor` and the nightly's rows use that one: the project's own revision (`latestRevision`) counts project versions and is a different number,
+ * so a row keyed by it could answer for an unrelated environment. No approved environment (or one that cannot be read): no row; the setup baseline item above is still stored.
+ */
 async function keepRow(deps: Pick<TestEnvDeps, "store" | "now" | "env">, input: SetupBaselineInput, baseline: NightlyBaseline): Promise<void> {
   if (!baselineCacheEnabled(deps.env ?? {})) return;
   try {
+    const approved = await readApprovedTestEnvironment(deps, input.orgId, input.project);
+    if (approved === undefined) return;
     const { coverageMapRef: _map, coverageMapBuiltAt: _built, ...row } = baseline;
     void _map; void _built;
-    await recordBaselineRow(deps, mintTrustedBaselineRun({ orgId: input.orgId, project: input.project, row: { ...row, writer: "readiness" } }));
+    await recordBaselineRow(deps, mintTrustedBaselineRun({ orgId: input.orgId, project: input.project, row: { ...row, envRevision: approved.revision, writer: "readiness" } }));
   } catch { /* the row is an addition */ }
 }
 
