@@ -27,6 +27,7 @@ import type { ApproverDirectory } from "./ports.js";
 import { readVisible } from "./read-visible.js";
 import type { LessonStore } from "./store.js";
 import type { Lesson } from "./types.js";
+import { sendChatEvent } from "../core/notifier/sender.js";
 
 const DAY = 86_400_000;
 const WEEK = 7 * DAY;
@@ -242,7 +243,7 @@ export async function sendLessonDigests(deps: DigestNoticeDeps, projects: readon
           const event = { version: 1, id: eventId(companyId, project, week, personId, notifyTargetKey(target)), type: "progress", channel: target.channel, conversation: target.conversation, createdAt: new Date(now).toISOString(), data: { text } } as ChannelEvent;
           let timer: ReturnType<typeof setTimeout> | undefined;
           try {
-            await Promise.race([adapter.deliver(event), new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("timeout")), DIGEST_SEND_TIMEOUT_MS); timer.unref?.(); })]);
+            await Promise.race([sendChatEvent(adapter, event), new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("timeout")), DIGEST_SEND_TIMEOUT_MS); timer.unref?.(); })]);
             outcome.sent += 1;
             delivered += 1;
           } catch (error) {

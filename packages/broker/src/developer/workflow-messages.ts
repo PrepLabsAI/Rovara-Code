@@ -6,7 +6,8 @@ import {
   CI_FIX_ROUNDS_MAX, CHECKS_BROKEN_LEGACY_REASON, blockReasonSentence, rovaraWords, readStepEnd, stepEndStoredReasons, type StepEndStep, isPlanUnreadableBlockReason, workflowFixRounds, isCiFixBlockReason, isBranchSyncBlockReason, WORKFLOW_AUTO_PUBLISH_FAILED_WORDS, WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE, WORKFLOW_BLOCK_REASONS, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
   WORKFLOW_KEEP_PULL_REQUESTS_NOTE, WORKFLOW_RESOLVE_FINDINGS_MAX, openReviewFindings, redactText, workflowKeepPullRequestsOffered, sendBackProblems, workflowIsReviewOnly, workflowReviewsSawPartialDiff, workflowCheckResultBroken, workflowSelectedChecks, workflowSendBackOffered, workflowApplicationEvidenceCodes, workflowReadmitsApplicationRound, type WorkflowSnapshot,
 } from "@agentx/contracts";
-import { PLAN_UNREADABLE_NEXT, planUnreadableWords, splitTextAtLines, workflowStopOf, type PlanUnreadableCategory } from "@agentx/contracts";
+import { PLAN_UNREADABLE_NEXT, planUnreadableWords, splitTextAtLines, typedStopOf, workflowStopOf, type PlanUnreadableCategory } from "@agentx/contracts";
+import { stopSentence } from "../core/notifier/words.js";
 import { GENERAL_FAKE_MADE_NOTE, browserRunnerSentenceOf, isCandidateCaptureBlockReason } from "@agentx/contracts";
 import { E2E_OWNER_SENTENCES } from "../e2e/owner-sentences.js";
 import { WORKFLOW_ACTION_IDS } from "./workflow-actions.js";
@@ -947,8 +948,11 @@ function laterRepliesLine(context: WorkflowMessageContext): string | undefined {
 
 /** The thread post for the task's current step, or undefined when this step has nothing to say. */
 export function workflowMessage(context: WorkflowMessageContext): WorkflowMessage | undefined {
-  const copy = copyOf(context);
-  if (copy === undefined) return undefined;
+  const found = copyOf(context);
+  if (found === undefined) return undefined;
+  // A block that carries a TYPED stop (the words table's: code, cause and the one action) says exactly that, as the task page, Linear and the web notice do. The buttons stay: they are this card's own ways out.
+  const stop = typedStopOf(context.workflow);
+  const copy = stop === undefined ? found : { ...found, text: stopSentence({ ...stop, cause: slackText(redactText(stop.cause)) }, { format: "slack", linkUrl: context.taskPageUrl }) };
   const replies = laterRepliesLine(context);
   const text = replies === undefined ? copy.text : `${copy.text}\n${replies}`;
   const buttons = context.peopleEnabled === true

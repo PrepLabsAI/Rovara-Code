@@ -1,7 +1,7 @@
 // The retired workflow's additional thread moments, using its message builders and the core's
 // company/member checks and durable notice claims. Re-read on every session refresh: a failed
 // post is retried even when the summary did not change, and an old event never narrates an old step.
-import { isPlanUnreadableBlockReason, type OrgId, type RichMessage, type WorkflowSnapshot, PLAN_UNREADABLE_CATEGORIES, planUnreadableCategory } from "@agentx/contracts";
+import { isPlanUnreadableBlockReason, typedStopOf, type OrgId, type RichMessage, type WorkflowSnapshot, PLAN_UNREADABLE_CATEGORIES, planUnreadableCategory } from "@agentx/contracts";
 import { workflowMessage, workflowMessageKey, type WorkflowMessageContext } from "../../developer/workflow-messages.js";
 import { AutoFixAskSchema } from "../../developer/autofix-messages.js";
 import { planRunRevisionsPast } from "../../developer/plan-self-check.js";
@@ -79,7 +79,8 @@ function feedbackReadyNotice(ready: FeedbackReady, taskPageUrl: string | undefin
 function coreWorkflowNotice(context: WorkflowMessageContext) {
   const message = workflowMessage(context);
   if (message === undefined) return undefined;
-  const page = context.taskPageUrl === undefined ? "" : `\nOpen the task page to act: ${context.taskPageUrl}`;
+  // A typed stop already says where to act (its action is a link to the task page, or "Waiting on <who>."), so the page is not said twice.
+  const page = context.taskPageUrl === undefined || typedStopOf(context.workflow) !== undefined ? "" : `\nOpen the task page to act: ${context.taskPageUrl}`;
   return { text: message.text + page, blocks: [
     ...message.blocks.filter((block) => block["type"] !== "actions"),
     ...(page === "" ? [] : [{ type: "section", text: { type: "mrkdwn", text: page.trim() } }]),

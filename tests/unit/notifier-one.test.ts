@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ChannelEventSchema, StopError, parseTaskView, type TaskView } from "@agentx/contracts";
+import { ChannelEventSchema, StopError, parseTaskView, stopOf, type TaskView } from "@agentx/contracts";
 import {
   LINEAR_HEARTBEAT_MS, createNotifier, channelMessageSink, decideNotices, renderAck, renderLinearActivity, renderMessage, renderStopNotice, renderWebLine, seenOf, statusWordOf, stopNoticeText, stopWordsOf, typedStopOf,
   type Binding, type Notice, type Seen, type Sink,
@@ -112,7 +112,7 @@ describe("the ack names the task (no 'Got it' without one)", () => {
 
 describe("a failure after the ack is a typed stop with a cause and an action", () => {
   it("a StopError keeps its code; a refusal by code is NOT_ALLOWED; anything else is PLATFORM_ERROR with a reference and no guess at its words", () => {
-    expect(typedStopOf(new StopError("SECRET_MISSING", { secret: "NPM_TOKEN" })).cause).toBe("The install needs NPM_TOKEN and it is not set.");
+    expect(typedStopOf(new StopError("SECRET_MISSING", { secret: "NPM_TOKEN" })).cause).toBe(stopOf("SECRET_MISSING", { secret: "NPM_TOKEN" }).cause);
     const generic = typedStopOf(new Error("ECONNRESET to 10.0.0.1"), { incidentSeed: "evt_abc" });
     expect(generic.code).toBe("PLATFORM_ERROR");
     expect(generic.incidentRef).toMatch(/^INC-[0-9A-F]{8}$/u);
@@ -127,7 +127,7 @@ describe("a failure after the ack is a typed stop with a cause and an action", (
       expect(words.action.label.length).toBeGreaterThan(1);
     }
     const stop = typedStopOf(new StopError("ACCOUNT_NOT_LINKED"));
-    expect(stopNoticeText(stop, { linkUrl: "https://app.rovara.example/link/abc", format: "slack" })).toBe("Stopped: Your account is not linked to a Rovara member yet, so nothing was started. <https://app.rovara.example/link/abc|Link your account>");
+    expect(stopNoticeText(stop, { linkUrl: "https://app.rovara.example/link/abc", format: "slack" })).toBe(`Stopped: ${stopOf("ACCOUNT_NOT_LINKED").cause} <https://app.rovara.example/link/abc|Link your account>`);
     expect(renderStopNotice(stop, { linkUrl: "https://app.rovara.example/link/abc" }).parts).toHaveLength(2);
     expect(renderStopNotice(stop).parts).toHaveLength(1);
   });

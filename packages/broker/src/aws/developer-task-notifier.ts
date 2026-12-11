@@ -37,6 +37,7 @@ import { SlackPostError, chatPostEphemeral, chatPostMessage, chatUpdate, createT
 import { readWorkflowE2ENotifierProjection } from "./workflow-e2e-notifier-projection.js";
 import { renderE2ENotifierSlackBlocks, renderE2EUnavailableSlackBlock } from "../e2e-presentation.js";
 import { slackCompanyDependenciesFromEnvironment } from "./slack-company-wiring.js";
+import { sendSlackPost, sendSlackPrivateNote } from "../core/notifier/sender.js";
 
 type Client = { send(command: unknown): Promise<unknown> };
 const errorName = (error: unknown) => (error instanceof Error ? error.name : "unknown");
@@ -140,7 +141,7 @@ async function deliverPeopleNotification(deps: NotifierDependencies, notice: Not
   // D1-2: Code's own task page is deleted (DEC 254zzz511), so this notice names no page to open.
   const text = `You now have the ${row.role} role on a Rovara task.`;
   try {
-    const posted = await deps.post({ ...taskScope(deps, await noticeTask(deps, notice)), channel: row.slackUserId, text });
+    const posted = await sendSlackPost(deps, { ...taskScope(deps, await noticeTask(deps, notice)), channel: row.slackUserId, text });
     try {
       await deps.documentClient.send(new UpdateCommand({ TableName: deps.tableName, Key: key,
         UpdateExpression: "SET #status = :sent, postedTs = :ts, postedChannel = :channel REMOVE claimUntil",
@@ -945,7 +946,7 @@ async function deliverAdminChange(deps: NotifierDependencies, notice: Notice): P
   if (change.dmClaimedAt !== undefined) deps.log({ event: "admin_change.dm_post_uncertain", reason: "claim_lapsed", changeId: change.changeId, traceId: change.traceId });
   let posted: { ts: string; channel?: string };
   try {
-    posted = await deps.post({ channel: change.slackUserId, ...adminChangeMessage(change, deps.now()) });
+    posted = await sendSlackPost(deps, { channel: change.slackUserId, ...adminChangeMessage(change, deps.now()) });
   } catch (error) {
     if (postMayHaveLanded(error)) deps.log({ event: "admin_change.dm_post_uncertain", reason: "post_error", changeId: change.changeId, traceId: change.traceId, error: errorName(error) });
     // Gives the claim back at once, so the retry need not wait for it to lapse. Best effort.
@@ -1112,7 +1113,7 @@ async function deliverRefusal(deps: NotifierDependencies, notice: Notice): Promi
     deps.log({ event: "developer_notifier.refusal_not_configured", taskId });
     return "stale";
   }
-  await deps.postEphemeral({ ...taskScope(deps, await noticeTask(deps, notice), refusal.teamId), channel: refusal.channelId, threadTs: refusal.threadTs, user: refusal.slackUserId, text: refusal.message });
+  await sendSlackPrivateNote(deps as Required<Pick<NotifierDependencies, "postEphemeral">>, { ...taskScope(deps, await noticeTask(deps, notice), refusal.teamId), channel: refusal.channelId, threadTs: refusal.threadTs, user: refusal.slackUserId, text: refusal.message });
   await putMarker(deps, marker);
   return "posted";
 }
@@ -1175,7 +1176,7 @@ async function deliverNudge(deps: NotifierDependencies, task: DeveloperTaskRecor
   const page = taskPageUrl(deps, task.taskId);
   const anchor = places[0]!.document.anchor;
   const link = page === undefined ? "" : ` <${slackText(`${page}?doc=${anchor}#${anchor}`)}|Open review>`;
-  await deps.post({ ...taskScope(deps, task), channel: share.channelId, threadTs: share.threadTs, text: `${name} left ${total === 1 ? "a comment" : `${total} comments`} on ${joined}.${link}` });
+  await sendSlackPost(deps, { ...taskScope(deps, task), channel: share.channelId, threadTs: share.threadTs, text: `${name} left ${total === 1 ? "a comment" : `${total} comments`} on ${joined}.${link}` });
   await putMarker(deps, marker);
   return "posted";
 }
@@ -1233,7 +1234,7 @@ async function deliverChatGptFallback(deps: NotifierDependencies, notice: Notice
     : taskScope(deps, (await readWorkspaceMeta(deps.documentClient, deps.tableName, notice.workspaceId))?.item, ownThread.teamId);
   // The thread is held like the task's other posts, whether it is the task's share thread or the operation's own: a paused or removed link is told nothing.
   if (await linkHold(deps, scope.workspace, thread.channel, ownThread === undefined ? task?.taskId : undefined) !== undefined) return "skipped";
-  await deps.post({ ...scope, ...thread, text: chatGptFallbackText(reason, slackUserId) });
+  await sendSlackPost(deps, { ...scope, ...thread, text: chatGptFallbackText(reason, slackUserId) });
   await deps.documentClient.send(new PutCommand({ TableName: deps.tableName, Item: { ...marker, entityType: "NOTICE", deliveredAt: new Date(deps.now()).toISOString(), ...noticeExpiry(deps) } }));
   return "posted";
 }
@@ -1337,7 +1338,7 @@ async function deliverToShare(deps: NotifierDependencies, notice: Notice, task: 
     const status = await currentStatus(deps, task);
     let ts: string;
     try {
-      ({ ts } = await deps.post({
+      ({ ts } = await sendSlackPost(deps, {
         ...taskScope(deps, task),
         channel: share.channelId,
         text: startMessage({ developerName: task.developerName, slackUserId: task.slackUserId, client: task.client, title: task.title, project: task.project, mode: share.mode, status, sharedReason: share.sharedReason }),
@@ -1389,7 +1390,7 @@ async function deliverToShare(deps: NotifierDependencies, notice: Notice, task: 
   // "closed". The checks above read the task before the post; at most one reply per notice lands late.
   let posted: { ts: string };
   try {
-    posted = await deps.post({ ...taskScope(deps, task), channel: share.channelId, threadTs: share.threadTs, text: reply.text, ...(reply.blocks === undefined ? {} : { blocks: reply.blocks }) });
+    posted = await sendSlackPost(deps, { ...taskScope(deps, task), channel: share.channelId, threadTs: share.threadTs, text: reply.text, ...(reply.blocks === undefined ? {} : { blocks: reply.blocks }) });
   } catch (error) {
     // Nothing was posted: the words are free for the next delivery. A post that may have landed keeps the claim
     // until its lease ends, as the start message does.

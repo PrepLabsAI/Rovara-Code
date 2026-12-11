@@ -41,6 +41,7 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { personIsServed, tenantIsCompanys, type ChannelCompanyOf, type ChannelMemberRule } from "./company.js";
 import { readTaskThread, type TaskThread } from "./threads.js";
 import { channelLinkState } from "./bindings.js";
+import { sendChatEvent } from "../notifier/sender.js";
 
 type Log = (event: string, fields: Record<string, unknown>) => void;
 
@@ -286,7 +287,7 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
       const title = inertTicketTitle(typeof task["title"] === "string" ? task["title"] : "");
       const { conversation } = thread;
       const base = (key: string) => ({ version: 1 as const, id: eventIdOf(orgId, sessionId, key), channel: conversation.channel, conversation, createdAt: new Date(deps.now()).toISOString() });
-      const tell = (event: ChannelEvent): Promise<void> => adapter.deliver(event);
+      const tell = (event: ChannelEvent): Promise<void> => sendChatEvent(adapter, event);
       const where = open(taskId, taskWhere);
 
       if (moment === "setup_paused") {
@@ -334,7 +335,7 @@ export function channelThreadHandler(deps: ThreadNoticeDeps): CodeMilestoneHandl
           // S1: where the adapter takes the registry's presses, the plan card is the registry's: Approve, Request changes (and Reject where the approvers take it from the chat), judged again at each press.
           const registryCard = await registryPlanCard({
             capabilities: adapter.capabilities, served: deps.taskActions, chatTakes, requirement: found.requirement, chatMethod: `${CHAT_METHOD_PREFIX}${conversation.channel}`,
-            task: task as unknown as TaskRecord, taskUrl, text: cardWords, leavesOut, nowMs: deps.now(), deliver: (data) => adapter.deliver({ ...base(key), type: "message", data }),
+            task: task as unknown as TaskRecord, taskUrl, text: cardWords, leavesOut, nowMs: deps.now(), deliver: (data) => sendChatEvent(adapter, { ...base(key), type: "message", data }),
           });
           if (registryCard !== undefined) return registryCard;
           const posted = await postApprovalCard({ store: deps.store, orgId, now: deps.now, companyOf: deps.companyOf }, {
@@ -407,7 +408,7 @@ export function queueThreadNotice(deps: Pick<ThreadNoticeDeps, "store" | "regist
     const words = event.kind === "started" ? QUEUE_STARTED_THREAD_WORDS : queueStoppedThreadWords(event.reason);
     const text = `${words} "${inertTicketTitle(event.task.title)}"${link === undefined ? "" : `\n${link}`}`;
     const key = `queue_${event.kind}`;
-    await send(orgId, sessionId, key, () => adapter.deliver({ version: 1, id: eventIdOf(orgId, sessionId, key), channel: thread.conversation.channel, conversation: thread.conversation, createdAt: new Date(deps.now()).toISOString(), type: "progress", data: { text } }));
+    await send(orgId, sessionId, key, () => sendChatEvent(adapter, { version: 1, id: eventIdOf(orgId, sessionId, key), channel: thread.conversation.channel, conversation: thread.conversation, createdAt: new Date(deps.now()).toISOString(), type: "progress", data: { text } }));
   };
 }
 
@@ -453,7 +454,7 @@ export function messageSeenThreadNotice(deps: Pick<ThreadNoticeDeps, "store" | "
         }
         // The fallback line is the channel thread's: never said there for a message that was sent in a direct message.
         if (adapter === undefined || thread === undefined || direct) return;
-        await adapter.deliver({ version: 1, id: eventIdOf(orgId, sessionId, key), channel: thread.conversation.channel, conversation: thread.conversation, createdAt: new Date(deps.now()).toISOString(), type: "progress", data: { text: SEEN_THREAD_WORDS } });
+        await sendChatEvent(adapter, { version: 1, id: eventIdOf(orgId, sessionId, key), channel: thread.conversation.channel, conversation: thread.conversation, createdAt: new Date(deps.now()).toISOString(), type: "progress", data: { text: SEEN_THREAD_WORDS } });
       });
     }
   };

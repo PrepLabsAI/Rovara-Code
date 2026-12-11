@@ -6,7 +6,7 @@
 // the reader may not take is said in words with its reason (it is not a dead button); an action a chat cannot press (adding a secret, reconnecting GitHub) is a link to the task page, and with no page address the words say
 // where to go. Every shortening of a text is counted in `shortened`, so a surface can report a drop (it does not hide one).
 import { TASK_ACTION_IDS, taskActionButtonId, type MessageAction, type MessagePart, type TaskActionId, type TaskView, type TaskViewAction } from "@agentx/contracts";
-import { STAGE_ACTION_LABEL, STAGE_LABEL, STAGE_ORDER, statusWordOf } from "./words.js";
+import { STAGE_ACTION_LABEL, STAGE_LABEL, STAGE_ORDER, actionWords, statusWordOf } from "./words.js";
 
 const TEXT_MAX = 1_500;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -91,11 +91,11 @@ function pressButton(view: TaskView, action: TaskViewAction, primary: boolean): 
 type ActionPart = { button?: MessageAction; words?: string };
 /** An action as a button, a link to the page, or (no way to press it here) words that say where to go. Never nothing. */
 function actionPart(view: TaskView, action: TaskViewAction, primary: boolean, ctx: RenderContext, counter: Counter): ActionPart {
-  if (!action.allowed) return { words: fit(`${action.label}: ${action.whyNot ?? "you can't do this one."}`, counter, 300) };
+  if (!action.allowed) return { words: fit(actionWords(action), counter, 300) };
   const button = pressButton(view, action, primary);
   if (button !== undefined) return { button };
   const url = https(ctx.pageLinkFor?.(action)) ?? https(ctx.taskUrl);
-  return url === undefined ? { words: fit(`To ${action.label.toLowerCase()}, open the task in Rovara.`, counter, 300) } : { button: { type: "link", label: action.label.slice(0, 75), url, actionId: "rovara_open_task" } };
+  return url === undefined ? { words: fit(actionWords(action), counter, 300) } : { button: { type: "link", label: action.label.slice(0, 75), url, actionId: "rovara_open_task" } };
 }
 
 /** The message for a task view, for a chat thread. */
@@ -150,7 +150,8 @@ export function renderLinearActivity(view: TaskView, ctx: RenderContext = {}): L
     case "working": return { type: "action", action: STAGE_ACTION_LABEL[view.stage], parameter: fit(view.headline, counter, 300) };
     case "needs_you": return { type: "elicitation", body: `${status}: ${fit(view.headline, counter)}${doIt}` };
     case "done": return { type: "response", body: doneBody(view, counter) };
-    case "stopped": return { type: "error", body: `${status}: ${fit(view.stop?.cause ?? view.headline, counter)}${view.stop?.incidentRef === undefined ? "" : `\nReference: ${view.stop.incidentRef}`}${doIt}` };
+    // The stop's action as every chat says it (`actionWords`): a link to the page for a move a person takes, "Waiting on <who>." for one nobody here can take.
+    case "stopped": return { type: "error", body: `${status}: ${fit(view.stop?.cause ?? view.headline, counter)}${view.stop?.incidentRef === undefined ? "" : `\nReference: ${view.stop.incidentRef}`}${act === undefined ? "" : `\n${actionWords(act, { format: "plain", linkUrl: https(ctx.pageLinkFor?.(act)) ?? page })}`}` };
     default: return { type: "thought", body: `${status}: ${fit(view.headline, counter)}${linkLine("Open", page)}` };
   }
 }

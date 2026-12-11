@@ -21,6 +21,7 @@ import { cardMayBeDecidedInChat, readApprovalCard, type ApprovalCard } from "./c
 import { channelLinkFence, issueChannelLinkCode } from "./links.js";
 import { answeredOrThrow, chatIdentityReader, resolveConnectedIdentity } from "../people/connected-identity.js";
 import { personIsServed, type ChannelCompanyOf, type ChannelMemberRule } from "./company.js";
+import { sendChatEvent } from "../notifier/sender.js";
 
 type Log = (entry: Record<string, unknown>) => void;
 
@@ -125,7 +126,7 @@ export function createChannelSink(deps: ChannelSinkDeps): ChannelInboundSink {
     const base = { version: 1 as const, id: channelEventId(), channel: deps.channel, conversation, createdAt: new Date(deps.now()).toISOString() };
     const event = (type === "progress" ? { ...base, type, data: { text, ...(onlyTo === undefined ? {} : { onlyTo }) } } : { ...base, type, data: { code: "not_applied", text } }) as ChannelEvent;
     try {
-      await deps.adapter.deliver(event);
+      await sendChatEvent(deps.adapter, event);
       return true;
     } catch (error) {
       log({ event: "channel.reply_failed", errorName: error instanceof Error ? error.name : "unknown" });
@@ -146,7 +147,7 @@ export function createChannelSink(deps: ChannelSinkDeps): ChannelInboundSink {
   async function acknowledge(conversation: ConversationRef, inReplyTo: string): Promise<void> {
     const event = { version: 1 as const, id: channelEventId(), channel: deps.channel, conversation, createdAt: new Date(deps.now()).toISOString(), type: "ack", data: { inReplyTo } } as ChannelEvent;
     try {
-      await deps.adapter.deliver(event);
+      await sendChatEvent(deps.adapter, event);
     } catch (error) {
       log({ event: "channel.ack_failed", errorName: error instanceof Error ? error.name : "unknown" });
     }

@@ -7,23 +7,18 @@
 //   thread or session (`renderStopNotice`, `stopNoticeText`). `StopError` keeps its code; a person-facing refusal maps to `NOT_ALLOWED` or `ACCOUNT_NOT_LINKED`; anything else is `PLATFORM_ERROR`, which carries an
 //   incident ref support can look up and is never explained by guessing at the error's words (P3: no logic reads a message).
 import { createHash } from "node:crypto";
-import { AgentXError, StopError, type MessagePart, type StopCode, type StopParams, type TaskView, type TypedStop } from "@agentx/contracts";
+import { AgentXError, StopError, stopOf, type MessagePart, type StopCode, type StopParams, type TaskView, type TypedStop } from "@agentx/contracts";
 import { renderMessage, type LinearActivity, type RenderContext, type RenderedMessage } from "./render.js";
-import { statusWordOf, stopWordsOf } from "./words.js";
+import { statusWordOf, stopSentence } from "./words.js";
 
 /** The ref a person can quote to support: made from the event or task it belongs to, so the same failure has the same ref in the thread and in the log. Never the error's words. */
 export function incidentRefOf(seed: string): string {
   return `INC-${createHash("sha256").update(seed, "utf8").digest("hex").slice(0, 8).toUpperCase()}`;
 }
 
-/** A typed stop for a code (the cause and the action are the words table's). */
+/** A typed stop for a code: the contracts' words table's own stop (cause, fixer, action), and for the catch-all the incident ref support looks up. */
 export function typedStopFor(code: StopCode, params: StopParams = {}, extra: { incidentSeed?: string; attempts?: number } = {}): TypedStop {
-  const words = stopWordsOf(code, params);
-  return {
-    code, params, cause: words.cause, fixer: words.fixer, action: { id: words.action.id, label: words.action.label, allowed: true },
-    ...(extra.attempts === undefined ? {} : { attempts: extra.attempts }),
-    ...(code === "PLATFORM_ERROR" ? { incidentRef: incidentRefOf(extra.incidentSeed ?? "platform") } : {}),
-  };
+  return stopOf(code, params, { ...(extra.attempts === undefined ? {} : { attempts: extra.attempts }), ...(code === "PLATFORM_ERROR" ? { incidentRef: incidentRefOf(extra.incidentSeed ?? "platform") } : {}) });
 }
 
 /**
@@ -39,23 +34,18 @@ export function typedStopOf(error: unknown, extra: { incidentSeed?: string } = {
 const https = (url: string | undefined): string | undefined => (url !== undefined && /^https:\/\/[^\s<>|]{1,2000}$/u.test(url) ? url : undefined);
 
 /**
- * A stop as one chat sentence: "Stopped: <cause> <action>." with the page link (or the one-use link) when there is one, and the incident ref for the catch-all. `format: "slack"` writes the link as `<url|label>`;
- * `plain` writes the label and the address. For a stop raised before a task existed (no task view yet).
+ * A stop as one chat sentence: "Stopped: <cause> <action>" with the page link (or the one-use link) when there is one, and the incident ref for the catch-all. `format: "slack"` writes the link as `<url|label>`; `plain`
+ * writes the label and the address. An action nobody here can take says "Waiting on <who>." (`stopSentence`, the one sentence every chat uses). For a stop raised before a task existed (no task view yet).
  */
 export function stopNoticeText(stop: TypedStop, options: { linkUrl?: string | undefined; format?: "slack" | "plain" } = {}): string {
-  const url = https(options.linkUrl);
-  const label = stop.action.label;
-  // The action is always said: a link when there is a page to send the person to, else the words for what to do (a chat cannot press "Add it").
-  const action = url === undefined ? ` What to do: ${label.charAt(0).toLowerCase()}${label.slice(1)} in Rovara.` : options.format === "plain" ? ` ${label}: ${url}` : ` <${url}|${label}>`;
-  const ref = stop.incidentRef === undefined ? "" : ` Reference: ${stop.incidentRef}.`;
-  return `Stopped: ${stop.cause}${action}${ref}`;
+  return stopSentence(stop, options);
 }
 
 /** The same stop as the neutral message parts (for an adapter that takes them): the sentence, and one link button when there is a page to send the person to. */
 export function renderStopNotice(stop: TypedStop, options: { linkUrl?: string | undefined } = {}): { text: string; parts: MessagePart[] } {
   const url = https(options.linkUrl);
   const text = stopNoticeText(stop, { format: "plain" });
-  const link: MessagePart[] = url === undefined ? [] : [{ type: "actions", actions: [{ type: "link", label: stop.action.label.slice(0, 75), url, actionId: "rovara_open_task" }] }];
+  const link: MessagePart[] = url === undefined || !stop.action.allowed ? [] : [{ type: "actions", actions: [{ type: "link", label: stop.action.label.slice(0, 75), url, actionId: "rovara_open_task" }] }];
   return { text, parts: [{ type: "section", text }, ...link] };
 }
 

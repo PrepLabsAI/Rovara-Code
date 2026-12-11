@@ -31,6 +31,7 @@ import { effectiveLevel, refreshThreadOfTask, sendThreadMilestone, type ThreadOu
 
 export { inertTicketTitle } from "./text.js";
 import { setupEvidenceOf, setupBrokenWarningMessage, setupTrustLineOf } from "../setup-agent/recheck-rows.js";
+import { sendTicketComment } from "../notifier/sender.js";
 
 export const TICKET_UPDATES_PER_HOUR = 120;
 export const TICKET_UPDATES_PER_TASK = 12;
@@ -209,7 +210,7 @@ export async function sendTicketUpdate(deps: TicketUpdatesDependencies, mileston
       else {
         const text = setupText ?? commentTextOf(milestone, { moment: moment!, title: typeof task["title"] === "string" ? task["title"] : "", status: moved, queue, trustLine, taskUrl: deps.taskUrl?.(milestone.taskId) });
         // The comment's key is the claim's: the same update again is the same comment, never a second one. A task only its owner can see is written as an internal comment.
-        posted = await tracker.comment(ref, text, deps.scope, { key: `ticket_update:${milestone.taskId}:${key}`, requirePrivate: true }).then(() => "posted", (error: unknown) => { if (isFinal(error)) return refusalOf(error); throw error; });
+        posted = await sendTicketComment(tracker, ref, text, deps.scope, { key: `ticket_update:${milestone.taskId}:${key}`, requirePrivate: true }).then(() => "posted", (error: unknown) => { if (isFinal(error)) return refusalOf(error); throw error; });
         if (posted === "needs_write_access") missing = true;
       }
     }
