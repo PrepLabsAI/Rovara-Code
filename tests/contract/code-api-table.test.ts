@@ -49,9 +49,10 @@ describe("the one route table", () => {
     // IDENTITY-LINK (AUTH-IDENTITY #21): four more developer rows, GET /v1/dev/me/identity-link and POST .../start, .../finish and .../decline, full access only (231 became 235). No schema, no version bump.
     // TE-H1 BROWSER-EVIDENCE (Code API 1.43): three app rows, GET, PUT and DELETE /v1/app/projects/{project}/browser-evidence (a project's browser-evidence recipe; company owner or admin only), after the per-repo rules rows (114 became 117). The PUT and DELETE rows carry schemas, so the version moves (1.42 became 1.43).
     // ONE-PLAN 1210 (M3): one more developer row, GET /v1/dev/tasks/{taskId}/view (the task view alone, with an ETag), 235 became 236; Code API 1.44.
+    // SPEND-SPLIT (Code API 1.47): one more app row, GET /v1/app/org/report/spend (the month by AI source and by step, and the tasks started per project; company owner or admin only), 117 became 118.
     // ONE-PLAN 1210 (action door): one more developer row, POST /v1/dev/tasks/{taskId}/actions/{actionId} (the task view's one action door; tasks:act, with a request and a response schema), 236 became 237; Code API 1.46.
-    // OP-LATER-DELETE (12-11): the app row GET /v1/app/tasks/{taskId}/feature-choices is deleted (nothing calls it since the plan card lost its feature line), 117 became 116. A plain `full` row: no schema, the 1.47 digest is untouched.
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([237, 116]);
+    // OP-LATER-DELETE (12-11): the app row GET /v1/app/tasks/{taskId}/feature-choices is deleted (nothing calls it since the plan card lost its feature line), 117 became 116, and the spend-split row (118) lands over it: 117. A plain `full` row: no schema, the 1.47 digest is untouched.
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([237, 117]);
     expect(digest(DEV_ROUTES.map(keyOf))).toBe("2319fa6bfb6f2b5ab8088f25fc8244b7ebf6f36d5d46867af6a1a6c5f771aad1");
     expect(digest(APP_ROUTES.map(keyOf))).toBe("6bbccb4d929bbb19ef30d2c350f3c8bcc4b1fded6db7204a15d65b2558ed0eb6");
   });
@@ -73,6 +74,7 @@ describe("the one route table", () => {
       "company.github.read", "company.slack.read", "slack.channels.list", "slack.channel.read", "company.linear.read",
       "project.rules.read", "project.rules.save",
       "project.browserEvidence.read", "project.browserEvidence.save", "project.browserEvidence.delete",
+      "report.spend.read",
       "company.limits.read", "company.limits.save", "company.rules.read", "company.rules.save", "company.ai_source.read", "company.ai_source.save", "company.learning_switch.read", "company.learning_switch.save",
     ]);
   });

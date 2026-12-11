@@ -28,6 +28,7 @@ function world(options: { role?: OrgRole; audit?: "refuse"; gateway?: "none" | "
   const limits = { ...COMPANY_LIMITS_EXAMPLE };
   const gateway: CompanyRecordsGateway = {
     read: async () => { order.push("gateway"); fail(); return { company: COMPANY_A, limits: limits.rows, unreadable: [], ai: { source: "rovara", version: 1, state: "chosen" }, learning: { on: true, version: 1, state: "set" } } as never; },
+    spend: async () => { throw new Error("not read here"); },
     writeLimits: async (_c, input) => { order.push("gateway"); asked.push({ op: "limits", input }); fail(); return { company: COMPANY_A, outcome: "applied", limits: limits.rows } as never; },
     writeAi: async (_c, input) => { order.push("gateway"); asked.push({ op: "ai", input }); fail(); return { company: COMPANY_A, outcome: "applied", ai: { source: input.source, version: 1, state: "chosen" } } as never; },
     writeLearning: async (_c, input) => { order.push("gateway"); asked.push({ op: "learning", input }); fail(); return { company: COMPANY_A, outcome: "applied", learning: { on: input.on, version: 1, state: "set" } } as never; },

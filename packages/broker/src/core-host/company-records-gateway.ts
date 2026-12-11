@@ -3,6 +3,7 @@
 //
 //   POST <gateway>/v1/service/company-records   authorization: Bearer <service token>   (typ rovara-service+jwt, aud "rovara-model-gateway-company-records", cid = the company, signed by the install's TASK key)
 //     { company, op: "records.read" }
+//     { company, op: "spend.read", month }       the company's month by AI source and by step (the meter's counters)
 //     { company, op: "limits.write",   by, requestId, rows: [{ scope, period, amountMicros | null, expectedVersion }] }
 //     { company, op: "settings.write", by, requestId, ai: { expectedVersion, source, fallback? } | learning: { expectedVersion, on } }
 //
@@ -25,11 +26,15 @@ const ReadAnswer = z.object({ company: OrgIdSchema, limits: z.array(CompanyLimit
 const LimitsAnswer = z.object({ company: OrgIdSchema, outcome: z.enum(["applied", "replayed"]), limits: z.array(CompanyLimitRowSchema) }).passthrough();
 const AiAnswer = z.object({ company: OrgIdSchema, outcome: z.enum(["applied", "replayed"]), ai: CompanyAiSourceViewSchema }).passthrough();
 const LearningAnswer = z.object({ company: OrgIdSchema, outcome: z.enum(["applied", "replayed"]), learning: CompanyLearningSwitchViewSchema }).passthrough();
+const Figure = z.object({ name: z.string(), spentMicros: z.number().int().nonnegative(), estimatedMicros: z.number().int().nonnegative() });
+const SpendAnswer = z.object({ company: OrgIdSchema, month: z.string(), spentMicros: z.number().int().nonnegative(), estimatedMicros: z.number().int().nonnegative(), sources: z.array(Figure).max(100), steps: z.array(Figure).max(100) }).passthrough();
 export type CompanyRecordsRead = z.infer<typeof ReadAnswer>;
+export type CompanySpendRead = z.infer<typeof SpendAnswer>;
 
 /** What the routes need of the gateway. */
 export interface CompanyRecordsGateway {
   read(company: string): Promise<CompanyRecordsRead>;
+  spend(company: string, month: string): Promise<CompanySpendRead>;
   writeLimits(company: string, input: { by: string; requestId: string; rows: readonly CompanyLimitChange[] }): Promise<z.infer<typeof LimitsAnswer>>;
   writeAi(company: string, input: { by: string; requestId: string; expectedVersion: number; source: string; fallback?: readonly string[] | undefined }): Promise<z.infer<typeof AiAnswer>>;
   writeLearning(company: string, input: { by: string; requestId: string; expectedVersion: number; on: boolean }): Promise<z.infer<typeof LearningAnswer>>;
@@ -71,6 +76,7 @@ export function companyRecordsGateway(input: Omit<OfferedModelsHttpInputs, "sign
   }
   return {
     read: (company) => call(company, { op: "records.read" }, ReadAnswer),
+    spend: (company, month) => call(company, { op: "spend.read", month }, SpendAnswer),
     writeLimits: (company, body) => call(company, { op: "limits.write", by: body.by, requestId: body.requestId, rows: body.rows }, LimitsAnswer),
     writeAi: (company, body) => call(company, { op: "settings.write", by: body.by, requestId: body.requestId, ai: { expectedVersion: body.expectedVersion, source: body.source, ...(body.fallback === undefined ? {} : { fallback: body.fallback }) } }, AiAnswer),
     writeLearning: (company, body) => call(company, { op: "settings.write", by: body.by, requestId: body.requestId, learning: { expectedVersion: body.expectedVersion, on: body.on } }, LearningAnswer),

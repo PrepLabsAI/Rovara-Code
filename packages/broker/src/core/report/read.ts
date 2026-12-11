@@ -121,6 +121,27 @@ function featureOfAssignment(assignment: TaskFeatureRecord | undefined, features
   return resolved === undefined ? undefined : { id: resolved.id, source: assignment.source };
 }
 
+/** How many tasks started in `from`..`to` (instants), per project, from the stored report rows alone: a count reads no task, cost or milestone. More rows than one read looks at is unreadable, never a partial count. */
+export async function countReportTasksByProject(store: Pick<DocumentStore, "query">, orgId: OrgId, from: string, to: string): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  const sk = { op: "between" as const, low: `${REPORT_SK.task}${from}`, high: `${REPORT_SK.task}${to}#\uffff` };
+  let scanned = 0;
+  let cursor: string | undefined;
+  try {
+    do {
+      const page = await store.query({ pk: reportPartition(orgId), sk, limit: 100, ...(cursor === undefined ? {} : { cursor }) });
+      for (const raw of page.items) {
+        scanned += 1;
+        const row = rowBelongsToCompany(raw, orgId) ? storedRowOf(raw, orgId) : undefined;
+        if (row !== undefined) counts.set(row.project, (counts.get(row.project) ?? 0) + 1);
+      }
+      cursor = page.cursor;
+    } while (cursor !== undefined && scanned < REPORT_SCAN_MAX);
+  } catch { throw unavailable(); }
+  if (cursor !== undefined) throw unavailable();
+  return counts;
+}
+
 /** One page of the company's task rows. `query` is checked here (an unknown field, a wrong type or an out-of-range value is a refusal with fixed words). `now` is epoch milliseconds. */
 export async function readCompanyReportTasks(store: ReportReadStore, companyId: string, query: unknown, now: number = Date.now()): Promise<ReportTasksResponse> {
   const company = OrgIdSchema.safeParse(companyId);

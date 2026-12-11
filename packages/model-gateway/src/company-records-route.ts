@@ -5,6 +5,7 @@
 //                                             another route's token (its own audience) never opens this one
 //     body (exactly one of):
 //       { company, op: "records.read" }
+//       { company, op: "spend.read", month: "YYYY-MM" }         the company's month by AI source and by step (dynamo-meter.ts `monthSplit`): 200 { company, month, spentMicros, estimatedMicros, sources: [{ name, spentMicros, estimatedMicros }], steps: [...] }
 //       { company, op: "limits.write",   by, requestId, rows: [{ scope: { kind, id? }, period, amountMicros | null, expectedVersion }] }
 //       { company, op: "settings.write", by, requestId, ai: { expectedVersion, source, fallback? } }  or  { ..., learning: { expectedVersion, on } }
 //   200 { company, ... }   409 the version a change expected is not the stored one (nothing was written)   400 the body is not the contract   404 the body names another company than the token's
@@ -14,6 +15,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { AGENT_AI_FALLBACK_MAX, AGENT_AI_SOURCES, aiChoiceOf, type AgentAiSource } from "./agent-ai.js";
 import type { CompanyRecords} from "./company-records.js";
 import { LIMITS_SAVE_MAX, validTarget, type LimitChange, type LimitRead, type LimitScope, type LimitPeriod } from "./company-records.js";
+import type { MonthSplit } from "./dynamo-meter.js";
 import { GATEWAY_COMPANY_BUDGET_MAX, GATEWAY_COMPANY_RECORDS } from "./deploy.js";
 import type { Item, Plain } from "./dynamo.js";
 import { EVAL_AUTHORITY_ANSWERS } from "./eval-authority.js";
@@ -49,6 +51,8 @@ export interface CompanyRecordsHandlerOptions {
   /** createSignedTokenVerifier(..., COMPANY_RECORDS_TOKEN_KIND) over this gateway's one install. */
   verify: (token: unknown) => Promise<CompanyRecordsClaims | undefined>;
   records: CompanyRecords;
+  /** The agent meter, for `spend.read`. Absent: that op is unavailable. */
+  spend?: { monthSplit(iss: string, cid: string, month: string): Promise<MonthSplit> };
   now?: () => number;
 }
 
@@ -105,6 +109,13 @@ async function readAll(options: CompanyRecordsHandlerOptions, iss: string, cid: 
   const rows = limits.flatMap((read) => limitView(read) ?? []);
   const unreadable = limits.flatMap((read) => (read.state === "unreadable" ? [{ key: read.key }] : []));
   return { status: 200, body: { company: cid, limits: rows, unreadable, ai: aiView(ai, cid), learning: learningView(learning, cid) } };
+}
+
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/u;
+async function readSpend(options: CompanyRecordsHandlerOptions, claims: CompanyRecordsClaims, input: Record<string, unknown>): Promise<Answer> {
+  if (!exact(input, ["company", "op", "month"]) || typeof input.month !== "string" || !MONTH.test(input.month)) return ANSWERS.invalid;
+  if (options.spend === undefined) return ANSWERS.unavailable;
+  return { status: 200, body: { company: claims.cid, month: input.month, ...await options.spend.monthSplit(claims.iss, claims.cid, input.month) } };
 }
 
 async function writeLimits(options: CompanyRecordsHandlerOptions, claims: CompanyRecordsClaims, input: Record<string, unknown>): Promise<Answer> {
@@ -171,6 +182,7 @@ export async function answerCompanyRecords(options: CompanyRecordsHandlerOptions
   try {
     switch (input.op) {
       case "records.read": return exact(input, ["company", "op"]) ? await readAll(options, claims.iss, claims.cid, signal) : ANSWERS.invalid;
+      case "spend.read": return await readSpend(options, claims, input);
       case "limits.write": return await writeLimits(options, claims, input);
       case "settings.write": return await writeSetting(options, claims, input);
       default: return ANSWERS.invalid;
