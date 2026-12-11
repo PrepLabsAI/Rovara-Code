@@ -937,8 +937,10 @@ const sizedHold = (route: GatewayRoute, fit: Fit, claims: TaskClaims): boolean =
 /** The input tokens a call's hold counts: its text (the body less inline images and media) per `estimateInputTokens`, plus the images' own fixed count (inline media is added by `estimateCall`). */
 const holdInputTokens = (guarded: { bytes: Buffer; images?: { dataBytes: number; tokens: number } | undefined; media?: { dataBytes: number } | undefined }, sized: boolean): number =>
   estimateInputTokens(guarded.bytes.length - (guarded.images?.dataBytes ?? 0) - (guarded.media?.dataBytes ?? 0), sized) + (guarded.images?.tokens ?? 0);
-/** The task's step, for the company's month by AI source and by step (`ReserveInput.step`): only the agent route's calls (the product routes and the answers and learning calls are not coding steps). */
-const stepOf = (route: GatewayRoute, step: string): { step?: string } => route.product || route.purpose !== undefined ? {} : { step };
+/** The step names of the two company-key purposes in the month's split (their tokens' own step is a long route name): answers and the learning calls. */
+const PURPOSE_STEP = { answers: "answer", learning: "learning" } as const;
+/** The task's step, for the company's month by AI source and by step (`ReserveInput.step`): the agent route's calls by their task step, the answers and learning calls by their purpose; the product routes name none. */
+const stepOf = (route: GatewayRoute, step: string): { step?: string } => route.product ? {} : { step: route.purpose === undefined ? step : PURPOSE_STEP[route.purpose] };
 const taskHold = (route: GatewayRoute): { holdTask?: true } => route.product ? {} : { holdTask: true };
 /** What a refused hold answers: the status, words and fields (the refusal log's cap and reason, and whether the company's overrun busy line is counted). */
 interface ReserveAnswer { status: number; code: string; message: string; headers?: Readonly<Record<string, string>>; limit?: string; after?: AfterSpend; figures?: TaskFigures | undefined; cap?: MeterItem; reason?: RefusedLogReason; overrunBusy?: true }

@@ -9,8 +9,8 @@ const STEP_WORDS: Readonly<Record<string, string>> = {
   plan: "plan", plan_critique: "plan_check", plan_critic: "plan_check", plan_check: "plan_check", build: "build", implement: "build",
   review: "review", code_review: "review", security_review: "review", second_review: "review", feedback_review: "review", pull_request: "pr",
 };
-const NOTE_SOURCE = "Spend with no recorded source: calls made before the split was recorded, and answers and lessons AI.";
-const NOTE_STEP = "Spend with no recorded step: calls made before the split was recorded, and answers and lessons AI.";
+const NOTE_SOURCE = "Spend with no recorded source: calls made before the split was recorded.";
+const NOTE_STEP = "Spend with no recorded step: calls made before the split was recorded.";
 const usd = (micros: number): number => micros / 1_000_000;
 
 /** One dimension: its figures by name (merged by `label`), largest first, and the leftover as `other`. */
