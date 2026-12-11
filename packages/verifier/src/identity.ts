@@ -33,7 +33,6 @@ export function upstreamE2ECaseIdentity(item: E2EExpectedCase, title: string): {
   const upstreamResultId = sha256(canonicalJson({ testId: upstreamTestId, targetId: item.targetId, agent: item.agentId }));
   return { upstreamTestId, upstreamResultId };
 }
-export function contentDigest(value: unknown): string { return sha256(canonicalJson(value)); }
 
 /** Pinned e2e@0.20.0 resolve.js projection for the fixed, no-engine P0 config emitted here. */
 export function expectedE2EConfigDigest(rawConfig: { projectId: string; tests: readonly string[]; targets: readonly { name: string; platform: string }[]; workers: number; retries: number; timeout: number; cache: "off" }): string {

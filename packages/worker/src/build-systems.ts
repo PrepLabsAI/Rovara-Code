@@ -21,9 +21,6 @@ export function installBuildSystemProfiles(environment: NodeJS.ProcessEnv = proc
   return profiles;
 }
 
-export function installedBuildSystemProfiles(): readonly BuildSystemProfile[] {
-  return installed;
-}
 
 /** The detector modules of the installed profiles. */
 export function installedDetectorModules(): string[] {

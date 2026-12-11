@@ -13,7 +13,6 @@ const MEMBERS_PATH = "/v1/dev/company/members";
 /** The most member pages one command reads (100 people each). */
 const MAX_PAGES = 50;
 const ROLES = ["member", "admin", "owner"] as const;
-export type CompanyRole = (typeof ROLES)[number];
 const ROLE_WORDS: Record<string, string> = { owner: "owner", admin: "administrator", member: "member" };
 const METHOD_WORDS: Record<string, string> = { slack: "Slack", oidc: "company sign-in", github: "GitHub" };
 export interface CompanyMemberView { personId: string; role: string; joinedAt: string; name?: string; email?: string; signsInWith?: string; revokedAt?: string }

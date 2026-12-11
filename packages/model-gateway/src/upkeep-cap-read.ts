@@ -65,7 +65,6 @@ const ANSWERS = {
   refused: { status: 401, body: { error: { type: "unauthorized", message: "the service call is not signed" } } },
   unavailable: { status: 503, body: { error: { type: "unavailable", message: "model access unavailable" } } },
 } as const;
-export const UPKEEP_CAP_READ_ANSWERS = ANSWERS;
 
 const monthOf = (ms: number): string => new Date(ms).toISOString().slice(0, 7);
 

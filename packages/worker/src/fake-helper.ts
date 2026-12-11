@@ -14,9 +14,6 @@ import { z } from "zod";
 import { loadFixtureSetV2, parseFakeLedger, startFakeServer, type RunningFakeServer } from "@agentx/verifier/service-mocks";
 
 const DIGEST = /^[a-f0-9]{64}$/u;
-/** Where the launcher mounts the verified set, read-only, and where the ledger lives (the helper's own tmpfs). */
-export const FAKE_FIXTURE_PATH = "/rovara/fixture.json";
-export const FAKE_LEDGER_PATH = "/tmp/fake-ledger.jsonl";
 const FILE_PATH = /^\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+){0,12}$/u;
 /** The most a ledger the summary reads may weigh: the server's own bound is 2,048 lines of at most about 1 KiB each. */
 const LEDGER_READ_MAX_BYTES = 4 * 1024 * 1024;

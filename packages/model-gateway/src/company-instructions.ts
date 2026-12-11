@@ -104,7 +104,6 @@ export interface CompanyInstructionsHandlerOptions {
 }
 
 const ANSWERS = EVAL_AUTHORITY_ANSWERS;
-export const COMPANY_INSTRUCTIONS_ANSWERS = ANSWERS;
 
 type Request = { method: string; headers: Readonly<Record<string, string | string[] | undefined>>; body: AsyncIterable<Uint8Array> };
 

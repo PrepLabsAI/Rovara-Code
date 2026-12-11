@@ -227,5 +227,3 @@ export function endpointAdapter(ports: EndpointPortsForCompany): SourceAdapter {
  */
 export const unreadableSource = (source: ReachableSource): SourceAdapter => ({ source, read: async () => { throw new SourceFailure("list_unavailable", false); } });
 
-/** Throws the fixed failure an adapter's caller reads (used by process.ts when a source's credential is gone between the connected check and the read). */
-export const sourceGone = (reason: "key_refused" | "role_refused"): SourceFailure => new SourceFailure(reason, true);
