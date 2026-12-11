@@ -6,7 +6,7 @@
 // The other core services (merge tracking, the session sweep, notices) are joined on a laptop by the local root (`local/app/app.ts`), which carries laptop rules (fixed code settings, a sole
 // owner). A deployed install needs the same joins with its own settings and people; each is a `CoreService` the deployment supplies, and `coreWiringGaps` (core-wiring-guard.ts) names the required
 // ones that are missing so a runtime is never handed out half wired.
-import type { AdapterRegistry, DocumentChange, DocumentStore, OrgId } from "@agentx/contracts";
+import type { AdapterRegistry, DocumentChange, OrgId } from "@agentx/contracts";
 import { RepositoryGrantService } from "../repository-access.js";
 import { createStoreProjectSource } from "../core/task-flow/project-source.js";
 import { createTaskFlowFromRegistry, type RegistryTaskFlowOptions, type TaskFlow } from "../core/task-flow/flow.js";
@@ -37,7 +37,7 @@ export interface CoreRuntime {
 
 /** What the services builder is handed besides the flow: the validated CI mode reader, so merge tracking reads the same mode the task readers do. Undefined when not wired. */
 export interface CoreServiceWiring {
-  ciMode?: CheckedCiReporting["ciMode"] | undefined; /** The attention email's own seams (hosted core, switch on): the person's address and per-person links. Absent: as before. */ notification?: (Partial<Pick<AttentionDeliveryDependencies, "address" | "emailLinks" | "registry" | "companyOf" | "link" | "thread" | "planCarded" | "setupPausedTold" | "taskMoved" | "doneToldInThread">> & { remember?: (change: SessionChange) => Promise<void> }) | undefined;
+  ciMode?: CheckedCiReporting["ciMode"] | undefined; /** The attention email's own seams (hosted core, switch on): the person's address and per-person links. Absent: as before. */ notification?: (Partial<Pick<AttentionDeliveryDependencies, "address" | "emailLinks" | "registry" | "companyOf" | "link" | "thread" | "taskMoved">> & { remember?: (change: SessionChange) => Promise<void> }) | undefined;
   /** L4-P2: the notice service's live "does this person still administer the project" read for the admins' upkeep notice (`createUpkeepAdministers`). Absent: no upkeep row is delivered. */
   upkeep?: {
     administers(orgId: OrgId, developerId: string, project: string): Promise<boolean>;
@@ -52,7 +52,6 @@ export interface CoreServiceWiring {
   threadMoments?: boolean | undefined;
   /** R1 + L1 6.2: write a ticket's own plan-ready and closed moments (the ticket write-back is wired for the company). Needs the company's milestones; absent: none are written. */
   ticketMoments?: boolean | undefined;
-  threadRefresh?: ((orgId: OrgId, sessionId: string, store: DocumentStore) => Promise<void>) | undefined;
   /** ONE-PLAN 1210: the company's one notifier, told of each task whose session changed (`aws/hosted-notifier.ts`). */
   notifier?: { notify(taskId: string): Promise<unknown> } | undefined;
 }

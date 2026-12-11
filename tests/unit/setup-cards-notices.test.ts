@@ -16,7 +16,7 @@ import { readIntakeItem } from "../../packages/broker/src/core/intake/store.js";
 import { testOwnerIdentity, testOwnerPrincipal } from "../support/test-owner.js";
 import { FAKE_TRACKER_KIND, FakeTracker } from "../../packages/broker/src/plugins/fake/tracker.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
-import { SETUP_REPAIR_WORDS, driftTaskKey, plainSetupLink, recheckRowKey, setupAdminNoticeWords, setupBrokenTaskWords, SETUP_NEEDS_REPAIR_WARNING, setupRepairCardOf, setupEvidenceOf, setupMayBeOutOfDateWords, setupNotRecheckedWords, setupBrokenWarningMessage, setupPullRequestLineOf, setupStillWorksWords, setupTrustLineOf, type RecheckRow, type RecheckState } from "../../packages/broker/src/core/setup-agent/recheck-rows.js";
+import { SETUP_REPAIR_WORDS, driftTaskKey, plainSetupLink, recheckRowKey, setupAdminNoticeWords, SETUP_NEEDS_REPAIR_WARNING, setupRepairCardOf, setupEvidenceOf, setupMayBeOutOfDateWords, setupNotRecheckedWords, setupBrokenWarningMessage, setupPullRequestLineOf, setupStillWorksWords, setupTrustLineOf, type RecheckRow, type RecheckState } from "../../packages/broker/src/core/setup-agent/recheck-rows.js";
 import { repairToldKey } from "../../packages/broker/src/core/setup-agent/broken-notice.js";
 import { COMPANY, createHarness, newRequestId } from "../support/task-flow-harness.js";
 import { ThreadWorld } from "./support/setup-cards-thread-world.js";
@@ -104,7 +104,6 @@ describe("the words are one set, safe for a chat, with no cost in them", () => {
 
 describe("the chat thread: one warning message when the task reaches Build under a break", () => {
   const paused = (extra: Partial<CodeMilestone> = {}, org: OrgId = COMPANY): CodeMilestone => ({ kind: "setup_paused", orgId: org, taskId: ThreadWorld.TASK, at: iso(), text: "x", ...extra });
-  const prReady = (): CodeMilestone => ({ kind: "pr_ready", orgId: COMPANY, taskId: ThreadWorld.TASK, at: iso(), text: "ready", pullRequests: [{ repository: "demo", number: 7, url: "https://github.com/example/demo/pull/7" }] });
 
   it("sends the page's own words once, to the task's own thread, with no buttons, and says it once for the same break however often it is told", async () => {
     const w = await ThreadWorld.make();
@@ -143,14 +142,6 @@ describe("the chat thread: one warning message when the task reaches Build under
     expect((w.attempts[0] as { data: { text: string } }).data.text).toBe(setupBrokenWarningMessage(STEP, "https://app.example.test/p/payments/setup"));
   });
 
-  it("still tells the thread a person must act when milestone lines are muted", async () => {
-    const w = await ThreadWorld.make({ milestones: false });
-    await seed(w.store, { taskId: ThreadWorld.TASK, state: "broken" });
-    await w.handler.on(paused());
-    expect(w.attempts).toHaveLength(1);
-    expect((w.attempts[0] as ChannelEvent & { data: { text: string } }).data.text).toBe(setupBrokenWarningMessage(STEP));
-  });
-
   it("never tells another company's thread, a closed task, or a task of another company's record", async () => {
     const foreign = await ThreadWorld.make({ companyOf: async () => OTHER });
     await seed(foreign.store, { taskId: ThreadWorld.TASK, state: "broken" });
@@ -171,23 +162,6 @@ describe("the chat thread: one warning message when the task reaches Build under
     expect(planted.attempts).toHaveLength(0);
   });
 
-  it("the pull request message carries the evidence line only when the setup could not be re-checked; a pass keeps the plain pull request card", async () => {
-    const unclear = await ThreadWorld.make();
-    await seed(unclear.store, { taskId: ThreadWorld.TASK, state: "unclear" });
-    await unclear.handler.on(prReady());
-    expect(unclear.attempts).toHaveLength(1);
-    expect(unclear.attempts[0]!.type).toBe("progress");
-    expect((unclear.attempts[0] as { data: { text: string } }).data.text).toContain(`\n${setupNotRecheckedWords(["lockfile"])}`);
-    expect((unclear.attempts[0] as { data: { text: string } }).data.text).toContain("https://github.com/example/demo/pull/7");
-    const passed = await ThreadWorld.make();
-    await seed(passed.store, { taskId: ThreadWorld.TASK, state: "passed" });
-    await passed.handler.on(prReady());
-    expect(passed.attempts).toHaveLength(1);
-    expect(passed.attempts[0]!.type).toBe("pr");
-    const plain = await ThreadWorld.make();
-    await plain.handler.on(prReady());
-    expect(plain.attempts[0]!.type).toBe("pr");
-  });
 });
 
 // ---- the ticket (Linear on a hosted install): the same words as the thread
@@ -487,8 +461,6 @@ describe("nightly upkeep's read says why it is paused, to the people who manage 
 // ---- the once-only marker holds against a race, the requester hears once, and the wiring that carries all this is in place
 
 import { readFileSync } from "node:fs";
-import { setupPausedPosted } from "../../packages/broker/src/core/channel/thread-notices.js";
-import { taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
 
 describe("the admins' notice holds when two readers of one break meet", () => {
   it("a reader that read the marker as absent just before the other wrote it still writes nothing (the marker's own write is conditional)", async () => {
@@ -499,35 +471,6 @@ describe("the admins' notice holds when two readers of one break meet", () => {
     w.store.get = async (request) => (request.pk === key.pk && request.sk === key.sk ? undefined : realGet(request));
     expect(await w.queue(COMPANY, "payments", KEY_A)).toEqual({ queued: 0, deduped: true });
     expect(await w.pending()).toHaveLength(2);
-  });
-});
-
-describe("the requester hears the pause once: the needs-you reminder knows the thread was told", () => {
-  const session = { orgId: COMPANY, sessionId: taskSessionId(ThreadWorld.TASK), subject: { kind: "task", taskId: ThreadWorld.TASK } } as never;
-  const blocked = async (w: ThreadWorld) => { await w.store.update({ key: taskKey(ThreadWorld.TASK), ops: [{ op: "set", path: ["workflow"], value: { state: "BLOCKED", stage: "IMPLEMENT", revision: 3, blockReason: setupBrokenTaskWords(STEP) } }] }); };
-
-  it("is true only after the pause message was sent for the break that holds the task now", async () => {
-    const w = await ThreadWorld.make();
-    const told = setupPausedPosted({ store: w.store });
-    await seed(w.store, { taskId: ThreadWorld.TASK, state: "broken", key: KEY_A });
-    await blocked(w);
-    expect(await told(session)).toBe(false);
-    await w.handler.on({ kind: "setup_paused", orgId: COMPANY, taskId: ThreadWorld.TASK, at: iso(), text: "x" });
-    expect(await told(session)).toBe(true);
-    // A newer break has not been told yet.
-    await seed(w.store, { taskId: ThreadWorld.TASK, state: "broken", key: KEY_B });
-    expect(await told(session)).toBe(false);
-  });
-
-  it("is false for a task that is not blocked, another company's session and a store that fails", async () => {
-    const w = await ThreadWorld.make();
-    const told = setupPausedPosted({ store: w.store });
-    await seed(w.store, { taskId: ThreadWorld.TASK, state: "broken" });
-    await w.handler.on({ kind: "setup_paused", orgId: COMPANY, taskId: ThreadWorld.TASK, at: iso(), text: "x" });
-    expect(await told(session)).toBe(false);
-    await blocked(w);
-    expect(await told({ ...(session as object), orgId: OTHER } as never)).toBe(false);
-    await expect(setupPausedPosted({ store: { get: async () => { throw new Error("down"); } } })(session)).rejects.toThrow();
   });
 });
 
@@ -542,11 +485,11 @@ describe("the wiring that carries the lines is in place (a guard on the source: 
     expect(source("packages/broker/src/core/build-step/publish.ts")).toContain("...setupContextOf(task, setupLine)");
     expect(source("packages/broker/src/core/build-step/changed-files.ts")).toMatch(/\.\.\.\(setupLine === undefined \? \{\} : \{ setupLine \}\)/u);
   });
-  it("the hosted engine tells the admins of a break and reads the card for ITS company only, and the hosted thread notification knows when the thread was told", () => {
+  it("the hosted engine tells the admins of a break and reads the card for ITS company only, and the thread handler tells a setup pause once per break", () => {
     const root = source("packages/broker/src/aws/core-engine-root.ts");
     expect(root).toContain("flow.deps.setupBroken = async (input) => { await upkeep.setupBroken(input); };");
     expect(root).toContain("setupRead: (orgId, project) => (orgId === companyId ? readSetupBrokenNotice(");
-    expect(source("packages/broker/src/core-host/thread-notification.ts")).toContain("setupPausedTold: setupPausedPosted({ store }),");
+    expect(source("packages/broker/src/core/channel/thread-notices.ts")).toContain("const key = `setup_paused#${evidence.recheckKey}`;");
   });
   it("the Build warning stores fixed words, never the failing step, in the milestone and the session's timeline", () => {
     const start = source("packages/broker/src/core/build-step/start.ts");

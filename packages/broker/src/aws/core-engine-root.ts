@@ -127,7 +127,7 @@ import { recordChatThread } from "../core-host/chat-thread-record.js";
 import { taskActionChatOf } from "../core-host/task-action-routes.js";
 import { webAppOriginOf } from "./slack-company-wiring.js";
 import { taskMovedOn } from "../core/channel/thread-notices.js";
-import { hostedChannelView, hostedQueueNotice, hostedSeenNotice, hostedThreadHandler, hostedThreadNotification, hostedWorkflowThreadRefresh } from "../core-host/thread-notification.js";
+import { hostedChannelView, hostedSeenNotice, hostedThreadHandler, hostedThreadNotification } from "../core-host/thread-notification.js";
 import { addChatThreadInput } from "../core-host/chat-thread-input.js";
 import { addChatDirectMessage } from "../core-host/chat-direct-message.js";
 import { readSetupBrokenNotice } from "../core/setup-agent/repair-view.js";
@@ -930,8 +930,6 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const displayNameOf = hostedDisplayNameOf(inputs.documentClient, inputs.signInTableName);
   const identity: HostedIdentityOptions = { membershipOf, displayNameOf };
   // HW5b: where the deployment serves ONE chat that can name a person (`ChatThreads.personOf`), a press in it may approve a low or medium risk plan (`hosted-approvers.ts` `chat`).
-  /** S1: what this install can serve of the task action registry on a thread card: the plan decision (the approval gate), the merge (always wired) and the People moves (where the task rules are). */
-  const taskActionCapabilities = { plan: true, merge: true, people: inputs.taskRules !== undefined } as const;
   // ONE-PLAN 1210: the owner's reader of a task (the core's own `taskStanding`, asked as the task's owner), filled once the dev routes exist; every company's one notifier asks it at notice time, never before.
   const ownerStanding: { read?: (caller: { developerId: string; name: string }, taskId: string) => Promise<TaskStanding | undefined> } = {};
   const resolveApprovalProofKey = () => (inputs.callbackSigningKey === undefined ? undefined : approvalProofKeyOf(inputs.callbackSigningKey));
@@ -1256,17 +1254,13 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           if (inputs.chatThreads !== undefined) {
             const threads = inputs.chatThreads;
             milestones.register(hostedThreadHandler({
-              threads, registry, companyId, deps: flow.deps, now: () => now().getTime(), clock: now, origin: originOf,
+              threads, registry, companyId, deps: flow.deps, now: () => now().getTime(), origin: originOf,
               isMember: async (orgId, personId) => (await membershipOf(personId))?.companyId === orgId,
-              taskActions: taskActionCapabilities,
               log: (event, fields) => log({ component: "channel_thread", event, companyId, ...fields }),
             }));
           }
-          // A task that waited in its person's queue and then started, or was stopped at the re-check instead, tells where it came from: the Slack thread (its own company's adapter) and the Linear ticket. Each is best effort.
+          // A task that waited in its person's queue and then started, or was stopped at the re-check instead, tells the Linear ticket it came from (the Slack thread hears it from the one notifier, as a change of the task's status). Best effort.
           const queueNotices: Array<NonNullable<typeof flow.deps.queueNotice>> = [];
-          if (inputs.chatThreads !== undefined) {
-            queueNotices.push(hostedQueueNotice({ threads: inputs.chatThreads, registry, companyId, now: () => now().getTime(), origin: originOf, isMember: async (orgId, personId) => (await membershipOf(personId))?.companyId === orgId, log: (event, fields) => log({ component: "channel_thread", event, companyId, ...fields }) }));
-          }
           if (inputs.linearIntake !== undefined) {
             queueNotices.push(async (event) => {
               if (event.kind === "queued") return;
@@ -1312,13 +1306,12 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           ...wiring,
           ...(attention === undefined && inputs.chatThreads === undefined ? {} : { notification: {
             // HW5: the chat thread's notices (the company's chats, the thread, the task link, the already-told reads), and the attention email's seams beside them.
-            ...(inputs.chatThreads === undefined ? {} : hostedThreadNotification({ threads: inputs.chatThreads, registry, companyId, store: registry.require("storage"), now: () => now().getTime(), origin: originOf, threadsTold: milestones !== undefined })),
+            ...(inputs.chatThreads === undefined ? {} : hostedThreadNotification({ threads: inputs.chatThreads, registry, companyId, origin: originOf })),
             ...(attention === undefined ? {} : { address: attention.addressFor(flow.deps.store), emailLinks: attention.links, remember: attention.rememberFor(flow.deps.store) }),
             // Every way a nudge is told (the chat thread, the email) reads the task itself right before it is sent, so a "needs you" for a plan already approved is dropped.
             taskMoved: taskMovedOn({ store: registry.require("storage") }),
           } }),
-          ...(inputs.chatThreads === undefined ? {} : { threadMoments: milestones !== undefined, threadRefresh: hostedWorkflowThreadRefresh({ threads: inputs.chatThreads, registry, companyId, deps: flow.deps, now: () => now().getTime(), clock: now, origin: originOf,
-            isMember: async (orgId, personId) => (await membershipOf(personId))?.companyId === orgId, taskActions: taskActionCapabilities, log: (event, fields) => log({ component: "channel_thread", event, companyId, ...fields }) }) }),
+          ...(inputs.chatThreads === undefined ? {} : { threadMoments: milestones !== undefined }),
           // R1 + L1 6.2: a ticket's own plan-ready and closed moments are written only where the ticket write-back is wired (the company has the Linear connection).
           ticketMoments: inputs.linearIntake !== undefined && milestones !== undefined,
           // ONE-PLAN 1210 (PLAN.md 5.6): the ONE notifier, on for every company (no switch): the chat thread and the Linear agent session a task was started from are told by it, from the task's view, once.

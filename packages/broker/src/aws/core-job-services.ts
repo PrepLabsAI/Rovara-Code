@@ -107,7 +107,7 @@ export interface BrokerCoreServicesOptions {
   humanEdit?: HumanEditSink | undefined;
   summary?: Pick<SummaryDependencies, "facts" | "cost">;
   /** `adminNotice` (L4-AK1H): whether a person may be told an admin notice now (an owner or admin of the company, read at delivery). Absent: no one is, and a queued admin notice is dropped (fail closed). */
-  notification?: Pick<AttentionDeliveryDependencies, "companyOf" | "access" | "address" | "link" | "thread" | "emailLinks" | "upkeep" | "adminNotice" | "planCarded" | "setupPausedTold" | "taskMoved" | "doneToldInThread"> & Pick<NoticeServiceOptions, "remember"> & { registry?: AttentionDeliveryDependencies["registry"] | undefined };
+  notification?: Pick<AttentionDeliveryDependencies, "companyOf" | "access" | "address" | "link" | "thread" | "emailLinks" | "upkeep" | "adminNotice" | "taskMoved"> & Pick<NoticeServiceOptions, "remember"> & { registry?: AttentionDeliveryDependencies["registry"] | undefined };
   /**
    * Model retirement notices: each notify-deliver pass also checks the model the company's agents are pinned to against the gateway's offered answer (`offered`, the provider's own dates) and queues the 30-day,
    * 7-day and on-the-day admin notices (core/notify/model-retirement-notice.ts), each once. `admins` is the company's owners and admins now. Absent: none is told (a host with no gateway list).
@@ -117,7 +117,6 @@ export interface BrokerCoreServicesOptions {
   threadMoments?: boolean;
   /** R1 + L1 6.2: write a ticket's own moments (the plan waits for review, the task was closed) for a session bound to a tracker ticket, on the company's milestones, so the ticket write-back hears them. Needs `flow.deps.milestones`. */
   ticketMoments?: boolean;
-  threadRefresh?: (orgId: OrgId, sessionId: string, store: DocumentStore) => Promise<void>;
   /**
    * ONE-PLAN 1210 (PLAN.md 5.6): the ONE notifier. Told of a task each time its session's summary changes (the one place task changes are already fanned out: the change-triggered refresh and the sweep both end here), it reads the
    * task's view once and tells each place that follows the task what it is owed, once (`aws/hosted-notifier.ts`). It never throws.
@@ -224,7 +223,6 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
     const moments = [...sessionMomentHooks({ threadMoments: options.threadMoments === true, ticketMoments: options.ticketMoments === true, milestones: deps.milestones, store, now, companyId, log }), ...notifierHook(options.notifier)];
     const afterRefresh: SummaryDependencies["afterRefresh"] = async (orgId, sessionId) => {
       await settleSteerDeliveriesFor({ store, now: clock, log }, orgId, sessionId);
-      await options.threadRefresh?.(orgId, sessionId, store);
     };
     return createSessionService({ store, ...summary, afterRefresh, notices: noticesFor(store), onChange: moments, now: clock, log });
   };

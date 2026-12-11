@@ -44,7 +44,7 @@ async function world(options: { linear?: boolean; chat?: boolean } = {}) {
   const state = { core: WORKING, revision: 1, prs: [] as JsonValue[], results: [] as JsonValue[] };
   const writeTask = async (): Promise<void> => {
     await store.put({ item: { ...workflowTaskKey(TASK), taskId: TASK, orgId: ORG, companyId: ORG, project: "web", title: "Add a retry", sessionId: SESSION, developerId: "dev_1", developerName: "Dana", updatedAt: "2026-12-11T10:00:00.000Z",
-      workflow: { revision: state.revision, pullRequests: state.prs, verification: { results: state.results } } as unknown as JsonValue } });
+      workflow: { revision: state.revision, pullRequests: state.prs, verification: { results: state.results } } } });
   };
   await writeTask();
   if (options.chat !== false) {
@@ -109,7 +109,7 @@ describe("one change of a task: the thread and the Linear session each hear it o
     expect(said).not.toContain("$");
     expect(said).not.toContain("csv.test.ts");
     expect(said).not.toContain("npm run test:unit");
-    expect(said).toContain(proofLineForChannels({ level: "not_proven", requirements: [], checks: [{ name: "x", result: "pass", link: "" }], pictures: [], notChecked: [] })!.split(":")[0]);
+    expect(said).toContain(proofLineForChannels({ level: "not_proven", requirements: [], checks: [{ name: "x", result: "pass", link: "" }], pictures: [], notChecked: [] }).split(":")[0]);
     expect(w.linear.calls.at(-1)).toMatchObject({ type: "response" });
   });
 });
@@ -170,7 +170,7 @@ describe("who follows", () => {
     const w = await world({ chat: false });
     expect(await w.notifier().notify(TASK)).toMatchObject({ sent: 0, failed: 0 });
     const other = await world({ linear: true });
-    await other.store.put({ item: { ...workflowTaskKey(TASK), orgId: "org_bbbbbbbbbbbbbbbbbbbb", companyId: "org_bbbbbbbbbbbbbbbbbbbb", taskId: TASK, sessionId: SESSION, developerId: "dev_1", developerName: "Dana", title: "x", project: "web", updatedAt: "2026-12-11T10:00:00.000Z", workflow: { revision: 1 } as unknown as JsonValue } });
+    await other.store.put({ item: { ...workflowTaskKey(TASK), orgId: "org_bbbbbbbbbbbbbbbbbbbb", companyId: "org_bbbbbbbbbbbbbbbbbbbb", taskId: TASK, sessionId: SESSION, developerId: "dev_1", developerName: "Dana", title: "x", project: "web", updatedAt: "2026-12-11T10:00:00.000Z", workflow: { revision: 1 } } });
     expect(await other.notifier().notify(TASK)).toMatchObject({ sent: 0, skipped: 1 });
     expect(other.chat.calls).toHaveLength(0);
     expect(other.linear.calls).toHaveLength(0);

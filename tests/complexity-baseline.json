@@ -167,7 +167,6 @@
     "packages/broker/src/core/build-step/tier-checks.ts": 109,
     "packages/broker/src/core/chains/runner.ts": 121,
     "packages/broker/src/core/chains/validate.ts": 7,
-    "packages/broker/src/core/channel/thread-notices.ts": 36,
     "packages/broker/src/core/channel/thread-replies.ts": 5,
     "packages/broker/src/core/ci-evidence/change-proof.ts": 4,
     "packages/broker/src/core/ci-evidence/draft-skip.ts": 29,

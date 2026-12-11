@@ -14,7 +14,7 @@ import type { DeployedCaller } from "../../packages/broker/src/core-host/dev-rou
 import { channelThreadHandler } from "../../packages/broker/src/core/channel/thread-notices.js";
 import { readTaskThread, taskThreadKey } from "../../packages/broker/src/core/channel/threads.js";
 import { taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
-import { driftTaskKey, recheckRowKey, setupNotRecheckedWords, type RecheckState } from "../../packages/broker/src/core/setup-agent/recheck.js";
+import { driftTaskKey, recheckRowKey, type RecheckState } from "../../packages/broker/src/core/setup-agent/recheck.js";
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 
@@ -315,34 +315,9 @@ async function seedRecheck(store: DocumentStore, orgId: OrgId, taskId: string, s
   await store.put({ item: JSON.parse(JSON.stringify({ ...driftTaskKey(orgId, "payments", taskId), entityType: "SETUP_DRIFT_TASK", orgId, project: "payments", taskId, recheckKey: key, state: "pending", at: now })) as StoredDocument });
 }
 
-function handlerOf(w: Hosted, options: { isMember?: (orgId: OrgId, personId: string) => boolean } = {}) {
-  const companyId = w.h.deps.companyId;
-  return channelThreadHandler({
-    store: w.h.store, registry: { get: ((point: string, name: string) => (point === "channel" ? w.threads.adapterFor(companyId, name) : undefined)) as never },
-    now: () => w.h.clock.now, companyOf: w.threads.companyOf, isMember: async (orgId, personId) => options.isMember?.(orgId, personId) ?? true,
-  });
-}
 const paused = (w: Hosted): CodeMilestone => ({ kind: "setup_paused", orgId: w.h.deps.companyId, taskId: w.taskId, at: new Date().toISOString(), text: "x" });
-const prReady = (w: Hosted): CodeMilestone => ({ kind: "pr_ready", orgId: w.h.deps.companyId, taskId: w.taskId, at: new Date().toISOString(), text: "ready", pullRequests: [{ repository: "demo", number: 7, url: "https://github.com/example/demo/pull/7" }] });
 
 describe("a hosted Slack-started task is told in its thread", () => {
-
-  it("the pull request line carries the setup evidence line when the setup could not be re-checked, and a pass keeps the plain pull request line", async () => {
-    const unclear = await hosted();
-    await unclear.record({ principal: unclear.owner });
-    await seedRecheck(unclear.h.store, unclear.h.deps.companyId, unclear.taskId, "unclear");
-    await handlerOf(unclear).on(prReady(unclear));
-    expect(unclear.slack.posts).toHaveLength(1);
-    expect(unclear.slack.posts[0]!.text).toContain("https://github.com/example/demo/pull/7");
-    expect(unclear.slack.posts[0]!.text).toContain(setupNotRecheckedWords(["lockfile"]));
-    const passed = await hosted();
-    await passed.record({ principal: passed.owner });
-    await seedRecheck(passed.h.store, passed.h.deps.companyId, passed.taskId, "passed");
-    await handlerOf(passed).on(prReady(passed));
-    expect(passed.slack.posts).toHaveLength(1);
-    expect(passed.slack.posts[0]!.text).toContain("Pull request:");
-    expect(passed.slack.posts[0]!.text).not.toContain(setupNotRecheckedWords(["lockfile"]));
-  });
 
   it("a Slack post that fails does not claim the notice: the hook's retry posts it again, and a success is never repeated", async () => {
     const w = await hosted();

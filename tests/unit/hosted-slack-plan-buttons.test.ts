@@ -13,23 +13,20 @@ import type { MemoryDocumentStore } from "../../packages/broker/src/ports/memory
 import { createCoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { coreAdapter } from "../../packages/broker/src/core-host/registry.js";
 import { HOSTED_IDENTITY_PROVIDER, createHostedIdentity } from "../../packages/broker/src/core-host/hosted-modules.js";
-import { chatApprovalMethod, createHostedApprovers, approvalProofKeyOf } from "../../packages/broker/src/core-host/hosted-approvers.js";
+import { createHostedApprovers, approvalProofKeyOf } from "../../packages/broker/src/core-host/hosted-approvers.js";
 import { hostedChatApproval, hostedDecisionService, type DeployedPeople } from "../../packages/broker/src/core-host/deployed-decisions.js";
 import { decideFromChat } from "../../packages/broker/src/core-host/chat-decision.js";
 import { createTaskActionRoutes, relinkedBefore } from "../../packages/broker/src/core-host/task-action-routes.js";
 import { chatPressToken } from "../../packages/broker/src/core-host/hosted-chat-approval.js";
-import { hostedThreadHandler } from "../../packages/broker/src/core-host/thread-notification.js";
-import { coreTaskEntryFrom, type CoreEntryCaller, type CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
+import { coreTaskEntryFrom, type CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
 import { deployedCallerFromMembership, hostedTaskAccess } from "../../packages/broker/src/aws/core-engine-root.js";
 import { hostedSlackThreads } from "../../packages/broker/src/aws/slack-thread-channel.js";
 import { createSlackPersonResolver } from "../../packages/broker/src/aws/slack-person.js";
 import { CORE_APPROVE_ACTION, CORE_CHANGES_ACTION, OUT_OF_DATE_WORDS, corePlanPressHandler, corePlanSubmission, type CorePlanPressDeps } from "../../packages/broker/src/aws/slack-core-plan-press.js";
 import { SLACK_ACTION_CLASSES, slackActionClass } from "../../packages/broker/src/aws/slack-action-classes.js";
 import { createSlackInteractivityHandler, createSlackPressDispatcher, type SlackBlockAction } from "../../packages/broker/src/aws/slack-interactivity.js";
-import { cardKey, readApprovalCard } from "../../packages/broker/src/core/channel/cards.js";
 import { issueChannelLinkCode, redeemChannelLinkCode } from "../../packages/broker/src/core/channel/links.js";
 import { recordTaskThread } from "../../packages/broker/src/core/channel/threads.js";
-import { WORKFLOW_DOCUMENT_KIND } from "../../packages/broker/src/core/decisions/workflow-subject.js";
 import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.js";
 import { taskSessionId } from "../../packages/broker/src/core/sessions/index.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -178,12 +175,7 @@ async function world(options: { kind?: Kind; post?: boolean; withChat?: boolean;
   await link(ORG, ACTOR(LEFT), "dev-gone");
   await link(OTHER, ACTOR(OTHERCO, TEAM_B), "dev-x");
   memberships.delete("dev-gone");
-  const handler = hostedThreadHandler({
-    threads, registry, companyId: ORG, deps, now: () => fake.clock.now, clock: () => new Date(fake.clock.now), origin: () => ORIGIN,
-    isMember: async (orgId, personId) => (await people.membershipOf(personId))?.companyId === orgId, log: () => undefined,
-  });
   const milestone = { kind: "plan_ready", orgId: ORG, taskId: task.taskId, at: new Date(fake.clock.now).toISOString(), text: "x" } as never;
-  if (options.post !== false) await handler.on(milestone);
   const gateOf = (companyId: OrgId = ORG) => hostedDecisionService({ deps: runtime.flow.deps, registry, companyId, now: () => new Date(fake.clock.now) }).gate;
   // The core entry, as the root builds it: the caller's live membership, then `decideFromChat` over the company's own store and gate.
   const decisionLog: Array<Record<string, unknown>> = [];
@@ -226,7 +218,7 @@ async function world(options: { kind?: Kind; post?: boolean; withChat?: boolean;
     } while (cursor !== undefined);
     return JSON.stringify(rows.map((row) => JSON.stringify(row)).sort());
   };
-  return { fake, cards, bindings, companies, teams, app, registry, storage, runtime, deps, memberships, grants, people, task, sessionId, slack, threads, handler, milestone, approvers, entry, decisionLog, callerOf, post, button, pressDeps, action, calls, ephemerals, stepWorkflow, cardId, gateOf, snapshot, link };
+  return { fake, cards, bindings, companies, teams, app, registry, storage, runtime, deps, memberships, grants, people, task, sessionId, slack, threads, milestone, approvers, entry, decisionLog, callerOf, post, button, pressDeps, action, calls, ephemerals, stepWorkflow, cardId, gateOf, snapshot, link };
 }
 type World = Awaited<ReturnType<typeof world>>;
 
@@ -262,35 +254,6 @@ describe("the plan card on a hosted Slack thread (HW5b)", () => {
     expect(w.slack.updates).toEqual([]);
   });
 
-  it("a forged press for a HIGH risk plan (a button the card never had) is refused at every layer, and nothing is written", async () => {
-    const w = await world({ kind: "high" });
-    const before = await w.stepWorkflow();
-    const rowsBefore = await w.snapshot();
-    // The approvers' own rule: a chat press is never accepted above medium (the gate refuses it before that: the method is not offered).
-    const gate = w.gateOf();
-    const requirement = await gate.requirement(ORG, WORKFLOW_DOCUMENT_KIND, w.task.taskId);
-    expect(requirement?.risk).toBe("high");
-    expect(requirement?.requirement.methods).toEqual(["rovara-step-up"]);
-    for (const outcome of ["approve", "request_changes", "reject"] as const) {
-      const result = await gate.decide({
-        companyId: ORG, kind: WORKFLOW_DOCUMENT_KIND, subjectId: w.task.taskId, requestId: randomUUID(), outcome, seen: { revision: requirement!.revision, artifactDigest: requirement!.artifactDigest },
-        credentials: [{ method: chatApprovalMethod("slack"), token: "forged", claimedAccount: { provider: SLACK_CHANNEL, tenant: TEAM_A, accountId: OWNER } }], reason: "Pressed in chat.",
-      });
-      expect(result.status).toBe("refused");
-    }
-    // The card's own record: the core's rule says a high risk plan is never decided in a chat (the retired press path would have refused it; it now answers "out of date" before anything).
-    const card = (await readApprovalCard({ store: w.storage, orgId: ORG, now: () => w.fake.clock.now }, [...(await cardIds(w))][0]!))!;
-    expect(card.risk).toBe("high");
-    expect(card.offered).toEqual([]);
-    const real = { actionId: CORE_APPROVE_ACTION, value: JSON.stringify({ r: card.requestId, v: card.revision, d: card.artifactDigest, o: "APPROVE" }) };
-    await corePlanPressHandler(w.pressDeps).handle(w.action(OWNER, CORE_APPROVE_ACTION, real));
-    expect(w.ephemerals).toEqual([OUT_OF_DATE_WORDS]);
-    expect(await w.stepWorkflow()).toEqual(before);
-    expect(await w.snapshot()).toBe(rowsBefore);
-    expect(approvedAudit(w)).toEqual([]);
-    expect(w.slack.updates).toEqual([]);
-  });
-
   it("every person's press of the retired button is answered 'out of date' and writes nothing: the task's person, a colleague, an unlinked account, a person who left, a person of another company", async () => {
     const w = await world({ kind: "medium" });
     const before = await w.stepWorkflow();
@@ -310,80 +273,6 @@ describe("the plan card on a hosted Slack thread (HW5b)", () => {
     expect(w.slack.updates).toEqual([]);
     expect(approvedAudit(w)).toEqual([]);
     expect(await w.snapshot()).toBe(stored);
-  });
-
-  it("the core's own rule, past the Lambda: a press whose conversation is a workspace of ANOTHER company is refused with nothing claimed", async () => {
-    const w = await world({ kind: "medium" });
-    const before = await w.stepWorkflow();
-    const rowsBefore = await w.snapshot();
-    const answer = await w.entry.chatDecision!({ developerId: "dev-a", sessionId: "s", name: "x" }, {
-      conversation: { channel: SLACK_CHANNEL, tenant: TEAM_B, space: CHANNEL, thread: TS }, actor: ACTOR(OWNER, TEAM_B), eventId: "evt-other", requestId: (await w.cardId())!, expectedRevision: 1, artifactDigest: "a".repeat(64), decision: "APPROVE", reason: "x",
-    });
-    expect(answer).toEqual({ outcome: "refused", reason: "not_allowed" });
-    expect(await w.stepWorkflow()).toEqual(before);
-    expect(await w.snapshot()).toBe(rowsBefore);
-  });
-
-  it("the core's own rules past the Lambda: an account of another workspace than the conversation's, and a caller who is not the account's person, are refused and nothing is written", async () => {
-    const w = await world({ kind: "medium" });
-    const rowsBefore = await w.snapshot();
-    const base = { conversation: CONVERSATION, actor: ACTOR(OWNER), eventId: "evt-core-1", requestId: (await w.cardId())!, expectedRevision: 1, artifactDigest: "a".repeat(64), decision: "APPROVE" as const, reason: "x" };
-    const owner: CoreEntryCaller = { developerId: "dev-a", sessionId: "s", name: "x" };
-    // A guest of another workspace in this company's conversation.
-    expect(await w.entry.chatDecision!(owner, { ...base, actor: ACTOR(OWNER, TEAM_B) })).toEqual({ outcome: "refused", reason: "not_allowed" });
-    // The broker resolved dev-b, but the account is dev-a's.
-    expect(await w.entry.chatDecision!({ developerId: "dev-b", sessionId: "s", name: "x" }, base)).toEqual({ outcome: "refused", reason: "link_gone" });
-    // A caller with no membership at all.
-    expect(await w.entry.chatDecision!({ developerId: "dev-gone", sessionId: "s", name: "x" }, base)).toEqual({ outcome: "refused", reason: "not_approved" });
-    // A rejection or a skip is no decision the chat can take.
-    expect(await w.entry.chatDecision!(owner, { ...base, decision: "REJECT" as never })).toEqual({ outcome: "refused", reason: "invalid" });
-    expect(await w.entry.chatDecision!(owner, { ...base, decision: "SKIP" as never })).toEqual({ outcome: "refused", reason: "invalid" });
-    expect(await w.snapshot()).toBe(rowsBefore);
-    expect(await decisionsOf(w)).toEqual([]);
-  });
-
-  it("the core checks the press against the card itself: a press naming another revision or digest than the card's, a card that is not a plan's, and a request for changes with no words are refused with nothing written", async () => {
-    const w = await world({ kind: "medium" });
-    const card = (await readApprovalCard({ store: w.storage, orgId: ORG, now: () => w.fake.clock.now }, [...w.cards][0]!))!;
-    const owner: CoreEntryCaller = { developerId: "dev-a", sessionId: "s", name: "x" };
-    const press = { conversation: CONVERSATION, actor: ACTOR(OWNER), requestId: card.requestId, expectedRevision: card.revision, artifactDigest: card.artifactDigest, decision: "APPROVE" as const, reason: "x" };
-    const rowsBefore = await w.snapshot();
-    expect(await w.entry.chatDecision!(owner, { ...press, eventId: "evt-a", expectedRevision: card.revision + 1 })).toEqual({ outcome: "refused", reason: "stale" });
-    expect(await w.entry.chatDecision!(owner, { ...press, eventId: "evt-b", artifactDigest: "d".repeat(64) })).toEqual({ outcome: "refused", reason: "stale" });
-    expect(await w.entry.chatDecision!(owner, { ...press, eventId: "evt-c", decision: "REQUEST_CHANGES", reason: "  \u0007 " })).toEqual({ outcome: "refused", reason: "empty_reason" });
-    // A card that is not a plan's approval (here: an "other" card on the same plan, offering Approve) is never decided in a chat.
-    const other = randomUUID();
-    await w.fake.store.put({ item: { ...cardKey(ORG, other), entityType: "CHANNEL_CARD", requestId: other, channel: SLACK_CHANNEL, kind: "other", subject: card.subject, revision: card.revision, artifactDigest: card.artifactDigest, conversation: CONVERSATION, offered: ["APPROVE"], sentAt: new Date(w.fake.clock.now).toISOString(), expiresAt: Math.floor(w.fake.clock.now / 1000) + 3600 } });
-    const withOther = await w.snapshot();
-    expect(await w.entry.chatDecision!(owner, { ...press, eventId: "evt-d", requestId: other })).toEqual({ outcome: "refused", reason: "step_up" });
-    expect(await w.snapshot()).toBe(withOther);
-    expect(withOther).not.toBe(rowsBefore);
-    expect(await decisionsOf(w)).toEqual([]);
-    // Nothing above left a claim or a decision; the real press still works once, afterwards.
-    expect(await w.entry.chatDecision!(owner, { ...press, eventId: "evt-e" })).toEqual({ outcome: "decided" });
-    expect(await decisionsOf(w)).toEqual(["APPROVE"]);
-  });
-
-  it("an unlink that commits after the checks and before the write wins (the link is fenced in the decision's own transaction): nothing is decided", async () => {
-    const w = await world({ kind: "medium" });
-    const card = (await readApprovalCard({ store: w.storage, orgId: ORG, now: () => w.fake.clock.now }, [...w.cards][0]!))!;
-    // The person unlinks their account right here: after the press was read and every check passed, before the decision's transaction.
-    const transact = w.fake.store.transact.bind(w.fake.store);
-    let unlinked = false;
-    w.fake.store.transact = async (items) => {
-      if (!unlinked) { unlinked = true; await w.fake.store.delete({ key: orgChannelLinkKey(ORG, ACTOR(OWNER)) }); }
-      return transact(items);
-    };
-    const gate = w.gateOf();
-    const result = await decideFromChat(
-      { chatThreads: w.threads, proofKey: PROOF_KEY, now: () => w.fake.clock.now, companyFor: async () => ({ store: w.fake.store, gate }) },
-      { principal: principalOf("dev-a") },
-      { conversation: CONVERSATION, actor: ACTOR(OWNER), eventId: "evt-race", requestId: card.requestId, expectedRevision: card.revision, artifactDigest: card.artifactDigest, decision: "APPROVE", reason: "x" },
-    );
-    expect(result).toEqual({ outcome: "refused", reason: "link_gone" });
-    expect(await decisionsOf(w)).toEqual([]);
-    // (The audit event is staged into the decision's own transaction, so it failed with it; the test double records what was staged.)
-    expect((await w.stepWorkflow()).stage).toBe("PLAN_REVIEW");
   });
 
   it("a repeated press of the retired button says the same thing each time and writes nothing", async () => {
@@ -419,76 +308,6 @@ describe("a signed Slack request through the company interactivity gate", () => 
     const timestamp = String(NOW / 1000 + skew);
     return { body, headers: { "x-slack-request-timestamp": timestamp, "x-slack-signature": `v0=${createHmac("sha256", SIGNING).update(`v0:${timestamp}:${body}`).digest("hex")}` }, requestContext: { http: { method: "POST" } }, isBase64Encoded: false } as never;
   }
-  async function gateWorld() {
-    const w = await world({ kind: "medium" });
-    const notices: string[] = [];
-    const workspaces = { store: w.fake.store, getProject: async () => ({ companyId: ORG }), linkUrl: (code: string) => `https://example.test/link/${code}`, requireCompany: w.bindings.requireCompany, tokenForEvent: async (team: string) => ({ companyId: w.teams[team]!.company, token: w.teams[team]!.token }) };
-    const handler = createSlackInteractivityHandler({
-      workspaces: workspaces, companies: w.companies, now: () => NOW, secrets: async () => ({ signingSecret: SIGNING, botToken: tokenOf("legacy000000") }),
-      handlers: [corePlanPressHandler(w.pressDeps)], coreSubmission: corePlanSubmission(w.pressDeps), respondEphemeral: async (_url, text) => { notices.push(text); },
-    });
-    const press = (userId: string, actionId: string, value?: string) => ({
-      type: "block_actions", team: { id: TEAM_A }, user: { id: userId, team_id: TEAM_A }, channel: { id: CHANNEL }, trigger_id: `1000.${randomUUID().slice(0, 6)}`,
-      container: { channel_id: CHANNEL, message_ts: CARD_TS, thread_ts: TS }, message: { ts: CARD_TS, thread_ts: TS, text: w.post!.text },
-      actions: [{ action_id: actionId, value: value ?? String(w.button(actionId)?.["value"]), action_ts: "1700000002.000300" }], response_url: RESPONSE_URL,
-    });
-    return { w, handler, notices, press };
-  }
-
-  it("a signed press of the retired Approve button by the task's person is answered 'out of date' and decides nothing; a bad signature, an old timestamp and an unlinked account decide nothing", async () => {
-    const { w, handler, notices, press } = await gateWorld();
-    const forgedBody = signed(press(OWNER, CORE_APPROVE_ACTION));
-    const bad = await handler({ ...(forgedBody as object), headers: { ...(forgedBody as { headers: object }).headers, "x-slack-signature": "v0=" + "0".repeat(64) } });
-    expect(bad.statusCode).toBe(401);
-    expect((await handler(signed(press(OWNER, CORE_APPROVE_ACTION), -3_600))).statusCode).toBe(401);
-    // Linked to nobody: the member gate answers the link notice and the press never reaches the handler.
-    expect((await handler(signed(press(STRANGER, CORE_APPROVE_ACTION)))).statusCode).toBe(200);
-    expect(notices.at(-1)).toContain("link your Slack account to your Rovara account");
-    expect(w.ephemerals).toEqual([]);
-    expect(await decisionsOf(w)).toEqual([]);
-    expect((await handler(signed(press(OWNER, CORE_APPROVE_ACTION)))).statusCode).toBe(200);
-    expect(w.ephemerals).toEqual([OUT_OF_DATE_WORDS]);
-    expect(await decisionsOf(w)).toEqual([]);
-    expect(w.slack.updates).toEqual([]);
-  });
-
-  it("a press of the card's \"Open the task\" link button is let through with no notice and decides nothing (a linked member); an unlinked account still gets the link notice", async () => {
-    const { w, handler, notices, press } = await gateWorld();
-    const link = (userId: string) => { const payload = press(userId, CORE_APPROVE_ACTION); return { ...payload, actions: [{ action_id: "rovara_open_task", action_ts: "1700000002.000300" }] }; };
-    const rowsBefore = await w.snapshot();
-    expect((await handler(signed(link(OWNER)))).statusCode).toBe(200);
-    expect(notices).toEqual([]);
-    expect(w.calls).toEqual([]);
-    expect(await w.snapshot()).toBe(rowsBefore);
-    expect(await decisionsOf(w)).toEqual([]);
-    expect((await handler(signed(link(STRANGER)))).statusCode).toBe(200);
-    expect(notices.at(-1)).toContain("link your Slack account to your Rovara account");
-    expect(slackActionClass("rovara_open_task")).toBe("member");
-  });
-
-  it("a forged Reject or Skip press, an unknown decide id, and a high risk card's missing buttons never reach a decision", async () => {
-    const { w, handler, notices, press } = await gateWorld();
-    const value = JSON.stringify({ r: [...w.cards][0], v: 1, d: "a".repeat(64), o: "REJECT" });
-    for (const id of ["rovara_decide_REJECT", "rovara_decide_SKIP", "rovara_decide_x"]) {
-      notices.length = 0;
-      expect((await handler(signed(press(OWNER, id, value)))).statusCode).toBe(200);
-      expect(notices).toEqual(["That needs a web sign-in. Open it in Rovara."]);
-    }
-    expect(w.calls).toEqual([]);
-    expect(await decisionsOf(w)).toEqual([]);
-  });
-
-  it("a signed press of the retired Request changes button opens no box; a signed submission of a box still open from an older card is answered 'out of date'", async () => {
-    const { w, handler, press } = await gateWorld();
-    expect((await handler(signed(press(OWNER, CORE_CHANGES_ACTION)))).statusCode).toBe(200);
-    expect(w.slack.views).toEqual([]);
-    expect(w.ephemerals).toEqual([OUT_OF_DATE_WORDS]);
-    const submission = (userId: string) => ({ type: "view_submission", team: { id: TEAM_A }, user: { id: userId, team_id: TEAM_A }, view: { id: "V0BOX00003", callback_id: CHANGES_CALLBACK, private_metadata: "{}", state: { values: { [CHANGES_INPUT]: { text: { value: "Add a test first" } } } } } });
-    const own = await handler(signed(submission(OWNER)));
-    expect(JSON.parse(own.body)).toEqual({ response_action: "errors", errors: { [CHANGES_INPUT]: OUT_OF_DATE_WORDS } });
-    expect(await decisionsOf(w)).toEqual([]);
-  });
-
   // S1 review (Opus): production runs SlackViaChannel=enabled, where the interactivity handler first offers each press to `routePress` and each form to `routeSubmission` (the channel API). The registry's buttons, an older
   // card's Stop and the registry's form must NOT be taken by that path (the channel-presses Lambda has no registry handler): they fall through to the dispatcher / `coreSubmission` that hold the registry. The route gates below
   // are the real ones (`channelActionOfPress`, `channelActionOfSubmission`), as `createAwsSlackInteractivityHandler` wires them under `viaChannel`.
@@ -596,8 +415,6 @@ describe("the approvers' chat method on its own", () => {
     expect(await approvers.verify(request as never, { ...proofOf(request as never, owner), requestId: "req-2.x" })).toEqual({ approved: false, reason: "other_request" });
   });
 });
-
-const cardIds = async (w: World): Promise<string[]> => [...w.cards];
 
 describe("the wiring (guards on the source, beside the behaviour above)", () => {
   const read = (path: string): string => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
