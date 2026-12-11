@@ -1,0 +1,50 @@
+{
+  "about": "Production's Slack, sign-in and Linear settings as release data (plan section 12, M5b). The release writes them to the stacks, prints was/now for every one it changes, and `npm run release:parity` diffs the two environments. Structure, switches and secret NAMES only. No id (a pool, an audience, a client id) and no secret value is written here: the release reads an id from the stack's current parameters (or from the release's environment, for a first turn-on) and prints it as set or not set.",
+  "signIn": {
+    "pool": {
+      "adminClaim": "cognito:groups",
+      "adminValues": [
+        "agentx-admin"
+      ]
+    },
+    "slack": {
+      "enabled": true,
+      "teamId": "T0BSHLLUGBD"
+    },
+    "company": {
+      "displayName": "Rovara sign-in",
+      "requiredClaim": "",
+      "requiredValues": [],
+      "secretName": "agentx/production/developer-oidc"
+    },
+    "github": {
+      "secretName": "agentx/production/developer-github"
+    }
+  },
+  "slack": {
+    "viaChannel": true,
+    "channelAdapters": true,
+    "appPostedMessages": "accept",
+    "memberWorkspaceLimit": 20,
+    "organizationWorkspaceLimit": 200,
+    "threadTurnsPerMinute": 6,
+    "adapterSecretName": "agentx/production/channel-adapter/slack",
+    "slashCommands": [
+      "/rovara"
+    ],
+    "orchestrator": {
+      "modelProvider": "amazon-bedrock",
+      "modelId": "us.anthropic.claude-sonnet-4-6",
+      "modelFallback": "none",
+      "gateClassifierProvider": "amazon-bedrock",
+      "gateClassifierModelId": "amazon.nova-lite-v1:0",
+      "slowTurnMinutes": 5
+    }
+  },
+  "linear": {
+    "appSecretName": "agentx/connectors/linear-oauth-app",
+    "webhookPath": "/v1/linear/webhooks",
+    "redirectHost": "app.rovara.dev",
+    "redirectPath": "/api/connect/linear/callback"
+  }
+}

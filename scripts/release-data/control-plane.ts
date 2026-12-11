@@ -2,6 +2,7 @@
 // and the parity check (parity.ts) can diff beta against production. Imports only the register (a leaf module with no imports of its own): scripts/release-production.ts loads before the build, and
 // tests/contract/release-data-verification-results.test.ts keeps the names below in step with infra/lib/verification-results.ts and packages/contracts (TestServiceImages).
 import { installDefaultModel } from "./model-register.js";
+import { assertSignInConfirmed, liveParameters, planRelease, typedParametersFromEnvironment, withoutParameters } from "./settings.js";
 
 export type ReleaseEnvironment = "beta" | "production";
 export const RELEASE_ENVIRONMENTS: readonly ReleaseEnvironment[] = ["beta", "production"];
@@ -104,3 +105,20 @@ export function parameterWasNowLines(env: ReleaseEnvironment, deployed: (name: s
 export function controlPlaneContextArguments(env: ReleaseEnvironment): string[] {
   return Object.entries(CONTROL_PLANE_RELEASE_CONTEXT[env]).sort(([a], [b]) => a.localeCompare(b)).flatMap(([key, value]) => ["-c", `${key}=${value}`]);
 }
+
+/**
+ * M5b: Slack, sign-in and Linear settings (scripts/release-data/settings/<env>.json), planned once for the whole release before anything is deployed: the arguments for the control plane and the Slack orchestrator
+ * (settings, the ids that change, the sign-in cutoffs), the settings was/now report (the install parameters are reported by parameterWasNowLines, the one source for them), and the sign-in changes that stop the release until `--confirm-sign-in-change`.
+ */
+export function releaseSettingsPlan(input: {
+  env: ReleaseEnvironment; controlPlaneStack: string; orchestratorStack: string;
+  controlPlane: Parameters<typeof liveParameters>[0]; orchestrator: Parameters<typeof liveParameters>[0];
+  environment: Readonly<Record<string, string | undefined>>; nowMs: number;
+}): ReturnType<typeof planRelease> {
+  return planRelease({
+    env: input.env, controlPlaneStack: input.controlPlaneStack, orchestratorStack: input.orchestratorStack, controlPlane: liveParameters(input.controlPlane), orchestrator: liveParameters(input.orchestrator),
+    typed: typedParametersFromEnvironment(input.environment), nowMs: input.nowMs,
+  });
+}
+
+export { assertSignInConfirmed, withoutParameters };
