@@ -86,7 +86,7 @@ export async function startPublication(deps: TaskFlowDeps, row: RowRef, options:
   // AFTER the push (`verifyPublishedChanges`), never from what the worker reports, so until then the level is high and says why.
   const judged = rovaraV2 ? riskFromFiles(workflow, undefined) : workflow;
   const title = pullRequestTitle(task.title, rovaraV2);
-  const proof = await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest));
+  const proof = await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan));
   const secondLines = deps.secondReview?.prLines(task, candidate.digest, workflow.acceptedFindings) ?? []; const secondStatus = deps.secondReview?.prStatus?.(task, candidate.digest, workflow.acceptedFindings);
   const lessonsUsed = await lessonsUsedOf(deps, task, repository.repositoryId);
   const modelLines = modelPickLinesOf(await picksOfTask(deps, task));

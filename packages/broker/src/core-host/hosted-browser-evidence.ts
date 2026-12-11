@@ -34,9 +34,9 @@ export function hostedBrowserEvidence(options: HostedBrowserEvidenceOptions): No
       if (task.companyId !== options.companyId) return [];
       return evidence.browserEvidenceLinesOf(task, candidateDigest, { taskLink: sessionPageUrl(options.webAppOrigin(), task.sessionId) });
     },
-    async pageAssertionsOf(task, candidateDigest) {
+    async pageAssertionsOf(task, candidateDigest, pageChecksDigest) {
       if (task.companyId !== options.companyId) return undefined;
-      return evidence.pageAssertionsOf(task, candidateDigest);
+      return evidence.pageAssertionsOf(task, candidateDigest, pageChecksDigest);
     },
   };
 }

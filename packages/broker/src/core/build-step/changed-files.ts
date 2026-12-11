@@ -426,7 +426,7 @@ export interface DescriptionInputs {
  */
 export async function descriptionInputsOf(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string): Promise<DescriptionInputs> {
   const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
-  const proof = await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidateDigest));
+  const proof = await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidateDigest, plan));
   const secondLines = deps.secondReview?.prLines(task, candidateDigest, workflow.acceptedFindings) ?? []; const secondStatus = deps.secondReview?.prStatus?.(task, candidateDigest, workflow.acceptedFindings);
   const linearIssueKey = await ticketIssueKeyOf(deps, task);
   // Who accepted which finding is shown when it can be read; a read that fails leaves it out of the description (logged by error name only).

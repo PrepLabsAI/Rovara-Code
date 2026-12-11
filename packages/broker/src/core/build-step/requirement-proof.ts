@@ -45,7 +45,7 @@ export async function requirementProofOf(deps: TaskFlowDeps, task: TaskRecord, w
     // No check result is recorded for this code yet (the checks are still running, or none could report): every requirement would read "not tested" beside checks that are passing, so no count is sent until the results are in.
     if (proofCheckResults(workflow).length === 0 && workflow.verification?.reviewOnly !== true) return undefined;
     const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
-    const proof = await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest));
+    const proof = await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan));
     const files = await verifiedChangedFiles(deps, task.workspaceId, candidate.digest).catch(() => undefined);
     return requirementSummaryOf(proofParts(workflow, proof, files));
   } catch {

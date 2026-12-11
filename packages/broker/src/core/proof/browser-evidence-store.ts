@@ -70,6 +70,7 @@ export async function storeBrowserEvidence(store: EvidenceArtifactStore, owner: 
     ...(captured.notRun === undefined ? {} : { notRun: captured.notRun }),
     // Rung 2: the verdicts of the plan's page assertions (ids and verdicts only), kept beside the pictures for the proof rule (`pageCheckProofOf`).
     ...assertionRowsField(captured.assertions),
+    ...(captured.assertions === undefined || captured.assertionsFor === undefined ? {} : { assertionsFor: captured.assertionsFor }),
   };
   browserEvidenceCheck(outcome);
   return outcome;

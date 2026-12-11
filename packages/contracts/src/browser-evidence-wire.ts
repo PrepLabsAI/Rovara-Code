@@ -177,11 +177,14 @@ export function servableBrowserEvidenceImage(pack: PackLike | undefined, candida
 /**
  * Rung 2: the verdicts of the plan's page assertions a v2 pack holds for exactly this code, from the browser-evidence check Rovara ran (`runBy: "rovara"`), strictly: a row whose id is not an assertion id, or whose verdict is not one of the three, makes
  * the whole answer undefined (never a guess), as does a pack for other code or with no such check. A run that was sent no assertions has none: undefined.
+ * The verdicts answer one set of page checks, named by the digest the pack stored with them (`assertionsFor`): they are read only when it equals `pageChecksDigest`, the digest of the CURRENT approved plan's checks. A plan
+ * re-approved with other checks on the same code, or a pack that stored no digest, has no verdicts (they read as "not run", never as proof).
  */
-export function pageAssertionOutcomesOfPack(pack: PackLike | undefined, candidateDigest: string | undefined): Array<{ id: string; before: BrowserEvidenceAssertionResult; after: BrowserEvidenceAssertionResult }> | undefined {
+export function pageAssertionOutcomesOfPack(pack: PackLike | undefined, candidateDigest: string | undefined, pageChecksDigest: string | undefined): Array<{ id: string; before: BrowserEvidenceAssertionResult; after: BrowserEvidenceAssertionResult }> | undefined {
   if (pack === undefined || candidateDigest === undefined || pack.candidate?.digest !== candidateDigest) return undefined;
   const check = browserEvidenceCheckOf(pack);
   if (check === undefined || (check as { runBy?: unknown }).runBy !== "rovara" || check.assertions === undefined) return undefined;
+  if (pageChecksDigest === undefined || (check as { assertionsFor?: unknown }).assertionsFor !== pageChecksDigest) return undefined;
   const rows: Array<{ id: string; before: BrowserEvidenceAssertionResult; after: BrowserEvidenceAssertionResult }> = [];
   for (const row of check.assertions) {
     const { id, before, after } = row;

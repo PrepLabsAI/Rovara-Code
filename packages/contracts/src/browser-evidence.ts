@@ -433,6 +433,8 @@ type RunResult<Shot, Video = Shot> = {
   notRun?: BrowserEvidenceNotRunReason;
   /** Rung 2: the verdicts of the plan's page assertions on both sides. Present only for a run that was sent assertions. Visual evidence only: nothing here says a requirement is proven (`pageCheckProofOf` does). */
   assertions?: BrowserEvidenceAssertionRow[];
+  /** Rung 2: the digest of the page checks these verdicts answer (the approved plan's `pageChecks`, set by the broker from the dispatch it recorded, never by the worker). Verdicts are read only for a plan with this same digest. */
+  assertionsFor?: string;
 };
 export type BrowserEvidenceCaptured = RunResult<BrowserEvidenceShot>;
 /** What the pack and the pull request are written from: the screenshots (and videos) as stored refs. */
@@ -453,6 +455,7 @@ const OutcomeBaseSchema = z.object({
   moreNotShown: CountSchema,
   notRun: z.enum(BROWSER_EVIDENCE_NOT_RUN_REASONS).optional(),
   assertions: z.array(AssertionRowSchema).max(BROWSER_EVIDENCE_ASSERTIONS_MAX).optional(),
+  assertionsFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
 }).strict();
 const OutcomeSchema = OutcomeBaseSchema.superRefine((outcome, context) => {
   if (new Set(outcome.routes.map((row) => row.route)).size !== outcome.routes.length) context.addIssue({ code: "custom", message: "routes are unique" });
@@ -513,6 +516,7 @@ export function browserEvidenceCheck(outcome: BrowserEvidenceOutcome): { check: 
     ...(any ? { pairs: shown.map((row) => ({ id: row.route, before: row.before, after: row.after })) } : {}),
     // Rung 2: the plan's page assertions and their verdicts on both sides (ids and results only), whether or not a picture was shown: the page-check proof rule reads them from the pack. The check's class stays neutral.
     ...(checked.assertions === undefined ? {} : { assertions: checked.assertions.map((row) => ({ id: row.id, before: row.before, after: row.after })) }),
+    ...(checked.assertions === undefined || checked.assertionsFor === undefined ? {} : { assertionsFor: checked.assertionsFor }),
     // M10: the console and network trace of each page's two visits, and the failed request counts beside the console error counts (so a review and a page read them the same way).
     ...(traced.length === 0 ? {} : { traces: traced.map((row) => ({ id: row.route, before: row.trace.before, after: row.trace.after })) }),
     // Stage 3: the console errors each page printed before and after (name: the page; base: before, head: after), so a review can be told them. A count is a fact about the page, not a result: the check's class stays neutral.
