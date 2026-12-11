@@ -4,7 +4,7 @@
 //
 // The pill is derived from the reader, so no surface looks a decision up itself: `Needs you` for the person the decision waits on (the owner, a co-owner), `Needs the task owner` for anyone else who may read it, `In review` while a pull
 // request waits (merge is never a "Needs you" move), `Waiting` for every system wait. A person who may not read the task gets no standing at all (undefined: the surface says "not found").
-import { DECISION_MOVES, ROLE_WORDS, pillOf, type ActionOffer, type RoleKey, type TaskStandingMembers, type TaskStatus, type TaskViewCore } from "@agentx/contracts";
+import { DECISION_MOVES, ROLE_WORDS, planNeedsAdmin, pillOf, type ActionOffer, type RoleKey, type TaskStandingMembers, type TaskStatus, type TaskViewCore } from "@agentx/contracts";
 import { actionsFor } from "../task-actions/offers.js";
 import { standingOf } from "../task-actions/standing.js";
 import type { ActionCaller, ActionEnv, Standing } from "../task-actions/types.js";
@@ -23,6 +23,19 @@ export interface TaskStanding { standing: TaskStandingMembers; statusView: TaskS
 function isAsked(role: RoleKey, standing: Standing): boolean {
   if (role === "company_admin" || role === "project_admin") return standing.kind === "admin" || (standing.kind === "owner" && standing.admin);
   return standing.kind === "owner";
+}
+
+/** The plan's three decisions: the moves a project maintainer or a company admin holds without the plan waiting on them. */
+const PLAN_MOVES: readonly string[] = ["plan.approve", "plan.request-changes", "plan.reject"];
+
+/**
+ * Whether a decision offer makes the reader the person the decision waits on. A plan's moves do so only for the asker and the task's co-owners (the `owner` standing); a maintainer or a company admin who may also decide it is not asked
+ * (owner decision 2026-12-11), except where the plan needs an admin (above the $25 rule) and the reader is one: then the plan waits on admins too.
+ */
+function asksReader(offer: ActionOffer, standing: Standing, task: TaskRecord): boolean {
+  if (!DECISION_MOVES.includes(offer.id)) return false;
+  if (!PLAN_MOVES.includes(offer.id) || standing.kind === "owner") return true;
+  return standing.kind === "admin" && planNeedsAdmin((task as { runEstimate?: { highUsd?: number } }).runEstimate?.highUsd);
 }
 
 /**
@@ -52,7 +65,7 @@ export async function taskStandingFor(env: ActionEnv, caller: ActionCaller, task
   let needed = false;
   if (state.pill === "decision") {
     // A reader is "needed" when they are offered a decision move, or are the very person the decision waits on (a plan the host will not let them approve from here is still theirs).
-    needed = actions.some((offer: ActionOffer) => DECISION_MOVES.includes(offer.id)) || isAsked(state.role, standing);
+    needed = actions.some((offer: ActionOffer) => asksReader(offer, standing, task)) || isAsked(state.role, standing);
     pill = needed ? pillOf("needs_you") : pillOf("needs_role", state.role);
     if (!needed) waitingOn = { role: state.role, words: ROLE_WORDS[state.role] };
   }
@@ -61,6 +74,8 @@ export async function taskStandingFor(env: ActionEnv, caller: ActionCaller, task
     ...(state.phase === undefined ? {} : { phase: state.phase }), ...(state.step === undefined ? {} : { step: state.step }), ...(state.steps === undefined ? {} : { steps: state.steps }),
     ...(waitingOn === undefined ? {} : { waitingOn }),
   };
-  const view = projectTaskViewCore({ facts, state, needed, actions, owner: { id: task.developerId, name: task.developerName }, readerIsOwner: standing.kind === "owner", readerIsAdmin: standing.kind === "admin" || (standing.kind === "owner" && standing.admin), incidentSeed: task.taskId, project: task.project });
+  // A maintainer or an admin who holds a plan move without being asked: the pill stays neutral, the page keeps their buttons.
+  const alsoDecides = !needed && state.pill === "decision" && actions.some((offer: ActionOffer) => DECISION_MOVES.includes(offer.id));
+  const view = projectTaskViewCore({ facts, state, needed, alsoDecides, actions, owner: { id: task.developerId, name: task.developerName }, readerIsOwner: standing.kind === "owner", readerIsAdmin: standing.kind === "admin" || (standing.kind === "owner" && standing.admin), incidentSeed: task.taskId, project: task.project });
   return { standing: members, statusView: state.status, view, prChecks: prChecksOf(facts) };
 }

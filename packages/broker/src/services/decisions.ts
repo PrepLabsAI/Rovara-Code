@@ -11,13 +11,14 @@ import { releaseFinishedPlace } from "../core/task-flow/finished-slots.js";
 import { SubjectRefusal } from "../core/decisions/approval-gate.js";
 import { SPEND_UNKNOWN } from "../core/task-flow/owner-round.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
-import { PLAN_NEEDS_ADMIN_WORDS, WorkflowArtifactSchema, planNeedsAdmin, type Approvers, type AuditSink, type DocumentStore, type IdentityProvider, type ObjectStorage, type Principal, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
+import { PLAN_NEEDS_ADMIN_WORDS, WorkflowArtifactSchema, planNeedsAdmin, redactText, type Approvers, type AuditSink, type DocumentStore, type IdentityProvider, type ObjectStorage, type Principal, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
 import { textReaderOf } from "../core/build-step/plan-input.js";
 import { createDecisionGate, type DecisionGate, type DecisionGatePolicy, type DecisionSubject } from "../core/decisions/approval-gate.js";
 import { createDecisionActions } from "../core/decisions/local-actions.js";
 import { WORKFLOW_DOCUMENT_KIND, createWorkflowDocumentSubject, currentDocumentType, type WorkflowSubjectOptions } from "../core/decisions/workflow-subject.js";
 import { checkDesignApproval, designApprovalRecordItems, gradeApprovalRisk } from "../core/design-review/decision.js";
 import { loadPlanDocument, planFactsOf } from "../core/plan/document.js";
+import { standingBlockingTexts } from "../rovara-code/critique-lines.js";
 import { pressedRowItem } from "../core/task-flow/dispatch-rows.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { planFeedbackKey } from "../core/task-flow/stage-machine.js";
@@ -28,6 +29,22 @@ import { loadWorkflowDocument } from "../developer/plan-document-reader.js";
 import { TRANSACTION_ITEMS_MAX, flowWorkEventItems } from "../core/work-events/flow-events.js";
 import { decisionIndexItemsOfRecord } from "../core/task-flow/decision-index.js";
 import { combinedChecks } from "../core/task-flow/transaction-checks.js";
+
+/** The words a plan check's blocking point is stored with in the change request: one line, redacted, cut. */
+const pointWords = (text: string): string => redactText(text).replace(/\s+/gu, " ").trim().slice(0, 500);
+
+/**
+ * What the planner is told when a plan is sent back: the person's own words, and (when the plan check's blocking problems still stand for the plan they read) those problems, so "Ask for changes and Rovara will fix them" is true.
+ * The check's points are dropped from the workflow with the sent-back plan (`decideWorkflow`), so they are read from the plan as it was (`before`) and kept in the same stored line the planner reads (`PLAN_FEEDBACK`). One line, since the
+ * planner lists each stored line as one bullet.
+ */
+export function changeRequestOf(attempt: { outcome?: string | undefined; reason?: string | undefined }, before: Pick<WorkflowSnapshot, "critique">): string {
+  const typed = (attempt.reason ?? "").trim();
+  if (attempt.outcome !== "request_changes") return typed;
+  const points = standingBlockingTexts(before.critique).map(pointWords).filter((point) => point !== "");
+  if (points.length === 0) return typed;
+  return `${typed === "" ? "" : `${typed} `}The plan check found problems that block this plan; fix each one: ${points.map((point, index) => `(${String(index + 1)}) ${point}`).join(" ")}`;
+}
 
 export interface DecisionServiceOptions {
   flow: TaskFlowDeps;
@@ -67,7 +84,7 @@ export function createDecisionService(options: DecisionServiceOptions): Decision
     // An approved design leaves its approval record under its digest (who, at what tier, the blockers and the reason) for the pull request's Proof section.
     const approval = designApprovalRecordItems({ taskId, before, after, attempt, approverId: approver.personId, approverLabel: approver.displayName ?? approver.personId, risk, at });
     if (approval.length > 0) return [...approval, pressedRowItem(flow, taskId, after.revision, "PLAN", at, approver.personId)];
-    const text = (attempt.reason ?? "").trim();
+    const text = changeRequestOf(attempt, before);
     return [
       ...(text === "" ? [] : [{ kind: "put" as const, item: { ...planFeedbackKey(taskId, after.revision), entityType: "PLAN_FEEDBACK", text, createdAt: at } }]),
       pressedRowItem(flow, taskId, after.revision, "PLAN", at, approver.personId),

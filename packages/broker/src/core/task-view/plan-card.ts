@@ -140,7 +140,8 @@ export function planCardViewOf(card: PlanOneScreen | undefined, core: Pick<TaskV
 /** The same, with the rule codes when the view of the card does not read (the card itself was fine): never a silent fallback. */
 export function planCardViewResultOf(card: PlanOneScreen | undefined, core: Pick<TaskViewCore, "status" | "wait" | "action">, fields?: readonly PlanCardApprovalField[]  ): { card?: PlanCardView; unavailable?: PlanCardUnavailable } {
   if (card === undefined || core.wait?.code !== "PLAN_APPROVAL") return {};
-  const mayDecide = core.status === "needs_you" && core.action?.allowed === true;
+  // A reader who may decide holds the plan's button: "Needs you" (the asker, a co-owner) or "waiting" on the asker, with "You can also decide" (a maintainer, an admin). A reader who may not has no action at all.
+  const mayDecide = (core.status === "needs_you" || core.status === "waiting") && core.action?.allowed === true;
   const parsed = PlanCardViewSchema.safeParse({ ...card, approval: mayDecide ? { state: "needs_you", ...(fields === undefined || fields.length === 0 ? {} : { fields }) } : { state: "waiting_on", waitingOn: waitingOnSentence(core.wait) } });
   return parsed.success ? { card: parsed.data } : { unavailable: { ...CARD_UNAVAILABLE.view, rules: parsed.error.issues.map(ruleCodeOf) } };
 }

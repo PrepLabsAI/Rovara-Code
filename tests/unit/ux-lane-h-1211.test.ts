@@ -98,9 +98,9 @@ describe("plan card: an unusable card is logged and salvaged, or said (item 4)",
   });
 });
 
-describe("the high-risk confirm is shown as lines; risk reasons are never cut (item 5)", () => {
-  it("a long list of reasons all survives in the sentence, and the lines are whole", () => {
-    const reasons = Array.from({ length: 5 }, (_value, index) => `- Reason number ${String(index + 1)} says something quite long about why this change is risky for the product`);
+describe("the high-risk confirm is shown as lines; risk reasons are never cut from the lines (item 5)", () => {
+  it("a short list of reasons all survives in the sentence, and the lines are whole", () => {
+    const reasons = Array.from({ length: 5 }, (_value, index) => `- Reason number ${String(index + 1)} says something short`);
     const confirm = { title: "Approve a high risk plan", lines: ["Risk: high.", ...reasons, "Run limit now: none. Approving sets it to $5.00.", "Files this plan touches: 12.", `Approving starts: ${"build ".repeat(40)}`], button: "Approve", danger: true };
     const words = confirmWordsOf(confirm);
     for (let index = 1; index <= 5; index += 1) expect(words).toContain(`Reason number ${String(index)} says`);

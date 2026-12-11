@@ -407,8 +407,8 @@ export const ACTION_WORDS: Readonly<Record<TaskActionId, { label: string; done: 
  */
 export const NOT_ALLOWED_WORDS: Readonly<Record<TaskActionId | "task.message", string>> = {
   "plan.approve": "Only the person who asked, a project maintainer or a company admin can approve this plan.",
-  "plan.request-changes": "Only the task's owner can ask for changes to this plan.",
-  "plan.reject": "Only the task's owner can reject this plan.",
+  "plan.request-changes": "Only the person who asked, a project maintainer or a company admin can ask for changes to this plan.",
+  "plan.reject": "Only the person who asked, a project maintainer or a company admin can reject this plan.",
   "step.retry": "Only the task's owner can retry this step.",
   "work.send-back": "Only the task's owner can send this work back.",
   "findings.resolve": "Only the task's owner can resolve these findings.",

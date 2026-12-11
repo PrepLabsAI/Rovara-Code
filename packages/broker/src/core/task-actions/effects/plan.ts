@@ -83,13 +83,15 @@ export interface ApprovalInput {
 /** The value of a ticked "left out" box. */
 export const LEFT_OUT_VALUE = "yes";
 export function approvalInputsOf(host: { decidesHighRisk?: true | undefined } | undefined, facts: PlanFacts | undefined, task?: TaskRecord): ApprovalInput[] {
-  // With the task: the optional checks and the doubted checks the door also accepts (never required), first, as the form lists them.
-  const inputs: ApprovalInput[] = task === undefined ? [] : [optionalChecks(task), doubtedChecks(task)].filter((input): input is ApprovalInput => input !== undefined);
-  if (facts === undefined) return inputs;
-  if (facts.reasonRequired === true) inputs.push({ id: "reason", kind: "text", label: REASON_WORDS.blocker, required: true });
-  else if (highDecidedBy(host, facts)) inputs.push({ id: "reason", kind: "text", label: REASON_WORDS.high, required: true });
-  if (leavesOut(facts)) inputs.push({ id: "left_out_ack", kind: "tick", label: LEFT_OUT_TICK, required: true, value: LEFT_OUT_VALUE });
-  if (raisesLimit(facts)) inputs.push({ id: "limit_ack", kind: "tick", label: limitWords(facts.runLimit!.proposedUsd), required: true, value: String(facts.runLimit!.proposedUsd) });
+  // The inputs the approval REQUIRES come first (a client that draws only the first few fields must never lose one it needs); the optional checks and the doubted checks the door also accepts (never required) follow.
+  const inputs: ApprovalInput[] = [];
+  if (facts !== undefined) {
+    if (facts.reasonRequired === true) inputs.push({ id: "reason", kind: "text", label: REASON_WORDS.blocker, required: true });
+    else if (highDecidedBy(host, facts)) inputs.push({ id: "reason", kind: "text", label: REASON_WORDS.high, required: true });
+    if (leavesOut(facts)) inputs.push({ id: "left_out_ack", kind: "tick", label: LEFT_OUT_TICK, required: true, value: LEFT_OUT_VALUE });
+    if (raisesLimit(facts)) inputs.push({ id: "limit_ack", kind: "tick", label: limitWords(facts.runLimit!.proposedUsd), required: true, value: String(facts.runLimit!.proposedUsd) });
+  }
+  if (task !== undefined) inputs.push(...[optionalChecks(task), doubtedChecks(task)].filter((input): input is ApprovalInput => input !== undefined));
   return inputs;
 }
 const needs = (inputs: readonly ApprovalInput[], id: ApprovalInput["id"]): boolean => inputs.some((input) => input.id === id);

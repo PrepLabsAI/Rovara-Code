@@ -142,11 +142,12 @@ const access = () => ({
   ...createOwnerTaskAccess(),
   canAct: async (principal: { personId: string }) => WORLD_OWNERS.includes(principal.personId),
   canRead: async (principal: { personId: string }) => [...WORLD_OWNERS, "colleague"].includes(principal.personId),
+  projectAdministers: async (principal: { personId: string }) => principal.personId === "a-maintainer",
   ownerActing: async (principal: { personId: string }, task: { taskId: string; ownerKey: string }) => (WORLD_OWNERS.includes(principal.personId) ? { actorId: taskOwnerKey(principal.personId, task.taskId), authority: { actorId: taskOwnerKey(principal.personId, task.taskId), ownerIds: [task.ownerKey] } } : undefined),
 });
 const person = (world: Seeded, personId: string, companyRole?: "owner" | "admin" | "member"): ActionCaller => ({ principal: { ...world.h.owner.principal, personId, roles: [] }, ...(companyRole === undefined ? {} : { companyRole }) });
 const PERSONAS = (world: Seeded): Record<string, ActionCaller> => ({
-  owner: person(world, "local-owner", "member"), coOwner: person(world, "co-owner", "member"), liveAdmin: person(world, "an-admin", "admin"), colleague: person(world, "colleague", "member"),
+  owner: person(world, "local-owner", "member"), coOwner: person(world, "co-owner", "member"), liveAdmin: person(world, "an-admin", "admin"), maintainer: person(world, "a-maintainer", "member"), colleague: person(world, "colleague", "member"),
   stranger: person(world, "stranger", "member"), removedAdmin: person(world, "removed-admin"),
 });
 const planHost: PlanHost = { facts: async () => ({ risk: "low", riskReasons: [], reasonRequired: false }), decide: async () => ({ status: "decided" }) };
@@ -207,27 +208,49 @@ describe("taskStandingFor: a running step", () => {
 });
 
 describe("taskStandingFor: a plan waits for approval", () => {
-  it("is Needs you for the owner, a co-owner and a live company admin (who may decide a plan, owner decision 2026-12-11), and Needs the task owner for a colleague, who is offered no plan move", async () => {
+  it("is Needs you for the asker and a co-owner only; a project maintainer and a live company admin may decide it but read Needs the task owner (owner decision 2026-12-11); a colleague is offered no plan move", async () => {
     const world = await seed({ workflow: planWaiting(), access: access() });
     const task = await taskOf(world.h);
     const env = envOf(world, { plan: planHost });
     const who = PERSONAS(world);
-    for (const name of ["owner", "coOwner", "liveAdmin"]) {
-      const served = (await taskStandingFor(env, who[name]!, task))!.standing;
-      expect(served.pill, name).toMatchObject({ key: "needs_you", words: "Needs you", tone: "attention" });
-      expect(served.waitingOn, name).toBeUndefined();
-      expect(idsOf(served), name).toEqual(expect.arrayContaining(["plan.approve", "plan.request-changes", "plan.reject"]));
-      expect(served.step, name).toMatchObject({ key: "approve_spec", title: "Approve the spec", state: "needs" });
-      expect(served.phase, name).toEqual({ key: "spec", words: "Spec" });
+    for (const name of ["owner", "coOwner"]) {
+      const served = (await taskStandingFor(env, who[name]!, task))!;
+      expect(served.standing.pill, name).toMatchObject({ key: "needs_you", words: "Needs you", tone: "attention" });
+      expect(served.standing.waitingOn, name).toBeUndefined();
+      expect(idsOf(served.standing), name).toEqual(expect.arrayContaining(["plan.approve", "plan.request-changes", "plan.reject"]));
+      expect(served.view.status, name).toBe("needs_you");
+      expect(served.standing.step, name).toMatchObject({ key: "approve_spec", title: "Approve the spec", state: "needs" });
+      expect(served.standing.phase, name).toEqual({ key: "spec", words: "Spec" });
     }
-    for (const name of ["colleague"]) {
-      const served = (await taskStandingFor(env, who[name]!, task))!.standing;
-      expect(served.pill, name).toMatchObject({ key: "needs_role", words: "Needs the task owner", tone: "attention" });
-      expect(served.waitingOn, name).toEqual({ role: "task_owner", words: "task owner" });
-      expect(idsOf(served).filter((id) => id.startsWith("plan.")), name).toEqual([]);
+    // A maintainer and an admin can still decide (the offers and the page's button), and the pill is neutral: who it waits on, and that they can also decide.
+    for (const name of ["maintainer", "liveAdmin"]) {
+      const served = (await taskStandingFor(env, who[name]!, task))!;
+      expect(served.standing.pill, name).toMatchObject({ key: "needs_role", words: "Needs the task owner", tone: "attention" });
+      expect(served.standing.waitingOn, name).toEqual({ role: "task_owner", words: "task owner" });
+      expect(idsOf(served.standing), name).toEqual(expect.arrayContaining(["plan.approve", "plan.request-changes", "plan.reject"]));
+      expect(served.view.status, name).toBe("waiting");
+      expect(served.view.headline, name).toContain("You can also decide.");
+      expect(served.view.action, name).toMatchObject({ id: "plan.approve", allowed: true });
+      expect(served.view.wait?.code, name).toBe("PLAN_APPROVAL");
     }
+    const colleague = (await taskStandingFor(env, who["colleague"]!, task))!;
+    expect(colleague.standing.pill).toMatchObject({ key: "needs_role", words: "Needs the task owner", tone: "attention" });
+    expect(colleague.standing.waitingOn).toEqual({ role: "task_owner", words: "task owner" });
+    expect(idsOf(colleague.standing).filter((id) => id.startsWith("plan."))).toEqual([]);
+    expect(colleague.view.action).toBeUndefined();
+    expect(colleague.view.headline).not.toContain("You can also decide.");
     expect(await taskStandingFor(env, who["stranger"]!, task)).toBeUndefined();
     expect(await taskStandingFor(env, who["removedAdmin"]!, task)).toBeUndefined();
+  });
+
+  it("a plan that needs an admin (above the $25 rule) is Needs you for an admin too; the maintainer still is not asked", async () => {
+    const world = await seed({ workflow: planWaiting(), access: access(), task: { runEstimate: { lowUsd: 20, highUsd: 40, runLimitUsd: 80, stopAtUsd: 80, basis: "default", samples: 0 } } });
+    const task = await taskOf(world.h);
+    const env = envOf(world, { plan: planHost });
+    const who = PERSONAS(world);
+    expect((await taskStandingFor(env, who["liveAdmin"]!, task))!.standing.pill.key).toBe("needs_you");
+    expect((await taskStandingFor(env, who["owner"]!, task))!.standing.pill.key).toBe("needs_you");
+    expect((await taskStandingFor(env, who["maintainer"]!, task))!.standing.pill.key).toBe("needs_role");
   });
 
   it("stays Needs you for the owner of a plan the host will not let them approve here (a high risk plan): they are the person it waits on", async () => {

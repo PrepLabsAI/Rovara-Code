@@ -259,9 +259,9 @@ export function peopleHostFor(wiring: CoreDevWiring, runtime: CoreRuntime): Peop
 const DOOR_VIA = "page";
 
 /**
- * The confirm's words as one sentence, for a client that can show only a line (never empty). The risk lines ("Risk: high." and each reason under it) are the part most likely to matter and are NEVER cut: every one is in. The lines after
- * them (the run limit, the files, what approving starts) are added whole while the sentence stays within what the client reads (`CONFIRM_WORDS_MAX`), and a line that does not fit is left out whole, never cut in the middle. A client that
- * shows lines reads `confirmLines` instead, which holds everything.
+ * The confirm's words as one sentence, for a client that can show only a line (never empty, and NEVER longer than `CONFIRM_WORDS_MAX`: the cloud answers 502 to a longer one). The risk lines ("Risk: high." and each reason under it) are the part
+ * most likely to matter and go in first, whole. The lines after them (the run limit, the files, what approving starts) are added whole while the sentence stays within the limit, and a line that does not fit is left out whole. When the risk
+ * lines alone pass the limit, the sentence ends in an ellipsis at the limit (the last reasons are the ones cut). A client that shows lines reads `confirmLines` instead, which holds everything and is never cut.
  */
 export function confirmWordsOf(confirm: ConfirmLines): string {
   const flat = (text: string): string => text.replace(/\s+/gu, " ").trim();
@@ -278,6 +278,7 @@ export function confirmWordsOf(confirm: ConfirmLines): string {
     const next = flat(`${words} ${line}`);
     if (next.length <= CONFIRM_WORDS_MAX) words = next;
   }
+  if (words.length > CONFIRM_WORDS_MAX) words = `${words.slice(0, CONFIRM_WORDS_MAX - 1).trimEnd()}…`;
   return words || confirm.button;
 }
 

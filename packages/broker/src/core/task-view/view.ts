@@ -21,6 +21,11 @@ export interface ViewInput {
   state: TaskState;
   /** This reader is the person a decision waits on, or is offered a decision move (`taskStandingFor`'s own test). False where no decision waits. */
   needed: boolean;
+  /**
+   * This reader may decide the plan (a project maintainer or a company admin, read live by the plan's one rule) but is not the person it waits on: the page keeps their buttons, and the status reads "waiting" (never "Needs you"), with
+   * "You can also decide." Owner decision 2026-12-11: a waiting plan is "Needs you" only for the asker and the task's co-owners (and an admin where the plan needs one).
+   */
+  alsoDecides?: boolean | undefined;
   actions: readonly ActionOffer[];
   owner?: PersonRef | undefined;
   /** This reader is the task's own owner (the move is theirs: it reads "you", never their own name, and they are never told "only the owner can"). */
@@ -87,7 +92,8 @@ const asAction = (offer: ActionOffer): TaskViewAction => ({ id: offer.id, label:
 interface Moves { primary: readonly string[]; secondary: readonly string[] }
 /** The moves each gate offers, first match first (the registry's own ids, `task-actions.ts`). */
 const GATE_MOVES: Readonly<Record<string, Moves>> = {
-  PLAN_APPROVAL: { primary: ["plan.approve"], secondary: ["plan.request-changes", "plan.reject"] },
+  /** While the plan check's blocking problems lock Approve (`planApproveWhen`) the reader holds no Approve, so Ask for changes is the primary move: the page must not draw "Waiting on ..." with no button for the person who may decide. */
+  PLAN_APPROVAL: { primary: ["plan.approve", "plan.request-changes"], secondary: ["plan.request-changes", "plan.reject"] },
   QUESTION: { primary: ["task.answer", "feedback.answer"], secondary: ["task.close"] },
   REVIEW_FINDINGS: { primary: ["findings.resolve", "feedback.fix", "work.send-back", "feedback.answer"], secondary: ["work.send-back", "feedback.dismiss", "pull-request.keep"] },
   TASK_LIMIT_REACHED: { primary: ["task.continue"], secondary: ["task.close"] },
@@ -108,7 +114,7 @@ function actionsFor(moves: Moves, offers: readonly ActionOffer[]): { action?: Ta
 
 // ---- planned gates
 
-interface Gate { moves: keyof typeof GATE_MOVES; code?: WaitCode; canAct: boolean; role: RoleKey | "ci" }
+interface Gate { moves: keyof typeof GATE_MOVES; code?: WaitCode; canAct: boolean; role: RoleKey | "ci"; /** The reader holds the moves (`canAct`) without being the person the gate waits on. */ alsoDecides?: true }
 
 const spendGate = ({ state, actions }: ViewInput): Gate => ({ moves: "TASK_LIMIT_REACHED", code: "TASK_LIMIT_REACHED", canAct: offerOf(actions, GATE_MOVES["TASK_LIMIT_REACHED"]!.primary) !== undefined, role: state.role });
 const personStopGate = ({ state, actions }: ViewInput): Gate => ({ moves: "STOPPED_BY_PERSON", canAct: offerOf(actions, GATE_MOVES["STOPPED_BY_PERSON"]!.primary) !== undefined, role: state.role });
@@ -122,7 +128,13 @@ function decisionCode({ facts, actions }: ViewInput): WaitCode {
   if (actions.some((offer) => offer.id === "task.answer")) return "QUESTION";
   return "REVIEW_FINDINGS";
 }
-const decisionGate = (input: ViewInput): Gate => { const code = decisionCode(input); return { moves: code, code, canAct: input.needed, role: input.state.role }; };
+const decisionGate = (input: ViewInput): Gate => {
+  const code = decisionCode(input);
+  const also = !input.needed && input.alsoDecides === true && code === "PLAN_APPROVAL";
+  return { moves: code, code, canAct: input.needed || also, role: input.state.role, ...(also ? { alsoDecides: true as const } : {}) };
+};
+/** What the headline adds for a reader who may decide a plan that waits on someone else. */
+const ALSO_DECIDES_WORDS = "You can also decide.";
 
 /** A pull request that waits: ready to merge is the reader's (when they may merge) or someone else's; not ready yet is CI's. */
 function mergeGate(input: ViewInput): Gate | undefined {
@@ -271,7 +283,7 @@ function headlineOf(status: TaskViewStatus, input: ViewInput, stop: StopDraft | 
   switch (status) {
     case "stopped": return join(VIEW_WORDS.stoppedPrefix, stop?.cause);
     case "needs_you": return join(sentence(line.reason), sentence(line.next));
-    case "waiting": return join(sentence(line.reason), sentence(line.nextOthers ?? STATUS_LINES.decisionWaiting.nextOthers));
+    case "waiting": return join(sentence(line.reason), sentence(line.nextOthers ?? STATUS_LINES.decisionWaiting.nextOthers), gate?.alsoDecides === true ? ALSO_DECIDES_WORDS : undefined);
     case "queued": return join("Queued.", sentence(line.reason));
     default: {
       const step = input.state.step?.title;
@@ -283,7 +295,7 @@ function headlineOf(status: TaskViewStatus, input: ViewInput, stop: StopDraft | 
 const waitOf = (gate: Gate | undefined, input: ViewInput): TaskWait | undefined => {
   if (input.facts.queued !== undefined || input.facts.wait === "no_machine") return { code: "QUEUED_CAPACITY", role: "Rovara" };
   if (gate?.code === undefined) return undefined;
-  const holder = gate.canAct ? undefined : holderOf(gate.role, input);
+  const holder = gate.canAct && gate.alsoDecides !== true ? undefined : holderOf(gate.role, input);
   return { code: gate.code, ...(holder?.person === undefined ? {} : { who: holder.person }), ...(holder?.role === undefined ? {} : { role: holder.role }) };
 };
 
@@ -307,7 +319,7 @@ export function projectTaskViewCore(input: ViewInput): TaskViewCore {
   if (outcome !== undefined) return { stage, status: "done", outcome, headline: clip(VIEW_WORDS.done[outcome], TASK_VIEW_HEADLINE_MAX), move: { who: "nobody" }, secondary: [], firstStepStarted: true };
   const draft = stopOf(input);
   const gate = draft === undefined ? gateOf(input) : undefined;
-  const status = taskStatusFor({ ended: false, openStop: draft !== undefined, ...(gate === undefined ? {} : { openGate: { readerCanAct: gate.canAct } }), started: started(input) });
+  const status = taskStatusFor({ ended: false, openStop: draft !== undefined, ...(gate === undefined ? {} : { openGate: { readerCanAct: gate.canAct && gate.alsoDecides !== true } }), started: started(input) });
   const stop = draft === undefined ? undefined : typedStopOf(draft, input);
   const own: ReturnType<typeof actionsFor> = gate?.canAct === true ? actionsFor(GATE_MOVES[gate.moves]!, input.actions) : { secondary: [] };
   const action = stop === undefined ? own.action : stop.stop.action;
