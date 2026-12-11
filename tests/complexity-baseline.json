@@ -693,7 +693,7 @@
     "packages/contracts/src/prompt-change-scan.ts": 542,
     "packages/contracts/src/prompt-change.ts": 36,
     "packages/contracts/src/prompt-locations.ts": 103,
-    "packages/contracts/src/protocol.ts": 80,
+    "packages/contracts/src/protocol.ts": 77,
     "packages/contracts/src/real-model-check.ts": 21,
     "packages/contracts/src/redaction.ts": 31,
     "packages/contracts/src/request-intake.ts": 4,

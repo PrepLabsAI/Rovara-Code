@@ -776,6 +776,9 @@ function evidencePackV2Schemas(mode: Mode) {
     assertions: z.array(obj({ id: z.string().regex(/^pc[1-9][0-9]?\.[1-9]$/u), before: z.enum(["pass", "fail", "not_run"]), after: z.enum(["pass", "fail", "not_run"]) })).max(20).optional(),
     /** Rung 2: the digest of the page checks (the approved plan's `pageChecks`) the verdicts above answer; they are read only for a plan with this same digest. */
     assertionsFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+    /** Rung 3: the signed-in units' rows (verdicts only; read back strictly by `signedInRowsOfPack`) and the digest of the signed-in checks they answer. */
+    signedIn: z.array(z.looseObject({ claimId: z.string().min(1).max(60), status: z.enum(["ran", "not_run"]) }).refine((row) => JSON.stringify(row).length <= 6_000, "a signed-in row is verdicts only")).max(6).optional(),
+    signedInFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
     attribution: z.enum(EVIDENCE_ATTRIBUTIONS).optional(),
     trust: z.enum(EVIDENCE_TRUST_CLASSES).optional(),
     proofBasis: z.enum(PROOF_BASES).optional(),

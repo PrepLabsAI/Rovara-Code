@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { BROWSER_EVIDENCE_CHECK_ID, EvidencePackV2Schema, addBrowserEvidenceToPack, browserEvidenceCheck, pageAssertionOutcomesOfPack, type BrowserEvidenceOutcome, type EvidencePackV2, type PageCheck, type PlanDocument } from "../../packages/contracts/src/index.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { PAGE_CHECK_PROVEN_LABEL, buildProofTable, pageCheckInputOf } from "../../packages/broker/src/core/proof/proof-table.js";
+import { buildProofSummary } from "../../packages/broker/src/core/proof/proof-summary.js";
 import { proofSection } from "../../packages/broker/src/core/proof/proof-section.js";
 import { pageAssertionsOfTask, proofContextWithBaseRuns } from "../../packages/broker/src/core/build-step/plan-input.js";
 import { pageChecksDigestOf, pageChecksDigestOfDispatch, withPageChecksDigest } from "../../packages/broker/src/core/proof/page-checks-digest.js";
@@ -160,5 +161,30 @@ describe("from the pack to the description", () => {
     const without = proofSection(workflow, await proofContextWithBaseRuns(undefined, workflow, undefined, { structured: plan() }))!(0).join("\n");
     expect(without).not.toContain("Proven: browser check");
     expect(without).toContain("Browser check (signed out)");
+  });
+});
+
+// ---- one mapping: how a requirement the rule proves is said to be proven, on the proof record as much as in the table (Opus review 1210: "Proven: test" beside "Proven: browser check (signed out)")
+describe("the proof record says how, from the same kinds as the table", () => {
+  const summaryOf = (built: ReturnType<typeof table>) => buildProofSummary({ table: built, checkResults: [], pictures: [] }).requirements.find((requirement) => requirement.id === "1")!;
+  const scenarioInput = { scenarios: [{ scenarioId: "s1", assertions: [{ kind: "visible" as const, testId: "export-csv", equals: true }, { kind: "text" as const, testId: "export-csv", equals: "Export CSV" }] }], scenarioProves: { s1: ["1"] },
+    claims: [{ claimId: "1", text: 'The orders page has an "Export CSV" button' }], baseline: { status: "FAILED" as const, rows: [{ scenarioId: "s1", status: "FAILED" as const, failedAssertion: { kind: "visible" as const, expected: "visible" as const } }] },
+    candidate: { status: "PASSED" as const, rows: [{ scenarioId: "s1", status: "PASSED" as const }] } };
+  const scenarioTable = (scenario: Record<string, unknown>) => {
+    const p = plan(undefined, { scenarioProves: { s1: ["1"] }, e2e: { scenarios: [{ scenarioId: "s1", ...scenario }] } as never });
+    const built = buildProofTable({ plan: p, checkResults: [], scenarioRows: [{ scenarioId: "s1", title: "Export button", status: "PASSED" }], testProof: undefined, candidateDigest: undefined, testRules: { reviews: {}, testSources: [], changedSources: [], scenarios: scenarioInput } });
+    // NOT a production path: the rule proves it by the scenario alone ("failed before, passes now"), but the table's row stays "passed" for scenario-only evidence (a scenario row is never "proven" evidence; only a passing check beside it lifts the row). The row is set to "proven" by hand here so the label mapping (summary provenBy from the rule's kinds) is exercised on its own.
+    expect(rowOf(built, "1").ruleVerdict).toMatchObject({ result: "proven", provenBy: ["scenario"] });
+    return { ...built, rows: built.rows.map((row) => ({ ...row, result: "proven" as const })) };
+  };
+
+  it("a requirement only a signed-out page check proves is 'browser-signed-out' on the record, never 'test'", () => {
+    expect(rowOf(table(), "1").ruleVerdict).toMatchObject({ result: "proven", provenBy: ["page"] });
+    expect(summaryOf(table())).toMatchObject({ status: "proven", provenBy: "browser-signed-out" });
+  });
+
+  it("a requirement only a scenario proves is a browser check on the record: signed out without a session path, signed in with one", () => {
+    expect(summaryOf(scenarioTable({}))).toMatchObject({ status: "proven", provenBy: "browser-signed-out" });
+    expect(summaryOf(scenarioTable({ sessionPath: "c", role: "admin" }))).toMatchObject({ status: "proven", provenBy: "browser-signed-in" });
   });
 });

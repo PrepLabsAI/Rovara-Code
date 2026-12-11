@@ -136,6 +136,7 @@ export const SIGNED_IN_REASONS = [
   "proven",
   "app_did_not_start", "sign_in_failed", "session_path_not_available", "assertion_not_run", "egress_attempted", "output_leak", "recipe_refused", "stand_in_unavailable", "stand_in_failed", "sandbox_services_missing", "no_session_path",
   "candidate_fails", "passes_without_the_change", "test_does_not_name_it", "no_role_contrast",
+  "host_failed",
 ] as const;
 export type SignedInReason = (typeof SIGNED_IN_REASONS)[number];
 
@@ -157,6 +158,7 @@ export const SIGNED_IN_WORDS: Readonly<Record<SignedInReason, string>> = Object.
   passes_without_the_change: "Checked, not proven: the check also passes without the change.",
   test_does_not_name_it: "Checked, not proven: the check does not name what the requirement names.",
   no_role_contrast: "Checked, not proven: no role is checked not to see what another role sees.",
+  host_failed: "Couldn't check: Rovara's signed-in check hit an error before it could finish.",
 });
 
 export type SignedInProof = Readonly<{ status: SignedInStatus; reason: SignedInReason; sentence: string }>;
@@ -210,7 +212,7 @@ export function signedInProofOf(input: SignedInProofInput): SignedInProof {
 }
 
 const RoleSideSchema = z.object({ signIn: z.enum(["ok", "failed"]), assertions: z.record(z.string().regex(SIGNED_IN_ASSERTION_ID), z.enum(SIGNED_IN_ASSERTION_RESULTS)) }).strict();
-const SignedInSideSchema = z.object({ app: z.enum(["ready", "app_did_not_start", "time_limit"]), roles: z.record(z.string().regex(PLAIN_ID), RoleSideSchema), egressAttempts: z.number().int().min(0).max(1_000_000) }).strict();
+export const SignedInSideSchema = z.object({ app: z.enum(["ready", "app_did_not_start", "time_limit"]), roles: z.record(z.string().regex(PLAIN_ID), RoleSideSchema), egressAttempts: z.number().int().min(0).max(1_000_000) }).strict();
 
 /** What a signed-in run puts out: verdicts and counts, fixed words, and nothing else. Strict, so the run cannot carry a page text, an account or a value of the run to a reader. */
 /**

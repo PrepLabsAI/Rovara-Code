@@ -1,4 +1,5 @@
 import { ModelBudgetExhaustedError, type ModelProxyOptions } from "@agentx/model-runtime";
+import type { SignedInUnitRunner } from "@agentx/verifier";
 import { runFinalCheckEval, type EvalFinalCheckPorts } from "./verification/eval-final-check.js";
 import { withEvalChangedPromptClassifier } from "./verification/eval-changed-prompt.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
@@ -201,6 +202,8 @@ export interface TaskInvocationDependencies {
   lookAtPage?: typeof lookAtPage;
   /** TE-H1: the executor image the capture container is started from. Default: `EXECUTOR_IMAGE` of the worker's environment. */
   browserEvidenceExecutorImage?: string;
+  /** Rung 3: the host's signed-in runner (`signedInUnitRunnerOf`). Absent: the plan's signed-in checks are kept as "could not check: this worker cannot run them" rows, never skipped. */
+  signedInUnitRunner?: SignedInUnitRunner;
   /** Fixed worker installation root that contains the pinned public E2E CLI package. */
   workflowE2ERuntimeRoot?: string;
   /** M1.4 Task 4.3a: the project's day budget callback, for a round whose admission has AI navigation steps. Only the worker's own wiring sets it. */
@@ -1926,7 +1929,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
       // TE-H1 browser evidence (DEC 241): before and after screenshots of the changed pages, only when the broker asked (its recipe, its feature). The app starts in the task sandbox and Chromium in the executor image; informational.
       if (invocation.payload.browserEvidence !== undefined && !stop.signal.aborted) {
         await saveStageBrowserEvidence({
-          recipe: invocation.payload.browserEvidence, pageChecks: invocation.payload.browserEvidencePageChecks, repositories, candidate: candidateBefore, rootPath: canonicalRoot, runners, sandboxName: sandbox?.name, dependencies, discardReports,
+          recipe: invocation.payload.browserEvidence, pageChecks: invocation.payload.browserEvidencePageChecks, signedIn: invocation.payload.browserEvidenceSignedIn, repositories, candidate: candidateBefore, rootPath: canonicalRoot, runners, sandboxName: sandbox?.name, dependencies, discardReports,
           docker: dependencies.docker ?? fileToolsDocker, signal: stop.signal, budgetMs: roundBudgetMs - (Date.now() - roundStarted), progress: (message) => events.append("progress", { message }),
         });
       }

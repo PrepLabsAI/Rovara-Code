@@ -450,7 +450,16 @@ type RunResult<Shot, Video = Shot> = {
   assertions?: BrowserEvidenceAssertionRow[];
   /** Rung 2: the digest of the page checks these verdicts answer (the approved plan's `pageChecks`, set by the broker from the dispatch it recorded, never by the worker). Verdicts are read only for a plan with this same digest. */
   assertionsFor?: string;
+  /** Rung 3: one row per signed-in unit (a requirement's signed-in check), as the worker's runner kept it (`SignedInUnitRow`, signed-in-plan.ts: verdicts only). Read back only through that schema, and only for the digest in `signedInFor`. */
+  signedIn?: BrowserEvidenceSignedInRow[];
+  /** Rung 3: the digest of the signed-in checks these rows answer (set by the broker from the dispatch it recorded, never by the worker). */
+  signedInFor?: string;
 };
+/** The wire's own bound on a signed-in row: a shape (`claimId`, `status`) and a size; the strict reading is `SignedInUnitRowSchema`, applied by the broker before a row is kept and again before it is believed. */
+export type BrowserEvidenceSignedInRow = { claimId: string; status: "ran" | "not_run"; [member: string]: unknown };
+export const BROWSER_EVIDENCE_SIGNED_IN_ROWS_MAX = 6;
+export const BROWSER_EVIDENCE_SIGNED_IN_ROW_MAX_CHARS = 6_000;
+const SignedInRowWireSchema = z.looseObject({ claimId: z.string().min(1).max(60), status: z.enum(["ran", "not_run"]) }).refine((row) => JSON.stringify(row).length <= BROWSER_EVIDENCE_SIGNED_IN_ROW_MAX_CHARS, "a signed-in row is verdicts only");
 export type BrowserEvidenceCaptured = RunResult<BrowserEvidenceShot>;
 /** What the pack and the pull request are written from: the screenshots (and videos) as stored refs. */
 export type BrowserEvidenceOutcome = RunResult<ArtifactRef>;
@@ -471,6 +480,8 @@ const OutcomeBaseSchema = z.object({
   notRun: z.enum(BROWSER_EVIDENCE_NOT_RUN_REASONS).optional(),
   assertions: z.array(AssertionRowSchema).max(BROWSER_EVIDENCE_ASSERTIONS_MAX).optional(),
   assertionsFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+  signedIn: z.array(SignedInRowWireSchema).max(BROWSER_EVIDENCE_SIGNED_IN_ROWS_MAX).optional(),
+  signedInFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
 }).strict();
 const OutcomeSchema = OutcomeBaseSchema.superRefine((outcome, context) => {
   if (new Set(outcome.routes.map((row) => row.route)).size !== outcome.routes.length) context.addIssue({ code: "custom", message: "routes are unique" });
@@ -480,6 +491,10 @@ const OutcomeSchema = OutcomeBaseSchema.superRefine((outcome, context) => {
   if (outcome.routes.filter((row) => row.video !== undefined).length > BROWSER_EVIDENCE_VIDEOS_MAX) context.addIssue({ code: "custom", message: "a run keeps at most the run's number of videos" });
   if (outcome.routes.reduce((sum, row) => sum + (row.video?.bytes ?? 0), 0) > BROWSER_EVIDENCE_VIDEO_TOTAL_MAX_BYTES) context.addIssue({ code: "custom", message: "a run keeps at most the run's video byte budget" });
 });
+
+/** The check's members for the signed-in rows (a copy), or nothing when the run kept none or none are tied to checks. */
+const signedInRowsField = (outcome: Pick<BrowserEvidenceOutcome, "signedIn" | "signedInFor">): { signedIn?: BrowserEvidenceSignedInRow[]; signedInFor?: string } =>
+  outcome.signedIn === undefined || outcome.signedInFor === undefined ? {} : { signedIn: outcome.signedIn.map((row) => ({ ...row })), signedInFor: outcome.signedInFor };
 
 const INVALID = "browser evidence outcome is not valid";
 
@@ -532,6 +547,8 @@ export function browserEvidenceCheck(outcome: BrowserEvidenceOutcome): { check: 
     // Rung 2: the plan's page assertions and their verdicts on both sides (ids and results only), whether or not a picture was shown: the page-check proof rule reads them from the pack. The check's class stays neutral.
     ...(checked.assertions === undefined ? {} : { assertions: checked.assertions.map((row) => ({ id: row.id, before: row.before, after: row.after })) }),
     ...(checked.assertions === undefined || checked.assertionsFor === undefined ? {} : { assertionsFor: checked.assertionsFor }),
+    // Rung 3: the signed-in units' rows (verdicts only) and the digest of the checks they answer, beside the page assertions. The check's class stays neutral.
+    ...signedInRowsField(checked),
     // M10: the console and network trace of each page's two visits, and the failed request counts beside the console error counts (so a review and a page read them the same way).
     ...(traced.length === 0 ? {} : { traces: traced.map((row) => ({ id: row.route, before: row.trace.before, after: row.trace.after })) }),
     // Stage 3: the console errors each page printed before and after (name: the page; base: before, head: after), so a review can be told them. A count is a fact about the page, not a result: the check's class stays neutral.

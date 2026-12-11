@@ -180,7 +180,7 @@ async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReview
     const live: KeptRules = { reviews: {}, testSources };
     const parts = proofParts(workflow, withTestRules(proof, live), read);
     // No requirement is carried by a test of Rovara's own: the rules have nothing to say, so nothing is asked and nothing is kept (every read of the proof is then what it was).
-    if (!(parts?.table.rows ?? []).some((row) => row.ruleVerdict !== undefined && row.ruleVerdict.kind !== "page")) return "not_applicable";
+    if (!(parts?.table.rows ?? []).some((row) => row.ruleVerdict !== undefined && row.ruleVerdict.kind !== "page" && row.ruleVerdict.kind !== "signed_in")) return "not_applicable";
     const reviews = await askOwedReviews(deps, task, input, parts, digest);
     await deps.store.put({ item: { ...testReviewsKey(location.workspaceKey, digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, candidateDigest: digest, reviewedAt: (deps.now?.() ?? new Date()).toISOString(), reviews: JSON.parse(JSON.stringify(reviews)) as never, testSources: JSON.parse(JSON.stringify(testSources)) as never } });
     return "reviewed";
