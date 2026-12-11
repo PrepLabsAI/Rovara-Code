@@ -1,7 +1,7 @@
 // Rung 2 of the zero-setup browser proof (G4, G5, G8, G9): the plan's page checks are data, linked to requirement ids, frozen with the plan's digest, and the proof rule reads the executor's verdicts.
 // Proved here: the schema (role and text locators only, no test id or selector, signed-out pages, caps); the plan member (claim ids checked, canonical bytes move with it, a design may not carry one); the executor's wire (plan,
 // line and the run's rows); the rule (fails before and passes now names the requirement: proven; negative alone, passes on both, wrong element, base not run: not proven or could not check).
-import { BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BrowserEvidenceExecutorLineSchema, BrowserEvidenceExecutorPlanSchema, BrowserEvidencePageChecksPayloadSchema, PageChecksSchema, WORKER_INVOCATION_FEATURES, assertionsNameTheClaim, canonicalPlanJson,
+import { BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BrowserEvidenceExecutorLineSchema, BrowserEvidenceExecutorPlanSchema, BrowserEvidencePageChecksPayloadSchema, PageChecksSchema, WORKER_INVOCATION_FEATURES, pageAssertionsNameTheClaim, canonicalPlanJson,
   checkedBrowserEvidenceCaptured, decodeBrowserEvidenceExecutorPlan, encodeBrowserEvidenceExecutorPlan, pageAssertionsOf, pageCheckLines, pageCheckProofOf, pageChecksNotNamingTheirClaims, parsePlanDocument, planDocumentMarkdown, readCanonicalPlan,
   type PageCheck, type PageAssertionOutcome } from "@agentx/contracts";
 import { describe, expect, it } from "vitest";
@@ -212,8 +212,8 @@ describe("the proof rule", () => {
   });
 
   it("the words say nothing of a page, a check or a requirement", () => {
-    expect(assertionsNameTheClaim(check().expect, CLAIM.text)).toBe(true);
-    expect(assertionsNameTheClaim(check().expect, "Show the totals")).toBe(false);
+    expect(pageAssertionsNameTheClaim(check().expect, CLAIM.text)).toBe(true);
+    expect(pageAssertionsNameTheClaim(check().expect, "Show the totals")).toBe(false);
     expect(pageChecksNotNamingTheirClaims([check(), check({ id: "pc2", expect: [{ kind: "visible", by: { text: "Totals" } }] })], [CLAIM])).toEqual(["pc2"]);
   });
 });

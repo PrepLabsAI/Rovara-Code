@@ -42,7 +42,7 @@ const namedTexts = (assertion: Pick<SignedInPageAssertion, "by" | "equals">): st
 const quotedTextsOf = (claimText: string): string[] => [...claimText.matchAll(/"([^"]+)"|“([^”]+)”/gu)].map((match) => normalised(match[1] ?? match[2] ?? "")).filter((text) => text.length > 0);
 
 /**
- * Rung 2's naming rule (`assertionsNameTheClaim`, G8), copied: some positive assertion's role name, text or `equals` (three characters or more) appears in the requirement's own words, any case; and when the
+ * Rung 2's naming rule (`pageAssertionsNameTheClaim`, G8), copied: some positive assertion's role name, text or `equals` (three characters or more) appears in the requirement's own words, any case; and when the
  * requirement quotes a text, each quoted text is named, exactly, by a positive assertion.
  */
 export function assertionsNameTheClaimLike(assertions: ReadonlyArray<Pick<SignedInPageAssertion, "kind" | "by" | "equals">>, claimText: string): boolean {

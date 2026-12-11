@@ -135,7 +135,7 @@ function assertionNamesClaim(assertion: Pick<PageAssertion, "by" | "equals">, cl
  * Whether a set of assertions names what the requirement names (G8): some positive assertion's role name, text or `equals` (three characters or more) appears in the requirement's own words, any case. When the requirement
  * quotes a text, each quoted text must also be named, exactly, by a positive assertion: a requirement that says `"Export CSV"` is not met by a check of "Download".
  */
-export function assertionsNameTheClaim(assertions: ReadonlyArray<Pick<PageAssertion, "kind" | "by" | "equals">>, claimText: string): boolean {
+export function pageAssertionsNameTheClaim(assertions: ReadonlyArray<Pick<PageAssertion, "kind" | "by" | "equals">>, claimText: string): boolean {
   const positives = assertions.filter((assertion) => isPositivePageExpectation(assertion.kind));
   const claim = normalised(claimText);
   return quotedTextsNamed(positives, claimText) && positives.some((assertion) => assertionNamesClaim(assertion, claim));
@@ -146,7 +146,7 @@ export function pageChecksNotNamingTheirClaims(checks: readonly PageCheck[], cla
   const textOf = new Map(claims.map((claim) => [claim.claimId, claim.text]));
   return checks.filter((check) => !check.proves.some((claimId) => {
     const text = textOf.get(claimId);
-    return text !== undefined && assertionsNameTheClaim(check.expect, text);
+    return text !== undefined && pageAssertionsNameTheClaim(check.expect, text);
   })).map((check) => check.id);
 }
 
