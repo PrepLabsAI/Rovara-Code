@@ -1,0 +1,257 @@
+// N4 / R3-6 (zero-setup browser proof): a login bypass never lands in a customer's code. Rovara proves a change in a browser by signing in with accounts it makes in its own sandbox (rung 3), or by using a test sign-in the
+// repository already has (rung 3a). It never asks the coding agent to ADD a way past sign-in, and it never lets one reach a pull request: one wrong environment check there is an account takeover.
+//
+// This file is the one deterministic judge, run over the diff of a task's change (pure: text in, findings out; no clock, no store, no model). Two callers read it: the worker, on the commit it is about to push (the authority:
+// worker/src/login-bypass-guard.ts, before a pull request is opened or updated), and the broker, on the workspace diff the coding run reported (build step: one send back to coding, then a stop).
+//
+// What it flags, in the lines a change ADDS to a file outside the test paths (`isTestPath`, test-paths.ts: the same rule the reviewers and the test proof use):
+//   auth_skip_flag         a condition on an environment value that skips or short-circuits authentication: `if (process.env.X) return adminUser`, `if os.environ.get("E2E_LOGIN"): ...`, `SKIP_AUTH`, `AUTH_BYPASS`, a test or
+//                          E2E or dev login flag, or a `NODE_ENV === "test"` test that hands out a user, a session or a pass-through (`next()`, `return true`) in code about authentication;
+//   dev_sign_in_route      a route that signs a person in outside the real flow and is named for dev, test, e2e, debug, fake, bypass, impersonation: `app.post("/test/login")`, `path("dev-login/")`, a new `pages/api/test-login.ts`;
+//   session_signing_import a NEW file that imports a function which signs or mints a session (`signSession`, `createSessionCookie`, NextAuth's `encode`, Django's `SessionStore`, `itsdangerous`), or ANY changed file that imports one
+//                          named for forging (`mintSession`, `forgeSession`, `fakeSession`, `impersonateUser`) - the shape of the test-session helper Rovara itself writes into a sandbox and deletes;
+//   session_helper_file    a file named like Rovara's own sandbox session helpers (`rovara-session.mjs`, `rovara-login.py`, ...), in a NEW file, wherever it sits (a test path included: the helper is written at run time into the sandbox
+//                          and deleted, it is never part of a change).
+// Only additions are judged: a line the change leaves as it was (a bypass the repository already has, its own test login included) is never flagged, and an added line that only restates a removed line of the same file (a moved or
+// re-indented line) is not new. Test-path files are allowed (except the helper's file name). A diff Rovara cannot read says nothing here: the caller decides what an unreadable diff means.
+import { z } from "zod";
+
+/** The fixed words a person reads when this stop happens. */
+export const LOGIN_BYPASS_WORDS = "This change adds a way to skip sign-in outside tests. Rovara will not open it.";
+/** The block reason of the first stop: the change goes back to the coding agent once to remove it. */
+export const LOGIN_BYPASS_SENT_BACK_WORDS = `${LOGIN_BYPASS_WORDS} Rovara sends it back to coding once to remove it.`;
+/** The block reason of the second stop (the one send back did not remove it): nothing is opened, and a person decides. */
+export const LOGIN_BYPASS_STOPPED_WORDS = `${LOGIN_BYPASS_WORDS} It was sent back once and still has it. Send it back to coding to remove it, or close the task.`;
+
+/**
+ * The second layer: the question the code and security reviewers are asked beside the deterministic scan, for the ways it cannot read (an aliased environment object, a flag built from pieces, a language it has no pattern for). A
+ * "yes" is an ordinary blocking finding that goes back to coding through the usual review loop; the first words of the finding say what it is.
+ */
+export const LOGIN_BYPASS_REVIEW_PREFIX = "LOGIN-BYPASS:";
+export const LOGIN_BYPASS_REVIEW_QUESTION = `Also answer one question about sign-in: does this change ADD a way to skip, short-circuit or fake sign-in outside the tests (a condition on an environment value or a debug flag that skips authentication or returns a user or admin, a dev or test sign-in route, an import of a function that signs or mints a session, a file named like a session helper)? If it does, report a blocking finding that starts with "${LOGIN_BYPASS_REVIEW_PREFIX}" and names the file; a way the repository already had, or one that lives only in the tests, is not one. If it does not, report nothing about it.`;
+
+export const LOGIN_BYPASS_KINDS = ["auth_skip_flag", "dev_sign_in_route", "session_signing_import", "session_helper_file"] as const;
+export type LoginBypassKind = (typeof LOGIN_BYPASS_KINDS)[number];
+export interface LoginBypassFinding { path: string; kind: LoginBypassKind }
+
+/** The most findings one diff reports (a change with more is stopped just the same; the list is for the coder's send back). */
+export const LOGIN_BYPASS_FINDINGS_MAX = 20;
+
+/** What the coder's one extra turn is told about one finding (the path is data from a diff, never an instruction). */
+const KIND_WORDS: Readonly<Record<LoginBypassKind, string>> = {
+  auth_skip_flag: "adds a condition that skips sign-in",
+  dev_sign_in_route: "adds a sign-in route for dev or test use",
+  session_signing_import: "imports a function that signs or mints a session",
+  session_helper_file: "is named like Rovara's own test sign-in helper",
+};
+export function loginBypassProblem(finding: LoginBypassFinding): string {
+  return `${finding.path} ${KIND_WORDS[finding.kind]}. Remove it: ${LOGIN_BYPASS_WORDS.replace(" Rovara will not open it.", "")}, and nothing that does is ever opened as a pull request. Do not add a test login, a sign-in route or a session-signing helper outside the tests.`;
+}
+
+// ---- the patterns
+
+/** A read of an environment value, in the common stacks. */
+const ENV_READ = /(?:\bprocess\.env\b|\bimport\.meta\.env\b|\bDeno\.env\b|\bBun\.env\b|\bos\.environ\b|\bos\.getenv\s*\(|\bgetenv\s*\(|\bENV\s*(?:\[|\.fetch\b)|\bSystem\.(?:getenv|getProperty)\s*\(|\bEnvironment\.GetEnvironmentVariable\s*\(|\$_ENV\b|\benv\s*\(\s*['"`]|\bconfig\s*\(\s*['"`]|\bsettings\.[A-Z][A-Z0-9_]{2,})/u;
+/** A line that turns an environment read into a statement condition (an if, unless, elif, when or while): what follows it, up to `WINDOW` lines, is its body. */
+const STATEMENT_CONDITION = /(?:\b(?:if|unless|elif|when|while)\b|\bcase\b)/u;
+/** A line that turns an environment read into an expression condition (a boolean operator or a ternary): only the same line is read as its body. */
+const EXPRESSION_CONDITION = /(?:&&|\|\||\?\s|\band\b|\bor\b)/u;
+/** The names of the environment values a line reads (`process.env.X`, `import.meta.env.X`, `os.environ.get("X")`, `ENV["X"]`, `getenv('X')`, `env('X')`, `settings.X`), upper-cased. */
+const ENV_NAME = /(?:\b(?:process\.env|import\.meta\.env|Deno\.env|Bun\.env|settings)\.([A-Za-z][A-Za-z0-9_]*)|\b(?:ENV|environ|getenv|env|os\.getenv|environ\.get|get|fetch)\s*[[(.]?\s*\(?\s*['"`]([A-Za-z][A-Za-z0-9_]*)['"`])/gu;
+function envNamesOf(line: string): string[] {
+  return [...line.matchAll(ENV_NAME)].map((match) => (match[1] ?? match[2] ?? "").toUpperCase()).filter((name) => name !== "");
+}
+/** An environment name that says "no authentication": a bypass of auth, a skipped or disabled login, a fake, test, E2E or dev sign-in or user. A bare BYPASS (a cache bypass is another thing) needs an auth word beside it. */
+const AUTH_SKIP_NAME = /(?:(?:AUTH|LOGIN|SIGN_?IN|SECURITY|ADMIN|USER|SESSION|ACL|RBAC|PERMISSIONS?)_?BYPASS|BYPASS_?(?:AUTH|LOGIN|SIGN_?IN|SECURITY|ADMIN|USER|SESSION|ACL|RBAC|PERMISSIONS?)|^BYPASS$|SKIP_?(?:AUTH|LOGIN|SIGN_?IN|AUTHENTICATION|AUTHN|AUTHZ|SECURITY)|NO_?AUTH|DISABLE_?(?:AUTH|LOGIN|SIGN_?IN|AUTHENTICATION|SECURITY)|AUTH_?(?:DISABLED|OFF|SKIP|MOCK|FAKE|STUB)|(?:FAKE|MOCK|STUB|DUMMY|TEST|E2E|DEV|DEBUG|BACKDOOR)_?(?:AUTH|LOGIN|SIGN_?IN|USER|SESSION|ADMIN|IDENTITY)|AUTO_?LOGIN|LOGIN_?AS|IMPERSONAT|INSECURE_?AUTH)/u;
+/** A return, yield or arrow that hands back an identity: a user, an admin, a session, a principal, an account. */
+const IDENTITY_RETURN = /(?:\b(?:return|yield)\b|=>|\bthen\b)[^;\n]*?(?<![\p{L}\p{N}_$])(?:admin|superuser|super_user|root|owner|user|users|session|principal|account|identity|member|actor|claims|authenticated|currentuser|current_user)/iu;
+/** An assignment that makes the request, context or session belong to someone, or a call that signs someone in by force. */
+const IDENTITY_ASSIGN = /(?:\b(?:req|request|ctx|context|c|res|locals|g|self|session|state|event)\b[\w.]*\.(?:user|session|principal|auth|identity|currentUser|current_user|account|claims|userId|user_id|role|isAdmin|is_admin)\s*=(?!=)|\b(?:req|request)\.session\s*\[\s*['"](?:user|user_id|userId|_auth_user_id|role)['"]\s*\]\s*=|\bsession\s*\[\s*['"](?:user|user_id|userId|_auth_user_id|role)['"]\s*\]\s*=(?!=)|\b(?:force_?login|force_?authenticate|login_?as|impersonate\w*)\s*\(|\blogin\s*\(\s*(?:request|req)\b)/u;
+/** A line that passes a request on or reports it allowed, which in code about authentication is a skip. */
+const SKIP_GRANT = /(?:\breturn\s+(?:next\s*\(\s*\)?|true|True)\b|\bnext\s*\(\s*\)|\breturn\s+NextResponse\.next\b|\breturn\s*;|\bskip_before_action\b|\bskip_authentication\b|\b(?:authenticated|is_authenticated|isAuthenticated|authorized|is_authorized|isAuthorized)\s*=\s*(?:true|True)\b|\bcontinue\b|^\s*pass\s*$)/u;
+/** The words that say a file or a few lines are about authentication (for the pass-through grants above, which mean nothing elsewhere). */
+const AUTH_CONTEXT = /(?:auth|login|log-in|sign-?in|signin|session|passport|jwt|permission|acl|rbac|credential|principal|identity)/iu;
+
+/** A line that registers a route or handler, in the common web stacks. */
+const ROUTE_CALL = /(?:\b(?:app|router|route|routes|server|api|r|fastify|express|Route|Router|bp|blueprint|group)\s*\.\s*(?:get|post|put|patch|all|use|route|any|add_url_rule|add_route|register|handle|GET|POST|Any)\s*\(|@(?:app|router|bp|blueprint|api)\.(?:route|get|post|put|patch|api_route)\s*\(|@(?:Get|Post|Put|All|RequestMapping|GetMapping|PostMapping|Route)\s*\(|\b(?:path|re_path|url)\s*\(|\b(?:get|post|match|resources?)\s+['"]|\bRoute::\w+\s*\(|\bHandleFunc\s*\(|\bhttp\.Handle\s*\()/u;
+/** A route path (or a file name that is a route) that names a sign-in outside the real flow: dev, test, e2e, debug, fake, mock, stub, bypass, backdoor, qa, impersonate, autologin plus login, sign-in, auth, session, token, as, user or admin, in either order. */
+const DEV_SIGN_IN_NAME = /(?:(?:^|[^\p{L}\p{N}])(?:impersonat(?:e|ion)|login-?as|auto-?login|backdoor)(?![\p{L}])|(?:^|[^\p{L}\p{N}])(?:dev|test|tests|testing|e2e|debug|fake|mock|stub|bypass|backdoor|qa|impersonat\w*|auto-?login)[-_/.]?(?:login|log-in|log_in|signin|sign-in|sign_in|auth|authenticate|session|sessions|token|as|user|admin)(?![\p{L}]{2})|(?:login|log-in|signin|sign-in|sign_in|auth|session)[-_/.](?:dev|test|e2e|debug|fake|mock|bypass|backdoor|as|impersonat\w*)(?![\p{L}]))/iu;
+/** A folder a route file lives in (file-based routing, controllers, handlers). */
+const ROUTE_DIRECTORY = /(?:^|\/)(?:api|app|pages|routes?|controllers?|handlers?|endpoints?|views|urls|server)\//iu;
+/** The code file extensions a route file can have. */
+const CODE_FILE = /\.(?:[cm]?[jt]sx?|py|rb|go|php|java|kt|cs|rs|ex|exs|vue|svelte)$/iu;
+
+/** A line that imports, requires or uses another module. */
+const IMPORT_LINE = /^\s*(?:import\b|export\s+(?:\*|\{[^}]*\})\s+from\b|from\s+\S+\s+import\b|(?:const|let|var)\s+[^=]*=\s*(?:await\s+)?require\s*\(|[\w.]*\brequire(?:_relative)?\s*[('"]|use\s+\S|using\s+\S)/u;
+const IMPORT_ELSEWHERE = /\bimport\s*\(/u;
+/** Names that are made for forging a session: any file that imports one is flagged. */
+const FORGING_NAME = /(?<![\p{L}\p{N}_$])(?:mint|forge|fake|bypass|impersonate|backdoor)_?(?:test_?|admin_?|user_?)?(?:session|sessions|session_?cookie|auth_?cookie|login|login_?cookie|user|admin|auth_?token)\w*/iu;
+/** Names of a function that signs or mints a session or its cookie: flagged only in a NEW file (a login the repository already has imports its own signer). */
+const SIGNER_NAME = /(?<![\p{L}\p{N}_$])(?:(?:sign|mint|forge|encode|seal)_?(?:test_?|fake_?|admin_?|user_?)?|(?:create|issue|generate|make|build)_?(?:test_?|fake_?|admin_?|forged_?))(?:session|sessions|session_?cookie|session_?token|auth_?cookie|login_?cookie)\w*/iu;
+/** Whether the text a new file adds imports a module whose job is signing or sealing a session (Django's session store, itsdangerous, cookie-signature, iron-session's sealData, Flask's cookie sessions, NextAuth's JWT `encode`). */
+function importsSigningModule(text: string): boolean {
+  return /(?:from|import)\s+django\.contrib\.sessions\.(?:backends|models)\b/u.test(text)
+    || /(?:from|import)\s+itsdangerous\b|['"]cookie-signature['"]|\bSecureCookieSessionInterface\b/u.test(text)
+    || (/['"]iron-session['"]/u.test(text) && /\bsealData\b/u.test(text))
+    || (/['"](?:next-auth\/jwt|@auth\/core\/jwt)['"]/u.test(text) && /\bencode\b/u.test(text));
+}
+
+/** A file named like Rovara's own sandbox session helpers (`rovara-session.mjs`, `rovara_login.py`, `rovara-test-session.js`), by its last name; never the name of a directory of a customer's own. */
+const SESSION_HELPER_NAME = /^\.?rovara[-_.]?(?:test[-_.]?)?(?:session|sign[-_]?in|login|auth|cookie)(?:[-_.][^/]*)?$/iu;
+
+// ---- the diff
+
+interface Line { kind: "+" | " "; text: string }
+interface FileDiff { path: string; created: boolean; lines: Line[]; removed: Set<string> }
+
+const normalized = (text: string): string => text.replace(/\s+/gu, " ").trim();
+/** The longest line read (a minified file's line is not code anyone signs in with). */
+const LINE_MAX = 2_000;
+const WORKSPACE_MARK = /^(?:## \S+|### (?:status|diff))$/u;
+
+/** A path from a diff header: Git quotes a name that has special characters. */
+function unquoted(name: string): string {
+  const text = name.trim();
+  if (!text.startsWith('"') || !text.endsWith('"')) return text;
+  try { return JSON.parse(text) as string; } catch { return text.slice(1, -1); }
+}
+
+/**
+ * The files of a unified diff, as a `git diff` prints it or as the workspace diff artifact holds it (`## repo`, `### status`, `### diff` sections, new untracked files as `?? path` in the status): per file, the path it has after
+ * the change, whether it is new (a created file, a rename's target, an untracked file), the lines the hunks add and the context around them, and the lines they remove (normalised, to tell a restated line from a new one).
+ */
+function filesOf(text: string): FileDiff[] {
+  const files: FileDiff[] = [];
+  let current: FileDiff | undefined;
+  let inHunk = false;
+  let section: "none" | "status" | "diff" = "none";
+  for (const line of text.split("\n")) {
+    // A hunk line starts with +, - or a space, so a line that starts with the section marks is never one.
+    if (WORKSPACE_MARK.test(line)) {
+      inHunk = false;
+      section = line === "### status" ? "status" : line === "### diff" ? "diff" : "none";
+      current = undefined;
+      continue;
+    }
+    if (section === "status") {
+      const untracked = /^\?\? (.+)$/u.exec(line);
+      if (untracked !== null) files.push({ path: unquoted(untracked[1]!), created: true, lines: [], removed: new Set() });
+      continue;
+    }
+    if (line.startsWith("diff --git ")) {
+      inHunk = false;
+      const rest = line.slice("diff --git ".length);
+      const same = /^a\/(.+) b\/\1$/u.exec(rest);
+      const quoted = /(?:^| )("b\/(?:[^"\\]|\\.)*")$/u.exec(rest);
+      const plain = /^a\/.+ b\/(.+)$/u.exec(rest);
+      const path = same?.[1] ?? (quoted === null ? plain?.[1] : unquoted(quoted[1]!).replace(/^b\//u, ""));
+      current = { path: path ?? "", created: false, lines: [], removed: new Set() };
+      files.push(current);
+      continue;
+    }
+    if (current === undefined) continue;
+    if (!inHunk) {
+      if (line.startsWith("new file mode")) current.created = true;
+      else if (line.startsWith("rename to ")) { current.path = unquoted(line.slice("rename to ".length)); current.created = true; }
+      else if (line.startsWith("+++ b/")) current.path = unquoted(line.slice("+++ b/".length));
+      else if (line.startsWith("+++ \"b/")) current.path = unquoted(line.slice("+++ ".length)).replace(/^b\//u, "");
+      else if (line.startsWith("@@")) inHunk = true;
+      continue;
+    }
+    if (line.startsWith("@@")) continue;
+    if (line.startsWith("+")) current.lines.push({ kind: "+", text: line.slice(1, LINE_MAX) });
+    else if (line.startsWith(" ")) current.lines.push({ kind: " ", text: line.slice(1, LINE_MAX) });
+    else if (line.startsWith("-")) current.removed.add(normalized(line.slice(1, LINE_MAX)));
+  }
+  return files.filter((file) => file.path !== "");
+}
+
+/** How far after a condition a line that hands out an identity or passes the request on still belongs to it. */
+const WINDOW = 3;
+
+/** Whether a line the change adds is only a line it takes out too (a moved, re-indented or re-ordered line): not a new line. */
+const restated = (file: FileDiff, line: Line): boolean => line.kind === "+" && file.removed.has(normalized(line.text));
+
+/** An added condition on an environment value that skips authentication (see the file header). */
+function authSkipIn(file: FileDiff): boolean {
+  const { lines } = file;
+  const isNew = (line: Line): boolean => line.kind === "+" && !restated(file, line);
+  for (let at = 0; at < lines.length; at += 1) {
+    const gate = lines[at]!;
+    if (!ENV_READ.test(gate.text)) continue;
+    const statement = STATEMENT_CONDITION.test(gate.text);
+    if (!statement && !EXPRESSION_CONDITION.test(gate.text)) continue;
+    // A flag named for skipping authentication, in a condition the change adds, is the bypass whatever follows it.
+    if (isNew(gate) && envNamesOf(gate.text).some((name) => AUTH_SKIP_NAME.test(name))) return true;
+    // The body: the rest of the line for an expression, and up to WINDOW lines after a statement (not past the next condition on an environment value).
+    const body: Line[] = [gate];
+    if (statement) {
+      for (const entry of lines.slice(at + 1, at + 1 + WINDOW)) {
+        if (ENV_READ.test(entry.text) && STATEMENT_CONDITION.test(entry.text)) break;
+        body.push(entry);
+      }
+    }
+    const about = AUTH_CONTEXT.test(file.path) || AUTH_CONTEXT.test(body.map((entry) => entry.text).join("\n"));
+    for (const entry of body) {
+      if (!(IDENTITY_RETURN.test(entry.text) || IDENTITY_ASSIGN.test(entry.text) || (about && SKIP_GRANT.test(entry.text)))) continue;
+      // The change added the line that hands out the identity, or the condition around it.
+      if (isNew(entry) || isNew(gate)) return true;
+    }
+  }
+  return false;
+}
+
+/** An added route that signs a person in outside the real flow, or a new file that is one. */
+function devRouteIn(file: FileDiff): boolean {
+  if (file.created && CODE_FILE.test(file.path) && ROUTE_DIRECTORY.test(file.path) && DEV_SIGN_IN_NAME.test(file.path)) return true;
+  return file.lines.some((line) => line.kind === "+" && !restated(file, line) && ROUTE_CALL.test(line.text) && /['"`]/u.test(line.text) && DEV_SIGN_IN_NAME.test(line.text.replace(/^[^'"`]*(?=['"`])/u, "")));
+}
+
+/** An added import of something that signs or mints a session (see the file header for which files). */
+function signingImportIn(file: FileDiff): boolean {
+  const imports = file.lines.filter((line) => line.kind === "+" && !restated(file, line) && (IMPORT_LINE.test(line.text) || IMPORT_ELSEWHERE.test(line.text)));
+  if (imports.some((line) => FORGING_NAME.test(line.text))) return true;
+  return file.created && (imports.some((line) => SIGNER_NAME.test(line.text)) || importsSigningModule(imports.map((line) => line.text).join("\n")));
+}
+
+const sessionHelperNamed = (path: string): boolean => SESSION_HELPER_NAME.test(path.split("/").at(-1) ?? "");
+
+/**
+ * The login bypasses a diff adds, each as its file and kind (a file once per kind, in the diff's order, at most `LOGIN_BYPASS_FINDINGS_MAX`). `isTestPath` is the repository's test-path rule (test-paths.ts): a file under it is
+ * allowed, except for a session helper's file name. A text that is not a diff (or is empty) has no findings.
+ */
+export function findLoginBypasses(diff: string, isTestPath: (path: string) => boolean): LoginBypassFinding[] {
+  const found: LoginBypassFinding[] = [];
+  const seen = new Set<string>();
+  const add = (path: string, kind: LoginBypassKind): void => {
+    const key = `${kind}\u0000${path}`;
+    if (!seen.has(key) && found.length < LOGIN_BYPASS_FINDINGS_MAX) { seen.add(key); found.push({ path, kind }); }
+  };
+  for (const file of filesOf(diff)) {
+    if (file.created && sessionHelperNamed(file.path)) add(file.path, "session_helper_file");
+    if (isTestPath(file.path)) continue;
+    if (authSkipIn(file)) add(file.path, "auth_skip_flag");
+    if (devRouteIn(file)) add(file.path, "dev_sign_in_route");
+    if (signingImportIn(file)) add(file.path, "session_signing_import");
+  }
+  return found;
+}
+
+// ---- what the workflow keeps
+
+/**
+ * What a task keeps about a login bypass it was stopped for (the record is the one extra turn, the same way `testChanges` is): the code (`candidateDigest`) the bypass was found in and the files it was found in. A bypass found
+ * in the same code again (a rerun of the checks) is the same first stop; found in other code, the coder has had its turn, and the stop is final. Absent until a bypass was found.
+ */
+export const WorkflowLoginBypassSchema = z.object({
+  candidateDigest: z.string().regex(/^[a-f0-9]{64}$/u),
+  files: z.array(z.object({ path: z.string().min(1).max(500), kind: z.enum(LOGIN_BYPASS_KINDS) }).strict()).min(1).max(LOGIN_BYPASS_FINDINGS_MAX),
+  /** The coder had its one extra turn and the bypass is still there: the stop is final. */
+  turnGiven: z.boolean(),
+}).strict();
+export type WorkflowLoginBypass = z.infer<typeof WorkflowLoginBypassSchema>;
+
+/** The send-back's problems: one per file the bypass was found in (none for no record). The record is dropped by a build that has no bypass, so it never tells the coder about code that is clean. */
+export function loginBypassProblems(record: { files?: ReadonlyArray<LoginBypassFinding> | undefined } | undefined): Array<{ source: "check"; text: string }> {
+  return (record?.files ?? []).map((finding) => ({ source: "check" as const, text: loginBypassProblem(finding) }));
+}

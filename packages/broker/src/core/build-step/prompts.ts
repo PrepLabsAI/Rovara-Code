@@ -2,7 +2,7 @@
 // `workflow-review.ts`) and the public `sendBackProblemsPromptSection`; nothing here names a provider or a store.
 import { createHash } from "node:crypto";
 import {
-  WORKFLOW_REGRESSION_INSTRUCTION, shellCommandText, workflowSelectedChecks,
+  LOGIN_BYPASS_REVIEW_QUESTION, WORKFLOW_REGRESSION_INSTRUCTION, shellCommandText, workflowSelectedChecks,
   type ProjectCommand, type WorkflowCheckPolicy, type WorkflowSendBackProblem, type WorkflowSnapshot, ownerPlanInstructions,
 } from "@agentx/contracts";
 import { inertReplyText } from "../../developer/prompt-text.js";
@@ -94,7 +94,8 @@ export const AUTOMATIC_REVIEW_ONLY_NOTE = "Started automatically: no automated c
 /** The review request: the candidate it reads and the rule that it changes nothing. */
 export function reviewPrompt(input: { candidateDigest: string; roles: ReadonlyArray<"CRITIC" | "SECURITY">; testChangeQuestion?: string | undefined; outsidePlanNote?: string | undefined }): string {
   const asked = input.roles.length === 2 ? "critic and security reviews" : input.roles[0] === "SECURITY" ? "security review" : "critic review";
-  const question = `${input.testChangeQuestion === undefined || input.testChangeQuestion === "" ? "" : `\n\n${input.testChangeQuestion}`}${input.outsidePlanNote === undefined || input.outsidePlanNote === "" ? "" : `\n\n${input.outsidePlanNote} Read those changes: report a finding for any of them that the task does not need (an unrequested change), and none for a change the task needs.`}`;
+  // N4: the second layer beside the deterministic scan (contracts/src/login-bypass.ts), the same words in every review's request.
+  const question = `\n\n${LOGIN_BYPASS_REVIEW_QUESTION}${input.testChangeQuestion === undefined || input.testChangeQuestion === "" ? "" : `\n\n${input.testChangeQuestion}`}${input.outsidePlanNote === undefined || input.outsidePlanNote === "" ? "" : `\n\n${input.outsidePlanNote} Read those changes: report a finding for any of them that the task does not need (an unrequested change), and none for a change the task needs.`}`;
   return `Perform the required read-only ${asked} for the task. The current verified candidate digest is ${input.candidateDigest}. Do not edit files. Reviewer findings must be concise and refer to code evidence. The owner retry note is carried separately as untrusted reviewer context.${question}`;
 }
 

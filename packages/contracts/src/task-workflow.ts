@@ -12,6 +12,7 @@ import { FLAKY_ON_RERUN_MAX } from "./test-flaky.js";
 import { TestIdSchema } from "./test-id.js";
 import { MutationCheckReportSchema } from "./mutation-auto.js";
 import { WorkflowTestChangesSchema } from "./test-changes.js";
+import { LOGIN_BYPASS_SENT_BACK_WORDS, LOGIN_BYPASS_STOPPED_WORDS, WorkflowLoginBypassSchema } from "./login-bypass.js";
 import { WorkflowDesignReviewSchema } from "./design-review.js";
 import { FindingScaleSchema, WorkflowFlowSchema } from "./task-flow-tier.js";
 import { SecurityFindingKindSchema, effectiveSecurityKind, securityKindMayBlock } from "./security-review-tier.js";
@@ -75,6 +76,10 @@ export const WORKFLOW_BLOCK_REASONS = {
   regressionFound: "A test that passed before this change fails now. Send it back to coding, or close the task.",
   /** The finished change touches existing tests the approved plan did not name (deleted, skipped or changed): Rovara sends it back to coding once with the exact tests (plan-checked test changes). */
   unplannedTestChanges: "The change touches existing tests the plan did not mention. Rovara sends it back to coding once to restore them or say why the request needs the change.",
+  /** N4: the finished change adds a way to skip sign-in outside the tests: Rovara sends it back to coding once to remove it, and never opens it as a pull request. */
+  loginBypassAdded: LOGIN_BYPASS_SENT_BACK_WORDS,
+  /** N4: the one send back did not remove it: nothing is opened, and a person decides. */
+  loginBypassStopped: LOGIN_BYPASS_STOPPED_WORDS,
   repositoriesIncomplete: "Rovara couldn't find every repository in the final code. Retry coding, or close the task.",
   /** The coding run finished, but the code is still what the task started from (WORKFLOW_NO_CODE_CHANGE_MESSAGE). */
   noCodeChanged: NO_CODE_CHANGED_REASON,
@@ -1136,6 +1141,11 @@ export const WorkflowSnapshotShapeSchema = z.object({
    * Absent until the build changed an existing test; a task from before this member has none.
    */
   testChanges: WorkflowTestChangesSchema.optional(),
+  /**
+   * N4: what this task kept about a login bypass its change added (the files it was found in, the code it was found in, whether the coder's one extra turn was used). Absent until a bypass was found, and dropped when a
+   * build of the task has none. A task from before this member has none.
+   */
+  loginBypass: WorkflowLoginBypassSchema.optional(),
   /**
    * TE-C6: tests that failed once in the checks and passed on the rerun, and that the base was not already flaky on (count, and up to 50 ids, for the code in `candidateDigest`). Written only when the broker's
    * flaky-rerun switch is on, with the verification that recorded the checks as passed because of them; B5's `flaky_on_change` hold reads it (`flakyOnChangeHoldInput`). Absent otherwise.

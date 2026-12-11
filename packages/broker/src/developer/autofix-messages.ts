@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AUTO_FIX_ASK_REASONS, AUTO_FIX_CODES, workflowAutoFixCounts, type AutoFixCode, type WorkflowSnapshot } from "@agentx/contracts";
+import { AUTO_FIX_ASK_REASONS, AUTO_FIX_CODES, LOGIN_BYPASS_WORDS, workflowAutoFixCounts, type AutoFixCode, type WorkflowSnapshot } from "@agentx/contracts";
 import { E2E_OWNER_SENTENCES } from "../e2e/owner-sentences.js";
 
 /**
@@ -49,6 +49,8 @@ const CODE_SENTENCES: Readonly<Record<AutoFixCode, string>> = Object.freeze({
   "review-findings": "The reviews found problems in this code.",
   "regression-found": "A test that passed before this change fails now.",
   "unplanned-test-change": "The change touches existing tests the plan did not mention.",
+  "login-bypass-added": LOGIN_BYPASS_WORDS,
+  "login-bypass-stopped": `${LOGIN_BYPASS_WORDS} It was sent back once and still has it.`,
   "round-refused": "The browser and API checks could not be started for this code.",
   "deadline-exceeded": "The checks ran out of time.",
   "executor-failed": "The browser runner stopped before it finished.",

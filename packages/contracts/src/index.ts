@@ -292,6 +292,10 @@ export * from "./device-evidence-android.js";
 export * from "./evidence.js";
 // TE-B9: the list of Rovara working files that are never committed.
 export * from "./never-commit.js";
+// N4 / R3-6: the guard against a login bypass in a task's change, and the test-path rule it and the worker share.
+export * from "./test-paths.js";
+export * from "./login-bypass.js";
+export * from "./login-bypass-scan.js";
 export * from "./evidence-inert.js";
 export * from "./evidence-ai.js";
 export * from "./evidence-public.js";

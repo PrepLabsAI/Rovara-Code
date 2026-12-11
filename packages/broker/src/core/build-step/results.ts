@@ -33,6 +33,7 @@ import { approvedCodingPlan } from "./plan-input.js";
 import { DETECTED_CHECK_ID, recordDetectedChecks } from "./detected-checks.js";
 import { excusableProposedIds, regressedCheckLabels, reviewOnlyMarks, verificationResultsOf, withDisputedChecks } from "./check-results.js";
 import { applyTestChangeAnswers, builtTestChanges, withTestChanges } from "./test-change-gate.js";
+import { enforceLoginBypass, withLoginBypass, type BuiltLoginBypass } from "./login-bypass-gate.js";
 import { withBuildOutsidePlanNote } from "./tier-checks.js";
 import { reportedDiffRead } from "./changed-files.js";
 import { isNonCandidateRound, verifyWorkflowE2EEvidence } from "../e2e/verification.js";
@@ -213,6 +214,8 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
   let regressedChecks: string[] | undefined;
   // Plan-checked test changes: what the task keeps about the existing tests this code changed, and whether the coder is given its one extra turn.
   let testChanges: WorkflowTestChanges | undefined;
+  // N4: what the task keeps about a login bypass its change added (written, `null` to drop, undefined to leave as it is), and the one extra turn or the final stop that follows it.
+  let loginBypass: BuiltLoginBypass["record"];
   let failedE2ERound: NonNullable<NonNullable<WorkflowSnapshot["e2e"]>["failedRound"]> | undefined;
   let e2eFences: TransactItem[] = [];
   let passedRound = false;
@@ -294,6 +297,8 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
     }
     // A rerun of the checks is of the code the task already has: other code under the same checks (the merge of the base the host shows is not the code the worker's workspace holds, say) is not it.
     if (mode === "CHECKS" && workflow.candidate !== undefined && candidate.digest !== workflow.candidate.digest) { failure = CHECKED_OTHER_CODE_REASON; throw new Error("the checks ran on other code than the candidate"); }
+    // N4: a change that adds a way to skip sign-in outside the tests is never checked further, reviewed or opened (the same for a fix to an open pull request): the coder's one turn to remove it, then the final stop.
+    await enforceLoginBypass(deps, task, workflow, candidate.digest, { record: (record) => { loginBypass = record; }, failure: (reason) => { failure = reason; } });
     // An approved fix to an open pull request that leaves every repository's code as the pull request holds it changed nothing: there is nothing to check again or push.
     const pullRequestTrees = workflowPullRequestTrees(workflow);
     // Not a Send back from the recheck of a merge of the base (no fix is under way and the candidate is what the pull requests hold): that coding run exports the merged code so its checks (E2E included)
@@ -361,6 +366,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
     testChanges = testJudged?.record;
     if (testJudged?.turn === true) { failure = WORKFLOW_BLOCK_REASONS.unplannedTestChanges; throw new Error("the change touches existing tests the plan did not name"); }
     next = withTestChanges(next, testChanges);
+    next = withLoginBypass(next, loginBypass);
     // The code files this build changed that the plan did not name: a note for the reviewers and the pull request description, known before any pull request exists (the later tier read keeps it up to date). Never blocks.
     next = await withBuildOutsidePlanNote(deps, task, next, await reportedDiffRead(deps, task.workspaceId).catch(() => undefined));
   } catch (error) {
@@ -371,7 +377,7 @@ export async function recordBuilt(deps: TaskFlowDeps, task: TaskRecord, operatio
     } else {
       next = failure === WORKFLOW_BLOCK_REASONS.fixChangedNothing ? blockWorkflow(workflow, failure, now)
         : blockWorkflow(verifying, failure, now, { ...(regressedChecks === undefined ? {} : { regressedChecks }), ...(failedE2ERound === undefined ? {} : { failedE2ERound }) });
-      next = withTestChanges(next, testChanges);
+      next = withLoginBypass(withTestChanges(next, testChanges), loginBypass);
     }
     // PR-SYNC-3: a conflict fix that failed the project's checks the second time is given up (no third paid try).
     next = await conflictFixStop(deps, task.taskId, workflow, failure, now, next);

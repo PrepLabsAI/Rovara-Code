@@ -23,6 +23,7 @@ import { assertCredentialFreeRemote, pushCommitFromIsolatedRepository, type Cred
 import { CANDIDATE_EXCLUDE_PYTHON_USER_SITE_PATHSPEC, candidateLayout, snapshotTree, withIsolatedGit } from "./isolated-git.js";
 import { installOnlyPathsOf, statusWithoutInstallOnly } from "./install-baseline-record.js";
 import { assertNoRovaraWorkingFiles, unstageRovaraWorkingFiles } from "./never-commit-guard.js";
+import { assertNoLoginBypass } from "./login-bypass-guard.js";
 import { assertWorkspaceIsPlain, runIsolatedGit, withIsolatedRepository } from "./isolated-repository.js";
 import { stopWorkspaceProcesses } from "./workspace-processes.js";
 import { sweepWorkspaceContainers } from "./workspace-containers.js";
@@ -284,6 +285,8 @@ export async function publishWorkspace(
   // checked out (L2). Every other path builds one commit on the base it names, whose first parent is that base.
   const neverCommitBase = publicationBase ?? (candidateTreeSha === undefined && retryingCommittedPublication ? manifestRepository.resolvedCommit : undefined);
   await assertNoRovaraWorkingFiles(git, commit, neverCommitBase);
+  // N4 / R3-6: the same moment, the same commit: nothing that adds a way to skip sign-in outside the tests is opened as a pull request. Fails closed with the fixed words, before any check, credential or push.
+  await assertNoLoginBypass(git, commit, neverCommitBase);
 
   // A workflow publication runs no project command here: its checks already ran, on this same tree, before its reviews,
   // and the tree is checked again above. Only an ordinary publication runs the project's readiness checks.
