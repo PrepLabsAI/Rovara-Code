@@ -4,14 +4,14 @@
 //     NOTHING: a worker that does not list `task.browserEvidenceCoding.v1` (a previous-release worker refuses both fields on a coding run) still runs the task; the dispatcher drops the recipe, the flag and the upload action
 //     for it (`browserEvidenceUnsupportedBy`). A project with no recipe is sent exactly what it was.
 // Either way the capability names the `browser-evidence` upload for THIS operation only (the saved sign-in only for a verification run).
-import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type PlanDocument, type WorkflowSnapshot } from "@agentx/contracts";
+import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type PlanDocument, type WorkflowSnapshot, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, type PageCheck } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { approvedCodingPlan } from "./plan-input.js";
 
 export interface BrowserEvidencePart {
   /** Spread into the step's payload. */
-  payload: { evidenceCapture?: true; browserEvidence?: BrowserEvidenceRecipe };
+  payload: { evidenceCapture?: true; browserEvidence?: BrowserEvidenceRecipe; browserEvidencePageChecks?: PageCheck[] };
   /** The worker features the step requires (none for a coding run). */
   requires: string[];
   /** The callback actions the step's capability names for the recipe. */
@@ -57,7 +57,10 @@ export async function browserEvidencePart(deps: Pick<TaskFlowDeps, "keepEvidence
   if (mode === "IMPLEMENT" && (recipe === undefined || recipe.signIn !== undefined || recipe.video !== undefined)) return { payload: {}, requires: [], extraActions: [], capture };
   return {
     capture,
-    payload: { ...(capture ? { evidenceCapture: true as const } : {}), ...(recipe === undefined ? {} : { browserEvidence: recipe }) },
+    payload: { ...(capture ? { evidenceCapture: true as const } : {}), ...(recipe === undefined ? {} : { browserEvidence: recipe }),
+      // Rung 2: the APPROVED plan's page checks (`approvedPlanOf` reads the structured plan of a recorded approval only), for a verification run of a recipe with no sign-in: assertions are for signed-out pages only. The run is never refused for them
+      // (`withoutUnsupportedPageChecks` drops them for a worker that cannot take them), so a task never waits on a check that is not there.
+      ...(mode === "CHECKS" && recipe !== undefined && recipe.signIn === undefined && plan?.pageChecks !== undefined && plan.pageChecks.length > 0 ? { browserEvidencePageChecks: [...plan.pageChecks] } : {}) },
     requires: mode === "IMPLEMENT" ? [] : [...(capture ? [EVIDENCE_CAPTURE_FEATURE] : []), ...recipeFeatures(recipe)],
     extraActions: recipe === undefined ? [] : recipe.signIn === undefined ? ["browser-evidence"] : ["browser-evidence", "browser-evidence-sign-in"],
   };
@@ -72,6 +75,13 @@ export function browserEvidenceUnsupportedBy(spec: { kind: string; payload: Reco
   const recipe = spec.payload["browserEvidence"];
   if (typeof recipe !== "object" || recipe === null) return false;
   return !features.includes(BROWSER_EVIDENCE_CODING_FEATURE) || !features.includes(BROWSER_EVIDENCE_FEATURE) || !features.includes(EVIDENCE_CAPTURE_FEATURE) || ((recipe as { video?: unknown }).video !== undefined && !features.includes(BROWSER_EVIDENCE_VIDEO_FEATURE));
+}
+
+/** A verification run's page checks go only to a worker that lists the feature (its executor image evaluates them); an older worker runs the pictures as it always did, and the assertions read "not run". The drop is logged. */
+export function withoutUnsupportedPageChecks(payload: Record<string, unknown>, features: readonly string[], log: (entry: { event: string }) => void): void {
+  if (payload["browserEvidencePageChecks"] === undefined || features.includes(BROWSER_EVIDENCE_ASSERTIONS_FEATURE)) return;
+  delete payload["browserEvidencePageChecks"];
+  log({ event: "browser_evidence_page_checks_dropped_unsupported_worker" });
 }
 
 /** A coding run sent to a worker that cannot take the recipe runs as it always did: the recipe and `evidenceCapture` (which only goes with it there) are dropped, and the drop is logged. */

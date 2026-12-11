@@ -10,7 +10,7 @@ import { baselineIdsFor } from "./failing-before.js";
 import { buildProofSummary, type ProofBaseline } from "../proof/proof-summary.js";
 import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import { verifiedChangedFiles } from "./changed-files.js";
-import { approvedCodingPlan, proofContextWithBaseRuns } from "./plan-input.js";
+import { approvedCodingPlan, pageAssertionsOfTask, proofContextWithBaseRuns } from "./plan-input.js";
 import { proofWithKeptTestRules } from "./test-review-run.js";
 
 /** What the evidence index sends: how many of the plan's requirements are proven, and each requirement's result in the words of the description's table (`proven`, `passed`, `failed`, `partly_tested`, `not_tested`). */
@@ -54,7 +54,7 @@ export async function requirementProofOf(deps: TaskFlowDeps, task: TaskRecord, w
     // No check result is recorded for this code yet (the checks are still running, or none could report): every requirement would read "not tested" beside checks that are passing, so no count is sent until the results are in.
     if (proofCheckResults(workflow).length === 0 && workflow.verification?.reviewOnly !== true) return undefined;
     const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
-    const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan));
+    const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan)));
     const files = await verifiedChangedFiles(deps, task.workspaceId, candidate.digest).catch(() => undefined);
     return requirementSummaryOf(proofParts(workflow, proof, files));
   } catch {
@@ -105,7 +105,7 @@ export async function proofSummaryOfTask(deps: TaskFlowDeps, task: TaskRecord, w
     const candidate = workflow?.candidate;
     if (workflow === undefined || workflow.definitionVersion !== "1.1.0" || candidate === undefined) return undefined;
     const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
-    const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan));
+    const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan)));
     const files = await verifiedChangedFiles(deps, task.workspaceId, candidate.digest).catch(() => undefined);
     const baseline = extra.baseline ?? await storedBaselineOf(deps, task, workflow);
     return proofSummaryOfParts(workflow, proofParts(workflow, proof, files), proof, files, { ...extra, baseline });

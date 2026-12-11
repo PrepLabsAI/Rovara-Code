@@ -5,8 +5,10 @@ import { loadWorkflowDocument, shortenMarkdown } from "../../developer/plan-docu
 import { planOwnerAnswers } from "../../developer/owner-answers-text.js";
 import { loadPlanSelfCheck } from "../../developer/plan-self-check.js";
 import { tidyFilePaths } from "../decisions/plan-facts.js";
+import { pageChecksDigestOf } from "../proof/page-checks-digest.js";
 import type { ProofContext } from "../proof/proof-section.js";
-import type { ArtifactReader } from "../task-flow/deps.js";
+import type { ArtifactReader, TaskFlowDeps } from "../task-flow/deps.js";
+import type { TaskRecord } from "../task-flow/records.js";
 
 export interface ApprovedPlan {
   text: string;
@@ -85,11 +87,23 @@ async function planBaseRunsOf(artifacts: ArtifactReader | undefined, workflow: P
 }
 
 /** `proofContextOf` with what the plan's dry run found on the unchanged code: a reader that passed there (or could not run) is no proof of the change. */
-export async function proofContextWithBaseRuns(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">, fromDesign: ProofContext | undefined, plan: Pick<ApprovedPlan, "structured"> | undefined): Promise<ProofContext | undefined> {
-  const context = proofContextOf(fromDesign, plan);
-  if (context === undefined) return undefined;
+export async function proofContextWithBaseRuns(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">, fromDesign: ProofContext | undefined, plan: Pick<ApprovedPlan, "structured"> | undefined, pageAssertions?: ProofContext["pageAssertions"]): Promise<ProofContext | undefined> {
+  const base = proofContextOf(fromDesign, plan);
+  if (base === undefined) return undefined;
+  // Rung 2: the verdicts of the approved plan's page checks, as the browser evidence run kept them for exactly this code (none: the table says "could not check" for a requirement a page check was planned for).
+  const context = pageAssertions === undefined ? base : { ...base, pageAssertions };
   const checkBaseRuns = await planBaseRunsOf(artifacts, workflow);
   return Object.keys(checkBaseRuns).length === 0 ? context : { ...context, checkBaseRuns };
+}
+
+/**
+ * The page assertion verdicts of the task's current code that answer the CURRENT approved plan's page checks (`browserEvidence.pageAssertionsOf`), or undefined when there are none, they were kept for other checks (a plan
+ * approved again with changed checks on the same code) or the read fails. Never throws.
+ */
+export async function pageAssertionsOfTask(deps: Pick<TaskFlowDeps, "browserEvidence">, task: TaskRecord, candidateDigest: string, plan: Pick<ApprovedPlan, "structured"> | undefined): Promise<ProofContext["pageAssertions"]> {
+  const digest = pageChecksDigestOf(plan?.structured?.pageChecks);
+  if (digest === undefined) return undefined;
+  try { return await deps.browserEvidence?.pageAssertionsOf?.(task, candidateDigest, digest); } catch { return undefined; }
 }
 
 /**

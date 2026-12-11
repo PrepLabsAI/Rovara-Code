@@ -429,6 +429,15 @@ type VideoOf<Video> = { video?: Video; videoNotKept?: BrowserEvidenceVideoNotKep
 export type BrowserEvidenceRouteResult<Shot, Video = Shot> =
   | ({ route: string; status: "shown"; before: Shot; after: Shot; consoleErrors: { before: Count; after: Count }; trace?: BrowserTracePair } & VideoOf<Video>)
   | ({ route: string; status: "not_run"; reason: BrowserEvidenceNotRunReason } & VideoOf<Video>);
+/** Rung 2: what the executor says of one page assertion on one side. `pass` and `fail` are verdicts; `not_run` is "could not check" (the app did not start, the page did not load, the run ran out of time). Never page text. */
+export const BROWSER_EVIDENCE_ASSERTION_RESULTS = ["pass", "fail", "not_run"] as const;
+export type BrowserEvidenceAssertionResult = (typeof BROWSER_EVIDENCE_ASSERTION_RESULTS)[number];
+/** One assertion of the plan's page checks, with its verdict on the base code and on the change, from the same run. The assertion's own words are the plan's, never repeated here. */
+export type BrowserEvidenceAssertionRow = { id: string; before: BrowserEvidenceAssertionResult; after: BrowserEvidenceAssertionResult };
+/** The most assertion rows a run holds (`PAGE_ASSERTIONS_MAX`, page-checks.ts). */
+export const BROWSER_EVIDENCE_ASSERTIONS_MAX = 20;
+const AssertionRowSchema = z.object({ id: z.string().regex(/^pc[1-9][0-9]?\.[1-9]$/u), before: z.enum(BROWSER_EVIDENCE_ASSERTION_RESULTS), after: z.enum(BROWSER_EVIDENCE_ASSERTION_RESULTS) }).strict();
+
 type RunResult<Shot, Video = Shot> = {
   isolation: BrowserEvidenceIsolation;
   durationMs: number;
@@ -437,6 +446,10 @@ type RunResult<Shot, Video = Shot> = {
   moreNotShown: number;
   /** The whole run did not happen (no page was opened). */
   notRun?: BrowserEvidenceNotRunReason;
+  /** Rung 2: the verdicts of the plan's page assertions on both sides. Present only for a run that was sent assertions. Visual evidence only: nothing here says a requirement is proven (`pageCheckProofOf` does). */
+  assertions?: BrowserEvidenceAssertionRow[];
+  /** Rung 2: the digest of the page checks these verdicts answer (the approved plan's `pageChecks`, set by the broker from the dispatch it recorded, never by the worker). Verdicts are read only for a plan with this same digest. */
+  assertionsFor?: string;
 };
 export type BrowserEvidenceCaptured = RunResult<BrowserEvidenceShot>;
 /** What the pack and the pull request are written from: the screenshots (and videos) as stored refs. */
@@ -456,10 +469,13 @@ const OutcomeBaseSchema = z.object({
   notShown: z.array(z.object({ route: RouteSchema, reason: z.enum(BROWSER_EVIDENCE_NOT_SHOWN_REASONS) }).strict()).max(BROWSER_EVIDENCE_NOT_SHOWN_MAX),
   moreNotShown: CountSchema,
   notRun: z.enum(BROWSER_EVIDENCE_NOT_RUN_REASONS).optional(),
+  assertions: z.array(AssertionRowSchema).max(BROWSER_EVIDENCE_ASSERTIONS_MAX).optional(),
+  assertionsFor: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
 }).strict();
 const OutcomeSchema = OutcomeBaseSchema.superRefine((outcome, context) => {
   if (new Set(outcome.routes.map((row) => row.route)).size !== outcome.routes.length) context.addIssue({ code: "custom", message: "routes are unique" });
   if (outcome.notRun !== undefined && outcome.routes.length > 0) context.addIssue({ code: "custom", message: "a run that did not happen has no routes" });
+  if (outcome.assertions !== undefined && new Set(outcome.assertions.map((row) => row.id)).size !== outcome.assertions.length) context.addIssue({ code: "custom", message: "assertions are unique" });
   if (outcome.routes.some((row) => row.video !== undefined && row.videoNotKept !== undefined)) context.addIssue({ code: "custom", message: "a page has a video or a reason there is none, not both" });
   if (outcome.routes.filter((row) => row.video !== undefined).length > BROWSER_EVIDENCE_VIDEOS_MAX) context.addIssue({ code: "custom", message: "a run keeps at most the run's number of videos" });
   if (outcome.routes.reduce((sum, row) => sum + (row.video?.bytes ?? 0), 0) > BROWSER_EVIDENCE_VIDEO_TOTAL_MAX_BYTES) context.addIssue({ code: "custom", message: "a run keeps at most the run's video byte budget" });
@@ -477,6 +493,7 @@ const CapturedSchema = OutcomeBaseSchema.extend({
 }).superRefine((captured, context) => {
   if (new Set(captured.routes.map((row) => row.route)).size !== captured.routes.length) context.addIssue({ code: "custom", message: "routes are unique" });
   if (captured.notRun !== undefined && captured.routes.length > 0) context.addIssue({ code: "custom", message: "a run that did not happen has no routes" });
+  if (captured.assertions !== undefined && new Set(captured.assertions.map((row) => row.id)).size !== captured.assertions.length) context.addIssue({ code: "custom", message: "assertions are unique" });
   const total = captured.routes.reduce((sum, row) => sum + (row.status === "shown" ? row.before.bytes.byteLength + row.after.bytes.byteLength : 0), 0);
   if (total > BROWSER_EVIDENCE_TOTAL_MAX_BYTES) context.addIssue({ code: "custom", message: "a run keeps at most the run's byte budget" });
   if (captured.routes.some((row) => row.video !== undefined && row.videoNotKept !== undefined)) context.addIssue({ code: "custom", message: "a page has a video or a reason there is none, not both" });
@@ -512,6 +529,9 @@ export function browserEvidenceCheck(outcome: BrowserEvidenceOutcome): { check: 
     id: BROWSER_EVIDENCE_CHECK_ID, kind: "visual", label: CHECK_LABEL, ...(checked.isolation === "sandbox" ? { stage: "sandbox" as const } : {}), runBy: "rovara",
     before: any ? "passed" : "not_run", after: any ? "passed" : "not_run", class: "not_rerun", durationMs: checked.durationMs,
     ...(any ? { pairs: shown.map((row) => ({ id: row.route, before: row.before, after: row.after })) } : {}),
+    // Rung 2: the plan's page assertions and their verdicts on both sides (ids and results only), whether or not a picture was shown: the page-check proof rule reads them from the pack. The check's class stays neutral.
+    ...(checked.assertions === undefined ? {} : { assertions: checked.assertions.map((row) => ({ id: row.id, before: row.before, after: row.after })) }),
+    ...(checked.assertions === undefined || checked.assertionsFor === undefined ? {} : { assertionsFor: checked.assertionsFor }),
     // M10: the console and network trace of each page's two visits, and the failed request counts beside the console error counts (so a review and a page read them the same way).
     ...(traced.length === 0 ? {} : { traces: traced.map((row) => ({ id: row.route, before: row.trace.before, after: row.trace.after })) }),
     // Stage 3: the console errors each page printed before and after (name: the page; base: before, head: after), so a review can be told them. A count is a fact about the page, not a result: the check's class stays neutral.

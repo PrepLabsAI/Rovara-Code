@@ -17,6 +17,7 @@ import type {
   Autonomy,
   AuditSink,
   BrowserEvidenceNotRunReason,
+  BrowserEvidenceAssertionRow,
   BrowserEvidenceRecipe,
   CheckEntry,
   EvidencePack,
@@ -475,6 +476,8 @@ export interface TaskFlowDeps {
     /** N3: the fixed reason the task's browser proof could not be tried (`app_not_started`: the project has an app and no proven start), or undefined. Asked only when no recipe was sent. Never a setting to ask for. */
     couldntCheck?(task: TaskRecord, context?: { plan?: PlanDocument | undefined }): Promise<BrowserEvidenceNotRunReason | undefined>;
     linesOf(task: TaskRecord, candidateDigest: string): Promise<readonly string[]>;
+    /** Rung 2: the verdicts of the plan's page assertions on exactly this code (ids and results only), or undefined when the run took none. A fault is no answer. Read only. */
+    pageAssertionsOf?(task: TaskRecord, candidateDigest: string, pageChecksDigest: string | undefined): Promise<readonly BrowserEvidenceAssertionRow[] | undefined>;
   };
   /** The design review stage. Absent: no task enters it. */
   designReview?: DesignReviewSteps;

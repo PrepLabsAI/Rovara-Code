@@ -8,10 +8,11 @@
 // Browser-safe and pure: nothing here imports a Node module.
 import { z } from "zod";
 import {
-  BrowserEvidenceSignInValuesSchema, BROWSER_EVIDENCE_CHECK_ID, BROWSER_EVIDENCE_NOT_PROOF_WORDS, BROWSER_EVIDENCE_VIDEO_CHECK_ID, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_NOT_KEPT_REASONS, BROWSER_EVIDENCE_VIDEO_NOT_KEPT_WORDS, BROWSER_EVIDENCE_VIDEO_TOTAL_MAX_BYTES, isBrowserEvidenceNotRunLine, browserEvidenceNotRunLine, browserEvidenceNotRunReasonOfLine, BROWSER_EVIDENCE_NOT_SHOWN_REASONS, BROWSER_EVIDENCE_NOT_SHOWN_WORDS, BROWSER_EVIDENCE_RUN_BY_WORDS,
+  BrowserEvidenceSignInValuesSchema, BROWSER_EVIDENCE_CHECK_ID, BROWSER_EVIDENCE_NOT_PROOF_WORDS, BROWSER_EVIDENCE_VIDEO_CHECK_ID, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_NOT_KEPT_REASONS, BROWSER_EVIDENCE_VIDEO_NOT_KEPT_WORDS, BROWSER_EVIDENCE_VIDEO_TOTAL_MAX_BYTES, isBrowserEvidenceNotRunLine, browserEvidenceNotRunLine, browserEvidenceNotRunReasonOfLine, BROWSER_EVIDENCE_NOT_SHOWN_REASONS, BROWSER_EVIDENCE_NOT_SHOWN_WORDS, BROWSER_EVIDENCE_RUN_BY_WORDS, BROWSER_EVIDENCE_ASSERTION_RESULTS, BROWSER_EVIDENCE_NOT_RUN_REASONS, BROWSER_EVIDENCE_NOT_RUN_WORDS,
   BROWSER_EVIDENCE_TOTAL_MAX_BYTES, BrowserEvidenceRecipeSchema, checkedBrowserEvidenceCaptured, isBrowserEvidenceRoute,
-  type BrowserEvidenceCaptured, type BrowserEvidenceIsolation, type BrowserEvidenceNotRunReason, type BrowserEvidenceNotShownReason, type BrowserEvidenceOutcome, type BrowserEvidenceRecipe, type BrowserEvidenceVideoNotKeptReason,
+  type BrowserEvidenceAssertionResult, type BrowserEvidenceCaptured, type BrowserEvidenceIsolation, type BrowserEvidenceNotRunReason, type BrowserEvidenceNotShownReason, type BrowserEvidenceOutcome, type BrowserEvidenceRecipe, type BrowserEvidenceVideoNotKeptReason,
 } from "./browser-evidence.js";
+import { PAGE_ASSERTION_ID, PAGE_ASSERTIONS_MAX, PageAssertionSchema, PageChecksSchema } from "./page-checks.js";
 import { BrowserTraceSchema, readHeldTrace, traceErrorCounts, traceField, tracePanelRows, tracesField, type BrowserTracePair, type BrowserTracePanelRow } from "./browser-evidence-trace.js";
 import type { ArtifactRef, EvidencePackV2, EvidencePackV2Read } from "./evidence.js";
 
@@ -27,6 +28,16 @@ export const BROWSER_EVIDENCE_VIDEO_FEATURE = "task.browserEvidenceVideo.v1" as 
  * sent without them and goes on as it always did). Withheld with the browser evidence feature when the executor image is not ready.
  */
 export const BROWSER_EVIDENCE_CODING_FEATURE = "task.browserEvidenceCoding.v1" as const;
+/**
+ * Rung 2 of the zero-setup browser proof: a verification (CHECKS) run that carries `browserEvidencePageChecks` also evaluates the approved plan's page assertions on the base code and on the change, in the run that takes the
+ * pictures, and reports one verdict per assertion. Sent only to a worker whose /ping lists this feature; an older worker is sent the run without the field (its strict parse would refuse it) and the assertions read "not run".
+ */
+export const BROWSER_EVIDENCE_ASSERTIONS_FEATURE = "task.browserEvidenceAssertions.v1" as const;
+/** The label the executor image carries when its capture program evaluates page assertions (`environments/e2e-executor/Dockerfile`). The worker lists the feature above only while the image on its host has it: a new worker with an older image would otherwise send a plan that image refuses whole, and lose the pictures too. */
+export const BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL = "io.rovara.browser-evidence.assertions" as const;
+export const BROWSER_EVIDENCE_ASSERTIONS_IMAGE_LABEL_VALUE = "v1" as const;
+/** The approved plan's `pageChecks`, as the dispatch carries them (the plan's own words, frozen with its digest). Needs the recipe beside it, and a recipe with no sign-in: assertions are for signed-out pages only. */
+export const BrowserEvidencePageChecksPayloadSchema = PageChecksSchema;
 /** The invocation payload's field: the project's recipe, as the owner set it. Strict, so a worker that reads it reads exactly what was validated. */
 export const BrowserEvidencePayloadSchema = BrowserEvidenceRecipeSchema;
 export type BrowserEvidencePayload = BrowserEvidenceRecipe;
@@ -134,7 +145,7 @@ export function decodeBrowserEvidenceUpload(bytes: Uint8Array): BrowserEvidenceC
 // ---- the download rule for a v2 pack's pairs
 
 type PackLike = Pick<EvidencePackV2, "candidate" | "checks"> | Pick<EvidencePackV2Read, "candidate" | "checks">;
-type PairCheck = { id: string; kind: string; pairs?: ReadonlyArray<{ id: string; before?: ArtifactRef | undefined; after?: ArtifactRef | undefined }> | undefined; traces?: ReadonlyArray<{ id: string; before?: unknown; after?: unknown }> | undefined };
+type PairCheck = { id: string; kind: string; pairs?: ReadonlyArray<{ id: string; before?: ArtifactRef | undefined; after?: ArtifactRef | undefined }> | undefined; traces?: ReadonlyArray<{ id: string; before?: unknown; after?: unknown }> | undefined; assertions?: ReadonlyArray<{ id?: unknown; before?: unknown; after?: unknown }> | undefined };
 
 /** The browser-evidence check of a v2 pack: the one check of that id and the `visual` kind. Anything else is not a browser-evidence check, whatever it is called. */
 function browserEvidenceCheckOf(pack: PackLike | undefined): PairCheck | undefined {
@@ -161,6 +172,27 @@ export function browserEvidenceServableImages(pack: PackLike | undefined, candid
 /** The ref a request for `sha256` may be served, or undefined (see `browserEvidenceServableImages`). */
 export function servableBrowserEvidenceImage(pack: PackLike | undefined, candidateDigest: string | undefined, sha256: string): ArtifactRef | undefined {
   return browserEvidenceServableImages(pack, candidateDigest).find((ref) => ref.sha256 === sha256);
+}
+
+/**
+ * Rung 2: the verdicts of the plan's page assertions a v2 pack holds for exactly this code, from the browser-evidence check Rovara ran (`runBy: "rovara"`), strictly: a row whose id is not an assertion id, or whose verdict is not one of the three, makes
+ * the whole answer undefined (never a guess), as does a pack for other code or with no such check. A run that was sent no assertions has none: undefined.
+ * The verdicts answer one set of page checks, named by the digest the pack stored with them (`assertionsFor`): they are read only when it equals `pageChecksDigest`, the digest of the CURRENT approved plan's checks. A plan
+ * re-approved with other checks on the same code, or a pack that stored no digest, has no verdicts (they read as "not run", never as proof).
+ */
+export function pageAssertionOutcomesOfPack(pack: PackLike | undefined, candidateDigest: string | undefined, pageChecksDigest: string | undefined): Array<{ id: string; before: BrowserEvidenceAssertionResult; after: BrowserEvidenceAssertionResult }> | undefined {
+  if (pack === undefined || candidateDigest === undefined || pack.candidate?.digest !== candidateDigest) return undefined;
+  const check = browserEvidenceCheckOf(pack);
+  if (check === undefined || (check as { runBy?: unknown }).runBy !== "rovara" || check.assertions === undefined) return undefined;
+  if (pageChecksDigest === undefined || (check as { assertionsFor?: unknown }).assertionsFor !== pageChecksDigest) return undefined;
+  const rows: Array<{ id: string; before: BrowserEvidenceAssertionResult; after: BrowserEvidenceAssertionResult }> = [];
+  for (const row of check.assertions) {
+    const { id, before, after } = row;
+    if (typeof id !== "string" || !PAGE_ASSERTION_ID.test(id) || rows.some((held) => held.id === id)) return undefined;
+    if (!(BROWSER_EVIDENCE_ASSERTION_RESULTS as readonly unknown[]).includes(before) || !(BROWSER_EVIDENCE_ASSERTION_RESULTS as readonly unknown[]).includes(after)) return undefined;
+    rows.push({ id, before: before as BrowserEvidenceAssertionResult, after: after as BrowserEvidenceAssertionResult });
+  }
+  return rows;
 }
 
 /** The video check of a v2 pack: the one check of that id and the `visual` kind (slice 4). Anything else is not one, whatever it is called. */
@@ -360,17 +392,26 @@ export const BrowserEvidenceExecutorPlanSchema = z.object({
   signIn: BrowserEvidenceExecutorSignInSchema.optional(),
   routes: z.array(RouteField).min(1).max(5),
   maskSelectors: z.array(z.string().min(1).max(200).regex(PLAIN_LINE)).max(20),
+  /** Rung 2: page assertions, DATA only (a role and a name, or a text; never a selector or a script). Each is evaluated on its page after the page loads and before the masks, and only its verdict leaves the container. Never with a sign-in: signed-out pages only. */
+  assertions: z.array(PageAssertionSchema).min(1).max(PAGE_ASSERTIONS_MAX).optional(),
   runMs: z.number().int().min(1_000).max(120_000),
   pageMs: z.number().int().min(1_000).max(15_000),
   /** Slice 4: record each page's load and send back the video of a page that failed. Only for the candidate's side of a recipe that asks for it; absent: nothing is recorded. */
   video: z.literal(true).optional(),
-}).strict();
+}).strict().superRefine((plan, context) => {
+  if (plan.assertions === undefined) return;
+  if (plan.signIn !== undefined) context.addIssue({ code: "custom", path: ["assertions"], message: "page assertions are for signed-out pages only" });
+  if (new Set(plan.assertions.map((assertion) => assertion.id)).size !== plan.assertions.length) context.addIssue({ code: "custom", path: ["assertions"], message: "assertion ids are unique" });
+  if (plan.assertions.some((assertion) => !plan.routes.includes(assertion.route))) context.addIssue({ code: "custom", path: ["assertions"], message: "an assertion is on a page of the run" });
+});
 export type BrowserEvidenceExecutorPlan = z.infer<typeof BrowserEvidenceExecutorPlanSchema>;
 
 /** One line the capture program prints (JSON, one object per line): first the app's state, then one row per page. A picture is base64 of a JPEG within the cap; the worker checks its bytes again. */
 const VideoFields = { videoBase64: z.string().min(4).max(VIDEO_BASE64_MAX).optional(), videoNotKept: z.enum(BROWSER_EVIDENCE_VIDEO_NOT_KEPT_REASONS).optional() };
 export const BrowserEvidenceExecutorLineSchema = z.union([
   z.object({ t: z.literal("app"), status: z.enum(["ready", "app_did_not_start", "time_limit", "sign_in_failed"]) }).strict(),
+  /** Rung 2: one verdict per assertion of the plan, after the pages. Only the id and the verdict: no page text, no locator echoed back. */
+  z.object({ t: z.literal("assertion"), id: z.string().regex(PAGE_ASSERTION_ID), result: z.enum(BROWSER_EVIDENCE_ASSERTION_RESULTS) }).strict(),
   z.object({ t: z.literal("shot"), route: RouteField, ok: z.literal(true), consoleErrors: z.number().int().min(0).max(1_000_000), trace: BrowserTraceSchema.optional(), jpegBase64: z.string().min(4).max(Math.ceil(BROWSER_EVIDENCE_TOTAL_MAX_BYTES / 8 * 4 / 3) + 8), ...VideoFields }).strict(),
   z.object({ t: z.literal("shot"), route: RouteField, ok: z.literal(false), reason: z.enum(["page_did_not_load", "time_limit", "capture_failed", "masked_content"]), ...VideoFields }).strict(),
 ]);
@@ -386,7 +427,7 @@ export function encodeBrowserEvidenceExecutorPlan(plan: BrowserEvidenceExecutorP
 }
 /** The plan an argument holds, or undefined when it is not exactly a plan (too long, not base64url, not JSON, any key or value outside the schema). */
 export function decodeBrowserEvidenceExecutorPlan(argument: unknown): BrowserEvidenceExecutorPlan | undefined {
-  if (typeof argument !== "string" || argument.length === 0 || argument.length > 16_384 || !/^[A-Za-z0-9_-]+$/u.test(argument)) return undefined;
+  if (typeof argument !== "string" || argument.length === 0 || argument.length > 32_768 || !/^[A-Za-z0-9_-]+$/u.test(argument)) return undefined;
   try {
     const padded = argument.replace(/-/gu, "+").replace(/_/gu, "/");
     const binary = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
