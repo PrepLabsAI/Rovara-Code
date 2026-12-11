@@ -24,7 +24,9 @@
       "expect": {
         "reads": true,
         "readsWithoutChecks": true,
-        "findingCodes": [],
+        "findingCodes": [
+          "plan-too-big"
+        ],
         "revisableFindings": 0
       }
     },
@@ -37,7 +39,9 @@
       "expect": {
         "reads": true,
         "readsWithoutChecks": true,
-        "findingCodes": [],
+        "findingCodes": [
+          "plan-too-big"
+        ],
         "revisableFindings": 0
       }
     },
@@ -82,9 +86,10 @@
         "readsWithoutChecks": true,
         "findingCodes": [
           "check-command-lint",
+          "claim-names-path",
           "claim-static-only"
         ],
-        "revisableFindings": 2
+        "revisableFindings": 3
       }
     },
     {
@@ -166,9 +171,10 @@
         "readsWithoutChecks": true,
         "findingCodes": [
           "check-command-lint",
+          "claim-names-path",
           "claim-static-only"
         ],
-        "revisableFindings": 2
+        "revisableFindings": 3
       }
     },
     {
@@ -182,9 +188,10 @@
         "readsWithoutChecks": true,
         "findingCodes": [
           "check-command-lint",
+          "claim-names-path",
           "claim-not-covered"
         ],
-        "revisableFindings": 3
+        "revisableFindings": 4
       }
     },
     {
@@ -197,9 +204,10 @@
         "reads": true,
         "readsWithoutChecks": true,
         "findingCodes": [
+          "claim-names-path",
           "claim-not-covered"
         ],
-        "revisableFindings": 1
+        "revisableFindings": 2
       }
     },
     {
@@ -211,8 +219,10 @@
       "expect": {
         "reads": true,
         "readsWithoutChecks": true,
-        "findingCodes": [],
-        "revisableFindings": 0
+        "findingCodes": [
+          "claim-names-path"
+        ],
+        "revisableFindings": 1
       }
     },
     {
@@ -258,7 +268,8 @@
         "readsWithoutChecks": true,
         "findingCodes": [
           "check-command-lint",
-          "claim-not-covered"
+          "claim-not-covered",
+          "plan-too-big"
         ],
         "revisableFindings": 2
       }

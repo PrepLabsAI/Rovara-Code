@@ -5,7 +5,7 @@ import {
   MERGE_PROOF_WORDS, mergeProofInputsOf, proofShownCounts, type ActionOffer, type ProofSummary, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds,
 } from "@agentx/contracts";
 import { taskOwnerKey } from "../../developer/task-records.js";
-import type { PlanDeciderBasis } from "../task-flow/plan-decider.js";
+import type { PlanDeciderBasis } from "../task-flow/plan-decider-basis.js";
 import type { TaskRecord } from "../task-flow/records.js";
 
 /** The reader, by the name the task page shows. */

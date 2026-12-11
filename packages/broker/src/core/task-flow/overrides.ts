@@ -60,7 +60,6 @@ function filesOf(value: unknown): LoginBypassFinding[] {
 }
 
 const isText = (value: unknown): value is string => typeof value === "string";
-const optionalOf = <K extends string, T>(key: K, value: T | undefined): { [P in K]?: T } => (value === undefined ? {} : ({ [key]: value } as { [P in K]?: T }));
 
 /** One stored override row as the typed row, or undefined for a row that does not read. */
 function overrideRowOf(row: Record<string, unknown>, taskId: string): OverrideRow | undefined {
@@ -70,11 +69,12 @@ function overrideRowOf(row: Record<string, unknown>, taskId: string): OverrideRo
   if (!isText(name) || !isText(reason) || !isText(requestId) || !isText(at) || !isText(personId)) return undefined;
   const number = (value: unknown): number | undefined => (typeof value === "number" ? value : undefined);
   const text = (value: unknown): string | undefined => (isText(value) ? value : undefined);
+  const [revision, artifactDigest, problemCount, problemsDigest, candidateDigest] = [number(row["revision"]), text(row["artifactDigest"]), number(row["problemCount"]), text(row["problemsDigest"]), text(row["candidateDigest"])];
   return {
     kind, taskId, requestId, personId, name, reason, at,
-    ...optionalOf("revision", number(row["revision"])), ...optionalOf("artifactDigest", text(row["artifactDigest"])),
-    ...optionalOf("problemCount", number(row["problemCount"])), ...optionalOf("problemsDigest", text(row["problemsDigest"])),
-    ...optionalOf("candidateDigest", text(row["candidateDigest"])), ...optionalOf("files", row["files"] === undefined ? undefined : filesOf(row["files"])),
+    ...(revision === undefined ? {} : { revision }), ...(artifactDigest === undefined ? {} : { artifactDigest }),
+    ...(problemCount === undefined ? {} : { problemCount }), ...(problemsDigest === undefined ? {} : { problemsDigest }),
+    ...(candidateDigest === undefined ? {} : { candidateDigest }), ...(row["files"] === undefined ? {} : { files: filesOf(row["files"]) }),
   };
 }
 

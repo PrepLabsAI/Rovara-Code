@@ -9,11 +9,12 @@ import { can, standingOf as capabilityStandingOf } from "@preplabsai/rovara-code
 import { isLoginBypassHold, type Principal, type TransactItem, type WorkflowOwnerAuthority } from "@agentx/contracts";
 import { taskOwnerKey } from "../../developer/task-records.js";
 import { isListReadBudget } from "../ordered-reads.js";
+import type { PlanDeciderBasis } from "./plan-decider-basis.js";
 import type { TaskFlowDeps } from "./deps.js";
 import { defaultOwnerActing } from "./owner-round.js";
 
 /** Why the person may decide: they asked for the task (its owner, or a co-owner), they maintain its project, or they are an owner or admin of the company. Recorded in the audit line of the decision. */
-export type PlanDeciderBasis = "task-owner" | "project-maintainer" | "company-admin";
+export type { PlanDeciderBasis };
 
 /** The person pressing and the company role their membership gives them NOW (undefined: none read). A script token never decides. */
 export interface PlanDeciderCaller { principal: Principal; companyRole?: unknown; scriptToken?: unknown }

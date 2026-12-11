@@ -273,6 +273,12 @@ describe("the health route's grants (A13)", () => {
       "packages/broker/src/core/decisions/waiting-index.ts",
       // QUEUE-STALE-WAITS: the stale-wait sweep's scan place (STALE_WAIT_SCAN, three days) is a cursor that is rebuilt from the start when it is gone, not a durable record.
       "packages/broker/src/core/stale-wait/sweep.ts",
+      // REMIND-ADMINS: the one notice each live company admin is told when a plan waits on one (a NOTIFY_PENDING row in the admin's notice queue, kept 400 days like the notice queue's other rows, then expired). Not a durable record: the task's own log and audit keep the reminder.
+      "packages/broker/src/core/task-actions/effects/remind-admins.ts",
+      // OVERRIDE: a person's "Approve anyway" or "Release the hold" (TASK_OVERRIDE) and the diff head a hold is for (TASK_HOLD_HEAD), each kept 400 days in the task's partition, then expired. Not the durable record: the audit event and the pull request's own line say who went past what and why.
+      "packages/broker/src/core/task-flow/overrides.ts",
+      // NOTIFIER: what each place was last told of a task (TASK_NOTIFIED, in the task's partition), kept 400 days, then expired. Not a durable record: a place that lost it is told the task's current status again, once.
+      "packages/broker/src/core/notifier/seen-store.ts",
     ]);
     const found = execFileSync("grep", ["-rl", "indexExpiresAt\\|INDEX_EXPIRY_ATTRIBUTE", "packages", "infra/lib", "--include=*.ts", "--exclude-dir=dist", "--exclude-dir=node_modules"], { encoding: "utf8" }).trim().split("\n").filter((file) => file !== "");
     expect(found.filter((file) => !allowed.has(file))).toEqual([]);

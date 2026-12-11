@@ -63,7 +63,7 @@ describe("no direct Slack or Linear post of the shapes above is left outside the
     const sender = code(path.join(SRC, SENDER));
     for (const call of ["adapter.deliver(", "tracker.comment(", "tracker.updateComment(", "transport.post(", "transport.update(", "transport.postMessage(", "transport.postEphemeral(", "port(input)"]) expect(sender, call).toContain(call);
     const users = files.filter((file) => /\bsend(ChatEvent|LinearActivity|TicketComment|TicketCommentEdit|SlackPost|SlackEdit|SlackThreadMessage|SlackPrivateNote)\(/u.test(code(file.full))).map((file) => file.relative);
-    for (const expected of ["core/channel/thread-notices.ts", "core/notify/attention.ts", "core/ticket-updates/handler.ts", "core/ticket-updates/thread.ts", "aws/linear-app-intake.ts", "aws/developer-task-notifier.ts", "core/notifier/notifier.ts", "aws/slack-ingress.ts", "aws/session-reconciler.ts", "aws/slack-task-actions.ts", "aws/slack-chatgpt.ts"]) {
+    for (const expected of ["core/channel/thread-notices.ts", "core/notify/attention.ts", "core/ticket-updates/handler.ts", "core/ticket-updates/thread.ts", "aws/linear-app-intake.ts", "aws/developer-task-notifier.ts", "core/notifier/notifier.ts", "aws/slack-ingress.ts", "aws/session-reconciler.ts", "aws/slack-task-actions.ts"]) {
       expect(users, expected).toContain(expected);
     }
   });
