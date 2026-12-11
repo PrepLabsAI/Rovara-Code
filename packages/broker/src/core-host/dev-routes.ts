@@ -63,6 +63,7 @@ import { routeTaskScreen, taskScreenRoute } from "./task-screen-routes.js";
 import { involvedListOptions, listInvolvedTasks, wantsInvolved, type InvolvedRowExtras } from "../core/task-flow/involved.js";
 import { FINDINGS_ACCEPT_PEOPLE_ONLY, loadTaskAsFindingsAcceptor, type TaskActionsOptions } from "../core/task-flow/owner-round.js";
 import { createTaskActions, type TaskActions } from "../core/task-flow/task-actions.js";
+import type { ApprovalInput } from "../core/task-actions/index.js";
 import { assembleTaskView, planCardOf, planCardViewOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import { costOf as taskCostOf } from "../core/task-view/view-record.js";
 import { TASK_VIEW_PATH, taskViewAnswer } from "./task-view-route.js";
@@ -530,6 +531,8 @@ interface Mounted {
   actions?: TaskActions;
   /** F2-B: where a task stands for this person (`taskStandingFor`), for a deployment that serves the owner's moves; `undefined` where it does not or the person has no standing. */
   standing?: (membership: CompanyMembership, caller: DeployedCaller, task: TaskRecord, options?: StandingOptions) => Promise<TaskStanding | undefined>;
+  /** ONE-PLAN 1210 (plan card): the inputs the approve door will require of this person for this task's waiting plan (the door's own list); undefined when not served. */
+  approvalInputs?: (membership: CompanyMembership, caller: DeployedCaller, task: TaskRecord) => Promise<ApprovalInput[] | undefined>;
   /** ONE-PLAN 1210: the task view's action door (`POST /v1/dev/tasks/{taskId}/actions/{actionId}`): one press by this person, judged by the registry. */
   door: TaskActionDoor;
 }
@@ -612,7 +615,7 @@ async function taskViewFor(target: Mounted, record: TaskRecord, caller: Deployed
       const base = await timed(timer, "developer_view", () => developerTaskView(record, view, target.blobs, undefined, undefined, false, ownQueue));
       return withDecidedByYou(coOwner ? { ...base, money: await timed(timer, "money", () => moneyOf(target, record)) } : base, target, record, caller, membership);
     })();
-  const card = await timed(timer, "plan_card", () => taskPlanCard(target, record, standing, parseTaskMoneyV1(shown["money"]), sourceCode));
+  const card = await timed(timer, "plan_card", () => taskPlanCard(target, record, standing, parseTaskMoneyV1(shown["money"]), sourceCode, { membership, caller }));
   return { ...shown, ...standingMembers(standing, record, shown["money"], typeof messages["canMessage"] === "boolean" ? messages["canMessage"] : undefined, card), ...messages, ...viewer, ...(await modelMembersOf(target.runtime.flow.deps, record)) };
 }
 
@@ -688,11 +691,13 @@ async function standingRead(target: Mounted, record: TaskRecord, caller: Deploye
  * The plan card for this reader (FABLE-ZERO-SETUP-AND-PLAN-UI-1210 Part 3), only while the view waits on the approval of a document. `sourceCode` is the read rule's decision for this reader (file names are shown only with it; absent: counts only), `money` the
  * reader's share of the task's figures (absent: no cost, limit or time). A document that cannot be read, or any failure, leaves the card out: it never fails the task read.
  */
-async function taskPlanCard(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, money: TaskMoneyV1 | undefined, sourceCode: boolean): Promise<PlanCardView | undefined> {
+async function taskPlanCard(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, money: TaskMoneyV1 | undefined, sourceCode: boolean, reader: { membership: CompanyMembership; caller: DeployedCaller }): Promise<PlanCardView | undefined> {
   if (served?.view.wait?.code !== "PLAN_APPROVAL") return undefined;
   try {
     const card = await planCardOf(textReaderOf(target.blobs), record, { paths: sourceCode, money: money === undefined ? undefined : { limitUsd: taskCostOf(money)?.limitUsd } });
-    return planCardViewOf(card, served.view);
+    // Only a reader who may approve is told what the approve door will ask of them.
+    const fields = served.view.action?.allowed === true && target.approvalInputs !== undefined ? await target.approvalInputs(reader.membership, reader.caller, record).catch(() => undefined) : undefined;
+    return planCardViewOf(card, served.view, fields);
   } catch {
     return undefined;
   }
@@ -922,7 +927,7 @@ async function viewOfTask(ctx: RouteContext, taskId: string): Promise<TaskView> 
   const served = await target.standing?.(ctx.membership, ctx.caller, record);
   if (served === undefined) throw routeNotServed(NOT_ON_THE_CORE_YET);
   const money = await maySeeTaskSpend(target, record, ctx.caller, ctx.membership) ? await moneyOf(target, record).catch(() => undefined) : undefined;
-  const card = await taskPlanCard(target, record, served, money, sourceCode);
+  const card = await taskPlanCard(target, record, served, money, sourceCode, { membership: ctx.membership, caller: ctx.caller });
   return assembleTaskView(record, served.view, { money, prChecks: served.prChecks, canMessage: await canMessageOf(target, record, ctx.caller), ...(card === undefined ? {} : { card }) });
 }
 
@@ -1501,6 +1506,7 @@ export function createCoreDevRoutes(options: CoreDevRoutesOptions): CoreDevRoute
           ...(wiring.taskActions === undefined || runtime.flow.deps.access.ownerActing === undefined ? {} : { actions: createTaskActions(runtime.flow.deps, { roundCap: wiring.taskActions.roundCap }) }),
           standing: (membership, deployed, task, standingOptions) => taskActionRoutes.standingFor({ runtime, wiring }, membership, deployed, task, standingOptions),
           door: (membership, deployed, press) => taskActionRoutes.taskDoor({ runtime, wiring }, membership, deployed, press),
+          approvalInputs: (membership, deployed, task) => taskActionRoutes.approvalInputsFor({ runtime, wiring }, membership, deployed, task),
         };
       });
       found.catch(() => mounted.delete(companyId));

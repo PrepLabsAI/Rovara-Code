@@ -7,6 +7,7 @@ import { E2EAccountRegistryError, latestAccountRef, type E2EAccountRegistryEntry
 import type { ReadyE2ERuntime } from "../aws/e2e-runtime-readiness.js";
 import { E2EApplicationIdentityMissingError, e2eApplicationMetadataSourceRefs } from "@agentx/contracts";
 import * as ts from "typescript";
+import type { FeatureE2ESignedIn } from "./feature-plan-signed-in.js";
 
 const MAX_PLANNING_CONTEXT_BYTES = 12_000;
 const nativeApplicationIdentityPath = /(?:^|\/)(?:AndroidManifest\.xml|Info\.plist|[^/]+\.xcodeproj\/project\.pbxproj|[^/]+\.xcworkspace\/contents\.xcworkspacedata|[^/]+\.csproj|[^/]+\.sln|CMakeLists\.txt|meson\.build)$/i;
@@ -46,6 +47,8 @@ export type FeatureE2EPlanningContext = {
     callableMappings: Array<{ invokeOperationId: string; callableSelector: { kind: "default" } | { kind: "named"; exportName: string }; firstInputParameter: string }>;
     variants: Array<{ id: string; inputValue: string; status: number; response: unknown }> }>;
   accountContextRefs: Array<{ applicationId: string; profileId: string; sourcePath: string; sourceSha256: string }>;
+  /** ONE-PLAN 1210: whether Rovara can sign in to the project's app in its sandbox, from the project profile's auth facts. Absent when the profile says nothing about auth. */
+  signedIn?: FeatureE2ESignedIn;
 };
 
 /**
@@ -106,6 +109,11 @@ function firstInputParameter(sourceText: string, path: string, selector: { kind:
   return first.text;
 }
 
+/** The `signedIn` member of the context: the profile's offer, told to the planner only beside a web target (a signed-in browser scenario needs a page). */
+function signedInMember(offer: FeatureE2ESignedIn | undefined, targets: ReadonlyArray<{ kind: string }>): { signedIn?: FeatureE2ESignedIn } {
+  return offer !== undefined && targets.some((target) => target.kind === "web") ? { signedIn: offer } : {};
+}
+
 /** Builds prompt-only references from the exact source tree and policy pinned to the task. */
 export function buildFeatureE2EPlanningContext(policy: E2EPolicy, snapshot: E2ESourceSnapshot, identity: {
   origin?: FeatureE2EPlanningContext["source"]["origin"]; preparedCommitSha?: string | null;
@@ -117,6 +125,8 @@ export function buildFeatureE2EPlanningContext(policy: E2EPolicy, snapshot: E2ES
   now?: number;
   /** True when the project's policy pins an AI navigation route that is the installation's latest (Task 4.2). `agent` steps are offered to the planner only then, and only for web targets. */
   agentRouteApproved?: boolean;
+  /** ONE-PLAN 1210: the signed-in offer of the project profile's auth facts (`signedInOfferOf`); the planner is told it only beside a web target. */
+  signedIn?: FeatureE2ESignedIn | undefined;
 } = {}): FeatureE2EPlanningContextResult {
   try {
     const sourceOrigin = identity.origin ?? "prepared-commit";
@@ -299,6 +309,7 @@ export function buildFeatureE2EPlanningContext(policy: E2EPolicy, snapshot: E2ES
       ...(targets.some((target) => isE2EQualifiedRuntimeProfileId(configuredTarget(target.targetId).runtimeProfileId)) || unavailableReasons.some((item) => item.reason === "no-source-identity")
         ? { unavailableReasons, executableKinds, runtimeAccountRefs, ...(anonymousVariantsOmitted.length === 0 ? {} : { anonymousVariantsOmitted }) } : {}),
       portableOperations, mockFixtures: mockFixtures.slice(0, 32), accountContextRefs,
+      ...signedInMember(identity.signedIn, targets),
     };
     if (Buffer.byteLength(canonicalJson(context), "utf8") > MAX_PLANNING_CONTEXT_BYTES) {
       return { status: "unknown", reason: "source-backed planning references exceed the bounded prompt context" };

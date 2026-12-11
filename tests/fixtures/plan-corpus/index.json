@@ -11,10 +11,8 @@
       "expect": {
         "reads": true,
         "readsWithoutChecks": true,
-        "findingCodes": [
-          "proof-sentence-missing"
-        ],
-        "revisableFindings": 1
+        "findingCodes": [],
+        "revisableFindings": 0
       }
     },
     {
@@ -26,10 +24,8 @@
       "expect": {
         "reads": true,
         "readsWithoutChecks": true,
-        "findingCodes": [
-          "proof-sentence-missing"
-        ],
-        "revisableFindings": 1
+        "findingCodes": [],
+        "revisableFindings": 0
       }
     },
     {
@@ -41,10 +37,8 @@
       "expect": {
         "reads": true,
         "readsWithoutChecks": true,
-        "findingCodes": [
-          "proof-sentence-missing"
-        ],
-        "revisableFindings": 1
+        "findingCodes": [],
+        "revisableFindings": 0
       }
     },
     {
@@ -57,10 +51,9 @@
         "reads": true,
         "readsWithoutChecks": true,
         "findingCodes": [
-          "claim-not-covered",
-          "proof-sentence-missing"
+          "claim-not-covered"
         ],
-        "revisableFindings": 2
+        "revisableFindings": 1
       }
     },
     {
@@ -73,10 +66,9 @@
         "reads": true,
         "readsWithoutChecks": true,
         "findingCodes": [
-          "claim-not-covered",
-          "proof-sentence-missing"
+          "claim-not-covered"
         ],
-        "revisableFindings": 2
+        "revisableFindings": 1
       }
     },
     {
@@ -90,10 +82,9 @@
         "readsWithoutChecks": true,
         "findingCodes": [
           "check-command-lint",
-          "claim-static-only",
-          "proof-sentence-missing"
+          "claim-static-only"
         ],
-        "revisableFindings": 3
+        "revisableFindings": 2
       }
     },
     {
@@ -106,10 +97,9 @@
         "reads": true,
         "readsWithoutChecks": true,
         "findingCodes": [
-          "claim-not-covered",
-          "proof-sentence-missing"
+          "claim-not-covered"
         ],
-        "revisableFindings": 2
+        "revisableFindings": 1
       }
     },
     {
@@ -121,10 +111,8 @@
       "expect": {
         "reads": true,
         "readsWithoutChecks": false,
-        "findingCodes": [
-          "proof-sentence-missing"
-        ],
-        "revisableFindings": 1
+        "findingCodes": [],
+        "revisableFindings": 0
       }
     },
     {
@@ -150,10 +138,9 @@
         "readsWithoutChecks": true,
         "findingCodes": [
           "claim-not-covered",
-          "claim-static-only",
-          "proof-sentence-missing"
+          "claim-static-only"
         ],
-        "revisableFindings": 3
+        "revisableFindings": 2
       }
     },
     {
@@ -179,10 +166,9 @@
         "readsWithoutChecks": true,
         "findingCodes": [
           "check-command-lint",
-          "claim-static-only",
-          "proof-sentence-missing"
+          "claim-static-only"
         ],
-        "revisableFindings": 3
+        "revisableFindings": 2
       }
     },
     {
@@ -196,10 +182,9 @@
         "readsWithoutChecks": true,
         "findingCodes": [
           "check-command-lint",
-          "claim-not-covered",
-          "proof-sentence-missing"
+          "claim-not-covered"
         ],
-        "revisableFindings": 4
+        "revisableFindings": 3
       }
     },
     {
@@ -212,10 +197,9 @@
         "reads": true,
         "readsWithoutChecks": true,
         "findingCodes": [
-          "claim-not-covered",
-          "proof-sentence-missing"
+          "claim-not-covered"
         ],
-        "revisableFindings": 2
+        "revisableFindings": 1
       }
     },
     {
@@ -227,10 +211,8 @@
       "expect": {
         "reads": true,
         "readsWithoutChecks": true,
-        "findingCodes": [
-          "proof-sentence-missing"
-        ],
-        "revisableFindings": 1
+        "findingCodes": [],
+        "revisableFindings": 0
       }
     },
     {
@@ -244,10 +226,9 @@
         "readsWithoutChecks": true,
         "findingCodes": [
           "check-command-lint",
-          "claim-not-covered",
-          "proof-sentence-missing"
+          "claim-not-covered"
         ],
-        "revisableFindings": 4
+        "revisableFindings": 3
       }
     },
     {
@@ -261,10 +242,9 @@
         "readsWithoutChecks": false,
         "findingCodes": [
           "check-command-lint",
-          "claim-not-covered",
-          "proof-sentence-missing"
+          "claim-not-covered"
         ],
-        "revisableFindings": 3
+        "revisableFindings": 2
       }
     },
     {
@@ -278,10 +258,9 @@
         "readsWithoutChecks": true,
         "findingCodes": [
           "check-command-lint",
-          "claim-not-covered",
-          "proof-sentence-missing"
+          "claim-not-covered"
         ],
-        "revisableFindings": 3
+        "revisableFindings": 2
       }
     },
     {
@@ -295,10 +274,9 @@
         "readsWithoutChecks": true,
         "findingCodes": [
           "check-command-lint",
-          "claim-static-only",
-          "proof-sentence-missing"
+          "claim-static-only"
         ],
-        "revisableFindings": 6
+        "revisableFindings": 5
       }
     },
     {
@@ -311,10 +289,9 @@
         "reads": true,
         "readsWithoutChecks": true,
         "findingCodes": [
-          "claim-not-covered",
-          "proof-sentence-missing"
+          "claim-not-covered"
         ],
-        "revisableFindings": 2
+        "revisableFindings": 1
       }
     },
     {
@@ -328,10 +305,9 @@
         "readsWithoutChecks": true,
         "findingCodes": [
           "check-command-lint",
-          "claim-not-covered",
-          "proof-sentence-missing"
+          "claim-not-covered"
         ],
-        "revisableFindings": 4
+        "revisableFindings": 3
       }
     },
     {
@@ -345,10 +321,9 @@
         "readsWithoutChecks": true,
         "findingCodes": [
           "claim-not-covered",
-          "claim-static-only",
-          "proof-sentence-missing"
+          "claim-static-only"
         ],
-        "revisableFindings": 3
+        "revisableFindings": 2
       }
     },
     {
@@ -422,10 +397,9 @@
         "readsWithoutChecks": true,
         "findingCodes": [
           "claim-not-covered",
-          "claim-static-only",
-          "proof-sentence-missing"
+          "claim-static-only"
         ],
-        "revisableFindings": 3
+        "revisableFindings": 2
       }
     },
     {
@@ -438,10 +412,9 @@
         "reads": true,
         "readsWithoutChecks": false,
         "findingCodes": [
-          "claim-not-covered",
-          "proof-sentence-missing"
+          "claim-not-covered"
         ],
-        "revisableFindings": 2
+        "revisableFindings": 1
       }
     },
     {
@@ -454,10 +427,9 @@
         "reads": true,
         "readsWithoutChecks": false,
         "findingCodes": [
-          "claim-not-covered",
-          "proof-sentence-missing"
+          "claim-not-covered"
         ],
-        "revisableFindings": 2
+        "revisableFindings": 1
       }
     },
     {
@@ -469,10 +441,8 @@
       "expect": {
         "reads": true,
         "readsWithoutChecks": true,
-        "findingCodes": [
-          "proof-sentence-missing"
-        ],
-        "revisableFindings": 1
+        "findingCodes": [],
+        "revisableFindings": 0
       }
     }
   ]

@@ -87,3 +87,4 @@ export { DRIVING_TEST_LIMITS, DRIVING_TEST_SCENARIO_ID, webApiDrivingTestPlan } 
 export { createDrivingNavigator, lastFailureOf, reasonCodeOf, runModelDrivingTest } from "./host/model-driving-test.js";
 export type { DrivingChannelRequest, DrivingNavigatorDependencies, DrivingShape, DrivingTestDependencies, DrivingTestOutcome, NavigationOutcome } from "./host/model-driving-test.js";
 export type { WebApiProbeModelChannelFactory, WebApiProbeModelChannelRequest } from "./host/web-api-probe-runner.js";
+export { sessionPathOf } from "./executor/signed-in-minters.js";

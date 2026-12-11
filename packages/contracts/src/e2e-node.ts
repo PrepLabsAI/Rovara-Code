@@ -368,7 +368,19 @@ export const E2EAssertionSchema = safeJsonSchema(z.discriminatedUnion("kind", [
 
 export type E2EAssertion = z.infer<typeof E2EAssertionSchema>;
 
-export const E2EScenarioSchema = safeJsonSchema(z.object({ scenarioId: id(120), requirementId: id(120), requestedTargetIds: ids(12), required: z.boolean(), accountProfileId: id(120), minimumEvidence: E2EEvidenceScopeSchema, requiredRealComponentIds: z.array(id(120)).max(32), steps: z.array(E2EStepSchema).max(30), assertions: z.array(E2EAssertionSchema).min(1).max(20) }).strict().superRefine((scenario, context) => {
+/**
+ * ONE-PLAN 1210 (plan card): the two optional members of a SIGNED-IN browser scenario. `sessionPath` is the way Rovara signs in inside its sandbox (`a` the repository's own test login, `b` a sign-up, `c` a session it mints), the same letters as
+ * `SESSION_PATHS` in `signed-in-check.ts` (not imported: that file imports this one; a test pins the two lists together). `role` is the synthetic account the scenario runs as, one of the roles the planner is offered. A scenario with neither is the signed-out
+ * or test-account scenario it always was, and its digest is unchanged.
+ */
+export const E2E_SCENARIO_SESSION_PATHS = ["a", "b", "c"] as const;
+export const E2EScenarioSessionPathSchema = z.enum(E2E_SCENARIO_SESSION_PATHS);
+/** The roles a signed-in scenario may run as: Rovara makes one account for each, per run. */
+export const E2E_SIGNED_IN_ROLES = ["admin", "member"] as const;
+export const E2EScenarioRoleSchema = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/u);
+
+export const E2EScenarioSchema = safeJsonSchema(z.object({ scenarioId: id(120), requirementId: id(120), requestedTargetIds: ids(12), required: z.boolean(), accountProfileId: id(120), minimumEvidence: E2EEvidenceScopeSchema, requiredRealComponentIds: z.array(id(120)).max(32), steps: z.array(E2EStepSchema).max(30), assertions: z.array(E2EAssertionSchema).min(1).max(20), sessionPath: E2EScenarioSessionPathSchema.optional(), role: E2EScenarioRoleSchema.optional() }).strict().superRefine((scenario, context) => {
+  if ((scenario.sessionPath === undefined) !== (scenario.role === undefined)) context.addIssue({ code: "custom", path: [scenario.sessionPath === undefined ? "sessionPath" : "role"], message: "a signed-in scenario names both its session path and its role" });
   if (new Set(scenario.requiredRealComponentIds).size !== scenario.requiredRealComponentIds.length) context.addIssue({ code: "custom", path: ["requiredRealComponentIds"], message: "component IDs must be unique" });
   if (scenario.steps[0]?.kind === "inspect-contract" && (scenario.steps.length !== 1 || scenario.assertions.length !== 1 || scenario.assertions[0]?.kind !== "state" || scenario.assertions[0].probeId !== "module-export-names")) context.addIssue({ code: "custom", path: ["assertions"], message: "source-interface inspection requires one fixed module-export-names assertion" });
 }));

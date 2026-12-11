@@ -15,7 +15,7 @@ import { WORKFLOW_DOCUMENT_CARD_KINDS } from "../core/decisions/performer.js";
 import { logDecisionOmissions, projectDecisionCards } from "../core/decisions/project.js";
 import { WORKFLOW_DOCUMENT_KIND } from "../core/decisions/workflow-subject.js";
 import { developerIdOf } from "../core/sessions/create.js";
-import { describeAction, performRegistryAction, type ActionCaller, type ActionEnv, type MergeHost, type PeopleHost, type PlanFacts, type PlanHost } from "../core/task-actions/index.js";
+import { approvalInputsOf, describeAction, performRegistryAction, type ApprovalInput, type ActionCaller, type ActionEnv, type MergeHost, type PeopleHost, type PlanFacts, type PlanHost } from "../core/task-actions/index.js";
 import { isRefusal, judgeNow, refusal } from "../core/task-actions/judge.js";
 import { parseBody } from "../core/task-flow/owner-round.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
@@ -381,6 +381,17 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
 
     /** F2-B: the same, for a task a route has already read, with the membership it already resolved (the web task read serves it with every answer). */
     standingFor: (target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, task: TaskRecord, standingOptions?: StandingOptions) => standingOf(target, membership, deployed, task, standingOptions, true),
+
+    /**
+     * ONE-PLAN 1210 (plan card): the inputs the approve door will require of this person for this task's waiting plan, from the SAME list the door validates with (`approvalInputsOf`, over the same facts and the same host). Undefined where the
+     * install wires no decision or the facts cannot be read; a card then lists no fields (the door still asks for what it needs).
+     */
+    async approvalInputsFor(target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, task: TaskRecord): Promise<ApprovalInput[] | undefined> {
+      const plan = webPlanHostFor({ runtime: target.runtime, wiring: target.wiring, deployed });
+      if (plan === undefined) return undefined;
+      const facts = await plan.facts(callerOf(deployed, membership.role), task);
+      return facts === undefined ? undefined : approvalInputsOf(plan, facts);
+    },
 
     /**
      * The web's action door: one press of a button of the task view, by the person who pressed (the caller and membership the broker resolved; never a body). It is the chat press's own path with the web's capabilities: the registry judges who

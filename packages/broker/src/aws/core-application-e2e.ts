@@ -11,6 +11,7 @@ import { readProjectReadyE2ERuntimes, runtimeRowReader } from "../core/e2e/runti
 import { readAccountRegistryEntries } from "../core/e2e/account-registry.js";
 import { acceptStep } from "../core/task-flow/stage-machine.js";
 import { RENEWAL_FAILED_REASON, accountsNeedRenewal, recordSignIns, renewAfterPassedRound, renewWithSnapshot, signInOutcomes, type BrowserRenewalDeps } from "../core/browser-testing/renewal.js";
+import { readProjectProfile } from "../core/environment/profile-store.js";
 import { readPaused } from "../core/browser-testing/state.js";
 import { E2E_OWNER_SENTENCES } from "../e2e/owner-sentences.js";
 import { dispatchRowItem } from "../core/task-flow/dispatch-rows.js";
@@ -69,6 +70,8 @@ export function wireHostedApplicationE2E(input: { flow: TaskFlowDeps; objects: O
     },
     accounts: async (task, _snapshot, policy) => (await readAccountRegistryEntries(state, flow.companyId, task.project,
       policy.targets.map((target) => ({ applicationId: target.applicationId, profileId: target.accountProfileId })))).entries,
+    // ONE-PLAN 1210: the first unit of the project's profile that says how its app signs in (R3-1), so the planner knows whether a signed-in browser check can run.
+    authFacts: async (task) => (await readProjectProfile(flow.store, flow.companyId, task.project))?.units.find((unit) => unit.app?.auth !== undefined)?.app?.auth,
     now: () => (flow.now?.() ?? new Date()).getTime(),
   }), approve: createApplicationApproval({ ...flow, selection }) };
   flow.e2e = verification;
