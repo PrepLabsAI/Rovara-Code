@@ -131,6 +131,7 @@
     "coreAgentModel",
     "coreAnswersModel",
     "coreAttentionEmail",
+    "coreDesignReview",
     "coreEmergencyStop",
     "coreLearningModel",
     "coreLessons",

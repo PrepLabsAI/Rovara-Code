@@ -24,7 +24,7 @@ import { Construct } from "constructs";
 import {
   CORE_DISPATCH_VISIBILITY_SECONDS, CORE_AGENT_MODEL_MAX_LENGTH, CORE_AGENT_MODEL_PATTERN, CORE_ANSWERS_MODEL_MAX_LENGTH, CORE_ANSWERS_MODEL_PATTERN, CORE_LEARNING_MODEL_MAX_LENGTH, CORE_LEARNING_MODEL_PATTERN, CORE_MODEL_GATEWAY_HOST_MAX_LENGTH, CORE_MODEL_GATEWAY_HOST_PATTERN,
   TEST_SERVICES_PARAMETER_DEFAULT, TEST_SERVICES_PARAMETER_VALUES, TEST_SERVICE_IMAGES_PARAMETER_DEFAULT, TEST_SERVICE_IMAGES_PARAMETER_VALUES, SAVED_ENVIRONMENTS_PARAMETER, SAVED_ENVIRONMENTS_PARAMETER_DEFAULT, SAVED_ENVIRONMENTS_PARAMETER_VALUES, CORE_DISPATCH_ATTEMPTS_MAX, CORE_DISPATCH_BATCH_SIZE, CORE_DISPATCH_DEAD_LETTER_URL_VARIABLE, CORE_DISPATCH_MAX_RECEIVES, CORE_DISPATCH_QUEUE_ARN_VARIABLE, CORE_DISPATCH_QUEUE_URL_VARIABLE, CORE_JOB_EVENT_SOURCE, CORE_JOB_SCHEDULES, POLICY_HOOK_PARAMETER_MAX_LENGTH,
-  CORE_OUTBOX_STREAM_RELAY_ON, coreDispatchDeadLetterName, coreDispatchQueueName, coreLessonsReflectDeadLetterName, coreLessonsReflectQueueName, LESSONS_REFLECT_MAX_RECEIVES, LESSONS_REFLECT_VISIBILITY_SECONDS, SYSTEM_RUNS_DEFAULT, SYSTEM_RUNS_PARAMETER_PATTERN, UPKEEP_NIGHT_JOB, type CoreJobSchedule,
+  CORE_DESIGN_REVIEW_ON, CORE_OUTBOX_STREAM_RELAY_ON, coreDispatchDeadLetterName, coreDispatchQueueName, coreLessonsReflectDeadLetterName, coreLessonsReflectQueueName, LESSONS_REFLECT_MAX_RECEIVES, LESSONS_REFLECT_VISIBILITY_SECONDS, SYSTEM_RUNS_DEFAULT, SYSTEM_RUNS_PARAMETER_PATTERN, UPKEEP_NIGHT_JOB, type CoreJobSchedule,
 } from "@agentx/contracts";
 import type { AgentXNaming } from "./naming.js";
 import { addBrokerSetting, addPackedSetting } from "./broker-names.js";
@@ -156,6 +156,8 @@ export class CoreEngine extends Construct {
     // A constant, not a parameter: the relay is part of this same template (tests/contract/core-engine-infrastructure.test.ts "the outbox stream relay setting" holds the pieces and the setting together).
     addBrokerSetting(broker, props.naming, "coreOutboxStreamRelay", CORE_OUTBOX_STREAM_RELAY_ON);
     addPackedSetting(dispatcher, "coreOutboxStreamRelay", CORE_OUTBOX_STREAM_RELAY_ON);
+    // Design review (owner 2026-12-11): the stage exists on every install, the same on beta and production. A constant, not a parameter; the broker alone reads it. Each company allows or forbids it and each project chooses its own mode.
+    addBrokerSetting(broker, props.naming, "coreDesignReview", CORE_DESIGN_REVIEW_ON);
     broker.addEnvironment("ROVARA_POLICY_HOOK", this.policyHook.valueAsString);
     dispatcher.addEnvironment("ROVARA_POLICY_HOOK", this.policyHook.valueAsString);
     // Core switch-on blocker (2026-11-17): the model gateway's host and the agent model, for both functions (core-host/gateway-model-access.ts). Stack parameters, so an upgrade keeps them

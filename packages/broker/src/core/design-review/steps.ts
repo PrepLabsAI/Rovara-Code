@@ -108,7 +108,7 @@ export function createDesignReviewSteps(runtime: DesignReviewRuntime): Omit<Desi
         // The review runs in the plan-check step of the workflow's sequence: a task that started without one is given Rovara Code's, for the decision, and keeps it only when the review was switched on.
         const withProgram: WorkflowSnapshot = workflow.program === undefined ? WorkflowSnapshotSchema.parse({ ...workflow, program: ROVARA_CODE_PROGRAM, programStepId: "plan" }) : workflow;
         const decided = await withDesignReviewMode(runtime.reader, {
-          orgId: deps.companyId, project: task.project, workflow: withProgram, assessment: parsed, now, env: runtime.env, ...(task.designFirst === undefined ? {} : { designFirst: { by: task.designFirst.by } }),
+          orgId: deps.companyId, project: task.project, workflow: withProgram, assessment: parsed, now, env: runtime.env, requestText: task.requestText, ...(task.designFirst === undefined ? {} : { designFirst: { by: task.designFirst.by } }),
         });
         return decided.designReview === undefined ? workflow : decided;
       } catch (error) {

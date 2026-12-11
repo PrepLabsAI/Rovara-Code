@@ -95,6 +95,8 @@ const ROWS = {
   "company.guardrails.set": { company: OWNER_ADMIN, words: "Change what Rovara may do on its own" },
   // The company's "Recognise people by their work email" switch (identity linking design 1207, section 8): a live company owner or admin sees and changes it; a plain member does neither.
   "company.identity_linking": { company: OWNER_ADMIN, words: "See and change whether people are recognised by their work email" },
+  // The company's design review setting (owner 2026-12-11): a live company owner or admin sees it, allows or forbids design review for the company and sets the stricter-only lock; a plain member does neither.
+  "company.design_review": { company: OWNER_ADMIN, words: "See and change whether design review is allowed, and its company rules" },
   // Who can join the company (join policy design 1209, C6): a live company owner or admin sees the policy and the join requests, changes the policy, and approves or declines a request. A plain member does none. Approval only ever makes a plain member.
   "company.join.manage": { company: OWNER_ADMIN, words: "Choose who can join the company, and approve or decline requests to join" },
   "company.agent_directory": { company: OWNER_ADMIN, words: "Manage the company's agent directory" },

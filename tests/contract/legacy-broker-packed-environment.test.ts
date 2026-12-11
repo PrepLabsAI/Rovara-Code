@@ -36,10 +36,10 @@ const WEB_APP_ORIGIN = ["WEB_APP_ORIGIN"];
 /** #1171: Slack company mode's switch (packed `cw`), "disabled" while off. */
 // #1614: SLACK_COMPANY_WORKSPACES went with the company mode switches.
 const SLACK_COMPANY: string[] = [];
-/** #1148: what the core engine brought to the legacy install, on purpose: its switches and model settings, its queues and attention email (derived), the keys and the saved environments' roles. */
+/** #1148: what the core engine brought to the legacy install, on purpose (DESIGN_REVIEW_ENABLED, the design review stage's constant "1", owner 2026-12-11): its switches and model settings, its queues and attention email (derived), the keys and the saved environments' roles. */
 const CORE = [
   "ATTENTION_EMAIL_FUNCTION_NAME", "COMPANY_READS", "CORE_DISPATCH_DEAD_LETTER_URL", "CORE_DISPATCH_QUEUE_URL", "CORE_LESSONS_REFLECT_DEAD_LETTER_URL", "CORE_LESSONS_REFLECT_QUEUE_URL",
-  "POLICY_HOOK_KEY_ARN", "ROVARA_ATTENTION_EMAIL", "ROVARA_CORE_AGENT_MODEL", "ROVARA_CORE_ANSWERS_MODEL",
+  "DESIGN_REVIEW_ENABLED", "POLICY_HOOK_KEY_ARN", "ROVARA_ATTENTION_EMAIL", "ROVARA_CORE_AGENT_MODEL", "ROVARA_CORE_ANSWERS_MODEL",
   "ROVARA_CORE_EMERGENCY_STOP", "ROVARA_CORE_LEARNING_MODEL", "ROVARA_CORE_LESSONS", "ROVARA_CORE_MODEL_GATEWAY_URL", "ROVARA_CORE_OUTBOX_STREAM_RELAY", "ROVARA_CORE_SYSTEM_RUNS",
   "ROVARA_CORE_TASK_SAFETY_CAP_USD", "ROVARA_POLICY_HOOK", "ROVARA_SAVED_ENVIRONMENTS", "ROVARA_SAVED_ENV_MANAGE_ROLE_ARN", "ROVARA_SAVED_ENV_PULL_ROLE_ARN", "ROVARA_SAVED_ENV_PUSH_ROLE_ARN",
   "ROVARA_SAVED_ENV_REPO_PREFIX", "ROVARA_TEST_SERVICES", "ROVARA_TEST_SERVICES_HOSTED_IMAGES", "TASK_TOKEN_KEY_ARN",

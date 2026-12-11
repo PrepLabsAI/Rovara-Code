@@ -556,6 +556,10 @@ export const ROUTES: readonly Route[] = [
   // only `requires`, so it rides along unversioned: no schema, no version bump (the shapes are `IdentityLinkingSettingViewSchema` and `IdentityLinkingSettingSaveRequestSchema`, read and written strictly by the route).
   { method: "GET", path: "/v1/app/org/identity-linking", requires: "full" },
   { method: "PUT", path: "/v1/app/org/identity-linking", requires: "full" },
+  // The company's design review setting (core-host/design-review-company-routes.ts, owner 2026-12-11): full access only, then only a live company owner or admin reads it or changes it (POST { action: "allow" | "save" }). Carries only
+  // `requires`, so it rides along unversioned: no schema, no version bump (the shapes are the engine contracts' `DesignReviewCompanyBodySchema` and `DesignReviewCompanyStateSchema`, read and written strictly by the route).
+  { method: "GET", path: "/v1/app/org/design-review", requires: "full" },
+  { method: "POST", path: "/v1/app/org/design-review", requires: "full" },
   // PRIVATE-PACKAGES P1b: the company's package tokens (core-host/package-registries-routes.ts): full access only; any live member reads the status line, only a live owner or admin sets, replaces or deletes. No row answers a value.
   { method: "GET", path: "/v1/app/company/package-registries", requires: "full" },
   { method: "PUT", path: "/v1/app/company/package-registries", requires: "full" },
