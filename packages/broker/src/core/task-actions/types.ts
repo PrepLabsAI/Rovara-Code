@@ -86,6 +86,8 @@ export interface PressContext {
   /** One id per press, derived from the press itself: the same press twice is the same request. */
   requestId: string;
   values: ActionValues;
+  /** What the confirm the person said yes to bound (its `bound`): a move with a confirm acts on THESE, not on what it reads again now. Undefined for a move without a confirm. */
+  confirmed?: unknown;
 }
 
 export interface Performed { status: "done" | "started" | "replayed"; said?: string | undefined; /** What the person may do next, from the move itself (the People view offers taking over). */ next?: ActionOffer[] | undefined }

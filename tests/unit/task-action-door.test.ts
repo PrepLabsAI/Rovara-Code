@@ -36,13 +36,23 @@ interface MergeReadiness { ready: boolean; risk?: string; heads?: Array<{ reposi
 const mergeCore = vi.hoisted(() => {
   const ready: MergeReadiness = { ready: true, risk: "low", heads: [{ repositoryId: "demo", number: 7, headSha: "a".repeat(40) }] };
   const pressed: Array<{ requestId: string; expectedHeads: unknown; risk: string }> = [];
-  return { ready, pressed };
+  /** Runs at the start of the merge core's press: a test moves the heads here, after the door's confirm check and before the core's own. */
+  const hooks: { onPress?: () => void } = {};
+  return { ready, pressed, hooks };
 });
 vi.mock("../../packages/broker/src/core-host/hosted-merge-routes.js", async (importOriginal) => ({
   ...(await importOriginal<typeof HostedMerge>()),
   hostedMergeStanding: async () => ({ may: { role: "owner" } }),
   hostedMergeReadiness: async () => mergeCore.ready,
-  hostedMergePressAsPerson: async (_input: unknown, _merge: unknown, _taskId: string, _may: unknown, body: { requestId: string; expectedHeads: unknown; risk: string }) => { mergeCore.pressed.push(body); },
+  // The merge core refuses unless exactly the heads it was told are the heads it would merge now (merge.ts: expectedHeads).
+  hostedMergePressAsPerson: async (_input: unknown, _merge: unknown, _taskId: string, _may: unknown, body: { requestId: string; expectedHeads: unknown; risk: string }) => {
+    mergeCore.hooks.onPress?.();
+    if (JSON.stringify(body.expectedHeads) !== JSON.stringify(mergeCore.ready.heads)) {
+      const { agentXError, MERGE_NOT_READY_MESSAGES } = await import("@agentx/contracts");
+      throw agentXError("MERGE_NOT_READY", MERGE_NOT_READY_MESSAGES.changedAfterConfirm);
+    }
+    mergeCore.pressed.push(body);
+  },
 }));
 
 const PROJECT: ProjectDefinition = {
@@ -584,6 +594,7 @@ const heads = (sha: string) => [{ repositoryId: "demo", number: 7, headSha: sha.
 describe("the merge through the door", () => {
   const mergeWorld = async () => {
     mergeCore.pressed.length = 0;
+    mergeCore.hooks.onPress = undefined;
     mergeCore.ready = { ready: true, risk: "low", heads: heads("a") };
     const world = await hosted({ wiring: { merge: { merge: () => ({}) } } as unknown as Partial<CoreDevWiring> });
     await world.put(mergeWaiting());
@@ -617,6 +628,23 @@ describe("the merge through the door", () => {
     const merged = await world.door("task.merge", { version: 8, confirmed: true, confirmDigest: stale.body["confirmDigest"] });
     expect(merged.status, JSON.stringify(merged)).toBe(200);
     expect(mergeCore.pressed.map((press) => press.expectedHeads)).toEqual([heads("b")]);
+  });
+
+  it("merges the heads that were confirmed: a push between the digest check and the merge is refused with the new confirm, never merged", async () => {
+    const world = await mergeWorld();
+    const seen = (await world.door("task.merge", { version: 8 })).body;
+    // The heads are still the confirmed ones when the door checks the digest; they move as the merge core is reached.
+    mergeCore.hooks.onPress = () => { mergeCore.ready = { ready: true, risk: "low", heads: heads("c") }; };
+    const raced = await world.door("task.merge", { version: 8, confirmed: true, confirmDigest: seen["confirmDigest"] });
+    expect([raced.status, raced.body.error?.code, raced.body.error?.reason]).toEqual([409, "TASK_ACTION_STALE", "stale"]);
+    expect(raced.body.confirm).toContain("c".repeat(7));
+    expect(raced.body["confirmDigest"]).not.toBe(seen["confirmDigest"]);
+    expect(mergeCore.pressed).toHaveLength(0);
+    // A yes to the new confirm merges the new heads.
+    mergeCore.hooks.onPress = undefined;
+    const merged = await world.door("task.merge", { version: 8, confirmed: true, confirmDigest: raced.body["confirmDigest"] });
+    expect(merged.status, JSON.stringify(merged)).toBe(200);
+    expect(mergeCore.pressed.map((press) => press.expectedHeads)).toEqual([heads("c")]);
   });
 
   it("refuses a risk that changed under the same heads, and a digest that was never shown", async () => {

@@ -412,6 +412,11 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
           actionId: press.actionId, taskId: press.taskId, binding, ...(press.values === undefined ? {} : { values: press.values }), ...(confirmDigest === undefined ? {} : { confirmDigest }),
           requestKey: `door:${companyId}:${press.taskId}:${press.actionId}:${press.requestId.toLowerCase()}`, via: DOOR_VIA,
         });
+        // A yes that the move itself found stale (the heads moved between the digest check and the move) is answered as every changed confirm is: with the confirm as it is now, and nothing done.
+        if (result.status === "refused" && result.reason === "stale" && confirmDigest !== undefined) {
+          const again = await confirmStep(env, caller, { ...press, confirmed: undefined }, judged);
+          if ("answer" in again && again.answer.kind === "confirm") return { kind: "confirm_changed", words: again.answer.words, digest: again.answer.digest };
+        }
         return { kind: "result", result };
       });
     },

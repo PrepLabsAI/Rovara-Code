@@ -52,7 +52,7 @@ export async function performRegistryAction(env: ActionEnv, caller: ActionCaller
     const unconfirmed = confirmRefusal(judged, caller, description, press.confirmDigest);
     if (unconfirmed !== undefined) return { status: "refused", ...unconfirmed };
     const deps = { ...env.deps, audit: auditViaCaller(env.deps.audit, press.via) };
-    const performed = await entry.perform({ env, deps, caller, task, standing, binding, requestId: requestIdOf(press.requestKey), values });
+    const performed = await entry.perform({ env, deps, caller, task, standing, binding, requestId: requestIdOf(press.requestKey), values, ...(description?.confirm === undefined ? {} : { confirmed: description.bound }) });
     return performed.status === "replayed" ? { status: "replayed" } : { status: performed.status, ...(performed.said === undefined ? {} : { said: performed.said }), ...(performed.next === undefined || performed.next.length === 0 ? {} : { next: performed.next }) };
   } catch (error) {
     // The engine's own transition refusals are raised before anything is committed.

@@ -94,7 +94,7 @@ const DIGESTS: Readonly<Record<string, string>> = {
   // 1.45 (ONE-PLAN STOPS): the task read's `blocked` member names `stop` (the typed stop of an unplanned failure: code, params, cause, fixer, action, attempts, evidence, incidentRef), optional and read tolerantly. Code first: an older client ignores it.
   "1.45": "27ed581bcb765460eacf39cc49d06da7cc9049b2ea3b75cd28a6d1f020bbe674",
   // 1.46 (ONE-PLAN 1210 ACTION-DOOR; 1.45 is taken by the project profile change in flight, so the next free number): the row `tasks.action` (POST /v1/dev/tasks/{taskId}/actions/{actionId}: `{ requestId, version?, confirmed?, confirmDigest?, values? }` -> `{ view }`, `{ confirm, confirmDigest }` or `{}`; a stale `version`, or a yes to a confirm that is no longer the one shown, is 409 `TASK_ACTION_STALE` with the current `version` or the new `confirm`), and two general error reasons (`unknown_action`, `link_action`). Code first: Cloud posts a press here and until now got 501.
-  "1.46": "86261ce94b20fd0d5764eb36b3e257fa6f2a311e8a4a7e1b50125597d100c10b",
+  "1.46": "bb5d2f3113ba3b87b290e46d8431ffe19ca32bd744ec8b4e54b44b12b68b9a9f",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));
