@@ -242,7 +242,7 @@
     "packages/broker/src/core/model-selection/resolver.ts": 53,
     "packages/broker/src/core/model-selection/service.ts": 31,
     "packages/broker/src/core/notify/email-text.ts": 54,
-    "packages/broker/src/core/notify/inbox.ts": 2,
+    "packages/broker/src/core/notify/inbox.ts": 1,
     "packages/broker/src/core/people/erase.ts": 45,
     "packages/broker/src/core/plan/answer.ts": 1,
     "packages/broker/src/core/plan/check.ts": 9,
