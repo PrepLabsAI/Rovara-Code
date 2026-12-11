@@ -1,7 +1,7 @@
 // ONE-PLAN 1210 mocks lane: the merge rules at the registry (the web's action door and Slack's buttons both press through it). The form lists the same inputs the merge core asks for, the counts the person saw are bound into the confirm
 // (a count that moved is "changed" and the confirm is shown again), what the person typed reaches the merge core's press, and a chat (which cannot type a reason) sends a failed requirement to the task page.
 import { describe, expect, it, vi } from "vitest";
-import { MERGE_FAILED_REASON_MIN, MERGE_PROOF_WORDS, WorkflowSnapshotSchema, type ActionDescription, type ActionResult, type ActionValues } from "@agentx/contracts";
+import { MERGE_FAILED_REASON_MIN, MERGE_PROOF_WORDS, WorkflowSnapshotSchema, agentXError, type ActionDescription, type ActionResult, type ActionValues } from "@agentx/contracts";
 import { describeAction, performRegistryAction, stateOffers, type ActionCaller, type ActionEnv, type MergeHost } from "../../packages/broker/src/core/task-actions/index.js";
 import { TASK_ID, blockedReview, code, report, seed, taskOf, type Seeded } from "../support/task-actions-world.js";
 
@@ -18,7 +18,7 @@ const waitingForMerge = () => WorkflowSnapshotSchema.parse({
 const heads = [{ repositoryId: "demo", number: 7, headSha: "b".repeat(40) }];
 
 /** A merge host whose proof standing the test can move. */
-function hostWith(standing: { couldNotCheck: number; failed: number } | undefined) {
+function hostWith(standing: { couldNotCheck: number; failed: number; failedChecks?: number } | undefined) {
   const state = { standing };
   const pressed = vi.fn(async () => undefined);
   const merge: MergeHost = { standing: async () => ({ may: true }), readiness: async () => ({ ready: true, risk: "low", heads, ...(state.standing === undefined ? {} : { proof: state.standing }) }), press: pressed };
@@ -104,5 +104,45 @@ describe("a chat cannot type a reason, so a failed requirement is done on the ta
     expect(described.spec.fields.map((field) => field.id)).toEqual(["accept_unchecked"]);
     expect((await performRegistryAction(env, ownerCaller(world), press("task.merge", offer.binding, { confirmDigest: described.confirmDigest!, values: { accept_unchecked: "1" } }))).status).toBe("done");
     expect(pressed).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ acceptUnchecked: 1 }));
+  });
+});
+
+describe("a requirement that turned Failed after the confirm was described", () => {
+  const needsReason = () => agentXError("TASK_ACTION_NEEDS_INPUT", MERGE_PROOF_WORDS.needsReason, { reason: "needs_input", writes: "none" });
+  const pressWith = async (chat: boolean) => {
+    const world = await seed({ workflow: waitingForMerge() });
+    const { merge } = hostWith({ couldNotCheck: 1, failed: 0 });
+    const env = envOf(world, { ...merge, press: async () => { throw needsReason(); } }, { chat });
+    const offer = (await stateOffers(env, await taskOf(world.h))).find((entry) => entry.id === "task.merge")!;
+    const described = describeOk(await describeAction(env, ownerCaller(world), { actionId: "task.merge", taskId: TASK_ID, binding: offer.binding }));
+    return refused(await performRegistryAction(env, ownerCaller(world), press("task.merge", offer.binding, { confirmDigest: described.confirmDigest!, values: { accept_unchecked: "1" } })));
+  };
+  it("reaches a chat as needs_web (open the task page), not as needs_input it cannot answer", async () => {
+    expect(await pressWith(true)).toMatchObject({ reason: "needs_web", message: MERGE_PROOF_WORDS.needsPage });
+  });
+  it("stays needs_input for the web, which can type the reason", async () => {
+    expect(await pressWith(false)).toMatchObject({ reason: "needs_input", message: MERGE_PROOF_WORDS.needsReason });
+  });
+});
+
+describe("a failed check is counted and said beside the failed requirements", () => {
+  it("the confirm names the requirements and the checks that failed separately, and the form asks for the reason", async () => {
+    const world = await seed({ workflow: waitingForMerge() });
+    const { merge } = hostWith({ couldNotCheck: 0, failed: 2, failedChecks: 1 });
+    const env = envOf(world, merge);
+    const offer = (await stateOffers(env, await taskOf(world.h))).find((entry) => entry.id === "task.merge")!;
+    const described = describeOk(await describeAction(env, ownerCaller(world), { actionId: "task.merge", taskId: TASK_ID, binding: offer.binding }));
+    expect(described.confirm!.lines).toEqual(expect.arrayContaining(["1 requirement failed.", "1 check failed."]));
+    expect(described.spec.fields.map((field) => field.id)).toEqual(["failed_reason"]);
+  });
+  it("only failed checks: the confirm says so and still asks for the reason", async () => {
+    const world = await seed({ workflow: waitingForMerge() });
+    const { merge } = hostWith({ couldNotCheck: 0, failed: 1, failedChecks: 1 });
+    const env = envOf(world, merge);
+    const offer = (await stateOffers(env, await taskOf(world.h))).find((entry) => entry.id === "task.merge")!;
+    const described = describeOk(await describeAction(env, ownerCaller(world), { actionId: "task.merge", taskId: TASK_ID, binding: offer.binding }));
+    expect(described.confirm!.lines).toContain("1 check failed.");
+    expect(described.confirm!.lines.some((line) => line.includes("requirement failed"))).toBe(false);
+    expect(described.spec.fields.map((field) => field.id)).toEqual(["failed_reason"]);
   });
 });

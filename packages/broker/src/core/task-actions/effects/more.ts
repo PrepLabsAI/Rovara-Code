@@ -42,7 +42,8 @@ function proofLines(proof: MergeProofStanding | undefined): string[] {
   const requirements = (count: number): string => `${String(count)} ${count === 1 ? "requirement" : "requirements"}`;
   return [
     ...(proof === undefined || proof.couldNotCheck === 0 ? [] : [`${requirements(proof.couldNotCheck)} couldn't be checked.`]),
-    ...(proof === undefined || proof.failed === 0 ? [] : [`${requirements(proof.failed)} failed.`]),
+    ...(proof === undefined || proof.failed - (proof.failedChecks ?? 0) <= 0 ? [] : [`${requirements(proof.failed - (proof.failedChecks ?? 0))} failed.`]),
+    ...(proof?.failedChecks === undefined || proof.failedChecks <= 0 ? [] : [`${String(proof.failedChecks)} ${proof.failedChecks === 1 ? "check" : "checks"} failed.`]),
   ];
 }
 
@@ -70,6 +71,8 @@ export async function performMerge(ctx: PressContext): Promise<Performed> {
     await ctx.env.merge!.press(ctx.caller, ctx.task, { requestId: ctx.requestId, expectedHeads: confirmed.heads, risk: confirmed.risk, ...mergeAnswersOf(ctx.values) });
   } catch (error) {
     // The merge core refused: if what it would merge now is no longer what the person confirmed (a push, a risk change), that is the registry's stale (they are shown the confirm as it is now); anything else is its own refusal.
+    // A requirement or check that turned Failed after the confirm was described: the merge core asks for a reason, which a chat cannot take, so a chat is told to open the task page (as describing it would have said), never "needs input".
+    if (ctx.env.chat === true && error instanceof AgentXError && error.code === "TASK_ACTION_NEEDS_INPUT" && error.message === MERGE_PROOF_WORDS.needsReason) throw needsWebRefusal(MERGE_PROOF_WORDS.needsPage);
     if (error instanceof AgentXError && error.code === "MERGE_NOT_READY") {
       const now = await ctx.env.merge!.readiness(ctx.caller, ctx.task).catch(() => undefined);
       if (now !== undefined && JSON.stringify({ heads: now.heads, risk: now.risk, proof: now.proof }) !== JSON.stringify({ heads: confirmed.heads, risk: confirmed.risk, proof: confirmed.proof })) {

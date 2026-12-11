@@ -37,7 +37,7 @@ import {
   type ChangeRequestStatus,
   type CodeHost,
   type CodeSettings,
-  MERGE_FAILED_REASON_MAX, MERGE_PROOF_ACCEPTED_AUDIT, MERGE_PROOF_WORDS, mergeProofRefusal, redactText,
+  MERGE_PROOF_ACCEPTED_AUDIT, MERGE_PROOF_WORDS, mergeProofRefusal, redactText,
   type DocumentStore,
   type MergeProofStanding,
   type HostScope,
@@ -703,7 +703,8 @@ async function proofAcceptanceOf(deps: MergeDependencies, input: { taskId: strin
   const refusal = mergeProofRefusal(standing, { acceptUnchecked: input.acceptUnchecked, failedReason: input.failedReason });
   if (refusal !== undefined) throw refusal.kind === "changed" ? agentXError("MERGE_NOT_READY", refusal.words) : agentXError("TASK_ACTION_NEEDS_INPUT", refusal.words, { reason: "needs_input", writes: "none" });
   if (standing === undefined || (standing.couldNotCheck === 0 && standing.failed === 0)) return undefined;
-  const reason = standing.failed > 0 ? redactText(Array.from((input.failedReason ?? "").trim()).slice(0, MERGE_FAILED_REASON_MAX).join("")) : undefined;
+  // The whole text is redacted, never cut first (`mergeProofRefusal` refuses a reason over the limit): a token that straddled the cut would not be found.
+  const reason = standing.failed > 0 ? redactText((input.failedReason ?? "").trim()) : undefined;
   return { couldNotCheck: standing.couldNotCheck, failed: standing.failed, ...(reason === undefined ? {} : { reason }) };
 }
 

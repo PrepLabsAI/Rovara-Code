@@ -54,8 +54,10 @@ const STALE = (): Error => agentXError("TASK_ACTION_STALE", "the hold changed; o
 export async function releaseHold(deps: TaskFlowDeps, release: HoldRelease): Promise<"released" | "replayed"> {
   const task = await readTask(deps, release.taskId);
   if (task === undefined) throw agentXError("TASK_NOT_FOUND", "no such task", { reason: "not_found", writes: "none" });
-  // A release already kept for this very code (a press whose step could not start, pressed again) is not written twice: the step is simply run again.
-  const prior = (await overridesOf(deps.store, release.taskId)).find((row) => row.kind === "login_bypass" && (row.requestId === release.requestId || row.candidateDigest === release.candidateDigest));
+  // A release already kept for this very code AND these very findings (a press whose step could not start, pressed again) is not written twice: the step is simply run again. A release for the same code with other findings (an "unchecked"
+  // release, then a hold that names findings) is another release: matching on the head alone would swallow the new press and leave the hold with nothing that releases it.
+  const prior = (await overridesOf(deps.store, release.taskId)).find((row) => row.kind === "login_bypass"
+    && (row.requestId === release.requestId || (row.candidateDigest === release.candidateDigest && listDigestOf(findingLinesOf(row.files ?? [])) === release.findingsDigest)));
   const hold = await readHold(deps.store, task);
   if (hold === undefined) {
     // A repeat of a release that already ran: the hold is gone because of it.

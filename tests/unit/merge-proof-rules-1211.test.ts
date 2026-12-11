@@ -4,7 +4,8 @@
 //   - a requirement that reads "Failed": Merge needs `failed_reason`, at least 10 characters, recorded;
 //   - a count that is not the count now is refused ("it changed").
 import { describe, expect, it } from "vitest";
-import { MERGE_FAILED_REASON_MIN, MERGE_PROOF_ACCEPTED_AUDIT, MERGE_PROOF_WORDS, mergeProofInputsOf, mergeProofRefusal } from "../../packages/contracts/src/index.js";
+import { EMPTY_PROOF, MERGE_FAILED_REASON_MAX, MERGE_FAILED_REASON_MIN, MERGE_PROOF_ACCEPTED_AUDIT, MERGE_PROOF_WORDS, mergeProofInputsOf, mergeProofRefusal, mergeProofStandingOf, type ActionOffer, type ProofSummary } from "../../packages/contracts/src/index.js";
+import { mergeApprovalOf } from "../../packages/broker/src/core/task-view/view-more.js";
 import { prepareMerge, type MergeDependencies } from "../../packages/broker/src/core/merge/index.js";
 import { OWNER_PERSON_ID, TASK_ID, mergeWorld, pressAsOwner } from "../support/merge-world.js";
 
@@ -50,8 +51,48 @@ describe("the refusal of a press against the standing now", () => {
   });
 });
 
+describe("a failed check needs a reason like a failed requirement (the box says 'Not safe to merge yet' for either)", () => {
+  const failingCheck: ProofSummary = { ...EMPTY_PROOF, checks: [{ name: "unit tests", result: "fail", link: "" }] };
+  it("counts the failed checks in the standing's failed, and says how many are checks", () => {
+    expect(mergeProofStandingOf(failingCheck)).toEqual({ couldNotCheck: 0, failed: 1, failedChecks: 1 });
+    expect(mergeProofStandingOf(EMPTY_PROOF)).toEqual({ couldNotCheck: 0, failed: 0 });
+    expect(mergeProofInputsOf(mergeProofStandingOf(failingCheck)).map((input) => input.id)).toEqual(["failed_reason"]);
+    expect(mergeProofRefusal(mergeProofStandingOf(failingCheck), {})).toEqual({ kind: "needs_input", words: MERGE_PROOF_WORDS.needsReason });
+    expect(mergeProofRefusal(mergeProofStandingOf(failingCheck), { failedReason: "the failing test is a known flake" })).toBeUndefined();
+  });
+  it("the task view's merge approval asks for the reason and offers the send-back for a failed check", () => {
+    const offers = [{ id: "work.send-back", label: "Send back" }] as unknown as ActionOffer[];
+    const approval = mergeApprovalOf({ action: { id: "task.merge", label: "Merge", allowed: true } }, failingCheck, offers);
+    expect(approval).toMatchObject({ couldNotCheck: 0, failed: 1, askToFix: { id: "work.send-back" } });
+    expect(approval?.fields.map((field) => field.id)).toEqual(["failed_reason"]);
+  });
+  it("the merge core refuses a merge with a failed check and no reason, and merges with one", async () => {
+    const t = await withProof(mergeProofStandingOf(failingCheck));
+    expect(await rejects(() => pressAsOwner(t.deps, t.prepared))).toMatchObject({ code: "TASK_ACTION_NEEDS_INPUT", message: MERGE_PROOF_WORDS.needsReason });
+    expect(t.open()).toBe("open");
+    expect((await pressAsOwner(t.deps, t.prepared, { failedReason: "the failing test is a known flake, tracked in TICKET-1" })).status).toBe("MERGED");
+  });
+});
+
+describe("the reason is refused over its limit, never cut", () => {
+  it("500 characters pass; 501 are needs_input with its own words", () => {
+    expect(mergeProofRefusal({ couldNotCheck: 0, failed: 1 }, { failedReason: "r".repeat(MERGE_FAILED_REASON_MAX) })).toBeUndefined();
+    expect(mergeProofRefusal({ couldNotCheck: 0, failed: 1 }, { failedReason: "r".repeat(MERGE_FAILED_REASON_MAX + 1) })).toEqual({ kind: "needs_input", words: MERGE_PROOF_WORDS.reasonTooLong });
+    // Counted by characters, spaces at the ends left out.
+    expect(mergeProofRefusal({ couldNotCheck: 0, failed: 1 }, { failedReason: `  ${"é".repeat(MERGE_FAILED_REASON_MAX)}  ` })).toBeUndefined();
+  });
+  it("the merge core refuses a reason over the limit and merges nothing; the whole reason is what is recorded (redacted) otherwise", async () => {
+    const t = await withProof({ couldNotCheck: 0, failed: 1 });
+    expect(await rejects(() => pressAsOwner(t.deps, t.prepared, { failedReason: "r".repeat(MERGE_FAILED_REASON_MAX + 1) }))).toEqual({ code: "TASK_ACTION_NEEDS_INPUT", message: MERGE_PROOF_WORDS.reasonTooLong });
+    expect(t.open()).toBe("open");
+    const full = "r".repeat(MERGE_FAILED_REASON_MAX);
+    expect((await pressAsOwner(t.deps, t.prepared, { failedReason: full })).status).toBe("MERGED");
+    expect((((await t.accepted())[0]!["details"]) as Record<string, unknown>)["reason"]).toBe(full);
+  });
+});
+
 /** The merge world with a proof standing read by the core's own seam. */
-async function withProof(standing: { couldNotCheck: number; failed: number } | "throws") {
+async function withProof(standing: { couldNotCheck: number; failed: number; failedChecks?: number } | "throws") {
   const world = await mergeWorld();
   await world.seedTracking();
   const reads = { count: 0 };

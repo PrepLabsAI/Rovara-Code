@@ -54,7 +54,10 @@ export async function builtLoginBypass(
     // code, and a change that could not be read only when the release was for a change that could not be read; anything else the diff holds is judged as it always was.
     const released = found.length === 0 && diff.complete ? undefined : await releasedHoldOf(deps.store, task.taskId, candidateDigest).catch(() => undefined); // an unreadable release is no release: the hold stands
     const findings = released === undefined ? found : found.filter((finding) => !(released.files ?? []).some((seen) => seen.path === finding.path && seen.kind === finding.kind));
-    if (released !== undefined && findings.length === 0 && (found.length > 0 || (released.files ?? []).length === 0)) {
+    // A release of findings passes a COMPLETE read that shows exactly those findings; a read cut short shows only part of the change, so it never passes on a release of findings. A release of a change that could not be read passes a read that
+    // shows nothing (it is the same unreadable change).
+    const passes = released !== undefined && findings.length === 0 && ((found.length > 0 && diff.complete) || (found.length === 0 && (released.files ?? []).length === 0));
+    if (passes) {
       log(deps, { event: "build_step.login_bypass_released", taskId: task.taskId, findings: found.length });
       // The hold is gone for these findings; the record of them is dropped like a clean build's (other code is judged afresh).
       return { record: workflow.loginBypass === undefined ? undefined : null };

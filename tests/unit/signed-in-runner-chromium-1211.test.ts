@@ -109,7 +109,7 @@ async function world(candidate: "candidate" | "leak", over: { executorImage?: st
     recipe: { startCommand: "unused", port, routes: [], mask: [] },
     repositories: [{ repositoryId: "web", directory: app, baseCommitSha: BASE_COMMIT }], candidateTrees: new Map([["web", "1".repeat(40)]]), rootPath: root, runners: localRunners(root, calls.spawned),
     sandboxName: "sandboxName" in over ? over.sandboxName : SANDBOX, originalCode, docker: docker as never, executorImage: "executorImage" in over ? over.executorImage : IMAGE, signal, budgetMs: 170_000,
-    seccompProfile: () => "/opt/seccomp/executor.json", signedIn: dispatch, signedInRunnerFor: createSignedInRunnerFor(),
+    seccompProfile: () => "/opt/seccomp/executor.json", signedIn: dispatch, signedInRunnerFor: createSignedInRunnerFor({ egressControlled: () => true }),
     sink: async (bytes) => { uploaded = bytes; }, progress: async () => undefined,
     collect: async () => ({ isolation: "sandbox", durationMs: 5, routes: [], notShown: [], moreNotShown: 0, notRun: "no_changed_page" }),
     ...extra,
@@ -190,7 +190,7 @@ describe.skipIf(skipWithoutChromium)("the worker's signed-in runner, end to end 
     const w = await world("candidate");
     const noProfile = w.input({ seccompProfile: () => { throw new Error("no profile"); } });
     // The runner takes its profile from its own option, then the run's; a run whose profile cannot be verified is not run.
-    expect(await saveBrowserEvidence({ ...noProfile, signedInRunnerFor: createSignedInRunnerFor({ seccompProfile: () => { throw new Error("no profile"); } }) })).toBe(true);
+    expect(await saveBrowserEvidence({ ...noProfile, signedInRunnerFor: createSignedInRunnerFor({ egressControlled: () => true, seccompProfile: () => { throw new Error("no profile"); } }) })).toBe(true);
     expect(w.rows()).toEqual([{ claimId: "1", status: "not_run", reason: "session_path_not_available" }]);
     expect(w.calls.spawned).toEqual([]);
   }, 60_000);

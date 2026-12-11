@@ -3055,7 +3055,7 @@ export function decideWorkflow(
     const duplicate = prior.workflowRevision === request.data.expectedRevision
       && prior.decision === request.data.decision
       && prior.actorId === actor.actorId
-      && prior.reason === request.data.reason
+      && prior.reason === redactText(request.data.reason)
       && prior.artifactDigest === request.data.artifactDigest
       && prior.workBreakdownDigest === request.data.workBreakdownDigest
       && JSON.stringify(prior.selectedOptionalCheckIds ?? []) === JSON.stringify(selectedOptionalCheckIds)
@@ -3103,7 +3103,8 @@ export function decideWorkflow(
     decision: request.data.decision,
     actorId: actor.actorId,
     actorRole: actor.role,
-    reason: request.data.reason,
+    // The typed words are kept redacted: this record reaches the coder's prompt (`ownerPlanInstructions`) and every reader of the task, so a token pasted into the change text never travels.
+    reason: redactText(request.data.reason),
     ...(request.data.artifactDigest === undefined ? {} : { artifactDigest: request.data.artifactDigest }),
     ...(request.data.workBreakdownDigest === undefined ? {} : { workBreakdownDigest: request.data.workBreakdownDigest }),
     ...(current.checkPolicy === undefined ? {} : { selectedOptionalCheckIds }),

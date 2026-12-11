@@ -2,9 +2,10 @@
 // nothing; the route resolves the facts (the proof, the reader's relation to the task, the merge risk) and passes them in. Every sentence is fixed words and the task's own names; nothing is model text. A member whose fact is not there is
 // left out, never made up.
 import {
-  MERGE_PROOF_WORDS, mergeProofInputsOf, proofShownCounts, type ActionOffer, type ProofSummary, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds,
+  MERGE_PROOF_WORDS, mergeProofInputsOf, mergeProofStandingOf, redactText, overrideNameOf, type ActionOffer, type ProofSummary, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewOverride,
 } from "@agentx/contracts";
 import { taskOwnerKey } from "../../developer/task-records.js";
+import type { OverrideRow } from "../task-flow/overrides.js";
 import type { PlanDeciderBasis } from "../task-flow/plan-decider-basis.js";
 import type { TaskRecord } from "../task-flow/records.js";
 
@@ -32,9 +33,9 @@ export function approvedByOf(record: TaskRecord, reader: ViewReader | undefined)
 /** What Merge asks of this reader now: the counts and the inputs (`mergeProofInputsOf`), with the existing send-back offered beside a failed requirement. Present only while Merge is the move and the proof is a record. */
 export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: ProofSummary | undefined, offers: readonly ActionOffer[]): TaskViewMergeApproval | undefined {
   if (core.action?.id !== "task.merge" || proof === undefined) return undefined;
-  const counts = proofShownCounts(proof);
-  const standing = { couldNotCheck: counts.couldNotCheck, failed: counts.failed };
-  const fix = counts.failed > 0 ? offers.find((offer) => offer.id === "work.send-back") : undefined;
+  // The merge's own count (`mergeProofStandingOf`): a failed check needs a reason like a failed requirement.
+  const standing = mergeProofStandingOf(proof);
+  const fix = standing.failed > 0 ? offers.find((offer) => offer.id === "work.send-back") : undefined;
   return { ...standing, fields: mergeProofInputsOf(standing), ...(fix === undefined ? {} : { askToFix: { id: fix.id, label: MERGE_PROOF_WORDS.askToFix, allowed: true } }) };
 }
 
@@ -77,4 +78,13 @@ export function needsOf(core: Pick<TaskViewCore, "status" | "wait" | "stop" | "a
   const offer = move === undefined || !move.allowed ? undefined : facts.offers.find((entry) => entry.id === move.id);
   const low = offer !== undefined && ((move!.id === "plan.approve" && offer.risk === "routine") || (move!.id === "task.merge" && facts.mergeRisk === "low"));
   return low ? { reason, actionId: offer.id, actionLabel: offer.label } : { reason, href: taskPagePath(facts.taskId) };
+}
+
+/**
+ * The overrides of a task as the page shows them ("Approved anyway by <name>: <reason>", "Hold released by <name>: <reason>"), oldest first: the kind, the name the person had when they pressed, the time and the reason, redacted again here
+ * (a reason is redacted when it is kept, and never trusted from a row). No finding, no digest and no person id. The caller passes them only to a reader of the task view; none: nothing is added.
+ */
+export function viewOverridesOf(rows: readonly OverrideRow[]): TaskViewOverride[] | undefined {
+  const shown = rows.slice(0, 20).map((row): TaskViewOverride => ({ kind: row.kind, by: overrideNameOf(redactText(row.name)), at: row.at, reason: redactText(row.reason) }));
+  return shown.length === 0 ? undefined : shown;
 }
