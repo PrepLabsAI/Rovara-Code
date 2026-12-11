@@ -31,7 +31,7 @@ export type SignUpRecordEntry = Readonly<{
   mail: MailKind | "none";
   confirmed: boolean;
   /** The agent-written command as written, placeholders unfilled (`{{email}}`), and how it ended. Absent when the role needs no command. */
-  roleCommand?: Readonly<{ text: string; exitCode: number }>;
+  roleCommand?: Readonly<{ text: string; exitCode: number; /** Set when the runner threw: what it said, with the run's email and password taken out. */ error?: string }>;
 }>;
 export type SignUpRecord = Readonly<{ entries(): readonly SignUpRecordEntry[] }>;
 
@@ -99,8 +99,14 @@ export function confirmationLinkFor(texts: readonly string[], email: string, app
     for (const candidate of urls.filter((url) => CONFIRM_LINK.test(url))) {
       const url = parse(candidate);
       if (url === undefined) continue;
-      if (url.origin === own.origin) return url.href;
-      if (LOOPBACK_HOST.test(url.hostname.startsWith("[") ? url.hostname : url.hostname)) return new URL(`${url.pathname}${url.search}`, own.origin).href;
+      if (url.origin === own.origin && url.username === "" && url.password === "") return url.href;
+      if (!LOOPBACK_HOST.test(url.hostname)) continue;
+      // The path and query are glued onto the app's origin as text, never resolved against it: a path that starts with `//` (or `\\`, which a URL reads as `/`) would otherwise be read as a host. Whatever the form, the result must
+      // be on the app's own origin exactly, or it is not used.
+      const tail = `${url.pathname}${url.search}`;
+      if (tail.startsWith("//") || tail.includes("\\")) continue;
+      const rewritten = parse(`${own.origin}${tail}`);
+      if (rewritten !== undefined && rewritten.origin === own.origin && rewritten.username === "" && rewritten.password === "") return rewritten.href;
     }
   }
   return undefined;
@@ -201,8 +207,15 @@ export function createSignUp(options: SignUpOptions = {}): Readonly<{ signUp: Si
       }
       let roleCommand: SignUpRecordEntry["roleCommand"];
       if (command !== undefined) {
-        const exitCode = (await options.runCommand!(fillRoleCommand(command, account, role.roleRef)!)).exitCode;
-        roleCommand = { text: command, exitCode };
+        const filled = fillRoleCommand(command, account, role.roleRef)!;
+        let exitCode = -1;
+        let error: string | undefined;
+        try { exitCode = (await options.runCommand!(filled)).exitCode; } catch (failure) {
+          // A runner that threw is recorded all the same: the command's text and what it said, without a value of the run (an exec error repeats the command line, email included).
+          const said = failure instanceof Error ? failure.message : String(failure);
+          error = said.replaceAll(account.email, "<email>").replaceAll(account.password, "<password>").replace(/\s+/gu, " ").slice(0, 200);
+        }
+        roleCommand = error === undefined ? { text: command, exitCode } : { text: command, exitCode, error };
         if (exitCode !== 0) { entries.push({ profileId: role.profileId, roleRef: role.roleRef, mail: options.mail?.kind ?? "none", confirmed, roleCommand }); return false; }
       }
       entries.push({ profileId: role.profileId, roleRef: role.roleRef, mail: options.mail?.kind ?? "none", confirmed, ...(roleCommand === undefined ? {} : { roleCommand }) });
