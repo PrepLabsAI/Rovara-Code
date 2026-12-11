@@ -165,7 +165,7 @@ describe("the planner's new fields", () => {
 describe("signed-in browser checks (R3-8 words)", () => {
   const signedIn = (): PlanDocument => planDocument({
     claims: [{ id: "1", text: "An admin sees the export button" }, { id: "2", text: "A member does not see the button" }, { id: "3", text: "A member who calls the export directly is refused" }],
-    e2e: { schemaVersion: 2, scenarios: [{ scenarioId: "s1", requestedTargetIds: ["orders-admin-web", "orders-member-web"], steps: [{ kind: "navigate", path: "/orders" }], assertions: [{ kind: "visible" }] }] } as never,
+    e2e: { schemaVersion: 2, scenarios: [{ scenarioId: "s1", sessionPath: "a", requestedTargetIds: ["orders-admin-web", "orders-member-web"], steps: [{ kind: "navigate", path: "/orders" }], assertions: [{ kind: "visible" }] }] } as never,
     scenarioProves: { s1: ["1", "2"] },
     checks: { proposed: [check("c1", "refusal tests", ["vitest", "run", "refusal"])], proves: { c1: ["3"] }, expectOnBase: { c1: "fail" } } as never,
     proofInWords: { "1": "shows the orders page to an admin and finds the button", "2": "shows the same page to a member and finds no button", "3": "calls export as a member and expects a refusal" },
@@ -177,6 +177,24 @@ describe("signed-in browser checks (R3-8 words)", () => {
     expect(card.requirements[2]!.signedIn).toBeUndefined();
     expect(planCardPlainText(card)).toContain("Signed in with accounts Rovara made in its own sandbox. Not your live site.");
     expect(planCardPlainText(planOneScreen(exportPlan(), { kind: "plan", risk: "Medium" }))).not.toContain("Signed in with accounts");
+  });
+
+  it("reads signed-in from the planned check (a session path or a role), never from the number of targets", () => {
+    const withScenario = (scenario: Record<string, unknown>) => planOneScreen({ ...signedIn(), e2e: { schemaVersion: 2, scenarios: [{ scenarioId: "s1", requestedTargetIds: ["orders-web"], steps: [{ kind: "navigate", path: "/orders" }], assertions: [{ kind: "visible" }], ...scenario }] } as never }, { kind: "plan", risk: "Medium" });
+    // Two targets on a signed-out page: still a plain browser check, no signed-in label, no muted line.
+    const signedOut = withScenario({ requestedTargetIds: ["orders-web", "orders-admin-web", "orders-member-web"] });
+    expect(signedOut.requirements[0]).toMatchObject({ proof: "browser", how: "Browser check on /orders: shows the orders page to an admin and finds the button." });
+    expect(signedOut.requirements[0]!.signedIn).toBeUndefined();
+    expect(planCardPlainText(signedOut)).not.toContain("Signed in with accounts");
+    expect(planCardPlainText(signedOut)).not.toContain("as a test admin and a test member");
+    // One target with a session path, or with a role: signed in.
+    for (const scenario of [{ sessionPath: "c" }, { role: "admin" }]) {
+      const card = withScenario(scenario);
+      expect(card.requirements[0]).toMatchObject({ signedIn: true, how: expect.stringContaining("Browser check as a test admin and a test member") });
+      expect(planCardPlainText(card)).toContain("Signed in with accounts Rovara made in its own sandbox. Not your live site.");
+    }
+    // A session path that is not one of a, b or c, and an empty role, are not a signed-in check.
+    expect(withScenario({ sessionPath: "z", role: "" }).requirements[0]!.signedIn).toBeUndefined();
   });
 
   it("maps \"Proven: signed-in browser check\" to the label and says the hosted-auth sentence when no stand-in could be used", () => {

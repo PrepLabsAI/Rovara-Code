@@ -1,6 +1,7 @@
 // The plan card: a pure function of a parsed plan document, the document's kind, the risk and the run estimate. No model call, no clock, no storage: the same plan gives the same card every time. Text that came from a plan is flattened to
 // one line and cut at a word; nothing here is markup. The shape and the words are `@agentx/contracts` `plan-one-screen.ts` (FABLE-ZERO-SETUP-AND-PLAN-UI-1210 sections 3.5 to 3.7).
 import {
+  SessionPathSchema,
   PLAN_CARD_WORDS, PLAN_ONE_SCREEN_FILES_MAX, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX, PLAN_ONE_SCREEN_REQUIREMENTS_MAX, PLAN_ONE_SCREEN_WONT_TOUCH_MAX, PlanOneScreenSchema,
   planCardChangesRow, planCardCostRow, planCardNoCheckWords, planCardRiskRow, planOneScreenText,
   type PlanBaseExpectation, type PlanCardKind, type PlanCardRequirement, type PlanClaim, type PlanDocument, type PlanOneScreen, type PlanOneScreenProofKind, type PlanRiskWord, type RunEstimate,
@@ -97,10 +98,17 @@ function sentenceOf(plan: PlanDocument, claim: PlanClaim): string {
   return cutWords(written ?? label, SENTENCE_MAX).replace(/[.!?…]+$/u, "");
 }
 
-/** Whether the browser scenarios that prove the claim sign in as more than one role (a test admin and a test member): the targets the scenarios ask for, counted. */
+/**
+ * Whether the claim's planned check is a SIGNED-IN check (R3-2, `signed-in-check.ts`): a proving check or scenario that carries a session path (`a`, `b` or `c`) or a role. The number of targets a scenario asks for says nothing: two targets on a
+ * signed-out page are still a signed-out browser check. The plan's own types do not name these members yet, so they are read tolerantly, the way the signed-in runner's recipe names them.
+ */
+const isSignedInPlanned = (item: unknown): boolean => {
+  const { sessionPath, role, roleRef } = item as { sessionPath?: unknown; role?: unknown; roleRef?: unknown };
+  return SessionPathSchema.safeParse(sessionPath).success || [role, roleRef].some((name) => typeof name === "string" && name.length > 0);
+};
+
 function signedInOf(plan: PlanDocument, claim: PlanClaim): boolean {
-  const targets = new Set(provingScenarios(plan, claim).flatMap((scenario) => (scenario as { requestedTargetIds?: readonly string[] }).requestedTargetIds ?? []));
-  return targets.size >= 2;
+  return [...provingChecks(plan, claim), ...provingScenarios(plan, claim)].some(isSignedInPlanned);
 }
 
 /** "Browser check on /orders" when a scenario that proves the claim opens a page; the bare prefix otherwise. */
