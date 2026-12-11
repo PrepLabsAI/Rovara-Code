@@ -96,7 +96,7 @@ const DIGESTS: Readonly<Record<string, string>> = {
   // 1.46 (ONE-PLAN 1210 ACTION-DOOR; 1.45 is taken by the project profile change in flight, so the next free number): the row `tasks.action` (POST /v1/dev/tasks/{taskId}/actions/{actionId}: `{ requestId, version?, confirmed?, confirmDigest?, values? }` -> `{ view }`, `{ confirm, confirmDigest }` or `{}`; a stale `version`, or a yes to a confirm that is no longer the one shown, is 409 `TASK_ACTION_STALE` with the current `version` or the new `confirm`), and two general error reasons (`unknown_action`, `link_action`). Code first: Cloud posts a press here and until now got 501.
   "1.46": "bb5d2f3113ba3b87b290e46d8431ffe19ca32bd744ec8b4e54b44b12b68b9a9f",
   // 1.47 (ONE-PLAN 1210 plan card; 1.45 STOPS and 1.46 ACTION-DOOR came first): `card` on the task view, only while the task waits on the approval of its requirements, design or plan (what was asked, what Rovara will do, each requirement with its proof sentence, the rows, the next step, and where this reader stands on it).
-  "1.47": "PLACEHOLDER",
+  "1.47": "3b91f7cb0b7960349dde51ca911883d1284924a10247f7d3bd64b9de8e553d9c",
 };
 
 const schemaOf = (schema: z.ZodType | undefined) => (schema === undefined ? null : z.toJSONSchema(schema));
