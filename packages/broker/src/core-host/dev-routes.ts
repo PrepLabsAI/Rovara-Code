@@ -7,7 +7,7 @@ import type { EvidenceView, WorkflowDecisionRequest } from "@agentx/contracts";
 import { parityTaskRoute, routeParityTask } from "./parity-task-routes.js";
 import { readTaskPlanDocument } from "../aws/task-plan-document.js";
 import { textReaderOf } from "../core/build-step/plan-input.js";
-import { routeNotServed, errorBody, PullRequestResultSchema, openAskOf, rowStandingOf, parseTaskMoneyV1, TASK_MESSAGE_MAX_CHARS } from "@agentx/contracts";
+import { routeNotServed, errorBody, type PlanCardView, PullRequestResultSchema, openAskOf, rowStandingOf, parseTaskMoneyV1, TASK_MESSAGE_MAX_CHARS } from "@agentx/contracts";
 import { mayMessage, postTaskMessage, readTaskMessages, requireMessageStanding } from "./app/task-message.js";
 import { taskNotFound } from "../core/task-flow/access.js";
 import type { OperationRecord } from "../core/task-flow/records.js";
@@ -63,7 +63,8 @@ import { routeTaskScreen, taskScreenRoute } from "./task-screen-routes.js";
 import { involvedListOptions, listInvolvedTasks, wantsInvolved, type InvolvedRowExtras } from "../core/task-flow/involved.js";
 import { FINDINGS_ACCEPT_PEOPLE_ONLY, loadTaskAsFindingsAcceptor, type TaskActionsOptions } from "../core/task-flow/owner-round.js";
 import { createTaskActions, type TaskActions } from "../core/task-flow/task-actions.js";
-import { assembleTaskView, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
+import { assembleTaskView, planCardOf, planCardViewOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
+import { costOf as taskCostOf } from "../core/task-view/view-record.js";
 import { TASK_VIEW_PATH, taskViewAnswer } from "./task-view-route.js";
 import { stopTaskOnRequest } from "../core/task-flow/stop-request.js";
 import { setTaskModelChange } from "../core/task-flow/model-change.js";
@@ -583,7 +584,7 @@ async function moneyOf(target: Mounted, task: TaskRecord, knownCap?: { limitUsd:
  * The developer task view with the caller's share of its figures: the owner's (money, run estimate, design review money), a live co-owner's (the task's `money` alone) or none. The reads that do not depend on one another
  * (the task's own view, the co-owner proof, the money, the standing) run together; each is a round trip or more to the store, and a read that waited for them in turn paid them all.
  */
-async function taskViewFor(target: Mounted, record: TaskRecord, caller: DeployedCaller, membership: CompanyMembership, timer?: ReadTimer): Promise<Record<string, unknown>> {
+async function taskViewFor(target: Mounted, record: TaskRecord, caller: DeployedCaller, membership: CompanyMembership, timer?: ReadTimer, sourceCode = false): Promise<Record<string, unknown>> {
   const ownQueue = readsOwnQueue(record, caller.principal);
   const owner = maySeeTaskMoney(target, record, caller, membership);
   const [view, coOwner, ownerMoney, standing, messages, viewer] = await allInOrder([
@@ -600,7 +601,8 @@ async function taskViewFor(target: Mounted, record: TaskRecord, caller: Deployed
       const base = await timed(timer, "developer_view", () => developerTaskView(record, view, target.blobs, undefined, undefined, false, ownQueue));
       return withDecidedByYou(coOwner ? { ...base, money: await timed(timer, "money", () => moneyOf(target, record)) } : base, target, record, caller, membership);
     })();
-  return { ...shown, ...standingMembers(standing, record, shown["money"], typeof messages["canMessage"] === "boolean" ? messages["canMessage"] : undefined), ...messages, ...viewer, ...(await modelMembersOf(target.runtime.flow.deps, record)) };
+  const card = await timed(timer, "plan_card", () => taskPlanCard(target, record, standing, parseTaskMoneyV1(shown["money"]), sourceCode));
+  return { ...shown, ...standingMembers(standing, record, shown["money"], typeof messages["canMessage"] === "boolean" ? messages["canMessage"] : undefined, card), ...messages, ...viewer, ...(await modelMembersOf(target.runtime.flow.deps, record)) };
 }
 
 /** Whether the task carries a PR-feedback round the card can show: a review in flight or kept in history, or a fix that came from feedback. */
@@ -671,10 +673,24 @@ async function standingRead(target: Mounted, record: TaskRecord, caller: Deploye
   }
 }
 
+/**
+ * The plan card for this reader (FABLE-ZERO-SETUP-AND-PLAN-UI-1210 Part 3), only while the view waits on the approval of a document. `sourceCode` is the read rule's decision for this reader (file names are shown only with it; absent: counts only), `money` the
+ * reader's share of the task's figures (absent: no cost, limit or time). A document that cannot be read, or any failure, leaves the card out: it never fails the task read.
+ */
+async function taskPlanCard(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, money: TaskMoneyV1 | undefined, sourceCode: boolean): Promise<PlanCardView | undefined> {
+  if (served?.view.wait?.code !== "PLAN_APPROVAL") return undefined;
+  try {
+    const card = await planCardOf(textReaderOf(target.blobs), record, { paths: sourceCode, money: money === undefined ? undefined : { limitUsd: taskCostOf(money)?.limitUsd } });
+    return planCardViewOf(card, served.view);
+  } catch {
+    return undefined;
+  }
+}
+
 /** The members the standing adds to a task answer: the pill and the status line as before, and the ONE task view (the full view of the same call, so the page, a list row and the `view` route cannot disagree). */
-function standingMembers(served: TaskStanding | undefined, record: TaskRecord, money: unknown, canMessage?: boolean): Record<string, unknown> {
+function standingMembers(served: TaskStanding | undefined, record: TaskRecord, money: unknown, canMessage?: boolean, card?: PlanCardView): Record<string, unknown> {
   if (served === undefined) return {};
-  const view = assembleTaskView(record, served.view, { money: parseTaskMoneyV1(money), prChecks: served.prChecks, canMessage });
+  const view = assembleTaskView(record, served.view, { money: parseTaskMoneyV1(money), prChecks: served.prChecks, canMessage, ...(card === undefined ? {} : { card }) });
   return { statusView: served.statusView, standing: served.standing, view };
 }
 
@@ -863,14 +879,14 @@ async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<Broker
   const { timer, target } = ctx;
   // Another company's task, or none, answers the same "not found" (the rule checks the company first). A person's own read also lets the People list's commenters and viewers read it (C6, the same
   // live rule) and someone the owner shared the task with (spec 067); a script token reads exactly as before (its own closed list), never through People.
-  const { task: record } = await timed(timer, "decide_read", () => decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId }));
+  const { task: record, sourceCode } = await timed(timer, "decide_read", () => decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId }));
   // The three parts below read different records and write none the others read: the testing view needs the block's observation written first (so those two stay in order); the task view and the e2e projection wait for nobody. All three finish before the answer, and a failure answers as the first of them in this order (allInOrder).
   const [testing, view, e2e, evidence] = await allInOrder([
     timed(timer, "testing", async () => {
       await observeHostedBlockedTask(target.runtime.flow.deps, record, target.wiring.testEnvironment?.env);
       return hostedTestingView(target.runtime.flow.deps, target.blobs, record, target.wiring.testEnvironment?.env);
     }),
-    timed(timer, "task_view", () => taskViewFor(target, record, ctx.caller, ctx.membership, timer)),
+    timed(timer, "task_view", () => taskViewFor(target, record, ctx.caller, ctx.membership, timer, sourceCode)),
     timed(timer, "e2e", () => applicationReadProjection(target.runtime, record, ctx.caller.principal.personId)),
     // TE-H1: the before and after pictures of the current code, as `evidence.browser` rows (optional: left out when there are none; it never fails the read).
     timed(timer, "evidence", () => taskBrowserEvidence(ctx, record)),
@@ -886,11 +902,12 @@ async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<Broker
  */
 async function handleTaskView(ctx: RouteContext, taskId: string): Promise<BrokerResponse> {
   const { target } = ctx;
-  const { task: record } = await decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId });
+  const { task: record, sourceCode } = await decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId });
   const served = await target.standing?.(ctx.membership, ctx.caller, record);
   if (served === undefined) throw routeNotServed(NOT_ON_THE_CORE_YET);
   const money = await maySeeTaskSpend(target, record, ctx.caller, ctx.membership) ? await moneyOf(target, record).catch(() => undefined) : undefined;
-  return taskViewAnswer(ctx.request, assembleTaskView(record, served.view, { money, prChecks: served.prChecks, canMessage: await canMessageOf(target, record, ctx.caller) }));
+  const card = await taskPlanCard(target, record, served, money, sourceCode);
+  return taskViewAnswer(ctx.request, assembleTaskView(record, served.view, { money, prChecks: served.prChecks, canMessage: await canMessageOf(target, record, ctx.caller), ...(card === undefined ? {} : { card }) }));
 }
 
 async function handleTaskEvidence(ctx: RouteContext, taskId: string): Promise<BrokerResponse> {

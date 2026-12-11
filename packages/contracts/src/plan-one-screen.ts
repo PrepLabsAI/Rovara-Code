@@ -1,47 +1,164 @@
-// The one-screen plan (design proof-test-env, 3.8): a plan read at a glance, derived from the plan document with no model call. It holds the problem, the approach, the files that change,
-// the top three risks, the cost and time, and how Rovara will know each top claim works. The whole text is capped at about 1,500 characters; a plan that does not fit is "too big" (a
-// finding, never a block) and the person is told to split it. Browser-safe: nothing here imports a Node module.
+// The plan card (FABLE-ZERO-SETUP-AND-PLAN-UI-1210, Part 3): ONE shape for a plan, a design or the requirements waiting for approval, derived from the document with no model call (`developer/plan-one-screen.ts`) and drawn by
+// the task page, Home, Slack, Linear and the pull request, which keep no plan wording of their own. It holds what the person asked, what Rovara will do, each requirement with the plain sentence that says how it will be proved, what
+// changes and what stays, the risk with its reason, the cost against the limit, the time and what happens when they approve. The whole text is capped at about 1,500 characters; a plan that does not fit is "too big" (a finding, never a
+// block) and the person is told to ask for it in smaller pieces. Browser-safe: nothing here imports a Node module.
 import { z } from "zod";
+import { NO_CHECK_KINDS } from "./workflow-plan-document.js";
 
-/** The most characters the one-screen text holds. */
+/** The most characters the card's text holds. */
 export const PLAN_ONE_SCREEN_MAX_CHARS = 1_500;
-/** The most claims, files and risks the one-screen plan lists. */
-export const PLAN_ONE_SCREEN_APPROACH_MAX = 5;
+/** The most requirements, files and "won't touch" lines the card lists. */
+export const PLAN_ONE_SCREEN_REQUIREMENTS_MAX = 5;
 export const PLAN_ONE_SCREEN_FILES_MAX = 8;
-export const PLAN_ONE_SCREEN_RISKS_MAX = 3;
-/** The most "Not in this plan" lines the one-screen plan lists: the plan document holds at most this many, so none is left off. */
+export const PLAN_ONE_SCREEN_WONT_TOUCH_MAX = 3;
+/** The most "Not in this plan" lines the card lists: the plan document holds at most this many, so none is left off. */
 export const PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX = 5;
 
-/** How a top claim will be proved, in fixed words. `not_planned` means no check in the plan names the claim. */
+/** Which document the card asks about. */
+export const PLAN_CARD_KINDS = ["requirements", "design", "plan"] as const;
+export type PlanCardKind = (typeof PLAN_CARD_KINDS)[number];
+
+/** How a top-level requirement will be proved, in fixed words. `not_planned` means no check in the plan names the requirement. */
 export const PLAN_ONE_SCREEN_PROOF_KINDS = ["test", "api", "browser", "check", "not_planned"] as const;
 export type PlanOneScreenProofKind = (typeof PLAN_ONE_SCREEN_PROOF_KINDS)[number];
 
-const oneLine = (max: number) => z.string().min(1).max(max).regex(/^[^\p{Cc}\p{Cf}]*$/u, "one plain line");
+/** What the plan predicts the requirement's check does on the code as it is today: `fails_today` (it can only pass after the change), `keeps_passing` (it holds today and must keep holding) or `none` (no check, or no prediction). */
+export const PLAN_BASE_EXPECTATIONS = ["fails_today", "keeps_passing", "none"] as const;
+export type PlanBaseExpectation = (typeof PLAN_BASE_EXPECTATIONS)[number];
 
-export const PlanOneScreenSchema = z
-  .object({
-    problem: oneLine(240),
-    approach: z.array(oneLine(160)).min(1).max(PLAN_ONE_SCREEN_APPROACH_MAX),
-    files: z.array(oneLine(80)).max(PLAN_ONE_SCREEN_FILES_MAX),
-    /** How many more files the plan names than this lists. */
-    filesMore: z.number().int().min(0).max(100_000),
-    risks: z.array(oneLine(120)).max(PLAN_ONE_SCREEN_RISKS_MAX),
-    /** What the request asked for that the plan does not do, with the reason, one line each; absent when the plan covers every ask. */
-    notInPlan: z.array(oneLine(160)).min(1).max(PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX).optional(),
-    /** "about $1.20 to $3.10, 12 to 25 minutes"; absent when the task has no estimate. */
-    cost: oneLine(120).optional(),
-    proof: z.array(z.object({ claim: oneLine(120), how: z.enum(PLAN_ONE_SCREEN_PROOF_KINDS) }).strict()).max(PLAN_ONE_SCREEN_APPROACH_MAX),
-    /** The characters the text below takes on screen (always at most the cap). */
-    characters: z.number().int().min(0).max(PLAN_ONE_SCREEN_MAX_CHARS),
-    /** The characters the plan would take with nothing cut. */
-    fullCharacters: z.number().int().min(0).max(1_000_000),
-    /** True when the plan would not fit uncut: split it. */
-    tooBig: z.boolean(),
-  })
-  .strict()
-  .refine((view) => view.tooBig === view.fullCharacters > PLAN_ONE_SCREEN_MAX_CHARS, { message: "tooBig says whether the full plan is over the cap", path: ["tooBig"] });
+export const PLAN_RISK_WORDS = ["Low", "Medium", "High"] as const;
+export type PlanRiskWord = (typeof PLAN_RISK_WORDS)[number];
+
+const oneLine = (max: number) => z.string().min(1).max(max).regex(/^[^\p{Cc}\p{Cf}]*$/u, "one plain line");
+const usd = z.number().finite().min(0).max(1_000_000);
+const minutes = z.number().int().min(1).max(100_000);
+
+/** One requirement of the card: its words, how it will be proved (`how` is the whole proof sentence, or the fixed no-check words), and what its check does today. */
+export const PlanCardRequirementSchema = z.object({
+  id: oneLine(12),
+  text: oneLine(160),
+  proof: z.enum(PLAN_ONE_SCREEN_PROOF_KINDS),
+  /** "Test: shows the orders page to an admin and finds the button." or, with no check, the fixed sentence ("No check can prove this. You'll get before and after pictures to judge."). */
+  how: oneLine(200),
+  baseExpectation: z.enum(PLAN_BASE_EXPECTATIONS),
+  /** A requirement that says something is absent counts only beside the requirement that says it is there: the ID of that one. */
+  countsWith: oneLine(12).optional(),
+  /** With `proof` `not_planned`: why there is no check. */
+  noCheck: z.enum(NO_CHECK_KINDS).optional(),
+  /** The browser check signs in as a test admin and a test member made in Rovara's own sandbox: the card says so in the muted line (R3-8). */
+  signedIn: z.literal(true).optional(),
+}).strict();
+export type PlanCardRequirement = z.infer<typeof PlanCardRequirementSchema>;
+
+/** The four labelled rows, as finished sentences, so no surface words them again. `wontTouch` and `cost` are absent when the plan says nothing / the reader may not see money. */
+export const PlanCardRowsSchema = z.object({
+  changes: oneLine(300),
+  wontTouch: oneLine(300).optional(),
+  risk: oneLine(300),
+  cost: oneLine(200).optional(),
+}).strict();
+
+const planOneScreenShape = {
+  kind: z.enum(PLAN_CARD_KINDS),
+  /** The card's label: "Plan to approve", "Design to approve" or "Requirements to approve". */
+  label: oneLine(60),
+  title: oneLine(80),
+  /** What the person asked, in their own words, cut to one line. */
+  asked: oneLine(240),
+  /** What Rovara will do, in one line. */
+  willDo: oneLine(240),
+  requirements: z.array(PlanCardRequirementSchema).min(1).max(PLAN_ONE_SCREEN_REQUIREMENTS_MAX),
+  /** How many more top-level requirements the plan has than this lists. */
+  requirementsMore: z.number().int().min(0).max(100_000),
+  files: z.array(oneLine(80)).max(PLAN_ONE_SCREEN_FILES_MAX),
+  /** How many more files the plan names than this lists. */
+  filesMore: z.number().int().min(0).max(100_000),
+  /** What the plan keeps as it is on purpose. */
+  wontTouch: z.array(oneLine(120)).max(PLAN_ONE_SCREEN_WONT_TOUCH_MAX),
+  /** What the request asked for that the plan does not do, with the reason, one line each; absent when the plan covers every ask. */
+  notInPlan: z.array(oneLine(160)).min(1).max(PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX).optional(),
+  risk: z.object({ word: z.enum(PLAN_RISK_WORDS), reason: oneLine(160) }).strict(),
+  /** The task's limit in dollars; absent when the reader may not see money or the task has none. */
+  limitUsd: usd.optional(),
+  /** The estimate's range; absent when the task has none or the reader may not see money. */
+  cost: z.object({ lowUsd: usd, highUsd: usd }).strict().optional(),
+  minutes: z.object({ low: minutes, high: minutes }).strict().optional(),
+  rows: PlanCardRowsSchema,
+  /** What happens when the person approves ("After you approve, Rovara writes the code and opens a pull request. Nothing merges without you."). */
+  nextStep: oneLine(200),
+  /** The characters the text below takes on screen (always at most the cap). */
+  characters: z.number().int().min(0).max(PLAN_ONE_SCREEN_MAX_CHARS),
+  /** The characters the plan would take with nothing cut. */
+  fullCharacters: z.number().int().min(0).max(1_000_000),
+  /** True when the plan would not fit uncut: ask for it in smaller pieces. */
+  tooBig: z.boolean(),
+};
+
+const tooBigRule = { message: "tooBig says whether the full plan is over the cap", path: ["tooBig"] };
+
+export const PlanOneScreenSchema = z.object(planOneScreenShape).strict()
+  .refine((view) => view.tooBig === view.fullCharacters > PLAN_ONE_SCREEN_MAX_CHARS, tooBigRule);
 export type PlanOneScreen = z.infer<typeof PlanOneScreenSchema>;
 
+/**
+ * Where the reader stands on the card. `needs_you`: they may approve it (the page's own Approve and Ask for changes buttons are the task view's `action` and `secondary`). `waiting_on`: someone else decides; `waitingOn` is the sentence
+ * and there are no buttons. There is no `approved` state: a card exists only while the approval is open, so the Approved badge and the Approve button cannot show together.
+ */
+export const PLAN_CARD_APPROVAL_STATES = ["needs_you", "waiting_on"] as const;
+export const PlanCardApprovalSchema = z.object({ state: z.enum(PLAN_CARD_APPROVAL_STATES), waitingOn: oneLine(200).optional() }).strict();
+export type PlanCardApproval = z.infer<typeof PlanCardApprovalSchema>;
+
+/** The card as the task view serves it: the card and where this reader stands. */
+export const PlanCardViewSchema = z.object({ ...planOneScreenShape, approval: PlanCardApprovalSchema }).strict()
+  .refine((view) => view.tooBig === view.fullCharacters > PLAN_ONE_SCREEN_MAX_CHARS, tooBigRule);
+export type PlanCardView = z.infer<typeof PlanCardViewSchema>;
+
+// ---- the words (FABLE-ZERO-SETUP-AND-PLAN-UI-1210 section 3.6, exact)
+
+export const PLAN_CARD_WORDS = {
+  label: { plan: "Plan to approve", design: "Design to approve", requirements: "Requirements to approve" } satisfies Record<PlanCardKind, string>,
+  ready: { plan: "Plan ready", design: "Design ready", requirements: "Requirements ready" } satisfies Record<PlanCardKind, string>,
+  asked: "You asked",
+  willDo: "Rovara will",
+  doneColumn: "When it's done",
+  proveColumn: "How we'll prove it",
+  baseLine: { fails_today: "Fails today, must pass after.", keeps_passing: "Passes today, must keep passing.", none: "" } satisfies Record<PlanBaseExpectation, string>,
+  noCheckAppearance: "No check can prove this. You'll get before and after pictures to judge.",
+  noCheckOther: "No check planned. This will read Not proven.",
+  /** R3-8: a signed-in browser check (rung 3). The proof label, the muted line under the list, and the sentence for an app whose sign-in is a hosted provider that Rovara could not stand in for. */
+  signedInLabel: "Browser check as a test admin and a test member",
+  signedInMuted: "Signed in with accounts Rovara made in its own sandbox. Not your live site.",
+  hostedAuth: "Not proven in a browser: this app signs in through another service, and Rovara's sandbox could not stand in for it.",
+  rows: { changes: "Changes", wontTouch: "Won't touch", risk: "Risk", cost: "Cost" },
+  approve: "Approve and build",
+  askForChanges: "Ask for changes",
+  nextStep: {
+    plan: "After you approve, Rovara writes the code and opens a pull request. Nothing merges without you.",
+    design: "After you approve, Rovara writes the plan. Nothing merges without you.",
+    requirements: "After you approve, Rovara moves on to the design. Nothing merges without you.",
+  } satisfies Record<PlanCardKind, string>,
+  tooBig: "This plan is longer than one screen. Consider asking for it in smaller pieces.",
+  showFull: "Show the full plan",
+  giveWork: "Rovara shows you what it will build and how it will prove it before it writes code.",
+} as const;
+
+/** "Counts together with 1." */
+export const planCardCountsWith = (id: string): string => `Counts together with ${id}.`;
+
+/** The sentence for a requirement with no check: appearance (pictures to judge) or any other reason (it will read Not proven). */
+export function planCardNoCheckWords(kind: (typeof NO_CHECK_KINDS)[number]): string {
+  if (kind === "hosted_auth") return PLAN_CARD_WORDS.hostedAuth;
+  return kind === "appearance" ? PLAN_CARD_WORDS.noCheckAppearance : PLAN_CARD_WORDS.noCheckOther;
+}
+
+/** The proof verdict "Proven: signed-in browser check" in the card's words (R3-8); any other label is returned as it is. */
+export const PROVEN_SIGNED_IN_BROWSER = "Proven: signed-in browser check";
+export const planCardProofLabel = (label: string): string => (label === PROVEN_SIGNED_IN_BROWSER ? PLAN_CARD_WORDS.signedInLabel : label);
+
+/** "Waiting on Dana to approve. You can read the plan." */
+export const planCardWaitingOn = (who: string): string => `Waiting on ${who} to approve. You can read the plan.`;
+
+/** How a proof kind is said inside a one-line summary ("proved by a test"). */
 export const PLAN_PROOF_WORDS: Record<PlanOneScreenProofKind, string> = {
   test: "a test",
   api: "an API check",
@@ -50,6 +167,104 @@ export const PLAN_PROOF_WORDS: Record<PlanOneScreenProofKind, string> = {
   not_planned: "no check planned",
 };
 
-/** What a plan too big for one screen says to the owner. */
-export const planTooBigSentence = (characters: number): string =>
-  `The plan is about ${String(characters)} characters, more than fits on one screen (${String(PLAN_ONE_SCREEN_MAX_CHARS)}). Consider splitting it into smaller tasks.`;
+/** What a plan too big for one screen says to the person. */
+export const planTooBigSentence = (_characters?: number): string => PLAN_CARD_WORDS.tooBig;
+
+// ---- the rows, as sentences
+
+/** Dollars as a person reads them on the card: always two places ("$0.40", "$5.00"). */
+export const planCardUsd = (value: number): string => `$${value.toFixed(2)}`;
+
+const minutesWords = (low: number, high: number): string => (low === high ? `${String(low)} minutes` : `${String(low)} to ${String(high)} minutes`);
+
+/** "About $0.40 to $0.90 of your $5.00 limit · 10 to 20 minutes", or what of it is known; undefined when nothing is. */
+export function planCardCostRow(input: { cost?: { lowUsd: number; highUsd: number } | undefined; limitUsd?: number | undefined; minutes?: { low: number; high: number } | undefined }): string | undefined {
+  const { cost, limitUsd, minutes: time } = input;
+  const money = cost === undefined ? undefined
+    : `${cost.lowUsd === cost.highUsd ? `About ${planCardUsd(cost.highUsd)}` : `About ${planCardUsd(cost.lowUsd)} to ${planCardUsd(cost.highUsd)}`}${limitUsd === undefined ? "" : ` of your ${planCardUsd(limitUsd)} limit`}`;
+  const parts = [money, time === undefined ? undefined : minutesWords(time.low, time.high)].filter((part): part is string => part !== undefined);
+  return parts.length === 0 ? undefined : parts.join(" · ");
+}
+
+/** "3 files: a, b and 2 more", "No file named"; `count` is every file the plan names. */
+export function planCardChangesRow(files: readonly string[], filesMore: number): string {
+  const count = files.length + filesMore;
+  if (count === 0) return "No file named yet";
+  const head = `${String(count)} ${count === 1 ? "file" : "files"}`;
+  if (files.length === 0) return head;
+  return `${head}: ${files.join(", ")}${filesMore > 0 ? ` and ${String(filesMore)} more` : ""}`;
+}
+
+/** "<Low, Medium or High>: <the first risk reason>". */
+export const planCardRiskRow = (risk: { word: PlanRiskWord; reason: string }): string => `${risk.word}: ${risk.reason}`;
+
+// ---- the text (the measure of the cap, and the plain-text layout of Slack, Linear and the pull request)
+
+const PROOF_SHORT: Record<PlanOneScreenProofKind, string> = {
+  test: "proved by a test",
+  api: "proved by an API check",
+  browser: "proved by a browser check",
+  check: "proved by a check",
+  not_planned: "no check planned",
+};
+
+const NO_CHECK_SHORT: Record<(typeof NO_CHECK_KINDS)[number], string> = { appearance: "no check, pictures to judge", other: PROOF_SHORT.not_planned, hosted_auth: "not proven in a browser" };
+
+/** One requirement as one plain line: "1. An admin sees an "Export CSV" button · proved by a test". */
+export function planCardRequirementLine(requirement: PlanCardRequirement, position: number): string {
+  const proof = requirement.proof === "not_planned" ? NO_CHECK_SHORT[requirement.noCheck ?? "other"] : PROOF_SHORT[requirement.proof];
+  return `${String(position)}. ${requirement.text} · ${proof}`;
+}
+
+/** The one-line summary under the list: "3 files · Medium risk · about $0.40 to $0.90 · 10 to 20 minutes". `cost: false` leaves the money out (a surface everyone on a ticket reads). */
+export function planCardSummaryLine(card: Pick<PlanOneScreen, "files" | "filesMore" | "risk" | "cost" | "minutes">, options: { cost?: boolean } = {}): string {
+  const count = card.files.length + card.filesMore;
+  const money = options.cost === false || card.cost === undefined ? undefined
+    : card.cost.lowUsd === card.cost.highUsd ? `about ${planCardUsd(card.cost.highUsd)}` : `about ${planCardUsd(card.cost.lowUsd)} to ${planCardUsd(card.cost.highUsd)}`;
+  return [
+    count === 0 ? undefined : `${String(count)} ${count === 1 ? "file" : "files"}`,
+    `${card.risk.word} risk`,
+    money,
+    card.minutes === undefined ? undefined : minutesWords(card.minutes.low, card.minutes.high),
+  ].filter((part): part is string => part !== undefined).join(" · ");
+}
+
+/**
+ * The card as plain text (section 3.5, "Slack and Linear"): the heading with the title, what Rovara will do, one line for each requirement with how it is proved, a line for what the plan leaves out when it does, the summary line
+ * and, when the plan is too big, the fixed sentence. Surfaces add their own buttons or link under it. `cost: false` leaves the money out.
+ */
+export function planCardPlainLines(card: Pick<PlanOneScreen, "kind" | "title" | "willDo" | "requirements" | "requirementsMore" | "notInPlan" | "files" | "filesMore" | "risk" | "cost" | "minutes" | "tooBig">, options: { cost?: boolean } = {}): string[] {
+  return [
+    `${PLAN_CARD_WORDS.ready[card.kind]}: ${card.title}`,
+    `${PLAN_CARD_WORDS.willDo} ${card.willDo}`,
+    "",
+    ...card.requirements.map((requirement, index) => planCardRequirementLine(requirement, index + 1)),
+    ...(card.requirements.some((requirement) => requirement.signedIn === true) ? [PLAN_CARD_WORDS.signedInMuted] : []),
+    ...(card.requirementsMore > 0 ? [`and ${String(card.requirementsMore)} more`] : []),
+    ...(card.notInPlan === undefined ? [] : ["", "Not in this plan:", ...card.notInPlan.map((line) => `- ${line}`)]),
+    "",
+    planCardSummaryLine(card, options),
+    ...(card.tooBig ? [PLAN_CARD_WORDS.tooBig] : []),
+  ];
+}
+
+/** The card as plain text with the buttons' words, for a surface that cannot draw buttons ("Approve and build" and "Ask for changes" are on the Rovara page). */
+export const planCardPlainText = (card: Parameters<typeof planCardPlainLines>[0], options: { cost?: boolean } = {}): string => planCardPlainLines(card, options).join("\n");
+
+/** The text the cap counts: every word the card draws on the page (the same lines a chat or a ticket gets, with the labelled rows). */
+export function planOneScreenText(card: Pick<PlanOneScreen, "kind" | "title" | "asked" | "willDo" | "requirements" | "requirementsMore" | "notInPlan" | "rows" | "nextStep">): string {
+  return [
+    `${PLAN_CARD_WORDS.label[card.kind]}`,
+    `${PLAN_CARD_WORDS.asked}: ${card.asked}`,
+    `${PLAN_CARD_WORDS.willDo} ${card.willDo}`,
+    ...card.requirements.flatMap((requirement) => [`${requirement.id} ${requirement.text}`, requirement.how, ...(requirement.baseExpectation === "none" || requirement.countsWith !== undefined ? [] : [PLAN_CARD_WORDS.baseLine[requirement.baseExpectation]]), ...(requirement.countsWith === undefined ? [] : [planCardCountsWith(requirement.countsWith)])]),
+    ...(card.requirements.some((requirement) => requirement.signedIn === true) ? [PLAN_CARD_WORDS.signedInMuted] : []),
+    ...(card.requirementsMore > 0 ? [`and ${String(card.requirementsMore)} more`] : []),
+    ...(card.notInPlan === undefined ? [] : ["Not in this plan:", ...card.notInPlan]),
+    `${PLAN_CARD_WORDS.rows.changes}: ${card.rows.changes}`,
+    ...(card.rows.wontTouch === undefined ? [] : [`${PLAN_CARD_WORDS.rows.wontTouch}: ${card.rows.wontTouch}`]),
+    `${PLAN_CARD_WORDS.rows.risk}: ${card.rows.risk}`,
+    ...(card.rows.cost === undefined ? [] : [`${PLAN_CARD_WORDS.rows.cost}: ${card.rows.cost}`]),
+    card.nextStep,
+  ].join("\n");
+}

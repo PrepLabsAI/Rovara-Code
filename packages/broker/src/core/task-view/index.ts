@@ -6,3 +6,6 @@ export { taskStandingFor, type StandingOptions, type TaskStanding } from "./stan
 // ONE-PLAN 1210 (M3): the task view. `projectTaskViewCore` is the reader-specific core `taskStandingFor` returns as `view`; `assembleTaskView` adds what the record holds (the request, pull requests, proof, cost).
 export { clip, prChecksOf, projectTaskViewCore, stageOf, viewNeedsOffers, type ViewInput } from "./view.js";
 export { proofSummaryOf, sourceKindOf, taskRowViewOf, assembleTaskView, taskViewEtag, type TaskViewExtras } from "./view-record.js";
+
+// FABLE-ZERO-SETUP-AND-PLAN-UI-1210 (Part 3): the plan card of the task view, for the document a task waits on.
+export { planCardOf, planCardViewOf, type PlanCardMoney, type PlanCardRead } from "./plan-card.js";

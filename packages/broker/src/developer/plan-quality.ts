@@ -1,6 +1,6 @@
 import {
   E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, notChangingReference, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
-  type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
+  type PlanClaim, type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
 import { kindsAreDocuments } from "../core/proof/content-only.js";
@@ -626,8 +626,46 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...agentBudgetFindings(plan, needs),
     ...commandLintFindings(plan),
     ...coverageFindings(plan, needs),
+    ...proofSentenceFindings(plan),
+    ...permissionFindings(plan),
     ...sizeFindings(plan),
   ];
+}
+
+/**
+ * `proof-sentence-missing`: every top-level requirement is either proved by a check with a sentence (`proofInWords`) or explicitly has no check, with a reason (`noCheck`). The approval card shows exactly this under "How we'll prove it", so a
+ * requirement with neither would read as covered or as forgotten, and a person could not tell which. A plan that says as a whole that no check applies (`checks.none_reason`) has said it for every requirement.
+ */
+export function proofSentenceFindings(plan: PlanDocument): PlanQualityFinding[] {
+  const waived = plan.checks?.noneReason !== undefined && plan.checks.proposed.length === 0 && (plan.e2e?.scenarios ?? []).length === 0;
+  if (waived) return [];
+  const missing = plan.claims.filter((claim) => plan.noCheck?.[claim.id] === undefined && plan.proofInWords?.[claim.id] === undefined).map((claim) => claim.id);
+  return missing.length === 0 ? [] : [planQualityFinding({ code: "proof-sentence-missing", claimIds: missing.slice(0, CLAIM_FINDING_IDS_MAX) })];
+}
+
+/** A requirement about who may do or see something: "only admins can export", "a member does not see it", "needs the manager role". */
+const PERMISSION_CLAIM = [
+  /\bonly\s+(?:(?:the|an?)\s+)?(?:[\w-]+\s+)?(?:admins?|administrators?|owners?|managers?|members?|staff|editors?|viewers?|roles?)\b/iu,
+  /\b(?:admin|administrator|owner|manager|staff|member)s?[- ]only\b/iu,
+  /\b(?:requires?|needs?|must have|with)\s+(?:the\s+|an?\s+)?(?:[\w-]+\s+){0,2}(?:role|permission)s?\b/iu,
+  /\b(?:role|permission)s?[- ]based\b|\bauthori[sz]ation\b|\baccess control\b/iu,
+  /\b(?:member|viewer|guest|non-admin|user|reader)s?\s+(?:does not|do not|doesn't|don't|cannot|can't|can not|may not|must not)\s+(?:see|view|use|open|reach|access|export|edit|delete|call)\b/iu,
+];
+/** A requirement that says the server refuses a person without the role when they call the action directly: a refusal word and a word for going round the screen (direct, API, server, request, call, 403). */
+const REFUSAL_WORD = /\b(?:refus|reject|den(?:y|ied|ies)|forbid|block)\w*|\b40[13]\b/iu;
+const DIRECT_WORD = /\b(?:direct\w*|api|server|endpoint|requests?|call(?:s|ing|ed)?|http|40[13])\b/iu;
+export const isPermissionClaim = (claim: PlanClaim): boolean => PERMISSION_CLAIM.some((pattern) => pattern.test(claim.text));
+export const isServerRefusalClaim = (claim: PlanClaim): boolean => REFUSAL_WORD.test(claim.text) && DIRECT_WORD.test(claim.text);
+
+/**
+ * `permission-server-claim-missing`: a hidden button is not a locked door. A plan with a role or permission requirement must also say the server refuses a person without the role (a claim of its own, proved by a check that calls the
+ * action as that person), or say in a claim of its own that no check can prove it (`noCheck`, which reads Not proven). A plan with no such requirement is never asked.
+ */
+export function permissionFindings(plan: PlanDocument): PlanQualityFinding[] {
+  const refusal = plan.claims.filter(isServerRefusalClaim);
+  if (refusal.length > 0) return [];
+  const wanting = plan.claims.filter(isPermissionClaim).map((claim) => claim.id);
+  return wanting.length === 0 ? [] : [planQualityFinding({ code: "permission-server-claim-missing", claimIds: wanting.slice(0, CLAIM_FINDING_IDS_MAX) })];
 }
 
 /** `plan-too-big`: the plan would not read on one screen. Shown on the card, never revised by itself, never blocks; the same plan always gives the same finding. */

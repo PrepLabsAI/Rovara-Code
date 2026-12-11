@@ -80,7 +80,7 @@ function dropFlaggedChecks(plan: PlanDocument, findings: readonly PlanQualityFin
     const ids = (finding.checkIds ?? []).filter((id) => !gone.has(id));
     return ids.length === 0 ? [] : [planQualityFinding({ code: "check-base-mismatch", checkIds: ids })];
   });
-  const remaining = [...findings.filter((finding) => !["check-command-lint", "check-broken-on-base", "check-base-mismatch", "claim-not-covered", "claim-static-only", "checks-waived"].includes(finding.code)), ...mismatches, ...planQualityFindings(reduced, { kind: "plan", needs }).filter((finding) => ["claim-not-covered", "claim-static-only", "checks-waived"].includes(finding.code))];
+  const remaining = [...findings.filter((finding) => !["check-command-lint", "check-broken-on-base", "check-base-mismatch", "claim-not-covered", "claim-static-only", "checks-waived", "proof-sentence-missing", "permission-server-claim-missing"].includes(finding.code)), ...mismatches, ...planQualityFindings(reduced, { kind: "plan", needs }).filter((finding) => ["claim-not-covered", "claim-static-only", "checks-waived", "proof-sentence-missing", "permission-server-claim-missing"].includes(finding.code))];
   const uncovered = remaining.some((finding) => finding.code === "claim-not-covered" || finding.code === "claim-static-only");
   return { plan: reduced, droppedIds: dropped.map((check) => check.id), findings: remaining, notes: dropped.map((check) => ({ code: "check-dropped" as const, ownerSentence: droppedCheckSentence(check.label, uncovered, droppedWhy(check.id, findings, passesBefore)) })) };
 }

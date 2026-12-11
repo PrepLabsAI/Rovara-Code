@@ -50,7 +50,8 @@ function decisionOn(workflow: WorkflowSnapshot, artifact: WorkflowArtifact, whic
 function stateOf(task: TaskRecord, workflow: WorkflowSnapshot, document: Document, latest: WorkflowArtifact | undefined): SpecLayerState {
   if (latest === undefined) return "not_written";
   if (document === "plan" && workflow.path === "FULL" && workflow.reviewPhase !== "IMPLEMENTATION_PLAN" && decisionOn(workflow, latest, "APPROVE") === undefined) return "superseded";
-  if (decisionOn(workflow, latest, "APPROVE") !== undefined) return "approved";
+  // The guard of the plan card (FABLE-ZERO-SETUP-AND-PLAN-UI-1210 3.7): a document the task is waiting on at its gate is never "approved", whatever a stored approval says, so the page cannot show an Approved badge beside the Approve button.
+  if (decisionOn(workflow, latest, "APPROVE") !== undefined) return atGate(task) && currentDocumentType(workflow) === document ? "waiting" : "approved";
   if (decisionOn(workflow, latest, "REJECT") !== undefined) return "rejected";
   if (decisionOn(workflow, latest, "REQUEST_CHANGES") !== undefined) return "changes_requested";
   return atGate(task) && currentDocumentType(workflow) === document ? "waiting" : "written";
@@ -129,7 +130,7 @@ async function layerOf(reads: SpecReads, task: TaskRecord, workflow: WorkflowSna
   const approval = decisionOn(workflow, latest, "APPROVE");
   const tally = comments.get(`${document}:${String(latest.version)}`) ?? { count: 0, resolved: 0 };
   const head: Layer = {
-    layer, document, state, version: latest.version, versions: versions.map((artifact) => artifact.version), sha256: latest.sha256, approved: approval !== undefined, current: true,
+    layer, document, state, version: latest.version, versions: versions.map((artifact) => artifact.version), sha256: latest.sha256, approved: state === "approved", current: true,
     commentCount: tally.count, resolvedCommentCount: tally.resolved,
   };
   // A document stored as Markdown (before structured plans) has no canonical form to serve: its state and numbers stand, its content is absent.

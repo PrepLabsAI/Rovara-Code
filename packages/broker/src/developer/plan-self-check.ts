@@ -179,7 +179,7 @@ export function selfCheckNotes(outcome: PlanDryRunOutcome): PlanSelfCheckNote[] 
 }
 
 /** Findings that only a planner told about the new plan members (`scenarioProves`, `expectOnBase`) can fix. */
-const NEEDS_NEW_MEMBERS = new Set<PlanQualityFinding["code"]>(["claim-not-covered", "claim-static-only", "check-command-lint", "check-base-mismatch", "scenario-base-mismatch"]);
+const NEEDS_NEW_MEMBERS = new Set<PlanQualityFinding["code"]>(["claim-not-covered", "claim-static-only", "check-command-lint", "check-base-mismatch", "scenario-base-mismatch", "proof-sentence-missing", "permission-server-claim-missing"]);
 
 /**
  * The findings an automatic revision may be spent on. A finding whose fix names the new plan members (`scenarioProves`, `expectOnBase`,

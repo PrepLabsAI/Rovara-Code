@@ -2,7 +2,7 @@
 // plan waits for review, its `plan_summary`. The milestone rows are written in the transaction of the change that caused them, so this is the retry-safe listener of the same facts: it is told again after a failure,
 // and an entry is written once (the key is made from the event). Questions, answers and approvals are not milestones: the code that records them adds their entries to its own transaction (`answers.ts`, the
 // stage machine, the decision gate's workflow subject).
-import { type CodeMilestone, type DocumentStore, type OrgId, type TaskLogEntry } from "@agentx/contracts";
+import { type PlanOneScreen, type CodeMilestone, type DocumentStore, type OrgId, type TaskLogEntry } from "@agentx/contracts";
 import type { CodeMilestoneHandler } from "../milestones/milestones.js";
 import { taskKey } from "../task-flow/keys.js";
 import { planSummaryEntryOf, pullRequestEntryOf, statusEntryOf } from "./entries.js";
@@ -12,7 +12,7 @@ import { appendTaskLog } from "./store.js";
 export const TASK_LOG_HANDLER = "task_log";
 
 /** What the decision card says of the plan waiting now: from the plan itself, never from a surface. */
-export interface PlanSummaryFacts { revision: number; needed: string; lines: readonly string[]; risk: string; estimate?: string | undefined }
+export interface PlanSummaryFacts { revision: number; needed: string; lines: readonly string[]; risk: string; estimate?: string | undefined; card?: PlanOneScreen | undefined }
 
 export interface TaskLogMilestoneDeps {
   store: Pick<DocumentStore, "get" | "put">;
