@@ -10,6 +10,7 @@ import { buildProofSummary, type ProofAssertionInput } from "../../packages/brok
 import { signedInAppOf } from "../../packages/broker/src/core/proof/signed-in-app.js";
 import { signedInRowOfResult } from "../../packages/verifier/src/host/signed-in-units-run.js";
 import { signedInCouldntCheck } from "../../packages/verifier/src/executor/signed-in-check.js";
+import { withSignedInDigest } from "../../packages/broker/src/core/proof/page-checks-digest.js";
 import { planDocument } from "../support/plan-documents.js";
 
 const CLAIM_TEXT = 'Admins see an "Export CSV" button on the orders page and members do not.';
@@ -23,7 +24,7 @@ const provenSides = {
   base: { app: "ready" as const, egressAttempts: 0, roles: { admin: { signIn: "ok" as const, assertions: { "pc1.1": "fail" as const, "pc1.2": "pass" as const } }, member: { signIn: "ok" as const, assertions: { "pc2.1": "pass" as const, "pc2.2": "pass" as const } } } },
   candidate: { app: "ready" as const, egressAttempts: 0, roles: { admin: { signIn: "ok" as const, assertions: { "pc1.1": "pass" as const, "pc1.2": "pass" as const } }, member: { signIn: "ok" as const, assertions: { "pc2.1": "pass" as const, "pc2.2": "pass" as const } } } },
 };
-const row = (signIn?: SignedInUnitRow extends infer R ? (R extends { signIn?: infer S } ? S : never) : never): SignedInUnitRow => ({ claimId: "1", status: "ran", sessionPath: "c", ...(signIn === undefined ? {} : { signIn }), sides: provenSides });
+const row = (signIn: Extract<SignedInUnitRow, { status: "ran" }>["signIn"]): SignedInUnitRow => ({ claimId: "1", status: "ran", sessionPath: "c", signIn, sides: provenSides });
 const summaryFor = (rows: SignedInUnitRow[]) => buildProofSummary({ table: buildProofTable({ plan: plan(), checkResults: [], scenarioRows: [], testProof: undefined, candidateDigest: undefined, ...signedInInputOf(plan(), rows) }), checkResults: [], pictures: [] });
 
 describe("the stand-in mark travels as data from the signed-in run to the proof record", () => {
@@ -50,14 +51,24 @@ describe("the stand-in mark travels as data from the signed-in run to the proof 
     expect(proofLine(record)).not.toMatch(/Proven: signed-in browser check\./u);
   });
 
-  it("the app's own sign-in (or a row with no mark) is still the plain signed-in browser check", () => {
-    for (const rows of [[row()], [row({ by: "app" })]]) {
+  it("the app's own sign-in is the plain signed-in browser check", () => {
+    for (const rows of [[row({ by: "app" })]]) {
       const record = summaryFor(rows);
       expect(record.requirements[0]).toMatchObject({ status: "proven", provenBy: "browser-signed-in" });
       expect(record.requirements[0]?.signIn).toBeUndefined();
       expect(provedByWords(record)).toMatch(/^Proven: signed-in browser check - /u);
       expect(provedByWords(record)).not.toContain("stand-in");
     }
+  });
+
+  it("a ran row with no sign-in mark is refused, so an older executor's stand-in run never reads as the app's real sign-in", () => {
+    const { signIn: _mark, ...unmarked } = row({ by: "app" }) as Extract<SignedInUnitRow, { status: "ran" }>;
+    void _mark;
+    expect(SignedInUnitRowSchema.safeParse(unmarked).success).toBe(false);
+    expect(SignedInUnitRowSchema.safeParse(row({ by: "app" })).success).toBe(true);
+    // The broker keeps only rows that read strictly as a unit's row, so the requirement reads "Couldn't check", not "Proven".
+    const kept = withSignedInDigest({ isolation: "sandbox", durationMs: 1, routes: [], notShown: [], moreNotShown: 0, signedIn: [unmarked] }, "d".repeat(64));
+    expect(kept.signedIn).toBeUndefined();
   });
 
   it("the rule's mapping: a stand-in signed-in check is the weaker label, and still weaker than itself when mixed with a test", () => {

@@ -1,0 +1,159 @@
+// R3R: one STEP of a signed-in run, in a container of the executor image (the same image, seccomp profile, limits and shared network namespace as rung 2's capture program, `browser-evidence-entry.ts`).
+//
+// The worker starts the app in the TASK SANDBOX through its own runners and then starts this program with `--network container:<sandbox>`, so the two share ONE network namespace and nothing else. A step is one role on one side:
+// wait for the app, sign the role in (path a: the app's own form with the run's seeded account; path c: a cookie Rovara minted in the sandbox and handed over), read the role's two assertions by rung 2's own guards (the driver is
+// `createChromiumSignedInDriver`, unchanged), and print LINES: the sign-in's state, the values the sign-in issued (for the worker's register), one verdict per assertion, and the count of requests the browser was refused.
+//
+// What it never does: start an app, write a file, print a page's words, an account or an error message. Every line is checked against its schema here and again by the worker (`parseSignedInStepOutput`), so a program that answers
+// oddly can only make a role "couldn't check". The account (and a minted cookie) come in ONE environment variable, read once and removed at once, never in an argument.
+import { z } from "zod";
+import type { Browser } from "playwright-core";
+import { SIGNED_IN_ASSERTION_RESULTS, SignedInPageAssertionSchema, SignedInRecipeSchema, type SignedInAssertionResult, type SignedInPageAssertion } from "@agentx/contracts";
+import { createChromiumSignedInDriver } from "./signed-in-chromium.js";
+import type { SignedInIssuedValue } from "./signed-in-secrets.js";
+
+/** Where the executor image keeps the program (the image copies `packages/verifier/dist`, as for the capture program). */
+export const SIGNED_IN_STEP_ENTRY = "/opt/agentx/packages/verifier/dist/executor/signed-in-entry.js";
+/** The one environment variable that carries the role's account (and a minted cookie): named in the docker arguments, valued in the docker CLI's own environment. */
+export const SIGNED_IN_STEP_SECRET_ENV = "ROVARA_SIGNED_IN_STEP_SECRET";
+/** The most a step may print: a few lines of verdicts and the values one sign-in issued. */
+export const SIGNED_IN_STEP_OUTPUT_MAX_BYTES = 128 * 1024;
+export const SIGNED_IN_STEP_ASSERTIONS_MAX = 8;
+/** The session paths a step can run. Path b (sign-up) needs mail and role commands in the sandbox, which the production runner does not have yet: a recipe with it is "couldn't check". */
+export const SIGNED_IN_STEP_PATHS = ["a", "c"] as const;
+
+export const SignedInStepPlanSchema = z.object({
+  schemaVersion: z.literal("signed-in-step/v1"),
+  side: z.enum(["base", "candidate"]),
+  port: z.number().int().min(1_024).max(65_535),
+  readyPath: z.string().regex(/^\/[\x21-\x7e]{0,255}$/u),
+  path: z.enum(SIGNED_IN_STEP_PATHS),
+  recipe: SignedInRecipeSchema,
+  roleProfileId: z.string().min(1).max(120),
+  assertions: z.array(SignedInPageAssertionSchema).min(1).max(SIGNED_IN_STEP_ASSERTIONS_MAX),
+  /** The step's own time, in ms: the program ends itself a little after it. */
+  runMs: z.number().int().min(1_000).max(300_000),
+}).strict().superRefine((plan, context) => {
+  if (plan.recipe.sessionPath !== plan.path) context.addIssue({ code: "custom", path: ["path"], message: "the step's path is the recipe's path" });
+  if (!plan.recipe.roles.some((role) => role.profileId === plan.roleProfileId)) context.addIssue({ code: "custom", path: ["roleProfileId"], message: "a role of the recipe" });
+});
+export type SignedInStepPlan = z.infer<typeof SignedInStepPlanSchema>;
+
+export const SignedInStepSecretSchema = z.object({
+  account: z.object({ email: z.string().min(3).max(256).regex(/^[^\s@]+@[^\s@]+$/u), password: z.string().min(16).max(256) }).strict(),
+  /** Path c: the cookie Rovara minted in the sandbox for this role (the program sets it; it makes none). */
+  minted: z.object({ name: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/u), value: z.string().min(8).max(8_192) }).strict().optional(),
+}).strict();
+export type SignedInStepSecret = z.infer<typeof SignedInStepSecretSchema>;
+
+const IssuedLine = z.discriminatedUnion("kind", [
+  z.object({ t: z.literal("issued"), kind: z.literal("cookie"), name: z.string().max(256), value: z.string().max(8_192), httpOnly: z.boolean(), minted: z.boolean() }).strict(),
+  z.object({ t: z.literal("issued"), kind: z.literal("storage"), name: z.string().max(256), value: z.string().max(8_192) }).strict(),
+]);
+export const SignedInStepLineSchema = z.union([
+  z.object({ t: z.literal("signin"), status: z.enum(["ok", "failed", "unavailable", "app_did_not_start", "time_limit"]) }).strict(),
+  IssuedLine,
+  z.object({ t: z.literal("verdict"), id: z.string().max(64), result: z.enum(SIGNED_IN_ASSERTION_RESULTS) }).strict(),
+  z.object({ t: z.literal("blocked"), count: z.number().int().min(0).max(1_000_000) }).strict(),
+]);
+export type SignedInStepLine = z.infer<typeof SignedInStepLineSchema>;
+
+export const encodeSignedInStepPlan = (plan: SignedInStepPlan): string => Buffer.from(JSON.stringify(SignedInStepPlanSchema.parse(plan)), "utf8").toString("base64url");
+export function decodeSignedInStepPlan(text: string | undefined): SignedInStepPlan | undefined {
+  if (text === undefined || !/^[A-Za-z0-9_-]{1,65536}$/u.test(text)) return undefined;
+  try { const parsed = SignedInStepPlanSchema.safeParse(JSON.parse(Buffer.from(text, "base64url").toString("utf8"))); return parsed.success ? parsed.data : undefined; } catch { return undefined; }
+}
+export const encodeSignedInStepSecret = (secret: SignedInStepSecret): string => Buffer.from(JSON.stringify(SignedInStepSecretSchema.parse(secret)), "utf8").toString("base64url");
+export function decodeSignedInStepSecret(text: string | undefined): SignedInStepSecret | undefined {
+  if (text === undefined || !/^[A-Za-z0-9_-]{1,32768}$/u.test(text)) return undefined;
+  try { const parsed = SignedInStepSecretSchema.safeParse(JSON.parse(Buffer.from(text, "base64url").toString("utf8"))); return parsed.success ? parsed.data : undefined; } catch { return undefined; }
+}
+
+export type SignedInStepDeps = Readonly<{
+  browser: Browser;
+  /** Waits until the app answers on the shared loopback, for at most `timeoutMs`. */
+  waitReady(input: { port: number; readyPath: string; timeoutMs: number }): Promise<"ready" | "app_did_not_start" | "time_limit">;
+  now?: () => number;
+}>;
+
+const issuedLine = (value: SignedInIssuedValue): SignedInStepLine => (value.kind === "cookie"
+  ? { t: "issued", kind: "cookie", name: value.name, value: value.value, httpOnly: value.httpOnly, minted: value.minted }
+  : { t: "issued", kind: "storage", name: value.name, value: value.value });
+
+/** One verdict line per assertion. A verdict after the step's own time is no verdict ("not_run": the worker reads it as "could not check", never a pass). */
+async function verdictLines(driver: ReturnType<typeof createChromiumSignedInDriver>, session: Parameters<ReturnType<typeof createChromiumSignedInDriver>["evaluate"]>[0], assertions: readonly SignedInPageAssertion[], deadline: number, now: () => number): Promise<SignedInStepLine[]> {
+  const lines: SignedInStepLine[] = [];
+  try {
+    for (const assertion of assertions) {
+      let result: SignedInAssertionResult = "not_run";
+      if (now() < deadline) { try { result = await driver.evaluate(session, assertion, assertions); } catch { result = "not_run"; } }
+      lines.push({ t: "verdict", id: assertion.id, result });
+    }
+  } finally { await driver.closeSession(session).catch(() => undefined); }
+  return lines;
+}
+
+/**
+ * The lines of one step. The browser is the executor's own (the caller opens it, over a pipe, never a debugging port); the app is already started by the worker in the sandbox. A step that cannot sign in prints the state and
+ * no verdict: the worker reads every assertion of that role as "could not check".
+ */
+export async function runSignedInStep(plan: SignedInStepPlan, secret: SignedInStepSecret, deps: SignedInStepDeps): Promise<SignedInStepLine[]> {
+  const now = deps.now ?? Date.now;
+  const deadline = now() + plan.runMs;
+  const ready = await deps.waitReady({ port: plan.port, readyPath: plan.readyPath, timeoutMs: Math.max(1, deadline - now()) });
+  if (ready !== "ready") return [{ t: "signin", status: ready }];
+  if (plan.path === "c" && secret.minted === undefined) return [{ t: "signin", status: "unavailable" }];
+  const minted = secret.minted;
+  const driver = createChromiumSignedInDriver({
+    browser: deps.browser, origin: `http://127.0.0.1:${String(plan.port)}`,
+    app: { start: () => Promise.resolve("ready" as const), stop: () => Promise.resolve() },
+    accounts: [{ profileId: plan.roleProfileId, email: secret.account.email, password: secret.account.password }],
+    ...(minted === undefined ? {} : { minter: () => Promise.resolve({ name: minted.name, value: minted.value }) }),
+  });
+  const lines: SignedInStepLine[] = [];
+  const signed = await driver.signIn({ side: plan.side, path: plan.path, recipe: plan.recipe, roleProfileId: plan.roleProfileId });
+  for (const value of signed.issued ?? []) lines.push(issuedLine(value));
+  lines.push({ t: "signin", status: signed.status });
+  if (signed.status === "ok") lines.push(...(await verdictLines(driver, signed.session, plan.assertions, deadline, now)));
+  lines.push({ t: "blocked", count: driver.blockedBrowserRequests() });
+  return lines.filter((line) => SignedInStepLineSchema.safeParse(line).success);
+}
+
+export type SignedInStepOutput = Readonly<{
+  signIn: "ok" | "failed" | "unavailable" | "app_did_not_start" | "time_limit";
+  issued: readonly SignedInIssuedValue[];
+  /** One verdict per assertion the step was asked for; an assertion with none reads "not_run". */
+  verdicts: ReadonlyMap<string, SignedInAssertionResult>;
+  blocked: number;
+}>;
+
+/**
+ * The program's stdout as one step's answer, or undefined when it is not exactly one: one `signin` line, one `blocked` line at most, a verdict only for an assertion that was asked for and only once, and a verdict only after a
+ * sign-in that worked. Anything else is no answer at all (the role is "couldn't check").
+ */
+type StepReading = { signIn: SignedInStepOutput["signIn"] | undefined; issued: SignedInIssuedValue[]; verdicts: Map<string, SignedInAssertionResult>; blocked: number | undefined };
+
+/** Takes one line into the reading; false when the line is not one the step may print here (a second sign-in or blocked count, a verdict nobody asked for or twice, or one without a sign-in that worked). */
+function takeLine(into: StepReading, item: SignedInStepLine, assertionIds: readonly string[]): boolean {
+  if (item.t === "signin") { if (into.signIn !== undefined) return false; into.signIn = item.status; return true; }
+  if (item.t === "issued") { into.issued.push(item.kind === "cookie" ? { kind: "cookie", name: item.name, value: item.value, httpOnly: item.httpOnly, minted: item.minted } : { kind: "storage", name: item.name, value: item.value }); return true; }
+  if (item.t === "blocked") { if (into.blocked !== undefined) return false; into.blocked = item.count; return true; }
+  if (into.signIn !== "ok" || !assertionIds.includes(item.id) || into.verdicts.has(item.id)) return false;
+  into.verdicts.set(item.id, item.result);
+  return true;
+}
+
+export function parseSignedInStepOutput(stdout: Uint8Array, assertionIds: readonly string[]): SignedInStepOutput | undefined {
+  if (stdout.byteLength === 0 || stdout.byteLength > SIGNED_IN_STEP_OUTPUT_MAX_BYTES) return undefined;
+  try {
+    const reading: StepReading = { signIn: undefined, issued: [], verdicts: new Map(), blocked: undefined };
+    for (const row of Buffer.from(stdout).toString("utf8").split("\n")) {
+      if (row === "") continue;
+      const line = SignedInStepLineSchema.safeParse(JSON.parse(row));
+      if (!line.success || !takeLine(reading, line.data, assertionIds)) return undefined;
+    }
+    return reading.signIn === undefined ? undefined : { signIn: reading.signIn, issued: reading.issued, verdicts: reading.verdicts, blocked: reading.blocked ?? 0 };
+  } catch { return undefined; }
+}
+
+export const signedInStepAssertionsOf = (plan: Pick<SignedInStepPlan, "assertions">): readonly string[] => plan.assertions.map((assertion) => assertion.id);
