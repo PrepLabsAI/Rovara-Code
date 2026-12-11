@@ -1,0 +1,180 @@
+// Rung 1 of the zero-setup ladder, the part that runs (owner decision 2026-12-10): the independent review of a test Rovara wrote in its own change, asked ONCE for the code of a task, kept, and read back by every page that
+// words the proof. The rules are pure (`contracts/test-requirement-proof.ts`, `contracts/requirement-proof-rule.ts`); the reviewer is `test-review.ts`; the table reads the result through `ProofContext.testRules`.
+//
+// WHEN       `verifyPublishedChanges` calls `runTestReviews` once per candidate, after the code host's files are read and before the description is written, so the first description that carries a Proof table already
+//            has the review (or the fixed words for why there is none).
+// WHICH      Only a requirement the pure rule has taken as far as the review (a check carrying Rovara's own tests is linked to it, TESTPROOF measured an assertion failing on the original code, the naming or refusal rule held):
+//            a test that fails an earlier rule is never paid a review (`reviewVerdict` comes last).
+// WHO        A separate model call (`reviewRovaraTest`), on the model the checking stage's rule picks, through the install's `tierReviewCall`, metered by the install's `tierReviewMeter` and counted in the per-head and per-task caps
+//            of reviewer calls (`tier-review-budget.ts`) exactly as the lighter flow's reviewers are. No review runs without a meter answer.
+// FAIL CLOSED A reviewer that is not wired, a refusal, a limit, a timeout or an answer that does not read is recorded as `{ ran: false, failure }` and read as "could not check": never proven. A review that was paid for is kept
+//            in a row of its own and never asked again for the same code.
+import { readTestReviewVerdict, TestProofSchema, type ChangedTestSource, type DocumentKey, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
+import { workspaceKeys } from "../task-flow/workspace-location.js";
+import type { TaskFlowDeps } from "../task-flow/deps.js";
+import type { TaskRecord } from "../task-flow/records.js";
+import { log } from "../task-flow/support.js";
+import { checkIdOfProofItem, type ProofTestRules } from "../proof/proof-table.js";
+import { proofParts, recordedCheckIdsOf, type ProofContext } from "../proof/proof-section.js";
+import type { ChangedFilesRead } from "../proof/pull-request-body.js";
+import { isTestPath } from "../proof/verification-report.js";
+import { REVIEW_PATCH_MAX_CHARS } from "../decisions/tier-reviewer.js";
+import { checkingModelOf, tierReviewTask, type CheckingModel, type TierMeterAnswer } from "./tier-review-calls.js";
+import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, reserveReviewerCall } from "./tier-review-budget.js";
+import { reviewRovaraTest, type TestReviewResults } from "./test-review.js";
+
+/** Where the reviews of a candidate are kept. */
+export const testReviewsKey = (workspace: DocumentKey, candidateDigest: string): DocumentKey => ({ ...workspace, sk: `TEST_REVIEWS#${candidateDigest}` });
+
+/** The most characters of one test file, and of all of them, kept for the rules that read a test's text (naming, a refusal). */
+const SOURCE_FILE_MAX_CHARS = 12_000;
+const SOURCES_MAX_CHARS = 120_000;
+
+type KeptRules = NonNullable<ProofContext["testRules"]>;
+
+/** The lines a patch adds, without the diff's own marks: what the change put into a test file, as text. */
+export function addedTextOf(patch: string): string {
+  return patch.split("\n").filter((line) => line.startsWith("+") && !line.startsWith("+++")).map((line) => line.slice(1)).join("\n");
+}
+
+/** The text the change added to each of its test files, bounded. A file with no patch from the host has no text (the rules read it as naming nothing). */
+export function testSourcesOf(files: ReadonlyArray<{ path: string; patch?: string | undefined; status?: string | undefined }>): ChangedTestSource[] {
+  const sources: ChangedTestSource[] = [];
+  let total = 0;
+  for (const file of files) {
+    if (!isTestPath(file.path) || file.status === "removed") continue;
+    const source = addedTextOf(file.patch ?? "").slice(0, SOURCE_FILE_MAX_CHARS);
+    if (total + source.length > SOURCES_MAX_CHARS) break;
+    total += source.length;
+    sources.push({ path: file.path, source });
+  }
+  return sources;
+}
+
+const outcomeOf = (value: unknown): TestReviewOutcome | undefined => {
+  if (value === null || typeof value !== "object") return undefined;
+  const entry = value as { ran?: unknown; failure?: unknown; verdict?: unknown };
+  if (entry.ran === false && typeof entry.failure === "string" && entry.failure !== "") return { ran: false, failure: entry.failure.slice(0, 40) };
+  if (entry.ran === true) {
+    const verdict = readTestReviewVerdict(entry.verdict);
+    return verdict === undefined ? undefined : { ran: true, verdict };
+  }
+  return undefined;
+};
+
+/** The reviews kept for this code, read back whole or not at all (a row that does not read is no row: the requirement then reads "nobody has reviewed Rovara's test yet"). Never throws. */
+export async function readKeptTestRules(deps: Pick<TaskFlowDeps, "store">, workspace: DocumentKey, candidateDigest: string): Promise<KeptRules | undefined> {
+  try {
+    const row = await deps.store.get(testReviewsKey(workspace, candidateDigest));
+    if (row === undefined || row["candidateDigest"] !== candidateDigest || row["reviews"] === null || typeof row["reviews"] !== "object" || !Array.isArray(row["testSources"])) return undefined;
+    const reviews: Record<string, TestReviewOutcome> = {};
+    for (const [claimId, value] of Object.entries(row["reviews"] as Record<string, unknown>)) {
+      const outcome = outcomeOf(value);
+      if (outcome === undefined) return undefined;
+      reviews[claimId] = outcome;
+    }
+    const testSources = (row["testSources"] as unknown[]).flatMap((entry): ChangedTestSource[] => {
+      const source = entry as { path?: unknown; source?: unknown };
+      return typeof source.path === "string" && typeof source.source === "string" ? [{ path: source.path, source: source.source }] : [];
+    });
+    return { reviews, testSources };
+  } catch {
+    return undefined;
+  }
+}
+
+/** The proof context with the rules live for this code (the kept reviews and test text), or as it was when none are kept. */
+export function withTestRules(proof: ProofContext | undefined, rules: KeptRules | undefined): ProofContext | undefined {
+  return proof === undefined || rules === undefined ? proof : { ...proof, testRules: rules };
+}
+
+/** `proof` with this task's kept reviews for its current code, for every read that words the proof (the description, the verdict, the task page's counts). A read that fails leaves the context as it was. Never throws. */
+export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "workspaceId">, workflow: Pick<WorkflowSnapshot, "candidate">, proof: ProofContext | undefined): Promise<ProofContext | undefined> {
+  const digest = workflow.candidate?.digest;
+  if (proof === undefined || digest === undefined) return proof;
+  try {
+    const location = await workspaceKeys(deps, task.workspaceId);
+    return withTestRules(proof, await readKeptTestRules(deps, location.workspaceKey, digest));
+  } catch {
+    return proof;
+  }
+}
+
+/**
+ * The meter of a test review's call: the task's own meter first (`deps.tierReviewMeter`, priced with the exact prompt), then the count of reviewer calls for this code (`reserveReviewerCall`, per head and per task), as the tier
+ * pass does. A refusal of either is the failure of the review, never a pass. The "head" the count is kept under is this code's digest, so a test review never uses the pull request heads' allowance.
+ */
+function meterOf(deps: TaskFlowDeps, task: TaskRecord, checking: CheckingModel, candidateDigest: string, promptChars: number): (prompt: string) => Promise<TierMeterAnswer> {
+  return async (prompt) => {
+    const room = deps.tierReviewMeter === undefined ? true : await deps.tierReviewMeter({ taskId: task.taskId, purpose: "code_review", model: checking.model, promptChars, prompt });
+    if (room !== true) return room;
+    const reserved = await reserveReviewerCall(deps, { taskId: task.taskId, head: `test-review-${candidateDigest}` });
+    if (reserved === "ok") return true;
+    if (reserved === "unreadable") return "unavailable";
+    log(deps, { event: "test_review.call_limit", taskId: task.taskId, limit: reserved, max: reserved === "head" ? REVIEWER_CALLS_PER_HEAD_MAX : REVIEWER_CALLS_PER_TASK_MAX });
+    return reserved === "task" ? "task_call_limit" : "call_limit";
+  };
+}
+
+/** The plan's checks that prove a requirement (`plan.checks.proves`). */
+const linkedChecksOf = (proof: ProofContext, claimId: string): string[] => Object.entries(proof.plan?.checks?.proves ?? {}).filter(([, claimIds]) => claimIds.includes(claimId)).map(([checkId]) => checkId);
+
+/** What TESTPROOF measured for a requirement's checks, in the fixed codes the reviewer is shown (never command output). */
+function resultsOf(proof: ProofContext, workflow: WorkflowSnapshot, checkIds: readonly string[]): TestReviewResults {
+  const parsed = TestProofSchema.safeParse(proof.testProof);
+  const recorded = recordedCheckIdsOf(workflow);
+  const items = parsed.success && parsed.data.candidateDigest === workflow.candidate?.digest ? parsed.data.items.filter((item) => { const checkId = checkIdOfProofItem(item.checkId, recorded); return checkId !== undefined && checkIds.includes(checkId); }) : [];
+  const item = items.find((entry) => entry.verdict === "proves_change") ?? items[0];
+  return { candidate: "passed", original: item === undefined ? { verdict: "not_checked", reason: "no_proof" } : { verdict: item.verdict, reason: item.reason } };
+}
+
+export interface TestReviewRunInput {
+  workflow: WorkflowSnapshot;
+  proof: ProofContext | undefined;
+  /** The files the code host lists, as the proof section reads them. */
+  read: ChangedFilesRead;
+  /** The same files with the host's patch text (the tier's files), for the test text and the diff the reviewer sees. */
+  files: ReadonlyArray<{ path: string; patch?: string | undefined; status?: string | undefined }>;
+}
+
+/**
+ * Asks the independent review for every requirement the pure rule has taken as far as it, once for the task's current code, and keeps the answers (and the text of the test files the rules read) in a row of their own. Idempotent:
+ * a row that is already kept is not asked again. Never throws: whatever stops it leaves the row unwritten (the requirement then reads "nobody has reviewed Rovara's test yet", never proven) and is logged by name only.
+ */
+export function runTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput): Promise<"reviewed" | "already" | "not_applicable" | "unavailable"> {
+  return tierReviewTask.run({ taskId: task.taskId }, () => reviewsOf(deps, task, input));
+}
+
+async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput): Promise<"reviewed" | "already" | "not_applicable" | "unavailable"> {
+  const { workflow, proof, read } = input;
+  const digest = workflow.candidate?.digest;
+  if (proof === undefined || digest === undefined || proof.plan === undefined) return "not_applicable";
+  try {
+    const location = await workspaceKeys(deps, task.workspaceId);
+    if (await readKeptTestRules(deps, location.workspaceKey, digest) !== undefined) return "already";
+    const testSources = testSourcesOf(input.files);
+    const live: KeptRules = { reviews: {}, testSources };
+    const parts = proofParts(workflow, withTestRules(proof, live), read);
+    // No requirement is carried by a test of Rovara's own: the rules have nothing to say, so nothing is asked and nothing is kept (every read of the proof is then what it was).
+    if (!(parts?.table.rows ?? []).some((row) => row.ruleVerdict !== undefined)) return "not_applicable";
+    const owed = (parts?.table.rows ?? []).filter((row) => row.ruleVerdict?.kind === "test" && row.ruleVerdict.reason === "review_not_asked");
+    const reviews: Record<string, TestReviewOutcome> = {};
+    if (owed.length > 0) {
+      const checking = await checkingModelOf(deps, task.workspaceId);
+      const call = deps.tierReviewCall;
+      const testDiff = input.files.filter((file) => isTestPath(file.path) && file.status !== "removed" && (file.patch ?? "") !== "").map((file) => `--- ${file.path}\n${file.patch}`).join("\n").slice(0, REVIEW_PATCH_MAX_CHARS + 1);
+      for (const row of owed) {
+        const requirement = parts?.claimTexts.get(row.claimId) ?? row.requirement;
+        // An install with no reviewer to call cannot review: that is recorded, so the requirement says "could not be reviewed" and the task never waits on it.
+        reviews[row.claimId] = call === undefined ? { ran: false, failure: "no_reviewer" }
+          : await reviewRovaraTest({ call, model: checking, requirement, testDiff, results: resultsOf(proof, workflow, linkedChecksOf(proof, row.claimId)), meter: meterOf(deps, task, checking, digest, testDiff.length) });
+      }
+    }
+    await deps.store.put({ item: { ...testReviewsKey(location.workspaceKey, digest), entityType: "TEST_REVIEWS", candidateDigest: digest, reviewedAt: (deps.now?.() ?? new Date()).toISOString(), reviews: JSON.parse(JSON.stringify(reviews)) as never, testSources: JSON.parse(JSON.stringify(testSources)) as never } });
+    return "reviewed";
+  } catch (error) {
+    log(deps, { event: "test_review.not_kept", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
+    return "unavailable";
+  }
+}
+

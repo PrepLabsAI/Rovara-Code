@@ -1,5 +1,5 @@
 // Rung 1 of the zero-setup browser proof: a test in the task's own change proves a requirement (packages/contracts/src/test-requirement-proof.ts and requirement-proof-rule.ts). Trust-critical:
-// it decides when a TESTPROOF verdict may say "Proven". One case per rule; the mutant each kills is named above it. The wiring into the proof table waits for #2062.
+// it decides when a TESTPROOF verdict may say "Proven". One case per rule; the mutant each kills is named above it. The wiring into the proof table, section, record and counts is tested in proof-rung1-wiring-1210.test.ts.
 import { describe, expect, it } from "vitest";
 import { requirementProofOf, requirementProofWords } from "../../packages/contracts/src/requirement-proof-rule.js";
 import {
@@ -100,9 +100,9 @@ describe("T2: what TESTPROOF measured on the original code", () => {
     expect(testRequirementProofOf(input({ proofItems: [item("proves_change", "assertion_failed_on_old", "other")] }))).toEqual([]);
   });
 
-  // Kills: a per-test item list where one test proves and another does not turning the claim down.
-  it("one test that failed on an assertion is enough beside others that passed on both", () => {
-    expect(only({ proofItems: [item("does_not_prove", "passed_on_old"), PROVES] }).result).toBe("proven");
+  // Kills: the older "one proving test is enough" reading (any(proves)): one weak link blocks, the claim is as proven as its weakest test (owner 2026-12-10).
+  it("one test that passed on both the original and the new code blocks the claim, even beside one that failed on an assertion", () => {
+    expect(only({ proofItems: [item("does_not_prove", "passed_on_old"), PROVES] })).toMatchObject({ result: "checked_not_proven", reason: "test_passes_without_change" });
   });
 });
 

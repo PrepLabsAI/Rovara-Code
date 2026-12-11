@@ -4,8 +4,9 @@
 // shows the original code (original-code.ts, with an overlay), and the same project checks that just passed on the candidate run once more
 // there. A new test that fails on the original code and passes now proves the change; one that passes on both proves nothing.
 //
-// Informational only: this never changes a check result, never blocks and never sends the work back. A timeout, a stop or a fault is only
-// "not checked". The one thing that is not survivable is failing to put the agent's files back (AgentFilesRestoreError), which is rethrown.
+// BINDING for Proven (Rung 1, owner 2026-12-10): a requirement a test Rovara wrote in its own change carries is Proven only when this run shows that test FAILING on the original code and the check passing on the candidate
+// (`contracts/test-requirement-proof.ts` reads it; the table's older "could not load there" reading no longer proves it). It still never changes a check result, never blocks and never sends the work back. A timeout, a stop or a fault is only
+// "not checked", and a requirement that rests on it then reads "Could not check", never proven. The one thing that is not survivable is failing to put the agent's files back (AgentFilesRestoreError), which is rethrown.
 //
 // How an old-code failure is told apart (best effort, from the check's output; the output is a redacted tail):
 //   load failure   a module, file or symbol is missing, or the code does not parse or compile (Cannot find module, does not provide an export

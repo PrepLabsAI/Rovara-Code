@@ -10,12 +10,17 @@ import { testReviewFailureWords, testReviewPasses, type TestReviewOutcome } from
  *  T1. The check passed on the candidate. A failure there fails the claim; no result is "could not check".
  *  T2. TESTPROOF measured an ASSERTION failing on the original code (`proves_change`). A load failure (`load_failure_on_old`, `test_missing_on_old`) never proves: a test of a brand-new
  *      component fails to load whatever it asserts. A failure TESTPROOF could not tell (`unrecognized_failure_on_old`), a timeout, a stop or no proof at all is "could not check".
- *      A test that passed on the original code too proves nothing ("it passes without the change").
+ *      A test that passed on the original code too proves nothing ("it passes without the change"). BINDING: this is the one reading of TESTPROOF for a requirement a Rovara-written test carries; the table's older
+ *      "the suite passed and the tests could not load there" reading no longer proves it. ONE WEAK LINK BLOCKS: the checks linked to a claim are read one by one and the claim is as proven as its weakest
+ *      (a test that also passes without the change makes the claim "checked, not proven" even when another linked check does fail on the original code).
  *  T3. Weakening blocks: a skip that rose among the tests the change did not touch, or a test that ran on the original code and is gone from the new run (TestProofWeakening), is "checked, not
  *      proven". A check TESTPROOF could not compare says nothing here: only a weakening it MEASURED blocks.
  *  T4. (Visual requirements only.) Rule N, names the thing: a changed test file names what the requirement names inside a role, text, label or test-id query or an expectation (a quoted text of
  *      the requirement, else a word of three letters or more that is not a generic one) and imports a source file the change touched.
  *  T5. (Visual requirements only.) A negative alone never proves: "member does not see it" passes on the original code. The naming test file needs a positive expectation or query beside it.
+ *  T5b. (Refusal requirements only, `isRefusalRequirement`: "a member is refused when they call it directly", the server half of a permission requirement.) The changed test must call the action as a member
+ *      and expect a refusal (a role word and a refusal expectation, in a file that imports a source file the change touched). It is proven only when that test also fails on the original code and passes now (T1 to T3),
+ *      and only with the review (T6). A test that renders the screen does not prove it, and this test does not prove the screen's half ("a member does not see it"), which is proven separately by T4 and T5.
  *  T6. (Every requirement a test Rovara wrote carries.) The independent review (`test-review-verdict.ts`): a separate model call, not the builder, answers three questions about the test, and all three
  *      must pass. A failed question is "Not proven: Rovara's test didn't pass review (<reason>)". Not yet asked is `review_not_asked` (the caller asks, then runs the rule again); a review that could not
  *      run is `review_not_checked`, never proven. The coder wrote both the code and the test, so someone else reads the test.
@@ -38,6 +43,7 @@ export const TEST_REQUIREMENT_REASONS = [
   "test_does_not_name_requirement",
   "test_not_about_the_change",
   "test_negative_only",
+  "test_not_a_refusal",
   "review_not_asked",
   "review_not_checked",
   "review_failed",
@@ -56,6 +62,7 @@ export const TEST_REQUIREMENT_WORDS: Readonly<Record<TestRequirementReason, stri
   test_does_not_name_requirement: "Checked, not proven: the test does not name what the requirement names",
   test_not_about_the_change: "Checked, not proven: the test does not use the code the change touched",
   test_negative_only: "Checked, not proven: the test only shows something is absent, and that is true without the change",
+  test_not_a_refusal: "Checked, not proven: no test calls the action as a member and expects a refusal",
   review_not_asked: "Could not check: nobody has reviewed Rovara's test yet",
   review_not_checked: "Could not check: Rovara's test could not be reviewed",
   /** The start of the sentence; `testRequirementSentence` adds the reviewer's one line. */
@@ -69,7 +76,33 @@ export interface TestRequirementClaim {
   text: string;
   /** The requirement is about what a person sees: rules T4 to T6 apply. */
   visual: boolean;
+  /** The requirement is the server half of a permission requirement (a member is refused when calling the action): rules T5b and T6 apply instead of T4 and T5. */
+  refusal?: boolean | undefined;
 }
+
+/** What a requirement is about, from its own words and, for the plan card's sentence ("calls <action> as a member and expects a refusal"), the planner's proof sentence. Pure text; never a model. */
+const REFUSAL_SENTENCE = /\bexpects? a refusal\b/iu;
+const REFUSAL_TEXT = /\b(?:refused|refuses|rejected|rejects|denied|denies|forbidden|blocked|403|401)\b|\bcalls? (?:it |the \w+ )?directly\b|\b(?:cannot|can't|may not|must not) (?:call|invoke|use|run|export|delete|edit)\b/iu;
+const ABSENCE_TEXT = /\b(?:does not|doesn't|do not|don't|cannot|can't|no longer|never) (?:see|show|display|appear|render)\b|\bnot (?:visible|shown|displayed)\b|\bhidden\b/iu;
+const VISUAL_TEXT = /\b(?:see|sees|seen|show|shows|shown|display|displays|displayed|visible|appear|appears|render|renders|button|buttons|page|pages|screen|screens|label|labels|banner|menu|menus|link|links|column|columns|heading|headings|tab|tabs|dialog|modal|icon|badge|text)\b/iu;
+const ROLE_TEXT = /\b(?:members?|admins?|administrators?|owners?|viewers?|guests?|roles?|permissions?|signed[- ]in|sign-in|logged[- ]in)\b/iu;
+
+/**
+ * The server half of a permission requirement (plan-side requirement (b)): the planner's proof sentence says "expects a refusal", or the requirement's own words are about being refused or about calling the action
+ * directly. A requirement that says something is NOT SEEN is the screen's half (a), never this.
+ */
+export function isRefusalRequirement(text: string, proofSentence?: string): boolean {
+  if (proofSentence !== undefined && REFUSAL_SENTENCE.test(proofSentence)) return true;
+  return !ABSENCE_TEXT.test(text) && REFUSAL_TEXT.test(text);
+}
+
+/** A requirement about what a person sees or does not see on a screen. A refusal requirement is not one. */
+export function isVisualRequirement(text: string, proofSentence?: string): boolean {
+  return !isRefusalRequirement(text, proofSentence) && VISUAL_TEXT.test(text);
+}
+
+/** The test renders or calls as a role, with the session simulated in the test ("Component test (sign-in simulated)"): the requirement names a role or a permission. */
+export const simulatesSignIn = (claimText: string): boolean => ROLE_TEXT.test(claimText);
 
 export interface TestRequirementCheckResult {
   /** The plan's check id. */
@@ -225,17 +258,39 @@ function backedChecksOf(claimId: string, input: TestRequirementInput): string[] 
     .map(([checkId]) => checkId);
 }
 
-/** T1 to T3: what the linked checks and TESTPROOF say, for any requirement. */
+/** How one TESTPROOF item reads, weakest last (a measurement against the claim is weaker than no answer): the one reading of what the test did on the original code (T2). */
+const ITEM_ORDER = ["strong", "unclear", "needed_new_code", "passes_without_change"] as const;
+type ItemReading = (typeof ITEM_ORDER)[number];
+function itemReading(item: TestRequirementItem): ItemReading {
+  if (item.verdict === "proves_change" && item.reason === "assertion_failed_on_old") return "strong";
+  if (item.verdict === "could_not_run_on_old" && (item.reason === "load_failure_on_old" || item.reason === "test_missing_on_old")) return "needed_new_code";
+  if (item.verdict === "does_not_prove") return "passes_without_change";
+  return "unclear";
+}
+const ITEM_VERDICT: Readonly<Record<Exclude<ItemReading, "strong">, Verdict>> = {
+  needed_new_code: { result: "checked_not_proven", reason: "test_needed_new_code" },
+  unclear: { result: "could_not_check", reason: "test_old_run_unclear" },
+  passes_without_change: { result: "checked_not_proven", reason: "test_passes_without_change" },
+};
+
+/**
+ * T1 to T3: what the linked checks and TESTPROOF say, for any requirement. The checks are read one by one and the WEAKEST wins: one check that also passes without the change (or could not be told, or needed the
+ * new code to load) keeps the claim from Proven, whatever another linked check measured. Only when every item measured an assertion failing on the original code does the claim go on (to T3, T4 to T6).
+ */
 function measuredVerdict(checkIds: readonly string[], input: TestRequirementInput): Verdict | undefined {
   const status = (checkId: string) => input.checkResults.find((result) => result.checkId === checkId)?.status;
   if (checkIds.some((checkId) => status(checkId) === "FAILED")) return verdictOf("failed", "test_failed_now");
   if (checkIds.some((checkId) => status(checkId) !== "PASS")) return verdictOf("could_not_check", "test_not_run");
+  const items = input.proofItems.filter((item) => checkIds.includes(item.checkId) && item.verdict !== "not_applicable");
+  // A linked check with no item says nothing about the original code: that is no measurement, never a proof.
+  const unmeasured = checkIds.filter((checkId) => !items.some((item) => item.checkId === checkId));
+  const readings = items.map(itemReading);
+  const weakest = ITEM_ORDER.slice().reverse().find((reading) => readings.includes(reading));
+  if (unmeasured.length > 0 && (weakest === undefined || weakest === "strong")) return ITEM_VERDICT.unclear;
+  if (weakest !== undefined && weakest !== "strong") return ITEM_VERDICT[weakest];
+  if (weakest === undefined) return ITEM_VERDICT.unclear;
   const weakened = input.weakening.some((entry) => checkIds.includes(entry.checkId) && (entry.skippedAfter > entry.skippedBefore || entry.absentOnNewCount > 0));
-  const items = input.proofItems.filter((item) => checkIds.includes(item.checkId));
-  if (items.some((item) => item.verdict === "proves_change" && item.reason === "assertion_failed_on_old")) return weakened ? verdictOf("checked_not_proven", "test_weakened_existing") : undefined;
-  if (items.some((item) => item.verdict === "could_not_run_on_old" && (item.reason === "load_failure_on_old" || item.reason === "test_missing_on_old"))) return verdictOf("checked_not_proven", "test_needed_new_code");
-  if (items.some((item) => item.verdict === "does_not_prove")) return verdictOf("checked_not_proven", "test_passes_without_change");
-  return verdictOf("could_not_check", "test_old_run_unclear");
+  return weakened ? verdictOf("checked_not_proven", "test_weakened_existing") : undefined;
 }
 
 /** T4 and T5: a visual requirement's test has to name the thing, be about the change and hold a positive expectation. */
@@ -248,6 +303,19 @@ function visualVerdict(claim: TestRequirementClaim, input: TestRequirementInput)
   return aboutChange.some((entry) => entry.positive) ? undefined : verdictOf("checked_not_proven", "test_negative_only");
 }
 
+const MEMBER_ROLE = /\b(?:members?|viewers?|guests?|non[- ]?admins?|unprivileged|read[- ]?only|regular user|basic user)\b/iu;
+const REFUSAL_EXPECTATION = /\b(?:403|401|forbidden|unauthori[sz]ed|permission[_ ]denied|not[_ ]allowed|refus\w*|denied|rejects?\b|toThrow|assertRaises|pytest\.raises|to_raise|expect_err|ErrorKind::|status(?:Code)?\)?\s*\.?(?:toBe|toEqual|==)\s*\(?\s*4(?:01|03))/iu;
+
+/**
+ * T5b: a refusal requirement's test calls the action as a member and expects a refusal, in a changed test file that is about the change (imports a source file the change touched). The role word and the refusal
+ * expectation are read from the test's own text; whatever cannot be read does not count (the claim reads "checked, not proven"). The fail-before and pass-after measurement (T1 to T3) already ran.
+ */
+function refusalVerdict(input: TestRequirementInput): Verdict | undefined {
+  const aboutChange = input.changedTests.filter((file) => importsChangedSource(file, input.changedSources));
+  const asMemberRefused = aboutChange.some((file) => MEMBER_ROLE.test(file.source) && REFUSAL_EXPECTATION.test(file.source));
+  return asMemberRefused ? undefined : verdictOf("checked_not_proven", "test_not_a_refusal");
+}
+
 /** T6: the independent review. Every other rule has to pass first, so a test that fails them is never paid for a review. */
 function reviewVerdict(claimId: string, input: TestRequirementInput): { verdict: Verdict; review?: TestReviewOutcome } {
   const review = input.reviews[claimId];
@@ -258,14 +326,14 @@ function reviewVerdict(claimId: string, input: TestRequirementInput): { verdict:
 
 /**
  * One verdict per claim that a check carrying Rovara's own tests is linked to, in the order of `claims`. Any other claim has none here (its proof is the proof table's own reading). The checks of one
- * claim are judged together: the claim is only as proven as its weakest link, and a failure of any is the claim's failure.
+ * claim are judged together: the claim is only as proven as its weakest link (`measuredVerdict`), and a failure of any is the claim's failure.
  */
 export function testRequirementProofOf(input: TestRequirementInput): TestRequirementVerdict[] {
   const verdicts: TestRequirementVerdict[] = [];
   for (const claim of input.claims) {
     const checkIds = backedChecksOf(claim.claimId, input);
     if (checkIds.length === 0) continue;
-    const early = measuredVerdict(checkIds, input) ?? (claim.visual ? visualVerdict(claim, input) : undefined);
+    const early = measuredVerdict(checkIds, input) ?? (claim.refusal === true ? refusalVerdict(input) : claim.visual ? visualVerdict(claim, input) : undefined);
     const decided = early === undefined ? reviewVerdict(claim.claimId, input) : { verdict: early };
     verdicts.push({ claimId: claim.claimId, ...decided.verdict, checkIds, ...(decided.review === undefined ? {} : { review: decided.review }) });
   }

@@ -11,6 +11,7 @@ import { buildProofSummary, type ProofBaseline } from "../proof/proof-summary.js
 import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import { verifiedChangedFiles } from "./changed-files.js";
 import { approvedCodingPlan, proofContextWithBaseRuns } from "./plan-input.js";
+import { proofWithKeptTestRules } from "./test-review-run.js";
 
 /** What the evidence index sends: how many of the plan's requirements are proven, and each requirement's result in the words of the description's table (`proven`, `passed`, `failed`, `partly_tested`, `not_tested`). */
 export interface RequirementProofSummary {
@@ -38,6 +39,8 @@ export function requirementSummaryOf(parts: ReturnType<typeof proofParts>): Requ
   const basisOf = new Map(parts.table.rows.map((row) => [row.claimId, row.basis]));
   // A requirement that is "checked, not proven" says why too (owner 2026-12-08), in the words of the description's row.
   const whyNot = new Map<string, string>([...parts.table.rows.flatMap((row) => (row.notProvenWhy === undefined ? [] : [[row.claimId, NOT_PROVEN_WHY_WORDS[row.notProvenWhy]] as const])), ...parts.table.notTested.filter((item) => item.kind === "claim").map((item) => [item.id, item.reason] as const)]);
+  // Rung 1: a requirement the rule for a test in the change kept from Proven says why in the rule's own fixed words (a failed review names the reviewer's one line).
+  for (const row of parts.table.rows) if (row.ruleVerdict !== undefined && row.ruleVerdict.result !== "proven") whyNot.set(row.claimId, row.ruleVerdict.words);
   // A requirement the proof record promoted to proven (a passed check covers it, or a picture of its page) says no reason it is not: only the table's own unproven rows carry one.
   const promoted = new Set(parts.table.rows.filter((row) => row.result !== "proven" && parts.provenIds?.has(row.claimId) === true).map((row) => row.claimId));
   return { ...provenRequirementCount(requirements), results: requirements.map((requirement) => ({ id: requirement.id, ...titleOf(requirement.text), result: requirement.notProvenReason === undefined || requirement.result !== "proven" ? requirement.result : "passed", ...(basisOf.get(requirement.id) !== "file_content" ? {} : { basis: "file_content" as const }), ...(whyNot.get(requirement.id) === undefined || promoted.has(requirement.id) ? {} : { reason: whyNot.get(requirement.id)! }) })) };
@@ -51,7 +54,7 @@ export async function requirementProofOf(deps: TaskFlowDeps, task: TaskRecord, w
     // No check result is recorded for this code yet (the checks are still running, or none could report): every requirement would read "not tested" beside checks that are passing, so no count is sent until the results are in.
     if (proofCheckResults(workflow).length === 0 && workflow.verification?.reviewOnly !== true) return undefined;
     const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
-    const proof = await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan);
+    const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan));
     const files = await verifiedChangedFiles(deps, task.workspaceId, candidate.digest).catch(() => undefined);
     return requirementSummaryOf(proofParts(workflow, proof, files));
   } catch {
@@ -102,7 +105,7 @@ export async function proofSummaryOfTask(deps: TaskFlowDeps, task: TaskRecord, w
     const candidate = workflow?.candidate;
     if (workflow === undefined || workflow.definitionVersion !== "1.1.0" || candidate === undefined) return undefined;
     const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
-    const proof = await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan);
+    const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan));
     const files = await verifiedChangedFiles(deps, task.workspaceId, candidate.digest).catch(() => undefined);
     const baseline = extra.baseline ?? await storedBaselineOf(deps, task, workflow);
     return proofSummaryOfParts(workflow, proofParts(workflow, proof, files), proof, files, { ...extra, baseline });

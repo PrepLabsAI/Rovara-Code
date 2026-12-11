@@ -30,8 +30,8 @@ export interface TestReviewInput {
   testDiff: string;
   results: TestReviewResults;
   timeoutMs?: number | undefined;
-  /** The task's own meter for a `code_review` call (`tier-checks.ts` `meterFor("code_review")`). Absent: nothing is metered. */
-  meter?: ((prompt: string) => Promise<TierMeterAnswer>) | undefined;
+  /** The task's own meter for a `code_review` call (`test-review-run.ts` `meterOf`, the same price and call-count rules as `tier-checks.ts` `meterFor("code_review")`). REQUIRED: a review is never made unmetered. */
+  meter: (prompt: string) => Promise<TierMeterAnswer>;
 }
 
 /** The prompt: the three questions and how to answer, then the data as untrusted text between two lines that carry a boundary made fresh for this call. */

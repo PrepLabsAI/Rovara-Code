@@ -6,7 +6,7 @@
 // A claim is NOT static-only when the plan self-check says so: `planQualityFindings` gives a `claim-static-only` finding for a claim proved only by checks that read files (`grep`, `cat`, `test`) and
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
-import { NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type TestProof } from "@agentx/contracts";
+import { NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, isRefusalRequirement, isVisualRequirement, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
@@ -74,6 +74,36 @@ export interface ProofRow {
   result: ProofResult;
   /** Design review (DR12): the `§3.N` subsections of the approved design that name this requirement. Present only when there are some; absent when design review is off or no section names the claim. */
   designSections?: string[];
+  /** Rung 1: what the one rule for a requirement's evidence (`requirementProofOf`: a test in the change, a browser scenario) decided for this requirement, present only when the rules ran (`ProofTableInput.testRules`) and evidence of those kinds is linked to it. The row's result is never better than it says (the weakest wins). */
+  ruleVerdict?: ProofRuleVerdict;
+}
+
+/** The rule's verdict on a requirement, as the row keeps it: the result, the fixed reason and its words, the kinds that proved it, the independent review it rests on (kept on the proof record) and whether the test simulates the sign-in. */
+export interface ProofRuleVerdict {
+  result: ScenarioProofResult;
+  reason: RequirementProofReason;
+  kind: RequirementEvidenceKind;
+  provenBy: RequirementEvidenceKind[];
+  /** The fixed sentence of the verdict (`requirementProofWords`): plain words, no test, claim or file text in it except the reviewer's own one line, cut. */
+  words: string;
+  review?: TestReviewOutcome | undefined;
+  /** The requirement is about a role or a permission, so a test proves it with the sign-in simulated in the test, not a real session. */
+  simulatedSignIn: boolean;
+}
+
+/**
+ * What the rule for a test Rovara wrote in its own change reads besides the table's own inputs (Rung 1, `contracts/test-requirement-proof.ts`). Present: the rule is live, a requirement carried by Rovara's own tests is Proven only when the test
+ * fails on the original code, passes now, and the independent review passed. Absent (a table built before the review could be asked, or by an install without it): the table is exactly what it was.
+ */
+export interface ProofTestRules {
+  /** The independent review of the test per requirement id (`reviewRovaraTest`); a requirement with no entry has not been asked (it reads "nobody has reviewed Rovara's test yet", never proven). */
+  reviews: Readonly<Record<string, TestReviewOutcome | undefined>>;
+  /** The text the change added to its test files, for the rules that read the test (naming, a refusal). Absent for a file: it is read as having no text. */
+  testSources: readonly ChangedTestSource[];
+  /** The non-test files the change touched: a test is about the change when it imports one of them. */
+  changedSources: readonly string[];
+  /** The browser or API scenarios of the plan and what the base and candidate rounds said (`scenarioProofOf`'s input), when the task had a round with a baseline. Absent: scenarios are not judged by the rule here. */
+  scenarios?: ScenarioProofInput | undefined;
 }
 
 /** What was not tested, in fixed words: `reason` is one of a short list, never model text. */
@@ -139,6 +169,8 @@ export interface ProofTableInput {
   changedTestFiles?: readonly ChangedTestFile[] | undefined;
   /** Design review (DR12): claim id to the existing `§3.N` subsections of the approved design that name it (`designLinksByClaim`). Absent: rows are exactly as before. */
   designLinks?: ReadonlyMap<string, readonly string[]> | undefined;
+  /** Rung 1: the rules for a test Rovara wrote in its own change, and the review they rest on. Absent: the table is exactly as it was. */
+  testRules?: ProofTestRules | undefined;
 }
 
 const READINESS_ID = /^readiness:(0|[1-9]\d{0,5})$/u;
@@ -524,6 +556,44 @@ function suiteProvesClaim(facts: SuiteFacts, plan: PlanDocument, checkId: string
 /** Whether a run of the test suite is evidence for the claim at all: a requirement about the text of a file is not run by any test (reading the file is its proof), so a suite planned for its parent does not reach it. */
 const suiteRunCovers = (facts: SuiteFacts, checkId: string, claim: PlanClaim): boolean => facts.checks.has(checkId) && textFilesOf(claim) === undefined;
 
+/**
+ * Rung 1: the input of the rule for a test Rovara wrote in its own change, read from the table's input and the test proof bound to this code. BINDING: TESTPROOF's measurement on the original code (`proof.items`, `proof.weakening`) is the
+ * only thing that says a test failed there; a check's own pass proves nothing by itself. A check that could not run or was already failing is "not run" for the rule. Undefined when the rules are not live (`testRules` absent).
+ */
+export function testRequirementInputOf(input: ProofTableInput, proof: TestProof | undefined): TestRequirementInput | undefined {
+  const rules = input.testRules;
+  if (rules === undefined) return undefined;
+  const recorded = input.recordedCheckIds;
+  const matching = proof !== undefined && proofMatchesRecorded(proof, recorded);
+  const sourced = new Set(rules.testSources.map((file) => file.path));
+  return {
+    claims: flatClaims(input.plan.claims).map((claim) => {
+      const sentence = input.plan.proofInWords?.[claim.id];
+      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), refusal: isRefusalRequirement(claim.text, sentence) };
+    }),
+    checkProves: input.plan.checks?.proves ?? {},
+    checkResults: input.checkResults.map((result) => ({ checkId: result.checkId, status: result.couldNotRun === true || failedBeforeTheChange(result) ? "UNKNOWN" as const : result.status })),
+    proofItems: (matching ? proof.items : []).flatMap((item) => { const checkId = checkIdOfProofItem(item.checkId, recorded); return checkId === undefined ? [] : [{ checkId, verdict: item.verdict, reason: item.reason }]; }),
+    weakening: (matching ? proof.weakening ?? [] : []).flatMap((entry) => { const checkId = checkIdOfProofItem(entry.checkId, recorded); return checkId === undefined ? [] : [{ checkId, skippedBefore: entry.skippedBefore, skippedAfter: entry.skippedAfter, absentOnNewCount: entry.absentOnNewCount }]; }),
+    changedTests: [...rules.testSources, ...(input.changedTestFiles ?? []).filter((file) => !sourced.has(file.path)).map((file) => ({ path: file.path, source: "" }))],
+    changedSources: rules.changedSources,
+    reviews: rules.reviews,
+  };
+}
+
+/** Rung 1: the one rule's verdict (`requirementProofOf`, the weakest evidence wins) per requirement that evidence of a kind it judges is linked to; none when the rules are not live. */
+export function ruleVerdictsOf(input: ProofTableInput, proof: TestProof | undefined): ReadonlyMap<string, RequirementProofVerdict> {
+  const tests = testRequirementInputOf(input, proof);
+  if (tests === undefined) return new Map();
+  return new Map(requirementProofOf({ tests, ...(input.testRules?.scenarios === undefined ? {} : { scenarios: input.testRules.scenarios }) }).map((verdict) => [verdict.claimId, verdict] as const));
+}
+
+/** Results from weakest to strongest: a requirement is never better than the weakest reading of it (the table's own, the rule's). */
+const WEAKEST_FIRST: readonly ProofResult[] = ["failed", "not_tested", "partly_tested", "passed", "proven"];
+const weakerOf = (left: ProofResult, right: ProofResult): ProofResult => (WEAKEST_FIRST.indexOf(left) <= WEAKEST_FIRST.indexOf(right) ? left : right);
+/** The rule's reading as a table result: only a reviewed test that failed on the original code and passes now is proven; a failure fails; every other reading is "checked, not proven" (it never reads as tested and clean). */
+const resultOfRule = (verdict: Pick<RequirementProofVerdict, "result">): ProofResult => (verdict.result === "proven" ? "proven" : verdict.result === "failed" ? "failed" : "passed");
+
 export function buildProofTable(input: ProofTableInput): ProofTable {
   const { plan } = input;
   const proof = boundTestProof(input.testProof, input.candidateDigest);
@@ -539,6 +609,9 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   const replyStatuses = mappedReplyStatuses(proof, input);
   const checkOrder = [...new Set([...proposed.map((check) => check.id), ...Object.keys(proves)])];
   const suite = suiteFactsOf(input, proof);
+  // Rung 1: with the rules live, a requirement a Rovara-written test carries is decided by `testRequirementProofOf` (the weakest of it and the older reading wins), and one that is not Proven stops its parents from being Proven.
+  const ruleVerdicts = ruleVerdictsOf(input, proof);
+  const weakenedClaims = new Set<string>();
 
   const rowOfScenario = new Map(input.scenarioRows.map((row) => [row.scenarioId, row]));
   const scenarioProves = plan.scenarioProves ?? {};
@@ -616,16 +689,25 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     // Some evidence is not enough to call the whole claim tested: a child that is not (fully) tested, or a linked check or scenario that did not run, leaves it partly tested.
     const partChildren = childResults.filter((entry) => entry.result === "not_tested" || entry.result === "partly_tested");
     const linkedDidNotRun = has("not_checked");
-    const result: ProofResult = (base === "proven" || base === "passed") && (partChildren.length > 0 || linkedDidNotRun) ? "partly_tested" : base;
+    const older: ProofResult = (base === "proven" || base === "passed") && (partChildren.length > 0 || linkedDidNotRun) ? "partly_tested" : base;
+    const ruled = ruleVerdicts.get(claim.id);
+    const underRule = ruled === undefined ? older : weakerOf(older, resultOfRule(ruled));
+    // A requirement with a part that the rule kept from Proven is no better than that part.
+    const result: ProofResult = underRule === "proven" && childResults.some((entry) => weakenedClaims.has(entry.child.id)) ? "passed" : underRule;
+    if (result !== older || (ruled !== undefined && ruled.result !== "proven")) weakenedClaims.add(claim.id);
     const requirement = oneLine(claim.text, CLAIM_TEXT_MAX);
     const designSections = input.designLinks?.get(claim.id);
     // A requirement counted as "checked, not proven" says why in the row (the checks of the plan that passed for it; a project check whose command the plan does not list says nothing more).
-    const unproven = result === "passed" && !evidence.some((item) => item.notProvenReason !== undefined);
+    const ruleSaidNo = ruled !== undefined && ruled.result !== "proven";
+    const unproven = result === "passed" && !ruleSaidNo && !evidence.some((item) => item.notProvenReason !== undefined);
     const passing = unproven ? proposed.filter((check) => checksUsed.includes(check.id) && stateOfCheck(check.id) === "passed") : [];
     const why = unproven && passing.length > 0 ? whyNotProven(claim, { checks: passing, documents: input.changedDocuments ?? [], namedDocuments: namedDocumentsOf(claim, ancestors), passesWithoutChange }) : undefined;
     // `no_failing_run` is what the row says when nothing more is known, so it is not recorded.
     const notProvenWhy = why === "no_failing_run" ? undefined : why;
-    rows.push({ claimId: claim.id, ...(notProvenWhy === undefined ? {} : { notProvenWhy }), ...basisOf(result, provenOnEvidence, has("proven"), suiteProves), ...readOnlyField(evidence, checksUsed, staticChecks), requirement, evidence, result, ...(designSections === undefined || designSections.length === 0 ? {} : { designSections: [...designSections] }) });
+    const ruleVerdict: ProofRuleVerdict | undefined = ruled === undefined ? undefined : { result: ruled.result, reason: ruled.reason, kind: ruled.kind, provenBy: ruled.provenBy, words: requirementProofWords(ruled), ...(ruled.review === undefined ? {} : { review: ruled.review }), simulatedSignIn: simulatesSignIn(claim.text) };
+    // A requirement the rule proves is proven by a test that failed on the original code: never "the tests could not load there".
+    const basis = ruled?.result === "proven" ? {} : basisOf(result, provenOnEvidence, has("proven"), suiteProves);
+    rows.push({ claimId: claim.id, ...(notProvenWhy === undefined ? {} : { notProvenWhy }), ...basis, ...readOnlyField(evidence, checksUsed, staticChecks), requirement, evidence, result, ...(designSections === undefined || designSections.length === 0 ? {} : { designSections: [...designSections] }), ...(ruleVerdict === undefined ? {} : { ruleVerdict }) });
     if (result === "not_tested") {
       notTested.push({
         kind: "claim", id: claim.id, text: requirement,

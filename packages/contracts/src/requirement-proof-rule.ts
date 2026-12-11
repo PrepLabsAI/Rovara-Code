@@ -6,9 +6,11 @@ import type { TestReviewOutcome } from "./test-review-verdict.js";
  * One rule for what proves a requirement, over the kinds of evidence that can carry it: a test in the task's own change (`test-requirement-proof.ts`) and a browser or API scenario
  * (`scenario-proof.ts`). A pure function. The two kinds are judged by their own rules; this only puts their verdicts together, per claim:
  *
+ *  THE WEAKEST WINS (owner 2026-12-10). A claim is only as proven as its weakest evidence, and every kind linked to it is heard:
  *  - Any evidence that FAILED fails the claim: a pass of another kind never covers it.
- *  - Otherwise any evidence that PROVES it proves it (and the claim says which kinds).
- *  - Otherwise the plainest reason wins: "checked, not proven" (a measurement that came out against it) before "could not check".
+ *  - Otherwise any evidence that is "checked, not proven" (a measurement that came out against it) keeps the claim from Proven: a proving test beside a scenario that only shows something is absent is NOT Proven.
+ *  - Otherwise any evidence that "could not check" keeps it from Proven, and says so.
+ *  - Only when every kind linked to the claim proves it is the claim Proven (and it says which kinds).
  *
  * Words are the fixed sentences of the kind that decided the claim. A claim no evidence is linked to has no verdict here.
  */
@@ -33,7 +35,8 @@ export interface RequirementProofInput {
   scenarios?: ScenarioProofInput | undefined;
 }
 
-const RANK: Readonly<Record<ScenarioProofResult, number>> = { failed: 3, proven: 2, checked_not_proven: 1, could_not_check: 0 };
+/** Higher is weaker: the weakest result of a claim's evidence is the claim's. A measurement against the claim (checked, not proven) outranks "could not check", which says nothing about the claim. */
+const WEAKNESS: Readonly<Record<ScenarioProofResult, number>> = { failed: 3, checked_not_proven: 2, could_not_check: 1, proven: 0 };
 
 /** The fixed sentence of a verdict. */
 export function requirementProofWords(verdict: Pick<RequirementProofVerdict, "kind" | "reason" | "review">): string {
@@ -49,8 +52,8 @@ export function requirementProofOf(input: RequirementProofInput): RequirementPro
   const order = [...new Set(candidates.map((candidate) => candidate.claimId))];
   return order.map((claimId) => {
     const own = candidates.filter((candidate) => candidate.claimId === claimId);
-    // "failed" ranks first; between "proven" and the rest a failure was already taken, so "proven" wins over the weaker readings.
-    const best = own.reduce((top, next) => (RANK[next.result] > RANK[top.result] ? next : top));
-    return { ...best, provenBy: best.result === "proven" ? own.filter((candidate) => candidate.result === "proven").map((candidate) => candidate.kind) : [] };
+    // The weakest reading is the claim's: a failure, then a measurement against it, then "could not check". Ties keep the first (tests, then scenarios), so the words are stable.
+    const weakest = own.reduce((top, next) => (WEAKNESS[next.result] > WEAKNESS[top.result] ? next : top));
+    return { ...weakest, provenBy: weakest.result === "proven" ? own.map((candidate) => candidate.kind) : [] };
   });
 }

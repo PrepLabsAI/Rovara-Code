@@ -1,0 +1,342 @@
+// Rung 1, wired in (owner 2026-12-10): the rules for a test Rovara wrote in its own change are what the proof table, the Proof section, the proof record and the requirement counts really read. Trust-critical: these cases
+// fail if the rules are only defined and never called. Each names the mutant it kills.
+import { randomUUID } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import type { PlanDocument } from "@agentx/contracts";
+import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
+import { requirementProofOf } from "../../packages/contracts/src/requirement-proof-rule.js";
+import { isRefusalRequirement, isVisualRequirement, testRequirementProofOf, type ChangedTestSource, type TestRequirementClaim, type TestRequirementInput, type TestRequirementItem } from "../../packages/contracts/src/test-requirement-proof.js";
+import type { TestReviewOutcome } from "../../packages/contracts/src/test-review-verdict.js";
+import type { ScenarioProofInput } from "../../packages/contracts/src/scenario-proof.js";
+import { ProofSummarySchema } from "../../packages/contracts/src/proof-record.js";
+import { proofParts, proofSection, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
+import { proofSummaryOfParts, requirementSummaryOf } from "../../packages/broker/src/core/build-step/requirement-proof.js";
+import { proofWithKeptTestRules, readKeptTestRules, runTestReviews, testReviewsKey, testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { reviewRovaraTest } from "../../packages/broker/src/core/build-step/test-review.js";
+import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
+import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
+import { ORG } from "../support/service-host.js";
+
+// ---- the pure rules: weakest wins, one weak link blocks, (b) the refusal
+
+const CLAIM: TestRequirementClaim = { claimId: "c1", text: 'Admins see an "Export CSV" button on the orders page', visual: true };
+const SCREEN_TEST: ChangedTestSource = {
+  path: "src/orders/OrdersPage.test.tsx",
+  source: ['import { OrdersPage } from "./OrdersPage";', 'it("admin sees it", () => {', '  expect(screen.getByRole("button", { name: /export csv/i })).toBeInTheDocument();', "});"].join("\n"),
+};
+const item = (verdict: TestRequirementItem["verdict"], reason: TestRequirementItem["reason"], checkId = "k1"): TestRequirementItem => ({ checkId, verdict, reason });
+const PROVES = item("proves_change", "assertion_failed_on_old");
+const answer = (pass: boolean, reason = pass ? "ok" : "no good") => ({ pass, reason });
+const REVIEWED: TestReviewOutcome = { ran: true, verdict: { checks: answer(true), failsForRightReason: answer(true), real: answer(true) } };
+function input(over: Partial<TestRequirementInput> = {}): TestRequirementInput {
+  return { claims: [CLAIM], checkProves: { k1: ["c1"] }, checkResults: [{ checkId: "k1", status: "PASS" }], proofItems: [PROVES], weakening: [], changedTests: [SCREEN_TEST], changedSources: ["src/orders/OrdersPage.tsx"], reviews: { c1: REVIEWED }, ...over };
+}
+
+describe("the weakest evidence wins (mixed kinds)", () => {
+  const scenario = (assertions: ScenarioProofInput["scenarios"][number]["assertions"], baseline: ScenarioProofInput["baseline"]): ScenarioProofInput => ({
+    scenarios: [{ scenarioId: "s1", assertions }], scenarioProves: { s1: ["c1"] }, claims: [{ claimId: "c1", text: CLAIM.text }], baseline,
+    candidate: { status: "PASSED", rows: [{ scenarioId: "s1", status: "PASSED" }] },
+  });
+  const negativeOnly = scenario([{ kind: "visible", testId: "export-csv", equals: false }], { status: "PASSED", rows: [{ scenarioId: "s1", status: "PASSED" }] });
+  const positive = scenario([{ kind: "visible", testId: "export-csv", equals: true }, { kind: "text", testId: "export-csv", equals: "Export CSV" }], { status: "FAILED", rows: [{ scenarioId: "s1", status: "FAILED", failedAssertion: { kind: "visible", expected: "visible" } }] });
+
+  // Kills: "proven" outranking "checked, not proven" (the old rank): a proving test beside a scenario that only shows something is absent was shown as Proven.
+  it("a proving test plus a negative-only scenario is NOT Proven", () => {
+    expect(requirementProofOf({ tests: input() })[0]).toMatchObject({ result: "proven" });
+    const mixed = requirementProofOf({ tests: input(), scenarios: negativeOnly })[0]!;
+    expect(mixed).toMatchObject({ result: "checked_not_proven", kind: "scenario", reason: "negative_only", provenBy: [] });
+  });
+
+  // Kills: "proven" outranking "could not check".
+  it("a proving test plus a scenario that could not be checked is not Proven, and says so", () => {
+    const mixed = requirementProofOf({ tests: input(), scenarios: { ...positive, baseline: undefined } })[0]!;
+    expect(mixed).toMatchObject({ result: "could_not_check", kind: "scenario", provenBy: [] });
+  });
+
+  // Kills: the reverse mutant (a weak reading that wins when both kinds are weak but differently) and a lost proof when every kind proves.
+  it("only when every kind proves is the claim Proven, and it lists the kinds", () => {
+    expect(requirementProofOf({ tests: input(), scenarios: positive })[0]).toMatchObject({ result: "proven", provenBy: ["test", "scenario"] });
+    expect(requirementProofOf({ tests: input({ proofItems: [item("does_not_prove", "passed_on_old")] }), scenarios: positive })[0]).toMatchObject({ result: "checked_not_proven", kind: "test" });
+  });
+});
+
+describe("one weak link blocks", () => {
+  // Kills: `items.some(proves)` returning first: another linked check that passes without the change was hidden by the one that proves.
+  it("a linked check that also passes without the change keeps the claim from Proven, whichever comes first", () => {
+    const base = { checkProves: { k1: ["c1"], k2: ["c1"] }, checkResults: [{ checkId: "k1", status: "PASS" as const }, { checkId: "k2", status: "PASS" as const }] };
+    for (const proofItems of [[PROVES, item("does_not_prove", "passed_on_old", "k2")], [item("does_not_prove", "passed_on_old", "k2"), PROVES]]) {
+      expect(testRequirementProofOf(input({ ...base, proofItems }))[0]).toMatchObject({ result: "checked_not_proven", reason: "test_passes_without_change" });
+    }
+  });
+
+  // Kills: a weak item inside ONE check (per-test items) being outvoted by a strong one.
+  it("one test of a check that passed on the original code blocks the claim as well", () => {
+    expect(testRequirementProofOf(input({ proofItems: [PROVES, item("does_not_prove", "passed_on_old")] }))[0]).toMatchObject({ result: "checked_not_proven", reason: "test_passes_without_change" });
+  });
+
+  // Kills: a linked check that could not be told, or needed the new code to load, being outvoted by a proving one.
+  it("a linked check that could not load on the original code, or gave no answer, blocks too", () => {
+    const base = { checkProves: { k1: ["c1"], k2: ["c1"] }, checkResults: [{ checkId: "k1", status: "PASS" as const }, { checkId: "k2", status: "PASS" as const }] };
+    expect(testRequirementProofOf(input({ ...base, proofItems: [PROVES, item("could_not_run_on_old", "load_failure_on_old", "k2")] }))[0]).toMatchObject({ result: "checked_not_proven", reason: "test_needed_new_code" });
+    expect(testRequirementProofOf(input({ ...base, proofItems: [PROVES, item("not_checked", "timed_out", "k2")] }))[0]).toMatchObject({ result: "could_not_check", reason: "test_old_run_unclear" });
+  });
+
+  it("every linked check proving is Proven", () => {
+    const base = { checkProves: { k1: ["c1"], k2: ["c1"] }, checkResults: [{ checkId: "k1", status: "PASS" as const }, { checkId: "k2", status: "PASS" as const }], proofItems: [PROVES, item("proves_change", "assertion_failed_on_old", "k2")] };
+    expect(testRequirementProofOf(input(base))[0]).toMatchObject({ result: "proven" });
+  });
+});
+
+describe("(b): a member is refused when calling the action", () => {
+  const REFUSAL: TestRequirementClaim = { claimId: "c2", text: "A member who calls the export directly is refused", visual: false, refusal: true };
+  const REFUSAL_TEST: ChangedTestSource = {
+    path: "src/orders/export.test.ts",
+    source: ['import { exportOrders } from "./export";', 'it("a member is refused", async () => {', '  const response = await exportOrders({ role: "member" });', "  expect(response.status).toBe(403);", "});"].join("\n"),
+  };
+  const refusalInput = (over: Partial<TestRequirementInput> = {}) => input({ claims: [REFUSAL], checkProves: { k1: ["c2"] }, changedTests: [REFUSAL_TEST], changedSources: ["src/orders/export.ts"], reviews: { c2: REVIEWED }, ...over });
+
+  // Kills: (b) never proven, or proven by something that does not call as a member and expect a refusal.
+  it("is proven only by a test that calls the action as a member and expects a refusal, failed before, passes now, reviewed", () => {
+    expect(testRequirementProofOf(refusalInput())[0]).toMatchObject({ claimId: "c2", result: "proven" });
+  });
+
+  // Kills: (b) proven by the screen's test (the rendered page with no button says nothing of the server).
+  it("a test that only renders the screen does not prove it", () => {
+    expect(testRequirementProofOf(refusalInput({ changedTests: [SCREEN_TEST], changedSources: ["src/orders/OrdersPage.tsx"] }))[0]).toMatchObject({ result: "checked_not_proven", reason: "test_not_a_refusal" });
+  });
+
+  // Kills: the refusal test counted as a proof although it passes on the original code (a refusal that is already there proves nothing of the change).
+  it("a refusal test that already passed on the original code is not proven", () => {
+    expect(testRequirementProofOf(refusalInput({ proofItems: [item("does_not_prove", "passed_on_old")] }))[0]).toMatchObject({ result: "checked_not_proven", reason: "test_passes_without_change" });
+    expect(testRequirementProofOf(refusalInput({ proofItems: [item("could_not_run_on_old", "load_failure_on_old")] }))[0]).toMatchObject({ result: "checked_not_proven", reason: "test_needed_new_code" });
+  });
+
+  // Kills: a refusal test with no member in it (an admin call that is refused, or a bare throw), and a test that is not about the change.
+  it("the call must be as a member and the test must import what the change touched", () => {
+    const asAdmin = { path: "x.test.ts", source: ['import { exportOrders } from "./export";', 'it("x", async () => { await expect(exportOrders({ role: "admin" })).rejects.toThrow(); });'].join("\n") };
+    expect(testRequirementProofOf(refusalInput({ changedTests: [asAdmin] }))[0]).toMatchObject({ reason: "test_not_a_refusal" });
+    expect(testRequirementProofOf(refusalInput({ changedSources: ["src/other/thing.ts"] }))[0]).toMatchObject({ reason: "test_not_a_refusal" });
+  });
+
+  // Kills: (a) and (b) merged: the screen's half is a visual requirement proven on its own, and (b) is read from the plan card's sentence or its words.
+  it("(a) 'not visible' is the screen's, (b) is read from the plan card's sentence or the requirement's words", () => {
+    expect(isRefusalRequirement("A member does not see the Export CSV button")).toBe(false);
+    expect(isVisualRequirement("A member does not see the Export CSV button")).toBe(true);
+    expect(isRefusalRequirement("A member who calls the export directly is refused")).toBe(true);
+    expect(isVisualRequirement("A member who calls the export directly is refused")).toBe(false);
+    expect(isRefusalRequirement("Members cannot export orders", "calls export as a member and expects a refusal")).toBe(true);
+    expect(isRefusalRequirement("The orders page lists the newest orders first")).toBe(false);
+  });
+});
+
+describe("a review that could not run is not checked, never proven", () => {
+  // Kills: a model error, a refusal or an outage read as a pass.
+  it("a reviewer that throws, is refused or answers nothing gives ran:false, and the rule reads it as could-not-check", async () => {
+    const throwing = await reviewRovaraTest({ call: async () => { throw new Error("outage"); }, model: { model: undefined, sameModelAsChecked: false }, meter: async () => true, requirement: "r", testDiff: "+x", results: { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" } } });
+    expect(throwing).toMatchObject({ ran: false });
+    const refused = await reviewRovaraTest({ call: async () => "{}", model: { model: undefined, sameModelAsChecked: false, refused: "none fits" }, meter: async () => true, requirement: "r", testDiff: "+x", results: { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" } } });
+    expect(refused).toEqual({ ran: false, failure: "refused" });
+    expect(testRequirementProofOf(input({ reviews: { c1: throwing } }))[0]).toMatchObject({ result: "could_not_check", reason: "review_not_checked", review: throwing });
+  });
+
+  // Kills: the meter being optional at the call site: a review made with no meter answer.
+  it("no call is made when the meter does not allow it", async () => {
+    let called = 0;
+    const outcome = await reviewRovaraTest({ call: async () => { called += 1; return "{}"; }, model: { model: undefined, sameModelAsChecked: false }, meter: async () => "no_room", requirement: "r", testDiff: "+x", results: { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" } } });
+    expect(called).toBe(0);
+    expect(outcome).toMatchObject({ ran: false });
+  });
+});
+
+// ---- the proof table, section, record and counts: the wiring is live
+
+const taskId = "8b579b4b-eaa7-4bf2-87bc-6da86b97c9e7";
+const now = "2026-12-10T12:00:00.000Z";
+const CODE = createCandidateManifest([{ repositoryId: "sample", commitSha: "1".repeat(40), treeSha: "1".repeat(40), baseCommitSha: "e".repeat(40) }]);
+const cwd = "repo/sample";
+const run = (id: string, label: string) => ({ id, label, command: { cwd, executable: "npx", args: ["vitest", "run", id], timeoutSeconds: 60 } });
+const CHECKS = [run("ui", "Orders page test"), run("api", "Export refusal test")];
+const PLAN: PlanDocument = {
+  schemaVersion: 1, title: "Export", why: [{ text: "Admins export orders.", author: "Priya" }], notChanging: [], risks: [], decisions: [],
+  claims: [{ id: "1", text: 'Admins see an "Export CSV" button on the orders page' }, { id: "2", text: "A member who calls the export directly is refused" }],
+  proofInWords: { "1": "shows the orders page to an admin and finds the button", "2": "calls export as a member and expects a refusal" },
+  checks: { proposed: CHECKS, proves: { ui: ["1"], api: ["2"] }, expectOnBase: { ui: "fail", api: "fail" } },
+};
+const files = {
+  files: [
+    { repository: "sample", path: "src/orders/OrdersPage.tsx", added: 20, removed: 1 }, { repository: "sample", path: "src/orders/export.ts", added: 15, removed: 0 },
+    { repository: "sample", path: "src/orders/OrdersPage.test.tsx", added: 12, removed: 0 }, { repository: "sample", path: "src/orders/export.test.ts", added: 9, removed: 0 },
+  ],
+  complete: true,
+};
+const SCREEN_PATCH = ['@@ -0,0 +1,5 @@', '+import { OrdersPage } from "./OrdersPage";', '+it("admin sees it", () => {', '+  expect(screen.getByRole("button", { name: /export csv/i })).toBeInTheDocument();', "+});"].join("\n");
+const REFUSAL_PATCH = ['@@ -0,0 +1,5 @@', '+import { exportOrders } from "./export";', '+it("a member is refused", async () => {', '+  const response = await exportOrders({ role: "member" });', "+  expect(response.status).toBe(403);", "+});"].join("\n");
+const patched = [
+  { path: "src/orders/OrdersPage.test.tsx", status: "added", patch: SCREEN_PATCH }, { path: "src/orders/export.test.ts", status: "added", patch: REFUSAL_PATCH },
+  { path: "src/orders/OrdersPage.tsx", status: "modified", patch: "@@ -1 +1 @@\n+x" }, { path: "src/orders/export.ts", status: "added", patch: "@@ -0,0 +1 @@\n+y" },
+];
+const testProof = {
+  schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 2, changed: 0, deleted: 0 }, durationMs: 10,
+  items: [0, 1].map((index) => ({ checkId: `readiness:${String(index)}`, label: CHECKS[index]!.label, granularity: "check", verdict: "proves_change", reason: "assertion_failed_on_old" })),
+} as never;
+function workflowOf(): WorkflowSnapshot {
+  const review = (role: "CRITIC" | "SECURITY") => ({ operationId: randomUUID(), candidateDigest: CODE.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: now });
+  return WorkflowSnapshotSchema.parse({
+    ...createWorkflowSnapshot({ taskId, ownerId: "a".repeat(64), now, definitionVersion: "1.1.0" }),
+    stage: "PULL_REQUEST", state: "READY", candidate: CODE,
+    checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed: CHECKS },
+    verification: { candidateDigest: CODE.digest, producer: "agentx-broker", environmentId: "ci", recordedAt: now, results: CHECKS.map((check) => ({ checkId: check.id, status: "PASS" })) },
+    reviews: [review("CRITIC"), review("SECURITY")], flow: { rulesVersion: 1, tier: { level: "standard", kinds: ["code_config"], source: "diff", reasons: [], at: now } },
+  });
+}
+const baseProof: ProofContext = { plan: PLAN, planOnly: true, testProof, checkBaseRuns: { ui: "failed", api: "failed" } };
+const sources = testSourcesOf(patched);
+const live = (reviews: Record<string, TestReviewOutcome>): ProofContext => ({ ...baseProof, testRules: { reviews, testSources: sources } });
+const rowOf = (proof: ProofContext, id: string) => proofParts(workflowOf(), proof, files)!.table.rows.find((row) => row.claimId === id)!;
+const FAILED_REVIEW: TestReviewOutcome = { ran: true, verdict: { checks: answer(true), failsForRightReason: answer(false, "it fails on a missing import"), real: answer(true) } };
+
+describe("the proof table reads the rules (the wiring is live)", () => {
+  // Kills: the rules defined and never called: with them off, the same inputs read Proven (the old reading), with them on and no review they must not.
+  it("without the rules the table is as it was; with them and no review yet, a test-backed requirement is not Proven", () => {
+    expect(rowOf(baseProof, "1").result).toBe("proven");
+    const row = rowOf(live({}), "1");
+    expect(row.result).toBe("passed");
+    expect(row.ruleVerdict).toMatchObject({ result: "could_not_check", reason: "review_not_asked", kind: "test" });
+    expect(row.ruleVerdict!.words).toBe("Could not check: nobody has reviewed Rovara's test yet");
+  });
+
+  // Kills: Proven without the independent review passing; and a Proven that forgets how it was proven.
+  it("a requirement is Proven only after the review passed, and a role requirement says the sign-in was simulated", () => {
+    const row = rowOf(live({ "1": REVIEWED, "2": REVIEWED }), "1");
+    expect(row.result).toBe("proven");
+    expect(row.ruleVerdict).toMatchObject({ result: "proven", provenBy: ["test"], simulatedSignIn: true });
+    const section = proofSection(workflowOf(), live({ "1": REVIEWED, "2": REVIEWED }), undefined, files)!(0).join("\n");
+    expect(section).toContain("Proven: test (sign-in simulated)");
+  });
+
+  // Kills: a failed review still counting; the reviewer's words not reaching the row; the review not reaching the proof record.
+  it("a test that did not pass review reads Not proven with the reviewer's reason, in the section, the record and the counts", () => {
+    const proof = live({ "1": FAILED_REVIEW, "2": REVIEWED });
+    const workflow = workflowOf();
+    const parts = proofParts(workflow, proof, files)!;
+    expect(parts.table.rows.find((row) => row.claimId === "1")!.result).toBe("passed");
+    expect(proofSection(workflow, proof, undefined, files)!(0).join("\n")).toContain("Not proven: Rovara's test didn't pass review (it fails on a missing import)");
+    const record = proofSummaryOfParts(workflow, parts, proof, files);
+    expect(record.requirements.find((entry) => entry.id === "1")).toMatchObject({ status: "not_proven", testReview: FAILED_REVIEW });
+    expect(record.requirements.find((entry) => entry.id === "2")).toMatchObject({ status: "proven", provenBy: "test-simulated-sign-in", testReview: REVIEWED });
+    expect(ProofSummarySchema.parse(record).requirements.find((entry) => entry.id === "1")!.testReview).toEqual(FAILED_REVIEW);
+    const summary = requirementSummaryOf(parts)!;
+    expect(summary.proven).toBe(1);
+    expect(summary.results.find((entry) => entry.id === "1")).toMatchObject({ result: "passed", reason: expect.stringContaining("didn't pass review") });
+  });
+
+  // Kills: a reviewer error counting as a pass; the failure not on the record.
+  it("a reviewer that could not run is 'could not check', kept on the record, never proven", () => {
+    const unavailable: TestReviewOutcome = { ran: false, failure: "unavailable" };
+    const proof = live({ "1": unavailable, "2": unavailable });
+    const parts = proofParts(workflowOf(), proof, files)!;
+    expect(parts.table.rows.map((row) => row.result)).toEqual(["passed", "passed"]);
+    expect(parts.table.rows[0]!.ruleVerdict!.words).toBe("Could not check: Rovara's test could not be reviewed");
+    expect(proofSummaryOfParts(workflowOf(), parts, proof, files).requirements.map((entry) => [entry.status, entry.testReview])).toEqual([["not_proven", unavailable], ["not_proven", unavailable]]);
+  });
+
+  // Kills: TESTPROOF being informational: a test that passed on the original code was still Proven by the suite's pass.
+  it("TESTPROOF binds: a test that also passes on the original code is not Proven, however many checks pass", () => {
+    const passesOnOld = { ...(testProof as object), items: (testProof as { items: unknown[] }).items.map((entry) => ({ ...(entry as object), verdict: "does_not_prove", reason: "passed_on_old" })) } as never;
+    const row = rowOf({ ...live({ "1": REVIEWED, "2": REVIEWED }), testProof: passesOnOld }, "1");
+    expect(row.result).toBe("passed");
+    expect(row.ruleVerdict).toMatchObject({ reason: "test_passes_without_change" });
+  });
+
+  // Kills: (b) proven by the screen's test in the table, and (a)/(b) merged.
+  it("(b) is proven only by the refusal test, (a) by the screen's: each is read on its own", () => {
+    const proof = live({ "1": REVIEWED, "2": REVIEWED });
+    expect(rowOf(proof, "2")).toMatchObject({ result: "proven" });
+    // The refusal check linked to (b) is a screen test: not a refusal.
+    const wrong = { ...proof, testRules: { reviews: { "1": REVIEWED, "2": REVIEWED }, testSources: sources.map((source) => (source.path.endsWith("export.test.ts") ? { ...source, source: SCREEN_PATCH.replaceAll("+", "") } : source)) } };
+    expect(rowOf(wrong, "2").ruleVerdict).toMatchObject({ result: "checked_not_proven", reason: "test_not_a_refusal" });
+    expect(rowOf(wrong, "1").result).toBe("proven");
+  });
+
+  // Kills: a parent requirement staying Proven beside a criterion the rule kept from Proven.
+  it("a requirement is no better than its weakest criterion under the rules", () => {
+    const plan: PlanDocument = { ...PLAN, claims: [{ id: "1", text: "Orders can be exported", children: [PLAN.claims[0]!, { ...PLAN.claims[1]!, id: "1.2" }] }], proofInWords: undefined, checks: { proposed: CHECKS, proves: { ui: ["1.1"], api: ["1.2"] } } };
+    const nested = { ...PLAN, ...plan, claims: [{ id: "1", text: "Orders can be exported", children: [{ ...PLAN.claims[0]!, id: "1.1" }, { ...PLAN.claims[1]!, id: "1.2" }] }] };
+    const parts = proofParts(workflowOf(), { ...live({ "1.1": REVIEWED, "1.2": FAILED_REVIEW }), plan: nested }, files)!;
+    expect(parts.table.rows.map((row) => [row.claimId, row.result])).toEqual([["1", "passed"], ["1.1", "proven"], ["1.2", "passed"]]);
+  });
+});
+
+// ---- the review is asked, metered and kept, once
+
+function world(over: { call?: (prompt: string) => Promise<string>; meter?: () => Promise<boolean | "no_room"> } = {}) {
+  const store = new MemoryDocumentStore();
+  const prompts: string[] = [];
+  const metered: string[] = [];
+  const reply = JSON.stringify({ checks: { pass: true, reason: "asserts the button" }, failsForRightReason: { pass: true, reason: "assertion failed on the old page" }, real: { pass: true, reason: "renders the real page" } });
+  const deps = {
+    store, companyId: ORG, now: () => new Date(now), log: () => undefined,
+    installModel: async () => ({ provider: "test", modelId: "reviewer" }),
+    tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return over.call === undefined ? reply : over.call(prompt); },
+    tierReviewMeter: async (request: { purpose: string }) => { metered.push(request.purpose); return over.meter === undefined ? true : over.meter(); },
+  };
+  const task = { taskId, workspaceId: "ws-1" };
+  return { deps: deps as never, task: task as never, store, prompts, metered };
+}
+
+describe("runTestReviews asks once, through the install's call and meter, and keeps the answer", () => {
+  // Kills: no call made; the review not metered as a code review; one call per requirement; asking again for the same code; the answer not reaching the proof.
+  it("one review per owed requirement, metered, kept, never asked again, and the next read of the proof carries it", async () => {
+    const { deps, task, prompts, metered, store } = world();
+    const workflow = workflowOf();
+    expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("reviewed");
+    expect(prompts).toHaveLength(2);
+    expect(metered).toEqual(["code_review", "code_review"]);
+    expect(prompts[0]).toContain("Export CSV");
+    const location = await workspaceKeys(deps, "ws-1");
+    expect((await store.get(testReviewsKey(location.workspaceKey, CODE.digest)))?.["candidateDigest"]).toBe(CODE.digest);
+    expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("already");
+    expect(prompts).toHaveLength(2);
+    const proof = await proofWithKeptTestRules(deps, task, workflow, baseProof);
+    expect(proofParts(workflow, proof, files)!.table.rows.map((row) => row.result)).toEqual(["proven", "proven"]);
+    expect(proofParts(workflow, proof, files)!.table.rows[0]!.ruleVerdict!.review).toMatchObject({ ran: true });
+  });
+
+  // Kills: a refused meter being read as a pass; a call made past the meter; the failure not kept.
+  it("a meter that refuses means no call and 'could not be reviewed'", async () => {
+    const { deps, task, prompts } = world({ meter: async () => "no_room" });
+    const workflow = workflowOf();
+    expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("reviewed");
+    expect(prompts).toHaveLength(0);
+    const proof = await proofWithKeptTestRules(deps, task, workflow, baseProof);
+    expect(proofParts(workflow, proof, files)!.table.rows.map((row) => [row.result, row.ruleVerdict!.reason])).toEqual([["passed", "review_not_checked"], ["passed", "review_not_checked"]]);
+  });
+
+  // Kills: an install with no reviewer wired blocking, or passing.
+  it("an install with no reviewer records 'no reviewer' and the requirement is not Proven", async () => {
+    const { deps, task, store } = world();
+    delete (deps as { tierReviewCall?: unknown }).tierReviewCall;
+    const workflow = workflowOf();
+    await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched });
+    const kept = await readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest);
+    expect(kept?.reviews["1"]).toEqual({ ran: false, failure: "no_reviewer" });
+    void store;
+  });
+
+  // Kills: a reviewer answer that is not exactly the three answers, or an injected instruction, counting as a pass.
+  it("a reply that does not read is kept as not checked", async () => {
+    const { deps, task } = world({ call: async () => "I think it is fine" });
+    const workflow = workflowOf();
+    await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched });
+    const proof = await proofWithKeptTestRules(deps, task, workflow, baseProof);
+    expect(proofParts(workflow, proof, files)!.table.rows.map((row) => row.result)).toEqual(["passed", "passed"]);
+  });
+
+  // Kills: paying for a review of a test that already failed an earlier rule.
+  it("a test that failed an earlier rule is never paid a review", async () => {
+    const { deps, task, prompts } = world();
+    const passesOnOld = { ...(testProof as object), items: (testProof as { items: unknown[] }).items.map((entry) => ({ ...(entry as object), verdict: "does_not_prove", reason: "passed_on_old" })) } as never;
+    await runTestReviews(deps, task, { workflow: workflowOf(), proof: { ...baseProof, testProof: passesOnOld }, read: files, files: patched });
+    expect(prompts).toHaveLength(0);
+  });
+});

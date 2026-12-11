@@ -26,7 +26,7 @@ import { workspaceOperations } from "../task-flow/reads.js";
 import { taskKey } from "../task-flow/keys.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { iso, log } from "../task-flow/support.js";
-import { approvedCodingPlan, proofContextWithBaseRuns } from "./plan-input.js";
+import { approvedCodingPlan, proofContextWithBaseRuns } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews } from "./test-review-run.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
@@ -278,7 +278,10 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   await deps.store.put({ item: verifiedRow });
   // The description says what changed, read from the host, with the tier just recorded for it (G1204-100: the old snapshot holds only the forecast, which the proof table never reads, so a documents-only change would be judged
   // by the list alone here and by list and diff tier on the task page). A description a person edited is left as they left it.
-  const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest);
+  let inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest);
+  // Rung 1: before any description with a Proof table is written for this code, the independent review of each test Rovara wrote in its own change is asked for (once; kept), so a requirement a test carries is Proven only after it passed review.
+  const reviewed = await runTestReviews(deps, task, { workflow, proof: inputs.proof, read, files: tierFiles });
+  if (reviewed === "reviewed") inputs = { ...inputs, proof: await proofWithKeptTestRules(deps, task, workflow, inputs.proof) };
   const { failed } = await updateDescriptions(deps, task, { workflow: { ...workflow, flow, ...(judged.risk === undefined ? {} : { risk: judged.risk }) }, inputs, hosts, read, location, beforeRequest });
   await keepPendingDescriptions(deps, verifiedFilesKey(location.workspaceKey, candidate.digest), failed);
   return "verified";
@@ -426,7 +429,8 @@ export interface DescriptionInputs {
  */
 export async function descriptionInputsOf(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, candidateDigest: string): Promise<DescriptionInputs> {
   const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
-  const proof = await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan);
+  // Rung 1: the reviews of Rovara's own tests kept for this code (none yet on the pass that asks for them), so every page words a requirement the same way.
+  const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan));
   const secondLines = deps.secondReview?.prLines(task, candidateDigest, workflow.acceptedFindings) ?? []; const secondStatus = deps.secondReview?.prStatus?.(task, candidateDigest, workflow.acceptedFindings);
   const linearIssueKey = await ticketIssueKeyOf(deps, task);
   // Who accepted which finding is shown when it can be read; a read that fails leaves it out of the description (logged by error name only).

@@ -13,7 +13,7 @@ const RESULTS = { candidate: "passed", original: { verdict: "proves_change", rea
 function input(over: Partial<TestReviewInput> = {}, reply: unknown = PASS): TestReviewInput & { calls: Array<{ prompt: string; purpose: string }> } {
   const calls: Array<{ prompt: string; purpose: string }> = [];
   const call: TierReviewCall = async ({ prompt, purpose }) => { calls.push({ prompt, purpose }); return typeof reply === "string" ? reply : JSON.stringify(reply); };
-  return Object.assign({ call, model: MODEL, requirement: 'Admins see an "Export CSV" button', testDiff: "diff --git a/OrdersPage.test.tsx b/OrdersPage.test.tsx\n+expect(getByText('Export CSV'))\n", results: RESULTS, ...over }, { calls });
+  return Object.assign({ call, model: MODEL, meter: async () => true as const, requirement: 'Admins see an "Export CSV" button', testDiff: "diff --git a/OrdersPage.test.tsx b/OrdersPage.test.tsx\n+expect(getByText('Export CSV'))\n", results: RESULTS, ...over }, { calls });
 }
 
 describe("the verdict", () => {

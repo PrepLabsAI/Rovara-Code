@@ -5,11 +5,12 @@
 // count line; 4 shorter requirement text and bullets without text. A failed row, a partly tested row and a not-tested item are listed at every level: they are what a reader must not miss.
 import { ALREADY_FAILING_WORDS, checkedNotProvenRowWords, outsidePlanNote, PROVEN_BY_WORDS, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PlanClaim, type PlanDocument, type ProvenBy, type TestProof, type WorkflowSnapshot } from "@agentx/contracts";
 import { contentProofOf } from "./content-only.js";
+import { isTestPath } from "./verification-report.js";
 import { buildProofSummary, type ProofAssertionInput, type ProofPictureInput, type ProofSummaryInput } from "./proof-summary.js";
 import { browserPicturesOf } from "./proof-pictures.js";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 import { evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
-import { allAlreadyFailing, buildProofTable, changedTestFilesOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput } from "./proof-table.js";
+import { allAlreadyFailing, buildProofTable, changedTestFilesOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput, type ProofTestRules } from "./proof-table.js";
 
 /**
  * What the Proof section reads about design review, already resolved by the design-review code (port lane L9: `designProofLine` and `designLinksByClaim` over the approved design). `line` is the one
@@ -46,6 +47,18 @@ export interface ProofContext {
   assertionRoles?: ReadonlyMap<string, readonly string[]> | undefined;
   /** G1204-66: the context was made from the approved plan alone (no design review ran, so no test proof or evidence was read with it): the table lists the plan's requirements, and nothing else about the description changes. */
   planOnly?: true | undefined;
+  /**
+   * Rung 1 (owner 2026-12-10): the rules for a test Rovara wrote in its own change are live for this code, with the independent review of each test (`reviews`, by requirement id) and the text the change added to its test files.
+   * Absent (a task verified before the rules, or a read that failed): the table is exactly as it was.
+   */
+  testRules?: Pick<ProofTestRules, "reviews" | "testSources" | "scenarios"> | undefined;
+}
+
+/** The table's rules input from the context and the host's file list: the non-test files the change touched are what a test must import to be about the change. */
+export function testRulesOf(proof: ProofContext | undefined, changedFiles: ChangedFilesRead | undefined): { testRules: ProofTestRules } | Record<string, never> {
+  const rules = proof?.testRules;
+  if (rules === undefined) return {};
+  return { testRules: { ...rules, changedSources: (changedFiles?.files ?? []).filter((file) => !isTestPath(file.path)).map((file) => file.path) } };
 }
 
 /** The whole body of a Proof section whose table is out of date and could not be rebuilt in time. */
@@ -56,7 +69,7 @@ export const PROOF_LEVEL_LAST = 4;
 
 const RESULT_WORDS: Record<ProofResult, string> = { proven: `✅ ${PROVEN_BY_WORDS.test}`, passed: checkedNotProvenRowWords(), failed: "❌ failed", partly_tested: "⚠ partly tested", not_tested: "⚠ not tested" };
 /** The Result cell: a row proven only by reading a file says so (G1204-100/109), so "proven" is never read as "a test failed on the old code". */
-const checkedResultWords = (row: ProofRow): string => (row.result === "not_tested" && allAlreadyFailing(row.evidence) ? `⚠ not proven (${ALREADY_FAILING_WORDS})` : row.result === "not_tested" && row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked") ? "⚠ not proven (its check couldn't run)" : row.result === "proven" && row.basis === "file_content" ? "✅ proven by reading the file" : row.result === "passed" ? checkedNotProvenRowWords(row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason, row.notProvenWhy) : RESULT_WORDS[row.result]);
+const checkedResultWords = (row: ProofRow): string => (row.result === "passed" && row.ruleVerdict !== undefined && row.ruleVerdict.result !== "proven" ? row.ruleVerdict.words : row.result === "proven" && row.ruleVerdict?.result === "proven" && row.ruleVerdict.simulatedSignIn ? `✅ ${PROVEN_BY_WORDS["test-simulated-sign-in"]}` : row.result === "not_tested" && allAlreadyFailing(row.evidence) ? `⚠ not proven (${ALREADY_FAILING_WORDS})` : row.result === "not_tested" && row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked") ? "⚠ not proven (its check couldn't run)" : row.result === "proven" && row.basis === "file_content" ? "✅ proven by reading the file" : row.result === "passed" ? checkedNotProvenRowWords(row.evidence.find((item) => item.notProvenReason !== undefined)?.notProvenReason, row.notProvenWhy) : RESULT_WORDS[row.result]);
 /** ONE-PLAN 1210: the words of a row the proof record promoted to proven (a browser check that asserts what the requirement names, run on the candidate build, held): it names the check; none for any other row. */
 const promotedWords = (row: ProofRow, provenIds: ProvenFacts | undefined): string | undefined => {
   const fact = provenIds?.get(row.claimId);
@@ -194,7 +207,7 @@ export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | u
   const table = buildProofTable({
     plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
-    ...(designLinks === undefined ? {} : { designLinks }),
+    ...(designLinks === undefined ? {} : { designLinks }), ...testRulesOf(proof, changedFiles),
   });
   const provenIds = provenIdsOf(table, criteriaIdsOf(plan), new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim.text])), browserPicturesOf(proof?.evidence?.read, workflow.candidate?.digest), assertionFactsOf(workflow, proof));
   const notTestedItems = notTestedWithout(table, provenIds);
@@ -273,7 +286,7 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
   const table = buildProofTable({
     plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
-    ...(designLinks === undefined ? {} : { designLinks }),
+    ...(designLinks === undefined ? {} : { designLinks }), ...testRulesOf(proof, changedFiles),
   });
   const claimTexts = new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim.text]));
   const criteria = criteriaIdsOf(plan);

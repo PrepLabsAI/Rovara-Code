@@ -170,9 +170,11 @@ const verdictWhy = (verdict: AssertionVerdict): string | undefined => (verdict !
 
 /** Why a requirement is not proven, and whether a check ran for it: a picture alone is evidence beside the requirement, never a check for it. */
 function unprovenReading(row: ProofRow, verdict: AssertionVerdict, hasPicture: boolean): { status: ProofRequirement["status"]; why: string } {
+  // Rung 1: the rule for a test Rovara wrote in its own change says why in its own fixed words (a review that failed names the reviewer's one line).
+  const ruled = row.ruleVerdict !== undefined && row.ruleVerdict.result !== "proven" ? row.ruleVerdict : undefined;
   const reason = verdictWhy(verdict);
-  const checked = row.result === "failed" || row.result === "partly_tested" || row.result === "passed" || reason !== undefined;
-  return { status: checked ? "not_proven" : "not_checked", why: reason ?? (hasPicture && row.result === "not_tested" ? PICTURE_ONLY_WORDS : whyNotProven(row)) };
+  const checked = row.result === "failed" || row.result === "partly_tested" || row.result === "passed" || reason !== undefined || ruled?.result === "checked_not_proven";
+  return { status: checked ? "not_proven" : "not_checked", why: ruled?.words ?? reason ?? (hasPicture && row.result === "not_tested" ? PICTURE_ONLY_WORDS : whyNotProven(row)) };
 }
 
 /** Assertions on the thing the requirement names, frozen with the plan, held on the candidate and failing on the base: the checks that prove it. They never override a failure of the table's own checks. */
@@ -186,14 +188,18 @@ function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: 
   const link = input.proofLink ?? "";
   const pictures: EvidenceRef[] = (input.pictures ?? []).filter((candidate) => pictureShownFor(row.claimId, text, candidate, input.pictureCovers)).map((picture) => ({ kind: "picture" as const, label: clean(`Picture of ${picture.page}`, NAME_MAX), link: picture.after }));
   const verdict = assertionVerdict(row.claimId, text, input);
-  const make = (status: ProofRequirement["status"], evidence: EvidenceRef[], provenBy?: ProvenBy): ProofRequirement => ({ id: row.claimId, text, status, evidence, ...(provenBy === undefined ? {} : { provenBy }) });
+  // The independent review of Rovara's test goes on the record with the requirement it was asked about, proven or not.
+  const testReview = row.ruleVerdict?.review;
+  const make = (status: ProofRequirement["status"], evidence: EvidenceRef[], provenBy?: ProvenBy): ProofRequirement => ({ id: row.claimId, text, status, evidence, ...(provenBy === undefined ? {} : { provenBy }), ...(testReview === undefined ? {} : { testReview }) });
   const unproven = (): { requirement: ProofRequirement; why: string } => {
     const reading = unprovenReading(row, verdict, pictures.length > 0);
     return { requirement: make(reading.status, pictures), why: reading.why };
   };
   // A failing assertion for the requirement: not proven, whatever else passed.
   if (verdictWhy(verdict) === ASSERTION_FAILED_WORDS) return unproven();
-  if (rowCountsAsProven(row)) return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], "test"), why: undefined };
+  // The weakest evidence wins: a requirement the rule for a test in the change kept from Proven is not promoted by a browser assertion beside it.
+  if (row.ruleVerdict !== undefined && row.ruleVerdict.result !== "proven") return unproven();
+  if (rowCountsAsProven(row)) return { requirement: make("proven", [...evidenceOf(row, link), ...pictures], row.ruleVerdict?.simulatedSignIn === true ? "test-simulated-sign-in" : "test"), why: undefined };
   const checks = assertionEvidence(verdict, row, link);
   return checks === undefined || verdict === undefined || !("proven" in verdict) ? unproven() : { requirement: make("proven", [...checks, ...pictures], verdict.provenBy), why: undefined };
 }
