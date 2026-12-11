@@ -80,7 +80,7 @@ describe("the scoreboard", () => {
   it("is one static page: no script, no outside request, one row per cell, and the gate", () => {
     const html = renderScoreboard(record, { webHost: "app.beta.example.test" });
     expect(html).not.toMatch(/<script|<link|<img|src=|@import/u);
-    expect(html.match(/<tr class="(?:green|red|amber|none)"/gu)).toHaveLength(12);
+    expect(html.match(/<tr class="(?:green|red|amber|expected|needs|none)"/gu)).toHaveLength(12);
     expect(html).toContain("Gate: Fail");
     expect(html).toContain("<code>HIDDEN_TESTS_FAILED</code>");
     expect(html).toContain("The hidden tests failed on the change.");
@@ -121,5 +121,23 @@ describe("the scoreboard", () => {
 
   it("writes the record as JSON that a reader can parse back", () => {
     expect(JSON.parse(renderRecord(record))).toMatchObject({ schemaVersion: 1, environment: "beta", pair: { codeSha: "a".repeat(40) } });
+  });
+
+  it("shows an expected fail, a cell that needs a project and the models of each step in words, never as a red failure", () => {
+    const W3 = CELLS.find((cell) => cell.id === "W3")!;
+    const withExpected = buildRecord({
+      runId: "r", startedAt: "2026-12-10T10:00:00.000Z", finishedAt: "2026-12-10T11:00:00.000Z", pair: { codeSha: "a".repeat(40), cloudSha: "b".repeat(40) }, trialsPerCell: 2,
+      cells: [CELLS[0]!, W3, CELLS.find((cell) => cell.id === "W6")!], needsProject: ["W6"],
+      scores: [score("W1", "PASS", { models: [{ step: "plan", model: "model-a" }] }), score("W3", "FAIL", { causes: ["OUTCOME_STOPPED"], expectedFail: W3.expectedFail! }), { ...score("W3", "FAIL", { causes: ["OUTCOME_STOPPED"], expectedFail: W3.expectedFail! }), trial: 2 }],
+    });
+    const byId = (id: string) => withExpected.cells.find((cell) => cell.cellId === id)!;
+    expect([stateOf(byId("W1")), stateOf(byId("W3"), ["W6"]), stateOf(byId("W6"), ["W6"]), stateOf(byId("W6"))]).toEqual(["green", "expected", "needs", "none"]);
+    const html = renderScoreboard(withExpected, { webHost: "app.beta.example.test" });
+    expect(html).toContain(">EXPECTED FAIL</span> 2 expected fails");
+    expect(html).toContain(">NEEDS PROJECT</span>");
+    expect(html).toContain("Expected to fail: Known product gap");
+    expect(html).toContain("<td><code>plan</code></td><td><code>model-a</code></td>");
+    expect(html).toContain("Some cells have no beta project yet");
+    expect(html).not.toMatch(/<span class="chip red">FAIL/u);
   });
 });

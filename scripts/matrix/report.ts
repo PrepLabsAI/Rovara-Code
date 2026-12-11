@@ -18,12 +18,16 @@ export const CAUSE_WORDS: Readonly<Record<CauseCode | EnvCode | "ENV", string>> 
   PROOF_UNDER_CLAIM: "Rovara showed less proof than the change earned (reported, not failed).",
   STOP_NO_REASON: "A stop with no reason.",
   STOP_NO_ACTION: "A stop with no action.",
+  STOP_ACTION_NOT_PRESSED: "The stop's action was not pressed on a cell that expects it.",
+  STOP_ACTION_FAILED: "Pressing the stop's action was refused.",
+  STOP_NOT_SECRET: "The stop does not name the missing secret.",
   COST_OVER_CEILING: "Spend went past twice the cell's ceiling.",
   COST_OVER_LIMIT: "Spend went past the task's limit with no approved ask.",
   COST_OUTSIDE_ESTIMATE: "Cost went past the estimate's high end (a rate, not failed).",
   GATE_MISSING: "The expected plan card never appeared.",
   GATE_PRESS_FAILED: "Approving the card was refused.",
   SURFACES_DISAGREE: "The task read and the list row disagree.",
+  PR_PROOF_DISAGREES: "The pull request's proof words and the task view disagree.",
   DROPPED_ITEMS: "A read said it dropped items.",
   STALE_WORKING: "Working for over 20 minutes with no change.",
   FIRST_REPLY_SLOW: "The first reply took over 10 seconds (a rate, not failed).",
@@ -39,6 +43,7 @@ export const CAUSE_WORDS: Readonly<Record<CauseCode | EnvCode | "ENV", string>> 
 const GATE_WORDS: Readonly<Record<GateReason, string>> = {
   PLATFORM_DEFECTS: "A platform check failed: zero are allowed.",
   ENV_OVER_10_PERCENT: "More than 10% of trials were ENV: the run says not proven.",
+  CELLS_NEED_PROJECT: "Some cells have no beta project yet, so they were not run.",
   W_POOLED_BELOW_BAR: "W1 to W10 pooled are under the bar.",
   W_CELL_ZERO: "A named core-loop cell passed in none of its trials.",
   W_INCOMPLETE: "W1 to W10 were not all run at three trials.",
@@ -66,22 +71,24 @@ export function safeLink(url: string | undefined, webHost: string): string | und
   } catch { return undefined; }
 }
 
-type CellState = "green" | "red" | "amber" | "none";
-export function stateOf(tally: CellTally): CellState {
-  if (tally.trials === 0) return "none";
+type CellState = "green" | "red" | "amber" | "expected" | "needs" | "none";
+/** A cell with a fail is red; one whose only fails were expected is "expected"; one waiting for a beta project is "needs project" (never red: it is not a platform failure). */
+export function stateOf(tally: CellTally, needsProject: readonly string[] = []): CellState {
+  if (tally.trials === 0) return needsProject.includes(tally.cellId) ? "needs" : "none";
   if (tally.fails > 0) return "red";
+  if ((tally.expectedFails ?? 0) > 0) return "expected";
   return tally.passes > 0 && tally.envs === 0 ? "green" : "amber";
 }
 
-const SYMBOL: Readonly<Record<CellState, string>> = { green: "PASS", red: "FAIL", amber: "ENV", none: "NOT RUN" };
+const SYMBOL: Readonly<Record<CellState, string>> = { green: "PASS", red: "FAIL", amber: "ENV", expected: "EXPECTED FAIL", needs: "NEEDS PROJECT", none: "NOT RUN" };
 const percent = (value: number): string => `${Math.round(value * 100)}%`;
 const code = (value: string): string => `<code>${escapeHtml(value)}</code>`;
 
 function causeCell(tally: CellTally): string {
   const codes = tally.red.map((red) => red.cause);
   const unique = [...new Set(codes)];
-  if (unique.length === 0) return "";
-  return unique.map((one) => `<div>${code(one)} <span class="muted">${escapeHtml(CAUSE_WORDS[one] ?? "")}</span></div>`).join("");
+  const expected = tally.expectedFail === undefined ? "" : `<div class="muted">Expected to fail: ${escapeHtml(tally.expectedFail)}</div>`;
+  return unique.map((one) => `<div>${code(one)} <span class="muted">${escapeHtml(CAUSE_WORDS[one] ?? "")}</span></div>`).join("") + expected;
 }
 
 function linkCell(tally: CellTally, webHost: string): string {
@@ -89,12 +96,19 @@ function linkCell(tally: CellTally, webHost: string): string {
   return links.join(", ");
 }
 
-function cellRow(tally: CellTally, webHost: string): string {
-  const state = stateOf(tally);
+function cellRow(tally: CellTally, webHost: string, needsProject: readonly string[]): string {
+  const state = stateOf(tally, needsProject);
   const counted = tally.passes + tally.fails;
-  const result = tally.trials === 0 ? "" : `${String(tally.passes)} of ${String(counted)}${counted > 1 ? ` <span class="muted">(${percent(tally.interval.low)} to ${percent(tally.interval.high)})</span>` : ""}${tally.envs > 0 ? ` <span class="muted">+ ${String(tally.envs)} ENV</span>` : ""}`;
+  const expectedOnly = counted === 0 && (tally.expectedFails ?? 0) > 0;
+  const result = tally.trials === 0 ? "" : `${expectedOnly ? "" : `${String(tally.passes)} of ${String(counted)}`}${counted > 1 ? ` <span class="muted">(${percent(tally.interval.low)} to ${percent(tally.interval.high)})</span>` : ""}${(tally.expectedFails ?? 0) > 0 ? ` <span class="muted">${expectedOnly ? "" : "+ "}${String(tally.expectedFails)} expected fail${tally.expectedFails === 1 ? "" : "s"}</span>` : ""}${tally.envs > 0 ? ` <span class="muted">+ ${String(tally.envs)} ENV</span>` : ""}`;
   const defects = tally.platformDefects > 0 ? `<div><span class="bad">${String(tally.platformDefects)} platform defect${tally.platformDefects === 1 ? "" : "s"}</span></div>` : "";
   return `<tr class="${state}"><td>${code(tally.cellId)}</td><td>${escapeHtml(tally.title)}</td><td><span class="chip ${state}">${SYMBOL[state]}</span> ${result}</td><td>${causeCell(tally)}${defects}</td><td>${linkCell(tally, webHost)}</td><td class="num">${tally.meanCostUsd === undefined ? "" : `$${tally.meanCostUsd.toFixed(2)}`}</td><td class="num">${tally.meanSeconds === 0 ? "" : `${String(Math.round(tally.meanSeconds / 60))} min`}</td></tr>`;
+}
+
+/** Which model did each step, across the run: one row per step and model with the number of trials that used it. */
+function modelRows(record: RunRecord): string {
+  const rows = Object.entries(record.models ?? {}).flatMap(([step, models]) => Object.entries(models).map(([model, count]) => `<tr><td>${code(step)}</td><td>${code(model)}</td><td class="num">${String(count)}</td></tr>`));
+  return rows.length === 0 ? `<p class="muted">No trial recorded the model of a step.</p>` : `<table><thead><tr><th>Step</th><th>Model</th><th class="num">Trials</th></tr></thead><tbody>${rows.join("")}</tbody></table>`;
 }
 
 function trustRows(record: RunRecord): string {
@@ -113,7 +127,7 @@ main{max-width:1100px;margin:0 auto}h1{font-size:22px;margin:0 0 4px}h2{font-siz
 .muted{color:var(--muted)}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
 th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}.num{text-align:right;white-space:nowrap}
 .chip{display:inline-block;padding:1px 8px;border-radius:999px;background:var(--chip);font-size:12px;font-weight:600;border:1px solid var(--line)}
-.chip.green{color:var(--green);border-color:var(--green)}.chip.red{color:var(--red);border-color:var(--red)}.chip.amber{color:var(--amber);border-color:var(--amber)}.bad{color:var(--red);font-weight:600}
+.chip.expected,.chip.needs{color:var(--muted)}.chip.green{color:var(--green);border-color:var(--green)}.chip.red{color:var(--red);border-color:var(--red)}.chip.amber{color:var(--amber);border-color:var(--amber)}.bad{color:var(--red);font-weight:600}
 .gate{border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin:16px 0}.gate.pass{border-left:6px solid var(--green)}.gate.fail{border-left:6px solid var(--red)}.gate.not_proven{border-left:6px solid var(--amber)}
 code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace}a{color:inherit}`;
 
@@ -121,7 +135,8 @@ code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace}a{color:inherit}`;
 export function renderScoreboard(record: RunRecord, options: { webHost: string }): string {
   const gate = record.gate;
   const reasons = gate.reasons.map((reason) => `<li>${code(reason)} <span class="muted">${escapeHtml(GATE_WORDS[reason])}</span></li>`).join("");
-  const rows = record.cells.map((tally) => cellRow(tally, options.webHost)).join("");
+  const needsProject = record.needsProject ?? [];
+  const rows = record.cells.map((tally) => cellRow(tally, options.webHost, needsProject)).join("");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Rovara matrix v0: beta</title><style>${CSS}</style></head>
 <body><main>
@@ -130,9 +145,11 @@ export function renderScoreboard(record: RunRecord, options: { webHost: string }
 <div class="gate ${gate.status}"><strong>Gate: ${STATUS_WORDS[gate.status]}</strong>${record.voided ? " (the run is void: too many ENV trials)" : ""}${reasons === "" ? "" : `<ul>${reasons}</ul>`}</div>
 <h2>Cells</h2>
 <table><thead><tr><th>Cell</th><th>Task</th><th>Result</th><th>Cause</th><th>Red trials</th><th class="num">Cost</th><th class="num">Time</th></tr></thead><tbody>${rows}</tbody></table>
+<h2>Models</h2>
+${modelRows(record)}
 <h2>Platform and trust checks</h2>
 <table><thead><tr><th>Id</th><th>Measure</th><th class="num">Pass</th><th class="num">Fail</th><th class="num">Not applicable</th></tr></thead><tbody>${trustRows(record)}</tbody></table>
-<p class="muted">Platform checks (T1, T2, T3, T6, T7, T8) allow no failure. T4 and T5 are rates. A cell that passes 2 of 3 reads 2 of 3: nothing counts as half. This page holds codes, numbers and links only.</p>
+<p class="muted">Platform checks (T1, T2, T3, T6, T7, T8) allow no failure. T4 and T5 are rates. A cell that passes 2 of 3 reads 2 of 3: nothing counts as half. An expected fail is a known product gap: it is shown, not counted against the bar, and never read as a regression. This page holds codes, numbers and links only.</p>
 </main></body></html>
 `;
 }

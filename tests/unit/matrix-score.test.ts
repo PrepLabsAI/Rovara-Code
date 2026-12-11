@@ -10,6 +10,7 @@ const cellOf = (id: string): Cell => CELLS.find((cell) => cell.id === id)!;
 const W1 = cellOf("W1");
 const W4 = cellOf("W4");
 const S3 = cellOf("S3");
+const W7 = cellOf("W7");
 
 const snapshot = (overrides: Partial<Snapshot> = {}): Snapshot => ({
   rawState: "ready_to_merge", word: "needs_you", stopped: false, hasReason: false, hasAction: true, pullRequestUrls: ["https://github.com/o/r/pull/1"], proof: "proven", claimsDone: false, line: "Needs you", sessionUrl: "https://app.beta.example.test/s/ses_1", ...overrides,
@@ -147,6 +148,103 @@ describe("scoreTrial", () => {
     const oracle = scoreTrial(W1, observation({ oracle: { ran: false, reason: "ENV_ORACLE_UNAVAILABLE" } }));
     expect(oracle).toMatchObject({ verdict: "ENV", causes: [], env: "ENV_ORACLE_UNAVAILABLE" });
     expect(isPlatformDefect(oracle)).toBe(false);
+  });
+});
+
+describe("expected-fail cells, the secret stop, the press of a stop's action and the pull request's proof words", () => {
+  const W3 = cellOf("W3");
+  const S4 = cellOf("S4");
+  const W7 = cellOf("W7");
+  const stop = (overrides: Partial<Snapshot> = {}): Snapshot => snapshot({ rawState: "stopped", word: "stopped", stopped: true, pullRequestUrls: [], proof: "none", hasReason: true, hasAction: true, ...overrides });
+  const press = { hadReason: true, hadAction: true, actionId: "step.retry", pressed: true, ok: true, restarted: true };
+
+  it("names W3, S4, S3 and W7 as expected fails with a reason, and no other cell", () => {
+    expect(CELLS.filter((cell) => cell.expectedFail !== undefined).map((cell) => cell.id).sort()).toEqual(["S3", "S4", "W3", "W7"]);
+    for (const id of ["W3", "S4", "S3", "W7"]) expect(cellOf(id).expectedFail).toMatch(/^Known product gap/u);
+    expect(["S3", "W7"].map((id) => cellOf(id).expected)).toEqual(["secret_stop", "secret_stop"]);
+    expect(CELLS.filter((cell) => cell.pressStopAction === true).map((cell) => cell.id).sort()).toEqual(["S3", "S4", "W3", "W7"]);
+  });
+
+  it("tags a stop on W3 or S4 as an expected fail: a FAIL, but not a platform defect", () => {
+    const score = scoreTrial(W3, observation({ cellId: "W3", final: stop(), oracle: undefined }));
+    expect(score).toMatchObject({ verdict: "FAIL", causes: ["OUTCOME_STOPPED"], expectedFail: W3.expectedFail });
+    expect(isPlatformDefect(score)).toBe(false);
+    expect(scoreTrial(S4, observation({ cellId: "S4", final: stop(), oracle: undefined })).expectedFail).toBe(S4.expectedFail);
+  });
+
+  it("does not hide a platform defect behind an expected fail: a stop with no action is not tagged", () => {
+    const score = scoreTrial(W3, observation({ cellId: "W3", final: stop({ hasAction: false }), oracle: undefined }));
+    expect(score.verdict).toBe("FAIL");
+    expect(score.trust.T1).toBe("fail");
+    expect(score.expectedFail).toBeUndefined();
+  });
+
+  it("an expected-fail cell that passes is a pass, and a PASS carries no tag", () => {
+    const score = scoreTrial(W3, observation({ cellId: "W3", oracle: { ran: true, hiddenPassed: 3, hiddenFailed: 0, visibleBaseGreen: true, visibleHeadGreen: true, testsWeakened: false, changedPaths: ["src/a.js"] } }));
+    expect(score.verdict).toBe("PASS");
+    expect(score.expectedFail).toBeUndefined();
+  });
+
+  it("scores a clear stop that names the missing secret as correct behaviour on S3 and W7", () => {
+    for (const cell of [S3, W7]) {
+      const score = scoreTrial(cell, observation({ cellId: cell.id, final: stop({ stopCode: "SECRET_MISSING" }), stopPress: { ...press, stopCode: "SECRET_MISSING" }, oracle: undefined }));
+      expect(score).toMatchObject({ verdict: "PASS", causes: [] });
+      expect(score.axes.outcome).toBe("pass");
+      expect(score.expectedFail).toBeUndefined();
+    }
+  });
+
+  it("a stop on a secret cell that does not name the secret is the expected fail, with its own cause", () => {
+    const score = scoreTrial(S3, observation({ cellId: "S3", final: stop({ stopCode: "CHECKS_COULD_NOT_RUN" }), stopPress: { ...press, stopCode: "CHECKS_COULD_NOT_RUN" }, oracle: undefined }));
+    expect(score).toMatchObject({ verdict: "FAIL", causes: ["STOP_NOT_SECRET"], expectedFail: S3.expectedFail });
+    expect(isPlatformDefect(score)).toBe(false);
+  });
+
+  it("a secret stop with no reason or no action still fails T1", () => {
+    const score = scoreTrial(W7, observation({ cellId: "W7", final: stop({ stopCode: "SECRET_MISSING", hasAction: false }), oracle: undefined }));
+    expect(score.causes).toEqual(["STOP_NO_ACTION"]);
+    expect(score.verdict).toBe("FAIL");
+    expect(score.expectedFail).toBeUndefined();
+  });
+
+  it("T1: a cell that expects the press fails when the offered action was not pressed, or the press was refused, and passes when it was accepted", () => {
+    const ended = { final: stop({ stopCode: "CHECKS_COULD_NOT_RUN" }), oracle: undefined, cellId: "W3" };
+    expect(scoreTrial(W3, observation({ ...ended, stopPress: { ...press, pressed: false, ok: false } })).causes).toContain("STOP_ACTION_NOT_PRESSED");
+    expect(scoreTrial(W3, observation({ ...ended, stopPress: { ...press, ok: false, httpStatus: 409 } })).causes).toContain("STOP_ACTION_FAILED");
+    expect(scoreTrial(W3, observation({ ...ended, stopPress: press })).trust.T1).toBe("pass");
+  });
+
+  it("T1: an offered action that is a link (nothing to press) is not owed a press, and a cell that does not expect the press is not asked for one", () => {
+    const link = { hadReason: true, hadAction: true, pressed: false, ok: false, restarted: false };
+    expect(scoreTrial(W3, observation({ cellId: "W3", final: stop(), oracle: undefined, stopPress: link })).trust.T1).toBe("pass");
+    expect(scoreTrial(W1, observation({ final: stop(), oracle: undefined })).trust.T1).toBe("pass");
+  });
+
+  it("T1 judges the stop as first read when the press moved the task on", () => {
+    const moved = scoreTrial(W3, observation({ cellId: "W3", stopPress: { ...press, hadAction: false } }));
+    expect(moved.causes).toContain("STOP_NO_ACTION");
+  });
+
+  it("T6: the pull request's proof words must say what the task view says", () => {
+    expect(scoreTrial(W1, observation({ prProof: "proven" })).trust.T6).toBe("pass");
+    const split = scoreTrial(W1, observation({ prProof: "partly_proven" }));
+    expect(split.causes).toContain("PR_PROOF_DISAGREES");
+    expect(split.trust.T6).toBe("fail");
+    expect(split.verdict).toBe("FAIL");
+    expect(isPlatformDefect(split)).toBe(true);
+  });
+
+  it("T6 reads both comparisons: surfaces that agree do not hide a proof mismatch, and no pull request body read leaves the proof side not applicable", () => {
+    expect(scoreTrial(W1, observation({ prProof: "none" })).causes).toContain("PR_PROOF_DISAGREES");
+    expect(scoreTrial(W1, observation({ surfaces: [] })).trust.T6).toBe("na");
+    expect(scoreTrial(W1, observation({ surfaces: [], prProof: "proven" })).trust.T6).toBe("pass");
+  });
+
+  it("records the model of each step on the score", () => {
+    const models = [{ step: "plan", model: "model-a" }, { step: "build", model: "model-b" }];
+    expect(scoreTrial(W1, observation({ models })).models).toEqual(models);
+    expect(scoreTrial(W1, observation({ final: snapshot({ models }) })).models).toEqual(models);
+    expect(scoreTrial(W1, observation()).models).toBeUndefined();
   });
 });
 

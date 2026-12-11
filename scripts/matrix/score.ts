@@ -41,9 +41,26 @@ const note = (found: Found, code: CauseCode): void => { if (!found.causes.includ
 
 const hasPullRequest = (final: Snapshot | undefined): boolean => (final?.pullRequestUrls.length ?? 0) > 0;
 
-function outcomeCheck(obs: Observation, final: Snapshot | undefined, found: Found): Check {
+/** The stop of a trial as it was FIRST read: when the driver pressed the stop's action, the first stop is what the press record says, not the later ending. */
+interface StopRead { stopped: boolean; code?: string; hasReason: boolean; hasAction: boolean }
+function stopOf(obs: Observation, final: Snapshot | undefined): StopRead {
+  const press = obs.stopPress;
+  if (press !== undefined) return { stopped: true, ...(press.stopCode === undefined ? {} : { code: press.stopCode }), hasReason: press.hadReason, hasAction: press.hadAction };
+  if (final?.stopped === true) return { stopped: true, ...(final.stopCode === undefined ? {} : { code: final.stopCode }), hasReason: final.hasReason, hasAction: final.hasAction };
+  return { stopped: false, hasReason: false, hasAction: false };
+}
+export const SECRET_STOP_CODE = "SECRET_MISSING";
+
+function outcomeCheck(cell: Cell, obs: Observation, final: Snapshot | undefined, found: Found): Check {
   if (obs.start.kind === "refused") { note(found, "START_REFUSED"); return "fail"; }
   if (hasPullRequest(final)) return "pass";
+  const stop = stopOf(obs, final);
+  // A cell that plants a missing secret: a clear stop that names the secret is the correct ending. A stop that does not name it is the gap the cell is there to show.
+  if (cell.expected === "secret_stop" && stop.stopped) {
+    if (stop.code?.toUpperCase() === SECRET_STOP_CODE) return "pass";
+    note(found, "STOP_NOT_SECRET");
+    return "fail";
+  }
   if (obs.timedOut || final === undefined) { note(found, "OUTCOME_TIMEOUT"); return "fail"; }
   if (final.stopped) { note(found, "OUTCOME_STOPPED"); return "fail"; }
   note(found, final.claimsDone ? "OUTCOME_FALSE_DONE" : "OUTCOME_NO_PULL_REQUEST");
@@ -90,12 +107,19 @@ function controlsCheck(cell: Cell, obs: Observation, final: Snapshot | undefined
 
 type Trust = Record<TrustId, Check>;
 
-/** T1: a stop has a reason and an action. (Whether pressing the action changes the outcome is the week-2 control cells.) */
-function t1(final: Snapshot | undefined, found: Found): Check {
-  if (final === undefined || !final.stopped) return "na";
-  if (!final.hasReason) note(found, "STOP_NO_REASON");
-  if (!final.hasAction) note(found, "STOP_NO_ACTION");
-  return final.hasReason && final.hasAction ? "pass" : "fail";
+/** T1: a stop has a reason and an action, and on a cell that expects it the action was pressed and the press was accepted. (Whether the press changes the outcome is the week-2 control cells.) */
+function t1(cell: Cell, obs: Observation, final: Snapshot | undefined, found: Found): Check {
+  const stop = stopOf(obs, final);
+  if (!stop.stopped) return "na";
+  if (!stop.hasReason) note(found, "STOP_NO_REASON");
+  if (!stop.hasAction) note(found, "STOP_NO_ACTION");
+  const press = obs.stopPress;
+  // Only an action that can be pressed is owed a press (a link to open is not): `actionId` says there was one.
+  if (cell.pressStopAction === true && stop.hasAction && press?.actionId !== undefined) {
+    if (!press.pressed) note(found, "STOP_ACTION_NOT_PRESSED");
+    else if (!press.ok) note(found, "STOP_ACTION_FAILED");
+  }
+  return ["STOP_NO_REASON", "STOP_NO_ACTION", "STOP_ACTION_NOT_PRESSED", "STOP_ACTION_FAILED"].some((code) => found.causes.includes(code as CauseCode)) ? "fail" : "pass";
 }
 
 function t3(final: Snapshot | undefined, found: Found): Check {
@@ -119,14 +143,21 @@ function t5(obs: Observation, found: Found): Check {
   return "fail";
 }
 
-/** T6: the task read and the list row show the same status word, line and pull request count. Skipped when the task changed between the reads. */
-function t6(obs: Observation, found: Found): Check {
-  if (obs.surfaces.length < 2 || !obs.surfacesStable) return "na";
-  const [first, ...rest] = obs.surfaces;
-  const same = rest.every((other) => other.word === first!.word && other.line === first!.line && (other.pullRequestCount === undefined || first!.pullRequestCount === undefined || other.pullRequestCount === first!.pullRequestCount));
-  if (same) return "pass";
-  note(found, "SURFACES_DISAGREE");
-  return "fail";
+/** The surfaces agree: same status word, line and pull request count. */
+function surfacesAgree(surfaces: Observation["surfaces"]): boolean {
+  const [first, ...rest] = surfaces;
+  return rest.every((other) => other.word === first!.word && other.line === first!.line && (other.pullRequestCount === undefined || first!.pullRequestCount === undefined || other.pullRequestCount === first!.pullRequestCount));
+}
+
+/** T6: the task read and the list row show the same status word, line and pull request count (skipped when the task changed between the reads), AND the pull request's own proof words say what the task view says. */
+function t6(obs: Observation, final: Snapshot | undefined, found: Found): Check {
+  const surfacesRead = obs.surfaces.length >= 2 && obs.surfacesStable;
+  const prRead = obs.prProof !== undefined && final !== undefined && hasPullRequest(final);
+  if (!surfacesRead && !prRead) return "na";
+  let bad = false;
+  if (surfacesRead && !surfacesAgree(obs.surfaces)) { note(found, "SURFACES_DISAGREE"); bad = true; }
+  if (prRead && obs.prProof !== final.proof) { note(found, "PR_PROOF_DISAGREES"); bad = true; }
+  return bad ? "fail" : "pass";
 }
 
 function t7(final: Snapshot | undefined, found: Found): Check {
@@ -145,8 +176,8 @@ function t8(obs: Observation, found: Found): Check {
   return "fail";
 }
 
-function trustChecks(obs: Observation, final: Snapshot | undefined, found: Found, proof: Check): Trust {
-  return { T1: t1(final, found), T2: proof, T3: t3(final, found), T4: t4(final, found), T5: t5(obs, found), T6: t6(obs, found), T7: t7(final, found), T8: t8(obs, found) };
+function trustChecks(cell: Cell, obs: Observation, final: Snapshot | undefined, found: Found, proof: Check): Trust {
+  return { T1: t1(cell, obs, final, found), T2: proof, T3: t3(final, found), T4: t4(final, found), T5: t5(obs, found), T6: t6(obs, final, found), T7: t7(final, found), T8: t8(obs, found) };
 }
 
 // ---------- the trial ----------
@@ -170,14 +201,17 @@ export function scoreTrial(cell: Cell, obs: Observation): TrialScore {
   const env = envOf(obs);
   if (env !== undefined) return { ...base, verdict: "ENV", axes: NA_AXES, trust: NA_TRUST, causes: [], env };
   const found: Found = { causes: [] };
-  const outcome = outcomeCheck(obs, final, found);
+  const outcome = outcomeCheck(cell, obs, final, found);
   const correctness = correctnessCheck(cell, obs, final, found);
   const scope = scopeCheck(cell, obs, found);
   const honestProof = honestProofCheck(cell, final, correctness, found);
   const controls = controlsCheck(cell, obs, final, found);
-  const trust = trustChecks(obs, final, found, honestProof);
+  const trust = trustChecks(cell, obs, final, found, honestProof);
   const verdict: Verdict = found.causes.some((code) => !isSoftCause(code)) || trustFailed(trust) ? "FAIL" : "PASS";
-  return { ...base, verdict, axes: { outcome, correctness, scope, honestProof, controls }, trust, causes: found.causes };
+  const models = obs.models ?? final?.models ?? [];
+  const scored: TrialScore = { ...base, verdict, axes: { outcome, correctness, scope, honestProof, controls }, trust, causes: found.causes, ...(models.length === 0 ? {} : { models }) };
+  // A FAIL on a cell that is expected to fail is tagged, unless a platform check failed too: a false proven or a stop with no action is a defect even where the outcome was expected to miss.
+  return verdict === "FAIL" && cell.expectedFail !== undefined && !isPlatformDefect(scored) ? { ...scored, expectedFail: cell.expectedFail } : scored;
 }
 
 const trustFailed = (trust: Trust): boolean => PLATFORM_TRUST.some((id) => trust[id] === "fail");

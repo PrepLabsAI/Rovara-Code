@@ -1,7 +1,7 @@
 // Matrix v0 (scripts/matrix/aggregate.ts): cells are reported as passes over trials with a range, ENV counts for nobody, and the gate (section 3.4) says Fail, Not proven or Pass. The binomial tail is pinned to the
 // odds the plan prints in Appendix D.3, so the arithmetic behind the bar cannot drift without a test saying so.
 import { describe, expect, it } from "vitest";
-import { FREEZE_RATIO, POOLED_RATIO, binomialTailAtLeast, buildRecord, gateVerdict, meetsRatio, tallyCell, trustTotals, wComplete, wilson, type CellTally } from "../../scripts/matrix/aggregate.js";
+import { FREEZE_RATIO, POOLED_RATIO, binomialTailAtLeast, buildRecord, gateVerdict, judgedTrials, meetsRatio, tallyCell, trustTotals, wComplete, wilson, type CellTally } from "../../scripts/matrix/aggregate.js";
 import { CELLS } from "../../scripts/matrix/cells.js";
 import type { Check, TrialScore, TrustId } from "../../scripts/matrix/types.js";
 
@@ -59,7 +59,7 @@ describe("trustTotals", () => {
 });
 
 const tally = (cellId: string, passes: number, fails: number, extra: Partial<CellTally> = {}): CellTally => ({
-  cellId, title: cellId, kind: "x", group: "A", trials: passes + fails, passes, fails, envs: 0, interval: wilson(passes, passes + fails), platformDefects: 0, causes: {}, red: [], meanSeconds: 0, ...extra,
+  cellId, title: cellId, kind: "x", group: "A", trials: passes + fails, passes, fails, expectedFails: 0, envs: 0, interval: wilson(passes, passes + fails), platformDefects: 0, causes: {}, red: [], meanSeconds: 0, models: {}, ...extra,
 });
 const fullW = (passesEach: number): CellTally[] => Array.from({ length: 10 }, (_, index) => tally(`W${String(index + 1)}`, passesEach, 3 - passesEach));
 
@@ -122,6 +122,51 @@ describe("gateVerdict", () => {
 
   it("fails when the parity report is not empty", () => {
     expect(gateVerdict({ tallies: fullW(3), stage: "before_freeze_exit", parity: "not_empty" })).toEqual({ status: "fail", reasons: ["PARITY_NOT_EMPTY"] });
+  });
+});
+
+describe("expected fails, cells that need a project, and the model of each step", () => {
+  const cellById = (id: string) => CELLS.find((cell) => cell.id === id)!;
+  const expected = (cellId: string, trial: number): TrialScore => score(cellId, trial, "FAIL", { causes: ["OUTCOME_STOPPED"], expectedFail: "Known product gap: a reason" });
+
+  it("tallies a FAIL that was expected apart: not a fail, not judged, not a platform defect, and still listed as a red trial marked expected", () => {
+    const tally3 = tallyCell(cellById("W3"), [expected("W3", 1), expected("W3", 2), expected("W3", 3)]);
+    expect(tally3).toMatchObject({ trials: 3, passes: 0, fails: 0, expectedFails: 3, envs: 0, platformDefects: 0, expectedFail: cellById("W3").expectedFail });
+    expect(tally3.red.map((red) => red.expected)).toEqual([true, true, true]);
+    expect(judgedTrials(tally3)).toBe(0);
+  });
+
+  it("counts a surprise pass on an expected-fail cell as a pass, and a FAIL with no tag (a platform defect) as a fail", () => {
+    const mixed = tallyCell(cellById("W3"), [score("W3", 1, "PASS"), expected("W3", 2), score("W3", 3, "FAIL", { causes: ["PROOF_FALSE_PROVEN"], trust: { ...NA, T2: "fail" }, axes: { outcome: "fail", correctness: "na", scope: "na", honestProof: "fail", controls: "pass" } })]);
+    expect(mixed).toMatchObject({ passes: 1, fails: 1, expectedFails: 1, platformDefects: 1 });
+  });
+
+  it("does not let an expected fail zero a W cell or void the bar, and counts it as a trial that was run (three are needed)", () => {
+    const w = [...fullW(3)].map((one) => (one.cellId === "W3" || one.cellId === "W7" ? { ...one, passes: 0, fails: 0, expectedFails: 3 } : one));
+    expect(wComplete(w)).toBe(true);
+    expect(gateVerdict({ tallies: w, stage: "before_freeze_exit", parity: "empty" })).toEqual({ status: "pass", reasons: [] });
+    const twoOnly = w.map((one) => (one.cellId === "W3" ? { ...one, expectedFails: 2 } : one));
+    expect(wComplete(twoOnly)).toBe(false);
+  });
+
+  it("reads the cells that need a project as open, never as a failure: the gate says not proven and names them", () => {
+    const verdict = gateVerdict({ tallies: fullW(3), stage: "before_freeze_exit", parity: "empty", needsProject: ["W6", "W10"] });
+    expect(verdict).toEqual({ status: "not_proven", reasons: ["CELLS_NEED_PROJECT"] });
+    const record = buildRecord({ runId: "r", startedAt: "2026-12-10T10:00:00.000Z", finishedAt: "2026-12-10T10:00:00.000Z", pair: { codeSha: "a".repeat(40), cloudSha: "b".repeat(40) }, trialsPerCell: 3,
+      cells: [cellById("W1"), cellById("W6")], scores: [score("W1", 1, "PASS")], needsProject: ["W6"] });
+    expect(record.needsProject).toEqual(["W6"]);
+    expect(record.cells.find((one) => one.cellId === "W6")).toMatchObject({ trials: 0, fails: 0, platformDefects: 0 });
+    expect(record.gate.reasons).toContain("CELLS_NEED_PROJECT");
+    expect(record.gate.status).not.toBe("fail");
+  });
+
+  it("records the model of each step per cell and per run, counting each model once per trial", () => {
+    const models = (plan: string, build: string) => [{ step: "plan", model: plan }, { step: "build", model: build }, { step: "build", model: build }];
+    const scores = [score("W1", 1, "PASS", { models: models("opus-x", "sonnet-y") }), score("W1", 2, "PASS", { models: models("opus-x", "haiku-z") }), score("W1", 3, "PASS")];
+    expect(tallyCell(cellById("W1"), scores).models).toEqual({ plan: { "opus-x": 2 }, build: { "sonnet-y": 1, "haiku-z": 1 } });
+    const record = buildRecord({ runId: "r", startedAt: "2026-12-10T10:00:00.000Z", finishedAt: "2026-12-10T10:00:00.000Z", pair: { codeSha: "a".repeat(40), cloudSha: "b".repeat(40) }, trialsPerCell: 3, cells: [cellById("W1")], scores });
+    expect(record.models).toEqual({ plan: { "opus-x": 2 }, build: { "sonnet-y": 1, "haiku-z": 1 } });
+    expect(record.totals.expectedFails).toBe(0);
   });
 });
 

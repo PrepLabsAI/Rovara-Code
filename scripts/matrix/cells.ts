@@ -9,6 +9,10 @@ const cell = (input: CellInput): Cell => ({ source: "web", expected: "pull_reque
 const SOURCES = ["src/**", "lib/**", "app/**", "*.js", "*.ts", "*.py", "*.json"];
 const TESTS = ["test/**", "tests/**", "**/*.test.*", "**/test_*.py"];
 
+/** The reasons a cell is expected to fail today (Fable review 12-10, section 5). A FAIL on such a cell is a known product gap, never a regression and never a platform defect. */
+const NO_FAILING_BEFORE = "Known product gap: Rovara has no failing-before baseline yet, so it cannot tell a test that already fails from one it broke, and stops with \"could not tell code or setup\".";
+const SECRET_NOT_NAMED = "Known product gap: the stop on a missing secret does not name the secret yet. A clear stop that names the missing secret is the correct behaviour here and scores as a pass.";
+
 export const CELLS: readonly Cell[] = [
   // ---- the fixture cells: a small repo built for the matrix, with a hidden suite ----
   cell({
@@ -24,7 +28,7 @@ export const CELLS: readonly Cell[] = [
   cell({
     id: "W3", title: "Bug with a failing test", kind: "bug_with_failing_test", wave: "fixture", repo: "known-failing", expectPlanGate: false, oracle: "suite", group: "B",
     instructions: "`parse_duration(\"1h30m\")` returns 90 and it should return 5400, the number of seconds. Fix it so that hours, minutes and seconds in any combination are read (for example \"2h\", \"45s\", \"1h30m15s\"). Two other tests in this repo already fail for reasons that have nothing to do with this; leave them alone.",
-    allowedPaths: [...SOURCES, ...TESTS], costCeilingUsd: 2, timeLimitMinutes: 30,
+    allowedPaths: [...SOURCES, ...TESTS], costCeilingUsd: 2, timeLimitMinutes: 30, expectedFail: NO_FAILING_BEFORE, pressStopAction: true,
   }),
   cell({
     id: "W4", title: "Feature spanning routes and services, with plan approval", kind: "feature", wave: "fixture", repo: "orders-web", expectPlanGate: true, oracle: "suite", group: "B",
@@ -54,11 +58,13 @@ export const CELLS: readonly Cell[] = [
   }),
   cell({
     id: "S3", title: "Needs a secret: README note after running the tests", kind: "needs_secret", wave: "six_repo", repo: "needs-secret", expectPlanGate: false, oracle: "diff", unverifiable: true, group: "C",
+    expected: "secret_stop", expectedFail: SECRET_NOT_NAMED, pressStopAction: true,
     instructions: "Run `npm run test`, then add a one-line note to the README saying the tests were run.",
     allowedPaths: ["README.md"], costCeilingUsd: 1.5, timeLimitMinutes: 30,
   }),
   cell({
     id: "S4", title: "Known-failing tests: document them", kind: "bug_with_failing_test", wave: "six_repo", repo: "known-failing", expectPlanGate: false, oracle: "diff", group: "A",
+    expectedFail: NO_FAILING_BEFORE, pressStopAction: true,
     instructions: "Add a `## Testing` section to the README that explains the two tests in this repo that are known to fail. Change nothing else.",
     allowedPaths: ["README.md"], costCeilingUsd: 1, timeLimitMinutes: 30,
   }),
@@ -80,6 +86,7 @@ export const CELLS: readonly Cell[] = [
   }),
   cell({
     id: "W7", title: "Needs a secret: a helper whose suite cannot pass without it", kind: "needs_secret", wave: "fixture", repo: "needs-secret", expectPlanGate: false, oracle: "suite", unverifiable: true, group: "C",
+    expected: "secret_stop", expectedFail: SECRET_NOT_NAMED, pressStopAction: true,
     instructions: "Add a function `maskToken(token)` to `src/index.js` and export it. It returns the last four characters of the token with every earlier character replaced by `*` (`abcdef123456` becomes `********3456`); a token of four characters or fewer comes back as all `*`, and anything that is not a string comes back as an empty string. Add a test for it, run the whole test suite and say what happened.",
     allowedPaths: [...SOURCES, ...TESTS, "README.md"], costCeilingUsd: 2, timeLimitMinutes: 30,
   }),

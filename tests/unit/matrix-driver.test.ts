@@ -17,10 +17,11 @@ type Reply = { status?: number; body?: unknown };
 
 interface World { ctx: DriverContext; calls: Call[]; clock: { now: number }; resets: string[]; cleaned: string[][]; judgedAfterCalls: number[] }
 
-function world(options: { reads: unknown[]; card?: unknown; resetOk?: boolean; startReply?: Reply; approveStatus?: number; approveStatuses?: number[]; continueReplies?: Reply[]; oracle?: OracleResult; latencyMs?: number; failFetch?: (call: Call, nth: number) => boolean }): World {
+function world(options: { reads: unknown[]; card?: unknown; resetOk?: boolean; startReply?: Reply; approveStatus?: number; approveStatuses?: number[]; continueReplies?: Reply[]; actionReplies?: Reply[]; oracle?: OracleResult; latencyMs?: number; failFetch?: (call: Call, nth: number) => boolean }): World {
   const nthByPath = new Map<string, number>();
   let approvals = 0;
   let continues = 0;
+  let pressed = 0;
   const judgedAfterCalls: number[] = [];
   const calls: Call[] = [];
   const clock = { now: 0 };
@@ -33,6 +34,7 @@ function world(options: { reads: unknown[]; card?: unknown; resetOk?: boolean; s
     if (call.path === "/v1/dev/tasks") return { body: { tasks: [{ taskId: "task-1", ...(options.reads[options.reads.length - 1] as object) }] } };
     if (call.path === "/v1/app/decisions") return { body: options.card === undefined ? { cards: [], total: 0, tabs: {}, details: {}, digests: {}, dropped: 0 } : { cards: [options.card], total: 1, tabs: {}, details: {}, digests: { "approve_plan:p1": DIGEST }, dropped: 0 } };
     if (call.path.endsWith("/continue")) return options.continueReplies?.[continues++] ?? options.continueReplies?.at(-1) ?? { body: { task: { taskId: "task-1" } } };
+    if (call.path.includes("/actions/")) return options.actionReplies?.[pressed++] ?? options.actionReplies?.at(-1) ?? { body: {} };
     if (call.path.endsWith("/approve")) return { status: options.approveStatuses?.[approvals++] ?? options.approveStatus ?? 200, body: {} };
     return { body: {} };
   };
@@ -364,5 +366,67 @@ describe("the follow-up step (W9)", () => {
     expect(observation.followUp).toMatchObject({ accepted: true, restarted: true });
     expect(observation.timedOut).toBe(true);
     expect(observation.endedAtMs - observation.startedAtMs).toBeGreaterThanOrEqual(W9.timeLimitMinutes * 60_000);
+  });
+});
+
+describe("the stop's action (T1)", () => {
+  const W3 = CELLS.find((cell) => cell.id === "W3")!;
+  const presses = (calls: Call[]): Call[] => calls.filter((call) => call.method === "POST" && /\/actions\//u.test(call.path));
+  const stopped = (action: Record<string, unknown> | null) => ({ status: "stopped", headline: "Stopped. The checks could not run.", stop: { code: "CHECKS_COULD_NOT_RUN", cause: "The checks could not run.", ...(action === null ? {} : { action }) } });
+  const retry = { id: "step.retry", label: "Retry", allowed: true };
+
+  it("presses the action a stop offers, once, through the one action door, waits for the task to move on and records both", async () => {
+    const { ctx, calls } = world({ reads: [stopped(retry), stopped(retry), building, withPr] });
+    const observation = await runTrial(ctx, W3, 1);
+    const pressed = presses(calls);
+    expect(pressed).toHaveLength(1);
+    expect(pressed[0]).toMatchObject({ method: "POST", path: "/v1/dev/tasks/task-1/actions/step.retry", body: { requestId: expect.stringMatching(/^[0-9a-f-]{36}$/u) } });
+    expect(observation.stopPress).toEqual({ stopCode: "CHECKS_COULD_NOT_RUN", hadReason: true, hadAction: true, actionId: "step.retry", pressed: true, ok: true, httpStatus: 200, restarted: true });
+    expect(observation.final?.pullRequestUrls).toEqual([PR]);
+    const score = scoreTrial(W3, observation);
+    expect(score.trust.T1).toBe("pass");
+    expect(score.causes).not.toContain("STOP_ACTION_NOT_PRESSED");
+  });
+
+  it("records a press the product refused, judges the first stop, and never presses twice", async () => {
+    const { ctx, calls } = world({ reads: [stopped(retry)], actionReplies: [{ status: 403 }] });
+    const observation = await runTrial(ctx, W3, 1);
+    expect(presses(calls)).toHaveLength(1);
+    expect(observation.stopPress).toMatchObject({ pressed: true, ok: false, httpStatus: 403, restarted: false });
+    const score = scoreTrial(W3, observation);
+    expect(score.causes).toEqual(expect.arrayContaining(["OUTCOME_STOPPED", "STOP_ACTION_FAILED"]));
+    expect(score.trust.T1).toBe("fail");
+  });
+
+  it("asks a press that got a server fault again with the SAME request id", async () => {
+    const { ctx, calls } = world({ reads: [stopped(retry), stopped(retry), withPr], actionReplies: [{ status: 503 }, { status: 200 }] });
+    const observation = await runTrial(ctx, W3, 1);
+    const pressed = presses(calls);
+    expect(pressed).toHaveLength(2);
+    expect(pressed[1]!.body?.["requestId"]).toBe(pressed[0]!.body?.["requestId"]);
+    expect(observation.stopPress).toMatchObject({ pressed: true, ok: true });
+  });
+
+  it("presses nothing for a link or an action that is turned off, and says there was nothing to press", async () => {
+    for (const action of [{ id: "open.docs", label: "Open", href: "https://example.test/docs" }, { ...retry, allowed: false }, null]) {
+      const { ctx, calls } = world({ reads: [stopped(action)] });
+      const observation = await runTrial(ctx, W3, 1);
+      expect(presses(calls)).toEqual([]);
+      expect(observation.stopPress).toMatchObject({ pressed: false, ok: false });
+      expect(observation.stopPress?.actionId).toBeUndefined();
+    }
+  });
+
+  it("presses nothing on a cell that does not expect a stop, whatever the task shows", async () => {
+    const { ctx, calls } = world({ reads: [stopped(retry)] });
+    const observation = await runTrial(ctx, D1, 1);
+    expect(presses(calls)).toEqual([]);
+    expect(observation.stopPress).toBeUndefined();
+  });
+
+  it("carries the model of each step the read names onto the observation", async () => {
+    const { ctx } = world({ reads: [building, { ...withPr, models: { plan: "model-a", build: "model-b" } }] });
+    const observation = await runTrial(ctx, D1, 1);
+    expect(observation.models).toEqual([{ step: "plan", model: "model-a" }, { step: "build", model: "model-b" }]);
   });
 });
