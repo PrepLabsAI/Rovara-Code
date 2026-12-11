@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import type { App } from "aws-cdk-lib";
 import { Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { LINEAR_APP_SECRET_LEAF, LinearAppSettingsSchema } from "../../packages/broker/src/aws/linear-connections.js";
 import { LINEAR_WEBHOOK_PATH } from "../../packages/broker/src/aws/linear-app-webhook.js";
 import { buildAgentXApp } from "../../infra/lib/app.js";
@@ -155,7 +155,7 @@ const liveFor = (env: SettingsEnvironment, change: Record<string, string | undef
 const NOW = 1_800_000_000_000;
 const ID_ARGUMENT = /:(?:OidcIssuer|OidcAudience|DeveloperOidcIssuer|DeveloperOidcClientId|DeveloperGithubClientId)=/u;
 const planFor = (env: SettingsEnvironment, live: LiveParameters | undefined, typed: Record<string, string> = {}, orchestratorLive: LiveParameters | undefined = orchestratorSettingsParameters(env)) =>
-  planRelease({ env, controlPlaneStack: "AgentXControlPlane", orchestratorStack: "AgentXSlackOrchestrator", controlPlane: live, orchestrator: orchestratorLive, install: CONTROL_PLANE_RELEASE_PARAMETERS[env], typed, nowMs: NOW });
+  planRelease({ env, controlPlaneStack: "AgentXControlPlane", orchestratorStack: "AgentXSlackOrchestrator", controlPlane: live, orchestrator: orchestratorLive, typed, nowMs: NOW });
 
 describe("was/now lines", () => {
   const planned = { A: "1", B: "2" };
@@ -193,15 +193,18 @@ describe("the one report and the sign-in stop", () => {
     }
   });
 
-  it("is one report for the install parameters, the control plane settings and the orchestrator, in the order a release deploys them", () => {
+  it("is one report for the control plane settings and the orchestrator, in the order a release deploys them, and leaves the install parameters to their one source", () => {
     const live = liveFor("beta", { CoreAgentModel: "old-model", SlackViaChannel: "disabled" });
     const plan = planFor("beta", live, {}, { ...orchestratorSettingsParameters("beta"), ModelId: "old-orchestrator-model" });
     const lines = plan.report.split("\n");
     const at = (text: string): number => lines.findIndex((line) => line.includes(text));
-    expect(at("AgentXControlPlane CoreAgentModel: was \"old-model\"")).toBeGreaterThan(-1);
     expect(at("AgentXControlPlane SlackViaChannel: was \"disabled\" now \"enabled\"")).toBeGreaterThan(-1);
-    expect(at("AgentXControlPlane CoreAgentModel")).toBeLessThan(at("AgentXSlackOrchestrator ModelId: was \"old-orchestrator-model\""));
+    expect(at("AgentXControlPlane SlackViaChannel")).toBeLessThan(at("AgentXSlackOrchestrator ModelId: was \"old-orchestrator-model\""));
     expect(plan.report.match(/Release settings, was\/now/gu)).toHaveLength(1);
+    // The install parameters are #2071's lines (parameterWasNowLines, also in the approval summary): not listed, so never contradicted or doubled here.
+    expect(plan.report).not.toContain("CoreAgentModel: was");
+    expect(plan.report).not.toContain("TestServiceImages: was");
+    expect(plan.controlPlaneArguments.some((argument) => /:(?:CoreAgentModel|TestServiceImages)=/u.test(argument))).toBe(false);
   });
 
   it("a change that is not about sign-in (a Slack switch, the orchestrator) is reported and does not stop the release", () => {
@@ -259,7 +262,7 @@ describe("the one report and the sign-in stop", () => {
 
   it("a method the file has off but the stack has on is turned off with an empty id, and stops until confirmed", () => {
     const off = parseSettings(readFileSync(settingsPath("beta"), "utf8").replace(/"github": \{[^}]*\}/u, '"github": null'));
-    const plan = planRelease({ env: "beta", settings: off, controlPlaneStack: "AgentXControlPlane", orchestratorStack: "AgentXSlackOrchestrator", controlPlane: liveFor("beta"), orchestrator: undefined, install: {}, typed: {}, nowMs: NOW });
+    const plan = planRelease({ env: "beta", settings: off, controlPlaneStack: "AgentXControlPlane", orchestratorStack: "AgentXSlackOrchestrator", controlPlane: liveFor("beta"), orchestrator: undefined, typed: {}, nowMs: NOW });
     expect(plan.signInChanges).toContain('AgentXControlPlane DeveloperGithubClientId: was "set" now "not set"');
     expect(plan.signInChanges).toContain('AgentXControlPlane DeveloperSignInGithub: was "enabled" now "disabled"');
     expect(plan.controlPlaneArguments).toContain("AgentXControlPlane:DeveloperGithubClientId=");
@@ -340,6 +343,10 @@ describe("parity covers them", () => {
 
 describe("the release, end to end up to the first deploy", () => {
   beforeAll(async () => { await loadPublicApiUrlContracts(); });
+  // The release cannot tell beta from production without a beta account (#2071): the invented one below differs from the account the tests release into.
+  const originalBeta = process.env.BETA_ACCOUNT_ID;
+  beforeAll(() => { process.env.BETA_ACCOUNT_ID = "222222222222"; });
+  afterAll(() => { if (originalBeta === undefined) delete process.env.BETA_ACCOUNT_ID; else process.env.BETA_ACCOUNT_ID = originalBeta; });
 
   const stack = (live: LiveParameters): { Parameters: { ParameterKey: string; ParameterValue: string }[] } => ({ Parameters: Object.entries(live).map(([ParameterKey, ParameterValue]) => ({ ParameterKey, ParameterValue: ParameterValue ?? "" })) });
   /** A runner whose aws calls answer describe-stacks for the two stacks, and nothing else: any other call is a failure of the test. */
@@ -393,6 +400,13 @@ describe("the release, end to end up to the first deploy", () => {
     try { expect(planReleaseSettings(runnerFor(live), options(true), "111111111111").signInChanges).toHaveLength(2); } finally { confirmed.restore(); }
   });
 
+  it("the install parameters have one source: the deploy prints parameterWasNowLines, the settings plan never does", () => {
+    const source = readFileSync("scripts/release-production.ts", "utf8");
+    const plan = source.slice(source.indexOf("export function planReleaseSettings("), source.indexOf("function deployControlPlane("));
+    expect(plan).not.toContain("parameterWasNowLines");
+    expect(source.match(/data\.parameterWasNowLines\(/gu)).toHaveLength(1);
+  });
+
   it("the plan is made before the foundation or any stack is deployed, and the deploys use its arguments", () => {
     const source = readFileSync("scripts/release-production.ts", "utf8");
     const release = source.slice(source.indexOf("export async function releaseProduction("));
@@ -422,7 +436,7 @@ describe("npm run release:settings (read only)", () => {
   it("prints the one report for both stacks from what it reads", () => {
     const text = wasNowReport("beta" satisfies SettingsEnvironment, describe_, 1_800_000_000_000, {});
     expect(text).toContain('AgentXControlPlane DeveloperSignInSlack: was "disabled" now "enabled"');
-    expect(text).toContain('AgentXControlPlane TestServiceImages: was "none" now "mirrored"');
+    expect(text).not.toContain("TestServiceImages: was");
     expect(text).toContain("AgentXSlackOrchestrator ModelId: was \"(not set)\" now \"us.anthropic.claude-sonnet-4-6\"");
   });
 

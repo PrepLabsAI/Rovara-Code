@@ -223,14 +223,12 @@ export interface ReleasePlanInput {
   readonly env: SettingsEnvironment; readonly settings?: SettingsFile;
   readonly controlPlaneStack: string; readonly orchestratorStack: string;
   readonly controlPlane: LiveParameters | undefined; readonly orchestrator: LiveParameters | undefined;
-  /** The install parameters the release already writes (control-plane.ts CONTROL_PLANE_RELEASE_PARAMETERS). */
-  readonly install: Readonly<Record<string, string>>;
   readonly typed: Readonly<Record<string, string>>;
   readonly nowMs: number;
 }
 
 export interface ReleasePlan {
-  /** `--parameters` for the control plane deploy: the settings, the ids that change, and the sign-in cutoffs. The install parameters ride controlPlaneParameterArguments as before. */
+  /** `--parameters` for the control plane deploy: the settings, the ids that change, and the sign-in cutoffs. The install parameters ride controlPlaneParameterArguments as before and are reported by their own lines (scripts/release-was-now.ts, control-plane.ts parameterWasNowLines): one source, so this report does not list them. */
   readonly controlPlaneArguments: string[];
   readonly orchestratorArguments: string[];
   /** Typed parameters the deploy must not also pass (this plan carries them). */
@@ -264,7 +262,7 @@ function refuseTypedAdminConflict(structural: Readonly<Record<string, string>>, 
 }
 
 /**
- * The whole release's settings in one pass, before anything is deployed: the arguments for both stacks, the one was/now report (install parameters, control plane settings, orchestrator settings; an id as set or not set),
+ * The whole release's settings in one pass, before anything is deployed: the arguments for both stacks, the one was/now report (control plane settings, orchestrator settings; an id as set or not set),
  * and the sign-in changes that stop the release until `--confirm-sign-in-change`.
  */
 export function planRelease(input: ReleasePlanInput): ReleasePlan {
@@ -276,14 +274,14 @@ export function planRelease(input: ReleasePlanInput): ReleasePlan {
   const since = signInSinceParameters(wanted, input.controlPlane, Math.floor(input.nowMs / 1000));
   // An id the stack already holds is left as it is; one that changes (typed, or turned off) is passed.
   const identityChanges = Object.fromEntries(Object.entries(identity).filter(([name, value]) => (input.controlPlane?.[name] ?? "") !== value));
-  const planned = { ...input.install, ...wanted, ...since };
+  const planned = { ...wanted, ...since };
   const controlPlaneChanges = changesFor(input.controlPlaneStack, planned, input.controlPlane);
   const orchestratorParameters = orchestratorSettingsParameters(input.env, settings);
   const orchestratorChanges = changesFor(input.orchestratorStack, orchestratorParameters, input.orchestrator);
   const signInChanges = controlPlaneChanges.filter((change) => SIGN_IN_PARAMETERS.has(change.name)).map((change) => change.line);
   const section = (stack: string, count: number, changes: readonly Change[]): string => (changes.length === 0 ? `  ${stack}: ${String(count)} settings, none would change\n` : `  ${stack}: ${String(changes.length)} of ${String(count)} would change\n${changes.map((change) => `    ${change.line}`).join("\n")}\n`);
   const report = [
-    `Release settings, was/now for ${input.env}. Nothing has been deployed yet. An id is shown as set or not set, never as text.\n`,
+    `Release settings, was/now for ${input.env}. Nothing has been deployed yet. An id is shown as set or not set, never as text. The install parameters (CoreAgentModel, TestServiceImages) are in the approval summary's was/now lines and again just before the control plane deploy.\n`,
     section(input.controlPlaneStack, Object.keys(planned).length, controlPlaneChanges), section(input.orchestratorStack, Object.keys(orchestratorParameters).length, orchestratorChanges),
     signInChanges.length === 0 ? "  sign-in: nothing differs from the live stack\n" : `  sign-in: ${String(signInChanges.length)} setting${signInChanges.length === 1 ? "" : "s"} differ from the live stack; the release stops unless it is run with --confirm-sign-in-change\n`,
   ].join("");

@@ -9,7 +9,8 @@ import { RELEASE_ENVIRONMENT_VARIABLE as CONTRACT_RELEASE_ENVIRONMENT_VARIABLE, 
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { RELEASE_ENVIRONMENT_CONTEXT_KEY, RELEASE_ENVIRONMENT_VARIABLE, releaseEnvironmentFromContext } from "../../infra/lib/release-environment.js";
 import { VERIFICATION_RESULTS_CONTEXT_KEY, VERIFICATION_RESULTS_VARIABLE, verificationResultsFromContext } from "../../infra/lib/verification-results.js";
-import { CONTROL_PLANE_RELEASE_CONTEXT, CONTROL_PLANE_RELEASE_PARAMETERS, RELEASE_ENVIRONMENTS, controlPlaneContextArguments, controlPlaneParameterArguments, parameterChangeLines, releaseEnvironmentFor } from "../../scripts/release-data/control-plane.js";
+import { CONTROL_PLANE_RELEASE_CONTEXT, CONTROL_PLANE_RELEASE_PARAMETERS, RELEASE_ENVIRONMENTS, controlPlaneContextArguments, controlPlaneParameterArguments, parameterWasNowLines, releaseEnvironmentFor } from "../../scripts/release-data/control-plane.js";
+import { assertReleaseEnvironmentKnown, knownBetaAccount } from "../../scripts/release-production.js";
 import { verificationResultsEnabled } from "../../packages/broker/src/core/test-env/known-failing.js";
 import { skipLambdaBundling } from "../support/skip-bundling.js";
 
@@ -125,18 +126,35 @@ describe("the release data the control plane deploy carries", () => {
   it("decides the environment by account, never by profile name: beta only in the beta account", () => {
     expect(releaseEnvironmentFor("111111111111", "111111111111")).toBe("beta");
     expect(releaseEnvironmentFor("222222222222", "111111111111")).toBe("production");
-    expect(releaseEnvironmentFor("111111111111", undefined)).toBe("production");
   });
 
-  it("says was and now for each install parameter the release changes, and nothing for one that already holds its value", () => {
+  it("refuses when no beta account is known: no fallback to production", () => {
+    expect(() => releaseEnvironmentFor("111111111111", undefined)).toThrow(/cannot tell beta from production/u);
+    expect(() => assertReleaseEnvironmentKnown({})).toThrow(/neither BETA_RELEASE_ROLE_ARN .* nor BETA_ACCOUNT_ID/u);
+    expect(() => assertReleaseEnvironmentKnown({ BETA_ACCOUNT_ID: "not-an-account" })).toThrow(/cannot tell beta from production/u);
+    expect(() => assertReleaseEnvironmentKnown({ BETA_RELEASE_ROLE_ARN: "arn:aws:iam::111111111111:role/x" })).not.toThrow();
+    expect(() => assertReleaseEnvironmentKnown({ BETA_ACCOUNT_ID: "111111111111" })).not.toThrow();
+    expect(knownBetaAccount({ BETA_RELEASE_ROLE_ARN: "arn:aws:iam::111111111111:role/x", BETA_ACCOUNT_ID: "222222222222" })).toBe("111111111111");
+    expect(knownBetaAccount({ BETA_ACCOUNT_ID: "222222222222" })).toBe("222222222222");
+  });
+
+  it("the production release script refuses an unknown environment before it builds, pushes or deploys anything", () => {
+    const source = readFileSync("scripts/release-production.ts", "utf8");
+    const call = source.indexOf("assertReleaseEnvironmentKnown(process.env);");
+    expect(call).toBeGreaterThan(0);
+    for (const first of ["ensureRepository(runner, options);", "buildAndPushWorker(", 'runner.run("npx", [\n    "cdk",\n    "deploy"']) expect(source.indexOf(first, call), first).toBeGreaterThan(call);
+  });
+
+  it("says was, now or same for EVERY install parameter the release sets", () => {
     const deployed: Record<string, string> = { CoreAgentModel: "claude-haiku-5-5", TestServiceImages: "none" };
-    expect(parameterChangeLines("production", (name) => deployed[name])).toEqual([
+    expect(parameterWasNowLines("production", (name) => deployed[name])).toEqual([
       "  CoreAgentModel: was claude-haiku-5-5, now claude-sonnet-5-5",
       "  TestServiceImages: was none, now mirrored",
     ]);
-    expect(parameterChangeLines("beta", () => "")).toEqual(["  CoreAgentModel: was (not set), now claude-sonnet-5-5", "  TestServiceImages: was (not set), now mirrored"]);
-    expect(parameterChangeLines("beta", () => undefined)).toHaveLength(2);
-    expect(parameterChangeLines("beta", (name) => CONTROL_PLANE_RELEASE_PARAMETERS.beta[name])).toEqual([]);
+    expect(parameterWasNowLines("beta", () => "")).toEqual(["  CoreAgentModel: was (not set), now claude-sonnet-5-5", "  TestServiceImages: was (not set), now mirrored"]);
+    expect(parameterWasNowLines("beta", () => undefined)).toHaveLength(2);
+    expect(parameterWasNowLines("beta", (name) => CONTROL_PLANE_RELEASE_PARAMETERS.beta[name])).toEqual(["  CoreAgentModel: same (claude-sonnet-5-5)", "  TestServiceImages: same (mirrored)"]);
+    expect(parameterWasNowLines("production", (name) => (name === "TestServiceImages" ? "mirrored" : "claude-haiku-5-5"))).toEqual(["  CoreAgentModel: was claude-haiku-5-5, now claude-sonnet-5-5", "  TestServiceImages: same (mirrored)"]);
   });
 
   it("the production release script puts both into the control plane deploy and prints the was/now lines before it deploys", () => {
@@ -145,9 +163,9 @@ describe("the release data the control plane deploy carries", () => {
     const body = deploy.slice(0, deploy.indexOf("\n}\n"));
     expect(body).toContain("...data.controlPlaneContextArguments(environment),");
     expect(body).toContain("...data.controlPlaneParameterArguments(environment, CONTROL_PLANE_STACK),");
-    expect(body).toContain("data.parameterChangeLines(environment,");
-    expect(body.indexOf("data.parameterChangeLines(")).toBeLessThan(body.indexOf('runner.run("npx"'));
-    expect(body).toContain("const environment = data.releaseEnvironmentFor(accountId, betaAccountFromEnvironment(process.env));");
+    expect(body).toContain("data.parameterWasNowLines(environment,");
+    expect(body.indexOf("data.parameterWasNowLines(")).toBeLessThan(body.indexOf('runner.run("npx"'));
+    expect(body).toContain("const environment = data.releaseEnvironmentFor(accountId, knownBetaAccount(process.env));");
     // Loaded after the build, never at the top (tests/contract/release-fresh-checkout.test.ts keeps the static closure free of packages/).
     expect(source).toContain('releaseData = await import("./release-data/control-plane.js");');
     expect(source).not.toMatch(/^import .* from "\.\/release-data\//mu);
