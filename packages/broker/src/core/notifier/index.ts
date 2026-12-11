@@ -4,3 +4,6 @@ export * from "./render.js";
 export * from "./ack.js";
 export * from "./decide.js";
 export * from "./notifier.js";
+export * from "./seen-store.js";
+export * from "./follow.js";
+export * from "./sinks.js";

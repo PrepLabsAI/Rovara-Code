@@ -34,6 +34,7 @@ import { renderLinearStop, typedStopOf } from "../core/notifier/index.js";
 import type { LinearProjectEvent } from "./linear-app-webhook.js";
 import type { LinearAppSettings, LinearConnections } from "./linear-connections.js";
 import { sendLinearActivity } from "../core/notifier/sender.js";
+import { rememberLinearSession } from "../core/notifier/follow.js";
 
 /**
  * The Linear tracker's access for ONE company over its OAuth connection: every call sends that company's own access token (`Bearer`), refreshed as needed. The app acts as
@@ -359,6 +360,20 @@ async function deliverSession(wiring: LinearAppIntakeWiring, ids: Ids, event: Li
   }
 }
 
+/**
+ * ONE-PLAN 1210: remembers that this Linear agent session follows the Rovara session the ring started or found, so the one notifier (`core/notifier`) tells it what the task does from then on. Best effort: the task stands without it.
+ */
+async function followSession(wiring: LinearAppIntakeWiring, ids: Ids, result: Ring, linearSessionId: string): Promise<void> {
+  const sessionId = result.kind === "started" || result.kind === "duplicate" ? result.sessionId : undefined;
+  if (sessionId === undefined) return;
+  try {
+    const ports = await wiring.intakeFor?.(ids.companyId);
+    if (ports !== undefined) await rememberLinearSession(ports.table.store, ids.companyId, { sessionId, linearSessionId }, ports.table.now);
+  } catch (error) {
+    wiring.log({ event: "linear.session_not_followed", ...ids, error: error instanceof Error ? error.name : "unknown" });
+  }
+}
+
 /** What the session is told once it is acknowledged: the issue is read and the doorbell rung, then what came of it. A session that names no issue is told so, never left on "looking". */
 async function answerSession(wiring: LinearAppIntakeWiring, ids: Ids, heard: { pick: TeamPick; connectedWorkspace: string }, session: { issueId?: string | null | undefined; issue?: { id: string } | null | undefined }, sessionId: string): Promise<void> {
   const issueId = session.issueId ?? session.issue?.id;
@@ -368,6 +383,7 @@ async function answerSession(wiring: LinearAppIntakeWiring, ids: Ids, heard: { p
     return;
   }
   const result = await ring(wiring, ids, heard, issueId, sessionId);
+  await followSession(wiring, ids, result, sessionId);
   const said = outcomeSaid(result, agentLinksOf(await wiring.app().catch(() => undefined)));
   await say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "outcome", ids.project), type: said.type, body: said.body });
 }

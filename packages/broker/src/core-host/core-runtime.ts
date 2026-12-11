@@ -53,6 +53,8 @@ export interface CoreServiceWiring {
   /** R1 + L1 6.2: write a ticket's own plan-ready and closed moments (the ticket write-back is wired for the company). Needs the company's milestones; absent: none are written. */
   ticketMoments?: boolean | undefined;
   threadRefresh?: ((orgId: OrgId, sessionId: string, store: DocumentStore) => Promise<void>) | undefined;
+  /** ONE-PLAN 1210: the company's one notifier, told of each task whose session changed (`aws/hosted-notifier.ts`). */
+  notifier?: { notify(taskId: string): Promise<unknown> } | undefined;
 }
 
 export interface CoreRuntimeOptions {

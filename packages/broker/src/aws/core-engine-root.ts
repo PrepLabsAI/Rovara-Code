@@ -242,6 +242,8 @@ import type { ReviewCommentEvent, ReviewRequestResult } from "../core/sources/gi
 import { readWikiTaskUse } from "../core/wiki/agent-context.js";
 import { creatorMayUseProject } from "../developer/role-may.js";
 import { sendChatEvent, sendLinearActivity } from "../core/notifier/sender.js";
+import { hostedNotifier } from "./hosted-notifier.js";
+import type { TaskStanding } from "../core/task-view/index.js";
 
 type DynamoSender = { send(command: unknown): Promise<unknown> };
 
@@ -930,6 +932,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   // HW5b: where the deployment serves ONE chat that can name a person (`ChatThreads.personOf`), a press in it may approve a low or medium risk plan (`hosted-approvers.ts` `chat`).
   /** S1: what this install can serve of the task action registry on a thread card: the plan decision (the approval gate), the merge (always wired) and the People moves (where the task rules are). */
   const taskActionCapabilities = { plan: true, merge: true, people: inputs.taskRules !== undefined } as const;
+  // ONE-PLAN 1210: the owner's reader of a task (the core's own `taskStanding`, asked as the task's owner), filled once the dev routes exist; every company's one notifier asks it at notice time, never before.
+  const ownerStanding: { read?: (caller: { developerId: string; name: string }, taskId: string) => Promise<TaskStanding | undefined> } = {};
   const resolveApprovalProofKey = () => (inputs.callbackSigningKey === undefined ? undefined : approvalProofKeyOf(inputs.callbackSigningKey));
   const chatApproval = hostedChatApproval(inputs.chatThreads, { membershipOf, projectGrantRole }, resolveApprovalProofKey());
   // Web task channel C8 (option b): the attention email, OFF unless ROVARA_ATTENTION_EMAIL is `on` (attention-email.ts). One attempt per invoke: a send whose answer was lost is never sent again.
@@ -1317,6 +1321,14 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             isMember: async (orgId, personId) => (await membershipOf(personId))?.companyId === orgId, taskActions: taskActionCapabilities, log: (event, fields) => log({ component: "channel_thread", event, companyId, ...fields }) }) }),
           // R1 + L1 6.2: a ticket's own plan-ready and closed moments are written only where the ticket write-back is wired (the company has the Linear connection).
           ticketMoments: inputs.linearIntake !== undefined && milestones !== undefined,
+          // ONE-PLAN 1210 (PLAN.md 5.6): the ONE notifier, on for every company (no switch): the chat thread and the Linear agent session a task was started from are told by it, from the task's view, once.
+          notifier: hostedNotifier({
+            companyId, store: registry.require("storage"), flow: flow.deps, ...(inputs.chatThreads === undefined ? {} : { threads: inputs.chatThreads }),
+            isMember: async (orgId, personId) => (await membershipOf(personId))?.companyId === orgId, origin: originOf,
+            ...(inputs.linearIntake === undefined ? {} : { linearActivity: linearCompanyApiAccess(inputs.linearIntake.connections, companyId, inputs.linearIntake.fetch).agentActivity }),
+            ownerStanding: async (caller, taskId) => ownerStanding.read?.(caller, taskId), now: () => now().getTime(),
+            log: (event, fields) => log({ component: "notifier", event, companyId, ...fields }),
+          }),
           ...(lessons === undefined ? {} : { humanEdit: lessons.host.noteHumanEdit }),
           upkeep: { administers: upkeep.administers, setupRead: (orgId, project) => (orgId === companyId ? readSetupBrokenNotice({ flow: flow.deps }, project) : Promise.resolve(undefined)), setupLink: (project) => projectPageUrl(originOf(), project) },
         });
@@ -1580,6 +1592,10 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       },
     });
     const deployedCallerOf = deployedCallerFromMembership(membershipOf);
+    ownerStanding.read = async (caller, taskId) => {
+      const deployed = await deployedCallerOf({ developerId: caller.developerId, sessionId: "", name: caller.name });
+      return deployed === undefined ? undefined : routes.taskStanding?.(deployed, taskId);
+    };
     const chatThreads = inputs.chatThreads;
     const coreTasks = coreTaskEntryFrom(routes, deployedCallerOf, chatThreads === undefined ? undefined : (deployed, input) => recordChatThread({ chatThreads, runtimeFor: (companyId) => app.runtimeFor(companyId), now: () => now().getTime() }, deployed, input),
       // L4-U5d: a later message in that thread is input for the task (one line here; the rule and the routing are core-host/chat-thread-input.ts).
