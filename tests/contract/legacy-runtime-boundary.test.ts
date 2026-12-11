@@ -135,8 +135,8 @@ describe("legacy runtime boundary: which roles carry it", () => {
 
   it("is on no release pipeline role, and no other legacy stack gets a boundary policy", () => {
     const pipeline = rolesOf(PIPELINE_STACK);
-    // 19 (#1578): pipeline role, source role, 2 Code release roles, 2 Code preflight roles, 2 model gateway build roles, and 11 CDK stage action roles (5 Beta + 6 Production).
-    expect(pipeline).toHaveLength(19);
+    // 21 (#1578, then the install parameters' report): pipeline role, source role, 2 Code release roles, 2 Code preflight roles, 1 report role, 2 model gateway build roles, and 12 CDK stage action roles (5 Beta + 7 Production).
+    expect(pipeline).toHaveLength(21);
     for (const [id, role] of pipeline) expect(role.Properties.PermissionsBoundary, id).toBeUndefined();
     for (const stackName of [PIPELINE_STACK, "AgentXProductionRuntime"]) {
       expect(JSON.stringify(template(stackName)), stackName).not.toContain("PermissionsBoundary");
