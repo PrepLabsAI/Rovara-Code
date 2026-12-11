@@ -8,7 +8,7 @@ import {
   type SlackQueuedNotice, type SlackWorkflowStartInput,
 } from "../../packages/broker/src/aws/slack-workflow-choice.js";
 import { queuedNoticeOf } from "../../packages/broker/src/aws/slack-core-start.js";
-import { TICKET_QUEUED_WORDS, isTicketQueuedWords } from "../../packages/broker/src/core/ticket-updates/moments.js";
+import { TICKET_QUEUED_WORDS, isTicketQueuedWords } from "../../packages/broker/src/core/ticket-updates/queue-words.js";
 import { waitingWords } from "../../packages/broker/src/core/task-flow/task-queue-read.js";
 import { stateOf } from "../../packages/broker/src/core/task-view/index.js";
 

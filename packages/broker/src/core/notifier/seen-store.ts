@@ -12,7 +12,7 @@ export const SEEN_KEPT_SECONDS = 400 * 86_400;
 
 const SeenItemSchema = z.object({
   seenVersion: z.number().int().nonnegative(), seenStatus: z.enum(TASK_VIEW_STATUSES), seenStage: z.enum(TASK_VIEW_STAGES), seenHeadline: z.string().max(2_000),
-  seenCode: z.string().max(200).optional(), seenAction: z.string().max(200).optional(), seenAt: z.number().nonnegative(),
+  seenCode: z.string().max(200).optional(), seenAction: z.string().max(200).optional(), seenPrs: z.string().max(2_000).optional(), seenStop: z.string().max(200).optional(), seenOverrides: z.string().max(4_000).optional(), seenAt: z.number().nonnegative(),
 }).passthrough();
 
 const placeOf = (binding: Binding): string => createHash("sha256").update(JSON.stringify([binding.kind, binding.ref]), "utf8").digest("base64url").slice(0, 24);
@@ -31,14 +31,14 @@ export function documentSeenStore(store: Pick<DocumentStore, "get" | "put">, now
       const parsed = item === undefined ? undefined : SeenItemSchema.safeParse(item);
       if (parsed === undefined || !parsed.success) return undefined;
       const row = parsed.data;
-      return { version: row.seenVersion, status: row.seenStatus, stage: row.seenStage, headline: row.seenHeadline, code: row.seenCode, actionId: row.seenAction, at: row.seenAt };
+      return { version: row.seenVersion, status: row.seenStatus, stage: row.seenStage, headline: row.seenHeadline, code: row.seenCode, actionId: row.seenAction, prs: row.seenPrs, stop: row.seenStop, overrides: row.seenOverrides, at: row.seenAt };
     },
     async write(taskId, binding, seen: Seen) {
       await store.put({
         item: {
           ...seenKey(taskId, binding), entityType: "TASK_NOTIFIED", taskId, kind: binding.kind,
           seenVersion: seen.version, seenStatus: seen.status, seenStage: seen.stage, seenHeadline: seen.headline,
-          ...(seen.code === undefined ? {} : { seenCode: seen.code }), ...(seen.actionId === undefined ? {} : { seenAction: seen.actionId }), seenAt: seen.at,
+          ...(seen.code === undefined ? {} : { seenCode: seen.code }), ...(seen.actionId === undefined ? {} : { seenAction: seen.actionId }), ...(seen.prs === undefined ? {} : { seenPrs: seen.prs }), ...(seen.stop === undefined ? {} : { seenStop: seen.stop }), ...(seen.overrides === undefined || seen.overrides === "" ? {} : { seenOverrides: seen.overrides }), seenAt: seen.at,
           [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(now() / 1000) + SEEN_KEPT_SECONDS,
         },
         condition: when.or(when.absent(), when.lte("seenVersion", seen.version)),

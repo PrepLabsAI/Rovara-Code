@@ -30,7 +30,7 @@ const ADMIN_WORDS = "Waiting for a company admin to approve. It's over the compa
 const ADMINS_LINE = "Admins: Ana Admin and Ben Admin.";
 const adminWaitCore = {
   stage: "plan", status: "waiting", headline: ADMIN_WORDS, move: { who: "role", role: "a company admin" }, secondary: [],
-  action: { id: "task.remind-admins", label: "Remind the admins", allowed: true },
+  action: { id: "task.remind-admins", label: "Remind the admins", allowed: true, binding: { revision: 3 } },
   wait: { code: "PLAN_APPROVAL", role: "a company admin" },
   adminWait: { words: ADMIN_WORDS, admins: ["Ana Admin", "Ben Admin"], adminsLine: ADMINS_LINE },
 } as unknown as TaskViewCore;

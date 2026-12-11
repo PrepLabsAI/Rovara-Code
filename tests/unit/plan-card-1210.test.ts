@@ -281,7 +281,7 @@ describe("the renders of Slack, Linear and the pull request", () => {
     expect(root).not.toContain("Older line");
     expect(root).not.toContain("Risk: medium");
     expect(root).not.toContain("$");
-    const reply = renderReplies({ title: "Add CSV export", level: "full", entries, taskUrl: "https://app.example.test/tasks/1" }).find((entry) => entry.reserved)!;
+    const reply = renderReplies({ title: "Add CSV export", level: "full", entries, taskUrl: "https://app.example.test/tasks/1", planReady: { key: "plan_ready#v1", at, card: slackCard } }).find((entry) => entry.reserved)!;
     expect(reply.text).toContain("2 files · Medium risk · 10 to 20 minutes");
     expect(reply.text.endsWith("Approve on the Rovara page: https://app.example.test/tasks/1")).toBe(true);
     // An entry stored before the card keeps its older lines.

@@ -19,7 +19,7 @@ it.each([undefined])("an invalid internal origin is refused with fixed words (%s
 it("the tracker intake records the intake surface, not the ticket source text", async () => {
   const h = createHarness({ understandFirst: true }); await h.registerProject();
   h.deps.startExtras = createSessionStartExtras(h.deps.companyId);
-  const intake = intakePortsOf({ store: h.store, companyId: h.deps.companyId, now: () => h.clock.now, identity: { getPrincipal: async () => h.owner.principal, resolveExternalAccount: async () => h.owner.principal }, access: h.deps.access, flow: h.flow, owner: h.owner.principal, fenceKey: Buffer.alloc(32, 3), milestones: {} as never });
+  const intake = intakePortsOf({ store: h.store, companyId: h.deps.companyId, now: () => h.clock.now, identity: { getPrincipal: async () => h.owner.principal, resolveExternalAccount: async () => h.owner.principal }, access: h.deps.access, flow: h.flow, owner: h.owner.principal, fenceKey: Buffer.alloc(32, 3) });
   const answer = await intake.start(h.deps.companyId, developerIdOf(h.owner.principal), { requestId: newRequestId(), project: "payments", source: "nightly", input: { text: "Build it" }, binding: { kind: "tracker_item", system: "tracker", id: "issue-1", url: "https://tracker.example/issue-1" } } as never);
   expect((await h.store.get(taskKey(answer.task.taskId)))?.["origin"]).toBe("tracker");
 });

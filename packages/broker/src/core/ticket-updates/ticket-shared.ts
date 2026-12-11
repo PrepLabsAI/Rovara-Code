@@ -12,7 +12,7 @@
 import { ticketUpdateLevelOf, type OrgId } from "@agentx/contracts";
 import { taskKey } from "../task-flow/keys.js";
 import { scopeCoversCompany } from "./claims.js";
-import { originTicketOf, type TicketUpdatesDependencies } from "./handler.js";
+import { originTicketOf, type TicketUpdatesDependencies } from "./origin.js";
 import { readTicketUpdates } from "./settings.js";
 
 /**

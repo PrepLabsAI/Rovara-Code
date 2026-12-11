@@ -88,24 +88,32 @@ const planRootLines = (plan: TaskLogEntryOf<"plan_summary">): string[] => (plan.
   : planCardTicketLines(plan.card));
 
 /** The "plan ready" reply: the card and where to decide it, or (no card) the older one-line notice. */
-function planReadyReply(plan: TaskLogEntryOf<"plan_summary"> | undefined, title: string, detail: string | undefined): string {
+function planReadyReply(card: PlanOneScreen | undefined, plan: TaskLogEntryOf<"plan_summary"> | undefined, title: string, detail: string | undefined, adminWait: boolean): string {
   // UX lane I: no decision is made in Linear, and the card says so plainly (the same sentence on the ticket and in the session): "Approve on the Rovara page: <link>".
   const approve = approveOnPageWords(detail);
   // A plan above the company's spending limit for one task waits on a company admin: the same words as the chat card, no button and no dollar figure.
-  const waiting = plan?.adminWait === true ? [ADMIN_WAIT_WORDS] : [];
-  if (plan?.card === undefined) return `Plan ready for review: "${inertTicketTitle(title)}".${plan === undefined ? "" : ` Risk: ${plan.risk}.`}${waiting.length === 0 ? "" : ` ${ADMIN_WAIT_WORDS}`} ${approve}`;
-  return bounded([...planCardTicketLines(plan.card), ...waiting, approve], REPLY_MAX_CHARS);
+  const waiting = adminWait || plan?.adminWait === true ? [ADMIN_WAIT_WORDS] : [];
+  const shown = card ?? plan?.card;
+  if (shown === undefined) return `Plan ready for review: "${inertTicketTitle(title)}".${plan === undefined ? "" : ` Risk: ${plan.risk}.`}${waiting.length === 0 ? "" : ` ${ADMIN_WAIT_WORDS}`} ${approve}`;
+  return bounded([...planCardTicketLines(shown), ...waiting, approve], REPLY_MAX_CHARS);
 }
 
-export interface RootInput { title: string; level: TicketUpdateLevel; entries: readonly TaskLogEntry[]; taskUrl?: string | undefined; /** UX lane I: the proof line, read when the thread is drawn (level and method, no check or file names). */ proof?: string | undefined }
+export interface RootInput {
+  title: string; level: TicketUpdateLevel; entries: readonly TaskLogEntry[]; taskUrl?: string | undefined; /** UX lane I: the proof line, read when the thread is drawn (level and method, no check or file names). */ proof?: string | undefined;
+  /** Where the task stands now, from the task's view (the one notifier's): the status word and headline, and since when. Absent: read from the log's newest event. A stopped task says so here, in the same words as everywhere. */
+  state?: { words: string; at: string } | undefined;
+  /** The plan card of the plan waiting now, from the task's view: drawn in the root while the approval is open (the log's summary of it is drawn afterwards). */
+  card?: PlanOneScreen | undefined;
+}
 
 /** The root comment: what the ticket reads first. */
 export function renderRoot(input: RootInput): string {
   const { entries } = input;
-  const state = stateOf(entries);
-  const lines = [`Rovara: "${inertTicketTitle(input.title)}"`, `State: ${state.words} (since ${whenWords(state.at)})`];
+  const state = input.state ?? stateOf(entries);
+  const lines = [`Rovara: "${inertTicketTitle(input.title)}"`, `State: ${inertTicketLine(state.words, 300)} (since ${whenWords(state.at)})`];
   const plan = of(entries, "plan_summary").at(-1);
-  if (plan !== undefined && input.level !== "decisions") {
+  if (input.card !== undefined && input.level !== "decisions") lines.push(...planCardTicketLines(input.card));
+  else if (plan !== undefined && input.level !== "decisions") {
     lines.push(...planRootLines(plan));
   }
   const decisions = entries.filter((entry): entry is TaskLogEntryOf<"answer"> | TaskLogEntryOf<"approval"> => entry.kind === "answer" || entry.kind === "approval");
@@ -147,7 +155,11 @@ function pullRequestReplies(entries: readonly TaskLogEntry[], proofLine: string 
  * The replies the log calls for at this level, oldest first. `decisions` and up: one "Decision recorded" for each set of answers and for each approval. `full`: the open questions of a round, the plan ready (only while it
  * is the newest state), and the pull request. A reply for a question that has been answered, or a plan that has moved on, is not drawn (it would only be noise).
  */
-export function renderReplies(input: { title: string; level: TicketUpdateLevel; entries: readonly TaskLogEntry[]; taskUrl?: string | undefined; proof?: string | undefined }): ReplyDraft[] {
+export function renderReplies(input: {
+  title: string; level: TicketUpdateLevel; entries: readonly TaskLogEntry[]; taskUrl?: string | undefined; proof?: string | undefined;
+  /** The plan waits for approval now (from the task's view): the reply that says so, once per plan (`key`), with the card's lines when the view carries one. */
+  planReady?: { key: string; at: string; card?: PlanOneScreen | undefined; adminWait?: boolean | undefined } | undefined;
+}): ReplyDraft[] {
   const { entries } = input;
   const detail = input.taskUrl === undefined ? undefined : plainHttpsLink(input.taskUrl);
   const page = detail === undefined ? "on the Rovara page" : `on the Rovara page: ${detail}`;
@@ -163,12 +175,9 @@ export function renderReplies(input: { title: string; level: TicketUpdateLevel; 
     if (open.length > 0) {
       replies.push({ key: `questions:r${String(open[0]!.round)}`, reserved: true, at: open[0]!.at, text: bounded([`Rovara needs an answer${open.length > 1 ? "s" : ""}:`, ...open.map((entry, at) => `${String(at + 1)}. ${inertTicketLine(entry.text, LINE)}`), `Answer ${page}`], REPLY_MAX_CHARS) });
     }
-    const status = of(entries, "status");
-    const newest = status.at(-1);
-    if (newest?.moment === "plan_ready") {
-      const plan = of(entries, "plan_summary").at(-1);
-      const settled = of(entries, "approval").some((entry) => entry.at >= newest.at && entry.what !== "pull_request");
-      if (!settled) replies.push({ key: newest.key, reserved: true, at: newest.at, text: planReadyReply(plan, input.title, detail) });
+    if (input.planReady !== undefined) {
+      const plan = input.planReady.card === undefined ? of(entries, "plan_summary").at(-1) : undefined;
+      replies.push({ key: input.planReady.key, reserved: true, at: input.planReady.at, text: planReadyReply(input.planReady.card, plan, input.title, detail, input.planReady.adminWait === true) });
     }
     replies.push(...pullRequestReplies(entries, input.proof));
   }
