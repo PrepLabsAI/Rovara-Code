@@ -4,7 +4,7 @@
 import { TASK_ACTION_NOTES, type ActionBinding, type ActionDescription, type ActionOffer, type ActionValues, type TaskActionId, type TaskActionRisk } from "@agentx/contracts";
 import type { TaskRecord } from "../task-flow/records.js";
 import { confirmDigestOf } from "./digest.js";
-import { isRefusal, judge, refusalOfError } from "./judge.js";
+import { isRefusal, judge, refusalOfError, type Judged } from "./judge.js";
 import { TASK_ACTION_ENTRIES } from "./entries.js";
 import { mayDecidePlan, satisfies, standingOf } from "./standing.js";
 import type { ActionCaller, ActionEnv, Standing, TaskActionEntry } from "./types.js";
@@ -64,8 +64,8 @@ export const declaredExclusions = (): Array<{ id: TaskActionId; reason: string }
 /**
  * The form and the confirm of one press, for the person who pressed. A refusal (not found, not yours, not offered, stale) is answered INSTEAD of a spec. The confirm digest hashes what this confirm showed this person at this state.
  */
-export async function describeAction(env: ActionEnv, caller: ActionCaller, press: { actionId: string; taskId: string; binding: unknown; values?: ActionValues | undefined }): Promise<ActionDescription> {
-  const judged = await judge(env, caller, press);
+export async function describeAction(env: ActionEnv, caller: ActionCaller, press: { actionId: string; taskId: string; binding: unknown; values?: ActionValues | undefined; /** The judgment the entry point just made of this very press (the web door's), so it is not made twice. */ judged?: Judged | undefined }): Promise<ActionDescription> {
+  const judged = press.judged ?? await judge(env, caller, press);
   if (isRefusal(judged)) return { status: "refused", code: judged.code, reason: judged.reason };
   const { entry, task, binding } = judged;
   try {

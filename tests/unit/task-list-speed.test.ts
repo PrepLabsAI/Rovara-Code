@@ -106,15 +106,34 @@ describe("the detailed task list of a person with many closed tasks", () => {
     expect(stats.reads).toBeLessThanOrEqual(50 * 3 + 1 + 6 * 17);
   });
 
-  it("reads the rows of a page a few at a time, never more than eight at once", async () => {
+  it("reads the rows of a page in a sliding window, never more than sixteen at once", async () => {
     const db = new FakeDynamoDb();
     fiftyRows().forEach((row) => seed(db, row));
     const { client, stats } = counted(db);
     const core = coreReads(client);
     // With no detail, a row has one read in flight at a time, so this counts rows.
     await listWith(client, core.coreTasks)("?limit=50");
-    expect(stats.maxInFlight).toBeGreaterThan(1);
-    expect(stats.maxInFlight).toBeLessThanOrEqual(8);
+    expect(stats.maxInFlight).toBeGreaterThan(8);
+    expect(stats.maxInFlight).toBeLessThanOrEqual(16);
+  });
+
+  // ONE-PLAN 1210 speed lane (row 171): the first page of the list is 20 rows. What 20 rows cost is pinned, with each row's standing (about ten reads of the core's own) and without it (`standing=0`, the cheap first paint).
+  it("pins the reads of a page of 20 rows: 3 reads a row (mark, task, People list) and the Query, and for each open row its detail reads", async () => {
+    const rows = fiftyRows();
+    const open = rows.slice(30).filter((row) => row.status === "RUNNING").length;
+    for (const [query, perOpenRow] of [["?limit=20&detail=1", 17], ["?limit=20&detail=1&standing=0", 7]] as const) {
+      const db = new FakeDynamoDb();
+      rows.forEach((row) => seed(db, row));
+      const { client, stats } = counted(db);
+      const core = coreReads(client);
+      const page = await listWith(client, core.coreTasks)(query);
+      expect(page.tasks, query).toHaveLength(20);
+      expect(page.nextCursor, query).toBeDefined();
+      expect(stats.reads, query).toBeLessThanOrEqual(20 * 3 + 1 + open * perOpenRow);
+      // only the rows of the page are read at all (the window never reads past what the page can still use)
+      expect(core.calls.money.length, query).toBe(open);
+      expect(core.calls.standing.length, query).toBe(query.includes("standing=0") ? 0 : open);
+    }
   });
 
   it("asks for the project grant once per project even though the rows are read together", async () => {
