@@ -389,11 +389,6 @@ export * from "./model-egress-block.js";
 // TE-F1a (M2): the model-egress contracts and pure core (the `model-egress` port is in ports/model-egress.ts). Additive; depends on TE-F0a.
 export * from "./model-egress/index.js";
 // TE-F10 (0.5.20): old vs new prompt outputs side by side, with an independent judge (additive; no callers).
-export * from "./side-by-side.js";
-export * from "./side-by-side-judge.js";
-export * from "./side-by-side-judge-pin.js";
-export * from "./side-by-side-run.js";
-export * from "./side-by-side-render.js";
 // Option B (2026-11-16): the vendor-family check, moved out of the side-by-side lane so other contracts need not import it.
 export * from "./vendor-family.js";
 export * from "./model-serve.js";
