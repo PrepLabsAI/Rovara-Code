@@ -73,7 +73,7 @@ import { machineReasonWords } from "@agentx/contracts";
 import { CHOOSABLE_MACHINE_ROWS, machineSizeView, setMachineChoice, type MachineSizeView } from "../core/test-env/machine-size.js";
 import { DynamoDocumentStore } from "@rovara/aws-adapters";
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
-import { GET_READY_AUTO_START_AT_ONCE, environmentRoute, profileRoute, startGetReadyBestEffort } from "./environment-routes.js";
+import { GET_READY_AUTO_START_AT_ONCE, GET_READY_AUTO_START_BULK_MAX, environmentRoute, profileRoute, startGetReadyBestEffort } from "./environment-routes.js";
 import { addressesRoute } from "./addresses-routes.js";
 import { environmentRepositoriesOf } from "../core/environment/store.js";
 import { confirmTaskPeopleProposal, getTaskPeopleProposal, getTaskPeopleProposalMetadata, routeDeveloperTaskRequest, type DeveloperTaskRouteDependencies } from "./developer-tasks.js";
@@ -1746,12 +1746,14 @@ async function routeClientProjectsBulk(
   const parsed = BulkCreateClientProjectsRequestSchema.safeParse(jsonBody(request));
   if (!parsed.success) throw agentXError("CONFIG_INVALID", `invalid projects: ${parsed.error.issues[0]?.path.join(".") || "request"}: ${parsed.error.issues[0]?.message ?? "invalid"}`);
   const answer = await deps.createClientProjectsBulk(creator.developerId, parsed.data, ...naming);
+  // Get ready starts by itself for the first GET_READY_AUTO_START_BULK_MAX created projects only; the rest show the normal Get ready button.
+  const created = answer.results.flatMap((row) => (row.outcome === "created" ? [row.project] : [])), started = created.slice(0, GET_READY_AUTO_START_BULK_MAX);
   logDeveloperEvent({
     event: "client.projects_bulk_created", clientId: creator.client.clientId, by: creator.developerId,
     ...(creator.companyId === undefined ? {} : { companyId: creator.companyId }), asked: parsed.data.repositories.length,
-    created: answer.results.filter((row) => row.outcome === "created").length,
+    created: created.length, getReadyStarted: started.length,
   });
-  await getReadyAfterClientCreate(deps, creator, answer.results.flatMap((row) => (row.outcome === "created" ? [row.project] : [])));
+  await getReadyAfterClientCreate(deps, creator, started);
   return answer;
 }
 

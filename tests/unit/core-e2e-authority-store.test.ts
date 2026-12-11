@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { GetItemCommand, PutItemCommand, TransactWriteItemsCommand } from "@aws-sdk/client-dynamodb";
+import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { change, when, INDEX_EXPIRY_ATTRIBUTE, type TransactItem } from "@agentx/contracts";
 import { hostedAuthorityStore, hostedCreatorAuthority } from "../../packages/broker/src/aws/core-e2e-authority-store.js";
+import { withRequestMemo } from "../../packages/broker/src/aws/request-read-memo-client.js";
+import { withRequestReadMemo } from "../../packages/broker/src/core/request-read-memo.js";
 import { FakeDynamoDb } from "../support/ports/dynamodb-fake.js";
 import { hostedE2EStoreFixture as fixture } from "../support/core-e2e-hosted-store.js";
 
@@ -67,6 +70,17 @@ describe("hosted cross-table creator authority", () => {
     w.state.seed(marshall({ pk: `ORG#${companyId}#MEMBER#maya`, sk: "PROJECT#payments", entityType: "MEMBERSHIP", companyId, ownerKey: "maya", projectName: "payments", role: "developer", grantId: "grant-2" }));
     expect((await w.store.transact([...current.items, { kind: "put", item: { pk: "ROUND#3", sk: "META" } }])).applied).toBe(false);
     expect(w.state.raw("ROUND#3", "META")).toBeUndefined();
+  });
+
+  it("a transaction through the authority store empties the request read memo, so the next read of the row sees the write", async () => {
+    const w = await fixture(); const authority = (await w.creator())!;
+    const grantKey = { pk: `ORG#${companyId}#MEMBER#maya`, sk: "PROJECT#payments" };
+    const read = async () => ((await withRequestMemo(w.documentClient).send(new GetCommand({ TableName: "state", Key: grantKey, ConsistentRead: true }))) as { Item?: Record<string, unknown> }).Item;
+    await withRequestReadMemo(async () => {
+      expect((await read())?.touched).toBeUndefined();
+      expect((await w.store.transact([...authority.items, { kind: "update", key: grantKey, ops: [change.set("touched", true)] }])).applied).toBe(true);
+      expect((await read())?.touched).toBe(true);
+    });
   });
 
   it("fails closed without sign-in and refuses identity writes or foreign creators", async () => {

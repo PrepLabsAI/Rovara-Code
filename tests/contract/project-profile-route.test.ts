@@ -73,6 +73,20 @@ describe("GET /v1/dev/projects/{project}/profile", () => {
     expect(ProjectProfileSchema.parse(answer.body)).toMatchObject({ projectId: "alpha", version: 3, units: [{ path: ".", test: { value: { command: "npm test", tests: 120 } }, app: { value: { start: "npm run dev", port: 3000, env: [{ name: "DATABASE_URL", kind: "person" }] } } }] });
   });
 
+  it("a stored row's extra keys, at any depth, never reach the answer (secret sentinel)", async () => {
+    const SECRET = "sk_live_SENTINEL_do_not_serve";
+    const w = world();
+    const unit = PROFILE.units[0]!;
+    w.save(A, "alpha", { ...PROFILE, apiToken: SECRET, units: [{ ...unit, secretPath: SECRET,
+      test: { ...unit.test, token: SECRET, evidence: { runId: "r1", commit: "c1", at: "t", logLink: "l", cookie: SECRET }, value: { ...unit.test.value, password: SECRET } },
+      app: { ...unit.app, value: { ...unit.app.value, env: [{ name: "DATABASE_URL", kind: "person", value: SECRET }] } } }] });
+    w.as(BEN, "s-ben");
+    const answer = await w.call(PATH());
+    expect(answer.status).toBe(200);
+    expect(JSON.stringify(answer.body)).not.toContain(SECRET);
+    expect(answer.body).toMatchObject({ projectId: "alpha", version: 3, units: [{ path: ".", test: { value: { command: "npm test", tests: 120 } }, app: { value: { env: [{ name: "DATABASE_URL", kind: "person" }] } } }] });
+  });
+
   it("another company's person gets the 404 of a project that does not exist, and never the other company's profile", async () => {
     const w = world();
     w.save(A, "alpha", PROFILE);
