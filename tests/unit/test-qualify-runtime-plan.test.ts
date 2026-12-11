@@ -220,10 +220,10 @@ describe("the beta allowlist entry", () => {
   const realBeta = process.env["TEST_QUALIFY_BETA_ACCOUNT"];
   const realRelease = process.env["TEST_QUALIFY_RELEASE_ACCOUNT"];
   it.skipIf(realBeta === undefined || realRelease === undefined)("the shipped entry admits the beta account and refuses the release account (real ids from the environment)", () => {
-    expect(resolveQualifyTarget({ env: "production", profile: "rovara-beta", account: realBeta as string }, [ENV])).toMatchObject({ installation: "BETA", account: realBeta });
-    expect(() => resolveQualifyTarget({ env: "production", profile: "rovara-beta", account: realRelease as string }, [ENV])).toThrow(BETA_REFUSAL);
-    expect(() => resolveQualifyTarget({ env: "production", profile: "agentx-test", account: realRelease as string }, [ENV])).toThrow(/is not allowlisted for it/);
-    expect(() => resolveQualifyTarget({ env: ENV, profile: "agentx-test", account: realRelease as string }, [ENV])).toThrow("--account is only for the beta installation");
+    expect(resolveQualifyTarget({ env: "production", profile: "rovara-beta", account: realBeta }, [ENV])).toMatchObject({ installation: "BETA", account: realBeta });
+    expect(() => resolveQualifyTarget({ env: "production", profile: "rovara-beta", account: realRelease }, [ENV])).toThrow(BETA_REFUSAL);
+    expect(() => resolveQualifyTarget({ env: "production", profile: "agentx-test", account: realRelease }, [ENV])).toThrow(/is not allowlisted for it/);
+    expect(() => resolveQualifyTarget({ env: ENV, profile: "agentx-test", account: realRelease }, [ENV])).toThrow("--account is only for the beta installation");
   });
 });
 
