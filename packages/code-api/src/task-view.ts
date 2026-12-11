@@ -115,7 +115,7 @@ export const TASK_VIEW_EXAMPLE = {
 
 /**
  * ONE-PLAN 1210 (Code API 1.46): `POST /v1/dev/tasks/{taskId}/actions/{actionId}`, the ONE action door: a button of the view, pressed. `actionId` is the id of an action the view offered (the registry's own ids, `task-actions.ts`); a link action
- * (one with an `href`) is opened, never posted. Strict. `requestId` is the press (a double press acts once); `version` is the view's `version` the person saw (a task that has moved on since answers 409 with the current `version`);
+ * (one with an `href`) is opened, never posted. Strict. `requestId` is the press (a double press acts once); `version` is the view's `version` the person saw (a task that has moved on since answers 409 with the current `version`; it is REQUIRED for `plan.approve`, `plan.request-changes`, `plan.reject` and `task.merge`, whose press with none is refused 4xx `TASK_ACTION_NEEDS_INPUT`, reason `needs_input`, nothing done);
  * `confirmed` is the person's yes to a move Code held for a confirmation (Code's first answer to such a press is `{ confirm, confirmDigest }`, with nothing done); the yes counts only with that `confirmDigest`
  * (a press that sends `confirmed` without it is answered with the confirm again). `values` is the move's form.
  */

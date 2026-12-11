@@ -7,6 +7,7 @@
 //   - 200 `{ confirm, confirmDigest }`: the move waits for the person's yes (nothing was done); press again with `confirmed: true` and that `confirmDigest`: the yes is to THAT confirm.
 //   - 409 TASK_ACTION_STALE with `confirm` and `confirmDigest`: the confirm the person said yes to is not the one Code shows now (a merge's heads moved); nothing was done, the new confirm is here.
 //   - 409 TASK_ACTION_STALE with `version`: the task is no longer at the `version` the person saw (nothing was done).
+//   - TASK_ACTION_NEEDS_INPUT, reason `needs_input`: a plan decision (`plan.approve`, `plan.request-changes`, `plan.reject`) or `task.merge` was pressed with no `version`; the yes must name the view it is to (nothing was done).
 //   - 404 NOT_FOUND, reason `unknown_action`: Code has no such action (words that are not the missing route's, which Cloud reads as "not served").
 //   - 400 CONFIG_INVALID, reason `link_action`: the id names a link (an `href`), which is opened and never posted.
 //   - every other refusal: the registry's own code, reason and `writes`.
