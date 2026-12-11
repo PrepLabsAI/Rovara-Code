@@ -570,6 +570,12 @@ function provedByReadingItsText(plan: PlanDocument, id: string, text: string | u
 function coverageChecksOf(plan: PlanDocument) {
   return [...(plan.checks?.proposed ?? []), ...(plan.checks?.alsoRun ?? [])];
 }
+/** The requirements (and the ones above them) a page check or a signed-in check covers: one with a positive expectation runs the app in a browser, as a scenario does. */
+function browserCheckCoverage(plan: PlanDocument): string[] {
+  const running = [...(plan.pageChecks ?? []), ...(plan.signedInChecks ?? [])].filter((check) => check.expect.some((entry) => isPositivePageExpectation(entry.kind)));
+  return running.flatMap((check) => check.proves.flatMap(withAncestors));
+}
+
 /**
  * `claim-not-covered`, `claim-static-only`, `hidden-assertion-missing` and `checks-waived`. Every leaf claim and every
  * Not changing entry needs a check (a proof of a child also covers its ancestors, never the reverse); a leaf claim of a task that
@@ -595,8 +601,7 @@ function coverageFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQual
       if (runs) scenariosProving.set(id, [...(scenariosProving.get(id) ?? []), scenario]);
     }
   }
-  // A page check with a positive expectation runs the app in a browser: it covers the requirements it names (and the ones above them), as a scenario does.
-  for (const check of plan.pageChecks ?? []) if (check.expect.some((entry) => isPositivePageExpectation(entry.kind))) for (const id of check.proves.flatMap(withAncestors)) runtime.add(id);
+  browserCheckCoverage(plan).forEach((id) => runtime.add(id));
   for (const check of coverageChecksOf(plan)) {
     // A run of the project's test suite planned for a requirement runs the tests of the criteria under it too (a parent's suite run is not "a check that only reads files" for its children); any other check covers a claim and the claims above it.
     const suite = isTestSuiteRun(check);
@@ -660,7 +665,7 @@ const SIGN_IN_WORDS = /\b(?:sign(?:ed|s)?[ -]?in|log(?:ged|s)?[ -]?in|authentica
  */
 function pageCheckFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQualityFinding[] {
   if (needs.appStarts !== true) return [];
-  const proved = new Set((plan.pageChecks ?? []).flatMap((check) => check.proves.flatMap(withAncestors)));
+  const proved = new Set([...(plan.pageChecks ?? []), ...(plan.signedInChecks ?? [])].flatMap((check) => check.proves.flatMap(withAncestors)));
   const missing = plan.claims.filter((claim) => plan.noCheck?.[claim.id] === undefined && !proved.has(claim.id) && !SIGN_IN_WORDS.test(claim.text) && !isPermissionClaim(claim)
     && planPages({ claims: [{ ...claim, children: [] }] }).length > 0).map((claim) => claim.id);
   return missing.length === 0 ? [] : [planQualityFinding({ code: "page-check-missing", claimIds: missing.slice(0, CLAIM_FINDING_IDS_MAX) })];
@@ -699,9 +704,11 @@ function newFilesTestFindings(plan: PlanDocument): PlanQualityFinding[] {
   const created = planChangedFiles(plan).filter((path) => !isTestFile(path));
   if (created.length === 0) return [];
   const existingTests = (plan.expectedTestChanges ?? []).map((entry) => entry.test);
+  const citedAnywhere = plan.claims.flatMap(citedPathsUnder);
   const flagged = (plan.checks?.proposed ?? []).filter((check) => {
-    const test = testFileOf(check);
-    if (test === undefined || existingTests.some((known) => samePathEnd(known, test))) return false;
+    // A file check or a reader (`grep`, `cat`) only reads a file: it runs no test. A test the plan lists as existing, or cites as code it read, exists today.
+    const test = isStaticReaderCommand(check.command) ? undefined : testFileOf(check);
+    if (test === undefined || [...existingTests, ...citedAnywhere].some((known) => samePathEnd(known, test))) return false;
     const cited = (plan.checks?.proves[check.id] ?? []).flatMap((id) => { const claim = findClaim(plan.claims, id); return claim === undefined ? [] : citedPathsUnder(claim); }).filter((path) => !isTestFile(path));
     return cited.length === 0;
   }).map((check) => check.id);

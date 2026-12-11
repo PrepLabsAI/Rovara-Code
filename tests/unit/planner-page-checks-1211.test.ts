@@ -5,14 +5,14 @@
 //   3.6  the page-check naming rule has a stop-word and generic-word list and needs a meaningful word: `getByText("the")` and the page's own title name nothing.
 import { describe, expect, it } from "vitest";
 import {
-  PAGE_NAME_GENERIC_WORDS, PLAN_QUALITY_CODES, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, pageCheckProofOf, planQualityFinding, type OrgId, type PageCheck, type PlanDocument, type ProjectProfile,
+  PAGE_NAME_GENERIC_WORDS, PLAN_QUALITY_CODES, SignedInChecksSchema, signedInRequirementProofOf, parsePlanDocument, planBlockFromWire, signedInUnitsOf, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, pageCheckProofOf, planQualityFinding, type OrgId, type PageCheck, type PlanDocument, type ProjectProfile,
 } from "@agentx/contracts";
-import { PAGE_CHECKS_GUIDANCE, TEST_LOADS_ON_BASE_GUIDANCE, asksForPlanQuality, planDocumentInstructions, withoutPlanQualityText } from "../../packages/broker/src/developer/plan-instructions.js";
+import { PAGE_CHECKS_GUIDANCE, SIGNED_IN_CHECKS_GUIDANCE, TEST_LOADS_ON_BASE_GUIDANCE, asksForPlanQuality, planDocumentInstructions, withoutPlanQualityText } from "../../packages/broker/src/developer/plan-instructions.js";
 import { planQualityFindings } from "../../packages/broker/src/developer/plan-quality.js";
 import { autoRevisableFindings } from "../../packages/broker/src/developer/plan-self-check.js";
 import { claimProofKind, planOneScreen } from "../../packages/broker/src/developer/plan-one-screen.js";
 import { structuredPlanRules } from "../../packages/broker/src/core/plan/prompts.js";
-import { projectAppStarts } from "../../packages/broker/src/core/plan/context.js";
+import { projectAppStarts, projectBrowserFacts } from "../../packages/broker/src/core/plan/context.js";
 import { appStartsInProfile } from "../../packages/broker/src/core/proof/browser-evidence-derived.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { writeProjectProfile } from "../../packages/broker/src/core/environment/profile-store.js";
@@ -213,6 +213,13 @@ describe("2.4 the proving test is written against something that exists on the b
     expect(flagged(child)).toEqual([]);
   });
 
+  it("a file check that reads a test file, and a test the plan cites as code it read, are not tests of new files", () => {
+    const reader = testPlan({ checks: { proposed: [{ id: "c1", label: "test file unchanged", command: { cwd: "repo/web", executable: "grep", args: ["-q", "keep", "tests/export-csv.test.ts"], timeoutSeconds: 60 } }], proves: { c1: ["1"] } } as never });
+    expect(flagged(reader)).toEqual([]);
+    const cited = testPlan({ claims: [{ id: "1", text: "The export builds a CSV", evidence: [{ kind: "code", path: "repo/web/tests/export-csv.test.ts", startLine: 1, endLine: 9, note: "the existing test" }] }] });
+    expect(flagged(cited)).toEqual([]);
+  });
+
   it("reads the test file from the stacks' own names and ignores a check that runs no test file", () => {
     for (const args of [["pytest", "tests/test_export.py::test_header"], ["run", "src/export.spec.tsx:12"], ["test", "./export_test.go"]]) {
       const plan = testPlan({ checks: { proposed: [command("c1", args)], proves: { c1: ["1"] } } as never });
@@ -271,5 +278,102 @@ describe("3.6 the page-check naming rule has stop-words, generic words and a mea
   it("a text that is a quoted requirement text is still named exactly (the quote rule is unchanged)", () => {
     expect(pageAssertionsNameTheClaim([{ kind: "visible", by: { text: "Download" } }], claim)).toBe(false);
     expect(pageAssertionsNameTheClaim([{ kind: "text", by: { role: "button", name: "Export" }, equals: "Export CSV" }], claim, "/orders")).toBe(true);
+  });
+});
+
+describe("rung 3: the planner writes signedInChecks when the profile has a sign-in path", () => {
+  const asked = (over: Record<string, unknown>) => planDocumentInstructions({ kind: "plan", path: "FULL", planQuality: true, ...over });
+
+  it("is asked for only with page checks and a sign-in path, in a coding plan with the quality guidance", () => {
+    expect(asked({ pageChecks: true, signedInChecks: true })).toContain(SIGNED_IN_CHECKS_GUIDANCE);
+    for (const over of [{}, { pageChecks: true }, { signedInChecks: true }, { pageChecks: false, signedInChecks: true }]) expect(asked(over), JSON.stringify(over)).not.toContain(SIGNED_IN_CHECKS_GUIDANCE);
+    expect(planDocumentInstructions({ kind: "design", path: "FULL", planQuality: true, pageChecks: true, signedInChecks: true })).not.toContain(SIGNED_IN_CHECKS_GUIDANCE);
+    expect(withoutPlanQualityText(asked({ pageChecks: true, signedInChecks: true }))).not.toContain("signedInChecks");
+  });
+
+  it("describes one unit per requirement: an admin check and a member check, one positive and one hidden each, the member's hidden is the admin's positive", () => {
+    for (const words of ["`signedInChecks`", "\"role\": \"admin\" | \"member\"", "ONE unit of exactly two checks", "exactly one positive expectation", "exactly one `hidden` expectation", "SAME element", "FAIL on the code as it is today", "not the page's own title"]) {
+      expect(SIGNED_IN_CHECKS_GUIDANCE, words).toContain(words);
+    }
+  });
+
+  it("is consistent with the signed-in scenario guidance: one or the other for a requirement, never both", () => {
+    expect(SIGNED_IN_CHECKS_GUIDANCE).toContain("instead of a signed-in scenario (`sessionPath` and `role`)");
+    expect(SIGNED_IN_CHECKS_GUIDANCE).toContain("never plan both for the same requirement");
+  });
+
+  it("the structured planning rules ask for it only with the app starting and a sign-in path", () => {
+    const rules = (extra: Record<string, unknown>) => structuredPlanRules({ kind: "plan", path: "FULL", rovaraV2: true, ...extra });
+    expect(rules({ appStarts: true, signedIn: true })).toContain(SIGNED_IN_CHECKS_GUIDANCE);
+    expect(rules({ appStarts: true })).not.toContain(SIGNED_IN_CHECKS_GUIDANCE);
+    expect(rules({ signedIn: true })).not.toContain(SIGNED_IN_CHECKS_GUIDANCE);
+    expect(rules({ appStarts: true, signedIn: true })).toContain(PAGE_CHECKS_GUIDANCE);
+  });
+
+  const appOfAuth = (auth: unknown) => ({ state: "verified", source: "scan", evidence: { runId: "r1", commit: "a".repeat(40), at: "2026-12-10T10:00:00Z", logLink: "/x" }, value: { start: "npm run dev", port: 3000, health: "/", pages: [], services: [], env: [] }, ...(auth === undefined ? {} : { auth }) });
+  const storeWith = async (app: unknown) => {
+    const store = new MemoryDocumentStore();
+    await writeProjectProfile(store, org, "p1", { projectId: "p1", version: 1, updatedAt: "2026-12-10T10:00:00Z", units: [{ path: ".", language: ["typescript"], app }] } as unknown as ProjectProfile, undefined);
+    return store;
+  };
+
+  it("the profile's auth facts decide: a hosted provider, or no auth facts at all, is no sign-in path", async () => {
+    const hosted = { library: "clerk", stack: "node", sessionKind: "hosted", signUp: false };
+    const cookie = { library: "lucia", stack: "node", sessionKind: "db", signUp: true };
+    expect(await projectBrowserFacts({ store: await storeWith(appOfAuth(hosted)), companyId: org }, { project: "p1" })).toEqual({ appStarts: true, signedIn: false });
+    expect(await projectBrowserFacts({ store: await storeWith(appOfAuth(undefined)), companyId: org }, { project: "p1" })).toEqual({ appStarts: true, signedIn: false });
+    expect(await projectBrowserFacts({ store: await storeWith(appOfAuth(cookie)), companyId: org }, { project: "p1" })).toEqual({ appStarts: true, signedIn: true });
+    expect(await projectBrowserFacts({ store: new MemoryDocumentStore(), companyId: org }, { project: "p1" })).toEqual({ appStarts: false, signedIn: false });
+  });
+
+  const check = (id: string, role: "admin" | "member", expect: unknown[], over: Record<string, unknown> = {}) => ({ id, proves: ["1"], role, route: "/orders", expect, ...over });
+  const unit = () => [
+    check("sc1", "admin", [{ kind: "visible", by: { role: "button", name: "Export CSV" } }, { kind: "hidden", by: { text: "Access denied" } }]),
+    check("sc2", "member", [{ kind: "visible", by: { role: "heading", name: "Orders" } }, { kind: "hidden", by: { role: "button", name: "Export CSV" } }]),
+  ];
+
+  it("the unit the guidance describes parses, and is a unit the runner accepts (one positive and one negative per role)", () => {
+    const checks = SignedInChecksSchema.parse(unit());
+    const [entry] = signedInUnitsOf(checks, [{ claimId: "1", text: "The orders page shows an \"Export CSV\" button to an admin" }]);
+    expect(entry!.unit).toBeDefined();
+    expect(entry!.unit!.roleChecks).toHaveLength(2);
+    // Two positives for one role is not a unit.
+    const bad = SignedInChecksSchema.parse([check("sc1", "admin", [{ kind: "visible", by: { text: "Export CSV" } }, { kind: "visible", by: { text: "Orders" } }]), unit()[1]]);
+    expect(signedInUnitsOf(bad, [{ claimId: "1", text: "x" }])[0]!.unit).toBeUndefined();
+  });
+
+  it("the same naming rule applies: the admin's positive must name the requirement, and the page's own title never does", () => {
+    const checks = SignedInChecksSchema.parse(unit());
+    const side = (admin: "pass" | "fail") => ({ app: "ready" as const, egressAttempts: 0, roles: { admin: { signIn: "ok" as const, assertions: { "pc1.1": admin, "pc1.2": "pass" as const } }, member: { signIn: "ok" as const, assertions: { "pc2.1": "pass" as const, "pc2.2": "pass" as const } } } });
+    const rows = [{ claimId: "1", status: "ran" as const, sessionPath: "c" as const, sides: { base: side("fail"), candidate: side("pass") } }];
+    const prove = (text: string, as = checks) => signedInRequirementProofOf({ checks: as, claims: [{ claimId: "1", text }], rows })[0]!;
+    expect(prove("An admin sees the \"Export CSV\" button on the orders page")).toMatchObject({ result: "proven" });
+    expect(prove("An admin sees something on the orders page")).toMatchObject({ result: "checked_not_proven", reason: "test_does_not_name_it" });
+    // A page's own title as the proving positive names nothing, whatever the requirement says.
+    const titled = SignedInChecksSchema.parse([check("sc1", "admin", [{ kind: "visible", by: { role: "heading", name: "Orders" } }, { kind: "hidden", by: { text: "Access denied" } }]), check("sc2", "member", [{ kind: "visible", by: { text: "Welcome back" } }, { kind: "hidden", by: { role: "heading", name: "Orders" } }])]);
+    expect(prove("Add an orders page for admins", titled)).toMatchObject({ result: "checked_not_proven", reason: "test_does_not_name_it" });
+    // A generic word does not name it either.
+    const generic = SignedInChecksSchema.parse([check("sc1", "admin", [{ kind: "visible", by: { text: "the" } }, { kind: "hidden", by: { text: "Access denied" } }]), check("sc2", "member", [{ kind: "visible", by: { text: "Welcome back" } }, { kind: "hidden", by: { text: "the" } }])]);
+    expect(prove("The orders page shows the export to an admin", generic)).toMatchObject({ result: "checked_not_proven", reason: "test_does_not_name_it" });
+  });
+
+  it("the answer tool carries signedInChecks (flat locators, a test account role) into the document", () => {
+    const wire = {
+      title: "Export", why: [{ text: "Admins want it", author: "owner" }], claims: [{ id: "1", text: "An admin sees the Export CSV button on /orders" }], notChanging: ["None"], risks: ["None"], decisions: [],
+      signedInChecks: [
+        { id: "sc1", proves: ["1"], role: "admin", route: "/orders", expect: [{ kind: "visible", role: "button", name: "Export CSV" }, { kind: "hidden", text: "Access denied" }] },
+        { id: "sc2", proves: ["1"], role: "member", route: "/orders", expect: [{ kind: "visible", role: "heading", name: "Orders" }, { kind: "hidden", role: "button", name: "Export CSV" }] },
+      ],
+    };
+    const result = parsePlanDocument(planBlockFromWire(wire), { kind: "plan", repositoryPaths: [] });
+    if (!result.ok) throw new Error(result.errors.join("; "));
+    expect(result.plan.signedInChecks).toEqual(unit().map((entry) => ({ ...entry, expect: entry.expect })));
+  });
+
+  it("a signed-in check covers its requirement for the coverage rule, and a page requirement it proves is not flagged", () => {
+    const plan = (over: Partial<PlanDocument>) => planDocument({ claims: [{ id: "1", text: "An admin sees the /orders Export CSV button" }], notChanging: ["None"], decisions: [], checks: { proposed: [], proves: {} } as never, ...over });
+    const uncovered = (p: PlanDocument) => planQualityFindings(p, { kind: "plan", needs: { appStarts: true } }).filter((finding) => finding.code === "claim-not-covered").flatMap((finding) => finding.claimIds ?? []);
+    expect(uncovered(plan({}))).toContain("1");
+    expect(uncovered(plan({ signedInChecks: SignedInChecksSchema.parse(unit()) }))).not.toContain("1");
   });
 });

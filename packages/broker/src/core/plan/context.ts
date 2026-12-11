@@ -12,15 +12,27 @@ import type { StructuredPlanContext, StructuredPlanInput } from "./prompts.js";
 import type { ApplicationE2ESeams } from "../e2e/application-seams.js";
 import { offersApplicationE2EPlan } from "../../e2e/feature-plan-executable-kinds.js";
 import { readProjectProfile } from "../environment/profile-store.js";
-import { appStartsInProfile } from "../proof/browser-evidence-derived.js";
+import { provenAppUnitOf } from "../proof/browser-evidence-derived.js";
+import { signedInOfferOf } from "../../e2e/feature-plan-signed-in.js";
 
-/** Whether the task's project profile says its app starts (Get ready proved it): the coding planner is then asked for page checks, and the plan check flags a page requirement with none. Read fail-closed: a profile that does not read is "no". */
-export async function projectAppStarts(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "project">): Promise<boolean> {
+/**
+ * What the task's project profile says about browser proof, for the coding planner and the plan check: `appStarts` (Get ready proved the app starts: the planner is asked for page checks) and `signedIn` (and the app's auth facts give Rovara a
+ * sign-in path in its sandbox: it is also asked for signed-in checks). Read fail-closed: a profile that does not read says neither.
+ */
+export async function projectBrowserFacts(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "project">): Promise<{ appStarts: boolean; signedIn: boolean }> {
   try {
-    return appStartsInProfile(await readProjectProfile(deps.store, deps.companyId, task.project));
+    const unit = provenAppUnitOf(await readProjectProfile(deps.store, deps.companyId, task.project));
+    if (unit === undefined) return { appStarts: false, signedIn: false };
+    const offer = signedInOfferOf(unit.app?.auth);
+    return { appStarts: true, signedIn: offer !== undefined && offer.sessionPath !== null };
   } catch {
-    return false;
+    return { appStarts: false, signedIn: false };
   }
+}
+
+/** Whether the task's project profile says its app starts (Get ready proved it): the coding planner is then asked for page checks, and the plan check flags a page requirement with none. */
+export async function projectAppStarts(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "project">): Promise<boolean> {
+  return (await projectBrowserFacts(deps, task)).appStarts;
 }
 
 const ORDER: readonly PlanDocumentKind[] = ["requirements", "design", "plan"];
@@ -73,10 +85,10 @@ export async function structuredPlanContextOf(deps: Omit<TaskFlowDeps, "applicat
   const policy = workflow.checkPolicy;
   const e2ePlanningContext = kind === "plan" ? await deps.applicationE2E?.planning.context({ ...task, workflow }) : undefined;
   // Rung 2: only a coding plan of a project whose app is known to start is asked for page checks.
-  const appStarts = kind === "plan" && await projectAppStarts(deps, task);
+  const facts = kind === "plan" ? await projectBrowserFacts(deps, task) : { appStarts: false, signedIn: false };
   return {
     rules: {
-      ...(appStarts ? { appStarts: true } : {}),
+      ...(facts.appStarts ? { appStarts: true, ...(facts.signedIn ? { signedIn: true } : {}) } : {}),
       ...(e2ePlanningContext === undefined ? {} : { e2ePlanningContext }),
       kind, path: workflow.path, rovaraV2: workflow.definitionVersion === "1.1.0", retired: [...retiredClaimIds(earlier.map((entry) => entry.plan))],
       ...(policy === undefined || project === undefined ? {} : { checks: { repositoryPaths: project.definition.repositories.map((repository) => repository.path), required: policy.required } }),

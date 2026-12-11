@@ -53,8 +53,14 @@ const appUnitsOf = (profile: ProjectProfile): UnitProfile[] => profile.units.fil
  * for page checks exactly when the browser run can start the app for them. No profile, no app or more than one proven app (nothing is guessed) is "no".
  */
 export function appStartsInProfile(profile: ProjectProfile | undefined): boolean {
-  if (profile === undefined) return false;
-  return appUnitsOf(profile).filter((unit) => unit.app?.state === "verified" && unit.app.stale !== true && unit.app.evidence !== undefined && unit.app.value !== undefined).length === 1;
+  return provenAppUnitOf(profile) !== undefined;
+}
+
+/** The one unit whose start Get ready proved (verified, fresh, with its run as evidence), or undefined (none, or several: nothing is guessed). */
+export function provenAppUnitOf(profile: ProjectProfile | undefined): UnitProfile | undefined {
+  if (profile === undefined) return undefined;
+  const proven = appUnitsOf(profile).filter((unit) => unit.app?.state === "verified" && unit.app.stale !== true && unit.app.evidence !== undefined && unit.app.value !== undefined);
+  return proven.length === 1 ? proven[0] : undefined;
 }
 
 export type DerivedBrowserRecipe =

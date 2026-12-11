@@ -163,10 +163,11 @@ function assertionNamesClaim(assertion: Pick<PageAssertion, "by" | "equals"> & {
  * Whether a set of assertions names what the requirement names (G8): some positive assertion's role name, text or `equals` (three characters or more, with a meaningful word in it) appears in the requirement's own words, any case. When the
  * requirement quotes a text, each quoted text must also be named, exactly, by a positive assertion: a requirement that says `"Export CSV"` is not met by a check of "Download". `route` is the page the assertions look at: its own words never name.
  */
-export function pageAssertionsNameTheClaim(assertions: ReadonlyArray<Pick<PageAssertion, "kind" | "by" | "equals">>, claimText: string, route?: string): boolean {
+export function pageAssertionsNameTheClaim(assertions: ReadonlyArray<Pick<PageAssertion, "kind" | "by" | "equals"> & { route?: string | undefined }>, claimText: string, route?: string): boolean {
   const positives = assertions.filter((assertion) => isPositivePageExpectation(assertion.kind));
   const claim = normalised(claimText);
-  return quotedTextsNamed(positives, claimText) && positives.some((assertion) => assertionNamesClaim({ ...assertion, route }, claim));
+  // An assertion that carries its own page (the executor's, and a signed-in check's) is judged against that page's words, so the signed-in rule is this rule.
+  return quotedTextsNamed(positives, claimText) && positives.some((assertion) => assertionNamesClaim({ ...assertion, route: route ?? assertion.route }, claim));
 }
 
 /** The plan's checks that do not name the requirement they prove: the plan check can ask for a sharper requirement or a sharper check (the rule above would not count them). */
