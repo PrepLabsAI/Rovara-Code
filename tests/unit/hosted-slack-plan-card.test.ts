@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  SLACK_CHANNEL, WorkflowSnapshotSchema, createWorkflowSnapshot, orgProjectCatalogKey, projectRevisionKey, submitWorkflowArtifact,
+  ADMIN_WAIT_WORDS, SLACK_CHANNEL, WorkflowSnapshotSchema, createWorkflowSnapshot, orgProjectCatalogKey, projectRevisionKey, submitWorkflowArtifact,
   type ActorRef, type AdapterRegistry, type ConversationRef, type JsonValue, type OrgId, type OrgRole, type Principal, type ProjectDefinition, type StoredDocument, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { createCoreHostApp } from "../../packages/broker/src/core-host/index.js";
@@ -194,6 +194,40 @@ describe("the plan card on a hosted Slack thread", () => {
     expect(w.slack.posts[0]!.thread_ts).toBe(TS);
     if (type !== "plan") expect(w.slack.posts[0]!.text).not.toContain("The plan for");
     expect(await cardIds(w)).toHaveLength(1);
+  });
+
+  it("a plan over the company's spending limit says it waits on a company admin: the words, at most five names then a count, the Remind button and the task link, and no dollar figure; a plan under the limit says none of it", async () => {
+    const names = ["Ana", "Ben", "Cy", "Dee", "Eli", "Fay", "Gus"];
+    const run = async (highUsd: number) => {
+      const w = await world();
+      const stored = (await w.store.get(taskKey(w.task.taskId)))!;
+      await w.store.put({ item: { ...stored, runEstimate: { lowUsd: 5, highUsd } } });
+      const handler = hostedThreadHandler({
+        threads: w.threads, registry: w.registry, companyId: ORG, deps: w.deps, now: () => w.fake.clock.now, clock: () => new Date(w.fake.clock.now), origin: () => w.origin,
+        isMember: async () => true, log: () => undefined, taskActions: { plan: true, merge: true, admins: true }, companyAdmins: async () => names.map((name) => ({ name })),
+      });
+      await handler.on(w.milestone("plan_ready"));
+      expect(w.slack.posts).toHaveLength(1);
+      return w.slack.posts[0]!;
+    };
+    const over = await run(40);
+    expect(over.text).toContain(ADMIN_WAIT_WORDS);
+    expect(over.text).toContain("Admins: Ana, Ben, Cy, Dee, Eli and 2 more.");
+    expect(over.text).not.toContain("Fay");
+    expect(over.text).not.toMatch(/\$\s?\d/u);
+    expect(buttonsOf(over).map((button) => button["action_id"])).toContain("rovara_task:task.remind-admins");
+    expect(JSON.stringify(over)).toContain("Remind the admins");
+    const under = await run(25);
+    expect(under.text).not.toContain(ADMIN_WAIT_WORDS);
+    expect(buttonsOf(under).map((button) => button["action_id"])).not.toContain("rovara_task:task.remind-admins");
+    // A host that cannot name the admins still says an admin is needed, names nobody and offers no button.
+    const bare = await world();
+    const stored = (await bare.store.get(taskKey(bare.task.taskId)))!;
+    await bare.store.put({ item: { ...stored, runEstimate: { lowUsd: 5, highUsd: 40 } } });
+    await hostedThreadHandler({ threads: bare.threads, registry: bare.registry, companyId: ORG, deps: bare.deps, now: () => bare.fake.clock.now, clock: () => new Date(bare.fake.clock.now), origin: () => bare.origin, isMember: async () => true, log: () => undefined, taskActions: { plan: true, merge: true } }).on(bare.milestone("plan_ready"));
+    expect(bare.slack.posts[0]!.text).toContain(ADMIN_WAIT_WORDS);
+    expect(bare.slack.posts[0]!.text).not.toContain("Admins:");
+    expect(buttonsOf(bare.slack.posts[0])).not.toEqual(expect.arrayContaining([expect.objectContaining({ action_id: "rovara_task:task.remind-admins" })]));
   });
 
   it("xcompany C2: a milestone naming another company's task emits no hosted notification", async () => {

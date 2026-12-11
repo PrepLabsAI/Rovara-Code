@@ -258,7 +258,8 @@ export function isKnownReason(reason: string): reason is ErrorReason {
   return (ERROR_REASONS as readonly string[]).includes(reason);
 }
 
-export interface AgentXErrorDetail { reason?: ErrorReason; writes?: TaskActionWrites }
+/** `said`: words for the person that say more than the reason's fixed line (a refused reminder says when the next is allowed); a surface that draws a refusal shows them instead of the reason's line. */
+export interface AgentXErrorDetail { reason?: ErrorReason; writes?: TaskActionWrites; said?: string }
 
 export class AgentXError extends Error {
   constructor(

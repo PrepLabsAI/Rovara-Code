@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  ACTION_WORDS, DECISION_MOVES, NEEDS_ROLE_WORDS, PHASES, PHASE_KEYS, PILLS, PILL_KEYS, PILL_TONES, REASON_WORDS, ROLE_KEYS, ROLE_WORDS, STATUS_LINES, STEPS, STEP_STATE_KEYS, STEP_STATE_WORDS, TASK_ACTION_IDS,
+  ACTION_WORDS, ADMIN_WAIT_WORDS, DECISION_MOVES, NEEDS_ROLE_WORDS, adminNamesPhrase, adminReminderWords, adminWaitNamesLine, remindAdminsTooSoonWords, PHASES, PHASE_KEYS, PILLS, PILL_KEYS, PILL_TONES, REASON_WORDS, ROLE_KEYS, ROLE_WORDS, STATUS_LINES, STEPS, STEP_STATE_KEYS, STEP_STATE_WORDS, TASK_ACTION_IDS,
   TASK_STATUS_STATES, TASK_STATUS_WORDS, WorkflowStageSchema, pillOf, roundWords, stepRetryLabel, taskStatusText,
 } from "@agentx/contracts";
 import { defaultTaskDisplay } from "../../packages/broker/src/core/sessions/display.js";
@@ -171,5 +171,24 @@ describe("the file", () => {
     const source = readFileSync(join(import.meta.dirname, "../../packages/contracts/src/task-words.ts"), "utf8");
     const imports = source.split("\n").filter((line) => line.startsWith("import "));
     for (const line of imports) expect(line).toMatch(/^import type /u);
+  });
+});
+
+describe("the words of a plan that waits on a company admin (owner decision 2026-12-11)", () => {
+  it("is the one sentence, with no dollar figure, and the admins' names are cut at five with a count", () => {
+    expect(ADMIN_WAIT_WORDS).toBe("Waiting for a company admin to approve. It's over the company's spending limit for one task.");
+    expect(ADMIN_WAIT_WORDS).not.toMatch(/\$|\d/u);
+    expect(adminNamesPhrase([])).toBe("");
+    expect(adminNamesPhrase(["Ana"])).toBe("Ana");
+    expect(adminNamesPhrase(["Ana", "Ben"])).toBe("Ana and Ben");
+    expect(adminNamesPhrase(["A", "B", "C", "D", "E", "F", "G"])).toBe("A, B, C, D, E and 2 more");
+    expect(adminWaitNamesLine(["Ana", "Ben", "Cy"])).toBe("Admins: Ana, Ben and Cy.");
+    expect(adminWaitNamesLine([])).toBe("");
+  });
+  it("the reminder says who asked and why, never an amount, and its refusal says when the next is allowed", () => {
+    expect(ACTION_WORDS["task.remind-admins"]).toEqual({ label: "Remind the admins", done: "Reminded the admins." });
+    expect(adminReminderWords("Pat")).toBe("Pat asked for your approval of a plan. It needs a company admin because it's over the company's spending limit for one task.");
+    expect(adminReminderWords("")).toMatch(/^Someone asked/u);
+    expect(remindAdminsTooSoonWords("2026-12-11T14:05:00.000Z")).toBe("The admins were reminded less than an hour ago. You can remind them again at 14:05 UTC.");
   });
 });

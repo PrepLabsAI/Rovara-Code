@@ -132,6 +132,7 @@ import type { CompanyRecordsGateway } from "./company-records-gateway.js";
 import { isPackageRegistriesPath, routeHostedPackageRegistries, type HostedPackageRegistriesWiring } from "./package-registries-routes.js";
 import { isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "./hosted-merge-routes.js";
 import { createTaskActionRoutes, type TaskActionChat } from "./task-action-routes.js";
+import type { CompanyAdmin } from "../core/task-actions/types.js";
 import { isTicketUpdatesPath, routeHostedTicketUpdates, type HostedTicketUpdatesWiring } from "./ticket-updates-routes.js";
 import { isProjectSecretsPath, routeHostedProjectSecrets, type HostedProjectSecretsWiring } from "./project-secrets-routes.js";
 import { isIntakePath, routeHostedIntake, type HostedIntakeAppWiring } from "./intake-routes.js";
@@ -226,6 +227,10 @@ export interface CompanyMembership {
 export interface CoreDevWiring {
   prFeedback?: ReturnType<typeof createPrFeedbackRoutes> | undefined;
   startEstimates?: (project: string) => Promise<PreviewContext>;
+  /**
+   * The company's live owners and admins, read now (names are display names, made safe): who a plan above the spending limit waits for, and who "Remind the admins" tells. Absent: nobody is named or reminded and the action is not offered.
+   */
+  companyAdmins?: () => Promise<readonly CompanyAdmin[]>;
   /** The session levels from the company's own records (lanes ID and T). Without it the session routes are not served (the laptop's default is the sole owner). */
   members?: SessionMembers;
   /** The decision cards' sources and performer (each checks the caller's live authority). */

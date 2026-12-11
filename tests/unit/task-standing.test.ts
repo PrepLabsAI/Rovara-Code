@@ -6,7 +6,7 @@
 //   3. the served shape's tolerant reader: an action id this build does not know is skipped, never a failure; and standing is reachable from no stored schema.
 import { describe, expect, it } from "vitest";
 import {
-  AgentSessionRecordSchema, OWNER_LEFT_PROJECT_WORDS, SessionSummarySchema, TASK_ACTION_IDS, TaskStandingReaderSchema, TaskStatusSchema, WorkflowSnapshotSchema, WORKFLOW_BLOCK_REASONS, createWorkflowSnapshot, mergeTrackingDecisionDigest, mergeTrackingKey, readLooseOffers,
+  ADMIN_WAIT_WORDS, AgentSessionRecordSchema, OWNER_LEFT_PROJECT_WORDS, SessionSummarySchema, TASK_ACTION_IDS, TaskStandingReaderSchema, TaskStatusSchema, WorkflowSnapshotSchema, WORKFLOW_BLOCK_REASONS, createWorkflowSnapshot, mergeTrackingDecisionDigest, mergeTrackingKey, readLooseOffers,
   type TaskStandingMembers,
 } from "@agentx/contracts";
 import { z } from "zod";
@@ -243,14 +243,19 @@ describe("taskStandingFor: a plan waits for approval", () => {
     expect(await taskStandingFor(env, who["removedAdmin"]!, task)).toBeUndefined();
   });
 
-  it("a plan that needs an admin (above the $25 rule) is Needs you for an admin too; the maintainer still is not asked", async () => {
+  it("a plan that needs an admin (above the $25 rule) is Needs you for an admin; for the asker and the maintainer it is Waiting for a company admin, never Needs you", async () => {
     const world = await seed({ workflow: planWaiting(), access: access(), task: { runEstimate: { lowUsd: 20, highUsd: 40, runLimitUsd: 80, stopAtUsd: 80, basis: "default", samples: 0 } } });
     const task = await taskOf(world.h);
     const env = envOf(world, { plan: planHost });
     const who = PERSONAS(world);
     expect((await taskStandingFor(env, who["liveAdmin"]!, task))!.standing.pill.key).toBe("needs_you");
-    expect((await taskStandingFor(env, who["owner"]!, task))!.standing.pill.key).toBe("needs_you");
-    expect((await taskStandingFor(env, who["maintainer"]!, task))!.standing.pill.key).toBe("needs_role");
+    for (const reader of ["owner", "maintainer"]) {
+      const read = (await taskStandingFor(env, who[reader]!, task))!;
+      expect(read.standing.pill.key, reader).toBe("needs_role");
+      expect(read.standing.waitingOn, reader).toEqual({ role: "company_admin", words: ADMIN_WAIT_WORDS });
+      expect(read.view.headline, reader).toBe(ADMIN_WAIT_WORDS);
+      expect(JSON.stringify(read.view), reader).not.toMatch(/\$|needs you/iu);
+    }
   });
 
   it("stays Needs you for the owner of a plan the host will not let them approve here (a high risk plan): they are the person it waits on", async () => {

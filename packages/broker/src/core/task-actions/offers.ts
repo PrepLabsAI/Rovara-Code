@@ -20,7 +20,7 @@ async function offerOf(env: ActionEnv, task: TaskRecord, entry: TaskActionEntry,
 }
 
 /** What a host can serve, for the offers a card shows before anyone presses (no person is known): a capability is only whether the host has it. */
-export interface OfferCapabilities { plan?: boolean | undefined; merge?: boolean | undefined; people?: boolean | undefined }
+export interface OfferCapabilities { plan?: boolean | undefined; merge?: boolean | undefined; people?: boolean | undefined; admins?: boolean | undefined }
 const NEVER_ASKED = (): never => { throw new Error("a state-only offer asks nobody"); };
 
 /**
@@ -33,6 +33,7 @@ export async function stateOffers(env: ActionEnv | OfferCapabilities, task: Task
     ...(env.plan === true ? { plan: { facts: NEVER_ASKED, decide: NEVER_ASKED } } : {}),
     ...(env.merge === true ? { merge: { standing: NEVER_ASKED, readiness: NEVER_ASKED, press: NEVER_ASKED } } : {}),
     ...(env.people === true ? { people: { view: NEVER_ASKED, canTakeOwnership: NEVER_ASKED, takeOwnership: NEVER_ASKED } } : {}),
+    ...(env.admins === true ? { admins: { list: NEVER_ASKED } } : {}),
   };
   const offers = await Promise.all(TASK_ACTION_ENTRIES.map((entry) => offerOf(full, task, entry, undefined)));
   return offers.filter((offer): offer is ActionOffer => offer !== undefined);

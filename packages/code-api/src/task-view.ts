@@ -59,6 +59,8 @@ const core = {
   wait: TaskViewWaitWireSchema.nullish(),
   /** False while no step has started yet (a first step is due, or the task waits for a machine): show "machine starting", not progress. Absent: this Code does not say. */
   firstStepStarted: z.boolean().nullish(),
+  /** Only while a plan waits on a company admin (it is over the company's spending limit for one task) and this reader is not an admin: `words` (draw as they are), `admins` (display names, at most five), `moreAdmins` ("and N more"), `adminsLine`, `taskLink` (for "Copy task link") and `lastRemindedAt`. The button is the offer `task.remind-admins`. */
+  adminWait: loose({ words: z.string().nullish(), admins: z.array(z.string()).nullish(), moreAdmins: z.number().nullish(), adminsLine: z.string().nullish(), taskLink: z.string().nullish(), lastRemindedAt: z.string().nullish() }).nullish(),
 };
 
 /** What a work-list row carries of the view: the core, with the task's id and version. The row and the task page read the same status and headline. */

@@ -399,6 +399,7 @@ export const ACTION_WORDS: Readonly<Record<TaskActionId, { label: string; done: 
   "people.add": { label: "Add person", done: "Person added." },
   "people.set-role": { label: "Change role", done: "Role changed." },
   "people.take-ownership": { label: "Take ownership", done: "You are now the owner." },
+  "task.remind-admins": { label: "Remind the admins", done: "Reminded the admins." },
 };
 
 /**
@@ -428,10 +429,35 @@ export const NOT_ALLOWED_WORDS: Readonly<Record<TaskActionId | "task.message", s
   "people.add": "Only the task's owner can add people to this task.",
   "people.set-role": "Only the task's owner can change a person's role on this task.",
   "people.take-ownership": "Only a person on this task's People list can take ownership of it.",
+  "task.remind-admins": "Only the person who asked, or a co-owner, can remind the admins.",
   "task.message": "Only the task's owner can message Rovara while it works.",
 };
 /** What a person who may not take this move is told; any other (or no) move is the owner's plain refusal. */
 export const notAllowedWords = (actionId?: string): string => (actionId !== undefined && Object.hasOwn(NOT_ALLOWED_WORDS, actionId) ? NOT_ALLOWED_WORDS[actionId as keyof typeof NOT_ALLOWED_WORDS] : "Only the task's owner can do that.");
+
+// ---- a plan that only a company admin may approve (the spending limit for one task, owner decision 2026-12-11)
+
+/** What the asker, the co-owners and every other reader are told while a plan waits at the admin-only spending rule. Never a dollar figure: a channel's text is read by more people than the task. */
+export const ADMIN_WAIT_WORDS = "Waiting for a company admin to approve. It's over the company's spending limit for one task.";
+/** The most admin names a view or a message lists; the rest are counted ("and 3 more"). */
+export const ADMIN_NAMES_MAX = 5;
+/** The admins as one phrase: "Ana, Ben and Cy", or the first five and a count. Empty for none. The names are display names the caller has already made safe. */
+export function adminNamesPhrase(names: readonly string[], more = 0): string {
+  const shown = names.slice(0, ADMIN_NAMES_MAX);
+  const rest = more + Math.max(0, names.length - shown.length);
+  if (shown.length === 0) return "";
+  if (rest > 0) return `${shown.join(", ")} and ${String(rest)} more`;
+  return shown.length === 1 ? shown[0]! : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)!}`;
+}
+/** The line the view, Slack and the ticket add under the words: who the admins are. Empty when none is known. */
+export const adminWaitNamesLine = (names: readonly string[], more = 0): string => (adminNamesPhrase(names, more) === "" ? "" : `Admins: ${adminNamesPhrase(names, more)}.`);
+/** The "Remind the admins" action: once an hour per task. */
+export const REMIND_ADMINS_EVERY_MINUTES = 60;
+export const remindAdminsTooSoonWords = (nextAtIso: string): string => `The admins were reminded less than an hour ago. You can remind them again at ${nextAtIso.slice(11, 16)} UTC.`;
+/** What each admin is sent: the asker's name and why it needs an admin, no dollar figure. The task's title and link ride on the line the notice carries. */
+export const adminReminderWords = (askerName: string): string => `${askerName === "" ? "Someone" : askerName} asked for your approval of a plan. It needs a company admin because it's over the company's spending limit for one task.`;
+/** What the task's timeline says once the admins were reminded. */
+export const REMINDED_ADMINS_WORDS = "Reminded the admins";
 
 /** The retry's label, by the step that stopped. */
 export function stepRetryLabel(stage: string): string {

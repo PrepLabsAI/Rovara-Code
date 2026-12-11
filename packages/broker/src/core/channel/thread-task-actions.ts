@@ -28,14 +28,16 @@ export async function registryPlanCard(input: {
   if (!takesTaskActions(input.capabilities, input.served)) return undefined;
   // UX lane I: a plan the chat cannot decide (a high risk plan, or one whose approvers take no decision made here) is the SAME card with only the link to the task page, not a second kind of card with its own buttons: the old
   // card path is retired wherever the registry's presses are taken. The words (the caller's) say where to approve.
+  // A plan that waits on a company admin (over the spending limit) also offers "Remind the admins" (the asker's and the co-owners' move; judged again at the press).
+  const remind = (await stateOffers({ admins: input.served.admins === true }, input.task)).filter((offer) => offer.id === "task.remind-admins");
   if (!input.chatTakes) {
-    const link = input.taskUrl === undefined ? [] : taskActionButtons([], { taskId: input.task.taskId, taskUrl: input.taskUrl, limit: input.capabilities.buttons });
+    const link = input.taskUrl === undefined && remind.length === 0 ? [] : taskActionButtons(remind, { taskId: input.task.taskId, taskUrl: input.taskUrl, limit: input.capabilities.buttons });
     const sent = await input.deliver({ text: input.text, parts: [{ type: "section", text: input.text }, ...(link.length === 0 ? [] : [{ type: "actions" as const, actions: link }])] });
     return { cardUntil: Math.floor(input.nowMs / 1000) + CARD_TTL_SECONDS, ...(sent === undefined || sent.messageId === undefined ? {} : { messageId: sent.messageId }) };
   }
   const wanted = planIds(input.requirement.rejectMethods?.includes(input.chatMethod) === true);
   const offers = (await stateOffers({ plan: true }, input.task)).filter((offer) => wanted.has(offer.id)).map((offer) => (input.leavesOut === true && offer.id === "plan.approve" ? { ...offer, needsDialog: true } : offer));
-  const actions = taskActionButtons(offers, { taskId: input.task.taskId, taskUrl: input.taskUrl, limit: input.capabilities.buttons });
+  const actions = taskActionButtons([...offers, ...remind], { taskId: input.task.taskId, taskUrl: input.taskUrl, limit: input.capabilities.buttons });
   const sent = await input.deliver({ text: input.text, parts: [{ type: "section", text: input.text }, ...(actions.length === 0 ? [] : [{ type: "actions" as const, actions }])] });
   return { cardUntil: Math.floor(input.nowMs / 1000) + CARD_TTL_SECONDS, ...(sent === undefined || sent.messageId === undefined ? {} : { messageId: sent.messageId }) };
 }

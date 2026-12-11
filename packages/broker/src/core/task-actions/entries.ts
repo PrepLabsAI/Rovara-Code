@@ -13,6 +13,7 @@ import {
   retryKindOf, reviewWhen, sendBackWhen, stepRetryWhen, stopWhen,
 } from "./effects/moves.js";
 import { describeApprove, describeReject, describeRequestChanges, performApprove, performReject, performRequestChanges, planApproveRisk, planApproveWhen, planWhen } from "./effects/plan.js";
+import { performRemindAdmins, remindAdminsWhen } from "./effects/remind-admins.js";
 import type { TaskActionEntry } from "./types.js";
 
 const routine = (): TaskActionRisk => "routine";
@@ -43,6 +44,7 @@ export const TASK_ACTION_ENTRIES: readonly TaskActionEntry[] = [
   { id: "task.answer", who: "owner", risk: money, label: wordsOf("task.answer"), when: (_env, task) => answerWhen(task), describe: describeAnswer, perform: performAnswer },
   { id: "people.view", who: "readers", risk: routine, label: wordsOf("people.view"), when: (env, task) => (env.people === undefined ? undefined : peopleViewWhen(task)), perform: performPeopleView },
   { id: "people.take-ownership", who: "take-over", risk: routine, label: wordsOf("people.take-ownership"), when: (env, task, caller) => takeOwnershipWhen(env, task, caller), describe: describeTakeOwnership, perform: performTakeOwnership },
+  { id: "task.remind-admins", who: "owner", risk: routine, label: wordsOf("task.remind-admins"), when: (env, task, caller) => remindAdminsWhen(env, task, caller), perform: performRemindAdmins },
   // Held for the second cut: declared, never offered (a surface lists them as excluded, with their reason).
   { id: "people.add", who: "held", risk: () => "high", label: wordsOf("people.add"), when: heldWhen, perform: performHeld },
   { id: "people.set-role", who: "held", risk: () => "high", label: wordsOf("people.set-role"), when: heldWhen, perform: performHeld },

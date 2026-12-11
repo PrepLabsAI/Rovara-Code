@@ -6,7 +6,7 @@
 // were recorded before the project chose its level (`since`) are not drawn: the choice applies to what happens after it.
 //
 // Everything written here is already redacted when the log was written and is made inert again for the ticket (no mention, no markup, no link but a plain https address Rovara vouches for), one bounded block.
-import { TASK_LOG_SURFACE_WORDS, planCardPlainLines, type PlanOneScreen, type TaskLogEntry, type TaskLogEntryOf, type TicketUpdateLevel } from "@agentx/contracts";
+import { ADMIN_WAIT_WORDS, TASK_LOG_SURFACE_WORDS, planCardPlainLines, type PlanOneScreen, type TaskLogEntry, type TaskLogEntryOf, type TicketUpdateLevel } from "@agentx/contracts";
 import { approveOnPageWords } from "../notifier/plan-note-words.js";
 import { inertTicketLine, inertTicketTitle, plainHttpsLink } from "./text.js";
 
@@ -91,8 +91,10 @@ const planRootLines = (plan: TaskLogEntryOf<"plan_summary">): string[] => (plan.
 function planReadyReply(plan: TaskLogEntryOf<"plan_summary"> | undefined, title: string, detail: string | undefined): string {
   // UX lane I: no decision is made in Linear, and the card says so plainly (the same sentence on the ticket and in the session): "Approve on the Rovara page: <link>".
   const approve = approveOnPageWords(detail);
-  if (plan?.card === undefined) return `Plan ready for review: "${inertTicketTitle(title)}".${plan === undefined ? "" : ` Risk: ${plan.risk}.`} ${approve}`;
-  return bounded([...planCardTicketLines(plan.card), approve], REPLY_MAX_CHARS);
+  // A plan above the company's spending limit for one task waits on a company admin: the same words as the chat card, no button and no dollar figure.
+  const waiting = plan?.adminWait === true ? [ADMIN_WAIT_WORDS] : [];
+  if (plan?.card === undefined) return `Plan ready for review: "${inertTicketTitle(title)}".${plan === undefined ? "" : ` Risk: ${plan.risk}.`}${waiting.length === 0 ? "" : ` ${ADMIN_WAIT_WORDS}`} ${approve}`;
+  return bounded([...planCardTicketLines(plan.card), ...waiting, approve], REPLY_MAX_CHARS);
 }
 
 export interface RootInput { title: string; level: TicketUpdateLevel; entries: readonly TaskLogEntry[]; taskUrl?: string | undefined; /** UX lane I: the proof line, read when the thread is drawn (level and method, no check or file names). */ proof?: string | undefined }

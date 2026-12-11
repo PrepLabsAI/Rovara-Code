@@ -233,6 +233,7 @@ export const CODE_AUDIT_ACTIONS = [
   "system_run.not_started",
   "system_run.requested",
   "system_runs.consent_set",
+  "task.admins_reminded",
   "task.asked",
   "task.closed",
   "task.continued",

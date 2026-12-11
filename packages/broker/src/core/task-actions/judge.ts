@@ -29,7 +29,7 @@ export function reasonOfCode(code: AgentXErrorCode): TaskActionRefusalReason {
 
 /** A thrown error as a refusal. An error that names no `writes` is `maybe` (fail safe: the person checks the task before pressing again). */
 export function refusalOfError(error: unknown): Refusal {
-  if (error instanceof AgentXError) return refusal(error.code, isTaskActionRefusalReason(error.detail.reason) ? error.detail.reason : reasonOfCode(error.code), error.detail.writes ?? "maybe");
+  if (error instanceof AgentXError) return { ...refusal(error.code, isTaskActionRefusalReason(error.detail.reason) ? error.detail.reason : reasonOfCode(error.code), error.detail.writes ?? "maybe"), ...(typeof error.detail.said === "string" ? { said: error.detail.said } : {}) };
   return refusal("RUNTIME_UNAVAILABLE", "unavailable", "maybe");
 }
 

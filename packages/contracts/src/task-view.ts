@@ -31,6 +31,12 @@ export const TASK_VIEW_SECONDARY_MAX = 2;
 export type TaskViewPullRequest = { repo: string; url: string; number: number; state: (typeof TASK_PR_STATES)[number]; checks: (typeof TASK_PR_CHECKS)[number] };
 export type TaskViewCost = { spentUsd: number; limitUsd: number; estimate?: { lowUsd: number; highUsd: number } | undefined };
 
+/**
+ * A plan that waits on a company admin because it is over the spending limit for one task (ADMIN_WAIT_WORDS): for the asker, a co-owner and every reader who is not an admin. `admins` are display names only, at most `ADMIN_NAMES_MAX`, and
+ * `moreAdmins` counts the rest ("and N more"); `taskLink` is the task's own page for "Copy task link"; `lastRemindedAt` is when the admins were last reminded (the action "task.remind-admins" is in the reader's offers while they may remind them).
+ */
+export type TaskAdminWait = { words: string; admins: string[]; moreAdmins?: number | undefined; adminsLine?: string | undefined; taskLink?: string | undefined; lastRemindedAt?: string | undefined };
+
 export type TaskView = {
   id: string;
   /** Rises on every change; the ETag is this number. */
@@ -77,6 +83,8 @@ export type TaskView = {
   card?: PlanCardView | undefined;
   /** Why there is no plan card while the task waits on the approval of a document: one plain sentence (the plan could not be read, or one of its lines did not fit the card). The page says it and offers the full plan, never a silent fallback. Absent when there is a card, or nothing waits. */
   cardUnavailable?: string | undefined;
+  /** Only while a plan waits at the admin-only spending rule and this reader is not an admin: who the admins are, the task's link and when they were last reminded. Absent in every other state. */
+  adminWait?: TaskAdminWait | undefined;
 };
 
 const usd = z.number().finite().nonnegative();
@@ -90,6 +98,10 @@ const CostSchema: z.ZodType<TaskViewCost, unknown> = z.looseObject({ spentUsd: u
  * Everything else (the action, the stop, the wait, cost, pull requests, secondary actions) is left out or dropped item by item when malformed; a proof that does not read is
  * `EMPTY_PROOF` (nothing proven, never a false "proven").
  */
+export const TaskAdminWaitSchema: z.ZodType<TaskAdminWait, unknown> = z.looseObject({
+  words: shortText(200), admins: listOf(shortText(80), 5), moreAdmins: maybe(z.number().int().min(0).max(100_000)), adminsLine: maybe(shortText(300)), taskLink: maybe(z.string().max(2048)), lastRemindedAt: maybe(z.string().min(1).max(64)),
+});
+
 export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   id: z.string().min(1).max(256),
   version: z.number().int().nonnegative(),
@@ -115,6 +127,7 @@ export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   firstStepStarted: maybe(z.boolean()),
   card: maybe(PlanCardViewSchema),
   cardUnavailable: maybe(shortText(300)),
+  adminWait: maybe(TaskAdminWaitSchema),
 });
 
 /** Reads a task view; `undefined` when its required core does not read. */

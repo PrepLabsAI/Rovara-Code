@@ -37,6 +37,9 @@ export function safeEntryOf(entry: TaskLogEntry): TaskLogEntry | undefined {
     case "approval":
       rebuilt = { ...entry, by: some(entry.by, TASK_LOG_PERSON_MAX) };
       break;
+    case "reminder":
+      rebuilt = { ...entry, by: some(entry.by, TASK_LOG_PERSON_MAX) };
+      break;
     case "pr":
       rebuilt = { ...entry, urls: entry.urls.flatMap((url) => plainHttpsLink(url) ?? []).slice(0, TASK_LOG_PULL_REQUESTS_MAX) };
       break;
