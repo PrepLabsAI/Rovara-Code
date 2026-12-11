@@ -21,7 +21,7 @@ import { personIsServed, tenantIsCompanys, type ChannelCompanyOf, type ChannelMe
 import { readTaskThread } from "../channel/threads.js";
 import type { AfterMergeHosts } from "./deploy-source.js";
 import type { AfterMergeLog, AfterMergeReport, AfterMergeReporter } from "./ports.js";
-import { SENT_ENTITY, SURFACES, WATCH_KEPT_DAYS, expiryOf, readSent, sentKey, type Surface } from "./records.js";
+import { SENT_ENTITY, WATCH_KEPT_DAYS, expiryOf, readSent, sentKey, type Surface } from "./records.js";
 import { sendChatEvent } from "../notifier/sender.js";
 
 const LEASE_MS = 120_000;
@@ -185,4 +185,3 @@ export function createAfterMergeReporter(options: AfterMergeReporterOptions): Af
   }
 }
 
-export const REPORT_SURFACES = SURFACES;

@@ -16,8 +16,6 @@ import { coded, iso, overwriteRow, putRow, type Table } from "../automation/kit.
 
 const DAY_MS = 86_400_000;
 const SETTINGS_SK = "AUTOMATIC_RUNS#SETTINGS";
-/** The prefix of the row kept for each run that started (its job, when, and its task), for the project page. */
-export const AUTOMATIC_RUNS_STARTED_PREFIX = "AUTOMATIC_RUNS#STARTED#";
 const SETTING_REQUESTS_KEPT = 20;
 const WRITE_ATTEMPTS = 3;
 const CLAIM_ATTEMPTS = 3;

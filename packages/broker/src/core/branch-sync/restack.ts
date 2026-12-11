@@ -11,7 +11,6 @@ import { recordWorkflowBranchSync, WorkflowTransitionError, endWorkflowBranchSyn
 import type { BranchWriters } from "./branch-writers.js";
 import { isTransientSyncFailure, type BranchSyncGithub } from "./branch-sync.js";
 
-export type BranchMethod = "restack" | "merge";
 export type MergeFallbackReason = "person_pushed" | "writers_unknown" | "head_not_rovaras" | "restack_refused" | "ask_first" | "base_is_head_branch";
 
 export interface BranchMethodInput {

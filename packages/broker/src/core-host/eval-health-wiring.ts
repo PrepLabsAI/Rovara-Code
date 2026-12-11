@@ -7,7 +7,7 @@ import { createEvalStandInDescriptorSource } from "../core/eval-plan/eval-stand-
 import { fixtureObjectPortOf } from "../core/test-env/fixture-store-aws.js";
 import type { SessionMembers } from "../core/sessions/access.js";
 import { launchEvalHealthRun } from "../core/setup-agent/eval-health-launch.js";
-import { startEvalHealthRun, type EvalHealthRunDeps, type EvalHealthStart } from "../core/setup-agent/eval-health-run.js";
+import { type EvalHealthRunDeps } from "../core/setup-agent/eval-health-run.js";
 import { boundEvalMonthlyCap, boundEvalReservation } from "../core/eval-plan/eval-reservation.js";
 import { readEvalHealthRow } from "../core/setup-agent/eval-health-request.js";
 import { headOf } from "../core/environment/snapshot.js";
@@ -68,7 +68,3 @@ export function evalHealthRunDeps(input: EvalHealthWiringInput): EvalHealthRunDe
   };
 }
 
-/** What the setup route calls after it recorded a person's yes: start the run if the request holds. Never throws; the person's answer does not wait on the worker. */
-export async function kickEvalHealth(deps: EvalHealthRunDeps, project: string): Promise<EvalHealthStart> {
-  try { return await startEvalHealthRun(deps, project); } catch { return { outcome: "nothing" }; }
-}

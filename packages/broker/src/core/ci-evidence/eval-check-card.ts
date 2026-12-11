@@ -28,7 +28,6 @@ export const EVAL_CHECK_WORDS = {
 
 /** The strict body of a confirm: the request id (one act per id and choice) and the check, or `null` for none. */
 export const EvalCheckSetBodySchema = z.object({ requestId: z.string().uuid(), check: EvalCheckSchema.nullable() }).strict();
-export type EvalCheckSetBody = z.infer<typeof EvalCheckSetBodySchema>;
 
 export interface EvalCheckCardProposal { name: string; source?: string; workflow: string; repository: string; basis: "name" | "commands" }
 export interface EvalCheckProposalsView {

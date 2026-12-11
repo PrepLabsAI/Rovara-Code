@@ -227,12 +227,6 @@ async function computeWithStamp(deps: SummaryDependencies, session: AgentSession
   return { state: computeTaskState(facts, costUsd, session.summary, (deps.now ?? (() => new Date()))().getTime()), stamp: facts.stamp };
 }
 
-/**
- * The summary of a session from its source records only (each read re-checks the company). A session whose source can't be read keeps the summary it has.
- */
-export async function computeSessionSummary(deps: SummaryDependencies, session: AgentSessionRecord): Promise<Computed | undefined> {
-  return (await computeWithStamp(deps, session)).state;
-}
 
 // ---- the refresh
 

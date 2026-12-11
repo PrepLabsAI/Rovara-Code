@@ -94,12 +94,3 @@ export interface HowWeWorkPageData {
   preview(project: string, draft: string): Promise<{ problems: Array<{ path: string; message: string }> } | { view: HowWeWorkState["view"] }>;
 }
 
-/** The eval definition as the setup page shows it. `waiting`: nobody confirmed it yet; `confirmed`: confirmed and its spend item stands; `reapprove`: confirmed, but its spend approval was rejected, needs renewing or is gone. */
-export interface SetupEvalDiscoveryView {
-  state: "waiting" | "confirmed" | "reapprove";
-  taskId: string;
-  reportDigest: string;
-  confirmedSelection?: string;
-  cannotConfirm?: string;
-  suites: Array<{ selection: string; repository?: string; files: string[]; questions: number; categories: string; command: string; commandCwd: string; report: string; model: string; judge: string; caps: string }>;
-}

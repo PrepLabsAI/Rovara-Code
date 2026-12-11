@@ -18,8 +18,6 @@ export const CARRY_MAX_ROWS = 24;
 export const CARRY_MAX_BYTES = 1_000_000;
 
 export interface Carried { repo: string; commit: string; from: string; row: Record<string, unknown> }
-/** An earlier row of the run being continued, as stored. */
-export interface EarlierRow { repo: string; row: Record<string, unknown> }
 
 export interface CarryInput {
   /** Each repository the run covers: its head now, and the saved revision now (0: nothing saved). */

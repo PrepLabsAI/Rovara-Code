@@ -1,6 +1,6 @@
 // Design review stage: what the round's dispatch needs of the rest of the broker, as one small port. The broker builds it from its own dependencies (`design-review/wiring.ts`); a test builds it from fakes. Everything the
 // round reads from outside the task record comes through here, so the orchestration (round-start.ts) reads no store and calls no host by itself.
-import type { ContextSource, DesignReviewBinding, InvocationModelRoute, ModelSelection, OrgId } from "@agentx/contracts";
+import type { ContextSource, InvocationModelRoute, ModelSelection, OrgId } from "@agentx/contracts";
 import type { DocumentStore } from "@agentx/contracts";
 import type { TaskRecord as DeveloperTaskRecord } from "../task-flow/records.js";
 import type { PriceLookup } from "./estimate.js";
@@ -50,10 +50,6 @@ export interface DesignReviewResolved {
   sourceId: string | undefined;
 }
 
-/** `acceptTask`'s `designReview` option: the round's preparation, run inside `taskOperationParts` once the plan-check model is resolved and before the operation record exists. It answers the binding the operation is stored with (in the SAME write that creates it), or throws `DesignReviewRoundStop`. */
-export interface DesignReviewDispatch {
-  prepare(resolved: DesignReviewResolved): Promise<DesignReviewBinding>;
-}
 
 /** The model a design review runs on: one model, fixed by the install (a laptop has the owner's chosen model). The route is what the worker is told for each slot; the source names where the spend goes. */
 export interface DesignReviewModel { selection: ModelSelection; route: InvocationModelRoute; sourceId: string }

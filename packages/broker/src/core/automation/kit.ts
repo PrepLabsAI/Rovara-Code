@@ -55,7 +55,6 @@ export function putRow(key: DocumentKey, entityType: string, fields: Item, condi
 /** A row written whether or not it is there. */
 export const overwriteRow = (key: DocumentKey, entityType: string, fields: Item): TransactItem => putRow(key, entityType, fields, null);
 
-export const deleteRow = (key: DocumentKey, condition?: Condition): TransactItem => ({ kind: "delete", key, ...(condition === undefined ? {} : { condition }) });
 
 /** An update of one row: `set` values (undefined skipped) and `remove` attributes, only while the row is there (or `condition` holds). */
 export function updateRow(key: DocumentKey, changes: { set?: Item; remove?: string[]; condition?: Condition }): TransactItem {
@@ -100,13 +99,6 @@ export function requestMarkRow(table: Table, request: RequestMark, result?: unkn
   };
 }
 
-/** What an earlier request of this actor's with this id did, or undefined when it did nothing or its row has expired. */
-export async function readRequest(table: Table, orgId: OrgId, actor: string, requestId: string): Promise<{ fingerprint: string; result: unknown } | undefined> {
-  const earlier = await table.store.get(agentRequestKey(orgId, actor, requestId));
-  const expires = earlier?.[INDEX_EXPIRY_ATTRIBUTE];
-  if (earlier === undefined || (typeof expires === "number" && expires <= Math.floor(table.now() / 1000))) return undefined;
-  return { fingerprint: text(earlier["fingerprint"]), result: earlier["result"] };
-}
 
 /** `transact` with the request's own row added: the mark is written with the change or not at all. */
 export async function commit(table: Table, items: readonly TransactItem[], refuse: (failed: ReadonlySet<number>) => Error | undefined, request?: RequestMark, result?: unknown): Promise<void> {
@@ -115,19 +107,4 @@ export async function commit(table: Table, items: readonly TransactItem[], refus
   return transact(table, [...items, requestMarkRow(table, request, result)], (failed) => (failed.has(at) ? coded("IDEMPOTENCY_CONFLICT", "This request ID is already being used for another change.") : refuse(failed)));
 }
 
-/**
- * Counts one start against a limit in one conditional update; false when the limit is used up. The row is created by the first count. `lifetimeSeconds` is how long it lives (the store's
- * time-to-live removes it later). A limit that is not at least 1 allows nothing.
- */
-export async function countOne(table: Table, key: DocumentKey, max: number, lifetimeSeconds: number): Promise<boolean> {
-  if (!(max >= 1)) return false;
-  const result = await table.store.update({
-    key,
-    ops: [change.add(["count"], 1), change.set([INDEX_EXPIRY_ATTRIBUTE], Math.floor(table.now() / 1000) + lifetimeSeconds)],
-    condition: when.or(when.notExists("count"), when.lt("count", max)),
-  });
-  return result.applied;
-}
 
-/** Whether an error is the store's "something changed under this write": the caller tries the whole operation again from a fresh read. */
-export const isStale = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === "CHANGE_STALE";

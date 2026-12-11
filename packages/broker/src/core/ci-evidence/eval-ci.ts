@@ -28,11 +28,6 @@ export function evalResultOf(entry: MarkedEntry | undefined): EvalCiResult | und
   return undefined;
 }
 
-/** The line a finished entry is said with, or undefined while it is not finished. */
-export const evalLineOf = (entry: MarkedEntry | undefined): string | undefined => {
-  const result = evalResultOf(entry);
-  return result === undefined ? undefined : evalCiLine(result);
-};
 
 export interface EvalDescriptionSink {
   host: Pick<CodeHost, "getChangeRequest" | "updateChangeRequest">;

@@ -15,7 +15,6 @@
 //   - What the approval still refuses itself, in this order (each its own fixed message, none repeats a value): no such proposal or it has expired; the Prove run did not pass for this digest; a seed file the
 //     check did not load; the environment names production (or reaches a remote while the company has not listed production); recordings outside the sandbox and preview tiers; a kind of backing that is not
 //     available; the revision the person looked at is not the newest.
-import { createHash } from "node:crypto";
 import {
   SetupValueSourceSchema,
   TEST_ENV_EDIT_STALE_MESSAGE,
@@ -245,16 +244,7 @@ export function isSetupRunProposal(valueSources: ReadonlyArray<{ source: unknown
   return valueSources.some((entry) => SetupValueSourceSchema.safeParse(entry.source).success);
 }
 
-/** Whether a proposal was made by a setup RUN: the proposal's own mark, or a value source only a run adds. Such a proposal is pinned to the commits its run used. */
-export async function proposalIsSetupRun(deps: TestEnvDeps, orgId: OrgId, project: string, digest: string): Promise<boolean> {
-  const { origin, valueSources } = await readProposalSources(deps, orgId, project, digest);
-  return origin === "setup_run" || isSetupRunProposal(valueSources);
-}
 
-/** Whether a stored proposal replaces the settings' lists (a person's typed commands). Unreadable: false (the lists are added to, as every other proposal). */
-export async function proposalReplacesLists(deps: TestEnvDeps, orgId: OrgId, project: string, digest: string): Promise<boolean> {
-  try { return (await read(deps, testEnvProposalKey(orgId, project, digest)))?.["replaceLists"] === true; } catch { return false; }
-}
 
 /** Whether approving a proposal needs a strong proof because of where it came from: a setup run's, or a setup draft's. */
 export async function proposalNeedsFreshSignIn(deps: TestEnvDeps, orgId: OrgId, project: string, digest: string): Promise<boolean> {
@@ -385,10 +375,6 @@ export async function readApprovedSeedFiles(deps: TestEnvDeps, orgId: OrgId, pro
   }).slice(0, 16);
 }
 
-/** A short stable id for a request that has none of its own (a card's approve button): the digest, the revision it looked at and who pressed it. */
-export function testEnvRequestId(digest: string, expectedRevision: number, approvedBy: string): string {
-  return createHash("sha256").update(JSON.stringify([digest, String(expectedRevision), approvedBy])).digest("hex").slice(0, 32);
-}
 
 // ---- the approval, as a subject of the approval gate
 
