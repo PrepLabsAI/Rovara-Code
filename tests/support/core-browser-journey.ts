@@ -50,9 +50,6 @@ import type { ApplicationE2ESeams } from "../../packages/broker/src/core/e2e/app
 import { companyMembershipFromDynamo } from "../../packages/broker/src/aws/company-check.js";
 import { githubLinkReaderOver } from "../../packages/broker/src/core/people/github-links.js";
 import { createHostedIdentity } from "../../packages/broker/src/core-host/hosted-modules.js";
-import type { Principal } from "@agentx/contracts";
-import { planDeciderOf } from "../../packages/broker/src/core/task-flow/plan-decider.js";
-import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { approvalProofKeyOf, createHostedApprovers } from "../../packages/broker/src/core-host/hosted-approvers.js";
 import { FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
 import { createNoticeService, createSessionService } from "../../packages/broker/src/services/index.js";
@@ -172,16 +169,6 @@ export async function createCoreBrowserBroker(options: CoreBrowserBrokerOptions 
   let storeWire: ReturnType<typeof wireClient> | undefined;
   const lazyTable = { send: (command: unknown, sendOptions?: unknown) => tableRef!.send(command, sendOptions) };
   const lazyStore = new Proxy({} as DocumentStore, { get: (_target, field) => { const value = (storeRef as unknown as Record<PropertyKey, unknown>)[field]; return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(storeRef) : value; } });
-  // Who may decide a plan, for the approvers point's own re-check: the ONE plan rule over the company's own runtime (set once it exists), with the person's live company role as the real root reads it.
-  const planDecidedBy = {
-    flow: undefined as TaskFlowDeps | undefined,
-    async deps(asked: { companyId: string; principal: Principal; task: { taskId: string; developerId: string; project: string; ownerKey: string } }): Promise<boolean> {
-      if (this.flow === undefined) return false;
-      const membership = await membershipWithRoleFromDynamo(lazyTable, "signin")(asked.principal.personId);
-      const companyRole = membership !== undefined && membership.companyId === asked.companyId ? membership.role : undefined;
-      return await planDeciderOf(this.flow, { principal: asked.principal, companyRole }, asked.task) !== undefined;
-    },
-  };
   const linear = options.linear?.({ db: lazyTable, now: () => world?.clock.now ?? Date.now() });
   const linearDeveloper = (linear === undefined ? {} : {
     companies: companyMembershipFromDynamo(lazyTable, "signin"),
@@ -207,7 +194,7 @@ export async function createCoreBrowserBroker(options: CoreBrowserBrokerOptions 
         { membershipOf: membershipWithRoleFromDynamo(db, "signin"), projectGrantRole: projectGrantRoleFromDynamo(db, "state") }, approvalProofKeyOf(callbackSigningKey));
       world.clock.now = Date.now();
       const identity = createHostedIdentity({ membershipOf: membershipWithRoleFromDynamo(db, "signin"), displayNameOf: hostedDisplayNameOf(db, "signin"), githubLinks: githubLinkReaderOver(store) });
-      adapters.modules = world.modules.filter((module) => options.modelGateway === undefined || module.point !== "model-keys").map((module) => module.point === "identity" ? { ...module, create: () => identity } : module.point === "metering" ? { ...module, create: () => createPriceTableMetering({ currency: "USD", models: { [PLANNER_MODEL_KEY]: PRICE, [`${FAUX_MODEL.provider}/${FAUX_MODEL.modelId}`]: PRICE, ...(options.modelGateway === undefined ? {} : { [`${agentModelIdentity(options.modelGateway.model).provider}/${options.modelGateway.model}`]: PRICE }) } }) } : module.point === "approvers" ? { ...module, create: () => createHostedApprovers({ store, identity, key: approvalProofKeyOf(callbackSigningKey), now: () => new Date(world!.clock.now), planDecider: async (asked) => await planDecidedBy.deps(asked), ...(chat === undefined ? {} : { chat }) }) } : module);
+      adapters.modules = world.modules.filter((module) => options.modelGateway === undefined || module.point !== "model-keys").map((module) => module.point === "identity" ? { ...module, create: () => identity } : module.point === "metering" ? { ...module, create: () => createPriceTableMetering({ currency: "USD", models: { [PLANNER_MODEL_KEY]: PRICE, [`${FAUX_MODEL.provider}/${FAUX_MODEL.modelId}`]: PRICE, ...(options.modelGateway === undefined ? {} : { [`${agentModelIdentity(options.modelGateway.model).provider}/${options.modelGateway.model}`]: PRICE }) } }) } : module.point === "approvers" ? { ...module, create: () => createHostedApprovers({ store, identity, key: approvalProofKeyOf(callbackSigningKey), now: () => new Date(world!.clock.now), planDecider: async (asked) => await core!.planDecider({ ...asked, store }), ...(chat === undefined ? {} : { chat }) }) } : module);
       core = createBrokerCoreRoot({ ...(linear === undefined ? {} : { linearIntake: { connections: linear.connections, fetch: linear.fetch } }), env: { AGENTX_E2E_FEATURE_RUNTIME_CATALOG_ID: typeof options.brokerExtra?.["e2eFeatureRuntimeCatalogId"] === "string" ? options.brokerExtra["e2eFeatureRuntimeCatalogId"] : "catalog", ...(options.modelGateway === undefined ? {} : { ROVARA_CORE_MODEL_GATEWAY_URL: options.modelGateway.url, ROVARA_CORE_AGENT_MODEL: options.modelGateway.model }) },
         ...(gatewaySigner === undefined ? {} : { taskTokens: () => ({ signer: gatewaySigner, issuer: "https://api.example/v1/auth" }) }), documentClient: db, stateTableName: "state", signInTableName: "signin", codeSettings: codeSettingsReader({ documentClient: db, tableName: "state" }), callbackSigningKey,
         ...(options.brokerExtra?.["projectSetupSource"] === undefined ? {} : { applicationSource: async (repositoryUrl, ref) => (options.brokerExtra!["projectSetupSource"] as { capture(input: { repositoryUrl: string; ref: string }): Promise<E2ESourceSnapshot> }).capture({ repositoryUrl, ref }) }),
@@ -243,7 +230,6 @@ export async function createCoreBrowserBroker(options: CoreBrowserBrokerOptions 
   }
   const definition: ProjectDefinition = options.definition ?? { name: "payments", revision: 1, setup: [], readiness: [], orchestratorInstructions: "Implement the approved plan.", repositories: [{ name: "demo", url: "https://github.com/example/demo.git", path: "repo/demo", defaultBranch: "main", credentialRef: "host-app" }] };
   const runtime = await core.app.runtimeFor(JOURNEY_COMPANY);
-  planDecidedBy.flow = runtime.flow.deps;
   await runtime.flow.deps.store.put({ item: { ...projectRevisionKey(JOURNEY_COMPANY, definition.name, definition.revision), entityType: "PROJECT", runtimeBinding, definition: JSON.parse(canonicalJson(definition)) as JsonValue } });
   await runtime.flow.deps.store.put({ item: { ...orgProjectCatalogKey(JOURNEY_COMPANY, definition.name), entityType: "PROJECT_CATALOG", latestRevision: definition.revision } });
   return { ...harness, core, world, runtime, channel, storeWire: storeWire!, wire: storeWire! };

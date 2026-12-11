@@ -368,6 +368,8 @@ export interface BrokerCoreRoot {
    * `coreTasks` (company and role from membership). Undefined only where the install has no core wired: the developer API then answers every /v1/app/* path "route not found" and reads nothing.
    */
   readonly coreApp: CoreAppEntry | undefined;
+  /** Who may decide a core task's document, as the approvers point asks it (`hostedPlanDecider`, the ONE plan rule over this root's own access). The journey harness hands it to its approvers point, so the production wiring is what is tested. */
+  readonly planDecider: ReturnType<typeof hostedPlanDecider>;
   /**
    * Lane LM8: the Code lessons API for the developer routes (`deps.lessons`). Undefined where no core is wired, while ROVARA_CORE_LESSONS is off, or without the deployment's
    * people port: every lessons route then answers "Lessons are off." and reads nothing.
@@ -1886,6 +1888,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     app,
     coreTasks,
     coreApp,
+    planDecider,
     lessons,
     knowledge,
     adminNotice, adminsOf,

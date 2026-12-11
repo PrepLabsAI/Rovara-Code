@@ -9,7 +9,7 @@ import { can, standingOf as capabilityStandingOf } from "@preplabsai/rovara-code
 import { roleMay } from "../../developer/role-may.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { loadTaskAsOwnerTogether } from "../task-flow/owner-round.js";
-import { planDeciderOf } from "../task-flow/plan-decider.js";
+import { planDecisionInSight, planDeciderOf } from "../task-flow/plan-decider.js";
 import { decideTaskRead } from "../task-flow/read-rule.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import type { ActionCaller, Standing, WhoRule } from "./types.js";
@@ -29,7 +29,8 @@ export async function standingOf(deps: TaskFlowDeps, caller: ActionCaller, task:
   }
   if (admin) return { kind: "admin" };
   // A maintainer of the task's project (a live administrator grant on it): the plan decisions are theirs, so the plan's moves are asked of them, and they stand as a reader for the rest (never an owner, never an admin: Stop and the owner's moves stay as they were).
-  if (await deps.access.projectAdministers?.(caller.principal, task.project).then((yes) => yes === true, () => false) === true) return { kind: "reader" };
+  // Only while the plan waits for a decision, or for a task they decided (`planDecisionInSight`): not every task of the project.
+  if (planDecisionInSight(task, caller.principal.personId) !== undefined && await deps.access.projectAdministers?.(caller.principal, task.project).then((yes) => yes === true, () => false) === true) return { kind: "reader" };
   // A reader: the one read rule's "readable" read (a failure of it is "no standing", as every failure of this lookup always was).
   const reads = await decideTaskRead(deps, { caller: { principal: caller.principal }, task, read: "readable" }).then(() => true, () => false);
   return reads ? { kind: "reader" } : undefined;

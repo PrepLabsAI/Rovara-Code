@@ -52,6 +52,16 @@ export async function ownerActingProved(access: Pick<TaskFlowDeps["access"], "ow
   }
 }
 
+/** A key, another company's person or task, or a person with no id decides nothing here. */
+const inThisCompany = (deps: Pick<TaskFlowDeps, "companyId">, caller: PlanDeciderCaller, task: PlanDeciderTask): boolean =>
+  caller.scriptToken === undefined && caller.principal.companyId === deps.companyId && (task.companyId === undefined || task.companyId === deps.companyId) && typeof caller.principal.personId === "string";
+
+/** The owner rule's answer for this person: where the host gives none (Code's laptop) the install's owner or the person the task runs for, as every owner move reads it; else the live rule, proved. */
+async function ownerOf(deps: Pick<TaskFlowDeps, "access">, principal: Principal, task: PlanDeciderTask) {
+  const identity = { taskId: task.taskId, developerId: task.developerId, project: task.project, ownerKey: task.workflow?.ownerId ?? task.ownerKey };
+  return deps.access.ownerActing === undefined ? defaultOwnerActing(principal, identity) : await ownerActingProved(deps.access, principal, identity);
+}
+
 /**
  * Whether this caller may decide this task's plan now, and as whom the engine records them; undefined when they may not. The owner is read first (the asker is recorded as the task's owner, as always); otherwise a maintainer of the
  * project (a live member of the company who holds the project's administrator grant) or a live company owner or admin, recorded as the project's administrator under their OWN key. A removed member, or a member whose project grant was
@@ -59,11 +69,8 @@ export async function ownerActingProved(access: Pick<TaskFlowDeps["access"], "ow
  */
 export async function planDeciderOf(deps: Pick<TaskFlowDeps, "access" | "companyId">, caller: PlanDeciderCaller, task: PlanDeciderTask): Promise<PlanDecider | undefined> {
   const { principal } = caller;
-  if (caller.scriptToken !== undefined || principal.companyId !== deps.companyId || (task.companyId !== undefined && task.companyId !== deps.companyId) || typeof principal.personId !== "string") return undefined;
-  const ownerKey = task.workflow?.ownerId ?? task.ownerKey;
-  const identity = { taskId: task.taskId, developerId: task.developerId, project: task.project, ownerKey };
-  // Where the host gives no owner rule (Code's laptop), the owner is the install's owner or the person the task runs for, as every owner move reads it.
-  const owner = deps.access.ownerActing === undefined ? defaultOwnerActing(principal, identity) : await ownerActingProved(deps.access, principal, identity);
+  if (!inThisCompany(deps, caller, task)) return undefined;
+  const owner = await ownerOf(deps, principal, task);
   // A company owner or admin is enough by their role alone; otherwise the project's maintainer, read now (a read that fails is "not a maintainer", never more authority).
   const admin = can(capabilityStandingOf({ companyRole: caller.companyRole, scriptToken: null }), "task.plan.decide").allowed;
   const maintains = owner === undefined && !admin && await deps.access.projectAdministers?.(principal, task.project).catch(() => false) === true;
@@ -75,4 +82,17 @@ export async function planDeciderOf(deps: Pick<TaskFlowDeps, "access" | "company
   if (!can(standing, "task.plan.decide", { project: task.project }).allowed) return undefined;
   if (owner !== undefined) return { basis: "task-owner", actor: { actorId: owner.actorId, role: "TASK_OWNER" }, ...(owner.authority === undefined ? {} : { authority: owner.authority }), ...(owner.items === undefined ? {} : { items: owner.items }) };
   return { basis: admin ? "company-admin" : "project-maintainer", actor: { actorId: keyOf(principal, task.taskId), role: "PROJECT_ADMIN" } };
+}
+
+/**
+ * Whether this task's plan decision is something this person may be SHOWN the task for (the task page's read, and a maintainer's standing): the plan, requirements or design waits for a decision now (an open task at its review, waiting), or this
+ * person is the one the record names as having decided it (they decided as the project administrator, under their own key), so the page does not vanish the moment they press. Any other task, in any other state, is not shown by this way: it is
+ * only a function of the stored task and the person, never a grant (the caller still asks `planDeciderOf` live).
+ */
+export function planDecisionInSight(task: { taskId: string; closedAt?: unknown; workflow?: { stage: string; state: string; decisions: ReadonlyArray<{ actorId: string; actorRole: string }> } | undefined }, personId: string): "waiting" | "decided" | undefined {
+  const workflow = task.workflow;
+  if (workflow === undefined) return undefined;
+  if (task.closedAt === undefined && workflow.stage === "PLAN_REVIEW" && workflow.state === "WAITING") return "waiting";
+  const own = taskOwnerKey(personId, task.taskId);
+  return workflow.decisions.some((entry) => entry.actorRole === "PROJECT_ADMIN" && entry.actorId === own) ? "decided" : undefined;
 }

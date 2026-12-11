@@ -119,8 +119,25 @@ describe("who may decide a task's plan (the asker, a project maintainer, a compa
     expect(decision!.actorId, "never the asker").not.toBe(taskOwnerId);
     expect(audit.some((event) => (event.actor as { id?: string }).id === PRIYA_ID), `the audit names Priya, not Maya: ${JSON.stringify(audit.map((event) => [event.action, event.actor]))}`).toBe(true);
     expect(audit.some((event) => (event.actor as { id?: string }).id === MAYA.developerId)).toBe(false);
+    // The page does not vanish the moment she approves: the record names her as the one who decided.
+    const after = await w.priya("GET", `/v1/dev/tasks/${taskId}`);
+    expect(after.status, "a maintainer who approved still reads the task").toBe(200);
     w.proof.assertAllCore();
   }, 300_000);
+
+  it("(page) a maintainer or admin is shown a task only while its plan waits for a decision or when they decided it, never a task in another state they had no part in", async () => {
+    for (const colleague of [{ role: "member", grant: "administrator" }, { role: "admin", grant: "developer" }] as const) {
+      const w = await newWorld(colleague);
+      const waiting = await planned(w);
+      expect((await w.priya("GET", `/v1/dev/tasks/${waiting}`)).status, `${colleague.role}: a waiting plan is shown`).toBe(200);
+      // The asker approves: the task moves on and the colleague had no part in it.
+      expect(await door(w, "maya", waiting, "plan.approve")).toMatchObject({ allowed: true });
+      const moved = await w.priya("GET", `/v1/dev/tasks/${waiting}`);
+      expect(moved.status, `${colleague.role}: a task past its plan that they never decided is not shown`).toBe(404);
+      w.proof.assertAllCore();
+      await w.close(); world = undefined;
+    }
+  }, 400_000);
 
   it("(admin) a company admin who has no grant on the project approves from Slack, and is recorded as themself", async () => {
     const w = await newWorld({ role: "admin", grant: "developer" });

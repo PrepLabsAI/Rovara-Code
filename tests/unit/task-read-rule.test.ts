@@ -145,8 +145,6 @@ for (const hosted of [false, true]) describe(`the one read rule: the same table 
         if (route === "merge" && persona.role === "admin") { if (got === "refused") wrong.push(`${persona.name} | merge: refused`); continue; }
         // Where the company's rule trusts the stored person, the merge standing (its owner way in is the rule's own proof) admits the two starters who left; the hosted rule refuses them.
         if (route === "merge" && !hosted && persona.starter === true) { if (got === "refused") wrong.push(`${persona.name} | merge: refused`); continue; }
-        // PLAN-DECIDER (2026-12-11): the task page (never the function's own read) is also shown to a company admin, who may decide the plan; every other read is the function's.
-        if (route === "task" && persona.name === "company admin") { if (got === "refused") wrong.push(`${persona.name} | task: refused`); continue; }
         const want = expectedOf(persona.name, rule);
         // The answers read hands a share no plan text (option B), so the scripted answer that cites the plan cannot be verified for it: "not found" is the share's answer there.
         const expectedRoute = want === "refused" ? "refused" : want === "part" ? "part" : "admitted";
@@ -178,8 +176,7 @@ describe("the one read rule: what the decision carries", () => {
     for (const persona of PERSONAS) {
       const answer = await w.ask(persona, "task");
       if (answer.status !== 200) continue;
-      // A company admin (who may decide the plan) is shown the task page, with the figures a company admin's role carries.
-      expect(answer.shape, persona.name).toContain(money[persona.name] === true || persona.name === "co-owner" || persona.name === "company admin" ? "task:money" : "task:no-money");
+      expect(answer.shape, persona.name).toContain(money[persona.name] === true || persona.name === "co-owner" ? "task:money" : "task:no-money");
     }
   });
 
