@@ -153,7 +153,7 @@ describe("the health route's grants (A13)", () => {
       "packages/broker/src/aws/channel-links.ts",
       // The Code port lanes' core (packages/broker/src/core, on the document store port). Each file was read for it: every one writes a row that is meant to expire after a named retention, none a durable record.
       // L6b: the notice batch rows (pending and sent), the run cost estimate history and the cost ledger's entry and once-markers, the approval proofs and their used/spent markers, the decision records, and the task sessions' events, requests, messages and ended summaries.
-      "packages/broker/src/core/notify/attention.ts", "packages/broker/src/core/cost/estimate.ts", "packages/broker/src/core/cost/ledger.ts", "packages/broker/src/core/cost/run-usage.ts",
+      "packages/broker/src/core/notify/attention.ts", "packages/broker/src/core/notifier/web-sink.ts", "packages/broker/src/core/cost/estimate.ts", "packages/broker/src/core/cost/ledger.ts", "packages/broker/src/core/cost/run-usage.ts",
       // PRICING PR8: the per-task estimate-versus-actual row (ESTIMATE_ACTUAL, kept 365 days like RUN_USAGE), then expired. A measurement for the weekly accuracy report, not a durable record.
       "packages/broker/src/core/cost/estimate-actual.ts",
       "packages/broker/src/core/decisions/approval-gate.ts", "packages/broker/src/core/decisions/store.ts",
@@ -251,8 +251,6 @@ describe("the health route's grants (A13)", () => {
       // R1 + L1 6.2b: the hourly tracker-start counter (one TRACKER_START_CAP row per company, person and hour, expiring two hours after it is written). Not a durable record: it only bounds how many
       // tasks one person's tracker acts start in an hour; no other record shares the key (core/intake/trigger.ts).
       "packages/broker/src/core/intake/trigger.ts",
-      // F2-B: an admin's stop of the owner's task writes one NOTIFY_PENDING notice row for the owner in the stop's own claim, expiring with the queue's other pending rows (3 days). A notice item like the attention queue's; not a durable record.
-      "packages/broker/src/core/task-flow/stop-request.ts",
       // STOP-SHOW: the one progress line a run stopped for money says, in the limit's words, and its once-marker: an OPERATION_EVENT row and a marker, both kept 14 days like the run's other event rows (callbacks.ts), then expired. Not durable records.
       "packages/broker/src/core/task-flow/money-stop.ts",
       // SCAN: the remembered scan of one repository at one commit (ENVSCAN#<address hash>#<commit>#<scanner version> in the project's partition), written only by core/environment/scan.ts, kept 7 days, then
@@ -273,8 +271,6 @@ describe("the health route's grants (A13)", () => {
       "packages/broker/src/core/decisions/waiting-index.ts",
       // QUEUE-STALE-WAITS: the stale-wait sweep's scan place (STALE_WAIT_SCAN, three days) is a cursor that is rebuilt from the start when it is gone, not a durable record.
       "packages/broker/src/core/stale-wait/sweep.ts",
-      // REMIND-ADMINS: the one notice each live company admin is told when a plan waits on one (a NOTIFY_PENDING row in the admin's notice queue, kept 400 days like the notice queue's other rows, then expired). Not a durable record: the task's own log and audit keep the reminder.
-      "packages/broker/src/core/task-actions/effects/remind-admins.ts",
       // OVERRIDE: a person's "Approve anyway" or "Release the hold" (TASK_OVERRIDE) and the diff head a hold is for (TASK_HOLD_HEAD), each kept 400 days in the task's partition, then expired. Not the durable record: the audit event and the pull request's own line say who went past what and why.
       "packages/broker/src/core/task-flow/overrides.ts",
       // NOTIFIER: what each place was last told of a task (TASK_NOTIFIED, in the task's partition), kept 400 days, then expired. Not a durable record: a place that lost it is told the task's current status again, once.

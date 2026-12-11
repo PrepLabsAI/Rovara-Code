@@ -107,8 +107,9 @@ it("hosted job delivery keeps E2E results company-bound while composing the inbo
       change.set("kind", "chain"), change.set("subject", { kind: "chain", chainRunId: "crn_00000000000000000000" }),
     ] });
     const get = vi.spyOn(w.h.store, "get");
+    await (await import("../../packages/broker/src/core/notify/prefs.js")).writeNotifyPrefs({ store: w.h.store, now: () => new Date(w.clock.ms) }, ORG, OWNER_ID, { targets: [{ channel: CONVERSATION.channel, conversation: CONVERSATION }] });
     const services = createHostedBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people,
-      notification: { companyOf: async () => ORG, access: async () => ({ owner: true }), thread: async () => ({ personId: OWNER_ID, conversation: CONVERSATION }) }, now: () => new Date(w.clock.ms) });
+      notification: { companyOf: async () => ORG, access: async () => ({ owner: true }) }, now: () => new Date(w.clock.ms) });
     expect(await services["notify-deliver"].pass({ budgetMs: 1000 })).toMatchObject({ sent: 1 });
     expect(notice).toHaveBeenCalledTimes(kind === "task" && companyId === ORG ? 1 : 0);
     expect(JSON.stringify(deliver.mock.calls).includes("Recorded E2E result")).toBe(kind === "task" && companyId === ORG);
@@ -257,8 +258,9 @@ it("delivers pending attention when no application summary reader is installed",
   await w.sessions.refresh(ORG, SESSION);
   w.state.facts.workflow = { stage: "PLAN_REVIEW", state: "WAITING" }; await w.sessions.refresh(ORG, SESSION);
   const deliver = vi.spyOn(w.chat, "deliver");
+  await (await import("../../packages/broker/src/core/notify/prefs.js")).writeNotifyPrefs({ store: w.h.store, now: () => new Date(w.clock.ms) }, ORG, OWNER_ID, { targets: [{ channel: CONVERSATION.channel, conversation: CONVERSATION }] });
   const result = await deliverAttention({ store: w.h.store, registry: w.registry, now: () => w.clock.ms, companyOf: async () => ORG,
-    access: async () => ({ owner: true }), thread: async () => ({ personId: OWNER_ID, conversation: CONVERSATION }) }, { companyId: ORG, deadlineMs: w.clock.ms + 10000 });
+    access: async () => ({ owner: true }) }, { companyId: ORG, deadlineMs: w.clock.ms + 10000 });
   expect(result.sent).toBe(1); expect(deliver).toHaveBeenCalled();
 });
 

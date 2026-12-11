@@ -3,10 +3,12 @@
 //             read by everyone in it, so the task page holds the figures)
 //   bindings  the chat thread and the Linear agent session the work was started from (`core/notifier/follow.ts`)
 //   seen      what each place was last told, in the State table's task partition (`core/notifier/seen-store.ts`), so a redeploy repeats nothing
-//   sinks     the company's chat adapter and its Linear agent-activity client
+//   sinks     the company's chat adapter, its Linear agent-activity client and the web sink (a person's inbox row, chat and email: `core/notifier/web-sink.ts`)
+//   people    the people who follow the task on the web (the owner and co-owners, the followers, the admins of a plan that waits on one) and the notes kept on the task for them (the reminder to the admins, an admin's stop)
 // It is on for every company: there is no switch and no per-environment setting.
-import { OVERRIDE_WORDS, approvedAnywayLine, holdReleasedLine, isLoginBypassHold, type DocumentStore, type OrgId } from "@agentx/contracts";
-import { createNotifier, documentSeenStore, followersOf, chatSink, linearActivitySink, linearCommentSink, ticketFactsReader, type NotifyResult } from "../core/notifier/index.js";
+import { OVERRIDE_WORDS, approvedAnywayLine, holdReleasedLine, isLoginBypassHold, type AgentSessionRecord, type DocumentStore, type OrgId, type RealtimePublisher } from "@agentx/contracts";
+import { createNotifier, documentSeenStore, followersOf, chatSink, linearActivitySink, linearCommentSink, ticketFactsReader, webPeopleOf, webSink, type PeopleOf, type NotifyResult, type WebNote } from "../core/notifier/index.js";
+import type { CompanyAdmin } from "../core/task-actions/types.js";
 import type { TicketUpdatesDependencies } from "../core/ticket-updates/origin.js";
 import type { ChannelMemberRule } from "../core/channel/company.js";
 import { proofSummaryOfTask } from "../core/build-step/requirement-proof.js";
@@ -39,6 +41,8 @@ export interface HostedNotifierInputs {
   tickets?: Pick<TicketUpdatesDependencies, "trackerFor" | "taskShared" | "planSummaryOf" | "setupUrl"> | undefined;
   /** What the plan's Slack Canvas is made with (the company's artifact reader, its Canvas maker). Absent: a plan message has no document line. */
   documents?: ThreadDocumentDeps | undefined;
+  /** The web followers' seams (a person's inbox, chat and email): the task's co-owners and commenters, the company's live admins (for a plan at the spending rule), `canNotify`, the realtime hint and the owner's sign-in index. */
+  web?: { peopleOf?: PeopleOf | undefined; admins?: (() => Promise<readonly CompanyAdmin[]>) | undefined; canNotify: () => boolean; realtime?: (() => Pick<RealtimePublisher, "publish"> | undefined) | undefined; remember?: ((session: AgentSessionRecord) => Promise<void>) | undefined } | undefined;
   /** The web app's address, for the task's page link. */
   origin: () => string | undefined;
   /** The company's Linear agent-activity client, when it has a Linear connection. */
@@ -81,7 +85,17 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
     async overrides(taskId) {
       return (await overridesOf(store, taskId)).map((row) => ({ id: `${row.kind}-${row.requestId}`, line: row.kind === "plan_check" ? approvedAnywayLine(row.name, row.reason) : holdReleasedLine(row.name, row.reason) }));
     },
+    // The notes kept on the task for a person: the asker's reminder to the admins (`task.remind-admins`) and an admin's stop of the owner's task, each told once.
+    async notes(taskId) {
+      const record = await readTask(flow, taskId);
+      const safe = (id: string): string => id.replace(/[^A-Za-z0-9._:-]/gu, "_");
+      const notes: WebNote[] = [];
+      if (record?.adminRemindedRequestId !== undefined && record.adminRemindedBy !== undefined) notes.push({ id: `remind-${safe(record.adminRemindedRequestId)}`, role: "admin", kind: "plan_admin_reminder", by: record.adminRemindedBy, at: record.adminRemindedAt });
+      if (record?.personStop?.byAdmin !== undefined) notes.push({ id: `stop-${safe(record.personStop.at)}`, role: "owner", kind: "stopped_by_admin", by: record.personStop.byAdmin, at: record.personStop.at });
+      return notes;
+    },
     bindings: followersOf({
+      people: webPeopleOf({ store, orgId: companyId, peopleOf: inputs.web?.peopleOf, admins: inputs.web?.admins }),
       ...(inputs.tickets === undefined ? {} : { tickets: ticketDeps }),
       store, orgId: companyId, ...(threads === undefined ? { adapterFor: () => undefined } : { adapterFor: (channel: string) => threads.adapterFor(companyId, channel), companyOf: threads.companyOf }),
       isMember: inputs.isMember, pageOf, log: inputs.log,
@@ -105,6 +119,7 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
       ...(threads === undefined ? {} : { slack: chatSink((channel) => threads.adapterFor(companyId, channel), inputs.now) }),
       ...(inputs.linearActivity === undefined ? {} : { linear: linearActivitySink(inputs.linearActivity, (sessionId, eventId) => agentActivityIdOf(sessionId, "notifier", eventId)) }),
       ...(inputs.tickets === undefined ? {} : { ticket: linearCommentSink(ticketDeps) }),
+      ...(inputs.web === undefined ? {} : { web: webSink({ store, orgId: companyId, now: inputs.now, canNotify: inputs.web.canNotify, realtime: inputs.web.realtime, remember: inputs.web.remember, log: (entry) => inputs.log("notifier.web_notice", entry) }) }),
     },
     now: inputs.now,
     log: inputs.log,

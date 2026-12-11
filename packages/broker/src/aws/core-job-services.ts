@@ -14,7 +14,6 @@ import { createSessionService } from "../services/sessions.js";
 import { createNoticeService, type NoticeServiceOptions } from "../services/notices.js";
 import { sweepModelRetirement } from "../core/notify/model-retirement-notice.js";
 import { offeredEngineModelList, readCompanyEngineModel, type EngineModelOfferedReader } from "../core-host/company-engine-model.js";
-import { taskPeopleRecipients } from "./task-people-recipients.js";
 import { createMergeTrackingService, createMilestoneService } from "../services/merge-tracking.js";
 import { rovaraCheckSource } from "../services/rovara-check.js";
 import type { MergePeople } from "../core/merge/people.js";
@@ -107,7 +106,7 @@ export interface BrokerCoreServicesOptions {
   humanEdit?: HumanEditSink | undefined;
   summary?: Pick<SummaryDependencies, "facts" | "cost">;
   /** `adminNotice` (L4-AK1H): whether a person may be told an admin notice now (an owner or admin of the company, read at delivery). Absent: no one is, and a queued admin notice is dropped (fail closed). */
-  notification?: Pick<AttentionDeliveryDependencies, "companyOf" | "access" | "address" | "link" | "thread" | "emailLinks" | "upkeep" | "adminNotice" | "taskMoved"> & Pick<NoticeServiceOptions, "remember"> & { registry?: AttentionDeliveryDependencies["registry"] | undefined };
+  notification?: Pick<AttentionDeliveryDependencies, "companyOf" | "access" | "address" | "link" | "emailLinks" | "upkeep" | "adminNotice" | "taskMoved"> & { registry?: AttentionDeliveryDependencies["registry"] | undefined };
   /**
    * Model retirement notices: each notify-deliver pass also checks the model the company's agents are pinned to against the gateway's offered answer (`offered`, the provider's own dates) and queues the 30-day,
    * 7-day and on-the-day admin notices (core/notify/model-retirement-notice.ts), each once. `admins` is the company's owners and admins now. Absent: none is told (a host with no gateway list).
@@ -236,7 +235,7 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
   // and team-record capture, as on the laptop's one `milestones`), so each is told once and a handler that failed is told again by the lessons pass's `deliverDue`. Read at pass time: the company's lessons attach it to the
   // flow before the first pass. A company whose lessons are not built has no milestone handler anywhere (nothing could be registered), so the rows and session lines are written as before and there is nobody to tell.
   const mergeMilestones = (store: TaskFlow["deps"]["store"]): NonNullable<TaskFlow["deps"]["milestones"]> => flow.deps.milestones ?? createMilestoneService({ store, now });
-  const noticesFor = (store: TaskFlow["deps"]["store"]) => createNoticeService({ store, now: clock, log, inbox: true, peopleOf: taskPeopleRecipients(store), ...options.notification, registry: options.notification?.registry ?? registry });
+  const noticesFor = (store: TaskFlow["deps"]["store"]) => createNoticeService({ store, now: clock, log, ...options.notification, registry: options.notification?.registry ?? registry });
   // The session service over one pass's store: the sweep (a timer) and the change-triggered refresh (a stream record) build it the same way, so a session refreshed by either gets the same notices, moments and settled messages.
   const sessionsIn = (store: TaskFlow["deps"]["store"]) => {
     const deps = depsFor(store);
@@ -254,7 +253,7 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       await settleSteerDeliveriesFor({ store, now: clock, log }, orgId, sessionId);
       await notifyAfter?.(orgId, sessionId);
     };
-    return createSessionService({ store, ...summary, afterRefresh, notices: noticesFor(store), onChange: moments, now: clock, log });
+    return createSessionService({ store, ...summary, afterRefresh, onChange: moments, now: clock, log });
   };
   return {
     "session-sweep": pass(async (store, deadlineMs, hasRoom) => {

@@ -245,6 +245,8 @@ import { readWikiTaskUse } from "../core/wiki/agent-context.js";
 import { creatorMayUseProject } from "../developer/role-may.js";
 import { sendChatEvent, sendLinearActivity } from "../core/notifier/sender.js";
 import { hostedNotifier } from "./hosted-notifier.js";
+import { taskPeopleRecipients } from "./task-people-recipients.js";
+import { canNotifyThrough } from "../services/notices.js";
 import type { TaskStanding } from "../core/task-view/index.js";
 
 type DynamoSender = { send(command: unknown): Promise<unknown> };
@@ -1332,7 +1334,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           ...(attention === undefined && inputs.chatThreads === undefined ? {} : { notification: {
             // HW5: the chat thread's notices (the company's chats, the thread, the task link, the already-told reads), and the attention email's seams beside them.
             ...(inputs.chatThreads === undefined ? {} : hostedThreadNotification({ threads: inputs.chatThreads, registry, companyId, origin: originOf })),
-            ...(attention === undefined ? {} : { address: attention.addressFor(flow.deps.store), emailLinks: attention.links, remember: attention.rememberFor(flow.deps.store) }),
+            ...(attention === undefined ? {} : { address: attention.addressFor(flow.deps.store), emailLinks: attention.links }),
             // Every way a nudge is told (the chat thread, the email) reads the task itself right before it is sent, so a "needs you" for a plan already approved is dropped.
             taskMoved: taskMovedOn({ store: registry.require("storage") }),
           } }),
@@ -1353,6 +1355,13 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
                 setupUrl: (project: string) => projectPageUrl(originOf(), project),
               },
             }),
+            // A person's notices (inbox, chat, email): the people who follow the task, the admins of a plan that waits on one, and the hint to their open pages; the notice delivery is the job service's (`notify-deliver`).
+            web: {
+              peopleOf: taskPeopleRecipients(registry.require("storage")), ...(companyAdminsOf === undefined ? {} : { admins: companyAdminsOf(companyId, registry.require("identity")) }),
+              canNotify: () => canNotifyThrough(inputs.chatThreads === undefined ? registry : hostedChannelView(inputs.chatThreads, registry, companyId)),
+              realtime: () => registry.get("realtime", registry.names("realtime")[0] ?? ""),
+              ...(attention === undefined ? {} : { remember: async (session) => { await attention.rememberFor(flow.deps.store)({ orgId: session.orgId, sessionId: session.sessionId, session }); } }),
+            },
             ownerStanding: async (caller, taskId) => ownerStanding.read?.(caller, taskId), now: () => now().getTime(),
             log: (event, fields) => log({ component: "notifier", event, companyId, ...fields }),
           })),

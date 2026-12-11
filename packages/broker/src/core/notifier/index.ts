@@ -12,3 +12,5 @@ export * from "./ticket-notices.js";
 export * from "./ticket-sink.js";
 export * from "./follow-ticket.js";
 export * from "./ticket-read.js";
+export * from "./web-people.js";
+export * from "./web-sink.js";

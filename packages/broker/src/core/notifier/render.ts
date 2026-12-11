@@ -8,6 +8,7 @@
 import { proofLineForChannels as proofWordsOf, TASK_ACTION_IDS, taskActionButtonId, type MessageAction, type MessagePart, type TaskActionId, type TaskView, type TaskViewAction } from "@agentx/contracts";
 import { approveOnPageWords } from "./plan-note-words.js";
 import type { TicketFacts } from "./ticket-facts.js";
+import type { WebNote } from "./web-people.js";
 import { STAGE_ACTION_LABEL, STAGE_LABEL, STAGE_ORDER, actionWords, statusWordOf, stopRefWords } from "./words.js";
 
 const TEXT_MAX = 1_500;
@@ -30,6 +31,8 @@ export interface RenderContext {
   documentUrl?: string | undefined;
   /** The overrides told in this task (a plan approved anyway, a hold released): one line each, said once to the chat. */
   overrides?: Array<{ id: string; line: string }> | undefined;
+  /** The notes kept on the task for a person on the web (an admin's reminder, an admin's stop): told once each. */
+  notes?: WebNote[] | undefined;
   /** A ticket's own facts (the Linear sink's comment mode): the level, the task log, the stop the workflow is blocked on. */
   ticket?: TicketFacts | undefined;
 }

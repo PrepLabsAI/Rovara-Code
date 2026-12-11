@@ -7,7 +7,8 @@
 //   - Design review keeps its own timings (core/design-review/wait.ts): a review's wait is never judged here.
 //   - NOTHING HERE APPROVES, ANSWERS OR DECIDES. The close is the one thing it does, and only after the notice stood for its lead time and the unpublished-work check passed.
 import { AgentXError, INDEX_EXPIRY_ATTRIBUTE, change, companyScoped, designWaitOf, openAgentSessionKey, sessionEventId, when, type AgentSessionRecord, type DocumentStore, type StoredDocument } from "@agentx/contracts";
-import { attentionKindOf, queueStaleWaitNotice, type PeopleOf } from "../notify/attention.js";
+import { attentionKindOf, queueStaleWaitNotice } from "../notify/attention.js";
+import type { PeopleOf } from "../notifier/web-people.js";
 import { staleWaitClosedWords, type StaleWaitNote } from "../notify/stale-wait-words.js";
 import { SessionStore } from "../sessions/store.js";
 import { closeLoadedTask } from "../task-flow/close.js";
@@ -47,7 +48,7 @@ export interface StaleWaitPorts {
   timings?: StaleWaitTimings | undefined;
   /** The time this pass may use (ms). Default: no limit beyond the page. */
   budgetMs?: number | undefined;
-  /** The task's People, when the host keeps them (see `queueAttention`). Absent: the owner and the people the session names. */
+  /** The task's People, when the host keeps them (see `sessionPeople`). Absent: the owner and the people the session names. */
   peopleOf?: PeopleOf | undefined;
   pageSize?: number | undefined;
   /** Most pages one pass reads. Default: `STALE_WAIT_PAGES_PER_PASS`. */

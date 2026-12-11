@@ -23,7 +23,6 @@ import { workspaceOperations } from "../../packages/broker/src/core/task-flow/re
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { OrgIdSchema, adminNamesPhrase, adminReminderWords } from "@agentx/contracts";
-import { PLAN_ADMIN_REMINDER, pendingRowKey } from "../../packages/broker/src/core/notify/pending-keys.js";
 import { taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
 import { readTaskLog } from "../../packages/broker/src/core/task-log/store.js";
 import { TASK_ACTION_DOOR_PATH, taskActionDoorAnswer } from "../../packages/broker/src/core-host/task-action-door.js";
@@ -794,7 +793,8 @@ describe("a plan over the spending limit waits on a company admin: the asker is 
     await world.put(planWaiting(), { sessionId: taskSessionId(world.taskId), runEstimate: { lowUsd: 1, highUsd, runLimitUsd: highUsd * 2, stopAtUsd: highUsd * 2, basis: "default", samples: 0 } });
     // The asker is a plain member of the company (the company's owner is only the harness's starting person).
     const asker = world.person(world.own.principal.personId, "member");
-    const pending = async () => (await Promise.all(ADMINS.map(async (a) => [a.personId, await world.world.store.get(pendingRowKey(FAKE_COMPANY, a.noticeId, taskSessionId(world.taskId), PLAN_ADMIN_REMINDER))] as const))).filter(([, row]) => row !== undefined).map(([id]) => id);
+    // What the reminder leaves on the task: the asker's name, from which the one notifier tells each live admin once (`web-notices-1211.test.ts`).
+    const pending = async () => [(await world.world.store.get({ pk: `DEVTASK#${world.taskId}`, sk: "META" }))?.["adminRemindedBy"]].filter((by) => by !== undefined);
     return { ...world, asker, pending };
   }
   interface ReadView { headline?: string; adminWait?: { words?: string; admins?: string[]; moreAdmins?: number; adminsLine?: string; taskLink?: string; lastRemindedAt?: string } }
@@ -839,11 +839,11 @@ describe("a plan over the spending limit waits on a company admin: the asker is 
     }
     expect([await world.effect(), world.audits(), await world.pending()]).toEqual(before);
   });
-  it("tells each live admin once through the queue, records it on the task's timeline and the audit trail, and shows when they were reminded", async () => {
+  it("marks the task with the asker's name for the notifier, records it on the task's timeline and the audit trail, and shows when they were reminded", async () => {
     const world = await adminWorld();
     const answer = await world.door("task.remind-admins", { version: 4 }, world.asker);
     expect(answer.status, JSON.stringify(answer)).toBe(200);
-    expect(await world.pending()).toEqual(["ana-admin", "ben-admin", "cy-owner"]);
+    expect(await world.pending()).toHaveLength(1);
     const audit = world.world.audit.filter((event) => event.action === "task.admins_reminded");
     expect(audit).toHaveLength(1);
     const log = (await readTaskLog(world.world.store, OrgIdSchema.parse(FAKE_COMPANY), world.taskId)).filter((entry) => entry.kind === "reminder");
@@ -877,8 +877,7 @@ describe("a plan over the spending limit waits on a company admin: the asker is 
   it("the notice an admin reads names the task, the asker and the reason with no dollar figure, only while they are admin and the plan waits", async () => {
     const world = await adminWorld();
     expect((await world.door("task.remind-admins", { version: 4 }, world.asker)).status).toBe(200);
-    const seen = (await world.world.store.get(pendingRowKey(FAKE_COMPANY, ADMINS[0]!.noticeId, taskSessionId(world.taskId), PLAN_ADMIN_REMINDER)))!;
-    expect(seen["remindedBy"]).toBeTypeOf("string");
+    expect((await world.world.store.get({ pk: `DEVTASK#${world.taskId}`, sk: "META" }))!["adminRemindedBy"]).toBeTypeOf("string");
     expect(adminReminderWords("Pat Asker")).toBe("Pat Asker asked for your approval of a plan. It needs a company admin because it's over the company's spending limit for one task.");
     expect(adminReminderWords("Pat Asker")).not.toMatch(/\$|\d/u);
     expect(adminNamesPhrase(["A", "B", "C"])).toBe("A, B and C");

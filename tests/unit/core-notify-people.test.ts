@@ -1,83 +1,16 @@
-// Web task channel: the task's People are told like the people already told. A co-owner is told like the task's owner (every kind the owner is told); a commenter like a follower (a failure and the end).
-// The host says who is on the task (`peopleOf`); on AWS that is `taskPeopleRecipients`, which reads the task's PEOPLE list and maps each entry to the id the queue and the inbox use. A host without People
-// tells the same people as before.
+// The hosted core's reader of the task's People (`taskPeopleRecipients`): it reads the task's PEOPLE list and maps each entry to the id the queue and the inbox use. Who is told what is the notifier's (`web-notices-1211.test.ts`).
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { agentSessionKey, type AgentSessionRecord, type OrgId } from "@agentx/contracts";
+import type { AgentSessionRecord, OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
-import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
-import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
-import { PENDING_PK, attentionRecipients, inboxPartition, queueAttention, type PeopleRecipients } from "../../packages/broker/src/core/notify/index.js";
-import { HOSTED_IDENTITY_PROVIDER } from "../../packages/broker/src/core-host/hosted-modules.js";
+import { TEST_COMPANY } from "../support/test-owner.js";
 import { PEOPLE_RECIPIENTS_MAX, taskPeopleRecipients } from "../../packages/broker/src/aws/task-people-recipients.js";
 
 const ORG = TEST_COMPANY as OrgId;
 const OTHER_ORG = "org_peopleother000000001" as OrgId;
-const OWNER = testOwnerPrincipal();
-const OWNER_ID = developerIdOf(OWNER);
-const T0 = "2026-11-09T10:00:00.000Z";
-const NOW = Date.parse("2026-11-09T12:00:00.000Z");
-const AGENT = { agentId: "rovara-code", name: "Rovara Code", version: 1 };
 const TASK = "00000000-0000-4000-8000-000000000001";
-const SESSION = taskSessionId(TASK);
 const hex = (name: string) => createHash("sha256").update(name).digest("hex");
-const idOf = (signIn: string) => developerIdOf({ provider: HOSTED_IDENTITY_PROVIDER, personId: signIn });
-const [BOB, CAT, EVE] = ["bob", "cat", "eve"].map(hex) as [string, string, string];
-
-interface World { store: MemoryDocumentStore; move: (stage: string, state: string, extra?: Partial<SessionTaskFacts>) => Promise<void>; pending: () => Promise<string[]>; inbox: (developerId: string) => Promise<number>; logs: Array<Record<string, unknown>> }
-
-async function world(makePeopleOf?: (store: MemoryDocumentStore) => (session: AgentSessionRecord) => Promise<PeopleRecipients>): Promise<World> {
-  const store = new MemoryDocumentStore();
-  const peopleOf = makePeopleOf?.(store);
-  const logs: Array<Record<string, unknown>> = [];
-  await store.transact(createTaskSessionItems({ orgId: ORG, sessionId: SESSION, taskId: TASK, project: "web", agent: AGENT, title: "Add retry", owner: OWNER, origin: "app", payer: { kind: "member", developerId: OWNER_ID } as never, now: T0 }));
-  const facts: { value: SessionTaskFacts } = { value: { companyId: ORG, taskId: TASK, project: "web", ownerDeveloperId: OWNER_ID, runStatus: "RUNNING", workflow: { stage: "IMPLEMENT", state: "RUNNING" }, step: "Coding", updatedAt: T0 } };
-  let ms = NOW - 3_600_000;
-  const deps: SummaryDependencies = { store, facts: { read: async () => facts.value }, cost: { costUsd: async () => 0 }, now: () => new Date(ms), log: () => undefined,
-    onChange: [async (change) => { await queueAttention({ store, now: () => new Date(NOW), log: (entry) => logs.push(entry), ...(peopleOf === undefined ? {} : { peopleOf }) }, change); }] };
-  const move = async (stage: string, state: string, extra: Partial<SessionTaskFacts> = {}) => { facts.value = { ...facts.value, workflow: { stage, state }, ...extra }; ms += 1_000; await refreshSessionSummary(deps, ORG, SESSION); };
-  await move("IMPLEMENT", "RUNNING");
-  return {
-    store, move, logs,
-    pending: async () => [...new Set((await store.query({ pk: PENDING_PK })).items.map((row) => (row["developerId"] as string)))].sort(),
-    inbox: async (developerId) => (await store.query({ pk: inboxPartition(ORG, developerId) })).items.length,
-  };
-}
-
-const sorted = (ids: string[]) => [...ids].sort();
-const PEOPLE: PeopleRecipients = { owners: [idOf(BOB)], commenters: [idOf(CAT)] };
-
-describe("who a change tells, with the task's People", () => {
-
-  it("tells the owner as before when the People cannot be read, and says so in fixed words", async () => {
-    const w = await world(() => async () => { throw new Error("people down zzq"); });
-    await w.move("PLAN_REVIEW", "WAITING");
-    expect(await w.pending()).toEqual([OWNER_ID]);
-    expect(w.logs).toEqual([{ event: "attention.people_failed", sessionId: SESSION }]);
-    expect(JSON.stringify(w.logs)).not.toContain("zzq");
-  });
-});
-
-describe("attentionRecipients with People", () => {
-  const store = new MemoryDocumentStore();
-  const summaryOf = async (stage: string, state: string, extra: Partial<SessionTaskFacts> = {}) => {
-    const w = await world();
-    await w.move(stage, state, extra);
-    const record = (await w.store.get(agentSessionKey(ORG, SESSION, "META")))! as unknown as AgentSessionRecord;
-    return { session: record, summary: record.summary };
-  };
-  const ask = async (kind: Parameters<typeof attentionRecipients>[3], people: PeopleRecipients | undefined, extra: Partial<SessionTaskFacts>) => {
-    const { session, summary } = await summaryOf("IMPLEMENT", "RUNNING", extra);
-    return attentionRecipients(store, session, summary, kind, people);
-  };
-  const MERGED = { workflow: { stage: "MERGED", state: "COMPLETE" }, step: "Merged" };
-  const CLOSED = { workflow: undefined, display: { state: "closed" } } as Partial<SessionTaskFacts>;
-
-  it("a closed task tells only the followers and commenters (the owner and co-owners are not told a close); a merged one tells owner and co-owners too", async () => {
-    expect(await ask("done", PEOPLE, CLOSED)).toEqual([idOf(CAT)]);
-    expect(await ask("done", PEOPLE, MERGED)).toEqual([OWNER_ID, idOf(BOB), idOf(CAT)]);
-  });
-});
+const [BOB, CAT] = ["bob", "cat"].map(hex) as [string, string];
 
 describe("taskPeopleRecipients (the hosted core's reader of the task's People)", () => {
   const session = (orgId: OrgId = ORG, subject: AgentSessionRecord["subject"] = { kind: "task", taskId: TASK }) => ({ orgId, subject }) as unknown as AgentSessionRecord;
@@ -109,16 +42,5 @@ describe("taskPeopleRecipients (the hosted core's reader of the task's People)",
     await noList.put({ item: { pk: `DEVTASK#${TASK}`, sk: "META", companyId: ORG } });
     await expect(taskPeopleRecipients(noList)(session())).resolves.toEqual(none);
     await expect(taskPeopleRecipients(await peopleStore([entry(BOB, "owner")]))(session(ORG, { kind: "chain", chainRunId: "x" } as never))).resolves.toEqual(none);
-  });
-
-  it("end to end through the queue: the People list in the queue's own store tells its co-owner and, on a failure, its commenter", async () => {
-    const w = await world((store) => taskPeopleRecipients(store));
-    await w.store.put({ item: { pk: `DEVTASK#${TASK}`, sk: "META", entityType: "DEVELOPER_TASK", taskId: TASK, companyId: ORG } });
-    await w.store.put({ item: { pk: `DEVTASK#${TASK}`, sk: "PEOPLE", schemaVersion: 1, revision: 2, orphaned: false, people: [entry(BOB, "owner"), entry(CAT, "commenter"), entry(EVE, "viewer")] } });
-    await w.move("PLAN_REVIEW", "WAITING");
-    expect(await w.pending()).toEqual(sorted([OWNER_ID, idOf(BOB)]));
-    await w.move("IMPLEMENT", "RUNNING", { workflow: undefined, runStatus: "FAILED", failureCategory: "timed_out" });
-    expect(await w.pending()).toEqual(sorted([OWNER_ID, idOf(BOB), idOf(CAT)]));
-    expect(await w.inbox(idOf(EVE))).toBe(0);
   });
 });

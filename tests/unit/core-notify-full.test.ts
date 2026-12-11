@@ -9,10 +9,11 @@ import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-r
 import { FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
 import { createFakeEmailSender, createUnavailableEmailSender } from "../../packages/broker/src/ports/email.js";
 import { createInProcessRealtime } from "../../packages/broker/src/ports/realtime.js";
+import { queueAttention } from "../support/queue-attention.js";
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
 import {
-  ATTENTION_RETRY_BASE_MS, ATTENTION_TARGET_TRIES_MAX, EMAIL_TARGET, PENDING_PK, attentionEmail, attentionNotice, dayBefore, deliverAttention, digestSlotDay, holdOf, inQuietHours, localClock, prefsKey, queueAttention, readNotifyPrefs,
+  ATTENTION_RETRY_BASE_MS, ATTENTION_TARGET_TRIES_MAX, EMAIL_TARGET, PENDING_PK, attentionEmail, attentionNotice, dayBefore, deliverAttention, digestSlotDay, holdOf, inQuietHours, localClock, prefsKey, readNotifyPrefs,
   writeNotifyPrefs,
 } from "../../packages/broker/src/core/notify/index.js";
 

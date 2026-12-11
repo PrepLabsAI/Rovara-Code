@@ -2,14 +2,15 @@
 // channel adapters the registry holds. The adapters here are fakes; no provider is named.
  
 import { describe, expect, it } from "vitest";
-import { agentSessionKey, type ConversationRef, type OrgId } from "@agentx/contracts";
+import type { ConversationRef, OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
-import { FAKE_CHANNEL_CAPABILITIES, FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
+import { FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
+import { queueAttention } from "../support/queue-attention.js";
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
-import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionChange, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
+import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
 import {
-  ATTENTION_TARGET_TRIES_MAX, attentionText, batchEventId, deliverAttention, queueAttention, writeNotifyPrefs, PENDING_PK,
+  ATTENTION_TARGET_TRIES_MAX, attentionText, batchEventId, deliverAttention, writeNotifyPrefs, writeQueuedRows, PENDING_PK,
 } from "../../packages/broker/src/core/notify/index.js";
 
 const ORG = TEST_COMPANY as OrgId;
@@ -42,45 +43,6 @@ async function world() {
 }
 
 const target = (conversation = CONVERSATION) => ({ channel: conversation.channel, conversation });
-
-describe("queueing", () => {
-  it("a session that moves into Needs you is queued for its owner once, and a repeat of the same state is not", async () => {
-    const w = await world();
-    // The summary written at creation has no status-model words, so the first refresh is not announced (nobody is told about work already waiting at upgrade).
-    await w.move({ workflow: { stage: "PLAN_REVIEW", state: "WAITING" } });
-    expect(await w.pending()).toHaveLength(0);
-    await w.move({ workflow: { stage: "IMPLEMENT", state: "RUNNING" } });
-    expect(await w.pending()).toHaveLength(0);
-    await w.move({ workflow: { stage: "PLAN_REVIEW", state: "WAITING" } });
-    const rows = await w.pending();
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ developerId: OWNER_ID, sessionId: SESSION, kind: "needs_you" });
-    // The same state with another step line is not a change of state.
-    await w.move({ step: "Waiting for approval" });
-    expect(await w.pending()).toHaveLength(1);
-  });
-
-  it("an ended session is told as done or failed only, and a queue failure never fails the refresh", async () => {
-    const w = await world();
-    await w.move({});
-    await w.move({ workflow: { stage: "MERGED", state: "COMPLETE" }, step: "Merged" });
-    expect((await w.pending()).map((row) => row["kind"])).toEqual(["done"]);
-    // A real committed change into Needs you, on a session whose previous summary has a `display`, so queueAttention reaches the store write.
-    const live = await world();
-    await live.move({ workflow: { stage: "PLAN_REVIEW", state: "WAITING" } });
-    await live.move({ workflow: { stage: "IMPLEMENT", state: "RUNNING" } });
-    const changes: SessionChange[] = [];
-    await live.move({ workflow: { stage: "PLAN_REVIEW", state: "WAITING" } }, [async (change) => { changes.push(change); }]);
-    expect(changes).toHaveLength(1);
-    expect((changes[0]!.previous as { display?: unknown }).display).toBeDefined();
-    const logs: Array<Record<string, unknown>> = [];
-    let writes = 0;
-    const broken = await queueAttention({ store: { put: async () => { writes += 1; throw new Error("down"); }, query: async () => ({ items: [] }) }, log: (entry) => logs.push(entry) }, changes[0]!);
-    expect(writes).toBeGreaterThan(0);
-    expect(broken).toBe(0);
-    expect(logs).toEqual([expect.objectContaining({ event: "attention.queue_failed" })]);
-  });
-});
 
 async function needsYou() {
   const w = await world();
@@ -131,75 +93,20 @@ describe("delivering", () => {
   });
 });
 
-describe("followers, the conversation a task was started from, and the footer", () => {
+describe("followers and the footer", () => {
   const FOLLOWER = "f".repeat(64);
-  const follow = (store: MemoryDocumentStore) => store.put({ item: { ...agentSessionKey(ORG, SESSION, `FOLLOWER#${FOLLOWER}`), entityType: "AGENT_SESSION_FOLLOWER", developerId: FOLLOWER } });
 
-  it("tells the followers of a session when it fails or ends, and not when it only waits", async () => {
-    const waiting = await world();
-    await follow(waiting.store);
-    await waiting.move({});
-    await waiting.move({ workflow: { stage: "IMPLEMENT", state: "RUNNING" } });
-    await waiting.move({ workflow: { stage: "PLAN_REVIEW", state: "WAITING" } });
-    expect((await waiting.pending()).map((row) => row["developerId"])).toEqual([OWNER_ID]);
+  it("tells a follower only where they chose, and only when they may still read the session", async () => {
     const failed = await world();
-    await follow(failed.store);
     await failed.move({});
     await failed.move({ workflow: undefined, runStatus: "FAILED", failureCategory: "timed_out" });
-    expect((await failed.pending()).map((row) => row["developerId"]).sort()).toEqual([FOLLOWER, OWNER_ID].sort());
-    // The follower is messaged only where they chose, and only when they may still read the session.
+    // The notifier's web sink wrote this row for the follower (`web-notices-1211.test.ts`).
+    await writeQueuedRows({ store: failed.store }, { orgId: ORG, sessionId: SESSION, at: new Date(clock.ms).toISOString() }, "failed", [FOLLOWER], clock.ms);
     await writeNotifyPrefs({ store: failed.store, now: () => new Date(clock.ms) }, ORG, FOLLOWER, { targets: [target()] });
     await failed.prefs([target(OTHER_CONVERSATION)]).catch(() => undefined);
     const outcome = await failed.deliver({ access: async (_org: OrgId, person: string) => (person === FOLLOWER ? { owner: false } : undefined) });
     expect(outcome).toMatchObject({ people: 1, sent: 1 });
     expect(failed.adapter.delivered).toHaveLength(1);
-  });
-
-  it("tells the conversation a task was started from, even where the channel may not message first, and never past a mute", async () => {
-    const w = await needsYou();
-    const quiet = new FakeChannelAdapter({ ...FAKE_CHANNEL_CAPABILITIES, proactive: false });
-    w.registry.register("channel", "otherchat", quiet);
-    const started: ConversationRef = { channel: "otherchat", tenant: "team1", space: "room1", thread: "main" };
-    const thread = async (_org: OrgId, sessionId: string) => (sessionId === SESSION ? { conversation: started, personId: OWNER_ID } : undefined);
-    // No place chosen at all: the conversation of the start is where they are told.
-    const outcome = await w.deliver({ thread });
-    expect(outcome).toMatchObject({ people: 1, sent: 1, unreachable: 0 });
-    expect(quiet.delivered).toHaveLength(1);
-    expect(quiet.delivered[0]).toMatchObject({ conversation: started, channel: "otherchat" });
-    expect(await w.pending()).toHaveLength(0);
-    // A person who muted notices is told nowhere, the conversation of a start included.
-    const muted = await needsYou();
-    const quiet2 = new FakeChannelAdapter({ ...FAKE_CHANNEL_CAPABILITIES, proactive: false });
-    muted.registry.register("channel", "otherchat", quiet2);
-    await muted.prefs([], true);
-    await muted.deliver({ thread });
-    expect(quiet2.delivered).toEqual([]);
-    // A conversation another person started is not this person's.
-    const other = await needsYou();
-    const quiet3 = new FakeChannelAdapter();
-    other.registry.register("channel", "otherchat", quiet3);
-    await other.deliver({ thread: async () => ({ conversation: started, personId: "e".repeat(64) }) });
-    expect(quiet3.delivered).toEqual([]);
-  });
-
-  it("tells the start thread the finished-task notice and the needs-you notice, beside the places the person chose (a host that tells the thread itself supplies no thread)", async () => {
-    const started: ConversationRef = { channel: "otherchat", tenant: "team1", space: "room1", thread: "main" };
-    const thread = async (_org: OrgId, sessionId: string) => (sessionId === SESSION ? { conversation: started, personId: OWNER_ID } : undefined);
-    const finished = await world();
-    const quiet = new FakeChannelAdapter();
-    finished.registry.register("channel", "otherchat", quiet);
-    await finished.move({});
-    await finished.move({ workflow: { stage: "MERGED", state: "COMPLETE" }, step: "Merged" });
-    await finished.prefs([target()]);
-    await finished.deliver({ thread });
-    expect(quiet.delivered).toHaveLength(1);
-    expect(quiet.delivered[0]).toMatchObject({ type: "done" });
-    expect(finished.adapter.delivered).toHaveLength(1);
-    const waiting = await needsYou();
-    const other = new FakeChannelAdapter();
-    waiting.registry.register("channel", "otherchat", other);
-    await waiting.deliver({ thread });
-    expect(other.delivered).toHaveLength(1);
   });
 
   it("adds the footer after the list and keeps it whole when the text is cut", async () => {
@@ -219,7 +126,7 @@ describe("followers, the conversation a task was started from, and the footer", 
     w.registry.register("channel", "otherchat", new FakeChannelAdapter());
     const logs: Array<Record<string, unknown>> = [];
     await w.deliver({ maxTargets: 1, log: (entry: Record<string, unknown>) => logs.push(entry) });
-    expect(logs).toContainEqual({ event: "attention.thread_targets_truncated", dropped: 1 });
+    expect(logs).toContainEqual({ event: "attention.targets_truncated", dropped: 1 });
     expect(w.adapter.delivered).toHaveLength(1);
   });
 });

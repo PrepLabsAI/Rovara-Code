@@ -6,13 +6,15 @@
 //           thread notifies, is posted only when the task ENTERS Needs you, Done or Stopped (or moves to another gate or another stop). A change of cost alone says nothing.
 //   Linear  the first sight is a `thought` (the ack, within Linear's 10 seconds). Every change of word, step, headline or action is one typed activity (thought, action, elicitation, response, error). A task that is Working
 //           and quiet for 20 minutes gets a heartbeat `thought`, because Linear marks a session stale after 30 quiet minutes and any later activity recovers it.
-//   Web     only the loud moments (Needs you, Done, Stopped) make a notice (Today's badge and the notification row); progress is the page's own live read.
+//   Web     one place per person (`web-people.ts`). Only the loud moments (Needs you, Done, Stopped) make a notice (inbox row, chat, email), told to the owner and co-owners (Done only if merged), the followers and commenters (Done and
+//           Stopped) and the company's admins while a plan waits at the spending rule (Needs you). A note (an admin's reminder, an admin's stop) is told once.
 // A view that is not newer than the last one told says nothing, so a retry or a second change event never posts twice.
 import type { TaskView, TaskViewStatus, TicketUpdateMoment } from "@agentx/contracts";
 import { renderAck, renderLinearAck } from "./ack.js";
 import { ticketNotices } from "./ticket-notices.js";
 import { statusWordOf } from "./words.js";
 import { renderLinearActivity, renderMessage, renderWebLine, type LinearActivity, type RenderContext, type RenderedMessage } from "./render.js";
+import type { WebNote, WebRole } from "./web-people.js";
 
 export type TargetKind = "slack" | "linear" | "web" | "ticket";
 
@@ -38,7 +40,7 @@ export interface Seen {
 export type Notice =
   | { target: "slack"; mode: "post" | "edit"; why: "ack" | "change" | "loud"; key: string; message: RenderedMessage }
   | { target: "linear"; mode: "activity"; why: "ack" | "change" | "heartbeat"; key: string; activity: LinearActivity }
-  | { target: "web"; mode: "feed"; why: "loud"; key: string; line: ReturnType<typeof renderWebLine> }
+  | { target: "web"; mode: "feed"; why: "loud" | "note"; key: string; line: ReturnType<typeof renderWebLine>; /** A note (not the task's status): what it is and the name it carries. */ note?: Pick<WebNote, "kind" | "by"> }
   | ({ target: "ticket"; why: "change" | "loud"; key: string } & TicketNoticeBody);
 
 /** What the fixed comment of a moment is made of (`ticketUpdateText`): the title, the pull requests' links and the ready line's facts; the sink adds the status the ticket moved to, if it did. */
@@ -73,6 +75,8 @@ export interface DecideInput {
   target: TargetKind;
   ctx: RenderContext;
   now: number;
+  /** For the web: who the place is (the owner, a follower or an admin). */
+  role?: WebRole | undefined;
 }
 
 const statusKey = (view: TaskView): string => `status:${view.id}`;
@@ -105,9 +109,21 @@ function heartbeat(prev: Seen, next: TaskView, now: number): Notice[] {
   return [{ target: "linear", mode: "activity", why: "heartbeat", key: `beat:${next.id}:${String(Math.floor(now / LINEAR_HEARTBEAT_MS))}`, activity: { type: "thought", body: `Still working: ${next.headline}` } }];
 }
 
-function webNotices(input: DecideInput): Notice[] {
-  const { prev, next } = input;
-  return entersLoud(prev, next) ? [{ target: "web", mode: "feed", why: "loud", key: `feed:${next.id}:${next.status}:${codeOf(next) ?? ""}`, line: renderWebLine(next) }] : [];
+/** A place made for a task that has been quiet is not told of what it already stood in (a rollout, or a person added later): the first sight speaks only of a move this recent. */
+const FIRST_SIGHT_MS = 3_600_000;
+const toldTo = (role: WebRole | undefined, view: TaskView): boolean => (role === "follower" ? view.status !== "needs_you" : role === "owner" ? view.status !== "done" || view.outcome === "merged" : true);
+
+/** The notes (an admin's reminder, an admin's stop) this person was not told yet, whether or not the view moved. */
+function webNotes({ prev, next, ctx, role, now }: DecideInput): Notice[] {
+  const told = new Set((prev?.overrides ?? "").split(",").filter((id) => id !== "" && id !== "-"));
+  // A reminder to the admins is told only while the plan still waits on them; a note older than the first-sight window is not told to a place seen for the first time (the rollout, a person added later). Either is kept as seen.
+  const due = (note: WebNote): boolean => (note.role !== "admin" || next.status === "needs_you") && (prev !== undefined || note.at === undefined || now - Date.parse(note.at) < FIRST_SIGHT_MS);
+  return (ctx.notes ?? []).filter((note) => note.role === role && !told.has(note.id) && due(note)).map((note): Notice => ({ target: "web", mode: "feed", why: "note", key: `note:${note.id}`, line: renderWebLine(next), note }));
+}
+
+function webNotices({ prev, next, now, role }: DecideInput): Notice[] {
+  const fresh = prev !== undefined || now - Date.parse(next.updatedAt) < FIRST_SIGHT_MS;
+  return fresh && entersLoud(prev, next) && toldTo(role, next) ? [{ target: "web", mode: "feed", why: "loud", key: `feed:${next.id}:${next.status}:${codeOf(next) ?? ""}`, line: renderWebLine(next) }] : [];
 }
 
 /**
@@ -118,12 +134,12 @@ export function decideNotices(input: DecideInput): Notice[] {
   const { prev, next, target } = input;
   // A ticket is owed whatever its facts say is not on it yet (the task log gained an answer, a decision or a question without the view moving): the sink drops what is already there by its own claims, so this says all of it every time.
   if (target === "ticket") return ticketNotices({ prev, next, ctx: input.ctx });
-  const said = target === "slack" ? overrideNotices(prev, next, input.ctx) : [];
+  const said = target === "slack" ? overrideNotices(prev, next, input.ctx) : target === "web" ? webNotes(input) : [];
   return [...said, ...changeNotices(input)];
 }
 
 /** The lines of an override (a plan approved anyway, a hold released) the chat was not told yet, one loud message each. Their ids are in the `Seen` once told. */
-export const overrideIdsOf = (ctx: RenderContext): string => ((ctx.overrides ?? []).map((entry) => entry.id).sort().join(",") || "-");
+export const overrideIdsOf = (ctx: RenderContext): string => ([...(ctx.overrides ?? []), ...(ctx.notes ?? [])].map((entry) => entry.id).sort().join(",") || "-");
 function overrideNotices(prev: Seen | undefined, next: TaskView, ctx: RenderContext): Notice[] {
   // A `Seen` written before overrides were kept (no field at all) has told none of them AND must not now: the ones that exist are recorded as told, silently, and only a later one is said.
   if (prev !== undefined && prev.overrides === undefined) return [];

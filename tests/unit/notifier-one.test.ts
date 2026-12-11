@@ -223,7 +223,7 @@ describe("createNotifier: one notifier decides, sends, and never goes silent abo
     const bindings: Binding[] = [
       { kind: "slack", ref: "T1/C1/1.1", conversation: { channel: "slack", tenant: "T1", space: "C1", thread: "1.1" }, ctx },
       { kind: "linear", ref: "ses-1", sessionId: "ses-1", ctx },
-      { kind: "web", ref: "u_1", personId: "u_1", ctx },
+      { kind: "web", ref: "u_1", personId: "u_1", sessionId: "s_1", role: "owner", ctx },
     ];
     const notifier = createNotifier({
       viewOf: async () => views[Math.min(index, views.length - 1)],

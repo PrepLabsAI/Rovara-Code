@@ -1,4 +1,4 @@
-// The session service: sessions are kept current by the store's change feed (the projector) and by a sweep, and a committed change is handed to the hooks a host registers (the notice queue is one). A host composes it
+// The session service: sessions are kept current by the store's change feed (the projector) and by a sweep, and a committed change is handed to the hooks a host registers. A host composes it
 // over its own facts about a task and its own cost source; the core's refresh, projector and sweep do the work.
 //
 //   start    subscribes the projector to the store's change feed. A store without one answers `undefined`: the sweep alone keeps the summaries current.
@@ -6,13 +6,12 @@
 //   refresh  one session, now.
 //   project  the sessions a batch of committed changes is about, each refreshed once (the projector's work, for a host that is handed changes by a stream reader rather than subscribing to a feed).
 //
-// Delivery of the notices a change queued is the notice service's (`deliver`), which the host's tick calls after the sweep.
+// What a change tells a person is the one notifier's (`afterRefresh`); delivery of what it queued is the notice service's (`deliver`), which the host's tick calls after the sweep.
 import type { DocumentChange, DocumentStore, OrgId, SessionId } from "@agentx/contracts";
 import { projectChanges, startSessionProjector, type ProjectOptions } from "../core/sessions/projector.js";
 import { settleSteerDeliveriesFor } from "../core/sessions/steer.js";
 import { sweepOpenSessions, type SweepResult } from "../core/sessions/sweep.js";
 import { refreshSessionSummary, type SessionChangeHook, type SummaryDependencies } from "../core/sessions/summary.js";
-import type { NoticeService } from "./notices.js";
 
 export interface SessionServiceOptions {
   store: DocumentStore;
@@ -20,9 +19,7 @@ export interface SessionServiceOptions {
   facts: SummaryDependencies["facts"];
   /** What the task has cost so far. */
   cost: SummaryDependencies["cost"];
-  /** Told of every committed change, first: it queues what the change calls for. */
-  notices?: Pick<NoticeService, "queue">;
-  /** Told of every committed change after the notice service (a host's own hooks: a ticket write-back). */
+  /** Told of every committed change (a host's own hooks: a ticket write-back). */
   onChange?: readonly SessionChangeHook[];
   /** Run after every refresh of a session that exists. Default: settle the messages a step took (`settleSteerDeliveriesFor`). */
   afterRefresh?: SummaryDependencies["afterRefresh"];
@@ -42,14 +39,13 @@ export interface SessionService {
 
 export function createSessionService(options: SessionServiceOptions): SessionService {
   const { store } = options;
-  const notices = options.notices;
   const deps: SummaryDependencies = {
     store,
     facts: options.facts,
     cost: options.cost,
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.log === undefined ? {} : { log: options.log }),
-    onChange: [...(notices === undefined ? [] : [(change: Parameters<SessionChangeHook>[0]) => notices.queue(change)]), ...(options.onChange ?? [])],
+    onChange: options.onChange ?? [],
     afterRefresh: options.afterRefresh ?? ((orgId, sessionId) => settleSteerDeliveriesFor({ store, ...(options.now === undefined ? {} : { now: options.now }), ...(options.log === undefined ? {} : { log: options.log }) }, orgId, sessionId)),
   };
   return {
