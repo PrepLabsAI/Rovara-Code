@@ -160,6 +160,9 @@ describe("the knowledge routes at the developer router", () => {
     // ONE-PLAN 1210 (view lane, Code API 1.44): the one task view read is additive, tasks:read only; pinned by name here and kept out of the older digest (removing exactly this row gives back the pin below).
     const taskView = "GET /v1/dev/tasks/{taskId}/view tasks:read";
     expect(all.filter((row) => row === taskView)).toEqual([taskView]);
+    // ONE-PLAN 1210 (action door lane, Code API 1.46): the task view's one action door is additive, tasks:act only (the scope of the moves it stands for); pinned by name here and kept out of the older digest (removing exactly this row gives back the pin below).
+    const taskAction = "POST /v1/dev/tasks/{taskId}/actions/{actionId} tasks:act";
+    expect(all.filter((row) => row === taskAction)).toEqual([taskAction]);
     expect(all.filter((row) => row === closePreview)).toEqual([closePreview]);
     const serverReads = ["GET /v1/dev/tasks/start-requests/{requestId} tasks:read", "POST /v1/dev/company/connections/impact full"];
     expect(all.filter(row => serverReads.includes(row))).toEqual(serverReads);
@@ -218,9 +221,9 @@ describe("the knowledge routes at the developer router", () => {
     const joinRows = ["GET /v1/dev/join/found full", "GET /v1/dev/join/requests full", "POST /v1/dev/join full", "DELETE /v1/dev/join/requests/{companyId} full", "GET /v1/dev/company/join full", "PUT /v1/dev/company/join/policy full", "POST /v1/dev/company/join/requests/{personId}/approve full", "POST /v1/dev/company/join/requests/{personId}/decline full"];
     expect(all.filter((row) => joinRows.includes(row))).toEqual(joinRows);
     expect(all.filter((row) => row === testModelRow)).toEqual([testModelRow]);
-    const withPreview = all.filter((row) => row !== testModelRow && row !== modelChangeRow && !modelPolicyRows.includes(row) && !slackLinkRows.includes(row) && !personSecurityRows.includes(row) && !identityLinkRows.includes(row) && !joinRows.includes(row) && !added.includes(row) && !environmentRows.includes(row) && !secretRows.includes(row) && !addressRows.includes(row) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && row !== resolveComment && !companyDetails.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode && row !== taskView);
+    const withPreview = all.filter((row) => row !== testModelRow && row !== modelChangeRow && !modelPolicyRows.includes(row) && !slackLinkRows.includes(row) && !personSecurityRows.includes(row) && !identityLinkRows.includes(row) && !joinRows.includes(row) && !added.includes(row) && !environmentRows.includes(row) && !secretRows.includes(row) && !addressRows.includes(row) && row !== inviteResend && !serverReads.includes(row) && !linearLinks.includes(row) && !taskPageReads.includes(row) && row !== resolveComment && !companyDetails.includes(row) && row !== inviteList && !personProjectAdd.includes(row) && !channelAddBind.includes(row) && row !== taskShareMode && row !== taskView && row !== taskAction);
     const others = withPreview.filter((row) => row !== preview && row !== closePreview);
-    expect(others).toHaveLength(DEV_ROUTES.length - 76);
+    expect(others).toHaveLength(DEV_ROUTES.length - 77);
     // R1 + L1 6.2b (rule D): the three hosted-only `/v1/dev/projects/{project}/intake*` rows moved to the one `/v1/app` address (the MCP and CLI's own). They are put back where they stood, so this pin proves exactly those three rows are gone and every other row is unchanged.
     const movedIntake = ["GET /v1/dev/projects/{project}/intake full", "POST /v1/dev/projects/{project}/intake/{itemId}/start full", "POST /v1/dev/projects/{project}/intake/{itemId}/dismiss full"];
     expect(all.filter((row) => movedIntake.includes(row))).toEqual([]);

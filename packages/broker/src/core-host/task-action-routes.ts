@@ -5,7 +5,7 @@
 // What this file adds to the registry, and nothing else: the host's capabilities (the plan's card facts and its decision through the approval gate with the chat's method, the merge core's own press, the People moves) and the chat account
 // checks. Every right is still the registry's `who` rule and the engine's own.
 import {
-  AgentXError, type ActionDescription, type ActionOffer, type ActionResult, type ActionValues, type ActorRef, type ConversationRef, type OrgId, type OrgRole,
+  AgentXError, WorkflowDecisionRequestSchema, type ActionDescription, type ActionOffer, type ActionResult, type ActionValues, type ActorRef, type ConversationRef, type OrgId, type OrgRole, type ConfirmLines,
 } from "@agentx/contracts";
 import { channelLinkFence } from "../core/channel/links.js";
 import { tenantIsCompanys } from "../core/channel/company.js";
@@ -16,7 +16,8 @@ import { projectDecisionCards } from "../core/decisions/project.js";
 import { WORKFLOW_DOCUMENT_KIND } from "../core/decisions/workflow-subject.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import { describeAction, performRegistryAction, type ActionCaller, type ActionEnv, type MergeHost, type PeopleHost, type PlanFacts, type PlanHost } from "../core/task-actions/index.js";
-import { refusal } from "../core/task-actions/judge.js";
+import { isRefusal, judgeNow, refusal } from "../core/task-actions/judge.js";
+import { parseBody } from "../core/task-flow/owner-round.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { queueBlockOf, type QueueBlock } from "../core/task-flow/task-queue-read.js";
@@ -50,6 +51,20 @@ export type TaskActionAnswer = { mode: "describe"; description: ActionDescriptio
 
 export interface TaskActionMount { runtime: CoreRuntime; wiring: CoreDevWiring }
 
+/** One press of the web's action door (`POST /v1/dev/tasks/{taskId}/actions/{actionId}`): the task and action the path names, and the body's `requestId`, the `version` the person saw and their `confirmed`. */
+export interface TaskDoorPress { taskId: string; actionId: string; requestId: string; version?: number | undefined; confirmed?: true | undefined }
+/**
+ * What the door answers, in the registry's terms. `refused`/`done` are the registry's own result. `moved`: the task is no longer at the version the person saw (nothing was done), with the version it is at. `confirm`: the move waits for the
+ * person's yes (nothing was done), with the words to show. `not_served`: this deployment does not serve the owner's moves for this person's company.
+ */
+export type TaskDoorAnswer = { kind: "result"; result: ActionResult } | { kind: "moved"; version: number } | { kind: "confirm"; words: string } | { kind: "not_served" };
+
+/** How long a finished press is remembered, and how many are kept: a double press (a double click, a retry after a lost answer) is the same press for this long. */
+const PRESS_MEMORY_MS = 10 * 60_000;
+const PRESS_MEMORY_MAX = 2_000;
+/** The words a held confirmation carries (the cloud reads at most 300 characters of them). */
+const CONFIRM_WORDS_MAX = 300;
+
 export interface TaskActionRoutesOptions {
   companyOf(caller: DeployedCaller): Promise<CompanyMembership | undefined>;
   mount(companyId: string): Promise<TaskActionMount>;
@@ -71,14 +86,11 @@ const decisionCallerOf = (caller: ActionCaller, companyId: string): DeployedDeci
 };
 
 /**
- * The plan's card facts for this person, and the decision through the approval gate with the chat's method (`hosted-chat-approval.ts`): the same gate, the same approvers, the same refusals as the web.
- * The facts are one task's card, asked for that task ALONE (`only`: a press never needs the company's other cards; listing them all was ~2,000 reads and ~15 s of one Approve), and asked for ONCE per press
- * however many steps of it (offered, described, performed) want them.
+ * The plan's card facts for this person (what a plan decision shows and what a raised limit asks), for any surface: one task's card, asked for that task ALONE (`only`: a press never needs the company's other cards; listing them all was ~2,000
+ * reads and ~15 s of one Approve), and asked for ONCE per press however many steps of it (offered, described, performed) want them.
  */
-export function planHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWiring; chat: TaskActionChat; presser: ChatPresser; fence: ReturnType<typeof channelLinkFence>[] }): PlanHost {
-  // The gate builds its audit on the runtime's own sink: it is stamped with the surface (`via`, from the verified chat) so the decision's audit row says Slack as every other move of this entry does.
-  const stamped = (runtime: CoreRuntime): CoreRuntime => ({ ...runtime, flow: { ...runtime.flow, deps: { ...runtime.flow.deps, audit: auditViaCaller(runtime.flow.deps.audit, input.presser.actor.channel) } } });
-  const { runtime, wiring, chat, presser } = input;
+function planFactsHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWiring }): Pick<PlanHost, "facts"> {
+  const { runtime, wiring } = input;
   const companyId = runtime.companyId;
   const factsOfTask = new Map<string, Promise<PlanFacts | undefined>>();
   async function readFacts(caller: ActionCaller, task: TaskRecord): Promise<PlanFacts | undefined> {
@@ -107,6 +119,19 @@ export function planHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWiring
       read.catch(() => { if (factsOfTask.get(task.taskId) === read) factsOfTask.delete(task.taskId); });
       return read;
     },
+  };
+}
+
+/**
+ * The plan's card facts for this person, and the decision through the approval gate with the chat's method (`hosted-chat-approval.ts`): the same gate, the same approvers, the same refusals as the web.
+ */
+export function planHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWiring; chat: TaskActionChat; presser: ChatPresser; fence: ReturnType<typeof channelLinkFence>[] }): PlanHost {
+  // The gate builds its audit on the runtime's own sink: it is stamped with the surface (`via`, from the verified chat) so the decision's audit row says Slack as every other move of this entry does.
+  const stamped = (runtime: CoreRuntime): CoreRuntime => ({ ...runtime, flow: { ...runtime.flow, deps: { ...runtime.flow.deps, audit: auditViaCaller(runtime.flow.deps.audit, input.presser.actor.channel) } } });
+  const { runtime, chat, presser } = input;
+  const companyId = runtime.companyId;
+  return {
+    ...planFactsHostFor(input),
     async decide(decision) {
       if (decision.binding.digest === undefined) return { status: "refused", reason: "stale" };
       const gate = await chat.gateFor(stamped(runtime), companyId);
@@ -130,6 +155,36 @@ export function planHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWiring
     },
   };
 }
+
+/**
+ * The plan's card facts, and the decision as the web's own: the SAME call the retired `POST .../workflow/decision` makes (`wiring.workflowDecision`: the live person, the task's owner by the web's own rule, the project grant, the risk ladder,
+ * the stale-revision and spend refusals are that call's). The registry's rule for who may decide is judged first; nothing is widened. The facts come from the same card the chat press reads. Undefined where the install wires no decision.
+ */
+export function webPlanHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWiring; deployed: DeployedCaller }): PlanHost | undefined {
+  const { runtime, wiring, deployed } = input;
+  const decideWorkflow = wiring.workflowDecision;
+  if (decideWorkflow === undefined) return undefined;
+  return {
+    ...planFactsHostFor(input),
+    async decide(decision) {
+      if (decision.binding.digest === undefined) return { status: "refused", reason: "stale" };
+      const request = parseBody(WorkflowDecisionRequestSchema, {
+        requestId: decision.requestId, expectedRevision: decision.binding.revision, artifactDigest: decision.binding.digest,
+        decision: decision.outcome === "approve" ? "APPROVE" : decision.outcome === "reject" ? "REJECT" : "REQUEST_CHANGES",
+        reason: decision.reason ?? WEB_APPROVAL_REASON,
+        ...(decision.selectedOptionalCheckIds === undefined ? {} : { selectedOptionalCheckIds: decision.selectedOptionalCheckIds }),
+        ...(decision.trustedCheckIds === undefined || decision.trustedCheckIds.length === 0 ? {} : { trustedCheckIds: decision.trustedCheckIds }),
+        ...(decision.acknowledgedRunLimitUsd === undefined ? {} : { acknowledgedRunLimitUsd: decision.acknowledgedRunLimitUsd }),
+        ...(decision.acknowledgedNotInPlan === undefined ? {} : { acknowledgedNotInPlan: decision.acknowledgedNotInPlan }),
+      });
+      // Its refusals are the old route's own (a task that is not yours, a decision out of date): thrown, and judged into the registry's refusals by the press.
+      await decideWorkflow({ ...decisionCallerOf({ principal: deployed.principal }, runtime.companyId), ...(deployed.webApp === true ? { webApp: true } : {}) }, decision.task.taskId, request);
+      return { status: "decided" };
+    },
+  };
+}
+/** The reason a decision made with one button carries (the decision record requires one; a form's words replace it). */
+const WEB_APPROVAL_REASON = "Approved on the task page.";
 
 /** The merge core's own press, as the person: its WHO rule, its lock, its audit and its gates, bound to the heads and risk the confirm showed. */
 function mergeHostFor(input: { runtime: CoreRuntime; flow: TaskFlowDeps; wiring: CoreDevWiring; membership: CompanyMembership; now: () => number; audit: TaskFlowDeps["audit"]; log: TaskActionRoutesOptions["log"] }): MergeHost | undefined {
@@ -190,7 +245,35 @@ export function peopleHostFor(wiring: CoreDevWiring, runtime: CoreRuntime): Peop
   };
 }
 
+/** The surface the audit names for a press of the web's door: the page, as the page's own security accept does. */
+const DOOR_VIA = "page";
+
+/** The confirm's words as one sentence for a client that shows a line (never empty, never longer than the client reads). */
+function confirmWordsOf(confirm: ConfirmLines): string {
+  const words = [confirm.title, ...confirm.lines].join(" ").replace(/\s+/gu, " ").trim();
+  return (words.length <= CONFIRM_WORDS_MAX ? words : `${words.slice(0, CONFIRM_WORDS_MAX - 1).trimEnd()}\u2026`) || confirm.button;
+}
+
 export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
+  /**
+   * The door's presses by person, task, action and request id: a press that is still running, or that was made (done, started, replayed), is answered again to the same press, so a double press acts once even when the task has moved
+   * on since (which would otherwise read "not offered"). A press that was refused, held for a confirmation or fenced is forgotten at once: the person may press again. In this process, for `PRESS_MEMORY_MS`; across processes the move's own
+   * request id (derived from the same key) is what the engine answers once.
+   */
+  const pressed = new Map<string, { at: number; answer: Promise<TaskDoorAnswer> }>();
+  function pressedOnce(key: string, press: () => Promise<TaskDoorAnswer>): Promise<TaskDoorAnswer> {
+    const at = options.now();
+    for (const [old, kept] of pressed) if (at - kept.at > PRESS_MEMORY_MS || pressed.size > PRESS_MEMORY_MAX) pressed.delete(old); else break;
+    const kept = pressed.get(key);
+    if (kept !== undefined) return kept.answer;
+    const answer = press();
+    pressed.set(key, { at, answer });
+    const forget = (): void => { if (pressed.get(key)?.answer === answer) pressed.delete(key); };
+    answer.then((done) => { if (!(done.kind === "result" && done.result.status !== "refused")) forget(); }, forget);
+    return answer;
+  }
+
+
   /** The registry's environment for one company, or undefined when the deployment does not serve the owner's moves there (they need the company's owner rule and the money cap). */
   function envOf(target: TaskActionMount, membership: CompanyMembership, deps: TaskFlowDeps, plan: PlanHost | undefined, relink?: ReturnType<typeof relinkedBefore>): ActionEnv | undefined {
     const roundCap = target.wiring.taskActions?.roundCap;
@@ -257,6 +340,48 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
 
     /** F2-B: the same, for a task a route has already read, with the membership it already resolved (the web task read serves it with every answer). */
     standingFor: standingOf,
+
+    /**
+     * The web's action door: one press of a button of the task view, by the person who pressed (the caller and membership the broker resolved; never a body). It is the chat press's own path with the web's capabilities: the registry judges who
+     * may act (the same rules as every other surface and the move's old route), then makes ONE call into the move's existing function. What the door adds is only this: the binding is the one OFFERED NOW (the person's `version` is the fence:
+     * a view that moved on is `moved`, nothing done), a move with a confirm waits for `confirmed`, and the same `requestId` by the same person is one press (the engine's own idempotency keyed by it, and a finished press answered again).
+     */
+    async taskDoor(target: TaskActionMount, membership: CompanyMembership, deployed: DeployedCaller, press: TaskDoorPress): Promise<TaskDoorAnswer> {
+      const companyId = membership.companyId;
+      const key = `${companyId}|${deployed.principal.personId}|${press.taskId}|${press.actionId}|${press.requestId.toLowerCase()}`;
+      return await pressedOnce(key, async () => {
+        const refused = (reason: ReturnType<typeof refusal>): TaskDoorAnswer => ({ kind: "result", result: { status: "refused", ...reason } });
+        if (!ORG_ID.test(companyId) || deployed.principal.companyId !== companyId) return refused(refusal("TASK_NOT_FOUND", "not_found"));
+        const deps: TaskFlowDeps = { ...target.runtime.flow.deps, audit: auditViaCaller(target.runtime.flow.deps.audit, DOOR_VIA) };
+        const plan = webPlanHostFor({ runtime: target.runtime, wiring: target.wiring, deployed });
+        const env = envOf(target, membership, deps, plan);
+        if (env === undefined) return { kind: "not_served" };
+        const caller = callerOf(deployed, membership.role);
+        let moved: number | undefined;
+        const judged = await judgeNow(env, caller, press, (task) => {
+          const current = task.workflow?.revision ?? 0;
+          if (press.version === undefined || press.version === current) return undefined;
+          moved = current;
+          return refusal("TASK_ACTION_STALE", "stale");
+        });
+        if (isRefusal(judged)) return moved === undefined ? refused(judged) : { kind: "moved", version: moved };
+        const { entry, binding } = judged;
+        let confirmDigest: string | undefined;
+        if (entry.describe !== undefined) {
+          const described = await describeAction(env, caller, { actionId: press.actionId, taskId: press.taskId, binding });
+          if (described.status === "refused") return refused(refusal(described.code, described.reason));
+          if (described.confirm !== undefined) {
+            if (press.confirmed !== true) return { kind: "confirm", words: confirmWordsOf(described.confirm) };
+            confirmDigest = described.confirmDigest;
+          }
+        }
+        const result = await performRegistryAction(env, caller, {
+          actionId: press.actionId, taskId: press.taskId, binding, ...(confirmDigest === undefined ? {} : { confirmDigest }),
+          requestKey: `door:${companyId}:${press.taskId}:${press.actionId}:${press.requestId.toLowerCase()}`, via: DOOR_VIA,
+        });
+        return { kind: "result", result };
+      });
+    },
 
     /** A chat press, or the describe of one. Always an answer (a refusal is one); a throw means nothing was done and the chat may press again. */
     async taskAction(deployed: DeployedCaller, input: TaskActionInput): Promise<TaskActionAnswer> {

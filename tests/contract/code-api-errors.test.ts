@@ -104,6 +104,7 @@ describe("M1 ERRORS: the reasons a refusal can carry, and the one builder of its
       "no_such_session", "security_accept_on_page",
       "same_model", "second_person_required", "model_not_offered", "models_unavailable",
       "route_not_served",
+      "unknown_action", "link_action",
     ]);
     expect(codeApi.ERROR_REASONS).toEqual([...codeApi.TASK_ACTION_REFUSAL_REASONS, ...codeApi.GENERAL_ERROR_REASONS]);
     expect(new Set(codeApi.ERROR_REASONS).size).toBe(codeApi.ERROR_REASONS.length);

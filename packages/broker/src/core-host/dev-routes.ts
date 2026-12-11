@@ -3,7 +3,7 @@ import { MEMBERSHIP_READ_FAILED_WORDS, orIfNotMembershipFailure, rethrowMembersh
 import { feedbackOwner, mayRetryPrFeedback } from "../core/pr-feedback/decide.js";
 import { isPrFeedbackPath, type createPrFeedbackRoutes } from "./pr-feedback-routes.js";
 import { committedResponse } from "../core/task-flow/committed-response.js";
-import type { EvidenceView, WorkflowDecisionRequest } from "@agentx/contracts";
+import type { EvidenceView, TaskView, WorkflowDecisionRequest } from "@agentx/contracts";
 import { parityTaskRoute, routeParityTask } from "./parity-task-routes.js";
 import { readTaskPlanDocument } from "../aws/task-plan-document.js";
 import { textReaderOf } from "../core/build-step/plan-input.js";
@@ -65,6 +65,7 @@ import { FINDINGS_ACCEPT_PEOPLE_ONLY, loadTaskAsFindingsAcceptor, type TaskActio
 import { createTaskActions, type TaskActions } from "../core/task-flow/task-actions.js";
 import { assembleTaskView, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import { TASK_VIEW_PATH, taskViewAnswer } from "./task-view-route.js";
+import { TASK_ACTION_DOOR_PATH, taskActionDoorAnswer, type TaskActionDoor } from "./task-action-door.js";
 import { stopTaskOnRequest } from "../core/task-flow/stop-request.js";
 import { setTaskModelChange } from "../core/task-flow/model-change.js";
 import { modelMembersOf } from "../core/task-flow/model-picks.js";
@@ -369,7 +370,7 @@ function tokenIdOf(raw: string): string {
 }
 
 const GET_ONLY_PATHS: readonly RegExp[] = [TASK_READ, TASK_VIEW_PATH, TASK_EVIDENCE, PLAYBOOK, TEST_ENVIRONMENT, SAVED_ENV_IMAGE];
-const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_ENVIRONMENT_APPROVE, TASK_ACTION, TASK_CANCEL, TASK_PAGE_FINDINGS, TASK_MESSAGES, TASK_MODEL_CHANGE];
+const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_ENVIRONMENT_APPROVE, TASK_ACTION, TASK_ACTION_DOOR_PATH, TASK_CANCEL, TASK_PAGE_FINDINGS, TASK_MESSAGES, TASK_MODEL_CHANGE];
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
   isHostedMergePath, isHostDecidePath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
@@ -528,6 +529,8 @@ interface Mounted {
   actions?: TaskActions;
   /** F2-B: where a task stands for this person (`taskStandingFor`), for a deployment that serves the owner's moves; `undefined` where it does not or the person has no standing. */
   standing?: (membership: CompanyMembership, caller: DeployedCaller, task: TaskRecord, options?: StandingOptions) => Promise<TaskStanding | undefined>;
+  /** ONE-PLAN 1210: the task view's action door (`POST /v1/dev/tasks/{taskId}/actions/{actionId}`): one press by this person, judged by the registry. */
+  door: TaskActionDoor;
 }
 
 /** The audit sink of one request: the deployment's own (it names the caller), else the runtime's. */
@@ -820,7 +823,7 @@ async function resolveCallerMembership(
 }
 
 function isScriptTokenHiddenTaskRoute(path: string, method: string): boolean {
-  return TASK_ANSWERS.test(path) || feedbackOrParity(path, method) || TASK_ACTION.test(path)
+  return TASK_ANSWERS.test(path) || feedbackOrParity(path, method) || TASK_ACTION.test(path) || TASK_ACTION_DOOR_PATH.test(path)
     || TASK_CANCEL.test(path) || TASK_MESSAGES.test(path) || TASK_MODEL_CHANGE.test(path) || TASK_PAGE_FINDINGS.test(path) || isHostedMergePath(path, method)
     || taskEvidenceFileRoute(path, method) !== undefined || coreTaskRuleOf(path, method) !== undefined;
 }
@@ -885,12 +888,35 @@ async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<Broker
  * one `taskStandingFor` computes (the same call the task read and the list use), and the cost is shown only to a reader who sees the task's money. A deployment that does not serve the owner's moves has no view: the route is then "not on the core yet".
  */
 async function handleTaskView(ctx: RouteContext, taskId: string): Promise<BrokerResponse> {
+  return taskViewAnswer(ctx.request, await viewOfTask(ctx, taskId));
+}
+
+/** The task view for this reader (the read rule decides who may see it; see `handleTaskView`). The door answers the view as it is after a press with this very call. */
+async function viewOfTask(ctx: RouteContext, taskId: string): Promise<TaskView> {
   const { target } = ctx;
   const { task: record } = await decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId });
   const served = await target.standing?.(ctx.membership, ctx.caller, record);
   if (served === undefined) throw routeNotServed(NOT_ON_THE_CORE_YET);
   const money = await maySeeTaskSpend(target, record, ctx.caller, ctx.membership) ? await moneyOf(target, record).catch(() => undefined) : undefined;
-  return taskViewAnswer(ctx.request, assembleTaskView(record, served.view, { money, prChecks: served.prChecks, canMessage: await canMessageOf(target, record, ctx.caller) }));
+  return assembleTaskView(record, served.view, { money, prChecks: served.prChecks, canMessage: await canMessageOf(target, record, ctx.caller) });
+}
+
+/**
+ * ONE-PLAN 1210 (Code API 1.46): `POST /v1/dev/tasks/{taskId}/actions/{actionId}`, the task view's one action door. The registry judges who may act, exactly as for the move's old route and for Slack (`task-action-routes.ts` `taskDoor`):
+ * someone with no standing on the task (another company's, a stranger, a script token) is told the missing task's answer whatever they sent. The answer is the view as it is now.
+ */
+async function handleTaskActionDoor(ctx: RouteContext, taskId: string, actionId: string): Promise<BrokerResponse> {
+  return await taskActionDoorAnswer({
+    body: jsonBodyOf(ctx.request), taskId, actionId, door: ctx.target.door, membership: ctx.membership, caller: ctx.caller,
+    // A link action (an `href`) is opened and never pressed; any other id the registry does not know is unknown. Only such an id asks the view, and only for a reader with a standing on the task (else: no such task).
+    viewActions: async () => {
+      const record = await readTask(ctx.target.runtime.flow.deps, taskId);
+      const served = record === undefined || record.companyId !== ctx.companyId ? undefined : await ctx.target.standing?.(ctx.membership, ctx.caller, record);
+      if (served === undefined) throw taskNotFound();
+      return [served.view.action, ...(served.view.secondary ?? []), served.view.stop?.action].filter((action) => action !== undefined);
+    },
+    view: async () => await viewOfTask(ctx, taskId),
+  });
 }
 
 async function handleTaskEvidence(ctx: RouteContext, taskId: string): Promise<BrokerResponse> {
@@ -1067,6 +1093,8 @@ async function handleTaskControlRoute(ctx: RouteContext): Promise<RouteOutcome> 
   if (modelChange !== null) return await handleTaskModelChange(ctx, modelChange[1]!);
   const action = TASK_ACTION.exec(ctx.path);
   if (action !== null) return await handleTaskAction(ctx, action[1]!, action[2]!);
+  const door = TASK_ACTION_DOOR_PATH.exec(ctx.path);
+  if (door !== null) return await handleTaskActionDoor(ctx, door[1]!, door[2]!);
   const rule = coreTaskRuleOf(ctx.path, ctx.request.method);
   if (rule !== undefined) return await handleTaskRule(ctx, rule.taskId);
   const pageFindings = TASK_PAGE_FINDINGS.exec(ctx.path);
@@ -1447,6 +1475,7 @@ export function createCoreDevRoutes(options: CoreDevRoutesOptions): CoreDevRoute
           // The owner's moves need both the money cap and the company's owner rule; with either missing they are not served (never Code's laptop owner rule on a hosted company).
           ...(wiring.taskActions === undefined || runtime.flow.deps.access.ownerActing === undefined ? {} : { actions: createTaskActions(runtime.flow.deps, { roundCap: wiring.taskActions.roundCap }) }),
           standing: (membership, deployed, task, standingOptions) => taskActionRoutes.standingFor({ runtime, wiring }, membership, deployed, task, standingOptions),
+          door: (membership, deployed, press) => taskActionRoutes.taskDoor({ runtime, wiring }, membership, deployed, press),
         };
       });
       found.catch(() => mounted.delete(companyId));
