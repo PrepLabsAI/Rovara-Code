@@ -39,12 +39,14 @@ export const PLAN_QUALITY_CODES = [
   "scenario-base-mismatch",
   /** A requirement about who may do or see something (a role or permission) has no claim that a person without it is refused when calling the action directly (the server, not the screen), and no explicit "no check, reads Not proven" for it. A hidden button is not a locked door. */
   "permission-server-claim-missing",
-  /** The app starts and a requirement names a page that needs no sign-in, but no page check proves it (rung 2 has no producer if the planner never writes one). Shown on the card, never revised by itself, never blocks. */
+  /** The app starts and a requirement names a page that needs no sign-in, but no page check proves it (rung 2 has no producer if the planner never writes one). Shown on the card and never blocks; the planner revises the plan once for it. */
   "page-check-missing",
-  /** A page check looks for nothing the requirement it proves names (or only for the page's own title or a common word), so it cannot prove it. Shown on the card, never revised by itself, never blocks. */
+  /** A page check looks for nothing the requirement it proves names (or only for the page's own title or a common word), so it cannot prove it. Shown on the card and never blocks; the planner revises the plan once for it. */
   "page-check-not-naming",
   /** A check runs a test file, and the plan creates every file that test could load: on the unchanged code the test cannot load, so the rule will say it needed new code and never prove the claim. Shown on the card, never revised by itself, never blocks. */
   "test-needs-new-files",
+  /** A level 1 requirement names a file path instead of what a person can see or do. Shown on the card, never blocks; the planner revises the plan once for it. */
+  "claim-names-path",
   /** The plan is more than fits on one screen (about 1,500 characters): shown on the card, never blocks and is not revised by itself. */
   "plan-too-big",
 ] as const;
@@ -90,9 +92,10 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "check-base-mismatch": true,
   "scenario-base-mismatch": true,
   "permission-server-claim-missing": true,
-  "page-check-missing": false,
-  "page-check-not-naming": false,
+  "page-check-missing": true,
+  "page-check-not-naming": true,
   "test-needs-new-files": false,
+  "claim-names-path": true,
   "plan-too-big": false,
 };
 
@@ -364,6 +367,11 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       return {
         owner: `The test in check ${idList(input.checkIds)} loads only files this plan adds, so on the unchanged code it cannot load and cannot prove the claim: it will read "Checked, not proven". A test of something that already exists would.`,
         planner: `test-needs-new-files: the test run by check ${idList(input.checkIds)} loads only files this plan creates, so on the unchanged code it cannot load. Write it against something that exists today (the existing page, route or public function) so it loads on the old code and fails on the assertion.`,
+      };
+    case "claim-names-path":
+      return {
+        owner: `${claimWords(input.claimIds)} names a file in the code instead of what a person can see or do.`,
+        planner: `claim-names-path: ${idList(input.claimIds)} is a level 1 requirement that names a file path. Write it as what a person can see or do, with no file paths and no function names; the path belongs in a level 3 claim or in \`filesChanged\`.`,
       };
     case "plan-too-big":
       return {

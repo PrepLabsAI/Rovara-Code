@@ -584,7 +584,7 @@ function browserCheckCoverage(plan: PlanDocument): string[] {
   }).flatMap(withAncestors);
 }
 
-/** `page-check-not-naming`: a page check that names nothing the requirements it proves name. A warning on the card, never a revision (the planner was told what a name is). */
+/** `page-check-not-naming`: a page check that names nothing the requirements it proves name. Shown on the card; the planner revises the plan once for it. */
 function pageCheckNamingFindings(plan: PlanDocument): PlanQualityFinding[] {
   const ids = pageChecksNotNamingTheirClaims(plan.pageChecks ?? [], allClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text })));
   return ids.length === 0 ? [] : [planQualityFinding({ code: "page-check-not-naming", checkIds: ids })];
@@ -655,6 +655,7 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...permissionFindings(plan),
     ...pageCheckFindings(plan, needs),
     ...pageCheckNamingFindings(plan),
+    ...claimNamesPathFindings(plan, needs),
     ...newFilesTestFindings(plan),
     ...sizeFindings(plan),
   ];
@@ -676,7 +677,7 @@ const SIGN_IN_WORDS = /\b(?:sign(?:ed|s)?[ -]?in|log(?:ged|s)?[ -]?in|authentica
 
 /**
  * `page-check-missing` (rung 2, FABLE-E2E-REVIEW-1211 2.1): the project's app starts, and a top-level requirement names a page (`/orders`) that needs no sign-in, but no page check proves it or a claim under it. A requirement the plan gave
- * a `noCheck` reason, one that is about who may see or do something, and one a page check already proves are left alone. Shown on the card, never revised by itself: the planner was asked for page checks up front.
+ * a `noCheck` reason, one that is about who may see or do something, and one a page check already proves are left alone. Shown on the card, and the planner revises the plan once for it (it was asked for page checks up front).
  */
 function pageCheckFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQualityFinding[] {
   if (needs.appStarts !== true) return [];
@@ -728,6 +729,19 @@ function newFilesTestFindings(plan: PlanDocument): PlanQualityFinding[] {
     return cited.length === 0;
   }).map((check) => check.id);
   return flagged.length === 0 ? [] : [planQualityFinding({ code: "test-needs-new-files", checkIds: flagged })];
+}
+
+/** A file path in a requirement's words: a folder path ending in a file name with an extension, or a bare file name of a code, data or style file. A web address is not one. */
+const FILE_PATH_IN_TEXT = /(?<![\w:/.-])(?:(?:[\w@.-]+\/)+[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,5}|[\w-]+\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|cs|swift|sh|sql|s?css|json|ya?ml|toml))(?![\w/-])/u;
+
+/**
+ * `claim-names-path` (FABLE-GAP-TRIAGE-1211 row 116): a level 1 requirement says what a person can see or do, so it names no file. One that matches a path is sent back once (revisable), and it never blocks.
+ * A documentation task is left alone: its file is what the person reads.
+ */
+function claimNamesPathFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQualityFinding[] {
+  if (needs.docsOnly === true) return [];
+  const naming = plan.claims.filter((claim) => FILE_PATH_IN_TEXT.test(claim.text.replace(/\bhttps?:\/\/\S+/giu, ""))).map((claim) => claim.id);
+  return naming.length === 0 ? [] : [planQualityFinding({ code: "claim-names-path", claimIds: naming.slice(0, CLAIM_FINDING_IDS_MAX) })];
 }
 
 /** `plan-too-big`: the plan would not read on one screen. Shown on the card, never revised by itself, never blocks; the same plan always gives the same finding. */

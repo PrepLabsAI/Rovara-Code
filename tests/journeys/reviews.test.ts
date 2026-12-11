@@ -407,7 +407,7 @@ describe("journey 14: reviews in depth", () => {
     const taskId = await startTask(w);
     // Review only is not a task kind or a start option: any task started the usual way is one when its approved plan names no check and the project selects none (contracts task-workflow.ts:786-788
     // `workflowIsReviewOnly`; the core runs it in build-step/start.ts:409-418, results.ts:195-297). The plan says why it has no check (`none_reason`).
-    const noCheckPlan = planAnswer(planDocument({ title: "Add the health endpoint", claims: [{ id: "1", text: "The service answers /health. The change is in health.txt, and tests/health.test.ts covers it." }] }),
+    const noCheckPlan = planAnswer(planDocument({ title: "Add the health endpoint", claims: [{ id: "1", text: "The service answers /health.", children: [{ id: "1.1", text: "The change is in health.txt, and tests/health.test.ts covers it." }] }] }),
       { checks: { checks: [], none_reason: "The change is a data file that no project command exercises." } });
     await planUntilCard(w, taskId, { plan: noCheckPlan });
     await w.approvePlan(taskId);
@@ -455,7 +455,7 @@ describe("journey 14: reviews in depth", () => {
   };
   const noCheckTask = async (w: JourneyWorld, builder: ReturnType<typeof codeWithOwnTest>) => {
     const taskId = await startTask(w);
-    await planUntilCard(w, taskId, { plan: planAnswer(planDocument({ title: "Add the health endpoint", claims: [{ id: "1", text: "The service answers /health. The change is in health.txt, and tests/health.test.ts covers it." }] }), { checks: { checks: [], none_reason: "The change is a data file that no project command exercises." } }) });
+    await planUntilCard(w, taskId, { plan: planAnswer(planDocument({ title: "Add the health endpoint", claims: [{ id: "1", text: "The service answers /health.", children: [{ id: "1.1", text: "The change is in health.txt, and tests/health.test.ts covers it." }] }] }), { checks: { checks: [], none_reason: "The change is a data file that no project command exercises." } }) });
     await w.approvePlan(taskId);
     expect((await w.runStep("IMPLEMENT", builder)).operation.status).toBe("SUCCEEDED");
     expect((await w.runStep("REVIEW", reviewerSteps({}))).operation.status).toBe("SUCCEEDED");
@@ -482,7 +482,7 @@ describe("journey 14: reviews in depth", () => {
     world = await createJourneyWorld();
     const w = world;
     const noCheck = await startTask(w);
-    await planUntilCard(w, noCheck, { plan: planAnswer(planDocument({ title: "Add the health endpoint", claims: [{ id: "1", text: "The service answers /health. The change is in health.txt, and tests/health.test.ts covers it." }] }), { checks: { checks: [], none_reason: "The change is a data file that no project command exercises." } }) });
+    await planUntilCard(w, noCheck, { plan: planAnswer(planDocument({ title: "Add the health endpoint", claims: [{ id: "1", text: "The service answers /health.", children: [{ id: "1.1", text: "The change is in health.txt, and tests/health.test.ts covers it." }] }] }), { checks: { checks: [], none_reason: "The change is a data file that no project command exercises." } }) });
     await w.approvePlan(noCheck);
     const told = String(((await w.dispatchOnly("IMPLEMENT")).invocation.payload as unknown as { prompt: string }).prompt);
     expect(told).toContain(FIND_TESTS_NOTE);

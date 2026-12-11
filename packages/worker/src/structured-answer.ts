@@ -50,9 +50,13 @@ export const absentAnswerToolNote = (step: { hasAnswerTool: boolean; planning: b
   return step.answerToolName === undefined ? "" : `\n\n${answerToolReopenedNote(step.answerToolName)}`;
 };
 
-/** The line a prompt carries when its step has an answer tool: how to deliver the answer, and what to do when the tool cannot be used. */
-export function answerToolInstruction(toolName: string): string {
-  return `Deliver your final answer by calling the ${toolName} tool once, with the answer as its arguments. Do not also write the answer as text. If the tool is not available to you, or it keeps refusing your answer, write the answer as plain text in the form described above.`;
+/**
+ * The line a prompt carries when its step has an answer tool: how to deliver the answer, and what to do when the tool cannot be used. `textForm` says, for a step whose prompt does not describe the plain-text
+ * form of its answer (the planner's: its prompt no longer asks for a fenced block when it has the tool), what that form is.
+ */
+export function answerToolInstruction(toolName: string, textForm?: string): string {
+  const fallback = textForm === undefined ? "write the answer as plain text in the form described above" : `write the answer as plain text: ${textForm}`;
+  return `Deliver your final answer by calling the ${toolName} tool once, with the answer as its arguments. Do not also write the answer as text. If the tool is not available to you, or it keeps refusing your answer, ${fallback}.`;
 }
 
 /** A tool parameter schema from a zod schema, as plain JSON Schema (draft 7), inlined, in the input form: what the model sends. */
