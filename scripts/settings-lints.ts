@@ -9,8 +9,8 @@
 // `shrink` rewrites the baseline down to it (it refuses to raise any count, the way complexity:update only lowers its baseline). The baseline is scripts/settings-lints-baseline.json.
 //
 // A fourth lint keeps model ids out of logic (model system, slice 1): a model id string literal (`claude-opus-5-5`, `gpt-5`, a Bedrock id such as `us.anthropic.claude-...`) in non-test source under packages/*/src is counted per
-// file and held at today's count, which may only fall. What a model is, costs and is good for is data the gateway sends (the offered list); logic reads it and does not name a model. A DATA file is exempt: the stop-gap seed
-// (packages/model-gateway/src/model-rating-seed.ts) and the generated end-to-end model list. A new literal in logic fails with "read it from the offered list, or put it in a data file".
+// file and held at today's count, which may only fall. What a model is, costs and is good for is data the gateway sends (the offered list); logic reads it and does not name a model. A DATA file is exempt: the model policy
+// (packages/contracts/src/release-model-register.ts), the gateway's file generated from it and the generated end-to-end model list. A new literal in logic fails with "read it from the offered list, or put it in a data file".
 //   modelIdLiteral a model id literal in packages/*/src outside tests and the data files.
 //
 // The tombstone lint: a retired setting's key may appear only in the tombstone list, a store adapter's tolerant-read code and the stored-document tests (SETTING_TOMBSTONES is empty
@@ -27,8 +27,8 @@ export type LintName = keyof LintScan;
 export const BASELINE_PATH = "scripts/settings-lints-baseline.json";
 export const LINT_NAMES: readonly LintName[] = ["cfnParameter", "tryGetContext", "processEnv", "modelIdLiteral"];
 
-/** The files that ARE model data: exempt from the model id lint (the stop-gap seed (the gateway's, and Code's copy of the same rows), the generated end-to-end model list, and the maker reference list the setup's proposal prices). */
-export const MODEL_DATA_FILES: readonly string[] = ["packages/model-gateway/src/model-rating-seed.ts", "packages/contracts/src/stop-gap-ratings.ts", "packages/contracts/src/e2e-agent-models.generated.ts", "packages/broker/src/core-host/maker-reference-data.ts", "packages/model-gateway/src/flat-priced-models.ts", "packages/contracts/src/release-model-register.ts"];
+/** The files that ARE model data: exempt from the model id lint (the model policy, the gateway's file generated from it, the generated end-to-end model list, and the maker reference list the setup's proposal prices). */
+export const MODEL_DATA_FILES: readonly string[] = ["packages/contracts/src/e2e-agent-models.generated.ts", "packages/broker/src/core-host/maker-reference-data.ts", "packages/contracts/src/release-model-register.ts", "packages/gateway-client/src/rovara-ai-models.ts"];
 /** A model id as a string literal: Claude, GPT, Bedrock's Claude ids, Gemini, GLM and Kimi names. */
 export const MODEL_ID_LITERAL = /["'`](?:claude-(?:opus|sonnet|haiku|fable)[A-Za-z0-9._:-]*|gpt-\d[A-Za-z0-9._:-]*|(?:us|eu|apac|global)\.anthropic\.[A-Za-z0-9._:-]+|anthropic\.claude[A-Za-z0-9._:-]*|gemini-\d[A-Za-z0-9._-]*|glm-\d[A-Za-z0-9._-]*|kimi-[A-Za-z0-9._-]+)["'`]/gu;
 const inModelLogic = (file: string): boolean => /^packages\/[^/]+\/src\//u.test(file) && !MODEL_DATA_FILES.includes(file);

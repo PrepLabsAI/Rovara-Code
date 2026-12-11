@@ -13,7 +13,7 @@ const models = STAND_IN_VERSIONS.map((modelId) => ({ provider: "stand-in", model
 registerStandInGateRatings(models);
 registerInSource(models);
 
-// The ratings a gateway sends today: the stop-gap rows of the gateway's seed (packages/model-gateway/src/model-rating-seed.ts) with their strength order, told to the book the way the broker's offered-models reader tells it.
+// The ratings a gateway sends today: the stop-gap rows of the gateway's seed (the ratings table of the model policy, packages/contracts/src/release-model-register.ts) with their strength order, told to the book the way the broker's offered-models reader tells it.
 // A test of a model that is not in the seed (or of no rating at all) uses a model the seed does not hold.
 const seeded = mergedRatings([]);
 const positions = strengthPositions(seeded);

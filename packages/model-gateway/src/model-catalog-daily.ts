@@ -28,6 +28,8 @@ export interface CatalogDailyLine {
   status: "ran"; probing: Probing; new: number; failed: number; gone: number; waiting: number; retiring: number; retired: number; newNames: string; failedNames: string; goneNames: string;
   /** Up to DAILY_NAMES_MAX retiring models with their day where one is known (`name:2026-12-11`, or `name:undated`). */
   retiringNames: string; baseline?: "ok" | "broken";
+  /** Models Bedrock says this account cannot call (no access, or no quota): how many, and up to DAILY_NAMES_MAX as `name:no_access` or `name:no_quota`. Present only when there is one. */
+  unavailable?: number; unavailableNames?: string;
 }
 export interface CatalogSkippedLine { status: "skipped"; reason: SkipReason; models: number }
 const names = (items: readonly string[]): string => items.filter((n) => SAFE_NAME.test(n)).slice(0, DAILY_NAMES_MAX).join(",");
@@ -36,8 +38,8 @@ const names = (items: readonly string[]): string => items.filter((n) => SAFE_NAM
  * Rovara's AI always works: it holds at least one model that is offered, retiring-free and tool-verified for its current version. False means a company on Rovara's AI could run nothing (the line says
  * `broken`). Measured ratings (which checks have a measured model) join this when the rating store lands; this is the part the catalog itself can know.
  */
-export function baselineOk(models: readonly CatalogModel[], now: number): boolean {
-  return models.some((m) => modelOffered(m, undefined, now) && toolVerified(m) && !isRetiring(m));
+export function baselineOk(models: readonly CatalogModel[], now: number, source?: CatalogSource): boolean {
+  return models.some((m) => modelOffered(m, undefined, now, source) && toolVerified(m) && !isRetiring(m));
 }
 
 /** The line for one run: `previous` is the catalog the run started from, `models` the one it saved, `now` the run's clock (a model gone in this run has `goneAt === now`). */
@@ -45,6 +47,7 @@ export function catalogDailyLine(previous: CatalogSnapshot | undefined, models: 
   const held = new Set((previous?.models ?? []).map((m) => m.name));
   const added = models.filter((m) => !held.has(m.name));
   const failed = models.filter(probeFailed);
+  const unavailable = models.filter((m) => m.access !== undefined);
   // Gone is news only for a model the last catalog held as listed (a seed the list never showed starts gone and is new, not gone).
   const listedBefore = new Set((previous?.models ?? []).filter((m) => m.goneAt === undefined).map((m) => m.name));
   const gone = models.filter((m) => m.goneAt === now && listedBefore.has(m.name));
@@ -54,7 +57,8 @@ export function catalogDailyLine(previous: CatalogSnapshot | undefined, models: 
     status: "ran", probing: options.probing ?? "on",
     new: added.length, failed: failed.length, gone: gone.length, waiting: models.filter((m) => probeDue(m, undefined, now)).length, retiring: retiring.length, retired: models.filter((m) => shutDown(m, now)).length,
     newNames: names(added.map((m) => m.name)), failedNames: names(failed.map((m) => `${m.name}:${m.probe?.reason ?? "unknown"}`)), goneNames: names(gone.map((m) => m.name)), retiringNames: names(retiring.map(dated)),
-    ...(options.source === "rovara" ? { baseline: baselineOk(models, now) ? "ok" as const : "broken" as const } : {}),
+    ...(unavailable.length === 0 ? {} : { unavailable: unavailable.length, unavailableNames: names(unavailable.map((m) => `${m.name}:${m.access?.state ?? "unknown"}`)) }),
+    ...(options.source === "rovara" ? { baseline: baselineOk(models, now, options.source) ? "ok" as const : "broken" as const } : {}),
   };
 }
 

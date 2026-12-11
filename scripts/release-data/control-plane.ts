@@ -62,8 +62,8 @@ export function parityParameterValue(name: string, value: string): string {
  * overwritten, and the register's own rules refuse an unqualified model as the default (the broker also replaces a hand-set one: packages/broker/src/aws/install-default-model.ts).
  */
 export const CONTROL_PLANE_RELEASE_PARAMETERS: Readonly<Record<ReleaseEnvironment, Readonly<Record<string, string>>>> = Object.freeze({
-  beta: Object.freeze({ CoreAgentModel: installDefaultModel("beta"), TestServiceImages: "mirrored", ...installSwitches(), ...INSTALL_HOSTS.beta }),
-  production: Object.freeze({ CoreAgentModel: installDefaultModel("production"), TestServiceImages: "mirrored", ...installSwitches(), ...INSTALL_HOSTS.production }),
+  beta: Object.freeze({ CoreAgentModel: installDefaultModel(), TestServiceImages: "mirrored", ...installSwitches(), ...INSTALL_HOSTS.beta }),
+  production: Object.freeze({ CoreAgentModel: installDefaultModel(), TestServiceImages: "mirrored", ...installSwitches(), ...INSTALL_HOSTS.production }),
 });
 
 /**

@@ -131,7 +131,7 @@
     "packages/contracts/src/settings/install-rows.ts": 5,
     "packages/gateway-client/src/bedrock-byo.ts": 2,
     "packages/gateway-client/src/price-identity.ts": 2,
-    "packages/model-gateway/src/agent-ai.ts": 7,
+    "packages/model-gateway/src/agent-ai.ts": 2,
     "packages/model-gateway/src/agent-openai-responses.ts": 8,
     "packages/model-gateway/src/endpoint-prices.ts": 1,
     "packages/model-gateway/src/model-catalog-discovery.ts": 6,

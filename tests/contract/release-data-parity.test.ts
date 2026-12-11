@@ -17,10 +17,9 @@ describe("today's release data", () => {
   });
 
   it("the allow-list is short and every row says why, who decided and until when", () => {
-    expect(allow.length).toBeLessThanOrEqual(6);
+    expect(allow.length).toBeLessThanOrEqual(5);
     for (const row of allow) expect(Object.values(row).every((v) => typeof v === "string" && v.trim() !== "")).toBe(true);
     expect(allow.map((r) => r.key)).toEqual([
-      "gateway.context.rovaraModelGatewayRovaraAi",
       "gateway.context.rovaraAiSourceKinds",
       "controlPlane.context.agentxVerificationResults",
       "controlPlane.context.agentxSigninEnvLabel",
@@ -71,16 +70,15 @@ describe("the check fails when it should", () => {
   });
 
   it("an allow-list row whose difference is gone is stale and fails", () => {
-    const caughtUp = { ...production, "gateway.context.rovaraModelGatewayRovaraAi": beta["gateway.context.rovaraModelGatewayRovaraAi"]! };
+    const caughtUp = { ...production, "gateway.context.rovaraAiSourceKinds": beta["gateway.context.rovaraAiSourceKinds"]! };
     const result = checkParity(beta, caughtUp, allow);
-    expect(result.staleAllowRows).toEqual(["gateway.context.rovaraModelGatewayRovaraAi"]);
+    expect(result.staleAllowRows).toEqual(["gateway.context.rovaraAiSourceKinds"]);
     expect(parityOk(result)).toBe(false);
   });
 
   it("each row pins the beta and production values it allows, and today's are those", () => {
     const pins = Object.fromEntries(allow.map((r) => [r.key, [r.beta, r.production]]));
     expect(pins).toEqual({
-      "gateway.context.rovaraModelGatewayRovaraAi": ["catalog", "on"],
       "gateway.context.rovaraAiSourceKinds": ["openai,bedrock,openrouter", "openai,openrouter"],
       "controlPlane.context.agentxVerificationResults": ["1", "(not set)"],
       "controlPlane.context.agentxSigninEnvLabel": ["beta", "(not set)"],
@@ -90,9 +88,9 @@ describe("the check fails when it should", () => {
   });
 
   it("an allowed key with any other value fails: production ahead of beta, or a beta value nobody approved", () => {
-    const ahead = checkParity(beta, { ...production, "controlPlane.context.agentxVerificationResults": "1", "gateway.context.rovaraModelGatewayRovaraAi": "catalog-live" }, allow);
+    const ahead = checkParity(beta, { ...production, "controlPlane.context.agentxVerificationResults": "1", "gateway.context.rovaraAiSourceKinds": "openai,openrouter,live" }, allow);
     expect(parityOk(ahead)).toBe(false);
-    expect(ahead.failures).toContainEqual({ key: "gateway.context.rovaraModelGatewayRovaraAi", beta: "catalog", production: "catalog-live" });
+    expect(ahead.failures).toContainEqual({ key: "gateway.context.rovaraAiSourceKinds", beta: "openai,bedrock,openrouter", production: "openai,openrouter,live" });
     // The verification-results row is now a real match no more: both sides say 1, so the row is stale.
     expect(ahead.staleAllowRows).toEqual(["controlPlane.context.agentxVerificationResults"]);
     const otherBeta = checkParity({ ...beta, "gateway.context.rovaraAiSourceKinds": "openai,bedrock,openrouter,extra" }, production, allow);
@@ -110,12 +108,18 @@ describe("the check fails when it should", () => {
     expect(checkParity(beta, production, rows).badAllowRows).toEqual(["controlPlane.context.agentxSigninEnvLabel"]);
   });
 
-  it("an empty allow-list fails today, naming the six known differences", () => {
+  it("no model setting differs between beta and production: the catalog, the held list, the offered list and the defaults are the same (owner pick 4)", () => {
+    const keys = diffReleaseData(beta, production).map((d) => d.key);
+    for (const key of keys) expect(key, key).not.toMatch(/^models\.|rovaraModelGatewayRovaraAi|rovaraModelGatewayOfferedPrices/u);
+    expect(beta["gateway.context.rovaraModelGatewayRovaraAi"]).toBe("catalog");
+    expect(production["gateway.context.rovaraModelGatewayRovaraAi"]).toBe("catalog");
+  });
+
+  it("an empty allow-list fails today, naming the five known differences", () => {
     expect(checkParity(beta, production, []).failures.map((d) => d.key)).toEqual([
       "controlPlane.context.agentxSigninEnvLabel",
       "controlPlane.context.agentxVerificationResults",
       "gateway.context.rovaraAiSourceKinds",
-      "gateway.context.rovaraModelGatewayRovaraAi",
       "slack.app.slashCommands",
       "slackOrchestrator.parameter.GateClassifierModelId",
     ]);

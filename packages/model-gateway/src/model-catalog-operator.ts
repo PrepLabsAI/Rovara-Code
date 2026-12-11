@@ -81,7 +81,7 @@ export async function runOperatorRetire(input: { source: CatalogSource; name: st
   return true;
 }
 
-export interface CatalogRow { source: CatalogSource; name: string; id: string; state: string; origin: string; retiring?: true; retiresOn?: string; retirementFrom?: string; priceInputUsdPerMillion?: number; priceOutputUsdPerMillion?: number; probe?: string; reasoning?: string }
+export interface CatalogRow { source: CatalogSource; name: string; id: string; state: string; origin: string; retiring?: true; retiresOn?: string; retirementFrom?: string; priceInputUsdPerMillion?: number; priceOutputUsdPerMillion?: number; probe?: string; reasoning?: string; /** Bedrock says this account cannot call the model: `no_access` or `no_quota`. */ access?: string }
 const priceColumns = (m: CatalogModel): Pick<CatalogRow, "priceInputUsdPerMillion" | "priceOutputUsdPerMillion"> =>
   (m.price === undefined ? {} : { priceInputUsdPerMillion: m.price.inputMicrosPerMTok / 1_000_000, priceOutputUsdPerMillion: m.price.outputMicrosPerMTok / 1_000_000 });
 const probeColumns = (m: CatalogModel): Pick<CatalogRow, "probe" | "reasoning"> =>
@@ -94,8 +94,8 @@ const retiringColumns = (m: CatalogModel): Pick<CatalogRow, "retiring" | "retire
 /** The operator's list: every model of every catalog with its state, hidden decisions applied. */
 export function describeCatalog(snapshots: readonly CatalogSnapshot[], overlay: CatalogOverlay, now?: number): CatalogRow[] {
   return snapshots.flatMap((snapshot) => snapshot.models.map((m): CatalogRow => ({
-    source: snapshot.source, name: m.name, id: m.id, state: modelState(m, overlay.entries[overlayKey(snapshot.source, m.name)]?.hidden, now), origin: m.origin,
-    ...retiringColumns(m), ...priceColumns(m), ...probeColumns(m),
+    source: snapshot.source, name: m.name, id: m.id, state: modelState(m, overlay.entries[overlayKey(snapshot.source, m.name)]?.hidden, now, snapshot.source), origin: m.origin,
+    ...retiringColumns(m), ...priceColumns(m), ...probeColumns(m), ...(m.access === undefined ? {} : { access: m.access.state }),
   })));
 }
 

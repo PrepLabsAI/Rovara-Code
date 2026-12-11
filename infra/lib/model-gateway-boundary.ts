@@ -261,6 +261,8 @@ export function cloudBoundaryStatements(scope: BoundaryScope, part: CloudStackPa
       // The live model catalog's discovery (model-gateway.ts CatalogListBedrock on the price job's role): read-only lists, no resource scope exists for them. A role's effective permissions are
       // its policy AND this boundary, so without this row the job's own grant never took effect and every discovery was refused (beta, 2026-12-06).
       { Sid: "CatalogListBedrock", Effect: "Allow", Action: ["bedrock:ListFoundationModels", "bedrock:ListInferenceProfiles"], Resource: ["*"] },
+      // What this account may call (model-catalog-access.ts): the availability of one foundation model and the Bedrock quota list. Read-only; neither action has a resource scope. The price job's role is the only role granted them.
+      { Sid: "CatalogReadAccess", Effect: "Allow", Action: ["bedrock:GetFoundationModelAvailability", "servicequotas:ListServiceQuotas"], Resource: ["*"] },
       { Sid: "ImageToken", Effect: "Allow", Action: ["ecr:GetAuthorizationToken"], Resource: ["*"] },
       { Sid: "ImagePull", Effect: "Allow", Action: ["ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"], Resource: [`arn:${p}:ecr:${r}:${a}:repository/${stack("gateway-images")}-*`] },
       // The daily price fetch: EventBridge runs one task in the gateway's cluster, passing the gateway's own roles.
