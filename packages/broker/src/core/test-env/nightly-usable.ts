@@ -4,6 +4,7 @@
 import { PROJECT_REVISION_SK_PREFIX, projectPk, queryAll, type NightlyBaseline, type OrgId } from "@agentx/contracts";
 import type { StoreOnly, TestEnvDeps } from "./deps.js";
 import { failingSetIsWhole, readNightlyBaseline } from "./nightly.js";
+import { readSetupBaseline } from "./setup-baseline.js";
 
 /** A baseline older than this is not used. */
 export const NIGHTLY_BASELINE_MAX_AGE_MS = 7 * 86_400_000;
@@ -95,10 +96,24 @@ export async function nightlyBaselineUsable(deps: TestEnvDeps, orgId: OrgId, pro
   return true;
 }
 
-/** The last nightly baseline when it is usable (`nightlyBaselineUsable`), else undefined. */
+/** The last nightly baseline when it is usable (`nightlyBaselineUsable`), else undefined. The nightly's own: the flaky set, the marks a maintainer may set and the health read this one and no other. */
 export async function usableNightlyBaseline(deps: TestEnvDeps, orgId: OrgId, project: string, options: UsableNightlyOptions = {}): Promise<NightlyBaseline | undefined> {
   const baseline = await readNightlyBaseline(deps, orgId, project).catch(() => undefined);
   return baseline !== undefined && await nightlyBaselineUsable(deps, orgId, project, baseline, options) ? baseline : undefined;
+}
+
+/**
+ * What already fails, for the "already failing before this change" rule: the NEWER usable one of the last nightly's baseline and the project's setup baseline (a Get ready run's, setup-baseline.ts). Both are judged by
+ * `nightlyBaselineUsable` (whole, not from the future, on the task's base branch, 7 days old or run on the branch's unchanged head). One that cannot be read or is not usable is not used and the other still is; none
+ * usable is undefined (nothing is excused). Only this rule reads the setup baseline: a Get ready run has no rerun, so its baseline says nothing about flaky tests, and a mark is offered from the nightly's alone.
+ */
+export async function usableBaselineForResults(deps: TestEnvDeps, orgId: OrgId, project: string, options: UsableNightlyOptions = {}): Promise<NightlyBaseline | undefined> {
+  const found: NightlyBaseline[] = [];
+  for (const read of [readNightlyBaseline, readSetupBaseline]) {
+    const baseline = await read(deps, orgId, project).catch(() => undefined);
+    if (baseline !== undefined && await nightlyBaselineUsable(deps, orgId, project, baseline, options)) found.push(baseline);
+  }
+  return found.sort((left, right) => Date.parse(right.finishedAt) - Date.parse(left.finishedAt))[0];
 }
 
 /** The failing tests of the last nightly when it is usable (recent or on the branch's unchanged head, the task's base branch, whole), else undefined. */

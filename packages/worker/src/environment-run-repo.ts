@@ -17,6 +17,7 @@ import { AI_NOT_ALLOWED_NOTE, gatewayWords, limitWords, type AiOff, type RunCont
 import type { SessionRow } from "./environment-run.js";
 import { defaultCopyRoot, seedPackageCache } from "./environment-run-git.js";
 import { removeTree } from "./registry-guard.js";
+import { testSummaryOf } from "./environment-test-summary.js";
 import { packageKeyAsk, packageKeyOfFailure, type PackageKeyRow } from "./package-key-files.js";
 
 /** The longest one check may run while getting ready (W-PREP's ten-minute rule), and the longest one install line. */
@@ -111,7 +112,7 @@ async function closeSandbox(ctx: RunContext): Promise<void> {
 
 // ---- no AI, $0
 
-interface Ran { exitCode: number | null; seconds: number; tail: string; timedOut: boolean }
+interface Ran { exitCode: number | null; seconds: number; tail: string; timedOut: boolean; /** The real clock when the command began (the files a check writes are older or newer than this). */ startedMs: number }
 interface Runner { run(text: string, seconds: number): Promise<Ran> }
 
 /** One shell for the repository's own lines: refuses a command once the run is over, journals each one, and notices a changed tracked file. */
@@ -127,10 +128,11 @@ function deterministicRunner(ctx: RunContext, repository: SetupAgentRepository, 
   return {
     async run(text, seconds) {
       const started = ctx.now();
+      const startedMs = Date.now();
       seen.record = undefined;
       const exitCode = await shell.operations.exec(text, repository.directory, { onData: () => undefined, timeout: seconds }).then((result) => result.exitCode, () => null);
       const record = seen.record as SetupCommandRecord | undefined;
-      return { exitCode, seconds: Math.round((ctx.now() - started) / 1000), tail: record?.tail ?? "", timedOut: record?.timedOut === true };
+      return { exitCode, seconds: Math.round((ctx.now() - started) / 1000), tail: record?.tail ?? "", timedOut: record?.timedOut === true, startedMs };
     },
   };
 }
@@ -138,7 +140,7 @@ function deterministicRunner(ctx: RunContext, repository: SetupAgentRepository, 
 async function runDeterministic(ctx: RunContext, repository: SetupAgentRepository, work: Work): Promise<void> {
   const runner = deterministicRunner(ctx, repository, work);
   await runInstall(ctx, runner, work);
-  if (work.failed.length === 0 && !work.trackedChanged) await runChecks(ctx, runner, work);
+  if (work.failed.length === 0 && !work.trackedChanged) await runChecks(ctx, runner, work, repository.directory);
 }
 
 async function runInstall(ctx: RunContext, runner: Runner, work: Work): Promise<void> {
@@ -150,13 +152,26 @@ async function runInstall(ctx: RunContext, runner: Runner, work: Work): Promise<
 }
 
 /** Each check once. A failing check is a recorded result; only "not found" is a setup problem. */
-async function runChecks(ctx: RunContext, runner: Runner, work: Work): Promise<void> {
+async function runChecks(ctx: RunContext, runner: Runner, work: Work, directory: string): Promise<void> {
   for (const check of work.checks) {
     if (ctx.over() || work.trackedChanged) return;
     const done = await runner.run(check.text, CHECK_SECONDS);
     check.result = { status: done.timedOut ? "slow" : done.exitCode === 0 ? "passed" : "failed", seconds: done.seconds };
+    await noteTests(work, check, directory, done);
     if (!done.timedOut && NOT_FOUND_EXITS.has(done.exitCode)) { work.failed.push({ text: check.text, exitCode: done.exitCode, tail: done.tail }); return; }
   }
+}
+
+/**
+ * ONE-PLAN 1210 M6a: a test check that ran and ended (it did not run out of time) says which tests it ran, from its own report (environment-test-summary.ts). Only a check the scan found a report path for, with the
+ * same id and the same command text (a command the AI changed is not the scan's), and only the report of that run. Nothing is said when there is no report that can be believed.
+ */
+async function noteTests(work: Work, check: SessionRow["checks"][number], directory: string, ran: { exitCode: number | null; timedOut: boolean; startedMs: number }): Promise<void> {
+  if (check.kind !== "test" || ran.timedOut || ran.exitCode === null) return;
+  const reportPath = work.scan.checks.find((found) => found.id === check.id && found.text === check.text && found.kind === "test")?.reportPath;
+  if (reportPath === undefined) return;
+  const tests = await testSummaryOf({ directory, reportPath, startedMs: ran.startedMs, passed: ran.exitCode === 0 });
+  if (tests !== undefined) check.tests = tests;
 }
 
 /** An install line or the AI changed a tracked file: it is put back and this repository ends `limits: needs_code_change`; the others carry on. */
@@ -356,11 +371,13 @@ async function runCheckResults(ctx: RunContext, fresh: ReturnType<typeof freshSa
     if (check.result !== undefined) continue;
     if (ctx.over()) return;
     const started = ctx.now();
+    const startedMs = Date.now();
     fresh.seen.record = undefined;
     const exitCode = await fresh.shell.operations.exec(check.text, directory, { onData: () => undefined, timeout: CHECK_SECONDS }).then((result) => result.exitCode, () => null);
     const record = fresh.seen.record as SetupCommandRecord | undefined;
     if (record === undefined) continue;
     check.result = { status: record.timedOut ? "slow" : exitCode === 0 ? "passed" : "failed", seconds: Math.round((ctx.now() - started) / 1000) };
+    await noteTests(work, check, directory, { exitCode, timedOut: record.timedOut === true, startedMs });
   }
 }
 
