@@ -2,6 +2,7 @@ import { readingMembership } from "../core/membership-read.js";
 import { rememberUnlessFailed } from "../core/request-memo.js";
 import { hostedAutofixDayBudgetHasRoom } from "../core-host/autofix-day-budget.js";
 import type { E2ESourceSnapshot } from "@agentx/contracts";
+import { withRequestMemo } from "./request-read-memo-client.js";
 import { hostedAuthorityStore } from "./core-e2e-authority-store.js";
 import { wireHostedApplicationE2E } from "./core-application-e2e.js";
 import { composeHostedPrFeedbackRoutes } from "../core-host/pr-feedback-routes.js";
@@ -465,7 +466,9 @@ export function membershipWithRoleFromDynamo(client: DynamoSender, tableName: st
  * LIVE membership, or the runtime's company): `ORG#<company>#MEMBER#<person>` / `PROJECT#<name>` only (company-layout.ts), and a row there that names another company is none.
  * #1650: no company (or the built-in one) has no grant: nothing is read, so the caller refuses.
  */
-export function projectGrantRoleFromDynamo(client: DynamoSender, tableName: string): (personId: string, project: string, companyId?: string) => Promise<"developer" | "administrator" | undefined> {
+export function projectGrantRoleFromDynamo(table: DynamoSender, tableName: string): (personId: string, project: string, companyId?: string) => Promise<"developer" | "administrator" | undefined> {
+  // LIST-SPEED 1211: inside one request's read memo (a list, a task read) a person's grant on a project is read from the table once; the check still runs for every row, and a write empties the memo.
+  const client = withRequestMemo(table);
   return async (personId, project, companyId) => {
     if (typeof personId !== "string" || personId === "" || /[#\s]/u.test(personId) || typeof project !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u.test(project)) return undefined;
     const company = namedCompany(companyId);
@@ -1101,7 +1104,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
 
   // One People rule for every core act on a task: the owner moves, the reads and the decision cards (the approvers point's own re-check uses it too, through `taskOwner`).
   const taskPeople: TaskPeopleDependencies = {
-    documentClient: inputs.documentClient, tableName: inputs.stateTableName, now: () => now().getTime(),
+    documentClient: withRequestMemo(inputs.documentClient), tableName: inputs.stateTableName, now: () => now().getTime(),
     ...(inputs.checkTaskPerson === undefined ? {} : { checkTaskPerson: inputs.checkTaskPerson }),
   };
   const taskOwner = hostedTaskOwner({ membershipOf, projectGrant, people: taskPeople });

@@ -58,9 +58,17 @@ describe("the task list's reads for 20 rows", () => {
     expect(rowsOf(full).every((row) => row["standing"] !== undefined)).toBe(true);
     expect(rowsOf(cheap).some((row) => row["standing"] !== undefined || row["statusView"] !== undefined)).toBe(false);
     expect(cheap.reads).toBeLessThan(full.reads);
-    // Only the rows of the page are read (a window never reads on past the limit): 20 rows, not the 24 there are. Measured at 1,502 table reads for 20 open rows with their standing and 1,262 without (about 75 and 63 a row; the status rule's
-    // own part of it, the merge tracking, is read once a task now). Pinned so a change that makes a row cost more fails here; the next saving is to read each task's record and people list once for a row, not once for each of its reads.
-    expect(full.reads).toBeLessThanOrEqual(1520);
-    expect(cheap.reads).toBeLessThanOrEqual(1280);
+    // Only the rows of the page are read (a window never reads on past the limit): 20 rows, not the 24 there are. Before the per-request read memo it was 1,502 table reads for 20 open rows with their standing and 1,262 without (about 75 and 63 a
+    // row: the task record 23 times, the People list 19, the project grant 9 and the workspace record 8, each row). Now each of those records, and the workspace's operations, is read from the table once for the request: 324 and 304 (about 16 and 15 a row). Pinned so a change
+    // that makes a row cost more fails here; the target is under 20 reads a row with the standing.
+    expect(full.reads).toBeLessThanOrEqual(340);
+    expect(cheap.reads).toBeLessThanOrEqual(320);
+    expect(full.reads / 20).toBeLessThan(20);
+    // The record the whole page asks for over and over is read once for the page, not once for each row's check.
+    expect(full.keys["ORG###MEMBER## | PROJECT#payments"]).toBeLessThanOrEqual(2);
+    // The memo is one request's: the next request reads the table again (nothing is kept between requests), as many times as the first did.
+    const again = await counting(world, () => list("detail=1&limit=20"));
+    expect(again.reads).toBeGreaterThanOrEqual(full.reads - 5);
+    expect(again.reads).toBeLessThanOrEqual(full.reads + 5);
   });
 });

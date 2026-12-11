@@ -55,6 +55,7 @@ import { EngineStampUnreadableError, involvedOnCore, isCoreTask, isCoreTaskThatE
 import { missingTaskWords } from "../core-host/task-route-answer.js";
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
 import { LIST_ROW_WINDOW, isListReadBudget, readRowsInWindow } from "../core/ordered-reads.js";
+import { withRequestReadMemo } from "../core/request-read-memo.js";
 import { TaskRowViewSchema, TaskStatusSchema, rowStandingOf } from "@agentx/contracts";
 import { type WorkflowSnapshot, clientNameOfRecord, typedStopOf } from "@agentx/contracts";
 import { STATUS_LABEL, actionWords } from "../core/notifier/words.js";
@@ -1643,7 +1644,8 @@ export async function routeDeveloperTaskRequest(deps: DeveloperTaskRouteDependen
   if (request.method === "GET" && url.pathname === "/v1/dev/tasks") {
     // Web task channel C5: exactly `?involved=1` lists the tasks the caller was added to, through the core (every task re-checked there). Any other query is the ordinary list, unchanged.
     if (url.searchParams.get("involved") === "1") return involvedOnCore(deps.coreTasks, request, caller);
-    return listTasks(deps, caller, url);
+    // LIST-SPEED 1211: the page's rows ask for the same task record, People list, project grant and workspace record over and over; within this one request each is read from the table once (core/request-read-memo.ts).
+    return withRequestReadMemo(() => listTasks(deps, caller, url));
   }
   const shareMode = request.method === "POST" ? TASK_SHARE_MODE_PATH.exec(url.pathname) : null;
   if (shareMode !== null) return changeShareModeAsPerson(deps, caller, request, safeDecode(shareMode[1]!));

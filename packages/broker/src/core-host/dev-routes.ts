@@ -1,6 +1,7 @@
 import { queuedAnswer } from "../core/task-flow/routes.js";
 import { MEMBERSHIP_READ_FAILED_WORDS, orIfNotMembershipFailure, rethrowMembershipReadFailure } from "../core/membership-read.js";
 import { feedbackOwner, mayRetryPrFeedback } from "../core/pr-feedback/decide.js";
+import { withRequestReadMemo } from "../core/request-read-memo.js";
 import { isPrFeedbackPath, type createPrFeedbackRoutes } from "./pr-feedback-routes.js";
 import { committedResponse } from "../core/task-flow/committed-response.js";
 import type { EvidenceView, TaskView, WorkflowDecisionRequest } from "@agentx/contracts";
@@ -935,6 +936,11 @@ async function taskBrowserEvidence(ctx: RouteContext, record: TaskRecord): Promi
 
 async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<BrokerResponse | undefined> {
   if (ctx.request.method !== "GET") return undefined;
+  // LIST-SPEED 1211: the read's checks ask for the task record, People list, project grant and workspace record many times; within this one request each is read from the table once (core/request-read-memo.ts). A write the read makes empties the memo.
+  return withRequestReadMemo(() => readTaskOnce(ctx, taskId));
+}
+
+async function readTaskOnce(ctx: RouteContext, taskId: string): Promise<BrokerResponse | undefined> {
   const { timer, target } = ctx;
   // Another company's task, or none, answers the same "not found" (the rule checks the company first). A person's own read also lets the People list's commenters and viewers read it (C6, the same
   // live rule) and someone the owner shared the task with (spec 067); a script token reads exactly as before (its own closed list), never through People.
@@ -960,7 +966,7 @@ async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<Broker
  * one `taskStandingFor` computes (the same call the task read and the list use), and the cost is shown only to a reader who sees the task's money. A deployment that does not serve the owner's moves has no view: the route is then "not on the core yet".
  */
 async function handleTaskView(ctx: RouteContext, taskId: string): Promise<BrokerResponse> {
-  return taskViewAnswer(ctx.request, await viewOfTask(ctx, taskId));
+  return withRequestReadMemo(async () => taskViewAnswer(ctx.request, await viewOfTask(ctx, taskId)));
 }
 
 /** The task view for this reader (the read rule decides who may see it; see `handleTaskView`). The door answers the view as it is after a press with this very call. */
