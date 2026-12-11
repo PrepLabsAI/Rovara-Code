@@ -37,7 +37,7 @@ import {
   type IdentityProvider, type OrgId, type Principal,
 } from "@agentx/contracts";
 import { decisionRequestIdOf } from "../core/decisions/approval-gate.js";
-import { chatApprovalMethod, chatMethodsOf, verifyChatPress, type HostedChatApproval } from "./hosted-chat-approval.js"; export { chatApprovalMethod, type HostedChatApproval } from "./hosted-chat-approval.js";
+import { chatApprovalMethod, chatMethodsOf, isDocumentKind, ownerKeyOfTask, refusalOfAsk, verifyChatPress, type HostedChatApproval } from "./hosted-chat-approval.js"; export { chatApprovalMethod, type HostedChatApproval } from "./hosted-chat-approval.js";
 import { taskKey } from "../core/task-flow/keys.js";
 
 /** L4-D: the subject type of a project's setup candidate (apply.ts `createSetupProposalSubject`). */
@@ -239,9 +239,26 @@ export interface HostedApproversOptions {
    * with the project grant and present under the live proof). Given: it decides, for every person (the record's `developerId` alone is then not enough); a throw refuses. Absent: only the task's own person.
    */
   taskOwner?: ((input: { companyId: OrgId; principal: Principal; task: { taskId: string; developerId: string; project: string } }) => Promise<boolean>) | undefined;
+  /**
+   * Who may decide a task's DOCUMENT (its plan, requirements or design; owner decision 2026-12-11): the ONE plan rule (`planDeciderOf`: the asker or a co-owner, a maintainer of the task's project, or a company owner or admin), read live. Given, it decides every
+   * document proof and chat press in place of `taskOwner`; any other kind of task proof keeps `taskOwner`. Only an answer of exactly `true` is a yes; a read that fails refuses. Absent: `taskOwner`.
+   */
+  planDecider?: ((input: { companyId: OrgId; principal: Principal; task: { taskId: string; developerId: string; project: string; ownerKey: string } }) => Promise<boolean>) | undefined;
   /** The proof key (`approvalProofKeyOf`). Absent (a host that decides nothing for a person, the dispatcher): every proof is refused. */
   key?: Buffer | undefined;
   now: () => Date; /** HW5b (hosted-chat-approval.ts): the chat a press may approve a low or medium risk plan in. Absent: the install offers the proof method alone. */ chat?: HostedChatApproval | undefined;
+}
+
+/**
+ * Who decides a task's act, read now, for the proof's own check: a document's decision (plan, requirements, design) asks the one plan rule (`planDecider`: the asker or a co-owner, a project maintainer, a company owner or admin), any other act the live owner
+ * rule (`taskOwner`: People, membership, grant, proof), and with neither wired the task's own person by the claim. Only an answer of exactly `true` is a yes; a read that fails refuses. The refusal reason, or undefined.
+ */
+async function refuseTaskDecider(options: HostedApproversOptions, kind: string, input: { companyId: OrgId; person: Principal; task: Record<string, unknown>; subjectId: string; claimedBy: string }): Promise<string | undefined> {
+  const { companyId, person, task, subjectId } = input;
+  const named = { taskId: subjectId, developerId: String(task["developerId"]), project: String(task["project"]) };
+  if (isDocumentKind(kind) && options.planDecider !== undefined) return await refusalOfAsk(() => options.planDecider!({ companyId, principal: person, task: { ...named, ownerKey: ownerKeyOfTask(task) } }));
+  if (options.taskOwner !== undefined) return await refusalOfAsk(() => options.taskOwner!({ companyId, principal: person, task: named }));
+  return task["developerId"] === input.claimedBy ? undefined : "not_the_task_owner";
 }
 
 /** The deployed `approvers` point (see the file comment). */
@@ -269,7 +286,7 @@ export function createHostedApprovers(options: HostedApproversOptions): Approver
     },
 
     async verify(request: ApprovalRequest, proof: ApprovalProof): Promise<ApprovalVerdict> {
-      const refuse = (reason: string): ApprovalVerdict => ({ approved: false, reason }); if (chat !== undefined && proof?.method === chatApprovalMethod(chat.channel)) return await verifyChatPress({ store, identity, now: nowMs, taskOwner: options.taskOwner }, chat, request, proof);
+      const refuse = (reason: string): ApprovalVerdict => ({ approved: false, reason }); if (chat !== undefined && proof?.method === chatApprovalMethod(chat.channel)) return await verifyChatPress({ store, identity, now: nowMs, taskOwner: options.taskOwner, planDecider: options.planDecider }, chat, request, proof);
       if (proof?.method !== APPROVAL_PROOF_METHOD) return refuse("unknown_method");
       if (key === undefined) return refuse("method_not_available");
       // A read-only check of a one-time part would leave it replayable: only a caller that settles claims may use this method.
@@ -322,16 +339,9 @@ export function createHostedApprovers(options: HostedApproversOptions): Approver
       if (!setup) {
         if (task === undefined || task["companyId"] !== companyId || task["taskId"] !== subject.id || typeof task["developerId"] !== "string" || typeof task["project"] !== "string") return refuse("not_the_task_owner");
         if (request.projectName !== undefined && task["project"] !== request.projectName) return refuse("not_the_task_owner");
-        if (options.taskOwner === undefined) {
-          if (task["developerId"] !== claims.p) return refuse("not_the_task_owner");
-        } else {
-          // The live owner rule, read now (People, membership, grant, proof): only an answer of exactly `true` is a yes; a read that fails refuses.
-          let owner: unknown;
-          try { owner = await options.taskOwner({ companyId, principal: person, task: { taskId: subject.id, developerId: task["developerId"], project: task["project"] } }); } catch { return refuse("people_unreadable"); }
-          if (owner !== true) return refuse("not_the_task_owner");
-        }
+        const refused = await refuseTaskDecider(options, request.kind, { companyId, person, task, subjectId: subject.id, claimedBy: claims.p });
+        if (refused !== undefined) return refuse(refused);
       }
-
       // The one-time part, claimed last: nothing above burns it.
       const partHash = createHash("sha256").update(claims.n).digest("hex");
       const claimKey = approvalProofClaimKey(companyId, partHash);

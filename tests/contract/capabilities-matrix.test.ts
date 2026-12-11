@@ -33,6 +33,7 @@ const GRID: Readonly<Record<CapabilityId, string>> = {
   "task.take_ownership":                 "... .... YYYY YY. .",
   "task.act":                            "... .... YYYY ... .",
   "task.stop":                           "YY. .... YYYY ... .",
+  "task.plan.decide":                    "YY. Y... YYYY ... .",
   "task.people_view":                    "YY. .... YYYY YYY .",
   "task.mark_ready_anyway":              "YY. Y... Y... ... .",
   "company.records.read":                "YY. .... .... ... .",

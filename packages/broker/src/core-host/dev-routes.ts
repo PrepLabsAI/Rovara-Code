@@ -464,7 +464,7 @@ const liveGrantSeam = (target: Mounted): Pick<TaskReadSeams, "liveGrant"> => { c
  * The one read rule (core/task-flow/read-rule.ts) for one request: the company's flow, this caller and the caller's live company role, with the stored share bound as its seam (DEC 254zzz44 (a): only where the deployment wires the
  * old rules, and only for a task of the caller's own company: the rule checks the company first). Nothing else in this host decides who may read a task.
  */
-function decideRead(target: Mounted, caller: DeployedCaller, role: OrgRole | undefined, input: { read: TaskRead; seams?: TaskReadSeams } & ({ taskId: string } | { task: TaskRecord })): Promise<TaskReadDecision> {
+function decideRead(target: Mounted, caller: DeployedCaller, role: OrgRole | undefined, input: { read: TaskRead; seams?: TaskReadSeams; deciders?: boolean } & ({ taskId: string } | { task: TaskRecord })): Promise<TaskReadDecision> {
   const rules = target.wiring.taskRules;
   const seams: TaskReadSeams = {
     ...(rules === undefined ? {} : { sharedReader: (person, task) => rules.sharedReader({ person, companyId: target.runtime.companyId, task }) }),
@@ -900,7 +900,7 @@ async function handleTaskRead(ctx: RouteContext, taskId: string): Promise<Broker
   const { timer, target } = ctx;
   // Another company's task, or none, answers the same "not found" (the rule checks the company first). A person's own read also lets the People list's commenters and viewers read it (C6, the same
   // live rule) and someone the owner shared the task with (spec 067); a script token reads exactly as before (its own closed list), never through People.
-  const { task: record, sourceCode } = await timed(timer, "decide_read", () => decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId }));
+  const { task: record, sourceCode } = await timed(timer, "decide_read", () => decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId, deciders: true }));
   // The three parts below read different records and write none the others read: the testing view needs the block's observation written first (so those two stay in order); the task view and the e2e projection wait for nobody. All three finish before the answer, and a failure answers as the first of them in this order (allInOrder).
   const [testing, view, e2e, evidence] = await allInOrder([
     timed(timer, "testing", async () => {
@@ -928,7 +928,7 @@ async function handleTaskView(ctx: RouteContext, taskId: string): Promise<Broker
 /** The task view for this reader (the read rule decides who may see it; see `handleTaskView`). The door answers the view as it is after a press with this very call. */
 async function viewOfTask(ctx: RouteContext, taskId: string): Promise<TaskView> {
   const { target } = ctx;
-  const { task: record, sourceCode } = await decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId });
+  const { task: record, sourceCode } = await decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId, deciders: true });
   const served = await target.standing?.(ctx.membership, ctx.caller, record);
   if (served === undefined) throw routeNotServed(NOT_ON_THE_CORE_YET);
   const money = await maySeeTaskSpend(target, record, ctx.caller, ctx.membership) ? await moneyOf(target, record).catch(() => undefined) : undefined;

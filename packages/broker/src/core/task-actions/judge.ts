@@ -5,7 +5,7 @@ import { readTask } from "../task-flow/reads.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { entryOf } from "./entries.js";
 import { PLAN_BLOCKED_WORDS, planApproveBlocked } from "./effects/plan.js";
-import { satisfies, standingOf } from "./standing.js";
+import { mayDecidePlan, satisfies, standingOf } from "./standing.js";
 import type { ActionCaller, ActionEnv, Standing, TaskActionEntry } from "./types.js";
 
 /** `said`: the words of a refusal that has more to say than its reason (Approve is off while the plan check's problems stand); a surface that draws it shows these instead of the reason's fixed line. */
@@ -41,7 +41,7 @@ async function mayAct(env: ActionEnv, caller: ActionCaller, entry: TaskActionEnt
     if (env.merge === undefined) return refusal("TASK_ACTION_NOT_OFFERED", "not_offered");
     return (await env.merge.standing(caller, task).catch(() => ({ may: false }))).may ? undefined : refusal(standing?.kind === "reader" ? "FORBIDDEN" : "TASK_NOT_FOUND", standing?.kind === "reader" ? "not_yours" : "not_found");
   }
-  if (satisfies(entry.who, standing)) return undefined;
+  if (entry.who === "plan-decider" ? await mayDecidePlan(env.deps, caller, task) : satisfies(entry.who, standing)) return undefined;
   if (entry.who === "held") return refusal("TASK_ACTION_NOT_OFFERED", "not_offered");
   return standing?.kind === "reader" ? refusal("FORBIDDEN", "not_yours") : refusal("TASK_NOT_FOUND", "not_found");
 }
