@@ -159,5 +159,6 @@ export function underFolder(reader: RepositoryReader, folder: string): Repositor
     ...(reader.truncated === true ? { truncated: true } : {}),
     ...(reader.budgetExhausted === undefined ? {} : { budgetExhausted: () => reader.budgetExhausted!() }),
     read: (path) => reader.read(`${prefix}${path}`),
+    ...(reader.prefetch === undefined ? {} : { prefetch: (paths: readonly string[]) => reader.prefetch!(paths.map((path) => `${prefix}${path}`)) }),
   };
 }

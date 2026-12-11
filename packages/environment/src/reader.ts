@@ -34,6 +34,19 @@ export interface RepositoryReader {
   budgetExhausted?(): boolean;
   /** The file's text, or undefined when it is missing, binary, unreadable or over the read limits. Never throws. */
   read(path: string): Promise<string | undefined>;
+  /** Starts the host reads of these files now (at most `ENV_DETECT_READ_CONCURRENCY` at once), so the caller's own in-order `read`s find them done or in flight. Starts reads only; a later `read` still decides what each file gives. */
+  prefetch?(paths: readonly string[]): void;
+}
+
+/**
+ * The files' text in the order of `paths`, the same answers a loop of `await reader.read(path)` gives (the byte budget is spent in the same order), with the host reads overlapped through the reader's bounded `prefetch`.
+ * A reader with no `prefetch` is read one file after another.
+ */
+export async function readInOrder(reader: RepositoryReader, paths: readonly string[]): Promise<Array<string | undefined>> {
+  reader.prefetch?.(paths);
+  const texts: Array<string | undefined> = [];
+  for (const path of paths) texts.push(await reader.read(path));
+  return texts;
 }
 
 export function lineOf(text: string, index: number): number {
@@ -70,6 +83,8 @@ export function blocksBetween(text: string, open: string, close: string, max = 5
 export const ENV_DETECT_MAX_PATHS = 5_000;
 export const ENV_DETECT_MAX_FILE_BYTES = 256 * 1_024;
 export const ENV_DETECT_MAX_TOTAL_BYTES = 4 * 1_048_576;
+/** How many host reads of one repository run at once (the same bound the broker's other fan-out reads use, 4 to 8). */
+export const ENV_DETECT_READ_CONCURRENCY = 6;
 
 /**
  * A reader over a directory's files given by the caller: paths are cut to the limit, a path outside the list reads as missing, and the byte budget is shared by every detector. `load` returns a file's text (or
@@ -80,23 +95,51 @@ export function boundedReader(paths: readonly string[], load: (path: string) => 
   const allowed = new Set(kept);
   let total = 0;
   let exhausted = false;
-  const cache = new Map<string, string | undefined>();
+  const cache = new Map<string, Promise<string | undefined>>();
+  const loads = new Map<string, Promise<string | undefined>>();
+  let running = 0;
+  const waiting: Array<() => void> = [];
+  // A freed slot passes straight to the next waiter, so the count never goes over the bound.
+  const slot = async (): Promise<void> => {
+    if (running < ENV_DETECT_READ_CONCURRENCY) { running += 1; return; }
+    await new Promise<void>((resolve) => waiting.push(resolve));
+  };
+  const release = (): void => {
+    const next = waiting.shift();
+    if (next === undefined) running -= 1; else next();
+  };
+  // One host read per path, at most ENV_DETECT_READ_CONCURRENCY running; the byte budget is spent later, in the order the caller reads, so overlapping reads never change what a file gives.
+  const loadOnce = (path: string): Promise<string | undefined> => {
+    const known = loads.get(path);
+    if (known !== undefined) return known;
+    const started = (async () => {
+      await slot();
+      try { return await load(path); } catch { return undefined; } finally { release(); }
+    })();
+    loads.set(path, started);
+    return started;
+  };
+  const admit = async (path: string): Promise<string | undefined> => {
+    let text = await loadOnce(path);
+    if (text !== undefined && Buffer.byteLength(text) <= ENV_DETECT_MAX_FILE_BYTES && total + Buffer.byteLength(text) > ENV_DETECT_MAX_TOTAL_BYTES) exhausted = true;
+    if (text !== undefined && (Buffer.byteLength(text) > ENV_DETECT_MAX_FILE_BYTES || total + Buffer.byteLength(text) > ENV_DETECT_MAX_TOTAL_BYTES)) text = undefined;
+    if (text !== undefined) total += Buffer.byteLength(text);
+    return text;
+  };
   return {
     reader: {
       paths: kept,
       truncated: paths.length > ENV_DETECT_MAX_PATHS,
       budgetExhausted: () => exhausted,
-      async read(path) {
-        if (!allowed.has(path)) return undefined;
-        if (cache.has(path)) return cache.get(path);
-        let text: string | undefined;
-        try { text = await load(path); } catch { text = undefined; }
-        if (text !== undefined && Buffer.byteLength(text) <= ENV_DETECT_MAX_FILE_BYTES && total + Buffer.byteLength(text) > ENV_DETECT_MAX_TOTAL_BYTES) exhausted = true;
-        if (text !== undefined && (Buffer.byteLength(text) > ENV_DETECT_MAX_FILE_BYTES || total + Buffer.byteLength(text) > ENV_DETECT_MAX_TOTAL_BYTES)) text = undefined;
-        if (text !== undefined) total += Buffer.byteLength(text);
-        cache.set(path, text);
-        return text;
+      read(path) {
+        if (!allowed.has(path)) return Promise.resolve(undefined);
+        const cached = cache.get(path);
+        if (cached !== undefined) return cached;
+        const reading = admit(path);
+        cache.set(path, reading);
+        return reading;
       },
+      prefetch(wanted) { for (const path of wanted) if (allowed.has(path)) void loadOnce(path); },
     },
     truncated: paths.length > ENV_DETECT_MAX_PATHS,
     bytesRead: () => total,

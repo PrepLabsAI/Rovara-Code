@@ -4,7 +4,7 @@
 import { setupWatchClassOf } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { ownEntries, ownGet, parseSafeYaml } from "../safe-yaml.js";
-import type { RepositoryReader } from "../reader.js";
+import { readInOrder, type RepositoryReader } from "../reader.js";
 import { readAppEnv, serviceMadeNames } from "./app-env.js";
 import { detectAppStart, type AppStartCandidate } from "./app-start.js";
 import type { UnitReading } from "./build-profile.js";
@@ -35,8 +35,9 @@ const COMPOSE_FILE = /^(?:docker-compose|compose)(?:\.[A-Za-z0-9_-]+)*\.ya?ml$/u
 /** The families of the databases and queues the compose files of the unit start (from the images). Rovara does not run compose as written; this only says what the unit depends on. */
 export async function composeServiceFamilies(reader: RepositoryReader): Promise<string[]> {
   const families = new Set<string>();
-  for (const file of reader.paths.filter((path) => COMPOSE_FILE.test(path)).slice(0, 4)) {
-    const parsed = parseSafeYaml((await reader.read(file)) ?? "");
+  const files = reader.paths.filter((path) => COMPOSE_FILE.test(path)).slice(0, 4);
+  for (const text of await readInOrder(reader, files)) {
+    const parsed = parseSafeYaml(text ?? "");
     if (!parsed.ok) continue;
     for (const [, service] of ownEntries(ownGet(parsed.value.toPlain(parsed.value.document.contents), "services"))) {
       const image = ownGet(service, "image");

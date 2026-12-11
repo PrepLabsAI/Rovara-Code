@@ -4,7 +4,7 @@
 //   person        only a person can give it (a key, a token, a password, a value in `.env.example` that looks real).
 // Only the third is ever asked for. NAMES are read; no value is kept: a placeholder is recognised and dropped, and a value that does not look like a placeholder is never stored, only counted as "looks real".
 // Pure over the bounded reader.
-import type { RepositoryReader } from "../reader.js";
+import { readInOrder, type RepositoryReader } from "../reader.js";
 
 export type AppEnvKind = "rovara_makes" | "safe_fake" | "person";
 export type AppEnvName = { name: string; kind: AppEnvKind };
@@ -64,8 +64,10 @@ function kindOf(reading: Reading, madeBy: ReadonlySet<string>): AppEnvKind {
 export async function readAppEnv(reader: RepositoryReader, options: { madeBy?: ReadonlySet<string>; extraNames?: readonly string[] } = {}): Promise<AppEnvName[]> {
   const madeBy = options.madeBy ?? new Set<string>();
   const readings: Reading[] = [];
-  for (const file of reader.paths.filter((path) => EXAMPLE_FILE.test(path.split("/").at(-1) ?? "") && path.split("/").length <= 2).slice(0, 6)) {
-    try { readings.push(...exampleVariables((await reader.read(file)) ?? "")); } catch { /* an unreadable example file names nothing */ }
+  const examples = reader.paths.filter((path) => EXAMPLE_FILE.test(path.split("/").at(-1) ?? "") && path.split("/").length <= 2).slice(0, 6);
+  const texts = await readInOrder(reader, examples).catch(() => [] as Array<string | undefined>);
+  for (const text of texts) {
+    try { readings.push(...exampleVariables(text ?? "")); } catch { /* an unreadable example file names nothing */ }
   }
   for (const name of options.extraNames ?? []) if (NAME.test(name)) readings.push({ name, value: "" });
   const seen = new Set<string>();
