@@ -7,6 +7,52 @@ export type ReleaseEnvironment = "beta" | "production";
 export const RELEASE_ENVIRONMENTS: readonly ReleaseEnvironment[] = ["beta", "production"];
 
 /**
+ * The flag audit (2026-12-10): the control plane's operator switches and limits that no release wrote. Each kept whatever `agentx config set` or a hand change set last, so the two environments drifted
+ * (WorkflowDependenciesEnabled was off on beta and on in production; BrokerSdkTracing on in beta only). The release now writes ONE value on both. The Slack and sign-in switches are M5b's
+ * (scripts/release-data/settings), not here. Left out on purpose:
+ *  - CoreCompanyEmergencyStop: the operator's emergency stop. A release must never turn it off behind the operator's back.
+ *  - parameters whose value is empty today (CorePolicyHook, CoreLearningModel, CoreAttentionEmailSender, PublicApiUrl): an empty value is "not set", which the stack's previous value already says.
+ *  - secret ARNs, network ids and image digests: they name the account's own resources (identity), and the release already derives the ones it needs from stack outputs.
+ * Values: what both environments run today, except WorkflowDependenciesEnabled (production's `true`: new behaviour ships on, and beta must run what production runs) and BrokerSdkTracing (beta's `true`:
+ * owner-approved beta first on 2026-12-04, proven since; production changes on its next release, PROD-CHECKLIST F1).
+ */
+function installSwitches(): Readonly<Record<string, string>> {
+  return {
+    BrokerMemoryMb: "1769",
+    BrokerSdkTracing: "true",
+    CoreAnswersModel: "claude-haiku-4-5",
+    CoreAttentionEmail: "off",
+    CoreLessons: "on",
+    CoreSystemRuns: "on",
+    CoreTaskSafetyCapUsd: "50",
+    McpConfirmElicitation: "enabled",
+    SavedEnvironments: "0",
+    TaskPeopleChangesEnabled: "true",
+    TestServices: "1",
+    WorkerSandboxEgress: "bridge",
+    WorkflowDependenciesEnabled: "true",
+  };
+}
+
+/**
+ * The two hosts an environment's control plane names itself by (the web app for attention emails, the model gateway for the core engine). They differ by construction, so the parity check compares
+ * them as set or not set (CONTROL_PLANE_IDENTITY_PARAMETERS), never as text. Written here so a hand change cannot point one environment at the other's host.
+ */
+const INSTALL_HOSTS: Readonly<Record<ReleaseEnvironment, Readonly<Record<string, string>>>> = Object.freeze({
+  beta: Object.freeze({ CoreAttentionEmailHost: "app.beta.rovara.dev", CoreModelGatewayHost: "gateway.beta.rovara.dev" }),
+  production: Object.freeze({ CoreAttentionEmailHost: "app.rovara.dev", CoreModelGatewayHost: "gateway.rovara.dev" }),
+});
+
+/** Control plane parameters that name the environment itself: parity says whether each is set, not what it is. */
+export const CONTROL_PLANE_IDENTITY_PARAMETERS: ReadonlySet<string> = new Set(Object.keys(INSTALL_HOSTS.beta));
+
+/** A control plane parameter as the parity check sees it: an identity host as set or not set, anything else as its value. */
+export function parityParameterValue(name: string, value: string): string {
+  if (!CONTROL_PLANE_IDENTITY_PARAMETERS.has(name)) return value;
+  return value === "" ? "(not set)" : "(set)";
+}
+
+/**
  * Stack parameters the release sets on every deploy (`--parameters AgentXControlPlane:<name>=<value>`), instead of keeping whatever a hand change left in the stack.
  * TestServiceImages=mirrored on BOTH environments: Code's workers run test services only when the install's five starter image copies are in its ECR repositories
  * (scripts/test-services-mirror.ts --verify). The code default stays `none` (contracts broker-environment.ts). Beta was `mirrored` by hand and production `none`, so a database app could pass on one and
@@ -15,8 +61,8 @@ export const RELEASE_ENVIRONMENTS: readonly ReleaseEnvironment[] = ["beta", "pro
  * overwritten, and the register's own rules refuse an unqualified model as the default (the broker also replaces a hand-set one: packages/broker/src/aws/install-default-model.ts).
  */
 export const CONTROL_PLANE_RELEASE_PARAMETERS: Readonly<Record<ReleaseEnvironment, Readonly<Record<string, string>>>> = Object.freeze({
-  beta: Object.freeze({ CoreAgentModel: installDefaultModel("beta"), TestServiceImages: "mirrored" }),
-  production: Object.freeze({ CoreAgentModel: installDefaultModel("production"), TestServiceImages: "mirrored" }),
+  beta: Object.freeze({ CoreAgentModel: installDefaultModel("beta"), TestServiceImages: "mirrored", ...installSwitches(), ...INSTALL_HOSTS.beta }),
+  production: Object.freeze({ CoreAgentModel: installDefaultModel("production"), TestServiceImages: "mirrored", ...installSwitches(), ...INSTALL_HOSTS.production }),
 });
 
 /**

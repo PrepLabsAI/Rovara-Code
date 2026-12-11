@@ -131,6 +131,7 @@ describe("the command", () => {
   });
 
   it("the release tables it reads are the ones the release uses", () => {
-    expect(Object.keys(CONTROL_PLANE_RELEASE_PARAMETERS.beta).sort()).toEqual(["CoreAgentModel", "TestServiceImages"]);
+    expect(Object.keys(CONTROL_PLANE_RELEASE_PARAMETERS.beta).sort()).toEqual(Object.keys(CONTROL_PLANE_RELEASE_PARAMETERS.production).sort());
+    for (const name of ["CoreAgentModel", "TestServiceImages", "WorkflowDependenciesEnabled", "BrokerSdkTracing", "CoreModelGatewayHost"]) expect(Object.keys(CONTROL_PLANE_RELEASE_PARAMETERS.beta)).toContain(name);
   });
 });
