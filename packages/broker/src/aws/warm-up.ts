@@ -3,11 +3,12 @@
 // spell finds a loaded container. It imports nothing: the broker's entry must stay light (see COLDSTART-1208 in infra/lib/control-plane.ts, module evaluation is what a cold start waits for).
 /** The one key of the ping's event. An API Gateway event never has it at its top level, and nothing else invokes these functions with it. */
 export const WARM_UP_KEY = "rovaraWarmUp";
+// (isWarmUpEvent reads the property by name, not by WARM_UP_KEY: a computed key would be a forwarding site in the company inventory.)
 
 /** What a handler answers a ping with. */
 export const WARMED_UP = { warmedUp: true } as const;
 
 /** Whether this invocation is the scheduled ping. */
 export function isWarmUpEvent(event: unknown): boolean {
-  return typeof event === "object" && event !== null && (event as Record<string, unknown>)[WARM_UP_KEY] === true;
+  return typeof event === "object" && event !== null && (event as { rovaraWarmUp?: unknown }).rovaraWarmUp === true;
 }
