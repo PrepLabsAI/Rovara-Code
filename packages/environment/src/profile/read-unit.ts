@@ -6,6 +6,7 @@ import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { ownEntries, ownGet, parseSafeYaml } from "../safe-yaml.js";
 import type { RepositoryReader } from "../reader.js";
 import { readAppEnv, serviceMadeNames } from "./app-env.js";
+import { readAuth, withAuthEnv } from "./auth-scan.js";
 import { detectAppStart, type AppStartCandidate } from "./app-start.js";
 import type { UnitReading } from "./build-profile.js";
 import { readRepoRules, type RepoRules } from "./repo-rules.js";
@@ -106,13 +107,15 @@ export async function readUnit(input: ReadUnitInput): Promise<UnitReading> {
   const view = underFolder(reader, unit.path);
   const [appStart, ownRules, rootRules, composed] = await Promise.all([detectAppStart(view), readRepoRules(view), unit.path === "." ? undefined : readRepoRules(reader), composeServiceFamilies(view)]);
   const servicesNeeded = [...new Set([...(input.servicesNeeded ?? []), ...composed])].sort();
-  const env = await readAppEnv(view, { madeBy: serviceMadeNames(servicesNeeded) });
+  const exampleEnv = await readAppEnv(view, { madeBy: serviceMadeNames(servicesNeeded) });
+  const auth = await readAuth(view, exampleEnv);
+  const env = withAuthEnv(exampleEnv, auth);
   const rules = rootRules === undefined ? ownRules : mergedRules(rootRules, ownRules, unit.path);
   return {
     path: unit.path,
     language: [...unit.language],
     scan: scanOfUnit(input.scan, unit.path),
-    rules, appStart, env, servicesNeeded,
+    rules, appStart, env, servicesNeeded, ...(auth === undefined ? {} : { auth }),
     kind: await classifyUnit(view, appStart),
     hasCiConfig: reader.paths.some((path) => setupWatchClassOf(path) === "ci"),
   };
