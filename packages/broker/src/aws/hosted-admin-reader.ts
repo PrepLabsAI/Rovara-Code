@@ -13,14 +13,14 @@ const PAGE = 100;
 const PAGES_MAX = 10;
 const ADMINS_MAX = 20;
 
-export interface CompanyAdminSources {
+export interface AdminReaderSources {
   company: OrgId;
   store: MemberPages;
   identity: { getPrincipal(companyId: string, personId: string): Promise<Pick<Principal, "provider" | "personId"> | undefined> };
   displayNameOf: (personId: string) => Promise<string | undefined>;
 }
 
-export function hostedCompanyAdmins(input: CompanyAdminSources): () => Promise<CompanyAdmin[]> {
+export function hostedAdminReader(input: AdminReaderSources): () => Promise<CompanyAdmin[]> {
   const { company, store, identity, displayNameOf } = input;
   return async () => {
     const found: string[] = [];

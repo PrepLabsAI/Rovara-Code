@@ -138,7 +138,7 @@ import { upkeepCapReaderFromEnvironment } from "../core-host/upkeep-cap-http.js"
 import { CompanySignInStore } from "../developer/company-membership.js";
 import { listProjectMembers } from "./admin-actions.js";
 import { hostedMergeApprovers } from "./hosted-merge-approvers.js";
-import { hostedCompanyAdmins, type CompanyAdminSources } from "./hosted-company-admins.js";
+import { hostedAdminReader, type AdminReaderSources } from "./hosted-admin-reader.js";
 import type { CompanyAdmin } from "../core/task-actions/types.js";
 import { type KnowledgeApi } from "../core-host/knowledge-api.js";
 import { developerIdOf } from "../core/sessions/create.js";
@@ -821,18 +821,18 @@ export async function adminNoticeIdsOf(
   return ids;
 }
 
-/** The company's live owners and admins for one company, read through its sign-in table (`hostedCompanyAdmins`). Undefined where there is no sign-in table: nobody can be named, and no reminder is offered or sent. */
-export function hostedCompanyAdminsOf(input: { documentClient: DynamoSender; signInTableName: string | undefined; displayNameOf: (personId: string) => Promise<string | undefined>; now: () => number }): ((company: OrgId, identity: CompanyAdminSources["identity"]) => () => Promise<CompanyAdmin[]>) | undefined {
+/** The company's live owners and admins for one company, read through its sign-in table (`hostedAdminReader`). Undefined where there is no sign-in table: nobody can be named, and no reminder is offered or sent. */
+export function hostedCompanyAdminsOf(input: { documentClient: DynamoSender; signInTableName: string | undefined; displayNameOf: (personId: string) => Promise<string | undefined>; now: () => number }): ((company: OrgId, identity: AdminReaderSources["identity"]) => () => Promise<CompanyAdmin[]>) | undefined {
   const tableName = input.signInTableName;
   if (tableName === undefined || tableName === "") return undefined;
-  return (company, identity) => hostedCompanyAdmins({ company, store: new CompanySignInStore({ documentClient: input.documentClient, tableName, now: input.now }), identity, displayNameOf: input.displayNameOf });
+  return (company, identity) => hostedAdminReader({ company, store: new CompanySignInStore({ documentClient: input.documentClient, tableName, now: input.now }), identity, displayNameOf: input.displayNameOf });
 }
 
 /**
- * Whether a person may be told an admin notice now, from the sign-in table alone (the company's live owners and admins, `hostedCompanyAdmins`: a person with no name or no identity is not one). Undefined where there is no sign-in table:
+ * Whether a person may be told an admin notice now, from the sign-in table alone (the company's live owners and admins, `hostedAdminReader`: a person with no name or no identity is not one). Undefined where there is no sign-in table:
  * a queued admin notice is then dropped (fail closed). Any fault in the read is no admin.
  */
-export function hostedAdminNotice(input: { documentClient: DynamoSender; signInTableName: string | undefined; registry: () => Promise<{ require: (point: "identity") => CompanyAdminSources["identity"] }>; displayNameOf: (personId: string) => Promise<string | undefined>; now: () => number }): ((orgId: string, developerId: string) => Promise<boolean>) | undefined {
+export function hostedAdminNotice(input: { documentClient: DynamoSender; signInTableName: string | undefined; registry: () => Promise<{ require: (point: "identity") => AdminReaderSources["identity"] }>; displayNameOf: (personId: string) => Promise<string | undefined>; now: () => number }): ((orgId: string, developerId: string) => Promise<boolean>) | undefined {
   const adminsOf = hostedCompanyAdminsOf(input);
   if (adminsOf === undefined) return undefined;
   return async (orgId, developerId) => {
