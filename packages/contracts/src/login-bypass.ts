@@ -106,11 +106,20 @@ const TEST_NAMED_FILE = /(?:\.(?:test|spec)\.[^./]+|_(?:test|spec)\.[^./]+)$|(?:
  * A file a framework SERVES as a route, whatever folder name it sits in: Next's `app/**\/route.*` and `page.*`, anything under `pages/`, a root or `src/` `api/` folder (serverless functions), anything under `routes/`. A route folder
  * never gets the test-path pass (a `test/` or `e2e/` folder inside it, `app/api/test/login/route.ts`, `pages/api/e2e/login.ts`, is shipped code); a colocated test file by name still does.
  */
-const SHIPPED_ROUTE = /(?:^|\/)app\/(?:.*\/)?(?:route|page)\.[cm]?[jt]sx?$|(?:^|\/)pages\/.+|^(?:(?:apps|packages|services)\/[^/]+\/)?(?:src\/)?api\/.+|(?:^|\/)routes\/.+/iu;
+const SHIPPED_ROUTE = /(?:^|\/)app\/(?:.*\/)?(?:route|page)\.[cm]?[jt]sx?$|(?:^|\/)pages\/.+|(?:^|\/)api\/.+|(?:^|\/)routes\/.+/iu;
 export const isShippedRoute = (path: string): boolean => CODE_FILE.test(path) && SHIPPED_ROUTE.test(path) && !TEST_NAMED_FILE.test(path);
-/** The same, only where the route folder is at the app's or a package's source root (`app/`, `pages/`, `src/routes/`, `apps/web/src/app/`, `packages/x/src/api/`): a route-NAMED folder deeper in or under a test root (`e2e/pages/login.page.ts`, `tests/routes/auth.ts`) is a test helper. */
-const ROUTE_ROOT = /^(?:(?:apps|packages|services)\/[^/]+\/)?(?:src\/)?(?:app|pages|routes|api)\//iu;
-export const isShippedRouteRoot = (path: string): boolean => ROUTE_ROOT.test(path) && isShippedRoute(path);
+/** The folder names that are a test root (`e2e/`, `tests/`, `cypress/`, ...) and the ones that are a route folder (`app/`, `pages/`, `routes/`, `api/`). */
+const TEST_ROOT_NAMES = new Set(["test", "tests", "testing", "__tests__", "__test__", "spec", "specs", "e2e", "cypress", "playwright"]);
+const ROUTE_FOLDER_NAMES = new Set(["app", "pages", "routes", "api"]);
+/**
+ * Whether a shipped route's folder comes BEFORE any test root in the path, at any depth: `web/app/api/test/login/route.ts` and `frontend/pages/api/e2e/login.ts` ship (the route folder is the outer one, the `test/` inside it is just a
+ * name), while `e2e/pages/login.page.ts`, `tests/routes/auth.ts` and `web/e2e/pages/x.ts` are test helpers (the test root is the outer one) and keep the test-path pass.
+ */
+export function isShippedRouteRoot(path: string): boolean {
+  if (!isShippedRoute(path)) return false;
+  const first = path.split("/").slice(0, -1).find((part) => TEST_ROOT_NAMES.has(part.toLowerCase()) || ROUTE_FOLDER_NAMES.has(part.toLowerCase()));
+  return first !== undefined && ROUTE_FOLDER_NAMES.has(first.toLowerCase());
+}
 /** A path that names a way in outside the real flow: a test, e2e, dev, debug, fake, bypass, backdoor, impersonation or login-as folder or file. */
 const BYPASS_NAMED_PATH = /(?:^|[^\p{L}\p{N}])(?:test|tests|testing|e2e|dev|debug|fake|mock|stub|bypass|backdoor|qa|impersonat\w*|login-?as|auto-?login)(?![\p{L}])/iu;
 

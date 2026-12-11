@@ -169,6 +169,8 @@ describe("a route-named folder under a test root is a test helper, not a shipped
     ["cypress/support/routes/login.ts", "if (process.env.E2E_LOGIN) return adminUser;"],
     ["playwright/pages/login.ts", "import { signSession } from '../session';"],
     ["__tests__/app/api/login/route.ts", "import { signSession } from '../session';"],
+    ["web/e2e/pages/x.ts", "import { signSession } from '../session';"],
+    ["web/tests/routes/auth.ts", "import { signSession } from '../session';"],
   ])("%s keeps the test-path pass", (path, line) => {
     expect(kinds(created(path, line))).toEqual([]);
   });
@@ -181,6 +183,8 @@ describe("a route-named folder under a test root is a test helper, not a shipped
     ["src/routes/test/login.ts", "import { sealData } from 'iron-session';"],
     ["apps/web/app/api/test/login/route.ts", "import { signSession } from '@/lib/session';"],
     ["packages/site/src/api/e2e/login.ts", "import { signSession } from '@/lib/session';"],
+    ["web/app/api/test/login/route.ts", "import { signSession } from '@/lib/session';"],
+    ["frontend/pages/api/e2e/login.ts", "import { sealData } from 'iron-session';"],
   ])("%s, at a source root with a test folder below it, is blocked", (path, line) => {
     expect([...new Set(find(created(path, line)).map((finding) => finding.path))]).toEqual([path]);
   });
