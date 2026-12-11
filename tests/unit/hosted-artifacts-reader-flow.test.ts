@@ -254,6 +254,7 @@ describe("every other reader of the flow's artifacts, with the hosted reader", (
 const READERS: Record<string, string> = {
   "core/answers/task-context.ts": "ON: authorized task Answers reads its latest document through the company-bound flow reader, additionally held to the task owner/workspace prefix; answer-task-frame.test.ts pins scope and digest",
   "core/build-step/autofix.ts": "ON: the plan's dry-run results refine an unclear check fault (autofix is on by default on hosted; counts bound it)",
+  "core/build-step/browser-evidence-part.ts": "ON: the approved plan's browser recipe and project profile decide the signed-out page check (an unreadable plan sends no browser check)",
   "core/build-step/changed-files.ts": "ON: the approved plan's mocks flag unplanned mock sources in the PR risk; reportedChangedFiles is the laptop page's (no hosted caller)",
   "core/build-step/plan-input.ts": "ON: the coding step's and reviewers' approved plan (today hosted refuses WORKSPACE_NOT_READY / shows no plan)",
   "core/build-step/publish.ts": "ON: the PR body's plan section and mock lines",
