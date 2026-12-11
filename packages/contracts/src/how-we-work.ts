@@ -53,13 +53,26 @@ function marked<T extends z.ZodType>(value: T) {
     .refine((entry) => entry.locked === (entry.lockedBy !== undefined), { message: "lockedBy is there exactly when locked is true", path: ["lockedBy"] });
 }
 
+/** The repository file a rule was read from (its path, as the repository names it), and when a check runs (one fixed phrase). */
+const HOW_WE_WORK_FILE = z.string().min(1).max(200);
+export const HOW_WE_WORK_WHEN_MAX = 80;
+/** What a rule that was made from a lesson says of it: the lesson's title and the day the rule was made (UTC, YYYY-MM-DD). A rule that was not made from a lesson has none. */
+export const HowWeWorkFromLessonSchema = z.object({ title: z.string().min(1).max(80), day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u) }).strict();
+export type HowWeWorkFromLesson = z.infer<typeof HowWeWorkFromLessonSchema>;
+/** The words a check's `when` says: a required check (saved in the project's Environment) runs on every task; an optional one runs when a person picks it for a task. */
+export const HOW_WE_WORK_WHEN_WORDS = { every: "Every task", picked: "When picked for a task" } as const;
+
 /**
  * A value that may be for one repository of the project (per-repository scoping): `repo` is the project repository's name, absent for the whole project. `id` is a project rule's own id (the rule the app keeps), absent
- * for everything else. `from` says where a project rule is from, on a hosted project (see `HowWeWorkRuleOriginSchema`). A reader that does not know them ignores them: absent reads as before.
+ * for everything else. `from` says where a project rule is from, on a hosted project (see `HowWeWorkRuleOriginSchema`). `file` is the repository file a rule was read from (the playbook file); `fromLesson` is the lesson a rule was made from;
+ * `when` is when a saved check runs (`HOW_WE_WORK_WHEN_WORDS`). A reader that does not know them ignores them: absent reads as before, and a value Code does not hold is never filled in.
  */
 function markedScoped<T extends z.ZodType>(value: T) {
   return z
-    .object({ value, source: HowWeWorkSourceSchema, locked: z.boolean(), lockedBy: HowWeWorkLockerSchema.optional(), repo: HOW_WE_WORK_REPO.optional(), id: HOW_WE_WORK_RULE_ID.optional(), from: HowWeWorkRuleOriginSchema.optional() })
+    .object({
+      value, source: HowWeWorkSourceSchema, locked: z.boolean(), lockedBy: HowWeWorkLockerSchema.optional(), repo: HOW_WE_WORK_REPO.optional(), id: HOW_WE_WORK_RULE_ID.optional(), from: HowWeWorkRuleOriginSchema.optional(),
+      file: HOW_WE_WORK_FILE.optional(), fromLesson: HowWeWorkFromLessonSchema.optional(), when: z.string().min(1).max(HOW_WE_WORK_WHEN_MAX).optional(),
+    })
     .strict()
     .refine((entry) => entry.locked === (entry.lockedBy !== undefined), { message: "lockedBy is there exactly when locked is true", path: ["lockedBy"] });
 }
@@ -143,13 +156,20 @@ export const HowWeWorkViewSchema = z
     rules: z.array(markedScoped(InstructionSchema)).max(HOW_WE_WORK_LAYERS_MAX),
     /** Choosing a model for one stage waits for the company's model settings. */
     modelsEditable: z.literal(false),
+    /**
+     * What Rovara found in the project's repositories, from its free scan: each language it found, with the version the repository names when that is one plain number ("Python 3.12", "Node 20", "Go"), a repository's languages first.
+     * Absent when no scan could be read or found none; never a guess.
+     */
+    languagesFound: z.array(z.string().min(1).max(60)).max(12).optional(),
+    /** How many rules the page's `rules` left out (it holds at most `HOW_WE_WORK_LAYERS_MAX`): the file's and the app's rules first, then the rules made from lessons. Absent: none left out. */
+    moreRules: z.number().int().min(1).optional(),
     /** Hosted: the places (the whole project, or a stage) where the repository's file and the rules saved in the app both give instructions. Both are told to the agent; neither is dropped. Absent: none. */
     overlaps: z.array(z.object({ scope: z.string().min(1).max(24), note: z.string().max(HOW_WE_WORK_NOTE_MAX) }).strict()).max(HOW_WE_WORK_STAGES_MAX + 1).optional(),
   })
   .strict();
 export type HowWeWorkView = z.infer<typeof HowWeWorkViewSchema>;
 /** A value of the view with its source: what a row shows. */
-export type Marked<T> = { value: T; source: HowWeWorkSource; locked: boolean; lockedBy?: "company" | "rovara"; repo?: string; id?: string; from?: HowWeWorkRuleOrigin };
+export type Marked<T> = { value: T; source: HowWeWorkSource; locked: boolean; lockedBy?: "company" | "rovara"; repo?: string; id?: string; from?: HowWeWorkRuleOrigin; file?: string; fromLesson?: HowWeWorkFromLesson; when?: string };
 
 /** How a client reads that answer: the gateway's `requestId` beside the fields is kept, not refused (as `ProjectPlaybookResponseReaderSchema`). */
 export const HowWeWorkViewReaderSchema = forwardReader(HowWeWorkViewSchema);

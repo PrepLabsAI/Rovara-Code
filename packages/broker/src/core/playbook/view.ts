@@ -14,13 +14,16 @@ import {
   HOW_WE_WORK_OVERLAP_NOTE,
   HOW_WE_WORK_REVIEWER_NOTE,
   HOW_WE_WORK_TOOLS_MAX,
+  HOW_WE_WORK_WHEN_WORDS,
   HOW_WE_WORK_TOOL_MAX,
   READ_ONLY_TOOLS,
+  PLAYBOOK_FILE_PATH,
   ROVARA_CODE_AGENT_ID,
   agentXError,
   developerTaskPolicy,
   redactText,
   type CodeSettings,
+  type HowWeWorkFromLesson,
   type HowWeWorkSource,
   type HowWeWorkStage,
   type HowWeWorkView,
@@ -69,11 +72,19 @@ function layerSource(recipe: ResolvedRecipe, layer: InstructionLayer): HowWeWork
   if (entry === undefined || entry.builtin) return "rovara";
   return entry.process === true ? "project" : "company";
 }
+/** A layer the project's process wrote is read from the repository's playbook file, and says so (`file`); Rovara's own layers and a company's are not from that file. */
 const layerRows = (recipe: ResolvedRecipe, layers: readonly InstructionLayer[]): Array<Marked<string>> =>
-  layers.filter((layer) => layer.text.length > 0).slice(0, HOW_WE_WORK_LAYERS_MAX).map((layer) => mark(clip(redactText(layer.text), HOW_WE_WORK_INSTRUCTION_MAX), layerSource(recipe, layer)));
+  layers.filter((layer) => layer.text.length > 0).slice(0, HOW_WE_WORK_LAYERS_MAX).map((layer) => {
+    const source = layerSource(recipe, layer);
+    return { ...mark(clip(redactText(layer.text), HOW_WE_WORK_INSTRUCTION_MAX), source), ...(source === "project" ? { file: PLAYBOOK_FILE_PATH } : {}) };
+  });
 
 /** One rule the app keeps, as a row of the page: the project's text with its own id, saying it is set in the app, and the repository it is for when it is for one. */
 const ruleRow = (rule: ProjectRule): Marked<string> => ({ ...mark(clip(redactText(rule.text), HOW_WE_WORK_INSTRUCTION_MAX), "project"), id: rule.id, from: "app", ...(rule.repo === undefined ? {} : { repo: rule.repo }) });
+
+/** A rule Rovara made from a lesson a person made permanent (a team rule): its words as a step is told them, the lesson it came from, and the repository it is for when it is for exactly one. It lives in the app, so it says so (`from: "app"`). */
+export interface TeamRuleRow { id: string; text: string; /** The lesson it was made from, when that lesson can still be read; absent: the rule is shown without it. */ fromLesson?: HowWeWorkFromLesson | undefined; repo?: string | undefined }
+const teamRuleRow = (rule: TeamRuleRow): Marked<string> => ({ ...mark(clip(redactText(rule.text), HOW_WE_WORK_INSTRUCTION_MAX), "project"), id: rule.id, from: "app", ...(rule.fromLesson === undefined ? {} : { fromLesson: { title: clip(fit(rule.fromLesson.title), 80), day: rule.fromLesson.day } }), ...(rule.repo === undefined ? {} : { repo: rule.repo }) });
 
 /** The kinds whose tools are read-only by design, and the kinds that may not change the repository at all. */
 const READ_ONLY_KINDS = new Set<string>(["plan", "plan_critic", "review"]);
@@ -109,7 +120,7 @@ function overlapsOf(file: PlaybookFile | undefined, appRules: readonly ProjectRu
 
 /** The project's optional checks, each saying the repository it is for (none: the whole project). */
 const optionalCheckRows = (definition: StoredProjectDefinition): Array<Marked<string>> =>
-  (developerTaskPolicy(definition).optionalWorkflowChecks ?? []).map((optional) => ({ ...project(`Optional: ${line(optional.label)}`), ...(optional.repo === undefined ? {} : { repo: optional.repo }) }));
+  (developerTaskPolicy(definition).optionalWorkflowChecks ?? []).map((optional) => ({ ...project(`Optional: ${line(optional.label)}`), ...(optional.repo === undefined ? {} : { repo: optional.repo }), when: HOW_WE_WORK_WHEN_WORDS.picked }));
 
 function stageOf(step: ResolvedStep, inputs: Inputs): HowWeWorkStage {
   const { running, definition, environmentChecks, checkCoverage, codeSettings } = inputs;
@@ -147,7 +158,7 @@ function stageOf(step: ResolvedStep, inputs: Inputs): HowWeWorkStage {
   const approves: Array<Marked<string>> = [];
 
   if (step.kind === "check") {
-    for (const check of environmentChecks) checked.push(project(`Required: ${clip(fit(check.label), 80)}`));
+    for (const check of environmentChecks) checked.push({ ...project(`Required: ${clip(fit(check.label), 80)}`), when: HOW_WE_WORK_WHEN_WORDS.every });
     if (definition !== undefined) checked.push(...optionalCheckRows(definition));
     // "Test the tests" (mutation on the changed lines): the project's setting once it has saved the code settings, Rovara's default (Auto) until then.
     checked.push(mutationCheckItem(codeSettings, { project, rovara }));
@@ -202,6 +213,10 @@ export interface HowWeWorkInput {
   codeSettings: CodeSettings;
   /** Hosted: the project's rules kept in the app, shown in addition to `file`'s. Each rule is its own row, with its id, saying it is from the app, and its repository when it has one. */
   appRules?: readonly ProjectRule[] | undefined;
+  /** Hosted: the rules made from lessons (team rules), shown after the others on the project-wide list, each with the lesson it came from. Absent: none. */
+  teamRules?: readonly TeamRuleRow[] | undefined;
+  /** The languages the free scan found (see `languagesFoundOf`). Absent or empty: the page says none. */
+  languages?: readonly string[] | undefined;
 }
 
 /**
@@ -212,12 +227,17 @@ export function computeHowWeWork(input: HowWeWorkInput): HowWeWorkView {
   const running = runningProcessOf(input.file);
   if (running.recipe.steps.length === 0) throw agentXError("CONFIG_INVALID", "this project's process has no stages");
   const inputs: Inputs = { running, definition: input.definition, environmentChecks: input.environmentChecks ?? [], checkCoverage: input.checkCoverage, codeSettings: input.codeSettings, appRules: input.appRules };
+  const own = input.appRules === undefined ? layerRows(running.recipe, running.recipe.instructions) : [...layerRows(running.recipe, running.recipe.instructions).map(repoRow), ...input.appRules.filter((rule) => rule.stage === undefined).map(ruleRow)];
+  const all = [...own, ...(input.teamRules ?? []).map(teamRuleRow)];
+  const rules = all.slice(0, HOW_WE_WORK_LAYERS_MAX);
   return {
     project: input.project,
     playbookRevision: input.playbookRevision,
     process: { kind: "builtin", agentId: ROVARA_CODE_AGENT_ID },
     stages: running.recipe.steps.map((step) => stageOf(step, inputs)),
-    rules: input.appRules === undefined ? layerRows(running.recipe, running.recipe.instructions) : [...layerRows(running.recipe, running.recipe.instructions).map(repoRow), ...input.appRules.filter((rule) => rule.stage === undefined).map(ruleRow)].slice(0, HOW_WE_WORK_LAYERS_MAX),
+    rules,
+    ...(all.length > rules.length ? { moreRules: all.length - rules.length } : {}),
+    ...(input.languages === undefined || input.languages.length === 0 ? {} : { languagesFound: [...input.languages] }),
     modelsEditable: false,
     ...(input.appRules === undefined || overlapsOf(input.file, input.appRules).length === 0 ? {} : { overlaps: overlapsOf(input.file, input.appRules) }),
   };
