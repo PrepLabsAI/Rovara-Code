@@ -54,7 +54,7 @@ describe("the one route table", () => {
     // OP-LATER-DELETE (12-11): the app row GET /v1/app/tasks/{taskId}/feature-choices is deleted (nothing calls it since the plan card lost its feature line), 117 became 116, and the spend-split row (118) lands over it: 117. A plain `full` row: no schema, the 1.47 digest is untouched.
     expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([237, 117]);
     expect(digest(DEV_ROUTES.map(keyOf))).toBe("2319fa6bfb6f2b5ab8088f25fc8244b7ebf6f36d5d46867af6a1a6c5f771aad1");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("6bbccb4d929bbb19ef30d2c350f3c8bcc4b1fded6db7204a15d65b2558ed0eb6");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("dffd01e74d3640c9477ecd2ec0190ef872f0236092a1e157c55dca34cf52abda");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {

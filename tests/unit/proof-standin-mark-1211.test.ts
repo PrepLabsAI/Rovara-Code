@@ -1,8 +1,7 @@
-// FF rung 3 (FABLE-E2E-REVIEW-1211 3.10 and the coordinator's auth item): the stand-in mark is DATA, from the signed-in run to every surface that words a result; and what is dispatched to the worker of the profile's auth is a
-// strict pick of the named fields.
+// FF rung 3 (FABLE-E2E-REVIEW-1211 3.10 and the coordinator's auth item): the stand-in mark is DATA, from the signed-in run to every surface that words a result; and what is dispatched to the worker of the profile's auth is the named fields only (the profile schema keeps no other key).
 import { describe, expect, it } from "vitest";
 import {
-  PROVEN_BY, PROVEN_BY_WORDS, ProofRecordSchema, SignedInDispatchSchema, SignedInUnitRowSchema, pickAuthFacts, proofLine, provedByWords, provenByOfRuleKinds, provenByWordFor, requirementProofOf,
+  PROVEN_BY, PROVEN_BY_WORDS, ProofRecordSchema, SignedInDispatchSchema, SignedInUnitRowSchema, ProjectProfileSchema, proofLine, provedByWords, provenByOfRuleKinds, provenByWordFor, requirementProofOf,
   type AuthFacts, type PlanDocument, type ProofSummary, type SignedInCheck, type SignedInUnitRow,
 } from "../../packages/contracts/src/index.js";
 import { buildProofTable, signedInInputOf } from "../../packages/broker/src/core/proof/proof-table.js";
@@ -97,24 +96,20 @@ describe("the stand-in mark travels as data from the signed-in run to the proof 
   });
 });
 
-describe("what is dispatched of the profile's auth is a strict pick of the named fields", () => {
+describe("what is dispatched of the profile's auth is the named fields only", () => {
   const auth: AuthFacts = { library: "next-auth", stack: "nextjs", sessionKind: "jwt", secretEnv: "NEXTAUTH_SECRET", env: [{ name: "NEXTAUTH_SECRET", kind: "rovara_makes" }], signUp: true, repoLogin: ["seed"], confirmed: true };
   const withExtras = { ...auth, secret: "sk_live_should_never_travel", token: "t0k3n", env: [{ name: "NEXTAUTH_SECRET", kind: "rovara_makes", value: "leak" }] } as unknown as AuthFacts;
   const profile = (facts: AuthFacts) => ({ units: [{ path: ".", language: ["typescript"], app: { state: "verified", source: "run", value: { start: "node server.mjs", port: 4317, health: "/health", pages: ["/orders"], services: [], env: [] }, auth: facts } }] }) as never;
 
-  it("pickAuthFacts keeps the named fields and drops an extra key, at the top and inside an env entry", () => {
-    expect(pickAuthFacts(withExtras)).toEqual(auth);
-    expect(JSON.stringify(pickAuthFacts(withExtras))).not.toMatch(/sk_live|t0k3n|leak/u);
-  });
-
-  it("the broker's dispatch of the profile (signedInAppOf) carries no extra key", () => {
-    const app = signedInAppOf(profile(withExtras));
+  it("the broker's dispatch of a stored profile (read through its schema, as readProjectProfile does) carries no extra key", () => {
+    const stored = ProjectProfileSchema.parse({ projectId: "alpha", version: 1, updatedAt: "2026-12-11T00:00:00Z", units: (profile(withExtras) as { units: unknown }).units });
+    const app = signedInAppOf(stored);
     expect(app?.auth).toEqual(auth);
     expect(Object.keys(app!.auth).sort()).toEqual(["confirmed", "env", "library", "repoLogin", "secretEnv", "sessionKind", "signUp", "stack"]);
     expect(JSON.stringify(app)).not.toContain("sk_live");
   });
 
-  it("the dispatch schema drops an extra key the profile carried, so a hand-built dispatch cannot pass one on either", () => {
+  it("the dispatch schema drops an extra key the profile carried, so a hand-built dispatch cannot pass one on either (the one schema drops it, at the top and inside an env entry)", () => {
     const parsed = SignedInDispatchSchema.parse({ schemaVersion: "signed-in-dispatch/v1", checks: CHECKS, claims: [{ claimId: "1", text: CLAIM_TEXT }], app: signedInAppOf(profile(auth))!.app, auth: withExtras });
     expect(parsed.auth).toEqual(auth);
     expect("secret" in parsed.auth).toBe(false);

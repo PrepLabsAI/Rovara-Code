@@ -14,7 +14,7 @@ import { z } from "zod";
 import { isBrowserEvidenceRoute } from "./browser-evidence.js";
 import { E2E_SIGNED_IN_ROLES } from "./e2e-node.js";
 import { PAGE_EXPECTATIONS_MAX, PageExpectationSchema, isPositivePageExpectation, type PageAssertion } from "./page-checks.js";
-import { DispatchAuthFactsSchema } from "./project-profile.js";
+import { AuthFactsSchema } from "./project-profile.js";
 import type { ScenarioProofResult } from "./scenario-proof.js";
 import { SignInMarkSchema, type SignInMark } from "./sign-in-mark.js";
 import { SIGNED_IN_ASSERTIONS_MAX, SIGNED_IN_WORDS, SignedInSideSchema, signedInProofOf, signedInRoleCheckIssues, type SignedInProofInput, type SignedInReason, type SignedInRole, type SignedInRoleCheck, SessionPathSchema } from "./signed-in-check.js";
@@ -92,8 +92,8 @@ export const SignedInDispatchSchema = z.object({
   /** The requirements the checks prove, in the plan's own words (a requirement's text names what the check must name; the worker's runner reads it). The broker recomputes every verdict from the plan, never from these. */
   claims: z.array(z.object({ claimId: ClaimRef, text: z.string().min(1).max(500).regex(/^[^\p{Cc}\p{Cf}]*$/u, "one plain line") }).strict()).min(1).max(SIGNED_IN_CHECKS_MAX),
   app: SignedInDispatchAppSchema,
-  /** The named auth fields only (`pickAuthFacts`): an extra key of the profile is dropped here, not sent to the worker. */
-  auth: DispatchAuthFactsSchema,
+  /** The named auth fields only (`AuthFactsSchema` drops an extra key): an extra key of the profile is dropped here, not sent to the worker. */
+  auth: AuthFactsSchema,
 }).strict();
 export type SignedInDispatch = z.infer<typeof SignedInDispatchSchema>;
 /** What the broker reads from the profile for a dispatch: the verified app and its sign-in facts. */

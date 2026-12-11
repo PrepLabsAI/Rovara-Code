@@ -2,13 +2,19 @@
 // models the rule must give. The prices are built so each model's CALL price equals the doc's figure (4K input + 1.2K output + 40K cached input + 4K cache write; output 5x input, cache read 0.1x, cache write 1.25x), so only the
 // ratios the rule reads are under test. Real model names are used on purpose here: this file pins the DOC's examples; the rule itself holds no id (model-setup.test.ts holds that with invented ones).
 import { describe, expect, it } from "vitest";
-import { agentModelIdentity, callMicrosOf, callPriceOf, proposeSlots, type SlotCandidate } from "@agentx/contracts";
+import { agentModelIdentity, callMicrosOf, callPriceOf, modelHasPromptCache, proposeSlots, type SlotCandidate } from "@agentx/contracts";
 import { slotCandidatesOf } from "../../packages/broker/src/core-host/setup-view.js";
 
 const NOW = Date.parse("2026-12-07T12:00:00.000Z");
-/** A price whose call price on Rovara's mix is `call` dollars. */
-const priced = (call: number) => { const input = (call * 1_000_000) / 19_000; return { input, output: 5 * input, cacheRead: 0.1 * input, cacheWrite: 1.25 * input }; };
-const model = (name: string, call: number, extra: Partial<SlotCandidate> = {}): SlotCandidate => ({ model: agentModelIdentity(name), priceUsdPerMillion: priced(call), ...extra });
+/** A price whose call price on Rovara's mix is `call` dollars: a model with a prompt cache (Claude) is listed with its cache prices, any other model without (its cached tokens are priced at full input, the one per-model cache rule). */
+const priced = (call: number, cache = true) => {
+  const input = (call * 1_000_000) / (cache ? 19_000 : 54_000);
+  return cache ? { input, output: 5 * input, cacheRead: 0.1 * input, cacheWrite: 1.25 * input } : { input, output: 5 * input };
+};
+const model = (name: string, call: number, extra: Partial<SlotCandidate> = {}): SlotCandidate => {
+  const identity = agentModelIdentity(name);
+  return { model: identity, priceUsdPerMillion: priced(call, modelHasPromptCache(identity)), ...extra };
+};
 const rank = (list: SlotCandidate[], connectedRank: number): SlotCandidate[] => list.map((entry) => ({ ...entry, connectedRank }));
 
 const ANTHROPIC = [model("claude-fable-5-2", 0.128), model("claude-opus-5-5", 0.068), model("claude-sonnet-5-5", 0.034), model("claude-haiku-5-5", 0.0019)];

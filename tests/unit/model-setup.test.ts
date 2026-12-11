@@ -105,16 +105,22 @@ describe("Rovara proposes the two models from the list, from facts only (owner d
     expect(propose(acme)).toMatchObject({ slots: { strong: A_STRONG, fast: A_FAST }, oneModel: false, differentMakers: false, stepUp: A_TOP, cheaper: A_LOW, onlyKind: false });
   });
 
-  it("the price is worked out on Rovara's call mix: a model with no cached-input price pays its input price on the cached tokens, one with a cheap cached price does not", () => {
+  it("the price is worked out on Rovara's call mix: a model with no cached-input price pays its input price on the cached tokens, a model with a prompt cache and a cheap cached price does not, and one with no prompt cache never gets the discount", () => {
     const withCache = { input: 5, output: 0, cacheRead: 0.5, cacheWrite: 5 };
     expect(callPriceOf({ input: 5, output: 0 })).toBeGreaterThan(callPriceOf(withCache));
     expect(callPriceOf({ input: 1, output: 1 })).toBeCloseTo((48_000 + 1_200) / 1_000_000, 9);
-    // Only the call price is read: a model with a high list input price and a cheap cached price can sit lower on the ladder.
-    const list = [cand(A_TOP, { input: 10, output: 0 }), cand(A_STRONG, { input: 9, output: 0, cacheRead: 0.1, cacheWrite: 0.1 }), cand(A_FAST, { input: 0.5, output: 0 })];
-    // A_STRONG's list input price is 90% of the top's, but its call price is 8.4%: it is under the Fast line of the top (the dearest at or under half), so the pair is the top and it.
-    expect(propose(list)?.slots).toEqual({ strong: A_TOP, fast: A_STRONG });
+    // The one per-model cache rule: named as a model with no prompt cache, the listed cache prices are ignored; named as Claude they count.
+    expect(callPriceOf(withCache, A_TOP)).toBe(callPriceOf({ input: 5, output: 0 }));
+    expect(callPriceOf(withCache, m2("anthropic", "claude-x"))).toBe(callPriceOf(withCache));
+    // Only the call price is read: a Claude model with a high list input price and a cheap cached price can sit lower on the ladder.
+    const claude = (id: string) => m2("anthropic", id);
+    const cheapCache = { input: 9, output: 0, cacheRead: 0.1, cacheWrite: 0.1 };
+    const list = [cand(claude("claude-top"), { input: 10, output: 0 }), cand(claude("claude-strong"), cheapCache), cand(claude("claude-fast"), { input: 0.5, output: 0 })];
+    // claude-strong's list input price is 90% of the top's, but its call price is 8.4%: it is under the Fast line of the top (the dearest at or under half), so the pair is the top and it.
+    expect(propose(list)?.slots).toEqual({ strong: claude("claude-top"), fast: claude("claude-strong") });
+    // The same prices on a model with no prompt cache get no discount: the middle model is at 90% of the top, so it is Strong's neighbour and the cheap one is Fast.
+    expect(propose([cand(A_TOP, { input: 10, output: 0 }), cand(A_STRONG, cheapCache), cand(A_FAST, { input: 0.5, output: 0 })])?.slots).toEqual({ strong: A_TOP, fast: A_FAST });
   });
-
   it("with no model at or under the lines the maker's top is Strong, and one model is both slots (said so)", () => {
     expect(propose([cand(A_TOP, flat(10)), cand(A_STRONG, flat(7))])).toMatchObject({ slots: { strong: A_TOP, fast: A_TOP }, oneModel: true });
     expect(propose([cand(SOL, flat(5))])).toMatchObject({ slots: { strong: SOL, fast: SOL }, oneModel: true });
