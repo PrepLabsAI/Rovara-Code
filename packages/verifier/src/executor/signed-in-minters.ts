@@ -144,6 +144,8 @@ function helperEnv(options: SignedInMinterOptions, recipe: SignedInRecipe, role:
   const base = options.baseEnv ?? (process.env.PATH === undefined ? {} : { PATH: process.env.PATH });
   return {
     ...base, ...options.appEnv,
+    // Python must not leave `__pycache__` files of the app's own modules in the checkout.
+    PYTHONDONTWRITEBYTECODE: "1",
     [recipe.secretEnv!]: signingSecret,
     ROVARA_MINT_SECRET_ENV: recipe.secretEnv!, ROVARA_MINT_COOKIE: cookieName,
     ROVARA_MINT_EMAIL: account.email, ROVARA_MINT_PASSWORD: account.password, ROVARA_MINT_ROLE: role.roleRef,

@@ -177,15 +177,20 @@ describe("express-jwt", () => {
 });
 
 describe("nextauth-jwt", () => {
-  const files = { "package.json": "{}", "node_modules/next-auth/package.json": pkg("next-auth"), "node_modules/next-auth/jwt.js": nextAuthJwtStandIn };
-  it("mints a token with the app's own encode, salted with the cookie name, carrying the role", async () => {
-    const mint = await mintFor("nextauth-jwt", files, { role: "admin" });
+  const filesOf = (version: string) => ({ "package.json": "{}", "node_modules/next-auth/package.json": JSON.stringify({ name: "next-auth", version, main: "index.js" }), "node_modules/next-auth/jwt.js": nextAuthJwtStandIn });
+  it("mints a token with the app's own encode, salted with the cookie name for Auth.js v5, carrying the role", async () => {
+    const mint = await mintFor("nextauth-jwt", filesOf("5.0.0-beta.25"), { role: "admin" });
     expect(mint.name).toBe("authjs.session-token");
     const verified = await jwtVerify(mint.value, new TextEncoder().encode(mint.material.signingSecret!));
     expect(verified.payload).toMatchObject({ email: mint.material.accounts[0]!.email, role: "admin", saltSeen: "authjs.session-token" });
     expectRegistered(mint);
     expectHelperHoldsNoValueOfTheRun(mint);
     await expectNothingLeft(mint, ["node_modules/next-auth/jwt.js", "node_modules/next-auth/package.json", "package.json"]);
+  });
+  it("uses no salt for next-auth v4, whose own getToken decodes with none", async () => {
+    const mint = await mintFor("nextauth-jwt", filesOf("4.24.11"), { role: "member" });
+    const verified = await jwtVerify(mint.value, new TextEncoder().encode(mint.material.signingSecret!));
+    expect(verified.payload).toMatchObject({ role: "member", saltSeen: "" });
   });
 });
 
@@ -323,7 +328,7 @@ describe.skipIf(!haveDjango)("django-session, with the real Django", () => {
       const material = createSignedInRunMaterial(recipe);
       const secrets = createSignedInSecrets(material);
       const appEnv = { ...signedInAppEnv(recipe, material, 4317), ROVARA_DATA_DIR: app.data, DJANGO_SETTINGS_MODULE: "proj.settings", DJ_ENGINE: engine };
-      const run = (args: string[]) => execFileSync(realPython, args, { cwd: app.cwd, env: { PATH: process.env["PATH"]!, ...appEnv, SECRET_KEY: material.signingSecret! } }).toString();
+      const run = (args: string[]) => execFileSync(realPython, args, { cwd: app.cwd, env: { PATH: process.env["PATH"]!, PYTHONPATH: app.cwd, ...appEnv, SECRET_KEY: material.signingSecret! } }).toString();
       run(["-m", "django", "migrate", "-v", "0"]);
       const minter = createSignedInMinter({ stack: "django-session", cwd: app.cwd, secrets, appEnv, commands: { python: realPython } });
       const before = await tree(app.cwd);
@@ -337,7 +342,7 @@ describe.skipIf(!haveDjango)("django-session, with the real Django", () => {
       }
       expect(await tree(app.cwd)).toEqual(before);
       // A key that is not the run's key does not make the session valid.
-      const wrong = execFileSync(realPython, [join(app.data, "check.py"), "x"], { cwd: app.cwd, env: { PATH: process.env["PATH"]!, ...appEnv, SECRET_KEY: "another-secret-0123456789abcdef0123" } }).toString().trim();
+      const wrong = execFileSync(realPython, [join(app.data, "check.py"), "x"], { cwd: app.cwd, env: { PATH: process.env["PATH"]!, PYTHONPATH: app.cwd, ...appEnv, SECRET_KEY: "another-secret-0123456789abcdef0123" } }).toString().trim();
       expect(wrong.startsWith("False")).toBe(true);
     }, 60_000);
   }

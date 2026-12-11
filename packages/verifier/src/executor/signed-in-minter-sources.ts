@@ -7,7 +7,7 @@
 //
 // What each stack needs from the app (a stack that lacks it ends as "couldn't check", never as a pass):
 //   django-session     DJANGO_SETTINGS_MODULE in the env; the app's own SESSION_ENGINE (database, cache-less files, or signed cookies). The user is found by email or created through the user model.
-//   nextauth-jwt       `next-auth/jwt` (v4) or `@auth/core/jwt` (v5): the app's own `encode`, salted with the cookie name as v5 requires. The token carries `role`, which the app's `jwt` callback usually reads.
+//   nextauth-jwt       `next-auth/jwt` (v4) or `@auth/core/jwt` (v5): the app's own `encode`, salted with the cookie name for v5 (v4 takes no salt). The token carries `role`, which the app's `jwt` callback usually reads.
 //   nextauth-db        `@prisma/client` with the default adapter model names (`user`, `session`). The user is found by email or created.
 //   express-jwt        `jsonwebtoken`, HS256, the claims `sub`, `id`, `userId`, `email`, `role`, `roles`.
 //   express-session-db `connect-pg-simple` (`pg`, DATABASE_URL, table `session`) or `connect-redis` (`ioredis` or `redis`, REDIS_URL, prefix `sess:`). The user must exist: its id is read from the app's users table.
@@ -125,8 +125,11 @@ const NEXTAUTH_JWT = String.raw`
     try { const esm = await import(name); if (typeof esm.encode === "function") { encode = esm.encode; break; } } catch (_) { /* try the next library */ }
   }
   if (!encode) fail("app_not_ready");
+  // Auth.js v5 salts the key with the cookie name; next-auth v4 uses an empty salt (its own getToken decodes with none).
+  const meta = load("next-auth/package.json");
+  const v5 = meta ? /^5\./.test(String(meta.version)) : !load("next-auth/jwt");
   const token = { name: email, email: email, picture: null, sub: subject, id: subject, role: role, roles: [role] };
-  finish(await encode({ token: token, secret: secret, salt: cookieName, maxAge: 3600 }));
+  finish(await encode({ token: token, secret: secret, salt: v5 ? cookieName : "", maxAge: 3600 }));
 })().catch(() => fail("mint_failed"));
 `;
 
