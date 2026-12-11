@@ -79,3 +79,8 @@ export function stopSentence(stop: Pick<TypedStop, "cause" | "action" | "inciden
 export const NOT_LINKED_SENTENCE = "I don't know you in Rovara yet, so I haven't started. Link your account, then mention me again.";
 /** What is said when the link has already been sent and is still good (a second mention must never meet silence). */
 export const NOT_LINKED_REMINDER = "I don't know you in Rovara yet, so I haven't started. Use the link I sent you a moment ago, then mention me again.";
+
+/** What a ticket is told when a task it started from stopped for a reason that has no typed stop and no spending limit (a block that waits for a person): the status word and one plain sentence, never the block's own words (they may name a check or a file). */
+export const NEEDS_YOU_SENTENCE = `${STATUS_LABEL.needs_you}: Rovara can't go on with this task until someone looks at it.`;
+/** The one line a ticket is told when a stopped task goes on again. */
+export const RESUMED_SENTENCE = "Rovara is working on this again.";
