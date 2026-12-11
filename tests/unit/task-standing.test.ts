@@ -14,6 +14,7 @@ import { actionsFor, performRegistryAction, type ActionCaller, type ActionEnv, t
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { stateOf, taskStandingFor, type StandingFacts, type StandingWorkflow } from "../../packages/broker/src/core/task-view/index.js";
 import { OWNER_KEY, NOW, PARSER, TASK_ID, TOKEN, blockedReview, code, report, seed, taskOf, type Seeded } from "../support/task-actions-world.js";
+import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.js";
 
 // ---- 1. the person-free rule
 
@@ -141,7 +142,7 @@ const access = () => ({
   ...createOwnerTaskAccess(),
   canAct: async (principal: { personId: string }) => WORLD_OWNERS.includes(principal.personId),
   canRead: async (principal: { personId: string }) => [...WORLD_OWNERS, "colleague"].includes(principal.personId),
-  ownerActing: async (principal: { personId: string }, task: { ownerKey: string }) => (WORLD_OWNERS.includes(principal.personId) ? { actorId: task.ownerKey } : undefined),
+  ownerActing: async (principal: { personId: string }, task: { taskId: string; ownerKey: string }) => (WORLD_OWNERS.includes(principal.personId) ? { actorId: taskOwnerKey(principal.personId, task.taskId), authority: { actorId: taskOwnerKey(principal.personId, task.taskId), ownerIds: [task.ownerKey] } } : undefined),
 });
 const person = (world: Seeded, personId: string, companyRole?: "owner" | "admin" | "member"): ActionCaller => ({ principal: { ...world.h.owner.principal, personId, roles: [] }, ...(companyRole === undefined ? {} : { companyRole }) });
 const PERSONAS = (world: Seeded): Record<string, ActionCaller> => ({
@@ -206,12 +207,12 @@ describe("taskStandingFor: a running step", () => {
 });
 
 describe("taskStandingFor: a plan waits for approval", () => {
-  it("is Needs you for the owner and a co-owner, and Needs the task owner for a live admin and a colleague, who are offered no plan move", async () => {
+  it("is Needs you for the owner, a co-owner and a live company admin (who may decide a plan, owner decision 2026-12-11), and Needs the task owner for a colleague, who is offered no plan move", async () => {
     const world = await seed({ workflow: planWaiting(), access: access() });
     const task = await taskOf(world.h);
     const env = envOf(world, { plan: planHost });
     const who = PERSONAS(world);
-    for (const name of ["owner", "coOwner"]) {
+    for (const name of ["owner", "coOwner", "liveAdmin"]) {
       const served = (await taskStandingFor(env, who[name]!, task))!.standing;
       expect(served.pill, name).toMatchObject({ key: "needs_you", words: "Needs you", tone: "attention" });
       expect(served.waitingOn, name).toBeUndefined();
@@ -219,7 +220,7 @@ describe("taskStandingFor: a plan waits for approval", () => {
       expect(served.step, name).toMatchObject({ key: "approve_spec", title: "Approve the spec", state: "needs" });
       expect(served.phase, name).toEqual({ key: "spec", words: "Spec" });
     }
-    for (const name of ["liveAdmin", "colleague"]) {
+    for (const name of ["colleague"]) {
       const served = (await taskStandingFor(env, who[name]!, task))!.standing;
       expect(served.pill, name).toMatchObject({ key: "needs_role", words: "Needs the task owner", tone: "attention" });
       expect(served.waitingOn, name).toEqual({ role: "task_owner", words: "task owner" });

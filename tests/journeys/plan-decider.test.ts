@@ -44,9 +44,9 @@ interface Outcome { answer: string; allowed: boolean; refused: boolean }
 type Presser = "maya" | "priya" | "omar";
 const CALLERS = { maya: MAYA_CALLER, priya: PRIYA_CALLER, omar: { developerId: OMAR.developerId, sessionId: "core", name: OMAR.name } } as const;
 
-/** The task page's own door: the plan card's button (`POST /v1/dev/tasks/{id}/actions/{actionId}`); a move that waits for the person's yes is pressed again with it, as the page does. */
+/** The task page's own door: the plan card's button (`POST /v1/dev/tasks/{id}/actions/{actionId}`); the plan's three decisions name the version the page showed (the workflow's revision); a move that waits for the person's yes is pressed again with it, as the page does. */
 async function door(w: JourneyWorld, who: Presser, taskId: string, actionId: string, values?: Record<string, string>): Promise<Outcome> {
-  const press = async (extra: Record<string, unknown>) => await w.harness.core.coreTasks!.route({ method: "POST", path: `/v1/dev/tasks/${taskId}/actions/${actionId}`, headers: {}, body: JSON.stringify({ requestId: randomUUID(), ...(values === undefined ? {} : { values }), ...extra }) }, CALLERS[who]);
+  const press = async (extra: Record<string, unknown>) => await w.harness.core.coreTasks!.route({ method: "POST", path: `/v1/dev/tasks/${taskId}/actions/${actionId}`, headers: {}, body: JSON.stringify({ requestId: randomUUID(), version: workflowOf(w, taskId).revision, ...(values === undefined ? {} : { values }), ...extra }) }, CALLERS[who]);
   let reply = await press({});
   if (reply?.statusCode === 200) { const asked = JSON.parse(reply.body) as { confirmDigest?: string }; if (asked.confirmDigest !== undefined) reply = await press({ confirmed: true, confirmDigest: asked.confirmDigest }); }
   if (reply === undefined) return { answer: "not answered by the core", allowed: false, refused: true };
