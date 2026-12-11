@@ -9,9 +9,10 @@ import {
   BROWSER_EVIDENCE_ISOLATIONS, BROWSER_EVIDENCE_MASK_SELECTORS_MAX, BROWSER_EVIDENCE_NOT_SHOWN_MAX, BROWSER_EVIDENCE_NOT_SHOWN_REASONS, BROWSER_EVIDENCE_PAGE_MS, BROWSER_EVIDENCE_ROUTES_MAX, BROWSER_EVIDENCE_RUN_MS, BROWSER_EVIDENCE_TOTAL_MAX_BYTES,
   BROWSER_EVIDENCE_VIDEOS_MAX, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_TOTAL_MAX_BYTES,
   BrowserTraceSchema, browserEvidenceVideoEligible, isBrowserEvidenceRoute, isWebm, withDefaultMasks,
-  type BrowserTrace, type BrowserEvidenceCaptured, type BrowserEvidenceIsolation, type BrowserEvidenceNotRunReason, type BrowserEvidenceNotShown, type BrowserEvidenceRouteResult, type BrowserEvidenceShot, type BrowserEvidenceVideoNotKeptReason,
+  type BrowserEvidenceAssertionResult, type PageAssertion, type BrowserTrace, type BrowserEvidenceCaptured, type BrowserEvidenceIsolation, type BrowserEvidenceNotRunReason, type BrowserEvidenceNotShown, type BrowserEvidenceRouteResult, type BrowserEvidenceShot, type BrowserEvidenceVideoNotKeptReason,
 } from "@agentx/contracts";
 import { CAPTURE_SCREENSHOT_MAX_BYTES } from "./capture.js";
+import { createAssertionLedger } from "./browser-evidence-ledger.js";
 
 export type BrowserEvidenceSide = "before" | "after";
 export type { BrowserEvidenceCaptured };
@@ -20,12 +21,14 @@ export type { BrowserEvidenceCaptured };
  * that says its app shows fixture data only), an answer may also carry the recording of that page's load, or the fixed reason there is none; the runner keeps it only for a page that failed or showed errors.
  */
 export type BrowserEvidenceVideoAnswer = { video?: Uint8Array; videoNotKept?: "over_size_cap" | "not_recorded" | "withheld" };
-export type BrowserEvidenceCaptureAnswer = ({ ok: true; bytes: Uint8Array; consoleErrors: number; trace?: BrowserTrace } | { ok: false; reason: "page_did_not_load" | "time_limit" | "capture_failed" | "masked_content" }) & BrowserEvidenceVideoAnswer;
+/** Rung 2: the verdicts of the page's assertions on this side, whatever became of its picture. */
+export type BrowserEvidenceAssertionAnswer = { assertions?: Array<{ id: string; result: BrowserEvidenceAssertionResult }> };
+export type BrowserEvidenceCaptureAnswer = ({ ok: true; bytes: Uint8Array; consoleErrors: number; trace?: BrowserTrace } | { ok: false; reason: "page_did_not_load" | "time_limit" | "capture_failed" | "masked_content" }) & BrowserEvidenceVideoAnswer & BrowserEvidenceAssertionAnswer;
 export type BrowserEvidenceDriver = Readonly<{
   /** Starts the project's app for this side (the base checkout or the candidate) and waits until it answers. Anything but "ready" means it did not start. */
   startApp(side: BrowserEvidenceSide, options: { timeoutMs: number }): Promise<"ready" | "app_did_not_start" | "time_limit" | "sign_in_failed">;
   /** Opens one route of the app, masks it and takes one JPEG. */
-  capture(side: BrowserEvidenceSide, route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; video?: true }): Promise<BrowserEvidenceCaptureAnswer>;
+  capture(side: BrowserEvidenceSide, route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; video?: true; assertions?: readonly PageAssertion[] }): Promise<BrowserEvidenceCaptureAnswer>;
   /** Stops what `startApp` started for this side. Called once after every `startApp`, whatever it answered. */
   stopApp(side: BrowserEvidenceSide): Promise<void>;
 }>;
@@ -40,6 +43,8 @@ export type BrowserEvidenceRunInput = Readonly<{
   maskSelectors: readonly string[];
   /** Slice 4: the recipe says its app shows fixture data only and asks for a video of a failed page. The candidate's side is recorded; nothing is recorded otherwise. */
   video?: boolean;
+  /** Rung 2: the approved plan's page assertions. Every page they name must be one of `routes`. Absent: none are asked, and the result has no `assertions`. */
+  assertions?: readonly PageAssertion[];
   driver: BrowserEvidenceDriver;
   /** The run's credential scan (the executor's `CredentialRedactor`) over the JPEG bytes (and a video's): defence in depth only (see the file header). */
   redactor?: Readonly<{ contains(bytes: Uint8Array): boolean }>;
@@ -135,6 +140,8 @@ export async function runBrowserEvidence(input: BrowserEvidenceRunInput): Promis
     || !routes.every(isBrowserEvidenceRoute) || new Set(routes).size !== routes.length || !notShownOk
     || !Number.isInteger(input.moreNotShown) || input.moreNotShown < 0 || input.moreNotShown > 1_000_000
     || !Array.isArray(input.maskSelectors) || input.maskSelectors.length > BROWSER_EVIDENCE_MASK_SELECTORS_MAX) throw new Error(INVALID);
+  // Rung 2: the assertions are the plan's (checked again by the schema before they get here); each one is on a page of the run, once. A verdict nobody gave reads `not_run`.
+  const ledger = createAssertionLedger(input.assertions, routes, INVALID);
   const now = input.now ?? Date.now;
   const started = now();
   const deadline = started + lower(input.limits?.runMs, BROWSER_EVIDENCE_RUN_MS);
@@ -151,7 +158,8 @@ export async function runBrowserEvidence(input: BrowserEvidenceRunInput): Promis
   const fail = (route: string, reason: BrowserEvidenceNotRunReason) => { if (!failed.has(route)) failed.set(route, reason); };
 
   for (const side of SIDES) {
-    const pending = routes.filter((route) => !failed.has(route));
+    // A page whose picture failed on the base code is still visited on the candidate when assertions are asked of it: a page that does not exist on the base code is exactly what the change adds.
+    const pending = routes.filter((route) => !failed.has(route) || ledger.asks(route));
     if (pending.length === 0) break;
     if (deadline - now() <= 0) { for (const route of pending) fail(route, "time_limit"); break; }
     try {
@@ -162,12 +170,13 @@ export async function runBrowserEvidence(input: BrowserEvidenceRunInput): Promis
       if (answer === TIMED_OUT && starting !== undefined) void starting.then(() => within(() => driver.stopApp(side), BROWSER_EVIDENCE_STOP_MS), () => undefined);
       const ready = answer === "ready";
       // A sign-in that did not work is said as such (the recipe's own fault to fix); every other answer is an app that did not start.
-      if (!ready) return { ...base, durationMs: Math.max(0, now() - started), routes: [], notRun: answer === "sign_in_failed" ? "sign_in_failed" : "app_did_not_start" };
+      if (!ready) return { ...base, durationMs: Math.max(0, now() - started), routes: [], notRun: answer === "sign_in_failed" ? "sign_in_failed" : "app_did_not_start", ...ledger.rows() };
       for (const route of pending) {
         const left = deadline - now();
         const recording = wantVideo && side === "after";
         if (left <= 0) { fail(route, "time_limit"); continue; }
-        const answer = await within(() => driver.capture(side, route, { maskSelectors, timeoutMs: Math.min(pageMs, left), ...(recording ? { video: true as const } : {}) }), Math.min(pageMs, left));
+        const answer = await within(() => driver.capture(side, route, { maskSelectors, timeoutMs: Math.min(pageMs, left), ...(recording ? { video: true as const } : {}), ...ledger.optionsFor(route) }), Math.min(pageMs, left));
+        ledger.keep(side, route, answer);
         const shot = answer === TIMED_OUT ? "time_limit" : keepShot(answer, input.redactor);
         if (shot === "masked_content") leaked = true;
         if (typeof shot === "string") fail(route, shot);
@@ -213,5 +222,5 @@ export async function runBrowserEvidence(input: BrowserEvidenceRunInput): Promis
     }
     return { ...result, videoNotKept: found.notKept };
   });
-  return { ...base, durationMs: Math.max(0, now() - started), routes: results };
+  return { ...base, durationMs: Math.max(0, now() - started), routes: results, ...ledger.rows() };
 }

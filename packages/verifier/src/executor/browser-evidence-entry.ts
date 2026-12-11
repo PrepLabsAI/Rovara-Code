@@ -12,6 +12,7 @@ import {
   type BrowserEvidenceExecutorLine, type BrowserEvidenceExecutorPlan,
 } from "@agentx/contracts";
 import type { BrowserEvidenceDriver } from "./browser-evidence.js";
+import { createAssertionLedger } from "./browser-evidence-ledger.js";
 
 const READY_POLL_MS = 200;
 const PROBE_TIMEOUT_MS = 1_000;
@@ -63,6 +64,8 @@ export async function runCapture(plan: BrowserEvidenceExecutorPlan, deps: Captur
   if (status !== "ready") return lines;
   const maskSelectors = withDefaultMasks(plan.maskSelectors);
   const recording = plan.video === true;
+  // Rung 2: the plan's page assertions (signed-out pages only: the plan refuses them with a sign-in). Each is evaluated by the driver on its page; only its verdict is printed, after the pages.
+  const ledger = createAssertionLedger(plan.assertions, plan.routes, "browser evidence plan is not valid");
   const taken: Array<{ line: BrowserEvidenceExecutorLine; video?: Uint8Array }> = [];
   for (const route of plan.routes) {
     const left = deadline - now();
@@ -70,7 +73,8 @@ export async function runCapture(plan: BrowserEvidenceExecutorPlan, deps: Captur
     let video: Uint8Array | undefined;
     if (left > 0) {
       try {
-        const answer = await deps.driver.capture("after", route, { maskSelectors, timeoutMs: Math.min(plan.pageMs, left), ...(recording ? { video: true as const } : {}) });
+        const answer = await deps.driver.capture("after", route, { maskSelectors, timeoutMs: Math.min(plan.pageMs, left), ...(recording ? { video: true as const } : {}), ...ledger.optionsFor(route) });
+        ledger.keep("after", route, answer);
         if (answer.ok) line = { t: "shot", route, ok: true, consoleErrors: answer.consoleErrors, ...traceField(answer.trace), jpegBase64: Buffer.from(answer.bytes).toString("base64") };
         else line = { t: "shot", route, ok: false, reason: answer.reason };
         // A page the driver calls "withheld" (a mask had to rewrite its text, or it could not be read) was not showing fixture data only, healthy or not: the line says so, and it takes every recording of this side with it.
@@ -108,6 +112,8 @@ export async function runCapture(plan: BrowserEvidenceExecutorPlan, deps: Captur
     printed += Buffer.byteLength(JSON.stringify(line), "utf8") + 1;
     lines.push(line);
   }
+  // One line per assertion, in the plan's order: a verdict the driver did not give (the page did not load, the time ran out) is "not_run", never a pass.
+  lines.push(...ledger.lines("after"));
   return lines;
 }
 

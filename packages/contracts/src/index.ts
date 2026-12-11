@@ -287,6 +287,7 @@ export * from "./browser-evidence.js";
 export * from "./browser-evidence-trace.js";
 export * from "./browser-evidence-wire.js";
 export * from "./browser-evidence-review.js";
+export * from "./page-checks.js";
 export * from "./device-evidence.js";
 export * from "./device-evidence-android.js";
 export * from "./evidence.js";

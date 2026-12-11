@@ -63,7 +63,7 @@ import { RUN_START_ACTION, cancelInvocation, cancelReasonOf, figureOps, isSpendS
 import { isTerminalStatus, readOperation, recordOperationResult } from "./results.js";
 import { withoutUnsupportedPhase, withoutUnsupportedSetupMode } from "../prepare/outcome.js";
 import { mutationClaimOps, mutationUnsupportedBy, withoutUnsupportedMutation } from "../build-step/mutation-check.js";
-import { browserEvidenceUnsupportedBy, withoutUnsupportedBrowserEvidence } from "../build-step/browser-evidence-part.js";
+import { browserEvidenceUnsupportedBy, withoutUnsupportedBrowserEvidence, withoutUnsupportedPageChecks } from "../build-step/browser-evidence-part.js";
 import { readWorkspace } from "./stage-machine.js";
 import { dispatchQueueName, iso, log } from "./support.js";
 import type { OperationRecord, WorkspaceRecord } from "./records.js";
@@ -673,6 +673,8 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
   withoutUnsupportedMutation(mutationUnsupportedBy(spec, features), payload, (entry) => log(deps, entry));
   // TE-H1: a coding run's browser evidence goes only to a worker that lists the features; an older worker runs the task without taking pictures.
   withoutUnsupportedBrowserEvidence(browserDropped, payload, (entry) => log(deps, entry));
+  // Rung 2: a verification run's page checks go only to a worker whose executor image evaluates them.
+  withoutUnsupportedPageChecks(payload, features, (entry) => log(deps, entry));
   // L4-EVH: the same for the opt-in health run's preparation, which has no eval request but the run itself.
   if (spec.kind === "prepare" && payload["evalHealth"] !== undefined && features.includes(EVAL_GATEWAY_FEATURE) && EvalGatewayOriginSchema.safeParse(deps.evalGatewayUrl).success) payload["evalGatewayUrl"] = deps.evalGatewayUrl;
   // The lessons the step is given are chosen now, from the lessons as they are at this moment (a lesson retired since the step was queued is not sent). A worker that does not list the feature gets none.

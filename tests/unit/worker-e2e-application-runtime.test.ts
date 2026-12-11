@@ -123,7 +123,9 @@ describe("the application CHECKS feature as /ping reports it (never waits on Doc
     const BROWSER_VIDEO = "task.browserEvidenceVideo.v1";
     // A coding run that carries the recipe (pictures at its end, look_at_page) runs the same capture container, so it is listed, and withheld, with them.
     const BROWSER_CODING = "task.browserEvidenceCoding.v1";
-    expect(monitor.executor.withholdableInvocationFeatures).toEqual([FEATURE, V2, BASELINE, "task.workflowE2EAgentSteps.v1", REPLAY, DRY_RUN, "task.workflowE2EMidStepSync.v1", BROWSER, BROWSER_VIDEO, BROWSER_CODING]);
+    // Rung 2: the page assertions run in that capture container too, and are listed only while the image carries the label the build stamps (the executor of an older image would refuse the plan whole).
+    const BROWSER_ASSERTIONS = "task.browserEvidenceAssertions.v1";
+    expect(monitor.executor.withholdableInvocationFeatures).toEqual([FEATURE, V2, BASELINE, "task.workflowE2EAgentSteps.v1", REPLAY, DRY_RUN, "task.workflowE2EMidStepSync.v1", BROWSER, BROWSER_VIDEO, BROWSER_CODING, BROWSER_ASSERTIONS]);
     const before = await pingOf(monitor);
     expect(before.body.invocationFeatures).not.toContain(BASELINE);
     // Task 3.4: the string for version 2 admissions (web and API groups in one plan) is listed and withheld with the application CHECKS feature, so a worker that cannot run application rounds never claims it.
@@ -145,7 +147,15 @@ describe("the application CHECKS feature as /ping reports it (never waits on Doc
     await vi.waitFor(() => expect(monitor.current()).toEqual({ status: "ready" }));
     const ready = await pingOf(monitor);
     expect(ready.body.invocationFeatures).toEqual(expect.arrayContaining([FEATURE, V2, BASELINE, REPLAY, DRY_RUN, BROWSER, BROWSER_VIDEO, BROWSER_CODING]));
+    // An image that answers but carries no label does not run page assertions: the feature stays off, with its own reason.
+    expect(ready.body.invocationFeatures).not.toContain(BROWSER_ASSERTIONS);
+    expect(ready.body.invocationFeatureDiagnostics).toMatchObject({ [BROWSER_ASSERTIONS]: { status: "unavailable", reason: "executor-image-lacks-page-assertions" } });
     monitor.stop();
+    const labelled = { run: vi.fn(async (args: string[]) => ({ code: 0, stdout: args.includes("--format") && args.some((arg) => arg.includes("browser-evidence.assertions")) ? "v1\n" : "", stderr: "" })) };
+    const stamped = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "x64", docker: labelled, intervalMs: 60_000 });
+    stamped.start();
+    await vi.waitFor(async () => expect((await pingOf(stamped)).body.invocationFeatures).toContain(BROWSER_ASSERTIONS));
+    stamped.stop();
     const missing = { run: vi.fn(async () => ({ code: 1, stdout: "", stderr: "" })) };
     const without = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "x64", docker: missing, intervalMs: 60_000 });
     without.start();

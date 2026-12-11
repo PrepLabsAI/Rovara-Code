@@ -365,7 +365,9 @@ export async function startChecksRerun(deps: TaskFlowDeps, row: RowRef, retry: {
   const readiness = selected.map((check) => check.command);
   // Lane L12: a rerun of the checks also saves the raw parts of its evidence (test reports, coverage) for the pack, when this install keeps evidence. TE-H1 browser evidence (DEC 241): and, for a project whose owner set a recipe, asks the worker
   // to photograph the changed pages (the one function a coding run uses too); a worker without the feature is refused the step by `requires` below, never sent a field it cannot read.
-  const browser = await browserEvidencePart(deps, task, "CHECKS");
+  // Rung 2: the page checks of the plan a person approved (frozen with its digest) ride with the recipe, so the same run that takes the pictures also evaluates them on the base code and on the change.
+  const approvedPlan = workflow.artifacts.some((artifact) => artifact.type === "plan") ? await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined) : undefined;
+  const browser = await browserEvidencePart(deps, task, "CHECKS", approvedPlan?.structured?.pageChecks);
   // The task's pinned environment: a verification run whose first commands are the environment's checks is told its selection, budget and dependencies.
   const testPlan = await testPlanFor(deps, task, "CHECKS", readiness);
   if (typeof testPlan === "string") {

@@ -1,0 +1,131 @@
+// Rung 2 of the zero-setup browser proof, in a real Chromium (skipped where none is installed; the CI linux-runtime job installs one). The fixture app has a base side with no "Export CSV" button and a candidate with it. The plan's page
+// checks are data; the executor's verdicts go through the proof rule (`pageCheckProofOf`) exactly as the broker will read them.
+import { existsSync } from "node:fs";
+import { createServer } from "node:net";
+import { join } from "node:path";
+import { chromium, type Browser } from "playwright-core";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS } from "../../packages/contracts/src/browser-evidence.js";
+import { pageAssertionsOf, pageCheckProofOf, type PageCheck } from "../../packages/contracts/src/page-checks.js";
+import { runBrowserEvidence } from "../../packages/verifier/src/executor/browser-evidence.js";
+import { createChromiumEvidenceDriver, startProjectApp, type ProjectApp } from "../../packages/verifier/src/executor/browser-evidence-chromium.js";
+
+const haveChromium = existsSync(chromium.executablePath());
+const FIXTURE = join(process.cwd(), "tests/fixtures/page-checks-app");
+const freePort = () => new Promise<number>((resolve, reject) => {
+  const server = createServer();
+  server.once("error", reject);
+  server.listen(0, "127.0.0.1", () => { const { port } = server.address() as { port: number }; server.close(() => resolve(port)); });
+});
+const command = `"${process.execPath}" ../server.mjs`;
+
+let browser: Browser | undefined;
+beforeAll(async () => { if (haveChromium) browser = await chromium.launch(); });
+afterAll(async () => { await browser?.close(); });
+
+const driverFor = (port: number) => {
+  const apps = new Map<string, ProjectApp>();
+  return createChromiumEvidenceDriver({
+    browser: browser!, origin: `http://127.0.0.1:${port}`,
+    app: {
+      async start(side, timeoutMs) {
+        const started = await startProjectApp({ command, cwd: join(FIXTURE, side), port, readyPath: "/health", timeoutMs, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } });
+        if (started.status === "ready") apps.set(side, started.app);
+        return started.status;
+      },
+      async stop(side) { await apps.get(side)?.stop(); apps.delete(side); },
+    },
+  });
+};
+
+const CLAIMS = [{ claimId: "1", text: 'The orders page has an "Export CSV" button' }, { claimId: "2", text: "There is a reports page that links back to the orders" }];
+const exportButton = { kind: "visible", by: { role: "button", name: "Export CSV" } } as const;
+
+/** The run of the fixture app with these checks, and the rule's verdicts on its results. */
+async function runChecks(checks: PageCheck[], claims = CLAIMS) {
+  const assertions = pageAssertionsOf(checks);
+  const routes = [...new Set(assertions.map((assertion) => assertion.route))];
+  const run = await runBrowserEvidence({ isolation: "sandbox", routes, notShown: [], moreNotShown: 0, maskSelectors: [...BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS], driver: driverFor(await freePort()), assertions });
+  return { run, verdicts: pageCheckProofOf({ checks, claims, results: run.assertions }) };
+}
+
+describe.skipIf(!haveChromium)("page checks in a real Chromium", () => {
+  it("a button the change adds fails on the base code and passes on the candidate, and that proves the requirement", async () => {
+    const { run, verdicts } = await runChecks([{ id: "pc1", proves: ["1"], route: "/", expect: [exportButton] }]);
+    expect(run.assertions).toEqual([{ id: "pc1.1", before: "fail", after: "pass" }]);
+    expect(verdicts).toEqual([{ claimId: "1", result: "proven", reason: "failed_before_passes_now", checkIds: ["pc1"] }]);
+  }, 120_000);
+
+  it("takes no page text out: the run's result holds only ids and verdicts", async () => {
+    const { run } = await runChecks([{ id: "pc1", proves: ["1"], route: "/", expect: [exportButton, { kind: "text", by: { role: "heading", name: "Orders" }, equals: "Orders" }] }]);
+    expect(run.assertions).toEqual([{ id: "pc1.1", before: "fail", after: "pass" }, { id: "pc1.2", before: "pass", after: "pass" }]);
+    expect(JSON.stringify(run.assertions)).not.toMatch(/Export|Orders|orders this week/u);
+  }, 120_000);
+
+  it("a negative-only check never proves: 'Archive is not shown' holds on the base code too", async () => {
+    const { run, verdicts } = await runChecks([{ id: "pc1", proves: ["1"], route: "/", expect: [{ kind: "hidden", by: { role: "button", name: "Archive" } }] }]);
+    expect(run.assertions).toEqual([{ id: "pc1.1", before: "pass", after: "pass" }]);
+    expect(verdicts[0]).toMatchObject({ claimId: "1", result: "checked_not_proven", reason: "negative_only" });
+  }, 120_000);
+
+  it("a negative beside a positive that fails on the base code is only an addition: the positive carries the proof", async () => {
+    const { verdicts } = await runChecks([{ id: "pc1", proves: ["1"], route: "/", expect: [exportButton, { kind: "hidden", by: { role: "button", name: "Archive" } }] }]);
+    expect(verdicts[0]).toMatchObject({ result: "proven", reason: "failed_before_passes_now" });
+  }, 120_000);
+
+  it("a check that fails on the candidate too is the requirement's failure, not a proof", async () => {
+    // Neither side has a "Download all" button.
+    const { run, verdicts } = await runChecks([{ id: "pc1", proves: ["1"], route: "/", expect: [{ kind: "visible", by: { role: "button", name: "Download all" } }] }]);
+    expect(run.assertions).toEqual([{ id: "pc1.1", before: "fail", after: "fail" }]);
+    expect(verdicts[0]).toMatchObject({ result: "failed", reason: "candidate_failed" });
+  }, 120_000);
+
+  it("a wrong element does not prove: the check fails before and passes now, but names another element than the requirement", async () => {
+    // "Export CSV" is added by the change; the requirement is about the Archive button, which is on both sides.
+    const { verdicts } = await runChecks([{ id: "pc1", proves: ["3"], route: "/", expect: [exportButton] }], [{ claimId: "3", text: "The Archive button is kept" }]);
+    expect(verdicts[0]).toMatchObject({ result: "checked_not_proven", reason: "does_not_name_requirement" });
+  }, 120_000);
+
+  it("a check that passes on both sides is not proof: it passes without the change", async () => {
+    const { run, verdicts } = await runChecks([{ id: "pc1", proves: ["1"], route: "/", expect: [{ kind: "visible", by: { text: "Settings" } }] }]);
+    expect(run.assertions).toEqual([{ id: "pc1.1", before: "pass", after: "pass" }]);
+    expect(verdicts[0]).toMatchObject({ result: "checked_not_proven" });
+  }, 120_000);
+
+  it("a page the change adds is a failed positive on the base code (it answers 404 there)", async () => {
+    const { run, verdicts } = await runChecks([{ id: "pc1", proves: ["2"], route: "/reports", expect: [{ kind: "visible", by: { role: "link", name: "Back to orders" } }] }], [{ claimId: "2", text: "The reports page has a Back to orders link" }]);
+    expect(run.assertions).toEqual([{ id: "pc1.1", before: "fail", after: "pass" }]);
+    expect(verdicts).toEqual([{ claimId: "2", result: "proven", reason: "failed_before_passes_now", checkIds: ["pc1"] }]);
+    // The picture of that page was taken on the candidate only, so the pair is "not run", and the verdicts still stand.
+    expect(run.routes[0]).toMatchObject({ route: "/reports", status: "not_run" });
+  }, 120_000);
+
+  it("waits for a button the page paints after the load event, on the candidate, and still fails on the base code", async () => {
+    const { run } = await runChecks([{ id: "pc1", proves: ["1"], route: "/late", expect: [exportButton] }]);
+    expect(run.assertions).toEqual([{ id: "pc1.1", before: "fail", after: "pass" }]);
+  }, 120_000);
+
+  it("a text expectation needs the exact text of a shown element", async () => {
+    const { run } = await runChecks([{ id: "pc1", proves: ["1"], route: "/", expect: [
+      { kind: "text", by: { text: "orders this week" }, equals: "3 orders this week" },
+      { kind: "text", by: { text: "orders this week" }, equals: "3 orders" },
+    ] }]);
+    expect(run.assertions).toEqual([{ id: "pc1.1", before: "pass", after: "pass" }, { id: "pc1.2", before: "fail", after: "fail" }]);
+  }, 120_000);
+
+  it("no assertions asked: the result has no assertion rows, as it never had", async () => {
+    const run = await runBrowserEvidence({ isolation: "sandbox", routes: ["/"], notShown: [], moreNotShown: 0, maskSelectors: [...BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS], driver: driverFor(await freePort()) });
+    expect(run).not.toHaveProperty("assertions");
+    expect(run.routes[0]?.status).toBe("shown");
+  }, 120_000);
+
+  it("an app that does not start is 'could not check' on both sides, never a pass or a fail", async () => {
+    const checks: PageCheck[] = [{ id: "pc1", proves: ["1"], route: "/", expect: [exportButton] }];
+    const assertions = pageAssertionsOf(checks);
+    const broken = createChromiumEvidenceDriver({ browser: browser!, origin: `http://127.0.0.1:${await freePort()}`, app: { start: () => Promise.resolve("app_did_not_start" as const), stop: () => Promise.resolve() } });
+    const run = await runBrowserEvidence({ isolation: "sandbox", routes: ["/"], notShown: [], moreNotShown: 0, maskSelectors: [], driver: broken, assertions });
+    expect(run.notRun).toBe("app_did_not_start");
+    expect(run.assertions).toEqual([{ id: "pc1.1", before: "not_run", after: "not_run" }]);
+    expect(pageCheckProofOf({ checks, claims: CLAIMS, results: run.assertions })[0]).toMatchObject({ result: "could_not_check" });
+  }, 120_000);
+});

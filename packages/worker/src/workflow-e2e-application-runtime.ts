@@ -1,10 +1,11 @@
 import { join } from "node:path";
-import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, E2E_AGENT_STEPS_FEATURE, E2E_MODEL_SESSION_SYNC_FEATURE, E2E_REPLAY_CHECKS_FEATURE, PLAN_DRY_RUN_FEATURE } from "@agentx/contracts";
+import { BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, E2E_AGENT_STEPS_FEATURE, E2E_MODEL_SESSION_SYNC_FEATURE, E2E_REPLAY_CHECKS_FEATURE, PLAN_DRY_RUN_FEATURE } from "@agentx/contracts";
 import { assertE2EEnvironmentCannotRedirect, assertE2ESharedAwsConfigCannotRedirect, deriveE2EAgentRoute, e2eAgentInstallationFromEnvironment } from "@agentx/model-runtime";
 import { WEB_API_BUILD_IMAGE, containedRuntimeProfileForHost, createDockerApplicationHost, createProcessDockerCli, type DockerApplicationHostDeps, type DockerCli } from "@agentx/verifier";
 import type { WorkflowE2EApplicationRuntime } from "./workflow-e2e-application-checks.js";
 import { runnerHostEnvironment } from "./e2e-runtime-environment.js";
 import { executorImageSyncsSession } from "./e2e-session-sync-feature.js";
+import { executorImageRunsPageAssertions } from "./browser-evidence-assertions-feature.js";
 import { gatewayEgressFor } from "./task-sandbox.js";
 
 /** What the worker's own configuration gives the Docker application host; nothing here comes from an invocation. */
@@ -150,6 +151,8 @@ export function createApplicationChecksFeatureMonitor(input: { environment?: Nod
   let agentSteps: AgentStepsAvailability = judgeAgentSteps(latest);
   // MIDSTEPCOOKIE: whether the executor image on this host syncs session values before every model call. Unknown until the first check answers.
   let sessionSyncImage = false;
+  // Rung 2: whether the executor image on this host evaluates page assertions (its label). Unknown until the browser look answers.
+  let assertionsImage = false;
   let running = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   const check = async (): Promise<void> => {
@@ -163,6 +166,8 @@ export function createApplicationChecksFeatureMonitor(input: { environment?: Nod
         const fresh = await browserLook;
         browserMisses = fresh.status === "ready" ? 0 : browserMisses + 1;
         if (fresh.status === "ready" || browserLatest.status !== "ready" || browserMisses >= 2) browserLatest = fresh;
+        if (fresh.status === "ready") assertionsImage = await executorImageRunsPageAssertions((input.environment ?? process.env).EXECUTOR_IMAGE?.trim() ?? "", input.docker ?? createProcessDockerCli()).catch(() => false);
+        else if (browserLatest.status !== "ready") assertionsImage = false;
       };
       void judgeBrowser();
       let limit: ReturnType<typeof setTimeout> | undefined;
@@ -194,7 +199,7 @@ export function createApplicationChecksFeatureMonitor(input: { environment?: Nod
     /** Why the agent step feature is on or off /ping now (Task 4.3a). */
     agentSteps: (): AgentStepsAvailability => agentSteps,
     executor: {
-      withholdableInvocationFeatures: [APPLICATION_CHECKS_FEATURE, APPLICATION_CHECKS_V2_FEATURE, BASELINE_CHECKS_FEATURE, E2E_AGENT_STEPS_FEATURE, E2E_REPLAY_CHECKS_FEATURE, PLAN_DRY_RUN_FEATURE, E2E_MODEL_SESSION_SYNC_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, BROWSER_EVIDENCE_CODING_FEATURE] as const,
+      withholdableInvocationFeatures: [APPLICATION_CHECKS_FEATURE, APPLICATION_CHECKS_V2_FEATURE, BASELINE_CHECKS_FEATURE, E2E_AGENT_STEPS_FEATURE, E2E_REPLAY_CHECKS_FEATURE, PLAN_DRY_RUN_FEATURE, E2E_MODEL_SESSION_SYNC_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_ASSERTIONS_FEATURE] as const,
       withheldInvocationFeatures: () => ({
         // Running a replay needs exactly what an application round needs (the executor image on the host), so it is listed, and withheld, with the others (Task 4.6b).
         ...(latest.status === "ready" ? {} : { [APPLICATION_CHECKS_FEATURE]: latest, [APPLICATION_CHECKS_V2_FEATURE]: latest, [BASELINE_CHECKS_FEATURE]: latest, [E2E_REPLAY_CHECKS_FEATURE]: latest,
@@ -203,6 +208,8 @@ export function createApplicationChecksFeatureMonitor(input: { environment?: Nod
         // TE-H1 browser evidence runs its capture in a container of the executor image too (DEC 241a), so it needs the image on the host; it needs no shared runtime directory, so it is judged on its own (a laptop worker lists it without listing application CHECKS).
         // Video on failure (slice 4) records inside that same capture container, so the video feature is judged with it.
         ...(browserLatest.status === "ready" ? {} : { [BROWSER_EVIDENCE_FEATURE]: browserLatest, [BROWSER_EVIDENCE_VIDEO_FEATURE]: browserLatest, [BROWSER_EVIDENCE_CODING_FEATURE]: browserLatest }),
+        // Rung 2: the page assertions run in that capture container too, so they need an image that carries them (its label), not only an image.
+        ...(browserLatest.status === "ready" && assertionsImage ? {} : { [BROWSER_EVIDENCE_ASSERTIONS_FEATURE]: browserLatest.status === "ready" ? { status: "unavailable", reason: "executor-image-lacks-page-assertions" } : browserLatest }),
         ...(agentSteps.status === "available" ? {} : { [E2E_AGENT_STEPS_FEATURE]: agentSteps }),
         // The sync needs the image to carry the label, and an image that has not been checked yet is not known to have it.
         ...(latest.status === "ready" && sessionSyncImage ? {} : { [E2E_MODEL_SESSION_SYNC_FEATURE]: { status: "unavailable", reason: "executor-image-lacks-session-sync" } }),

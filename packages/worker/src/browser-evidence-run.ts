@@ -13,9 +13,10 @@ import { relative } from "node:path";
 import {
   BrowserEvidenceSignInAnswerSchema, BROWSER_EVIDENCE_EXECUTOR_ENTRY, BROWSER_EVIDENCE_EXECUTOR_OUTPUT_MAX_BYTES, BROWSER_EVIDENCE_EXECUTOR_VIDEO_OUTPUT_MAX_BYTES, BROWSER_EVIDENCE_RUN_MS, BROWSER_EVIDENCE_SIGN_IN_ENV, BrowserEvidenceExecutorLineSchema, ProjectCommandSchema, encodeBrowserEvidenceExecutorPlan, encodeBrowserEvidenceSignInEnv,
   browserEvidenceVideoWanted, encodeBrowserEvidenceUpload, traceField, isBrowserEvidenceRoute, pickChangedRoutes, recipeMaskSelectors, BROWSER_EVIDENCE_SCREENSHOT_MAX_BYTES,
-  type BrowserEvidenceCaptured, type BrowserEvidenceExecutorLine, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type BrowserEvidenceSignInAnswer, type BrowserEvidenceSignInValues,
+  type BrowserEvidenceAssertionResult, type BrowserEvidenceCaptured, type BrowserEvidenceExecutorLine, type PageAssertion, type PageCheck, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type BrowserEvidenceSignInAnswer, type BrowserEvidenceSignInValues,
 } from "@agentx/contracts";
 import { executorContainerArgs, runBrowserEvidence, verifyExecutorSeccompProfile, type BrowserEvidenceCaptureAnswer, type BrowserEvidenceDriver, type BrowserEvidenceSide } from "@agentx/verifier";
+import { assertionIdsOf, assertionsField, pageChecksRun, takeAssertionLine, verdictsOnPage } from "./browser-evidence-page-checks.js";
 import { isWorkspaceUnsafe, type OriginalCode, type OriginalCodeRepository } from "./verification/original-code.js";
 import { candidateChanges } from "./verification/diff.js";
 import type { CheckRunners } from "./verification/checks.js";
@@ -35,7 +36,7 @@ const PROBE_MS = 5_000;
 
 /** The `docker run` arguments of the capture container. Pure, so a test can read every flag. The one shared thing is the sandbox's network namespace. */
 export function browserEvidenceExecutorArgs(input: { image: string; sandbox: string; name: string; seccompProfile: string; plan: string; withSignIn?: boolean }): string[] {
-  if (!IMAGE_REFERENCE.test(input.image) || !CONTAINER_NAME.test(input.sandbox) || !CONTAINER_NAME.test(input.name) || !/^[A-Za-z0-9_-]{1,16384}$/u.test(input.plan)) throw new Error("browser evidence executor arguments are not valid");
+  if (!IMAGE_REFERENCE.test(input.image) || !CONTAINER_NAME.test(input.sandbox) || !CONTAINER_NAME.test(input.name) || !/^[A-Za-z0-9_-]{1,32768}$/u.test(input.plan)) throw new Error("browser evidence executor arguments are not valid");
   return ["run", "--rm", "--pull=never", "--name", input.name, "--label", `${EXECUTOR_LABEL}=1`, "--network", `container:${input.sandbox}`,
     // The saved sign-in rides in ONE environment variable named without its value (`-e NAME` takes it from the docker CLI's own environment, set by the caller): the value is never an argument of the command line.
     ...(input.withSignIn === true ? ["-e", BROWSER_EVIDENCE_SIGN_IN_ENV] : []),
@@ -45,25 +46,34 @@ export function browserEvidenceExecutorArgs(input: { image: string; sandbox: str
 }
 
 /** The capture program's stdout as its lines: every line checked against its schema, the app's line first and once, one row per page at most once and only for a page that was asked for. Anything else is no answer at all (undefined). */
-export function parseCaptureOutput(stdout: Uint8Array, routes: readonly string[], options: { video?: boolean } = {}): { app: "ready" | "app_did_not_start" | "time_limit" | "sign_in_failed"; shots: Map<string, Extract<BrowserEvidenceExecutorLine, { t: "shot" }>> } | undefined {
+export function parseCaptureOutput(stdout: Uint8Array, routes: readonly string[], options: { video?: boolean; assertionIds?: readonly string[] } = {}): { app: "ready" | "app_did_not_start" | "time_limit" | "sign_in_failed"; shots: Map<string, Extract<BrowserEvidenceExecutorLine, { t: "shot" }>>; assertions: Map<string, BrowserEvidenceAssertionResult> } | undefined {
   // Only the candidate's side of a recipe with video may print recordings, and only it gets the larger bound.
   if (stdout.byteLength === 0 || stdout.byteLength > (options.video === true ? BROWSER_EVIDENCE_EXECUTOR_VIDEO_OUTPUT_MAX_BYTES : BROWSER_EVIDENCE_EXECUTOR_OUTPUT_MAX_BYTES)) return undefined;
   try {
     const text = Buffer.from(stdout).toString("utf8");
     let app: "ready" | "app_did_not_start" | "time_limit" | "sign_in_failed" | undefined;
     const shots = new Map<string, Extract<BrowserEvidenceExecutorLine, { t: "shot" }>>();
+    const assertions = new Map<string, BrowserEvidenceAssertionResult>();
     for (const row of text.split("\n")) {
       if (row === "") continue;
       const line = BrowserEvidenceExecutorLineSchema.safeParse(JSON.parse(row));
       if (!line.success) return undefined;
       if (line.data.t === "app") { if (app !== undefined) return undefined; app = line.data.status; continue; }
-      if (app === undefined || !routes.includes(line.data.route) || shots.has(line.data.route)) return undefined;
-      // A side that was not asked to record has no recordings to hand over: a line that carries one is no answer at all.
-      if (options.video !== true && (line.data.videoBase64 !== undefined || line.data.videoNotKept !== undefined)) return undefined;
-      shots.set(line.data.route, line.data);
+      // One row per page at most and only for a page that was asked for; one verdict per assertion that was asked for (rung 2), once. Anything else is no answer at all.
+      const taken = line.data.t === "assertion" ? takeAssertionLine(line.data, { appPrinted: app !== undefined, ids: options.assertionIds, seen: assertions }) : takeShotLine(line.data, { appPrinted: app !== undefined, routes, shots, video: options.video === true });
+      if (!taken) return undefined;
     }
-    return app === undefined ? undefined : { app, shots };
+    return app === undefined ? undefined : { app, shots, assertions };
   } catch { return undefined; }
+}
+
+/** Whether a page's line is one the program may print here: after the app's line, for a page that was asked for, once, and with a recording only on a side that was asked to record. Keeps it when it is. */
+function takeShotLine(line: Extract<BrowserEvidenceExecutorLine, { t: "shot" }>, state: { appPrinted: boolean; routes: readonly string[]; shots: Map<string, Extract<BrowserEvidenceExecutorLine, { t: "shot" }>>; video: boolean }): boolean {
+  if (!state.appPrinted || !state.routes.includes(line.route) || state.shots.has(line.route)) return false;
+  // A side that was not asked to record has no recordings to hand over: a line that carries one is no answer at all.
+  if (!state.video && (line.videoBase64 !== undefined || line.videoNotKept !== undefined)) return false;
+  state.shots.set(line.route, line);
+  return true;
 }
 
 /** Runs `work` and leaves the agent's files exactly as they were (`keepingAgentTree`, original-code.ts): what the project's own app writes while it runs is never part of the candidate. */
@@ -71,6 +81,8 @@ export type AgentTreeKeeper = <T>(directories: readonly string[], work: () => Pr
 
 export type BrowserEvidenceWorkInput = Readonly<{
   recipe: BrowserEvidenceRecipe;
+  /** Rung 2: the approved plan's page checks. Evaluated on the base code and on the change in this run, for a recipe with no sign-in (assertions are for signed-out pages only); every page they name is visited whether a changed file picked it or not. Absent: none. */
+  pageChecks?: readonly PageCheck[] | undefined;
   /** The task's repositories (directory, id, and the commit the task started from) and the checked tree of each. */
   repositories: ReadonlyArray<{ repositoryId: string; directory: string; baseCommitSha?: string | undefined }>;
   candidateTrees: ReadonlyMap<string, string>;
@@ -154,7 +166,8 @@ export async function collectBrowserEvidence(input: BrowserEvidenceWorkInput): P
     // The pages' globs are written relative to that repository, so only ITS changed files are matched: a file of another repository can never match them by its look-alike path, and a change there picks no page.
     const scoped = [app.repository];
     const files = await (input.changedFilesOf?.(scoped) ?? changedFilesOfRepositories(scoped, input.candidateTrees));
-    const picked = pickChangedRoutes({ changedFiles: files, recipe: input.recipe });
+    // Rung 2: the plan's page checks, for a recipe with no sign-in only (signed-out pages). Their pages are always visited; a pick of no changed page does not skip the run when assertions are asked.
+    const { picked, assertions } = pageChecksRun(input, pickChangedRoutes({ changedFiles: files, recipe: input.recipe }));
     if (picked.status === "not_run") return notRun(picked.reason);
     const originalRepositories = input.repositories.map((repository) => ({ directory: repository.directory, commit: repository.baseCommitSha ?? "" }));
     if (originalRepositories.some((repository) => !/^[a-f0-9]{40,64}$/u.test(repository.commit))) return notRun("capture_failed");
@@ -181,7 +194,7 @@ export async function collectBrowserEvidence(input: BrowserEvidenceWorkInput): P
       // The base code gets half of what is left (the candidate's side the rest), so the first side can never use the second one's time.
       const budget = which === "before" ? Math.floor(timeoutMs / 2) : timeoutMs;
       // Slice 4: only the candidate's side records, and only for a recipe that parses whole with `video` (fixture data only, no sign-in).
-      const work = () => runSideForEvidence({ ...input, docker: docker as Required<Pick<DockerCli, "run" | "execBytes">>, sandboxName, executorImage, seccompPath: seccompProfile, cwd, routes, timeoutMs: budget, now, signInValues: signIn, video: which === "after" && video });
+      const work = () => runSideForEvidence({ ...input, docker: docker as Required<Pick<DockerCli, "run" | "execBytes">>, sandboxName, executorImage, seccompPath: seccompProfile, cwd, routes, timeoutMs: budget, now, signInValues: signIn, video: which === "after" && video, assertions });
       // The base code is shown while the app starts and the pages are taken, and the agent's files are put back exactly before this returns.
       // The runner counts a driver that throws as a page that did not load, so a fault that must stop the task is kept here and thrown again once the run is over; nothing starts after it.
       const run = pending.then(() => { if (fault !== undefined) throw fault; return which === "before" ? base.run(work) : keepingCandidateFiles(input, work); }).catch((error: unknown) => { if (isWorkspaceUnsafe(error)) fault ??= error as Error; throw error; });
@@ -204,7 +217,7 @@ export async function collectBrowserEvidence(input: BrowserEvidenceWorkInput): P
       async stopApp() { /* each side stops its own app before it answers */ },
     };
     const captured = await runBrowserEvidence({
-      isolation: "sandbox", routes: picked.routes, notShown: picked.notShown, moreNotShown: picked.moreNotShown, maskSelectors: recipeMaskSelectors(input.recipe), driver, ...(video ? { video: true } : {}),
+      isolation: "sandbox", routes: picked.routes, notShown: picked.notShown, moreNotShown: picked.moreNotShown, maskSelectors: recipeMaskSelectors(input.recipe), driver, ...(video ? { video: true } : {}), ...assertionsField(assertions),
       // Defence in depth: a picture whose bytes carry either saved value is dropped (a JPEG is compressed pixels, so this rarely sees one; the page's own masks are the defence).
       ...(signIn === undefined ? {} : { redactor: { contains: (bytes: Uint8Array) => [signIn.username, signIn.password].some((value) => Buffer.from(bytes).includes(Buffer.from(value, "utf8"))) } }),
       limits: { runMs }, now,
@@ -290,7 +303,7 @@ function videoOf(shot: { videoBase64?: string | undefined; videoNotKept?: "over_
   return shot.videoNotKept === "over_size_cap" || shot.videoNotKept === "withheld" ? { videoNotKept: shot.videoNotKept } : shot.videoNotKept === undefined ? {} : { videoNotKept: "not_recorded" };
 }
 
-type SideInput = Pick<BrowserEvidenceWorkInput, "recipe" | "signal" | "runners" | "newName"> & { docker: Required<Pick<DockerCli, "run" | "execBytes">>; sandboxName: string; executorImage: string; seccompPath: string; cwd: string; routes: readonly string[]; timeoutMs: number; now: () => number; signInValues: BrowserEvidenceSignInValues | undefined; video: boolean };
+type SideInput = Pick<BrowserEvidenceWorkInput, "recipe" | "signal" | "runners" | "newName"> & { docker: Required<Pick<DockerCli, "run" | "execBytes">>; sandboxName: string; executorImage: string; seccompPath: string; cwd: string; routes: readonly string[]; timeoutMs: number; now: () => number; signInValues: BrowserEvidenceSignInValues | undefined; video: boolean; /** Rung 2: the page assertions of this run (none with a sign-in). */ assertions?: readonly PageAssertion[] };
 
 /** `runSide` for the evidence: `port_in_use` is a look's own reason; for the evidence it is an app that did not start. */
 async function runSideForEvidence(input: SideInput): Promise<Exclude<Awaited<ReturnType<typeof runSide>>, "port_in_use">> {
@@ -344,11 +357,11 @@ async function runSide(input: SideInput): Promise<Map<string, BrowserEvidenceCap
       ...(recipe.signIn.successPath === undefined ? {} : { successPath: recipe.signIn.successPath }), ...(recipe.signIn.successSelector === undefined ? {} : { successSelector: recipe.signIn.successSelector }) };
     // (A recipe with a sign-in is never run without its values: `collectBrowserEvidence` refuses it first, and the capture program refuses a plan with a sign-in and no values.)
     const plan = encodeBrowserEvidenceExecutorPlan({ port: recipe.port, ...(recipe.readyPath === undefined ? {} : { readyPath: recipe.readyPath }), ...(signInPlan === undefined ? {} : { signIn: signInPlan }), routes: [...input.routes], maskSelectors: recipeMaskSelectors(recipe),
-      runMs: Math.min(120_000, captureMs), pageMs: 15_000, ...(input.video ? { video: true as const } : {}) });
+      ...assertionsField(input.assertions), runMs: Math.min(120_000, captureMs), pageMs: 15_000, ...(input.video ? { video: true as const } : {}) });
     const args = browserEvidenceExecutorArgs({ image: input.executorImage, sandbox: input.sandboxName, name, seccompProfile: input.seccompPath, plan, withSignIn: signInPlan !== undefined });
     const run = await input.docker.execBytes(args, { signal, timeoutMs: captureMs + START_MARGIN_MS, maxStdoutBytes: input.video ? BROWSER_EVIDENCE_EXECUTOR_VIDEO_OUTPUT_MAX_BYTES : BROWSER_EVIDENCE_EXECUTOR_OUTPUT_MAX_BYTES,
       ...(input.signInValues === undefined || signInPlan === undefined ? {} : { env: { [BROWSER_EVIDENCE_SIGN_IN_ENV]: encodeBrowserEvidenceSignInEnv(input.signInValues) } }) });
-    const parsed = run.exitCode === 0 && run.tooLarge !== true && run.timedOut !== true && run.aborted !== true ? parseCaptureOutput(run.stdout, input.routes, { video: input.video }) : undefined;
+    const parsed = run.exitCode === 0 && run.tooLarge !== true && run.timedOut !== true && run.aborted !== true ? parseCaptureOutput(run.stdout, input.routes, { video: input.video, assertionIds: assertionIdsOf(input.assertions) }) : undefined;
     // Pictures taken while the app we started was not running were taken of something else (a program that held the port first): no picture is kept.
     if (ended) answer = "app_did_not_start";
     else if (parsed === undefined) answer = run.timedOut === true ? "time_limit" : "app_did_not_start";
@@ -357,8 +370,10 @@ async function runSide(input: SideInput): Promise<Map<string, BrowserEvidenceCap
       const picked = new Map<string, BrowserEvidenceCaptureAnswer>();
       for (const route of input.routes) {
         const shot = parsed.shots.get(route);
-        picked.set(route, shot === undefined ? { ok: false, reason: "capture_failed" }
-          : shot.ok ? { ok: true, bytes: new Uint8Array(Buffer.from(shot.jpegBase64, "base64")), consoleErrors: shot.consoleErrors, ...traceField(shot.trace), ...videoOf(shot) } : { ok: false, reason: shot.reason, ...videoOf(shot) });
+        // Rung 2: the verdicts of this page's assertions ride on its answer, whatever became of its picture.
+        const verdicts = verdictsOnPage(input.assertions, route, parsed.assertions);
+        picked.set(route, shot === undefined ? { ok: false, reason: "capture_failed", ...verdicts }
+          : shot.ok ? { ok: true, bytes: new Uint8Array(Buffer.from(shot.jpegBase64, "base64")), consoleErrors: shot.consoleErrors, ...traceField(shot.trace), ...videoOf(shot), ...verdicts } : { ok: false, reason: shot.reason, ...videoOf(shot), ...verdicts });
       }
       answer = picked;
     }

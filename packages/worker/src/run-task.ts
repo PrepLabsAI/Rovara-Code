@@ -1926,7 +1926,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
       // TE-H1 browser evidence (DEC 241): before and after screenshots of the changed pages, only when the broker asked (its recipe, its feature). The app starts in the task sandbox and Chromium in the executor image; informational.
       if (invocation.payload.browserEvidence !== undefined && !stop.signal.aborted) {
         await saveStageBrowserEvidence({
-          recipe: invocation.payload.browserEvidence, repositories, candidate: candidateBefore, rootPath: canonicalRoot, runners, sandboxName: sandbox?.name, dependencies, discardReports,
+          recipe: invocation.payload.browserEvidence, pageChecks: invocation.payload.browserEvidencePageChecks, repositories, candidate: candidateBefore, rootPath: canonicalRoot, runners, sandboxName: sandbox?.name, dependencies, discardReports,
           docker: dependencies.docker ?? fileToolsDocker, signal: stop.signal, budgetMs: roundBudgetMs - (Date.now() - roundStarted), progress: (message) => events.append("progress", { message }),
         });
       }

@@ -20,9 +20,10 @@ import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page, type Video } from "playwright-core";
 import {
   BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS, BROWSER_EVIDENCE_TEXT_MASK, BROWSER_EVIDENCE_TEXT_MASKS, BROWSER_EVIDENCE_TEXT_SCAN_MAX, BROWSER_EVIDENCE_VIDEO_MAX_BYTES, BROWSER_EVIDENCE_VIDEO_SIZE, browserEvidenceSecretMasks, browserEvidenceVideoEligible, createBrowserTraceRecorder, isBrowserEvidenceRoute, isWebm, scrubVisibleText,
-  type BrowserEvidenceExecutorSignIn, type BrowserEvidenceSignInValues,
+  type BrowserEvidenceExecutorSignIn, type BrowserEvidenceSignInValues, type PageAssertion,
 } from "@agentx/contracts";
 import type { BrowserEvidenceCaptureAnswer, BrowserEvidenceDriver, BrowserEvidenceSide } from "./browser-evidence.js";
+import { assertionCheckFor, checkAfterLoad, withVerdicts, type AssertionCheck } from "./browser-evidence-assertions.js";
 
 /** The e2e capture's JPEG quality and screenshot timeout (web-runtime.ts). */
 const SCREENSHOT_QUALITY = 70;
@@ -367,7 +368,7 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
         if (context !== undefined) await bounded(context.close(), CLOSE_MS).catch(() => undefined);
       }
     },
-    async capture(_side: BrowserEvidenceSide, route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; video?: true }): Promise<BrowserEvidenceCaptureAnswer> {
+    async capture(_side: BrowserEvidenceSide, route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; video?: true; assertions?: readonly PageAssertion[] }): Promise<BrowserEvidenceCaptureAnswer> {
       // Nothing is recorded unless the run asks (and a run with a sign-in never asks: the recipe refuses the two together).
       if (options.video !== true || input.signIn !== undefined) return captureOnce(route, options, undefined);
       let dir: string | undefined;
@@ -400,7 +401,16 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
     },
   });
 
-  async function captureOnce(route: string, options: { maskSelectors: readonly string[]; timeoutMs: number }, recording: { dir: string; onPage(page: Page): void } | undefined, flags: { raw: boolean; scanned: boolean } = { raw: false, scanned: false }): Promise<BrowserEvidenceCaptureAnswer> {
+  /**
+   * One visit to a page: the picture (`visitPage`), and, when the run carries assertions for this page, their verdicts. The verdicts are the page's own and do not depend on the picture: a page whose picture was withheld still
+   * says whether the element was there. An assertion nobody evaluated (the page did not load, the time ran out) is `not_run`.
+   */
+  async function captureOnce(route: string, options: { maskSelectors: readonly string[]; timeoutMs: number; assertions?: readonly PageAssertion[] }, recording: { dir: string; onPage(page: Page): void } | undefined, flags: { raw: boolean; scanned: boolean } = { raw: false, scanned: false }): Promise<BrowserEvidenceCaptureAnswer> {
+    const check = assertionCheckFor(options.assertions, route);
+    return withVerdicts(await visitPage(route, options, recording, flags, check), check);
+  }
+
+  async function visitPage(route: string, options: { maskSelectors: readonly string[]; timeoutMs: number }, recording: { dir: string; onPage(page: Page): void } | undefined, flags: { raw: boolean; scanned: boolean }, check: AssertionCheck | undefined): Promise<BrowserEvidenceCaptureAnswer> {
     if (!isBrowserEvidenceRoute(route)) return { ok: false, reason: "page_did_not_load" };
     const url = new URL(route, origin);
     if (url.origin !== origin) return { ok: false, reason: "page_did_not_load" };
@@ -449,6 +459,8 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
           try { if ((await everyFrame(false)) !== "clean") flags.raw = true; } catch { flags.raw = true; }
           flags.scanned = true;
         }
+        // Rung 2: the plan's assertions, on the page as the app painted it (before any mask or freeze), read-only. Only verdicts are kept. A page that is not the app's own answers nothing.
+        await checkAfterLoad(check, page, response?.status(), originOf(page.url()) === origin, left());
         if (response === null || response.status() >= 400 || originOf(page.url()) !== origin) return { ok: false, reason: "page_did_not_load" };
         // Sent back to the login page: the session did not hold, and the login form is not the picture of this page.
         if (input.signIn !== undefined && url.pathname !== input.signIn.form.path && new URL(page.url()).pathname === input.signIn.form.path) return { ok: false, reason: "capture_failed" };

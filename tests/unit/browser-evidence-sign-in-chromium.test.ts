@@ -87,7 +87,7 @@ describe.skipIf(!haveChromium)("browser evidence behind a login, in a real Chrom
     const w = await world(ADA, ADA);
     try {
       const lines = await runCapture({ port: w.port, routes: ["/account", "/dashboard"], maskSelectors: [], runMs: 90_000, pageMs: 15_000, signIn: FORM }, { waitReady: async () => "ready", driver: w.driver });
-      expect(lines.map((line) => (line.t === "app" ? line.status : line.ok ? "shown" : line.reason))).toEqual(["ready", "shown", "shown"]);
+      expect(lines.map((line) => (line.t === "app" ? line.status : line.t === "assertion" ? `assertion-${line.result}` : line.ok ? "shown" : line.reason))).toEqual(["ready", "shown", "shown"]);
       expect(JSON.stringify(lines)).not.toContain(ADA.password);
     } finally { await w.stop(); }
   }, 120_000);
