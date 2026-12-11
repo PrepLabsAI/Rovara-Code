@@ -82,7 +82,9 @@ async function expectationsOf(page: Page, assertions: readonly SignedInPageAsser
   if (assertions.every((assertion) => assertion.kind === "hidden")) await page.waitForLoadState("networkidle", { timeout: QUIET_MS }).catch(() => undefined);
   const check: AssertionCheck = { assertions, verdicts: new Map() };
   await checkAfterLoad(check, page, status, true, EVALUATE_BUDGET_MS, crashed);
-  return new Map(assertions.map((assertion) => [assertion.id, check.verdicts.get(assertion.id) ?? ("not_run" as const)]));
+  // No signed-out path is given here, so the shared evaluation never answers `needs_sign_in`; were it to, it is "could not check" (`not_run`), which is all this driver's result type holds.
+  const settled = (id: string): SignedInAssertionResult => { const verdict = check.verdicts.get(id); return verdict === undefined || verdict === "needs_sign_in" ? "not_run" : verdict; };
+  return new Map(assertions.map((assertion) => [assertion.id, settled(assertion.id)]));
 }
 
 export function createChromiumSignedInDriver(input: SignedInChromiumInput): SignedInDriver<Session> {
