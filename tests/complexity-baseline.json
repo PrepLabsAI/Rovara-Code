@@ -675,7 +675,7 @@
     "packages/contracts/src/payer.ts": 4,
     "packages/contracts/src/pii-scan.ts": 23,
     "packages/contracts/src/plan-critique-block.ts": 6,
-    "packages/contracts/src/plan-quality.ts": 3,
+    "packages/contracts/src/plan-quality.ts": 2,
     "packages/contracts/src/plan-unreadable.ts": 3,
     "packages/contracts/src/policy-glob.ts": 27,
     "packages/contracts/src/policy.ts": 74,
