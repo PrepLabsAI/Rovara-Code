@@ -34,6 +34,7 @@ import { repairToldExpiryOf, repairToldKey, setupBrokenSubjectId, setupBrokenSub
 import { setupAdminNoticeWords } from "../setup-agent/recheck-rows.js";
 import { STALE_WAIT_CLOSE_AFTER_DAYS } from "../stale-wait/timings.js";
 import { staleWaitNoteOf, staleWaitStatus, type StaleWaitNote } from "./stale-wait-words.js";
+import { sendChatEvent } from "../notifier/sender.js";
 
 type Log = (entry: Record<string, unknown>) => void;
 
@@ -1003,7 +1004,7 @@ async function sendAttentionChat(
   const event = buildChatEvent(orgId, developerId, tkey, target, owed, batch, digest, text, nowMs);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await Promise.race([adapter.deliver(event), new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("timeout")), ATTENTION_SEND_TIMEOUT_MS); })]);
+    await Promise.race([sendChatEvent(adapter, event), new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("timeout")), ATTENTION_SEND_TIMEOUT_MS); })]);
     return { ok: true, refused: false };
   } catch (error) {
     log({ event: "attention.send_failed", channel: target.channel, error: errorName(error) });

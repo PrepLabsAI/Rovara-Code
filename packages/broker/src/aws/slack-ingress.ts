@@ -34,6 +34,7 @@ import {
 import { createAwsSlackInteractivityHandler } from "./slack-interactivity.js";
 import { isHandedOffSlackEvent, isHandedOffSlackPress, type HandedOffSlackEvent, type HandedOffSlackPress } from "./slack-ack-presses.js";
 import { isHandedOffTaskAction, type HandedOffTaskAction } from "./slack-task-actions.js";
+import { sendSlackPrivateNote, sendSlackThreadMessage } from "../core/notifier/sender.js";
 import { chatPostEphemeral, chatPostMessage, chatUpdate, slackWebFetch } from "./slack-web.js";
 import { chatGptCommandReply, chatGptSlackCommand, isHandedOffChatGptFinish, readBrokerAnswer, type BrokerAnswer, type ChatGptSlackCommand, type HandedOffChatGptFinish } from "./slack-chatgpt.js";
 import {
@@ -610,7 +611,7 @@ export function createSlackMentionRouter(dependencies: SlackRouterDependencies):
     }
     const typed = slackRequestText(mention.text, mention.botUserId);
     if (/^use(?:\s|$)/i.test(typed) || chatGptSlackCommand(typed) !== undefined) {
-      await dependencies.postEphemeral?.({ channel: thread.channelId, threadTs: thread.threadTs, user: mention.userId, text: SLACK_WEB_SIGNIN_NOTICE });
+      if (dependencies.postEphemeral !== undefined) await sendSlackPrivateNote(dependencies as { postEphemeral: NonNullable<typeof dependencies.postEphemeral> }, { channel: thread.channelId, threadTs: thread.threadTs, user: mention.userId, text: SLACK_WEB_SIGNIN_NOTICE });
       return respond(200, { ok: true });
     }
     let memberCheckError: string | undefined;
@@ -1213,12 +1214,12 @@ async function chatGptCommandFromMention(
 async function tellNotLinked(dependencies: { postEphemeral?: SlackIngressDependencies["postEphemeral"]; postMessage?: SlackIngressDependencies["postMessage"] }, log: SlackIngressLog, thread: SlackThread, user: string, text: string | undefined): Promise<void> {
   if (text === undefined) return;
   try {
-    if (dependencies.postEphemeral !== undefined) { await dependencies.postEphemeral({ channel: thread.channelId, threadTs: thread.threadTs, user, text }); return; }
+    if (dependencies.postEphemeral !== undefined) { await sendSlackPrivateNote(dependencies as { postEphemeral: NonNullable<typeof dependencies.postEphemeral> }, { channel: thread.channelId, threadTs: thread.threadTs, user, text }); return; }
   } catch (error) {
     log("ephemeral.failed", { errorName: errorName(error) });
   }
   try {
-    await dependencies.postMessage?.({ channel: thread.channelId, threadTs: thread.threadTs, text: NOT_LINKED_SENTENCE });
+    if (dependencies.postMessage !== undefined) await sendSlackThreadMessage(dependencies as { postMessage: NonNullable<typeof dependencies.postMessage> }, { channel: thread.channelId, threadTs: thread.threadTs, text: NOT_LINKED_SENTENCE });
   } catch (error) {
     log("link_notice.failed", { errorName: errorName(error) });
   }
@@ -1228,7 +1229,7 @@ async function tellNotLinked(dependencies: { postEphemeral?: SlackIngressDepende
 async function ephemeral(dependencies: SlackRouterDependencies, log: SlackIngressLog, thread: SlackThread, user: string, text: string, blocks?: Array<Record<string, unknown>>): Promise<void> {
   if (dependencies.postEphemeral === undefined) return;
   try {
-    await dependencies.postEphemeral({ channel: thread.channelId, threadTs: thread.threadTs, user, text, ...(blocks === undefined ? {} : { blocks }) });
+    await sendSlackPrivateNote(dependencies as { postEphemeral: NonNullable<typeof dependencies.postEphemeral> }, { channel: thread.channelId, threadTs: thread.threadTs, user, text, ...(blocks === undefined ? {} : { blocks }) });
   } catch (error) {
     log("ephemeral.failed", { errorName: errorName(error) });
   }
@@ -1304,7 +1305,7 @@ async function post(
   failureEvent = "acknowledgement.failed",
 ) {
   try {
-    await dependencies.postMessage({ channel: thread.channelId, threadTs: thread.threadTs, text });
+    await sendSlackThreadMessage(dependencies, { channel: thread.channelId, threadTs: thread.threadTs, text });
   } catch (error) {
     // The event is already claimed and handled; a failed thread post must not make Slack retry it.
     log(failureEvent, { errorName: errorName(error) });
@@ -1370,7 +1371,7 @@ async function answerOutsiderMention(deps: SlackCompanyDependencies & { workspac
     if (binding.paused === true) return ignore(log, "channel_paused");
     const text = await slackOutsiderNotice(deps, thread.teamId, thread.channelId, thread.threadTs);
     if (text === undefined) return ignore(log, "external_organization_user");
-    await slackRequestWorkspace.run(checked.workspace, () => deps.postMessage?.({ channel: thread.channelId, threadTs: thread.threadTs, text }));
+    await slackRequestWorkspace.run(checked.workspace, () => deps.postMessage === undefined ? undefined : sendSlackThreadMessage(deps as { postMessage: NonNullable<typeof deps.postMessage> }, { channel: thread.channelId, threadTs: thread.threadTs, text }));
     log("event.outsider_answered", { eventId: outsider.eventId });
     return respond(200, { ok: true });
   } catch (error) { return ignore(log, "company_check_failed", { errorName: errorName(error) }); }

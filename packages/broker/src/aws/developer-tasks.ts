@@ -56,7 +56,8 @@ import { missingTaskWords } from "../core-host/task-route-answer.js";
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
 import { isListReadBudget, readRowsInOrder } from "../core/ordered-reads.js";
 import { TaskRowViewSchema, TaskStatusSchema, rowStandingOf } from "@agentx/contracts";
-import { type WorkflowSnapshot, clientNameOfRecord } from "@agentx/contracts";
+import { type WorkflowSnapshot, clientNameOfRecord, typedStopOf } from "@agentx/contracts";
+import { STATUS_LABEL, actionWords } from "../core/notifier/words.js";
 import { workflowDocumentName } from "../developer/workflow-messages.js";
 import { workflowPullRequestUpdateDue } from "@agentx/contracts";
 import { isE2EPlanCorrectionBlockReason } from "../developer/task-records.js";
@@ -1736,6 +1737,9 @@ function waitForMergeBlockedStage(workflow: WorkflowSnapshot): TaskPageStageView
 export function taskPageStage(workflow: WorkflowSnapshot | undefined, closed: boolean, owner: boolean, publication: "failed" | "retrying" | undefined = undefined): TaskPageStageView {
   if (closed || workflow?.stage === "CLOSED") return { status: "Closed", nextStep: "Nothing; this task is closed." };
   if (workflow === undefined) return { status: "In progress", nextStep: "Follow the task where it was started." };
+  // A block that carries a TYPED stop says what the words table says (its cause and its one action), as Slack, Linear and the web do; the stage copy below is for a block nobody typed.
+  const stop = typedStopOf(workflow);
+  if (stop !== undefined) return { status: `${STATUS_LABEL.stopped}: ${stop.cause}`, nextStep: actionWords(stop.action) };
   const name = workflowDocumentName(workflow);
   // After approved PR feedback the pull requests are already open: the fix is pushed to them.
   if (workflow.stage === "PULL_REQUEST" && (workflow.state === "READY" || workflow.state === "RUNNING") && workflowPullRequestUpdateDue(workflow)) {

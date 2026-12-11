@@ -32,6 +32,7 @@ import type { LinearAgentActivityInput } from "../plugins/tracker/linear/api.js"
 import { renderLinearStop, typedStopOf } from "../core/notifier/index.js";
 import type { LinearProjectEvent } from "./linear-app-webhook.js";
 import type { LinearAppSettings, LinearConnections } from "./linear-connections.js";
+import { sendLinearActivity } from "../core/notifier/sender.js";
 
 /**
  * The Linear tracker's access for ONE company over its OAuth connection: every call sends that company's own access token (`Bearer`), refreshed as needed. The app acts as
@@ -208,7 +209,7 @@ export function agentActivityIdOf(...parts: string[]): string {
 async function say(wiring: LinearAppIntakeWiring, ids: Ids, activity: { sessionId: string; id: string; type: "thought" | "response" | "elicitation" | "error"; body: string }): Promise<void> {
   try {
     const input: LinearAgentActivityInput = { sessionId: activity.sessionId, activityId: activity.id, type: activity.type, body: activity.body, signal: AbortSignal.timeout(ACTIVITY_TIMEOUT_MS) };
-    const posted = await linearCompanyApiAccess(wiring.connections, ids.companyId, wiring.fetch).agentActivity(input);
+    const posted = await sendLinearActivity(linearCompanyApiAccess(wiring.connections, ids.companyId, wiring.fetch).agentActivity, input);
     wiring.log({ event: "linear.agent_activity", ...ids, activity: activity.type, posted });
   } catch (error) {
     wiring.log({ event: "linear.agent_activity_failed", ...ids, activity: activity.type, code: error instanceof AgentXError ? error.code : error instanceof TrackerWriteRefusedError ? "TRACKER_WRITE_REFUSED" : "unknown" });

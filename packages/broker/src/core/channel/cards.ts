@@ -13,6 +13,7 @@ import {
 } from "@agentx/contracts";
 import { z } from "zod";
 import { tenantIsCompanys, type ChannelCompanyOf } from "./company.js";
+import { sendChatEvent } from "../notifier/sender.js";
 
 /** How long a card stays answerable. */
 export const CARD_TTL_SECONDS = 24 * 3_600;
@@ -100,7 +101,7 @@ export async function postApprovalCard(deps: { store: DocumentStore; orgId: OrgI
   if (!written.applied) throw agentXError("RUNTIME_UNAVAILABLE", "a card could not be made; try again");
   const event = { version: 1 as const, id: eventId, channel: input.channel, conversation: input.conversation, createdAt: new Date(nowMs).toISOString(), type: "approval_request", data: shaped } as ChannelEvent;
   try {
-    await input.adapter.deliver(event);
+    await sendChatEvent(input.adapter, event);
   } catch (error) {
     await deps.store.delete({ key: cardKey(deps.orgId, requestId) }).catch(() => undefined);
     throw error;

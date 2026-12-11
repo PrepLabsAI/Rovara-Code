@@ -17,6 +17,7 @@ import { readTaskLog } from "../task-log/store.js";
 import type { ChannelCompanyOf, ChannelMemberRule } from "./company.js";
 import { readTaskThread } from "./threads.js";
 import { threadSender } from "./thread-notices.js";
+import { sendChatEvent } from "../notifier/sender.js";
 
 type Log = (event: string, fields: Record<string, unknown>) => void;
 
@@ -93,7 +94,7 @@ export function taskLogThreadMirror(deps: LogMirrorDeps): (taskId: string) => Pr
         type: "progress", data: { text: mirrorLine(entries, entry, page) },
       };
       try {
-        await send(orgId, sessionId, key, () => adapter.deliver(event));
+        await send(orgId, sessionId, key, () => sendChatEvent(adapter, event));
       } catch (error) {
         log("channel_thread.log_line_failed", { channel: conversation.channel, error: error instanceof Error ? error.name : "unknown" });
       }

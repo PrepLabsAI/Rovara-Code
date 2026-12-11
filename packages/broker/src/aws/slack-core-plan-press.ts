@@ -6,6 +6,7 @@
 //
 // This file decides nothing: a press is a request (an answer of `refused` says which fixed words to show, privately; nothing here is told why beyond the code). A high risk plan's card has no such button, and a forged `rovara_decide_*` for
 // anything else (Reject, Skip) is not in the member class (`slack-action-classes.ts`), so the interactivity gate refuses it before it reaches here; the core refuses it again.
+import { sendSlackEdit } from "../core/notifier/sender.js";
 import { SLACK_CHANNEL } from "@agentx/contracts";
 import { z } from "zod";
 import { ACTION_PREFIX, CHANGES_CALLBACK, CHANGES_INPUT, changesModal, cleanChatText, escapeText } from "../plugins/channel/slack/index.js";
@@ -112,7 +113,7 @@ export function corePlanPressHandler(deps: CorePlanPressDeps): SlackActionHandle
       log("core_plan_press.answered", { decision: "APPROVE", status: answer.status, ...(answer.status === "refused" ? { reason: answer.reason } : {}) });
       if (answer.status === "refused") { await tell(action.responseUrl, decisionRefusalWords(answer.reason)); return; }
       if (answer.status === "duplicate") return;
-      try { await deps.update({ channel: action.thread.channelId, ts: action.messageTs, ...decidedCard(action.messageText, APPROVED_CARD_WORDS) }); } catch (error) { log("core_plan_press.card_update_failed", { errorName: errorName(error) }); }
+      try { await sendSlackEdit(deps, { channel: action.thread.channelId, ts: action.messageTs, ...decidedCard(action.messageText, APPROVED_CARD_WORDS) }); } catch (error) { log("core_plan_press.card_update_failed", { errorName: errorName(error) }); }
     },
   };
 }
@@ -151,7 +152,7 @@ export function corePlanSubmission(deps: CorePlanPressDeps): (payload: Record<st
     log("core_plan_press.answered", { decision: "REQUEST_CHANGES", status: answer.status, ...(answer.status === "refused" ? { reason: answer.reason } : {}) });
     if (answer.status === "refused") return fieldError(decisionRefusalWords(answer.reason));
     if (answer.status === "decided") {
-      try { await deps.update({ channel: context.s, ts: context.m, ...decidedCard(context.x, CHANGES_CARD_WORDS) }); } catch (error) { log("core_plan_press.card_update_failed", { errorName: errorName(error) }); }
+      try { await sendSlackEdit(deps, { channel: context.s, ts: context.m, ...decidedCard(context.x, CHANGES_CARD_WORDS) }); } catch (error) { log("core_plan_press.card_update_failed", { errorName: errorName(error) }); }
     }
     return { response_action: "clear" };
   };

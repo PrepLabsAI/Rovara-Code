@@ -22,6 +22,7 @@ import { readTaskThread } from "../channel/threads.js";
 import type { AfterMergeHosts } from "./deploy-source.js";
 import type { AfterMergeLog, AfterMergeReport, AfterMergeReporter } from "./ports.js";
 import { SENT_ENTITY, SURFACES, WATCH_KEPT_DAYS, expiryOf, readSent, sentKey, type Surface } from "./records.js";
+import { sendChatEvent } from "../notifier/sender.js";
 
 const LEASE_MS = 120_000;
 const COMMENT_MAX = 200;
@@ -153,7 +154,7 @@ export function createAfterMergeReporter(options: AfterMergeReporterOptions): Af
           const event: ChannelEvent = {
             version: 1, id: `evt_${sha("after-merge-report", orgId, report.reportId).slice(0, 32)}`, channel: conversation.channel, conversation, createdAt: new Date(options.now()).toISOString(), type: "progress", data: { text },
           };
-          await adapter.deliver(event);
+          await sendChatEvent(adapter, event);
           return "sent";
         }));
       }

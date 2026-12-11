@@ -11,6 +11,7 @@ import { channelEventId, type ChannelAdapter, type ConversationRef, type TaskVie
 import { createHash } from "node:crypto";
 import { decideNotices, seenOf, type Notice, type Seen, type TargetKind } from "./decide.js";
 import type { RenderContext } from "./render.js";
+import { sendChatEvent } from "./sender.js";
 
 /** A place that follows a task. `ref` is its stable name (the thread, the session, the person), the key its `Seen` is stored under. */
 export type Binding =
@@ -106,7 +107,7 @@ export function channelMessageSink(adapter: Pick<ChannelAdapter, "deliver">, cha
     async send(binding, notice, meta) {
       if (binding.kind !== "slack" || notice.target !== "slack") throw new Error("a chat sink takes only chat notices");
       const id = /^evt_[A-Za-z0-9_-]{16,64}$/u.test(meta.eventId) ? meta.eventId : channelEventId();
-      await adapter.deliver({
+      await sendChatEvent(adapter, {
         version: 1, id, channel, conversation: binding.conversation, createdAt: new Date(now()).toISOString(), type: "message",
         data: { text: notice.message.text, key: notice.key.replace(/[^A-Za-z0-9._:-]/gu, "_").slice(0, 128), parts: notice.message.parts },
       });

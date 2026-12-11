@@ -24,6 +24,7 @@ import type { TicketRef, TicketUpdatesDependencies } from "./handler.js";
 import { noteWriteAccessMissing, noteWriteAccessOk } from "./settings.js";
 import { noteStatusAnswer } from "./status-answer.js";
 import { renderReplies, renderRoot, visibleEntries } from "./thread-render.js";
+import { sendTicketComment, sendTicketCommentEdit } from "../notifier/sender.js";
 
 export const THREAD_REPLIES_PER_TASK = 20;
 /** Of the replies a task may have, this many may only be a question or the plan ready, so a status line never uses the last of them. */
@@ -138,7 +139,7 @@ async function createRoot(
     }
     spent = true;
     await input.note();
-    const posted = await tracker.comment!(input.ref, input.text, deps.scope, { key: `ticket_update:${taskId}:thread_root`, requirePrivate: true })
+    const posted = await sendTicketComment(tracker, input.ref, input.text, deps.scope, { key: `ticket_update:${taskId}:thread_root`, requirePrivate: true })
       .then((answer) => ({ ok: true as const, answer }), (error: unknown) => { if (isFinal(error)) return { ok: false as const, reason: refusalOf(error) }; throw error; });
     if (!posted.ok) {
       await giveBack(deps, hour).catch(() => undefined);
@@ -197,7 +198,7 @@ async function editRoot(
     }
     spent = true;
     await input.note();
-    const written = await tracker.updateComment!(input.ref, input.commentId, input.text, deps.scope).then(() => ({ ok: true as const }), (error: unknown) => { if (isFinal(error)) return { ok: false as const, reason: refusalOf(error) }; throw error; });
+    const written = await sendTicketCommentEdit(tracker, input.ref, input.commentId, input.text, deps.scope).then(() => ({ ok: true as const }), (error: unknown) => { if (isFinal(error)) return { ok: false as const, reason: refusalOf(error) }; throw error; });
     if (!written.ok) {
       await giveBack(deps, hour).catch(() => undefined);
       spent = false;
@@ -248,7 +249,7 @@ async function postReplies(
       }
       spent.push(hour);
       await input.note();
-      const posted = await tracker.comment!(input.ref, draft.text, deps.scope, { key: `ticket_update:${taskId}:${name}`, requirePrivate: true, parentId: input.commentId })
+      const posted = await sendTicketComment(tracker, input.ref, draft.text, deps.scope, { key: `ticket_update:${taskId}:${name}`, requirePrivate: true, parentId: input.commentId })
         .then(() => "posted", (error: unknown) => { if (isFinal(error)) return refusalOf(error); throw error; });
       if (posted !== "posted") await refund();
       if (posted === "needs_write_access") await noteWriteAccessMissing(deps, orgId, ticket.tracker).catch(() => undefined);

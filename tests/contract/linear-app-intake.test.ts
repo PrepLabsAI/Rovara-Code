@@ -1101,8 +1101,10 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     expect(said(w)[0]).toEqual(["thought", AGENT_LOOKING]);
     const stopped = said(w)[1]![1] as string;
     expect(stopped).toMatch(/^Stopped: /);
-    expect(stopped).toMatch(/What to do: .+ in Rovara\./);
-    expect(stopped).toMatch(/Reference: INC-[0-9A-F]{8}\./);
+    // The one action of the stop (the words table's Retry, a button only the task page has), then the reference, said once (the cause carries it).
+    expect(stopped).toContain("To retry now, open the task in Rovara.");
+    expect(stopped.match(/INC-[0-9A-F]{8}/gu)).toHaveLength(1);
+    expect(stopped).toMatch(/\(ref INC-[0-9A-F]{8}\)/u);
     expect(w.logs).toContainEqual(expect.objectContaining({ event: "linear.session_stopped", code: "PLATFORM_ERROR" }));
     // A redelivery after Linear's retry says the stop once (the activity id is made from the session, so Linear refuses a repeat).
     w.linear.readFault.next = "none";

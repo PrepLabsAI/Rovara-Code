@@ -239,6 +239,7 @@ import { githubReviewRequestWiring } from "./github-review-request-wiring.js";
 import type { ReviewCommentEvent, ReviewRequestResult } from "../core/sources/github-review-request.js";
 import { readWikiTaskUse } from "../core/wiki/agent-context.js";
 import { creatorMayUseProject } from "../developer/role-may.js";
+import { sendChatEvent, sendLinearActivity } from "../core/notifier/sender.js";
 
 type DynamoSender = { send(command: unknown): Promise<unknown> };
 
@@ -1267,7 +1268,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             seenIn.push(async (_taskId, notes) => {
               for (const note of notes) {
                 if (note.channel !== "linear" || note.replyRef === undefined) continue;
-                await linearCompanyApiAccess(connections, companyId, linearFetch).agentActivity({ sessionId: note.replyRef, activityId: agentActivityIdOf(note.replyRef, "seen", note.messageId), type: "thought", body: AGENT_SEEN, signal: AbortSignal.timeout(5_000) });
+                await sendLinearActivity(linearCompanyApiAccess(connections, companyId, linearFetch).agentActivity, { sessionId: note.replyRef, activityId: agentActivityIdOf(note.replyRef, "seen", note.messageId), type: "thought", body: AGENT_SEEN, signal: AbortSignal.timeout(5_000) });
               }
             });
           }
@@ -1310,7 +1311,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             postNote: async (conversation, text, operationId) => {
               const adapter = inputs.chatThreads?.adapterFor(companyId, conversation.channel);
               if (adapter === undefined) throw new Error("thread transport unavailable");
-              await adapter.deliver({ version: 1, id: `idle-cancel-${operationId}`, channel: conversation.channel, conversation, createdAt: now().toISOString(), type: "progress", data: { text } });
+              await sendChatEvent(adapter, { version: 1, id: `idle-cancel-${operationId}`, channel: conversation.channel, conversation, createdAt: now().toISOString(), type: "progress", data: { text } });
             } });
           report.failed += idle.failed;
           return report;

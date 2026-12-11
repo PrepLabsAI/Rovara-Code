@@ -1,7 +1,7 @@
 // The retired workflow's additional thread moments, using its message builders and the core's
 // company/member checks and durable notice claims. Re-read on every session refresh: a failed
 // post is retried even when the summary did not change, and an old event never narrates an old step.
-import { isPlanUnreadableBlockReason, type OrgId, type RichMessage, type WorkflowSnapshot, PLAN_UNREADABLE_CATEGORIES, planUnreadableCategory } from "@agentx/contracts";
+import { isPlanUnreadableBlockReason, typedStopOf, type OrgId, type RichMessage, type WorkflowSnapshot, PLAN_UNREADABLE_CATEGORIES, planUnreadableCategory } from "@agentx/contracts";
 import { workflowMessage, workflowMessageKey, type WorkflowMessageContext } from "../../developer/workflow-messages.js";
 import { AutoFixAskSchema } from "../../developer/autofix-messages.js";
 import { planRunRevisionsPast } from "../../developer/plan-self-check.js";
@@ -11,6 +11,7 @@ import { readTaskThread } from "./threads.js";
 import { threadSender, type ThreadNoticeDeps } from "./thread-notices.js";
 import { stateOffers, type OfferCapabilities } from "../task-actions/offers.js";
 import { taskActionButtons } from "./task-action-cards.js";
+import { sendChatEvent } from "../notifier/sender.js";
 
 export function workflowThreadRefresh(deps: Pick<ThreadNoticeDeps, "store" | "registry" | "now" | "companyOf" | "isMember" | "log" | "taskUrl" | "milestones"> & { companyId: OrgId; messageOf: (message: { text: string; blocks: unknown[] }) => RichMessage | undefined; /** S1: what the host can serve of the task action registry (see `ThreadNoticeDeps.taskActions`). */ taskActions?: OfferCapabilities | undefined }) {
   const sender = threadSender(deps);
@@ -34,7 +35,7 @@ export function workflowThreadRefresh(deps: Pick<ThreadNoticeDeps, "store" | "re
     if (data === undefined) throw new Error("workflow thread message is unreadable");
     // S1: where the thread's adapter takes task action presses, what the task offers now is buttons on the notice (public: the press is judged for whoever presses).
     const withActions = await withTaskActions(deps, adapter.capabilities, data, task as unknown as TaskRecord, taskPageUrl);
-    await sender.send(orgId, sessionId, notice.key, () => adapter.deliver({ version: 1, id: notice.id, channel: thread.conversation.channel,
+    await sender.send(orgId, sessionId, notice.key, () => sendChatEvent(adapter, { version: 1, id: notice.id, channel: thread.conversation.channel,
       conversation: thread.conversation, createdAt: new Date(deps.now()).toISOString(), type: "message", data: withActions }));
   };
 }
@@ -79,7 +80,8 @@ function feedbackReadyNotice(ready: FeedbackReady, taskPageUrl: string | undefin
 function coreWorkflowNotice(context: WorkflowMessageContext) {
   const message = workflowMessage(context);
   if (message === undefined) return undefined;
-  const page = context.taskPageUrl === undefined ? "" : `\nOpen the task page to act: ${context.taskPageUrl}`;
+  // A typed stop already says where to act (its action is a link to the task page, or "Waiting on <who>."), so the page is not said twice.
+  const page = context.taskPageUrl === undefined || typedStopOf(context.workflow) !== undefined ? "" : `\nOpen the task page to act: ${context.taskPageUrl}`;
   return { text: message.text + page, blocks: [
     ...message.blocks.filter((block) => block["type"] !== "actions"),
     ...(page === "" ? [] : [{ type: "section", text: { type: "mrkdwn", text: page.trim() } }]),
