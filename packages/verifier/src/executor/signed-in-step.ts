@@ -112,9 +112,15 @@ export async function runSignedInStep(plan: SignedInStepPlan, secret: SignedInSt
   });
   const lines: SignedInStepLine[] = [];
   const signed = await driver.signIn({ side: plan.side, path: plan.path, recipe: plan.recipe, roleProfileId: plan.roleProfileId });
-  for (const value of signed.issued ?? []) lines.push(issuedLine(value));
-  lines.push({ t: "signin", status: signed.status });
-  if (signed.status === "ok") lines.push(...(await verdictLines(driver, signed.session, plan.assertions, deadline, now)));
+  const issued = (signed.issued ?? []).map(issuedLine);
+  // A value this step cannot print (too long, a name too long) can never reach the worker's register, so it would stay out of its redaction and its leak scan: a sign-in that issued one is a sign-in that failed, never one that
+  // reads "ok" with a value missing. The values that can be printed still are, so they are registered.
+  const unprintable = issued.some((line) => !SignedInStepLineSchema.safeParse(line).success);
+  lines.push(...issued.filter((line) => SignedInStepLineSchema.safeParse(line).success));
+  const status = unprintable ? "failed" : signed.status;
+  lines.push({ t: "signin", status });
+  if (status === "ok" && signed.status === "ok") lines.push(...(await verdictLines(driver, signed.session, plan.assertions, deadline, now)));
+  else if (unprintable && signed.status === "ok") await driver.closeSession(signed.session).catch(() => undefined);
   lines.push({ t: "blocked", count: driver.blockedBrowserRequests() });
   return lines.filter((line) => SignedInStepLineSchema.safeParse(line).success);
 }

@@ -3,6 +3,7 @@
 // Pure, browser-safe, no model text: every sentence is fixed words and numbers. Free text (a requirement's own words) is only ever returned as data (`unprovenRequirements`), for the caller to make inert.
 import { standInProvenByNote } from "./sign-in-mark.js";
 import type { RequirementEvidenceKind } from "./requirement-proof-rule.js";
+import type { MergeProofStanding } from "./merge-proof-rules.js";
 import { PROOF_SHOWN_STATES, PROVEN_BY, proofLevelFor, type CheckResult, type ProofLevel, type ProofRequirement, type ProofShownCounts, type ProofShownState, type ProofSummary, type ProofSummaryLine, type ProvenBy } from "./proof-record.js";
 
 /**
@@ -247,6 +248,16 @@ export function proofShownCounts(proof: ProofSummary): ProofShownCounts {
   const states = requirements.map((requirement) => (requirement.status !== "proven" && requirementShownState(requirement) === "proven" ? "not_proven" : requirementShownState(requirement)));
   const count = (state: ProofShownState): number => states.filter((entry) => entry === state).length;
   return { total: requirements.length, proven: count("proven"), notProven: count("not_proven"), couldNotCheck: count("could_not_check"), failed: count("failed") };
+}
+
+/**
+ * What Merge asks of a proof: the requirements that "Couldn't check" and the failures (requirements that read "Failed" plus the checks that failed: the box says "Not safe to merge yet" for either, so Merge needs a reason for either).
+ * The one function the task view, the action door and the merge core's own read all use, so none counts differently.
+ */
+export function mergeProofStandingOf(proof: ProofSummary): MergeProofStanding {
+  const counts = proofShownCounts(proof);
+  const checks = checkCounts(proof).fail;
+  return { couldNotCheck: counts.couldNotCheck, failed: counts.failed + checks, ...(checks > 0 ? { failedChecks: checks } : {}) };
 }
 
 const lines = (count: number): string => `${String(count)} ${count === 1 ? "requirement" : "requirements"}`;
