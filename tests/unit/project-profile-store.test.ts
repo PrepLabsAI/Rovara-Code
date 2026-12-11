@@ -29,8 +29,9 @@ const row = (over: Partial<ProfileRow> = {}): ProfileRow => ({
 });
 const scanOf = (files: Record<string, string>) => scanRepository(boundedReader(Object.keys(files), (path) => Promise.resolve(files[path])).reader, { repo: "svc", commit: "a".repeat(40) });
 const deps = (store: MemoryDocumentStore, secrets: string[] = []) => ({ store, now, secretsStored: async () => new Set(secrets) });
-const input = async (over: { row?: ProfileRow; files?: Record<string, string> } = {}) => ({
-  orgId: org, project: "p1", taskId: "t1", handle: handle(over.files ?? FILES), row: over.row ?? row(), scan: await scanOf(over.files ?? FILES), repositoryCount: 1,
+const STORED = { stored: true as const, baselineRef: "TESTENV#BASELINE#SETUP#LATEST", tests: 12, failing: 0 };
+const input = async (over: { row?: ProfileRow; files?: Record<string, string>; baseline?: typeof STORED | undefined } = {}) => ({
+  orgId: org, project: "p1", taskId: "t1", handle: handle(over.files ?? FILES), row: over.row ?? row(), scan: await scanOf(over.files ?? FILES), repositoryCount: 1, baseline: "baseline" in over ? over.baseline : STORED,
 });
 
 describe("what a run proved becomes the profile", () => {
@@ -42,9 +43,17 @@ describe("what a run proved becomes the profile", () => {
     const unit = profile.units[0]!;
     expect(unit.path).toBe(".");
     expect(unit.build).toMatchObject({ state: "verified", evidence: { runId: "t1", commit: "a".repeat(40) } });
-    expect(unit.test).toMatchObject({ state: "verified", value: { command: "npm run test", minutes: 2, baselineRef: "" } });
+    expect(unit.test).toMatchObject({ state: "verified", value: { command: "npm run test", tests: 12, minutes: 2, baselineRef: "TESTENV#BASELINE#SETUP#LATEST" } });
     expect(unit.app).toMatchObject({ state: "missing", gap: { fix: { id: "profile.run_setup" } } });
     expect(unit.read?.value?.rules).toEqual(["AGENTS.md"]);
+  });
+
+  it("a passing test check with no baseline stored is not verified: the exit code alone proves no count and no baseline", async () => {
+    const store = new MemoryDocumentStore();
+    await recordRunInProfile(deps(store), await input({ baseline: undefined }));
+    const unit = (await readProjectProfile(store, org, "p1"))!.units[0]!;
+    expect(unit.build).toMatchObject({ state: "verified" });
+    expect(unit.test).toMatchObject({ state: "missing", gap: { fix: { id: "profile.run_setup" } } });
   });
 
   it("a failed install lowers build with the fixed words and the fix", () => {

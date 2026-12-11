@@ -14,7 +14,7 @@
 import type { OrgId } from "@agentx/contracts";
 import type { TestEnvDeps } from "../test-env/deps.js";
 import { readKnownFailingMarks, knownFailingTaskBranches, verificationResultsEnabled } from "../test-env/known-failing.js";
-import { usableNightlyBaseline } from "../test-env/nightly-usable.js";
+import { usableBaselineForResults } from "../test-env/nightly-usable.js";
 import { isFixedEnvironmentNote } from "./test-result-items.js";
 import { ranNoChecks } from "./agent-rerun.js";
 import {
@@ -308,7 +308,7 @@ export async function alreadyFailingForResults(deps: Pick<TestEnvDeps, "store" |
     const marks = await readKnownFailingMarks(deps, input.companyId, input.project);
     const taskBranches = await knownFailingTaskBranches(deps, input.taskId);
     if (taskBranches === undefined) return [];
-    const baseline = await usableNightlyBaseline(deps, input.companyId, input.project, { taskBranches });
+    const baseline = await usableBaselineForResults(deps, input.companyId, input.project, { taskBranches });
     // No usable complete baseline means the whole exemption read is unavailable.
     if (baseline === undefined) return [];
     return [...baseline.failed, ...marks.marks.map(({ name, checkId }) => ({ name, checkId }))];
