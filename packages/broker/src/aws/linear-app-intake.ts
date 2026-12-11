@@ -212,7 +212,8 @@ async function say(wiring: LinearAppIntakeWiring, ids: Ids, activity: { sessionI
     const posted = await sendLinearActivity(linearCompanyApiAccess(wiring.connections, ids.companyId, wiring.fetch).agentActivity, input);
     wiring.log({ event: "linear.agent_activity", ...ids, activity: activity.type, posted });
   } catch (error) {
-    wiring.log({ event: "linear.agent_activity_failed", ...ids, activity: activity.type, code: error instanceof AgentXError ? error.code : error instanceof TrackerWriteRefusedError ? "TRACKER_WRITE_REFUSED" : "unknown" });
+    // Never silent: the code says what failed, and `reason` says what comes of it. A delivery that fails after the ack is given back to Linear (503), which tells it again with the same activity ids; any other post is not told again (a stop of a task is the ticket handler's, which retries).
+    wiring.log({ event: "linear.agent_activity_failed", ...ids, activity: activity.type, code: error instanceof AgentXError ? error.code : error instanceof TrackerWriteRefusedError ? "TRACKER_WRITE_REFUSED" : "unknown", reason: activity.type === "error" ? "retried_by_linear_redelivery" : "not_retried" });
   }
 }
 

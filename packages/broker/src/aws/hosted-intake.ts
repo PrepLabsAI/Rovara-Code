@@ -212,6 +212,8 @@ export interface HostedTicketUpdatesInput {
   planSummaryOf?: TicketUpdatesDependencies["planSummaryOf"];
   /** The task log's hook (`core/task-log/hooks.ts`): the ticket's thread is brought up to date when an answer, a decision or a question is committed. Absent: only a milestone updates the thread. */
   taskLog?: Pick<TaskLogHooks, "subscribe"> | undefined;
+  /** The task's page on the web (its session's, else its project's), for the link a stop notice carries. Absent: the notice has no link. */
+  pageOf?: TicketUpdatesDependencies["pageOf"];
   /** The company's session-levels members reader (`deployedSessionMembers`): a `web` People entry counts toward "shared" only while this finds the person a live member with a grant on the task's project. Absent: web entries do not count. */
   members?: SessionMembers | undefined;
 }
@@ -243,6 +245,7 @@ export function hostedTicketUpdates(input: HostedTicketUpdatesInput): CodeMilest
     store: input.store, now: input.now, scope: { orgId: companyId }, trackerFor: hostedTrackerFor(companyId, input.connections, input.fetch), log: emit,
     taskShared: hostedTaskShared({ store: input.store, now: input.now, companyId, members: input.members }),
     ...(input.planSummaryOf === undefined ? {} : { planSummaryOf: input.planSummaryOf }),
+    ...(input.pageOf === undefined ? {} : { pageOf: input.pageOf }),
   };
   input.taskLog?.subscribe(async (taskId) => {
     // The hook is this company's own flow, but a task id is not company-scoped: a task of another company is not refreshed from here.

@@ -119,7 +119,7 @@ import { createHostedAutomationStop, createHostedWikiRefresh } from "../core-hos
 import { createUpkeepAdministers, createUpkeepRecipients } from "../core-host/upkeep-recipients.js";
 import { queueSetupBroken } from "../core/notify/attention.js";
 import type { ChatThreads } from "../core-host/chat-threads.js";
-import { projectPageUrl } from "../core/decisions/open-path.js";
+import { projectPageUrl, sessionPageUrl } from "../core/decisions/open-path.js";
 import { createCoreTaskRuleRoutes } from "./core-task-rule-routes.js";
 import type { DeveloperTaskRouteDependencies } from "./developer-tasks.js";
 import { recordChatThread } from "../core-host/chat-thread-record.js";
@@ -1224,6 +1224,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             for (const handler of hostedTicketUpdates({
               companyId, store: registry.require("storage"), connections: inputs.linearIntake.connections, fetch: inputs.linearIntake.fetch, now: () => now().getTime(), log,
               planSummaryOf: hostedPlanSummaryOf({ flow: flow.deps, registry, companyId, now }), taskLog,
+              pageOf: (task) => (task.sessionId === undefined ? projectPageUrl(originOf(), task.project) : sessionPageUrl(originOf(), task.sessionId)),
               members: deployedSessionMembers(companyId, { membershipOf, projectGrantRole }),
             })) milestones.register(handler);
           }
