@@ -145,8 +145,6 @@ export * from "./workspace.js";
 export * from "./admin.js";
 export * from "./admin-changes.js";
 export * from "./eval-stats.js";
-export * from "./eval-memory.js";
-export * from "./eval-replay-measure.js";
 export * from "./e2e-node.js";
 export * from "./e2e-runtime-capabilities.js";
 export * from "./e2e-runtime-registration.js";
@@ -435,7 +433,6 @@ export * from "./pull-request-words.js";
 export * from "./e2e-model-spend.js";
 
 // Learning v2: the Team record and lessons (R1).
-export * from "./lessons.js";
 export * from "./app-lessons.js";
 export * from "./lessons-local-tools.js";
 export * from "./lesson-wording.js";
@@ -533,7 +530,6 @@ export * from "./product-families.js";
 export * from "./eval-discovery-report.js";
 export * from "./eval-wrapper.js";
 export * from "./eval-wrapper-templates.js";
-export * from "./eval-proof-basis.js";
 
 export * from "./model-gateway-token.js";
 export * from "./payer.js";
