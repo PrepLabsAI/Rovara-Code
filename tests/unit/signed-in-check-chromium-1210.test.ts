@@ -2,7 +2,6 @@
 // base (nobody), candidate (admins only), leak (everyone, the control). The run signs in as an admin and as a member on each side, by path a (the app's own form) and by path c (a session Rovara mints with the run's
 // secret), and the browser may load nothing but the app.
 import { createHmac } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -15,6 +14,7 @@ import { runSignedInCheck } from "../../packages/verifier/src/executor/signed-in
 import { createChromiumSignedInDriver, type SignedInMinter } from "../../packages/verifier/src/executor/signed-in-chromium.js";
 import { createSignedInRunMaterial, createSignedInSecrets, type SignedInRunMaterial } from "../../packages/verifier/src/executor/signed-in-secrets.js";
 import { signedInAppEnv } from "../../packages/verifier/src/host/signed-in-host-plan.js";
+import { chromiumMustBeInstalledOnCi, skipWithoutChromium } from "../support/chromium-required.js";
 
 /** The fixture app's own session format (`tests/fixtures/signed-in-app/session.mjs`): `<base64url JSON>.<HMAC-SHA256 keyed by SESSION_SECRET>`. */
 const COOKIE_NAME = "app_session";
@@ -22,7 +22,7 @@ const signSession = (secret: string, session: { email: string; role: string }) =
   const body = Buffer.from(JSON.stringify(session)).toString("base64url");
   return `${body}.${createHmac("sha256", secret).update(body).digest("base64url")}`;
 };
-const haveChromium = existsSync(chromium.executablePath());
+chromiumMustBeInstalledOnCi();
 const FIXTURE = join(process.cwd(), "tests/fixtures/signed-in-app");
 const freePort = () => new Promise<number>((resolve, reject) => {
   const server = createServer();
@@ -47,7 +47,7 @@ const CLAIM = 'Admins see an "Export CSV" button on the orders page and members 
 
 let browser: Browser | undefined;
 const roots: string[] = [];
-beforeAll(async () => { if (haveChromium) browser = await chromium.launch(); });
+beforeAll(async () => { if (!skipWithoutChromium) browser = await chromium.launch(); });
 afterAll(async () => { await browser?.close(); await Promise.all(roots.map((dir) => rm(dir, { recursive: true, force: true }))); });
 
 /** The app of one side: the project's own start command in the side's directory, with exactly the host's env (the accounts file at a temp path). */
@@ -86,7 +86,7 @@ async function runOnce(input: { sessionPath: "a" | "c"; candidateDir: "candidate
 const mintWith = (secretOf: (signingSecret: string | undefined) => string): SignedInMinter => async ({ role, account, signingSecret }) =>
   ({ name: COOKIE_NAME, value: signSession(secretOf(signingSecret), { email: account.email, role: role.roleRef }) });
 
-describe.skipIf(!haveChromium)("signed-in page checks in a real Chromium", () => {
+describe.skipIf(skipWithoutChromium)("signed-in page checks in a real Chromium", () => {
   it("path a: proves that the admin sees the button and the member does not, on the base and on the change", async () => {
     const { result, material, secrets } = await runOnce({ sessionPath: "a", candidateDir: "candidate" });
     expect(result.proof).toMatchObject({ status: "proven", reason: "proven" });

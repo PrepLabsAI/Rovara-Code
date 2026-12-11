@@ -1,6 +1,6 @@
 // R3-2 with R3-9 and R3-10: the signed-in runner wired to Rovara's stand-in for a hosted provider, with Supabase. The docker CLI is a script that starts the stand-in's own server in this process from the
 // container's own config file, so the slot, the plan, the registered secrets, the bridge and the driver are the real ones; only the container is not.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { createServer as createNetServer } from "node:net";
@@ -16,8 +16,9 @@ import { createSignedInRunMaterial, createSignedInSecrets } from "../../packages
 import type { DockerCli } from "../../packages/verifier/src/host/docker-application-host.js";
 import { runHostedSignedInCheck, type HostedDriverPart } from "../../packages/verifier/src/host/signed-in-hosted-auth.js";
 import { sandboxFetch, type EgressWitness } from "../support/hosted-auth-world.js";
+import { chromiumMustBeInstalledOnCi, skipWithoutChromium } from "../support/chromium-required.js";
 
-const haveChromium = existsSync(chromium.executablePath());
+chromiumMustBeInstalledOnCi();
 const roles = [{ profileId: "admin", roleRef: "admin", tenantRef: "tenant-a" }, { profileId: "member", roleRef: "member", tenantRef: "tenant-a" }];
 const recipeOf = (sessionPath: "a" | "c"): SignedInRecipe => SignedInRecipeSchema.parse({
   schemaVersion: "signed-in-recipe/v1", origin: "project-profile", seedProfileId: E2E_ACCOUNTS_FILE_SEED_PROFILE, sessionPath, secretEnv: "SESSION_SECRET",
@@ -38,7 +39,7 @@ const roots: string[] = [];
 const servers: RunningStandIn[] = [];
 const apps: Server[] = [];
 let browser: Browser | undefined;
-beforeAll(async () => { if (haveChromium) browser = await chromium.launch(); });
+beforeAll(async () => { if (!skipWithoutChromium) browser = await chromium.launch(); });
 afterAll(async () => { await browser?.close(); });
 afterEach(async () => {
   while (servers.length > 0) await servers.pop()!.close();
@@ -155,7 +156,7 @@ async function runWired(sessionPath: "a" | "c") {
   return { result, secrets, seen, calls, material };
 }
 
-describe.skipIf(!haveChromium)("a hosted-auth app, signed in through Rovara's Supabase stand-in", () => {
+describe.skipIf(skipWithoutChromium)("a hosted-auth app, signed in through Rovara's Supabase stand-in", () => {
   it("path a: the app's own form signs in through the stand-in, and the change is proven for the admin and not the member", async () => {
     const { result, secrets, seen, calls, material } = await runWired("a");
     expect(result.proof).toMatchObject({ status: "proven", reason: "proven" });

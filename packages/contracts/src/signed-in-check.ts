@@ -210,6 +210,18 @@ const RoleSideSchema = z.object({ signIn: z.enum(["ok", "failed"]), assertions: 
 const SignedInSideSchema = z.object({ app: z.enum(["ready", "app_did_not_start", "time_limit"]), roles: z.record(z.string().regex(PLAIN_ID), RoleSideSchema), egressAttempts: z.number().int().min(0).max(1_000_000) }).strict();
 
 /** What a signed-in run puts out: verdicts and counts, fixed words, and nothing else. Strict, so the run cannot carry a page text, an account or a value of the run to a reader. */
+/**
+ * What the sandbox ran to get signed in, for the PROOF RECORD (R3-4, R3-5): the agent-written role command as written (placeholders unfilled, so no value of the run), the kind of mail source that confirmed a sign-up, and the
+ * repo's own login command with its exit code. Plain one-line words only; the output is scanned for the run's secrets before it is returned, like everything else.
+ */
+const RecordText = z.string().min(1).max(1_000).regex(NO_HIDDEN, "one plain line");
+export const SignedInRecordSchema = z.object({
+  roleCommands: z.array(z.object({ profileId: z.string().min(1).max(40), roleRef: z.string().min(1).max(40), text: RecordText, exitCode: z.number().int().min(0).max(255) }).strict()).max(40),
+  mail: z.array(z.object({ profileId: z.string().min(1).max(40), kind: z.enum(["stdout", "dir", "mailpit", "none"]), confirmed: z.boolean() }).strict()).max(40),
+  repoLogin: z.array(z.object({ side: z.enum(["base", "candidate"]), kind: z.enum(["playwright_setup", "seed"]), command: RecordText, exitCode: z.number().int().min(0).max(255) }).strict()).max(8),
+}).strict();
+export type SignedInRecord = z.infer<typeof SignedInRecordSchema>;
+
 export const SignedInRunOutputSchema = z.object({
   schemaVersion: z.literal("signed-in-run/v1"),
   status: z.enum(SIGNED_IN_STATUSES),
@@ -222,6 +234,8 @@ export const SignedInRunOutputSchema = z.object({
   egressAttempts: z.number().int().min(0).max(1_000_000),
   /** What the sandbox ran, as fixed words (no value of the run). */
   sessionPathWords: z.string().max(120),
+  /** What the sandbox ran to sign in (path a's repo login, path b's role commands and mail). Absent when the run ran none. */
+  record: SignedInRecordSchema.optional(),
 }).strict();
 export type SignedInRunOutput = z.infer<typeof SignedInRunOutputSchema>;
 export const SIGNED_IN_PATH_WORDS: Readonly<Record<SessionPath, string>> = Object.freeze({

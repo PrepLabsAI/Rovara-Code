@@ -101,6 +101,36 @@ export function createChromiumSignedInDriver(input: SignedInChromiumInput): Sign
     ];
   }
 
+  /** Path `c` with the app's own session library: the minter's cookie, told to the register in the issued list before the first page is opened with it. */
+  async function mintedSession(context: BrowserContext, recipe: SignedInRecipe, role: SignedInRole, account: E2EExecutorAccount): Promise<SignedInSignInResult<Session>> {
+    const cookie = await input.minter!({ recipe, role, account, signingSecret: input.signingSecret });
+    const minted: SignedInIssuedValue = { kind: "cookie", name: cookie.name, value: cookie.value, httpOnly: true, minted: true };
+    await context.addCookies([{ name: cookie.name, value: cookie.value, url: origin, httpOnly: true, sameSite: "Lax" }]);
+    return { status: "ok", session: { context, recipe }, issued: [minted] };
+  }
+
+  /** Paths `a` (the repo's own login, else the form) and `b` (sign-up, then the form), on one page that is closed once the context holds the session. */
+  async function pageSession(context: BrowserContext, run: { side: SignedInSideName; path: SessionPath; recipe: SignedInRecipe; role: SignedInRole; account: E2EExecutorAccount }): Promise<SignedInSignInResult<Session>> {
+    const { side, path, recipe, role, account } = run;
+    const page = await context.newPage();
+    let extra: readonly SignedInIssuedValue[] = [];
+    if (path === "a" && input.repoLogin !== undefined) {
+      const done = await input.repoLogin({ side, context, page, origin, recipe, role });
+      if (done.status !== "ok") {
+        await context.close().catch(() => undefined);
+        // `refused` is a login Rovara will not use: "unavailable", which the check reports as "couldn't check".
+        return { status: done.status === "refused" ? "unavailable" : "failed", issued: done.issued ?? [] };
+      }
+      extra = done.issued ?? [];
+    } else {
+      const signedUp = path !== "b" || await input.signUp!({ page, origin, recipe, role, account });
+      if (!signedUp || !(await formSignIn(page, recipe, account))) { await context.close().catch(() => undefined); return { status: "failed" }; }
+    }
+    const issued = [...extra, ...await issuedBy(context)];
+    await page.close().catch(() => undefined);
+    return { status: "ok", session: { context, recipe }, issued };
+  }
+
   /** Path `c` for a hosted provider: the session the stand-in made for the role, set in the context before any page is opened. Null from the stand-in is "unavailable": it cannot mint for this role. */
   async function hostedSession(context: BrowserContext, recipe: SignedInRecipe, role: SignedInRole): Promise<SignedInSignInResult<Session>> {
     const minted = input.hosted!.mintSignIn(role.roleRef);
@@ -151,31 +181,8 @@ export function createChromiumSignedInDriver(input: SignedInChromiumInput): Sign
       let context: BrowserContext | undefined;
       try {
         context = await newContext();
-        if (path === "c" && input.hosted !== undefined) return await hostedSession(context, recipe, role);
-        if (path === "c") {
-          const cookie = await input.minter!({ recipe, role, account, signingSecret: input.signingSecret });
-          // Told to the register in the issued list, before the first page is opened with it.
-          const minted: SignedInIssuedValue = { kind: "cookie", name: cookie.name, value: cookie.value, httpOnly: true, minted: true };
-          await context.addCookies([{ name: cookie.name, value: cookie.value, url: origin, httpOnly: true, sameSite: "Lax" }]);
-          return { status: "ok", session: { context, recipe }, issued: [minted] };
-        }
-        const page = await context.newPage();
-        if (path === "a" && input.repoLogin !== undefined) {
-          const done = await input.repoLogin({ side, context, page, origin, recipe, role });
-          if (done.status !== "ok") {
-            await context.close().catch(() => undefined);
-            // `refused` is a login Rovara will not use: "unavailable", which the check reports as "couldn't check".
-            return done.status === "refused" ? { status: "unavailable", issued: done.issued ?? [] } : { status: "failed", issued: done.issued ?? [] };
-          }
-          const issued = [...(done.issued ?? []), ...await issuedBy(context)];
-          await page.close().catch(() => undefined);
-          return { status: "ok", session: { context, recipe }, issued };
-        }
-        if (path === "b" && !(await input.signUp!({ page, origin, recipe, role, account }))) { await context.close().catch(() => undefined); return { status: "failed" }; }
-        if (!(await formSignIn(page, recipe, account))) { await context.close().catch(() => undefined); return { status: "failed" }; }
-        const issued = await issuedBy(context);
-        await page.close().catch(() => undefined);
-        return { status: "ok", session: { context, recipe }, issued };
+        if (path === "c") return input.hosted !== undefined ? await hostedSession(context, recipe, role) : await mintedSession(context, recipe, role, account);
+        return await pageSession(context, { side, path, recipe, role, account });
       } catch {
         // No message: what the page showed and what was typed never become an error.
         const issued = context === undefined ? [] : await issuedBy(context).catch(() => []);

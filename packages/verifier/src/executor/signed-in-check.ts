@@ -10,8 +10,8 @@
 //   - The app is only started with env the recipe allows (`signedInAppEnv`, host side), and a run whose env points outside the run's network never starts (`recipe_refused`).
 // The check writes nothing to the customer's repo and holds no value of the run after it returns.
 import {
-  SIGNED_IN_PATH_WORDS, SIGNED_IN_WORDS, SignedInRunOutputSchema, signedInProofOf, signedInRoleCheckIssues,
-  type SessionPath, type SignedInAssertionResult, type SignedInPageAssertion, type SignedInProof, type SignedInRecipe, type SignedInRoleCheck, type SignedInRunOutput, type SignedInSide,
+  SIGNED_IN_PATH_WORDS, SIGNED_IN_WORDS, SignedInRecordSchema, SignedInRunOutputSchema, signedInProofOf, signedInRoleCheckIssues,
+  type SessionPath, type SignedInAssertionResult, type SignedInPageAssertion, type SignedInProof, type SignedInRecipe, type SignedInRecord, type SignedInRoleCheck, type SignedInRunOutput, type SignedInSide,
 } from "@agentx/contracts";
 import { externalEnvNames } from "./signed-in-egress.js";
 import type { SignedInIssuedValue, SignedInSecrets } from "./signed-in-secrets.js";
@@ -46,6 +46,8 @@ export type SignedInCheckInput<Session> = Readonly<{
   serviceHosts?: readonly string[];
   secrets: SignedInSecrets;
   driver: SignedInDriver<Session>;
+  /** What the sandbox ran to sign in (the hooks' records), read once after both sides ran. It goes into the output for the proof record; an entry that does not fit the schema is dropped, never repaired. */
+  record?: () => SignedInRecord;
   signal?: AbortSignal;
 }>;
 
@@ -119,8 +121,10 @@ export async function runSignedInCheck<Session>(input: SignedInCheckInput<Sessio
   if (leaked) return signedInCouldntCheck(path, "output_leak", counts);
   if (unavailable) return signedInCouldntCheck(path, "session_path_not_available", counts);
 
+  const recorded = input.record === undefined ? undefined : SignedInRecordSchema.safeParse(input.record());
+  const record = recorded?.success === true && (recorded.data.roleCommands.length + recorded.data.mail.length + recorded.data.repoLogin.length) > 0 ? recorded.data : undefined;
   const proof = signedInProofOf({ claimText: input.claimText, recipe, assertions: input.assertions, roleChecks: input.roleChecks, base, candidate });
-  const output = SignedInRunOutputSchema.parse({ schemaVersion: "signed-in-run/v1", ...proof, sessionPath: path, sides: { base, candidate }, blockedBrowserRequests: counts.blocked, egressAttempts: counts.egress, sessionPathWords: SIGNED_IN_PATH_WORDS[path] });
+  const output = SignedInRunOutputSchema.parse({ schemaVersion: "signed-in-run/v1", ...proof, sessionPath: path, sides: { base, candidate }, blockedBrowserRequests: counts.blocked, egressAttempts: counts.egress, sessionPathWords: SIGNED_IN_PATH_WORDS[path], ...(record === undefined ? {} : { record }) });
   // The finished output, once more, as bytes: nothing of the run may be in it, in any spelling.
   if (secrets.scan(new TextEncoder().encode(JSON.stringify({ output, diagnostics })))) return signedInCouldntCheck(path, "output_leak", counts);
   return { proof, output, diagnostics };

@@ -1,7 +1,6 @@
 // R3-4: the sign-up driver of path b. The pure parts (the confirmation link, the role command, the mail sources) and, in a real Chromium (skipped where none is installed), a whole signed-in check in which the run signs
 // the admin and the member up through the app's own form, reads the confirmation mail from stdout, from a mail directory, or from a mailpit fake, and sets the admin's role with an agent-written command in the sandbox.
 import { exec } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { createServer } from "node:net";
@@ -17,9 +16,10 @@ import { createChromiumSignedInDriver } from "../../packages/verifier/src/execut
 import { createSignedInRunMaterial, createSignedInSecrets } from "../../packages/verifier/src/executor/signed-in-secrets.js";
 import { signedInAppEnv } from "../../packages/verifier/src/host/signed-in-host-plan.js";
 import { confirmationLinkFor, createSignUp, fillRoleCommand, mailSourceIsLocal, readMailTexts, signUpAllowedBy, type MailSource, type SignUpOptions } from "../../packages/verifier/src/executor/signed-in-signup.js";
+import { chromiumMustBeInstalledOnCi, skipWithoutChromium } from "../support/chromium-required.js";
 
 const run = promisify(exec);
-const haveChromium = existsSync(chromium.executablePath());
+chromiumMustBeInstalledOnCi();
 const FIXTURE = join(process.cwd(), "tests/fixtures/signed-in-signup-app");
 const freePort = () => new Promise<number>((resolve, reject) => {
   const server = createServer();
@@ -122,7 +122,7 @@ const ROLE_COMMAND = "node ../set-role.mjs {{email}} {{role}}";
 let browser: Browser | undefined;
 const roots: string[] = [];
 const servers: Server[] = [];
-beforeAll(async () => { if (haveChromium) browser = await chromium.launch(); });
+beforeAll(async () => { if (!skipWithoutChromium) browser = await chromium.launch(); });
 afterAll(async () => { await browser?.close(); for (const server of servers) server.close(); await Promise.all(roots.map((dir) => rm(dir, { recursive: true, force: true }))); });
 
 /** A mailpit fake: the app POSTs a mail to /deliver, and the driver searches and reads it through the real API shape. */
@@ -188,7 +188,7 @@ async function runOnce(input: { mailer: "console" | "dir" | "mailpit"; candidate
   return { result, material, secrets, record };
 }
 
-describe.skipIf(!haveChromium)("path b in a real Chromium: sign up through the app's own form", () => {
+describe.skipIf(skipWithoutChromium)("path b in a real Chromium: sign up through the app's own form", () => {
   it("proves it with the confirmation mail read from stdout, and keeps the role command's text in the record", async () => {
     const { result, material, secrets, record } = await runOnce({ mailer: "console" });
     expect(result.proof).toMatchObject({ status: "proven", reason: "proven" });
