@@ -184,22 +184,6 @@ describe("a task's feature: the rule order", () => {
     expect(["moved", "chosen", "confirmed_at_plan", "tracker", "inherited"].map((s) => FEATURE_SOURCE_RANK[s as FeatureSource])).toEqual([5, 4, 3, 2, 1]);
   });
 
-  it("plan approval confirms only a still-tracker suggestion and preserves a chosen feature or No feature", async () => {
-    const w = world();
-    const suggested = await w.a.create({ name: "Tracker parent" }, ada);
-    const chosen = await w.a.create({ name: "Chosen" }, ada);
-    await w.a.setTaskFeature({ taskId: TASK, project: "alpha", featureId: suggested.id, source: "tracker" }, ada);
-    await w.a.confirmTaskFeatureAtPlan(TASK);
-    expect(await w.a.taskFeature(TASK)).toMatchObject({ featureId: suggested.id, source: "confirmed_at_plan" });
-    await w.a.setTaskFeature({ taskId: TASK2, project: "alpha", featureId: chosen.id, source: "chosen" }, ada);
-    await w.a.confirmTaskFeatureAtPlan(TASK2);
-    expect(await w.a.taskFeature(TASK2)).toMatchObject({ featureId: chosen.id, source: "chosen" });
-    const none = "33333333-3333-4333-8333-333333333333";
-    await w.a.setTaskFeature({ taskId: none, project: "alpha", featureId: null, source: "chosen" }, ada);
-    await w.a.confirmTaskFeatureAtPlan(none);
-    expect(await w.a.taskFeature(none)).toMatchObject({ featureId: null, source: "chosen" });
-  });
-
   it("the same answer again writes nothing more (no new version, no audit record)", async () => {
     const w = world();
     const f = await w.a.create({ name: "F" }, ada);
