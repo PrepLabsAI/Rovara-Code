@@ -120,7 +120,7 @@ function reviewBlockWhy(workflow: WorkflowSnapshot): BlockedWhy | undefined {
 }
 
 /** The first failed (or broken) check result of the code the task holds now, with its plain name. */
-function failedCheckOf(workflow: WorkflowSnapshot): { checkId: string; name: string; broken: boolean; missingSecrets: readonly string[] } | undefined {
+function failedCheckOf(workflow: Pick<WorkflowSnapshot, "verification" | "candidate" | "checkPolicy">): { checkId: string; name: string; broken: boolean; missingSecrets: readonly string[] } | undefined {
   const verification = workflow.verification;
   if (verification === undefined || workflow.candidate === undefined || verification.candidateDigest !== workflow.candidate.digest) return undefined;
   const labels = new Map(workflowSelectedChecks(workflow.checkPolicy).map((check) => [check.id, check.label]));
@@ -153,7 +153,7 @@ function secretNamesOf(failed: Failed | undefined, output: string | undefined, s
 /** The reason for a task blocked on a missing project secret: its names only, never a value. */
 function missingSecretWhy(missing: readonly string[], failed: Failed | undefined, output: string | undefined): BlockedWhy {
   // Typed where the names were read (the check result's own `missingSecrets`, or the output's "project secret" sentence): who can fix it, and the action that does.
-  const stop = stopOf("SECRET_MISSING", { name: missing.join(", "), ...(failed === undefined ? {} : { check: failed.name }) });
+  const stop = stopOf("SECRET_MISSING", { secret: missing.join(", "), ...(failed === undefined ? {} : { check: failed.name }) });
   return { kind: "setup", reason: cut(`Missing project secret${missing.length === 1 ? "" : "s"} ${missing.join(", ")}`), next: "Add it as a project secret, then retry this step.", actions: ["secret.add", "step.retry"], primary: "secret.add", missingSecrets: [...missing], stop,
     ...(failed === undefined ? {} : failedCheckMember(failed, output)) };
 }
@@ -226,6 +226,17 @@ function blockedWhyBase(input: { workflow: WorkflowSnapshot | undefined; taskId?
   // Why Rovara asked a person instead of fixing it by itself (its record, for this blocked revision), in the card's own words.
   const asked = ask === undefined ? "" : ` ${autoFixAskReasonSentence(ask.reason, ask.capUsd)}`;
   return { kind: "checks_failed", reason: cut(`${why}${asked}`), ...RETRY_OR_CHANGE, actions: [...RETRY_OR_CHANGE.actions], ...failedCheckMember(failed, output) };
+}
+
+/**
+ * The typed stop of a blocked workflow, from what the workflow itself holds (no output tail): the stop written where the block happened, else a missing project secret named by the failed check's own typed result. The task view reads
+ * this, so the page and the `blocked` record say the same stop; undefined when nothing typed it (the view then types the block from where it happened).
+ */
+export function typedBlockStopOf(workflow: Pick<WorkflowSnapshot, "state" | "blockReason" | "blockStop" | "verification" | "candidate" | "checkPolicy">): TypedStop | undefined {
+  const stored = typedStopOf(workflow);
+  if (stored !== undefined) return stored;
+  const failed = workflow.state === "BLOCKED" ? failedCheckOf(workflow) : undefined;
+  return failed === undefined || failed.missingSecrets.length === 0 ? undefined : stopOf("SECRET_MISSING", { secret: failed.missingSecrets.slice(0, 8).join(", "), check: failed.name });
 }
 
 /** The stop record of a blocked task, with its typed stop (read from the workflow, unchanged) when the block was an unplanned failure. `mayPress` says per action id whether this reader may press it (left out: every action is offered). */

@@ -32,6 +32,14 @@ describe("a bad optional member never takes the card down", () => {
     expect(result.card.runLimit).toBeUndefined();
     expect(hasApprove(result.card)).toBe(true);
     expect(result.omitted).toEqual(["runLimit"]);
+    // the gap is said on the card, never silent
+    expect(result.card.evidence).toContainEqual({ kind: "cost", label: "Spend limit", value: "Not shown", state: "unknown" });
+    expect(result.card.evidence.length).toBeLessThanOrEqual(6);
+  });
+
+  it("a limit that is in range says nothing of the kind", () => {
+    const result = cardOfItem(plan({ runLimit: { currentUsd: 5, proposedUsd: 25 } }))!;
+    expect(result.card.evidence.some((chip) => chip.label === "Spend limit")).toBe(false);
   });
 
   it("a current limit alone out of range is clipped off; the proposed figure stays", () => {

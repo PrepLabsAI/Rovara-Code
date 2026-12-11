@@ -1,10 +1,10 @@
 // The typed stops of the steps a person sees stop most: a planning (or reading) step that failed, and the model call under it. One place, so every end of such a step words and types its stop the same way.
 // The decision is made on the model-call monitor's class and signal (modelCallStopOf), never on a sentence; an end with nothing typed to go on is the last-resort PLATFORM_ERROR, with a reference support can look up.
 import { GATEWAY_STOPS, ROVARA_AI_PAUSED_MESSAGE, RUN_PRICE_ROSE_MESSAGE, RUN_PRICE_ROSE_SIGNAL, modelCallFactsOfNote, stopOf, type GatewayStopCode, type TypedStop } from "@agentx/contracts";
+import { stopRefOf } from "../task-view/stop-ref.js";
 import { RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_REFUSED_SIGNAL, modelCallStopOf } from "@agentx/model-runtime/provider-failure";
 
-/** A short reference a person can quote to support: the first characters of the operation that ended. */
-export const stopRefOf = (operationId: string): string => operationId.replace(/[^A-Za-z0-9]/gu, "").slice(0, 8).toUpperCase();
+export { stopRefOf };
 
 /** The stop of a planning or reading step whose run ended with `error` (the worker's text; a failed model call carries the monitor's fixed note in it). */
 export function stepEndStopOf(error: string | undefined, input: { operationId: string; step: "plan" | "read" }): TypedStop {

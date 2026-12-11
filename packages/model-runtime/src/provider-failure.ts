@@ -1,4 +1,4 @@
-import { E2E_MODEL_FAILURE_SIGNAL_PATTERN, GATEWAY_STOPS, PROVIDER_REFUSED_MESSAGE, PROVIDER_REFUSED_SIGNAL, RUN_PRICE_ROSE_MESSAGE, RUN_PRICE_ROSE_REASON, RUN_PRICE_ROSE_SIGNAL, MODEL_NOT_ENABLED_CODE, gatewayStopOfAnswer, stopOf, type GatewayStopCode, type E2EModelFailure, type E2EModelFailureClass, type ModelProvider, type TypedStop } from "@agentx/contracts";
+import { E2E_MODEL_FAILURE_SIGNAL_PATTERN, GATEWAY_STOPS, PROVIDER_REFUSED_MESSAGE, PROVIDER_REFUSED_SIGNAL, RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_ROSE_MESSAGE, RUN_PRICE_ROSE_REASON, RUN_PRICE_ROSE_SIGNAL, MODEL_NOT_ENABLED_CODE, gatewayStopOfAnswer, stopOf, type GatewayStopCode, type E2EModelFailure, type E2EModelFailureClass, type ModelProvider, type TypedStop } from "@agentx/contracts";
 
 /**
  * Provider-neutral failure classes (M1.4 Task 4.10B, plan D-5). One pure function from what a failed provider call showed (an HTTP status, the error's own name or code, a network
@@ -103,7 +103,7 @@ export const RUN_PRICE_REFUSED_CODE = "run_price_authorization_required";
  * The plain words of that stop, for the step's error and its block reason. It is a STOP, never a retry: the same grant is refused again, so the step waits for the person's Retry, which starts a
  * new run and mints a fresh price authorization (broker `handleModelAccess`). Pi's retry list does not match these words.
  */
-export const RUN_PRICE_REFUSED_MESSAGE = "The AI price authorization changed. Start the step again to re-authorize.";
+export { RUN_PRICE_REFUSED_MESSAGE };
 /** The stable token the model-call note carries for it (letters only, so it passes the failure-signal allow-list). */
 export const RUN_PRICE_REFUSED_SIGNAL = "RunPriceRefused";
 
@@ -230,7 +230,9 @@ export function modelCallStopOf(facts: ModelCallStopFacts): TypedStop {
   if (signal === GATEWAY_STOPS.rovara_ai_not_confirmed.signal) return stopOf("AI_NOT_SET_UP", undefined, extras);
   if (signal === MODEL_NOT_ENABLED_SIGNAL || signal === MODEL_NOT_OFFERED_SIGNAL) return stopOf("MODEL_UNAVAILABLE", model, extras);
   if (signal === MODEL_QUOTA_SIGNAL) return stopOf("MODEL_UNAVAILABLE", { ...model, reason: "quota" }, extras);
-  if (signal === RUN_PRICE_REFUSED_SIGNAL || signal === RUN_PRICE_ROSE_SIGNAL || signal === PROVIDER_REFUSED_SIGNAL) return stopOf("PROVIDER_ERROR", { reason: signal }, extras);
+  if (signal === RUN_PRICE_REFUSED_SIGNAL) return stopOf("COMPANY_LIMIT_REACHED", { state: "price_changed" }, extras);
+  if (signal === RUN_PRICE_ROSE_SIGNAL) return stopOf("COMPANY_LIMIT_REACHED", { state: "price_rose" }, extras);
+  if (signal === PROVIDER_REFUSED_SIGNAL) return stopOf("PROVIDER_ERROR", { reason: signal }, extras);
   switch (facts.class) {
     case "limit-or-rate-limited": return stopOf("RATE_LIMITED", model, extras);
     case "key-rejected": case "model-not-found": case "not-in-catalog": return stopOf("MODEL_UNAVAILABLE", model, extras);

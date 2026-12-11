@@ -13,7 +13,7 @@
   "stop": {
     "code": "SECRET_MISSING",
     "params": {
-      "name": "E2E_DUMMY_API_TOKEN"
+      "secret": "E2E_DUMMY_API_TOKEN"
     },
     "cause": "Setup needs the secret E2E_DUMMY_API_TOKEN, and it isn't set. An admin can add it in project settings.",
     "fixer": "admin",

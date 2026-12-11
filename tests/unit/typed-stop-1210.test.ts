@@ -2,14 +2,16 @@
 // carried unchanged to the task read, never rewritten. Covers the type and its table, the review stop, the plan stop, the model-call stop, and the task read.
 import { describe, expect, it } from "vitest";
 import {
-  GATEWAY_STOPS, STOP_CODES, type CheckEntry, STOP_TABLE, StopError, TypedStopSchema, WorkflowSnapshotSchema, blockWorkflow, createCandidateManifest, createWorkflowSnapshot, modelCallFactsOfNote,
+  GATEWAY_STOPS, ROVARA_AI_PAUSED_MESSAGE, RUN_PRICE_ROSE_MESSAGE, RUN_PRICE_ROSE_SIGNAL, STOP_CODES, type CheckEntry, STOP_TABLE, StopError, TypedStopSchema, WorkflowSnapshotSchema, blockWorkflow, createCandidateManifest, createWorkflowSnapshot, modelCallFactsOfNote,
   reviewStopOf, stopForReader, stopOf, stopOfError, submitWorkflowReview, typedStopOf, type TypedStop, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { TaskBlockedWireSchema } from "@preplabsai/rovara-code-api";
-import { RUN_PRICE_REFUSED_SIGNAL, modelCallStopOf, runPriceRefusalCodeOf, runPriceRefusalWords } from "../../packages/model-runtime/src/provider-failure.js";
+import { RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_REFUSED_SIGNAL, modelCallStopOf, runPriceRefusalCodeOf, runPriceRefusalWords } from "../../packages/model-runtime/src/provider-failure.js";
 import { blockedWhyOf } from "../../packages/broker/src/core/task-view/blocked-why.js";
 import { hostedBlockedWhy } from "../../packages/broker/src/core-host/blocked-why.js";
 import { verificationResultsOf } from "../../packages/broker/src/core/build-step/check-results.js";
+import { projectTaskViewCore, stateOf, type StandingFacts } from "../../packages/broker/src/core/task-view/index.js";
+import { stopRefOf } from "../../packages/broker/src/core/task-view/stop-ref.js";
 import { stepEndStopOf } from "../../packages/broker/src/core/task-flow/step-stops.js";
 import { BASE, finish, nextJob, taskOf, world, type World } from "../support/design-review-flow-world.js";
 
@@ -119,7 +121,7 @@ describe("the model-call stop: decided on the monitor's class and signal, never 
     ["a provider outage", { class: "provider-outage", signal: "InternalServerException" }, "PROVIDER_ERROR"],
     ["nothing reachable", { class: "unreachable", signal: null }, "PROVIDER_ERROR"],
     ["the provider refused the request", { class: "request-rejected", signal: "ProviderRefused", status: 502 }, "PROVIDER_ERROR"],
-    ["a run price authorization that no longer fits", { class: "request-rejected", signal: RUN_PRICE_REFUSED_SIGNAL, status: 409 }, "PROVIDER_ERROR"],
+    ["a run price authorization that no longer fits", { class: "request-rejected", signal: RUN_PRICE_REFUSED_SIGNAL, status: 409 }, "COMPANY_LIMIT_REACHED"],
     ["no monthly AI limit set", { class: "request-rejected", signal: GATEWAY_STOPS.company_limit_not_set.signal, status: 403 }, "COMPANY_LIMIT_REACHED"],
     ["Rovara AI not confirmed", { class: "request-rejected", signal: GATEWAY_STOPS.rovara_ai_not_confirmed.signal, status: 403 }, "AI_NOT_SET_UP"],
     ["an unreadable model key", { class: "secret-unreadable" }, "AI_NOT_SET_UP"],
@@ -133,6 +135,30 @@ describe("the model-call stop: decided on the monitor's class and signal, never 
       expect(stop.action.id.length).toBeGreaterThan(0);
     });
   }
+
+  it("a run price refusal is a stop about the price, never a provider error: the stored words stand and Start the step again is the action", () => {
+    const refused = modelCallStopOf({ class: "request-rejected", signal: RUN_PRICE_REFUSED_SIGNAL, status: 409 });
+    expect(refused).toMatchObject({ code: "COMPANY_LIMIT_REACHED", params: { state: "price_changed" }, fixer: "requester", cause: RUN_PRICE_REFUSED_MESSAGE, action: { id: "step.retry", label: "Start the step again", allowed: true } });
+    const rose = modelCallStopOf({ class: "request-rejected", signal: RUN_PRICE_ROSE_SIGNAL, status: 409 });
+    expect(rose).toMatchObject({ code: "COMPANY_LIMIT_REACHED", params: { state: "price_rose" }, cause: RUN_PRICE_ROSE_MESSAGE, action: { id: "step.retry", allowed: true } });
+    expect(rose.cause).toContain("went up");
+    expect(rose.cause).toContain("approve the new price");
+  });
+
+  it("an install with Rovara's AI paused says so, and the person tries again; a company that never chose says that", () => {
+    const paused = stopOf("AI_NOT_SET_UP", { reason: "paused" });
+    expect(paused.cause).toBe(ROVARA_AI_PAUSED_MESSAGE);
+    expect(paused).toMatchObject({ fixer: "rovara", action: { id: "step.retry", allowed: true } });
+    expect(stopOf("AI_NOT_SET_UP").cause).toContain("has not chosen how Rovara pays");
+  });
+
+  it("no stop offers a button the action door does not handle: every action is the step's retry, a project secret, or someone's move that says so", () => {
+    for (const code of STOP_CODES) {
+      const { action } = stopOf(code, { state: "not_set" });
+      expect(action.allowed ? ["step.retry", "secret.add"] : [`waiting.${stopOf(code).fixer}`]).toContain(action.id);
+      expect(action.href).toBeUndefined();
+    }
+  });
 
   it("a provider's own words never reach the cause", () => {
     const stop = modelCallStopOf({ class: "request-rejected", signal: "ProviderRefused" });
@@ -158,7 +184,8 @@ describe("the model-call stop: decided on the monitor's class and signal, never 
     expect(modelCallFactsOfNote("the worker stopped")).toBeUndefined();
     expect(stepEndStopOf("RUNTIME_UNAVAILABLE: the model call failed: limit-or-rate-limited ThrottlingException attempt 3; wait, then retry", { operationId: "abc", step: "plan" })).toMatchObject({ code: "RATE_LIMITED", attempts: 3 });
     const last = stepEndStopOf("the worker stopped", { operationId: "9f3c1a77-0000", step: "plan" });
-    expect(last).toMatchObject({ code: "PLATFORM_ERROR", params: { step: "plan" }, incidentRef: "9F3C1A77" });
+    expect(last).toMatchObject({ code: "PLATFORM_ERROR", params: { step: "plan" }, incidentRef: stopRefOf("9f3c1a77-0000") });
+    expect(last.incidentRef).toMatch(/^INC-[0-9A-F]{8}$/u);
   });
 });
 
@@ -197,7 +224,7 @@ describe("the plan stop, from the real stage machine", () => {
     await finish(w, requirements.operation, undefined, "FAILED", "the worker stopped");
     const why = blockedWhyOf({ workflow: (await taskOf(w)).workflow, taskId: w.taskId })!;
     expect(why.stop?.code).toBe("PLATFORM_ERROR");
-    expect(why.stop?.incidentRef).toMatch(/^[0-9A-F]{8}$/u);
+    expect(why.stop?.incidentRef).toMatch(/^INC-[0-9A-F]{8}$/u);
     expect(why.reason).toContain("the worker stopped");
   });
 
@@ -206,9 +233,12 @@ describe("the plan stop, from the real stage machine", () => {
     const requirements = await toRequirements(w);
     await finish(w, requirements.operation, undefined, "FAILED", `MODEL_NOT_ALLOWED: ${GATEWAY_STOPS.company_limit_not_set.message}`);
     const stop = await stopOfTask(w);
-    expect(stop).toMatchObject({ code: "COMPANY_LIMIT_REACHED", params: { state: "not_set" }, fixer: "owner", action: { id: "limit.raise" } });
+    expect(stop).toMatchObject({ code: "COMPANY_LIMIT_REACHED", params: { state: "not_set" }, fixer: "owner", action: { id: "waiting.owner", allowed: false } });
+    expect(stop?.cause).toContain("Admin, AI and spending");
   });
 });
+
+const offerOf = (id: string) => ({ id, label: id, risk: "routine", needsDialog: false, binding: { revision: 1 } }) as never;
 
 describe("the needs-a-secret stop: it names the secret, who can add it and where", () => {
   const CHECK_ENTRY: CheckEntry = { id: "readiness:0", label: "Tests", source: "project", before: "failed", after: "failed", class: "already_failing", output: "Error: Project secret E2E_DUMMY_API_TOKEN is missing", durationMs: 1, exitCode: 1 };
@@ -228,14 +258,39 @@ describe("the needs-a-secret stop: it names the secret, who can add it and where
     const why = blockedWhyOf({ workflow, taskId: TASK, autofixAsk: { reason: "needs-a-person", workflowRevision: workflow.revision, codes: [] } as never })!;
     expect(why.kind).toBe("setup");
     expect(why.missingSecrets).toEqual(["E2E_DUMMY_API_TOKEN"]);
-    expect(why.stop).toMatchObject({ code: "SECRET_MISSING", fixer: "admin", params: { name: "E2E_DUMMY_API_TOKEN", check: "Unit" }, action: { id: "secret.add", allowed: true } });
+    expect(why.stop).toMatchObject({ code: "SECRET_MISSING", fixer: "admin", params: { secret: "E2E_DUMMY_API_TOKEN", check: "Unit" }, action: { id: "secret.add", allowed: true } });
     expect(why.stop?.cause).toBe('The check "Unit" needs the secret E2E_DUMMY_API_TOKEN, and it isn\'t set. An admin can add it in project settings.');
     expect(why.primary).toBe("secret.add");
     expect(TaskBlockedWireSchema.parse(JSON.parse(JSON.stringify(why))).stop).toMatchObject({ code: "SECRET_MISSING", fixer: "admin" });
   });
 
+  it("the task VIEW shows the same stop: the secret's name, the admin as the fixer, and the action only an admin may press", () => {
+    const [result] = verificationResultsOf(selected, [CHECK_ENTRY]);
+    const workflow = WorkflowSnapshotSchema.parse({ ...base(), state: "BLOCKED", blockReason: "The check could not run.", verification: { ...base().verification, results: [result] } });
+    const facts = { workflow, closed: false, budgetPaused: false, failedPrepare: false, needsPerson: true, planRevisionsUsed: 0, failedChecks: true } as unknown as StandingFacts;
+    const viewFor = (readerIsAdmin: boolean) => projectTaskViewCore({ facts, state: stateOf(facts), needed: true, actions: [], readerIsAdmin, incidentSeed: TASK }).stop!;
+    const admin = viewFor(true);
+    expect(admin).toMatchObject({ code: "SECRET_MISSING", fixer: "admin", params: { secret: "E2E_DUMMY_API_TOKEN", check: "Unit" }, action: { id: "secret.add", allowed: true } });
+    expect(admin.cause).toContain("E2E_DUMMY_API_TOKEN");
+    expect(viewFor(false)).toMatchObject({ code: "SECRET_MISSING", action: { id: "secret.add", allowed: false, whyNot: "An admin can do this." } });
+    // the same stop as the `blocked` record's, word for word
+    expect(admin.cause).toBe(blockedWhyOf({ workflow, taskId: TASK })!.stop!.cause);
+  });
+
+  it("the task VIEW carries the stop the engine typed where the block happened, and a block nobody typed gets the words table's fixer and the one incident format", () => {
+    const blocked = blockWorkflow(base(), "the review could not run", NOW, { typedStop: stopOf("REVIEW_COULD_NOT_RUN", { role: "CRITIC", reason: "TIMEOUT" }) });
+    const typedFacts = { workflow: blocked, closed: false, budgetPaused: false, failedPrepare: false, needsPerson: true, planRevisionsUsed: 0, failedChecks: false } as unknown as StandingFacts;
+    const typed = projectTaskViewCore({ facts: typedFacts, state: stateOf(typedFacts), needed: true, actions: [offerOf("step.retry")] }).stop!;
+    expect(typed).toMatchObject({ code: "REVIEW_COULD_NOT_RUN", params: { role: "CRITIC", reason: "TIMEOUT" }, fixer: "rovara", action: { id: "step.retry", allowed: true } });
+    const plain = blockWorkflow(base(), "the fix changed nothing", NOW);
+    const plainFacts = { ...typedFacts, workflow: plain } as StandingFacts;
+    const untyped = projectTaskViewCore({ facts: plainFacts, state: stateOf(plainFacts), needed: true, actions: [offerOf("step.retry")], incidentSeed: TASK }).stop!;
+    expect(untyped).toMatchObject({ code: "PLATFORM_ERROR", fixer: stopOf("PLATFORM_ERROR").fixer });
+    expect(untyped.incidentRef).toMatch(/^INC-[0-9A-F]{8}$/u);
+  });
+
   it("several secrets are named together, in the plural", () => {
-    expect(stopOf("SECRET_MISSING", { name: "A_KEY, B_KEY" }).cause).toBe("Setup needs the secrets A_KEY, B_KEY, and they aren't set. An admin can add them in project settings.");
+    expect(stopOf("SECRET_MISSING", { secret: "A_KEY, B_KEY" }).cause).toBe("Setup needs the secrets A_KEY, B_KEY, and they aren't set. An admin can add them in project settings.");
   });
 
   it("a secret name longer than the result schema allows is left out, never cut and never an error: the result still records", () => {

@@ -4,8 +4,12 @@
 import { z } from "zod";
 import { StopError, TypedStopSchema, type StopCode, type StopFixer, type StopParams, type TypedStop } from "./typed-stop.js";
 import type { TaskViewAction } from "./task-view-action.js";
+import { ROVARA_AI_PAUSED_MESSAGE } from "./model-sources.js";
+import { RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_ROSE_MESSAGE } from "./run-price-rose.js";
 
-type Row = { fixer: StopFixer; action: { id: string; label: string } | { whose: StopFixer }; cause: (params: StopParams, extras: StopExtras) => string };
+/** What a row does: a button the task's action door handles, or a move that is someone's and has no button here (`whose`: shown as waiting on them, not pressable). A fix that lives on a page this contract cannot name (limits, AI choice, GitHub, network, CI) is the second kind: the cause says where. */
+type RowAction = { id: string; label: string } | { whose: StopFixer };
+type Row = { fixer: StopFixer; action: RowAction; cause: (params: StopParams, extras: StopExtras) => string; /** The fixer and action of one state of the code, where a state of it is fixed another way (a price that moved is retried by the person, not raised by the owner). */ shape?: (params: StopParams) => { fixer: StopFixer; action: RowAction } | undefined };
 interface StopExtras { evidence?: string | undefined; attempts?: number | undefined; incidentRef?: string | undefined }
 
 const button = (id: string, label: string) => ({ id, label });
@@ -28,19 +32,33 @@ export const STOP_TABLE: Record<StopCode, Row> = {
   SECRET_MISSING: {
     fixer: "admin", action: button("secret.add", "Add the project secret"),
     cause: (p) => {
-      const names = param(p, "name") ?? "a project secret";
+      const names = param(p, "secret") ?? param(p, "name") ?? "a project secret";
       const plural = names.includes(",");
       const who = param(p, "check") === undefined ? "Setup" : `The check "${param(p, "check")}"`;
       return `${who} needs the secret${plural ? "s" : ""} ${names}, and ${plural ? "they aren't" : "it isn't"} set. An admin can add ${plural ? "them" : "it"} in project settings.`;
     },
   },
-  SERVICE_MISSING: { fixer: "requester", action: button("setup.fix", "Add a service"), cause: (p) => `The task needs ${param(p, "name") ?? "a service"} that this project does not have.` },
-  INSTALL_FAILED: { fixer: "requester", action: button("setup.fix", "Fix setup"), cause: () => "Installing the project's dependencies failed, so nothing could be built." },
-  REPO_ACCESS_LOST: { fixer: "admin", action: button("github.reconnect", "Reconnect GitHub"), cause: () => "Rovara can no longer reach the repository on GitHub." },
-  NETWORK_BLOCKED: { fixer: "admin", action: button("network.allow", "Allow the host"), cause: (p) => `The task needed to reach ${param(p, "host") ?? "a website"}, which this project does not allow.` },
+  SERVICE_MISSING: { fixer: "requester", action: { whose: "requester" }, cause: (p) => `The task needs ${param(p, "service") ?? param(p, "name") ?? "a service"} that this project does not have. Add it in project settings, then start the step again.` },
+  INSTALL_FAILED: { fixer: "requester", action: { whose: "requester" }, cause: () => "Installing the project's dependencies failed, so nothing could be built. Fix the project's setup, then start the step again." },
+  REPO_ACCESS_LOST: { fixer: "admin", action: { whose: "admin" }, cause: () => "Rovara can no longer reach the repository on GitHub. An admin can reconnect GitHub in company settings." },
+  NETWORK_BLOCKED: { fixer: "admin", action: { whose: "admin" }, cause: (p) => `The task needed to reach ${param(p, "host") ?? "a website"}, which this project does not allow. An admin can allow it in project settings.` },
   PRIVATE_NETWORK_NEEDED: { fixer: "admin", action: { whose: "admin" }, cause: () => "The task needs a private network address that Rovara cannot reach from its sandbox." },
-  COMPANY_LIMIT_REACHED: { fixer: "owner", action: button("limit.raise", "Raise the limit"), cause: (p) => (param(p, "state") === "not_set" ? "No monthly AI limit is set for your company." : "Your company reached its monthly AI limit.") },
-  AI_NOT_SET_UP: { fixer: "owner", action: button("ai.choose", "Choose AI"), cause: () => "Your company has not chosen how Rovara pays for AI yet." },
+  COMPANY_LIMIT_REACHED: {
+    fixer: "owner", action: { whose: "owner" },
+    cause: (p) => {
+      // The price refusals are stops of the AI limit's family (the run's price grant no longer fits), kept in their stored words: the customer is told the price moved and that starting the step again approves it.
+      if (param(p, "state") === "price_rose") return RUN_PRICE_ROSE_MESSAGE;
+      if (param(p, "state") === "price_changed") return RUN_PRICE_REFUSED_MESSAGE;
+      return param(p, "state") === "not_set" ? "No monthly AI limit is set for your company. The company owner can set one in Admin, AI and spending." : "Your company reached its monthly AI limit. The company owner can raise it in Admin, AI and spending.";
+    },
+    shape: (p) => (param(p, "state") === "price_rose" || param(p, "state") === "price_changed" ? { fixer: "requester", action: button("step.retry", "Start the step again") } : undefined),
+  },
+  AI_NOT_SET_UP: {
+    fixer: "owner", action: { whose: "owner" },
+    cause: (p) => (param(p, "reason") === "paused" ? ROVARA_AI_PAUSED_MESSAGE : "Your company has not chosen how Rovara pays for AI yet. The company owner can choose in Admin, AI and spending."),
+    // A paused install is nobody's setup to finish: the person tries again later.
+    shape: (p) => (param(p, "reason") === "paused" ? { fixer: "rovara", action: button("step.retry", "Try again") } : undefined),
+  },
   MODEL_UNAVAILABLE: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: (p) => `${modelNamed(p)} is not available to your company right now.` },
   MODEL_BAD_ANSWER: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: (p) => (param(p, "step") === "plan" ? "The plan the model wrote could not be read." : `${modelNamed(p)} gave an answer Rovara could not read.`) },
   PROVIDER_ERROR: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: () => "The AI service had an error and did not answer." },
@@ -56,12 +74,12 @@ export const STOP_TABLE: Record<StopCode, Row> = {
     },
   },
   CHECKS_COULD_NOT_RUN: { fixer: "rovara", action: button("step.retry", "Retry the checks"), cause: () => "The checks could not run." },
-  CI_FAILING_AFTER_FIXES: { fixer: "requester", action: button("ci.open", "See CI"), cause: () => "The project's CI still fails after Rovara's fixes." },
-  MERGE_CONFLICT: { fixer: "requester", action: button("merge.resolve", "Resolve"), cause: () => "The change conflicts with the branch it merges into." },
+  CI_FAILING_AFTER_FIXES: { fixer: "requester", action: { whose: "requester" }, cause: () => "The project's CI still fails after Rovara's fixes. Open the pull request on GitHub to see the failure." },
+  MERGE_CONFLICT: { fixer: "requester", action: { whose: "requester" }, cause: () => "The change conflicts with the branch it merges into. Resolve the conflict on GitHub." },
   BRANCH_PROTECTED: { fixer: "outside", action: { whose: "outside" }, cause: () => "GitHub's branch protection refused the merge." },
-  CI_AWAITING_APPROVAL: { fixer: "outside", action: button("ci.open", "Open on GitHub"), cause: () => "GitHub is waiting for someone with write access to approve running the workflows." },
-  ACCOUNT_NOT_LINKED: { fixer: "requester", action: button("account.link", "Link account"), cause: () => "Rovara does not know you yet." },
-  NOT_ALLOWED: { fixer: "admin", action: button("admin.ask", "Ask an admin"), cause: () => "You are not allowed to do this here." },
+  CI_AWAITING_APPROVAL: { fixer: "outside", action: { whose: "outside" }, cause: () => "GitHub is waiting for someone with write access to approve running the workflows." },
+  ACCOUNT_NOT_LINKED: { fixer: "requester", action: { whose: "requester" }, cause: () => "Rovara does not know you yet. Link your account from the link Rovara sends you." },
+  NOT_ALLOWED: { fixer: "admin", action: { whose: "admin" }, cause: () => "You are not allowed to do this here. Ask an admin." },
   NO_PROGRESS: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: () => "The task made no progress for a long time." },
   PLATFORM_ERROR: { fixer: "rovara", action: button("step.retry", "Retry now"), cause: (_p, extras) => `Something failed on Rovara's side${extras.incidentRef === undefined ? "" : ` (ref ${extras.incidentRef})`}. Retry, or contact support${extras.incidentRef === undefined ? "" : ` with that ref`}.` },
 };
@@ -70,11 +88,12 @@ export const STOP_TABLE: Record<StopCode, Row> = {
 export function stopOf(code: StopCode, params: StopParams = {}, extras: StopExtras = {}): TypedStop {
   const row = STOP_TABLE[code];
   const cause = row.cause(params, extras);
-  const action: TaskViewAction = "whose" in row.action
-    ? { id: `waiting.${row.action.whose}`, label: `Waiting on ${WHOSE[row.action.whose]}`, allowed: false, whyNot: `This is ${WHOSE[row.action.whose]}'s move.` }
-    : { ...row.action, allowed: true };
+  const { fixer, action: rowAction } = { fixer: row.fixer, action: row.action, ...row.shape?.(params) };
+  const action: TaskViewAction = "whose" in rowAction
+    ? { id: `waiting.${rowAction.whose}`, label: `Waiting on ${WHOSE[rowAction.whose]}`, allowed: false, whyNot: `This is ${WHOSE[rowAction.whose]}'s move.` }
+    : { ...rowAction, allowed: true };
   return {
-    code, params, cause: cause.length > 300 ? `${cause.slice(0, 297)}...` : cause, fixer: row.fixer, action,
+    code, params, cause: cause.length > 300 ? `${cause.slice(0, 297)}...` : cause, fixer, action,
     ...(extras.evidence === undefined ? {} : { evidence: extras.evidence.slice(0, 2000) }),
     ...(extras.attempts === undefined ? {} : { attempts: extras.attempts }),
     ...(extras.incidentRef === undefined ? {} : { incidentRef: extras.incidentRef }),

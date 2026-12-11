@@ -9,8 +9,10 @@
 import {
   ROLE_WORDS, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, taskStatusFor,
   type ActionOffer, type PersonRef, type RoleKey, type StopCode, type StopFixer, type TaskStatus, type TaskViewAction, type TaskViewCore, type TaskViewOutcome, type TaskViewStage, type TaskViewStatus,
-  type TaskWait, type TypedStop, type WaitCode, type WorkflowSnapshot,
+  stopOf as stopWordsOf, type TaskWait, type TypedStop, type WaitCode, type WorkflowSnapshot,
 } from "@agentx/contracts";
+import { typedBlockStopOf } from "./blocked-why.js";
+import { stopRefOf } from "./stop-ref.js";
 import type { StandingFacts, TaskState } from "./state.js";
 
 /** What the projector reads: the standing's facts and state, whether this reader is the one a decision waits on, the reader's offers, and the task's own person (named when a gate waits on "the task owner"). */
@@ -23,6 +25,10 @@ export interface ViewInput {
   owner?: PersonRef | undefined;
   /** This reader is the task's own owner (the move is theirs: it reads "you", never their own name, and they are never told "only the owner can"). */
   readerIsOwner?: boolean | undefined;
+  /** This reader is a company admin (or the owner who is one): the person who may add a project secret. */
+  readerIsAdmin?: boolean | undefined;
+  /** What the incident ref of a stop nobody typed is made from (the task's id), so the same failure has the same ref on every surface. */
+  incidentSeed?: string | undefined;
 }
 
 /** What a task's pull requests' checks say, in the view's four words, from the standing's facts: failing, ready (passing), still pending, or nothing read. */
@@ -137,7 +143,8 @@ function gateOf(input: ViewInput): Gate | undefined {
 
 // ---- unplanned stops
 
-interface StopDraft { code: StopCode; cause: string; moves: keyof typeof GATE_MOVES }
+/** A stop before its action is chosen: its code and cause, and the typed stop the engine raised or read (carried unchanged: code, params, cause, fixer) when there is one. */
+interface StopDraft { code: StopCode; cause: string; moves: keyof typeof GATE_MOVES; typed?: TypedStop }
 
 /** The code of a blocked step, from WHERE it is blocked and the facts the engine holds. A block the engine has not typed is PLATFORM_ERROR (the typed-stop lane replaces this at the source). */
 function blockedCodeOf(facts: StandingFacts): StopCode {
@@ -160,16 +167,36 @@ function stopOf({ facts, state }: ViewInput): StopDraft | undefined {
   if (state.status.state === "failed") return { code: "PLATFORM_ERROR", cause: causeOf(state.status, undefined), moves: "STOP" };
   const workflow = facts.workflow;
   if (state.pill !== "decision" || workflow?.state !== "BLOCKED" || blockedIsGate(facts)) return undefined;
+  // The stop the engine typed where the block happened (or the missing secret a failed check names) is the stop the page shows: the same code, params, cause and fixer as the `blocked` record's, never re-guessed from where the step is.
+  const typed = facts.runLost === true || facts.askedRole === "project_admin" ? undefined : typedBlockStopOf(workflow);
+  if (typed !== undefined) return { code: typed.code, cause: clip(sentence(typed.cause), VIEW_STOP_CAUSE_MAX), moves: "STOP", typed };
   return { code: blockedCodeOf(facts), cause: causeOf(state.status, workflow.blockReason), moves: "STOP" };
 }
 
-const fixerOf = (code: StopCode): StopFixer => (code === "NOT_ALLOWED" ? "admin" : code === "PLATFORM_ERROR" ? "rovara" : "requester");
+/** Who fixes an untyped stop: the words table's own fixer for its code, so the page and every other surface name the same one. */
+const fixerOf = (code: StopCode): StopFixer => stopWordsOf(code).fixer;
+
+/** The action of a typed stop for this reader: a move that is someone else's stays as the stop says it; adding a secret is the admin's; every other action is the step's own Retry, offered or not by the reader's own offers. */
+function typedActionOf(typed: TypedStop, own: TaskViewAction | undefined, fallback: TaskViewAction): TaskViewAction {
+  if (!typed.action.allowed) return typed.action;
+  if (typed.action.id === "secret.add") return typed.action;
+  const base = own ?? fallback;
+  return base.id === typed.action.id ? { ...base, label: typed.action.label } : base;
+}
 
 function typedStopOf(draft: StopDraft, input: ViewInput): { stop: TypedStop; secondary: TaskViewAction[] } {
   const own = actionsFor(GATE_MOVES[draft.moves]!, input.actions);
   const id = GATE_MOVES[draft.moves]!.primary[0]!;
   const action: TaskViewAction = own.action ?? { id, label: id === "task.close" ? VIEW_WORDS.closeLabel : VIEW_WORDS.retryLabel, allowed: false, whyNot: input.readerIsOwner === true ? VIEW_WORDS.notNow : VIEW_WORDS.notYours };
-  return { stop: { code: draft.code, params: {}, cause: draft.cause, fixer: fixerOf(draft.code), action }, secondary: own.secondary };
+  const { typed } = draft;
+  if (typed !== undefined) {
+    const mayAdd = input.readerIsAdmin === true;
+    const typedAction = typedActionOf(typed, own.action, action);
+    const shown = typedAction.id === "secret.add" && !mayAdd ? { ...typedAction, allowed: false, whyNot: "An admin can do this." } : typedAction;
+    return { stop: { ...typed, cause: draft.cause, action: shown }, secondary: own.secondary };
+  }
+  const ref = draft.code === "PLATFORM_ERROR" && input.incidentSeed !== undefined ? { incidentRef: stopRefOf(`${input.incidentSeed}:${String(input.facts.workflow?.revision ?? "")}`) } : {};
+  return { stop: { code: draft.code, params: {}, cause: draft.cause, fixer: fixerOf(draft.code), action, ...ref }, secondary: own.secondary };
 }
 
 // ---- who, and the words

@@ -604,7 +604,7 @@ export function cardOfItem(item: DecisionItem, locks: DecisionLocks = {}): { car
     question: plainLine(words.question, 160),
     recommended: { action: closed ? "open" : recommended, why: plainLine(words.why, 120) },
     next: { text: plainLine(words.next, 160), ...nextFigures(words, omitted) },
-    evidence: words.evidence.slice(0, 6),
+    evidence: evidenceOf(words.evidence, item.revealMoney === true && omitted.includes("runLimit")),
     risk, riskReasons: item.revealMoney === true ? tier.reasons : tier.reasons.map(reason => reason.replace(/\$[0-9.,]+/gu, "the approval threshold")),
     friction: decisionFriction(risk, tier.secondPerson),
     actions: closed ? [] : actions,
@@ -624,7 +624,8 @@ export function cardOfItem(item: DecisionItem, locks: DecisionLocks = {}): { car
     if (!(member in candidate)) continue;
     const { [member]: _bad, ...rest } = candidate as Record<string, unknown>;
     void _bad;
-    const retry = DecisionCardSchema.safeParse(rest);
+    // A run limit the card could not hold is said on the card (never a silent gap): the line that says it takes the last chip place.
+    const retry = DecisionCardSchema.safeParse(limitMemberFallback(member, rest, candidate.evidence));
     if (retry.success) return { card: retry.data, tier, omitted: [...omitted, member] };
   }
   return undefined;
@@ -632,6 +633,12 @@ export function cardOfItem(item: DecisionItem, locks: DecisionLocks = {}): { car
 
 /** The members of a card that are optional in the schema and are not what the person decides on: the last-resort fallback leaves one out when the card does not read with it. */
 const OPTIONAL_CARD_MEMBERS = ["runLimit", "notInPlan", "planPoints", "needsAdmin", "keepGoing", "planFeature", "answeredByRule", "expiresAt"] as const;
+/** The chip that says a plan's spend limit is not on the card (the figure could not be shown; Approve stays), appended to the evidence within the card's six places. */
+const withLimitNotShown = (evidence: readonly EvidenceChip[]): EvidenceChip[] => [...evidence.filter((entry) => entry.label !== "Spend limit").slice(0, 5), chip("cost", "Spend limit", "Not shown", "unknown")];
+/** The card's evidence: the words' own chips, and the line that says the spend limit is not shown when the limit was left out. */
+const evidenceOf = (evidence: readonly EvidenceChip[], limitLeftOut: boolean): EvidenceChip[] => (limitLeftOut ? withLimitNotShown(evidence) : evidence.slice(0, 6));
+/** The card without `member`, with the not-shown line added when the member that did not read was the run limit. */
+const limitMemberFallback = (member: string, rest: Record<string, unknown>, evidence: readonly EvidenceChip[]): Record<string, unknown> => (member === "runLimit" ? { ...rest, evidence: withLimitNotShown(evidence) } : rest);
 /** The largest run limit a card shows (the card's own bound). */
 const RUN_LIMIT_USD_MAX = 100_000;
 const showableUsd = (value: number | undefined): value is number => value !== undefined && Number.isFinite(value) && value >= 0 && value <= RUN_LIMIT_USD_MAX;
