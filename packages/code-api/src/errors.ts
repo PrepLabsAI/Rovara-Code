@@ -237,12 +237,14 @@ export type TaskActionWrites = "none" | "maybe" | "done";
  * Models: `same_model` (a checking step set to the model of the step it checks), `second_person_required` (the change needs a different person to confirm), `model_not_offered` (the model is not on the company's
  * list), `models_unavailable` (the company's list could not be read).
  * Routes: `route_not_served` (no such route, or not wired here: the answer keeps its old code NOT_FOUND and its old words, which today's Cloud reads, and adds this reason).
+ * The action door (`POST /v1/dev/tasks/{taskId}/actions/{actionId}`): `unknown_action` (Code has no such action id: 404 NOT_FOUND, words that are not the missing route's) and `link_action` (the id names a link, which is opened and never pressed: 400 CONFIG_INVALID).
  */
 export const GENERAL_ERROR_REASONS = [
   "own_membership", "owner_only", "not_admin", "handover_in_progress", "no_pending_handover", "too_much_work",
   "no_such_session", "security_accept_on_page",
   "same_model", "second_person_required", "model_not_offered", "models_unavailable",
   "route_not_served",
+  "unknown_action", "link_action",
 ] as const;
 export type GeneralErrorReason = (typeof GENERAL_ERROR_REASONS)[number];
 /** Every reason Code puts on a refusal. A client reads `reason` as a plain string (a newer Code may send one this build does not know); `isKnownReason` narrows it. */

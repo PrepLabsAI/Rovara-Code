@@ -180,7 +180,7 @@ describe("the stop record: one per kind, from the real stage machine where the m
 
   it("the goldens: each fixture's record, in the file Cloud's web tests render (a change to a record's words changes its file, which a person reviews)", async () => {
     // The fixtures hold no task id in the file, so it is the same on every run.
-    for (const [kind, record] of built) await expect(`${JSON.stringify(JSON.parse(JSON.stringify(record).replaceAll(/approve_spend:[0-9a-f-]{36}/gu, "approve_spend:<task id>")), null, 2)}\n`).toMatchFileSnapshot(`${GOLDENS}${kind}.json`);
+    for (const [kind, record] of built) await expect(`${JSON.stringify(JSON.parse(JSON.stringify(record).replaceAll(/approve_spend:[0-9a-f-]{36}/gu, "approve_spend:<task id>").replaceAll(/"incidentRef":"INC-[0-9A-F]{8}"/gu, "\"incidentRef\":\"<ref>\"").replaceAll(/\(ref INC-[0-9A-F]{8}\)/gu, "(ref <ref>)")), null, 2)}\n`).toMatchFileSnapshot(`${GOLDENS}${kind}.json`);
     expect(built.size).toBe(BLOCKED_KINDS.length - RESERVED.length);
   });
 });

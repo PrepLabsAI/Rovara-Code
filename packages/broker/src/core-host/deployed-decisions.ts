@@ -21,7 +21,7 @@ import {
   type WorkflowDecisionRequest,
   type AdapterRegistry, type OrgId, type OrgRole, type Principal, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
-import { SETUP_CHANGE_CARD_WORDS, WorkflowSnapshotSchema, when } from "@agentx/contracts";
+import { SETUP_CHANGE_CARD_WORDS, WorkflowSnapshotSchema, companyLog, when } from "@agentx/contracts";
 import { WAITING_ROWS_SCAN_MAX, dropWaitingRow, listWaitingRows, nominatesDecision, renewWaitingRow, waitingIndexBackfilled, waitingRowKey, waitingRowOf, waitingRowPut } from "../core/decisions/waiting-index.js";
 import { createDecisionService, type DecisionService, type DecisionServiceOptions } from "../services/decisions.js";
 import { auditViaCaller } from "../core/audit-read/index.js";
@@ -859,7 +859,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
   const performer: DecisionPerformer<DeployedDecisionCaller> = createDecisionPerformer<DeployedDecisionCaller>({ ...Object.fromEntries(WORKFLOW_DOCUMENT_CARD_KINDS.map((kind) => [kind, deployedHandler])), fix_setup: { approve: kfAct("approve"), reject: kfAct("reject") }, approve_spend: keepGoingCardActs({ deps, companyId, ownTask, personOf: (caller) => personOfCaller(companyId, caller) }) });
 
   return {
-    decideWorkflow, sources, performer, store: documentDecisionStore({ store: deps.store, now: nowMs }), now: nowMs, reconcilePerson,
+    decideWorkflow, sources, performer, store: documentDecisionStore({ store: deps.store, now: nowMs }), now: nowMs, reconcilePerson, omissionLog: companyLog(companyId, log),
     // As in Code: a high-risk document is approved on its card (the gate asks the point for the strong proof itself), with its evidence opened first.
     highOnCard: new Set<string>(WORKFLOW_DOCUMENT_CARD_KINDS), evidenceFirstOnHigh: new Set<string>(WORKFLOW_DOCUMENT_CARD_KINDS),
   };

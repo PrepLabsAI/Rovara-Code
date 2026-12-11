@@ -8,6 +8,8 @@ import { E2E_PROJECT_CHECK_ID, E2EWorkflowProgressSchema } from "./e2e.js";
 import { WorkflowDependencyApprovalSchema, WorkItemProgressV1Schema } from "./workflow-dependencies.js";
 import { NO_CODE_CHANGED_REASON, NoChangeFindingsSchema } from "./no-change-findings.js";
 import { CheckKindSchema } from "./evidence.js";
+import { BlockStopSchema } from "./typed-stop-words.js";
+import { ReviewStartsSchema } from "./review-loop-guard.js";
 import { FLAKY_ON_RERUN_MAX } from "./test-flaky.js";
 import { TestIdSchema } from "./test-id.js";
 import { MutationCheckReportSchema } from "./mutation-auto.js";
@@ -262,6 +264,8 @@ export const VerificationResultsSchema = z.object({
     alreadyFailing: z.literal(true).optional(),
     /** Why the check could not run, in plain words made by Rovara ("pnpm isn't installed", "needs secret STRIPE_TEST_KEY"); only on a result that could not run. Never output text. */
     reason: z.string().trim().min(1).max(160).regex(/^[^\p{Cc}\p{Cf}]*$/u).optional(),
+    /** The project secrets a check that could not run said it needs and was not given, by name (never a value): what the task view names to the person who can add them. Only on a result whose `reason` is a missing secret. */
+    missingSecrets: z.array(z.string().regex(/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/u).max(64)).min(1).max(4).optional(),
     /**
      * Why a check that ran and FAILED failed: the last lines of its output (redacted, control characters removed, bounded), kept so the coder it is sent back to is told what went wrong, not only which check. Only on a failed check
      * that ran and counts against the change (not one that could not run, not one already failing before it). Never shown to a person as a result.
@@ -1126,6 +1130,13 @@ export const WorkflowSnapshotShapeSchema = z.object({
    * BLOCKED by that stop: any other block drops it (`blockWorkflow`) and the broker's commit drops it when the workflow leaves BLOCKED. A string, read tolerantly: a limit a newer Code adds still reads.
    */
   stop: z.object({ limit: z.string().min(1).max(40), overMicros: z.number().int().min(0).max(1_000_000_000_000).optional(), spentMicros: z.number().int().min(0).max(1_000_000_000_000).optional(), limitMicros: z.number().int().min(0).max(1_000_000_000_000).optional() }).optional(),
+  /**
+   * The typed stop (code, cause, who can fix it, action) of the block, beside `blockReason` (whose words are unchanged), with the reason it was written for: it holds only while the workflow is BLOCKED with that very reason
+   * (`taskStopOf`). Written where the failure is known (a review that did not answer, a planning step that failed) and carried unchanged to the task read.
+   */
+  blockStop: BlockStopSchema.optional(),
+  /** The review loop guard's count (`reviewStartDecision`): the reviews Rovara started for the code the task holds, and for the task. Kept by the broker when a review starts; a person's own start sets it again. */
+  reviewStarts: ReviewStartsSchema.optional(),
   /**
    * Review only: the tests (labels or commands, worker output, untrusted) AgentX's rerun found passed before this change
    * and fail now. Kept through a send-back so the coder hears of them; the next block or verification replaces them.

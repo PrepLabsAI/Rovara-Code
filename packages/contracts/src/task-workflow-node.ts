@@ -6,6 +6,8 @@ import {
 } from "./rovara-code.js";
 import { INTENT_NOT_WAITING_MESSAGE } from "./errors.js";
 import { stopRecordOf } from "./stop-record.js";
+import { blockStopMember, reviewBlockStop } from "./typed-stop-words.js";
+import type { TypedStop } from "./typed-stop.js";
 import { designReviewActive, designReviewAwaitsDesign, rearmedDesignReview, workflowIsDesignReviewing } from "./design-review-state.js";
 import { redactText } from "./redaction.js";
 import type { WorkflowFeedbackShownSchema, WorkflowAcceptedFindingSchema, WorkflowFeedbackBundleRefSchema, WorkflowFeedbackReviewRefSchema, WorkflowFeedbackApprovalBindingSchema, WorkflowFeedbackThreadObservationSchema, WorkflowStageSchema, WorkflowStateSchema, WorkflowProgramSchema, WorkflowCheckPolicySchema, WorkflowPathSchema, WorkflowReviewPhaseSchema, WorkflowCanvasLineageSchema, WorkflowCanvasCloseoutSchema, WorkflowCanvasCloseoutAttemptSchema, WORKFLOW_PULL_REQUEST_UPDATE_CAUSES, WorkflowReviewBaseSchema} from "./task-workflow.js";
@@ -1047,8 +1049,9 @@ export function submitWorkflowReview(currentInput: unknown, reportInput: unknown
   const notCleared = roles.filter((role) => reviews.some((entry) => entry.role === role && !reviewCleared(entry, current.acceptedFindings)));
   const failed = notCleared.length > 0 || heldBySecond;
   const blockReason = heldBySecond ? SECOND_REVIEW_BLOCK_REASON : reviewNotPassedReason(notCleared);
-  const { blockReason: _priorBlockReason, ...withoutBlockReason } = current;
+  const { blockReason: _priorBlockReason, blockStop: _priorBlockStop, ...withoutBlockReason } = current;
   void _priorBlockReason;
+  void _priorBlockStop;
   const program = current.program;
   // With a program, once every review the step asked for is in, the outcome picks the next step: findings go back to
   // coding (until the step's rounds are spent), a pass goes on to the step after it. An unfinished review (a timeout, an
@@ -1070,6 +1073,8 @@ export function submitWorkflowReview(currentInput: unknown, reportInput: unknown
     stage: complete ? "PULL_REQUEST" : "REVIEW",
     state: complete ? "READY" : failed ? "BLOCKED" : "WAITING",
     ...(complete ? {} : failed ? { blockReason } : {}),
+    // A review that did not answer is a stop with a typed reason (read from the recorded failure reason, never from words); one held back by findings is a gate and has none.
+    ...reviewBlockStop({ complete, failed, heldBySecond }, blockReason, reviews.filter((entry) => notCleared.includes(entry.role))),
     reviews,
     updatedAt: now,
   });
@@ -2353,13 +2358,16 @@ export function skipPlanRevision(currentInput: unknown, input: { expectedRevisio
 
 /** Blocks the current step with `reason`; `regressedChecks` names the tests a review-only rerun found regressed. */
 export function blockWorkflow(currentInput: unknown, reason: string, now: string, detail: { regressedChecks?: readonly string[]; noChangeFindings?: NoChangeFindings | undefined; stop?: { limit: string; overMicros?: number | undefined; spentMicros?: number | undefined; limitMicros?: number | undefined } | undefined;
-  failedE2ERound?: { status: "FAILED"; candidateDigest: string; roundId: string; groupRunIds: readonly string[]; admissionSha256: string; evidenceSha256: string } } = {}): WorkflowSnapshot {
+  failedE2ERound?: { status: "FAILED"; candidateDigest: string; roundId: string; groupRunIds: readonly string[]; admissionSha256: string; evidenceSha256: string };
+  /** The typed stop of this block (code, cause, who can fix it, action), kept beside its reason; an earlier block's typed stop never carries over. */
+  typedStop?: TypedStop | undefined } = {}): WorkflowSnapshot {
   const current = validSnapshot(currentInput);
   // An earlier block's stop goes with that block: a stop is kept only when this block is its own (`detail.stop`).
-  const { regressedChecks: _prior, noChangeFindings: _priorFindings, stop: _priorStop, ...withoutRegressions } = current;
+  const { regressedChecks: _prior, noChangeFindings: _priorFindings, stop: _priorStop, blockStop: _priorBlockStop, ...withoutRegressions } = current;
   void _prior;
   void _priorFindings;
   void _priorStop;
+  void _priorBlockStop;
   const failure = detail.failedE2ERound;
   const failedRound = failure !== undefined && current.e2e?.required === true && current.candidate?.digest === failure.candidateDigest
     && current.e2e.currentRoundId === failure.roundId && current.e2e.currentGroupRunIds.length === failure.groupRunIds.length
@@ -2370,6 +2378,7 @@ export function blockWorkflow(currentInput: unknown, reason: string, now: string
     ...withoutRegressions, revision: current.revision + 1, state: "BLOCKED", blockReason: reason.slice(0, 500), updatedAt: now,
     ...(detail.regressedChecks === undefined || detail.regressedChecks.length === 0 ? {} : { regressedChecks: detail.regressedChecks }),
     ...(detail.stop === undefined ? {} : { stop: stopRecordOf(detail.stop) }),
+    ...blockStopMember(reason.slice(0, 500), detail.typedStop),
     // Only the no-code-change stop keeps what the run found; any other block drops an earlier run's findings with the block they belonged to.
     ...(detail.noChangeFindings === undefined || !isNoCodeChangedReason(reason) ? {} : { noChangeFindings: detail.noChangeFindings }),
     ...(current.e2e === undefined ? {} : { e2e: { ...e2eWithoutFailure, ...(failedRound === undefined ? {} : { failedRound }) } }),

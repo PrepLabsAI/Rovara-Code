@@ -188,6 +188,8 @@ export interface Projection {
   unconfirmed: string[];
   /** Items left out because they could not become a safe card (a bad id or path, a missing input), counted, never described. */
   dropped: number;
+  /** Optional members left out of cards that were kept (a run limit above the card's bound, a "not in this plan" line with nothing to show): one entry each, so the card and its action stay and nothing is lost unseen. */
+  omitted: Array<{ cardId: string; member: string }>;
 }
 
 /** The card routes this server mounts (decisions/routes.ts). The id's colon is encoded, so it is one path segment. */
@@ -554,9 +556,13 @@ function cardPointOf(point: PlanCheckPoint): PlanCheckPoint | undefined {
 }
 
 /** The members only a pending coding plan's card carries: who may approve it (`needsAdmin`) and the points the plan check left open (`planPoints`, `plan-points.ts`). Nothing for another kind or a closed card. */
-function planCardMembers(item: DecisionItem, closed: boolean): { needsAdmin?: { viewerMay: boolean }; planPoints?: PlanCheckPoint[] } {
+function planCardMembers(item: DecisionItem, closed: boolean, omitted: string[]): { needsAdmin?: { viewerMay: boolean }; planPoints?: PlanCheckPoint[] } {
   if (item.kind !== "approve_plan" || closed) return {};
-  const planPoints = (item.planPoints ?? []).flatMap((point) => cardPointOf(point) ?? []).slice(0, PLAN_CARD_POINTS_MAX);
+  const read = (item.planPoints ?? []).flatMap((point) => cardPointOf(point) ?? []);
+  // A point that cannot be read at all, or one past the card's room, is left out and counted; the points that read stay.
+  for (let index = read.length; index < (item.planPoints ?? []).length; index += 1) omitted.push("planPoints.entry");
+  if (read.length > PLAN_CARD_POINTS_MAX) omitted.push("planPoints.extra");
+  const planPoints = read.slice(0, PLAN_CARD_POINTS_MAX);
   return {
     ...(item.needsAdmin === undefined ? {} : { needsAdmin: { viewerMay: item.needsAdmin.viewerMay === true } }),
     ...(planPoints.length === 0 ? {} : { planPoints }),
@@ -573,7 +579,7 @@ function keepGoingCardMember(item: DecisionItem, closed: boolean): { keepGoing?:
 }
 
 /** The card for one item, or undefined when the item cannot become a safe one. */
-export function cardOfItem(item: DecisionItem, locks: DecisionLocks = {}): { card: DecisionCard; tier: TierResult } | undefined {
+export function cardOfItem(item: DecisionItem, locks: DecisionLocks = {}): { card: DecisionCard; tier: TierResult; omitted: string[] } | undefined {
   if (!SUBJECT_ID.test(item.subjectId) || !isSafeRelativePath(item.openPath)) return undefined;
   if (item.confirmPath !== undefined && !(item.confirmPath.startsWith("/v1/app/approve/") && isSafeRelativePath(item.confirmPath))) return undefined;
   if (!/^[^\p{Cc}\p{Cf}]{1,100}$/u.test(item.contentVersion)) return undefined;
@@ -587,28 +593,89 @@ export function cardOfItem(item: DecisionItem, locks: DecisionLocks = {}): { car
   const closed = item.outcome !== undefined || answered !== undefined;
   const { actions, recommended } = actionsOf(item, id, risk);
   const status = answered !== undefined ? "answered_by_rule" : item.outcome ?? "pending";
+  // A member the card does not need to be decided (the run limit, the "not in this plan" lines, the points) is clipped or left out when it cannot be shown, never the card: the action stays. Every omission is named, counted and logged by the caller.
+  const omitted: string[] = [];
+  const runLimit = item.revealMoney === true && item.kind === "approve_plan" ? runLimitMember(item.runLimit, omitted) : undefined;
+  const notInPlan = item.kind === "approve_plan" ? notInPlanMember(item.notInPlan, omitted) : undefined;
+  const planFeature = item.kind === "approve_plan" && !closed && item.planFeature !== undefined ? planFeatureMember(item.planFeature, omitted) : undefined;
   const candidate = {
     id, kind: item.kind, ...(item.taskId === undefined ? {} : { taskId: item.taskId }),
     project: plainLine(item.project, 100), title: plainLine(item.title, 80),
     question: plainLine(words.question, 160),
     recommended: { action: closed ? "open" : recommended, why: plainLine(words.why, 120) },
-    next: { text: plainLine(words.next, 160), ...(words.costUsd === undefined ? {} : { costUsd: words.costUsd }), ...(words.minutes === undefined ? {} : { minutes: words.minutes }) },
-    evidence: words.evidence.slice(0, 6),
+    next: { text: plainLine(words.next, 160), ...nextFigures(words, omitted) },
+    evidence: evidenceOf(words.evidence, item.revealMoney === true && omitted.includes("runLimit")),
     risk, riskReasons: item.revealMoney === true ? tier.reasons : tier.reasons.map(reason => reason.replace(/\$[0-9.,]+/gu, "the approval threshold")),
     friction: decisionFriction(risk, tier.secondPerson),
     actions: closed ? [] : actions,
-    ...(item.revealMoney === true && item.kind === "approve_plan" && item.runLimit !== undefined && Number.isFinite(item.runLimit.proposedUsd)
-      ? { runLimit: { proposedUsd: item.runLimit.proposedUsd, ...(item.runLimit.currentUsd === undefined || !Number.isFinite(item.runLimit.currentUsd) ? {} : { currentUsd: item.runLimit.currentUsd }) } } : {}),
-    ...planCardMembers(item, closed),
+    ...(runLimit === undefined ? {} : { runLimit }),
+    ...planCardMembers(item, closed, omitted),
     ...keepGoingCardMember(item, closed),
-    ...(item.kind === "approve_plan" && item.notInPlan !== undefined && item.notInPlan.length > 0 ? { notInPlan: item.notInPlan.slice(0, 5).map((entry) => plainLine(entry, 200)) } : {}),
-    ...(item.kind === "approve_plan" && !closed && item.planFeature !== undefined && PlanFeatureSchema.safeParse(item.planFeature).success ? { planFeature: item.planFeature } : {}),
+    ...(notInPlan === undefined ? {} : { notInPlan }),
+    ...(planFeature === undefined ? {} : { planFeature }),
     rejectReasons: closed || !actions.some((action) => action.kind === "reject") ? [] : [...REJECTABLE_REASONS],
     ...(answered === undefined ? {} : { answeredByRule: { ruleId: plainLine(answered.ruleId, 64), at: answered.at } }),
     status, createdAt: item.createdAt, ...(item.expiresAt === undefined ? {} : { expiresAt: item.expiresAt }),
   };
   const parsed = DecisionCardSchema.safeParse(candidate);
-  return parsed.success ? { card: parsed.data, tier } : undefined;
+  if (parsed.success) return { card: parsed.data, tier, omitted };
+  // The card does not read. If leaving out one optional member makes it read, that member was the fault: it goes, the card (and its Approve) stays. A card that still does not read is dropped, as before.
+  for (const member of OPTIONAL_CARD_MEMBERS) {
+    if (!(member in candidate)) continue;
+    const { [member]: _bad, ...rest } = candidate as Record<string, unknown>;
+    void _bad;
+    // A run limit the card could not hold is said on the card (never a silent gap): the line that says it takes the last chip place.
+    const retry = DecisionCardSchema.safeParse(limitMemberFallback(member, rest, candidate.evidence));
+    if (retry.success) return { card: retry.data, tier, omitted: [...omitted, member] };
+  }
+  return undefined;
+}
+
+/** The members of a card that are optional in the schema and are not what the person decides on: the last-resort fallback leaves one out when the card does not read with it. */
+const OPTIONAL_CARD_MEMBERS = ["runLimit", "notInPlan", "planPoints", "needsAdmin", "keepGoing", "planFeature", "answeredByRule", "expiresAt"] as const;
+/** The chip that says a plan's spend limit is not on the card (the figure could not be shown; Approve stays), appended to the evidence within the card's six places. */
+const withLimitNotShown = (evidence: readonly EvidenceChip[]): EvidenceChip[] => [...evidence.filter((entry) => entry.label !== "Spend limit").slice(0, 5), chip("cost", "Spend limit", "Not shown", "unknown")];
+/** The card's evidence: the words' own chips, and the line that says the spend limit is not shown when the limit was left out. */
+const evidenceOf = (evidence: readonly EvidenceChip[], limitLeftOut: boolean): EvidenceChip[] => (limitLeftOut ? withLimitNotShown(evidence) : evidence.slice(0, 6));
+/** The card without `member`, with the not-shown line added when the member that did not read was the run limit. */
+const limitMemberFallback = (member: string, rest: Record<string, unknown>, evidence: readonly EvidenceChip[]): Record<string, unknown> => (member === "runLimit" ? { ...rest, evidence: withLimitNotShown(evidence) } : rest);
+/** The largest run limit a card shows (the card's own bound). */
+const RUN_LIMIT_USD_MAX = 100_000;
+const showableUsd = (value: number | undefined): value is number => value !== undefined && Number.isFinite(value) && value >= 0 && value <= RUN_LIMIT_USD_MAX;
+
+/** The run limit a plan card shows: both figures when they can be shown; the current one alone left out when only it is out of range; the whole member left out (and named in `omitted`) when the proposed one is. */
+function runLimitMember(runLimit: { currentUsd?: number | undefined; proposedUsd: number } | undefined, omitted: string[]): { proposedUsd: number; currentUsd?: number } | undefined {
+  if (runLimit === undefined) return undefined;
+  if (!showableUsd(runLimit.proposedUsd)) { omitted.push("runLimit"); return undefined; }
+  if (runLimit.currentUsd !== undefined && !showableUsd(runLimit.currentUsd)) omitted.push("runLimit.currentUsd");
+  return { proposedUsd: runLimit.proposedUsd, ...(showableUsd(runLimit.currentUsd) ? { currentUsd: runLimit.currentUsd } : {}) };
+}
+
+/** The figures of a card's "next" line (the cost and the minutes) when they can be shown: a figure beyond the card's bound is left out and counted, the line stays. */
+function nextFigures(words: { costUsd?: number | undefined; minutes?: number | undefined }, omitted: string[]): { costUsd?: number; minutes?: number } {
+  const cost = words.costUsd !== undefined && Number.isFinite(words.costUsd) && words.costUsd >= 0 && words.costUsd <= 1_000_000;
+  const minutes = words.minutes !== undefined && Number.isInteger(words.minutes) && words.minutes >= 0 && words.minutes <= 100_000;
+  if (words.costUsd !== undefined && !cost) omitted.push("next.costUsd");
+  if (words.minutes !== undefined && !minutes) omitted.push("next.minutes");
+  return { ...(cost ? { costUsd: words.costUsd! } : {}), ...(minutes ? { minutes: words.minutes! } : {}) };
+}
+
+/** The plan's feature line when it reads as one; a feature that does not read is left out and counted. */
+function planFeatureMember(feature: unknown, omitted: string[]): NonNullable<DecisionCard["planFeature"]> | undefined {
+  const parsed = PlanFeatureSchema.safeParse(feature);
+  if (parsed.success) return feature as NonNullable<DecisionCard["planFeature"]>;
+  omitted.push("planFeature");
+  return undefined;
+}
+
+/** The "not in this plan" lines a card shows: up to five, each clipped to the card's line; an entry with nothing to show (blank, or only zero-width characters) is left out and counted, and with none left the member is. */
+function notInPlanMember(entries: readonly string[] | undefined, omitted: string[]): string[] | undefined {
+  if (entries === undefined || entries.length === 0) return undefined;
+  const lines = entries.map((entry) => plainLine(entry, 200)).filter((line) => line !== "");
+  const lost = entries.length - lines.length;
+  for (let index = 0; index < lost; index += 1) omitted.push("notInPlan.entry");
+  if (lines.length > 5) omitted.push("notInPlan.extra");
+  return lines.length === 0 ? undefined : lines.slice(0, 5);
 }
 
 const TAB_TITLES = { requirements: "Requirements", design: "Design" } as const;
@@ -693,12 +760,14 @@ const RISK_RANK: Record<DecisionRisk, number> = { high: 0, medium: 1, low: 2 };
 export function projectDecisionCards(items: readonly DecisionItem[], options: ProjectOptions = {}): Projection {
   const locks = options.locks ?? {};
   let dropped = 0;
+  const omittedMembers: Array<{ cardId: string; member: string }> = [];
   const built: Subject[] = [];
   const seen = new Set<string>();
   for (const item of items) {
     const result = cardOfItem(item, locks);
     if (result === undefined || seen.has(result.card.id)) { dropped += 1; continue; }
     seen.add(result.card.id);
+    for (const member of result.omitted) omittedMembers.push({ cardId: result.card.id, member });
     built.push({ item, card: result.card });
   }
   const cards: DecisionCard[] = [];
@@ -739,7 +808,7 @@ export function projectDecisionCards(items: readonly DecisionItem[], options: Pr
   }
   cards.sort((a, b) => RISK_RANK[a.risk] - RISK_RANK[b.risk] || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
   const unconfirmed = cards.filter((card) => card.risk === "high" && card.status === "pending" && !(card.actions.find((action) => action.kind === "open")?.href ?? "").startsWith("/v1/app/approve/")).map((card) => card.id);
-  return { cards, tabs, tabSubjects, subjects, details, digests, choices, unconfirmed, dropped };
+  return { cards, tabs, tabSubjects, subjects, details, digests, choices, unconfirmed, dropped, omitted: omittedMembers };
 }
 
 /** A pending requirements or coding plan card's choices, when it has any and they are a valid shape; anything else has none (the person can still approve with AgentX's answers). */
@@ -751,4 +820,17 @@ function choicesOfItem(item: DecisionItem, card: DecisionCard): DecisionPlanChoi
   // A design without design review always carries its choices (empty or not): the app reads them as "decided on this card", where its high Approve asks for the decide-grade sign-in.
   if (item.kind === "approve_design") return parsed.data;
   return questions.length === 0 && optionalChecks.length === 0 && openComments.length === 0 ? undefined : parsed.data;
+}
+
+/**
+ * Counts and logs what a projection left out: every item that did not become a card (`dropped`) and every optional member left out of a kept card (`omitted`), one structured line each (the names of members only, never their text),
+ * so an alarm can be put on the counts. Never throws: a log never changes an answer.
+ */
+export function logDecisionOmissions(projection: Pick<Projection, "dropped" | "omitted">, write?: (entry: Record<string, unknown>) => void): void {
+  if (write === undefined) return;
+  try {
+    if (projection.dropped > 0) write({ component: "broker", event: "decision_cards.items_dropped", count: projection.dropped });
+    for (const entry of projection.omitted) write({ component: "broker", event: "decision_cards.member_omitted", cardId: entry.cardId, member: entry.member });
+    if (projection.omitted.length > 0) write({ component: "broker", event: "decision_cards.members_omitted_total", count: projection.omitted.length });
+  } catch { /* a log never changes an answer */ }
 }

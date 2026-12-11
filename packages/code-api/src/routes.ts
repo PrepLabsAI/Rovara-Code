@@ -23,7 +23,7 @@ import { TaskBlockedWireSchema } from "./task-blocked.js";
 import { TASK_EXISTING_READ_EXAMPLES, TaskCommentCreateRequestSchema, TaskCommentResolveRequestSchema, TaskCommentWriteReadSchema, TaskCommentsReadSchema, TaskDiffReadSchema, TaskEventsReadSchema, TaskEvidenceListSchema, TaskPeopleReadSchema, TaskPlanReadSchema } from "./task-existing-reads.js";
 import { TASK_SPEC_EXAMPLE, TaskSpecReadSchema } from "./task-spec.js";
 import { TaskListRowStatusSchema, TaskReadViewMemberSchema, TaskStandingWireSchema, TaskStopReadSchema } from "./task-standing.js";
-import { TASK_VIEW_EXAMPLE, TaskViewReadSchema } from "./task-view.js";
+import { TASK_ACTION_PRESS_EXAMPLE, TASK_VIEW_EXAMPLE, TaskActionPressReadSchema, TaskActionPressRequestSchema, TaskViewReadSchema } from "./task-view.js";
 import { TASK_TIMELINE_EXAMPLE, TaskTimelineReadSchema } from "./task-timeline.js";
 
 /**
@@ -179,6 +179,9 @@ export const ROUTES: readonly Route[] = [
   // ONE-PLAN 1210 (Code API 1.44, M3): the task view, one per task and reader: the stage, one of six status words, the headline, whose move, the ONE action, the stop or the wait, the proof summary, the pull requests and the cost. The task read
   // carries it as `view`, each list row carries its core as `view`, and this route serves it alone with an ETag (a request with If-None-Match naming it gets a bodiless 304: a visible page asks every 3 seconds, a hidden one every 30).
   { id: "tasks.view", method: "GET", path: "/v1/dev/tasks/{taskId}/view", requires: "tasks:read", response: TaskViewReadSchema, errors: NOT_SERVED_ERRORS, example: { response: TASK_VIEW_EXAMPLE, refusal: NOT_SERVED_REFUSAL } },
+  // ONE-PLAN 1210 (Code API 1.46): the ONE action door of the task view: a button's press, `{ requestId, version?, confirmed? }`, judged again for whoever presses (the registry's own who rule: the same refusals as the move's old route, nobody widened). A press of a view that has since moved on is
+  // TASK_ACTION_STALE with the current `version`; the same `requestId` twice acts once; an id Code does not know is NOT_FOUND (reason `unknown_action`); a link action (an `href`) is never posted (CONFIG_INVALID, reason `link_action`).
+  { id: "tasks.action", method: "POST", path: "/v1/dev/tasks/{taskId}/actions/{actionId}", requires: "tasks:act", request: TaskActionPressRequestSchema, response: TaskActionPressReadSchema, errors: [{ code: "TASK_NOT_FOUND", status: 404 }, { code: "NOT_FOUND", status: 404 }, { code: "FORBIDDEN", status: 403 }, { code: "CONFIG_INVALID", status: 400 }, { code: "TASK_ACTION_STALE", status: 409 }, { code: "TASK_ACTION_NOT_OFFERED", status: 409 }, { code: "TASK_ACTION_NEEDS_INPUT", status: 400 }, { code: "ROUTE_NOT_SERVED", status: 404 }], example: { request: TASK_ACTION_PRESS_EXAMPLE.request, response: TASK_ACTION_PRESS_EXAMPLE.response, refusal: TASK_ACTION_PRESS_EXAMPLE.stale } },
   // RD-2.0: the task page's reads. The six that Code already served now name themselves and carry a tolerant response schema (task-existing-reads.ts); the four new ones (spec, checks, changes, timeline) are listed after the proof index below.
   { id: "tasks.events", method: "GET", path: "/v1/dev/tasks/{taskId}/events", requires: "tasks:read", response: TaskEventsReadSchema, example: { response: TASK_EXISTING_READ_EXAMPLES.events } },
   { id: "tasks.plan", method: "GET", path: "/v1/dev/tasks/{taskId}/plan", requires: "tasks:read", response: TaskPlanReadSchema, example: { response: TASK_EXISTING_READ_EXAMPLES.plan } },

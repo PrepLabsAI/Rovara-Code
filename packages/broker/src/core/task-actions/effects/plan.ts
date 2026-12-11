@@ -40,7 +40,7 @@ export async function planWhen(env: ActionEnv, task: TaskRecord, caller: ActionC
   if (waiting === undefined || env.plan === undefined) return undefined;
   if (caller !== undefined) {
     const facts = await env.plan.facts(caller, task).catch(() => undefined);
-    if (facts === undefined || facts.risk === "high") return undefined;
+    if (facts === undefined || (facts.risk === "high" && env.plan.decidesHighRisk !== true)) return undefined;
   }
   return { revision: waiting.workflow.revision, digest: waiting.digest };
 }
@@ -50,7 +50,11 @@ export async function planWhen(env: ActionEnv, task: TaskRecord, caller: ActionC
 export const leavesOut = (facts: PlanFacts | undefined): boolean => (facts?.notInPlan?.length ?? 0) > 0;
 export const raisesLimit = (facts: PlanFacts | undefined): boolean => facts?.runLimit !== undefined && facts.runLimit.proposedUsd > (facts.runLimit.currentUsd ?? 0);
 
-export const planApproveRisk = (_task: TaskRecord, _values: ActionValues, facts?: PlanFacts): TaskActionRisk => (raisesLimit(facts) ? "money" : "routine");
+export const planApproveRisk = (_task: TaskRecord, _values: ActionValues, facts?: PlanFacts): TaskActionRisk => (facts?.risk === "high" ? "high" : raisesLimit(facts) ? "money" : "routine");
+
+const highDecidedBy = (host: { decidesHighRisk?: true | undefined }, facts: PlanFacts): boolean => facts.risk === "high" && host.decidesHighRisk === true;
+/** A high risk document the host decides: approving it needs a line on why (the page asks for one) and a yes to a confirm that shows the risk. */
+const highRiskDecided = (env: ActionEnv, facts: PlanFacts | undefined): boolean => facts?.risk === "high" && env.plan?.decidesHighRisk === true;
 
 function optionalChecks(task: TaskRecord): InputField | undefined {
   const policy = task.workflow?.checkPolicy;
@@ -76,29 +80,42 @@ export const LEFT_OUT_TICK = "I accept that these parts are left out";
 
 const dollars = (usd: number): string => `$${usd.toFixed(2)}`;
 
-export async function describeApprove(env: ActionEnv, caller: ActionCaller, task: TaskRecord): Promise<Description> {
-  const facts = await env.plan!.facts(caller, task);
+/** The form of an approval: the checks, the line on why (a design with an open blocker, or a high risk plan the host decides) and the question a plan that leaves parts out puts. */
+function approveFields(env: ActionEnv, task: TaskRecord, facts: PlanFacts | undefined): InputField[] {
   const fields: InputField[] = [];
   const checks = optionalChecks(task);
   if (checks !== undefined) fields.push(checks);
   const trust = doubtedChecks(task);
   if (trust !== undefined) fields.push(trust);
   if (facts?.reasonRequired === true) fields.push({ kind: "text", id: "reason", label: "A line on why (this design has an open blocker)", required: true, max: 500 });
+  else if (highRiskDecided(env, facts)) fields.push({ kind: "text", id: "reason", label: "A line on why you approve this high risk plan", required: true, max: 500 });
   // A plan that leaves parts out is a question put to the person: what it leaves out (each ask and why, as the plan wrote it), then one required tick box. The same list and tick the web card shows.
-  const leftOut = leavesOut(facts) ? { title: LEFT_OUT_TITLE } : {};
   const shown = (facts?.notInPlan ?? []).slice(0, 5).map((line) => inert(line, 280)).filter((line) => line !== "");
   if (leavesOut(facts)) fields.push({ kind: "choice", id: "left_out_ack", label: "Left out of this plan", required: true, checkbox: true, heading: LEFT_OUT_HEADING, ...(shown.length === 0 ? {} : { lines: shown }), options: [{ value: "yes", label: LEFT_OUT_TICK }] });
-  if (facts === undefined || !raisesLimit(facts)) return { spec: { fields }, ...leftOut };
-  const proposed = facts.runLimit!.proposedUsd;
-  fields.push({ kind: "choice", id: "limit_ack", label: "Run limit", required: true, options: [{ value: String(proposed), label: `Accept a run limit of ${dollars(proposed)}` }] });
+  return fields;
+}
+
+export async function describeApprove(env: ActionEnv, caller: ActionCaller, task: TaskRecord): Promise<Description> {
+  const facts = await env.plan!.facts(caller, task);
+  const fields = approveFields(env, task, facts);
+  const leftOut = leavesOut(facts) ? { title: LEFT_OUT_TITLE } : {};
+  const high = highRiskDecided(env, facts);
+  if (facts === undefined || (!raisesLimit(facts) && !high)) return { spec: { fields }, ...leftOut };
+  const proposed = raisesLimit(facts) ? facts.runLimit!.proposedUsd : undefined;
+  if (proposed !== undefined) fields.push({ kind: "choice", id: "limit_ack", label: "Run limit", required: true, options: [{ value: String(proposed), label: `Accept a run limit of ${dollars(proposed)}` }] });
+  return { spec: { fields }, ...approvalConfirm(facts, proposed, high), ...leftOut };
+}
+
+/** The confirm of an approval that raises the run limit and/or decides a high risk plan, and what it binds (the limit shown, and the risk of a high one). */
+function approvalConfirm(facts: PlanFacts, proposed: number | undefined, high: boolean): { confirm: ConfirmLines; bound: unknown } {
   const lines = [
     `Risk: ${facts.risk}.`, ...facts.riskReasons.slice(0, 5).map((reason) => `- ${inert(reason, 120)}`),
-    `Run limit now: ${facts.runLimit!.currentUsd === undefined ? "none" : dollars(facts.runLimit!.currentUsd)}. Approving sets it to ${dollars(proposed)}.`,
+    ...(proposed === undefined ? [] : [`Run limit now: ${facts.runLimit!.currentUsd === undefined ? "none" : dollars(facts.runLimit!.currentUsd)}. Approving sets it to ${dollars(proposed)}.`]),
     ...(facts.filesTouched === undefined ? [] : [`Files this plan touches: ${String(facts.filesTouched)}.`]),
     ...(facts.next === undefined ? [] : [`Approving starts: ${inert(facts.next, 160)}`]),
   ];
-  const confirm: ConfirmLines = { title: "Approve and raise the run limit", lines, button: "Approve", danger: false };
-  return { spec: { fields }, confirm, bound: { limit: proposed }, ...leftOut };
+  const confirm: ConfirmLines = { title: high ? "Approve a high risk plan" : "Approve and raise the run limit", lines, button: "Approve", danger: high };
+  return { confirm, bound: high ? { risk: facts.risk, ...(proposed === undefined ? {} : { limit: proposed }) } : { limit: proposed } };
 }
 
 /** A plan that leaves parts of the request out is approved only after the person accepted that; what goes to the decision when it did. */
@@ -116,15 +133,21 @@ function trustedChecksOf(ctx: PressContext): string[] {
   return trusted;
 }
 
+/** The line on why, which a design with an open blocker and a high risk plan the host decides cannot be approved without. */
+function approvalReason(host: { decidesHighRisk?: true | undefined }, facts: PlanFacts, values: ActionValues): string {
+  const reason = textOf(values, "reason");
+  if ((facts.reasonRequired || highDecidedBy(host, facts)) && reason === "") throw agentXError("TASK_ACTION_NEEDS_INPUT", "a line on why is needed", { reason: "needs_input", writes: "none" });
+  return reason;
+}
+
 export async function performApprove(ctx: PressContext): Promise<Performed> {
   const host = ctx.env.plan!;
   const facts = await host.facts(ctx.caller, ctx.task);
-  if (facts === undefined || facts.risk === "high") throw agentXError("TASK_ACTION_NOT_OFFERED", "this plan is decided on the web", { reason: "not_offered", writes: "none" });
+  if (facts === undefined || (facts.risk === "high" && !highDecidedBy(host, facts))) throw agentXError("TASK_ACTION_NOT_OFFERED", "this plan is decided on the web", { reason: "not_offered", writes: "none" });
   const acknowledged = raisesLimit(facts) ? Number(textOf(ctx.values, "limit_ack")) : undefined;
   if (acknowledged !== undefined && acknowledged !== facts.runLimit!.proposedUsd) throw agentXError("TASK_ACTION_NEEDS_INPUT", "accept the new run limit first", { reason: "needs_input", writes: "none" });
   const accepted = requireLeftOutAcceptance(facts, ctx.values);
-  const reason = textOf(ctx.values, "reason");
-  if (facts.reasonRequired && reason === "") throw agentXError("TASK_ACTION_NEEDS_INPUT", "a line on why is needed", { reason: "needs_input", writes: "none" });
+  const reason = approvalReason(host, facts, ctx.values);
   const checks = ctx.values["checks"] === undefined ? undefined : listOf(ctx.values, "checks");
   const trusted = trustedChecksOf(ctx);
   const result = await host.decide({

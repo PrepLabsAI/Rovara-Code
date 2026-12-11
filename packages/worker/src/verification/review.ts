@@ -80,6 +80,14 @@ function utf8Prefix(text: string, maxBytes: number): string {
   return bytes.subarray(0, end).toString("utf8");
 }
 
+/** Why a review did not answer, as the report records it. */
+type ReviewFailureReason = "RESPONSE_MISSING" | "RESPONSE_TOO_LARGE" | "INVALID_JSON" | "INVALID_SHAPE" | "TIMEOUT" | "INTERRUPTED" | "CANDIDATE_CHANGED" | "SESSION_FAILED" | "USAGE_UNAVAILABLE";
+
+/** A review that failed for a known reason: thrown where the failure is seen, so the report's reason is read from the error's field and never from its message. */
+class ReviewFailure extends Error {
+  constructor(readonly reason: ReviewFailureReason) { super(`review failed: ${reason}`); this.name = "ReviewFailure"; }
+}
+
 /**
  * A feedback reviewer's answer that failed a check. `reason` names the check and is safe to store and show: it never
  * holds the reviewer's own text, only AgentX's words and IDs AgentX supplied. `rule` is what the reviewer must do.
@@ -1029,7 +1037,7 @@ export async function runWorkflowReviews(input: {
     const recordedAt = (input.now ?? (() => new Date().toISOString()))();
     let provider = input.model.provider;
     let version = input.model.modelId;
-    let parsed: { status: "PASS" | "FINDINGS" | "UNKNOWN"; findings: WorkflowReviewFinding[]; risk?: "low" | "medium" | "high"; earlier?: Array<{ n: number; status: "fixed" | "not_fixed"; evidence: string }>; failureReason?: "RESPONSE_MISSING" | "RESPONSE_TOO_LARGE" | "INVALID_JSON" | "INVALID_SHAPE" | "TIMEOUT" | "INTERRUPTED" | "CANDIDATE_CHANGED" | "SESSION_FAILED" | "USAGE_UNAVAILABLE" } = { status: "UNKNOWN", findings: [], failureReason: "RESPONSE_MISSING" };
+    let parsed: { status: "PASS" | "FINDINGS" | "UNKNOWN"; findings: WorkflowReviewFinding[]; risk?: "low" | "medium" | "high"; earlier?: Array<{ n: number; status: "fixed" | "not_fixed"; evidence: string }>; failureReason?: ReviewFailureReason } = { status: "UNKNOWN", findings: [], failureReason: "RESPONSE_MISSING" };
     let session: Awaited<ReturnType<typeof createWorkspacePiSession>> | undefined;
     let unsubscribe: (() => void) | undefined;
     let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -1043,10 +1051,10 @@ export async function runWorkflowReviews(input: {
     let modelFailure: string | undefined;
     let installPause: AgentXError | undefined;
     try {
-      if (statusOverride !== undefined) throw new Error("review interrupted");
+      if (statusOverride !== undefined) throw new ReviewFailure("INTERRUPTED");
       input.onProgress?.(`Rovara is running the ${role === "CRITIC" ? "code" : "security"} review on this candidate.`);
       const before = createCandidateManifest(await readCandidateRepositories(repositories));
-      if (before.digest !== manifest.digest) throw new Error("candidate changed before review");
+      if (before.digest !== manifest.digest) throw new ReviewFailure("CANDIDATE_CHANGED");
       // Round two: this role's blocking findings from the round before, to be checked one by one.
       const earlierFindings = earlierFindingsFor(input.reviewContext, role);
       const asksEarlier = earlierFindings.length > 0;
@@ -1084,10 +1092,10 @@ export async function runWorkflowReviews(input: {
       let finalAssistantStopReason: string | undefined;
       let finalAssistantError = false;
       const requireNormalFinalStop = (acceptedAnswer: string | undefined) => {
-        if (!finalAssistantSeen) throw new Error("review final assistant answer missing");
+        if (!finalAssistantSeen) throw new ReviewFailure("RESPONSE_MISSING");
         // Pi ends an accepted terminate:true answer tool on toolUse, without another assistant turn.
         // A tool call by itself is not an answer; only this prompt's validated answer channel counts.
-        if (finalAssistantError || (finalAssistantStopReason !== "stop" && !(finalAssistantStopReason === "toolUse" && acceptedAnswer !== undefined))) throw new Error("review ended without a normal terminal stop");
+        if (finalAssistantError || (finalAssistantStopReason !== "stop" && !(finalAssistantStopReason === "toolUse" && acceptedAnswer !== undefined))) throw new ReviewFailure("SESSION_FAILED");
       };
       const sessionCheckpoints = input.usageCheckpoints?.(session);
       checkpoints = sessionCheckpoints;
@@ -1133,7 +1141,7 @@ export async function runWorkflowReviews(input: {
         }
         // Do not let a faulty adapter turn a timeout/cancel into another unbounded wait.
         try { void session.abort().catch(() => undefined); } catch { /* the unresolved result remains authoritative */ }
-        throw new Error(promptResult === "INTERRUPTED" ? "review interrupted" : "review timed out");
+        throw new ReviewFailure(promptResult === "INTERRUPTED" ? "INTERRUPTED" : "TIMEOUT");
       }
       // An accepted answer (the tool's) first; with none, the text the model wrote.
       const reviewAnswer = reviewAnswers?.take();
@@ -1158,7 +1166,7 @@ export async function runWorkflowReviews(input: {
             statusOverride = "INTERRUPTED";
           }
           try { void session.abort().catch(() => undefined); } catch { /* the unresolved result remains authoritative */ }
-          throw new Error(retryResult === "INTERRUPTED" ? "review interrupted" : "review timed out");
+          throw new ReviewFailure(retryResult === "INTERRUPTED" ? "INTERRUPTED" : "TIMEOUT");
         }
         const retryAnswer = reviewAnswers?.take();
         requireNormalFinalStop(retryAnswer);
@@ -1180,7 +1188,7 @@ export async function runWorkflowReviews(input: {
             statusOverride = "INTERRUPTED";
           }
           try { void session.abort().catch(() => undefined); } catch { /* the unresolved result remains authoritative */ }
-          throw new Error(walked === "INTERRUPTED" ? "review interrupted" : "review timed out");
+          throw new ReviewFailure(walked === "INTERRUPTED" ? "INTERRUPTED" : "TIMEOUT");
         }
         const walkAnswer = walkAnswers?.take();
         requireNormalFinalStop(walkAnswer);
@@ -1191,17 +1199,14 @@ export async function runWorkflowReviews(input: {
       }
       if (input.sources !== undefined) parsed = { ...parsed, findings: downgradeSourceOnlyFindings(parsed.findings, input.sources.labels) };
       const after = createCandidateManifest(await readCandidateRepositories(repositories));
-      if (after.digest !== manifest.digest) throw new Error("candidate changed during review");
+      if (after.digest !== manifest.digest) throw new ReviewFailure("CANDIDATE_CHANGED");
       usageOutcome = "SUCCEEDED";
     } catch (error) {
       // A base whose rule files cannot be verified ends the run; it is never reported as a review that could not start.
       const fatal = reviewFatalError(error, installPause);
       if (fatal !== undefined) { secondStop.abort(); input.signal?.removeEventListener("abort", linkStop); throw fatal; }
-      const message = error instanceof Error ? error.message : "";
-      const failureReason = interrupted || message.includes("interrupted") ? "INTERRUPTED"
-        : message.includes("timed out") ? "TIMEOUT"
-          : message.includes("final assistant answer missing") ? "RESPONSE_MISSING"
-          : message.includes("candidate changed") ? "CANDIDATE_CHANGED" : "SESSION_FAILED";
+      // The reason was typed where the failure happened (`ReviewFailure`); an error from anywhere else is the session's. No message text is read.
+      const failureReason: ReviewFailureReason = interrupted || (error instanceof ReviewFailure && error.reason === "INTERRUPTED") ? "INTERRUPTED" : error instanceof ReviewFailure ? error.reason : "SESSION_FAILED";
       parsed = { status: "UNKNOWN", findings: [], failureReason };
       if (failureReason === "INTERRUPTED") statusOverride = "INTERRUPTED";
     } finally {
@@ -1211,10 +1216,12 @@ export async function runWorkflowReviews(input: {
       try { usageStats = session?.getSessionStats(); } catch { usageStats = undefined; }
       session?.dispose();
     }
+    // A review that never started a session spent nothing and has nothing to report, so its own reason stands (never USAGE_UNAVAILABLE). Once a session ran it may have spent money: when its usage cannot be recorded the review is USAGE_UNAVAILABLE
+    // whatever else went wrong, so an unrecorded paid review goes to a person and is never retried by itself as a transient failure.
     if (usageStats !== undefined && input.onUsage !== undefined) {
       try { await input.onUsage({ role, stats: usageStats, model: { provider, modelId: version }, outcome: usageOutcome, ...(checkpoints === undefined ? {} : { checkpoints }) }); }
       catch { parsed = { status: "UNKNOWN", findings: [], failureReason: "USAGE_UNAVAILABLE" }; }
-    } else if (input.onUsage !== undefined) {
+    } else if (input.onUsage !== undefined && session !== undefined) {
       parsed = { status: "UNKNOWN", findings: [], failureReason: "USAGE_UNAVAILABLE" };
     }
     // A requirement not met (or not answered) is a finding of the code review, so the owner sees it and a send-back can name it; the review then stands as having findings, whatever else it said.

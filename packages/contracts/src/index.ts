@@ -10,6 +10,8 @@ export * from "./item-paths.js";
 export * from "./mcp-connector.js";
 export * from "./models-node.js";
 export * from "./gateway-stops.js";
+export * from "./typed-stop-words.js";
+export * from "./review-loop-guard.js";
 export * from "./provider-refused.js";
 export * from "./model-sources.js";
 export * from "./model-providers.js";

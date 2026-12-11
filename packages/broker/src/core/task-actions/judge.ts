@@ -44,8 +44,11 @@ async function mayAct(env: ActionEnv, caller: ActionCaller, entry: TaskActionEnt
   return standing?.kind === "reader" ? refusal("FORBIDDEN", "not_yours") : refusal("TASK_NOT_FOUND", "not_found");
 }
 
-/** Steps 2 and 3 of a press. `bound` is what the press names (the surface's word); it is compared with what is offered NOW. */
-export async function judge(env: ActionEnv, caller: ActionCaller, press: { actionId: string; taskId: string; binding: unknown }): Promise<Judged | Refusal> {
+/**
+ * Step 2 of a press and the offer of step 3: the task from the person's own company, who they are to it, and what the task offers now. `between` (the web door's version fence) runs after the person is known to act on the task and before the
+ * state is asked, so a view that moved on is told so rather than "not offered", and only to a person who may act at all. The binding returned is what is offered NOW; `judge` compares it with what the press named.
+ */
+export async function judgeNow(env: ActionEnv, caller: ActionCaller, press: { actionId: string; taskId: string }, between?: (task: TaskRecord) => Refusal | undefined): Promise<Judged | Refusal> {
   const entry = entryOf(press.actionId as never);
   if (entry === undefined) return refusal("TASK_ACTION_NOT_OFFERED", "not_offered");
   const task = await readTask(env.deps, press.taskId).catch(() => undefined);
@@ -53,12 +56,21 @@ export async function judge(env: ActionEnv, caller: ActionCaller, press: { actio
   const standing = await standingOf(env.deps, caller, task);
   const denied = await mayAct(env, caller, entry, task, standing);
   if (denied !== undefined) return denied;
+  const fenced = between?.(task);
+  if (fenced !== undefined) return fenced;
   if (task.closedAt !== undefined && entry.id !== "people.view") return refusal("TASK_ACTION_NOT_OFFERED", "closed");
   const offered = await Promise.resolve(entry.when(env, task, caller)).catch(() => undefined);
   if (offered === undefined) return refusal("TASK_ACTION_NOT_OFFERED", "not_offered");
-  const named = ActionBindingSchema.safeParse(press.binding);
-  if (!named.success || named.data.revision !== offered.revision || named.data.digest !== offered.digest) return refusal("TASK_ACTION_STALE", "stale");
   return { entry, task, standing, binding: offered };
 }
 
-export const isRefusal = (value: Judged | Refusal): value is Refusal => "reason" in value;
+/** Steps 2 and 3 of a press. `bound` is what the press names (the surface's word); it is compared with what is offered NOW. */
+export async function judge(env: ActionEnv, caller: ActionCaller, press: { actionId: string; taskId: string; binding: unknown }): Promise<Judged | Refusal> {
+  const judged = await judgeNow(env, caller, press);
+  if (isRefusal(judged)) return judged;
+  const named = ActionBindingSchema.safeParse(press.binding);
+  if (!named.success || named.data.revision !== judged.binding.revision || named.data.digest !== judged.binding.digest) return refusal("TASK_ACTION_STALE", "stale");
+  return judged;
+}
+
+export function isRefusal(value: Judged | Refusal): value is Refusal { return "reason" in value; }
