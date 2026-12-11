@@ -832,6 +832,11 @@ export interface HostedSecurityInputs {
    * store. Absent: only the task's own person (the dispatcher decides nothing for a person).
    */
   taskOwner?: (input: { companyId: OrgId; store: DocumentStore; principal: Principal; task: { taskId: string; developerId: string; project: string } }) => Promise<boolean>;
+  /**
+   * Who may decide a core task's document (plan, requirements, design; owner decision 2026-12-11), for the approvers point's own re-check: the one plan rule (`planDeciderOf`, the asker or a co-owner, a maintainer of the project, or a company owner or admin) over this
+   * company's own store. Absent: `taskOwner` decides every document.
+   */
+  planDecider?: (input: { companyId: OrgId; store: DocumentStore; principal: Principal; task: { taskId: string; developerId: string; project: string; ownerKey: string } }) => Promise<boolean>;
   /** L2-5 (b): the project's own per-task limit (see `HostedAdmissionOptions.projectTaskCap`). */
   projectTaskCap?: ProjectTaskCap | undefined;
   /** LIMIT-001: the pre-call bound over the registry's store (see `HostedAdmissionOptions.nextCallMicros`). */
@@ -867,6 +872,7 @@ export function hostedSecurityModules(inputs: HostedSecurityInputs): CoreAdapter
         store: registry.require("storage"), identity: registry.require("identity"), now: context.now,
         ...(inputs.callbackSigningKey === undefined ? {} : { key: approvalProofKeyOf(inputs.callbackSigningKey) }),
         ...(inputs.taskOwner === undefined ? {} : { taskOwner: (asked: { companyId: OrgId; principal: Principal; task: { taskId: string; developerId: string; project: string } }) => inputs.taskOwner!({ ...asked, store: registry.require("storage") }) }),
+        ...(inputs.planDecider === undefined ? {} : { planDecider: (asked: { companyId: OrgId; principal: Principal; task: { taskId: string; developerId: string; project: string; ownerKey: string } }) => inputs.planDecider!({ ...asked, store: registry.require("storage") }) }),
         ...(inputs.chat === undefined ? {} : { chat: inputs.chat }),
       }),
     }),

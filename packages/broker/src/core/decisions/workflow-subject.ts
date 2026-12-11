@@ -108,10 +108,11 @@ export interface WorkflowSubjectOptions {
   actorFor?: (approver: Principal, workflow: WorkflowSnapshot) => { actorId: string; role: "TASK_OWNER" | "PROJECT_ADMIN" } | undefined;
   /**
    * A host with co-owners (web task channel C6): who the engine records as deciding, read LIVE for each verified approver, with what the engine checks the actor against (`authority`, the owners now) and
-   * the steps that fence the decision's transaction against a change of who may act (`items`, the People revision). Undefined: that person is not an owner now, so the decision is refused. Given: it
-   * decides who the owner is and `actorFor` is not used; a throw refuses the decision. Absent: `actorFor`.
+   * the steps that fence the decision's transaction against a change of who may act (`items`, the People revision). Undefined: that person may not decide now, so the decision is refused. Given: it
+   * decides who decides and `actorFor` is not used; a throw refuses the decision. Absent: `actorFor`. `role` is how the engine records them: the task's owner (the default), or the project's administrator (a maintainer or a
+   * company admin who is not the asker, owner decision 2026-12-11: `planDeciderOf`), who is always recorded under their OWN key and carries no owner authority.
    */
-  ownerActing?: (approver: Principal, task: Record<string, unknown>, workflow: WorkflowSnapshot) => Promise<{ actorId: string; authority?: WorkflowOwnerAuthority; items?: readonly TransactItem[] } | undefined>;
+  ownerActing?: (approver: Principal, task: Record<string, unknown>, workflow: WorkflowSnapshot) => Promise<{ actorId: string; role?: "TASK_OWNER" | "PROJECT_ADMIN"; authority?: WorkflowOwnerAuthority; items?: readonly TransactItem[] } | undefined>;
 }
 
 /** The document type waiting for a decision, by the engine's own rule. */
@@ -226,7 +227,7 @@ export function createWorkflowDocumentSubject(options: WorkflowSubjectOptions): 
         try {
           actors = await Promise.all(approvers.map(async (entry) => {
             const acting = await ownerActing(entry, task, workflow);
-            return acting === undefined ? undefined : { actor: { actorId: acting.actorId, role: "TASK_OWNER" as const }, ...(acting.authority === undefined ? {} : { authority: acting.authority }), ...(acting.items === undefined ? {} : { items: acting.items }) };
+            return acting === undefined ? undefined : { actor: { actorId: acting.actorId, role: acting.role ?? "TASK_OWNER" as const }, ...(acting.authority === undefined ? {} : { authority: acting.authority }), ...(acting.items === undefined ? {} : { items: acting.items }) };
           }));
         } catch {
           throw notTheApprover();

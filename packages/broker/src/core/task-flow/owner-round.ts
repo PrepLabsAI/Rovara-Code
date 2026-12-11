@@ -119,7 +119,7 @@ export async function loadTaskAsOwnerTogether(deps: TaskFlowDeps, caller: TaskCa
 }
 
 /** Code's rule: the owner of the install, or the person the task runs for, acts as the task's owner. */
-function defaultOwnerActing(principal: Principal, task: { developerId: string; ownerKey: string }): OwnerActing | undefined {
+export function defaultOwnerActing(principal: Principal, task: { developerId: string; ownerKey: string }): OwnerActing | undefined {
   return principal.roles.includes(OWNER_ROLE) || principal.personId === task.developerId ? { actorId: task.ownerKey } : undefined;
 }
 

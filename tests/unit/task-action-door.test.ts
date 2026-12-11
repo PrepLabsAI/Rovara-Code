@@ -563,16 +563,27 @@ describe("the plan decision on the hosted page", () => {
     expect(world.decided()[0]!.request).toMatchObject({ decision: "REQUEST_CHANGES", reason: "Name it differently." });
   });
 
-  it("a member who does not run the task is refused every decision, and nothing is decided (an admin who is not the owner is refused as the registry's owner rule says)", async () => {
+  it("a plain member who does not run the task is refused every decision, and nothing is decided", async () => {
     const world = await planWorld({ accessChange: true });
-    for (const who of [world.person("a-member", "member"), world.person("an-admin", "admin")]) {
-      for (const [id, values] of [["plan.approve", { reason: "ok" }], ["plan.request-changes", { reason: "no" }], ["plan.reject", { reason: "no" }]] as const) {
-        const answer = await world.door(id, { version: 4, values }, who);
-        expect(answer.status, `${who.principal.personId} ${id}`).toBeGreaterThanOrEqual(400);
-        expect(answer.body.confirm).toBeUndefined();
-      }
+    const who = world.person("a-member", "member");
+    for (const [id, values] of [["plan.approve", { reason: "ok" }], ["plan.request-changes", { reason: "no" }], ["plan.reject", { reason: "no" }]] as const) {
+      const answer = await world.door(id, { version: 4, values }, who);
+      expect(answer.status, `${who.principal.personId} ${id}`).toBeGreaterThanOrEqual(400);
+      expect(answer.body.confirm).toBeUndefined();
     }
     expect(world.decided()).toHaveLength(0);
+  });
+
+  it("a company admin who is not the owner may decide the plan (owner decision 2026-12-11), and the decision is made as the admin who pressed, never the asker", async () => {
+    const world = await planWorld();
+    const admin = world.person("an-admin", "admin");
+    for (const [id, values] of [["plan.approve", { reason: "ok" }], ["plan.request-changes", { reason: "Name it differently." }], ["plan.reject", { reason: "no" }]] as const) {
+      const answer = await world.door(id, { version: 4, values }, admin);
+      expect(answer.status, `an-admin ${id}`).toBe(200);
+    }
+    expect(world.decided().map((made) => made.request["decision"])).toEqual(["APPROVE", "REQUEST_CHANGES", "REJECT"]);
+    for (const made of world.decided()) expect(made.caller.principal.personId, "the decision names who pressed").toBe("an-admin");
+    expect(world.decided().every((made) => made.caller.principal.personId !== world.own.principal.personId)).toBe(true);
   });
 
   it("a view that moved on is stale before anything is decided", async () => {

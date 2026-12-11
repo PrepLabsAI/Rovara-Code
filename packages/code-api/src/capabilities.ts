@@ -54,6 +54,8 @@ const ROWS = {
   // Tasks as the action list offers them (decide, retry, publish, feedback, close, control, manage people, and the other owner-only actions).
   "task.act": { task: ["owner"], words: "Act on a task as its owner" },
   "task.stop": { company: OWNER_ADMIN, task: ["owner"], words: "Stop a task" },
+  // The plan decisions (approve, ask for changes, reject; owner decision 2026-12-11): the person who asked (its owner), a maintainer of the task's project, or a company owner or admin. Everyone else is refused. A high risk plan still needs its confirm.
+  "task.plan.decide": { company: OWNER_ADMIN, project: ["project_admin"], task: ["owner"], words: "Approve, ask for changes on or reject a task's plan" },
   "task.people_view": { company: OWNER_ADMIN, task: ["owner", "commenter", "viewer", "reader"], words: "See a task's people" },
   // The task's owner (and only while they can still work in the project), a project admin or a company admin may let a held draft through.
   "task.mark_ready_anyway": { company: OWNER_ADMIN, project: ["project_admin"], task: ["owner"], taskWith: ["contributor"], words: "Mark a held pull request ready anyway" },

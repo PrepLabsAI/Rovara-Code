@@ -18,6 +18,7 @@ import { taskMay } from "../../developer/role-may.js";
 import { taskOwnerView } from "../../developer/task-owner-view.js";
 import { taskNotFound } from "./access.js";
 import type { TaskCaller, TaskFlowDeps } from "./deps.js";
+import { planDecisionInSight, planDeciderOf } from "./plan-decider.js";
 import { readTask } from "./reads.js";
 import type { TaskRecord } from "./records.js";
 
@@ -69,13 +70,14 @@ export interface TaskReadSeams {
   liveGrant?(person: { personId: string }, task: TaskRecord): Promise<boolean>;
 }
 
-export type Basis = "developer" | "acts" | "reads" | "page" | "shared" | "channel";
+export type Basis = "developer" | "acts" | "reads" | "page" | "shared" | "channel" | "decider";
 
 /**
  * The ways each read admits a person, in order: the one table of who may read what. `shared` is asked only after `reads` said not found, and a lookup that fails is "no". `developer` is the task's stored person. (Today's answers: the golden of tests/contract/rd-2-0-read-rule-golden.test.ts.)
  */
 const ADMITTED_BY: Readonly<Record<TaskRead, readonly Basis[]>> = {
-  task: ["reads", "shared", "channel"], answers: ["reads", "shared", "channel"], readable: ["reads"], merge: ["reads"],
+  // `decider` (owner decision 2026-12-11): a person who may decide the task's plan (a maintainer of its project, a company owner or admin) is shown the task page (so its plan card offers them Approve), and only when the page asks for them (`deciders`) and only while the plan waits for a decision or when they decided it (`planDecisionInSight`): never an action's own check, never another part, never a task in another state.
+  task: ["reads", "shared", "channel", "decider"], answers: ["reads", "shared", "channel"], readable: ["reads"], merge: ["reads"],
   // The events are for everyone the task is shown to (a co-owner, the People list's commenters and viewers, a share); the readers routes stay the task's person and a share (told only the owner may share).
   events: ["developer", "reads", "shared", "channel"], share: ["developer", "shared"],
   // The page rule (People) first; then the stored share and, for the parts the page rule does not already cover, the Slack channel share (`channel`: only a person the People list does not name, who reads because the task is shared into a channel they are in).
@@ -173,6 +175,8 @@ export interface TaskReadInput {
   read: TaskRead;
   /** The caller's live company role from membership (for `money`); absent: no figures. */
   role?: OrgRole | undefined;
+  /** The read is the task page's own (the view a person opens): plan deciders who are no reader of the task are shown it too. An action's own check never sets it. */
+  deciders?: boolean | undefined;
   /** The request is a script token's: it reads the task read alone, through its own closed list. */
   scriptToken?: boolean | undefined;
   seams?: TaskReadSeams | undefined;
@@ -217,6 +221,15 @@ const ADMIT: Readonly<Record<Basis, (ask: Ask) => Promise<Admission>>> = {
       if (isPageRefusal(error)) return undefined;
       throw error;
     }
+  },
+  // Who may decide the plan, by the ONE plan rule (live company role, project grant, owner rule): read as a reader, with no code unless their own live grant was proved (a company admin with no grant sees none).
+  decider: async ({ deps, input, task }) => {
+    if (input.deciders !== true || input.scriptToken === true || input.role === undefined) return undefined;
+    // Only a task whose plan waits for a decision now, or one this person decided (so the page stays after they press): never a task in any other state they had no part in.
+    if (planDecisionInSight(task, input.caller.principal.personId) === undefined) return undefined;
+    const decider = await planDeciderOf(deps, { principal: input.caller.principal, companyRole: input.role }, task).catch(() => undefined);
+    // The asker and a co-owner are admitted by their own ways above; this one adds the maintainer and the company admin.
+    return decider === undefined || decider.basis === "task-owner" ? undefined : { mode: "reader" };
   },
   shared: async ({ deps, input, task }) => {
     const sharedRole = await storedShare(deps, input, task);
@@ -280,7 +293,8 @@ async function tryWay(ask: Ask, basis: Basis, laterWays: boolean): Promise<{ adm
 /** A person admitted by one way: the live grant is re-read for EVERY way in but the stored share (which proves its own project membership) and the channel share (no grant, by design): no path assumes the grant was proved, the task's stored person with no People list included. A share is then shown each part or not by its role. */
 async function admitBy(ask: Ask, basis: Basis, admitted: NonNullable<Admission>): Promise<TaskReadDecision | undefined> {
   const grant = admitted.grantProved === true ? "yes" : admitted.channelShare === true ? "exempt" : await grantFor(ask, basis);
-  if (grant === "no") return undefined;
+  // A plan decider is admitted by the plan rule itself (which proved their membership and standing now); the grant only decides whether they are shown code, never whether they are shown the task.
+  if (grant === "no" && basis !== "decider") return undefined;
   if (admitted.sharedRole !== undefined && SHARED_PARTS[admitted.sharedRole][ask.input.read] === "withheld") throw agentXError("TASK_PART_NOT_SHOWN", sharedWords(ask.input.read));
   return decisionOf(ask, admitted, grant === "yes" || grant === "exempt");
 }
