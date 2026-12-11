@@ -63,7 +63,11 @@ export type StandInPlan = Readonly<{
   fixedHostnames: readonly string[];
   /** The cookies path (c) sets for one account, or null when this provider cannot mint a session. */
   mintSignIn(roleRef: string): MintedSignIn | null;
+  /** What the container needs when the small default (128 MB, 64 processes, half a CPU, 15 s to be ready) is not enough: a provider that runs a real emulator (Firebase) says so here. Every field is capped by the slot. */
+  runtime?: StandInRuntime;
 }>;
+/** Container limits and the time to be ready. The slot refuses a value above its own cap, so a provider cannot ask for the machine. */
+export type StandInRuntime = Readonly<{ memoryMb: number; pids: number; cpus: number; readyTimeoutMs: number }>;
 
 export interface StandInProvider {
   readonly id: HostedProviderId;

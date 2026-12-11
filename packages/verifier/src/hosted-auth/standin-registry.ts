@@ -1,3 +1,4 @@
+import { firebaseProvider } from "./firebase/firebase-provider.js";
 import { supabaseProvider } from "./supabase/supabase-provider.js";
 import type { HostedProviderId, StandInProvider } from "./standin-contract.js";
 
@@ -17,3 +18,4 @@ export const standInProviderFor = (id: HostedProviderId): StandInProvider | null
 export const registeredStandInProviders = (): readonly HostedProviderId[] => [...providers.keys()].sort();
 
 registerStandInProvider(supabaseProvider);
+registerStandInProvider(firebaseProvider);
