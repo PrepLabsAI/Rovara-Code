@@ -1,5 +1,5 @@
 // The in-app inbox read (`GET /v1/app/inbox`, Cloud's asks with limit=1) must stay fast for a person with many rows: the rows of a page are checked a few at a time, the person's company role and project grants
-// are read once for the request, and the first page still checks every row (count included). None of this changes who may see a row: each row keeps its own company, session, owner and grant checks, a row of
+// are read once for the request, and the first page counts the newest ten unread rows (the badge reads "9+" from ten). None of this changes who may see a row: each row keeps its own company, session, owner and grant checks, a row of
 // another company is never listed however the batch runs, the order is the order of one-by-one reads, and a read budget that runs out ends the page before the row with a cursor, never a row left out.
 import { describe, expect, it } from "vitest";
 import { agentSessionKey, type JsonValue, type OrgId, type Principal } from "@agentx/contracts";
@@ -10,7 +10,7 @@ import { requestMembers, type SessionCompanyRole, type SessionMembers, type Sess
 import { inboxRow } from "../../packages/broker/src/core/notify/index.js";
 import { createInboxRoutes } from "../../packages/broker/src/core-host/inbox-routes.js";
 import { CompanyReadItemLimit } from "../../packages/broker/src/aws/company-check.js";
-import { INBOX_ROW_CONCURRENCY, listInbox } from "../../packages/broker/src/core/notify/inbox.js";
+import { INBOX_ROW_CONCURRENCY, INBOX_UNREAD_MAX, listInbox } from "../../packages/broker/src/core/notify/inbox.js";
 import { requestReads } from "../../packages/broker/src/core/request-reads.js";
 
 const ORG = TEST_COMPANY as OrgId;
@@ -94,7 +94,7 @@ describe("the inbox read of a person with many rows", () => {
     const w = await world(40, { batch: false });
     const page = await w.list("?limit=1");
     expect(page.items).toHaveLength(1);
-    expect(page.unread).toBe(40);
+    expect(page.unread).toBe(INBOX_UNREAD_MAX);
     // The company role and the project grant are read once for the request, not once per row (before: 40 and 40).
     expect(w.m.calls.companyRole).toBe(1);
     expect(w.m.calls.projectGrant).toBe(1);
@@ -111,7 +111,7 @@ describe("the inbox read of a person with many rows", () => {
     w.sessions.forEach((one, position) => turns.set(one.sessionId, (30 - position) * 2));
     const first = await w.list("?limit=7");
     expect(first.items.map((item) => item.sessionId)).toEqual(w.sessions.slice(0, 7).map((one) => one.sessionId));
-    expect(first.unread).toBe(30);
+    expect(first.unread).toBe(INBOX_UNREAD_MAX);
     const second = await w.list(`?limit=7&cursor=${first.nextCursor!}`);
     expect(second.items.map((item) => item.sessionId)).toEqual(w.sessions.slice(7, 14).map((one) => one.sessionId));
     expect(second.unread).toBeUndefined();
@@ -131,7 +131,8 @@ describe("the inbox read of a person with many rows", () => {
     const listed = page.items.map((item) => item.sessionId);
     expect(listed).toEqual(w.sessions.filter((_, index) => index !== 9 && index !== 11).map((one) => one.sessionId));
     expect(listed).not.toContain(middle.sessionId);
-    expect(page.unread).toBe(18);
+    // The ten newest unread rows are counted; row 10 (another company's session) is one of them and does not stand.
+    expect(page.unread).toBe(9);
     // The batch really did run together (otherwise this proves nothing about concurrency).
     if (!batch) expect(w.reads.stats.maxInFlight).toBeGreaterThan(1);
   });
@@ -166,7 +167,8 @@ describe("the inbox read of a person with many rows", () => {
     const w = await world(20, { batch: false, projectOf: (n) => (hidden.has(n) ? "secret" : "web") });
     const page = await w.list("?limit=50");
     expect(page.items.map((item) => item.sessionId)).toEqual(w.sessions.filter((_, index) => !hidden.has(index + 1)).map((one) => one.sessionId));
-    expect(page.unread).toBe(16);
+    // Rows 4 and 5 are in the ten newest and do not stand.
+    expect(page.unread).toBe(8);
     // One grant read per project (web and secret), one company role read: shared, but never answered for the wrong project.
     expect(w.m.calls.projectGrant).toBe(2);
     expect(w.m.calls.companyRole).toBe(1);
@@ -232,12 +234,12 @@ describe("the inbox read of a person with many rows: a few batched reads, the sa
   const withTask = (base: MemoryDocumentStore, taskId: string) => base.put({ item: { pk: `DEVTASK#${taskId}`, sk: "META", orgId: ORG, taskId, developerId: OWNER.personId } });
   const people = (taskId: string, entries: Array<[string, "owner" | "commenter" | "viewer" | "denied"]>) => ({ pk: `DEVTASK#${taskId}`, sk: "PEOPLE", schemaVersion: 1, revision: 1, people: entries.map(([developerId, role]) => ({ developerId, name: developerId, role })) });
 
-  it("a hundred rows at limit 1 are a handful of store calls, with no share read and every unread row counted (before: about 4 reads per row)", async () => {
+  it("a hundred rows at limit 1 are a handful of store calls, with no share read and the ten newest unread rows counted (before: about 4 reads per row)", async () => {
     const lines: Array<Record<string, unknown>> = [];
     const w = await world(100, { log: (entry) => lines.push(entry), tasks: "people" });
     const page = await w.list("?limit=1");
     expect(page.items).toHaveLength(1);
-    expect(page.unread).toBe(100);
+    expect(page.unread).toBe(INBOX_UNREAD_MAX);
     // The rows' own query, the hide rows, and the batches of sessions, tasks and People lists (a hundred keys a batch): not one read per row.
     expect(w.reads.stats.calls).toBeLessThanOrEqual(10);
     expect(w.reads.stats.getMany).toBeGreaterThanOrEqual(2);
@@ -246,17 +248,17 @@ describe("the inbox read of a person with many rows: a few batched reads, the sa
     // One timing line: counts and milliseconds, no id, title or name.
     expect(lines).toHaveLength(1);
     expect(Object.keys(lines[0]!).sort()).toEqual(["calls", "event", "first", "ms", "proved", "rows_checked"]);
-    expect(lines[0]).toMatchObject({ event: "inbox.list_timing", rows_checked: 100, proved: 100, first: true, calls: w.reads.stats.calls });
+    expect(lines[0]).toMatchObject({ event: "inbox.list_timing", first: true, calls: w.reads.stats.calls });
     expect(JSON.stringify(lines)).not.toMatch(/ses_|Task |dana/u);
   });
 
   it("a record the batch read answers as absent is asked again alone (the batch leaves out what it cannot represent), so a task with no People list costs one more read, never a wrong answer", async () => {
     const w = await world(100, { tasks: "task" });
     const page = await w.list("?limit=1");
-    expect(page.unread).toBe(100);
-    // The batches as above, plus one single read for each of the hundred People lists the batch found absent.
-    expect(w.reads.stats.calls).toBeLessThanOrEqual(10 + 100);
-    expect(w.reads.stats.calls).toBeGreaterThanOrEqual(100);
+    expect(page.unread).toBe(INBOX_UNREAD_MAX);
+    // The batches as above, plus one single read for each People list the batch found absent: the rows of the page with its margin and the badge's ten, not a hundred.
+    expect(w.reads.stats.calls).toBeLessThanOrEqual(10 + 26 + 4);
+    expect(w.reads.stats.calls).toBeGreaterThanOrEqual(10);
     expect(w.reads.stats.shareQueries).toBe(0);
   });
 
@@ -411,5 +413,41 @@ describe("the inbox read of a person with many rows: a few batched reads, the sa
     // The dropped, unreadable record is not answered from the map as absent: the read goes to the store and throws.
     await expect(reads.store.get(bad)).rejects.toThrow("unrepresentable value");
     expect(singles).toBe(1);
+  });
+});
+
+// ONE-PLAN 1211 lane 3 (row 147): the badge counts at most ten unread rows and checks no more than those, read ones never; the app shows ten as "9+".
+describe("the inbox badge checks at most ten unread rows", () => {
+  it("a hundred unread rows at limit 1: the count is ten, and about a dozen rows are proved, not a hundred", async () => {
+    const lines: Array<Record<string, unknown>> = [];
+    const w = await world(100, { log: (entry) => lines.push(entry), tasks: "people" });
+    const page = await w.list("?limit=1");
+    expect(page.items).toHaveLength(1);
+    expect(page.unread).toBe(INBOX_UNREAD_MAX);
+    expect(INBOX_UNREAD_MAX).toBe(10);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!["proved"] as number).toBeLessThanOrEqual(12);
+    expect(lines[0]!["rows_checked"] as number).toBeLessThanOrEqual(12 + 1);
+    // The store is asked for about a dozen sessions, tasks and People lists, not a hundred of each.
+    expect(w.reads.stats.calls).toBeLessThanOrEqual(10);
+  });
+
+  it("read rows are never checked for the count: sixty rows with three unread count three and prove the page's rows and those three", async () => {
+    const lines: Array<Record<string, unknown>> = [];
+    const w = await world(60, { log: (entry) => lines.push(entry), tasks: "people" });
+    for (let n = 4; n <= 60; n += 1) await w.base.put({ item: { ...inboxRow({ orgId: ORG, developerId: DANA_ID, sessionId: w.sessions[n - 1]!.sessionId, kind: "needs_you", at: new Date(NOW - n * 60_000).toISOString(), nowMs: NOW }), readAt: NOW } });
+    const page = await w.list("?limit=1");
+    expect(page.unread).toBe(3);
+    expect(lines[0]!["proved"] as number).toBeLessThanOrEqual(3);
+  });
+
+  it("a later page counts nothing and the page still lists as many rows as asked (the cap is the badge's, not the page's)", async () => {
+    const w = await world(30);
+    const first = await w.list("?limit=25");
+    expect(first.items).toHaveLength(25);
+    expect(first.unread).toBe(INBOX_UNREAD_MAX);
+    const next = await w.list(`?limit=25&cursor=${first.nextCursor!}`);
+    expect(next.items).toHaveLength(5);
+    expect(next.unread).toBeUndefined();
   });
 });
