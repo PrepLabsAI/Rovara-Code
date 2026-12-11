@@ -57,6 +57,9 @@ function kindOf(reading: Reading, madeBy: ReadonlySet<string>): AppEnvKind {
   return PLACEHOLDER.test(value) || !LOOKS_REAL.test(value) ? "safe_fake" : "person";
 }
 
+/** The kind of a NAME read where no value is shown (in code, not in an example file): a secret name is `person`, a plain setting is `safe_fake`, a name a started service provides is `rovara_makes`. */
+export function envKindOfName(name: string, madeBy: ReadonlySet<string> = new Set<string>()): AppEnvKind { return kindOf({ name, value: "" }, madeBy); }
+
 /**
  * The app's environment names, sorted. They come from the repository's example env files (`.env.example`, `.env.sample`) and from `extraNames` (names read elsewhere, such as a compose service's `environment:`); a name with
  * no example value that is not a secret name is `safe_fake`. `madeBy` is the set of names the services Rovara starts provide (see `serviceMadeNames`). At most 200, in file order.

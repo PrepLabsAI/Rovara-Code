@@ -2,7 +2,7 @@
 // RUNNING (the Get ready run's install, build and test, the app probe, the services, the CI read), each proof with its evidence. A capability is `verified` only when a run says so, `missing` with one gap and one fix when
 // it could not be, and `not_needed` when the repository does not call for it (a library has no app, a docs site may have no tests). A missing capability LOWERS PROOF and is listed as "Not checked"; it never blocks a task (P7).
 // Pure: no clock, no store, no network. `now` and every proof come in as arguments.
-import type { AppCapability, BuildCapability, Capability, CapabilityEvidence, CapabilitySource, CiCapability, ReadCapability, TaskViewAction, TestCapability, UnitProfile } from "@agentx/contracts";
+import type { AppCapability, AppCapabilityEntry, AuthFacts, BuildCapability, Capability, CapabilityEvidence, CapabilitySource, CiCapability, ReadCapability, TaskViewAction, TestCapability, UnitProfile } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { missingSecretNames, type AppEnvName } from "./app-env.js";
 import type { AppStartCandidate } from "./app-start.js";
@@ -27,7 +27,7 @@ const fix = (row: { id: string; label: string }): TaskViewAction => ({ ...row, a
 export type StepProof = { ok: boolean; evidence: CapabilityEvidence; /** Fixed words about why it did not pass (never program output). */ why?: string | undefined };
 export type TestProof = StepProof & { tests: number; minutes: number; /** The object-store key of the baseline of failing and flaky tests, by commit. Never the baseline itself. */ baselineRef: string };
 /** The app probe: the start command was run, answered 2xx on the health path, and a picture of at least one page was taken. */
-export type AppProof = StepProof & { start: string; port: number; health: string; pages: string[] };
+export type AppProof = StepProof & { start: string; port: number; health: string; pages: string[]; /** The started app's sign-in surface answered as the files say (a sign-in or sign-up page, or a redirect to one). Only a run sets it. */ authConfirmed?: boolean | undefined };
 export type ServiceFact = { name: string; family: string; healthy: boolean };
 export type CiFact = { required: string[]; statusesReadable: boolean; logsReadable: boolean; medianMinutes?: number | undefined; evidence?: CapabilityEvidence | undefined; /** The provider's workflow or check names seen, even when none is required. */ seen?: string[] | undefined };
 
@@ -56,6 +56,8 @@ export type UnitReading = {
   rules: RepoRules;
   appStart: AppStartCandidate[];
   env: AppEnvName[];
+  /** What the unit's sign-in is made of (RUNG 3, R3-1), read from its files. Absent when no sign-in was found. */
+  auth?: AuthFacts | undefined;
   /** The unit is a library, a CLI or a docs-only folder: no web page to start. */
   kind: "app" | "library" | "docs_site" | "unknown";
   /** A compose file or a CI service names a database or queue the unit's tests or app need (family names, e.g. postgres). */
@@ -150,7 +152,13 @@ function noStartCommand(reading: UnitReading): Capability<AppCapability> {
 }
 
 /** Run the app: a start command answered 2xx and a page was pictured, with its services and secrets in place. A library has no app. */
-export function appCapability(reading: UnitReading, run: UnitRun, context: ProfileContext): Capability<AppCapability> {
+export function appCapability(reading: UnitReading, run: UnitRun, context: ProfileContext): AppCapabilityEntry {
+  const capability = appState(reading, run, context);
+  if (reading.auth === undefined) return capability;
+  return { ...capability, auth: { ...reading.auth, confirmed: capability.state === "verified" && run.app?.authConfirmed === true } };
+}
+
+function appState(reading: UnitReading, run: UnitRun, context: ProfileContext): Capability<AppCapability> {
   const candidate = reading.appStart.find((entry) => entry.runnable);
   if (candidate === undefined && run.app === undefined) return noStartCommand(reading);
   const blocker = appBlocker(reading, run, context);
