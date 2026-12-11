@@ -23,6 +23,8 @@ import { NOT_VERIFIED_WORDS, TEST_RESULT_WORDS, skippedResultOf } from "./check-
 import { inertEvidenceText } from "./evidence-inert.js";
 import type { EvidenceDependency } from "./evidence.js";
 import { EVIDENCE_FALLBACK_REASON_WORDS, EVIDENCE_TIERS } from "./evidence.js";
+import type { ProofSummary, ProvenBy } from "./proof-record.js";
+import { proofChecksSentence, provenByWordsOf } from "./proof-words.js";
 import { TESTING_REASON_CLASS, TESTING_REASON_TEXT, TESTING_RESULT_LABELS, type TestingReason, type TestingResult, type TestingRowStatus } from "./verification-result.js";
 
 // ---- inputs
@@ -45,6 +47,8 @@ export interface VerdictRequirement {
   /** Raw text: made inert here. */
   text: string;
   result: VerdictRequirementResult;
+  /** `proven` only: how it was proven (owner 2026-12-10). Absent: a plain test, the only way the requirement table itself proves a row. */
+  provenBy?: ProvenBy | undefined;
   notProvenReason?: "made_by_rovara" | "agent_replies_unconfirmed" | "agent_replies_disagreed" | "doubted_by_plan_check" | undefined;
   /** Every check that names it only READS files: nothing was run for it. The headline says "Checks ran: 2 of 2 passed (they read files)" ("No tests ran" only when no check ran), or "proven by reading the changed file", never "checks passed" beside "0 proven". */
   readOnly?: true | undefined;
@@ -87,6 +91,11 @@ export interface VerdictNoEval { reason: NoEvalReason; /** `other` only: the eva
 export interface PrVerdictInput {
   /** The date of the pull request (ISO), for the age of a recorded fake. */
   asOf: string;
+  /**
+   * ONE-PLAN 1210 (PLAN.md 5.5): the task's proof record. The Proven line then ends with the record's own checks sentence ("Checks: 3 passed, 1 already failing before this change."), the words the task page, Slack and Linear
+   * say, so a check that failed before the change reads the same in the description as everywhere else. Absent: the line is what it was.
+   */
+  proof?: ProofSummary | undefined;
   /** The Testing view's result, when the task has one. Absent: the fixed words of a task with no classified result (rule V1). */
   testing?: { result: TestingResult; reasons?: readonly TestingReason[] | undefined } | undefined;
   checks: readonly VerdictCheckRow[];
@@ -280,14 +289,14 @@ function noRequirementsWords(input: PrVerdictInput): string {
 /** The words that say why a check gave no verdict on the change because it failed the same way before it. */
 export const ALREADY_FAILING_WORDS = "already failing before this change";
 
-interface RequirementCounts { total: number; proven: number; failed: number; partly: number; notTested: number; passedNotProven: number; passed: number; alreadyFailing: number }
+interface RequirementCounts { total: number; proven: number; failed: number; partly: number; notTested: number; couldNotRun: number; passedNotProven: number; passed: number; alreadyFailing: number }
 function requirementCounts(requirements: readonly VerdictRequirement[]): RequirementCounts {
-  const counts: RequirementCounts = { total: requirements.length, proven: 0, failed: 0, partly: 0, notTested: 0, passedNotProven: 0, passed: 0, alreadyFailing: 0 };
+  const counts: RequirementCounts = { total: requirements.length, proven: 0, failed: 0, partly: 0, notTested: 0, couldNotRun: 0, passedNotProven: 0, passed: 0, alreadyFailing: 0 };
   for (const requirement of requirements) {
     if (requirement.result === "failed") counts.failed += 1;
     else if (requirement.result === "partly_tested") counts.partly += 1;
     else if (requirement.result === "not_tested" && requirement.checkAlreadyFailing === true && requirement.checkCouldNotRun !== true) counts.alreadyFailing += 1;
-    else if (requirement.result === "not_tested") counts.notTested += 1;
+    else if (requirement.result === "not_tested") { counts.notTested += 1; if (requirement.checkCouldNotRun === true) counts.couldNotRun += 1; }
     else if (provenRequirementCount([requirement]).proven === 1) counts.proven += 1;
     else if (requirement.notProvenReason !== undefined) counts.passedNotProven += 1;
     else counts.passed += 1;
@@ -308,7 +317,10 @@ function requirementWords(counts: RequirementCounts, kept: PrVerdictInput["notCh
   const parts = [counts.total === 0 ? "No requirements." : `${counts.proven} of ${counts.total} requirements proven.`];
   if (counts.failed > 0) parts.push(`${counts.failed} failed.`);
   if (counts.partly > 0) parts.push(`${counts.partly} only partly tested.`);
-  if (counts.notTested > 0) parts.push(`${counts.notTested} not tested.`);
+  // ONE-PLAN 1210 (proof record, PLAN.md 5.5): a requirement no check covers is said plainly, with the number, in the words every surface uses ("Not proven: no check covers 2 requirements.").
+  const uncovered = counts.notTested - counts.couldNotRun;
+  if (uncovered > 0) parts.push(`Not proven: no check covers ${uncovered} ${uncovered === 1 ? "requirement" : "requirements"}.`);
+  if (counts.couldNotRun > 0) parts.push(`${counts.couldNotRun} not tested.`);
   if (counts.alreadyFailing > 0) parts.push(`${counts.alreadyFailing} not proven (${ALREADY_FAILING_WORDS}).`);
   // A requirement whose checks passed but that is not proven (a kind of check that cannot prove it, no test shown failing on the original code, a Rovara-made mock behind it) is "checked, not proven": the table row says the same words,
   // so "0 of 1 proven" never reads as "no check passed" and a row never says "passed" for a requirement this line does not count as proven.
@@ -347,6 +359,8 @@ export const CHECKS_RAN_NOT_PROVEN_WORDS = "Rovara's checks ran, but not every r
  * "checks passed" above "Proven 0 of 14" with nothing to tell the two apart: "Rovara's checks passed · 0 of 2 requirements proven".
  */
 export function checksPassedProofWords(counts: { proven: number; total: number }): string {
+  // ONE-PLAN 1210: "passed" never stands beside "0 proven": when no requirement is proven the heading says "Not proven" (the kind stays `checks_passed`, so the Check still switches on it).
+  if (counts.proven === 0) return `Not proven · ${whole(counts.proven)} of ${whole(counts.total)} requirements proven`;
   return `${VERDICT_RESULT_WORDS.checks_passed} · ${whole(counts.proven)} of ${whole(counts.total)} requirements proven`;
 }
 
@@ -591,8 +605,15 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
     parts.push(...rerunPart(input.rerun));
     if (input.requirementsPending === true) parts.push("Requirements are being checked against the latest change.");
     else if (requirements === undefined || counts === undefined) parts.push(noRequirementsWords(input));
-    else parts.push(...requirementWords(counts, input.notChanging));
+    else {
+      // The count, then HOW the proven ones were proven (owner 2026-12-10), then what else the requirements say.
+      const [count, ...others] = requirementWords(counts, input.notChanging);
+      parts.push(count ?? "", ...provenByWordsOf(requirements.filter((requirement) => provenRequirementCount([requirement]).proven === 1).map((requirement) => requirement.provenBy ?? "test")), ...others);
+    }
     if (evalCheck !== undefined && evalCheck.label !== "Not run") parts.push(`${evalCheck.label}.`);
+    // Only when a check did not simply pass: a description whose checks all passed says nothing more than it did (the table below lists them).
+    const recorded = input.proof === undefined || input.proof.checks.every((check) => check.result === "pass") ? undefined : proofChecksSentence(input.proof);
+    if (recorded !== undefined && input.requirementsPending !== true) parts.push(recorded);
     return parts.filter((part) => part !== "").join(" ");
   })();
 

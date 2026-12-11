@@ -22,7 +22,15 @@ export const EvidenceRefSchema: z.ZodType<EvidenceRef, unknown> = z.looseObject(
 
 /** `testReview`: the independent review of a test Rovara wrote in its own change, kept with the requirement it was asked about: the three answers with their reasons, or that the review could not run (`failure`, a fixed word). */
 export type ProofTestReview = TestReviewOutcome;
-export type ProofRequirement = { id: string; text: string; status: RequirementStatus; evidence: EvidenceRef[]; testReview?: ProofTestReview | undefined };
+
+/**
+ * HOW a requirement was proven (owner 2026-12-10): every "Proven" says it, on every surface, in the words of `PROVEN_BY_WORDS`. A real browser check run signed in, a real browser check run signed out, a test that renders as a role with a mocked
+ * session ("sign-in simulated"), or a plain test. Written once by the code that proves the requirement, so the words come from data.
+ */
+export const PROVEN_BY = ["browser-signed-in", "browser-signed-out", "test-simulated-sign-in", "test"] as const;
+export type ProvenBy = (typeof PROVEN_BY)[number];
+
+export type ProofRequirement = { id: string; text: string; status: RequirementStatus; evidence: EvidenceRef[]; /** How it was proven; required for `proven` (a proven requirement that does not say how reads as not proven). */ provenBy?: ProvenBy | undefined; testReview?: ProofTestReview | undefined };
 export type ProofCheck = { name: string; command?: string | undefined; result: CheckResult; reason?: string | undefined; link: string };
 export type ProofPicture = { page: string; before?: string | undefined; after: string; consoleErrors: { before: number; after: number }; failedRequests: { before: number; after: number } };
 export type NotCheckedItem = { what: string; why: string; fix?: TaskViewAction | undefined };
@@ -42,7 +50,7 @@ export type ProofRecord = ProofSummary;
 const count = z.number().int().nonnegative();
 const beforeAfter = z.looseObject({ before: count, after: count });
 const TestReviewSchema: z.ZodType<ProofTestReview, unknown> = z.union([z.object({ ran: z.literal(true), verdict: TestReviewVerdictSchema }).strict(), z.object({ ran: z.literal(false), failure: z.string().min(1).max(40) }).strict()]);
-const RequirementSchema: z.ZodType<ProofRequirement, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), status: z.enum(REQUIREMENT_STATUSES), evidence: listOf(EvidenceRefSchema, 20), testReview: maybe(TestReviewSchema) });
+const RequirementSchema: z.ZodType<ProofRequirement, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), status: z.enum(REQUIREMENT_STATUSES), evidence: listOf(EvidenceRefSchema, 20), provenBy: maybe(z.enum(PROVEN_BY)), testReview: maybe(TestReviewSchema) });
 const CheckSchema: z.ZodType<ProofCheck, unknown> = z.looseObject({ name: shortText(120), command: maybe(shortText(1000)), result: z.enum(CHECK_RESULTS), reason: maybe(shortText(300)), link: z.string().max(2048) });
 const PictureSchema: z.ZodType<ProofPicture, unknown> = z.looseObject({ page: shortText(300), before: maybe(z.string().max(2048)), after: z.string().max(2048), consoleErrors: beforeAfter, failedRequests: beforeAfter });
 const NotCheckedSchema: z.ZodType<NotCheckedItem, unknown> = z.looseObject({ what: shortText(200), why: shortText(300), fix: maybe(TaskViewActionSchema) });
@@ -65,9 +73,10 @@ export const EMPTY_PROOF: ProofSummary = Object.freeze({ level: "not_proven", re
 /**
  * The level, derived from the requirements and the checks (section 5.5): every requirement proven is `proven`; some is `partly_proven`; none proven and no check could run
  * (or no check at all and nothing to prove) is `could_not_run`; otherwise `not_proven`. No requirements and at least one passing check, none failing, is still not `proven`:
- * a claim needs a requirement.
+ * a claim needs a requirement. A failed check always makes it `not_proven` (the change broke something), whatever else is proven: nothing is "Proven" or "Partly proven" beside a failing check.
  */
 export function proofLevelFor(requirements: readonly Pick<ProofRequirement, "status">[], checks: readonly Pick<ProofCheck, "result">[]): ProofLevel {
+  if (checks.some((check) => check.result === "fail")) return "not_proven";
   const proven = requirements.filter((requirement) => requirement.status === "proven").length;
   if (requirements.length > 0 && proven === requirements.length) return "proven";
   if (proven > 0) return "partly_proven";

@@ -597,3 +597,5 @@ export * from "./task-view-words.js";
 export * from "./project-profile.js";
 export * from "./model-register.js";
 export * from "./release-model-register.js";
+export * from "./proof-words.js";
+export * from "./test-output-ids.js";

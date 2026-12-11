@@ -412,7 +412,8 @@ describe("3. B: a check that was already failing before the change is not a fail
     expect(body).not.toContain("❌");
     expect(body).not.toContain("1 failed");
     expect(body).not.toContain("failed on the latest code");
-    expect(lineOf(body, "**Proven**")).toBe(`**Proven** 1 of 2 requirements proven. 1 not proven (${ALREADY_FAILING_WORDS}). `.trimEnd());
+    // ONE-PLAN 1210: the line ends with the proof record's checks sentence, the words every surface says.
+    expect(lineOf(body, "**Proven**")).toBe(`**Proven** 1 of 2 requirements proven. Proven: test. 1 not proven (${ALREADY_FAILING_WORDS}). Checks: 1 passed, 1 already failing before this change.`);
     expect(body).toContain(`Not proven (${ALREADY_FAILING_WORDS}).`);
     expect(body).toContain(`| 2: Full test suite runs with pytest | Full test suite runs with pytest (${ALREADY_FAILING_WORDS}) | ⚠ not proven (${ALREADY_FAILING_WORDS}) |`);
     expect(body).toContain(`Requirements and proof: 1 of 2 proven, 1 not proven (${ALREADY_FAILING_WORDS})`);
@@ -440,7 +441,7 @@ describe("3. B: a check that was already failing before the change is not a fail
     const body = bodyOf(workflow, plan, COMMENT_ONLY);
     expect(body).toContain("A requirement is not met");
     expect(lineOf(body, "**Proven**")).toContain("1 failed");
-    expect(lineOf(body, "**Proven**")).not.toContain(ALREADY_FAILING_WORDS);
+    expect(lineOf(body, "**Proven**").split(" Checks:")[0]).not.toContain(ALREADY_FAILING_WORDS);
     expect(lineOf(body, "**Risk**")).toContain("1 check failed on the latest code");
     // The already-failing check is still named as already failing, not as one of the failures.
     expect(body).toContain("**Already failing before this change**");
@@ -477,7 +478,7 @@ describe("3. B: a check that was already failing before the change is not a fail
       risk: { level: "low", reasons: [], judged: true }, reviews: { code: "passed", security: "passed", accepted: [], partialDiff: false, sameModel: false },
     };
     const verdict = prVerdictOf(input);
-    expect(verdict.lines.proven).toContain(`1 of 3 requirements proven. 1 not tested. 1 not proven (${ALREADY_FAILING_WORDS}).`);
+    expect(verdict.lines.proven).toContain(`1 of 3 requirements proven. Proven: test. 1 not tested. 1 not proven (${ALREADY_FAILING_WORDS}).`);
     expect(verdict.items.map((item) => item.title)).toContain(`Not proven (${ALREADY_FAILING_WORDS}).`);
     expect(verdict.items.map((item) => item.title)).toContain("Not proven (its check couldn't run).");
     expect(verdict.items.some((item) => item.kind === "requirement_failed")).toBe(false);
