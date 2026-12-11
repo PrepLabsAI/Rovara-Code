@@ -30,7 +30,12 @@ const GapSchema = z.looseObject({ why: shortText(300), fix: TaskViewActionSchema
 
 /** The tolerant reader of one capability whose value reads with `value`. A value that does not read is left out; the state stays. */
 export function capabilitySchema<T>(value: z.ZodType<T, unknown>): z.ZodType<Capability<T>, unknown> {
+  return capabilityWith(value, {});
+}
+/** A capability's tolerant reader with more members of its own beside `value` (each read as tolerantly as the rest). */
+function capabilityWith<T, E extends z.ZodRawShape>(value: z.ZodType<T, unknown>, extra: E) {
   return z.looseObject({
+    ...extra,
     state: z.enum(CAPABILITY_STATES),
     stale: maybe(z.boolean()),
     value: maybe(value),
@@ -46,7 +51,39 @@ export type BuildCapability = { toolchain: Record<string, string>; install: stri
 /** `baselineRef` is an object-store key, never the baseline inline. */
 export type TestCapability = { command: string; tests: number; minutes: number; baselineRef: string };
 export type AppEnvKind = "rovara_makes" | "safe_fake" | "person";
+/**
+ * RUNG 3, R3-1 (RUNG3-SPIKE-1210.md section 1): what the app's sign-in is made of, read from the repository's own files and, where the run could, confirmed by starting the app. DATA ONLY: it names the library, the stack, the kind of
+ * session, the provider of a hosted sign-in, and the env NAMES the sign-in reads (never a value). A hosted provider (Clerk, Auth0, Supabase, Firebase) is recorded like any other; what a later lane does with it is not decided here.
+ */
+export const AUTH_SESSION_KINDS = ["jwt", "db", "memory", "cookie-store", "hosted"] as const;
+export type AuthSessionKind = (typeof AUTH_SESSION_KINDS)[number];
+export const AUTH_PROVIDERS = ["clerk", "auth0", "supabase", "firebase"] as const;
+export type AuthProvider = (typeof AUTH_PROVIDERS)[number];
+/** A way the repository itself signs a test user in: a Playwright setup project, a Cypress login command, a seed script, fixtures, or factories. */
+export const AUTH_REPO_LOGINS = ["playwright_setup", "cypress_login", "seed", "fixtures", "factories"] as const;
+export type AuthRepoLogin = (typeof AUTH_REPO_LOGINS)[number];
+export type AuthFacts = {
+  /** The auth library: `next-auth`, `django.contrib.auth`, `django-allauth`, `devise`, `passport`, `express-session`, `cookie-session`, `jsonwebtoken`, `clerk`, `auth0`, `supabase` or `firebase`. */
+  library: string;
+  /** The web stack it sits in: `nextjs`, `express`, `django`, `rails`, `node`, and so on. */
+  stack: string;
+  sessionKind: AuthSessionKind;
+  /** Set when `sessionKind` is `hosted`. */
+  provider?: AuthProvider | undefined;
+  /** The env name the app signs sessions with (never its value). Classed `rovara_makes` in `env`. Not set for a hosted provider, which holds its own key. */
+  secretEnv?: string | undefined;
+  /** The env NAMES the sign-in reads, each sorted like `app.env`. Never a value. */
+  env: { name: string; kind: AppEnvKind }[];
+  /** A sign-up route, page, or the library's own registration (Devise `:registerable`, allauth). */
+  signUp: boolean;
+  /** Ways the repository signs a test user in. Empty when it has none. */
+  repoLogin: AuthRepoLogin[];
+  /** The run started the app and saw its sign-in surface answer as the files say. False when the facts come from files alone. */
+  confirmed: boolean;
+};
 export type AppCapability = { start: string; port: number; health: string; pages: string[]; services: string[]; env: { name: string; kind: AppEnvKind }[] };
+/** The app capability. `auth` is read from the repository's files, so it is there in every state: an app that did not start (or needs a secret first) still says what its sign-in is made of. */
+export type AppCapabilityEntry = Capability<AppCapability> & { auth?: AuthFacts | undefined };
 export type CiCapability = { required: string[]; statusesReadable: boolean; logsReadable: boolean; medianMinutes?: number | undefined };
 
 const ReadValue: z.ZodType<ReadCapability, unknown> = z.looseObject({ rules: strings(200), canPush: z.boolean() });
@@ -54,10 +91,16 @@ const BuildValue: z.ZodType<BuildCapability, unknown> = z.looseObject({
   toolchain: z.record(z.string().max(64), z.string().max(64)).catch({}), install: strings(50), build: strings(50), resources: z.enum(["small", "medium", "large"]).catch("medium"), docker: z.boolean(),
 });
 const TestValue: z.ZodType<TestCapability, unknown> = z.looseObject({ command: z.string().max(2000), tests: z.number().int().nonnegative(), minutes: z.number().nonnegative(), baselineRef: z.string().max(1024) });
+const AppEnvEntry = z.looseObject({ name: z.string().min(1).max(256), kind: z.enum(["rovara_makes", "safe_fake", "person"]) });
+export const AuthFactsSchema: z.ZodType<AuthFacts, unknown> = z.looseObject({
+  library: z.string().max(64), stack: z.string().max(64), sessionKind: z.enum(AUTH_SESSION_KINDS), provider: maybe(z.enum(AUTH_PROVIDERS)), secretEnv: maybe(z.string().max(256)),
+  env: listOf(AppEnvEntry, 100), signUp: z.boolean().catch(false), repoLogin: listOf(z.enum(AUTH_REPO_LOGINS), 10), confirmed: z.boolean().catch(false),
+});
 const AppValue: z.ZodType<AppCapability, unknown> = z.looseObject({
   start: z.string().max(2000), port: z.number().int().min(1).max(65_535), health: z.string().max(2048), pages: strings(100), services: strings(50),
-  env: listOf(z.looseObject({ name: z.string().min(1).max(256), kind: z.enum(["rovara_makes", "safe_fake", "person"]) }), 200),
+  env: listOf(AppEnvEntry, 200),
 });
+const AppEntrySchema: z.ZodType<AppCapabilityEntry, unknown> = capabilityWith(AppValue, { auth: maybe(AuthFactsSchema) });
 const CiValue: z.ZodType<CiCapability, unknown> = z.looseObject({ required: strings(100), statusesReadable: z.boolean(), logsReadable: z.boolean(), medianMinutes: maybe(z.number().nonnegative()) });
 
 /** A repo, or a unit of a monorepo, profiled on first touch. A capability that does not read is left out (the page then shows it as not profiled). */
@@ -67,7 +110,7 @@ export type UnitProfile = {
   read?: Capability<ReadCapability> | undefined;
   build?: Capability<BuildCapability> | undefined;
   test?: Capability<TestCapability> | undefined;
-  app?: Capability<AppCapability> | undefined;
+  app?: AppCapabilityEntry | undefined;
   ci?: Capability<CiCapability> | undefined;
   /** Start tasks from here. */
   snapshot?: { imageRef: string; commit: string } | undefined;
@@ -78,7 +121,7 @@ export const UnitProfileSchema: z.ZodType<UnitProfile, unknown> = z.looseObject(
   read: maybe(capabilitySchema(ReadValue)),
   build: maybe(capabilitySchema(BuildValue)),
   test: maybe(capabilitySchema(TestValue)),
-  app: maybe(capabilitySchema(AppValue)),
+  app: maybe(AppEntrySchema),
   ci: maybe(capabilitySchema(CiValue)),
   snapshot: maybe(z.looseObject({ imageRef: z.string().max(1024), commit: z.string().max(64) })),
 });
