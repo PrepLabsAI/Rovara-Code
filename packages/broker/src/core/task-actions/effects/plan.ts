@@ -52,9 +52,29 @@ export const raisesLimit = (facts: PlanFacts | undefined): boolean => facts?.run
 
 export const planApproveRisk = (_task: TaskRecord, _values: ActionValues, facts?: PlanFacts): TaskActionRisk => (facts?.risk === "high" ? "high" : raisesLimit(facts) ? "money" : "routine");
 
-const highDecidedBy = (host: { decidesHighRisk?: true | undefined }, facts: PlanFacts): boolean => facts.risk === "high" && host.decidesHighRisk === true;
+const highDecidedBy = (host: { decidesHighRisk?: true | undefined } | undefined, facts: PlanFacts | undefined): boolean => facts?.risk === "high" && host?.decidesHighRisk === true;
 /** A high risk document the host decides: approving it needs a line on why (the page asks for one) and a yes to a confirm that shows the risk. */
-const highRiskDecided = (env: ActionEnv, facts: PlanFacts | undefined): boolean => facts?.risk === "high" && env.plan?.decidesHighRisk === true;
+const highRiskDecided = (env: ActionEnv, facts: PlanFacts | undefined): boolean => highDecidedBy(env.plan, facts);
+
+/** The words of the line on why and of the run limit's acceptance. */
+export const REASON_WORDS = { blocker: "A line on why (this design has an open blocker)", high: "A line on why you approve this high risk plan" } as const;
+const limitWords = (proposed: number): string => `Accept a run limit of ${dollars(proposed)}`;
+
+/**
+ * One input the approve door requires of a plan before it approves: `reason` (a design with an open blocker, or a high risk plan the host decides), `left_out_ack` (the plan leaves a request out) and `limit_ack` (approving raises the run limit).
+ * THE one place that says which of them a plan needs: the form the door describes, the checks `performApprove` makes and the plan card's `approval.fields` all read this list, so none can ask for more or less than another.
+ */
+export interface ApprovalInput { id: "reason" | "left_out_ack" | "limit_ack"; kind: "text" | "tick"; label: string; required: true }
+export function approvalInputsOf(host: { decidesHighRisk?: true | undefined } | undefined, facts: PlanFacts | undefined): ApprovalInput[] {
+  if (facts === undefined) return [];
+  const inputs: ApprovalInput[] = [];
+  if (facts.reasonRequired === true) inputs.push({ id: "reason", kind: "text", label: REASON_WORDS.blocker, required: true });
+  else if (highDecidedBy(host, facts)) inputs.push({ id: "reason", kind: "text", label: REASON_WORDS.high, required: true });
+  if (leavesOut(facts)) inputs.push({ id: "left_out_ack", kind: "tick", label: LEFT_OUT_TICK, required: true });
+  if (raisesLimit(facts)) inputs.push({ id: "limit_ack", kind: "tick", label: limitWords(facts.runLimit!.proposedUsd), required: true });
+  return inputs;
+}
+const needs = (inputs: readonly ApprovalInput[], id: ApprovalInput["id"]): boolean => inputs.some((input) => input.id === id);
 
 function optionalChecks(task: TaskRecord): InputField | undefined {
   const policy = task.workflow?.checkPolicy;
@@ -80,18 +100,20 @@ export const LEFT_OUT_TICK = "I accept that these parts are left out";
 
 const dollars = (usd: number): string => `$${usd.toFixed(2)}`;
 
-/** The form of an approval: the checks, the line on why (a design with an open blocker, or a high risk plan the host decides) and the question a plan that leaves parts out puts. */
+/** The form of an approval: the checks, the line on why (a design with an open blocker, or a high risk plan the host decides) and the question a plan that leaves parts out puts. The inputs are `approvalInputsOf`'s. */
 function approveFields(env: ActionEnv, task: TaskRecord, facts: PlanFacts | undefined): InputField[] {
   const fields: InputField[] = [];
   const checks = optionalChecks(task);
   if (checks !== undefined) fields.push(checks);
   const trust = doubtedChecks(task);
   if (trust !== undefined) fields.push(trust);
-  if (facts?.reasonRequired === true) fields.push({ kind: "text", id: "reason", label: "A line on why (this design has an open blocker)", required: true, max: 500 });
-  else if (highRiskDecided(env, facts)) fields.push({ kind: "text", id: "reason", label: "A line on why you approve this high risk plan", required: true, max: 500 });
+  const inputs = approvalInputsOf(env.plan, facts);
+  const reason = inputs.find((input) => input.id === "reason");
+  if (reason !== undefined) fields.push({ kind: "text", id: "reason", label: reason.label, required: true, max: 500 });
   // A plan that leaves parts out is a question put to the person: what it leaves out (each ask and why, as the plan wrote it), then one required tick box. The same list and tick the web card shows.
   const shown = (facts?.notInPlan ?? []).slice(0, 5).map((line) => inert(line, 280)).filter((line) => line !== "");
-  if (leavesOut(facts)) fields.push({ kind: "choice", id: "left_out_ack", label: "Left out of this plan", required: true, checkbox: true, heading: LEFT_OUT_HEADING, ...(shown.length === 0 ? {} : { lines: shown }), options: [{ value: "yes", label: LEFT_OUT_TICK }] });
+  const leftOut = inputs.find((input) => input.id === "left_out_ack");
+  if (leftOut !== undefined) fields.push({ kind: "choice", id: "left_out_ack", label: "Left out of this plan", required: true, checkbox: true, heading: LEFT_OUT_HEADING, ...(shown.length === 0 ? {} : { lines: shown }), options: [{ value: "yes", label: leftOut.label }] });
   return fields;
 }
 
@@ -102,7 +124,7 @@ export async function describeApprove(env: ActionEnv, caller: ActionCaller, task
   const high = highRiskDecided(env, facts);
   if (facts === undefined || (!raisesLimit(facts) && !high)) return { spec: { fields }, ...leftOut };
   const proposed = raisesLimit(facts) ? facts.runLimit!.proposedUsd : undefined;
-  if (proposed !== undefined) fields.push({ kind: "choice", id: "limit_ack", label: "Run limit", required: true, options: [{ value: String(proposed), label: `Accept a run limit of ${dollars(proposed)}` }] });
+  if (proposed !== undefined) fields.push({ kind: "choice", id: "limit_ack", label: "Run limit", required: true, options: [{ value: String(proposed), label: approvalInputsOf(env.plan, facts).find((input) => input.id === "limit_ack")!.label }] });
   return { spec: { fields }, ...approvalConfirm(facts, proposed, high), ...leftOut };
 }
 
@@ -119,8 +141,8 @@ function approvalConfirm(facts: PlanFacts, proposed: number | undefined, high: b
 }
 
 /** A plan that leaves parts of the request out is approved only after the person accepted that; what goes to the decision when it did. */
-function requireLeftOutAcceptance(facts: PlanFacts, values: ActionValues): { acknowledgedNotInPlan?: true } {
-  if (!leavesOut(facts)) return {};
+function requireLeftOutAcceptance(inputs: readonly ApprovalInput[], values: ActionValues): { acknowledgedNotInPlan?: true } {
+  if (!needs(inputs, "left_out_ack")) return {};
   if (textOf(values, "left_out_ack") !== "yes") throw agentXError("TASK_ACTION_NEEDS_INPUT", "accept that the parts left out of this plan are left out first", { reason: "needs_input", writes: "none" });
   return { acknowledgedNotInPlan: true };
 }
@@ -134,9 +156,9 @@ function trustedChecksOf(ctx: PressContext): string[] {
 }
 
 /** The line on why, which a design with an open blocker and a high risk plan the host decides cannot be approved without. */
-function approvalReason(host: { decidesHighRisk?: true | undefined }, facts: PlanFacts, values: ActionValues): string {
+function approvalReason(inputs: readonly ApprovalInput[], values: ActionValues): string {
   const reason = textOf(values, "reason");
-  if ((facts.reasonRequired || highDecidedBy(host, facts)) && reason === "") throw agentXError("TASK_ACTION_NEEDS_INPUT", "a line on why is needed", { reason: "needs_input", writes: "none" });
+  if (needs(inputs, "reason") && reason === "") throw agentXError("TASK_ACTION_NEEDS_INPUT", "a line on why is needed", { reason: "needs_input", writes: "none" });
   return reason;
 }
 
@@ -144,10 +166,11 @@ export async function performApprove(ctx: PressContext): Promise<Performed> {
   const host = ctx.env.plan!;
   const facts = await host.facts(ctx.caller, ctx.task);
   if (facts === undefined || (facts.risk === "high" && !highDecidedBy(host, facts))) throw agentXError("TASK_ACTION_NOT_OFFERED", "this plan is decided on the web", { reason: "not_offered", writes: "none" });
-  const acknowledged = raisesLimit(facts) ? Number(textOf(ctx.values, "limit_ack")) : undefined;
+  const inputs = approvalInputsOf(host, facts);
+  const acknowledged = needs(inputs, "limit_ack") ? Number(textOf(ctx.values, "limit_ack")) : undefined;
   if (acknowledged !== undefined && acknowledged !== facts.runLimit!.proposedUsd) throw agentXError("TASK_ACTION_NEEDS_INPUT", "accept the new run limit first", { reason: "needs_input", writes: "none" });
-  const accepted = requireLeftOutAcceptance(facts, ctx.values);
-  const reason = approvalReason(host, facts, ctx.values);
+  const accepted = requireLeftOutAcceptance(inputs, ctx.values);
+  const reason = approvalReason(inputs, ctx.values);
   const checks = ctx.values["checks"] === undefined ? undefined : listOf(ctx.values, "checks");
   const trusted = trustedChecksOf(ctx);
   const result = await host.decide({

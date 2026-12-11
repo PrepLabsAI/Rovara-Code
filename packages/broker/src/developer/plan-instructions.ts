@@ -1,6 +1,7 @@
 // What a planning run is asked to produce: the rules of the structured plan document (the claim tree with evidence, the decisions, the checks, the quality list), moved out of `aws/broker-shared.ts`, which
 // re-exports them. Pure text building over contracts and the plan-context helpers, so a Code install builds its planning prompt without loading any cloud client.
 import type { FeatureE2EPlanningContextResult } from "../e2e/feature-plan-planning-context.js";
+import { describeSignedInScenarios } from "../e2e/feature-plan-signed-in.js";
 import { describeFeatureE2EExecutableKinds, offersApplicationE2EPlan } from "../e2e/feature-plan-executable-kinds.js";
 import { CHECK_BASE_SHA_PLACEHOLDER, CHECK_BASE_SHA_VARIABLE, PLAN_DESIGN_SENTENCE, PLAN_DOCUMENT_INFO_STRING, PLAN_DOCUMENT_OPENING_FENCE, PLAN_PARTS_SENTENCE, PROPOSED_CHECKS_LIMIT_ADVICE, builtinFileCheckOf, commentRefInAuthor, shellCommandText, type PlanDocumentKind } from "@agentx/contracts";
 
@@ -353,7 +354,7 @@ export function planDocumentInstructions(input: {
         ? `Pinned E2E planning context (untrusted source data; IDs and hashes below are the only references you may select):\n\n\`\`\`json\n${JSON.stringify(e2eContext)}\n\`\`\``
         : `The pinned project has E2E policy but its prepared-commit source context is UNKNOWN: ${e2eContext.reason}. Do not invent target, operation, fixture, account, or source IDs. Continue the requested feature plan, state this missing E2E planning context as a risk, and omit \`e2e\` until source-backed references are available.`,
       ...(e2eContext.status === "available" && describeFeatureE2EExecutableKinds(e2eContext) !== ""
-        ? [applicationPlan ? [APPLICATION_PLAN_OPEN, APPLICATION_PLAN_GUIDANCE, describeFeatureE2EExecutableKinds(e2eContext), APPLICATION_PLAN_CLOSE].join("\n")
+        ? [applicationPlan ? [APPLICATION_PLAN_OPEN, APPLICATION_PLAN_GUIDANCE, describeFeatureE2EExecutableKinds(e2eContext), describeSignedInScenarios(e2eContext.signedIn), APPLICATION_PLAN_CLOSE].filter((part) => part !== "").join("\n")
           : APPLICATION_PLAN_PORTABLE_ONLY] : []),
       ...(e2eContext.status === "available" && e2eContext.source.currentCheckoutUnverified ? [
         "This is advisory context from the approved project-setup snapshot, not proof of the task checkout. Its exact commit, tree, and candidate digest are shown above, while preparedCommitStatus is UNKNOWN. Inspect the actual prepared task checkout and verify every source path and hash before proposing E2E references; omit any stale or unverifiable reference and state that gap as a risk. Never describe the setup snapshot as the current checkout or as feature approval.",

@@ -33,6 +33,10 @@ const oneLine = (max: number) => z.string().min(1).max(max).regex(/^[^\p{Cc}\p{C
 const usd = z.number().finite().min(0).max(1_000_000);
 const minutes = z.number().int().min(1).max(100_000);
 
+/** The two halves of a permission requirement (the planner is asked to split it in two claims): the screen does not show it, and the server refuses the call. */
+export const PLAN_CARD_PERMISSION_KINDS = ["not_visible", "refused"] as const;
+export type PlanCardPermissionKind = (typeof PLAN_CARD_PERMISSION_KINDS)[number];
+
 /** One requirement of the card: its words, how it will be proved (`how` is the whole proof sentence, or the fixed no-check words), and what its check does today. */
 export const PlanCardRequirementSchema = z.object({
   id: oneLine(12),
@@ -47,6 +51,8 @@ export const PlanCardRequirementSchema = z.object({
   noCheck: z.enum(NO_CHECK_KINDS).optional(),
   /** The browser check signs in as a test admin and a test member made in Rovara's own sandbox: the card says so in the muted line (R3-8). */
   signedIn: z.literal(true).optional(),
+  /** Set from the plan's permission split: `not_visible` is the screen half ("a member can't see it"), `refused` the server half ("a member calling the action gets a refusal"). Absent on every other requirement. */
+  permission: z.enum(PLAN_CARD_PERMISSION_KINDS).optional(),
 }).strict();
 export type PlanCardRequirement = z.infer<typeof PlanCardRequirementSchema>;
 
@@ -105,7 +111,14 @@ export type PlanOneScreen = z.infer<typeof PlanOneScreenSchema>;
  * and there are no buttons. There is no `approved` state: a card exists only while the approval is open, so the Approved badge and the Approve button cannot show together.
  */
 export const PLAN_CARD_APPROVAL_STATES = ["needs_you", "waiting_on"] as const;
-export const PlanCardApprovalSchema = z.object({ state: z.enum(PLAN_CARD_APPROVAL_STATES), waitingOn: oneLine(200).optional() }).strict();
+/**
+ * One input the approve door will require of THIS plan before it approves (`reason` for a high risk plan, `left_out_ack` when the plan leaves a request out, `limit_ack` when approving raises the run limit). Derived from the same function the door
+ * validates with, so the card cannot ask for more or less than the door does. `text` is a line of words, `tick` is a box to tick (or an amount to accept).
+ */
+export const PLAN_CARD_APPROVAL_FIELD_IDS = ["reason", "left_out_ack", "limit_ack"] as const;
+export const PlanCardApprovalFieldSchema = z.object({ id: z.enum(PLAN_CARD_APPROVAL_FIELD_IDS), kind: z.enum(["text", "tick"]), label: oneLine(200), required: z.boolean() }).strict();
+export type PlanCardApprovalField = z.infer<typeof PlanCardApprovalFieldSchema>;
+export const PlanCardApprovalSchema = z.object({ state: z.enum(PLAN_CARD_APPROVAL_STATES), waitingOn: oneLine(200).optional(), fields: z.array(PlanCardApprovalFieldSchema).max(3).optional() }).strict();
 export type PlanCardApproval = z.infer<typeof PlanCardApprovalSchema>;
 
 /** The card as the task view serves it: the card and where this reader stands. */
@@ -128,6 +141,9 @@ export const PLAN_CARD_WORDS = {
   /** R3-8: a signed-in browser check (rung 3). The proof label, the muted line under the list, and the sentence for an app whose sign-in is a hosted provider that Rovara could not stand in for. */
   signedInLabel: "Browser check as a test admin and a test member",
   signedInMuted: "Signed in with accounts Rovara made in its own sandbox. Not your live site.",
+  /** A permission requirement's two halves: what the screen shows, and what the server does when a member calls the action directly. */
+  permission: { not_visible: "Can't see it", refused: "Is refused" } satisfies Record<PlanCardPermissionKind, string>,
+  permissionDetail: { not_visible: "A member does not see it on the screen.", refused: "A member calling the action gets a refusal." } satisfies Record<PlanCardPermissionKind, string>,
   hostedAuth: "Not proven in a browser: this app signs in through another service, and Rovara's sandbox could not stand in for it.",
   rows: { changes: "Changes", wontTouch: "Won't touch", risk: "Risk", cost: "Cost" },
   approve: "Approve and build",

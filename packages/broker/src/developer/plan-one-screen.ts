@@ -3,9 +3,10 @@
 import {
   SessionPathSchema,
   PLAN_CARD_WORDS, PLAN_ONE_SCREEN_FILES_MAX, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_ONE_SCREEN_NOT_IN_PLAN_MAX, PLAN_ONE_SCREEN_REQUIREMENTS_MAX, PLAN_ONE_SCREEN_WONT_TOUCH_MAX, PlanOneScreenSchema,
-  planCardChangesRow, planCardCostRow, planCardNoCheckWords, planCardRiskRow, planOneScreenText,
+  planCardChangesRow, planCardCostRow, planCardNoCheckWords, planCardRiskRow, planOneScreenText, redactText,
   type PlanBaseExpectation, type PlanCardKind, type PlanCardRequirement, type PlanClaim, type PlanDocument, type PlanOneScreen, type PlanOneScreenProofKind, type PlanRiskWord, type RunEstimate,
 } from "@agentx/contracts";
+import { permissionKindOf } from "./plan-permission.js";
 import { pathsIn, planChangedFiles } from "../core/decisions/plan-facts.js";
 
 export { planOneScreenText, pathsIn };
@@ -22,7 +23,16 @@ const SENTENCE_MAX = 90;
 /** The characters the cost row may take, reserved when the plan is measured (the estimate is not part of the plan). */
 const COST_ROW_RESERVE = 90;
 
-const flat = (value: string): string => value.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/gu, " ").trim();
+/** One line of plan text, with any secret in it redacted first (before the flattening and the cut, so a cut never leaves half of one in view). Every text of the card passes here. */
+const flat = (value: string): string => redactText(value).replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/gu, " ").trim();
+
+/** The card with every string in it redacted once more: the one place the card is built is the last place a secret can be stopped. */
+const redactedDeep = <T,>(value: T): T => {
+  if (typeof value === "string") return redactText(value) as T;
+  if (Array.isArray(value)) return value.map(redactedDeep) as T;
+  if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, redactedDeep(entry)])) as T;
+  return value;
+};
 
 /** At most `max` characters, cut at a word with an ellipsis. */
 export function cutWords(value: string, max: number): string {
@@ -140,6 +150,7 @@ function requirementsOf(plan: PlanDocument, claims: readonly PlanClaim[], textMa
     const noCheck = unproved ? noCheckKindOf(plan, claim, waived) : undefined;
     const baseExpectation = unproved ? "none" : baseExpectationOf(plan, claim);
     const partner = partnerOf(out, claim, baseExpectation);
+    const permission = permissionKindOf(plan, claim);
     out.push({
       id: claim.id,
       text: cutWords(claim.text, textMax),
@@ -149,6 +160,7 @@ function requirementsOf(plan: PlanDocument, claims: readonly PlanClaim[], textMa
       ...(partner === undefined ? {} : { countsWith: partner.id }),
       ...(noCheck === undefined ? {} : { noCheck }),
       ...(proof === "browser" && signedInOf(plan, claim) ? { signedIn: true as const } : {}),
+      ...(permission === undefined ? {} : { permission }),
     });
   }
   return out;
@@ -255,7 +267,7 @@ export function planOneScreen(plan: PlanDocument, options: PlanOneScreenOptions)
   }
   const fullCharacters = planFullCharacters(plan, options.kind);
   // Fails closed: the schema refuses a card over the cap, so a bug here can never show one.
-  return PlanOneScreenSchema.parse({ ...finish(draft, options.kind), characters: measure(draft, options.kind), fullCharacters, tooBig: fullCharacters > PLAN_ONE_SCREEN_MAX_CHARS });
+  return PlanOneScreenSchema.parse(redactedDeep({ ...finish(draft, options.kind), characters: measure(draft, options.kind), fullCharacters, tooBig: fullCharacters > PLAN_ONE_SCREEN_MAX_CHARS }));
 }
 
 /** How many top-level claims no check or scenario proves ("not planned"): the same reading as the card's proof line. */

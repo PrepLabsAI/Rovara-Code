@@ -1,11 +1,12 @@
 // Source-backed application planning, ported from the retired broker. Source and registry ports are company-scoped by the host.
 import {
   E2EPolicySchema, E2ESetupProposalSchema, canonicalJson, verifyE2ESetupProposal,
-  type E2EPolicy, type E2ESourceSnapshot, type ProjectDefinition,
+  type AuthFacts, type E2EPolicy, type E2ESourceSnapshot, type ProjectDefinition,
 } from "@agentx/contracts";
 import { buildFeatureE2EPlanningContext, isExactFeatureE2ESourceSnapshot, type FeatureE2EPlanningContextResult } from "../../e2e/feature-plan-planning-context.js";
 import type { E2EAccountRegistryEntry } from "../../e2e/application-account-registry.js";
 import type { ReadyE2ERuntime } from "../../aws/e2e-runtime-readiness.js";
+import { signedInOfferOf } from "../../e2e/feature-plan-signed-in.js";
 import { sha256Of } from "../plan/store.js";
 import type { ApplicationE2ESeams, ApplicationTask } from "./application-seams.js";
 
@@ -23,6 +24,8 @@ export interface ApplicationPlanningPorts {
   readyRuntimes(task: ApplicationTask): Promise<readonly ReadyE2ERuntime[]>;
   accounts(task: ApplicationTask, snapshot: E2ESourceSnapshot, policy: E2EPolicy): Promise<readonly E2EAccountRegistryEntry[]>;
   agentRouteApproved?(task: ApplicationTask, policy: E2EPolicy): Promise<boolean>;
+  /** ONE-PLAN 1210: how the project's app signs people in, from the project profile (R3-1); undefined when the profile has none. Judged by `sessionPathOf` into what the planner is offered. A read that fails is "nothing known". */
+  authFacts?(task: ApplicationTask): Promise<AuthFacts | undefined>;
   /**
    * Browser testing: whether the owner paused the project, so that tasks planned from now on get no browser check. The ONLY reader of Pause among the engine's seams: the approval and the round never
    * read it, which is what keeps a plan that was already approved running its checks (a test lists the readers). A read that fails is "unknown", never "not paused".
@@ -116,7 +119,8 @@ export function createApplicationPlanningContext(ports: ApplicationPlanningPorts
     const accountRegistry = await ports.accounts(task, snapshot, policy.data).catch(() => []);
     const agentRouteApproved = policy.data.modelRouteRevision !== null && ports.agentRouteApproved !== undefined
       ? await ports.agentRouteApproved(task, policy.data).catch(() => false) : false;
+    const auth = await ports.authFacts?.(task).catch(() => undefined);
     return buildFeatureE2EPlanningContext(policy.data, snapshot, { origin: prepared === undefined ? "approved-setup" : "prepared-commit",
-      preparedCommitSha: prepared?.baseCommitSha ?? null, readyRuntimes, accountRegistry, agentRouteApproved, ...(ports.now === undefined ? {} : { now: ports.now() }) });
+      preparedCommitSha: prepared?.baseCommitSha ?? null, readyRuntimes, accountRegistry, agentRouteApproved, signedIn: signedInOfferOf(auth), ...(ports.now === undefined ? {} : { now: ports.now() }) });
   };
 }
