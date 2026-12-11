@@ -8,7 +8,7 @@
 // WHO        A separate model call (`reviewRovaraTest`), on the model the checking stage's rule picks, through the install's `tierReviewCall`, metered by the install's `tierReviewMeter` and counted in the per-head and per-task caps
 //            of reviewer calls (`tier-review-budget.ts`) exactly as the lighter flow's reviewers are. No review runs without a meter answer: an install with no `tierReviewMeter` has no review ("could not check"), never an unmetered one.
 // FAIL CLOSED A reviewer that is not wired, a missing meter, a refusal, a limit, a timeout or an answer that does not read is recorded as `{ ran: false, failure }` and read as "could not check": never proven. A review that was paid for
-//            (an answer, or an answer that did not read) is kept in a row of its own and never asked again for the same code. A review that was NOT paid for (an outage, a missing model or reviewer, a refused model, a spending or
+//            (an answer, an answer that did not read, or a call sent and not answered in time) is kept in a row of its own and never asked again for the same code. A review that was NOT paid for (an outage, a missing model or reviewer, a refused model, a spending or
 //            call limit) is asked again on the next verification of the same code, at most `TEST_REVIEW_ATTEMPTS_MAX` times for a requirement (the attempts are counted in the row); after that it stays "could not check". A proof the worker stamped with the rules version (`PROOF_RULES_VERSION`) and that has NO kept row (a read before the review ran, a throw before the
 //            row was written, a row that does not read) is read by the table with the rules live and nothing reviewed: "review pending", never Proven (`proof-table.ts` `testRequirementInputOf`). Only a proof with no stamp (verified
 //            before the rules) keeps the old reading.
@@ -24,7 +24,7 @@ import { isTestPath } from "../proof/verification-report.js";
 import { REVIEW_PATCH_MAX_CHARS } from "../decisions/tier-reviewer.js";
 import { checkingModelOf, tierReviewTask, type CheckingModel, type TierMeterAnswer } from "./tier-review-calls.js";
 import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, reserveReviewerCall } from "./tier-review-budget.js";
-import { reviewRovaraTest, type TestReviewResults } from "./test-review.js";
+import { reviewRovaraTest, SENT_UNANSWERED, type TestReviewResults } from "./test-review.js";
 
 /** Where the reviews of a candidate are kept. */
 export const testReviewsKey = (workspace: DocumentKey, candidateDigest: string): DocumentKey => ({ ...workspace, sk: `TEST_REVIEWS#${candidateDigest}` });
@@ -36,8 +36,8 @@ const SOURCES_MAX_CHARS = 120_000;
 /** How many times one requirement's review is asked for the same code when the asking fails without an answer. After this many it stays "could not check". */
 export const TEST_REVIEW_ATTEMPTS_MAX = 3;
 
-/** The failures that are final for the same code: the answer was paid for but did not read (`malformed`), or the code itself cannot be reviewed (nothing to read, too much to read). Every other failure is an outage, a missing model or reviewer, a refused model or a limit: not paid for, so asked again. */
-const FINAL_FAILURES: ReadonlySet<string> = new Set(["malformed", "empty", "too_large"]);
+/** The failures that are final for the same code: the answer was paid for but did not read (`malformed`), or the code itself cannot be reviewed (nothing to read, too much to read), or a call was sent and not answered in time (`sent_unanswered`: it may be paid for). Every other failure is an outage before any request went out, a missing model or reviewer, a refused model or a limit: not paid for, so asked again. */
+const FINAL_FAILURES: ReadonlySet<string> = new Set(["malformed", "empty", "too_large", SENT_UNANSWERED]);
 
 /** A kept review that is never asked again: a review that ran, a paid failure, or any failure that has been asked `TEST_REVIEW_ATTEMPTS_MAX` times. */
 export const reviewIsSettled = (outcome: TestReviewOutcome, attempts: number): boolean => outcome.ran || FINAL_FAILURES.has(outcome.failure) || attempts >= TEST_REVIEW_ATTEMPTS_MAX;

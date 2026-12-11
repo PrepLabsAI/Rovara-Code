@@ -62,6 +62,11 @@ export class TierReviewNoRetry extends Error {
   constructor(message = "the review call failed after it was sent") { super(message); this.name = "TierReviewNoRetry"; }
 }
 
+/** A reviewer call that had been sent and was not answered before its deadline: it may already be paid for. */
+export class TierReviewTimeout extends Error {
+  constructor() { super("timeout"); this.name = "TierReviewTimeout"; }
+}
+
 /**
  * Which task a reviewer call is for. The tier pass opens this scope around everything it does for one task, so an install's `tierReviewCall` (which is given only what the model is sent: the model, the prompt, the
  * purpose and a signal) can still pay for the call as that task. A call made outside the scope names no task.
@@ -78,7 +83,7 @@ export const TIER_REVIEW_RETRY_MS = 1_000;
 export async function callWithDeadline(call: TierReviewCall, input: { model: ModelSelection | undefined; prompt: string; purpose: TierReviewPurpose }, timeoutMs: number, meter?: (prompt: string) => Promise<TierMeterAnswer>): Promise<string> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { controller.abort(); reject(new Error("timeout")); }, timeoutMs); });
+  const deadline = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { controller.abort(); reject(new TierReviewTimeout()); }, timeoutMs); });
   const attempt = async (): Promise<string> => {
     const allowed = meter === undefined ? true : await meter(input.prompt);
     if (allowed === false) throw new TierReviewCapError();

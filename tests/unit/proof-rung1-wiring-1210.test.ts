@@ -469,6 +469,7 @@ describe("runTestReviews asks again after a failure that was not paid for, at mo
     expect(malformed.prompts).toHaveLength(before);
     expect(reviewIsSettled({ ran: false, failure: "too_large" }, 1)).toBe(true);
     expect(reviewIsSettled({ ran: false, failure: "empty" }, 1)).toBe(true);
+    expect(reviewIsSettled({ ran: false, failure: "sent_unanswered" }, 1)).toBe(true);
     expect(reviewIsSettled({ ran: false, failure: "unavailable" }, 3)).toBe(true);
     expect(reviewIsSettled({ ran: false, failure: "unavailable" }, 2)).toBe(false);
     expect(reviewIsSettled(REVIEWED, 1)).toBe(true);

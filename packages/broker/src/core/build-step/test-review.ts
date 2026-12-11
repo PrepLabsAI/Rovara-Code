@@ -11,7 +11,10 @@
 import { readTestReviewVerdict, type TestReviewOutcome } from "@agentx/contracts";
 import { randomUUID } from "node:crypto";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
-import { callWithDeadline, failureOf, jsonIn, type CheckingModel, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
+import { TierReviewNoRetry, TierReviewTimeout, callWithDeadline, failureOf, jsonIn, type CheckingModel, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
+
+/** The failure of a review call that was sent and not answered (a timeout, or a failure after the request went out): it may have been paid for, so the review is not asked again for the same code. */
+export const SENT_UNANSWERED = "sent_unanswered";
 
 /** What TESTPROOF measured for the test's check, as the reviewer is shown it: fixed codes only (never command output). */
 export interface TestReviewResults {
@@ -63,7 +66,8 @@ export async function reviewRovaraTest(input: TestReviewInput): Promise<TestRevi
   try {
     text = await callWithDeadline(input.call, { model: input.model.model, prompt: testReviewPrompt(input), purpose: "code_review" }, input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter);
   } catch (error) {
-    return { ran: false, failure: failureOf(error) };
+    // A call that had been sent and got no answer in time (or failed after it was sent) may be paid for: kept, never asked again. Anything that failed before a request went out is an outage, asked again.
+    return { ran: false, failure: error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry ? SENT_UNANSWERED : failureOf(error) };
   }
   const verdict = readTestReviewVerdict(jsonIn(text));
   return verdict === undefined ? { ran: false, failure: "malformed" } : { ran: true, verdict };
