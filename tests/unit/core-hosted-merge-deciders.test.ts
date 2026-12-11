@@ -16,6 +16,7 @@ import { inboxPartition } from "../../packages/broker/src/core/notify/inbox-rows
 import { createCostLedger } from "../../packages/broker/src/core/cost/ledger.js";
 import { readTaskMoney } from "../../packages/broker/src/core/cost/task-money.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
+import { writeQueuedRows } from "../../packages/broker/src/core/notify/attention.js";
 import { chargeReceipt } from "./charge-receipt-fixture.js";
 
 afterEach(() => { uninstallCiFixDecider(); uninstallBranchSyncDeciders(); vi.restoreAllMocks(); });
@@ -39,8 +40,13 @@ async function world(kind: "ci" | "conflict" | "behind" = "ci") {
     vi.spyOn(codeHost, "changeRequestStatus").mockImplementation(async (...args) => ({ ...await status(...args), mergeableState: kind === "behind" ? "behind" : "conflicted" }));
   }
   w.registry.register("metering", "test", { record: async () => ({ cost: null, source: "unknown" as const }), price: async () => null });
+  // The one notifier's web sink writes the person's rows when a task needs them (tested in web-notices-1211.test.ts); this world only needs the rows, written the same way, once the task is blocked.
+  const notifier = { notify: async (taskId: string) => {
+    const task = await readTask(w.h.deps, taskId);
+    if (task?.workflow?.state === "BLOCKED") await writeQueuedRows({ store: w.h.store }, { orgId: ORG, sessionId: SESSION, at: new Date(w.clock.ms).toISOString() }, "needs_you", [OWNER_ID], w.clock.ms);
+  } };
   const options = { companyId: ORG, flow: w.h.flow, registry: w.registry, repository: w.world.host.repository, people: soleOwnerPeople,
-    ciMode: async () => "their_ci_fix" as const, now: () => new Date(w.clock.ms) };
+    ciMode: async () => "their_ci_fix" as const, now: () => new Date(w.clock.ms), notifier };
   const jobs = createHostedBrokerCoreServices(options);
   // A second runtime build in the same warm process must not register a slot twice.
   createHostedBrokerCoreServices(options);

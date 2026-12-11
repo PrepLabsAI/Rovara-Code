@@ -1922,7 +1922,7 @@ async function setClientProjectMemberRole(
     eventId: `project.member_role_changed:${companyId}:${project}:${developerId}:${randomUUID()}`, companyId, at: new Date(deps.now()).toISOString(), actor: { type: "person", id: caller.developerId },
     action: "project.member_role_changed", subject: { type: "project", id: project }, details: { project, person: developerId, from: change.from, to: change.to },
   }));
-  console.log(JSON.stringify({ component: "broker", event: "client.project_member_role_set", clientId: caller.clientId, by: caller.developerId, developerId, project, outcome: done.outcome }));
+  logDeveloperEvent({ event: "client.project_member_role_set", clientId: caller.clientId, by: caller.developerId, developerId, project, outcome: done.outcome });
   return { project, developerId, outcome: done.outcome, projectRole: "to" in done ? done.to : done.role };
 }
 

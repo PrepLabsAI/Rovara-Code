@@ -65,7 +65,8 @@ describe("one Approve press of the door", () => {
     // Reads of the table: it was 113 gets and 6 queries for this press; the answer keeps the view (controller decision 12-11), which costs about 28 gets more than the viewless answer's 55.
     expect(done.table["GetItemCommand"]).toBeLessThanOrEqual(90);
     // 7 queries since the override rows joined the view: every reader of the view reads the task's OVERRIDE# rows (the page's "Approved anyway by ..." lines), one query no other read of the press covers (CI run 48856263617: 7 was seen, 6 pinned).
-    expect(done.table["QueryCommand"]).toBeLessThanOrEqual(7);
+    // 8 since the view names the model of each step (op-later-cost): its read of the workspace's operations (`picksOfTask`) comes after the press's own write, which empties the request's read memo, so it is one more query (batch 2 integration, the one extra seen was `model-picks.ts`).
+    expect(done.table["QueryCommand"]).toBeLessThanOrEqual(8);
     // The decision was made, and the answer still carries the view (old and new Cloud both read it: controller decision 12-11).
     expect(world.taskRow(taskId)!.workflow).toMatchObject({ stage: "IMPLEMENT" });
     expect(JSON.parse(done.result!.body)).toHaveProperty("view");
