@@ -1,6 +1,7 @@
 // Plan-first qualification of the web/API runtime on one fresh TEST worker, then registration of what it proved.
 //
 //   npx tsx scripts/test-qualify-runtime.ts --env agentxlivetest123 --profile agentx-test [--apply]
+//   npx tsx scripts/test-qualify-runtime.ts --env production --profile rovara-beta --account <12 digits> [--apply]      (the BETA installation only: see BETA_ENTRY)
 //
 // Without --apply it prints the plan and exits 0, with no AWS call. With --apply it first proves the
 // operator can use the transport (puts, reads back and deletes e2e-runtime/<run id>/preflight.json) and
@@ -19,7 +20,7 @@
 // private endpoint, which exists only once the worker does, so the hook waits for challenge.json. The
 // instance is tagged DeploymentMode=e2e-qualification, not the launch template's ec2-ebs: the session
 // reconciler ends any ec2-ebs instance of the environment that no session owns, 15 minutes after launch.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -36,7 +37,7 @@ import { acquireRequalifyLock, releaseRequalifyLock } from "../packages/broker/s
 import { recordRenewalSuccess } from "../packages/broker/src/aws/runtime-requalify-heartbeat.js";
 import { e2eModelCheckRunnerKey } from "../packages/broker/src/e2e/model-route-registry.js";
 import { ec2Binding } from "../packages/cli/src/setup/project-add.js";
-import { environmentE2eFeatureRuntimeCatalogId, environmentSettingsPrefix, environmentStackName } from "../packages/contracts/src/environments.js";
+import { environmentE2eFeatureRuntimeCatalogId, environmentSettingsPrefix, environmentStackName, type StackPart } from "../packages/contracts/src/environments.js";
 import { BROKER_NAMES_PARAMETER_VARIABLE, BROKER_NAMES_VARIABLE } from "../packages/contracts/src/broker-environment.js";
 import {
   QUALIFICATION_INSTANCE_TYPE,
@@ -65,6 +66,71 @@ import { loadAllowlist, parseOptions } from "./test-deploy.js";
 
 const DEFAULT_REGION = "us-east-1";
 const ALLOWLIST_ERROR = "test-qualify-runtime only targets allowlisted TEST installations";
+const BETA_ERROR = "test-qualify-runtime only targets the allowlisted BETA installation";
+
+/**
+ * The one installation besides the TEST ones this script may target: BETA, which runs on the legacy one-installation names (`production` is its environment name, as in every
+ * installation made before named environments; the release installation has the same name, so the name alone never selects a target). It is allowlisted by ACCOUNT as well as by name:
+ * `--account` must hash to `accountSha256` (the id itself is not written in this public repository), the profile must be one of `profiles`, and `sts get-caller-identity` must return that
+ * account before anything is created (assertTargetAccount). Any other account, the release one included, and any other profile is refused. The stack names and the SSM prefix are listed,
+ * not derived: a part not listed here is refused instead of guessed.
+ */
+export interface BetaEntry {
+  env: string;
+  accountSha256: string;
+  profiles: readonly string[];
+  stacks: Readonly<Partial<Record<StackPart, string>>>;
+  settingsPrefix: string;
+}
+export const BETA_ENTRY: BetaEntry = {
+  env: "production",
+  accountSha256: "464eab6c492a1124ca6e8c7402e1085f287d14e85f2a5cff7fe5011e3076537d",
+  profiles: ["rovara-beta"],
+  stacks: { "control-plane": "AgentXControlPlane", foundation: "AgentXProductionFoundation", runtime: "AgentXProductionRuntime" },
+  settingsPrefix: "/agentx/production/",
+};
+
+/** What the run targets once the allowlist has admitted it: the names it reads and the account it must be running in (beta only). */
+export interface QualifyTarget {
+  env: string;
+  /** "TEST" or "BETA": only the plan's header. */
+  installation: "TEST" | "BETA";
+  stackName(part: StackPart): string;
+  settingsPrefix: string;
+  /** Whether a packed broker's catalog ID may be derived from `env` (named environments only: the legacy names are never guessed). */
+  derivesCatalogFromName: boolean;
+  /** The account the profile must resolve to: set for beta, absent for a TEST installation (whose behaviour is unchanged). */
+  account?: string;
+}
+
+const sha256Hex = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+/** The allowlist decision. Pure: no AWS call. A name on the TEST allowlist is a TEST target; the beta entry is reached only by its own env name, a listed profile and an account matching its digest. */
+export function resolveQualifyTarget(args: { env: string; profile: string; account?: string | undefined }, allowlist: readonly string[] = loadAllowlist(), beta: BetaEntry = BETA_ENTRY): QualifyTarget {
+  // The beta name is checked first: the TEST allowlist file can never admit it, so a bare `production` is never a TEST target.
+  if (args.env === beta.env) {
+    if (!beta.profiles.includes(args.profile)) throw new Error(`${BETA_ERROR}: profile ${JSON.stringify(args.profile)} is not allowlisted for it`);
+    if (args.account === undefined) throw new Error(`${BETA_ERROR}: --account <12 digits> is required`);
+    if (sha256Hex(args.account) !== beta.accountSha256) throw new Error(`${BETA_ERROR}: that account is not the allowlisted one`);
+    return {
+      env: beta.env, installation: "BETA", account: args.account, settingsPrefix: beta.settingsPrefix, derivesCatalogFromName: false,
+      stackName: (part) => {
+        const name = beta.stacks[part];
+        if (name === undefined) throw new Error(`the beta allowlist entry maps no stack for ${part}; add it explicitly`);
+        return name;
+      },
+    };
+  }
+  if (!allowlist.includes(args.env)) throw new Error(ALLOWLIST_ERROR);
+  if (args.account !== undefined) throw new Error("--account is only for the beta installation");
+  return { env: args.env, installation: "TEST", settingsPrefix: environmentSettingsPrefix(args.env), derivesCatalogFromName: true, stackName: (part) => environmentStackName(args.env, part) };
+}
+
+/** Before any write: the profile must resolve to the account the target names (`sts get-caller-identity`, read by `readCaller`). A TEST target has none, as before. */
+export async function assertTargetAccount(target: QualifyTarget, readCaller: () => Promise<string | undefined>): Promise<void> {
+  if (target.account === undefined) return;
+  if ((await readCaller()) !== target.account) throw new Error(`the profile does not resolve to the account given by --account (sts get-caller-identity); nothing was created`);
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const WORKER_PORT = 8080;
 const VOLUME_DEVICE = QUALIFICATION_VOLUME_DEVICE;
@@ -122,6 +188,8 @@ export interface QualificationInput {
   runId: string;
   /** The worker's workspace ID, which is also the challenge's transport correlation. */
   workspaceId: string;
+  /** The plan's header word; TEST unless the beta entry admitted the run. */
+  installation?: "TEST" | "BETA";
 }
 
 export function planTestQualification(input: QualificationInput, allowlist: readonly string[] = loadAllowlist()): QualificationStep[] {
@@ -189,7 +257,7 @@ export function formatQualificationPlan(steps: readonly QualificationStep[], inp
     }
   };
   return [
-    `TEST qualification plan for ${input.env} (${input.region}), profile ${E2E_QUALIFICATION_PROFILE_ID}, run ${input.runId}`,
+    `${input.installation ?? "TEST"} qualification plan for ${input.env} (${input.region}), profile ${E2E_QUALIFICATION_PROFILE_ID}, run ${input.runId}`,
     ...steps.map((step, index) => `${index + 1}. [${step.id}] ${describe(step)}`),
     "",
     `Spend: one instance (${INSTANCE_TYPE}) and one ${VOLUME_SIZE_GIB} GiB gp3 volume, billed until you end them. Launching it needs the owner's explicit OK at run time.`,
@@ -551,15 +619,19 @@ export interface QualifyArgs {
   profile: string;
   region: string;
   apply: boolean;
+  /** The account the beta installation must run in; only for the beta entry. */
+  account?: string;
 }
 
 export function parseQualifyArgs(argv: readonly string[]): QualifyArgs {
-  const { values, flags } = parseOptions(argv, { values: ["--env", "--profile", "--region"], flags: ["--apply"] });
+  const { values, flags } = parseOptions(argv, { values: ["--env", "--profile", "--region", "--account"], flags: ["--apply"] });
   const env = values.get("--env");
   if (env === undefined) throw new Error("--env is required");
   const profile = values.get("--profile");
   if (profile === undefined) throw new Error("--profile is required");
-  return { env, profile, region: values.get("--region") ?? DEFAULT_REGION, apply: flags.has("--apply") };
+  const account = values.get("--account");
+  if (account !== undefined && !/^\d{12}$/.test(account)) throw new Error("--account must be a 12-digit account id");
+  return { env, profile, region: values.get("--region") ?? DEFAULT_REGION, apply: flags.has("--apply"), ...(account === undefined ? {} : { account }) };
 }
 
 function readBootScript(): string {
@@ -583,7 +655,7 @@ function requireOutput(outputs: Record<string, string>, key: string, stack: stri
   return value;
 }
 
-function createAwsEffects(args: QualifyArgs, runner: Runner): QualificationEffects {
+function createAwsEffects(args: QualifyArgs, runner: Runner, target: QualifyTarget): QualificationEffects {
   const config = { region: args.region, profile: args.profile, maxAttempts: 3 };
   const cloudFormation = new CloudFormationClient(config);
   const ec2 = new EC2Client(config);
@@ -608,10 +680,10 @@ function createAwsEffects(args: QualifyArgs, runner: Runner): QualificationEffec
   let live: { table: string; catalogId: string } | undefined;
   const liveFacts = async (): Promise<{ table: string; catalogId: string }> => {
     if (live !== undefined) return live;
-    const controlPlaneName = environmentStackName(args.env, "control-plane");
+    const controlPlaneName = target.stackName("control-plane");
     const table = requireOutput(outputsOf(await stack(controlPlaneName)), "StateTableName", controlPlaneName);
     const body = (await cloudFormation.send(new GetTemplateCommand({ StackName: controlPlaneName }))).TemplateBody;
-    live = { table, catalogId: featureCatalogIdFromTemplate(body, args.env) };
+    live = { table, catalogId: featureCatalogIdFromTemplate(body, target.derivesCatalogFromName ? args.env : undefined) };
     return live;
   };
 
@@ -622,8 +694,8 @@ function createAwsEffects(args: QualifyArgs, runner: Runner): QualificationEffec
     },
 
     async resolveFacts() {
-      const controlPlaneName = environmentStackName(args.env, "control-plane");
-      const foundationName = environmentStackName(args.env, "foundation");
+      const controlPlaneName = target.stackName("control-plane");
+      const foundationName = target.stackName("foundation");
       const controlPlane = outputsOf(await stack(controlPlaneName));
       const foundation = outputsOf(await stack(foundationName));
       bucket = requireOutput(controlPlane, "ArtifactBucketName", controlPlaneName);
@@ -635,7 +707,7 @@ function createAwsEffects(args: QualifyArgs, runner: Runner): QualificationEffec
         throw new Error("the qualification transport is not deployed in the control-plane stack; run: npx tsx scripts/test-deploy.ts --env <env> --profile <profile> --only qualification-transport --apply");
       }
 
-      const prefix = environmentSettingsPrefix(args.env);
+      const prefix = target.settingsPrefix;
       const names = Object.fromEntries(Object.entries(WORKER_SETTING_PARAMETERS).map(([key, name]) => [key, `${prefix}${name}`]));
       const found = new Map<string | undefined, string | undefined>();
       for (const chunk of chunkParameterNames(Object.values(names))) {
@@ -813,7 +885,7 @@ function createAwsEffects(args: QualifyArgs, runner: Runner): QualificationEffec
     },
 
     async recordModelCheckRunner(runner) {
-      const table = requireOutput(outputsOf(await stack(environmentStackName(args.env, "control-plane"))), "StateTableName", environmentStackName(args.env, "control-plane"));
+      const table = requireOutput(outputsOf(await stack(target.stackName("control-plane"))), "StateTableName", target.stackName("control-plane"));
       await documents.send(new PutCommand({ TableName: table, Item: { ...e2eModelCheckRunnerKey(WEB_API_RUNTIME_PROFILE_ID), entityType: "E2E_MODEL_CHECK_RUNNER", roleId: runner.roleId, instanceId: runner.instanceId,
         transportCorrelationId: runner.transportCorrelationId, recordedAt: new Date().toISOString() } }));
     },
@@ -866,9 +938,10 @@ function createAwsEffects(args: QualifyArgs, runner: Runner): QualificationEffec
 
 export async function main(argv: readonly string[]): Promise<void> {
   const args = parseQualifyArgs(argv);
-  if (!loadAllowlist().includes(args.env)) throw new Error(ALLOWLIST_ERROR);
-  const input: QualificationInput = { env: args.env, profile: args.profile, region: args.region, runId: randomUUID(), workspaceId: randomUUID() };
-  const steps = planTestQualification(input);
+  const target = resolveQualifyTarget(args);
+  const input: QualificationInput = { env: args.env, profile: args.profile, region: args.region, runId: randomUUID(), workspaceId: randomUUID(), installation: target.installation };
+  // The plan's own check is the TEST allowlist; the target is admitted above (the beta entry's name is not on that list), so the plan is asked about exactly this name.
+  const steps = planTestQualification(input, [target.env]);
   console.log(formatQualificationPlan(steps, input));
   if (!args.apply) {
     console.log("\nDry run: nothing was created. Add --apply to run this plan.");
@@ -876,10 +949,15 @@ export async function main(argv: readonly string[]): Promise<void> {
   }
   const options: ReleaseOptions = { region: args.region, repository: "", profile: args.profile, allowDirty: false, skipChecks: false, dryRun: false };
   const runner = new Runner(options);
+  await assertTargetAccount(target, async () => {
+    const answer = runner.aws(["sts", "get-caller-identity", "--query", "Account", "--output", "text"], true);
+    const account = answer.stdout.trim();
+    return answer.status === 0 && /^\d{12}$/.test(account) ? account : undefined;
+  });
   if (runner.capture("git", ["status", "--porcelain"]).stdout.trim() !== "") throw new Error("the working tree is dirty; commit first so the boot script that runs is the committed one");
   if (!existsSync(join(REPO_ROOT, "packages/cli/dist/bin.js"))) throw new Error("the CLI is not built; run npm run build first");
   const revision = runner.capture("git", ["rev-parse", "HEAD"]).stdout.trim();
-  await runTestQualification(steps, createAwsEffects(args, runner), { revision, profile: args.profile, region: args.region, env: args.env });
+  await runTestQualification(steps, createAwsEffects(args, runner, target), { revision, profile: args.profile, region: args.region, env: args.env });
   console.log("\nTEST qualification complete.");
 }
 
