@@ -937,6 +937,8 @@ const sizedHold = (route: GatewayRoute, fit: Fit, claims: TaskClaims): boolean =
 /** The input tokens a call's hold counts: its text (the body less inline images and media) per `estimateInputTokens`, plus the images' own fixed count (inline media is added by `estimateCall`). */
 const holdInputTokens = (guarded: { bytes: Buffer; images?: { dataBytes: number; tokens: number } | undefined; media?: { dataBytes: number } | undefined }, sized: boolean): number =>
   estimateInputTokens(guarded.bytes.length - (guarded.images?.dataBytes ?? 0) - (guarded.media?.dataBytes ?? 0), sized) + (guarded.images?.tokens ?? 0);
+/** The task's step, for the company's month by AI source and by step (`ReserveInput.step`): only the agent route's calls (the product routes and the answers and learning calls are not coding steps). */
+const stepOf = (route: GatewayRoute, step: string): { step?: string } => route.product || route.purpose !== undefined ? {} : { step };
 const taskHold = (route: GatewayRoute): { holdTask?: true } => route.product ? {} : { holdTask: true };
 /** What a refused hold answers: the status, words and fields (the refusal log's cap and reason, and whether the company's overrun busy line is counted). */
 interface ReserveAnswer { status: number; code: string; message: string; headers?: Readonly<Record<string, string>>; limit?: string; after?: AfterSpend; figures?: TaskFigures | undefined; cap?: MeterItem; reason?: RefusedLogReason; overrunBusy?: true }
@@ -1305,6 +1307,7 @@ export async function handleGateway(deps: GatewayDependencies, request: GatewayR
       // LIMIT-001: an agent task's call holds its worst case against the task's limit even on the customer's own key (the app-test limit of the product routes stays checked after).
       ...taskHold(route),
       routeClass: route.product ? "product" : "agent",
+      ...stepOf(route, claims.stp),
       // GATEWAY-RUN-CHARGES-ROUTE: every hold of a task call is findable by its run, so the run's charges are read whole or not at all.
       run: { operationId: claims.op },
       ...(route.payer === "bedrock_byo" ? { customerSource: "bedrock_byo" as const } : route.provider === "openrouter" ? { customerSource: "openrouter" as const } : {}), ...(charge === undefined ? {} : { charge: { receipt: charge, kind: guarded.priceKind ?? "chat", requestFingerprint: createHash("sha256").update(guarded.bytes).digest("hex") }, ...(!provisionalAllowed(claims, customerBedrock, route) ? {} : { provisional: { requestBytes: inputBytes, toolInputAllowanceTokens: guarded.hasTools ? TOOL_INPUT_ALLOWANCE_TOKENS : 0, maxOutputTokens: guarded.maxTokens, price } }) }), ...(line === undefined ? {} : { line }),
