@@ -224,6 +224,7 @@ export * from "./chain-session.js";
 export * from "./trigger-specs.js";
 export * from "./triggers.js";
 export * from "./event-hooks.js";
+export * from "./session-views-node.js";
 export * from "./script-tokens.js";
 
 
