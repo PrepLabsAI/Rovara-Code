@@ -511,6 +511,8 @@ export function browserEvidenceCheck(outcome: BrowserEvidenceOutcome): { check: 
     id: BROWSER_EVIDENCE_CHECK_ID, kind: "visual", label: CHECK_LABEL, ...(checked.isolation === "sandbox" ? { stage: "sandbox" as const } : {}), runBy: "rovara",
     before: any ? "passed" : "not_run", after: any ? "passed" : "not_run", class: "not_rerun", durationMs: checked.durationMs,
     ...(any ? { pairs: shown.map((row) => ({ id: row.route, before: row.before, after: row.after })) } : {}),
+    // Rung 2: the plan's page assertions and their verdicts on both sides (ids and results only), whether or not a picture was shown: the page-check proof rule reads them from the pack. The check's class stays neutral.
+    ...(checked.assertions === undefined ? {} : { assertions: checked.assertions.map((row) => ({ id: row.id, before: row.before, after: row.after })) }),
     // M10: the console and network trace of each page's two visits, and the failed request counts beside the console error counts (so a review and a page read them the same way).
     ...(traced.length === 0 ? {} : { traces: traced.map((row) => ({ id: row.route, before: row.trace.before, after: row.trace.after })) }),
     // Stage 3: the console errors each page printed before and after (name: the page; base: before, head: after), so a review can be told them. A count is a fact about the page, not a result: the check's class stays neutral.

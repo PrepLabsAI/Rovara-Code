@@ -6,7 +6,7 @@
 // A claim is NOT static-only when the plan self-check says so: `planQualityFindings` gives a `claim-static-only` finding for a claim proved only by checks that read files (`grep`, `cat`, `test`) and
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
-import { NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type TestProof } from "@agentx/contracts";
+import { NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, pageCheckProofOf, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type TestProof } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
@@ -47,7 +47,8 @@ export type ProofResult = "proven" | "passed" | "failed" | "partly_tested" | "no
 export type ProofEvidenceState = "proven" | "passed" | "failed" | "not_checked";
 
 export interface ProofEvidence {
-  kind: "check" | "scenario";
+  /** `page_check`: a signed-out browser page check (rung 2), judged by `pageCheckProofOf`. */
+  kind: "check" | "scenario" | "page_check";
   /** Inert and cut; a scenario's label is its title. */
   label: string;
   state: ProofEvidenceState;
@@ -124,6 +125,11 @@ export interface ProofTableInput {
   checkDependencies?: ReadonlyMap<string, readonly { dependencyId: string; trust: EvidenceTrustClass; replies?: ReplyProvenance }[]> | undefined;
   realModelRun?: RealModelCheck | undefined;
   scenarioRows: readonly ProofScenarioRow[];
+  /**
+   * Rung 2: the verdicts of the plan's signed-out page checks (`pageCheckInputOf`), one per requirement a check is linked to. Each is evidence of kind `page_check` for the requirement (and the ones above it), and meets the other evidence by
+   * the table's own rule, weakest first: a failure fails the requirement, one that could not run leaves it partly tested, and only a verdict of `proven` proves it. Absent: no page check was planned.
+   */
+  pageChecks?: readonly PageCheckProofVerdict[] | undefined;
   /** Used only when its `candidateDigest` equals `candidateDigest`; otherwise ignored, as if absent. */
   testProof: TestProof | undefined;
   candidateDigest: string | undefined;
@@ -139,6 +145,31 @@ export interface ProofTableInput {
   changedTestFiles?: readonly ChangedTestFile[] | undefined;
   /** Design review (DR12): claim id to the existing `§3.N` subsections of the approved design that name it (`designLinksByClaim`). Absent: rows are exactly as before. */
   designLinks?: ReadonlyMap<string, readonly string[]> | undefined;
+}
+
+/** The label of a page check's evidence. A proven one says so in the one fixed phrase; any other says what it showed in a fixed short phrase (never a page's or a check's own words). */
+export const PAGE_CHECK_PROVEN_LABEL = "Proven: browser check (signed out)";
+const PAGE_CHECK_LABEL = "Browser check (signed out)";
+const PAGE_CHECK_REASON_WORDS: Readonly<Record<PageCheckProofReason, string>> = {
+  failed_before_passes_now: "failed before, passes now",
+  candidate_failed: "fails on the change",
+  candidate_not_run: "did not run on the change",
+  passes_without_change: "passes without the change",
+  negative_only: "only shows something is absent",
+  does_not_name_requirement: "does not name the requirement",
+  base_not_run: "did not run on the unchanged code",
+};
+const PAGE_CHECK_STATE: Readonly<Record<PageCheckProofResult, ProofEvidenceState>> = { proven: "proven", checked_not_proven: "passed", failed: "failed", could_not_check: "not_checked" };
+
+/**
+ * Rung 2: the page-check part of `ProofTableInput` for a plan: its page checks judged by `pageCheckProofOf` over the verdicts the browser evidence run kept (`results`; undefined when it kept none, which reads "could not check"). Nothing for a plan
+ * with no page check. A pure function.
+ */
+export function pageCheckInputOf(plan: Pick<PlanDocument, "claims" | "pageChecks">, results: readonly PageAssertionOutcome[] | undefined): { pageChecks?: readonly PageCheckProofVerdict[] } {
+  const checks = plan.pageChecks ?? [];
+  if (checks.length === 0) return {};
+  const verdicts = pageCheckProofOf({ checks, claims: flatClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text })), results });
+  return verdicts.length === 0 ? {} : { pageChecks: verdicts };
 }
 
 const READINESS_ID = /^readiness:(0|[1-9]\d{0,5})$/u;
@@ -604,6 +635,11 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     for (const [scenarioId, ids] of Object.entries(scenarioProves)) {
       if (!ids.some((id) => covered.has(id))) continue;
       evidence.push({ kind: "scenario", label: oneLine(titleOfScenario(scenarioId), LABEL_MAX), state: scenarioState(scenarioId) });
+    }
+    // Rung 2: a signed-out page check linked to this requirement or one under it.
+    for (const verdict of input.pageChecks ?? []) {
+      if (!covered.has(verdict.claimId)) continue;
+      evidence.push({ kind: "page_check", label: verdict.result === "proven" ? PAGE_CHECK_PROVEN_LABEL : `${PAGE_CHECK_LABEL}: ${PAGE_CHECK_REASON_WORDS[verdict.reason]}`, state: PAGE_CHECK_STATE[verdict.result] });
     }
     const has = (state: ProofEvidenceState) => evidence.some((item) => item.state === state);
     // A requirement about the text of a file (a comment, a docstring, a documentation line), whatever file: a passing check that reads that file proves it, like a document's text. Behaviour keeps the strict rule.

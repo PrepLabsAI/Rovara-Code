@@ -430,6 +430,9 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
       const recorder = createBrowserTraceRecorder();
       page.on("console", (message) => { if ((message.type() === "error" || message.type() === "warning") && originOf(message.location().url) === origin) recorder.consoleMessage(message.type(), scrubVisibleText(message.text())); });
       page.on("pageerror", (error) => { recorder.consoleMessage("error", scrubVisibleText(error.message)); });
+      // Rung 2: a page whose renderer crashed shows nothing, and a check on it is "could not check", never a failure.
+      let crashed = false;
+      page.on("crash", () => { crashed = true; });
       page.on("response", (response) => { if (originOf(response.url()) === origin) recorder.request(response.request().method(), response.url(), response.status()); });
       page.on("requestfailed", (request) => { if (originOf(request.url()) === origin && !/ERR_ABORTED|BLOCKED_BY_CLIENT/u.test(request.failure()?.errorText ?? "")) recorder.request(request.method(), request.url(), 0); });
       const arg = (verify: boolean): PageArg => ({ masks: [...BROWSER_EVIDENCE_TEXT_MASKS.map((item) => ({ ...item })), ...secretMasks], mask: BROWSER_EVIDENCE_TEXT_MASK, maxText: BROWSER_EVIDENCE_TEXT_SCAN_MAX,
@@ -460,7 +463,7 @@ export function createChromiumEvidenceDriver(input: ChromiumEvidenceDriverInput)
           flags.scanned = true;
         }
         // Rung 2: the plan's assertions, on the page as the app painted it (before any mask or freeze), read-only. Only verdicts are kept. A page that is not the app's own answers nothing.
-        await checkAfterLoad(check, page, response?.status(), originOf(page.url()) === origin, left());
+        await checkAfterLoad(check, page, response?.status(), originOf(page.url()) === origin, left(), () => crashed);
         if (response === null || response.status() >= 400 || originOf(page.url()) !== origin) return { ok: false, reason: "page_did_not_load" };
         // Sent back to the login page: the session did not hold, and the login form is not the picture of this page.
         if (input.signIn !== undefined && url.pathname !== input.signIn.form.path && new URL(page.url()).pathname === input.signIn.form.path) return { ok: false, reason: "capture_failed" };

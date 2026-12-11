@@ -7,6 +7,7 @@ import { chromium, type Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BROWSER_EVIDENCE_DEFAULT_MASK_SELECTORS } from "../../packages/contracts/src/browser-evidence.js";
 import { pageAssertionsOf, pageCheckProofOf, type PageCheck } from "../../packages/contracts/src/page-checks.js";
+import { ASSERTION_MIN_SETTLE_MS, checkAfterLoad, evaluatePageAssertions } from "../../packages/verifier/src/executor/browser-evidence-assertions.js";
 import { runBrowserEvidence } from "../../packages/verifier/src/executor/browser-evidence.js";
 import { createChromiumEvidenceDriver, startProjectApp, type ProjectApp } from "../../packages/verifier/src/executor/browser-evidence-chromium.js";
 
@@ -127,5 +128,67 @@ describe.skipIf(!haveChromium)("page checks in a real Chromium", () => {
     expect(run.notRun).toBe("app_did_not_start");
     expect(run.assertions).toEqual([{ id: "pc1.1", before: "not_run", after: "not_run" }]);
     expect(pageCheckProofOf({ checks, claims: CLAIMS, results: run.assertions })[0]).toMatchObject({ result: "could_not_check" });
+  }, 120_000);
+
+  it("a blank page that answers 200 is 'could not check' on both sides, a failed positive and a passed negative alike", async () => {
+    const checks: PageCheck[] = [{ id: "pc1", proves: ["1"], route: "/blank", expect: [exportButton, { kind: "hidden", by: { role: "button", name: "Archive" } }] }];
+    const { run, verdicts } = await runChecks(checks);
+    expect(run.assertions).toEqual([{ id: "pc1.1", before: "not_run", after: "not_run" }, { id: "pc1.2", before: "not_run", after: "not_run" }]);
+    expect(verdicts[0]).toMatchObject({ claimId: "1", result: "could_not_check" });
+  }, 120_000);
+
+  describe("a page that loads near its deadline", () => {
+    /** The late page (it paints its button 600 ms after the load event) opened on the candidate's app, and the verdict `checkAfterLoad` gives with `leftMs` left. */
+    async function verdictWith(leftMs: number, route = "/late") {
+      const port = await freePort();
+      const started = await startProjectApp({ command, cwd: join(FIXTURE, "after"), port, readyPath: "/health", timeoutMs: 30_000, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } });
+      if (started.status !== "ready") throw new Error("the fixture app did not start");
+      const context = await browser!.newContext();
+      try {
+        const page = await context.newPage();
+        const response = await page.goto(`http://127.0.0.1:${port}${route}`, { waitUntil: "load" });
+        const check = { assertions: pageAssertionsOf([{ id: "pc1", proves: ["1"], route, expect: [exportButton] }]), verdicts: new Map<string, "pass" | "fail" | "not_run">() };
+        await checkAfterLoad(check, page, response?.status(), true, leftMs);
+        // As `withVerdicts` reads it: an assertion nobody evaluated is "not_run".
+        return check.verdicts.get("pc1.1") ?? "not_run";
+      } finally { await context.close(); await started.app.stop(); }
+    }
+
+    it("is 'could not check', never a failure: too little time is left to wait for what the page paints", async () => {
+      // A third of 1.5 s is 0.5 s: less than the page needs (0.6 s) and less than the minimum wait.
+      expect(await verdictWith(1_500)).toBe("not_run");
+      expect(await verdictWith(3 * ASSERTION_MIN_SETTLE_MS - 3)).toBe("not_run");
+    }, 120_000);
+
+    it("with the minimum wait available, a page that paints in time passes", async () => {
+      expect(await verdictWith(3 * ASSERTION_MIN_SETTLE_MS)).toBe("pass");
+    }, 120_000);
+
+    it("a wait the caller cut short is 'could not check' for every verdict, and a missing page is still missing", async () => {
+      const context = await browser!.newContext();
+      try {
+        const page = await context.newPage();
+        await page.setContent("<h1>Orders</h1>");
+        const asked = pageAssertionsOf([{ id: "pc1", proves: ["1"], route: "/", expect: [exportButton, { kind: "hidden", by: { role: "button", name: "Archive" } }] }]);
+        expect([...await evaluatePageAssertions(page, asked, { status: 200, settleMs: ASSERTION_MIN_SETTLE_MS - 1 })]).toEqual([["pc1.1", "not_run"], ["pc1.2", "not_run"]]);
+        expect([...await evaluatePageAssertions(page, asked, { status: 404, settleMs: 0 })].map(([, verdict]) => verdict)).toEqual(["fail", "fail"]);
+      } finally { await context.close(); }
+    }, 120_000);
+  });
+
+  it("a page that crashed, or whose body is empty, never fails a positive; a page with content does", async () => {
+    const context = await browser!.newContext();
+    try {
+      const page = await context.newPage();
+      const asked = pageAssertionsOf([{ id: "pc1", proves: ["1"], route: "/", expect: [exportButton] }]);
+      await page.setContent("<h1>Orders</h1>");
+      expect([...await evaluatePageAssertions(page, asked, { status: 200, settleMs: ASSERTION_MIN_SETTLE_MS })]).toEqual([["pc1.1", "fail"]]);
+      expect([...await evaluatePageAssertions(page, asked, { status: 200, settleMs: ASSERTION_MIN_SETTLE_MS, crashed: () => true })]).toEqual([["pc1.1", "not_run"]]);
+      await page.setContent("<html><body></body></html>");
+      expect([...await evaluatePageAssertions(page, asked, { status: 200, settleMs: ASSERTION_MIN_SETTLE_MS })]).toEqual([["pc1.1", "not_run"]]);
+      // A page with nothing but an image is not blank.
+      await page.setContent('<body><img alt="logo" width="10" height="10" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></body>');
+      expect([...await evaluatePageAssertions(page, asked, { status: 200, settleMs: ASSERTION_MIN_SETTLE_MS })]).toEqual([["pc1.1", "fail"]]);
+    } finally { await context.close(); }
   }, 120_000);
 });

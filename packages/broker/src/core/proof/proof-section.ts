@@ -3,11 +3,11 @@
 //
 // The shrink order, level by level (`proofSection(...)(level)`): 0 full evidence; 1 fewer and shorter evidence entries; 2 evidence as counts; 3 the same, and the proven and passed rows folded into one
 // count line; 4 shorter requirement text and bullets without text. A failed row, a partly tested row and a not-tested item are listed at every level: they are what a reader must not miss.
-import { ALREADY_FAILING_WORDS, checkedNotProvenRowWords, outsidePlanNote, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PlanClaim, type PlanDocument, type TestProof, type WorkflowSnapshot } from "@agentx/contracts";
+import { ALREADY_FAILING_WORDS, checkedNotProvenRowWords, outsidePlanNote, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PageAssertionOutcome, type PlanClaim, type PlanDocument, type TestProof, type WorkflowSnapshot } from "@agentx/contracts";
 import { contentProofOf } from "./content-only.js";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 import { evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
-import { allAlreadyFailing, buildProofTable, changedTestFilesOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput } from "./proof-table.js";
+import { allAlreadyFailing, buildProofTable, changedTestFilesOf, pageCheckInputOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput } from "./proof-table.js";
 
 /**
  * What the Proof section reads about design review, already resolved by the design-review code (port lane L9: `designProofLine` and `designLinksByClaim` over the approved design). `line` is the one
@@ -25,6 +25,8 @@ export interface ProofContext {
   plan?: PlanDocument | undefined;
   /** The rows of the task's browser and API round for this code, when it had one. */
   scenarioRows?: readonly ProofScenarioRow[] | undefined;
+  /** Rung 2: the verdicts of the approved plan's page checks on the base code and on the change (ids and results only), as the browser evidence run kept them for this code. Absent: the run took none (a requirement a page check was planned for is then "could not check"). */
+  pageAssertions?: readonly PageAssertionOutcome[] | undefined;
   /** What the plan's dry run found for each proposed check on the unchanged code (see `ProofTableInput.checkBaseRuns`); absent when none was recorded. */
   checkBaseRuns?: ProofTableInput["checkBaseRuns"];
   /** The test proof read for this code; the table ignores it unless it is bound to the workflow's candidate digest. */
@@ -124,13 +126,16 @@ function evidenceCellOf(row: ProofRow, level: number): string {
   if (row.evidence.length === 0) return "none";
   const entry = (item: ProofEvidence, max: number) => {
     const label = level === 1 && item.notProvenReason === "made_by_rovara" ? item.label.replace(MOCK_PROOF_PREFIX, "Rovara mock: ") : item.label;
+    // A page check that proves the requirement says so in its one fixed phrase, with no state beside it.
+    if (item.kind === "page_check" && item.state === "proven") return cut(label, max);
     return `${item.kind === "scenario" ? "Scenario: " : ""}${cut(label, max)} (${stateWordsOf(item)})`;
   };
   if (level === 0) return row.evidence.slice(0, 4).map((item) => entry(item, 80)).join("; ") + (row.evidence.length > 4 ? ` and ${row.evidence.length - 4} more` : "");
   if (level === 1) return row.evidence.slice(0, 2).map((item) => entry(item, 40)).join("; ") + (row.evidence.length > 2 ? ` and ${row.evidence.length - 2} more` : "");
   const checks = row.evidence.filter((item) => item.kind === "check").length;
-  const scenarios = row.evidence.length - checks;
-  return [...(checks > 0 ? [plural(checks, "check")] : []), ...(scenarios > 0 ? [plural(scenarios, "scenario")] : [])].join(", ");
+  const pages = row.evidence.filter((item) => item.kind === "page_check").length;
+  const scenarios = row.evidence.length - checks - pages;
+  return [...(checks > 0 ? [plural(checks, "check")] : []), ...(pages > 0 ? [plural(pages, "browser check")] : []), ...(scenarios > 0 ? [plural(scenarios, "scenario")] : [])].join(", ");
 }
 
 /** The names of the tests the broker's own TestProof, bound to this code's digest, says fail on the original code (per-test verdicts only); undefined when there is no such proof or it has no per-test verdicts. */
@@ -161,6 +166,7 @@ export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | u
   const table = buildProofTable({
     plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
+    ...pageCheckInputOf(plan, proof?.pageAssertions),
     ...(designLinks === undefined ? {} : { designLinks }),
   });
   return (level) => {
@@ -232,6 +238,7 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
   const table = buildProofTable({
     plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
+    ...pageCheckInputOf(plan, proof?.pageAssertions),
     ...(designLinks === undefined ? {} : { designLinks }),
   });
   const claimTexts = new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim.text]));

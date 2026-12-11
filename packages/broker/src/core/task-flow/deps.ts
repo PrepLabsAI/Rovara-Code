@@ -16,6 +16,7 @@ import type {
   AgentXErrorCode,
   Autonomy,
   AuditSink,
+  BrowserEvidenceAssertionRow,
   BrowserEvidenceRecipe,
   CheckEntry,
   EvidencePack,
@@ -471,6 +472,8 @@ export interface TaskFlowDeps {
   browserEvidence?: {
     recipe(task: TaskRecord): Promise<BrowserEvidenceRecipe | undefined>;
     linesOf(task: TaskRecord, candidateDigest: string): Promise<readonly string[]>;
+    /** Rung 2: the verdicts of the plan's page assertions on exactly this code (ids and results only), or undefined when the run took none. A fault is no answer. Read only. */
+    pageAssertionsOf?(task: TaskRecord, candidateDigest: string): Promise<readonly BrowserEvidenceAssertionRow[] | undefined>;
   };
   /** The design review stage. Absent: no task enters it. */
   designReview?: DesignReviewSteps;

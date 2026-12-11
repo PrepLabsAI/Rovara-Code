@@ -8,12 +8,17 @@
 //
 // Visible means visible: Playwright's visibility (attached, has a box, not hidden), never "present in the HTML". A page that does not answer 2xx holds nothing: a missing page (404, 410) fails every assertion (a positive assertion
 // about a page that does not exist on the base code is a failed positive: the change added it), and any other answer, or no answer, is "could not check".
+//
+// A failure is only said of a page that really had its time and really showed something. Too little time left for the wait (`ASSERTION_MIN_SETTLE_MS`), a wait that ran out, a page that crashed, and a blank page (an empty body, no content at all)
+// are "could not check": on the base code a failed positive is what proves a change, so a page that never got to paint is never a witness.
 import type { Locator, Page } from "playwright-core";
 import { PAGE_CHECK_ROLES, type PageAssertion } from "@agentx/contracts";
 import type { BrowserEvidenceAssertionResult } from "@agentx/contracts";
 
-/** How long a page may take to show what a positive assertion looks for after the load event (a client-rendered page), shared by every assertion of the page. Never more than half of what the page has left. */
+/** How long a page may take to show what a positive assertion looks for after the load event (a client-rendered page), shared by every assertion of the page. Never more than a third of what the page has left. */
 export const ASSERTION_SETTLE_MS = 3_000;
+/** The least wait that makes a failure meaningful. With less than this available (a page that loaded near its deadline) nothing is concluded from the page: every verdict that waiting could have changed is "could not check". */
+export const ASSERTION_MIN_SETTLE_MS = 1_500;
 const POLL_MS = 100;
 /** The most elements of one locator looked at: a locator that matches more is read as far as this. */
 const MATCHES_MAX = 50;
@@ -21,6 +26,18 @@ const ROLES: ReadonlySet<string> = new Set(PAGE_CHECK_ROLES);
 
 const pause = (milliseconds: number) => new Promise<void>((resolve) => { setTimeout(resolve, milliseconds); });
 const folded = (text: string) => text.replace(/\s+/gu, " ").trim();
+/** What counts as content besides text: a page of nothing but one of these is not blank. */
+const CONTENT_ELEMENTS = "img, canvas, svg, video, audio, iframe, input, button, select, textarea, a[href], [role]";
+
+/** Whether the page has nothing a person could read or use: no text in the body and no element of `CONTENT_ELEMENTS`. A page that cannot be read at all is read as blank (it is not one that showed anything). */
+async function pageIsBlank(page: Page, stepMs: number): Promise<boolean> {
+  try {
+    if (page.isClosed()) return true;
+    const text = folded(await page.locator("body").innerText({ timeout: stepMs }));
+    if (text !== "") return false;
+    return (await page.locator(`body ${CONTENT_ELEMENTS.split(", ").join(", body ")}`).count()) === 0;
+  } catch { return true; }
+}
 
 /** The Playwright locator of an assertion, or undefined for a role that is not on the fixed list (never a guess). */
 function locatorOf(page: Page, assertion: PageAssertion): Locator | undefined {
@@ -46,12 +63,14 @@ async function someShown(locator: Locator, assertion: PageAssertion, stepMs: num
  * paints after the load event is not failed early; `hidden` is read once, after that wait. A locator that throws (the page went away, a step ran out of time) is "could not check", never a failure: a failed positive on the base code is
  * what proves a change, so it is only ever said of an answer the page really gave.
  */
-export async function evaluatePageAssertions(page: Page, assertions: readonly PageAssertion[], input: { status: number | undefined; settleMs: number }): Promise<Map<string, BrowserEvidenceAssertionResult>> {
+export async function evaluatePageAssertions(page: Page, assertions: readonly PageAssertion[], input: { status: number | undefined; settleMs: number; crashed?: (() => boolean) | undefined }): Promise<Map<string, BrowserEvidenceAssertionResult>> {
   const verdicts = new Map<string, BrowserEvidenceAssertionResult>();
   if (assertions.length === 0) return verdicts;
   // A page that is not there holds nothing; a page that did not answer 2xx for another reason could not be checked.
   if (input.status === 404 || input.status === 410) { for (const assertion of assertions) verdicts.set(assertion.id, "fail"); return verdicts; }
   if (input.status === undefined || input.status < 200 || input.status > 299) { for (const assertion of assertions) verdicts.set(assertion.id, "not_run"); return verdicts; }
+  // A wait shorter than the minimum is a truncated wait: the page may simply not have painted yet, so nothing it shows or lacks is a verdict.
+  if (input.settleMs < ASSERTION_MIN_SETTLE_MS) { for (const assertion of assertions) verdicts.set(assertion.id, "not_run"); return verdicts; }
   const deadline = Date.now() + Math.max(0, input.settleMs);
   const stepMs = Math.max(250, Math.min(2_000, input.settleMs));
   const hold = async (assertion: PageAssertion): Promise<"pass" | "fail" | "not_run"> => {
@@ -77,6 +96,11 @@ export async function evaluatePageAssertions(page: Page, assertions: readonly Pa
   for (const assertion of waiting) verdicts.set(assertion.id, "fail");
   // Negative assertions last, once, when the page has had its time to paint.
   for (const assertion of assertions) if (assertion.kind === "hidden") verdicts.set(assertion.id, await hold(assertion));
+  // A page that crashed, or that shows nothing at all, has not answered anything: what it "failed" to show (and the "hidden" it passes by being empty) is "could not check". A pass stays a pass.
+  const falseAbsence = (assertion: PageAssertion): boolean => verdicts.get(assertion.id) === "fail" || (assertion.kind === "hidden" && verdicts.get(assertion.id) === "pass");
+  if (assertions.some(falseAbsence) && ((input.crashed?.() ?? false) || (await pageIsBlank(page, stepMs)))) {
+    for (const assertion of assertions) if (falseAbsence(assertion)) verdicts.set(assertion.id, "not_run");
+  }
   return verdicts;
 }
 
@@ -100,12 +124,14 @@ export function withVerdicts<Answer extends object>(answer: Answer, check: Asser
  * Evaluates the page's assertions right after it loaded, on the page as the app painted it (before any mask or freeze): read-only, bounded by a share of the page's time, only verdicts kept. A page that is not the app's own answers nothing, and an
  * evaluation that throws or runs out of time leaves its assertions `not_run`.
  */
-export async function checkAfterLoad(check: AssertionCheck | undefined, page: Page, status: number | undefined, ownOrigin: boolean, leftMs: number): Promise<void> {
+export async function checkAfterLoad(check: AssertionCheck | undefined, page: Page, status: number | undefined, ownOrigin: boolean, leftMs: number, crashed?: () => boolean): Promise<void> {
   if (check === undefined || !ownOrigin) return;
   const settleMs = Math.min(ASSERTION_SETTLE_MS, Math.floor(leftMs / 3));
+  // Not enough time left for the page to paint what it will paint: nothing is concluded (the assertions stay `not_run`), except that a page that does not exist is still not there.
+  if (settleMs < ASSERTION_MIN_SETTLE_MS && status !== 404 && status !== 410) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const evaluated = await Promise.race([evaluatePageAssertions(page, check.assertions, { status, settleMs }), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("assertions ran out of time")), settleMs + 2_000); })]);
+    const evaluated = await Promise.race([evaluatePageAssertions(page, check.assertions, { status, settleMs, crashed }), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("assertions ran out of time")), Math.min(settleMs + 2_000, Math.max(1, leftMs))); })]);
     for (const [id, verdict] of evaluated) check.verdicts.set(id, verdict);
   } catch { /* an assertion nobody evaluated is not_run */ } finally { if (timer !== undefined) clearTimeout(timer); }
 }
