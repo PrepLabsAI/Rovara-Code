@@ -7,6 +7,8 @@
 // plan (build, checks, reviews, pull request) are sized by the plan itself (`PlanSize`). One per-call token mix serves every stage until real runs say otherwise. Once a project has completed tasks, `calibration.ts`
 // replaces these with the project's own per-stage tokens, scaled by plan size again; `plan-pricing.ts` also scales them by what this task's own planning stages used.
 
+import { modelHasPromptCache } from "@agentx/contracts";
+
 /** The tokens of one or more calls, by class: `input` is the uncached input, the cache classes are counted apart (as the gateway's receipts count them). */
 export interface TokenProfile { calls: number; input: number; output: number; cacheRead: number; cacheWrite: number }
 
@@ -159,12 +161,6 @@ function ratesFor(profile: TokenProfile, rates: StageRates): TokenRates {
   for (const band of rates.longContext ?? []) if (perCall > band.aboveInputTokens) chosen = band.rates;
   return chosen;
 }
-
-/**
- * Whether calls to this model carry a prompt cache. Only Claude does (the Anthropic key, or Bedrock InvokeModel): every other model goes through Converse or Chat Completions, which drop the cache markers
- * (model-gateway `rovara-ai-call.ts` `converseCall`, `server.ts`), so a call on one reads nothing from a cache.
- */
-export const modelHasPromptCache = (model: { provider: string; modelId: string }): boolean => /^(?:anthropic|amazon-bedrock)$/iu.test(model.provider) && /(?:^|\.)claude-/iu.test(model.modelId);
 
 /**
  * The profile as the named model is billed: the one per-model cache rule. A model with no prompt cache pays full input price for what a cached model reads or writes, so its cached share is folded into plain input

@@ -145,6 +145,14 @@ function bedrockCompany(id: string): ModelCompany {
 }
 
 /**
+ * Whether calls to this model get a cache discount. Claude on the Anthropic key or Bedrock InvokeModel does (the gateway sends cache markers). OpenAI and OpenRouter cache automatically and the gateway bills their
+ * `cached_tokens` (model-gateway `agent-openai.ts`, `agent-openai-responses.ts`), so their models keep the discount too (priced at the cache-read price, else the input price). Every other model (Nova, GLM, Kimi
+ * and the rest on Bedrock Converse) gets none from us: `rovara-ai-call.ts` sends no cache marker. The one rule every cost mix prices by.
+ */
+export const modelHasPromptCache = (model: { provider: string; modelId: string }): boolean =>
+  /^(?:openai|openrouter)$/iu.test(model.provider) || (/^(?:anthropic|amazon-bedrock)$/iu.test(model.provider) && /(?:^|\.)claude-/iu.test(model.modelId));
+
+/**
  * The company that trained a model, whichever route reaches it: an Anthropic id over Bedrock or OpenRouter is
  * still Anthropic's. Bedrock's own vendors (Amazon Nova, Meta, Mistral, DeepSeek, OpenAI, Qwen, Cohere) are read from the id, with or without a region prefix.
  * Anything unrecognised is `other`, so a "different company" check never treats two

@@ -91,7 +91,7 @@ export function carryChecks(fresh: readonly ReachableModel[], previous: readonly
 /** The snapshot's models in a stable order, at most REACHABLE_MODELS_MAX: usable ones first (dearest first, the end the proposal rule works from), then the rest by name. */
 export function boundedModels(models: readonly ReachableModel[]): ReachableModel[] {
   const rank = (m: ReachableModel): number => (m.availability.state === "ready" ? 0 : m.availability.state === "unchecked" ? 1 : 2);
-  const price = (m: ReachableModel): number => (m.prices === undefined ? -1 : callPriceMicros(m.prices));
+  const price = (m: ReachableModel): number => (m.prices === undefined ? -1 : callPriceMicros(m.prices, m));
   return [...models].sort((a, b) => rank(a) - rank(b) || price(b) - price(a) || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).slice(0, REACHABLE_MODELS_MAX);
 }
 

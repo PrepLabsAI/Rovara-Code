@@ -93,24 +93,11 @@ const BuildValue: z.ZodType<BuildCapability, unknown> = z.object({
 });
 const TestValue: z.ZodType<TestCapability, unknown> = z.object({ command: z.string().max(2000), tests: z.number().int().nonnegative(), minutes: z.number().nonnegative(), baselineRef: z.string().max(1024) });
 const AppEnvEntry = z.object({ name: z.string().min(1).max(256), kind: z.enum(["rovara_makes", "safe_fake", "person"]) });
+/** The auth facts of a profile. The object drops any key it does not name, so a profile read through it (and so the dispatch built from one) never carries an extra key such as a secret or a token. */
 export const AuthFactsSchema: z.ZodType<AuthFacts, unknown> = z.object({
   library: z.string().max(64), stack: z.string().max(64), sessionKind: z.enum(AUTH_SESSION_KINDS), provider: maybe(z.enum(AUTH_PROVIDERS)), secretEnv: maybe(z.string().max(256)),
   env: listOf(AppEnvEntry, 100), signUp: z.boolean().catch(false), repoLogin: listOf(z.enum(AUTH_REPO_LOGINS), 10), confirmed: z.boolean().catch(false),
 });
-/**
- * The auth facts as they are DISPATCHED to the worker: a strict pick of the named fields, nothing else. A profile read through `AuthFactsSchema` already has its unknown keys dropped; this pick also holds for an object that was not read through it,
- * so an extra key (a `secret`, a token, a path) never rides along into the worker. Every named field is copied by name; an env entry keeps its name and kind only.
- */
-export function pickAuthFacts(auth: AuthFacts): AuthFacts {
-  return {
-    library: auth.library, stack: auth.stack, sessionKind: auth.sessionKind,
-    ...(auth.provider === undefined ? {} : { provider: auth.provider }), ...(auth.secretEnv === undefined ? {} : { secretEnv: auth.secretEnv }),
-    env: auth.env.map((entry) => ({ name: entry.name, kind: entry.kind })), signUp: auth.signUp, repoLogin: [...auth.repoLogin], confirmed: auth.confirmed,
-  };
-}
-/** The dispatch's own reading of auth facts: the named fields only (an unknown key is dropped, never passed on). */
-export const DispatchAuthFactsSchema: z.ZodType<AuthFacts, unknown> = AuthFactsSchema.transform(pickAuthFacts);
-
 const AppValue: z.ZodType<AppCapability, unknown> = z.object({
   start: z.string().max(2000), port: z.number().int().min(1).max(65_535), health: z.string().max(2048), pages: strings(100), services: strings(50),
   env: listOf(AppEnvEntry, 200),

@@ -152,6 +152,15 @@ for (const path of ANSWERS_PATHS) {
       expect((await g.agentMeter.read(scope)).find((r) => r.item === "company")!.committed).toBe(own.committed);
     });
 
+    it("the answers call names its step to the meter, so the month's split lists it as `answer` and not as `other`", async () => {
+      const g = await world();
+      const steps: Array<string | undefined> = [];
+      const reserve = g.meter.reserve.bind(g.meter);
+      g.meter.reserve = async (input) => { steps.push(input.step); return reserve(input); };
+      expect((await g.send({}, path)).status).toBe(200);
+      expect(steps).toEqual(["answer"]);
+    });
+
     it("money and receipt match the agent route's own-Bedrock call for the same request, price and usage", async () => {
       const a = await world();
       const g = await world();
