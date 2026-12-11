@@ -41,7 +41,7 @@ export const AUTO_FIX_CODES = [
   // A person must act.
   "runtime-expired", "runtime-environment-drifted", "model-environment-unsafe", "login-failed", "model-route-changed-reapprove", "agent-route-not-approved", "model-route-not-tested",
   "runtime-unusable", "selection-changed", "accounts-changed", "plan-not-approvable", "history-rewritten", "cancelled-by-owner", "check-broken", "fails-on-original-code",
-  "review-unusable", "login-bypass-stopped", "rule-files-unverified", "leftover-processes", "setup-changed-files", "snapshot-failed", "pull-request-open", "unknown-group-code", "unreadable",
+  "review-unusable", "login-bypass-stopped", "login-bypass-unchecked", "rule-files-unverified", "leftover-processes", "setup-changed-files", "snapshot-failed", "pull-request-open", "unknown-group-code", "unreadable",
   // DISPATCHEXHAUST: why a block was written outside a finished run (see `AutoFixBlockCause`): the start was tried until its budget ran out and the run was lost (Rovara's side, transient),
   // or the owner stopped the run (a person's choice, never retried).
   "dispatch-exhausted", "run-lost", "owner-stopped",
@@ -196,6 +196,8 @@ function fixedPersonCode(reason: string | undefined): AutoFixCode | undefined {
   if (rovaraWords(reason) === WORKFLOW_BLOCK_REASONS.leftoverProcesses) return "leftover-processes";
   // N4: a login bypass the one send back did not remove: nothing is opened and a person decides.
   if (reason === WORKFLOW_BLOCK_REASONS.loginBypassStopped) return "login-bypass-stopped";
+  // N4: the change could not be read to check it: held for a person (fail closed).
+  if (reason === WORKFLOW_BLOCK_REASONS.loginBypassUnchecked) return "login-bypass-unchecked";
   if (reason === WORKFLOW_BLOCK_REASONS.setupChangedFiles) return "setup-changed-files";
   return isCandidateCaptureBlockReason(reason) ? "snapshot-failed" : undefined;
 }
@@ -337,7 +339,7 @@ export const AUTO_FIX_CODE_CLASS: Readonly<Record<AutoFixCode, AutoFixClass>> = 
   "setup-failed-in-task": "transient", "host-blocked": "transient", "build-host-offline": "transient", "runtime-renewed": "transient",
   "runtime-expired": "person", "runtime-environment-drifted": "transient", "model-environment-unsafe": "person", "login-failed": "person", "model-route-changed-reapprove": "person", "agent-route-not-approved": "person",
   "model-route-not-tested": "person", "runtime-unusable": "person", "selection-changed": "person", "accounts-changed": "person", "plan-not-approvable": "person", "history-rewritten": "person", "cancelled-by-owner": "person",
-  "check-broken": "person", "fails-on-original-code": "person", "review-unusable": "person", "login-bypass-stopped": "person", "rule-files-unverified": "person", "leftover-processes": "person", "setup-changed-files": "person", "snapshot-failed": "person", "pull-request-open": "person",
+  "check-broken": "person", "fails-on-original-code": "person", "review-unusable": "person", "login-bypass-stopped": "person", "login-bypass-unchecked": "person", "rule-files-unverified": "person", "leftover-processes": "person", "setup-changed-files": "person", "snapshot-failed": "person", "pull-request-open": "person",
   "unknown-group-code": "person", "unreadable": "person", "dispatch-exhausted": "transient", "run-lost": "transient", "owner-stopped": "person", "base-merged": "transient",
   "e2e-evidence-unknown": "unclear", "check-result-unknown": "unclear", "check-failed-cause-unknown": "unclear",
 };

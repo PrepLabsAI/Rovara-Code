@@ -1,7 +1,7 @@
 // N4 / R3-6: the login-bypass judge (login-bypass.ts) run over a range of commits through any Git runner, so the worker's push check (worker/src/login-bypass-guard.ts) and the local loop's (cli/src/loop/publish.ts) read a change the same way.
 // Git does the diffing, with the caller's runner (which isolates Git from the repository's own configuration). The scan reads names first (a file's name is judged without its content), then the patches of the files whose content can
 // hold a sign-in check: source files outside the test paths. A patch too large to read is not skipped: it throws `LoginBypassUnreadableError`, and the caller stops the push with the fixed unreadable words.
-import { findLoginBypasses, isLoginBypassScanned, type LoginBypassFinding } from "./login-bypass.js";
+import { findLoginBypasses, isLoginBypassScanned, reachedTestPaths, type LoginBypassFinding } from "./login-bypass.js";
 
 /** Runs one Git command in the repository (arguments after `git`) and returns its output. */
 export type LoginBypassGit = (args: string[]) => Promise<string>;
@@ -19,6 +19,8 @@ const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const PATCH_CHUNK = 50;
 const literal = (path: string): string => `:(top,literal)${path}`;
 
+/** The rounds a shipped file's imports are followed through test folders (the judge's own depth). */
+const IMPORT_ROUNDS = 3;
 const DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--ignore-submodules=none", "-M", "--diff-filter=ACMR"];
 
 interface Changed { path: string; added: boolean }
@@ -60,7 +62,16 @@ export async function loginBypassesBetween(git: LoginBypassGit, from: string, to
   // A name is judged without its content: a new file is announced to the judge by a header alone.
   const names = files.filter((file) => file.added).map((file) => `diff --git a/${file.path} b/${file.path}\nnew file mode 100644`);
   const readable = files.filter((file) => isLoginBypassScanned(file.path, isTestPath)).map((file) => file.path);
-  const content = readable.length === 0 ? "" : await patches(git, from, to, readable);
+  let content = readable.length === 0 ? "" : await patches(git, from, to, readable);
+  // A file in a test folder that shipped code imports is shipped too: its patch is read as well (up to the same depth the judge follows).
+  const others = files.map((file) => file.path).filter((path) => !readable.includes(path));
+  const read = new Set<string>();
+  for (let round = 0; round < IMPORT_ROUNDS; round += 1) {
+    const reached = reachedTestPaths(content, others, isTestPath).filter((path) => !read.has(path));
+    if (reached.length === 0) break;
+    for (const path of reached) read.add(path);
+    content = `${content}\n${await patches(git, from, to, reached)}`;
+  }
   return findLoginBypasses(`${names.join("\n")}\n${content}`, isTestPath);
 }
 

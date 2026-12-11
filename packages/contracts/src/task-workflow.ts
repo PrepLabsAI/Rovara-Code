@@ -14,7 +14,7 @@ import { FLAKY_ON_RERUN_MAX } from "./test-flaky.js";
 import { TestIdSchema } from "./test-id.js";
 import { MutationCheckReportSchema } from "./mutation-auto.js";
 import { WorkflowTestChangesSchema } from "./test-changes.js";
-import { LOGIN_BYPASS_SENT_BACK_WORDS, LOGIN_BYPASS_STOPPED_WORDS, WorkflowLoginBypassSchema } from "./login-bypass.js";
+import { LOGIN_BYPASS_SENT_BACK_WORDS, LOGIN_BYPASS_STOPPED_WORDS, LOGIN_BYPASS_UNCHECKED_WORDS, WorkflowLoginBypassSchema } from "./login-bypass.js";
 import { WorkflowDesignReviewSchema } from "./design-review.js";
 import { FindingScaleSchema, WorkflowFlowSchema } from "./task-flow-tier.js";
 import { SecurityFindingKindSchema, effectiveSecurityKind, securityKindMayBlock } from "./security-review-tier.js";
@@ -82,6 +82,8 @@ export const WORKFLOW_BLOCK_REASONS = {
   loginBypassAdded: LOGIN_BYPASS_SENT_BACK_WORDS,
   /** N4: the one send back did not remove it: nothing is opened, and a person decides. */
   loginBypassStopped: LOGIN_BYPASS_STOPPED_WORDS,
+  /** N4: the change could not be read to check it for a way past sign-in: held for a person (fail closed), never a pass. */
+  loginBypassUnchecked: LOGIN_BYPASS_UNCHECKED_WORDS,
   repositoriesIncomplete: "Rovara couldn't find every repository in the final code. Retry coding, or close the task.",
   /** The coding run finished, but the code is still what the task started from (WORKFLOW_NO_CODE_CHANGE_MESSAGE). */
   noCodeChanged: NO_CODE_CHANGED_REASON,

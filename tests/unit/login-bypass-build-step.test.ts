@@ -94,11 +94,21 @@ describe("recordBuilt with the login-bypass gate", () => {
     expect(workflow.loginBypass).toBeUndefined();
   });
 
-  it("a diff that cannot be read goes on (the worker's own check of the commit it pushes is the guard)", async () => {
+  it("a host with no diff reader at all goes on (the worker's own check of the commit it pushes is the guard)", async () => {
     const h = await fixture();
     diff.read = undefined;
     const workflow = await h.build(clean("a"));
     expect(workflow.blockReason).not.toBe(WORKFLOW_BLOCK_REASONS.loginBypassAdded);
+    expect(workflow.blockReason).not.toBe(WORKFLOW_BLOCK_REASONS.loginBypassUnchecked);
+    expect(workflow.loginBypass).toBeUndefined();
+  });
+
+  it("a diff that cannot be read fails CLOSED: held for a person with the fixed words, nothing opened", async () => {
+    const h = await fixture();
+    diff.read = { files: [], complete: false };
+    const workflow = await h.build(clean("a"));
+    expect(workflow).toMatchObject({ stage: "VERIFY", state: "BLOCKED", blockReason: WORKFLOW_BLOCK_REASONS.loginBypassUnchecked });
+    expect(workflow.pullRequests ?? []).toEqual([]);
     expect(workflow.loginBypass).toBeUndefined();
   });
 });

@@ -2,7 +2,7 @@
 // gives the coder ONE turn and then stops, the block is a code fault Rovara sends back by itself (and a fixed stop the second time), and the owner sees the fixed words.
 import { describe, expect, it } from "vitest";
 import {
-  AUTO_FIX_CODE_CLASS, LOGIN_BYPASS_REVIEW_PREFIX, LOGIN_BYPASS_REVIEW_QUESTION, LOGIN_BYPASS_WORDS, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, autoFixDecision, blockWorkflow, createWorkflowSnapshot, loginBypassProblem, sendBackProblems, wholeTaskSpendUsd, workflowSendBackOffered,
+  AUTO_FIX_CODE_CLASS, LOGIN_BYPASS_REVIEW_PREFIX, LOGIN_BYPASS_REVIEW_QUESTION, LOGIN_BYPASS_UNCHECKED_WORDS, LOGIN_BYPASS_WORDS, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, autoFixDecision, blockWorkflow, createWorkflowSnapshot, loginBypassProblem, sendBackProblems, wholeTaskSpendUsd, workflowSendBackOffered,
   type LoginBypassFinding, type WorkflowLoginBypass,
 } from "@agentx/contracts";
 import { autoFixCodeSentence } from "../../packages/broker/src/developer/autofix-messages.js";
@@ -40,11 +40,11 @@ describe("the diff reader marks the files that add a way past sign-in", () => {
   it("an added local auth address in an example env file is a note in the risk, not a finding; in a real env file it is a finding", () => {
     const read = parseChangedFiles(workspaceDiff(
       patch(".env.example", "+NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321"),
-      patch(".env.local", "+NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321"),
+      patch(".env.production", "+NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321"),
       patch("README.md", " # p", "+Set up the emulator."),
     ));
-    expect(Object.fromEntries(read.files.map((file) => [file.path, file.localAuthExample]))).toEqual({ ".env.example": true, ".env.local": undefined, "README.md": undefined });
-    expect(loginBypassFindingsOf(read.files)).toEqual([{ path: ".env.local", kind: "stand_in_switch" }]);
+    expect(Object.fromEntries(read.files.map((file) => [file.path, file.localAuthExample]))).toEqual({ ".env.example": true, ".env.production": undefined, "README.md": undefined });
+    expect(loginBypassFindingsOf(read.files)).toEqual([{ path: ".env.production", kind: "stand_in_switch" }]);
     const reasons = assessRisk({ changedFiles: read.files.filter((file) => file.path === ".env.example"), changedFilesComplete: true, report: { reviewOnly: false, passed: [{ label: "Unit tests" }], failed: [], notChecked: [], testsAdded: [] }, acceptedFindings: [], securityFindings: 0, candidateDigest: FIRST }).reasons;
     expect(reasons).toContain("Added a local auth emulator address to .env.example, an example file that nothing runs from.");
   });
@@ -117,10 +117,17 @@ describe("builtLoginBypass reads the task's own diff", () => {
   it("lets a clean build go on", async () => {
     expect(await builtLoginBypass(deps, task, workflow(), FIRST, read([{ repository: "app", path: "src/a.ts" }]))).toEqual({ record: undefined });
   });
-  it("leaves the change to the worker's own check when the diff cannot be read at all", async () => {
+  it("a host with no diff reader wired at all leaves the change to the worker's own check", async () => {
     expect(await builtLoginBypass(deps, task, workflow(), FIRST, async () => undefined)).toBeUndefined();
-    expect(await builtLoginBypass(deps, task, workflow(), FIRST, read([], false))).toBeUndefined();
-    expect(await builtLoginBypass(deps, task, workflow(), FIRST, async () => { throw new Error("boom"); })).toBeUndefined();
+  });
+  it("fails CLOSED when the diff cannot be read: held for a person, never a pass", async () => {
+    expect(await builtLoginBypass(deps, task, workflow(), FIRST, read([], false))).toEqual({ record: undefined, block: "unchecked" });
+    expect(await builtLoginBypass(deps, task, workflow(), FIRST, async () => { throw new Error("boom"); })).toEqual({ record: undefined, block: "unchecked" });
+    // The held build keeps the task's earlier record as it is.
+    expect(await builtLoginBypass(deps, task, workflow({ candidateDigest: FIRST, files: FOUND, turnGiven: false }), SECOND, read([], false))).toEqual({ record: undefined, block: "unchecked" });
+  });
+  it("a cut-short diff that shows no file is held; one that shows a clean file is held too (the rest is unseen)", async () => {
+    expect(await builtLoginBypass(deps, task, workflow(), FIRST, read([{ repository: "app", path: "src/a.ts" }], false))).toEqual({ record: undefined, block: "unchecked" });
   });
   it("still judges a diff that is cut short, by the files it does show", async () => {
     expect(await builtLoginBypass(deps, task, workflow(), FIRST, read([flagged], false))).toMatchObject({ block: "added" });
@@ -168,5 +175,25 @@ describe("the block is a code fault Rovara sends back once, then a stop a person
     expect(sendBackProblems(first).map((problem) => problem.text)).toEqual(FOUND.map(loginBypassProblem));
     expect(autoFixCodeSentence("login-bypass-added")).toBe(LOGIN_BYPASS_WORDS);
     expect(autoFixCodeSentence("login-bypass-stopped").startsWith(LOGIN_BYPASS_WORDS)).toBe(true);
+  });
+});
+
+
+describe("the held build says so in fixed words and goes to a person", () => {
+  const verifying = WorkflowSnapshotSchema.parse({ ...createWorkflowSnapshot({ taskId, ownerId: "a".repeat(64), now: NOW, definitionVersion: "1.1.0" }), stage: "VERIFY", state: "RUNNING" });
+  const held = blockWorkflow(verifying, WORKFLOW_BLOCK_REASONS.loginBypassUnchecked, NOW);
+  const budget = { enabled: true, spend: { spentUsd: wholeTaskSpendUsd(1), roundEstimateUsd: 3, capUsd: 15 }, dayBudgetHasRoom: true, baselineRequests: 1 };
+
+  it("says it could not check, and is held for a person", () => {
+    expect(WORKFLOW_BLOCK_REASONS.loginBypassUnchecked).toBe(LOGIN_BYPASS_UNCHECKED_WORDS);
+    expect(LOGIN_BYPASS_UNCHECKED_WORDS).toContain("couldn't check");
+    expect(LOGIN_BYPASS_UNCHECKED_WORDS).toContain("held for a person");
+  });
+
+  it("Rovara asks and never sends it back by itself; the owner may send it back for a fresh look", () => {
+    expect(AUTO_FIX_CODE_CLASS["login-bypass-unchecked"]).toBe("person");
+    expect(autoFixDecision(held, {}, budget)).toEqual({ action: "ASK", reason: "needs-a-person", codes: ["login-bypass-unchecked"] });
+    expect(workflowSendBackOffered(held)).toBe(true);
+    expect(autoFixCodeSentence("login-bypass-unchecked")).toBe(LOGIN_BYPASS_UNCHECKED_WORDS);
   });
 });
