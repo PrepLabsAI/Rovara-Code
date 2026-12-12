@@ -4,7 +4,7 @@
 // check (anyone who can see the task); the task and its workspace are the session's own, never the request's.
 // The worker redacted each event before it sent it. Usage and result events are bookkeeping (usage carries money) and are never answered, though the cursor moves past them.
 import {
-  SESSION_ACTIVITY_OPERATIONS_MAX, SESSION_ACTIVITY_PAGE_MAX, SessionActivityEventSchema, SessionActivityOperationSchema, agentXError,
+  SESSION_ACTIVITY_OPERATIONS_MAX, SESSION_ACTIVITY_PAGE_MAX, SessionActivityEventSchema, SessionActivityOperationSchema, activityStepName, agentXError,
   type DocumentStore, type SessionActivityEvent, type SessionActivityOperation, type SessionActivityPage, type StoredDocument,
 } from "@agentx/contracts";
 import { OPERATION_SK_PREFIX, operationEventPrefix } from "../../core/task-flow/keys.js";
@@ -45,8 +45,8 @@ function limitOf(value: string | null): number {
 
 function operationOf(row: StoredDocument): SessionActivityOperation[] {
   if (row["entityType"] !== "OPERATION") return [];
-  const step = row["programStepId"];
-  const parsed = SessionActivityOperationSchema.safeParse({ operationId: row["id"], kind: row["kind"], ...(typeof step === "string" && step !== "" ? { step } : {}), status: row["status"], createdAt: row["createdAt"] });
+  const step = row["programStepId"], name = typeof row["kind"] === "string" ? activityStepName(row["kind"], row["workflowMode"]) : undefined;
+  const parsed = SessionActivityOperationSchema.safeParse({ operationId: row["id"], kind: row["kind"], ...(typeof step === "string" && step !== "" ? { step } : {}), ...(name === undefined ? {} : { name }), status: row["status"], createdAt: row["createdAt"] });
   return parsed.success ? [parsed.data] : [];
 }
 

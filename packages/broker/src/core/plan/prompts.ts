@@ -2,7 +2,7 @@
 // `structuredWorkflowPrompt`, on the ports). The rules of the document itself (the claim tree, the decisions, the checks, the quality list) are the public `planDocumentInstructions` and
 // `planChecksInstructions`; this module only decides which of them a step is asked for and how a revision or the next phase is introduced. The Markdown plan prompt (`step-prompts.ts`) is
 // what a worker that cannot read a structured plan is asked for.
-import { PLAN_PHASE_LIMITS, planChecksInstructions, planDocumentInstructions, previousPlanDocumentBlock } from "../../developer/plan-instructions.js";
+import { PLAN_PHASE_LIMITS, PLAN_PLAIN_ENGLISH, planChecksInstructions, planDocumentInstructions, previousPlanDocumentBlock } from "../../developer/plan-instructions.js";
 import { canonicalPlanJson, planDesignLines, type PlanDocument, type PlanDocumentKind, type PlanOwnerAnswers, type WorkflowCheck } from "@agentx/contracts";
 import { ownerAnswersSentence } from "../../developer/owner-answers-text.js";
 
@@ -47,7 +47,7 @@ export function structuredPlanRules(input: StructuredPlanInput): string {
     ...(input.retired === undefined || input.retired.length === 0 ? {} : { retired: input.retired }),
   });
   const checks = input.kind === "plan" && input.checks !== undefined ? `\n\n${planChecksInstructions(input.checks.repositoryPaths, input.checks.required)}` : "";
-  return `Planning phase only. Do not edit, write, or create files. Inspect the request and repository. ${PLAN_PHASE_LIMITS} Avoid filler and include only material risks or genuine unanswered questions. This document is shown to the owner for approval before the next phase or code changes.\n\n${instructions}${checks}`;
+  return `Planning phase only. Do not edit, write, or create files. Inspect the request and repository. ${PLAN_PHASE_LIMITS} Avoid filler and include only material risks or genuine unanswered questions. ${PLAN_PLAIN_ENGLISH} This document is shown to the owner for approval before the next phase or code changes.\n\n${instructions}${checks}`;
 }
 
 /**

@@ -560,12 +560,12 @@ async function listStartupView(deps: DeveloperTaskRouteDependencies, caller: Dev
  * a membership read that FAILED is the retryable 503 (membership-read.ts), never a row with no status as if there were none.
  */
 async function listRowStatus(deps: DeveloperTaskRouteDependencies, caller: DeveloperCaller, task: Pick<DeveloperTaskRecord, "taskId" | "workflow">): Promise<Pick<DeveloperTaskListDetail, "standing" | "statusView" | "view">> {
-  const served = await deps.coreTasks?.taskStanding?.(caller, task.taskId, { offers: "decision-only" }).catch(orIfNotMembershipFailure(undefined));
+  const served = await deps.coreTasks?.taskStanding?.(caller, task.taskId, { offers: "decision-only", rowProof: true }).catch(orIfNotMembershipFailure(undefined));
   if (served === undefined) return {};
   const standing = TaskRowStandingSchema.safeParse(rowStandingOf(served.standing));
   const statusView = TaskStatusSchema.safeParse(served.statusView);
   // ONE-PLAN 1210 (M3): the row's view is the same core the task read serves, with the workflow's revision as its version.
-  const view = TaskRowViewSchema.safeParse({ id: task.taskId, version: task.workflow?.revision ?? 0, ...served.view });
+  const view = TaskRowViewSchema.safeParse({ id: task.taskId, version: task.workflow?.revision ?? 0, ...served.view, ...(served.proof === undefined ? {} : { proof: served.proof }) });
   return { ...(standing.success ? { standing: standing.data } : {}), ...(statusView.success ? { statusView: statusView.data } : {}), ...(view.success ? { view: view.data } : {}) };
 }
 
@@ -1633,6 +1633,9 @@ const TASK_ROUTE_PATTERNS: readonly RegExp[] = [
   /^\/v1\/dev\/tasks\/([^/]+)\/e2e-publication-context$/,
   /^\/v1\/dev\/tasks\/([^/]+)\/people\/requests\/([^/]+)$/,
   /^\/v1\/dev\/tasks\/([^/]+)\/readers(?:\/([^/]+))?$/,
+  /^\/v1\/dev\/tasks\/([^/]+)\/(view|spec|checks|changes|timeline)$/,
+  /^\/v1\/dev\/tasks\/([^/]+)\/actions\/([^/]+)$/,
+  /^\/v1\/dev\/tasks\/([^/]+)\/comments\/([^/]+)\/resolve$/,
 ];
 
 /** A task start the core does not take (#1275: the spec 056 workflow no longer starts tasks). Fixed words. */

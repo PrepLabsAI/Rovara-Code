@@ -4,7 +4,7 @@
 //
 // The pill is derived from the reader, so no surface looks a decision up itself: `Needs you` for the person the decision waits on (the owner, a co-owner), `Needs the task owner` for anyone else who may read it, `In review` while a pull
 // request waits (merge is never a "Needs you" move), `Waiting` for every system wait. A person who may not read the task gets no standing at all (undefined: the surface says "not found").
-import { ADMIN_NAMES_MAX, ADMIN_WAIT_WORDS, DECISION_MOVES, ROLE_WORDS, adminWaitNamesLine, planNeedsAdmin, pillOf, type ActionOffer, type RoleKey, type TaskAdminWait, type TaskStandingMembers, type TaskStatus, type TaskViewCore } from "@agentx/contracts";
+import { ADMIN_NAMES_MAX, ADMIN_WAIT_WORDS, DECISION_MOVES, ROLE_WORDS, adminWaitNamesLine, planNeedsAdmin, pillOf, type ActionOffer, type RoleKey, type TaskAdminWait, type TaskRowProof, type TaskStandingMembers, type TaskStatus, type TaskViewCore } from "@agentx/contracts";
 import { waitsOnAdminRule } from "../decisions/waiting-index.js";
 import { actionsFor } from "../task-actions/offers.js";
 import { standingOf } from "../task-actions/standing.js";
@@ -18,7 +18,7 @@ import { prChecksOf, projectTaskViewCore, viewNeedsOffers } from "./view.js";
  * What `taskStandingFor` answers: the standing for this reader (served as `standing`), the person-free status line (served as `statusView`, never person-specific), and the core of the task view for this reader (`view`: the
  * stage, the status word, the headline, whose move, the one action, the stop or the wait). All three come from the one call, so the task read, a list row and the `view` route cannot disagree.
  */
-export interface TaskStanding { standing: TaskStandingMembers; statusView: TaskStatus; view: TaskViewCore; /** What the task's pull requests' checks say (for the full view's `prs`). */ prChecks: "pass" | "fail" | "pending" | "none" }
+export interface TaskStanding { standing: TaskStandingMembers; statusView: TaskStatus; view: TaskViewCore; /** What the task's pull requests' checks say (for the full view's `prs`). */ prChecks: "pass" | "fail" | "pending" | "none"; /** A list row's proof (`rowProof`): only on a row that waits to be merged. */ proof?: TaskRowProof }
 
 /** Whether the person the decision waits on is this reader. The owner rule covers the owner and a People co-owner; a company admin stands for `company_admin`. */
 function isAsked(role: RoleKey, standing: Standing): boolean {
@@ -44,7 +44,7 @@ function asksReader(offer: ActionOffer, standing: Standing, task: TaskRecord): b
  * request waits to be merged, the task is stopped: `viewNeedsOffers`), because a reader offered a move is the one a gate is theirs for; for every other state none is asked and `actions` is empty. The pill, phase, step, waiting, status line and
  * the view are the same lines of the same rule either way.
  */
-export interface StandingOptions { offers?: "all" | "decision-only" }
+export interface StandingOptions { offers?: "all" | "decision-only"; /** W1211 D5: a list row asks for its proof counts (read only for a row that waits to be merged). */ rowProof?: true }
 
 /** The facts and the offers: both at once (the task read), or the offers only once the state says they matter (a row). */
 async function factsAndOffers(env: ActionEnv, caller: ActionCaller, task: TaskRecord, standing: Standing, extra: ExtraFacts, options: StandingOptions): Promise<{ facts: StandingFacts; actions: ActionOffer[] }> {

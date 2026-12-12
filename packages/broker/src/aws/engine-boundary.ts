@@ -39,7 +39,7 @@ export const TASK_ENTRY_OPERATIONS = [
   "readers", "share", "cancel", "close", "workflow/decision", "canvas-closeout/retry", "answers", "evidence",
   "continue", "workflow/retry", "workflow/review", "workflow/send-back", "workflow/review-findings",
   "diff", "pull-requests", "workflow/publish-retry", "workflow/keep-pull-requests", "workflow/feedback", "workflow/feedback-decision",
-  "workflow/feedback-retry", "e2e-publication-context", "model-change",
+  "workflow/feedback-retry", "e2e-publication-context", "model-change", "view", "actions", "spec", "checks", "changes", "timeline", "comments/resolve",
 ] as const;
 export type TaskEntryOperation = (typeof TASK_ENTRY_OPERATIONS)[number];
 
@@ -50,6 +50,9 @@ export function taskEntryOperation(rest: string): TaskEntryOperation | undefined
   const name = rest.slice(1);
   if (/^people\/requests\/[^/]+$/u.test(name)) return "people/requests";
   if (/^readers(?:\/[^/]+)?$/u.test(name)) return "readers";
+  if (/^actions\/[^/]+$/u.test(name)) return "actions";
+  if (/^comments\/[^/]+\/resolve$/u.test(name)) return "comments/resolve";
+  if (name === "actions" || name === "comments/resolve") return undefined;
   if (name === "read" || name === "people/requests") return undefined;
   return (TASK_ENTRY_OPERATIONS as readonly string[]).includes(name) ? name as TaskEntryOperation : undefined;
 }
@@ -425,8 +428,19 @@ export function coreAnswerValue(answer: BrokerResponse): unknown {
  */
 export async function serveCoreTaskRoute(entry: CoreTaskEntry | undefined, request: BrokerRequest, caller: CoreEntryCaller, taskId: string, missing: () => Promise<unknown>): Promise<unknown> {
   if (entry === undefined) return await missing();
+  const answer = await answerTaskRoute((asked, by) => entry.route(asked, by), request, caller, taskId);
+  // The task view and its action door are the core's answers as they are: the view's ETag header and bodiless 304, and a held press's `confirm`/`confirmDigest` beside its refusal, would be lost as a value.
+  if (RAW_ANSWER_OPERATIONS.has(taskEntryOperation(request.path.split("?")[0]!.replace(/^\/v1\/dev\/tasks\/[^/]+/u, "")) ?? "read")) return new CoreRawAnswer(answer);
   // A success with no body (204) answers `{}`, never `undefined`: a caller reads `undefined` as "not the core's" (the Slack keep press falls back to the old handler on it).
-  return coreAnswerValue(await answerTaskRoute((asked, by) => entry.route(asked, by), request, caller, taskId)) ?? {};
+  return coreAnswerValue(answer) ?? {};
+}
+
+/** The operations whose core answer the developer route sends on unchanged (status, headers and body). */
+const RAW_ANSWER_OPERATIONS: ReadonlySet<TaskEntryOperation> = new Set(["view", "actions"]);
+
+/** A core answer the developer route returns as it is, never re-serialized as a value. */
+export class CoreRawAnswer {
+  constructor(readonly response: BrokerResponse) {}
 }
 
 

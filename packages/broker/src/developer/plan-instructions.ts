@@ -6,6 +6,8 @@ import { describeFeatureE2EExecutableKinds, offersApplicationE2EPlan } from "../
 import { CHECK_BASE_SHA_PLACEHOLDER, CHECK_BASE_SHA_VARIABLE, PLAN_DESIGN_SENTENCE, PLAN_DOCUMENT_INFO_STRING, PLAN_DOCUMENT_OPENING_FENCE, PLAN_FENCED_BLOCK_LEAD, PLAN_PARTS_SENTENCE, PROPOSED_CHECKS_LIMIT_ADVICE, builtinFileCheckOf, commentRefInAuthor, shellCommandText, type PlanDocumentKind } from "@agentx/contracts";
 
 /** Added to planning prompts so the document stops at the code change and the checks to run. */
+/** W1211-32: the model wrote "a automated check" into a plan the owner read. One short rule about the document's own words. */
+export const PLAN_PLAIN_ENGLISH = "Write in plain, grammatical English: full sentences, the right article (\"an automated check\", never \"a automated check\").";
 export const PLAN_PHASE_LIMITS = "Your document's steps end when the code is changed and the checks to run are named. Do not include steps to push, open a pull request, request approval, or wait for review.";
 
 const PLAN_SHAPE = [
