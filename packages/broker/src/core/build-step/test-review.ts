@@ -8,7 +8,7 @@
 //               the project's and the day's limits, and counted in the per-head and per-task caps of reviewer calls (`tier-review-budget.ts`). It is sent as the purpose `code_review` (it IS a code review, of the
 //               test), so the install meters and routes it as it does that one. A refusal, a limit, a timeout or an answer that does not read is "not checked", never a pass, and a call that may have been paid for is
 //               never repeated (`callWithDeadline`).
-import { readTestReviewVerdict, type TestReviewOutcome } from "@agentx/contracts";
+import { readTestReviewVerdict, redactText, type TestReviewOutcome } from "@agentx/contracts";
 import { randomUUID } from "node:crypto";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
 import { TierReviewNoRetry, TierReviewTimeout, callWithDeadline, failureOf, jsonIn, type CheckingModel, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
@@ -39,7 +39,8 @@ export interface TestReviewInput {
 
 /** The prompt: the three questions and how to answer, then the data as untrusted text between two lines that carry a boundary made fresh for this call. */
 export function testReviewPrompt(input: Pick<TestReviewInput, "requirement" | "testDiff" | "results">, boundary: string = randomUUID()): string {
-  const data = JSON.stringify({ requirement: escapedForPrompt(input.requirement), testDiff: escapedForPrompt(input.testDiff), results: input.results });
+  // The requirements are the plan's words, which can quote what a person pasted into the task: redacted like every other text Rovara sends on, then escaped.
+  const data = JSON.stringify({ requirement: escapedForPrompt(redactText(input.requirement)), testDiff: escapedForPrompt(input.testDiff), results: input.results });
   return [
     "You are an independent reviewer of a test that was written together with a code change. You did not write the change or the test. Decide whether the test can be trusted as proof of the requirement.",
     "Answer three questions, each with a pass and a one-line reason:",

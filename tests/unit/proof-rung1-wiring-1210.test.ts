@@ -379,7 +379,8 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     const { deps, task, store, prompts } = world();
     const workflow = workflowOf();
     const put = store.put.bind(store);
-    (store as { put: unknown }).put = async () => { throw new Error("store down"); };
+    // Only the row of reviews fails (the claim on each review is a row of its own, 12-12b): the review is asked, and its answer cannot be kept.
+    (store as { put: unknown }).put = async (request: Parameters<typeof put>[0]) => { if (String(request.item["sk"]).startsWith("TEST_REVIEWS#")) throw new Error("store down"); return put(request); };
     expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("unavailable");
     (store as { put: unknown }).put = put;
     expect(await readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest)).toBeUndefined();

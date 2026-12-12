@@ -13,7 +13,8 @@ import type { TestReviewOutcome } from "../../packages/contracts/src/test-review
 import { testRequirementProofOf, testReviewKey } from "../../packages/contracts/src/test-requirement-proof.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { ruleCheckProves } from "../../packages/broker/src/core/proof/proof-table.js";
-import { readKeptTestRules, runTestReviews, testReviewsKey, testReviewsState, testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { readKeptTestRules, runTestReviews, TEST_REVIEW_CLAIM_STALE_MS, testReviewClaimKey, testReviewsKey, testReviewsState, testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { testReviewPrompt } from "../../packages/broker/src/core/build-step/test-review.js";
 import { publishedDiffKey, TEST_REVIEW_QUIET_MS, TEST_REVIEW_SWEEPS_MAX, verifiedFilesKey, verifyPublishedChanges } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
@@ -256,5 +257,88 @@ describe("the merge sweep asks a review publish never asked (beta 1212)", () => 
     await verifyPublishedChanges(w.deps, taskOf(w));
     const kept = await readKeptTestRules(w.deps, workspace, CODE.digest);
     expect(rowsOf({ ...proof, testRules: kept }).map((row) => row.ruleVerdict!.words)).toEqual(ALL.map(() => "Couldn't check: Rovara's test review isn't set up for this project"));
+  });
+});
+
+// ---- 12-12b: one asker per review, a redacted prompt, and a review only for a check the row's rule reads
+
+describe("one asker per test review: a claim written before the call", () => {
+  // Kills: no claim (or a claim not checked): the publication and a sweep, or two sweeps, both ask and both pay for the same test.
+  it("two passes on the same code at once ask the one review once, and both answers end up kept", async () => {
+    const w = world();
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const reply = JSON.stringify({ checks: answer(true), failsForRightReason: answer(true), real: answer(true) });
+    (w.deps as unknown as Record<string, unknown>)["tierReviewCall"] = async ({ prompt }: { prompt: string }) => { w.prompts.push(prompt); await gate; return reply; };
+    const first = runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched })).toBe("already");
+    open();
+    expect(await first).toBe("reviewed");
+    expect(w.prompts).toHaveLength(1);
+    expect(w.metered).toHaveLength(1);
+    const workspace = (await workspaceKeys(w.deps, "ws-1")).workspaceKey;
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
+    // The claim is given back once the answer is kept.
+    expect(await w.store.get(testReviewClaimKey(workspace, CODE.digest, "proposed-1"))).toBeUndefined();
+  });
+
+  // Kills: a claim that never goes stale (an asker that stopped mid-call blocks the review for good), or one that is retaken while still fresh.
+  it("a fresh claim held elsewhere is left alone; one gone stale is taken again", async () => {
+    const w = world();
+    const workspace = (await workspaceKeys(w.deps, "ws-1")).workspaceKey;
+    const claim = testReviewClaimKey(workspace, CODE.digest, "proposed-1");
+    await w.store.put({ item: { ...claim, entityType: "TEST_REVIEW_CLAIM", taskId, token: "other", claimedAt: Date.parse(now) } });
+    expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched })).toBe("already");
+    expect(w.prompts).toHaveLength(0);
+    w.advance(TEST_REVIEW_CLAIM_STALE_MS + 1);
+    expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched })).toBe("reviewed");
+    expect(w.prompts).toHaveLength(1);
+  });
+
+  // Kills: an asker that took the claim after another kept the review (read before the claim) asking and paying again.
+  it("a review kept between the read and the claim is not asked again", async () => {
+    const w = world();
+    const workspace = (await workspaceKeys(w.deps, "ws-1")).workspaceKey;
+    const get = w.store.get.bind(w.store);
+    let reads = 0;
+    (w.store as { get: unknown }).get = async (key: Parameters<typeof get>[0]) => {
+      if (key.sk === testReviewsKey(workspace, CODE.digest).sk && reads++ === 0) {
+        const answer = await get(key);
+        await w.store.put({ item: { ...testReviewsKey(workspace, CODE.digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, candidateDigest: CODE.digest, reviewedAt: now, reviews: { [testReviewKey("proposed-1")]: REVIEWED }, attempts: { [testReviewKey("proposed-1")]: 1 }, testSources: [] } });
+        return answer;
+      }
+      return get(key);
+    };
+    await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched });
+    expect(w.prompts).toHaveLength(0);
+  });
+});
+
+describe("the requirements shown to the reviewer are redacted", () => {
+  // Kills: the requirement list only escaped: a key a person pasted into the task reaches the reviewer's prompt.
+  it("a key in a requirement's words never reaches the prompt", () => {
+    const key = ["AK", "IA", "Z7Q3".repeat(4)].join("");
+    const prompt = testReviewPrompt({ requirement: `- The deploy uses ${key} to sign in`, testDiff: TEST_PATCH, results: { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" } } });
+    expect(prompt).not.toContain(key);
+    expect(prompt).toContain("The deploy uses");
+  });
+});
+
+describe("a test review only for a check the row's rule reads", () => {
+  // Kills: linkedChecksOf inheriting every check named for a parent: a non-suite check of the parent was asked on its parts' account (their words in its prompt), a review the parts' rule never reads.
+  it("a parent's own non-suite test check is reviewed for the parent only, never on its parts' account", async () => {
+    const plan: PlanDocument = { ...PLAN, checks: { ...PLAN.checks!, proves: { "proposed-1": ["1", "2"], "proposed-2": ["1"] }, expectOnBase: { "proposed-1": "fail", "proposed-2": "fail" } } };
+    const measured = { ...(stampedProof as object), items: [
+      { checkId: "readiness:0", label: SUITE.label, granularity: "check", verdict: "proves_change", reason: "assertion_failed_on_old" },
+      { checkId: "readiness:1", label: LINT.label, granularity: "check", verdict: "proves_change", reason: "assertion_failed_on_old" },
+    ] } as never;
+    const context: ProofContext = { ...proof, plan, testProof: measured, checkBaseRuns: { "proposed-1": "failed", "proposed-2": "failed" } };
+    const w = world();
+    await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof: context, read: files, files: patched });
+    const lint = w.prompts.filter((prompt) => prompt.includes("A client calling GET") && !prompt.includes("A new test file"));
+    expect(lint).toHaveLength(1);
+    expect(lint[0]).not.toContain("The response status is 200");
+    expect(lint[0]).not.toContain("The body is");
   });
 });

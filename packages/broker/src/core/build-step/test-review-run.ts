@@ -13,17 +13,18 @@
 //            call limit) is asked again on the next verification of the same code, at most `TEST_REVIEW_ATTEMPTS_MAX` times for a test (the attempts are counted in the row); after that it stays "could not check". A proof the worker stamped with the rules version (`PROOF_RULES_VERSION`) and that has NO kept row (a read before the review ran, a throw before the
 //            row was written, a row that does not read) is read by the table with the rules live and nothing reviewed: "review pending", never Proven (`proof-table.ts` `testRequirementInputOf`). Only a proof with no stamp (verified
 //            before the rules) keeps the old reading.
-import { PROOF_RULES_VERSION, readTestReviewVerdict, testReviewKey, TestProofSchema, type ChangedTestSource, type DocumentKey, type PlanClaim, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
+import { randomUUID } from "node:crypto";
+import { change, PROOF_RULES_VERSION, readTestReviewVerdict, testReviewKey, TestProofSchema, when, type ChangedTestSource, type DocumentKey, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
-import { checkIdOfProofItem } from "../proof/proof-table.js";
+import { checkIdOfProofItem, planRuleCheckProves } from "../proof/proof-table.js";
 import { proofParts, recordedCheckIdsOf, type ProofContext } from "../proof/proof-section.js";
 import { withKeptTestProof } from "../proof/kept-test-proof.js";
 import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import { isTestPath } from "../proof/verification-report.js";
-import { REVIEW_PATCH_MAX_CHARS } from "../decisions/tier-reviewer.js";
+import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS } from "../decisions/tier-reviewer.js";
 import { checkingModelOf, tierReviewTask, type CheckingModel, type TierMeterAnswer } from "./tier-review-calls.js";
 import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, reserveReviewerCall } from "./tier-review-budget.js";
 import { reviewRovaraTest, SENT_UNANSWERED, type TestReviewResults } from "./test-review.js";
@@ -155,22 +156,12 @@ function meterOf(deps: TaskFlowDeps, task: TaskRecord, checking: CheckingModel, 
   };
 }
 
-/** The ids of a requirement and of every requirement above it, in the plan's tree; empty when the plan does not hold it. */
-function selfAndAncestorsOf(claims: readonly PlanClaim[], claimId: string, above: readonly string[] = []): string[] {
-  for (const claim of claims) {
-    if (claim.id === claimId) return [...above, claim.id];
-    const found = selfAndAncestorsOf(claim.children ?? [], claimId, [...above, claim.id]);
-    if (found.length > 0) return found;
-  }
-  return [];
-}
-
-/** The plan's checks that prove a requirement (`plan.checks.proves`): named for it, or for a requirement above it (a run of the test suite planned for a parent is the evidence of its parts too, `proof-table.ts` `ruleCheckProves`). */
-const linkedChecksOf = (proof: ProofContext, claimId: string): string[] => {
-  const ids = selfAndAncestorsOf(proof.plan?.claims ?? [], claimId);
-  const wanted = ids.length === 0 ? [claimId] : ids;
-  return Object.entries(proof.plan?.checks?.proves ?? {}).filter(([, claimIds]) => claimIds.some((id) => wanted.includes(id))).map(([checkId]) => checkId);
-};
+/**
+ * The plan's checks the rule reads for a requirement: named for it, or a run of the test suite named for a requirement above it (`proof-table.ts` `planRuleCheckProves`, the same map the rule's `backedChecksOf` reads). Any
+ * other check named for a parent is not this requirement's evidence, so it is never paid a review on this requirement's account.
+ */
+const linkedChecksOf = (proof: ProofContext, claimId: string): string[] =>
+  proof.plan === undefined ? [] : Object.entries(planRuleCheckProves(proof.plan)).filter(([, claimIds]) => claimIds.includes(claimId)).map(([checkId]) => checkId);
 
 /** What TESTPROOF measured for a requirement's checks, in the fixed codes the reviewer is shown (never command output). */
 function resultsOf(proof: ProofContext, workflow: WorkflowSnapshot, checkIds: readonly string[]): TestReviewResults {
@@ -224,36 +215,85 @@ function owedTestChecks(proof: ProofContext, workflow: WorkflowSnapshot, parts: 
 /** The most characters of the requirements one test is shown against. */
 const REQUIREMENTS_MAX_CHARS = 4_000;
 
+/** How long a claim on one test's review holds: longer than a review call may take (its deadline, with the meter's reads before it). A claim older than this was left by an asker that stopped; it may be taken again. */
+export const TEST_REVIEW_CLAIM_STALE_MS = 2 * REVIEW_TIMEOUT_MS + 60_000;
+/** Where the claim on one test's review for this code is kept: only the asker holding it asks (and pays). */
+export const testReviewClaimKey = (workspace: DocumentKey, candidateDigest: string, checkId: string): DocumentKey => ({ ...workspace, sk: `TEST_REVIEW_CLAIM#${candidateDigest}#${checkId}` });
+
+/** Takes the claim on one test's review (a condition write: none kept, or one gone stale); the token to give it back, or undefined when another asker holds it. */
+async function claimReview(deps: TaskFlowDeps, key: DocumentKey, taskId: string): Promise<string | undefined> {
+  const at = (deps.now?.() ?? new Date()).getTime();
+  const token = randomUUID();
+  const ttl = deps.store.ttlAttribute;
+  const written = await deps.store.put({
+    item: { ...key, entityType: "TEST_REVIEW_CLAIM", taskId, token, claimedAt: at, ...(ttl === undefined ? {} : { [ttl]: Math.floor(at / 1000) + 86_400 }) },
+    condition: when.or(when.absent(), when.lt("claimedAt", at - TEST_REVIEW_CLAIM_STALE_MS)),
+  });
+  return written.applied ? token : undefined;
+}
+
+/** Gives a claim back (only the one this asker holds), so a review that failed unpaid may be asked by the next verification. */
+const releaseClaim = (deps: TaskFlowDeps, key: DocumentKey, token: string): Promise<unknown> => deps.store.delete({ key, condition: when.eq("token", token) }).catch(() => undefined);
+
+/** How many reviews this pass asked and kept, and how many it left to another asker that held the claim. */
+interface AskedReviews { asked: number; lost: number }
+
 /**
  * The independent review of each test check the rule says is owed one, ONCE per check (owner 1212): it is a review of Rovara's TEST, so one verdict answers for every requirement that check covers, named or inherited, and
  * the per-code cap of reviewer calls counts tests, not requirements. The reviewer is shown every owed requirement the test covers. A check whose kept review is settled is not asked again.
+ * ONE ASKER: the publication and the merge sweep (or two sweeps) may reach the same code at once. Each review is asked only under a claim (`claimReview`, a condition write keyed by code and check), the kept row is read again
+ * after the claim is taken (a review kept meanwhile is not asked again), and each answer is written into the row by its own key, so one asker never writes over another's.
  */
-async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput, parts: ReturnType<typeof proofParts>, digest: string, kept: KeptRow | undefined): Promise<Record<string, TestReviewOutcome>> {
+async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput, parts: ReturnType<typeof proofParts>, digest: string, kept: KeptRow | undefined): Promise<AskedReviews> {
   const { workflow, proof } = input;
-  const reviews: Record<string, TestReviewOutcome> = {};
-  if (proof === undefined) return reviews;
+  const done: AskedReviews = { asked: 0, lost: 0 };
+  if (proof === undefined) return done;
   const owed = owedTestChecks(proof, workflow, parts, kept);
-  if (owed.size === 0) return reviews;
+  if (owed.size === 0) return done;
+  const location = await workspaceKeys(deps, task.workspaceId);
   const checking = await checkingModelOf(deps, task.workspaceId).catch(() => undefined);
   const call = deps.tierReviewCall;
   const testDiff = input.files.filter((file) => isTestPath(file.path) && file.status !== "removed" && (file.patch ?? "") !== "").map((file) => `--- ${file.path}\n${file.patch}`).join("\n").slice(0, REVIEW_PATCH_MAX_CHARS + 1);
+  const testSources = testSourcesOf(input.files);
   for (const [checkId, requirements] of owed) {
-    const requirement = requirements.map((text) => `- ${text}`).join("\n").slice(0, REQUIREMENTS_MAX_CHARS);
-    // Anything that stops a review (no reviewer, no meter, no model, a throw) is kept as such: every requirement the test covers says why in words, and the task never waits on it. A test review is never made unmetered.
-    reviews[testReviewKey(checkId)] = call === undefined ? { ran: false, failure: "no_reviewer" } : deps.tierReviewMeter === undefined ? { ran: false, failure: "no_meter" } : checking === undefined ? { ran: false, failure: "no_model" }
-      : await reviewRovaraTest({ call, model: checking, requirement, testDiff, results: resultsOf(proof, workflow, [checkId]), meter: meterOf(deps, task, checking, digest, testDiff.length) }).catch((): TestReviewOutcome => ({ ran: false, failure: "review_error" }));
+    const key = testReviewKey(checkId);
+    const claim = testReviewClaimKey(location.workspaceKey, digest, checkId);
+    const token = await claimReview(deps, claim, task.taskId);
+    if (token === undefined) { done.lost += 1; continue; }
+    try {
+      const fresh = await readKeptRow(deps, location.workspaceKey, digest);
+      if (fresh !== undefined && isSettledIn(fresh, key)) continue;
+      const requirement = requirements.map((text) => `- ${text}`).join("\n").slice(0, REQUIREMENTS_MAX_CHARS);
+      // Anything that stops a review (no reviewer, no meter, no model, a throw) is kept as such: every requirement the test covers says why in words, and the task never waits on it. A test review is never made unmetered.
+      const outcome: TestReviewOutcome = call === undefined ? { ran: false, failure: "no_reviewer" } : deps.tierReviewMeter === undefined ? { ran: false, failure: "no_meter" } : checking === undefined ? { ran: false, failure: "no_model" }
+        : await reviewRovaraTest({ call, model: checking, requirement, testDiff, results: resultsOf(proof, workflow, [checkId]), meter: meterOf(deps, task, checking, digest, testDiff.length) }).catch((): TestReviewOutcome => ({ ran: false, failure: "review_error" }));
+      await keepReview(deps, location.workspaceKey, digest, { key, outcome, attempts: (fresh?.attempts[key] ?? 0) + 1, testSources });
+      done.asked += 1;
+    } finally {
+      await releaseClaim(deps, claim, token);
+    }
   }
-  return reviews;
+  return done;
 }
 
-/** Writes the row for this code: what was kept before, with the answers just asked put over it and their attempts counted. */
-async function keepReviews(deps: TaskFlowDeps, workspace: DocumentKey, digest: string, input: { kept: KeptRow | undefined; asked: Record<string, TestReviewOutcome>; testSources: ChangedTestSource[] }): Promise<void> {
-  const reviews: Record<string, TestReviewOutcome> = {};
-  for (const [claimId, outcome] of Object.entries(input.kept?.rules.reviews ?? {})) if (outcome !== undefined) reviews[claimId] = outcome;
-  const attempts: Record<string, number> = { ...(input.kept?.attempts ?? {}) };
-  for (const [claimId, outcome] of Object.entries(input.asked)) { reviews[claimId] = outcome; attempts[claimId] = (input.kept?.attempts[claimId] ?? 0) + 1; }
-  const json = (value: unknown): never => JSON.parse(JSON.stringify(value)) as never;
-  await deps.store.put({ item: { ...testReviewsKey(workspace, digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, candidateDigest: digest, reviewedAt: (deps.now?.() ?? new Date()).toISOString(), reviews: json(reviews), attempts: json(attempts), testSources: json(input.testSources) } });
+const json = (value: unknown): never => JSON.parse(JSON.stringify(value)) as never;
+
+/** Makes sure the row for this code exists (with the test text the rules read), without touching one that does. */
+async function ensureRow(deps: TaskFlowDeps, workspace: DocumentKey, digest: string, testSources: ChangedTestSource[]): Promise<void> {
+  const key = testReviewsKey(workspace, digest);
+  const created = await deps.store.put({ item: { ...key, entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, candidateDigest: digest, reviewedAt: (deps.now?.() ?? new Date()).toISOString(), reviews: {}, attempts: {}, testSources: json(testSources) }, condition: when.absent() });
+  // A row kept before the count existed has no `attempts`: give it one, so an answer can be written under it by key.
+  if (!created.applied) await deps.store.update({ key, ops: [change.setIfAbsent("attempts", {})], condition: when.present() });
+}
+
+/** Writes one review into the row for this code by its own key (and its attempts), leaving every other kept review as it is. */
+async function keepReview(deps: TaskFlowDeps, workspace: DocumentKey, digest: string, input: { key: string; outcome: TestReviewOutcome; attempts: number; testSources: ChangedTestSource[] }): Promise<void> {
+  await ensureRow(deps, workspace, digest, input.testSources);
+  await deps.store.update({
+    key: testReviewsKey(workspace, digest),
+    ops: [change.set(["reviews", input.key], json(input.outcome)), change.set(["attempts", input.key], input.attempts), change.set("testSources", json(input.testSources)), change.set("proofRules", PROOF_RULES_VERSION), change.set("reviewedAt", (deps.now?.() ?? new Date()).toISOString())],
+    condition: when.present(),
+  });
 }
 
 async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput): Promise<"reviewed" | "already" | "not_applicable" | "unavailable"> {
@@ -270,9 +310,11 @@ async function reviewsOf(deps: TaskFlowDeps, task: TaskRecord, input: TestReview
     // No requirement is carried by a test of Rovara's own: the rules have nothing to say, so nothing is asked and nothing is kept (every read of the proof is then what it was).
     if (!(parts?.table.rows ?? []).some((row) => row.ruleVerdict !== undefined && row.ruleVerdict.kind !== "page" && row.ruleVerdict.kind !== "signed_in")) return "not_applicable";
     const asked = await askOwedReviews(deps, task, input, parts, digest, kept);
-    // What was kept and unsettled is no longer owed a review by the rule (the plan or proof moved on): nothing to ask, nothing to write.
-    if (kept !== undefined && Object.keys(asked).length === 0) return "already";
-    await keepReviews(deps, location.workspaceKey, digest, { kept, asked, testSources });
+    if (asked.asked > 0) return "reviewed";
+    // What was kept and unsettled is no longer owed a review by the rule (the plan or proof moved on), or another asker holds every owed one (it writes them): nothing to write here.
+    if (kept !== undefined || asked.lost > 0) return "already";
+    // Nothing owed a review: the row still keeps the test text, so the rules that read it are judged.
+    await ensureRow(deps, location.workspaceKey, digest, testSources);
     return "reviewed";
   } catch (error) {
     log(deps, { event: "test_review.not_kept", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });

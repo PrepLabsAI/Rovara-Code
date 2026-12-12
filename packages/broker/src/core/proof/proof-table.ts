@@ -613,10 +613,11 @@ interface SuiteFacts {
    * one the proof could not compare (not checked, not a test runner), one that failed there in a way the worker could not tell, or one it showed passing on the original code, is not here: what was not measured is not assumed. */
   neededNewCode: ReadonlySet<string>;
 }
+/** The plan's runs of the test suite, each with the folder it runs in (`SuiteFacts.checks`). */
+const suiteRunsOf = (plan: PlanDocument): ReadonlyMap<string, string> => new Map([...(plan.checks?.proposed ?? []), ...(plan.checks?.alsoRun ?? [])].filter((check) => isTestSuiteRun(check)).map((check) => [check.id, check.command.cwd] as const));
 function suiteFactsOf(input: ProofTableInput, proof: TestProof | undefined): SuiteFacts {
   const items = proofItemsOf(proof, input.recordedCheckIds);
-  const checks = new Map([...(input.plan.checks?.proposed ?? []), ...(input.plan.checks?.alsoRun ?? [])].filter((check) => isTestSuiteRun(check)).map((check) => [check.id, check.command.cwd] as const));
-  return { checks, changedTests: input.changedTestFiles ?? [], neededNewCode: checksWith(items, input.recordedCheckIds, "could_not_run_on_old", NEEDED_NEW_CODE_REASONS) };
+  return { checks: suiteRunsOf(input.plan), changedTests: input.changedTestFiles ?? [], neededNewCode: checksWith(items, input.recordedCheckIds, "could_not_run_on_old", NEEDED_NEW_CODE_REASONS) };
 }
 /**
  * Whether a passing run of the test suite proves the claim. A requirement that says only that the tests pass is proven by the run passing. Any other needs the change's own tests behind the run (a changed test in the package and repository
@@ -651,6 +652,9 @@ export function ruleCheckProves(plan: PlanDocument, suite: Pick<SuiteFacts, "che
   }
   return proves;
 }
+
+/** `ruleCheckProves` from the plan alone (the suite runs are the plan's own): the checks the rule reads for each requirement, for a caller with no table input (the test review asks only these). */
+export const planRuleCheckProves = (plan: PlanDocument): Record<string, string[]> => ruleCheckProves(plan, { checks: suiteRunsOf(plan) });
 
 export function testRequirementInputOf(input: ProofTableInput, proof: TestProof | undefined): TestRequirementInput | undefined {
   // FAIL CLOSED: a proof written under the rules (stamped) with no kept review (not asked yet, or it could not be kept) has the rules live with nothing reviewed: a requirement a Rovara-written test carries reads "review pending",
