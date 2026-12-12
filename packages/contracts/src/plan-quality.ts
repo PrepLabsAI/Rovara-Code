@@ -25,6 +25,8 @@ export const PLAN_QUALITY_CODES = [
   "claim-not-covered",
   /** A claim of a task that changes more than documentation, proved only by checks that read files (never a Not changing entry). */
   "claim-static-only",
+  /** A requirement about what code does, proved only by one-off programs on the command line (`node -e`, `python3 -c`), never by a test or a call. Shown on the card; the planner revises the plan once for it. */
+  "claim-one-off-only",
   /** The plan (or the request) needs a step or assertion kind that this project revision does not offer. */
   "e2e-kind-unavailable",
   /** The plan (or the request) needs a target that cannot run application scenarios now. */
@@ -85,6 +87,7 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "checks-waived": false,
   "claim-not-covered": true,
   "claim-static-only": true,
+  "claim-one-off-only": true,
   "e2e-kind-unavailable": false,
   "e2e-target-unavailable": false,
   "check-command-lint": true,
@@ -309,6 +312,11 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       return {
         owner: `${claimWords(input.claimIds)} is checked only by reading files, not by running the app or its code.`,
         planner: `claim-static-only: ${idList(input.claimIds)} is proved only by checks that read files. Add a scenario (list it in scenarioProves) or a proposed check that runs code.`,
+      };
+    case "claim-one-off-only":
+      return {
+        owner: `${claimWords(input.claimIds)} is checked only by a one-off script, not by a test or a call to the running app, so it cannot read as proven.`,
+        planner: `claim-one-off-only: ${idList(input.claimIds)} is proved only by one-off scripts (node -e, python3 -c), which show nothing about what code does. Write the check as a test in the project's test file and propose one check that runs it with the project's test runner (expectOnBase "fail"), list that check under every requirement the test covers, or prove it with a scenario or page check.`,
       };
     case "e2e-kind-unavailable": {
       const agent = (input.kinds ?? []).includes("agent");

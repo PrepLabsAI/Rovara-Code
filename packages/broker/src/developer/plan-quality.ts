@@ -255,6 +255,11 @@ export function isStaticReaderCommand(command: Pick<WorkflowCheck["command"], "e
   return commands.length > 0 && commands.every(isStaticSimple);
 }
 
+/** True when a check is a one-off program given on the command line (`node -e`, `python3 -c`), not a test file or a call: it runs code, but nothing about it can be shown to fail without the change, so it is not proof of what code does. */
+export function isOneOffProgram(command: Pick<WorkflowCheck["command"], "executable" | "args">): boolean {
+  return simpleCommands(command).some((item) => INLINE_RUNNERS.has(item.executable) && item.args.some((arg) => INLINE_PROGRAM_FLAGS.has(arg)));
+}
+
 /** A shell script's own arguments, read inside it: `$1`...`$9`, `${1}`, `$@`, `$*`. */
 const POSITIONAL_PARAMETER = /\$(?:[1-9@*]|\{[1-9@*])/u;
 
@@ -417,18 +422,23 @@ function lintOf(check: WorkflowCheck, wording: string): PlanQualityLint | undefi
   return PLAN_QUALITY_LINTS.find((lint) => found.has(lint));
 }
 
-/** `check-command-lint`: one finding per proposed check whose command has a known-bad form. */
-function commandLintFindings(plan: PlanDocument): PlanQualityFinding[] {
+/** The text of a claim (or Not changing entry) by its ID, and the texts of the claims above it, nearest first (a sub-claim of a docstring claim is about the same text). */
+function claimTextsOf(plan: PlanDocument): { textOf: (id: string) => string; ancestorsOf: (id: string) => string[] } {
   const claimText = new Map<string, string>();
   const claimParent = new Map<string, string>();
   const visit = (claims: PlanDocument["claims"], parent?: string) => { for (const claim of claims) { claimText.set(claim.id, claim.text); if (parent !== undefined) claimParent.set(claim.id, parent); visit(claim.children ?? [], claim.id); } };
   visit(plan.claims);
-  /** The texts of the claims above one, nearest first: a sub-claim of a docstring claim is about the same text. */
   const ancestorsOf = (id: string): string[] => { const found: string[] = []; for (let up = claimParent.get(id); up !== undefined && found.length < 16; up = claimParent.get(up)) found.push(claimText.get(up) ?? ""); return found; };
   const textOf = (id: string): string => {
     const position = notChangingReference(id);
     return position === undefined ? (claimText.get(id) ?? "") : (plan.notChanging[position - 1] ?? "");
   };
+  return { textOf, ancestorsOf };
+}
+
+/** `check-command-lint`: one finding per proposed check whose command has a known-bad form. */
+function commandLintFindings(plan: PlanDocument): PlanQualityFinding[] {
+  const { textOf, ancestorsOf } = claimTextsOf(plan);
   return (plan.checks?.proposed ?? []).flatMap((check) => {
     const proved = plan.checks?.proves[check.id] ?? [];
     const wording = [check.label, ...proved.map(textOf)].join(" ");
@@ -590,6 +600,18 @@ function pageCheckNamingFindings(plan: PlanDocument): PlanQualityFinding[] {
   return ids.length === 0 ? [] : [planQualityFinding({ code: "page-check-not-naming", checkIds: ids })];
 }
 
+/** What a check's proof counts as: reading files, a one-off program, or code that runs (a run of the project's test suite always runs code). */
+const coverageKindOf = (command: Pick<WorkflowCheck["command"], "executable" | "args">, suite: boolean): "reading" | "oneOff" | "runtime" => {
+  if (isStaticReaderCommand(command)) return "reading";
+  return !suite && isOneOffProgram(command) ? "oneOff" : "runtime";
+};
+
+/** Whether a claim says what code does: not a Not changing entry, not in a documentation-only task, and not about the text of a file (those are the text-check rules'). */
+function isBehaviourClaim(texts: ReturnType<typeof claimTextsOf>, id: string, needs: PlanQualityNeeds): boolean {
+  const text = texts.textOf(id);
+  return mayBeStaticOnly(id, needs) && textRequirementFiles(text, texts.ancestorsOf(id)).length === 0 && fileTextRequirementFiles(text).length === 0;
+}
+
 /**
  * `claim-not-covered`, `claim-static-only`, `hidden-assertion-missing` and `checks-waived`. Every leaf claim and every
  * Not changing entry needs a check (a proof of a child also covers its ancestors, never the reverse); a leaf claim of a task that
@@ -605,6 +627,8 @@ function coverageFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQual
   }
   const runtime = new Set<string>();
   const reading = new Set<string>();
+  /** The claims a one-off program (`node -e`) runs for: it counts as running code, but is not the test or call a behaviour requirement needs. */
+  const oneOff = new Set<string>();
   const scenariosProving = new Map<string, Array<(typeof scenarios)[number]>>();
   for (const [scenarioId, proves] of Object.entries(plan.scenarioProves ?? {})) {
     const scenario = scenarios.find((item) => item.scenarioId === scenarioId);
@@ -619,19 +643,24 @@ function coverageFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQual
   for (const check of coverageChecksOf(plan)) {
     // A run of the project's test suite planned for a requirement runs the tests of the criteria under it too (a parent's suite run is not "a check that only reads files" for its children); any other check covers a claim and the claims above it.
     const suite = isTestSuiteRun(check);
-    for (const id of (plan.checks?.proves[check.id] ?? []).flatMap((claim) => [...withAncestors(claim), ...(suite ? claimsUnder(plan.claims, claim) : [])])) (isStaticReaderCommand(check.command) ? reading : runtime).add(id);
+    const covered = { reading, oneOff, runtime }[coverageKindOf(check.command, suite)];
+    for (const id of (plan.checks?.proves[check.id] ?? []).flatMap((claim) => [...withAncestors(claim), ...(suite ? claimsUnder(plan.claims, claim) : [])])) covered.add(id);
   }
-  const open = subjects.filter((id) => !runtime.has(id));
+  const open = subjects.filter((id) => !runtime.has(id) && !oneOff.has(id));
   const notCovered = open.filter((id) => !reading.has(id)).slice(0, CLAIM_FINDING_IDS_MAX);
   // A Not changing item is proved by its text staying, and a documentation task has nothing to run: a file check is the honest proof there, so neither is called static-only.
   const claimText = new Map(allClaims(plan.claims).map((claim) => [claim.id, claim.text]));
   const staticOnly = open.filter((id) => reading.has(id) && mayBeStaticOnly(id, needs) && !provedByReadingItsText(plan, id, claimText.get(id))).slice(0, CLAIM_FINDING_IDS_MAX);
+  // A requirement about what code does, run only by one-off programs: no test and no call shows it fails without the change.
+  const texts = claimTextsOf(plan);
+  const oneOffOnly = subjects.filter((id) => oneOff.has(id) && !runtime.has(id) && isBehaviourClaim(texts, id, needs)).slice(0, CLAIM_FINDING_IDS_MAX);
   // Proved by scenarios, yet none of them asserts that the thing is gone from the page.
   const hidden = allClaims(plan.claims).filter((claim) => HIDDEN_WORDS.test(claim.text) && (scenariosProving.get(claim.id) ?? []).length > 0
     && !(scenariosProving.get(claim.id) ?? []).some((scenario) => scenario.assertions.some((assertion) => assertion.kind === "visible" && assertion.equals === false))).map((claim) => claim.id);
   return [
     ...(notCovered.length === 0 ? [] : [planQualityFinding({ code: "claim-not-covered", claimIds: notCovered })]),
     ...(staticOnly.length === 0 ? [] : [planQualityFinding({ code: "claim-static-only", claimIds: staticOnly })]),
+    ...(oneOffOnly.length === 0 ? [] : [planQualityFinding({ code: "claim-one-off-only", claimIds: oneOffOnly })]),
     ...(hidden.length === 0 ? [] : [planQualityFinding({ code: "hidden-assertion-missing", claimIds: hidden.slice(0, CLAIM_FINDING_IDS_MAX) })]),
   ];
 }
