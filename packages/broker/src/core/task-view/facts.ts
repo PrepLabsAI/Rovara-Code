@@ -5,6 +5,7 @@ import { queuePlaceOf } from "../task-flow/task-queue-read.js";
 import { DECISION_MOVES, OWNER_LEFT_PROJECT_WORDS, WORKFLOW_BLOCK_REASONS, openReviewFindings, type DocumentStore, type OrgId, type WorkflowSnapshot } from "@agentx/contracts";
 import { planRevisionsUsed } from "../../developer/plan-self-check.js";
 import { noCiSettled, readyToMerge } from "../merge/merge-tracking.js";
+import { ownChecksOf } from "../merge/merge.js";
 import { growthOwedOf, owedLevelOf, type GrowthOwed } from "../merge/grown-owed.js";
 import { readMergeTracking } from "../merge/store.js";
 import { dispatchRowKey } from "../task-flow/keys.js";
@@ -96,7 +97,7 @@ export async function pullRequestReadyOf(store: Pick<DocumentStore, "query">, or
   const workflow = task.workflow;
   if (workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.pullRequests === undefined || workflow.pullRequests.length === 0) return undefined;
   const items = await tracked();
-  return workflow.state === "WAITING" && items.length > 0 && items.length === workflow.pullRequests.length && items.every((item) => readyToMerge(item));
+  return workflow.state === "WAITING" && items.length > 0 && items.length === workflow.pullRequests.length && items.every((item) => readyToMerge(item, ownChecksOf(workflow, item)));
 }
 
 /** The `noCi` fact: the pull requests that wait sit in a repository with no CI at all (`noCiSettled`), so the view says so and never "Waiting on CI". Empty where nothing waits or no pull request is read. */

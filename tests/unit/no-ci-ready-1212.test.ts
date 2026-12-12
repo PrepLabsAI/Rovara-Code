@@ -12,23 +12,32 @@ const item = (over: Partial<MergeTrackingItem> = {}): Pick<MergeTrackingItem, "s
 
 describe("readyToMerge: a settled no-CI repository is ready in every mode, nothing else becomes ready", () => {
   it("passing CI, and settled no CI, are ready", () => {
-    expect(readyToMerge(item({ ci: "passing", checksEverSeen: true }))).toBe(true);
-    expect(readyToMerge(item())).toBe(true);
-    expect(readyToMerge(item({ review: "approved" }))).toBe(true);
+    expect(readyToMerge(item({ ci: "passing", checksEverSeen: true }), "passed")).toBe(true);
+    expect(readyToMerge(item(), "passed")).toBe(true);
+    expect(readyToMerge(item({ review: "approved" }), "passed")).toBe(true);
   });
   it("failing, pending, required-missing and unreadable CI are never ready", () => {
-    for (const ci of ["failing", "pending", "required_missing", "unreadable"] as const) expect(readyToMerge(item({ ci })), ci).toBe(false);
+    for (const ci of ["failing", "pending", "required_missing", "unreadable"] as const) expect(readyToMerge(item({ ci }), "passed"), ci).toBe(false);
   });
   it("a none reading on a pull request that had checks before is not 'no CI at all'", () => {
-    expect(readyToMerge(item({ checksEverSeen: true }))).toBe(false);
+    expect(readyToMerge(item({ checksEverSeen: true }), "passed")).toBe(false);
+  });
+  it("no CI is ready only where Rovara's own checks and reviews passed on this head, as the hosted Merge button asks", () => {
+    expect(readyToMerge(item(), "not_passed")).toBe(false);
+    expect(readyToMerge(item(), "other_head")).toBe(false);
+    expect(readyToMerge(item({ ci: "passing", checksEverSeen: true }), "not_passed")).toBe(true);
+  });
+  it("CI that appears after a none reading is never ready until it passes", () => {
+    // `readCi` keeps `checksEverSeen` once a check reported, so a later empty list reads `pending`, never `none` again.
+    for (const ci of ["pending", "none"] as const) expect(readyToMerge(item({ ci, checksEverSeen: true }), "passed"), ci).toBe(false);
   });
   it("the merge rules still apply to a no-CI repository", () => {
-    expect(readyToMerge(item({ draft: true }))).toBe(false);
-    expect(readyToMerge(item({ state: "merged" }))).toBe(false);
-    expect(readyToMerge(item({ review: "requested" }))).toBe(false);
-    expect(readyToMerge(item({ review: "changes_requested" }))).toBe(false);
-    expect(readyToMerge(item({ branch: "conflicted" }))).toBe(false);
-    expect(readyToMerge(item({ headByRovara: false }))).toBe(false);
+    expect(readyToMerge(item({ draft: true }), "passed")).toBe(false);
+    expect(readyToMerge(item({ state: "merged" }), "passed")).toBe(false);
+    expect(readyToMerge(item({ review: "requested" }), "passed")).toBe(false);
+    expect(readyToMerge(item({ review: "changes_requested" }), "passed")).toBe(false);
+    expect(readyToMerge(item({ branch: "conflicted" }), "passed")).toBe(false);
+    expect(readyToMerge(item({ headByRovara: false }), "passed")).toBe(false);
   });
 });
 
@@ -67,6 +76,11 @@ describe("the task view of a pull request in a repository with no CI (project mo
     const view = viewOf(facts);
     expect(view.wait?.code).not.toBe("CI_RUNNING");
     expect(view.headline).toContain(NO_CI_WORDS);
+  });
+  it("a no-CI head Rovara's own checks never ran on is not ready (the hosted Merge button refuses it too)", async () => {
+    const facts = await factsFor({ ci: "none", checksEverSeen: false, review: "not_requested", headSha: "c".repeat(40) });
+    expect(facts).toMatchObject({ pullRequestReady: false, noCi: true });
+    expect(viewOf(facts).wait?.code).not.toBe("READY_TO_MERGE");
   });
   it("CI that is still pending stays 'Waiting on CI', with no no-CI words", async () => {
     const facts = await factsFor({ ci: "pending" });

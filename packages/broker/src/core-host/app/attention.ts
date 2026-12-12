@@ -7,6 +7,7 @@ import {
 } from "@agentx/contracts";
 import type { AttentionView } from "../../core/page-views.js";
 import { readyToMerge } from "../../core/merge/merge-tracking.js";
+import { ownChecksOf } from "../../core/merge/merge.js";
 import { growthOwedOf, growthStepOf } from "../../core/merge/grown-owed.js";
 import { readMergeTracking } from "../../core/merge/store.js";
 import { CHANGED_OUTSIDE_NOTE } from "../../core/build-step/head-check.js";
@@ -140,7 +141,7 @@ export async function attentionOf(deps: Pick<TaskFlowDeps, "store" | "companyId"
     lines.push(...await deps.mergeOrderLines?.(task).catch(() => [] as string[]) ?? []);
     // TIER-GROWTH-MERGE: a change that grew owes the higher level's reviews on its current head. Never "Ready to merge" while it does (the merge view and the press say the same words).
     const growth = growthOwedOf(workflow, items);
-    const ready = growth === undefined && items.length > 0 && items.length === (workflow.pullRequests ?? []).length && items.every((entry) => readyToMerge(entry)) && workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING";
+    const ready = growth === undefined && items.length > 0 && items.length === (workflow.pullRequests ?? []).length && items.every((entry) => readyToMerge(entry, ownChecksOf(workflow, entry))) && workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING";
     if (workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING") {
       lines.push(growth !== undefined ? growth.words : ready ? "Ready to merge. Rovara never merges by itself: a person merges it on the code host." : "Rovara is watching it. It is not ready to merge yet.");
       const recorded = await deps.proofSummary?.(task).catch(() => undefined);

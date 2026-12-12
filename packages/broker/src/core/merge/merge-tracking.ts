@@ -6,6 +6,7 @@
 // on changes (`decisionDigest`), so a pass that saw nothing new writes nothing, and the workflow snapshot changes only when a decision changes the workflow.
 //
 // Merge tracking never presses merge: a person always does (owner decision 1). It marks a draft ready and asks for reviewers; fixes and syncs are other tasks' deciders.
+import type { OwnChecks } from "./merge.js";
 import { owedLevelOf } from "./grown-owed.js";
 import { createHash } from "node:crypto";
 import { providerOf } from "../../plugins/routing.js";
@@ -137,11 +138,12 @@ export const noCiSettled = (item: Pick<MergeTrackingItem, "ci" | "checksEverSeen
 
 /**
  * Whether a pull request is ready for a person to merge, from what tracking read (the one reading: the attention reader, the session summary and the task standing say "ready to merge" by it). Passing CI, or a repository
- * with no CI at all in every mode (owner 2026-12-12: Rovara's own checks and reviews are what there is): CI that is failing, pending, required-but-missing or unreadable never is.
+ * with no CI at all in every mode (owner 2026-12-12: Rovara's own checks and reviews are what there is) where those passed on this head (`ownChecks`): CI that is failing, pending, required-but-missing or unreadable never is.
  */
-export function readyToMerge(item: Pick<MergeTrackingItem, "state" | "draft" | "ci" | "checksEverSeen" | "review" | "branch" | "headByRovara">): boolean {
-  // A review that was asked for and has not come is not "ready": ready needs the reviews approved, or none asked for.
-  return item.state === "open" && !item.draft && (item.ci === "passing" || noCiSettled(item)) && (item.review === "approved" || item.review === "not_requested") && item.branch !== "conflicted" && item.headByRovara;
+export function readyToMerge(item: Pick<MergeTrackingItem, "state" | "draft" | "ci" | "checksEverSeen" | "review" | "branch" | "headByRovara">, ownChecks: OwnChecks): boolean {
+  // A review that was asked for and has not come is not "ready": ready needs the reviews approved, or none asked for. With no CI, Rovara's own checks and reviews must have passed on exactly this head (`ownChecksOf`), the rule the
+  // hosted Merge button holds too (`checksRefusal`), so the page never says "ready" where the button refuses.
+  return item.state === "open" && !item.draft && (item.ci === "passing" || (noCiSettled(item) && ownChecks === "passed")) && (item.review === "approved" || item.review === "not_requested") && item.branch !== "conflicted" && item.headByRovara;
 }
 /** The start of a person's head's missing-check wait, kept for the head it was seen on only. */
 export function missingSinceOf(item: Pick<MergeTrackingItem, "headSha" | "ciMissingSince"> | undefined, head: string): number | undefined {
