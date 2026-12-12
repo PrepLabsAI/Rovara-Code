@@ -112,7 +112,7 @@ import { companyInvitesThroughLambda, companyPreapprovalsThroughLambda, companyS
 import { companyMemberActionsThroughLambda } from "./company-member-forwarding.js"; import { githubLinkWiringFromEnvironment } from "./github-link-wiring.js"; import { signInLinksThroughLambda } from "./sign-in-link-routes.js"; import { personSecurityThroughLambda } from "./person-security-routes.js";
 import { companyImportThroughLambda } from "./company-import-forwarding.js";
 import type { DeveloperTaskActions, ExtraItems, TransactItems } from "./developer-task-actions.js";
-import { releaseFinishedTasksOf, markWorkflowThreadNoteAnswered, routeDeveloperTaskRequest, workflowTaskAnswerContext } from "./developer-tasks.js";
+import { releaseFinishedTasksOf, markWorkflowThreadNoteAnswered, routeDeveloperTaskRequest, taskDiffReader, workflowTaskAnswerContext } from "./developer-tasks.js";
 import { createDeveloperApiConfiguration } from "./workflow-dependencies-configuration.js";
 import { credentialRefusals, preflightConnectors, registrationWarnings, type PreflightOutcome } from "./registration-preflight.js";
 import { dynamoTurnRecordSource } from "./turns.js";
@@ -7445,7 +7445,7 @@ function buildBrokerHandler(callbackSigningKey: string) {
     taskRules: (person, companyId) => {
       if (signIn === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "task people are unavailable in this deployment");
       return { ...developerTaskRouteDependencies({ documentClient, tableName: requiredEnvironment("STATE_TABLE_NAME"), developer: signIn, now: Date.now, ...(slackCompany === undefined ? {} : { workspaces: slackCompany.workspaces, companies: slackCompany.companies }) },
-        { developerId: person.developerId, sessionId: "core", name: person.name, amr: "oidc" }, undefined, null), companyId };
+        { developerId: person.developerId, sessionId: "core", name: person.name, amr: "oidc" }, undefined, null), companyId, readPullRequestDiff: taskDiffReader(githubCredentials) };
     },
     // Lane L1b: the core's code host is the same GitHub App, company-scoped (aws/core-code-host.ts): a company's own projects' repositories only, its installation binding at every mint.
     codeModules: (core) => brokerCoreModuleDeps(process.env, {

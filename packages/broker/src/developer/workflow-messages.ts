@@ -8,7 +8,7 @@ import {
 } from "@agentx/contracts";
 import { PLAN_UNREADABLE_NEXT, budgetExhaustedWords, legacyWorkflowStopOf, planUnreadableWords, splitTextAtLines, typedStopOf, workflowStopOf, type PlanUnreadableCategory } from "@agentx/contracts";
 import { stopSentence } from "../core/notifier/words.js";
-import { GENERAL_FAKE_MADE_NOTE, browserRunnerSentenceOf, isCandidateCaptureBlockReason } from "@agentx/contracts";
+import { DECISION_LABELS, GENERAL_FAKE_MADE_NOTE, browserRunnerSentenceOf, isCandidateCaptureBlockReason } from "@agentx/contracts";
 import { E2E_OWNER_SENTENCES } from "../e2e/owner-sentences.js";
 import { WORKFLOW_ACTION_IDS } from "./workflow-actions.js";
 import { reviewOnlyMessages } from "../core/proof/agent-rerun.js";
@@ -111,7 +111,7 @@ const plural = (count: number, one: string, many = `${one}s`) => `${count} ${cou
 
 /** The approval modal's title and submit label, named after the document being decided on. */
 export function workflowModalCopy(workflow: Pick<WorkflowSnapshot, "path" | "reviewPhase">, decision: "APPROVE" | "REQUEST_CHANGES"): { title: string; submit: string } {
-  if (decision === "REQUEST_CHANGES") return { title: "Request changes", submit: "Send changes" };
+  if (decision === "REQUEST_CHANGES") return { title: DECISION_LABELS.requestChanges, submit: "Send changes" };
   const name = workflowDocumentName(workflow);
   return { title: `Approve ${name}`, submit: name === "coding plan" ? "Approve and start coding" : "Approve and continue" };
 }
@@ -472,10 +472,10 @@ function planReview(context: WorkflowMessageContext, exits: ReturnType<typeof ex
   const decide = (decision: "APPROVE" | "REQUEST_CHANGES") => JSON.stringify({ taskId: context.taskId, revision: workflow.revision, digest: document?.sha256, decision,
     ...(decision === "APPROVE" && context.workBreakdownDigest !== undefined ? { workBreakdownDigest: context.workBreakdownDigest } : {}) });
   const decisions = document === undefined ? [exits.close] : needsE2ECorrection ? [
-    exits.button("agentx_workflow_changes", "Request changes", { value: decide("REQUEST_CHANGES") }), exits.close,
+    exits.button("agentx_workflow_changes", DECISION_LABELS.requestChanges, { value: decide("REQUEST_CHANGES") }), exits.close,
   ] : [
     exits.button("agentx_workflow_approve", `Approve ${name}`, { value: decide("APPROVE"), primary: true }),
-    exits.button("agentx_workflow_changes", "Request changes", { value: decide("REQUEST_CHANGES") }),
+    exits.button("agentx_workflow_changes", DECISION_LABELS.requestChanges, { value: decide("REQUEST_CHANGES") }),
     exits.close,
   ];
   const tail: string[] = [];

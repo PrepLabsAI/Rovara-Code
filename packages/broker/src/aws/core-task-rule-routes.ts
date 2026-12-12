@@ -118,9 +118,17 @@ const line = (text: string): string => {
   return flat.length <= DEVELOPER_EVENT_TEXT_MAX ? flat : `${flat.slice(0, DEVELOPER_EVENT_TEXT_MAX - 1)}…`;
 };
 
-const MOMENT_WORDS: Record<string, string> = { started: "Task started", plan_ready: "Plan ready for review", pr_opened: "Pull request opened", merged: "Pull request merged", closed: "Task closed" };
+const MOMENT_WORDS: Record<string, string> = { started: "Task started", plan_ready: "Plan ready for review", pr_opened: "Pull request ready for review", merged: "Pull request merged", closed: "Task closed" };
 const DECISION_WORDS: Record<WorkflowSnapshot["decisions"][number]["decision"], string> = { APPROVE: "Approved", REQUEST_CHANGES: "Changes requested", REJECT: "Rejected", SKIP: "Skipped" };
 const SOURCE_WORDS: Record<string, string> = { GATE: "", SEND_BACK: " (sent back to coding)", FINDINGS: " (review findings answered)", AUTO_FIX: " (Rovara sent it back to fix)", AUTO_RETRY: " (Rovara retried a step)" };
+
+/** W1211-31: what a decision was about, from the document its digest names: " the requirements", " the design", " the plan"; nothing for a decision on no document (a send-back, a merge). A bare "Approved" said nothing. */
+const DOCUMENT_WORDS: Readonly<Record<string, string>> = { requirements: " the requirements", design: " the design", plan: " the plan" };
+function documentWords(artifacts: WorkflowSnapshot["artifacts"] | undefined, decision: WorkflowSnapshot["decisions"][number]): string {
+  if (decision.decision !== "APPROVE" && decision.decision !== "REJECT") return "";
+  const type = artifacts?.find((artifact) => artifact.sha256 === decision.artifactDigest)?.type;
+  return type === undefined ? "" : DOCUMENT_WORDS[type] ?? "";
+}
 
 /** The reason a decision gets when the person gave none (`workflow-subject.ts`): the line already says it, so it is not said twice ("Approved: Approved."). */
 const DEFAULT_REASONS: ReadonlySet<string> = new Set(["approved.", "rejected.", "changes requested."]);
@@ -157,7 +165,7 @@ async function mayReadMoney(deps: DeveloperTaskRouteDependencies, task: Develope
 /** The set a pull request's two log entries share: `status:pr_opened#<h>` (the moment) and `pr:<h>` (the links) are written for the same milestone, so the timeline says it once (G1204-108). */
 const prSetOf = (entry: TaskLogEntry): string | undefined => (entry.kind === "pr" && entry.key.startsWith("pr:") ? entry.key.slice(3) : entry.kind === "status" && entry.moment === "pr_opened" && entry.key.startsWith("status:pr_opened#") ? entry.key.slice("status:pr_opened#".length) : undefined);
 
-/** The log as timeline events. A pull request is one line, "Pull request opened: <link>", however many times its milestone was heard (a retry, a resumed delivery): its moment and its links become one line, and a link already said is not said again. A new pull request has its own line. */
+/** The log as timeline events. A pull request is one line, "Pull request ready for review: <link>" (W1211-25: the milestone is the pull request becoming ready, which for a draft is minutes after the publish step opened it, so "opened" read as a second open), however many times its milestone was heard (a retry, a resumed delivery): its moment and its links become one line, and a link already said is not said again. A new pull request has its own line. */
 function logEvents(logged: readonly TaskLogEntry[]): DeveloperTaskEvent[] {
   const linked = new Set(logged.filter((entry) => entry.kind === "pr").flatMap((entry) => prSetOf(entry) ?? []));
   const said = new Set<string>();
@@ -177,7 +185,7 @@ function logEvents(logged: readonly TaskLogEntry[]): DeveloperTaskEvent[] {
 export async function coreTimeline(store: Pick<DocumentStore, "query">, companyId: OrgId, task: DeveloperTaskRecord, limit: number, revealMoney = false): Promise<DeveloperTaskEvent[]> {
   const logged = await readTaskLog(store, companyId, task.taskId).catch(() => [] as TaskLogEntry[]);
   const decisions = (task.workflow?.decisions ?? []).map((decision): DeveloperTaskEvent => ({
-    at: decision.at, kind: "status", text: line(`${DECISION_WORDS[decision.decision] ?? "Decided"}${SOURCE_WORDS[decision.source ?? "GATE"] ?? ""}${decision.actorRole === "AGENTX" ? (autoReasonWords(decision) === undefined ? "" : `: ${autoReasonWords(decision)}`) : !sayReason(decision.reason) ? "" : `: ${decision.reason}`}`),
+    at: decision.at, kind: "status", text: line(`${DECISION_WORDS[decision.decision] ?? "Decided"}${documentWords(task.workflow?.artifacts, decision)}${SOURCE_WORDS[decision.source ?? "GATE"] ?? ""}${decision.actorRole === "AGENTX" ? (autoReasonWords(decision) === undefined ? "" : `: ${autoReasonWords(decision)}`) : !sayReason(decision.reason) ? "" : `: ${decision.reason}`}`),
   }));
   // A task that started from the queue under a per-task limit lowered while it waited says so: the limit is never cut without a word.
   const lowered = (task as DeveloperTaskRecord & QueueRecordFields).limitLoweredWhileQueued;

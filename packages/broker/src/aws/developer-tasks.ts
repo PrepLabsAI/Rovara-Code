@@ -1,6 +1,7 @@
 
 import type { TransactItem } from "@agentx/contracts";
 import { devRouteOf } from "./dev-route-scopes.js";
+import type { GitHubAppCredentialProvider } from "../github-app.js";
 import { withoutDesignReviewMoney } from "../core/task-flow/money-view.js";
 import type { SlackWorkspaceScope } from "@agentx/contracts";
 import { isCompanyReadLimit, recordInCompany } from "./company-check.js";
@@ -56,7 +57,8 @@ import { missingTaskWords } from "../core-host/task-route-answer.js";
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
 import { LIST_ROW_WINDOW, isListReadBudget, readRowsInWindow } from "../core/ordered-reads.js";
 import { withRequestReadMemo } from "../core/request-read-memo.js";
-import { TaskRowViewSchema, TaskStatusSchema, rowStandingOf } from "@agentx/contracts";
+import { TaskRowViewSchema, TaskStatusSchema, rowStandingOf, type TaskRowView } from "@agentx/contracts";
+import { doneViewCore } from "../core/task-view/view.js";
 import { type WorkflowSnapshot, clientNameOfRecord, typedStopOf } from "@agentx/contracts";
 import { STATUS_LABEL, actionWords } from "../core/notifier/words.js";
 import { workflowDocumentName } from "../developer/workflow-messages.js";
@@ -661,6 +663,17 @@ interface ListTasksState {
  */
 const LIST_ROWS_WITHOUT_DETAIL: ReadonlySet<DeveloperTaskStatus> = new Set<DeveloperTaskStatus>(["CLOSED", "CANCELLED"]);
 
+/**
+ * W1211-22: the reader the task diff route needs (`readPullRequestDiff`), from the GitHub App: one page of 30 changed files of a pull request the task recorded. The core task's rules had none since the old
+ * workflow's routes were removed, so every Changes tab answered "The diff could not be loaded" (503 RUNTIME_UNAVAILABLE).
+ */
+export const taskDiffReader = (github: Pick<GitHubAppCredentialProvider, "getPullRequestFilesPage">): NonNullable<DeveloperTaskRouteDependencies["readPullRequestDiff"]> =>
+  (repositoryUrl, number, page) => github.getPullRequestFilesPage(repositoryUrl, number, page, 30);
+
+/** The view of a closed or cancelled row: finished, the same for every reader, from the record alone (an answered task reads "answered", any other "closed"). */
+export const closedRowView = (task: Pick<DeveloperTaskRecord, "taskId" | "workflow">): TaskRowView =>
+  ({ id: task.taskId, version: task.workflow?.revision ?? 0, ...doneViewCore(task.workflow?.outcome === "ANSWERED" ? "answered" : "closed") });
+
 const listPageResult = (tasks: ListTasksResult["tasks"], more: boolean, sk: string): ListTasksResult =>
   more ? { tasks, nextCursor: encodeCursor(sk) } : { tasks };
 
@@ -737,9 +750,10 @@ async function examineListedCoreRow(
   if (!visible || data === undefined) return undefined;
   if (query.project !== null && data.project !== query.project) return undefined;
   if (query.status !== undefined && current !== query.status) return undefined;
-  // The detail only from the task record itself (the caller's own, in their company), never from an index row alone. A closed or cancelled row carries none (the app never reads it).
-  const detail = query.detailed && task !== undefined && task.developerId === caller.developerId && !LIST_ROWS_WITHOUT_DETAIL.has(current)
-    ? await listRowDetail(deps, caller, task, current, query.standing) : {};
+  // The detail only from the task record itself (the caller's own, in their company), never from an index row alone. A closed or cancelled row carries no read detail, only its finished view, which the record
+  // alone decides (W1211-02: without it the app could not list a closed task under Recently done).
+  const own = query.detailed && task !== undefined && task.developerId === caller.developerId;
+  const detail = !own ? {} : LIST_ROWS_WITHOUT_DETAIL.has(current) ? { view: closedRowView(task) } : await listRowDetail(deps, caller, task, current, query.standing);
   return { taskId: data.taskId, title: data.title, project: data.project, status: current, shared: data.shared, createdAt: data.createdAt, updatedAt: data === task ? lastActivityOf(row.updatedAt, task?.updatedAt) : row.updatedAt, ...detail };
 }
 

@@ -1,7 +1,7 @@
 // Spec 061 slice 2: comments as the task page shows them, in its HTML and in its JSON API. A stored comment becomes a
 // view with no IDs of people: the author's name, whether they are an owner, whether they are the reader, and the AgentX
 // chip only for an item AgentX wrote. Text is redacted again here; the page escapes it (HTML) or sets it as text (script).
-import { redactText, type CommentDocument, type CommentTarget } from "@agentx/contracts";
+import { DECISION_LABELS, redactText, type CommentDocument, type CommentTarget } from "@agentx/contracts";
 import { escapeHtml } from "../web-session.js";
 import type { PlanAnchor } from "./render-plan.js";
 
@@ -80,7 +80,7 @@ const claimElementId = (anchor: PlanAnchor, version: number, claimId: string): s
  * sent with the owner's. Both are in the page's script copy too.
  */
 function sentNote(comment: Pick<PageCommentView, "author" | "sentWith">): string {
-  if (comment.sentWith === "REQUEST_CHANGES") return "Sent with Request changes, so it can't be edited.";
+  if (comment.sentWith === "REQUEST_CHANGES") return `Sent with ${DECISION_LABELS.requestChanges}, so it can't be edited.`;
   if (comment.sentWith === undefined) return "Sent with a decision, so it can't be edited.";
   return comment.author.owner ? "Sent with your approval, so it can't be edited." : "Sent with the owner's approval, so it can't be edited.";
 }

@@ -26,14 +26,14 @@ describe("the pull request on a task's activity", () => {
     // The retry hears it again, and a resumed delivery hears it later with another time.
     await handler.on(milestone("2026-12-04T15:10:00.000Z", 13));
     await handler.on(milestone("2026-12-04T15:12:30.000Z", 13));
-    expect(await lines(store)).toEqual(["Pull request opened: https://github.com/example/demo/pull/13"]);
+    expect(await lines(store)).toEqual(["Pull request ready for review: https://github.com/example/demo/pull/13"]);
   });
 
   it("keeps a line for a pull request that is really new", async () => {
     const { store, handler } = await setup();
     await handler.on(milestone("2026-12-04T15:10:00.000Z", 13));
     await handler.on(milestone("2026-12-04T15:20:00.000Z", 14));
-    expect(await lines(store)).toEqual(["Pull request opened: https://github.com/example/demo/pull/13", "Pull request opened: https://github.com/example/demo/pull/14"]);
+    expect(await lines(store)).toEqual(["Pull request ready for review: https://github.com/example/demo/pull/13", "Pull request ready for review: https://github.com/example/demo/pull/14"]);
   });
 
   it("says a link once even when two sets of pull requests name it, and still says the moment when no link is safe to show", async () => {
@@ -43,7 +43,7 @@ describe("the pull request on a task's activity", () => {
     await handler.on(milestone("2026-12-04T15:30:00.000Z", 16, { pullRequests: [{ repository: "demo", number: 16, url: "http://insecure.example/16" }] }));
     const said = await lines(store);
     expect(said.filter((text) => text.includes("/pull/13"))).toHaveLength(1);
-    expect(said).toContain("Pull request opened: https://github.com/example/demo/pull/15");
-    expect(said.at(-1)).toBe("Pull request opened");
+    expect(said).toContain("Pull request ready for review: https://github.com/example/demo/pull/15");
+    expect(said.at(-1)).toBe("Pull request ready for review");
   });
 });
