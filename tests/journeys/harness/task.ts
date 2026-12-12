@@ -17,10 +17,10 @@ export const HEALTH_PLAN = planAnswer(
   { checks: { checks: [{ label: "node runs", cwd: "repo/demo", executable: "node", args: ["--version"], proves: ["1.1", "nc1"] }], none_reason: null } },
 );
 
-/** A plan whose one check passes only once health.txt exists in the repository: the first implement that writes nothing fails it. */
+/** A plan whose one check passes only once health.txt exists in the repository: the first implement that writes nothing fails it. The check runs the project's own script (check-health.js, in the starting commit), not a one-off `node -e`, which the plan check sends back for a behaviour requirement. */
 export const FILE_CHECK_PLAN = planAnswer(
   planDocument({ title: "Add the health endpoint", claims: [{ id: "1", text: "The service answers /health.", children: [{ id: "1.1", text: "The change is in health.txt, and tests/health.test.ts covers it." }] }] }),
-  { checks: { checks: [{ label: "health.txt exists", cwd: "repo/demo", executable: "node", args: ["-e", "process.exit(require('fs').existsSync('health.txt') ? 0 : 1)"], proves: ["1.1", "nc1"] }], none_reason: null } },
+  { checks: { checks: [{ label: "health.txt exists", cwd: "repo/demo", executable: "node", args: ["check-health.js"], proves: ["1.1", "nc1"] }], none_reason: null } },
 );
 
 export const clean = (): ReturnType<typeof fauxAssistantMessage>[] => Array.from({ length: 4 }, () => fauxAssistantMessage('{"findings":[]}'));
