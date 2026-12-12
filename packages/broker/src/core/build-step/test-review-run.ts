@@ -14,7 +14,7 @@
 //            row was written, a row that does not read) is read by the table with the rules live and nothing reviewed: "review pending", never Proven (`proof-table.ts` `testRequirementInputOf`). Only a proof with no stamp (verified
 //            before the rules) keeps the old reading.
 import { randomUUID } from "node:crypto";
-import { change, PROOF_RULES_VERSION, readTestReviewVerdict, testReviewKey, TestProofSchema, when, type ChangedTestSource, type DocumentKey, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
+import { change, PROOF_RULES_VERSION, readTestReviewVerdict, testReviewKey, TestProofSchema, when, type ChangedTestSource, type DocumentKey, type StoredDocument, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -224,11 +224,11 @@ export const testReviewClaimKey = (workspace: DocumentKey, candidateDigest: stri
 async function claimReview(deps: TaskFlowDeps, key: DocumentKey, taskId: string): Promise<string | undefined> {
   const at = (deps.now?.() ?? new Date()).getTime();
   const token = randomUUID();
+  const item: StoredDocument = { ...key, entityType: "TEST_REVIEW_CLAIM", taskId, token, claimedAt: at };
+  // A claim is short-lived: the store may sweep it a day later (one left by an asker that stopped is stale long before).
   const ttl = deps.store.ttlAttribute;
-  const written = await deps.store.put({
-    item: { ...key, entityType: "TEST_REVIEW_CLAIM", taskId, token, claimedAt: at, ...(ttl === undefined ? {} : { [ttl]: Math.floor(at / 1000) + 86_400 }) },
-    condition: when.or(when.absent(), when.lt("claimedAt", at - TEST_REVIEW_CLAIM_STALE_MS)),
-  });
+  if (ttl !== undefined) item[ttl] = Math.floor(at / 1000) + 86_400;
+  const written = await deps.store.put({ item, condition: when.or(when.absent(), when.lt("claimedAt", at - TEST_REVIEW_CLAIM_STALE_MS)) });
   return written.applied ? token : undefined;
 }
 
@@ -254,26 +254,36 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
   const checking = await checkingModelOf(deps, task.workspaceId).catch(() => undefined);
   const call = deps.tierReviewCall;
   const testDiff = input.files.filter((file) => isTestPath(file.path) && file.status !== "removed" && (file.patch ?? "") !== "").map((file) => `--- ${file.path}\n${file.patch}`).join("\n").slice(0, REVIEW_PATCH_MAX_CHARS + 1);
-  const testSources = testSourcesOf(input.files);
+  const ask: OneReviewInput = { proof, workflow, digest, workspace: location.workspaceKey, checking, call, testDiff, testSources: testSourcesOf(input.files) };
   for (const [checkId, requirements] of owed) {
-    const key = testReviewKey(checkId);
-    const claim = testReviewClaimKey(location.workspaceKey, digest, checkId);
-    const token = await claimReview(deps, claim, task.taskId);
-    if (token === undefined) { done.lost += 1; continue; }
-    try {
-      const fresh = await readKeptRow(deps, location.workspaceKey, digest);
-      if (fresh !== undefined && isSettledIn(fresh, key)) continue;
-      const requirement = requirements.map((text) => `- ${text}`).join("\n").slice(0, REQUIREMENTS_MAX_CHARS);
-      // Anything that stops a review (no reviewer, no meter, no model, a throw) is kept as such: every requirement the test covers says why in words, and the task never waits on it. A test review is never made unmetered.
-      const outcome: TestReviewOutcome = call === undefined ? { ran: false, failure: "no_reviewer" } : deps.tierReviewMeter === undefined ? { ran: false, failure: "no_meter" } : checking === undefined ? { ran: false, failure: "no_model" }
-        : await reviewRovaraTest({ call, model: checking, requirement, testDiff, results: resultsOf(proof, workflow, [checkId]), meter: meterOf(deps, task, checking, digest, testDiff.length) }).catch((): TestReviewOutcome => ({ ran: false, failure: "review_error" }));
-      await keepReview(deps, location.workspaceKey, digest, { key, outcome, attempts: (fresh?.attempts[key] ?? 0) + 1, testSources });
-      done.asked += 1;
-    } finally {
-      await releaseClaim(deps, claim, token);
-    }
+    const result = await askOneReview(deps, task, ask, checkId, requirements);
+    if (result === "lost") done.lost += 1;
+    if (result === "asked") done.asked += 1;
   }
   return done;
+}
+
+interface OneReviewInput { proof: ProofContext; workflow: WorkflowSnapshot; digest: string; workspace: DocumentKey; checking: CheckingModel | undefined; call: TaskFlowDeps["tierReviewCall"]; testDiff: string; testSources: ChangedTestSource[] }
+
+/** One test's review, under its claim: "lost" when another asker holds it, "settled" when a review was kept meanwhile, "asked" when this pass asked and kept it. The claim is always given back. */
+async function askOneReview(deps: TaskFlowDeps, task: TaskRecord, input: OneReviewInput, checkId: string, requirements: readonly string[]): Promise<"lost" | "settled" | "asked"> {
+  const { proof, workflow, digest, workspace, checking, call, testDiff } = input;
+  const key = testReviewKey(checkId);
+  const claim = testReviewClaimKey(workspace, digest, checkId);
+  const token = await claimReview(deps, claim, task.taskId);
+  if (token === undefined) return "lost";
+  try {
+    const fresh = await readKeptRow(deps, workspace, digest);
+    if (fresh !== undefined && isSettledIn(fresh, key)) return "settled";
+    const requirement = requirements.map((text) => `- ${text}`).join("\n").slice(0, REQUIREMENTS_MAX_CHARS);
+    // Anything that stops a review (no reviewer, no meter, no model, a throw) is kept as such: every requirement the test covers says why in words, and the task never waits on it. A test review is never made unmetered.
+    const outcome: TestReviewOutcome = call === undefined ? { ran: false, failure: "no_reviewer" } : deps.tierReviewMeter === undefined ? { ran: false, failure: "no_meter" } : checking === undefined ? { ran: false, failure: "no_model" }
+      : await reviewRovaraTest({ call, model: checking, requirement, testDiff, results: resultsOf(proof, workflow, [checkId]), meter: meterOf(deps, task, checking, digest, testDiff.length) }).catch((): TestReviewOutcome => ({ ran: false, failure: "review_error" }));
+    await keepReview(deps, workspace, digest, { key, outcome, attempts: (fresh?.attempts[key] ?? 0) + 1, testSources: input.testSources });
+    return "asked";
+  } finally {
+    await releaseClaim(deps, claim, token);
+  }
 }
 
 const json = (value: unknown): never => JSON.parse(JSON.stringify(value)) as never;
