@@ -5,9 +5,9 @@
  *
  * - beta: `openai,bedrock,openrouter`: company-key OpenAI, the company's own Bedrock and the company's own OpenRouter key for its
  *   agents (DEC 254zzz524 for bedrock; OpenRouter switched on by owner go 2026-12-03).
- * - production: `openai,openrouter`: company-key OpenAI, and OpenRouter switched on by owner go 2026-12-03. Production does not name
- *   `bedrock` yet (PRODUCTION_SOURCE_KINDS allows it; PRODUCTION_SOURCE_KINDS_NAMED_REFUSAL makes a production deploy name its kinds).
- * Cloud's ops/pipeline/switches.json carries the same two strings, character for character.
+ * - production: `openai,bedrock,openrouter`, the same as beta: company-key OpenAI, OpenRouter (owner go 2026-12-03) and the company's own Bedrock for its agents (owner go 2026-12-12;
+ *   PRODUCTION_SOURCE_KINDS allows it; PRODUCTION_SOURCE_KINDS_NAMED_REFUSAL makes a production deploy name its kinds).
+ * Cloud's ops/pipeline/switches.json carries the same string for each environment, character for character.
  */
 export type GatewaySwitchesEnvironment = "beta" | "production";
 
@@ -22,7 +22,7 @@ export interface GatewaySwitches {
 const SWITCHES: GatewaySwitches = Object.freeze({
   environments: Object.freeze({
     beta: Object.freeze({ aiSourceKinds: "openai,bedrock,openrouter" }),
-    production: Object.freeze({ aiSourceKinds: "openai,openrouter" }),
+    production: Object.freeze({ aiSourceKinds: "openai,bedrock,openrouter" }),
   }),
 });
 

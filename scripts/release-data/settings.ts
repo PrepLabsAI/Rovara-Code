@@ -134,6 +134,8 @@ export function orchestratorSettingsParameters(env: SettingsEnvironment, setting
   const o = settings.slack.orchestrator;
   return Object.freeze({
     ModelProvider: o.modelProvider, ModelId: o.modelId, ModelFallback: o.modelFallback, GateClassifierProvider: o.gateClassifierProvider, GateClassifierModelId: o.gateClassifierModelId, SlowTurnMinutes: String(o.slowTurnMinutes),
+    // PROD-CHECKLIST F4: the install-wide OpenRouter secret is empty on every stack, like the control plane's and the runtime's (control-plane.ts OPENROUTER_SECRET_PARAMETER). Shown as set or not set.
+    OpenRouterSecretArn: "",
   });
 }
 
@@ -197,9 +199,9 @@ export function signInSinceParameters(planned: Readonly<Record<string, string>>,
   return out;
 }
 
-/** What a line says for a value: an id is only "set" or "not set" (a changed id is "set" to "set, a different one"); anything else is its text. */
+/** What a line says for a value: an id (or the OpenRouter secret's ARN, which carries the account id) is only "set" or "not set" (a changed id is "set" to "set, a different one"); anything else is its text. */
 function shown(name: string, was: string, now: string): { was: string; now: string } {
-  if (!SETTINGS_IDENTITY_PARAMETERS.has(name)) return { was, now };
+  if (!SETTINGS_IDENTITY_PARAMETERS.has(name) && name !== "OpenRouterSecretArn") return { was, now };
   const word = (value: string): string => (value === "" ? "not set" : "set");
   return { was: word(was), now: word(now) === "set" && word(was) === "set" ? "set, a different one" : word(now) };
 }

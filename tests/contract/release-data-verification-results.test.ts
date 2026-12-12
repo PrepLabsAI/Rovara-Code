@@ -1,4 +1,4 @@
-// M6a (plan 6.1) and D16: the release data reaches the stack. ROVARA_VERIFICATION_RESULTS is on for beta through infra (the release's context), production's template is unchanged, and
+// M6a (plan 6.1) and D16: the release data reaches the stack. ROVARA_VERIFICATION_RESULTS is on for beta and production through infra (the release's context), a self-hosted template is unchanged, and
 // TestServiceImages=mirrored rides the release for BOTH environments as an explicit parameter instead of a hand edit.
 import { readFileSync } from "node:fs";
 import { Stack } from "aws-cdk-lib";
@@ -39,7 +39,7 @@ describe("the verification results switch through infra", () => {
     expect(readFileSync("packages/broker/src/core/test-env/known-failing.ts", "utf8")).toContain(`env["${VERIFICATION_RESULTS_VARIABLE}"] === "1"`);
   });
 
-  it("without the context no function carries it: production's template is the one it was", () => {
+  it("without the context no function carries it: a self-hosted template is the one it was", () => {
     expect(withVariable(off)).toEqual([]);
   });
 
@@ -118,11 +118,11 @@ describe("the release data the control plane deploy carries", () => {
     for (const env of RELEASE_ENVIRONMENTS) for (const name of Object.keys(CONTROL_PLANE_RELEASE_PARAMETERS[env])) expect(declared).toContain(name);
   });
 
-  it("the verification results context is beta's alone, and its key is the infra's; each environment names itself", () => {
+  it("the verification results context is on for beta and production (owner 2026-12-12), and its key is the infra's; each environment names itself", () => {
     expect(CONTROL_PLANE_RELEASE_CONTEXT.beta).toEqual({ [RELEASE_ENVIRONMENT_CONTEXT_KEY]: "beta", [VERIFICATION_RESULTS_CONTEXT_KEY]: "1" });
-    expect(CONTROL_PLANE_RELEASE_CONTEXT.production).toEqual({ [RELEASE_ENVIRONMENT_CONTEXT_KEY]: "production" });
+    expect(CONTROL_PLANE_RELEASE_CONTEXT.production).toEqual({ [RELEASE_ENVIRONMENT_CONTEXT_KEY]: "production", [VERIFICATION_RESULTS_CONTEXT_KEY]: "1" });
     expect(controlPlaneContextArguments("beta")).toEqual(["-c", `${RELEASE_ENVIRONMENT_CONTEXT_KEY}=beta`, "-c", `${VERIFICATION_RESULTS_CONTEXT_KEY}=1`]);
-    expect(controlPlaneContextArguments("production")).toEqual(["-c", `${RELEASE_ENVIRONMENT_CONTEXT_KEY}=production`]);
+    expect(controlPlaneContextArguments("production")).toEqual(["-c", `${RELEASE_ENVIRONMENT_CONTEXT_KEY}=production`, "-c", `${VERIFICATION_RESULTS_CONTEXT_KEY}=1`]);
   });
 
   it("decides the environment by account, never by profile name: beta only in the beta account", () => {

@@ -37,7 +37,7 @@
       "modelId": "us.anthropic.claude-sonnet-4-6",
       "modelFallback": "none",
       "gateClassifierProvider": "amazon-bedrock",
-      "gateClassifierModelId": "amazon.nova-lite-v1:0",
+      "gateClassifierModelId": "us.anthropic.claude-haiku-4-5-20251001-v1:0",
       "slowTurnMinutes": 5
     }
   },

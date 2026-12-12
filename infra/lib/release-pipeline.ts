@@ -21,7 +21,7 @@ import {
   RELEASE_IMAGE_REPOSITORY_ACTIONS,
 } from "./model-gateway-boundary.js";
 import { RESOURCE_PREFIX } from "./model-gateway-contracts.js";
-import { MACHINE_IMAGE_KEY_TAG, MACHINE_IMAGE_PENDING_SETTING, MACHINE_IMAGE_PIN_SETTING, MACHINE_IMAGE_PINNED_TAG, MACHINE_IMAGE_PURPOSE_TAG } from "@agentx/contracts";
+import { MACHINE_IMAGE_KEY_TAG, MACHINE_IMAGE_PENDING_SETTING, MACHINE_IMAGE_PIN_SETTING, MACHINE_IMAGE_PINNED_TAG, MACHINE_IMAGE_PURPOSE_TAG, testServiceMirrorRepositories } from "@agentx/contracts";
 import { legacyNaming } from "./naming.js";
 import { portGuardNamesParameter, portGuardNamesReadStatements, portGuardStepCommands, portGuardStepVariables } from "./port-guard-step.js";
 import { AGENTX_SLACK_ORCHESTRATOR_REPOSITORY } from "./slack-orchestrator.js";
@@ -587,6 +587,12 @@ function buildProductionReleasePolicies(
       resources: AGENTX_RELEASE_STACKS.map((name) => scoped("cloudformation", `stack/${name}/*`)),
     }),
     ...machineImageReleaseStatements(scoped, stack.partition, stack.region),
+    // B1 (scripts/release-production.ts assertTestServiceMirror): before it switches the install to mirrored test-service images, the release reads that the five starter copies are in the registry. Read only, those five repositories.
+    new iam.PolicyStatement({
+      sid: "ReadTestServiceMirror",
+      actions: ["ecr:DescribeImages", "ecr:BatchGetImage"],
+      resources: testServiceMirrorRepositories("production").map((mirror) => scoped("ecr", `repository/${mirror.repositoryName}`)),
+    }),
     useConnection,
   ];
 }

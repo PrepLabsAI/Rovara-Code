@@ -7,6 +7,10 @@ import { assertSignInConfirmed, liveParameters, planRelease, typedParametersFrom
 export type ReleaseEnvironment = "beta" | "production";
 export const RELEASE_ENVIRONMENTS: readonly ReleaseEnvironment[] = ["beta", "production"];
 
+/** The install-wide OpenRouter secret (a Secrets Manager ARN, which carries the account id): empty on every stack the release deploys, in both environments. Shown as set or not set, never as text. */
+export const OPENROUTER_SECRET_PARAMETER = "OpenRouterSecretArn";
+const RUNTIME_RELEASE_PARAMETERS: Readonly<Record<string, string>> = Object.freeze({ [OPENROUTER_SECRET_PARAMETER]: "" });
+
 /**
  * The flag audit (2026-12-10): the control plane's operator switches and limits that no release wrote. Each kept whatever `agentx config set` or a hand change set last, so the two environments drifted
  * (WorkflowDependenciesEnabled was off on beta and on in production; BrokerSdkTracing on in beta only). The release now writes ONE value on both. The Slack and sign-in switches are M5b's
@@ -16,6 +20,8 @@ export const RELEASE_ENVIRONMENTS: readonly ReleaseEnvironment[] = ["beta", "pro
  *  - secret ARNs, network ids and image digests: they name the account's own resources (identity), and the release already derives the ones it needs from stack outputs.
  * Values: what both environments run today, except WorkflowDependenciesEnabled (production's `true`: new behaviour ships on, and beta must run what production runs) and BrokerSdkTracing (beta's `true`:
  * owner-approved beta first on 2026-12-04, proven since; production changes on its next release, PROD-CHECKLIST F1).
+ * OpenRouterSecretArn is the one empty value written on purpose (PROD-CHECKLIST F4, owner 2026-12-12): no worker uses an install-wide OpenRouter key, and beta holds none, so production's was set by hand and the
+ * release now clears it. Company keys are not this: they live in the model gateway's own key store.
  */
 function installSwitches(): Readonly<Record<string, string>> {
   return {
@@ -27,6 +33,7 @@ function installSwitches(): Readonly<Record<string, string>> {
     CoreSystemRuns: "on",
     CoreTaskSafetyCapUsd: "50",
     McpConfirmElicitation: "enabled",
+    [OPENROUTER_SECRET_PARAMETER]: "",
     SavedEnvironments: "0",
     TaskPeopleChangesEnabled: "true",
     TestServices: "1",
@@ -69,11 +76,12 @@ export const CONTROL_PLANE_RELEASE_PARAMETERS: Readonly<Record<ReleaseEnvironmen
 /**
  * CDK context the release passes (`-c <key>=<value>`) beyond the ones scripts/release-production.ts already derives (the firewall, the open phase, the sign-in label).
  * agentxReleaseEnvironment names the environment (infra/lib/release-environment.ts): the model register acts only where a Rovara release says so, never on a self-hosted install.
- * agentxVerificationResults=1 on beta only: known-failing and verification results (ROVARA_VERIFICATION_RESULTS) have never run on a hosted environment (plan 6.1, M6a); beta first, production on the owner's go.
+ * agentxVerificationResults=1 on both: known-failing and verification results (ROVARA_VERIFICATION_RESULTS) ran on beta first (plan 6.1, M6a); production follows by the owner's go of 2026-12-12 (PROD-CHECKLIST P7),
+ * on the condition that beta's known-failing matrix cell proves it before the release.
  */
 export const CONTROL_PLANE_RELEASE_CONTEXT: Readonly<Record<ReleaseEnvironment, Readonly<Record<string, string>>>> = Object.freeze({
   beta: Object.freeze({ agentxReleaseEnvironment: "beta", agentxVerificationResults: "1" }),
-  production: Object.freeze({ agentxReleaseEnvironment: "production" }),
+  production: Object.freeze({ agentxReleaseEnvironment: "production", agentxVerificationResults: "1" }),
 });
 
 /**
@@ -90,15 +98,35 @@ export function controlPlaneParameterArguments(env: ReleaseEnvironment, stack: s
   return Object.entries(CONTROL_PLANE_RELEASE_PARAMETERS[env]).sort(([a], [b]) => a.localeCompare(b)).flatMap(([name, value]) => ["--parameters", `${stack}:${name}=${value}`]);
 }
 
+/** A value as a was/now line shows it: empty is "(not set)", and the OpenRouter secret's ARN (it carries the account id; the release log is public CI output) is only "(set)". */
+function shownValue(name: string, value: string | undefined): string {
+  if (value === undefined || value === "") return "(not set)";
+  return name === OPENROUTER_SECRET_PARAMETER ? "(set)" : value;
+}
+
+function wasNowOf(parameters: Readonly<Record<string, string>>, deployed: (name: string) => string | undefined): string[] {
+  return Object.entries(parameters).sort(([a], [b]) => a.localeCompare(b)).map(([name, now]) => {
+    const was = deployed(name);
+    return (was ?? "") === now ? `  ${name}: same (${now === "" ? "not set" : shownValue(name, now)})` : `  ${name}: was ${shownValue(name, was)}, now ${shownValue(name, now)}`;
+  });
+}
+
 /**
  * One line for EVERY install parameter this release sets, "was" the deployed stack's value and "now" the release's, or "same" when the stack already holds it, so the whole picture (CoreAgentModel Haiku to Sonnet,
  * TestServiceImages none to mirrored) is in front of the approver before the gate. `deployed` reads the live stack (undefined: the stack, or the parameter, is not there).
  */
 export function parameterWasNowLines(env: ReleaseEnvironment, deployed: (name: string) => string | undefined): string[] {
-  return Object.entries(CONTROL_PLANE_RELEASE_PARAMETERS[env]).sort(([a], [b]) => a.localeCompare(b)).map(([name, now]) => {
-    const was = deployed(name);
-    return was === now ? `  ${name}: same (${now})` : `  ${name}: was ${was === undefined || was === "" ? "(not set)" : was}, now ${now}`;
-  });
+  return wasNowOf(CONTROL_PLANE_RELEASE_PARAMETERS[env], deployed);
+}
+
+/** The runtime stack's parameters this release sets (`--parameters AgentXProductionRuntime:<name>=<value>`): the one empty OpenRouter secret, the same in both environments. */
+export function runtimeParameterArguments(stack: string): string[] {
+  return Object.entries(RUNTIME_RELEASE_PARAMETERS).flatMap(([name, value]) => ["--parameters", `${stack}:${name}=${value}`]);
+}
+
+/** The same was/now lines for the runtime stack's parameters. */
+export function runtimeParameterWasNowLines(deployed: (name: string) => string | undefined): string[] {
+  return wasNowOf(RUNTIME_RELEASE_PARAMETERS, deployed);
 }
 
 /** The `-c` arguments for the control plane deploy, in a fixed order. */

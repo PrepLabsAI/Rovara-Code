@@ -77,6 +77,28 @@ export function verifyMirror(steps: readonly MirrorStep[], registry: MirrorRegis
   return { ok, lines };
 }
 
+/**
+ * The release's own check (B1, owner 2026-12-12): the registry questions `verifyMirror` asks, answered by ECR through the AWS CLI (read only: DescribeImages and BatchGetImage on the five repositories) instead of crane, which the
+ * release build does not have. `aws` returns the command's text and throws when it fails (an image that is not there, or a role that may not read it: both read as "not in the copy").
+ */
+export function ecrMirrorRegistry(aws: (args: readonly string[]) => string): MirrorRegistry {
+  const imageIds = (reference: string): string[] => {
+    const at = reference.indexOf("@");
+    const [repository, id] = at >= 0 ? [reference.slice(reference.indexOf("/") + 1, at), `imageDigest=${reference.slice(at + 1)}`] : [reference.slice(reference.indexOf("/") + 1, reference.lastIndexOf(":")), `imageTag=${reference.slice(reference.lastIndexOf(":") + 1)}`];
+    return [repository, id];
+  };
+  return {
+    digest: (reference) => { const [repository, id] = imageIds(reference); return aws(["ecr", "describe-images", "--repository-name", repository!, "--image-ids", id!, "--query", "imageDetails[0].imageDigest", "--output", "text"]); },
+    manifest: (reference) => { const [repository, id] = imageIds(reference); return aws(["ecr", "batch-get-image", "--repository-name", repository!, "--image-ids", id!, "--query", "images[0].imageManifest", "--output", "text"]); },
+  };
+}
+
+/** Throws, naming every missing copy, unless all five starter copies of `env` are in `registry`: a release that switches an install to `mirrored` must never leave test services failing at boot. */
+export function assertMirrorPresent(registry: string, env: string, mirror: MirrorRegistry): void {
+  const result = verifyMirror(mirrorPlan(registry, env), mirror);
+  if (!result.ok) throw new Error(`TestServiceImages would switch to mirrored, but the starter image copies are not all in this account's registry, so nothing was deployed:\n${result.lines.join("\n")}\nCopy them once (scripts/test-services-mirror.ts --copy, then --verify), then run the release again. FAIL lines can also mean the release role may not read the five repositories (ecr:DescribeImages, ecr:BatchGetImage).`);
+}
+
 function argsOf(argv: readonly string[]): { registry: string; env: string; mode: "plan" | "copy" | "verify" } {
   const value = (name: string): string => {
     const at = argv.indexOf(name);

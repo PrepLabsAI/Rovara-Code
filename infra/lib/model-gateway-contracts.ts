@@ -57,5 +57,5 @@ export function productionSourceKindsAllowed(value: string | undefined): boolean
 /** The fixed refusal for a production deploy naming a kind production may not switch on. */
 export const PRODUCTION_SOURCE_KINDS_REFUSAL = `production may switch on only these company AI sources: ${PRODUCTION_SOURCE_KINDS.join(", ")}; the others are for named test environments until a Cloud release carries them`;
 
-/** DEC 254zzz520: a production deploy with product AI must name its kinds (an install naming none keeps own Bedrock for the agents on, which production may not have). */
+/** DEC 254zzz520: a production deploy with product AI must name its kinds (an install naming none keeps own Bedrock for the agents on, which only an install that names `bedrock` should have on purpose). */
 export const PRODUCTION_SOURCE_KINDS_NAMED_REFUSAL = `production must name its company AI sources (-c rovaraAiSourceKinds=${PRODUCTION_SOURCE_KINDS.join(",")}): an install that names none leaves the agents' own-Bedrock source on`;

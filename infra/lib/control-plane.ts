@@ -87,7 +87,7 @@ export interface ControlPlaneStackProps extends StackProps {
   apiThrottle?: ApiThrottle;
   /** What the sign-in page calls the environment (signin-env-label.ts); app.ts sets it from the release's context in the legacy deployment only. Absent: the page says the environment's own name. */
   signInEnvLabel?: string;
-  /** Known-failing and verification results on (verification-results.ts): set by app.ts from the release's context, beta only today. Absent: off, the template as it was. */
+  /** Known-failing and verification results on (verification-results.ts): set by app.ts from the release's context (beta and production). Absent: off, the template as it was. */
   verificationResults?: true;
   /** Which Rovara environment this release is (release-environment.ts): set by app.ts from the release's context. Absent (a self-hosted install): no variable, the template as it was. */
   releaseEnvironment?: ReleaseEnvironmentName;
