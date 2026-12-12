@@ -28,6 +28,16 @@ const stemOf = (path: string): string => {
   return name === "index" || name === "__init__" ? basename(dirname(path)) : name;
 };
 
+const pathOfHeader = (line: string): string => line.slice(4).replace(/^"?b\//u, "").replace(/"$/u, "");
+/** Whether the file a `+++ ` header names is code the change wrote (not removed, not a test, not data). */
+const countsAsCode = (line: string): boolean => line !== "+++ /dev/null" && isCodePath(pathOfHeader(line));
+
+/** The words of one added line, up to `WORDS_MAX` in all. */
+const addWords = (words: Set<string>, line: string): void => {
+  if (words.size >= WORDS_MAX) return;
+  for (const word of line.slice(1, LINE_MAX).match(WORD) ?? []) words.add(word);
+};
+
 /** The added words of a unified diff (`git diff -U0` between two trees). Pure. */
 export function addedCodeOf(diff: string): AddedCode {
   const words = new Set<string>();
@@ -38,13 +48,11 @@ export function addedCodeOf(diff: string): AddedCode {
     if (line.startsWith("diff --git ")) { counting = false; created = false; continue; }
     if (line.startsWith("--- ")) { created = line === "--- /dev/null"; continue; }
     if (line.startsWith("+++ ")) {
-      const path = line.slice(4).replace(/^"?b\//u, "").replace(/"$/u, "");
-      counting = line !== "+++ /dev/null" && isCodePath(path);
-      if (counting && created) files.add(stemOf(path));
+      counting = countsAsCode(line);
+      if (counting && created) files.add(stemOf(pathOfHeader(line)));
       continue;
     }
-    if (!counting || !line.startsWith("+") || words.size >= WORDS_MAX) continue;
-    for (const word of line.slice(1, LINE_MAX).match(WORD) ?? []) words.add(word);
+    if (counting && line.startsWith("+")) addWords(words, line);
   }
   return { words, files };
 }

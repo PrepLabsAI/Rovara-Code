@@ -618,6 +618,10 @@ export function keepsBehaviour(plan: PlanDocument, checkProves: Readonly<Record<
   return predicted.includes("pass") && !predicted.includes("fail");
 }
 
+/** A requirement to keep that the rule has proven by Rovara's own reviewed test (`provenBy` test): only then does a pass before and after count as its proof. */
+const reviewedKeep = (plan: PlanDocument, checkProves: Readonly<Record<string, readonly string[]>>, ruled: ReadonlyMap<string, RequirementProofVerdict>, claimId: string): boolean =>
+  keepsBehaviour(plan, checkProves, claimId) && ruled.get(claimId)?.provenBy.includes("test") === true;
+
 /** The checks the test proof says prove a requirement: those that failed on the unchanged code and, for a requirement to keep, those that passed there. */
 const provingChecksOf = (failedBefore: ReadonlySet<string>, passedBefore: ReadonlySet<string>, keeps: boolean): ReadonlySet<string> => (keeps ? new Set([...failedBefore, ...passedBefore]) : failedBefore);
 
@@ -809,8 +813,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const evidence: ProofEvidence[] = [];
     const checksUsed: string[] = [];
     // A pass before and after proves a requirement to keep only where the rule has proven it by Rovara's own test, after the independent review (T6): a suite that merely passed both times, with no reviewed test, never does.
-    const reviewedKeep = keepsBehaviour(plan, ruleProves, claim.id) && ruleVerdicts.get(claim.id)?.provenBy.includes("test") === true;
-    const proving = provingChecksOf(provesChange, passedBefore, reviewedKeep);
+    const proving = provingChecksOf(provesChange, passedBefore, reviewedKeep(plan, ruleProves, ruleVerdicts, claim.id));
     // The passing runs of the project's test suite that prove this claim (`suiteProvesClaim`). A requirement about the text of a file is never one of them: reading the file is its proof, so a suite run planned for its parent does not reach it.
     let suiteProves = false;
     for (const checkId of checkOrder) {
