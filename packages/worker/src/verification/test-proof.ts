@@ -27,7 +27,7 @@ import { runChecks, type CheckPlan, type CheckRunners } from "./checks.js";
 import { isTestPath } from "./test-paths.js";
 import { testIdResolver, withTestIds, type TestIdContext } from "./test-ids.js";
 import { absentOnNew, displayLine, originalRunLooksCut, parseTestReport, skipRise } from "./test-report.js";
-import { addedCodeIn, namesOnlyNewCode, type AddedCode } from "./missing-new-code.js";
+import { absentOnBase, addedCodeIn, namesOnlyNewCode, type AddedCode } from "./missing-new-code.js";
 import { isUnconfirmedStop, isWorkspaceUnsafe, git, gitOriginalCode, type OriginalCode, type OriginalCodeRepository } from "./original-code.js";
 
 /** The whole run on the original code gets this long, inside what is left of the check round's budget. */
@@ -189,7 +189,11 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
     if (!unconfirmedStop && options.runners.reportRoot === undefined) for (const report of reports.values()) await restoreFile(report);
   }
 
-  const added = await addedCodeOfRepositories(perRepository.map(({ repository }) => repository));
+  const repositories = perRepository.map(({ repository }) => repository);
+  const addedInAll = await addedCodeOfRepositories(repositories);
+  // What the change added, less every missing name these failures give that the original code already had (`absentOnBase`).
+  const newCodeFor = (outputs: readonly string[]): Promise<AddedCode | undefined> => (addedInAll === undefined ? Promise.resolve(undefined) : absentOnBase(addedInAll, outputs, repositories));
+  const added = await newCodeFor(ran.entries.map((entry) => entry.output));
   const perCheck: TestProofItem[] = [];
   const perTest = new Map<string, TestProofItem[]>();
   const pending: Array<{ index: number; base: { checkId: string; label: string }; entry: CheckEntry }> = [];
@@ -205,7 +209,7 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
   });
   for (const { index, base, entry } of pending) {
     const tests = entry.after === "passed" || entry.after === "failed"
-      ? await perTestItems(base, reports.get(index), ran.oldReports.get(index), changedPresent, entry.after === "passed", testIdResolver({ root: options.rootPath, cwd: commands[index]!.cwd }), added) : undefined;
+      ? await perTestItems(base, reports.get(index), ran.oldReports.get(index), changedPresent, entry.after === "passed", testIdResolver({ root: options.rootPath, cwd: commands[index]!.cwd }), newCodeFor) : undefined;
     if (tests !== undefined) perTest.set(base.checkId, tests);
   }
   // TE-B3: what the run on the original code shows about the tests the change did not touch (skips that rose, tests that ran before and are gone now), from the same two reports.
@@ -332,7 +336,8 @@ function classifyEntry(entry: CheckEntry, stopped: boolean, added: AddedCode | u
 /** What the change adds to the code of every repository, together; undefined when any repository's cannot be read (then no failure is taken for missing new code). */
 async function addedCodeOfRepositories(repositories: readonly TestProofRepository[]): Promise<AddedCode | undefined> {
   const parts = await Promise.all(repositories.map((repository) => addedCodeIn(repository)));
-  return parts.some((part) => part === undefined) ? undefined : new Set(parts.flatMap((part) => [...part!]));
+  if (parts.some((part) => part === undefined)) return undefined;
+  return { words: new Set(parts.flatMap((part) => [...part!.words])), files: new Set(parts.flatMap((part) => [...part!.files])) };
 }
 
 const LOAD_FAILURE = [
@@ -461,7 +466,7 @@ async function perTestItems(
   changedPaths: readonly string[],
   checkPassed: boolean,
   resolve: ReturnType<typeof testIdResolver>,
-  added: AddedCode | undefined,
+  newCodeFor: (outputs: readonly string[]) => Promise<AddedCode | undefined>,
 ): Promise<TestProofItem[] | undefined> {
   if (report === undefined || report.before.state !== "ok" || old === undefined || old.state !== "ok") return undefined;
   // The very bytes the new run wrote: the old run did not write a report of its own, so this says nothing about the old code.
@@ -478,6 +483,7 @@ async function perTestItems(
   const idOf = async (record: TestRecord): Promise<string> => testIdOf(await resolve(record));
   const oldByKey = new Map<string, TestRecord>();
   for (const record of oldTests) oldByKey.set(await idOf(record), record);
+  const added = await newCodeFor(oldTests.filter((record) => record.status === "failed").map((record) => record.message));
   const items: TestProofItem[] = [];
   for (const record of newTests) {
     const id = await idOf(record);

@@ -299,6 +299,17 @@ describe("the proof table reads the rules (the wiring is live)", () => {
       expect(rowOf(kept({ "2": REVIEWED }), "1").ruleVerdict).toMatchObject({ result: "could_not_check", reason: "review_not_asked" });
       expect(rowOf(kept({ "1": REVIEWED, "2": REVIEWED }), "2")).toMatchObject({ result: "passed", ruleVerdict: { reason: "test_passes_without_change" } });
     });
+
+    // Kills (review 2087): the older table taking "passed before and after" as proof for a requirement to keep with NO reviewed test behind it (a proof verified before the rules, or a suite run with no Rovara test):
+    // any check that passed both times, whatever it exercised, read Proven with nobody having looked at it.
+    it("is never Proven by a pass before and after without the rule's reviewed test", () => {
+      const legacy: ProofContext = { ...baseProof, plan: keepPlan, testProof: passesOnOld };
+      expect(rowOf(legacy, "1").ruleVerdict).toBeUndefined();
+      expect(rowOf(legacy, "1").result).toBe("passed");
+      expect(rowOf(legacy, "1").evidence.every((entry) => entry.state !== "proven")).toBe(true);
+      const failedReview: TestReviewOutcome = { ran: true, verdict: { checks: answer(false, "does not exercise it"), failsForRightReason: answer(true), real: answer(true) } };
+      expect(rowOf(kept({ "1": failedReview, "2": REVIEWED }), "1")).toMatchObject({ result: "passed", ruleVerdict: { reason: "review_failed" } });
+    });
   });
 
   // Kills: (b) proven by the screen's test in the table, and (a)/(b) merged.

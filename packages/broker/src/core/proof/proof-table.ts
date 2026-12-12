@@ -808,7 +808,9 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const covered = new Set([claim.id, ...flatClaims(claim.children ?? []).map((child) => child.id)]);
     const evidence: ProofEvidence[] = [];
     const checksUsed: string[] = [];
-    const proving = provingChecksOf(provesChange, passedBefore, keepsBehaviour(plan, ruleProves, claim.id));
+    // A pass before and after proves a requirement to keep only where the rule has proven it by Rovara's own test, after the independent review (T6): a suite that merely passed both times, with no reviewed test, never does.
+    const reviewedKeep = keepsBehaviour(plan, ruleProves, claim.id) && ruleVerdicts.get(claim.id)?.provenBy.includes("test") === true;
+    const proving = provingChecksOf(provesChange, passedBefore, reviewedKeep);
     // The passing runs of the project's test suite that prove this claim (`suiteProvesClaim`). A requirement about the text of a file is never one of them: reading the file is its proof, so a suite run planned for its parent does not reach it.
     let suiteProves = false;
     for (const checkId of checkOrder) {

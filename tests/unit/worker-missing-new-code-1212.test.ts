@@ -5,9 +5,9 @@ import { rm } from "node:fs/promises";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ProjectCommand } from "../../packages/contracts/src/index.js";
-import { addedCodeOf, namesOnlyNewCode } from "../../packages/worker/src/verification/missing-new-code.js";
+import { absentOnBase, addedCodeOf, namesOnlyNewCode } from "../../packages/worker/src/verification/missing-new-code.js";
 import { failureVerdict, runTestProof } from "../../packages/worker/src/verification/test-proof.js";
-import { passedEntry, repositoryWithCandidate } from "../support/test-proof-fixture.js";
+import { git, passedEntry, repositoryWithCandidate } from "../support/test-proof-fixture.js";
 
 const exec = promisify(execFile);
 
@@ -18,18 +18,18 @@ const diff = (path: string, added: string[], created = false) => [
 describe("what the change adds", () => {
   it("is the words of the lines it adds to code, and the name of a code file it creates", () => {
     const added = addedCodeOf([diff("src/index.js", ["function slugify(text) {", "module.exports = { greet, slugify };"]), diff("app/mathx.py", ["def clamp(value, low, high):"], false), diff("app/slug.py", ["x = 1"], true)].join("\n"));
-    expect(added).toContain("slugify");
-    expect(added).toContain("clamp");
-    expect(added).toContain("slug");
+    expect(added.words).toContain("slugify");
+    expect(added.words).toContain("clamp");
+    expect(added.files).toEqual(new Set(["slug"]));
   });
 
   it("ignores test files, lock files and data files: their words are not code the change wrote", () => {
     const added = addedCodeOf([diff("test/index.test.js", ["function inTest() {}"]), diff("package-lock.json", ['"slugify": "1.0.0"']), diff("README.md", ["slugify docs"]), diff("tests/helpers.py", ["def helper():"], true)].join("\n"));
-    expect(added.size).toBe(0);
+    expect(added.words.size + added.files.size).toBe(0);
   });
 });
 
-const ADDED = new Set(["slugify", "clamp", "durations", "parseDuration"]);
+const ADDED = { words: new Set(["slugify", "clamp", "parseDuration"]), files: new Set(["durations"]) };
 
 describe("a failure that names only code the change added", () => {
   const node = `TAP version 13
@@ -78,9 +78,22 @@ describe("a failure with some other cause proves nothing", () => {
     ["a TypeScript error that names no missing thing", "test/a.test.ts(3,5): error TS2339: Property 'x' does not exist on type 'Y'.\nTypeError: slugify is not a function"],
     ["a Go compile error that is not a missing name", "./slug_test.go:9:9: cannot use 1 (untyped int constant) as string value\n./slug_test.go:10:2: undefined: slugify"],
     ["a failure that names nothing missing (a crash, a port in use)", "Error: listen EADDRINUSE: address already in use :::3000"],
+    ["Node ESM: a package missing beside the new name", "TypeError: slugify is not a function\nError [ERR_MODULE_NOT_FOUND]: Cannot find package 'left-pad' imported from /w/test/a.test.js"],
   ])("%s", (_name, output) => {
     expect(namesOnlyNewCode(output, ADDED)).toBe(false);
     expect(failureVerdict(output, ADDED).reason).not.toBe("new_code_missing_on_old");
+  });
+
+  // Review 2087: "added code" is every word on an added line, so the word alone must never make a failure the change's. Each case below read as proving before the review.
+  const WORDY = { words: new Set(["client", "requests", "json", "resp", "map", "list", "x", "undefined"]), files: new Set<string>() };
+  it.each([
+    ["a module whose name is only a word on an added line (`client.send()`), missing on the original code for another reason", "Error: Cannot find module './generated/client' from 'test/a.test.js'"],
+    ["a third-party package the change imports (`import requests`), not installed where the original code ran", "ModuleNotFoundError: No module named 'requests'"],
+    ["a None value, not missing code (`resp.json()` on a None)", "AttributeError: 'NoneType' object has no attribute 'json'"],
+    ["an undefined value called", "TypeError: undefined is not a function"],
+  ])("%s proves nothing", (_name, output) => {
+    expect(namesOnlyNewCode(output, WORDY)).toBe(false);
+    expect(failureVerdict(output, WORDY).reason).not.toBe("new_code_missing_on_old");
   });
 
   it("a check run that reads no failure of its own proves nothing", () => {
@@ -119,6 +132,21 @@ describe("a real node --test run on the original code", () => {
       test: TEST('const { greet, slugify } = require("../src");', 'test("slugify", () => { assert.equal(slugify("Hi"), "hi"); });\n'),
     });
     expect(proof.items).toEqual([expect.objectContaining({ verdict: "proves_change", reason: "new_code_missing_on_old" })]);
+  });
+
+  // Review 2087: a word on an added line that the original code already had (`map`) is not new code: the original code is missing it for another reason (here: a value that is not an array), never because of the change.
+  it("a missing name the original code already had is not new code, even on a line the change adds", async () => {
+    const made = await repositoryWithCandidate({ "src/a.js": "const map = 1;\nmodule.exports = { map };\n" }, { "src/a.js": "const map = 1;\nconst twice = (list) => list.map((x) => x * 2);\nmodule.exports = { map, twice };\n" });
+    cleanup.push(made.directory);
+    const repository = { directory: made.directory, startCommit: made.startCommit, candidateTreeSha: made.candidateTreeSha };
+    const added = addedCodeOf(git(made.directory, "diff-tree", "-r", "-p", "-U0", "--no-renames", `${made.startCommit}^{tree}`, made.candidateTreeSha));
+    expect(added.words).toContain("map");
+    const output = "TypeError: items.map is not a function";
+    const narrowed = await absentOnBase(added, [output], [repository]);
+    expect(narrowed?.words.has("map")).toBe(false);
+    expect(narrowed?.words.has("twice")).toBe(true);
+    expect(failureVerdict(output, narrowed)).toEqual({ verdict: "could_not_run_on_old", reason: "load_failure_on_old" });
+    expect(failureVerdict("TypeError: twice is not a function", await absentOnBase(added, ["TypeError: twice is not a function"], [repository]))).toEqual({ verdict: "proves_change", reason: "new_code_missing_on_old" });
   });
 
   it("a new test that needs a package that is not installed is a load failure: some other cause proves nothing", async () => {
