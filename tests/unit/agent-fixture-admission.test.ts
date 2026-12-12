@@ -10,8 +10,11 @@ import type * as ExecutorRunLock from "../support/executor-run-lock.js";
 import type * as OrdersAgent from "../support/orders-m14-agent.js";
 import { runE2EExecutor } from "../../packages/verifier/src/executor/run.js";
 import { readExecutorResultFile, snapshotExecutorOutput } from "../../packages/verifier/src/host/executor-readback.js";
+import { E2E_MODEL_FREE_LIMITS } from "../../packages/contracts/src/index.js";
 import type { WebApiProbePlan } from "../../packages/verifier/src/host/web-api-probe-plan.js";
 
+// A replay is admitted under the current model-free limits, as the control plane admits it: its deadline is the smaller of 300 s and the round limit.
+const REPLAY_DEADLINE_SPAN_MS = Math.min(300_000, E2E_MODEL_FREE_LIMITS.runTimeoutMs);
 const state = vi.hoisted(() => ({ directory: "" }));
 
 // Use the real lock, but never contend with another lane's executor port.
@@ -52,16 +55,16 @@ describe("agent fixtures admit only after acquiring the executor slot", () => {
     const attempt = (kind === "candidate" ? runAgentCase({ script: [] }) : runReplayCase({ traces: [] }))
       .catch((error: unknown) => error);
     try {
-      // Longer than the replay's unchanged 60 s budget, with no sleep or timeout increase.
-      vi.setSystemTime("2026-11-22T03:02:00.000Z");
+      // Longer than the replay's whole admission budget (REPLAY_DEADLINE_SPAN_MS), with no sleep or timeout increase.
+      vi.setSystemTime("2026-11-22T03:06:00.000Z");
       release();
       await blocker;
       const error = await attempt;
       expect(error).toBeInstanceOf(AdmissionProbe);
       const fixture = (error as AdmissionProbe).fixture;
-      expect(fixture.plan.admission.round.admittedAt).toBe("2026-11-22T03:02:00.000Z");
+      expect(fixture.plan.admission.round.admittedAt).toBe("2026-11-22T03:06:00.000Z");
       expect(fixture.plan.deadlineAt).toBeGreaterThan(Date.now());
-      if (kind === "replay") expect(fixture.plan.deadlineAt).toBe(Date.now() + 60_000);
+      if (kind === "replay") expect(fixture.plan.deadlineAt).toBe(Date.now() + REPLAY_DEADLINE_SPAN_MS);
       // Acquiring and releasing before the run preserves admission timing but loses exclusion.
       expect(error).toHaveProperty("slotHeld", true);
     } finally {
@@ -78,7 +81,7 @@ describe("agent fixtures admit only after acquiring the executor slot", () => {
     const planPath = join(state.directory, "expired-plan.json");
     const outDir = join(state.directory, "expired-out");
     await writeFile(planPath, JSON.stringify(fixture.plan));
-    vi.setSystemTime("2026-11-22T03:02:00.000Z");
+    vi.setSystemTime("2026-11-22T03:06:00.000Z");
     // The real executor refuses before opening any socket; readback then reproduces the host's ENOENT.
     expect(await runE2EExecutor({ planPath, outDir, signal: new AbortController().signal }))
       .toEqual({ exitCode: 2, reason: "deadline-exceeded" });
