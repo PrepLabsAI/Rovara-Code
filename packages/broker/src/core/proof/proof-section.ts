@@ -3,8 +3,9 @@
 //
 // The shrink order, level by level (`proofSection(...)(level)`): 0 full evidence; 1 fewer and shorter evidence entries; 2 evidence as counts; 3 the same, and the proven and passed rows folded into one
 // count line; 4 shorter requirement text and bullets without text. A failed row, a partly tested row and a not-tested item are listed at every level: they are what a reader must not miss.
-import { ALREADY_FAILING_WORDS, checkedNotProvenRowWords, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, provenByWordFor, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PlanClaim, type PlanDocument, type ProvenBy, type SignInMark, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow } from "@agentx/contracts";
+import { ALREADY_FAILING_WORDS, checkedNotProvenRowWords, proofShownWords, type ProofShownState, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, provenByWordFor, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PlanClaim, type PlanDocument, type ProvenBy, type SignInMark, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow } from "@agentx/contracts";
 import { contentProofOf } from "./content-only.js";
+import { inertLine } from "./inert-text.js";
 import { isTestPath } from "./verification-report.js";
 import { ASSERTION_FAILED_WORDS, buildProofSummary, type ProofAssertionInput, type ProofPictureInput, type ProofSummaryInput } from "./proof-summary.js";
 import { browserPicturesOf } from "./proof-pictures.js";
@@ -103,7 +104,22 @@ const downgradedWords = (row: ProofRow, downgraded: DowngradedFacts | undefined)
   const fact = downgraded?.get(row.claimId);
   return fact === undefined ? undefined : `${fact.failed ? "❌" : "⚠"} not proven (${fact.why.replace(/[|\r\n]/gu, " ")})`;
 };
-const resultWords = (row: ProofRow, provenIds?: ProvenFacts, downgraded?: DowngradedFacts): string => downgradedWords(row, downgraded) ?? promotedWords(row, provenIds) ?? checkedResultWords(row);
+/**
+ * A row the record does not count as proven reads the record's own state and reason, the same words as the task page. A row whose table words already say exactly that keeps them (they carry the table's own mark); one that says
+ * something else (an older sentence for the same row) says what the record says.
+ */
+const shownWords = (row: ProofRow, shown: ShownFacts | undefined): string | undefined => {
+  const fact = row.result === "proven" ? undefined : shown?.get(row.claimId);
+  // A failed row keeps the table's words (a check for it failed): its reason is the check's, shown beside it.
+  // A row none of whose checks gave a verdict (could not run, already failing) keeps its own words: they name the check's state, which the record's reason repeats.
+  if (fact === undefined || fact.state === "failed" || (row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked"))) return undefined;
+  const record = inertLine(proofShownWords(fact.state, fact.reason), 300).replace(/[|\r\n]/gu, " ");
+  const own = checkedResultWords(row);
+  const mark = /^(?:✅|❌|⚠) /u.exec(own)?.[0] ?? "";
+  if (own.slice(mark.length).toLowerCase() === record.toLowerCase()) return undefined;
+  return `${mark !== "" || fact.state === "could_not_check" ? "⚠ " : ""}${record}`;
+};
+const resultWords = (row: ProofRow, provenIds?: ProvenFacts, downgraded?: DowngradedFacts, shown?: ShownFacts): string => downgradedWords(row, downgraded) ?? promotedWords(row, provenIds) ?? shownWords(row, shown) ?? checkedResultWords(row);
 const STATE_WORDS: Record<ProofEvidence["state"], string> = { proven: "passed, fails on the original code", passed: "passed", failed: "failed", not_checked: "not checked" };
 /** One piece of evidence's state in words: a check that was already failing before the change says so, never "failed". */
 const stateWordsOf = (item: ProofEvidence): string => (item.alreadyFailing === true ? ALREADY_FAILING_WORDS : STATE_WORDS[item.state]);
@@ -122,8 +138,11 @@ export type ProvenFacts = ReadonlyMap<string, { method: ProvenBy; labels: readon
 /** The requirements whose table row says proven and whose proof record does not: the id with the record's own reason (and whether a check that asserts it failed). */
 export type DowngradedFacts = ReadonlyMap<string, { why: string; failed: boolean }>;
 
+/** The state and reason the proof record gives each requirement it does not count as proven, in the words the task page reads (`proofShownWords`): the pull request's rows and counts read the same facts, so the two cannot give different reasons. */
+export type ShownFacts = ReadonlyMap<string, { state: ProofShownState; reason?: string | undefined }>;
+
 /** What the proof record says of the requirements: which are proven (the one rule, `buildProofSummary`, that the table's words, the verdict's count and the task page's count all read), and which rows the table marks proven that the record does not (it decides). */
-function recordFactsOf(table: ProofTable, claimTexts: ReadonlyMap<string, string>, pictures: readonly ProofPictureInput[], assertionFacts: AssertionFacts): { proven: ProvenFacts; downgraded: DowngradedFacts } {
+function recordFactsOf(table: ProofTable, claimTexts: ReadonlyMap<string, string>, pictures: readonly ProofPictureInput[], assertionFacts: AssertionFacts): { proven: ProvenFacts; downgraded: DowngradedFacts; shown: ShownFacts } {
   const summary = buildProofSummary({ table, claimTexts, checkResults: [], pictures, ...assertionFacts });
   const proven = summary.requirements.filter((requirement) => requirement.status === "proven");
   // Each proven requirement with the labels of the checks behind it (a picture is never one): the table says which check proved it.
@@ -134,7 +153,8 @@ function recordFactsOf(table: ProofTable, claimTexts: ReadonlyMap<string, string
     const why = summary.notChecked.find((gap) => gap.what.startsWith(`Requirement ${row.claimId}: `))?.why ?? "the proof record does not count it as proven";
     downgraded.set(row.claimId, { why, failed: why === ASSERTION_FAILED_WORDS });
   }
-  return { proven: facts, downgraded };
+  const shown: ShownFacts = new Map(summary.requirements.filter((requirement) => requirement.status !== "proven" && requirement.state !== undefined).map((requirement) => [requirement.id, { state: requirement.state!, reason: requirement.reason }]));
+  return { proven: facts, downgraded, shown };
 }
 
 /** The "what wasn't tested" items of the table without a requirement the proof record counts as proven (a picture of its page proved it): a requirement is never both proven and listed as not tested. */
@@ -245,10 +265,10 @@ function foldedAndShown(table: ProofTable, level: number, downgraded: Downgraded
 }
 
 /** The requirement table's lines (none when no row is shown). */
-function tableLines(shown: readonly ProofRow[], level: number, provenIds: ProvenFacts, downgraded: DowngradedFacts): string[] {
+function tableLines(shown: readonly ProofRow[], level: number, provenIds: ProvenFacts, downgraded: DowngradedFacts, reading: ShownFacts): string[] {
   if (shown.length === 0) return [];
   return ["| Requirement | Evidence | Result |", "| --- | --- | --- |",
-    ...shown.map((row) => `| ${cell(`${row.claimId}: ${cut(row.requirement, requirementMaxOf(level))}`)} | ${cell(evidenceCell(row, level))} | ${resultWords(row, provenIds, downgraded)} |`)];
+    ...shown.map((row) => `| ${cell(`${row.claimId}: ${cut(row.requirement, requirementMaxOf(level))}`)} | ${cell(evidenceCell(row, level))} | ${resultWords(row, provenIds, downgraded, reading)} |`)];
 }
 
 /** The line that says how many passing rows were left out to keep the description short (none when none were). */
@@ -273,7 +293,7 @@ export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | u
   const design = proof?.design;
   const designLinks = design === undefined ? undefined : design.linksFor(flatClaimIds(plan.claims));
   const table = proofTableOf(workflow, proof, changedFiles, plan, designLinks);
-  const { proven: provenIds, downgraded } = recordFactsOf(table, new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim.text])), browserPicturesOf(proof?.evidence?.read, workflow.candidate?.digest), assertionFactsOf(workflow, proof));
+  const { proven: provenIds, downgraded, shown: reading } = recordFactsOf(table, new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim.text])), browserPicturesOf(proof?.evidence?.read, workflow.candidate?.digest), assertionFactsOf(workflow, proof));
   const notTestedItems = notTestedWithout(table, provenIds);
   return (level) => {
     const { folded, shown } = foldedAndShown(table, level, downgraded);
@@ -281,7 +301,7 @@ export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | u
     const lines = ["### Proof", "", ...(resultLabel === undefined ? [] : [`Result: ${resultLabel}`, ""]), ...(design === undefined ? [] : [design.line, ""])];
     // Keep the reason even when evidence labels or whole passing rows are shortened away.
     pushReasonLines(lines, table, workflow);
-    lines.push(...tableLines(shown, level, provenIds, downgraded), ...foldedLines(folded));
+    lines.push(...tableLines(shown, level, provenIds, downgraded, reading), ...foldedLines(folded));
     // Proof and evidence P8: counts per kind and coverage (levels 0 and 1 only), then Environment, what was not run and the link, then the mocked and not-selected items under "What wasn't tested".
     const evidence = evidenceLines(proof?.evidence, workflow.candidate?.digest, level, { proven: provenTestNames(proof?.testProof, workflow.candidate?.digest), testProofQualifier: testProofQualifier(proof?.testProof, workflow.candidate?.digest, { recordedCheckIds: recordedCheckIdsOf(workflow), checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun }), alreadyListed: new Set(notTestedItems.map((item) => `${item.kind}:${item.id}`)) });
     if (evidence.lines.length > 0) lines.push("", ...evidence.lines.map((line) => `- ${line}`));
@@ -312,6 +332,8 @@ export interface ProofParts {
   provenIds?: ProvenFacts;
   /** The rows the table marks proven that the proof record does not count as proven (the record decides: the table's words and the verdict's count read this too). */
   downgraded?: DowngradedFacts;
+  /** What the proof record says of every requirement it does not count as proven (state and reason): the table's rows and the verdict's counts read it. */
+  reading?: ShownFacts;
   render(level: number): { requirements: string[]; notTested: string[]; checksEvidence: string[]; setupEvidence: string[] };
 }
 
@@ -337,15 +359,15 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
   const claimTexts = new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim.text]));
   // The one rule for "proven" (proof-summary.ts): the table's words, the verdict's count and the task page's count all read these ids.
   const pictures = browserPicturesOf(proof?.evidence?.read, workflow.candidate?.digest);
-  const { proven: provenIds, downgraded } = recordFactsOf(table, claimTexts, pictures, assertionFactsOf(workflow, proof));
+  const { proven: provenIds, downgraded, shown: reading } = recordFactsOf(table, claimTexts, pictures, assertionFactsOf(workflow, proof));
   const notTestedItems = notTestedWithout(table, provenIds);
   return {
-    table, claimTexts, pictures, provenIds, downgraded, stale: false, assertionFacts: assertionFactsOf(workflow, proof), notChanging: notChangingCounts({ plan, checkResults: proofCheckResults(workflow) }),
+    table, claimTexts, pictures, provenIds, downgraded, reading, stale: false, assertionFacts: assertionFactsOf(workflow, proof), notChanging: notChangingCounts({ plan, checkResults: proofCheckResults(workflow) }),
     render(level) {
       const { folded, shown } = foldedAndShown(table, level, downgraded);
       const lines: string[] = [...(design === undefined ? [] : [design.line, ""])];
       pushReasonLines(lines, table, workflow);
-      lines.push(...tableLines(shown, level, provenIds, downgraded), ...foldedLines(folded));
+      lines.push(...tableLines(shown, level, provenIds, downgraded, reading), ...foldedLines(folded));
       const evidence = evidenceFor(level, new Set(notTestedItems.map((item) => `${item.kind}:${item.id}`)));
       const notTested = [...evidence.notTested, ...notTestedItems.map((item) => notTestedBullet(item, level))];
       return { requirements: lines, notTested, checksEvidence: evidence.checks, setupEvidence: evidence.setup };

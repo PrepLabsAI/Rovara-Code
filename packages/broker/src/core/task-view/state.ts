@@ -36,6 +36,8 @@ export interface StandingFacts {
   pullRequestReady?: boolean | undefined;
   /** Every pull request that waits sits in a repository with no CI at all (`noCiSettled`). Absent otherwise. */
   noCi?: boolean | undefined;
+  /** Every pull request that waits has had no check report on it yet, and the wait that settles "is there CI here" has not ended (`ciSettlingOf`). Absent otherwise. */
+  ciSettling?: boolean | undefined;
   /** Why a blocked review needs a person: the reviewers found problems with the change, or the review could not finish (unreadable, timed out). Absent at any other step. */
   reviewBlock?: "findings" | "unfinished" | "not_started" | undefined;
   /** A check failed: an open pull request whose checks fail (merge tracking, read from the store) or a failing result on the current candidate. */
@@ -210,13 +212,17 @@ function lostRunStatus(facts: StandingFacts, pill: PillKey | "decision", spent: 
   return undefined;
 }
 
+/** What a pull request that waits and is not ready says: its checks fail, Rovara is still looking for CI that has not reported, or the plain wait. */
+const waitingLineOf = (facts: StandingFacts): { reason: string; next: string; nextOthers: string } =>
+  facts.failedChecks ? STATUS_LINES.pullRequestChecksFailing : facts.ciSettling === true ? STATUS_LINES.pullRequestSettling : STATUS_LINES.pullRequestChecking;
+
 /** The person-free status line, with the reason this rule adds to the K4 sentences: a fix round, a wait, a fuller plan. */
 function refinedStatus(facts: StandingFacts, base: TaskStatus, pill: PillKey | "decision", spent: boolean): TaskStatus {
   const workflow = facts.workflow;
   if (facts.stoppedByPerson === true && !spent && !facts.budgetPaused && !facts.failedPrepare && base.state !== "merged" && base.state !== "closed") return { state: "finished_run", ...STATUS_LINES.stoppedByPerson };
   const asked = askedStatus(facts, base, pill, spent);
   if (asked !== undefined) return asked;
-  if (workflow?.stage === "WAIT_FOR_MERGE" && base.state === "ready_to_merge" && pill === "in_review" && facts.pullRequestReady === false) return { state: "checking", ...(facts.failedChecks ? STATUS_LINES.pullRequestChecksFailing : STATUS_LINES.pullRequestChecking) };
+  if (workflow?.stage === "WAIT_FOR_MERGE" && base.state === "ready_to_merge" && pill === "in_review" && facts.pullRequestReady === false) return { state: "checking", ...waitingLineOf(facts) };
   // The status line and the pill agree: a task that waits on a person says so even where the old switch read the stage (review findings, a feedback card on the pull request).
   if (pill === "decision" && base.state !== "needs_you") return { state: "needs_you", ...STATUS_LINES.decisionWaiting };
   if (spent && !facts.budgetPaused && workflow !== undefined) return { state: "paused_budget", ...STATUS_LINES.spendStopped };

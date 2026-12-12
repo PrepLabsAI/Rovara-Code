@@ -118,6 +118,8 @@ export const STATUS_LINES = {
   readyToMerge: { next: "Ready to merge: review the pull request and merge it.", nextOthers: "The pull request is in review." },
   // A pull request that waits but is not ready to merge yet (its checks, review or branch say so): the status is `checking`, never "Ready to merge".
   pullRequestChecking: { reason: "the pull request is not ready to merge yet", next: "Rovara keeps watching; it tells you when the pull request is ready to merge.", nextOthers: "The pull request is in review." },
+  // The first minutes after the push, while Rovara looks for CI that has not reported (`NO_CI_GRACE_MS`): CI is not running yet, so the line never says "Waiting on CI".
+  pullRequestSettling: { reason: "Rovara is checking whether this repository has CI to wait for", next: "Nothing to do: it looks for a few minutes after its push, then says what is left.", nextOthers: "The pull request is in review." },
   pullRequestChecksFailing: { reason: "the pull request's checks are failing", next: "Rovara keeps watching; it tells you when the pull request is ready to merge.", nextOthers: "The pull request is in review." },
   // A blocked review says WHY a person is needed: the reviewers found problems with the change, or the review could not finish (unreadable, timed out).
   reviewFoundProblems: { reason: "the review found problems with the change", next: "Accept or fix each problem, or send it back to coding.", nextOthers: "Waiting for the task owner." },
@@ -467,12 +469,15 @@ export const REMINDED_ADMINS_WORDS = "Reminded the admins";
 /** What the task's timeline says once a person chose "Design first" on a Quick plan. */
 export const DESIGN_FIRST_CHOSEN_WORDS = "Chose to write a design first";
 
-/** The retry's label, by the step that stopped. */
-export function stepRetryLabel(stage: string): string {
+/**
+ * The retry's label, by the step that stopped. The checks' retry names a choice ("Choose checks and retry") only when there is one to make (`checksChoice`, default true: the project has optional checks the owner may tick);
+ * with nothing to choose the press runs the checks again at once, and says so ("Run the checks again").
+ */
+export function stepRetryLabel(stage: string, checksChoice = true): string {
   switch (stage) {
     case "PLAN": case "UNDERSTAND": case "PLAN_CRITIQUE": return "Retry planning";
     case "IMPLEMENT": return "Retry coding";
-    case "VERIFY": return "Choose checks and retry";
+    case "VERIFY": return checksChoice ? "Choose checks and retry" : "Run the checks again";
     case "REVIEW": return "Retry reviews";
     case "PULL_REQUEST": return "Open the pull request again";
     case "WAIT_FOR_MERGE": return "Retry the push";

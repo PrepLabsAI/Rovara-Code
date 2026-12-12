@@ -58,6 +58,8 @@ export interface VerdictRequirement {
   checkCouldNotRun?: true | undefined;
   /** `not_tested` only: every check that names it was already failing before this change, so it gives no verdict on the change: "Not proven (already failing before this change)", never failed and never "not tested". */
   checkAlreadyFailing?: true | undefined;
+  /** What the proof record says of a requirement it does not count as proven: its state and reason, the same the task page reads. The count words use them, so the pull request and the task page never give two reasons. */
+  shown?: { state: "not_proven" | "could_not_check" | "failed"; reason?: string | undefined } | undefined;
 }
 
 export interface VerdictSecondReviewFinding { text: string; file?: string | undefined; line?: number | undefined }
@@ -291,19 +293,32 @@ function noRequirementsWords(input: PrVerdictInput): string {
 /** The words that say why a check gave no verdict on the change because it failed the same way before it. */
 export const ALREADY_FAILING_WORDS = "already failing before this change";
 
-interface RequirementCounts { total: number; proven: number; failed: number; partly: number; notTested: number; couldNotRun: number; passedNotProven: number; passed: number; alreadyFailing: number }
+interface RequirementCounts { total: number; proven: number; failed: number; partly: number; notTested: number; couldNotRun: number; passedNotProven: number; passed: number; alreadyFailing: number; /** Requirements checked but not proven, and requirements that could not be checked, by the record's own reason. */ checkedWhy: Map<string, number>; couldNotWhy: Map<string, number> }
+const bump = (counts: Map<string, number>, reason: string): void => void counts.set(reason, (counts.get(reason) ?? 0) + 1);
+const CHECKED_DEFAULT_WHY = "it passed, but nothing shows it would fail without the change";
 function requirementCounts(requirements: readonly VerdictRequirement[]): RequirementCounts {
-  const counts: RequirementCounts = { total: requirements.length, proven: 0, failed: 0, partly: 0, notTested: 0, couldNotRun: 0, passedNotProven: 0, passed: 0, alreadyFailing: 0 };
+  const counts: RequirementCounts = { total: requirements.length, proven: 0, failed: 0, partly: 0, notTested: 0, couldNotRun: 0, passedNotProven: 0, passed: 0, alreadyFailing: 0, checkedWhy: new Map(), couldNotWhy: new Map() };
   for (const requirement of requirements) {
     if (requirement.result === "failed") counts.failed += 1;
     else if (requirement.result === "partly_tested") counts.partly += 1;
-    else if (requirement.result === "not_tested" && requirement.checkAlreadyFailing === true && requirement.checkCouldNotRun !== true) counts.alreadyFailing += 1;
-    else if (requirement.result === "not_tested") { counts.notTested += 1; if (requirement.checkCouldNotRun === true) counts.couldNotRun += 1; }
+    else if (requirement.result === "not_tested") countNotTested(counts, requirement);
     else if (provenRequirementCount([requirement]).proven === 1) counts.proven += 1;
-    else if (requirement.notProvenReason !== undefined) counts.passedNotProven += 1;
-    else counts.passed += 1;
+    else countChecked(counts, requirement);
   }
   return counts;
+}
+/** A requirement no check gave a verdict on: already failing before the change, could not run, or simply not covered. */
+function countNotTested(counts: RequirementCounts, requirement: VerdictRequirement): void {
+  if (requirement.checkAlreadyFailing === true && requirement.checkCouldNotRun !== true) { counts.alreadyFailing += 1; return; }
+  counts.notTested += 1;
+  if (requirement.checkCouldNotRun === true) counts.couldNotRun += 1;
+}
+/** A requirement a check passed for that is not proven, counted by the proof record's own reason (the task page's sentence): it could not be checked, or the pass shows nothing. */
+function countChecked(counts: RequirementCounts, requirement: VerdictRequirement): void {
+  const shown = requirement.shown;
+  if (requirement.result === "passed" && shown?.state === "could_not_check") { bump(counts.couldNotWhy, shown.reason ?? "its check couldn't run"); return; }
+  if (requirement.notProvenReason === undefined) counts.passed += 1; else counts.passedNotProven += 1;
+  bump(counts.checkedWhy, shown?.reason ?? CHECKED_DEFAULT_WHY);
 }
 
 /**
@@ -313,6 +328,9 @@ function requirementCounts(requirements: readonly VerdictRequirement[]): Require
 export function provenRequirementCount(requirements: readonly Pick<VerdictRequirement, "result" | "notProvenReason">[]): { total: number; proven: number } {
   return { total: requirements.length, proven: requirements.filter((requirement) => requirement.result === "proven" && requirement.notProvenReason === undefined).length };
 }
+
+/** One phrase per reason the proof record gives: "2 couldn't check (the run on the unchanged code gave no clear answer)." */
+const reasonWords = (lead: string, reasons: ReadonlyMap<string, number>): string[] => [...reasons].map(([why, count]) => `${count} ${lead} (${why}).`);
 
 /** The Proven line's words about the requirement table, then (when a check covers one) about the plan's "Not changing" items. */
 function requirementWords(counts: RequirementCounts, kept: PrVerdictInput["notChanging"]): string[] {
@@ -326,8 +344,7 @@ function requirementWords(counts: RequirementCounts, kept: PrVerdictInput["notCh
   if (counts.alreadyFailing > 0) parts.push(`${counts.alreadyFailing} not proven (${ALREADY_FAILING_WORDS}).`);
   // A requirement whose checks passed but that is not proven (a kind of check that cannot prove it, no test shown failing on the original code, a Rovara-made mock behind it) is "checked, not proven": the table row says the same words,
   // so "0 of 1 proven" never reads as "no check passed" and a row never says "passed" for a requirement this line does not count as proven.
-  const checked = counts.passed + counts.passedNotProven;
-  if (checked > 0) parts.push(`${checked} not proven (checked, but nothing shows it would fail without the change).`);
+  parts.push(...reasonWords("couldn't check", counts.couldNotWhy), ...reasonWords("not proven", counts.checkedWhy));
   if (kept !== undefined && kept.total > 0 && kept.checked + kept.failed > 0) parts.push(`${whole(kept.checked)} of ${whole(kept.total)} "Not changing" ${kept.total === 1 ? "item" : "items"} checked.${kept.failed > 0 ? ` ${whole(kept.failed)} failed.` : ""}`);
   return parts;
 }

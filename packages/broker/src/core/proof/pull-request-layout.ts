@@ -166,6 +166,14 @@ function recordDecidedRowOf(row: ProofRow, parts: NonNullable<LayoutInput["parts
   return undefined;
 }
 
+/** What the proof record says of a requirement it does not count as proven, as the verdict counts it (the reason made inert: it may carry a reviewer's line). */
+function shownOf(parts: NonNullable<LayoutInput["parts"]>, claimId: string): Pick<VerdictRequirement, "shown"> {
+  const fact = parts.reading?.get(claimId);
+  if (fact === undefined || fact.state === "proven") return {};
+  const reason = fact.reason === undefined ? undefined : inertLine(fact.reason, 300);
+  return { shown: { state: fact.state, ...(reason === undefined || reason === "" ? {} : { reason }) } };
+}
+
 /** The requirement table's rows as the verdict counts them; none when there is no table (no plan with claims, a table being updated, or no claim). */
 export function requirementsOf(parts: LayoutInput["parts"]): VerdictRequirement[] | undefined {
   if (parts === undefined || parts.stale || parts.table.rows.length === 0) return undefined;
@@ -177,7 +185,7 @@ export function requirementsOf(parts: LayoutInput["parts"]): VerdictRequirement[
     // A requirement none of whose checks could run is "not proven (its check couldn't run)", never "not tested"; one whose only checks were already failing before the change is "not proven (already failing before this change)", never failed.
     const noVerdict = row.result === "not_tested" && row.evidence.length > 0 && row.evidence.every((item) => item.state === "not_checked");
     const alreadyFailing = noVerdict && allAlreadyFailing(row.evidence);
-    return { id: row.claimId, text: parts.claimTexts.get(row.claimId) ?? row.requirement, result: row.result, ...(row.readOnly === true ? { readOnly: true as const } : {}), ...(reason === undefined ? {} : { notProvenReason: reason }), ...(noVerdict && !alreadyFailing ? { checkCouldNotRun: true as const } : {}), ...(alreadyFailing ? { checkAlreadyFailing: true as const } : {}) };
+    return { id: row.claimId, text: parts.claimTexts.get(row.claimId) ?? row.requirement, result: row.result, ...(row.readOnly === true ? { readOnly: true as const } : {}), ...(reason === undefined ? {} : { notProvenReason: reason }), ...(noVerdict && !alreadyFailing ? { checkCouldNotRun: true as const } : {}), ...(alreadyFailing ? { checkAlreadyFailing: true as const } : {}), ...(noVerdict ? {} : shownOf(parts, row.claimId)) };
   });
 }
 

@@ -160,7 +160,7 @@ describe("a README text change can be proven (the beta task's shape)", () => {
     const body = bodyOf(workflow, README_PLAN, readme);
     // A file check that cannot prove it yet is "not tested" for a text requirement (the rule #1870 wrote), never "passed".
     expect(proofLine(body)).toBe("**Proven** 0 of 1 requirements proven. Not proven: no check covers 1 requirement.");
-    expect(requirementRows(body).join("\n")).toContain("| ⚠ Not proven: not tested |");
+    expect(requirementRows(body).join("\n")).toContain("| ⚠ Not proven: its checks only read files; nothing ran the code |");
   });
 
   it("AGENTS.md and CLAUDE.md edits keep their handling: risky, not documents only, nothing proven by reading", () => {
@@ -197,7 +197,7 @@ describe("the pull request's requirement row never says 'passed' for a requireme
 
   it("a check that is not a file reader (the beta task's python check) is 'Not proven', in the task page's words, and the headline agrees", () => {
     const body = bodyOf(strict, PYTHON_PLAN, readme);
-    expect(proofLine(body)).toBe("**Proven** 0 of 1 requirements proven. 1 not proven (checked, but nothing shows it would fail without the change).");
+    expect(proofLine(body)).toBe("**Proven** 0 of 1 requirements proven. 1 not proven (this check runs code, so it can't show the text is there).");
     expect(requirementRows(body)).toEqual([`| 1: README.md ends with the line '${LINE}' | README ends with the new line (passed) | Not proven: this check runs code, so it can't show the text is there |`]);
     expect(requirementRows(body).join("\n")).not.toContain("✅ passed");
     expect(body).toContain("Requirements and proof: 0 of 1 proven, 1 not proven (checked)");
@@ -214,10 +214,10 @@ describe("the pull request's requirement row never says 'passed' for a requireme
       asOf: now, checks: [{ label: "Check", status: "passed" }], requirements, changed: { source: "host", files: 1, added: 1, removed: 0, complete: true, codeChanged: false },
       risk: { level: "low", reasons: ["A small change."], judged: true }, reviews: { code: "passed", security: "passed", accepted: [], partialDiff: false, sameModel: false },
     });
-    expect(verdict([{ id: "1", text: "a", result: "passed" }]).lines.proven).toBe("0 of 1 requirements proven. 1 not proven (checked, but nothing shows it would fail without the change).");
-    expect(verdict([{ id: "1", text: "a", result: "proven", notProvenReason: "made_by_rovara" }]).lines.proven).toBe("0 of 1 requirements proven. 1 not proven (checked, but nothing shows it would fail without the change).");
+    expect(verdict([{ id: "1", text: "a", result: "passed" }]).lines.proven).toBe("0 of 1 requirements proven. 1 not proven (it passed, but nothing shows it would fail without the change).");
+    expect(verdict([{ id: "1", text: "a", result: "proven", notProvenReason: "made_by_rovara" }]).lines.proven).toBe("0 of 1 requirements proven. 1 not proven (it passed, but nothing shows it would fail without the change).");
     const mixed = verdict([{ id: "1", text: "a", result: "passed" }, { id: "2", text: "b", result: "proven", notProvenReason: "made_by_rovara" }, { id: "3", text: "c", result: "proven" }]);
-    expect(mixed.lines.proven).toBe("1 of 3 requirements proven. Proven: test. 2 not proven (checked, but nothing shows it would fail without the change).");
+    expect(mixed.lines.proven).toBe("1 of 3 requirements proven. Proven: test. 2 not proven (it passed, but nothing shows it would fail without the change).");
     expect(mixed.drawers.requirements).toBe("Requirements and proof: 1 of 3 proven, 2 not proven (checked)");
     // G1204-173: the heading says the checks passed AND how many requirements are proven, the same count the Proven line gives.
     for (const [v, proof] of [[verdict([{ id: "1", text: "a", result: "passed" }]), "0 of 1 requirements proven"], [mixed, "1 of 3 requirements proven"]] as const) {

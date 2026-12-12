@@ -38,6 +38,8 @@ export const TASK_MESSAGE_WORDS = {
   closed: "This task has finished, so Rovara can't read new messages. Start a new task to ask for more.",
   noWorkflow: "This task can't take messages while it runs.",
   full: "This task already holds all the messages it keeps.",
+  /** An open pull request with nothing running: no step is coming to read a note, so it is refused with the way that does work, never saved to sit unread (beta 2026-12-12: a message sent then was kept and never answered). */
+  pullRequestOpen: "The pull request is open and nothing is running, so Rovara has no next step to read a message. To ask for changes, comment on the pull request on GitHub: Rovara reads the comments and asks you which to fix.",
   rateLimited: MESSAGE_RATE_LIMITED,
   tooLong: `That message is too long. Keep it under ${TASK_MESSAGE_MAX_CHARS.toLocaleString("en-US")} characters.`,
   empty: "Write a message first.",
@@ -46,10 +48,10 @@ export const TASK_MESSAGE_WORDS = {
   waiting: "Rovara's current step already had all the messages it can read at once, so it reads this one at its next step.",
 } as const;
 
-export type TaskMessageRefusal = "not_yours" | "closed" | "no_workflow" | "full" | "rate_limited" | "too_long" | "empty" | "not_saved";
+export type TaskMessageRefusal = "not_yours" | "closed" | "no_workflow" | "full" | "pull_request_open" | "rate_limited" | "too_long" | "empty" | "not_saved";
 
 const WORDS_OF: Readonly<Record<TaskMessageRefusal, string>> = {
-  not_yours: TASK_MESSAGE_WORDS.notYours, closed: TASK_MESSAGE_WORDS.closed, no_workflow: TASK_MESSAGE_WORDS.noWorkflow, full: TASK_MESSAGE_WORDS.full,
+  not_yours: TASK_MESSAGE_WORDS.notYours, closed: TASK_MESSAGE_WORDS.closed, no_workflow: TASK_MESSAGE_WORDS.noWorkflow, full: TASK_MESSAGE_WORDS.full, pull_request_open: TASK_MESSAGE_WORDS.pullRequestOpen,
   rate_limited: TASK_MESSAGE_WORDS.rateLimited, too_long: TASK_MESSAGE_WORDS.tooLong, empty: TASK_MESSAGE_WORDS.empty, not_saved: TASK_MESSAGE_WORDS.notSaved,
 };
 
@@ -86,7 +88,7 @@ export async function messageVerdictOf(deps: TaskFlowDeps, caller: TaskCaller, t
   const standing = await messageStandingOf(deps, caller, task);
   if (standing === undefined || task === undefined) return { kind: "hidden" };
   if (standing.authority === "reader") return { kind: "not_yours" };
-  const refusal = routeRefusal(task);
+  const refusal = routeRefusal(task, "web");
   return refusal === undefined ? { kind: "allowed", task, fence: standing.fence } : { kind: "refused", reason: refusal, task, fence: standing.fence };
 }
 
@@ -169,10 +171,13 @@ const ATTEMPTS = 3;
 const refused = (reason: TaskMessageRefusal): PostTaskMessageResult => ({ outcome: "refused", reason, words: WORDS_OF[reason] });
 
 /** Why a task takes no message now, before anything is planned (a refusal costs the sender none of their hourly tokens). */
-function routeRefusal(task: TaskRecord | undefined): TaskMessageRefusal | undefined {
+function routeRefusal(task: TaskRecord | undefined, channel: MessageChannel): TaskMessageRefusal | undefined {
   if (task === undefined || task.closedAt !== undefined || task.closeOperationId !== undefined || task.workflow?.stage === "MERGED" || task.workflow?.stage === "CLOSED") return "closed";
   if (task.workflow === undefined) return "no_workflow";
   if ((task.threadNoteCount ?? 0) >= WORKFLOW_THREAD_NOTES_MAX) return "full";
+  // A pull request that waits with nothing running has no next step to read a note. A comment on the pull request itself (`github`) is not lost: the feedback round collects it from GitHub.
+  const workflow = task.workflow;
+  if (channel !== "github" && workflow.stage === "WAIT_FOR_MERGE" && workflow.state === "WAITING" && (workflow.pullRequests ?? []).some((pullRequest) => pullRequest.state === "OPEN" || pullRequest.state === "UNKNOWN")) return "pull_request_open";
   return undefined;
 }
 
@@ -187,7 +192,7 @@ async function savedMessage(flow: TaskFlowDeps, taskId: string, messageId: strin
 /** One try at saving: the task judged from a fresh read, the token taken, the note and the sender's fence written together. `undefined`: the task or the token changed under it, so it is decided again. */
 async function trySave(flow: TaskFlowDeps, input: PostTaskMessageInput, messageId: string, text: string): Promise<PostTaskMessageResult | undefined> {
   const task = await readTask(flow, input.taskId);
-  const refusal = routeRefusal(task);
+  const refusal = routeRefusal(task, input.channel);
   if (refusal !== undefined) return refused(refusal);
   const nowMs = (flow.now?.() ?? new Date()).getTime();
   const token = await takeToken(flow, input.taskId, nowMs);

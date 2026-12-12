@@ -41,8 +41,8 @@ describe("readyToMerge: a settled no-CI repository is ready in every mode, nothi
   });
 });
 
-const waitingForMerge = () => WorkflowSnapshotSchema.parse({
-  ...blockedReview({}, [report("CRITIC", "PASS", []), report("SECURITY", "PASS", [])]), stage: "WAIT_FOR_MERGE", state: "WAITING", blockReason: undefined,
+const waitingForMerge = (results?: ReadonlyArray<Record<string, unknown>>) => WorkflowSnapshotSchema.parse({
+  ...blockedReview(results === undefined ? {} : { verification: { candidateDigest: code.digest, producer: "agentx-broker", environmentId: "ci", recordedAt: NOW, results } }, [report("CRITIC", "PASS", []), report("SECURITY", "PASS", [])]), stage: "WAIT_FOR_MERGE", state: "WAITING", blockReason: undefined,
   pullRequests: [{ repositoryId: "demo", number: 7, url: "https://example.com/pull/7", required: true, state: "OPEN", candidateDigest: code.digest, headSha: "b".repeat(40) }],
 });
 const trackingItem = (orgId: string, overrides: Record<string, unknown>) => {
@@ -56,8 +56,8 @@ const offer = (id: string): ActionOffer => ({ id, label: id, risk: "routine", ne
 const viewOf = (facts: StandingFacts) => projectTaskViewCore({ facts, state: stateOf(facts), needed: false, actions: [offer("task.merge")] });
 
 describe("the task view of a pull request in a repository with no CI (project mode their_ci_fix, the default)", () => {
-  const factsFor = async (overrides: Record<string, unknown>) => {
-    const world = await seed({ workflow: waitingForMerge() });
+  const factsFor = async (overrides: Record<string, unknown>, results?: ReadonlyArray<Record<string, unknown>>) => {
+    const world = await seed({ workflow: waitingForMerge(results) });
     await world.h.store.put({ item: JSON.parse(JSON.stringify({ ...mergeTrackingKey(TASK_ID, "demo", 7), entityType: "MERGE_TRACKING", ...trackingItem(world.h.deps.companyId, overrides) })) as never });
     return standingFactsOf(world.h.deps, await taskOf(world.h));
   };
@@ -96,6 +96,49 @@ describe("the task view of a pull request in a repository with no CI (project mo
       const facts = await factsFor({ ci, failingChecks: [...failingChecks] });
       expect(facts.pullRequestReady, ci).toBe(false);
       expect(viewOf(facts).headline, ci).not.toContain(NO_CI_WORDS);
+    }
+  });
+});
+
+describe("a no-CI pull request whose own checks gave a person something to weigh is never left waiting (beta 2026-12-12)", () => {
+  const settled = { ci: "none", checksEverSeen: false, review: "not_requested" };
+  const factsFor = async (results: ReadonlyArray<Record<string, unknown>>, overrides: Record<string, unknown> = settled) => {
+    const world = await seed({ workflow: waitingForMerge(results) });
+    await world.h.store.put({ item: JSON.parse(JSON.stringify({ ...mergeTrackingKey(TASK_ID, "demo", 7), entityType: "MERGE_TRACKING", ...trackingItem(world.h.deps.companyId, overrides) })) as never });
+    return standingFactsOf(world.h.deps, await taskOf(world.h));
+  };
+  it.each([
+    ["a check that was already failing before the change", { checkId: "unit", status: "FAILED", alreadyFailing: true }],
+    ["a check whose command could not run", { checkId: "unit", status: "FAILED", broken: true, reason: "needs secret DATABASE_URL" }],
+  ])("%s: ready to merge, the merge card asks for the person's reason, never 'checks are failing'", async (_name, result) => {
+    const facts = await factsFor([result, { checkId: "extra", status: "PASS" }]);
+    expect(facts).toMatchObject({ pullRequestReady: true, failedChecks: false, noCi: true });
+    const view = viewOf(facts);
+    expect(view.wait?.code).toBe("READY_TO_MERGE");
+    expect(view.headline).not.toMatch(/checks are failing/u);
+  });
+});
+
+describe("while Rovara still looks for CI that has not reported, the page never says 'Waiting on CI'", () => {
+  const factsFor = async (overrides: Record<string, unknown>) => {
+    const world = await seed({ workflow: waitingForMerge() });
+    await world.h.store.put({ item: JSON.parse(JSON.stringify({ ...mergeTrackingKey(TASK_ID, "demo", 7), entityType: "MERGE_TRACKING", ...trackingItem(world.h.deps.companyId, overrides) })) as never });
+    return standingFactsOf(world.h.deps, await taskOf(world.h));
+  };
+  it("nothing has ever reported and the wait has not ended: Rovara is checking, with no CI chip", async () => {
+    const facts = await factsFor({ ci: "pending", checksEverSeen: false, review: "not_requested" });
+    expect(facts).toMatchObject({ pullRequestReady: false, ciSettling: true });
+    expect(facts.noCi).toBeUndefined();
+    const view = viewOf(facts);
+    expect(view.wait?.code).not.toBe("CI_RUNNING");
+    expect(view.move).not.toEqual({ who: "role", role: "CI" });
+    expect(view.headline).toContain("Rovara is checking whether this repository has CI to wait for");
+  });
+  it("a base that requires checks, or a pull request that had checks, has CI: it stays 'Waiting on CI'", async () => {
+    for (const overrides of [{ ci: "pending", checksEverSeen: false, ciBasis: "required" }, { ci: "pending", checksEverSeen: true }, { ci: "pending", checksEverSeen: false, ciMissingChecks: ["build"] }]) {
+      const facts = await factsFor(overrides);
+      expect(facts.ciSettling, JSON.stringify(overrides)).toBeUndefined();
+      expect(viewOf(facts).wait?.code, JSON.stringify(overrides)).toBe("CI_RUNNING");
     }
   });
 });
