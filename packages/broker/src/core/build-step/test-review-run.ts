@@ -19,6 +19,7 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
 import { checkIdOfProofItem } from "../proof/proof-table.js";
 import { proofParts, recordedCheckIdsOf, type ProofContext } from "../proof/proof-section.js";
+import { withKeptTestProof } from "../proof/kept-test-proof.js";
 import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import { isTestPath } from "../proof/verification-report.js";
 import { REVIEW_PATCH_MAX_CHARS } from "../decisions/tier-reviewer.js";
@@ -116,12 +117,14 @@ export function withTestRules(proof: ProofContext | undefined, rules: KeptRules 
 }
 
 /** `proof` with this task's kept reviews for its current code, for every read that words the proof (the description, the verdict, the task page's counts). A read that fails leaves the context as it was. Never throws. */
-export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "workspaceId">, workflow: Pick<WorkflowSnapshot, "candidate">, proof: ProofContext | undefined): Promise<ProofContext | undefined> {
+export async function proofWithKeptTestRules(deps: Pick<TaskFlowDeps, "store" | "companyId"> & { artifacts?: TaskFlowDeps["artifacts"] }, task: Pick<TaskRecord, "workspaceId">, workflow: Pick<WorkflowSnapshot, "candidate"> & Partial<Pick<WorkflowSnapshot, "verification">>, proof: ProofContext | undefined): Promise<ProofContext | undefined> {
   const digest = workflow.candidate?.digest;
   if (proof === undefined || digest === undefined) return proof;
   try {
     const location = await workspaceKeys(deps, task.workspaceId);
-    return withTestRules(proof, await readKeptTestRules(deps, location.workspaceKey, digest));
+    // Beta 1211: the worker's measurement of the change's new tests on the original code (`test-proof.json`), read back for this code; without it no test could prove a requirement and no review of Rovara's tests was asked.
+    const measured = await withKeptTestProof(deps, { workspace: location.workspaceKey, workspaceId: task.workspaceId }, workflow, proof);
+    return withTestRules(measured, await readKeptTestRules(deps, location.workspaceKey, digest));
   } catch {
     return proof;
   }

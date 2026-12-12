@@ -21,13 +21,28 @@ export function hasControlCharacter(value: string): boolean {
   return false;
 }
 
+/**
+ * Beta 1211: true when the text holds a character a person cannot see: a format character (zero-width space, joiner and non-joiner, direction marks and overrides, the tag block, a soft hyphen, a byte-order mark) or a line or
+ * paragraph separator. In a check a planner writes, such a character makes the check look for text no file holds (or holds only by the same trick), while the plan shows the same words as a check that works: it is refused, so
+ * the planner writes the check again in plain text.
+ */
+export function hasHiddenCharacter(value: string): boolean {
+  return /[\p{Cf}\u2028\u2029]/u.test(value);
+}
+
+/** The refusal of a check's arguments when one holds a line break or a control character, or its label or an argument a character no one can see; undefined when none does. */
+function argumentTextProblem(label: string, args: readonly string[]): string | undefined {
+  if (args.some(hasControlCharacter)) return "its arguments may not contain line breaks or control characters";
+  return [label, ...args].some(hasHiddenCharacter) ? "its label and arguments may not contain invisible characters (zero-width characters, direction marks); write them as plain text" : undefined;
+}
+
 /** A plain program name, or a `./` path inside the repository. */
 export function proposedCheckExecutableAllowed(value: string): boolean {
   return BARE_EXECUTABLE.test(value) || (RELATIVE_EXECUTABLE.test(value) && RelativeWorkspacePathSchema.safeParse(value.slice(2)).success);
 }
 
 const ExecutableSchema = z.string().refine(proposedCheckExecutableAllowed);
-const PlainText = (schema: z.ZodString) => schema.refine((value) => !hasControlCharacter(value));
+const PlainText = (schema: z.ZodString) => schema.refine((value) => !hasControlCharacter(value) && !hasHiddenCharacter(value));
 
 export const WorkflowProposedCheckInputSchema = z.object({
   label: PlainText(z.string().trim().min(1).max(80)),
@@ -156,7 +171,8 @@ export function proposedCheckProblem(value: unknown, repositoryPaths?: readonly 
     return "its program must be a plain program name or a ./ path inside the repository";
   }
   if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string")) return "its arguments must be a list of text";
-  if ((args as string[]).some(hasControlCharacter)) return "its arguments may not contain line breaks or control characters";
+  const textProblem = argumentTextProblem(label, args as string[]);
+  if (textProblem !== undefined) return textProblem;
   if (args.length > 32 || (args as string[]).some((arg) => arg.length > 1_024)) return "it may have at most 32 arguments of at most 1,024 characters each";
   if (timeoutSeconds !== undefined && (typeof timeoutSeconds !== "number" || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 1_800)) {
     return "its timeout must be a whole number of seconds from 1 to 1800";

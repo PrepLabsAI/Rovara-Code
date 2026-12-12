@@ -9,7 +9,7 @@ import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep, type Transcr
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { CheckReportSchema, type CheckReport, type ProjectCommand, type WorkerInvocation } from "../../packages/contracts/src/index.js";
+import { CheckReportSchema, TEST_PROOF_ARTIFACT, TestProofSchema, type CheckReport, type ProjectCommand, type WorkerInvocation } from "../../packages/contracts/src/index.js";
 import type { WorkerArtifact } from "../../packages/worker/src/artifacts.js";
 import type { WorkerEvent } from "../../packages/worker/src/events.js";
 import { createDefaultPiSessionAdapter, type PiSessionAdapter } from "../../packages/worker/src/pi-session.js";
@@ -81,7 +81,10 @@ async function run(steps: FauxResponseStep[], workflowMode: "IMPLEMENT" | undefi
   const report: CheckReport | undefined = checks === undefined ? undefined : CheckReportSchema.parse(JSON.parse(checks.content));
   const progress = events.filter((event) => event.type === "progress").map((event) => JSON.stringify(event.payload));
   const lastRequestText = (requests.at(-1) ?? []).flatMap((message) => (Array.isArray(message.content) ? (message.content as Array<{ text?: string }>).map((part) => part.text ?? "") : [])).join("\n");
-  return { failure, report, checksJson: checks?.content, progress, requests, lastRequestText, rootPath, readFile };
+  // Beta 1211: the comparison behind `newTests`, saved beside the report for the broker's proof table.
+  const proofFile = artifacts.find((artifact) => artifact.name === TEST_PROOF_ARTIFACT);
+  const testProof = proofFile === undefined ? undefined : TestProofSchema.parse(JSON.parse(proofFile.content));
+  return { failure, report, checksJson: checks?.content, progress, requests, lastRequestText, rootPath, readFile, testProof };
 }
 
 describe("fail before, pass after in the build step", () => {
@@ -96,6 +99,8 @@ describe("fail before, pass after in the build step", () => {
     expect(result.lastRequestText).toContain("pass on the old code too, so they don't prove the change.");
     expect(result.lastRequestText).toContain("You have one more turn");
     expect(result.report).toMatchObject({ status: "verified", extraTry: "not_needed", newTests: { outcome: "did_not_prove", extraTurn: "given" } });
+    // The comparison that stands is the one after the extra turn: it is saved, and it says the test passes on the old code too.
+    expect(result.testProof?.items.some((item) => item.verdict === "does_not_prove")).toBe(true);
     expect(result.progress.some((line) => line.includes("New tests did not prove the change"))).toBe(true);
   }, 60_000);
 
@@ -113,6 +118,8 @@ describe("fail before, pass after in the build step", () => {
     expect(result.requests).toHaveLength(2);
     expect(result.report).toMatchObject({ status: "verified", extraTry: "not_needed", newTests: { outcome: "proved", extraTurn: "not_needed" } });
     expect(result.progress.some((line) => line.includes("did not prove the change"))).toBe(false);
+    // Beta 1211: the measurement is saved as test-proof.json, bound to the checked code, naming the check that failed on the original code, stamped with the proof rules.
+    expect(result.testProof).toMatchObject({ status: "checked", proofRules: 2, items: [expect.objectContaining({ checkId: "readiness:0", verdict: "proves_change" })] });
   }, 60_000);
 
   it("is the build step's only: another kind of coding run compares nothing and gives no turn", async () => {
@@ -128,6 +135,7 @@ describe("fail before, pass after in the build step", () => {
     expect(result.requests).toHaveLength(2);
     expect(result.report).toMatchObject({ status: "verified" });
     expect(result.report).not.toHaveProperty("newTests");
+    expect(result.testProof).toBeUndefined();
     // The report as the older broker reads it: the same strict schema without the field.
     const { newTests: _newTests, ...old } = CheckReportSchema.shape;
     void _newTests;
