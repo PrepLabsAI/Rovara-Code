@@ -41,7 +41,7 @@ describe("the stand-in mark travels as data from the signed-in run to the proof 
     expect(SignedInUnitRowSchema.safeParse(row({ by: "standin" } as never)).success).toBe(false);
     const rows = [row(standIn)];
     const table = buildProofTable({ plan: plan(), checkResults: [], scenarioRows: [], testProof: undefined, candidateDigest: undefined, ...signedInInputOf(plan(), rows) });
-    expect(table.rows[0]).toMatchObject({ result: "proven", evidence: [{ kind: "signed_in", label: "Proven: signed-in browser check (Rovara stand-in for Auth0)" }], ruleVerdict: { kind: "signed_in", signIn: standIn } });
+    expect(table.rows[0]).toMatchObject({ result: "proven", evidence: [{ kind: "signed_in", label: "Proven: signed-in browser check (Rovara stand-in for Auth0); network limited by allow-list, not blocked" }], ruleVerdict: { kind: "signed_in", signIn: standIn } });
     const record = summaryFor(rows);
     expect(record.requirements[0]).toMatchObject({ status: "proven", provenBy: "browser-signed-in-standin", signIn: standIn });
     expect(ProofRecordSchema.parse(record).requirements[0]).toMatchObject({ provenBy: "browser-signed-in-standin", signIn: standIn });

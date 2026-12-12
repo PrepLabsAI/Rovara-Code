@@ -37,11 +37,10 @@ const RUN_DIR_ROOT = "/tmp";
 const CHUNK = 3_000;
 
 /**
- * What `createSignedInRunnerFor` may be given: the clock and the names (tests), and `egressControlled`, whether a run's app is cut off from everything but the run (the sandbox on an internal-only network, or a count of the
- * connections it makes). Production gives NONE: the task sandbox is on the gateway network (its allowlisted egress), no side runs on an internal-only one and nothing counts the app's connections, so `egressAttempts` could only
- * ever say 0. Without a real control a unit ends "Couldn't check" (`egress_unverified`) before anything starts, and is never "proven": a candidate that called a real service would otherwise be proven.
+ * What `createSignedInRunnerFor` may be given: the clock and the names (tests). There is NO egress option (owner 2026-12-12, "option A"): the task sandbox sits on the gateway network, so the app's outside traffic is limited by the gateway's
+ * allow-list, not blocked and not counted. A unit runs anyway and may be "proven"; the proof says so beside the verdict (`SIGNED_IN_NETWORK_NOTE`). The trade: a candidate that calls an allow-listed outside service is not caught here.
  */
-export type SignedInRunnerOptions = Readonly<{ now?: () => number; newName?: () => string; seccompProfile?: () => string; egressControlled?: (work: BrowserEvidenceWorkInput) => boolean }>;
+export type SignedInRunnerOptions = Readonly<{ now?: () => number; newName?: () => string; seccompProfile?: () => string }>;
 
 /** The runner for one run, from what the run holds. `onFault` is told the one kind of error that must stop the task (`isWorkspaceUnsafe`). */
 export type SignedInRunnerFor = (work: BrowserEvidenceWorkInput, onFault: (error: Error) => void) => SignedInUnitRunner;
@@ -139,8 +138,6 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
       const value = appValueOf(app);
       if (admitted === undefined) return signedInCouldntCheck("a", "session_path_not_available");
       if (value === undefined) return signedInCouldntCheck("a", "app_did_not_start");
-      // No real control of the app's egress, no proof: the unit is not started (see `SignedInRunnerOptions`).
-      if (options.egressControlled?.(work) !== true) return signedInCouldntCheck("a", "egress_unverified");
       // Fixed here, so the helpers below (function declarations lose a check made above them) read them without a guess.
       const sandboxSide: Admitted = admitted;
       const appSide: AppCapability = value;
@@ -253,7 +250,7 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
             },
             // The side took its own app down before it answered.
             async stopApp() { /* nothing is left running */ },
-            // No counter of the app's own connections exists on this host: the unit only gets here when `egressControlled` says the app had nowhere to go (never in production, see `SignedInRunnerOptions`).
+            // Nothing counts the app's own connections on this host (the sandbox is on the gateway network, see `SignedInRunnerOptions`), so this always says 0; the proof words the limit instead (`SIGNED_IN_NETWORK_NOTE`).
             egressAttempts: () => 0,
             blockedBrowserRequests: () => blocked,
             async signIn({ side, roleProfileId }) {
