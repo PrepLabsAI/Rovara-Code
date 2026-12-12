@@ -55,7 +55,7 @@ describe("what the state allows", () => {
       expect(ciCountsAsPassing("required_missing", mode), mode).toBe(false);
     }
     expect(ciAllowsMerge("required_missing")).toBe(false);
-    expect(readyToMerge({ state: "open", draft: false, ci: "required_missing", review: "approved", branch: "up_to_date", headByRovara: true })).toBe(false);
+    expect(readyToMerge({ state: "open", draft: false, ci: "required_missing", checksEverSeen: true, review: "approved", branch: "up_to_date", headByRovara: true }, "passed")).toBe(false);
   });
   it("is refused with its own words, not 'checks are running'", () => {
     const facts: MergePullRequestFacts = { repositoryId: "app", number: 1, headSha: HEAD, state: "open", draft: false, baseBranch: "main", ci: "required_missing", branch: "up_to_date", behindRequired: false };

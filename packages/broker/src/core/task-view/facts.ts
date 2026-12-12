@@ -4,7 +4,8 @@
 import { queuePlaceOf } from "../task-flow/task-queue-read.js";
 import { DECISION_MOVES, OWNER_LEFT_PROJECT_WORDS, WORKFLOW_BLOCK_REASONS, openReviewFindings, type DocumentStore, type OrgId, type WorkflowSnapshot } from "@agentx/contracts";
 import { planRevisionsUsed } from "../../developer/plan-self-check.js";
-import { DEFAULT_CI_MODE, readyToMerge } from "../merge/merge-tracking.js";
+import { noCiSettled, readyToMerge } from "../merge/merge-tracking.js";
+import { ownChecksOf } from "../merge/merge.js";
 import { growthOwedOf, owedLevelOf, type GrowthOwed } from "../merge/grown-owed.js";
 import { readMergeTracking } from "../merge/store.js";
 import { dispatchRowKey } from "../task-flow/keys.js";
@@ -96,7 +97,15 @@ export async function pullRequestReadyOf(store: Pick<DocumentStore, "query">, or
   const workflow = task.workflow;
   if (workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.pullRequests === undefined || workflow.pullRequests.length === 0) return undefined;
   const items = await tracked();
-  return workflow.state === "WAITING" && items.length > 0 && items.length === workflow.pullRequests.length && items.every((item) => readyToMerge(item, DEFAULT_CI_MODE));
+  return workflow.state === "WAITING" && items.length > 0 && items.length === workflow.pullRequests.length && items.every((item) => readyToMerge(item, ownChecksOf(workflow, item)));
+}
+
+/** The `noCi` fact: the pull requests that wait sit in a repository with no CI at all (`noCiSettled`), so the view says so and never "Waiting on CI". Empty where nothing waits or no pull request is read. */
+export async function noCiOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord, tracked: TrackedReader = () => trackedOf(store, orgId, task)): Promise<{ noCi?: true }> {
+  const workflow = task.workflow;
+  if (workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.pullRequests === undefined || workflow.pullRequests.length === 0) return {};
+  const items = await tracked();
+  return items.length > 0 && items.every(noCiSettled) ? { noCi: true } : {};
 }
 
 /** What a change that grew still owes before it can merge (TIER-GROWTH-MERGE): the one reader the merge view, the press and the sessions read too. Undefined where nothing is owed or nothing waits. */
@@ -161,13 +170,13 @@ async function startedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, t
   const planUsed = workflow === undefined || workflow.stage !== "PLAN" ? 0 : planRevisionsUsed(task.planSelfCheck, planDocumentKindOf(workflow), workflow.artifacts.filter((entry) => entry.type === planDocumentKindOf(workflow)).length + 1);
   // The merge tracking is read once for the three facts that need it (they run together, so each used to read it again).
   const tracked = trackedOnce(deps.store, deps.companyId, task);
-  const [needsPerson, failedChecks, preparing, stopped, pullRequestReady, startRow, growthOwed] = await Promise.all([needsPersonOf(task), failedChecksOf(deps.store, deps.companyId, task, tracked), failedPrepareOf(deps, task), stoppedByPersonOf(deps, task), pullRequestReadyOf(deps.store, deps.companyId, task, tracked), startRowOf(deps, task), growthOwedFor(deps.store, deps.companyId, task, tracked)]);
+  const [needsPerson, failedChecks, preparing, stopped, pullRequestReady, startRow, growthOwed, noCi] = await Promise.all([needsPersonOf(task), failedChecksOf(deps.store, deps.companyId, task, tracked), failedPrepareOf(deps, task), stoppedByPersonOf(deps, task), pullRequestReadyOf(deps.store, deps.companyId, task, tracked), startRowOf(deps, task), growthOwedFor(deps.store, deps.companyId, task, tracked), noCiOf(deps.store, deps.companyId, task, tracked)]);
   const reviewRound = extra.reviewRound ?? reviewRoundOf(workflow);
   const reviewBlock = reviewBlockOf(workflow);
   const wait = extra.wait ?? startRow.retry;
   return {
     workflow, closed: task.closedAt !== undefined, budgetPaused: extra.budgetPaused === true, failedPrepare: extra.failedPrepare === true || (preparing && !stopped), needsPerson: needsPerson || growthOwed?.state === "needs_you", planRevisionsUsed: planUsed, failedChecks,
-    ...(pullRequestReady === undefined ? {} : { pullRequestReady }), ...(growthOwed === undefined ? {} : { growthOwed }), ...(reviewBlock === undefined ? {} : { reviewBlock }),
+    ...(pullRequestReady === undefined ? {} : { pullRequestReady }), ...noCi, ...(growthOwed === undefined ? {} : { growthOwed }), ...(reviewBlock === undefined ? {} : { reviewBlock }),
     ...(reviewRound === undefined ? {} : { reviewRound }), ...(wait === undefined ? {} : { wait }), ...(extra.stoppedByPerson === true || stopped ? { stoppedByPerson: true } : {}), ...(extra.runLost === true ? { runLost: true } : {}),
     ...stepDueFact(startRow),
     ...projectAdminAsk(workflow),

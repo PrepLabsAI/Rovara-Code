@@ -4,7 +4,7 @@
 //
 //   services           Every required service (merge tracking, the session sweep, notice delivery, the admission hold sweep) must be wired; a missing one is named.
 //   honest-ci          The core always reports honest CI states: CI that cannot be read is `unreadable`, a required check nothing has run is `required_missing`, and "no CI" never counts as a
-//                      pass except where the project says it does not rely on CI (`sandbox_only`). Whether a draft may leave draft rests on the project's own CI mode, so the deployment must
+//                      pass for an approval that carries over a sync except where the project says it does not rely on CI (`sandbox_only`); a settled no-CI repository is ready to merge in every mode. Whether a draft may leave draft rests on the project's own CI mode, so the deployment must
 //                      hand in the reader of that mode (`ciReporting`), the one its merge tracking and its task readers use. There is no default mode: a reader that is missing is a
 //                      refused runtime, and an answer that is not one of the four modes (or a reader that throws) is a fixed refusal at use, never `DEFAULT_CI_MODE`.
 //

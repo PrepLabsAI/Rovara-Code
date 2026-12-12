@@ -137,14 +137,16 @@ const decisionGate = (input: ViewInput): Gate => {
 };
 /** What the headline adds for a reader who may decide a plan that waits on someone else. */
 const ALSO_DECIDES_WORDS = "You can also decide.";
+/** What the headline says of a pull request in a repository with no CI at all: Rovara's own checks and reviews are what there is, and nothing runs for anyone to wait on. */
+const NO_CI_WORDS = "No CI in this repo · Rovara's checks only";
 
 /**
- * A pull request that waits: ready to merge is the reader's (when they may merge) or someone else's; not ready yet is CI's. A check that FAILED is not CI running: no "Waiting on CI" gate then (Rovara is fixing it, or the CI fix has
+ * A pull request that waits: ready to merge is the reader's (when they may merge) or someone else's; not ready yet is CI's. A check that FAILED is not CI running, and a repository with no CI has none to run: no "Waiting on CI" gate then (Rovara is fixing it, or the CI fix has
  * stopped and the task is a Stopped one, `CI_FAILING_AFTER_FIXES`). The status line says the checks are failing and the move is Rovara's.
  */
 function mergeGate(input: ViewInput): Gate | undefined {
   if (input.facts.growthOwed !== undefined) return undefined;
-  if (input.facts.pullRequestReady === false && input.facts.failedChecks) return undefined;
+  if (input.facts.pullRequestReady === false && (input.facts.failedChecks || input.facts.noCi === true)) return undefined;
   if (input.facts.pullRequestReady === false) return { moves: "READY_TO_MERGE", code: "CI_RUNNING", canAct: false, role: "ci" };
   return { moves: "READY_TO_MERGE", code: "READY_TO_MERGE", canAct: offerOf(input.actions, GATE_MOVES["READY_TO_MERGE"]!.primary) !== undefined, role: input.state.role };
 }
@@ -291,6 +293,11 @@ function lineOf(input: ViewInput, gate: Gate | undefined): { reason?: string | u
 }
 
 function headlineOf(status: TaskViewStatus, input: ViewInput, stop: StopDraft | undefined, gate: Gate | undefined): string {
+  const words = headlineWordsOf(status, input, stop, gate);
+  return input.facts.noCi === true && (status === "needs_you" || status === "waiting" || status === "working") ? join(words, `${NO_CI_WORDS}.`) : words;
+}
+
+function headlineWordsOf(status: TaskViewStatus, input: ViewInput, stop: StopDraft | undefined, gate: Gate | undefined): string {
   const line = lineOf(input, gate);
   switch (status) {
     case "stopped": return join(VIEW_WORDS.stoppedPrefix, stop?.cause);
