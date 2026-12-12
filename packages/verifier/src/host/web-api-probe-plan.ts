@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DRIVING_TEST_BUDGET, E2E_ANONYMOUS_ACCOUNT_PROFILE_ID, E2E_EXECUTOR_APP_ORIGIN, E2E_MODEL_CHANNEL_SCHEMA_VERSION, WEB_API_AGENT_GUARD_MARKER_TESTID, WEB_API_AGENT_GUARD_PAGE_PATH, WEB_API_AGENT_PROBE_GOAL, WEB_API_AGENT_PROBE_MAX_ACTIONS, E2E_EXECUTOR_COMPILED_ORIGIN, E2EApplicationExecutionAdmissionSchema, e2eAnonymousRuntimeAccountRef, E2EExecutorPlanSchema, E2ERegisteredRuntimeSchema, E2ERoundSchema, E2ERunBindingSchema,
   E2EApiMockFixtureSchema, E2ERuntimeCapabilityDescriptorSchema, E2EApplicationPlanIntentSchema, canonicalJson, e2eApiSchemaComponentId, e2eModelRouteRevision, createCandidateManifest, deriveE2EApplicationApprovalBinding, e2eApplicationMetadataSourceRefs,
-  e2eAppBuildManifestDigest, e2eApplicationLockfileRefs, e2eEffectiveRoundLimitsBeforeRun1, e2ePolicyDigest, e2eRuntimeCapabilityDigest, e2eScenarioBundleDigest, inspectE2EApplicationRepository, inspectE2ERepository, proposeE2ESetup, withE2EAnonymousTargets,
+  e2eAppBuildManifestDigest, e2eApplicationLockfileRefs, e2eEffectiveRoundLimits, e2eEffectiveRoundLimitsBeforeRun1, e2ePolicyDigest, e2eRuntimeCapabilityDigest, e2eScenarioBundleDigest, inspectE2EApplicationRepository, inspectE2ERepository, proposeE2ESetup, withE2EAnonymousTargets,
   type E2EExecutorPlan, type E2EModelRouteDefinition, type E2EPolicy, type E2EReplaySourceCase, type E2EReplayTrace, type E2EScenario, type E2ESourceSnapshot } from "@agentx/contracts";
 import { selectE2EApplicationExecutionPlan } from "@agentx/contracts/e2e-execution-plan";
 import { compileE2EApplicationScenarios, e2eApplicationGroupUsesModel, encodeE2EApplicationExecutionAdmission, type E2ECompiledApplicationSuite } from "../application-scenarios.js";
@@ -152,6 +152,15 @@ export type WebApiProbePlan = Readonly<{
   /** Every scenario of the plan (one for a probe; one per account for `accountScenarios`), in the order given. */
   scenarios: readonly E2EScenario[];
 }>;
+
+/**
+ * An audit replay is not one of the pinned probes: the control plane admits it under the current rule, and it runs no model, so its round gets the model-free limits of RUN-1 (90 s a
+ * case). Under the earlier rule a replay's case had 10 s, and a stale replay spends about 8 s of them re-looking for its target before it hands the step to the executor, so a slow
+ * machine ended the case at its deadline (a `failed` step instead of `blocked`, or evidence the case never referenced) one run in a few. Every other plan keeps the earlier rule.
+ */
+const modelFreeShardRuleOf = (replay: unknown) => (replay === undefined ? { modelFreeShardRule: "before-run-1" as const } : {});
+const modelFreeRoundLimits = (replay: unknown, limits: Parameters<typeof e2eEffectiveRoundLimits>[0], usesModel: boolean) =>
+  (replay === undefined ? e2eEffectiveRoundLimitsBeforeRun1 : e2eEffectiveRoundLimits)(limits, usesModel);
 
 /**
  * Builds a real executor plan for a probe against the qualification app: its `package.json` contract goes through the real discovery,
@@ -326,13 +335,13 @@ export function createWebApiProbePlan(options: { probe: WebApiProbeName; appRoot
   // The built-in probes keep the model-free limits they were pinned and qualified with (before the evaluation fix RUN-1): they are small fixtures, not a customer's build. This makes the earlier rule
   // (`e2eEffectiveRoundLimitsBeforeRun1` and the validator's fallback) a permanent dependency of the qualification probes: retire it only after re-pinning them.
   const context = { selectionInput, executionPlan, bundle, applicationBindings, runtimeBindings, launchTargets, modelRoute: options.replay === undefined ? options.modelRoute ?? null : null, cliHostsByProfile,
-    modelFreeShardRule: "before-run-1" as const,
+    ...modelFreeShardRuleOf(options.replay),
     preparedEnvironmentsByGroup: new Map([[group.groupId, { preparedEnvironmentDigest, originByApplicationId: [{ applicationId: application.applicationId, origin: WEB_API_PROBE_APP_ORIGIN }] }]]),
     ...(replayBindings === undefined ? {} : { replay: { bindings: replayBindings } }) };
   const compiled = compileE2EApplicationScenarios({ context, groupId: group.groupId });
   const roundId = randomUUID();
   // As the control plane admits a round: a route-pinned policy's round with no agent step runs under the model-free limits, and its deadline fits them (Task 4.3a).
-  const roundLimits = options.modelRoute === undefined ? policy.limits : e2eEffectiveRoundLimitsBeforeRun1(policy.limits, e2eApplicationGroupUsesModel(compiled));
+  const roundLimits = options.modelRoute === undefined ? policy.limits : modelFreeRoundLimits(options.replay, policy.limits, e2eApplicationGroupUsesModel(compiled));
   const deadlineSpanMs = options.deadlineMs ?? Math.min(300_000, roundLimits.runTimeoutMs);
   const binding = E2ERunBindingSchema.parse({ schemaVersion: 1, runId: options.runId ?? randomUUID(), roundId, taskId: options.taskId ?? "task-orders", operationId: randomUUID(), operationFence: 1,
     workflowRevision: 1, groupId: group.groupId, executionPlanDigest: executionPlan.digest, executionMode: group.mode, mockManifestDigest: group.mockManifestDigest,
