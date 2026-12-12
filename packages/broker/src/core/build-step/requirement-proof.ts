@@ -105,17 +105,28 @@ async function storedBaselineOf(deps: TaskFlowDeps, task: TaskRecord, workflow: 
   return entries.length === 0 ? undefined : { knownFailingCheckIds: new Set(), failingTestsByCheck: new Map(failed.map((checkId) => [checkId, baselineIdsFor(checkId, entries)])) };
 }
 
-/** The proof record of the task's current code; undefined (not a version 2 task, no candidate, a read that failed, or with `holdUntilFileList` a documents-only change whose changed files are not in yet). Never throws. */
-export async function proofSummaryOfTask(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot | undefined, extra: Parameters<typeof proofSummaryOfParts>[4] = {}, options: { holdUntilFileList?: boolean } = {}): Promise<ProofSummary | undefined> {
+/**
+ * Whether the task's proof COUNT waits on the code host's list of changed files (a documents-only change whose list is not in yet: `contentOnlyAwaitsFileList`). The task view then leaves out the count and the summary, never the merge
+ * move or its inputs (review 1211). False when it cannot tell. Never throws.
+ */
+export async function proofCountAwaitsFileList(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot | undefined): Promise<boolean> {
+  const candidate = workflow?.candidate;
+  if (workflow === undefined || candidate === undefined) return false;
+  try {
+    return contentOnlyAwaitsFileList(workflow, await verifiedChangedFiles(deps, task.workspaceId, candidate.digest));
+  } catch {
+    return false;
+  }
+}
+
+/** The proof record of the task's current code; undefined (not a version 2 task, no candidate, or a read that failed). Never throws. */
+export async function proofSummaryOfTask(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot | undefined, extra: Parameters<typeof proofSummaryOfParts>[4] = {}): Promise<ProofSummary | undefined> {
   try {
     const candidate = workflow?.candidate;
     if (workflow === undefined || workflow.definitionVersion !== "1.1.0" || candidate === undefined) return undefined;
     const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
     const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan), await signedInRowsOfTask(deps, task, candidate.digest, plan)));
     const files = await verifiedChangedFiles(deps, task.workspaceId, candidate.digest).catch(() => undefined);
-    // The same hold as the evidence index's count (`requirementProofOf`), for a reader that shows the count (the task view): it then serves the checks-only summary, never a count that changes once the host's list is in.
-    // The merge's own read never holds (it is read after the push, and a proof it cannot read refuses the press).
-    if (options.holdUntilFileList === true && contentOnlyAwaitsFileList(workflow, files)) return undefined;
     const baseline = extra.baseline ?? await storedBaselineOf(deps, task, workflow);
     return proofSummaryOfParts(workflow, proofParts(workflow, proof, files), proof, files, { ...extra, baseline });
   } catch {

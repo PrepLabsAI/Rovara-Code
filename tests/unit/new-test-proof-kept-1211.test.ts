@@ -6,7 +6,7 @@
 // carries is Proven only when the test failed on the original code, passes now AND passed its review; until the review is in it reads "Couldn't check: nobody has reviewed Rovara's test yet", never "can't prove it".
 // Also: a planner-written check with an invisible character (a zero-width joiner, a direction mark) is refused when the plan is read.
 import { describe, expect, it } from "vitest";
-import { PROOF_RULES_VERSION, TEST_PROOF_ARTIFACT, WorkflowBuiltinCheckInputSchema, proposedCheckProblem, proposedCheckTextIssues, type PlanDocument } from "../../packages/contracts/src/index.js";
+import { PROOF_RULES_VERSION, TEST_PROOF_ARTIFACT, WorkflowBuiltinCheckInputSchema, hasHiddenCharacter, proposedCheckProblem, proposedCheckTextIssues, type PlanDocument } from "../../packages/contracts/src/index.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { keptTestProofOf } from "../../packages/broker/src/core/proof/kept-test-proof.js";
@@ -155,5 +155,13 @@ describe("a planner-written check with a character no one can see is refused", (
     expect(proposedCheckTextIssues({ checks: [{ label: "Items route", kind: "file-contains", cwd, path: "app/main.py", text: `@${ZWJ}app.get` }] }).join("\n")).toContain("invisible characters");
     // A right-to-left override is refused the same way.
     expect(proposedCheckProblem({ label: "Check", cwd, executable: "grep", args: ["-qF", "abc‮", "README.md"] })).toContain("invisible characters");
+  });
+
+  it("review 1211: every blank that renders as nothing is refused, and plain text with ordinary spaces and accents is not", () => {
+    for (const hidden of ["\u00AD", "\u0085", "\u2028", "\u2029", "\uFE00", "\uFE0F", "\u3164", "\u2800", "\u115F", "\u1160", "\uFFA0", "\u{E0000}", "\u{E0041}", "\u{E007F}"]) {
+      expect(hasHiddenCharacter(`a${hidden}b`), JSON.stringify(hidden)).toBe(true);
+      expect(proposedCheckTextIssues({ checks: [{ label: "Items route", kind: "file-contains", cwd, path: "README.md", text: `x${hidden}y` }] }).join("\n"), JSON.stringify(hidden)).toContain("invisible characters");
+    }
+    for (const plain of ["## Contributing", "Café, naïve résumé", "Pull requests are welcome."]) expect(hasHiddenCharacter(plain), plain).toBe(false);
   });
 });
