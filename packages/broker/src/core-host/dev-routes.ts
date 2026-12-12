@@ -65,7 +65,7 @@ import { involvedListOptions, listInvolvedTasks, wantsInvolved, type InvolvedRow
 import { FINDINGS_ACCEPT_PEOPLE_ONLY, loadTaskAsFindingsAcceptor, type TaskActionsOptions } from "../core/task-flow/owner-round.js";
 import { createTaskActions, type TaskActions } from "../core/task-flow/task-actions.js";
 import type { ApprovalInput } from "../core/task-actions/index.js";
-import { CARD_UNAVAILABLE, assembleTaskView, planCardResultOf, planCardViewResultOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
+import { CARD_UNAVAILABLE, assembleTaskView, mergeNoCiOf, planCardResultOf, planCardViewResultOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import { costOf as taskCostOf, type TaskViewExtras } from "../core/task-view/view-record.js";
 import { approvedByOf, decidersSentence, mergeApprovalOf, needsOf, viewOverridesOf, viewStepsOf } from "../core/task-view/view-more.js";
 import { overridesOf } from "../core/task-flow/overrides.js";
@@ -760,7 +760,8 @@ async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskSta
   const mergeMove = served.view.action?.id === "task.merge";
   const mergeRisk = mergeMove && served.view.status === "needs_you" ? await target.mergeRisk?.(membership, caller, record).catch(() => undefined) : undefined;
   const approvedBy = approvedByOf(record, reader);
-  const mergeApproval = mergeApprovalOf(served.view, fullProof, offers, { countHeld });
+  const noCi = mergeMove && (await mergeNoCiOf(flow.store, target.runtime.companyId, record).catch(() => undefined))?.noCi === true;
+  const mergeApproval = mergeApprovalOf(served.view, fullProof, offers, { countHeld, noCi });
   const needs = needsOf(served.view, { taskId: record.taskId, planBasis, mergeRisk, offers });
   return {
     ...(await overridesMember(flow, record.taskId)), ...(await stepsMember(flow, record)),

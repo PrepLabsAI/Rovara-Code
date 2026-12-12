@@ -319,7 +319,13 @@ export function buildProofSummary(input: ProofSummaryInput): ProofSummary {
   const rows = input.table.rows;
   const built = rows.map((row) => requirementOf(row, input));
   const requirements = built.map((entry) => entry.requirement);
-  const checks = [...input.checkResults.map((result) => checkOf(result, input)), ...(input.scenarioRows ?? []).map((row) => scenarioCheckOf(row, input.proofLink ?? ""))];
+  // A check that gave no verdict and that no requirement lists as evidence is marked, so a repo with no CI asks the person's tick for it at Merge (`mergeProofStandingOf`).
+  // The table names a listed check by its label, and two checks may share one: a label that more than one check result carries ties none of them, so a broken check never hides behind another's place in a requirement (it asks the tick).
+  const listed = new Set(rows.flatMap((row) => row.evidence.filter((item) => item.kind === "check").map((item) => clean(item.label, NAME_MAX))));
+  const named = input.checkResults.map((result) => checkOf(result, input));
+  const shared = new Set(named.filter((check, index) => named.findIndex((other) => other.name === check.name) !== index).map((check) => check.name));
+  const unlisted = (check: ProofCheck): ProofCheck => ((check.result === "could_not_run" || check.result === "failing_before") && (!listed.has(check.name) || shared.has(check.name)) ? { ...check, coversNoRequirement: true } : check);
+  const checks = [...named.map(unlisted), ...(input.scenarioRows ?? []).map((row) => scenarioCheckOf(row, input.proofLink ?? ""))];
   const provenByPicture = new Set(requirements.filter((requirement) => requirement.status === "proven" && requirement.evidence.some((entry) => entry.kind === "picture")).map((requirement) => requirement.id));
   // What nothing covers: requirements that are not proven (with the reason), the plan's scenarios and checks that did not run, and the gaps the profile and the run name. A requirement a picture proved is not listed.
   const gaps: NotCheckedItem[] = [

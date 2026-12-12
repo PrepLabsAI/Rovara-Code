@@ -143,6 +143,8 @@ export const PlanCardApprovalOptionSchema = z.object({ value: oneLine(200), labe
 export const PlanCardApprovalFieldSchema = z.object({ id: z.enum(PLAN_CARD_APPROVAL_FIELD_IDS), kind: z.enum(["text", "tick", "pick_many"]), label: oneLine(200), required: z.boolean(),
   /** For a tick: the exact value to send (`yes`, or the proposed run limit as a plain number string), so a client never parses it out of the label. */
   value: oneLine(40).optional(),
+  /** For a tick: the things it accepts, one plain line each (the checks that could not run, no-CI repo), drawn above the box. */
+  lines: z.array(oneLine(500)).min(1).max(100).optional(),
   /** For a `text`: the fewest characters the door accepts (a failed requirement's reason is at least `MERGE_FAILED_REASON_MIN`). */
   min: z.number().int().min(1).max(500).optional(),
   /** For a `pick_many`: the options to tick, and the most that may be ticked. */

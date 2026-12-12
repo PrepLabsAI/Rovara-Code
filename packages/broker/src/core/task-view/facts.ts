@@ -112,6 +112,16 @@ export async function noCiOf(store: Pick<DocumentStore, "query">, orgId: OrgId, 
 }
 
 /**
+ * Whether Merge treats the task as having no CI for its proof (owner 2026-12-12: a check of Rovara's own that gave no verdict, tied to no requirement, asks the person's tick): ANY pull request that waits sits in a repository with no CI at all
+ * (`noCiSettled`). Wider than `noCi` on purpose: a task across a repository with CI and one without has only Rovara's checks for the second, so the tick is asked. The task page and every merge door read this one fact.
+ */
+export async function mergeNoCiOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord): Promise<{ noCi?: true }> {
+  const workflow = task.workflow;
+  if (workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.pullRequests === undefined || workflow.pullRequests.length === 0) return {};
+  return (await trackedOf(store, orgId, task)).some((item) => item.state !== "merged" && noCiSettled(item)) ? { noCi: true } : {};
+}
+
+/**
  * The `ciSettling` fact: no check has ever reported on the pull requests that wait, and Rovara is still inside the wait that settles whether the repository has CI (`readCi`: a few minutes after its push). Nothing is known to be
  * running, so the view says Rovara is checking, never "Waiting on CI". A repository whose base requires checks has CI by definition and a required check that has not reported has its own words (`required_missing`).
  */

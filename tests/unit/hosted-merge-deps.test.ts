@@ -1,11 +1,19 @@
 // Owner DEC 254zzz104: the merge core's seams for one company's runtime on the hosted install (aws/hosted-merge-deps.ts). Every seam answers for THIS company only, readiness needs PASSED checks, the base
 // branch is Rovara's own record, and an install without a CI mode reader builds nothing (the route then says merging is not set up).
-import { describe, expect, it } from "vitest";
-import { DEFAULT_CODE_SETTINGS, type OrgId } from "@agentx/contracts";
+import { describe, expect, it, vi } from "vitest";
+import { DEFAULT_CODE_SETTINGS, EMPTY_PROOF, mergeTrackingKey, type OrgId, type ProofSummary } from "@agentx/contracts";
+import { proofSummaryOfTask } from "../../packages/broker/src/core/build-step/requirement-proof.js";
+import type * as RequirementProof from "../../packages/broker/src/core/build-step/requirement-proof.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { hostedMergeDependencies, HOSTED_MERGE_SETTINGS_REFUSED } from "../../packages/broker/src/aws/hosted-merge-deps.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
+
+// The proof read is the real one unless a test gives one (`mockResolvedValueOnce`).
+vi.mock("../../packages/broker/src/core/build-step/requirement-proof.js", async (original) => {
+  const real = await original<typeof RequirementProof>();
+  return { ...real, proofSummaryOfTask: vi.fn(real.proofSummaryOfTask) };
+});
 
 const A = "org_aaaaaaaaaaaaaaaaaaaa" as OrgId, B = "org_bbbbbbbbbbbbbbbbbbbb" as OrgId;
 const TASK = "11111111-2222-4333-8444-555555555555";
@@ -75,5 +83,33 @@ describe("hosted merge dependencies", () => {
 
   it("builds nothing without the runtime's CI mode reader", () => {
     expect(() => build({ ciMode: false }).deps()).toThrow();
+  });
+
+  // Owner 12-12: the merge door itself reads whether a pull request sits in a repository with no CI, so a press from any surface asks the tick for a check that gave no verdict and covers no requirement.
+  describe("the proof the press reads names a no-CI repository's unchecked checks", () => {
+    const broken: ProofSummary = { ...EMPTY_PROOF, checks: [{ name: "The test suite", result: "could_not_run", reason: "missing DATABASE_URL", link: "", coversNoRequirement: true }] };
+    const pr = (repositoryId: string, number: number) => ({ repositoryId, number, url: `https://github.com/acme/${repositoryId}/pull/${String(number)}`, headSha: "a".repeat(40), required: true, state: "OPEN" });
+    const tracking = (repositoryId: string, number: number, ci: "none" | "passing") => ({
+      ...mergeTrackingKey(TASK, repositoryId, number), entityType: "MERGE_TRACKING", orgId: A, taskId: TASK, repositoryId, number, headSha: "a".repeat(40), draft: false, state: "open", baseBranch: "main", ci, ciBasis: "all_checks",
+      checksEverSeen: ci === "passing", failingChecks: [], review: "not_requested", branch: "up_to_date", headByRovara: true, nudges: { count: 0 }, syncs: { day: "2026-11-09", count: 0 }, version: 1, decisionDigest: "d".repeat(64), observedAt: "2026-11-09T10:00:00.000Z",
+    });
+    const standingWith = async (cis: Array<"none" | "passing">) => {
+      const { store, deps } = build();
+      const prs = cis.map((_, index) => pr(`repo${String(index)}`, index + 1));
+      await store.put({ item: { ...taskKey(TASK), taskId: TASK, companyId: A, project: "web", startingRevision: 1, workspaceId: "ws", ownerKey: "o", developerId: "d", workflow: { definitionVersion: "1.1.0", stage: "WAIT_FOR_MERGE", state: "WAITING", revision: 3, candidate: { digest: "c" }, pullRequests: prs } } });
+      for (const [index, ci] of cis.entries()) await store.put({ item: tracking(`repo${String(index)}`, index + 1, ci) });
+      vi.mocked(proofSummaryOfTask).mockResolvedValueOnce(broken);
+      return deps().proofStanding!({ taskId: TASK } as never);
+    };
+
+    it("no CI: the check is a line on the tick", async () => {
+      expect(await standingWith(["none"])).toEqual({ couldNotCheck: 0, failed: 0, uncheckedChecks: ["The test suite couldn't run (missing DATABASE_URL)."] });
+    });
+    it("a task across a repository with CI and one without still asks (Rovara's checks are all the second has)", async () => {
+      expect((await standingWith(["passing", "none"]))?.uncheckedChecks).toHaveLength(1);
+    });
+    it("with CI: unchanged, nothing more is asked", async () => {
+      expect(await standingWith(["passing"])).toEqual({ couldNotCheck: 0, failed: 0 });
+    });
   });
 });

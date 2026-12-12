@@ -74,6 +74,70 @@ describe("a failed check needs a reason like a failed requirement (the box says 
   });
 });
 
+// Owner 12-12: in a repo with NO CI Rovara's own checks are the only testing, so a check that could not run (or was already failing) and that no requirement lists is shown on the Merge card and asks the same tick.
+describe("no CI: a check that gave no verdict, tied to no requirement, asks the tick", () => {
+  const passing: ProofSummary["checks"][number] = { name: "Lint", result: "pass", link: "" };
+  const broken: ProofSummary["checks"][number] = { name: "The test suite", result: "could_not_run", reason: "missing DATABASE_URL.", link: "", coversNoRequirement: true };
+  const failingBefore: ProofSummary["checks"][number] = { name: "Type check", result: "failing_before", reason: "it fails the same way on the code before this change", link: "", coversNoRequirement: true };
+  const proofOf = (...checks: ProofSummary["checks"]): ProofSummary => ({ ...EMPTY_PROOF, checks });
+  const merge = { action: { id: "task.merge", label: "Merge", allowed: true } };
+
+  it("a broken check names itself and its reason in one line, and the tick counts it", () => {
+    const standing = mergeProofStandingOf(proofOf(passing, broken), { noCi: true });
+    expect(standing).toEqual({ couldNotCheck: 0, failed: 0, uncheckedChecks: ["The test suite couldn't run (missing DATABASE_URL)."] });
+    expect(mergeProofInputsOf(standing)).toEqual([{ id: "accept_unchecked", kind: "tick", label: MERGE_PROOF_WORDS.acceptUnchecked(0, 1), required: true, value: "1", lines: ["The test suite couldn't run (missing DATABASE_URL)."] }]);
+    expect(MERGE_PROOF_WORDS.acceptUnchecked(0, 1)).toBe("I accept merging without it");
+  });
+  it("an already-failing check asks the same tick, in the words the proof uses", () => {
+    const standing = mergeProofStandingOf(proofOf(failingBefore), { noCi: true });
+    expect(standing.uncheckedChecks).toEqual(["Type check was already failing before this change."]);
+    expect(mergeProofInputsOf(standing).map((input) => [input.id, input.value])).toEqual([["accept_unchecked", "1"]]);
+  });
+  it("requirements that couldn't be checked and checks that gave no verdict share one tick whose value is both counts", () => {
+    const standing = { couldNotCheck: 2, failed: 0, uncheckedChecks: ["A couldn't run.", "B was already failing before this change."] };
+    expect(mergeProofInputsOf(standing)).toEqual([{ id: "accept_unchecked", kind: "tick", label: "I accept that 2 requirements couldn't be checked, and merging without 2 checks", required: true, value: "4", lines: standing.uncheckedChecks }]);
+    expect(mergeProofRefusal(standing, {})).toMatchObject({ kind: "needs_input" });
+    expect(mergeProofRefusal(standing, { acceptUnchecked: 2 })).toEqual({ kind: "changed", words: MERGE_PROOF_WORDS.changed });
+    expect(mergeProofRefusal(standing, { acceptUnchecked: 4 })).toBeUndefined();
+  });
+  it("a repo WITH CI is unchanged: the same proof asks nothing", () => {
+    const proof = proofOf(broken, failingBefore);
+    expect(mergeProofStandingOf(proof)).toEqual({ couldNotCheck: 0, failed: 0 });
+    expect(mergeProofStandingOf(proof, { noCi: false })).toEqual({ couldNotCheck: 0, failed: 0 });
+    expect(mergeApprovalOf(merge, proof, [])?.fields).toEqual([]);
+  });
+  it("a repo where every check passed asks nothing, and a check a requirement lists (not marked) is the requirement's tick, not a second one", () => {
+    expect(mergeProofStandingOf(proofOf(passing), { noCi: true })).toEqual({ couldNotCheck: 0, failed: 0 });
+    expect(mergeProofStandingOf(proofOf({ ...broken, coversNoRequirement: undefined }), { noCi: true })).toEqual({ couldNotCheck: 0, failed: 0 });
+  });
+  it("the task page's merge approval carries the tick with its lines (no CI), and nothing with CI", () => {
+    const approval = mergeApprovalOf(merge, proofOf(broken), [], { noCi: true });
+    expect(approval?.fields).toEqual([expect.objectContaining({ id: "accept_unchecked", value: "1", lines: ["The test suite couldn't run (missing DATABASE_URL)."] })]);
+    expect(mergeApprovalOf(merge, proofOf(broken), [], { noCi: false })?.fields).toEqual([]);
+  });
+  it("a secret in a check's reason is redacted in the line", () => {
+    const standing = mergeProofStandingOf(proofOf({ ...broken, reason: "token ghp_abcdefghijklmnopqrstuvwxyz0123456789 rejected" }), { noCi: true });
+    expect(standing.uncheckedChecks?.[0]).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+  });
+  it("the merge core refuses without the tick, nothing merges or is audited; with the tick it merges and the audit names who accepted which checks", async () => {
+    const lines = ["The test suite couldn't run (missing DATABASE_URL)."];
+    const t = await withProof({ couldNotCheck: 0, failed: 0, uncheckedChecks: lines });
+    expect(await rejects(() => pressAsOwner(t.deps, t.prepared))).toEqual({ code: "TASK_ACTION_NEEDS_INPUT", message: MERGE_PROOF_WORDS.needsAccept(0, 1) });
+    expect(await rejects(() => pressAsOwner(t.deps, t.prepared, { acceptUnchecked: 2 }))).toEqual({ code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.changed });
+    expect(t.open()).toBe("open");
+    expect(await t.world.auditRows()).toHaveLength(0);
+    expect((await pressAsOwner(t.deps, t.prepared, { acceptUnchecked: 1 })).status).toBe("MERGED");
+    const rows = await t.accepted();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ actor: { type: "person", id: OWNER_PERSON_ID }, details: { acceptedUnchecked: 0, acceptedChecks: lines, failed: 0 } });
+  });
+  it("the same refusal for an already-failing check", async () => {
+    const t = await withProof({ couldNotCheck: 0, failed: 0, uncheckedChecks: ["Type check was already failing before this change."] });
+    expect(await rejects(() => pressAsOwner(t.deps, t.prepared))).toMatchObject({ code: "TASK_ACTION_NEEDS_INPUT" });
+    expect(t.open()).toBe("open");
+  });
+});
+
 describe("the reason is refused over its limit, never cut", () => {
   it("500 characters pass; 501 are needs_input with its own words", () => {
     expect(mergeProofRefusal({ couldNotCheck: 0, failed: 1 }, { failedReason: "r".repeat(MERGE_FAILED_REASON_MAX) })).toBeUndefined();
@@ -92,7 +156,7 @@ describe("the reason is refused over its limit, never cut", () => {
 });
 
 /** The merge world with a proof standing read by the core's own seam. */
-async function withProof(standing: { couldNotCheck: number; failed: number; failedChecks?: number | undefined } | "throws") {
+async function withProof(standing: { couldNotCheck: number; failed: number; failedChecks?: number | undefined; uncheckedChecks?: string[] | undefined } | "throws") {
   const world = await mergeWorld();
   await world.seedTracking();
   const reads = { count: 0 };

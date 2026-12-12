@@ -24,7 +24,7 @@ import { inertEvidenceText } from "./evidence-inert.js";
 import type { EvidenceDependency } from "./evidence.js";
 import { EVIDENCE_FALLBACK_REASON_WORDS, EVIDENCE_TIERS } from "./evidence.js";
 import type { ProofSummary, ProvenBy } from "./proof-record.js";
-import { proofChecksSentence, provenByWordsOf } from "./proof-words.js";
+import { ALREADY_FAILING_WORDS, proofChecksSentence, provenByWordsOf } from "./proof-words.js";
 import { TESTING_REASON_CLASS, TESTING_REASON_TEXT, TESTING_RESULT_LABELS, type TestingReason, type TestingResult, type TestingRowStatus } from "./verification-result.js";
 
 // ---- inputs
@@ -289,9 +289,6 @@ function noRequirementsWords(input: PrVerdictInput): string {
 }
 
 // ---- requirements (rule V2)
-
-/** The words that say why a check gave no verdict on the change because it failed the same way before it. */
-export const ALREADY_FAILING_WORDS = "already failing before this change";
 
 interface RequirementCounts { total: number; proven: number; failed: number; partly: number; notTested: number; couldNotRun: number; passedNotProven: number; passed: number; alreadyFailing: number; /** Requirements checked but not proven, and requirements that could not be checked, by the record's own reason. */ checkedWhy: Map<string, number>; couldNotWhy: Map<string, number> }
 const bump = (counts: Map<string, number>, reason: string): void => void counts.set(reason, (counts.get(reason) ?? 0) + 1);

@@ -42,6 +42,7 @@ function proofLines(proof: MergeProofStanding | undefined): string[] {
   const requirements = (count: number): string => `${String(count)} ${count === 1 ? "requirement" : "requirements"}`;
   return [
     ...(proof === undefined || proof.couldNotCheck === 0 ? [] : [`${requirements(proof.couldNotCheck)} couldn't be checked.`]),
+    ...(proof?.uncheckedChecks ?? []),
     ...(proof === undefined || proof.failed - (proof.failedChecks ?? 0) <= 0 ? [] : [`${requirements(proof.failed - (proof.failedChecks ?? 0))} failed.`]),
     ...(proof?.failedChecks === undefined || proof.failedChecks <= 0 ? [] : [`${String(proof.failedChecks)} ${proof.failedChecks === 1 ? "check" : "checks"} failed.`]),
   ];

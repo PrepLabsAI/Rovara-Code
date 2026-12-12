@@ -31,11 +31,11 @@ export function approvedByOf(record: TaskRecord, reader: ViewReader | undefined)
 }
 
 /** What Merge asks of this reader now: the counts and the inputs (`mergeProofInputsOf`), with the existing send-back offered beside a failed requirement. Present only while Merge is the move and the proof is a record. */
-/** `countHeld`: the proof count waits on the code host's list of changed files; the inputs still show, the summary and the not-proven list wait with the count (review 1211). */
-export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: ProofSummary | undefined, offers: readonly ActionOffer[], options: { countHeld?: boolean } = {}): TaskViewMergeApproval | undefined {
+/** `noCi`: the repo has no CI, so a check that gave no verdict asks the tick too (`mergeProofStandingOf`). `countHeld`: the proof count waits on the code host's list of changed files; the inputs still show, the summary and the not-proven list wait with the count (review 1211). */
+export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: ProofSummary | undefined, offers: readonly ActionOffer[], options: { countHeld?: boolean; noCi?: boolean } = {}): TaskViewMergeApproval | undefined {
   if (core.action?.id !== "task.merge" || proof === undefined) return undefined;
   // The merge's own count (`mergeProofStandingOf`): a failed check needs a reason like a failed requirement.
-  const standing = mergeProofStandingOf(proof);
+  const standing = mergeProofStandingOf(proof, { noCi: options.noCi });
   const fix = standing.failed > 0 ? offers.find((offer) => offer.id === "work.send-back") : undefined;
   const inputs = { ...standing, fields: mergeProofInputsOf(standing), ...(fix === undefined ? {} : { askToFix: { id: fix.id, label: MERGE_PROOF_WORDS.askToFix, allowed: true } }) };
   if (options.countHeld === true) return inputs;
