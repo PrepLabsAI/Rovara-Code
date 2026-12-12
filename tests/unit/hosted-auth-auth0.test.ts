@@ -139,7 +139,10 @@ describe("the minted session for server-rendered apps", () => {
     const whole = plan.mintSignIn("admin")!.cookies.map((cookie) => cookie.value).join("");
     expect(decryptSessionCookie(whole, "another-secret-another-secret-another-secret-00")).toBeNull();
     const parts = whole.split(".");
-    expect(decryptSessionCookie([parts[0], parts[1], parts[2], `${parts[3]!.slice(0, -2)}AA`, parts[4]].join("."), plan.runEnv.AUTH0_SECRET!)).toBeNull();
+    // The first character of the ciphertext carries six whole bits, so a different character always changes the bytes (the last characters can hold bits a decoder drops, and "AA" can equal what was there).
+    const flipped = `${parts[3]![0] === "A" ? "B" : "A"}${parts[3]!.slice(1)}`;
+    expect(flipped).not.toBe(parts[3]);
+    expect(decryptSessionCookie([parts[0], parts[1], parts[2], flipped, parts[4]].join("."), plan.runEnv.AUTH0_SECRET!)).toBeNull();
     const header = Buffer.from(JSON.stringify({ alg: "dir", enc: "A256GCM", exp: 9_999_999_999 })).toString("base64url");
     expect(decryptSessionCookie([header, ...parts.slice(1)].join("."), plan.runEnv.AUTH0_SECRET!)).toBeNull();
     expect(decryptSessionCookie("not.a.cookie", plan.runEnv.AUTH0_SECRET!)).toBeNull();
