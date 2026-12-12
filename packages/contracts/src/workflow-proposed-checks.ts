@@ -83,11 +83,13 @@ export function proposedCheckTextIssues(rawChecks: unknown): string[] {
   return issues;
 }
 
+const withoutAsciiControls = (value: string): string => Array.from(value).filter((character) => { const code = character.codePointAt(0) ?? 0; return code > 0x1f && code !== 0x7f; }).join("");
+
 /** The issue of one check whose label, arguments, text or file path holds a character no one can see (none when no value does). */
 function hiddenCharacterIssues(name: string, entry: { label: unknown; text: unknown; path: unknown; args: unknown }): string[] {
   const values: unknown[] = [entry.label, entry.text, entry.path, ...(Array.isArray(entry.args) ? (entry.args as unknown[]) : [])];
   // A line break or another ASCII control character has its own issue above; this one is for what is left.
-  if (!values.some((value) => typeof value === "string" && hasHiddenCharacter(value.replace(/[\u0000-\u001F\u007F]/gu, "")))) return [];
+  if (!values.some((value) => typeof value === "string" && hasHiddenCharacter(withoutAsciiControls(value)))) return [];
   return [`check ${name.replace(new RegExp(`[${HIDDEN_CHARACTER_CLASS}]`, "gu"), "")}: the label, arguments, text and file path may not contain invisible characters (zero-width characters, direction marks); write them as plain text`];
 }
 
