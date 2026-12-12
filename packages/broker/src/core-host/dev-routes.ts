@@ -1004,7 +1004,8 @@ async function viewOfTask(ctx: RouteContext, taskId: string): Promise<TaskView> 
  */
 async function handleTaskActionDoor(ctx: RouteContext, taskId: string, actionId: string): Promise<BrokerResponse> {
   return await taskActionDoorAnswer({
-    body: jsonBodyOf(ctx.request), taskId, actionId, door: ctx.target.door, membership: ctx.membership, caller: ctx.caller,
+    // Read when the door judges the body (a getter), so a body that is not JSON is refused only to someone with a standing on the task, like any other unreadable body (else a stranger learns the task exists).
+    get body() { return jsonBodyOf(ctx.request); }, taskId, actionId, door: ctx.target.door, membership: ctx.membership, caller: ctx.caller,
     // A link action (an `href`) is opened and never pressed; any other id the registry does not know is unknown. Only such an id asks the view, and only for a reader with a standing on the task (else: no such task).
     viewActions: async () => {
       const record = await readTask(ctx.target.runtime.flow.deps, taskId);

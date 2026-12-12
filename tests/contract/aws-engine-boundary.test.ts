@@ -20,7 +20,7 @@ import { setupCheckRecordItem } from "../../packages/broker/src/core/workspace/t
 import { TASK_ENTRY_OPERATIONS, coreAnswerValue, coreTaskEntryFrom, involvedOnCore, isCoreTask, isCoreWorkspace, serveCoreTaskRoute, taskEntryOperation, type CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
 import { ROUTES, TaskListRowStatusSchema, routeIdOf } from "@preplabsai/rovara-code-api";
 import { workspaceOwner } from "../../packages/broker/src/aws/admin-reads.js";
-import { MAYA, OMAR, createDeveloperTaskBroker } from "../support/developer-task-broker.js";
+import { MAYA, OMAR, bearerFor, createDeveloperTaskBroker } from "../support/developer-task-broker.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { SLACK_CHANNEL, SLACK_TEAM, loadSlackBroker } from "../support/slack-broker.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
@@ -392,6 +392,19 @@ describe("the task view and its action door on the AWS developer routes (W1211 D
     const press = await dev(MAYA, "POST", `/v1/dev/tasks/${task.taskId}/actions/no-such-action`, { requestId: randomUUID() });
     expect(JSON.stringify(press.body)).not.toContain("route not found");
     expect(press.body).not.toMatchObject({ error: { message: NOT_ON_THE_CORE_YET } });
+  });
+
+  it("a door press whose body is not JSON tells another company's caller exactly what a missing task tells them (no existence oracle); the owner hears the body refusal", async () => {
+    const { handler, task } = await coreWorld({ actions: true });
+    const raw = async (who: typeof MAYA, id: string) => {
+      const response = await handler({ version: "2.0", rawPath: `/v1/dev/tasks/${id}/actions/task.approve`, rawQueryString: "", headers: { authorization: await bearerFor(who) }, body: "{not json", requestContext: { requestId: randomUUID(), http: { method: "POST" } } });
+      const body = JSON.parse(response.body) as Record<string, unknown>;
+      delete body.requestId;
+      return { status: response.statusCode, body: JSON.stringify(body).replaceAll(id, "<id>") };
+    };
+    expect(await raw(OMAR, task.taskId)).toEqual(await raw(OMAR, randomUUID()));
+    expect((await raw(OMAR, task.taskId)).status).toBe(404);
+    expect((await raw(MAYA, task.taskId)).status).toBe(400);
   });
 });
 
