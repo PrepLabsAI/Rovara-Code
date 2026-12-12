@@ -119,6 +119,15 @@ describe("the proof rule is not weakened", () => {
     }
   });
 
+  it("review 1211: 'pull requests' is plain words only beside words about a document, and a position phrase never swallows a behaviour word", () => {
+    for (const text of [
+      "The webhook handles pull requests", "The service validates merge requests", "The CI workflow triggers on pull requests", "Pull requests are labelled automatically",
+      "Cache is cleared after a user saves the profile section", "After submit the confirmation line appears", "Logs are written after each request line",
+      "The API returns results after login", "Users can open pull requests from the UI", "Show the banner above the page",
+    ]) expect(requirementIsAboutFileText(text), text).toBe(false);
+    for (const text of ["README welcomes pull requests", "The heading goes after the Tests section", "CONTRIBUTING.md says merge requests need one approval"]) expect(requirementIsAboutFileText(text), text).toBe(true);
+  });
+
   it("names of things a document talks about, and where text sits in it, are not behaviour", () => {
     for (const text of Object.values(TEXTS)) expect(requirementIsAboutFileText(text), text).toBe(true);
     expect(requirementIsAboutFileText("The merge requests section sits below the Install heading")).toBe(true);

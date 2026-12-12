@@ -15,18 +15,24 @@ const TEMPLATE_FILE = /\.(?:vue|svelte|html?|astro|erb|ejs|hbs|php)$/iu;
 /** A path that is a code file (or a template) a check might read. */
 const isCodeFile = (path: string): boolean => isMutationCodePath(path) || TEMPLATE_FILE.test(path);
 /** Words that make a requirement about what the code does, not only about the text of a file (read outside quoted text). */
-const BEHAVIOUR_WORDS = /\b(?:users?|customers?|visitors?|can|cannot|returns?|responds?|calls?|throws?|raises?|renders?|displays?|shows?|clicks?|requests?|endpoints?|api|routes?|when|whenever|if|unless|after|fails?|errors?|posts?|submits?|saves?|stores?|creates?|deletes?|updates?|sends?|runs?|executes?)\b/iu;
+const BEHAVIOUR_WORD_LIST = "users?|customers?|visitors?|can|cannot|returns?|responds?|calls?|throws?|raises?|renders?|displays?|shows?|clicks?|requests?|endpoints?|api|routes?|when|whenever|if|unless|after|fails?|errors?|posts?|submits?|saves?|stores?|creates?|deletes?|updates?|sends?|runs?|executes?";
+const BEHAVIOUR_WORDS = new RegExp(`\\b(?:${BEHAVIOUR_WORD_LIST})\\b`, "iu");
+/** Words that say the requirement is about a document's text (the README, a section, the text it says): only then is "pull requests" the name of a thing the document talks about. */
+const DOCUMENT_WORDS = /\b(?:readme|contributing|changelog|docs?|documentation|guide|text|wording|section|heading|paragraph|sentence|markdown)\b|\.(?:md|mdx|rst|txt|adoc)\b/iu;
 /**
  * Beta 1211 (README "## Contributing" task): phrases that hold a behaviour word but say nothing of behaviour. "Pull requests" (and merge, feature or change requests) is the name of a thing a document talks about, never a request a
  * program makes; "after the Tests section" (before, below, above a heading, line, paragraph...) is where text sits in a document, never a "when". They are read as plain words before the behaviour words are looked for, so
  * "README welcomes pull requests" and "the heading goes after the Tests section" are about the document's text, while "users can open pull requests" and "after sign-in the page shows a banner" still are behaviour.
  */
-const NOT_BEHAVIOUR_PHRASES: readonly RegExp[] = [
-  /\b(?:pull|merge|feature|change)[\s-]+requests?\b/giu,
-  /\b(?:after|before|below|above|under)\s+(?:(?:the|a|an|its|this|that|existing|current)\s+)?(?:[\p{L}\p{N}#_.-]+\s+){0,4}?(?:sections?|headings?|headers?|lines?|paragraphs?|titles?|lists?|tables?|blocks?|entries|entry|items?|bullets?|sentences?)\b/giu,
-];
+// Review 1211: "pull requests" is read as plain words only beside words about a document ("the webhook handles pull requests" stays behaviour), and the words between "after" and "section" may not themselves be behaviour words
+// ("cleared after a user saves the profile section" stays behaviour).
+const PULL_REQUEST_PHRASE = /\b(?:pull|merge|feature|change)[\s-]+requests?\b/giu;
+const POSITION_PHRASE = new RegExp(`\\b(?:after|before|below|above|under)\\s+(?:(?:the|a|an|its|this|that|existing|current)\\s+)?(?:(?!(?:${BEHAVIOUR_WORD_LIST})\\b)[\\p{L}\\p{N}#_.-]+\\s+){0,4}?(?:sections?|headings?|headers?|lines?|paragraphs?|titles?|lists?|tables?|blocks?|entries|entry|items?|bullets?|sentences?)\\b`, "giu");
 /** Whether words (read outside quoted text) say what code or a person DOES: a behaviour word that is not one of the phrases above. */
-const saysBehaviour = (words: string): boolean => BEHAVIOUR_WORDS.test(NOT_BEHAVIOUR_PHRASES.reduce((text, phrase) => text.replace(phrase, " "), words));
+const saysBehaviour = (words: string): boolean => {
+  const plain = (DOCUMENT_WORDS.test(words) ? words.replace(PULL_REQUEST_PHRASE, " ") : words).replace(POSITION_PHRASE, " ");
+  return BEHAVIOUR_WORDS.test(plain);
+};
 /** A file the requirement names: a path with a file extension (two characters or more in its name, so "e.g." is not one). */
 const NAMED_FILE = /(?:^|[\s'"`(])((?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][\w]{0,7})(?=$|[\s'"`),:;]|\.(?:\s|$))/gu;
 
