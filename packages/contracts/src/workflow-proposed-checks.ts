@@ -3,12 +3,12 @@ import { WORKFLOW_PROPOSED_CHECKS_MAX, WorkflowCheckProposalSchema, type Workflo
 import { type WorkflowCheckProposal } from "./task-workflow-node.js";
 import {
   WORKFLOW_PROPOSED_CHECK_DEFAULT_TIMEOUT_SECONDS, WorkflowBuiltinCheckInputSchema, WorkflowCheckExpectOnBaseSchema, WorkflowProposedCheckInputSchema as ProposedCheckInputSchema, builtinFileCheckCommand,
-  hasControlCharacter, type WorkflowBuiltinCheckKind, type WorkflowCheckExpectOnBase,
+  hasControlCharacter, hasHiddenCharacter, type WorkflowBuiltinCheckKind, type WorkflowCheckExpectOnBase,
 } from "./workflow-check-input.js";
 
 export {
   WORKFLOW_BUILTIN_CHECK_KINDS, WORKFLOW_BUILTIN_CHECK_TEXT_MAX, WORKFLOW_BUILTIN_CHECK_VERBS, WORKFLOW_FEEDBACK_CHECK_COMMAND_MAX, WORKFLOW_PROPOSED_CHECK_DEFAULT_TIMEOUT_SECONDS, WorkflowBuiltinCheckInputSchema, WorkflowCheckExpectOnBaseSchema,
-  WorkflowProposedCheckInputSchema, builtinFileCheckCommand, builtinFileCheckOf, builtinFileCheckShapeOf, feedbackReplacementCheckProblem, hasControlCharacter, proposedCheckExecutableAllowed, proposedCheckProblem,
+  WorkflowProposedCheckInputSchema, builtinFileCheckCommand, builtinFileCheckOf, builtinFileCheckShapeOf, feedbackReplacementCheckProblem, hasControlCharacter, hasHiddenCharacter, proposedCheckExecutableAllowed, proposedCheckProblem,
   type WorkflowBuiltinCheckInput, type WorkflowBuiltinCheckKind, type WorkflowCheckExpectOnBase, type WorkflowProposedCheckInput,
 } from "./workflow-check-input.js";
 
@@ -77,8 +77,17 @@ export function proposedCheckTextIssues(rawChecks: unknown): string[] {
     if (Array.isArray(args) && (args as unknown[]).some((arg) => typeof arg === "string" && hasControlCharacter(arg))) {
       issues.push(`check ${name}: arguments may not contain line breaks or control characters; write \\n as a two-character escape inside your script if you need it`);
     }
+    // Beta 1211: a character no one can see changes what a check looks for while the plan shows the same words.
+    issues.push(...hiddenCharacterIssues(name, { label, text, path, args }));
   }
   return issues;
+}
+
+/** The issue of one check whose label, arguments, text or file path holds a character no one can see (none when no value does). */
+function hiddenCharacterIssues(name: string, entry: { label: unknown; text: unknown; path: unknown; args: unknown }): string[] {
+  const values: unknown[] = [entry.label, entry.text, entry.path, ...(Array.isArray(entry.args) ? (entry.args as unknown[]) : [])];
+  if (!values.some((value) => typeof value === "string" && hasHiddenCharacter(value))) return [];
+  return [`check ${name.replace(/[\p{Cf}\u2028\u2029]/gu, "")}: the label, arguments, text and file path may not contain invisible characters (zero-width characters, direction marks); write them as plain text`];
 }
 
 interface FenceScan {
