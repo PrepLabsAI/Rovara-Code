@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { WEB_API_AGENT_GUARD_MARKER_TESTID, WEB_API_AGENT_GUARD_PAGE_PATH, WEB_API_AGENT_PROBE_GOAL, WEB_API_AGENT_PROBE_IDS, WEB_API_AGENT_PROBE_LIMITS, WEB_API_AGENT_PROBE_ROUTE, WEB_API_REQUIRED_PROBES, canonicalJson, e2eModelRouteRevision, webApiProbeRunId } from "../../packages/contracts/src/index.js";
+import { WEB_API_AGENT_GUARD_MARKER_TESTID, WEB_API_AGENT_GUARD_PAGE_PATH, WEB_API_AGENT_PROBE_GOAL, WEB_API_AGENT_PROBE_IDS, WEB_API_AGENT_PROBE_LIMITS, WEB_API_AGENT_PROBE_ROUTE, WEB_API_REQUIRED_PROBES, E2E_MODEL_FREE_LIMITS, canonicalJson, e2eModelRouteRevision, webApiProbeRunId } from "../../packages/contracts/src/index.js";
 import { e2eAgentRoutePolicyLimits } from "../../packages/broker/src/e2e/model-route-registry.js";
 import { scriptedE2ERouteDefinition } from "../../packages/model-runtime/src/e2e-route-derive.js";
 import { e2eApplicationGroupAgentSteps, e2eApplicationGroupUsesModel } from "../../packages/verifier/src/application-scenarios.js";
@@ -56,6 +56,17 @@ describe("the plan of the agent qualification probes (Task 4.5)", () => {
     expect(WEB_API_AGENT_PROBE_LIMITS).toEqual(e2eAgentRoutePolicyLimits(scriptedE2ERouteDefinition().budgets));
     expect(WEB_API_AGENT_PROBE_LIMITS.maxSpendUsd).toBeNull();
     expect(scriptedE2ERouteDefinition()).toMatchObject({ provider: "rovara-scripted", scope: "qualification", secretArn: null, inferenceProfileArn: null, openRouter: null });
+  });
+
+  it("an audit replay plan runs under the current model-free limits (90 s a case), never the 10 s the pinned probes keep: a stale replay spends about 8 s looking for its target before it hands the step on", async () => {
+    const { createOrdersM14AgentPlan } = await import("../support/orders-m14-agent.js");
+    const replayed = createOrdersM14AgentPlan({ replay: { traces: [] } });
+    const limits = replayed.plan.admission.round.limits;
+    expect(limits.caseTimeoutMs).toBe(E2E_MODEL_FREE_LIMITS.caseTimeoutMs);
+    expect(limits.caseTimeoutMs).toBeGreaterThanOrEqual(60_000);
+    expect(replayed.plan.deadlineAt - Date.now()).toBeGreaterThan(limits.caseTimeoutMs);
+    // The source round it replays (it has the model) keeps the policy's limits.
+    expect(createOrdersM14AgentPlan().plan.admission.round.limits.caseTimeoutMs).toBeGreaterThan(E2E_MODEL_FREE_LIMITS.caseTimeoutMs);
   });
 
   it.each([...WEB_API_AGENT_PROBE_IDS])("%s runs one AI-navigated step under the scripted route in the policy, the admission, the binding and the round", (probeId) => {
