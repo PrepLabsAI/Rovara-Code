@@ -361,7 +361,7 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
   });
 
   // Kills: a missing meter counting as "room": the review made unmetered (the lighter flow's reviewers do that; a test review never does).
-  it("an install with no meter makes no call: 'could not be reviewed', never Proven", async () => {
+  it("an install with no meter makes no call: 'the review isn't set up', never Proven", async () => {
     const { deps, task, prompts } = world();
     delete (deps as { tierReviewMeter?: unknown }).tierReviewMeter;
     const workflow = workflowOf();
@@ -371,7 +371,7 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     expect(kept?.reviews["1"]).toMatchObject({ ran: false });
     expect(kept?.reviews["2"]).toMatchObject({ ran: false });
     const proof = await proofWithKeptTestRules(deps, task, workflow, { ...baseProof, testProof: stampedProof });
-    expect(proofParts(workflow, proof, files)!.table.rows.map((row) => [row.result, row.ruleVerdict!.reason])).toEqual([["passed", "review_not_checked"], ["passed", "review_not_checked"]]);
+    expect(proofParts(workflow, proof, files)!.table.rows.map((row) => [row.result, row.ruleVerdict!.reason])).toEqual([["passed", "review_not_set_up"], ["passed", "review_not_set_up"]]);
   });
 
   // Kills: a throw before the row was kept leaving the old reading (Proven): the stamp makes the read fail closed.

@@ -27,7 +27,7 @@ import { workspaceOperations } from "../task-flow/reads.js";
 import { taskKey } from "../task-flow/keys.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { iso, log } from "../task-flow/support.js";
-import { approvedCodingPlan, pageAssertionsOfTask, signedInRowsOfTask, proofContextWithBaseRuns } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews } from "./test-review-run.js";
+import { approvedCodingPlan, pageAssertionsOfTask, signedInRowsOfTask, proofContextWithBaseRuns } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews, testReviewsState } from "./test-review-run.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
@@ -214,6 +214,8 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   const location = await workspaceKeys(deps, task.workspaceId);
   const kept = await deps.store.get(verifiedFilesKey(location.workspaceKey, candidate.digest));
   if (kept !== undefined) {
+    // Rung 1: a review of Rovara's own test still owed for this code (none was asked at publish) is asked now, with the files the publication kept.
+    await reviewOwedTests(deps, task, { workflow, candidate: { digest: candidate.digest }, kept, location, beforeRequest });
     // A description that could not be written last time (the pass's request allowance ran out, a code host that did not answer) is asked again, a few times: the list and the risk are already kept, only the words are owed.
     await retryDescriptions(deps, task, { workflow, candidate: { digest: candidate.digest }, kept, location, beforeRequest });
     return "already";
@@ -397,6 +399,64 @@ async function retryDescriptions(deps: TaskFlowDeps, task: TaskRecord, input: { 
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
     log(deps, { event: "build_step.description_retry_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
   }
+}
+
+/** The most sweeps that look for an owed test review when none is kept for the code (a change with no test of Rovara's own owes none, so it is not read for ever). */
+export const TEST_REVIEW_SWEEPS_MAX = 5;
+/** How long after the publication verified the code a sweep leaves the review to it: the publication asks right after it keeps the files, and a sweep in that time would ask (and pay) twice. */
+export const TEST_REVIEW_QUIET_MS = 2 * 120_000;
+
+/** The description targets of the task's open pull requests (the project's repositories that hold them). */
+async function descriptionTargetsOf(deps: TaskFlowDeps, task: TaskRecord, pullRequests: readonly NonNullable<WorkflowSnapshot["pullRequests"]>[number][]): Promise<DescriptionTarget[]> {
+  const project = await deps.projects.revision(task.project, task.startingRevision);
+  const hosts: DescriptionTarget[] = [];
+  for (const pullRequest of pullRequests) {
+    const definition = project?.definition.repositories.find((entry) => entry.name === pullRequest.repositoryId);
+    if (definition !== undefined && deps.codeHosts !== undefined) hosts.push({ host: codeHostForRecord(deps.codeHosts, definition), url: definition.url, number: pullRequest.number, repositoryId: pullRequest.repositoryId, url_: pullRequest.url });
+  }
+  return hosts;
+}
+
+/**
+ * Beta 1212 (fx-db-app, GET /version): the review of Rovara's own test was asked ONLY at publish (`verifyPublishedChanges` before the files were kept). That publication read no test proof (it ran before the reader took the
+ * worker's own key), so nothing was owed then and nothing was kept; once the proof was read, every page said "nobody has reviewed Rovara's test yet" and nothing ever asked again. So the merge sweep asks here too, for a
+ * verified code with no settled review: the same `runTestReviews` (same model, same task meter and call caps, kept once), from the patches the publication kept (`PUBLISHED_DIFF`). A review it keeps rewrites the
+ * descriptions with the new words. With no kept review it looks at most `TEST_REVIEW_SWEEPS_MAX` times; a kept one that is settled is never asked again. Never throws but for a code host's rate limit.
+ */
+async function reviewOwedTests(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput): Promise<void> {
+  const { candidate, kept, location } = input;
+  const tries = typeof kept["testReviewSweeps"] === "number" ? kept["testReviewSweeps"] : 0;
+  const verifiedAt = typeof kept["verifiedAt"] === "string" ? Date.parse(kept["verifiedAt"]) : Number.NaN;
+  if (Number.isNaN(verifiedAt) || (deps.now?.() ?? new Date()).getTime() - verifiedAt < TEST_REVIEW_QUIET_MS) return;
+  try {
+    const state = await testReviewsState(deps, location.workspaceKey, candidate.digest);
+    if (state === "settled" || (state === "none" && tries >= TEST_REVIEW_SWEEPS_MAX)) return;
+    const outcome = await askOwedTestReviews(deps, task, input);
+    log(deps, { event: "test_review.sweep", taskId: task.taskId, outcome });
+    if (outcome !== "reviewed") await deps.store.update({ key: verifiedFilesKey(location.workspaceKey, candidate.digest), ops: [change.set("testReviewSweeps", tries + 1)], condition: when.present() }).catch(() => undefined);
+  } catch (error) {
+    if (hostRateLimitRetryAt(error) !== undefined) throw error;
+    log(deps, { event: "test_review.sweep_failed", taskId: task.taskId, error: error instanceof Error ? error.name : "unknown" });
+  }
+}
+
+interface SweepReviewInput { workflow: WorkflowSnapshot; candidate: { digest: string }; kept: Record<string, unknown>; location: Awaited<ReturnType<typeof workspaceKeys>>; beforeRequest?: (() => void) | undefined }
+
+/** Asks the owed reviews from the patches the publication kept and, when one was kept, rewrites the descriptions with the new words. No kept patches: no test text to show a reviewer (asking would keep "nothing to read" for good), so nothing is asked. */
+async function askOwedTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput): Promise<Awaited<ReturnType<typeof runTestReviews>>> {
+  const { workflow, candidate, kept, location, beforeRequest } = input;
+  const pullRequests = workflow.pullRequests ?? [];
+  const published = await publishedDiffsOf(deps, location.workspaceKey, candidate.digest, pullRequests);
+  if (published === undefined) return "not_applicable";
+  const files = [...published].flatMap(([repositoryId, diff]) => tierFilesOfRead(repositoryId, diff).files);
+  const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest);
+  const read: ChangedFilesRead = { files: Array.isArray(kept["files"]) ? kept["files"] as ChangedFilesRead["files"] : [], complete: kept["complete"] === true };
+  const reviewed = await runTestReviews(deps, task, { workflow, proof: inputs.proof, read, files });
+  if (reviewed !== "reviewed") return reviewed;
+  const hosts = await descriptionTargetsOf(deps, task, pullRequests);
+  const { failed } = await updateDescriptions(deps, task, { workflow, inputs: { ...inputs, proof: await proofWithKeptTestRules(deps, task, workflow, inputs.proof) }, hosts, read, location, beforeRequest });
+  await keepPendingDescriptions(deps, verifiedFilesKey(location.workspaceKey, candidate.digest), failed);
+  return reviewed;
 }
 
 /** What a description of the task's code is built from that does not depend on the repository: the plan, the proof, the second review, the Linear key, who accepted what, the browser lines. Read once for a task's code. */
