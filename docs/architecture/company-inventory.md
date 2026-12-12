@@ -1,4 +1,4 @@
-522 record kinds: 170 company-scoped, 28 install-wide, 324 needs-company. 289 routes: 132 company-scoped, 12 install-wide, 145 needs-company.
+523 record kinds: 170 company-scoped, 28 install-wide, 325 needs-company. 289 routes: 132 company-scoped, 12 install-wide, 145 needs-company.
 
 # Company inventory (R4, public Code / code/next)
 
@@ -457,6 +457,7 @@ The membership-absent path and the seven original golden pairs keep their respon
 | record | entity:TASK_PERSON_INVITE_EXECUTION | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:TASK_REVERT | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:TEST_ENV_BASELINE | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
+| record | entity:TEST_REVIEW_CLAIM | needs-company | State table | no | - | Rung 1 (core/build-step/test-review-run.ts): the claim on one test's review for one code (`TEST_REVIEW_CLAIM#<candidate digest>#<check id>`) under the workspace partition, written by a conditional put before the paid call so only one asker pays; holds the task id, a random token and the time it was taken, never a person; given back when the answer is kept and swept by the store's expiry a day later. Read only by the task's own workspace key. T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:TEST_REVIEWS | needs-company | State table | no | - | Rung 1 (core/build-step/test-review-run.ts): the independent review of each test Rovara wrote in its own change, kept once per candidate under the workspace partition (`TEST_REVIEWS#<candidate digest>`), with the text the change added to its test files. Holds fixed review outcomes and reviewer one-line reasons (cut), never a person. Read only by the task's own workspace key. T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:TEST_ENV_BASELINE_LATEST | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:TEST_ENV_BASELINE_SETUP_LATEST | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |

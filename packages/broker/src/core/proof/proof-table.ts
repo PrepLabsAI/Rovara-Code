@@ -613,10 +613,11 @@ interface SuiteFacts {
    * one the proof could not compare (not checked, not a test runner), one that failed there in a way the worker could not tell, or one it showed passing on the original code, is not here: what was not measured is not assumed. */
   neededNewCode: ReadonlySet<string>;
 }
+/** The plan's runs of the test suite, each with the folder it runs in (`SuiteFacts.checks`). */
+const suiteRunsOf = (plan: PlanDocument): ReadonlyMap<string, string> => new Map([...(plan.checks?.proposed ?? []), ...(plan.checks?.alsoRun ?? [])].filter((check) => isTestSuiteRun(check)).map((check) => [check.id, check.command.cwd] as const));
 function suiteFactsOf(input: ProofTableInput, proof: TestProof | undefined): SuiteFacts {
   const items = proofItemsOf(proof, input.recordedCheckIds);
-  const checks = new Map([...(input.plan.checks?.proposed ?? []), ...(input.plan.checks?.alsoRun ?? [])].filter((check) => isTestSuiteRun(check)).map((check) => [check.id, check.command.cwd] as const));
-  return { checks, changedTests: input.changedTestFiles ?? [], neededNewCode: checksWith(items, input.recordedCheckIds, "could_not_run_on_old", NEEDED_NEW_CODE_REASONS) };
+  return { checks: suiteRunsOf(input.plan), changedTests: input.changedTestFiles ?? [], neededNewCode: checksWith(items, input.recordedCheckIds, "could_not_run_on_old", NEEDED_NEW_CODE_REASONS) };
 }
 /**
  * Whether a passing run of the test suite proves the claim. A requirement that says only that the tests pass is proven by the run passing. Any other needs the change's own tests behind the run (a changed test in the package and repository
@@ -637,6 +638,24 @@ const suiteRunCovers = (facts: SuiteFacts, checkId: string, claim: PlanClaim): b
  * Rung 1: the input of the rule for a test Rovara wrote in its own change, read from the table's input and the test proof bound to this code. BINDING: TESTPROOF's measurement on the original code (`proof.items`, `proof.weakening`) is the
  * only thing that says a test failed there; a check's own pass proves nothing by itself. A check that could not run or was already failing is "not run" for the rule. Undefined when the rules are not live (`testRules` absent).
  */
+/**
+ * The plan's `checks.proves` as the table reads it: a run of the test suite planned for a requirement is evidence of every requirement under it too (`evaluate` gives the check to a claim through `inheritFrom` and
+ * `suiteRunCovers`), so it carries the rule for each of them. Beta 1212 (fx-db-app, GET /version): the rule saw only the ids the plan named, so the parent read "nobody has reviewed Rovara's test yet" while its parts,
+ * given the same unreviewed test by the table, read Proven. One rule for every row: a part is decided by the rule exactly as if the plan had named it.
+ */
+export function ruleCheckProves(plan: PlanDocument, suite: Pick<SuiteFacts, "checks">): Record<string, string[]> {
+  const byId = new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim]));
+  const proves: Record<string, string[]> = {};
+  for (const [checkId, claimIds] of Object.entries(plan.checks?.proves ?? {})) {
+    const inherited = suite.checks.has(checkId) ? claimIds.flatMap((id) => flatClaims(byId.get(id)?.children ?? [])).filter((claim) => textFilesOf(claim) === undefined).map((claim) => claim.id) : [];
+    proves[checkId] = [...new Set([...claimIds, ...inherited])];
+  }
+  return proves;
+}
+
+/** `ruleCheckProves` from the plan alone (the suite runs are the plan's own): the checks the rule reads for each requirement, for a caller with no table input (the test review asks only these). */
+export const planRuleCheckProves = (plan: PlanDocument): Record<string, string[]> => ruleCheckProves(plan, { checks: suiteRunsOf(plan) });
+
 export function testRequirementInputOf(input: ProofTableInput, proof: TestProof | undefined): TestRequirementInput | undefined {
   // FAIL CLOSED: a proof written under the rules (stamped) with no kept review (not asked yet, or it could not be kept) has the rules live with nothing reviewed: a requirement a Rovara-written test carries reads "review pending",
   // never Proven. Only a proof with no stamp (verified before the rules) keeps the old reading.
@@ -651,7 +670,7 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
       const sentence = input.plan.proofInWords?.[claim.id];
       return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), refusal: isRefusalRequirement(claim.text, sentence) };
     }),
-    checkProves: input.plan.checks?.proves ?? {},
+    checkProves: ruleCheckProves(input.plan, suiteFactsOf(input, proof)),
     checkResults: input.checkResults.map((result) => ({ checkId: result.checkId, status: result.couldNotRun === true || failedBeforeTheChange(result) ? "UNKNOWN" as const : result.status })),
     proofItems: (matching ? proof.items : []).flatMap((item) => { const checkId = checkIdOfProofItem(item.checkId, recorded); return checkId === undefined ? [] : [{ checkId, verdict: item.verdict, reason: item.reason }]; }),
     weakening: (matching ? proof.weakening ?? [] : []).flatMap((entry) => { const checkId = checkIdOfProofItem(entry.checkId, recorded); return checkId === undefined ? [] : [{ checkId, skippedBefore: entry.skippedBefore, skippedAfter: entry.skippedAfter, absentOnNewCount: entry.absentOnNewCount }]; }),
