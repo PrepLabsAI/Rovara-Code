@@ -37,6 +37,12 @@ export function hasHiddenCharacter(value: string): boolean {
 export const HIDDEN_CHARACTER_CLASS = "\\p{Cf}\\p{Cc}\\p{Zl}\\p{Zp}\\u{FE00}-\\u{FE0F}\\u{3164}\\u{2800}\\u{115F}\\u{1160}\\u{FFA0}\\u{E0000}-\\u{E007F}";
 const HIDDEN_CHARACTER = new RegExp(`[${HIDDEN_CHARACTER_CLASS}]`, "u");
 
+const HIDDEN_CHARACTERS = new RegExp(`[${HIDDEN_CHARACTER_CLASS}]`, "gu");
+/** The text without any invisible character: for a NAME shown to a person (a CI step's name, a check's label), which is cleaned rather than refused; a plan being accepted refuses them (`proposedCheckProblem`). */
+export function withoutHiddenCharacters(value: string): string {
+  return value.replace(HIDDEN_CHARACTERS, "");
+}
+
 /** The refusal of a check's arguments when one holds a line break or a control character, or its label or an argument a character no one can see; undefined when none does. */
 function argumentTextProblem(label: string, args: readonly string[]): string | undefined {
   if (args.some(hasControlCharacter)) return "its arguments may not contain line breaks or control characters";
@@ -158,6 +164,18 @@ export function builtinFileCheckShapeOf(command: { executable: string; args: rea
 export function builtinFileCheckOf(command: { executable: string; args: readonly string[] }): { kind: WorkflowBuiltinCheckKind; text: string; path: string } | undefined {
   const shaped = builtinFileCheckShapeOf(command);
   return shaped !== undefined && WorkflowBuiltinCheckPathSchema.safeParse(shaped.path).success && WorkflowBuiltinCheckTextSchema.safeParse(shaped.text).success ? shaped : undefined;
+}
+
+const DisplayBuiltinCheckPathSchema = RelativeWorkspacePathSchema.refine((value) => !hasControlCharacter(value) && !builtinCheckPathRefused(value));
+const DisplayBuiltinCheckTextSchema = z.string().min(1).max(WORKFLOW_BUILTIN_CHECK_TEXT_MAX).refine((value) => !hasControlCharacter(value));
+
+/**
+ * The same reading as `builtinFileCheckOf` for the one job of NAMING a check: a text or file holding an invisible character is still a built-in file check, so its plain name can drop the character
+ * (`plainCheckLabel`). Only a plan being accepted refuses the character (`builtinFileCheckOf`, the structured schema, `proposedCheckProblem`); showing a name never refuses it.
+ */
+export function builtinFileCheckForDisplayOf(command: { executable: string; args: readonly string[] }): { kind: WorkflowBuiltinCheckKind; text: string; path: string } | undefined {
+  const shaped = builtinFileCheckShapeOf(command);
+  return shaped !== undefined && DisplayBuiltinCheckPathSchema.safeParse(shaped.path).success && DisplayBuiltinCheckTextSchema.safeParse(shaped.text).success ? shaped : undefined;
 }
 
 const CHECK_FIELDS = new Set(["label", "cwd", "executable", "args", "timeoutSeconds"]);
