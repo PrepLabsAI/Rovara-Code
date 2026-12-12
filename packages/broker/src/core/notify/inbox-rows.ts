@@ -1,4 +1,4 @@
-// The in-app inbox's rows (web task channel C7): one row per person, session and kind, written beside the attention queue's pending row (`queueAttention`) and kept for `INBOX_KEEP_SECONDS`. Unlike the
+// The in-app inbox's rows (web task channel C7): one row per person, session and kind, written beside the attention queue's pending row (`writeQueuedRows`, by the notifier's web sink) and kept for `INBOX_KEEP_SECONDS`. Unlike the
 // pending row, which goes once the person was messaged (or has nowhere to be messaged), an inbox row stays until it expires, so a person with no chat and no email still finds what waits for them.
 // The partition is the company's AND the person's, built only from the company the caller was checked into; a later change of the same kind for the same session replaces the row (it is unread again).
 import { SessionIdSchema, type DocumentStore, type StoredDocument } from "@agentx/contracts";
@@ -24,7 +24,7 @@ export function inboxRow(input: { orgId: string; developerId: string; sessionId:
 }
 
 /**
- * Keeps the person's inbox row for a notice (called by `queueAttention`, beside the pending row). `ttlAttribute` is the attention queue's own expiry attribute, given by the caller, so the store deletes the row
+ * Keeps the person's inbox row for a notice (called by `writeQueuedRows`, beside the pending row). `ttlAttribute` is the attention queue's own expiry attribute, given by the caller, so the store deletes the row
  * after `INBOX_KEEP_SECONDS` like the pending rows. A failed write is logged in fixed words (when the caller gave a log) and never throws: the inbox is never a reason for the queue to fail.
  */
 export async function putInboxRow(

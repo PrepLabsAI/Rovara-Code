@@ -6,12 +6,18 @@ import { TaskAdminWaitSchema, TASK_MOVE_WHO, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_O
 import { PersonRefSchema, TaskViewActionSchema } from "./task-view-action.js";
 import { listOf, maybe, shortText } from "./tolerant-read.js";
 import { TaskWaitSchema, TypedStopSchema } from "./typed-stop.js";
+import { PROOF_LEVELS, type ProofLevel, type ProofShownCounts } from "./proof-record.js";
 
 /** What the projector decides: the members of a task view that depend on the reader and the task's standing, and nothing the record alone holds. */
 export type TaskViewCore = Pick<TaskView, "stage" | "status" | "outcome" | "headline" | "move" | "action" | "secondary" | "stop" | "wait" | "firstStepStarted" | "starting" | "queue" | "adminWait">;
 
+/** W1211 D5: the proof of a row that waits to be merged, as the task page's proof summary counts it. Only on a READY_TO_MERGE row, so a list costs one proof read per merge ask, not per row. */
+export type TaskRowProof = { level: ProofLevel; counts: ProofShownCounts };
+
 /** What a work-list row carries of the view: the core with the task's id and version. Cloud and the CLI read the status and headline of a row from here, never from their own rule. */
-export type TaskRowView = TaskViewCore & Pick<TaskView, "id" | "version">;
+export type TaskRowView = TaskViewCore & Pick<TaskView, "id" | "version"> & { rowProof?: TaskRowProof | undefined };
+
+const count = z.number().int().nonnegative();
 
 export const TaskRowViewSchema: z.ZodType<TaskRowView, unknown> = z.looseObject({
   id: z.string().min(1).max(256),
@@ -29,6 +35,7 @@ export const TaskRowViewSchema: z.ZodType<TaskRowView, unknown> = z.looseObject(
   starting: maybe(z.boolean()),
   queue: maybe(z.looseObject({ place: z.number().int().positive(), words: maybe(shortText(300)) })),
   adminWait: maybe(TaskAdminWaitSchema),
+  rowProof: maybe(z.looseObject({ level: z.enum(PROOF_LEVELS), counts: z.looseObject({ total: count, proven: count, notProven: count, couldNotCheck: count, failed: count }) })),
 });
 
 /** Reads a row's view; `undefined` when its required core does not read (a row then shows the old status, or "Status unavailable"). */

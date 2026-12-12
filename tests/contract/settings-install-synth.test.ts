@@ -50,9 +50,9 @@ describe("the install rows against the synthesised templates (F1 L1a-0)", () => 
     expect([...inRows].sort()).toEqual(Object.keys(legacy.get(part)!).sort());
   });
 
-  it("marks a name no template declares as `neither` (the legacy install's layout literal and G1's relay constant, neither a parameter: TaskPersonProofEnabled was deleted on code/next by 356c3ae57)", () => {
+  it("marks a name no template declares as `neither` (the legacy install's layout literal and G1's relay constant, neither a parameter, and DESIGN-REVIEW-ON's constant `coreDesignReview`: TaskPersonProofEnabled was deleted on code/next by 356c3ae57)", () => {
     const neither = INSTALL_ROWS.filter((row) => row.install.declaredIn === "neither").map((row) => row.install.parameter ?? row.key);
-    expect(neither.sort()).toEqual(["core.outboxStreamRelay", "install.layout"]);
+    expect(neither.sort()).toEqual(["core.designReview", "core.outboxStreamRelay", "install.layout"]);
     for (const row of INSTALL_ROWS) {
       if (row.install.parameter === undefined) continue;
       const inNamed = named.get(row.install.part)?.[row.install.parameter] !== undefined;

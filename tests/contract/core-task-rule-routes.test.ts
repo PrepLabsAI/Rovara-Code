@@ -201,6 +201,19 @@ describe("the events timeline of a core task (the core's log and decisions)", ()
     expect(events.map((event) => event.text).slice(-2)).toEqual(["Approved: Looks right.", "Approved"]);
   });
 
+  it("W1211-31: an approval says what it approved, from the document its digest names (\"Approved the requirements\", never a bare \"Approved\" when the document is known)", async () => {
+    const h = await ruleWorld();
+    await withHistory(h);
+    const deps = (await h.app.runtimeFor(FAKE_COMPANY)).flow.deps;
+    const record = (await deps.store.get(taskKey(h.task.taskId)))!;
+    const workflow = record["workflow"] as Record<string, JsonValue> & { decisions: Array<Record<string, JsonValue>>; artifacts?: JsonValue[] };
+    const digest = "c".repeat(64);
+    const artifact = { id: "req-1", type: "requirements", version: 1, sha256: digest, producer: "planner", objectKey: "docs/req-1.json", createdAt: "2026-11-15T10:03:00.000Z" };
+    await deps.store.put({ item: { ...record, workflow: { ...workflow, artifacts: [...(workflow.artifacts ?? []), artifact], decisions: [...workflow.decisions, { ...workflow.decisions[0]!, requestId: randomUUID(), reason: "Approved.", artifactDigest: digest, at: "2026-11-15T10:05:00.000Z" }] } } });
+    const events = ((await h.dev(MAYA, "GET", `/v1/dev/tasks/${h.task.taskId}/events`)).body as { events: Array<{ text: string }> }).events;
+    expect(events.at(-1)!.text).toBe("Approved the requirements");
+  });
+
   it("a reader the task is shared with reads them while still a project member; a member with no part and another company's caller read no such task", async () => {
     const h = await ruleWorld();
     await withHistory(h);

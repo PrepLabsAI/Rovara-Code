@@ -345,7 +345,7 @@ describe("the view says where each rule is from and which repository it is for; 
     expect(HowWeWorkViewSchema.safeParse(view).success).toBe(true);
     const own = view.rules.filter((row) => row.source === "project");
     expect(own).toEqual([
-      { value: "WHOLE-FILE-RULE", source: "project", locked: false, from: "repo" },
+      { value: "WHOLE-FILE-RULE", source: "project", locked: false, from: "repo", file: ".rovara/playbook.yaml" },
       { value: "WHOLE-PROJECT-RULE", source: "project", locked: false, id: "all", from: "app" },
       { value: "API-ONLY-RULE", source: "project", locked: false, id: "a", from: "app", repo: "api" },
       { value: "WEB-ONLY-RULE", source: "project", locked: false, id: "w", from: "app", repo: "web" },
@@ -374,9 +374,9 @@ describe("the view says where each rule is from and which repository it is for; 
     const view = computeHowWeWork({ ...input, appRules: [], environmentChecks: [{ label: "unit" }] });
     expect(HowWeWorkViewSchema.safeParse(view).success).toBe(true);
     const items = view.stages.find((stage) => stage.kind === "check")!.checked.items;
-    expect(items).toContainEqual({ value: "Optional: Lint api", source: "project", locked: false, repo: "api" });
-    expect(items).toContainEqual({ value: "Optional: Whole project e2e", source: "project", locked: false });
-    expect(items).toContainEqual({ value: "Required: unit", source: "project", locked: false });
+    expect(items).toContainEqual({ value: "Optional: Lint api", source: "project", locked: false, repo: "api", when: "When picked for a task" });
+    expect(items).toContainEqual({ value: "Optional: Whole project e2e", source: "project", locked: false, when: "When picked for a task" });
+    expect(items).toContainEqual({ value: "Required: unit", source: "project", locked: false, when: "Every task" });
   });
 
   it("a project with no app rules (a laptop, or a hosted project that saved none): every row is as before, and no row carries `repo`, `id` or `from`", () => {

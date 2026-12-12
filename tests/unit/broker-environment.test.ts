@@ -48,6 +48,8 @@ const SETTINGS = {
   brokerSdkTracing: "false",
   // SLACK-LINK: the web app's host (packed `wo`), read as the https origin WEB_APP_ORIGIN.
   webAppOrigin: "app.example.dev",
+  // DESIGN-REVIEW-ON: the design review stage's constant (packed `dr`), "1" on every install.
+  coreDesignReview: "1",
   // #1149: a named broker's settings: the legacy layout marker (installLayout) is the legacy install's alone.
 } as const satisfies Record<Exclude<BrokerSettingKey, "installLayout">, string>;
 

@@ -5,7 +5,8 @@ import { IMPLICIT_COMPANY_ID, type ConversationRef, type OrgId } from "@agentx/c
 import { MemoryDocumentStore } from "../../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../../packages/broker/src/ports/adapter-registry.js";
 import { FakeChannelAdapter } from "../../../packages/broker/src/ports/fake-channel-adapter.js";
-import { ADMIN_NOTICE_LINE, PENDING_PK, deliverAttention, queueAdminNotice, writeNotifyPrefs } from "../../../packages/broker/src/core/notify/index.js";
+import { writeNotifyPrefs } from "../../../packages/broker/src/core/notify/index.js";
+import { ADMIN_NOTICE_LINE, PENDING_PK, drainWebSink, tellAdminNotice } from "../../../packages/broker/src/core/notifier/index.js";
 import { createNoticeService } from "../../../packages/broker/src/services/notices.js";
 
 const ORG = IMPLICIT_COMPANY_ID as OrgId;
@@ -19,8 +20,8 @@ async function world() {
   const adapter = new FakeChannelAdapter();
   registry.register("channel", "examplechat", adapter);
   await writeNotifyPrefs({ store, now: () => new Date(clock.ms) }, ORG, ADMIN, { targets: [{ channel: "examplechat", conversation: CONVERSATION }], muted: false });
-  const deliver = (overrides: Record<string, unknown> = {}) => deliverAttention({ store, registry, now: () => clock.ms, log: () => undefined, adminNotice: async (_org, who) => who === ADMIN, ...overrides });
-  return { store, registry, adapter, deliver, queue: () => queueAdminNotice({ store, now: () => new Date(clock.ms) }, { orgId: ORG, developerIds: [ADMIN], noticeId: "knowledge-2026-11-09-abcdef0123456789", kind: "knowledge_read" }) };
+  const deliver = (overrides: Record<string, unknown> = {}) => drainWebSink({ store, registry, now: () => clock.ms, log: () => undefined, adminNotice: async (_org, who) => who === ADMIN, ...overrides });
+  return { store, registry, adapter, deliver, queue: () => tellAdminNotice({ store, orgId: ORG, now: () => clock.ms, canNotify: () => true }, { developerIds: [ADMIN], noticeId: "knowledge-2026-11-09-abcdef0123456789", kind: "knowledge_read" }) };
 }
 
 describe("an admin notice", () => {
@@ -52,19 +53,19 @@ describe("an admin notice", () => {
 
   it("refuses an id or a kind it does not know, writes nothing for a host that can tell nobody, and never throws on a store fault", async () => {
     const w = await world();
-    for (const noticeId of ["", "has space", "x".repeat(65), "a#b"]) expect(await queueAdminNotice({ store: w.store }, { orgId: ORG, developerIds: [ADMIN], noticeId, kind: "knowledge_read" })).toBe(0);
-    expect(await queueAdminNotice({ store: w.store }, { orgId: ORG, developerIds: [ADMIN], noticeId: "ok-id", kind: "other" as never })).toBe(0);
-    expect(await queueAdminNotice({ store: w.store, pending: false }, { orgId: ORG, developerIds: [ADMIN], noticeId: "ok-id", kind: "knowledge_read" })).toBe(0);
-    expect(await queueAdminNotice({ store: { put: async () => { throw new Error("down"); } }, log: () => undefined }, { orgId: ORG, developerIds: [ADMIN], noticeId: "ok-id", kind: "knowledge_read" })).toBe(0);
+    for (const noticeId of ["", "has space", "x".repeat(65), "a#b"]) expect(await tellAdminNotice({ store: w.store, orgId: ORG, now: () => clock.ms, canNotify: () => true }, { developerIds: [ADMIN], noticeId, kind: "knowledge_read" })).toBe(0);
+    expect(await tellAdminNotice({ store: w.store, orgId: ORG, now: () => clock.ms, canNotify: () => true }, { developerIds: [ADMIN], noticeId: "ok-id", kind: "other" as never })).toBe(0);
+    expect(await tellAdminNotice({ store: w.store, orgId: ORG, now: () => clock.ms, canNotify: () => false }, { developerIds: [ADMIN], noticeId: "ok-id", kind: "knowledge_read" })).toBe(0);
+    expect(await tellAdminNotice({ store: { put: async () => { throw new Error("down"); } } as never, orgId: ORG, now: () => clock.ms, canNotify: () => true, log: () => undefined }, { developerIds: [ADMIN], noticeId: "ok-id", kind: "knowledge_read" })).toBe(0);
     expect((await w.store.query({ pk: PENDING_PK })).items).toHaveLength(0);
   });
 
   it("through the notice service: queued only when something can be told, and the same service delivers it", async () => {
     const w = await world();
     const service = createNoticeService({ store: w.store, registry: w.registry, now: () => new Date(clock.ms), adminNotice: async () => true });
-    expect(await service.queueAdmin({ orgId: ORG, developerIds: [ADMIN], noticeId: "svc-1", kind: "knowledge_read" })).toBe(1);
+    expect(await service.tellAdmins({ orgId: ORG, developerIds: [ADMIN], noticeId: "svc-1", kind: "knowledge_read" })).toBe(1);
     expect(await service.deliver()).toMatchObject({ sent: 1 });
     const nobody = createNoticeService({ store: new MemoryDocumentStore(), registry: createAdapterRegistry(), now: () => new Date(clock.ms) });
-    expect(await nobody.queueAdmin({ orgId: ORG, developerIds: [ADMIN], noticeId: "svc-2", kind: "knowledge_read" })).toBe(0);
+    expect(await nobody.tellAdmins({ orgId: ORG, developerIds: [ADMIN], noticeId: "svc-2", kind: "knowledge_read" })).toBe(0);
   });
 });

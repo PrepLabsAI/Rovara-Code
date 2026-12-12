@@ -9,8 +9,9 @@ import { Dynamo } from "../../packages/model-gateway/src/dynamo.js";
 import { CatalogLive } from "../../packages/model-gateway/src/model-catalog-view.js";
 import type { CatalogModel } from "../../packages/model-gateway/src/gateway-model-catalog.js";
 import { OperatorRatingRemover, RatingRaiser, RATING_BANDS, RATING_JOBS, RATING_SOURCES, ratingReader, type MeasuredWrite } from "../../packages/model-gateway/src/model-rating-store.js";
-import { STOP_GAP_AS_OF, STOP_GAP_ROWS } from "../../packages/model-gateway/src/model-rating-seed.js";
-import { STOP_GAP_AS_OF as CODE_STOP_GAP_AS_OF, STOP_GAP_ROWS as CODE_STOP_GAP_ROWS } from "../../packages/contracts/src/stop-gap-ratings.js";
+import { POLICY_RATINGS as STOP_GAP_ROWS, POLICY_RATINGS_AS_OF as STOP_GAP_AS_OF } from "../../packages/gateway-client/src/rovara-ai-models.js";
+import { RELEASE_MODEL_REGISTER } from "../../packages/contracts/src/release-model-register.js";
+
 import { mergedRatings, RATING_VENDOR_PREFIXES, ratingNameOf, strengthPositions } from "../../packages/model-gateway/src/model-rating-view.js";
 import { answerOfferedModels, offeredFacts, OFFERED_BODY_MAX_BYTES_WITHOUT_FACTS, OFFERED_FACTS_HEADER, OFFERED_FACTS_HEADER_VALUE, type OfferedModelsHandlerOptions } from "../../packages/model-gateway/src/offered-models.js";
 import { AGENT_MODEL_NAME, OFFERED_AGENT_MODELS_BODY_MAX_BYTES_WITHOUT_FACTS, OFFERED_FACTS_HEADER as CODE_FACTS_HEADER, OFFERED_FACTS_HEADER_VALUE as CODE_FACTS_HEADER_VALUE, OfferedModelPriceSchema } from "../../packages/contracts/src/agent-model-choice.js";
@@ -30,6 +31,8 @@ import { readFileSync } from "node:fs";
 import { denyNetwork } from "./model-gateway-no-network.js";
 import { claims, jwk, keys, kid, now } from "./model-gateway-fixture.js";
 import { WireDynamo } from "./model-gateway-wire-dynamo.js";
+const CODE_STOP_GAP_AS_OF = RELEASE_MODEL_REGISTER.ratingsAsOf;
+const CODE_STOP_GAP_ROWS = RELEASE_MODEL_REGISTER.ratings;
 beforeAll(denyNetwork);
 
 const T = 1_800_000_000_000;

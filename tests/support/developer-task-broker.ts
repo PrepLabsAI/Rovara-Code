@@ -105,6 +105,8 @@ type DeveloperTaskBrokerHarness = ReturnType<typeof createBroker> & {
   channelMembers: Mock<(request: ChannelMembersRequest) => Promise<ChannelMembersResponse>>;
   channelInfo: Mock<(request: ChannelInfoRequest) => Promise<ChannelInfoResponse>>;
   dev: (who: Developer, method: string, path: string, body?: unknown) => Promise<{ status: number; body: Record<string, unknown> }>;
+  /** `dev` with request headers, answering the broker's headers and its body as text (a 304 has none). */
+  devRaw: (who: Developer, method: string, path: string, headers: Record<string, string>) => Promise<{ status: number; body: string; headers: Record<string, string> }>;
   /** DEC 236h: the same request as a sign-in client's token, as the signed-in person. "web": the web app (full access, marked `webApp` by the operator); "tool": an AI tool's client (scoped, no full access); "fullTool": an AI tool's client with full access but no `webApp` marker. `stepUp`: the step-up the token carries (none by default). */
   client: (kind: "web" | "tool" | "fullTool", who: Developer, method: string, path: string, body?: unknown, stepUp?: { ageSeconds: number; method?: string }) => Promise<{ status: number; body: Record<string, unknown> }>;
   callback: (workspaceId: string, operationId: string, action: string, body: unknown) => Promise<Record<string, unknown>>;
@@ -171,14 +173,18 @@ export async function createDeveloperTaskBroker(options: {
   // #1650: project "payments" as a company install holds it (its company's own partition, and the channel binding there): the name-only admin registration refuses now.
   if (options.register !== false) seedCompanyProject(db);
 
-  const dev = async (who: Developer, method: string, path: string, body?: unknown) => {
+  const devRaw = async (who: Developer, method: string, path: string, headers: Record<string, string>, body?: unknown) => {
     const response = await handler({
       version: "2.0", rawPath: path.split("?")[0], rawQueryString: path.split("?")[1] ?? "",
-      headers: { authorization: await bearer(who) },
+      headers: { ...headers, authorization: await bearer(who) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       requestContext: { requestId: randomUUID(), http: { method } },
     });
-    return { status: response.statusCode, body: JSON.parse(response.body) as Record<string, unknown> };
+    return { status: response.statusCode, body: response.body, headers: ((response as { headers?: Record<string, string> }).headers ?? {}) };
+  };
+  const dev = async (who: Developer, method: string, path: string, body?: unknown) => {
+    const response = await devRaw(who, method, path, {}, body);
+    return { status: response.status, body: JSON.parse(response.body) as Record<string, unknown> };
   };
   const at = new Date(Date.now() - 3_600_000).toISOString();
   db.set({ pk: "SIGNIN_CLIENTS", sk: "CLIENT#web-app", entityType: "SIGN_IN_CLIENT", clientId: "web-app", name: "Web App", audience: "web-app", redirectUris: ["https://cloud.example.com/callback"], loopback: false, secretHash: "f".repeat(64), fullAccess: true, webApp: true, createdAt: at, updatedAt: at, updatedBy: "operator" });
@@ -214,7 +220,7 @@ export async function createDeveloperTaskBroker(options: {
     return response.body;
   };
   return {
-    db, handler, actions, s3, brokerInput, deleteEc2Session, channelMembers, channelInfo, dev, client, callback,
+    db, handler, actions, s3, brokerInput, deleteEc2Session, channelMembers, channelInfo, dev, devRaw, client, callback,
     finish: (workspaceId: string, operationId: string, status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "INTERRUPTED", detail: { result?: unknown; error?: string } = {}) =>
       callback(workspaceId, operationId, "result", { operationId, status, ...(detail.result === undefined ? {} : { result: detail.result }), ...(detail.error === undefined ? {} : { error: detail.error }) }),
     events: (workspaceId: string, operationId: string, events: Array<{ type: string; payload: unknown }>) =>

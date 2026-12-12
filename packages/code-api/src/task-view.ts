@@ -18,7 +18,7 @@ export const TASK_VIEW_MOVE_KEYS = ["you", "person", "role", "rovara", "nobody"]
 export const TASK_VIEW_OUTCOME_KEYS = ["merged", "answered", "closed"] as const;
 /** The stop codes Code raises today and the planned gates it waits on (a newer Code may add one: read `stop.code` and `wait.code` as strings). */
 export const TASK_VIEW_STOP_CODES = [
-  "SECRET_MISSING", "SERVICE_MISSING", "INSTALL_FAILED", "REPO_ACCESS_LOST", "NETWORK_BLOCKED", "PRIVATE_NETWORK_NEEDED", "COMPANY_LIMIT_REACHED", "AI_NOT_SET_UP",
+  "SECRET_MISSING", "INSTALL_FAILED", "COMPANY_LIMIT_REACHED", "AI_NOT_SET_UP",
   "MODEL_UNAVAILABLE", "MODEL_BAD_ANSWER", "PROVIDER_ERROR", "RATE_LIMITED", "CHECK_FAILING_NEW", "REVIEW_COULD_NOT_RUN", "CHECKS_COULD_NOT_RUN",
   "CI_FAILING_AFTER_FIXES", "MERGE_CONFLICT", "BRANCH_PROTECTED", "CI_AWAITING_APPROVAL", "ACCOUNT_NOT_LINKED", "NOT_ALLOWED", "NO_PROGRESS", "PLATFORM_ERROR",
 ] as const;
@@ -97,7 +97,7 @@ export const TaskViewWireSchema = loose({
    * Home's "needs you" item (only while the status is Needs you): `reason` is one fixed sentence on why it needs THIS reader. Exactly one of `actionId` (a low-risk move this reader may press from Home: a low-risk plan approve or a low-risk
    * merge; send it through the one task action door) or `href` (open the task, where the full card or proof is) is present.
    */
-  needs: loose({ reason: z.string().nullish(), actionId: z.string().nullish(), actionLabel: z.string().nullish(), href: z.string().nullish() }).nullish(),
+  needs: loose({ reason: z.string().nullish(), actionId: z.string().nullish(), actionLabel: z.string().nullish(), href: z.string().nullish(), /** A question row with fixed choices: the one question's choices and its id. */ options: z.array(loose({ id: z.string().nullish(), label: z.string().nullish() })).nullish(), questionId: z.string().nullish() }).nullish(),
   /** "Approved by <name>": who approved the plan, and when. Absent before approval and where the record does not say. */
   approvedBy: loose({ by: person.nullish(), at: z.string().nullish() }).nullish(),
   /** Who may decide the gate the task waits on, as one sentence naming roles. */
@@ -138,6 +138,8 @@ export const TaskViewWireSchema = loose({
   }).nullish(),
   /** Why there is no `card` while the task waits on the approval of a document: one plain sentence to show, with the full plan to read. Absent when there is a card or nothing waits. */
   cardUnavailable: z.string().nullish(),
+  /** The model each step ran on: `job`, its `label` ("Build") and `model` (the name the pull request prints), one per job. Absent when the task recorded no model choice. */
+  steps: z.array(loose({ job: z.string().nullish(), label: z.string().nullish(), model: z.string().nullish() })).nullish(),
 });
 export type TaskViewWire = z.infer<typeof TaskViewWireSchema>;
 

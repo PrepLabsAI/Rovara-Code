@@ -8,7 +8,7 @@ import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
-import { stopSentence, WORKFLOW_LIVE_STEER_REAPPROVAL_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, AGENTX_PREAMBLE_VERSION, TEST_PROOF_ARTIFACT, UNDERSTAND_ARTIFACT_NAME, WorkerInvocationSchema, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_PLAN_MAX_BYTES, WorkItemProgressV1Schema, WorkflowDependencyResultSchema, agentXError, agentxPreambleSha256, createCandidateManifest, parseAgentClaim, groundingScenarioIds, parsePlanDocument, asksForPlanParts, asksForDesignMember, designMissingParts, PLAN_DESIGN_KEPT_OLD_LINE, redactText, reportStatus, taskGraphDigest, taskGraphOrder, validateTaskGraph, type CheckReport, type MutationCheckReport, type SpecDraft, type SpecReviewResult, type SetupProposal, type SetupRunSummary, type PlanDocumentKind, type CandidateRepository, type WorkItemProgressV1, type WorkflowDependencyResult, type WorkflowFeedbackReviewReport, type WorkflowReviewReport, type WorkerInvocation, type E2EModelDayBudgetRequest, type E2EWorkflowAdmissionRef, AgentXError } from "@agentx/contracts";
+import { stopSentence, WORKFLOW_LIVE_STEER_REAPPROVAL_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, AGENTX_PREAMBLE_VERSION, TEST_PROOF_ARTIFACT, UNDERSTAND_ARTIFACT_NAME, WorkerInvocationSchema, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_PLAN_MAX_BYTES, WorkItemProgressV1Schema, WorkflowDependencyResultSchema, agentXError, agentxPreambleSha256, createCandidateManifest, parseAgentClaim, groundingScenarioIds, parsePlanDocument, asksForPlanParts, asksForDesignMember, designMissingParts, PLAN_DESIGN_KEPT_OLD_LINE, redactText, reportStatus, taskGraphDigest, taskGraphOrder, validateTaskGraph, type CheckReport, type TestProof, type MutationCheckReport, type SpecDraft, type SpecReviewResult, type SetupProposal, type SetupRunSummary, type PlanDocumentKind, type CandidateRepository, type WorkItemProgressV1, type WorkflowDependencyResult, type WorkflowFeedbackReviewReport, type WorkflowReviewReport, type WorkerInvocation, type E2EModelDayBudgetRequest, type E2EWorkflowAdmissionRef, AgentXError } from "@agentx/contracts";
 import { readSetupProposalAnswer, setupProposalInstructions, setupProposalRetryPrompt } from "./setup-draft.js";
 import { testEnvDraftResult } from "./test-env-detect.js";
 import { applyTestEnvironmentPlan } from "./verification/test-env-plan.js";
@@ -82,7 +82,7 @@ import { measureProjectBefore, type MeasuredBefore } from "./verification/projec
 import { candidateUnchangedSinceBase, commitCandidateWorktree, readCandidateRepositories, readCommittedCandidateSourceExport, type CandidateRepositoryInput, type CommittedCandidateSourceExport } from "./verification/candidate.js";
 import { exportCandidateBuildSourceInScratch, type CandidateBuildSourceExport } from "./e2e-build-source-export.js";
 import { exportBaselineSource, type BaselineSourceExport } from "./baseline-source-export.js";
-import { planDryRunScope, proposedChecksOfPlan, runPlanDryRun } from "./plan-dry-run.js";
+import { planDryRunScope, planDryRunWords, proposedChecksOfPlan, runPlanDryRun } from "./plan-dry-run.js";
 import { runWorkflowFeedbackReview, runWorkflowReviews } from "./verification/review.js";
 import { ABORT_JOIN_MS, untilAborted, CHECK_ROUND_BUDGET_MS, createCheckRunners, planChecks, runChecks, type CheckPlan, type CheckRunners } from "./verification/checks.js";
 import { RunFindings, type FindingsRecorder } from "./no-change-findings.js";
@@ -710,6 +710,8 @@ async function runTask(
   let checkPlan: CheckPlan | undefined;
   let reportedChecks: CheckReport | undefined;
   let reportedChecksCandidate: CandidateRepository[] | undefined;
+  // Beta 1211: the build's own "fail before, pass after" comparison, saved beside the check report it belongs to (`test-proof.json`) so the broker's proof table can read which check failed on the original code.
+  let buildTestProof: TestProof | undefined;
   let candidateCheckDrift = false;
   // The first round's report when the extra try was given (Ruling N).
   let firstRoundChecks: CheckReport | undefined;
@@ -770,8 +772,9 @@ async function runTask(
     ...newTestsOption(invocation, {
       manifest, canonicalRoot, candidateSweep, checkRunners, testProofOriginalCode: dependencies.testProofOriginalCode, readiness,
       toolCallsRemaining: () => loopGuard.callsRemaining,
-      onTurn: () => { reportedChecks = undefined; },
+      onTurn: () => { reportedChecks = undefined; buildTestProof = undefined; },
       onNote: (message) => { void events.append("progress", { message }).catch(() => undefined); },
+      onProof: (proof) => { buildTestProof = proof; },
     }),
   });
 
@@ -1105,11 +1108,20 @@ async function runTask(
     let checksAttempted = false;
     const publishChecks = async (): Promise<void> => {
       checksAttempted = true;
+      const finalReport = finalChecks();
       await artifactSink({
         name: "checks.json",
         mediaType: "application/json",
-        content: checksArtifactContent(finalChecks()),
+        content: checksArtifactContent(finalReport),
       });
+      // Beta 1211: the comparison behind the report's `newTests`, as the CHECKS stage saves its own. Only with the report it belongs to. A run whose checks may have used scripted AI replies or Rovara-made fakes says so for
+      // every check (fail closed: the broker never counts such a check as proven); the results' own fake labels are read by the broker too. A failed save is only a missing note.
+      if (finalReport.newTests !== undefined && buildTestProof !== undefined) {
+        const replies = modelHelperPlanFor(dependencies.modelHelperRound, { rootPath: canonicalRoot }) === undefined ? undefined : "unknown" as const;
+        const fakes = codingFakesPlan === undefined ? undefined : { unknown: true, checks: [] };
+        try { await artifactSink({ name: TEST_PROOF_ARTIFACT, mediaType: "application/json", content: serializeTestProof(withGeneralFakeFacts(withScriptedReplyFacts(buildTestProof, "project", replies), fakes)) }); }
+        catch { await events.append("progress", { message: "Rovara could not save its check of the new tests against the original code." }).catch(() => undefined); }
+      }
       // TE-C6: what the broker may excuse as flaky, only when the report that stands came from the round that reran (an extra turn clears it: `firstRoundChecks` is then the report).
       const flakyFile = flakyRerunFileFor(reportedChecks, flakyOfReport);
       if (flakyFile !== undefined) await artifactSink({ name: flakyFile.name, mediaType: "application/json", content: flakyFile.content });
@@ -2258,7 +2270,7 @@ async function finishPlan(stage: FinishPlanContext): Promise<TaskInvocationResul
         // The dry run is informational and never fails the planning run, except for a stop that could not be confirmed: that command may still be running.
         if (isWorkspaceUnsafe(error)) throw error;
       }
-      if (dryRun !== undefined) await emit("progress", { message: "Rovara tried the proposed checks on the code as the task started.", planDryRun: dryRun });
+      if (dryRun !== undefined) await emit("progress", { message: planDryRunWords(dryRun), planDryRun: dryRun });
     }
   }
   // T7a PLANGROUNDING: when the broker asked, the unchanged code is exported for the plan's must-not-change scenarios, to be run on the current app before the owner is asked. Only a plan with
@@ -2704,7 +2716,7 @@ function newTestsOption(
   stage: {
     manifest: PreparationManifest; canonicalRoot: string; candidateSweep: CandidateHelpers | undefined; checkRunners: CheckRunners;
     testProofOriginalCode: TaskInvocationDependencies["testProofOriginalCode"]; readiness: ReadonlyArray<ProjectCommand> | undefined;
-    toolCallsRemaining: () => number; onTurn: () => void; onNote: (message: string) => void;
+    toolCallsRemaining: () => number; onTurn: () => void; onNote: (message: string) => void; onProof: (proof: TestProof) => void;
   },
 ): Pick<VerificationOptions, "newTests"> {
   // Only a build run, and only when the broker said it reads `newTests` (its check report is strict: a broker that does not know the field refuses the report).
@@ -2731,6 +2743,7 @@ function newTestsOption(
       canGrantTurn: () => stage.toolCallsRemaining() >= NEW_TESTS_TURN_TOOL_CALL_RESERVE,
       onTurn: stage.onTurn,
       onNote: stage.onNote,
+      onProof: stage.onProof,
     },
   };
 }

@@ -33,7 +33,7 @@ import { rowInCompany } from "../../developer/company-rows.js";
 import { prefsKey } from "../notify/prefs.js";
 import { unlinkGithubAccount } from "./github-links.js";
 import { unlinkPersonEverywhere } from "./account-links.js";
-import { notifySentKey } from "../notify/attention.js"; import { eraseInboxRows } from "../notify/inbox-rows.js"; import { eraseHideRows } from "../notify/inbox-hide.js";
+import { notifySentKey } from "../notifier/web-drain.js"; import { eraseInboxRows } from "../notify/inbox-rows.js"; import { eraseHideRows } from "../notify/inbox-hide.js";
 import { eraseInvolvedRows } from "../task-flow/involved.js";
 import { eraseWaitingRows } from "../decisions/waiting-index.js";
 

@@ -8,7 +8,7 @@ import { RECHECK_RETRY_DELAY_MS, adoptNightlyBreak, advanceCurrentRecheck, readS
 import { setupPartition } from "../../packages/broker/src/core/environment/keys.js";
 import { takeSetupSnapshot, snapshotItem } from "../../packages/broker/src/core/environment/snapshot.js";
 import { readWorkspace } from "../../packages/broker/src/core/task-flow/stage-machine.js";
-import { queueSetupBroken } from "../../packages/broker/src/core/notify/index.js";
+import { tellSetupBrokenIn } from "../support/tell-notice.js";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
 import { FakeHostModel } from "../../packages/broker/src/plugins/fake/model.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
@@ -41,7 +41,7 @@ async function world(options: { companyId?: OrgId; backend?: Parameters<typeof c
   // The host's writer: the real one (the once-marker, the pending row and the inbox row), recording each call.
   h.deps.setupBroken = async (input) => {
     told.push(input);
-    await queueSetupBroken({ store: h.store, now: () => new Date(h.clock.now), recipients: async () => [ADMIN] }, { orgId: h.deps.companyId, ...input });
+    await tellSetupBrokenIn({ store: h.store, now: () => new Date(h.clock.now), recipients: async () => [ADMIN] }, { orgId: h.deps.companyId, ...input });
   };
   return { h, model, project, told };
 }

@@ -1,4 +1,4 @@
-// Row 140: Get ready starts by itself when a project is created, on every create path (web single, web multi-repository, bulk, and the CLI's `project add`), with exactly one start and one request id per project. It is best
+// Row 140: Get ready starts by itself when a project is created, on every create path (web single, web multi-repository, bulk, and the CLI's `project add`), with exactly one start per project, each with its own fresh request id. It is best
 // effort: a start that is refused, fails, throws or is not wired never fails the create. A repeat or a later revision of a project starts nothing.
 import { describe, expect, it, vi } from "vitest";
 import { AgentXError, agentXError, type BulkCreateClientProjectsResponse } from "@agentx/contracts";
@@ -115,6 +115,16 @@ describe("creating a project starts Get ready, once, on each path", () => {
     expect(made.map((call) => call.path).sort()).toEqual(["/v1/dev/projects/api/environment/session", "/v1/dev/projects/demo/environment/session", "/v1/dev/projects/docs/environment/session"]);
     expect(new Set(made.map((call) => call.requestId)).size).toBe(3);
     for (const call of made) expect(call.requestId).toMatch(UUID);
+  });
+
+  it("bulk: at most 10 created projects start Get ready (the first ones); the rest start nothing, and the count is logged", async () => {
+    const w = world();
+    const names = Array.from({ length: 12 }, (_, index) => `proj-${String(index + 1).padStart(2, "0")}`);
+    w.deps.createClientProjectsBulk = async (): Promise<BulkCreateClientProjectsResponse> => ({ results: names.map((name) => ({ repository: `acme/${name}`, outcome: "created" as const, project: name })) });
+    const answer = await w.post("/v1/dev/client/projects/bulk", { repositories: names.map((name) => `acme/${name}`) });
+    expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+    expect(starts(w.coreCalls).map((call) => call.path).sort()).toEqual(names.slice(0, 10).map((name) => `/v1/dev/projects/${name}/environment/session`));
+    expect(vi.mocked(console.log).mock.calls.map(([line]) => String(line)).find((line) => line.includes("client.projects_bulk_created"))).toMatch(/"created":12.*"getReadyStarted":10/u);
   });
 
   it("the CLI's project add: one start for a first revision; a repeat of one already registered and a later revision start nothing", async () => {

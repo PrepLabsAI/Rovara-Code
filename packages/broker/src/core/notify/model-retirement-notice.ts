@@ -1,11 +1,11 @@
-// Model retirement notices: a company's admins are told, in time, that a model its agents use will stop being served (the chat and email path every admin notice takes, `queueAdminNotice`).
+// Model retirement notices: a company's admins are told, in time, that a model its agents use will stop being served (the chat and email path every admin notice takes, `tellAdminNotice`).
 // The dates are data from the model's provider (the gateway's offered answer: `retiring` on a model still offered, `retired` on one already shut down); nothing here knows a model or a date by itself.
 // A company is told at three moments for each model: 30 days before, 7 days before, and on the day (and, if the first sight is late, once for the nearest moment passed). Each moment is told ONCE: a marker row
-// (`ORG#<company>#MODEL_RETIRING_TOLD` / `<model>#<stage>#<day>`, written while absent) stops a second sweep, a second worker or a delivered-and-deleted pending row from telling it again. The pending row's words are fixed
+// (`ORG#<company>#MODEL_RETIRING_TOLD` / `<model>#<stage>#<day>`, written while absent) stops a second sweep, a second worker or a drained-and-deleted pending row from telling it again. The pending row's words are fixed
 // (no model name, no text from anywhere): the company's settings page, which reads the same data, says which model and what to switch to.
 import { OrgIdSchema, companyScoped, when, type DocumentStore, type OrgId } from "@agentx/contracts";
 import { daysUntilRetirement, retirementDayMs } from "@preplabsai/rovara-gateway-client/retired-models";
-import type { AdminNoticeKind } from "./attention.js";
+import type { AdminNoticeKind } from "../notifier/web-drain.js";
 
 export const RETIREMENT_NOTICE_STAGES = ["30d", "7d", "day"] as const;
 export type RetirementNoticeStage = (typeof RETIREMENT_NOTICE_STAGES)[number];
@@ -44,13 +44,13 @@ export interface RetirementSweepPorts {
   /** What the gateway says of the company's models: still offered with a day, or shut down with its day. Throws when it cannot be read (nothing is told then). */
   list(companyId: OrgId): Promise<{ retiring?: readonly { model: string; on: string }[] | undefined; retired?: readonly { model: string; on: string }[] | undefined }>;
   adminsOf(companyId: OrgId): Promise<readonly string[]>;
-  queueAdmin(notice: { orgId: string; developerIds: readonly string[]; noticeId: string; kind: AdminNoticeKind }): Promise<number>;
+  tellAdmins(notice: { orgId: string; developerIds: readonly string[]; noticeId: string; kind: AdminNoticeKind }): Promise<number>;
   now(): number;
   log?: (entry: Record<string, unknown>) => void;
 }
 
 /**
- * One company's sweep: if the model its agents are pinned to has a retirement day within the notice window, queue the moment's notice for its admins, once. Never throws; answers how many notices were queued (0 or 1).
+ * One company's sweep: if the model its agents are pinned to has a retirement day within the notice window, tell the moment's notice to its admins, once. Never throws; answers how many notices were told (0 or 1).
  * Only a model the company PINNED is told (a model the company never chose is the install's to move), and only for the moments in the table above.
  */
 export async function sweepModelRetirement(ports: RetirementSweepPorts, companyId: OrgId): Promise<number> {
@@ -73,7 +73,7 @@ export async function sweepModelRetirement(ports: RetirementSweepPorts, companyI
     if (!first.applied) return 0;
     const admins = await ports.adminsOf(companyId);
     if (admins.length === 0) { await ports.store.delete({ key: marker }).catch(() => undefined); return 0; }
-    const written = await ports.queueAdmin({ orgId: companyId, developerIds: admins, noticeId: noticeIdOf(model, stage, row.on), kind: "model_retiring" });
+    const written = await ports.tellAdmins({ orgId: companyId, developerIds: admins, noticeId: noticeIdOf(model, stage, row.on), kind: "model_retiring" });
     if (written === 0) { await ports.store.delete({ key: marker }).catch(() => undefined); return 0; }
     log({ event: "model_retirement_notice", stage });
     return 1;

@@ -49,7 +49,8 @@ describe("the catalog job end to end, with fakes", () => {
     // Only GETs for discovery and one POST per probe: nothing spent on discovery, nothing probed twice; the seed is probed like the two new models.
     expect(r.sent.filter((s) => s.method === "POST")).toHaveLength(3);
     expect(r.sent.filter((s) => s.method === "GET").every((s) => /foundation-models|inference-profiles/u.test(s.url))).toBe(true);
-    expect(r.logs.find((l) => l.event === CATALOG_LOG.run)).toMatchObject({ source: "rovara", discovered: 2, probed: 3, passed: 3, offered: 3 });
+    // The seed (claude-opus-5-5) is probed like any model, but Bedrock's list in this fixture does not show it: it is missing, so it is not offered; the two listed models are.
+    expect(r.logs.find((l) => l.event === CATALOG_LOG.run)).toMatchObject({ source: "rovara", discovered: 2, probed: 3, passed: 3, offered: 2 });
     // The next run changes nothing about probes.
     r.sent.length = 0;
     await runCatalogJob(r.config, r.ports);

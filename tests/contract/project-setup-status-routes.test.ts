@@ -805,7 +805,7 @@ describe("a project's members, for a live company owner or admin without a proje
     for (const role of ["admin", "owner"] as const) {
       const h = companyA();
       h.join(ADA, A, role); h.join(CAT, A, "member");
-      expect(await h.call("GET", MEMBERS())).toEqual({ status: 200, body: { project: "alpha", members: [] } });
+      expect(await h.call("GET", MEMBERS())).toEqual({ status: 200, body: { project: "alpha", members: [], grantableRoles: ["contributor", "maintainer"], canAdd: true, candidates: [], candidatesComplete: true } });
       expect(await h.call("PUT", `${MEMBERS()}/${CAT}`)).toMatchObject({ status: 200, body: { project: "alpha", developerId: CAT, outcome: "granted" } });
       expect(await h.call("GET", MEMBERS())).toMatchObject({ status: 200, body: { members: [{ developerId: CAT, name: "Cat", role: "developer" }] } });
       expect(await h.call("DELETE", `${MEMBERS()}/${CAT}`)).toMatchObject({ status: 200, body: { outcome: "revoked" } });

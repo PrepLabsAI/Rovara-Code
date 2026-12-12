@@ -2,7 +2,7 @@
 // nothing; the route resolves the facts (the proof, the reader's relation to the task, the merge risk) and passes them in. Every sentence is fixed words and the task's own names; nothing is model text. A member whose fact is not there is
 // left out, never made up.
 import {
-  MERGE_PROOF_WORDS, mergeProofInputsOf, mergeProofStandingOf, redactText, overrideNameOf, type ActionOffer, type ProofSummary, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewOverride,
+  MERGE_PROOF_WORDS, MERGE_UNPROVEN_LISTED_MAX, consistentProof, mergeProofInputsOf, mergeProofStandingOf, proofSummaryLineOf, requirementShownState, type TaskViewMergeUnproven, pickJobWords, pickModelName, redactText, overrideNameOf, type ActionOffer, type ModelPick, type ProofSummary, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewOverride, type TaskViewStep,
 } from "@agentx/contracts";
 import { taskOwnerKey } from "../../developer/task-records.js";
 import type { OverrideRow } from "../task-flow/overrides.js";
@@ -31,12 +31,26 @@ export function approvedByOf(record: TaskRecord, reader: ViewReader | undefined)
 }
 
 /** What Merge asks of this reader now: the counts and the inputs (`mergeProofInputsOf`), with the existing send-back offered beside a failed requirement. Present only while Merge is the move and the proof is a record. */
-export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: ProofSummary | undefined, offers: readonly ActionOffer[]): TaskViewMergeApproval | undefined {
+/** `countHeld`: the proof count waits on the code host's list of changed files; the inputs still show, the summary and the not-proven list wait with the count (review 1211). */
+export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: ProofSummary | undefined, offers: readonly ActionOffer[], options: { countHeld?: boolean } = {}): TaskViewMergeApproval | undefined {
   if (core.action?.id !== "task.merge" || proof === undefined) return undefined;
   // The merge's own count (`mergeProofStandingOf`): a failed check needs a reason like a failed requirement.
   const standing = mergeProofStandingOf(proof);
   const fix = standing.failed > 0 ? offers.find((offer) => offer.id === "work.send-back") : undefined;
-  return { ...standing, fields: mergeProofInputsOf(standing), ...(fix === undefined ? {} : { askToFix: { id: fix.id, label: MERGE_PROOF_WORDS.askToFix, allowed: true } }) };
+  const inputs = { ...standing, fields: mergeProofInputsOf(standing), ...(fix === undefined ? {} : { askToFix: { id: fix.id, label: MERGE_PROOF_WORDS.askToFix, allowed: true } }) };
+  if (options.countHeld === true) return inputs;
+  const notProven = mergeUnprovenOf(proof);
+  // Beta 1211: the proof summary rides on the merge move, so "Ready to merge" is never drawn alone beside requirements that are not proven. It asks nothing: the inputs above stay the only gate.
+  return { ...inputs, summary: proof.summary ?? proofSummaryLineOf(proof), ...(notProven.length === 0 ? {} : { notProven }) };
+}
+
+/** The requirements the record does not count as proven, in its order, each with its own state and reason (redacted again: the merge card is read by every decider). */
+function mergeUnprovenOf(proof: ProofSummary): TaskViewMergeUnproven[] {
+  return consistentProof(proof).requirements.flatMap((requirement): TaskViewMergeUnproven[] => {
+    const state = requirementShownState(requirement);
+    if (requirement.status === "proven" && state === "proven") return [];
+    return [{ id: requirement.id, text: redactText(requirement.text), state: state === "proven" ? "not_proven" : state, ...(requirement.reason === undefined ? {} : { reason: redactText(requirement.reason) }) }];
+  }).slice(0, MERGE_UNPROVEN_LISTED_MAX);
 }
 
 /** Why a gate needs this reader, one fixed sentence per wait. */
@@ -77,7 +91,15 @@ export function needsOf(core: Pick<TaskViewCore, "status" | "wait" | "stop" | "a
   const move = core.action;
   const offer = move === undefined || !move.allowed ? undefined : facts.offers.find((entry) => entry.id === move.id);
   const low = offer !== undefined && ((move!.id === "plan.approve" && offer.risk === "routine") || (move!.id === "task.merge" && facts.mergeRisk === "low"));
-  return low ? { reason, actionId: offer.id, actionLabel: offer.label } : { reason, href: taskPagePath(facts.taskId) };
+  return low ? { reason, actionId: offer.id, actionLabel: offer.label } : { reason, href: taskPagePath(facts.taskId), ...questionChoices(core.wait) };
+}
+
+/** The choices of a question row, when the gate asks exactly one question that has two to four fixed options. A free-text question, or several questions at once, has none: Home then only opens the task. */
+function questionChoices(wait: TaskViewCore["wait"]): Pick<TaskViewNeeds, "options" | "questionId"> {
+  const questions = wait?.code === "QUESTION" ? wait.questions ?? [] : [];
+  const only = questions.length === 1 ? questions[0] : undefined;
+  const options = only?.options ?? [];
+  return only === undefined || options.length < 2 || options.length > 4 ? {} : { questionId: only.id, options: options.map((option) => ({ id: option.id, label: option.label })) };
 }
 
 /**
@@ -88,3 +110,7 @@ export function viewOverridesOf(rows: readonly OverrideRow[]): TaskViewOverride[
   const shown = rows.slice(0, 20).map((row): TaskViewOverride => ({ kind: row.kind, by: overrideNameOf(redactText(row.name)), at: row.at, reason: redactText(row.reason) }));
   return shown.length === 0 ? undefined : shown;
 }
+
+/** The model each step ran on, one per job in the order the page shows them: the newest recorded pick of each job (`picksOfTask`), the model named as the pull request names it. Nothing when the task recorded none. */
+export const viewStepsOf = (picks: readonly ModelPick[]): TaskViewStep[] | undefined =>
+  picks.length === 0 ? undefined : picks.map((pick) => ({ job: pick.job, label: pickJobWords(pick.job), model: pickModelName(pick) }));

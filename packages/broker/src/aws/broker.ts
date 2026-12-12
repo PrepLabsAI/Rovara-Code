@@ -85,7 +85,7 @@ import { verifyProjectSetupCapability } from "./project-setup-capability.js";
 import { issueProjectSetupCapability } from "./project-setup-capability.js";
 import { deriveProjectSetupSourceSmoke } from "../e2e/project-setup-source-smoke.js";
 import { e2eRegisteredRuntimeKey, readReadyE2ERuntimeProfiles } from "./e2e-runtime-readiness.js";
-import { isCoreTask, isCoreTaskThatExists, isCoreWorkspace } from "./engine-boundary.js"; import { NOT_ON_THE_CORE_YET } from "../core-host/dev-routes.js"; import { WORKFLOW_BUTTON_OUT_OF_DATE } from "../developer/workflow-actions.js"; import { coreAdminStop, type CoreStopOutcome } from "./core-stop-entry.js"; import { coreStopButton, coreThreadStop } from "./slack-core-stop.js";
+import { CoreRawAnswer, isCoreTask, isCoreTaskThatExists, isCoreWorkspace } from "./engine-boundary.js"; import { NOT_ON_THE_CORE_YET } from "../core-host/dev-routes.js"; import { WORKFLOW_BUTTON_OUT_OF_DATE } from "../developer/workflow-actions.js"; import { coreAdminStop, type CoreStopOutcome } from "./core-stop-entry.js"; import { coreStopButton, coreThreadStop } from "./slack-core-stop.js";
 import {
   TERMINAL, getItem, issueCapability, operationKey, operationRecord, outboxRecord, publicOperation, requestCancellation, requireOperation,
   type CallbackClaims, type OperationRecord,
@@ -112,7 +112,7 @@ import { companyInvitesThroughLambda, companyPreapprovalsThroughLambda, companyS
 import { companyMemberActionsThroughLambda } from "./company-member-forwarding.js"; import { githubLinkWiringFromEnvironment } from "./github-link-wiring.js"; import { signInLinksThroughLambda } from "./sign-in-link-routes.js"; import { personSecurityThroughLambda } from "./person-security-routes.js";
 import { companyImportThroughLambda } from "./company-import-forwarding.js";
 import type { DeveloperTaskActions, ExtraItems, TransactItems } from "./developer-task-actions.js";
-import { releaseFinishedTasksOf, markWorkflowThreadNoteAnswered, routeDeveloperTaskRequest, workflowTaskAnswerContext } from "./developer-tasks.js";
+import { releaseFinishedTasksOf, markWorkflowThreadNoteAnswered, routeDeveloperTaskRequest, taskDiffReader, workflowTaskAnswerContext } from "./developer-tasks.js";
 import { createDeveloperApiConfiguration } from "./workflow-dependencies-configuration.js";
 import { credentialRefusals, preflightConnectors, registrationWarnings, type PreflightOutcome } from "./registration-preflight.js";
 import { dynamoTurnRecordSource } from "./turns.js";
@@ -132,7 +132,6 @@ import { dispatchAdminHttpRoute, dispatchCoreAndOperatorEvent, dispatchPreAuthHt
 export { PROJECT_SETUP_CAPTURE_POLICY, NAMED_COMPANY_CANDIDATE_WAITING, type RegisteredProjectRecord, type AwsBrokerInput } from "./broker-types.js";
 export { type SlackStopTaskEvent, type SlackWorkflowStartEvent, type SlackWorkflowDecisionEvent, type SlackWorkflowRetryEvent, type SlackWorkflowSendBackEvent, type SlackWorkflowResolveFindingsEvent, type SlackWorkflowCloseEvent, type SlackWorkflowReviewRetryEvent, type SlackWorkflowFeedbackFindingsDecisionEvent, type SlackWorkflowFeedbackNoteEvent, type SlackTaskAuthorizationEvent, type SlackTaskPeopleConfirmEvent, type SlackTaskPeopleReadEvent, type SlackTaskPeopleChangeEvent, type SlackTaskPeopleTakeOwnershipEvent, isSlackTaskPeopleReadEvent, isSlackTaskPeopleChangeEvent, isSlackTaskPeopleTakeOwnershipEvent, isSlackTaskPeopleConfirmEvent, isSlackTaskAuthorizationEvent, isSlackWorkflowStartEvent, type SlackIntakeRecordEvent, isSlackIntakeRecordEvent, isSlackWorkflowDecisionEvent, isSlackWorkflowRetryEvent, isSlackWorkflowSendBackEvent, isSlackWorkflowResolveFindingsEvent, isSlackWorkflowCloseEvent, isSlackWorkflowReviewRetryEvent, type SlackWorkflowPublishRetryEvent, isSlackWorkflowPublishRetryEvent, type SlackWorkflowKeepPullRequestsEvent, isSlackWorkflowKeepPullRequestsEvent, isSlackWorkflowFeedbackFindingsDecisionEvent, isSlackWorkflowFeedbackNoteEvent, type SlackWorkflowFeedbackReviewRetryEvent, isSlackWorkflowFeedbackReviewRetryEvent, type SlackThreadNoteEvent, isSlackThreadNoteEvent, isSlackStopTaskEvent } from "./slack-broker-events.js";
 export { channelLinkRouteDependencies } from "./broker-primitives.js";
-import { answerSlackCorePress, isSlackCorePressEvent } from "./slack-core-decision.js";
 import { recordRetiredSlackButtonNote } from "./slack-retired-buttons.js";
 import { RETIRED_SLACK_BUTTON_ANSWER } from "./slack-retired-buttons.js";
 import { isStoredAdministratorGrant } from "../developer/task-project-access.js";
@@ -819,7 +818,6 @@ function brokerEventHandler(core: AwsBrokerInput["core"], dependencies: AwsBroke
     stopSlackThreadTask, authorizeSlackTaskAction,
     startSlackWorkflow, recordSlackIntake, companySlackCaller, recordSlackThreadNote, recordSlackDirectMessage,
     answerCoreTaskLegacyPress, answerRetiredSlackPress,
-    dispatchSlackCorePress: async (slackView: AwsBrokerDependencies, event: unknown) => (isSlackCorePressEvent(event) ? answerSlackCorePress(slackView.developer?.coreTasks, event, (thread, userId) => companySlackCaller(slackView, thread, userId)) : undefined),
   };
   const preAuthHooks = {
     routeGithubWebhook, handleProjectSetupCallback, handleProjectSetupExecutionRead,
@@ -7447,7 +7445,7 @@ function buildBrokerHandler(callbackSigningKey: string) {
     taskRules: (person, companyId) => {
       if (signIn === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "task people are unavailable in this deployment");
       return { ...developerTaskRouteDependencies({ documentClient, tableName: requiredEnvironment("STATE_TABLE_NAME"), developer: signIn, now: Date.now, ...(slackCompany === undefined ? {} : { workspaces: slackCompany.workspaces, companies: slackCompany.companies }) },
-        { developerId: person.developerId, sessionId: "core", name: person.name, amr: "oidc" }, undefined, null), companyId };
+        { developerId: person.developerId, sessionId: "core", name: person.name, amr: "oidc" }, undefined, null), companyId, readPullRequestDiff: taskDiffReader(githubCredentials) };
     },
     // Lane L1b: the core's code host is the same GitHub App, company-scoped (aws/core-code-host.ts): a company's own projects' repositories only, its installation binding at every mint.
     codeModules: (core) => brokerCoreModuleDeps(process.env, {
@@ -7594,6 +7592,7 @@ async function developerRouteResponse(request: AdaptedHttpRequest, url: URL, wor
   const selectedRead = isServerReadRequest(request.method, url.pathname);
   try {
     const value = await work();
+    if (value instanceof CoreRawAnswer) return value.response;
     return selectedRead ? serverReadJson(value) : json(value, request.requestId);
   } catch (error) {
     if (!selectedRead) throw error;

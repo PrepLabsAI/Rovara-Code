@@ -93,7 +93,7 @@ interface Moves { primary: readonly string[]; secondary: readonly string[] }
 /** The moves each gate offers, first match first (the registry's own ids, `task-actions.ts`). */
 const GATE_MOVES: Readonly<Record<string, Moves>> = {
   // While the plan check's blocking problems lock Approve (`planApproveWhen`) the reader holds no Approve, so Ask for changes is the primary move (it is how the problems get fixed) and "Approve anyway" (a typed reason, on the record) is beside it: the page must not draw "Waiting on ..." with no button for the person who may decide.
-  PLAN_APPROVAL: { primary: ["plan.approve", "plan.request-changes"], secondary: ["plan.request-changes", "plan.approve-anyway", "plan.reject"] },
+  PLAN_APPROVAL: { primary: ["plan.approve", "plan.request-changes"], secondary: ["plan.request-changes", "design.first", "plan.approve-anyway", "plan.reject"] },
   QUESTION: { primary: ["task.answer", "feedback.answer"], secondary: ["task.close"] },
   REVIEW_FINDINGS: { primary: ["findings.resolve", "feedback.fix", "work.send-back", "feedback.answer"], secondary: ["work.send-back", "feedback.dismiss", "pull-request.keep"] },
   TASK_LIMIT_REACHED: { primary: ["task.continue"], secondary: ["task.close"] },
@@ -321,14 +321,19 @@ const firstStepStartedOf = (input: ViewInput): boolean =>
 /** Whether the task has started: a task that waits for a place, or for a machine, has not. */
 const started = (input: ViewInput): boolean => input.facts.queued === undefined && input.facts.wait !== "no_machine";
 
+/** The core of a finished task: the same for every reader, so a list row of a closed task gets it from the record alone (no standing read). */
+export function doneViewCore(outcome: TaskViewOutcome): TaskViewCore {
+  return { stage: "done", status: "done", outcome, headline: clip(VIEW_WORDS.done[outcome], TASK_VIEW_HEADLINE_MAX), move: { who: "nobody" }, secondary: [], firstStepStarted: true };
+}
+
 /**
  * THE task view's core, for one reader. Precedence (PLAN 5.3, first match wins): Done, Stopped, Needs you, Waiting on someone, Queued, Working. The one action is the reader's own offer for the gate or stop (a stop whose button the
  * reader may not press keeps the button, turned off, with the reason); a reader with nothing to do has no action.
  */
 export function projectTaskViewCore(input: ViewInput): TaskViewCore {
   const outcome = outcomeOf(input);
-  const stage = stageOf(input.facts.workflow?.stage, outcome !== undefined);
-  if (outcome !== undefined) return { stage, status: "done", outcome, headline: clip(VIEW_WORDS.done[outcome], TASK_VIEW_HEADLINE_MAX), move: { who: "nobody" }, secondary: [], firstStepStarted: true };
+  if (outcome !== undefined) return doneViewCore(outcome);
+  const stage = stageOf(input.facts.workflow?.stage, false);
   const draft = stopOf(input);
   const gate = draft === undefined ? gateOf(input) : undefined;
   const status = taskStatusFor({ ended: false, openStop: draft !== undefined, ...(gate === undefined ? {} : { openGate: { readerCanAct: gate.canAct && gate.alsoDecides !== true } }), started: started(input) });

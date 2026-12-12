@@ -1,7 +1,7 @@
 // The time and the identity of one reflection attempt. The worker runs a reflection inside `withLearningAttempt`:
 //   - `deadlineAt` / `signal`: the model path (`local/app/lessons-model.ts`) asks `learningCallMayStart` before it mints a key, and a call that could still be running at the deadline is refused (nothing is
 //     reserved, nothing is charged), and asks again right before the call itself. The signal is aborted at the deadline and goes into the model call, which stops OUR WAIT for it: the in-VPC function and its request to the
-//     provider are not stopped and may run on for up to ~100 s (and be billed), so an aborted call counts as made. The lesson store's writes are refused once it is aborted (`deadlineGuardedClient`);
+//     provider are not stopped and may run on for up to ~100 s (and be billed), so an aborted call counts as made. The draft loop (`task-end.ts`) starts no new draft once it is aborted;
 //   - `attemptId` / `leaseKey`: every model key the attempt mints is tagged with the attempt and noted on the reflection's lease item, so a later worker can tell, from the spend ledger, whether the earlier attempt
 //     spent anything before it decides whether the work may run again;
 //   - `callStarting` / `callNotSent` (re-check): right before the model call the path marks the lease ("a call may now reach the provider"); from then on the reflection is never run again, whatever the key settles at,

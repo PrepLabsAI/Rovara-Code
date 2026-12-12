@@ -66,6 +66,17 @@ export function isContentOnlyChange(workflow: TieredWorkflow, changedFiles?: Cha
   return !listKnown || filesSayContentOnly(changedFiles);
 }
 
+/**
+ * Beta 1211: whether the documents-only answer is still waiting on the code host. The change is forecast as documents only (the plan's files, before any push) or its diff tier would say so with the host's list, but the host's
+ * list of changed files has not been read yet. Until it is, every requirement would read "not tested" (the strict rule) and then turn proven once the list is in: a count shown now would change under a person's eyes, so none is shown.
+ */
+export function contentOnlyAwaitsFileList(workflow: TieredWorkflow, changedFiles?: ChangedFilesRead): boolean {
+  if (changedFiles !== undefined) return false;
+  const tier = workflow.flow?.tier;
+  if (tier === undefined) return false;
+  return diffTierOf(workflow) === undefined ? tier.source === "estimate" && kindsAreDocuments(tier.kinds) : tierSaysContentOnly(workflow, true);
+}
+
 /** What the proof table is told of a change: whether it is documents only and, with the host's list, which documents (a check must read one of them to prove the change's text). */
 export function contentProofOf(workflow: TieredWorkflow, changedFiles?: ChangedFilesRead): { docsOnly: boolean; changedDocuments?: readonly string[] } {
   const docsOnly = isContentOnlyChange(workflow, changedFiles);

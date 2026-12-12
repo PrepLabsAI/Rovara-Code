@@ -24,8 +24,8 @@ import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { planFeedbackKey } from "../core/task-flow/stage-machine.js";
 import { taskLimitFreezeOps } from "../core/task-flow/task-limit.js";
 import { breakdownForApproval } from "../core/work-breakdown/plan-graph.js";
-import { confirmPlanFeature } from "../core/report/confirm-plan-feature.js";
 import { loadWorkflowDocument } from "../developer/plan-document-reader.js";
+import { designAtRequirements } from "../core/design-review/second-look.js";
 import { TRANSACTION_ITEMS_MAX, flowWorkEventItems } from "../core/work-events/flow-events.js";
 import { decisionIndexItemsOfRecord } from "../core/task-flow/decision-index.js";
 import { combinedChecks } from "../core/task-flow/transaction-checks.js";
@@ -133,6 +133,8 @@ export function createDecisionService(options: DecisionServiceOptions): Decision
     // The task's limit is frozen with the approval (pricing review PR 12): from the approved plan's estimate, in the approval's own write.
     // A plan sent back is another planning run, so it adds one planning allowance to the task's limit (owner decision 2026-12-03), in the decision's own write.
     decidedTaskOps: async (context) => freezeOps(context),
+    // Design review's second decision point: a Full task whose requirements are too many gets the review as they are approved, before any design is written (no re-plan).
+    afterDecision: ({ task, before, after }) => designAtRequirements(flow, { taskId: String(task["taskId"]), project: String(task["project"]) }, before, after, after.updatedAt),
     checkDecision: async ({ task, workflow, attempt, approvers }) => {
       checkDesignApproval(workflow, attempt);
       if (attempt.outcome === "approve" && currentDocumentType(workflow) === "plan") {
@@ -149,7 +151,6 @@ export function createDecisionService(options: DecisionServiceOptions): Decision
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   // A decision on a task's document wrote its entry in the task log in its own transaction; the surfaces that draw the log are told once it is committed (a repeat of a decision writes nothing, so tells nothing).
-  // C-A5: an approved plan confirms the task's suggested feature.
   const gate: DecisionGate = {
     ...innerGate,
     async decide(attempt) {
@@ -157,9 +158,6 @@ export function createDecisionService(options: DecisionServiceOptions): Decision
       if (flow.taskLog !== undefined && result.status === "decided" && attempt.kind === WORKFLOW_DOCUMENT_KIND) await flow.taskLog.changed(attempt.subjectId);
       // A plan the owner rejected ends the task's work: its open-task place goes back right then (a decision that does not end the work gives back nothing).
       if (result.status === "decided" && attempt.kind === WORKFLOW_DOCUMENT_KIND) await releaseFinishedPlace(flow, attempt.subjectId);
-      if (result.status === "decided" && result.record.kind === "workflow-document" && result.record.approvalKind === "plan" && result.record.outcome === "approve") {
-        await confirmPlanFeature({ store, audit: options.audit, companyId: options.companyId, now: () => (options.now?.() ?? new Date()).getTime(), ...(flow.log === undefined ? {} : { log: flow.log }) }, result.record.subjectId, result.approver.personId);
-      }
       return result;
     },
   };

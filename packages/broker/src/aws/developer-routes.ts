@@ -9,7 +9,7 @@ import { connectionImpactRoute } from "./connection-impact.js";
 import { taskOwnerView } from "../developer/task-owner-view.js";
 import { slackRecordScope } from "./slack-workspace-tokens.js";
 import { listSlackWorkspaceScopes, SlackWorkspaceRefused, type SlackWorkspaceBindings } from "./slack-workspace-binding.js";
-import { projectMemberRoleOf, routeNotServed, SlackWorkspaceScopeSchema, type SignInAlertRef, type SlackWorkspaceScope } from "@agentx/contracts";
+import { projectMemberRoleOf, routeNotServed, type ProjectMemberRole, SlackWorkspaceScopeSchema, type SignInAlertRef, type SlackWorkspaceScope } from "@agentx/contracts";
 import { CompanySelfServeNameSchema, COMPANY_INVITE_CODE_MAX, COMPANY_SELF_CREATE_TEXT, CompanyInviteCodeHashSchema, CompanyInviteCodeIdSchema, CompanyInviteListSchema, CompanySelfCreateBodySchema, companyInviteCodeHash, newCompanyInviteLink, type CompanyInviteList, type CompanyPreapprovalCreated, type CompanyPreapprovalList, type CompanySelfCreateResponse } from "@agentx/contracts";
 import { listCompanyPreapprovals, type StoredPreapprovals } from "./company-preapproval-list.js";
 import { projectSettingsComplianceRoute, projectSettingsRoute, type ProjectSettingsHook } from "./project-settings.js";
@@ -26,7 +26,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { SlackRequestQueue } from "../developer/page-comments.js";
 import { GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
-import { grantProjectAccess, listProjectMembers, projectGrant, projectMemberKey, resolveDeveloper, revokeProjectAccess } from "./admin-actions.js";
+import { grantProjectAccess, listProjectCandidates, listProjectMembers, projectGrant, projectMemberKey, resolveDeveloper, revokeProjectAccess, setProjectMemberRole } from "./admin-actions.js";
 import { appRouteOf, devRouteOf, type DevRoute } from "./dev-route-scopes.js";
 import { isGithubConnectPath, routeGithubConnect, type GithubConnectWiring } from "./github-connect-routes.js";
 import { isGithubLinkPath, routeGithubLink, type GithubLinkWiring } from "./github-account-link-routes.js";
@@ -73,7 +73,7 @@ import { machineReasonWords } from "@agentx/contracts";
 import { CHOOSABLE_MACHINE_ROWS, machineSizeView, setMachineChoice, type MachineSizeView } from "../core/test-env/machine-size.js";
 import { DynamoDocumentStore } from "@rovara/aws-adapters";
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
-import { GET_READY_AUTO_START_AT_ONCE, environmentRoute, profileRoute, startGetReadyBestEffort } from "./environment-routes.js";
+import { GET_READY_AUTO_START_AT_ONCE, GET_READY_AUTO_START_BULK_MAX, environmentRoute, profileRoute, startGetReadyBestEffort } from "./environment-routes.js";
 import { addressesRoute } from "./addresses-routes.js";
 import { environmentRepositoriesOf } from "../core/environment/store.js";
 import { confirmTaskPeopleProposal, getTaskPeopleProposal, getTaskPeopleProposalMetadata, routeDeveloperTaskRequest, type DeveloperTaskRouteDependencies } from "./developer-tasks.js";
@@ -1746,12 +1746,14 @@ async function routeClientProjectsBulk(
   const parsed = BulkCreateClientProjectsRequestSchema.safeParse(jsonBody(request));
   if (!parsed.success) throw agentXError("CONFIG_INVALID", `invalid projects: ${parsed.error.issues[0]?.path.join(".") || "request"}: ${parsed.error.issues[0]?.message ?? "invalid"}`);
   const answer = await deps.createClientProjectsBulk(creator.developerId, parsed.data, ...naming);
+  // Get ready starts by itself for the first GET_READY_AUTO_START_BULK_MAX created projects only; the rest show the normal Get ready button.
+  const created = answer.results.flatMap((row) => (row.outcome === "created" ? [row.project] : [])), started = created.slice(0, GET_READY_AUTO_START_BULK_MAX);
   logDeveloperEvent({
     event: "client.projects_bulk_created", clientId: creator.client.clientId, by: creator.developerId,
     ...(creator.companyId === undefined ? {} : { companyId: creator.companyId }), asked: parsed.data.repositories.length,
-    created: answer.results.filter((row) => row.outcome === "created").length,
+    created: created.length, getReadyStarted: started.length,
   });
-  await getReadyAfterClientCreate(deps, creator, answer.results.flatMap((row) => (row.outcome === "created" ? [row.project] : [])));
+  await getReadyAfterClientCreate(deps, creator, started);
   return answer;
 }
 
@@ -1847,7 +1849,7 @@ async function routeClientProjectMembers(
   const own = await projectGrant(actions, project, caller.developerId, grantCompany);
   if (!caller.administrator && !grantMay(undefined, "project.members", { name: project, role: own?.role }) && !await companyManagesProject(deps, caller, project)) throw agentXError("FORBIDDEN", CLIENT_MEMBERS_NOT_ALLOWED);
   if (latest === undefined) throw agentXError("NOT_FOUND", `project ${project} is not registered`);
-  return executeClientProjectMembersChange(deps, actions, caller, project, grantCompany, request.method, rawTarget);
+  return executeClientProjectMembersChange(deps, actions, caller, project, grantCompany, request, rawTarget);
 }
 
 async function executeClientProjectMembersChange(
@@ -1856,9 +1858,10 @@ async function executeClientProjectMembersChange(
   caller: ProjectMembersCaller,
   project: string,
   grantCompany: string,
-  method: string,
+  request: AdaptedHttpRequest,
   rawTarget: string | undefined,
 ): Promise<unknown> {
+  const method = request.method;
   const by = { issuer: `sign-in-client:${caller.clientId}`, subject: caller.developerId };
   if (method === "GET" && rawTarget === undefined) {
     const listed = await listProjectMembers(actions, project, grantCompany);
@@ -1866,11 +1869,20 @@ async function executeClientProjectMembersChange(
       ...member, projectRole: projectMemberRoleOf(member.role),
       name: profileDisplayName((await getSignIn<Pick<DeveloperRecord, "displayName" | "provider" | "subject">>(deps, `DEVELOPER#${member.developerId}`)) ?? {}) ?? "Unknown",
     })));
-    return { project, members: named } satisfies ClientProjectMembersResponse;
+    // Only a person who may change members gets here (a maintainer, or a company owner or admin), so what they may do is the same for every reader: add people at either role. The people they may add are the company's plain members off the project.
+    const candidates = await listProjectCandidates(actions, project, grantCompany);
+    return {
+      project, members: named, grantableRoles: ["contributor", "maintainer"], canAdd: true,
+      ...(candidates === undefined ? {} : { candidates: candidates.candidates, candidatesComplete: candidates.complete }),
+    } satisfies ClientProjectMembersResponse;
   }
   if (rawTarget === undefined || (method !== "PUT" && method !== "DELETE")) throw routeNotServed();
   const target = await resolveDeveloper(actions, decodeURIComponent(rawTarget), grantCompany);
   if (method === "PUT") {
+    const role = memberRoleBody(request);
+    if (role !== undefined) return setClientProjectMemberRole(deps, actions, caller, by, project, target.developerId, grantCompany, role);
+    // No body is "add as a contributor", as it always was: it never changes a role that is already there (a maintainer is refused in the old words), and a new grant is audited like any role.
+    if ((await projectGrant(actions, project, target.developerId, grantCompany)) === undefined) return setClientProjectMemberRole(deps, actions, caller, by, project, target.developerId, grantCompany, "contributor");
     const granted = await grantProjectAccess(actions, by, project, target.developerId, grantCompany);
     console.log(JSON.stringify({ component: "broker", event: "client.project_member_granted", clientId: caller.clientId, by: caller.developerId, developerId: target.developerId, project, already: granted.already }));
     return { project, developerId: target.developerId, outcome: granted.already ? "already_member" : "granted" } satisfies ClientProjectMemberChangeResponse;
@@ -1878,6 +1890,40 @@ async function executeClientProjectMembersChange(
   const revoked = await revokeProjectAccess(actions, project, target.developerId, grantCompany);
   console.log(JSON.stringify({ component: "broker", event: "client.project_member_revoked", clientId: caller.clientId, by: caller.developerId, developerId: target.developerId, project, revoked: revoked.revoked }));
   return { project, developerId: target.developerId, outcome: revoked.revoked ? "revoked" : "not_member" } satisfies ClientProjectMemberChangeResponse;
+}
+
+const MEMBER_ROLE_BODY_WORDS = "To set a role, send { \"role\": \"contributor\" } or { \"role\": \"maintainer\" }.";
+/** The role a PUT names: none for a PUT with no body (the old "add as a contributor"), else exactly `{ role }` with one of the two words. Anything else is refused in these words. */
+function memberRoleBody(request: AdaptedHttpRequest): ProjectMemberRole | undefined {
+  if (request.body === undefined || request.body === "") return undefined;
+  const body = jsonBody(request);
+  const keys = body !== null && typeof body === "object" && !Array.isArray(body) ? Object.keys(body) : [];
+  if (keys.length === 0) return undefined;
+  const role = keys.length === 1 && keys[0] === "role" ? (body as { role?: unknown }).role : undefined;
+  if (role !== "contributor" && role !== "maintainer") throw agentXError("CONFIG_INVALID", MEMBER_ROLE_BODY_WORDS);
+  return role;
+}
+
+/**
+ * A role change on a project's members (`PUT .../members/{person}` with `{ role }`). The caller passed the members gate (a project maintainer, or a company owner or admin), the one gate for adding, removing and raising anyone: a contributor never gets here.
+ * Every change is audited in the same write as the change (no record, no change); a project always keeps one maintainer.
+ */
+async function setClientProjectMemberRole(
+  deps: DeveloperRouteDependencies,
+  actions: ReturnType<typeof memberActions>,
+  caller: ProjectMembersCaller,
+  by: { issuer: string; subject: string },
+  project: string,
+  developerId: string,
+  companyId: string,
+  role: ProjectMemberRole,
+): Promise<ClientProjectMemberChangeResponse> {
+  const done = await setProjectMemberRole(actions, by, project, developerId, companyId, role, (change) => ({
+    eventId: `project.member_role_changed:${companyId}:${project}:${developerId}:${randomUUID()}`, companyId, at: new Date(deps.now()).toISOString(), actor: { type: "person", id: caller.developerId },
+    action: "project.member_role_changed", subject: { type: "project", id: project }, details: { project, person: developerId, from: change.from, to: change.to },
+  }));
+  logDeveloperEvent({ event: "client.project_member_role_set", clientId: caller.clientId, by: caller.developerId, developerId, project, outcome: done.outcome });
+  return { project, developerId, outcome: done.outcome, projectRole: "to" in done ? done.to : done.role };
 }
 
 function isClientProjectCreationRequest(method: string, pathname: string): boolean {

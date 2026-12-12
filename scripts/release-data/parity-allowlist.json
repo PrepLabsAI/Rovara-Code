@@ -2,14 +2,6 @@
   "about": "The short written allow-list for scripts/release-data/parity.ts: the only differences between beta's and production's release data that may exist. A row needs its key, the exact beta and production values it allows (any other value, including production ahead of beta, fails), why, who decided and until when; a row whose difference is gone is itself a failure, so the list only shrinks as production catches up. Plan section 12.",
   "allow": [
     {
-      "key": "gateway.context.rovaraModelGatewayRovaraAi",
-      "beta": "catalog",
-      "production": "on",
-      "reason": "Beta runs the live model catalog (catalog); production keeps the built-in lists only (on) until the owner's production go moves it (scripts/model-gateway-release/context.ts).",
-      "owner": "owner",
-      "until": "the owner's production go for the live catalog"
-    },
-    {
       "key": "gateway.context.rovaraAiSourceKinds",
       "beta": "openai,bedrock,openrouter",
       "production": "openai,openrouter",

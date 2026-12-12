@@ -86,6 +86,11 @@ export const LessonViewSchema = z.object({
   from: z.array(LessonPersonSchema).max(20),
   /** Whether the evidence includes a measured outcome (a send-back, a revert or a failed check), and how many tasks back it. */
   measured: z.boolean(), supportTasks: z.number().int().min(0).max(50),
+  /**
+   * How many separate records Rovara saw this correction in (a send-back, an edit, a comment; duplicates that were merged into the lesson add theirs), so a card can say "Seen 4 times". Counted from the lesson's own distinct source records;
+   * absent for a lesson with none (one made from a person's own note) and when the count reached the most a lesson keeps (50): the count is then not known.
+   */
+  seenTimes: z.number().int().min(1).max(49).optional(),
   needs: LessonNeedsSchema.optional(),
   approvals: z.array(z.object({ by: LessonPersonSchema, at: z.number(), mode: z.enum(["one", "second_person", "sole_owner_exception", "auto", "trial"]) }).strict()).max(10),
   /** Live with no approval, on trial for 14 days (approve by exception), or stable after it. Absent: a person approved it. */

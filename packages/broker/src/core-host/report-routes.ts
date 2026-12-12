@@ -1,13 +1,13 @@
 // Lead 4 A1 + A2: the cost and time report's routes on the deployed developer API, for Cloud's admin portal, AS the signed-in person (the contract file, cost-report.ts, lists them with their bodies):
 //
 //   GET  /v1/app/org/report/tasks                  one row per task that started in the range                          company owner or admin
+//   GET  /v1/app/org/report/spend?month=YYYY-MM    the month's spend by AI source and by step, and the tasks started per project   company owner or admin
 //   GET  /v1/app/org/report/features               the company's features                                              company owner or admin
 //   POST /v1/app/org/report/features               make a feature                                                      company owner or admin
 //   POST /v1/app/org/report/features/{id}/rename   rename it                                                           company owner or admin
 //   POST /v1/app/org/report/features/{id}/merge    merge it into another feature                                       company owner or admin
 //   POST /v1/app/org/report/features/{id}/state    mark it open or done                                                company owner or admin
 //   POST /v1/app/tasks/{taskId}/feature            file a task under a feature, or move it (null: No feature)          the task's starter files it; a maintainer, owner or admin moves it
-//   GET  /v1/app/tasks/{taskId}/feature-choices    the open features a person may file the task under (the plan card's "Change")   the same people as the filing above
 //
 // Rules:
 //  - The company is the caller's LIVE membership (the dev routes check it and mount that company's runtime), never a header, query, body or token claim; the role is membership's live role, not a claim.
@@ -17,22 +17,32 @@
 //    project's administrator, read live) all answer the same 404. A starter who is not a maintainer files a task that has no feature once; moving it afterwards (or filing a task that already has one) is a maintainer's.
 //  - Every change writes its audit record in the same transaction (who and when are there; the rows name nobody). Refusals are fixed words: nothing a caller sent is echoed.
 import { routeNotServed, errorBody,
-  AgentXError, CreateFeatureBodySchema, FEATURE_ADMIN_ONLY, FeatureStateBodySchema, MergeFeatureBodySchema, OrgRoleSchema, REPORT_ADMIN_ONLY, REPORT_UNAVAILABLE, RenameFeatureBodySchema,
-  TASK_FEATURE_CHOICES_PATH_PATTERN, TASK_FEATURE_NEEDS_MAINTAINER, TASK_FEATURE_NOT_FOUND, TASK_FEATURE_PATH_PATTERN, TaskFeatureBodySchema, agentXError,
-  type AuditSink, type OrgId, type OrgRole, type FeatureChoicesResponse, type FeatureResponse, type FeaturesResponse, type TaskFeatureResponse,
+  AgentXError, CreateFeatureBodySchema, FEATURE_ADMIN_ONLY, FeatureStateBodySchema, MergeFeatureBodySchema, OrgRoleSchema, REPORT_ADMIN_ONLY, REPORT_QUERY_REFUSED, REPORT_UNAVAILABLE, RenameFeatureBodySchema,
+ TASK_FEATURE_NEEDS_MAINTAINER, TASK_FEATURE_NOT_FOUND, TASK_FEATURE_PATH_PATTERN, TaskFeatureBodySchema, agentXError,
+  type AuditSink, type FeatureSource, type OrgId, type OrgRole, type FeatureResponse, type FeaturesResponse, type TaskFeatureResponse,
 } from "@agentx/contracts";
+import type { CompanySpendSplit } from "@preplabsai/rovara-code-api";
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { TaskFlowDeps, TaskStartCaller } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
 import { createFeatureStore, featureView, type FeatureActor, type FeatureRecord } from "../core/report/feature-store.js";
-import { mayReplaceTaskFeature, planFeatureChoices } from "../core/report/plan-feature.js";
-import { readCompanyReportTasks } from "../core/report/read.js";
+import { countReportTasksByProject, readCompanyReportTasks } from "../core/report/read.js";
+import { spendSplitOf } from "../core/report/spend.js";
+import type { CompanyRecordsGateway } from "./company-records-gateway.js";
 import type { SetupRunStanding } from "./standing.js";
 import { roleMay } from "../developer/role-may.js";
+
+/**
+ * Whether a person who may file the task replaces the row it has now. A manager always may (their move is the highest rule); the starter replaces no row at all (the first filing) or a suggestion: the tracker's, or
+ * the one confirmed at plan approval. A deliberate filing (`chosen`, `moved`, `inherited`) is a manager's to move.
+ */
+const mayReplaceTaskFeature = (manager: boolean, existing: FeatureSource | undefined): boolean => manager || existing === undefined || existing === "tracker" || existing === "confirmed_at_plan";
 
 export interface HostedReportWiring {
   /** The person's standing on a project in THIS company, read live (the setup run's own read). Throws when it cannot be read: the move then refuses in fixed words. */
   standing(personId: string, companyId: OrgId, project: string): Promise<SetupRunStanding>;
+  /** The model gateway's month counters by AI source and by step. Absent: the spend read says the report is unavailable. */
+  spend?: CompanyRecordsGateway["spend"];
 }
 
 export interface HostedReportInput {
@@ -50,16 +60,15 @@ export interface HostedReportInput {
   now: () => number;
 }
 
-const REPORT_READ = /^\/v1\/app\/org\/report\/(tasks|features)$/u;
+const REPORT_READ = /^\/v1\/app\/org\/report\/(tasks|features|spend)$/u;
 const FEATURE_ACTION = /^\/v1\/app\/org\/report\/features\/([^/]+)\/(rename|merge|state)$/u;
-const QUERY_KEYS = new Set(["from", "to", "project", "origin", "state", "path", "limit", "cursor"]);
+const QUERY_KEYS = new Set(["month", "from", "to", "project", "origin", "state", "path", "limit", "cursor"]);
 const LIMIT = /^[1-9][0-9]{0,3}$/u;
 const BODY_REFUSED = "The request is not valid.";
 
 /** Whether this method and path is one of the report's. */
 export function isReportPath(path: string, method: string): boolean {
-  if (REPORT_READ.test(path)) return path.endsWith("/tasks") ? method === "GET" : method === "GET" || method === "POST";
-  if (TASK_FEATURE_CHOICES_PATH_PATTERN.test(path)) return method === "GET";
+  if (REPORT_READ.test(path)) return path.endsWith("/tasks") || path.endsWith("/spend") ? method === "GET" : method === "GET" || method === "POST";
   return method === "POST" && (FEATURE_ACTION.test(path) || TASK_FEATURE_PATH_PATTERN.test(path));
 }
 
@@ -109,6 +118,30 @@ async function mayFile(input: HostedReportInput, mayMove: boolean, taskId: strin
   return { task, manager };
 }
 
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/u;
+/** The month's spend by AI source and by step (the gateway's counters) with the tasks started per project (the report's own rows). Each part that cannot be read is the report's one "unavailable". */
+async function readSpend(input: HostedReportInput): Promise<CompanySpendSplit> {
+  const query = queryOf(input.path, input.request.path);
+  const asked = query["month"] ?? new Date(input.now()).toISOString().slice(0, 7);
+  if (typeof asked !== "string" || !MONTH.test(asked) || Object.keys(query).some((name) => name !== "month")) throw agentXError("CONFIG_INVALID", REPORT_QUERY_REFUSED);
+  if (input.wiring.spend === undefined) throw unavailable();
+  const [year, month] = [Number(asked.slice(0, 4)), Number(asked.slice(5))];
+  const [spend, counts] = await Promise.all([
+    // Any refusal of the gateway's (an older gateway that does not know `spend.read` answers 400) is the report's one "unavailable", never a 400 the caller did not cause.
+    input.wiring.spend(input.companyId, asked).catch(() => { throw unavailable(); }),
+    countReportTasksByProject(input.flow.store, input.companyId, `${asked}-01T00:00:00.000Z`, new Date(Date.UTC(year, month, 1) - 1).toISOString()),
+  ]);
+  if (spend.month !== asked) throw unavailable();
+  try { return spendSplitOf(asked, spend, counts); } catch { throw unavailable(); }
+}
+
+/** The report's three reads, for a reader already known to be an owner or admin. */
+async function readReport(input: HostedReportInput, kind: string, features: ReturnType<typeof createFeatureStore>): Promise<unknown> {
+  if (kind === "spend") return await readSpend(input);
+  if (kind === "tasks") return await readCompanyReportTasks(input.flow.store, input.companyId, queryOf(input.path, input.request.path), input.now());
+  return { features: (await features.list()).map(viewOf) } satisfies FeaturesResponse;
+}
+
 /** One request on a report path (`isReportPath`), after the dev routes checked the company from membership. Always answers. */
 export async function routeHostedReport(input: HostedReportInput): Promise<BrokerResponse> {
   try {
@@ -123,9 +156,7 @@ export async function routeHostedReport(input: HostedReportInput): Promise<Broke
     const read = REPORT_READ.exec(input.path);
     if (read !== null && input.request.method === "GET") {
       if (!admin) throw agentXError("FORBIDDEN", REPORT_ADMIN_ONLY);
-      if (read[1] === "tasks") return json(200, await readCompanyReportTasks(input.flow.store, input.companyId, queryOf(input.path, input.request.path), input.now()));
-      const body: FeaturesResponse = { features: (await features.list()).map(viewOf) };
-      return json(200, body);
+      return json(200, await readReport(input, read[1]!, features));
     }
     if (read !== null && read[1] === "features" && input.request.method === "POST") {
       if (!admin) throw agentXError("FORBIDDEN", FEATURE_ADMIN_ONLY);
@@ -149,14 +180,6 @@ export async function routeHostedReport(input: HostedReportInput): Promise<Broke
         return json(200, { feature: viewOf(target) } satisfies FeatureResponse);
       }
       return json(200, { feature: viewOf(record) } satisfies FeatureResponse);
-    }
-
-    const choices = TASK_FEATURE_CHOICES_PATH_PATTERN.exec(input.path);
-    if (choices !== null && input.request.method === "GET") {
-      // The same gate as the filing (`mayFile`): a task of another company, a missing one and a person who may not file it all answer alike, and nothing is listed.
-      await mayFile(input, mayMove, choices[1]!);
-      const body: FeatureChoicesResponse = { features: await planFeatureChoices({ store: input.flow.store, companyId: input.companyId, now: input.now }), canCreate: admin };
-      return json(200, body);
     }
 
     const move = TASK_FEATURE_PATH_PATTERN.exec(input.path);

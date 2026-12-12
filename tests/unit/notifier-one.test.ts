@@ -147,7 +147,7 @@ describe("a failure after the ack is a typed stop with a cause and an action", (
   });
 
   it("every stop code has a cause and a working action word, and the chat sentence carries both", () => {
-    for (const code of ["SECRET_MISSING", "SERVICE_MISSING", "INSTALL_FAILED", "REPO_ACCESS_LOST", "NETWORK_BLOCKED", "PRIVATE_NETWORK_NEEDED", "COMPANY_LIMIT_REACHED", "AI_NOT_SET_UP", "MODEL_UNAVAILABLE", "MODEL_BAD_ANSWER", "PROVIDER_ERROR", "RATE_LIMITED", "CHECK_FAILING_NEW", "REVIEW_COULD_NOT_RUN", "CHECKS_COULD_NOT_RUN", "CI_FAILING_AFTER_FIXES", "MERGE_CONFLICT", "BRANCH_PROTECTED", "CI_AWAITING_APPROVAL", "ACCOUNT_NOT_LINKED", "NOT_ALLOWED", "NO_PROGRESS", "PLATFORM_ERROR"] as const) {
+    for (const code of ["SECRET_MISSING", "INSTALL_FAILED", "COMPANY_LIMIT_REACHED", "AI_NOT_SET_UP", "MODEL_UNAVAILABLE", "MODEL_BAD_ANSWER", "PROVIDER_ERROR", "RATE_LIMITED", "CHECK_FAILING_NEW", "REVIEW_COULD_NOT_RUN", "CHECKS_COULD_NOT_RUN", "CI_FAILING_AFTER_FIXES", "MERGE_CONFLICT", "BRANCH_PROTECTED", "CI_AWAITING_APPROVAL", "ACCOUNT_NOT_LINKED", "NOT_ALLOWED", "NO_PROGRESS", "PLATFORM_ERROR"] as const) {
       const words = stopWordsOf(code);
       expect(words.cause.length).toBeGreaterThan(10);
       expect(words.action.label.length).toBeGreaterThan(1);
@@ -207,7 +207,7 @@ describe("decideNotices: the one decision", () => {
 
   it("Web: only the loud moments make a notice, with the same word, headline and action", () => {
     expect(decideNotices({ prev: seenAt(base), next: at({ version: 3, stage: "build" }), target: "web", ctx, now: 1 })).toEqual([]);
-    const [notice] = decideNotices({ prev: seenAt(base), next: stopped, target: "web", ctx, now: 1 }) as Array<Extract<Notice, { target: "web" }>>;
+    const [notice] = decideNotices({ prev: seenAt(base), next: stopped, target: "web", ctx, now: 1 }) as Array<Extract<Notice, { target: "web"; why: "loud" | "note" }>>;
     expect(notice!.line).toEqual({ status: "Stopped", headline: stopped.headline, actionId: "secret.add", actionLabel: "Add it" });
   });
 });
@@ -223,7 +223,7 @@ describe("createNotifier: one notifier decides, sends, and never goes silent abo
     const bindings: Binding[] = [
       { kind: "slack", ref: "T1/C1/1.1", conversation: { channel: "slack", tenant: "T1", space: "C1", thread: "1.1" }, ctx },
       { kind: "linear", ref: "ses-1", sessionId: "ses-1", ctx },
-      { kind: "web", ref: "u_1", personId: "u_1", ctx },
+      { kind: "web", ref: "u_1", personId: "u_1", sessionId: "s_1", role: "owner", ctx },
     ];
     const notifier = createNotifier({
       viewOf: async () => views[Math.min(index, views.length - 1)],

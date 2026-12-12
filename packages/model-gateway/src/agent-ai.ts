@@ -12,6 +12,7 @@
 // DEC 254zzz263 + controller R-1: without a saved choice, keep a connected Anthropic key or Bedrock; only companies
 // with nothing connected default to company-billed Rovara AI. Only the operator exemption list makes a call exempt. Saved choices and
 // fallback order win at admission, before any hold or send; never retry another source after a provider answered.
+import { POLICY_HELD_MODELS, ROVARA_AI_US_CONVERSE_MODELS as CONVERSE_SEEDS, ROVARA_AI_US_MODELS as CLAUDE_SEEDS } from "@preplabsai/rovara-gateway-client/rovara-ai-models";
 import { BEDROCK_CONVERSE_ID } from "./bedrock-converse.js";
 import type { CredentialSource } from "./aws.js";
 import type { EndpointTarget } from "./endpoint-guard.js";
@@ -211,32 +212,9 @@ const AGENT_MODEL = /^claude-[a-z0-9-]{1,80}$/u;
  * Amazon Ergo 1.0 (`us.amazon.ergo-1.0`, AWS inference profile only; priced from AWS's published US cross-Region rates, see tests/unit/model-gateway-ergo.test.ts) is also
  * a reasoning-carryover model whose reasoning can be encrypted (`redactedContent`): REDACTED_REASONING_MODEL carries it both ways as `redacted_thinking`, untouched.
  */
-export const ROVARA_AI_US_CONVERSE_MODELS = [
-  "qwen.qwen3-coder-480b-a35b-v1:0=qwen.qwen3-coder-480b-a35b-v1:0",
-  "qwen.qwen3-coder-30b-a3b-v1:0=qwen.qwen3-coder-30b-a3b-v1:0",
-  "qwen.qwen3-235b-a22b-2507-v1:0=qwen.qwen3-235b-a22b-2507-v1:0",
-  "mistral.devstral-2-123b=mistral.devstral-2-123b",
-  "mistral.mistral-large-3-675b-instruct=mistral.mistral-large-3-675b-instruct",
-  "deepseek.v3-v1:0=deepseek.v3-v1:0",
-  "moonshotai.kimi-k2.5=moonshotai.kimi-k2.5",
-  "zai.glm-5=zai.glm-5",
-  "zai.glm-4.7=zai.glm-4.7",
-  "us.amazon.nova-2-lite-v1:0=us.amazon.nova-2-lite-v1:0",
-  "openai.gpt-oss-120b-1:0=openai.gpt-oss-120b-1:0",
-  "openai.gpt-oss-20b-1:0=openai.gpt-oss-20b-1:0",
-  "us.amazon.nova-pro-v1:0=us.amazon.nova-pro-v1:0",
-  "moonshot.kimi-k2-thinking=moonshot.kimi-k2-thinking",
-  "minimax.minimax-m2.5=minimax.minimax-m2.5",
-  "us.moonshotai.kimi-k3=us.moonshotai.kimi-k3",
-  "us.moonshotai.kimi-k3.1=us.moonshotai.kimi-k3.1",
-  "us.amazon.ergo-1.0=us.amazon.ergo-1.0",
-  "us.openai.gpt-6.1-terra=us.openai.gpt-6.1-terra",
-  "us.openai.gpt-6.2-sol=us.openai.gpt-6.2-sol",
-  "us.openai.gpt-6-luna=us.openai.gpt-6-luna",
-  // deepseek.v3.2 stays unlisted: in the real two-turn call (2026-11-16) turn 1 ended end_turn with no tool call and no thinking.
-].join(",");
-// The list itself is in the shared client package (the settings screens read it too); re-exported for the gateway's importers.
-export { ROVARA_AI_US_MODELS } from "@preplabsai/rovara-gateway-client/rovara-ai-models";
+// Both lists are DERIVED from the model policy (packages/contracts/src/release-model-register.ts, through the generated file in the shared client package): a model is one row there, never a line here.
+// deepseek.v3.2 stays out of the policy: in the real two-turn call (2026-11-16) turn 1 ended end_turn with no tool call and no thinking. Re-exported for the gateway's importers.
+export { ROVARA_AI_US_CONVERSE_MODELS, ROVARA_AI_US_MODELS } from "@preplabsai/rovara-gateway-client/rovara-ai-models";
 /**
  * The most Rovara AI allow-list pairs one install may name in GATEWAY_ROVARA_AI_MODELS (the seed list; models the live catalog offers are not counted, they are bounded by the offered
  * answer's own limit). It began as 20 (DEC 240, a hand-set bound; nothing measured it) and became 24 as models were added. What the number really bounded was never the count:
@@ -250,6 +228,13 @@ export const ROVARA_AI_MODELS_MAX = 64;
 export const ROVARA_AI_MODELS_MAX_CEILING = 512;
 export const ROVARA_AI_EXEMPT_MAX = 10;
 
+/** The Claude models a standalone install offers on `geo`'s profile, `[name, id]` in order: the two 4.6 models, then the policy's (a standalone install has no disabled list, so the policy's held ones are left out here). */
+function standaloneClaudeModels(geo: string | undefined): Array<[string, string]> {
+  if (geo === undefined) return [];
+  const pairs = CLAUDE_SEEDS.split(",").map((pair) => pair.split("=") as [string, string]);
+  const policy = pairs.filter(([name]) => !POLICY_HELD_MODELS.includes(name)).map(([name, id]): [string, string] => [name, `${geo}${id.slice(id.indexOf("."))}`]);
+  return [["claude-sonnet-4-6", `${geo}.anthropic.claude-sonnet-4-6`], ["claude-opus-4-6", `${geo}.anthropic.claude-opus-4-6`], ...policy];
+}
 /**
  * Default Bedrock model allow-list for standalone (self-hosted) installs (`GATEWAY_ROVARA_AI_MODELS=on`),
  * built for the gateway's own AWS Region geography (`us`, `eu`, `apac`, `ca`, `us-gov`).
@@ -257,17 +242,8 @@ export const ROVARA_AI_EXEMPT_MAX = 10;
 export function standaloneBedrockModels(region: string, max: number = ROVARA_AI_MODELS_MAX): Map<string, string> {
   const geographies = geographiesOf(region);
   const geo = geographies[0];
-  const models = new Map<string, string>();
-  if (geo !== undefined) {
-    models.set("claude-sonnet-4-6", `${geo}.anthropic.claude-sonnet-4-6`);
-    models.set("claude-opus-4-6", `${geo}.anthropic.claude-opus-4-6`);
-    models.set("claude-haiku-4-5", `${geo}.anthropic.claude-haiku-4-5-20251001-v1:0`);
-    models.set("claude-haiku-4-5-20251001", `${geo}.anthropic.claude-haiku-4-5-20251001-v1:0`);
-    models.set("claude-haiku-5-5", `${geo}.anthropic.claude-haiku-5-5`);
-    models.set("claude-sonnet-5-5", `${geo}.anthropic.claude-sonnet-5-5`);
-    models.set("claude-opus-5-5", `${geo}.anthropic.claude-opus-5-5`);
-  }
-  for (const pair of ROVARA_AI_US_CONVERSE_MODELS.split(",")) {
+  const models = new Map<string, string>(standaloneClaudeModels(geo));
+  for (const pair of CONVERSE_SEEDS.split(",")) {
     const [name, id] = pair.split("=");
     if (name === undefined || id === undefined) continue;
     const prefix = id.split(".").length > 2 && /^(?:us|eu|apac|jp|au|ca)\./u.test(id) ? id.slice(0, id.indexOf(".")) : undefined;

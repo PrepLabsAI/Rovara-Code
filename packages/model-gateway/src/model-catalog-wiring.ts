@@ -9,7 +9,8 @@ import { DynamoPriceSnapshotStore } from "./dynamo-prices.js";
 import { DynamoOpenRouterCatalogStore, OpenRouterCatalogSource } from "./openrouter-catalog.js";
 import { CATALOG_SOURCES, isCatalogSource } from "./gateway-model-catalog.js";
 import { runCatalogJob, type CatalogJobConfig, type CatalogJobPorts } from "./model-catalog-job.js";
-import { jsonFetcher } from "./model-catalog-ports.js";
+import { bedrockControl, bedrockQuotaList, jsonFetcher } from "./model-catalog-ports.js";
+import { availabilityOf, quotaRowsOf } from "./model-catalog-access.js";
 import { CatalogLive } from "./model-catalog-view.js";
 import { ratingReader } from "./model-rating-store.js";
 import { DynamoCatalogOperatorStore, DynamoCatalogRequests, DynamoCatalogRetirements, DynamoCatalogStore, DynamoModelUse, DynamoProbeSpend } from "./model-catalog-store.js";
@@ -105,9 +106,13 @@ export async function runCatalogAfterPrices(settings: CatalogJobSettings, deps: 
     const stores = Object.fromEntries(CATALOG_SOURCES.map((s) => [s, new DynamoCatalogStore(deps.db, deps.table, s)])) as unknown as CatalogJobPorts["stores"];
     const [openai, anthropic, openrouter] = await Promise.all([key(settings.keySecrets.openai), key(settings.keySecrets.anthropic), key(settings.keySecrets.openrouter)]);
     const use = new DynamoModelUse(deps.db, deps.table, now);
+    const http = deps.http ?? jsonFetcher(deps.fetch ?? fetch);
+    const control = bedrockControl({ region: settings.region, credentials, http, now });
+    const quotaList = bedrockQuotaList({ region: settings.region, credentials, http, now });
     await runCatalogJob(settings, {
+      access: { availability: async (id) => availabilityOf(await control.availability(id)), quotas: async () => quotaRowsOf(await quotaList()) },
       stores, requests: new DynamoCatalogRequests(deps.db, deps.table, now), spend: new DynamoProbeSpend(deps.db, deps.table, now), prices,
-      http: deps.http ?? jsonFetcher(deps.fetch ?? fetch), credentials, now, log: deps.log,
+      http, credentials, now, log: deps.log,
       keys: { ...(openai === undefined ? {} : { openai }), ...(anthropic === undefined ? {} : { anthropic }), ...(openrouter === undefined ? {} : { openrouter }) },
       openRouterList: async () => { const entries = openRouterList.entries(); return entries.length === 0 ? undefined : entries; },
       openRouterInUse: () => use.recent("openrouter", 30), retirements: () => new DynamoCatalogRetirements(deps.db, deps.table).all(),

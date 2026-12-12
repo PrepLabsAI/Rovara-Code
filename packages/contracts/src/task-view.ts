@@ -3,7 +3,7 @@
 // malformed optional member is left out, over-long text is shortened, and the action never dies with its decoration (P2). Pure zod, browser-safe.
 import { z } from "zod";
 import { openEnum, type UNKNOWN } from "./forward-reader.js";
-import { EMPTY_PROOF, ProofSummarySchema, type ProofSummary } from "./proof-record.js";
+import { EMPTY_PROOF, ProofSummarySchema, SummaryLineSchema, PROOF_SHOWN_STATES, type ProofShownState, type ProofSummary, type ProofSummaryLine } from "./proof-record.js";
 import { PlanCardApprovalFieldSchema, PlanCardViewSchema, type PlanCardApprovalField, type PlanCardView } from "./plan-one-screen.js";
 import { PersonRefSchema, TaskViewActionIdSchema, TaskViewActionSchema, type PersonRef, type TaskViewAction } from "./task-view-action.js";
 import { maybe, listOf, shortText } from "./tolerant-read.js";
@@ -25,8 +25,8 @@ export const TASK_PR_CHECKS = ["pass", "fail", "pending", "none"] as const;
 
 export const TASK_VIEW_TITLE_MAX = 80;
 export const TASK_VIEW_HEADLINE_MAX = 140;
-/** At most this many secondary actions (e.g. Request changes, Stop). */
-export const TASK_VIEW_SECONDARY_MAX = 2;
+/** At most this many secondary actions (e.g. Request changes, Design first, Reject). Three, so Reject stays on a plan card that also offers Design first (Code API 1.47, still unreleased). */
+export const TASK_VIEW_SECONDARY_MAX = 3;
 
 export type TaskViewPullRequest = { repo: string; url: string; number: number; state: (typeof TASK_PR_STATES)[number]; checks: (typeof TASK_PR_CHECKS)[number] };
 /** What a task spent through ONE AI source, in dollars: the source's id (`rovara`, `anthropic_key`, `bedrock_byo`, ...) and the amount. A source that was not used has no row. */
@@ -48,7 +48,12 @@ export type TaskViewQueue = { place: number; words?: string | undefined };
  * What a "needs you" item on Home carries beside the task's own row: WHY it needs this reader (one fixed sentence) and the main move. `actionId` is set only when the move is low risk and this reader may press it from Home (a low-risk plan approve
  * or a low-risk merge): Home then sends that id through the one task action door. Otherwise `href` opens the task, where the full card or proof is. Exactly one of the two is present.
  */
-export type TaskViewNeeds = { reason: string; actionId?: string | undefined; actionLabel?: string | undefined; href?: string | undefined };
+export type TaskViewNeeds = {
+  reason: string; actionId?: string | undefined; actionLabel?: string | undefined; href?: string | undefined;
+  /** A question row only, and only when the gate asks exactly one question that has fixed choices (two to four): the choices to answer with, and the question they answer (`questionId`). Absent for a free-text question or for several questions. */
+  options?: Array<{ id: string; label: string }> | undefined;
+  questionId?: string | undefined;
+};
 
 /**
  * A plan that waits on a company admin because it is over the spending limit for one task (ADMIN_WAIT_WORDS): for the asker, a co-owner and every reader who is not an admin. `admins` are display names only, at most `ADMIN_NAMES_MAX`, and
@@ -59,13 +64,16 @@ export type TaskAdminWait = { words: string; admins: string[]; moreAdmins?: numb
 /** One override on the record, for the task page's line "Approved anyway by <name>: <reason>" / "Hold released by <name>: <reason>": what was gone past, who, when, and the redacted reason (owner decision 2026-12-11). */
 export type TaskViewOverride = { kind: "plan_check" | "login_bypass"; by: string; at: string; reason: string };
 
+/** One step of the task and the model it ran on, as the pull request words it ("Build", "Claude Sonnet 5.5"): from the newest recorded model choice of each job. */
+export type TaskViewStep = { job: string; label: string; model: string };
+
 export type TaskView = {
   id: string;
   /** Rises on every change; the ETag is this number. */
   version: number;
   project: { id: string; name: string };
   /** A kind a newer Code adds reads as "unknown". */
-  source: { kind: TaskSourceKind | typeof UNKNOWN; link?: string | undefined; requestedBy: PersonRef };
+  source: { kind: TaskSourceKind | typeof UNKNOWN; requestedBy: PersonRef };
   /** The request as given, never rewritten. */
   asked: string;
   /** The short title Rovara wrote, at most 80 characters. */
@@ -121,10 +129,25 @@ export type TaskView = {
   adminWait?: TaskAdminWait | undefined;
   /** The overrides on this task (a plan approved past its blocking problems, a login-bypass hold released), oldest first, each with who, when and the redacted reason. Absent when none. Served to the same readers as the rest of the view. */
   overrides?: TaskViewOverride[] | undefined;
+  /** The model each step ran on (one per job, in the order the page shows them). Absent when the task recorded no model choice. */
+  steps?: TaskViewStep[] | undefined;
 };
 
 /** The merge inputs of a task now: the same list the action door and Slack offer (`mergeProofInputsOf`), with the counts they answer. */
-export type TaskViewMergeApproval = { couldNotCheck: number; failed: number; fields: PlanCardApprovalField[]; /** "Ask Rovara to fix" is offered beside Merge while a requirement failed. */ askToFix?: TaskViewAction | undefined };
+/** One requirement the merge card lists as not proven: its id, its words, its state (never `proven`) and the record's reason. */
+export type TaskViewMergeUnproven = { id: string; text: string; state: ProofShownState; reason?: string | undefined };
+/** The most not-proven requirements the merge move carries; the rest are counted in the summary's counts. */
+export const MERGE_UNPROVEN_LISTED_MAX = 20;
+export type TaskViewMergeApproval = {
+  couldNotCheck: number; failed: number; fields: PlanCardApprovalField[]; /** "Ask Rovara to fix" is offered beside Merge while a requirement failed. */ askToFix?: TaskViewAction | undefined;
+  /**
+   * Beta 1211: the proof summary ON the merge move, so the merge card draws it beside "Ready to merge" (the four counts, what changed, and why it is or is not safe: `proofSummaryLineOf`), never "Everything required is in" alone beside
+   * requirements that are not proven. From the same record the Check tab reads. It informs and gates nothing: only "Couldn't check" and "Failed" ask for input (`fields`).
+   */
+  summary?: ProofSummaryLine | undefined;
+  /** The requirements that are not proven (Not proven, Couldn't check, Failed), each with the record's reason, at most `MERGE_UNPROVEN_LISTED_MAX`. Absent when every requirement is proven. */
+  notProven?: TaskViewMergeUnproven[] | undefined;
+};
 
 const usd = z.number().finite().nonnegative();
 const PullRequestSchema: z.ZodType<TaskViewPullRequest, unknown> = z.looseObject({
@@ -136,9 +159,14 @@ const CostSchema: z.ZodType<TaskViewCost, unknown> = z.looseObject({
 });
 const ApprovalSchema: z.ZodType<TaskViewApproval, unknown> = z.looseObject({ by: PersonRefSchema, at: maybe(z.string().max(64)) });
 const QueueSchema: z.ZodType<TaskViewQueue, unknown> = z.looseObject({ place: z.number().int().positive(), words: maybe(shortText(300)) });
-export const TaskViewNeedsSchema: z.ZodType<TaskViewNeeds, unknown> = z.looseObject({ reason: shortText(200), actionId: maybe(TaskViewActionIdSchema), actionLabel: maybe(shortText(60)), href: maybe(z.string().max(2048)) });
-const MergeApprovalSchema: z.ZodType<TaskViewMergeApproval, unknown> = z.looseObject({
+export const TaskViewNeedsSchema: z.ZodType<TaskViewNeeds, unknown> = z.looseObject({
+  reason: shortText(200), actionId: maybe(TaskViewActionIdSchema), actionLabel: maybe(shortText(60)), href: maybe(z.string().max(2048)),
+  options: listOf(z.looseObject({ id: z.string().min(1).max(128), label: shortText(80) }), 4).transform((choices) => (choices.length === 0 ? undefined : choices)), questionId: maybe(z.string().min(1).max(128)),
+});
+const MergeUnprovenSchema: z.ZodType<TaskViewMergeUnproven, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), state: z.enum(PROOF_SHOWN_STATES), reason: maybe(shortText(300)) });
+export const TaskViewMergeApprovalSchema: z.ZodType<TaskViewMergeApproval, unknown> = z.looseObject({
   couldNotCheck: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), fields: listOf(PlanCardApprovalFieldSchema, 5), askToFix: maybe(TaskViewActionSchema),
+  summary: maybe(SummaryLineSchema), notProven: listOf(MergeUnprovenSchema, MERGE_UNPROVEN_LISTED_MAX).transform((rows) => (rows.length === 0 ? undefined : rows)),
 });
 
 /**
@@ -152,11 +180,13 @@ export const TaskAdminWaitSchema: z.ZodType<TaskAdminWait, unknown> = z.looseObj
 
 const OverrideSchema: z.ZodType<TaskViewOverride, unknown> = z.looseObject({ kind: z.enum(["plan_check", "login_bypass"]), by: shortText(80), at: z.string().min(1).max(64), reason: shortText(600) });
 
+const StepSchema: z.ZodType<TaskViewStep, unknown> = z.looseObject({ job: shortText(32), label: shortText(40), model: shortText(80) });
+
 export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   id: z.string().min(1).max(256),
   version: z.number().int().nonnegative(),
   project: z.looseObject({ id: z.string().min(1).max(256), name: shortText(120) }),
-  source: z.looseObject({ kind: openEnum(TASK_SOURCE_KINDS), link: maybe(z.string().max(2048)), requestedBy: PersonRefSchema }),
+  source: z.looseObject({ kind: openEnum(TASK_SOURCE_KINDS), requestedBy: PersonRefSchema }),
   asked: z.string().max(100_000),
   title: shortText(TASK_VIEW_TITLE_MAX),
   stage: z.enum(TASK_VIEW_STAGES),
@@ -181,10 +211,11 @@ export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   deciders: maybe(shortText(300)),
   queue: maybe(QueueSchema),
   starting: maybe(z.boolean()),
-  mergeApproval: maybe(MergeApprovalSchema),
+  mergeApproval: maybe(TaskViewMergeApprovalSchema),
   needs: maybe(TaskViewNeedsSchema),
   adminWait: maybe(TaskAdminWaitSchema),
   overrides: maybe(listOf(OverrideSchema, 20)),
+  steps: maybe(listOf(StepSchema, 8)),
 });
 
 /** Reads a task view; `undefined` when its required core does not read. */

@@ -1,4 +1,4 @@
-import { isMembershipReadFailure, membershipReadFailed, orIfNotMembershipFailure } from "../core/membership-read.js";
+import { isMembershipReadFailure, membershipReadFailed } from "../core/membership-read.js";
 import { hostedPrFeedbackRoutes } from "./pr-feedback-routes.js";
 import { taskOwnerView } from "../developer/task-owner-view.js";
 // Switch-on lane L11: the decision cards, the session levels and how we work on the deployed core's developer routes (`core-host/dev-routes.ts`, `CoreDevWiring`), from the company's OWN records.
@@ -37,14 +37,13 @@ import type { DecisionPerformer, DecisionRouteDependencies, DecisionSources, Per
 import { documentDecisionStore } from "../core/decisions/store.js";
 import { WORKFLOW_DOCUMENT_KIND, currentDocumentType } from "../core/decisions/workflow-subject.js";
 import { taskOpenPath } from "../core/decisions/open-path.js";
-import { readPlanFeature } from "../core/report/plan-feature.js";
 import { designApproveItem, designCardFactsOf } from "../core/design-review/card-source.js";
 import { designTouchesOf, isReviewedDesign } from "../core/design-review/decision.js";
 import type { CodeSettingsReader } from "../core/merge/seams.js";
 import { createPlaybookService, type PlaybookService, type PlaybookServiceDeps } from "../core/playbook/service.js";
 import { createCodeHostPlaybookSource } from "../core/playbook/source.js";
 import type { SessionCompanyRole, SessionMembers, SessionPerson } from "../core/sessions/access.js";
-import { engineProjectRole, grantMay, roleMay, taskMay } from "../developer/role-may.js";
+import { engineProjectRole, roleMay, taskMay } from "../developer/role-may.js";
 import { developerIdOf } from "../core/sessions/create.js";
 import { involvedTaskIds } from "../core/task-flow/involved.js";
 import { waitsForKeepGoing } from "../core/task-flow/keep-going.js";
@@ -449,7 +448,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       ...(type === "plan" ? { problems: planProblemsOf(blobs, artifact, workflow).catch(() => ({})) } : {}),
     };
   };
-  const itemOf = async (task: TaskRecord, viewer: { principal: DeployedDecisionCaller["principal"]; role: OrgRole }, live: DeployedPeople = people, flow: TaskFlowDeps = deps, /** The caller's ownership of this task was just proved (the listing's own check): the plan card's filing line does not prove it again. */ ownerProved = false, /** The card's own reads, already started by the listing. */ started?: CardAhead): Promise<DecisionItem | undefined> => {
+  const itemOf = async (task: TaskRecord, viewer: { principal: DeployedDecisionCaller["principal"]; role: OrgRole }, flow: TaskFlowDeps = deps, /** The card's own reads, already started by the listing. */ started?: CardAhead): Promise<DecisionItem | undefined> => {
     const waiting = waitingDocument(task);
     if (waiting === undefined) return undefined;
     const { workflow, artifact, type } = waiting;
@@ -467,19 +466,10 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     if (type === "plan") {
       const runEstimate = (task as { runEstimate?: { lowUsd?: unknown; highUsd?: unknown; updatedAfterPlanning?: unknown; minutes?: { low?: unknown; high?: unknown } } }).runEstimate;
       const estimate = runEstimate?.highUsd;
-      // Lead 4 PCF: the feature line. Only the task's own person is ever listed this card (`ownTask`), so a person who sees it may approve it; "Change" also needs the filing rule of
-      // `POST /v1/app/tasks/{id}/feature` (the starter, or a manager: an owner, an admin or the project's administrator, read live), and "create" the live company owner or admin.
-      const [mayFile, grant, problems] = await Promise.all([
-        ownerProved ? Promise.resolve(true) : flow.access.canAct(viewer.principal, task).catch(() => false),
-        liveGrant(live, viewer.principal.personId, task.project).catch(orIfNotMembershipFailure(undefined)),
-        ahead.problems ?? planProblemsOf(blobs, artifact, workflow),
-      ]);
-      const manager = roleMay(viewer.role, "task.feature.move") || grantMay(undefined, "task.feature.move", { name: task.project, role: grant });
-      const planFeature = await readPlanFeature({ store: deps.store, companyId, now: nowMs }, task, { mayFile, manager, admin: roleMay(viewer.role, "company.report") });
+      const problems = await (ahead.problems ?? planProblemsOf(blobs, artifact, workflow));
       // A plan whose up-to figure is above $25 is approved only by a company owner or admin; the card says so, and for anyone else carries no Approve (the decision refuses them in words anyway).
       return {
         ...needsAdminOf(estimate, viewer.role),
-        ...(planFeature === undefined ? {} : { planFeature }),
         ...problems,
         ...planPointsOfLoaded(workflow, loaded),
         ...base, kind: "approve_plan", path: workflow.path === "FULL" ? "full" : "quick", files: facts.files, changeFiles: planChangeFilesOf(loaded), claims, untestedClaims: facts.untestedClaims,
@@ -516,14 +506,14 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       observing = run.catch(() => undefined);
       return run;
     };
-    /** Whether the card of this task may be drawn for this person, and whether as the asker (a plan's card by `planDecidedTask`; "Keep going?" and a blocked task's card by the owner rule and the grant). Undefined: not theirs. */
-    const cardAccess = async (task: TaskRecord, taskId: string, flow: TaskFlowDeps, peopleNow: DeployedPeople, principal: Principal): Promise<{ asker: boolean } | undefined> => {
+    /** Whether the card of this task may be drawn for this person (a plan's card by `planDecidedTask`; "Keep going?" and a blocked task's card by the owner rule and the grant). */
+    const cardAccess = async (task: TaskRecord, taskId: string, flow: TaskFlowDeps, peopleNow: DeployedPeople, principal: Principal): Promise<boolean> => {
       if (waitingDocument(task) !== undefined && !waitsForKeepGoing(task)) {
         const decided = await planDecidedTask(principal, taskId, flow, peopleNow, task);
-        return decided === undefined ? undefined : { asker: decided.decider.basis === "task-owner" };
+        return decided !== undefined;
       }
       const [hasGrant, owns] = await Promise.all([granted(task.project), isOwner(principal, task, flow)]);
-      return hasGrant && owns ? { asker: false } : undefined;
+      return hasGrant && owns;
     };
     /**
      * One task's judgement, live: its card if it waits on the person's decision now (this company's, waiting, with the grant, and the person an owner of it, read live). `stale` says the task is nothing to this person's
@@ -546,13 +536,12 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
         // Not the task's owner or a People co-owner (the plan's rule): no card (D4: nobody else answers "Keep going?", an admin included).
         // The grant and the owner check do not depend on each other: both are asked together, and either failing to hold is the same answer (the row is stale). The membership and grant they share are one read for the whole listing.
         // The plan decisions are the asker's, a project maintainer's or a company admin's (`planDecidedTask`); "Keep going?" is the owner's alone.
-        const access = await cardAccess(task, taskId, asked, live, caller.principal);
-        if (access === undefined) return { stale: true };
+        if (!(await cardAccess(task, taskId, asked, live, caller.principal))) return { stale: true };
         if (task.workflow !== undefined) await observeBlocked({ companyId, project: task.project, taskId, workflow: task.workflow });
         if (waitsForKeepGoing(task)) return { item: await keepGoingCardItem(deps, task, async () => moneyShownTo(asked, task, viewer)), stale: false };
         // A closed task (closing leaves a blocked workflow as it was) waits on no one: nothing to nominate, and the reconcile never counts it as a missing row.
         if (waitingDocument(task) === undefined) return { stale: task.closedAt !== undefined };
-        return { item: await itemOf(task, viewer, live, asked, access.asker, started), stale: false };
+        return { item: await itemOf(task, viewer, asked, started), stale: false };
       } finally {
         // Whatever ended the judgement, the reads started for it have ended too: nothing keeps running after the listing answers.
         if (started !== undefined) await Promise.all([started.loaded, started.revealMoney, started.problems]);

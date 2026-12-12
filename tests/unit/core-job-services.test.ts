@@ -1,7 +1,7 @@
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { expect, it, vi } from "vitest";
 import { SESSION_FULL_REFRESH_MS, sweepOpenSessions } from "../../packages/broker/src/core/sessions/sweep.js";
-import { deliverAttention } from "../../packages/broker/src/core/notify/attention.js";
+import { drainWebSink } from "../../packages/broker/src/core/notifier/index.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { createTaskSessionItems, taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
@@ -19,7 +19,7 @@ it("session sweep caps all scanned items even when its clock does not advance", 
 it("notification sweep reads nothing once the total deadline expires", async () => {
   const store = new MemoryDocumentStore();
   const query = vi.spyOn(store, "query");
-  await deliverAttention({ store, registry: createAdapterRegistry(), now: () => 1000 }, { companyId: A, deadlineMs: 1000 });
+  await drainWebSink({ store, registry: createAdapterRegistry(), now: () => 1000 }, { companyId: A, deadlineMs: 1000 });
   expect(query).not.toHaveBeenCalled();
 });
 
@@ -29,7 +29,7 @@ it("notification budget caps a large queue even with an oversized page", async (
   const items = Array.from({ length: 100_000 }, (_, n) => ({ pk: "NOTIFY_PENDING", sk: `${B}#person#${n}#ready`, get orgId() { inspected++; return B; }, developerId: "person", sessionId: String(n), kind: "ready", at: "2026-11-09T10:00:00.000Z" }));
   vi.spyOn(store, "query").mockResolvedValue({ items, cursor: "more" });
   const get = vi.spyOn(store, "get");
-  const result = await deliverAttention({ store, registry: createAdapterRegistry(), now: () => 1000, log: () => undefined }, { companyId: A, maxItems: 10, deadlineMs: 2000 });
+  const result = await drainWebSink({ store, registry: createAdapterRegistry(), now: () => 1000, log: () => undefined }, { companyId: A, maxItems: 10, deadlineMs: 2000 });
   expect(result.people).toBe(0);
   expect(inspected).toBe(10);
   expect(get).not.toHaveBeenCalled();
@@ -62,7 +62,7 @@ it("composes exactly the three L3 company passes, and the change-triggered sessi
 it("the deployed notify-deliver pass goes on where the last one stopped, on a fresh instance each time", async () => {
   const { host, ORG } = await import("../support/service-host.js");
   const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
-  const { notifySentKey } = await import("../../packages/broker/src/core/notify/attention.js");
+  const { notifySentKey } = await import("../../packages/broker/src/core/notifier/index.js");
   const w = await host();
   w.clock.ms = Date.now(); // The fixture store expires notification rows against the real clock.
   // 105 people inside their batching window (more than the pass's 100 rows), then one who is due for a session that is gone: the row behind the first hundred.
@@ -107,8 +107,9 @@ it("hosted job delivery keeps E2E results company-bound while composing the inbo
       change.set("kind", "chain"), change.set("subject", { kind: "chain", chainRunId: "crn_00000000000000000000" }),
     ] });
     const get = vi.spyOn(w.h.store, "get");
+    await (await import("../../packages/broker/src/core/notify/prefs.js")).writeNotifyPrefs({ store: w.h.store, now: () => new Date(w.clock.ms) }, ORG, OWNER_ID, { targets: [{ channel: CONVERSATION.channel, conversation: CONVERSATION }] });
     const services = createHostedBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people,
-      notification: { companyOf: async () => ORG, access: async () => ({ owner: true }), thread: async () => ({ personId: OWNER_ID, conversation: CONVERSATION }) }, now: () => new Date(w.clock.ms) });
+      notification: { companyOf: async () => ORG, access: async () => ({ owner: true }) }, now: () => new Date(w.clock.ms) });
     expect(await services["notify-deliver"].pass({ budgetMs: 1000 })).toMatchObject({ sent: 1 });
     expect(notice).toHaveBeenCalledTimes(kind === "task" && companyId === ORG ? 1 : 0);
     expect(JSON.stringify(deliver.mock.calls).includes("Recorded E2E result")).toBe(kind === "task" && companyId === ORG);
@@ -167,7 +168,7 @@ it("rejects malformed company scopes before any queue read", async () => {
   const store = new MemoryDocumentStore();
   const query = vi.spyOn(store, "query");
   await expect(sweepOpenSessions({ store, facts: { read: async () => undefined }, cost: { costUsd: async () => 0 } }, { companyId: "private-canary" })).rejects.toThrow(new Error("the session sweep company is invalid"));
-  await expect(deliverAttention({ store, registry: createAdapterRegistry(), now: () => 1000 }, { companyId: "private-canary" })).rejects.toThrow(new Error("the notification company is invalid"));
+  await expect(drainWebSink({ store, registry: createAdapterRegistry(), now: () => 1000 }, { companyId: "private-canary" })).rejects.toThrow(new Error("the notification company is invalid"));
   expect(query).not.toHaveBeenCalled();
 });
 
@@ -212,7 +213,7 @@ it("reports an incomplete notification pass when its people cap leaves recipient
     await writeNotifyPrefs({ store: w.h.store, now: () => new Date(w.clock.ms) }, ORG, developerId, { targets: [{ channel: CONVERSATION.channel, conversation: CONVERSATION }] });
     await w.h.store.put({ item: { pk: "NOTIFY_PENDING", sk: `${ORG}#${developerId}#${SESSION}#needs_you`, orgId: ORG, developerId, sessionId: SESSION, kind: "needs_you", at: "2026-11-09T10:00:00.000Z" } });
   }
-  const report = await deliverAttention({ store: w.h.store, registry: w.registry, now: () => w.clock.ms, access: async () => ({ owner: false }), companyOf: async () => ORG, log: () => undefined }, { companyId: ORG, maxItems: 100, deadlineMs: w.clock.ms + 1000 });
+  const report = await drainWebSink({ store: w.h.store, registry: w.registry, now: () => w.clock.ms, access: async () => ({ owner: false }), companyOf: async () => ORG, log: () => undefined }, { companyId: ORG, maxItems: 100, deadlineMs: w.clock.ms + 1000 });
   expect(report).toMatchObject({ people: 40, sent: 40, complete: false });
   expect((await w.h.store.query({ pk: "NOTIFY_PENDING" })).items).toHaveLength(10);
 });
@@ -226,7 +227,7 @@ it("shares the notification deadline across targets instead of resetting it per 
   await writeNotifyPrefs({ store: w.h.store, now: () => new Date(w.clock.ms) }, ORG, OWNER_ID, { targets: [CONVERSATION, { ...CONVERSATION, space: "other" }].map((conversation) => ({ channel: conversation.channel, conversation })) });
   await w.h.store.put({ item: { pk: "NOTIFY_PENDING", sk: `${ORG}#${OWNER_ID}#${SESSION}#needs_you`, orgId: ORG, developerId: OWNER_ID, sessionId: SESSION, kind: "needs_you", at: "2026-11-09T10:00:00.000Z" } });
   const deliver = vi.spyOn(w.chat, "deliver").mockImplementation(async () => { w.clock.ms += 6; });
-  await deliverAttention({ store: w.h.store, registry: w.registry, now: () => w.clock.ms, companyOf: async () => ORG, log: () => undefined }, { companyId: ORG, deadlineMs: w.clock.ms + 5 });
+  await drainWebSink({ store: w.h.store, registry: w.registry, now: () => w.clock.ms, companyOf: async () => ORG, log: () => undefined }, { companyId: ORG, deadlineMs: w.clock.ms + 5 });
   expect(deliver).toHaveBeenCalledTimes(1);
 });
 
@@ -257,8 +258,9 @@ it("delivers pending attention when no application summary reader is installed",
   await w.sessions.refresh(ORG, SESSION);
   w.state.facts.workflow = { stage: "PLAN_REVIEW", state: "WAITING" }; await w.sessions.refresh(ORG, SESSION);
   const deliver = vi.spyOn(w.chat, "deliver");
-  const result = await deliverAttention({ store: w.h.store, registry: w.registry, now: () => w.clock.ms, companyOf: async () => ORG,
-    access: async () => ({ owner: true }), thread: async () => ({ personId: OWNER_ID, conversation: CONVERSATION }) }, { companyId: ORG, deadlineMs: w.clock.ms + 10000 });
+  await (await import("../../packages/broker/src/core/notify/prefs.js")).writeNotifyPrefs({ store: w.h.store, now: () => new Date(w.clock.ms) }, ORG, OWNER_ID, { targets: [{ channel: CONVERSATION.channel, conversation: CONVERSATION }] });
+  const result = await drainWebSink({ store: w.h.store, registry: w.registry, now: () => w.clock.ms, companyOf: async () => ORG,
+    access: async () => ({ owner: true }) }, { companyId: ORG, deadlineMs: w.clock.ms + 10000 });
   expect(result.sent).toBe(1); expect(deliver).toHaveBeenCalled();
 });
 

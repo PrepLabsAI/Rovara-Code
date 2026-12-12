@@ -120,15 +120,15 @@ export function checkDue(model: ReachableModel, version: string, nowMs: number):
   return nowMs - model.checkedAt >= REACHABLE_PROBE_AGAIN_AFTER_MS || model.checkedAt > nowMs + 60_000;
 }
 
-const maxOf = (rows: readonly { m: ReachableModel; i: number }[]): number => callPriceMicros(rows[0]!.m.prices!);
+const maxOf = (rows: readonly { m: ReachableModel; i: number }[]): number => callPriceMicros(rows[0]!.m.prices!, rows[0]!.m);
 type Entry = { m: ReachableModel; i: number };
 /** One maker's due models in the order they are taken when only some can be: dearest, cheapest, the rule's Strong band pick, its Fast band pick (`first`), then the rest dearest first. */
 function makerPicks(rows: readonly Entry[]): { first: Entry[]; rest: Entry[] } {
-  const dear = [...rows].sort((a, b) => callPriceMicros(b.m.prices!) - callPriceMicros(a.m.prices!) || a.i - b.i);
+  const dear = [...rows].sort((a, b) => callPriceMicros(b.m.prices!, b.m) - callPriceMicros(a.m.prices!, a.m) || a.i - b.i);
   const top = dear[0]!;
-  const band = (limit: number, of: number): Entry | undefined => dear.find((r) => callPriceMicros(r.m.prices!) * 100 <= of * limit);
+  const band = (limit: number, of: number): Entry | undefined => dear.find((r) => callPriceMicros(r.m.prices!, r.m) * 100 <= of * limit);
   const strong = band(60, maxOf(dear)) ?? top;
-  const fast = band(50, callPriceMicros(strong.m.prices!));
+  const fast = band(50, callPriceMicros(strong.m.prices!, strong.m));
   const picks = [top, dear[dear.length - 1]!, strong, ...(fast === undefined ? [] : [fast])];
   const first = picks.filter((r, at) => picks.indexOf(r) === at);
   return { first, rest: dear.filter((r) => !first.includes(r)) };

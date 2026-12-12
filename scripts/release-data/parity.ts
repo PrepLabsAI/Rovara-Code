@@ -47,9 +47,9 @@ export function releaseDataFor(env: ReleaseEnvironment, register: ModelRegister 
   }
   Object.assign(data, settingsForParity(env));
   data["models.registerVersion"] = register.version;
-  data["models.offered"] = offeredModelIds(env, register).join(",");
-  data["models.held"] = heldModelList(env, register) ?? NONE;
-  for (const step of REGISTER_STEPS) data[`models.default.${step}`] = register.defaults[env][step];
+  data["models.offered"] = offeredModelIds(register).join(",");
+  data["models.held"] = heldModelList(register) ?? NONE;
+  for (const step of REGISTER_STEPS) data[`models.default.${step}`] = register.defaults[step];
   return data;
 }
 

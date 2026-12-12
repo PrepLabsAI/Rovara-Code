@@ -24,8 +24,8 @@ export const DESIGN_REVIEW_NAMED_PEOPLE = "name only project maintainers or memb
 export const DESIGN_REVIEW_NAMED_PEOPLE_UNCHECKED = "who can approve can't be checked right now, so people can't be named";
 
 /**
- * What the playbook, the company's lock and policy are read with: the store, and what a company with no policy item has. Cloud: not allowed (design review is on for a company only when its admin allows it). Code: allowed,
- * because its one company is the owner who switched the stage on (`DESIGN_REVIEW_SWITCH`); a policy item a hosted install wrote is still read and held.
+ * What the playbook, the company's lock and policy are read with: the store, and what a company that never set a policy has. ALLOWED by default (owner 2026-12-11), unless this says `false`; a company admin forbids it with the
+ * company setting (`company-setting.ts`), and a policy item written there (or by a hosted install) is read and held.
  */
 export interface ProjectPlaybookReader extends Pick<DocumentStore, "get"> { allowedWhenAbsent?: boolean | undefined }
 

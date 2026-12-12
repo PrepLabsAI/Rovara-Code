@@ -102,7 +102,11 @@ describe("the catalog on the price job", () => {
     const probes = grants.filter((s) => s.Sid?.startsWith("CatalogProbe"));
     expect(probes.map((s) => s.Sid).sort()).toEqual(["CatalogProbeModels", "CatalogProbeProfileModels", "CatalogProbeProfiles"]);
     for (const s of probes) expect([...actions(s)].sort()).toEqual(["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]);
-    expect(grants).toHaveLength(4);
+    // What this account may call: one model's availability, read-only, no resource scope (the quota list is a Service Quotas action, checked below).
+    const access = grants.find((s) => s.Sid === "CatalogReadAccess")!;
+    expect([...actions(access)].sort()).toEqual(["bedrock:GetFoundationModelAvailability", "servicequotas:ListServiceQuotas"]);
+    expect([access.Resource].flat()).toEqual(["*"]);
+    expect(grants).toHaveLength(5);
     // The probe grant is the serving grant's patterns: same resources, same condition.
     const serve = statementsOf(withCatalog, "ServeTaskRole").filter((s) => s.Sid?.startsWith("RovaraAi"));
     const byKind = (list: Statement[], prefix: string) => Object.fromEntries(list.map((s) => [s.Sid!.slice(prefix.length), [s.Resource, s.Condition]]));
@@ -116,13 +120,16 @@ describe("the catalog on the price job", () => {
     const role = withCatalog.Resources[roleOf(withCatalog, "PriceFetchTaskRole")]!;
     expect(role.Properties.PermissionsBoundary).toEqual({ Ref: "RoleBoundary" });
     const allowedByBoundary = (action: string): boolean => boundary.some((b) => actions(b).some((a) => new RegExp(`^${a.replace(/\*/gu, ".*")}$`, "u").test(action)));
-    const granted = statementsOf(withCatalog, "PriceFetchTaskRole").filter((s) => s.Effect === "Allow").flatMap(actions).filter((a) => a.startsWith("bedrock:"));
-    expect([...new Set(granted)].sort()).toEqual(["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:ListFoundationModels", "bedrock:ListInferenceProfiles"]);
+    const granted = statementsOf(withCatalog, "PriceFetchTaskRole").filter((s) => s.Effect === "Allow").flatMap(actions).filter((a) => a.startsWith("bedrock:") || a === "servicequotas:ListServiceQuotas");
+    expect([...new Set(granted)].sort()).toEqual(["bedrock:GetFoundationModelAvailability", "bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:ListFoundationModels", "bedrock:ListInferenceProfiles", "servicequotas:ListServiceQuotas"]);
     expect(granted.filter((a) => !allowedByBoundary(a))).toEqual([]);
     // The boundary row is the same two read-only lists and nothing wider.
     const row = boundary.find((b) => b.Sid === "CatalogListBedrock")!;
     expect([...actions(row)].sort()).toEqual(["bedrock:ListFoundationModels", "bedrock:ListInferenceProfiles"]);
     expect([row.Resource].flat()).toEqual(["*"]);
+    const accessRow = boundary.find((b) => b.Sid === "CatalogReadAccess")!;
+    expect([...actions(accessRow)].sort()).toEqual(["bedrock:GetFoundationModelAvailability", "servicequotas:ListServiceQuotas"]);
+    expect([accessRow.Resource].flat()).toEqual(["*"]);
   });
   it("on: the serving role gains no list action and no secret, and the job's environment names the providers and the seeds", () => {
     expect(statementsOf(withCatalog, "ServeTaskRole").flatMap(actions).filter((a) => /^bedrock:(List|Get)/u.test(a))).toEqual([]);
@@ -181,21 +188,26 @@ describe("per-provider IAM patterns grant only the way each provider is reached"
   });
 });
 
-// The release pipeline's own context: beta runs the catalog, production does not until the owner's production go (production's release transition is disabled, so a merge deploys beta alone).
-describe("the release pipeline turns the catalog on for beta only", () => {
+// The release pipeline's own context: every environment runs the catalog, with no per-environment difference (owner pick 4, 2026-12-11; production's release transition stays its own gate).
+describe("the release pipeline turns the catalog on for every environment, the same", () => {
   const pipelineSynth = (env: "beta" | "production"): Synth => Template.fromStack(buildAgentXApp(modelGatewayCdkContext(env, "us-east-1", "a".repeat(40))).node.findChild("RovaraModelGateway") as Stack).toJSON() as Synth;
-  it("beta's context is `catalog`, production's stays `on`", () => {
-    expect(MODEL_GATEWAY_ROVARA_AI).toEqual({ beta: "catalog", production: "on" });
+  it("the context is `catalog` for beta and for production: one value, no per-environment table", () => {
+    expect(MODEL_GATEWAY_ROVARA_AI).toBe("catalog");
     expect(modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]).toBe("catalog");
-    expect(modelGatewayCdkContext("production", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]).toBe("on");
+    expect(modelGatewayCdkContext("production", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_CONTEXT_KEY]).toBe("catalog");
+    const { rovaraModelGateway: _beta, agentxRegion: _r1, ...betaRest } = modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40)); // eslint-disable-line @typescript-eslint/no-unused-vars -- compared below
+    const { rovaraModelGateway: _prod, agentxRegion: _r2, ...prodRest } = modelGatewayCdkContext("production", "us-east-1", "a".repeat(40)); // eslint-disable-line @typescript-eslint/no-unused-vars -- compared below
+    // The only per-environment words are the AI source kinds (company-owned Bedrock on beta), which this change does not touch; every model setting is equal.
+    for (const key of Object.keys(betaRest).filter((k) => /Rovara(?:Ai|AiDisabled)$/u.test(k) || k === "rovaraModelGatewayOfferedPrices")) expect(prodRest[key], key).toBe(betaRest[key]);
   });
   const GPT_HELD = "us.openai.gpt-6.1-terra,us.openai.gpt-6.2-sol,us.openai.gpt-6-luna";
   const BETA_HELD = `claude-fable-5-2,${GPT_HELD}`;
   const PROD_HELD = BETA_HELD;
   it("beta holds back Claude Fable 5.2 and the three GPT-6 Bedrock models; production holds back the same models as beta (Claude Opus 5.5 and Sonnet 5.5 are offered there since the owner go of 2026-12-10), written out (no typed default in the gateway)", () => {
-    expect(MODEL_GATEWAY_ROVARA_AI_DISABLED).toEqual({ beta: BETA_HELD, production: PROD_HELD });
-    for (const id of ["claude-sonnet-5-5", "claude-opus-5-5"]) expect(MODEL_GATEWAY_ROVARA_AI_DISABLED.production?.split(",")).not.toContain(id);
-    expect(MODEL_GATEWAY_ROVARA_AI_DISABLED.production?.split(",")).toContain("claude-fable-5-2");
+    expect(MODEL_GATEWAY_ROVARA_AI_DISABLED).toBe(BETA_HELD);
+    expect(BETA_HELD).toBe(PROD_HELD);
+    for (const id of ["claude-sonnet-5-5", "claude-opus-5-5"]) expect(MODEL_GATEWAY_ROVARA_AI_DISABLED?.split(",")).not.toContain(id);
+    expect(MODEL_GATEWAY_ROVARA_AI_DISABLED?.split(",")).toContain("claude-fable-5-2");
     expect(modelGatewayCdkContext("beta", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY]).toBe(BETA_HELD);
     expect(modelGatewayCdkContext("production", "us-east-1", "a".repeat(40))[MODEL_GATEWAY_ROVARA_AI_DISABLED_CONTEXT_KEY]).toBe(PROD_HELD);
     expect(taskEnv(pipelineSynth("beta"), "ServeTask")[GATEWAY_ENV.agentModelsDisabled]).toBe(BETA_HELD);
@@ -248,20 +260,34 @@ describe("the release pipeline turns the catalog on for beta only", () => {
       expect(at(iso, undefined), iso).toEqual(claude);
     }
   });
-  it("beta's price job gets the catalog (list, probe, settings, run-now outputs); production's gets none of it; both serve the same built-in list", () => {
+  it("every environment's price job gets the catalog (list, access and quota reads, probe, settings, run-now outputs), and both serve the same built-in list", () => {
     const beta = pipelineSynth("beta");
     const production = pipelineSynth("production");
-    expect(taskEnv(beta, "PriceFetchTask")[GATEWAY_ENV.catalogSources]).toBe("rovara,openai,anthropic,openrouter");
-    expect(statementsOf(beta, "PriceFetchTaskRole").map((s) => s.Sid)).toContain("CatalogListBedrock");
-    expect(Object.keys(beta.Outputs ?? {}).filter((k) => k.startsWith("CatalogRunNow")).sort()).toEqual(["CatalogRunNowCluster", "CatalogRunNowNetwork", "CatalogRunNowTaskDefinition"]);
-    expect(taskEnv(production, "PriceFetchTask")[GATEWAY_ENV.catalogSources]).toBeUndefined();
-    expect(taskEnv(production, "PriceFetchTask")[GATEWAY_ENV.rovaraAiModels]).toBeUndefined();
-    expect(statementsOf(production, "PriceFetchTaskRole").flatMap(actions).filter((a) => a.startsWith("bedrock:") || a.startsWith("secretsmanager:"))).toEqual([]);
-    expect(Object.keys(production.Outputs ?? {}).filter((k) => k.startsWith("CatalogRunNow"))).toEqual([]);
-    expect(taskEnv(beta, "ServeTask")[GATEWAY_ENV.rovaraAiModels]).toBe(`${ROVARA_AI_US_MODELS},${ROVARA_AI_US_CONVERSE_MODELS}`);
+    for (const [name, t] of [["beta", beta], ["production", production]] as const) {
+      expect(taskEnv(t, "PriceFetchTask")[GATEWAY_ENV.catalogSources], name).toBe("rovara,openai,anthropic,openrouter");
+      expect(statementsOf(t, "PriceFetchTaskRole").map((s) => s.Sid), name).toContain("CatalogListBedrock");
+      expect(Object.keys(t.Outputs ?? {}).filter((k) => k.startsWith("CatalogRunNow")).sort(), name).toEqual(["CatalogRunNowCluster", "CatalogRunNowNetwork", "CatalogRunNowTaskDefinition"]);
+      expect(taskEnv(t, "ServeTask")[GATEWAY_ENV.rovaraAiModels], name).toBe(`${ROVARA_AI_US_MODELS},${ROVARA_AI_US_CONVERSE_MODELS}`);
+    }
+    expect(taskEnv(production, "PriceFetchTask")[GATEWAY_ENV.rovaraAiModels]).toBe(taskEnv(beta, "PriceFetchTask")[GATEWAY_ENV.rovaraAiModels]);
     expect(taskEnv(production, "ServeTask")[GATEWAY_ENV.rovaraAiModels]).toBe(taskEnv(beta, "ServeTask")[GATEWAY_ENV.rovaraAiModels]);
-    // Beta names its three discovery key secrets (a missing one is skipped at run time); production names none.
-    for (const key of ["catalogOpenAiKeySecret", "catalogAnthropicKeySecret", "catalogOpenRouterKeySecret"] as const) { expect(taskEnv(beta, "PriceFetchTask")[GATEWAY_ENV[key]]).toMatch(/^rovara-cloud\/beta\/catalog\/[a-z]+-key$/u); expect(taskEnv(production, "PriceFetchTask")[GATEWAY_ENV[key]]).toBeUndefined(); }
+    // The price job's grants and settings are the same for both: only the environment's own secret prefix differs.
+    const sameShape = (text: string): string => text.replace(/rovara-cloud\/(?:beta|production)\//gu, "rovara-cloud/<env>/");
+    expect(sameShape(JSON.stringify(statementsOf(production, "PriceFetchTaskRole").map((s) => [s.Sid, s.Action])))).toBe(sameShape(JSON.stringify(statementsOf(beta, "PriceFetchTaskRole").map((s) => [s.Sid, s.Action]))));
+    for (const key of ["catalogOpenAiKeySecret", "catalogAnthropicKeySecret", "catalogOpenRouterKeySecret"] as const) {
+      expect(taskEnv(beta, "PriceFetchTask")[GATEWAY_ENV[key]]).toMatch(/^rovara-cloud\/beta\/catalog\/[a-z]+-key$/u);
+      expect(taskEnv(production, "PriceFetchTask")[GATEWAY_ENV[key]]).toMatch(/^rovara-cloud\/production\/catalog\/[a-z]+-key$/u);
+    }
+  });
+  it("the price job can read what this account may call: the access read and the quota list, read-only, and nothing wider", () => {
+    for (const env of ["beta", "production"] as const) {
+      const t = pipelineSynth(env);
+      const reads = statementsOf(t, "PriceFetchTaskRole").filter((s) => s.Sid === "CatalogReadAccess");
+      expect(reads, env).toHaveLength(1);
+      expect([reads[0]!.Action].flat().sort(), env).toEqual(["bedrock:GetFoundationModelAvailability", "servicequotas:ListServiceQuotas"]);
+      expect(reads[0]!.Effect).toBe("Allow");
+      expect(statementsOf(t, "ServeTaskRole").flatMap(actions), env).not.toContain("servicequotas:ListServiceQuotas");
+    }
   });
 });
 
@@ -306,10 +332,12 @@ describe("Rovara's own catalog discovery keys are three fixed secret names per n
     expect(text).toContain('{"Ref":"AWS::AccountId"}');
     expect(text).toContain(":secret:rovara-cloud/beta/*");
   });
-  it("production gets none: no grant on the price job's role, no name in its environment (even when its stack is made with the catalog on)", () => {
-    const production = Template.fromStack(buildAgentXApp({ ...modelGatewayCdkContext("production", "us-east-1", "a".repeat(40)), rovaraModelGatewayRovaraAi: "catalog" }).node.findChild("RovaraModelGateway") as Stack).toJSON() as Synth;
-    expect(reads(production, "PriceFetchTaskRole")).toEqual([]);
-    for (const key of ["catalogOpenAiKeySecret", "catalogAnthropicKeySecret", "catalogOpenRouterKeySecret"] as const) expect(taskEnv(production, "PriceFetchTask")[GATEWAY_ENV[key]]).toBeUndefined();
+  it("production gets exactly what beta gets, in its own prefix: the same one statement, the same three names (no per-environment difference)", () => {
+    const production = Template.fromStack(buildAgentXApp({ ...modelGatewayCdkContext("production", "us-east-1", "a".repeat(40)) }).node.findChild("RovaraModelGateway") as Stack).toJSON() as Synth;
+    const statements = reads(production, "PriceFetchTaskRole");
+    expect(statements.map((s) => s.Sid)).toEqual(["CatalogReadDiscoveryKeys"]);
+    expect([statements[0]!.Resource].flat().map(arnText).map((r) => r.replace(/^arn:.*?:secretsmanager:.*?:secret:/u, ""))).toEqual(["rovara-cloud/production/catalog/openai-key-??????", "rovara-cloud/production/catalog/anthropic-key-??????", "rovara-cloud/production/catalog/openrouter-key-??????"]);
+    expect(taskEnv(production, "PriceFetchTask")[GATEWAY_ENV.catalogOpenAiKeySecret]).toBe("rovara-cloud/production/catalog/openai-key");
     expect(taskEnv(production, "PriceFetchTask")[GATEWAY_ENV.catalogSources]).toBe("rovara,openai,anthropic,openrouter");
   });
   it("an environment name Cloud would refuse stops the synth (the prefix check), and `on` without the catalog has no key names", () => {

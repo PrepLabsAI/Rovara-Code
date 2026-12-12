@@ -1,11 +1,13 @@
 // Lead 4 N1: the admins' notice of a nightly upkeep pause. ONE attention event per (company, project, month, reason), kind `upkeep_paused`, to the project's admins and the company's owners and admins, in fixed
-// words with the project's name and a link to Spending limits, deduped by that key, through Code's attention queue (core/notify/attention.ts). Mutants are listed in the PR body with the test that kills each.
+// words with the project's name and a link to Spending limits, deduped by that key, through Code's attention queue (core/notifier/web-drain.ts). Mutants are listed in the PR body with the test that kills each.
 import { describe, expect, it } from "vitest";
 import { UPKEEP_NOTICE_WORDS, UPKEEP_PAUSE_MESSAGES, queryAll, upkeepSubjectId, upkeepSubjectOf, type ConversationRef, type OrgId } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
-import { PENDING_PK, attentionText, deliverAttention, queueUpkeepPaused, writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
+import { writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
+import { tellUpkeepPausedIn } from "../support/tell-notice.js";
+import { PENDING_PK, attentionText, drainWebSink } from "../../packages/broker/src/core/notifier/index.js";
 import { attentionEmail } from "../../packages/broker/src/core/notify/email-text.js";
 import { upkeepNoticeKey } from "../../packages/broker/src/core/upkeep/keys.js";
 import { createNoticeService } from "../../packages/broker/src/services/notices.js";
@@ -23,9 +25,9 @@ function world(recipients: (orgId: OrgId, project: string) => Promise<readonly s
   registry.register("channel", "examplechat", adapter);
   const logs: Array<Record<string, unknown>> = [];
   const queue = (orgId: OrgId, project: string, reason: "no_budget" | "monthly_limit" | "cost_too_high", month?: string) =>
-    queueUpkeepPaused({ store, now: () => new Date(clock.ms), log: (entry) => logs.push(entry), recipients }, { orgId, project, reason, ...(month === undefined ? {} : { month }) });
+    tellUpkeepPausedIn({ store, now: () => new Date(clock.ms), log: (entry) => logs.push(entry), recipients }, { orgId, project, reason, ...(month === undefined ? {} : { month }) });
   const prefs = async (orgId: OrgId, person: string) => { await writeNotifyPrefs({ store, now: () => new Date(clock.ms) }, orgId, person, { targets: [{ channel: CONVERSATION.channel, conversation: CONVERSATION }], muted: false }); };
-  const deliver = (upkeep: Parameters<typeof deliverAttention>[0]["upkeep"]) => deliverAttention({ store, registry, now: () => clock.ms, log: () => undefined, ...(upkeep === undefined ? {} : { upkeep }) });
+  const deliver = (upkeep: Parameters<typeof drainWebSink>[0]["upkeep"]) => drainWebSink({ store, registry, now: () => clock.ms, log: () => undefined, ...(upkeep === undefined ? {} : { upkeep }) });
   const pending = async () => (await store.query({ pk: PENDING_PK })).items;
   return { store, adapter, queue, prefs, deliver, pending, logs };
 }
@@ -35,21 +37,21 @@ describe("one notice per company, project, month and reason", () => {
 
   it("keeps only person ids (64 hex), never more than the cap, and gives the marker back when nobody could be told or the read failed", async () => {
     const none = world(async () => ["not-a-person", "ADMIN", ""]);
-    expect(await none.queue(COMPANY_A, "beacon", "monthly_limit")).toEqual({ queued: 0, deduped: false });
+    expect(await none.queue(COMPANY_A, "beacon", "monthly_limit")).toEqual({ told: 0, deduped: false });
     expect(await none.store.get(upkeepNoticeKey({ orgId: COMPANY_A, project: "beacon" }, "2026-11", "monthly_limit"))).toBeUndefined();
     let attempts = 0;
     const flaky = world(async () => { attempts += 1; if (attempts === 1) throw new Error("directory down"); return [ADMIN_1]; });
-    expect(await flaky.queue(COMPANY_A, "beacon", "monthly_limit")).toEqual({ queued: 0, deduped: false });
+    expect(await flaky.queue(COMPANY_A, "beacon", "monthly_limit")).toEqual({ told: 0, deduped: false });
     expect(flaky.logs.map((entry) => entry["event"])).toContain("upkeep.notice_recipients_failed");
     // A later night tries again and writes the notice (the marker was given back).
-    expect(await flaky.queue(COMPANY_A, "beacon", "monthly_limit")).toEqual({ queued: 1, deduped: false });
+    expect(await flaky.queue(COMPANY_A, "beacon", "monthly_limit")).toEqual({ told: 1, deduped: false });
     const many = world(async () => Array.from({ length: 80 }, (_, index) => index.toString(16).padStart(64, "0")));
-    expect((await many.queue(COMPANY_A, "beacon", "monthly_limit")).queued).toBe(50);
+    expect((await many.queue(COMPANY_A, "beacon", "monthly_limit")).told).toBe(50);
   });
 
   it("never throws: a project name that is not a project name queues nothing", async () => {
     const w = world();
-    expect(await w.queue(COMPANY_A, "Bad#Name", "monthly_limit")).toEqual({ queued: 0, deduped: false });
+    expect(await w.queue(COMPANY_A, "Bad#Name", "monthly_limit")).toEqual({ told: 0, deduped: false });
     expect(await w.pending()).toHaveLength(0);
     expect(w.logs.map((entry) => entry["event"])).toContain("upkeep.notice_failed");
   });
@@ -66,14 +68,17 @@ describe("delivery: fixed words, the project's name, a link, and only to people 
     expect((await w.deliver(ADMINS)).sent).toBe(1);
   });
 
-  it("a write failure of the rows leaves no marker and no partial notice: a later night writes it", async () => {
+  it("a write that fails for one admin is counted and gives the marker back: a later night tells everybody, and no row piles up", async () => {
     const w = world();
     let fail = true;
-    const transact = w.store.transact.bind(w.store);
-    w.store.transact = async (items) => { if (fail) { fail = false; throw new Error("store down"); } return transact(items); };
-    expect(await w.queue(COMPANY_A, "beacon", "monthly_limit")).toEqual({ queued: 0, deduped: false });
-    expect(await w.pending()).toHaveLength(0);
-    expect(await w.queue(COMPANY_A, "beacon", "monthly_limit")).toEqual({ queued: 2, deduped: false });
+    const put = w.store.put.bind(w.store);
+    w.store.put = async (input) => { if (fail && input.item["entityType"] === "NOTIFY_PENDING") { fail = false; throw new Error("store down"); } return put(input); };
+    expect(await w.queue(COMPANY_A, "beacon", "monthly_limit")).toEqual({ told: 1, deduped: false });
+    expect(w.logs.map((entry) => entry["event"])).toContain("notifier.sink_failed");
+    expect(await w.store.get(upkeepNoticeKey({ orgId: COMPANY_A, project: "beacon" }, "2026-11", "monthly_limit"))).toBeUndefined();
+    expect(await w.pending()).toHaveLength(1);
+    expect(await w.queue(COMPANY_A, "beacon", "monthly_limit")).toEqual({ told: 2, deduped: false });
+    expect(await w.pending()).toHaveLength(2);
   });
 
   it("drops the row for a person who no longer administers the project, or when the host cannot tell", async () => {

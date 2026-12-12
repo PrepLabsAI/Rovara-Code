@@ -1,5 +1,5 @@
 // Stops lane (one-plan 1210, M1): a review's failure reason is typed where the failure happens and is never rewritten.
-//   - a known reason is never replaced by USAGE_UNAVAILABLE (a review that never started, or whose usage could not be read);
+//   - a known reason is never replaced by USAGE_UNAVAILABLE (a review that never started, or whose usage could not be read): the lost usage is a note (`usageUnrecorded`) beside the first reason;
 //   - no reason is chosen by matching words in an error message.
 import { execFile as execFileCallback } from "node:child_process";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -61,12 +61,15 @@ function adapter(options: Options = {}): PiSessionAdapter {
 const run = (piAdapter: PiSessionAdapter, extra: Record<string, unknown> = {}) =>
   runWorkflowReviews({ ...base, rootPath, candidate, repositories: repositories(), piAdapter, onUsage: async () => undefined, ...extra });
 const reasons = (reports: Array<{ status: string; failureReason?: string | undefined }>) => reports.map((report) => [report.status, report.failureReason]);
+const unrecorded = (reports: Array<{ usageUnrecorded?: true | undefined }>) => reports.map((report) => report.usageUnrecorded === true);
 
 describe("a review's failure reason is typed and never rewritten", () => {
-  it("a session that ran and whose usage cannot be read is USAGE_UNAVAILABLE, even when the code also changed during it (it may have spent money)", async () => {
+  it("a session that ran and whose usage cannot be read keeps the reason it already had and notes the lost usage, even when the code also changed during it (it may have spent money)", async () => {
     const changing = adapter({ stats: "throws", prompt: async () => { await writeFile(join(repositoryDirectory, "app.ts"), `export const value = ${String(Math.random())};\n`); } });
-    // The first review ran a session (USAGE_UNAVAILABLE); the second found the code already changed and ran none, so its own reason stands.
-    expect(reasons(await run(changing))).toEqual([["UNKNOWN", "USAGE_UNAVAILABLE"], ["UNKNOWN", "CANDIDATE_CHANGED"]]);
+    // The first review ran a session (its usage is lost, its reason CANDIDATE_CHANGED stands); the second found the code already changed and ran none, so it has no usage note.
+    const reports = await run(changing);
+    expect(reasons(reports)).toEqual([["UNKNOWN", "CANDIDATE_CHANGED"], ["UNKNOWN", "CANDIDATE_CHANGED"]]);
+    expect(unrecorded(reports)).toEqual([true, false]);
     // put the file back so later cases see the candidate they were built from
     await writeFile(join(repositoryDirectory, "app.ts"), "export const value = 1;\n");
   });
@@ -90,12 +93,16 @@ describe("a review's failure reason is typed and never rewritten", () => {
     expect(usage).toEqual([]);
   });
 
-  it("when a session ran and the usage reporter throws, USAGE_UNAVAILABLE wins over TIMEOUT, SESSION_FAILED and a missing answer: an unrecorded paid review goes to a person", async () => {
+  it("when a session ran and the usage reporter throws, TIMEOUT and SESSION_FAILED stay the reason and the lost usage is noted; a review with no earlier reason is USAGE_UNAVAILABLE", async () => {
     const stuck = adapter({ prompt: () => new Promise(() => undefined) });
     const ledgerDown = async () => { throw new Error("ledger down"); };
-    expect(reasons(await run(stuck, { timeoutMs: 5, onUsage: ledgerDown }))).toEqual([["UNKNOWN", "USAGE_UNAVAILABLE"], ["UNKNOWN", "USAGE_UNAVAILABLE"]]);
+    const timedOut = await run(stuck, { timeoutMs: 5, onUsage: ledgerDown });
+    expect(reasons(timedOut)).toEqual([["UNKNOWN", "TIMEOUT"], ["UNKNOWN", "TIMEOUT"]]);
+    expect(unrecorded(timedOut)).toEqual([true, true]);
     const failing = adapter({ prompt: async () => { throw new Error("model call failed"); } });
-    expect(reasons(await run(failing, { onUsage: ledgerDown }))).toEqual([["UNKNOWN", "USAGE_UNAVAILABLE"], ["UNKNOWN", "USAGE_UNAVAILABLE"]]);
+    const failed = await run(failing, { onUsage: ledgerDown });
+    expect(reasons(failed)).toEqual([["UNKNOWN", "SESSION_FAILED"], ["UNKNOWN", "SESSION_FAILED"]]);
+    expect(unrecorded(failed)).toEqual([true, true]);
     // without a usage failure the true reasons stand
     expect(reasons(await run(stuck, { timeoutMs: 5 }))).toEqual([["UNKNOWN", "TIMEOUT"], ["UNKNOWN", "TIMEOUT"]]);
     expect(reasons(await run(failing))).toEqual([["UNKNOWN", "SESSION_FAILED"], ["UNKNOWN", "SESSION_FAILED"]]);

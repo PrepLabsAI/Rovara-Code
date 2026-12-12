@@ -6,7 +6,7 @@ import { membershipReadFailed } from "../../packages/broker/src/core/membership-
 import { taskKey as coreTaskKey, workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { DeveloperTaskDetailedListResponseSchema, endStuckUnderstand, rowStandingOf, orgProjectCatalogKey, projectRevisionKey, recordIntentAssessment, sharedTaskKey, startWorkflowUnderstand, type JsonValue, type ProjectDefinition, type StoredDocument } from "@agentx/contracts";
+import { DeveloperTaskDetailedListResponseSchema, parseTaskRowView, type TaskRowProof, endStuckUnderstand, rowStandingOf, orgProjectCatalogKey, projectRevisionKey, recordIntentAssessment, sharedTaskKey, startWorkflowUnderstand, type JsonValue, type ProjectDefinition, type StoredDocument } from "@agentx/contracts";
 import { readTask as readCoreTask } from "../../packages/broker/src/core/task-flow/reads.js";
 import { commitWorkflow } from "../../packages/broker/src/core/task-flow/stage-machine.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
@@ -20,7 +20,7 @@ import { setupCheckRecordItem } from "../../packages/broker/src/core/workspace/t
 import { TASK_ENTRY_OPERATIONS, coreAnswerValue, coreTaskEntryFrom, involvedOnCore, isCoreTask, isCoreWorkspace, serveCoreTaskRoute, taskEntryOperation, type CoreTaskEntry } from "../../packages/broker/src/aws/engine-boundary.js";
 import { ROUTES, TaskListRowStatusSchema, routeIdOf } from "@preplabsai/rovara-code-api";
 import { workspaceOwner } from "../../packages/broker/src/aws/admin-reads.js";
-import { MAYA, OMAR, createDeveloperTaskBroker } from "../support/developer-task-broker.js";
+import { MAYA, OMAR, bearerFor, createDeveloperTaskBroker } from "../support/developer-task-broker.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
 import { SLACK_CHANNEL, SLACK_TEAM, loadSlackBroker } from "../support/slack-broker.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
@@ -38,17 +38,16 @@ const CORE = STAMP({ merge: "core", build: "core", flow: "core" });
 
 beforeAll(async () => { await loadSlackBroker(); });
 
-// Every suffix routeDeveloperTaskRequest serves after `/v1/dev/tasks/<id>`, written out by hand.
-const ROUTE_SUFFIXES = ["", "/events", "/plan", "/messages", "/diff", "/comments", "/people", "/people/role", "/people/take-ownership", "/people/candidates", "/people/add", "/people/requests/abc", "/readers", "/readers/abc",
-  "/continue", "/cancel", "/close", "/pull-requests", "/share", "/workflow/decision", "/workflow/retry", "/workflow/review", "/workflow/publish-retry", "/workflow/keep-pull-requests",
-  "/workflow/send-back", "/workflow/review-findings", "/workflow/feedback", "/workflow/feedback-decision", "/workflow/feedback-retry", "/canvas-closeout/retry", "/e2e-publication-context", "/answers", "/evidence", "/model-change"];
+// Every suffix after `/v1/dev/tasks/<id>` that Code's route table (the one Cloud calls) lists, with its parameters filled: the hosted boundary must hand each one to the core. The share mode
+// (`/share-mode`) is the one row answered before the boundary. W1211 D1: `/view` and `/actions/{id}` were in the table but not here, so beta answered "route not found" and Cloud fell back.
+const ROUTE_SUFFIXES = [...new Set(ROUTES.flatMap((route) => route.path.startsWith("/v1/dev/tasks/{taskId}") && route.path !== "/v1/dev/tasks/{taskId}/share-mode" ? [route.path.slice("/v1/dev/tasks/{taskId}".length).replace(/\{[A-Za-z]+\}/gu, "abc")] : []))];
 
 describe("the owner of each operation, for every stamp", () => {
   it("names an operation for every developer task route, and none for anything else", () => {
     const named = ROUTE_SUFFIXES.map((suffix) => taskEntryOperation(suffix));
     expect(named.every((operation) => operation !== undefined)).toBe(true);
     expect(new Set(named)).toEqual(new Set(TASK_ENTRY_OPERATIONS));
-    for (const other of ["/read", "/people/requests", "/nope", "events", "/workflow", "/readers/a/b", "/people/requests/a/b", "/__proto__", "/constructor"]) expect(taskEntryOperation(other), other).toBeUndefined();
+    for (const other of ["/read", "/people/requests", "/actions", "/actions/a/b", "/comments/resolve", "/nope", "events", "/workflow", "/readers/a/b", "/people/requests/a/b", "/__proto__", "/constructor"]) expect(taskEntryOperation(other), other).toBeUndefined();
   });
 
   it("is the core's when the task's mark is there, whatever its areas say, and no core task's with no mark (the old workflow is retired, D1-2c)", async () => {
@@ -250,7 +249,7 @@ const ownerRule = (): TaskFlowDeps["access"] => ({
   ownerActing: async (principal, task) => (principal.personId === task.developerId || developerIdOf(principal) === task.developerId ? { actorId: task.ownerKey } : undefined),
 });
 
-async function coreWorld(options: { access?: TaskFlowDeps["access"]; withoutReadable?: true; wired?: boolean; unknown?: "principal" | "membership"; actions?: boolean; newTasksOnWorkflow?: true; understand?: true; roundCap?: () => Promise<{ limitUsd: number; spentUsd: number | undefined } | undefined> } = {}) {
+async function coreWorld(options: { /** The core's standing answers this proof when a list row asks for it (`rowProof`). */ rowProof?: TaskRowProof; access?: TaskFlowDeps["access"]; withoutReadable?: true; wired?: boolean; unknown?: "principal" | "membership"; actions?: boolean; newTasksOnWorkflow?: true; understand?: true; roundCap?: () => Promise<{ limitUsd: number; spentUsd: number | undefined } | undefined> } = {}) {
   const world = createFakeWorld();
   await registerProject(world, FAKE_COMPANY);
   await registerProject(world, OTHER);
@@ -264,6 +263,8 @@ async function coreWorld(options: { access?: TaskFlowDeps["access"]; withoutRead
   if (options.unknown === "principal") principals.delete(OMAR.developerId);
   if (options.unknown === "membership") members.delete(`${owner.personId}${OTHER}`);
   const routes = createCoreDevRoutes({ app, companyOf: async (caller) => members.get(caller.principal.personId + caller.principal.companyId), wiring: () => ({ origin: () => "https://api.example", ...(options.actions === true ? { taskActions: { roundCap: options.roundCap ?? (async () => undefined) } } : {}) }) });
+  const rowProof = options.rowProof, standing = routes.taskStanding.bind(routes);
+  if (rowProof !== undefined) routes.taskStanding = async (caller, taskId, asked) => { const served = await standing(caller, taskId, asked); return served === undefined || asked?.rowProof !== true ? served : { ...served, proof: rowProof }; };
   const wholeEntry: CoreTaskEntry = coreTaskEntryFrom(routes, async (caller) => principals.get(caller.developerId));
   // `withoutReadable`: a deployment that wires the money read but not the readable check (the list must then give no round).
   const entry: CoreTaskEntry = options.withoutReadable === true ? { route: (request, caller) => wholeEntry.route(request, caller), taskMoney: (caller, taskId) => wholeEntry.taskMoney!(caller, taskId) } : wholeEntry;
@@ -376,6 +377,35 @@ describe("a core task on the AWS developer routes", () => {
     }
   });
 
+});
+
+describe("the task view and its action door on the AWS developer routes (W1211 D1: beta answered 'route not found', so Cloud showed its legacy task page)", () => {
+  it("the view is the core's answer as it is: 200 with its ETag, then a bodiless 304 for that tag; a press of the door reaches the core", async () => {
+    const { devRaw, dev, task, routes, owner } = await coreWorld({ actions: true });
+    const own = await routes.route({ method: "GET", path: `/v1/dev/tasks/${task.taskId}/view`, headers: {} }, { principal: owner, client: "cli" });
+    expect(own?.statusCode).toBe(200);
+    const read = await devRaw(MAYA, "GET", `/v1/dev/tasks/${task.taskId}/view`, {});
+    expect(read.status).toBe(200);
+    expect(JSON.parse(read.body)).toEqual(JSON.parse(own!.body) as unknown);
+    expect(read.headers.etag).toBe(own!.headers.etag);
+    expect(await devRaw(MAYA, "GET", `/v1/dev/tasks/${task.taskId}/view`, { "if-none-match": read.headers.etag! })).toMatchObject({ status: 304, body: "" });
+    const press = await dev(MAYA, "POST", `/v1/dev/tasks/${task.taskId}/actions/no-such-action`, { requestId: randomUUID() });
+    expect(JSON.stringify(press.body)).not.toContain("route not found");
+    expect(press.body).not.toMatchObject({ error: { message: NOT_ON_THE_CORE_YET } });
+  });
+
+  it("a door press whose body is not JSON tells another company's caller exactly what a missing task tells them (no existence oracle); the owner hears the body refusal", async () => {
+    const { handler, task } = await coreWorld({ actions: true });
+    const raw = async (who: typeof MAYA, id: string) => {
+      const response = await handler({ version: "2.0", rawPath: `/v1/dev/tasks/${id}/actions/task.approve`, rawQueryString: "", headers: { authorization: await bearerFor(who) }, body: "{not json", requestContext: { requestId: randomUUID(), http: { method: "POST" } } });
+      const body = JSON.parse(response.body) as Record<string, unknown>;
+      delete body.requestId;
+      return { status: response.statusCode, body: JSON.stringify(body).replaceAll(id, "<id>") };
+    };
+    expect(await raw(OMAR, task.taskId)).toEqual(await raw(OMAR, randomUUID()));
+    expect((await raw(OMAR, task.taskId)).status).toBe(404);
+    expect((await raw(MAYA, task.taskId)).status).toBe(400);
+  });
 });
 
 describe("the proof index on the AWS developer route `GET /v1/dev/tasks/{id}/evidence` (Cloud's Proof tab)", () => {
@@ -693,6 +723,16 @@ describe("the AWS readers see only workflow rows", () => {
     expect(listRow.response!.parse(answer.body)).toEqual(answer.body);
     expect(writes).toEqual([]);
     expect(workspaceReads()).toEqual([]);
+  });
+
+  it("W1211 D5: ?detail=1 asks the core for the row's proof and carries it on the row's view as `rowProof`, so Today's merge rows show the proof chips again", async () => {
+    const proof: TaskRowProof = { level: "partly_proven", counts: { total: 3, proven: 2, notProven: 1, couldNotCheck: 0, failed: 0 } };
+    const { db, task, dev } = await coreWorld({ actions: true, rowProof: proof });
+    db.set({ ...(db.get(`DEVTASK#${task.taskId}`, "META") as Record<string, unknown> & { pk: string; sk: string }), developerId: MAYA.developerId });
+    db.set(indexRowOf(task.taskId, MAYA));
+    const row = await detailRow(dev, MAYA, task.taskId) as { view?: unknown } | undefined;
+    expect(row?.view).toMatchObject({ id: task.taskId, rowProof: proof });
+    expect(parseTaskRowView(row?.view)?.rowProof).toEqual(proof);
   });
 
   it("?detail=1 says the status of a task that moved on: a person's Stop reads Stopped on the row as it does on the task read", async () => {

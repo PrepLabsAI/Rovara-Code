@@ -10,8 +10,8 @@ import { CALL_HARD_CEILING_MS } from "./provider.js";
 import { TransactionRefused, type Dynamo, type Expr, type Item, type Plain, type TransactAction } from "./dynamo.js";
 import type { EndedTaskRecorder, EndedTasks } from "./ended.js";
 import { binding, check, latchCap, latches, type CapFailure } from "./limits.js";
-import { checkRunReceipt, fitMicrosFor, RUN_CALLS_MAX, runKeyPrefix, startedBeforeIndex, SWEEP_AFTER_MAX_MS, validLine, validReserveParts, validReserveShape, validRunScope } from "./meter.js";
-import type { BillLine, Fit, CorrectionInput, CorrectionResult, EstimatedCall, EstimatedSettlement, ExpiryInput, Meter, MeterItem, MeterRow, MeterScope, Reservation, ReserveInput, ReserveResult, RunChargesRead, RunScope } from "./meter.js";
+import { checkRunReceipt, fitMicrosFor, RUN_CALLS_MAX, runKeyPrefix, splitNames, splitRowRange, splitRowSk, startedBeforeIndex, SWEEP_AFTER_MAX_MS, validLine, validReserveParts, validReserveShape, validRunScope } from "./meter.js";
+import type { BillLine, Fit, SplitItem, CorrectionInput, CorrectionResult, EstimatedCall, EstimatedSettlement, ExpiryInput, Meter, MeterItem, MeterRow, MeterScope, Reservation, ReserveInput, ReserveResult, RunChargesRead, RunScope } from "./meter.js";
 import { COMPANY, PERSON, PROJECT, TASK, TASK_TOKEN_SECONDS, record, whole } from "./model-gateway-token.js";
 import type { PendingPage } from "./pending-page.js";
 import { CORRECTION_RUN_MAX, CORRECTION_RUN_MS, DAY_MS, PENDING_RETENTION_DAYS } from "./price-constants.js";
@@ -75,7 +75,7 @@ export const HOLD_SWEEP_AGE_MS = CALL_HARD_CEILING_MS + 15 * 60_000;
 export const HOLD_SWEEP_MAX = 100;
 
 /** `combined`: the agent meter's company row (DynamoMeterOptions.combinedCompany), in the agent meter table. */
-interface Target { sk: string; item: MeterItem; cap?: number; combined?: true }
+interface Target { sk: string; item: MeterItem | SplitItem; cap?: number; combined?: true }
 interface Hold { perProject?: true; slotted?: true; fit?: Fit; routeClass?: RouteClass; customerSource?: CustomerSource; provisional?: ProvisionalContext; cutoffAt?: number; charge?: ReserveInput["charge"]; scope: MeterScope; month: string; estimate: number; targets: Target[]; status: string; line?: BillLine; review?: string }
 
 function validScope(value: unknown): value is MeterScope {
@@ -98,6 +98,12 @@ function targetsFor(scope: MeterScope, caps: Caps, month: string, combined = fal
 }
 const scopeFields = (scope: MeterScope): Item => ({ iss: scope.iss, cid: scope.cid, pid: scope.pid, tid: scope.tid, ...(scope.per === undefined ? {} : { per: scope.per }) });
 const targetsPlain = (targets: readonly Target[]): Plain => targets.map((t) => ({ sk: t.sk, item: t.item, ...(t.cap === undefined ? {} : { cap: t.cap }), ...(t.combined === true ? { combined: true } : {}) }));
+const isSplit = (t: Target): boolean => t.item === "source" || t.item === "step";
+/**
+ * A hold's or ledger row's targets as stored: the capped rows in `targets` (the shape every gateway reads) and the month counters (SPEND-SPLIT) in their own `split` list, so an older gateway after a rollback still reads `targets` and settles,
+ * revises, corrects and sweeps the money rows (only the counters then miss that call, and the report's `other` holds it).
+ */
+const storedTargets = (targets: readonly Target[]): Item => { const split = targets.filter(isSplit); return { targets: targetsPlain(targets.filter((t) => !isSplit(t))), ...(split.length === 0 ? {} : { split: targetsPlain(split) }) }; };
 /** `combined`: whether this meter combines; a stored combined target on a meter that does not is unreadable (fail closed). */
 function readTargets(value: unknown, combined = false): Target[] | undefined {
   if (!Array.isArray(value) || value.length < 3 || value.length > (combined ? 7 : 6)) return undefined;
@@ -106,9 +112,28 @@ function readTargets(value: unknown, combined = false): Target[] | undefined {
     const t = record(entry);
     if (t === undefined || typeof t.sk !== "string" || !t.sk.startsWith("ROW#") || !["task", "person", "project", "upkeep", "company"].includes(t.item as string) || (t.cap !== undefined && !whole(t.cap))) return undefined;
     if (t.combined !== undefined && (t.combined !== true || !combined || t.item !== "company")) return undefined;
-    targets.push({ sk: t.sk, item: t.item as MeterItem, ...(t.cap === undefined ? {} : { cap: t.cap }), ...(t.combined === true ? { combined: true as const } : {}) });
+    targets.push({ sk: t.sk, item: t.item as Target["item"], ...(t.cap === undefined ? {} : { cap: t.cap }), ...(t.combined === true ? { combined: true as const } : {}) });
   }
   return targets;
+}
+/** Every target of a stored hold or ledger row: `targets`, then the month counters of `split` (at most one source and one step row); undefined when either does not read. */
+function readStored(item: Item, combined: boolean): Target[] | undefined {
+  const targets = readTargets(item.targets, combined);
+  if (targets === undefined || item.split === undefined) return targets;
+  const split = item.split;
+  if (!Array.isArray(split) || split.length !== 2) return undefined;
+  const counters: Target[] = [];
+  for (const entry of split) {
+    const t = record(entry);
+    if (t === undefined || typeof t.sk !== "string" || !t.sk.startsWith("ROW#") || (t.item !== "source" && t.item !== "step") || t.cap !== undefined || t.combined !== undefined) return undefined;
+    counters.push({ sk: t.sk, item: t.item });
+  }
+  return [...targets, ...counters];
+}
+/** The month's counters by AI source and by step (none when the call names no step): more rows of the hold's transaction, with no cap (so they never refuse a call), settled, corrected and swept with its other rows. */
+function splitTargets(input: ReserveInput, month: string): Target[] {
+  const names = splitNames(input);
+  return names === undefined ? [] : [{ sk: splitRowSk("source", month, names.source), item: "source" }, { sk: splitRowSk("step", month, names.step), item: "step" }];
 }
 /** How a hold took its source slot: on the project's row (`perProject`), and counted (`slotted`, BYO-SLOTS-1209) rather than as one `inFlight` id. */
 const holdFlags = (item: Item): Pick<Hold, "perProject" | "slotted"> => ({ ...(item.perProject === true ? { perProject: true as const } : {}), ...(item.slotted === true ? { slotted: true as const } : {}) });
@@ -121,7 +146,7 @@ const slotHeld = (e: Expr, slotted: boolean, owner: string): string => slotted ?
 function readHold(item: Item | undefined, combined: boolean): Hold | undefined {
   if (item === undefined) return undefined;
   const scope = { iss: item.iss, cid: item.cid, pid: item.pid, tid: item.tid, ...(item.per === undefined ? {} : { per: item.per }) };
-  const targets = readTargets(item.targets, combined);
+  const targets = readStored(item, combined);
   if (!validScope(scope) || targets === undefined || typeof item.month !== "string" || !whole(item.estimateMicros) || typeof item.status !== "string") throw new Error("settlement unavailable");
   // A billable line (DEC 240b) that does not read keeps the hold open (the sweep retries): it is never dropped from the ledger row.
   if (item.provisional !== undefined && !validProvisionalContext(item.provisional)) throw new Error("settlement unavailable");
@@ -312,17 +337,21 @@ export class DynamoMeter implements Meter {
     try { markers = await Promise.all([inflightKey(pid), LEGACY_INFLIGHT].map(sk => this.#db.get(this.#markers, { pk, sk }))); } catch { return { ok: false, reason: "busy" }; }
     return markers.some(marker => marker !== undefined && !(whole(marker.expiresSeconds) && marker.expiresSeconds <= clock)) ? { ok: false, reason: "busy", overrunInFlight: true } : undefined;
   }
+  /** The environment's "runs are indexed since" marker exists before the first run item does (a failure here never refuses the call: the next reserve, or the first read of a run, writes it). */
+  async #markRunIndexOnce(input: ReserveInput): Promise<void> {
+    if (input.run === undefined || this.#runIndexMarked) return;
+    try { await this.markRunIndex(); this.#runIndexMarked = true; } catch { /* retried */ }
+  }
   async reserve(input: ReserveInput): Promise<ReserveResult> {
     if (!validReserveShape(input) || !validReserveParts(input)) return { ok: false, reason: "busy" };
     const { scope, caps, estimateMicros } = input;
     // What the call must still fit under each cap (meter.ts `fitMicrosFor`): the same number in the check below and in the conditional write, or the two disagree and the call answers busy.
-    const fitOf = (item: MeterItem): number => fitMicrosFor(item, input.fit, estimateMicros, input.holdTask === true);
+    const fitOf = (item: MeterItem | SplitItem): number => fitMicrosFor(item, input.fit, estimateMicros, input.holdTask === true);
     const customerSource = input.customerSource ?? receiptCustomerSource(input.charge?.receipt);
     if (customerSource !== undefined && (!validRouteClass(input.routeClass) || !validCustomerSource(customerSource) || (input.charge !== undefined && receiptCustomerSource(input.charge.receipt) !== customerSource))) return { ok: false, reason: "busy" };
     // Fail closed: a combined meter without the combined company cap holds nothing.
     if (this.combinedCompanyRow && caps.combinedCompanyMonth === undefined) return { ok: false, reason: "busy" };
-    // The environment's "runs are indexed since" marker exists before the first run item does (a failure here never refuses the call: the next reserve, or the first read of a run, writes it).
-    if (input.run !== undefined && !this.#runIndexMarked) { try { await this.markRunIndex(); this.#runIndexMarked = true; } catch { /* retried */ } }
+    await this.#markRunIndexOnce(input);
     const now = this.#now();
     if (input.sweepAfter !== undefined && (!whole(input.sweepAfter) || input.sweepAfter > now + SWEEP_AFTER_MAX_MS)) return { ok: false, reason: "busy" };
     // The sweep reads a hold's age from openFrom: a long hold (an eval stage) is not swept before its own end.
@@ -339,6 +368,7 @@ export class DynamoMeter implements Meter {
     const items = targetsFor(scope, caps, month, this.combinedCompanyRow);
     // Existing ROW/task kind with a reserved key tuple, no monthly suffix or TTL.
     if (input.charge?.receipt.model.provider === "openrouter") items.push({ sk: `ROW#${JSON.stringify(openRouterRowParts(input.routeClass, scope.pid, input.charge.receipt.source.id))}`, item: "task" });
+    items.push(...splitTargets(input, month));
     const id = input.charge?.receipt.callId ?? randomUUID();
     if (input.charge !== undefined) {
       try { const r = readSettlementReceipt(input.charge.receipt); checkReceiptScope(r, scope, id, estimateMicros, month); if (r.status !== "awaiting_usage" || !/^[0-9a-f-]{36}$/u.test(id) || !/^[a-f0-9]{64}$/u.test(input.charge.requestFingerprint)) return { ok: false, reason: "busy" }; } catch { return { ok: false, reason: "busy" }; }
@@ -352,6 +382,7 @@ export class DynamoMeter implements Meter {
         let row: MeterRow;
         try { row = rowOf(stored[i], target, scope.cid); } catch { return { ok: false, reason: "busy" }; }
         if (row.company !== scope.cid) return { ok: false, reason: "busy" };
+        if (target.item === "source" || target.item === "step") continue;
         if (row.overrun) return { ok: false, reason: "overrun", item: target.item, held: false };
         const failed = check(target.item, target.cap, row, fitOf(target.item));
         if (failed === "busy") return { ok: false, reason: "busy" };
@@ -376,7 +407,7 @@ export class DynamoMeter implements Meter {
         ...(input.provisional === undefined ? {} : { provisional: JSON.parse(JSON.stringify(input.provisional)) as Plain }),
         ...(input.charge === undefined ? {} : { charge: JSON.parse(JSON.stringify(input.charge)) as Plain }),
         perProject: true, ...(input.fit === "spend-first" ? { fit: input.fit } : {}), ...(customerSource === undefined ? {} : { customerSource, slotted: true }), ...(input.routeClass === undefined ? {} : { routeClass: input.routeClass }),
-        pk, sk: `HOLD#${id}`, status: "open", ...scopeFields(scope), month, estimateMicros, targets: targetsPlain(items), createdAt: now,
+        pk, sk: `HOLD#${id}`, status: "open", ...scopeFields(scope), month, estimateMicros, ...storedTargets(items), createdAt: now,
         // In the open-holds index until settled, so the sweep can close a hold whose settle failed.
         openAll: GATEWAY_OPEN_PARTITION, openAt: openAt(openFrom, pk, id), ...(openFrom === now ? {} : { openFrom }),
         ...(input.appliedMaxOutputTokens === undefined ? {} : { appliedMaxOutputTokens: input.appliedMaxOutputTokens }),
@@ -509,7 +540,7 @@ export class DynamoMeter implements Meter {
       ...(provisional === undefined ? {} : { ...provisional, estimateStatus: "estimated", provisionalHeld: true, cutoffAt: now }),
       ...(receipt === undefined ? { chargeStatus: estimated === undefined && !swept ? "legacy_unknown" : "estimated", reason: "legacy_unknown" } : { receipt: JSON.parse(JSON.stringify(receipt)) as Plain, kind: hold.charge?.kind ?? estimated?.kind ?? "chat", revision: receipt.revision, chargeStatus: receipt.status, reason: receipt.reason }),
       ...(hold.charge === undefined ? {} : { requestFingerprint: hold.charge.requestFingerprint }),
-      ...(hold.fit === "spend-first" ? { fit: hold.fit } : {}), ...(hold.routeClass === undefined ? {} : { routeClass: hold.routeClass }), pk, sk: `CALL#${id}`, callKey, ...scopeFields(hold.scope), month: hold.month, settledMicros: actualMicros, estimated: estimated !== undefined || swept, targets: targetsPlain(hold.targets),
+      ...(hold.fit === "spend-first" ? { fit: hold.fit } : {}), ...(hold.routeClass === undefined ? {} : { routeClass: hold.routeClass }), pk, sk: `CALL#${id}`, callKey, ...scopeFields(hold.scope), month: hold.month, settledMicros: actualMicros, estimated: estimated !== undefined || swept, ...storedTargets(hold.targets),
       ...(swept ? { swept: true } : {}),
       // An estimate settled without usage (failed-call.ts) is never re-priced by a correction: it stays what it was settled at.
       ...(receipt?.neverConfirmed === true ? { neverConfirmed: true } : {}),
@@ -611,7 +642,7 @@ export class DynamoMeter implements Meter {
         }
         return { callId: r.callId, appliedRevision: old.revision, result, deltaMicros: 0 };
       }
-      const targets = readTargets(stored.targets, this.#combined !== undefined);
+      const targets = readStored(stored, this.#combined !== undefined);
       if (targets === undefined) throw new Error("charge targets unreadable");
       if (!whole(stored.settledMicros)) throw new Error("charge accounting unavailable");
       const priorAmount = stored.settledMicros, amount = chargeValue(r.amountMicros)!;
@@ -758,7 +789,7 @@ export class DynamoMeter implements Meter {
     if (where !== undefined) {
       try {
         const observed = await this.#db.get(this.#t.ledger, ledgerKey(where));
-        const targets = observed === undefined ? undefined : readTargets(observed.targets, this.#combined !== undefined);
+        const targets = observed === undefined ? undefined : readStored(observed, this.#combined !== undefined);
         if (targets !== undefined) observedRows = (await this.#rows(where.pk, targets)).map((row, i) => rowOf(row, targets[i]!, where.cid));
       } catch { observedRows = undefined; }
     }
@@ -773,7 +804,7 @@ export class DynamoMeter implements Meter {
       if (item.status !== "pending") return { status: "already" };
       if (item.neverConfirmed === true) return { status: "already" };
       if (item.chargeStatus === "awaiting_usage" || item.receipt !== undefined) return { status: "busy" };
-      let call: EstimatedCall; const targets = readTargets(item.targets, this.#combined !== undefined);
+      let call: EstimatedCall; const targets = readStored(item, this.#combined !== undefined);
       try { call = toCall(item); } catch { return { status: "busy" }; }
       if (targets === undefined || call.cid !== where.cid || call.iss !== where.iss) return { status: "busy" };
       const expire = input.now - call.settledAt > PENDING_RETENTION_DAYS * DAY_MS;
@@ -802,7 +833,7 @@ export class DynamoMeter implements Meter {
           if (stored[i] === undefined || row.company !== call.cid || ![row.spentMicros + deltaMicros, row.committed + deltaMicros, row.estimatedMicros + estimatedDelta].every((value) => whole(value) && value < MAX) || row.estimatedMicros + estimatedDelta > row.spentMicros + deltaMicros) return { status: "busy" };
           rows.push(row);
         }
-        const capFor = { task: input.caps.task, person: input.caps.personMonth, project: input.caps.projectMonth, upkeep: input.caps.upkeepMonth, company: input.caps.companyMonth };
+        const capFor: Partial<Record<MeterItem | SplitItem, number | undefined>> = { task: input.caps.task, person: input.caps.personMonth, project: input.caps.projectMonth, upkeep: input.caps.upkeepMonth, company: input.caps.companyMonth };
         capExceeded = false;
         const actions: TransactAction[] = targets.map((target, i): TransactAction => {
           const row = rows[i]!; const spentMicros = row.spentMicros + deltaMicros; // The upkeep row's cap is not in the corrections' caps (they carry no origin): the one stored with the hold applies.
@@ -895,6 +926,26 @@ export class DynamoMeter implements Meter {
     return { items, ...(calls.length > limit && last !== undefined ? { cursor: JSON.stringify(["expiry", last.settledAt, last.callKey]) } : {}) };
   }
 
+  /** The company's month by AI source and by step, from the rows its calls wrote with their other rows. Any row that does not read makes the whole read unreadable (a throw). */
+  async monthSplit(iss: string, cid: string, month: string): Promise<MonthSplit> {
+    if (typeof iss !== "string" || iss.length === 0 || !COMPANY.test(cid) || !/^\d{4}-(0[1-9]|1[0-2])$/u.test(month)) throw new Error("meter unavailable");
+    const pk = companyPartition(iss, cid);
+    const company = rowOf(await this.#db.get(this.#t.meter, { pk, sk: `ROW#${JSON.stringify(["company", month])}` }), { sk: "", item: "company" }, cid);
+    const figures = async (dim: SplitItem): Promise<SplitFigure[]> => {
+      const [low, high] = splitRowRange(dim, month);
+      const rows = await this.#db.query(this.#t.meter, { limit: SPLIT_NAMES_MAX + 1, key: (e) => `${e.name("pk")} = ${e.value(pk)} AND ${e.name("sk")} BETWEEN ${e.value(low)} AND ${e.value(high)}` });
+      if (rows.length > SPLIT_NAMES_MAX) throw new Error("meter unavailable");
+      return rows.map((item) => {
+        const sk = typeof item.sk === "string" ? item.sk : "";
+        const name = sk.slice(low.length + 1, -2);
+        const row = rowOf(item, { sk, item: dim }, cid);
+        if (sk !== splitRowSk(dim, month, name)) throw new Error("meter unavailable");
+        return { name, spentMicros: row.spentMicros, estimatedMicros: row.estimatedMicros };
+      });
+    };
+    return { spentMicros: company.spentMicros, estimatedMicros: company.estimatedMicros, sources: await figures("source"), steps: await figures("step") };
+  }
+
   async read(scope: MeterScope, options?: { upkeep?: true }): Promise<readonly MeterRow[]> {
     if (!validScope(scope)) throw new Error("meter unavailable");
     const pk = companyPartition(scope.iss, scope.cid);
@@ -903,6 +954,13 @@ export class DynamoMeter implements Meter {
     return targets.map((target, i) => rowOf(stored[i], target, scope.cid));
   }
 }
+
+/** One name of a month's split: a source (`<kind>:<provider>`) or a step, and what its calls spent. */
+export interface SplitFigure { name: string; spentMicros: number; estimatedMicros: number }
+/** A company's month: the company row and its counters by AI source and by step. The counters add up to the row only for calls that named a step (`ReserveInput.step`); the reader says what is left over. */
+export interface MonthSplit { spentMicros: number; estimatedMicros: number; sources: SplitFigure[]; steps: SplitFigure[] }
+/** The most names one dimension of one month may have; more is unreadable (never a partial figure). */
+export const SPLIT_NAMES_MAX = 100;
 
 function parsePosition(cursor: string | undefined, scope: string): readonly [number, string] | undefined {
   if (cursor === undefined) return undefined;

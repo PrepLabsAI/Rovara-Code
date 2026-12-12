@@ -289,7 +289,7 @@ describe("workflow Slack messages", () => {
     expect(message.text).not.toContain("ask a Rovara admin");
     // The decision buttons are exactly what they are with a linked document.
     expect(buttonsOf(message.blocks).map((button) => [button.action_id, button.text.text])).toEqual([
-      ["agentx_workflow_approve", "Approve coding plan"], ["agentx_workflow_changes", "Request changes"], ["agentx_workflow_close", "Close task"]]);
+      ["agentx_workflow_approve", "Approve coding plan"], ["agentx_workflow_changes", "Ask for changes"], ["agentx_workflow_close", "Close task"]]);
     const structured = workflowMessage({ taskId, workflow: snapshot("PLAN_REVIEW", "WAITING"), taskPageUrl: pageUrl, structured: { claims: ["a", "b", "c"], claimCount: 3, decisionCount: 0, tiny: true } })!;
     expect(structured.text).toContain(`<${pageUrl}|Open the task page to read the plan>`);
     expect(structured.text).not.toContain("ask a Rovara admin");

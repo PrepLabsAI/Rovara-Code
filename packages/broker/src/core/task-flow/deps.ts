@@ -1,5 +1,5 @@
 import type { CloseInspectionProvider } from "./close-inspection.js";
-import type { AppNote, LockfileRegenerationEntry, MutationCheckSetting, PreviewV2 } from "@agentx/contracts";
+import type { AppNote, LockfileRegenerationEntry, DesignReviewTier, MutationCheckSetting, PreviewV2 } from "@agentx/contracts";
 import type { AgentXError, ScriptTokenPermission, WorkOrigin } from "@agentx/contracts";
 // Lane L6a, task flow core: what the flow is built on. Every dependency is a W0 port or a small seam named here; nothing names DynamoDB, SQS,
 // EC2, a chat tool or a code host (decision 51).
@@ -257,6 +257,11 @@ export interface DesignReviewSteps {
    */
   reviewCanRun?(deps: TaskFlowDeps, task: TaskRecord): Promise<boolean>;
   /**
+   * What a review switched on now would run with (the project's effective tier and cap), or undefined when it cannot run for this task (the stage is off, the company forbids it or the project is Off). The second decision point reads it
+   * (`design-review/second-look.ts`). Rejects when the setting cannot be read; the caller then leaves the review off. Absent: the review cannot be switched on.
+   */
+  startFor?(deps: TaskFlowDeps, task: TaskRecord): Promise<{ tier: DesignReviewTier; capUsd: number } | undefined>;
+  /**
    * Whether every task of this project starts with the design review (its effective setting is `always` and the stage can run): a Full task's planning then includes the review, so the quote it starts with is priced with
    * it ticked (the planning allowance covers it). Rejects when the setting cannot be read; the caller then prices without it. Absent: the review is not part of the start quote.
    */
@@ -339,7 +344,7 @@ export interface TaskFlowDeps {
    */
   systemRuns?: { enabled(): boolean | Promise<boolean> } | undefined;
   /**
-   * L4-U5: tells the project's admins ONCE that its setup broke (the re-check settled as broken). The host builds it over its own recipient read and the attention queue (`queueSetupBroken`); it never throws and says
+   * L4-U5: tells the project's admins ONCE that its setup broke (the re-check settled as broken). The host builds it over its own recipient read and the one notifier's web sink (`tellSetupBroken`); it never throws and says
    * nothing twice for one re-check. Absent: nobody is told here (the setup page's card and the task's pause still say it).
    */
   setupBroken?: (input: { project: string; recheckKey: string }) => Promise<void>;

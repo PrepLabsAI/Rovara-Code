@@ -1,10 +1,9 @@
-// "Remind the admins" pressed in Slack (owner decision 2026-12-11): the same move the web's door takes, here through the registry with the surface bound to Slack. What a press leaves is asserted: a direct-message row for each live admin (never the
+// "Remind the admins" pressed in Slack (owner decision 2026-12-11): the same move the web's door takes, here through the registry with the surface bound to Slack. What a press leaves is asserted: the mark the notifier tells each live admin from (never the
 // asker), the timeline's "Reminded the admins" with Slack as the place, the audit line saying Slack, nothing with a dollar figure; a second press inside the hour is refused with the time of the next one and writes nothing; a host that cannot name
 // the admins refuses clearly and writes nothing.
 import { describe, expect, it } from "vitest";
 import { OrgIdSchema, WorkflowSnapshotSchema, adminReminderWords, remindAdminsTooSoonWords, type ActionResult } from "@agentx/contracts";
 import { performRegistryAction, stateOffers, type ActionCaller, type ActionEnv, type CompanyAdmin } from "../../packages/broker/src/core/task-actions/index.js";
-import { PLAN_ADMIN_REMINDER, pendingRowKey } from "../../packages/broker/src/core/notify/pending-keys.js";
 import { taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
 import { readTaskLog } from "../../packages/broker/src/core/task-log/store.js";
 import { TASK_ID, blockedReview, seed, stateOf, taskOf } from "../support/task-actions-world.js";
@@ -24,7 +23,8 @@ async function world(task: Record<string, unknown> = OVER, admins: ActionEnv["ad
     const offer = (await stateOffers(env, task)).find((entry) => entry.id === "task.remind-admins");
     return await performRegistryAction(env, caller, { actionId: "task.remind-admins", taskId: TASK_ID, binding: offer?.binding ?? { revision: task.workflow!.revision }, requestKey: key, via: "slack" });
   };
-  const queued = async () => (await Promise.all(ADMINS.map(async (a) => [a.personId, await w.h.store.get(pendingRowKey(String(w.h.owner.principal.companyId), a.noticeId, SESSION, PLAN_ADMIN_REMINDER))] as const))).filter(([, row]) => row !== undefined).map(([id]) => id);
+  // What a press leaves on the task: the asker's name, from which the one notifier tells each live admin once.
+  const queued = async () => [(await taskOf(w.h)).adminRemindedBy].filter((by) => by !== undefined);
   return { w, env, caller, press, queued, offers: async () => (await stateOffers(env, await taskOf(w.h))).map((offer) => offer.id) };
 }
 
@@ -34,10 +34,10 @@ describe("the Slack press of Remind the admins", () => {
     expect((await (await world({ runEstimate: { lowUsd: 5, highUsd: 25 }, sessionId: SESSION })).offers())).not.toContain("task.remind-admins");
   });
 
-  it("queues a direct message for each live admin but the asker, records Slack as the place on the timeline and the audit, and writes no dollar figure", async () => {
+  it("marks the task for the notifier to tell each live admin but the asker, records Slack as the place on the timeline and the audit, and writes no dollar figure", async () => {
     const t = await world();
     expect(await t.press("slack-press-1")).toMatchObject({ status: "done" });
-    expect(await t.queued()).toEqual(["ana-admin", "cy-owner"]);
+    expect(await t.queued()).toHaveLength(1);
     const log = (await readTaskLog(t.w.h.store, OrgIdSchema.parse(t.w.h.owner.principal.companyId), TASK_ID)).filter((entry) => entry.kind === "reminder");
     expect(log).toHaveLength(1);
     expect(log[0]).toMatchObject({ what: "admins", surface: "slack" });

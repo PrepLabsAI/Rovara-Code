@@ -8,7 +8,7 @@ import {
 } from "@agentx/contracts";
 import { PLAN_UNREADABLE_NEXT, budgetExhaustedWords, legacyWorkflowStopOf, planUnreadableWords, splitTextAtLines, typedStopOf, workflowStopOf, type PlanUnreadableCategory } from "@agentx/contracts";
 import { stopSentence } from "../core/notifier/words.js";
-import { GENERAL_FAKE_MADE_NOTE, browserRunnerSentenceOf, isCandidateCaptureBlockReason } from "@agentx/contracts";
+import { DECISION_LABELS, GENERAL_FAKE_MADE_NOTE, browserRunnerSentenceOf, isCandidateCaptureBlockReason } from "@agentx/contracts";
 import { E2E_OWNER_SENTENCES } from "../e2e/owner-sentences.js";
 import { WORKFLOW_ACTION_IDS } from "./workflow-actions.js";
 import { reviewOnlyMessages } from "../core/proof/agent-rerun.js";
@@ -111,7 +111,7 @@ const plural = (count: number, one: string, many = `${one}s`) => `${count} ${cou
 
 /** The approval modal's title and submit label, named after the document being decided on. */
 export function workflowModalCopy(workflow: Pick<WorkflowSnapshot, "path" | "reviewPhase">, decision: "APPROVE" | "REQUEST_CHANGES"): { title: string; submit: string } {
-  if (decision === "REQUEST_CHANGES") return { title: "Request changes", submit: "Send changes" };
+  if (decision === "REQUEST_CHANGES") return { title: DECISION_LABELS.requestChanges, submit: "Send changes" };
   const name = workflowDocumentName(workflow);
   return { title: `Approve ${name}`, submit: name === "coding plan" ? "Approve and start coding" : "Approve and continue" };
 }
@@ -209,8 +209,10 @@ const REVIEW_FAILURES: Record<string, string> = {
   BASE_UNAVAILABLE: "the task's starting point wasn't recorded",
   DIFF_UNAVAILABLE: "the change couldn't be compared with the task's starting point",
 };
-const plainReviewFailure = (reason: string | undefined, status: string) =>
-  (reason === undefined ? undefined : REVIEW_FAILURES[reason]) ?? (status === "INTERRUPTED" ? "it was stopped" : "it gave no usable answer");
+const plainReviewFailure = (reason: string | undefined, status: string, usageUnrecorded?: boolean) => {
+  const why = (reason === undefined ? undefined : REVIEW_FAILURES[reason]) ?? (status === "INTERRUPTED" ? "it was stopped" : "it gave no usable answer");
+  return usageUnrecorded === true && reason !== "USAGE_UNAVAILABLE" ? `${why}, and ${REVIEW_FAILURES["USAGE_UNAVAILABLE"]}` : why;
+};
 
 /** Why AgentX's draft pull request did not open, by the failure's category. */
 const PUBLISH_FAILURES: Record<string, string> = {
@@ -470,10 +472,10 @@ function planReview(context: WorkflowMessageContext, exits: ReturnType<typeof ex
   const decide = (decision: "APPROVE" | "REQUEST_CHANGES") => JSON.stringify({ taskId: context.taskId, revision: workflow.revision, digest: document?.sha256, decision,
     ...(decision === "APPROVE" && context.workBreakdownDigest !== undefined ? { workBreakdownDigest: context.workBreakdownDigest } : {}) });
   const decisions = document === undefined ? [exits.close] : needsE2ECorrection ? [
-    exits.button("agentx_workflow_changes", "Request changes", { value: decide("REQUEST_CHANGES") }), exits.close,
+    exits.button("agentx_workflow_changes", DECISION_LABELS.requestChanges, { value: decide("REQUEST_CHANGES") }), exits.close,
   ] : [
     exits.button("agentx_workflow_approve", `Approve ${name}`, { value: decide("APPROVE"), primary: true }),
-    exits.button("agentx_workflow_changes", "Request changes", { value: decide("REQUEST_CHANGES") }),
+    exits.button("agentx_workflow_changes", DECISION_LABELS.requestChanges, { value: decide("REQUEST_CHANGES") }),
     exits.close,
   ];
   const tail: string[] = [];
@@ -540,7 +542,7 @@ function reviewBlocked(context: WorkflowMessageContext, exits: ReturnType<typeof
   }
   const unfinished = reviews.filter((review) => ["UNKNOWN", "FAILED", "INTERRUPTED"].includes(review.status));
   const text = unfinished.length > 0
-    ? `A review couldn't finish (${unfinished.map((review) => `${review.role === "SECURITY" ? "security" : "code"} review: ${plainReviewFailure(review.failureReason, review.status)}`).join("; ")}). Nothing was sent to GitHub.`
+    ? `A review couldn't finish (${unfinished.map((review) => `${review.role === "SECURITY" ? "security" : "code"} review: ${plainReviewFailure(review.failureReason, review.status, review.usageUnrecorded)}`).join("; ")}). Nothing was sent to GitHub.`
     : `${context.workflow.verification?.reviewOnly === true && workflowIsReviewOnly(context.workflow.checkPolicy) ? `${reviewOnlyMessages(context.workflow).allPassed} But` : `The checks passed${madeChecksNote(context.workflow)}, but`} the reviews couldn't finish. ${plainBlockReason(context.workflow.blockReason)} Nothing was sent to GitHub.`;
   return { text, buttons: [...exits.retryReviews(), exits.close] };
 }

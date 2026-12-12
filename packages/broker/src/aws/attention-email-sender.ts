@@ -80,7 +80,7 @@ export function checkedAttentionEmailRequest(value: unknown, origin: string): At
 
 /** The handler, over a given SES client and environment (the test's entry). */
 export function attentionEmailSenderHandler(options: { ses: Pick<SESv2Client, "send">; env: NodeJS.ProcessEnv; log?: (entry: Record<string, unknown>) => void; timeoutMs?: number }): (event: unknown) => Promise<AttentionEmailAnswer> {
-  // No log by default: the answer goes back to the broker, which counts outcomes in its own fixed words (core/notify/attention.ts). A test passes a log to see the fixed events.
+  // No log by default: the answer goes back to the broker, which counts outcomes in its own fixed words (core/notifier/web-drain.ts). A test passes a log to see the fixed events.
   const log = options.log ?? (() => undefined);
   const from = attentionSenderAddress(options.env[ATTENTION_SENDER_FROM_VARIABLE]);
   const origin = attentionSenderOrigin(options.env[ATTENTION_SENDER_ORIGIN_VARIABLE]);

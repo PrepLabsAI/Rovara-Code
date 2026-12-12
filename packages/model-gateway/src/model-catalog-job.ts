@@ -15,9 +15,10 @@
 // fixed-shape detail, `catalog_discovery_failed`), and each run that saves ends with one operator line of what is new, failed and gone (`catalog_daily`, model-catalog-daily.ts).
 import type { CredentialSource } from "./aws.js";
 import { OPENAI_KEY_AGENT_MODELS, ANTHROPIC_KEY_AGENT_MODELS } from "./offered-models.js";
-import { applyPrices, mergeDiscovery, modelOffered, toolVerified, withRetirements, type CatalogPrices, type CatalogSnapshot, type CatalogSource, type DiscoveredModel } from "./gateway-model-catalog.js";
+import { applyPrices, mergeDiscovery, modelOffered, toolVerified, withRetirements, type CatalogModel, type CatalogPrices, type CatalogSnapshot, type CatalogSource, type DiscoveredModel } from "./gateway-model-catalog.js";
 import { discoverAnthropic, discoverBedrock, discoverOpenAi, discoverOpenRouter, openRouterTwins, withoutDatedTwins } from "./model-catalog-discovery.js";
 import { catalogDailyLine, catalogSkippedLine, CATALOG_DAILY_EVENT, type Probing, type SkipReason } from "./model-catalog-daily.js";
+import { checkAccess, type AccessPorts } from "./model-catalog-access.js";
 import { anthropicMessages, anthropicModels, bedrockControl, bedrockRuntimePost, catalogFailure, CatalogCallError, openAiChat, openAiModels, openRouterChat, type JsonAnswer, type JsonFetch } from "./model-catalog-ports.js";
 import { PROBE_DAILY_CAP_MICROS_DEFAULT, runProbes, type ProbeRequest, type ProbeSpend } from "./model-catalog-probe.js";
 import type { CatalogRequest, OperatorRetirements } from "./model-catalog-store.js";
@@ -50,10 +51,12 @@ export interface CatalogJobPorts {
   openRouterList?: () => Promise<readonly OpenRouterCatalogEntry[] | undefined>;
   /** The OpenRouter model ids a company chose or ran a task on in the last 30 days: one of the two ways a model joins the OpenRouter catalog. Absent: none is known. */
   openRouterInUse?: () => Promise<ReadonlySet<string>>;
+  /** Rovara's own Bedrock only: reads of what this account can call (model-catalog-access.ts). Absent: no access verdicts this run. */
+  access?: AccessPorts;
   now: () => number;
   log: (line: { event: string } & Record<string, string | number | boolean>) => void;
 }
-export const CATALOG_LOG = Object.freeze({ run: "catalog_run", discoveryFailed: "catalog_discovery_failed", saveFailed: "catalog_save_failed", skipped: "catalog_skipped", daily: CATALOG_DAILY_EVENT, baselineBroken: "catalog_baseline_broken" });
+export const CATALOG_LOG = Object.freeze({ run: "catalog_run", discoveryFailed: "catalog_discovery_failed", saveFailed: "catalog_save_failed", skipped: "catalog_skipped", daily: CATALOG_DAILY_EVENT, baselineBroken: "catalog_baseline_broken", accessUnread: "catalog_access_unread", nothingOffered: "catalog_nothing_offered" });
 
 const seedsOf = (source: CatalogSource, config: CatalogJobConfig): ReadonlyMap<string, string> =>
   source === "rovara" ? config.rovaraSeeds : source === "openrouter" ? new Map() : new Map((source === "openai" ? OPENAI_KEY_AGENT_MODELS : ANTHROPIC_KEY_AGENT_MODELS).map((name) => [name, name]));
@@ -66,7 +69,7 @@ async function openRouterChosen(ports: CatalogJobPorts, previous: CatalogSnapsho
   try { for (const id of await (ports.openRouterInUse?.() ?? Promise.resolve(new Set<string>()))) chosen.add(id); } catch { /* No usage read this run: the other ways still apply. */ }
   const others: string[] = [];
   for (const other of ["rovara", "openai", "anthropic"] as const) {
-    try { for (const m of (await ports.stores[other].load())?.models ?? []) if (modelOffered(m, undefined, now) && toolVerified(m)) others.push(m.name); } catch { /* That source's catalog is not read this run. */ }
+    try { for (const m of (await ports.stores[other].load())?.models ?? []) if (modelOffered(m, undefined, now, other) && toolVerified(m)) others.push(m.name); } catch { /* That source's catalog is not read this run. */ }
   }
   for (const id of openRouterTwins(entries, others)) chosen.add(id);
   return chosen;
@@ -127,6 +130,27 @@ async function listProvider(source: CatalogSource, config: CatalogJobConfig, por
   return { found, merged: found === undefined ? previous : mergeDiscovery(previous, source, found, seedsOf(source, config), now) };
 }
 
+/**
+ * What this account can call (Rovara's own Bedrock only): a model Bedrock says it has no access to, or no quota for, is not offered and not probed (its row says which); a read that failed leaves the earlier verdict as it was and is
+ * said in one fixed line.
+ */
+async function withAccess(source: CatalogSource, models: CatalogModel[], ports: CatalogJobPorts, now: number): Promise<CatalogModel[]> {
+  if (source !== "rovara" || ports.access === undefined) return models;
+  const checked = await checkAccess(models, ports.access, now);
+  if (checked.unread) ports.log({ event: CATALOG_LOG.accessUnread, source, reason: "read_failed", detail: `${String(checked.read)} read` });
+  return checked.models;
+}
+
+/** The operator's dated retirements; none when they cannot be read (the provider's own dates still apply). */
+async function readRetirements(ports: CatalogJobPorts): Promise<OperatorRetirements> {
+  try { return await (ports.retirements?.() ?? Promise.resolve({})); } catch { return {}; }
+}
+/** Rovara's own catalog never replaces one that offered models with one that offers none (a short or wrong list): the previous state stands. */
+function offersNothingNew(source: CatalogSource, previous: CatalogSnapshot | undefined, models: readonly CatalogModel[], now: number): boolean {
+  const offers = (list: readonly CatalogModel[] | undefined): boolean => list?.some((m) => modelOffered(m, undefined, now, source)) ?? false;
+  return source === "rovara" && !offers(models) && offers(previous?.models);
+}
+
 export async function runCatalogSource(source: CatalogSource, config: CatalogJobConfig, ports: CatalogJobPorts, forced: ReadonlySet<string>): Promise<CatalogRunCounts | typeof SKIPPED | undefined> {
   const store = ports.stores[source];
   const previous = await store.load();
@@ -140,20 +164,22 @@ export async function runCatalogSource(source: CatalogSource, config: CatalogJob
   const { openRouter, policies } = source === "openrouter" ? await openRouterPlan(ports, previous, forced, now) : { openRouter: undefined, policies: new Map<string, OpenRouterPolicy>() };
   const { found, merged } = await listProvider(source, config, ports, previous, openRouter, now);
   if (merged === undefined) return undefined;
-  let retirements: OperatorRetirements = {};
-  try { retirements = await (ports.retirements?.() ?? Promise.resolve({})); } catch { /* No operator dates this run: the provider's own still apply. */ }
-  const priced = await applyPrices(withRetirements(source, merged.models, retirements), source, ports.prices, now);
+  const priced = await withAccess(source, await applyPrices(withRetirements(source, merged.models, await readRetirements(ports)), source, ports.prices, now), ports, now);
   const send = sender(source, config, ports);
   const probing: Probing = send === undefined ? "no_key" : "on";
   const probes = send === undefined ? { models: priced, ran: 0, passed: 0, failed: 0, spentMicros: 0, skipped: 0 }
     : await runProbes(priced, { source, send, spend: ports.spend, now: ports.now, dailyCapMicros: config.dailyCapMicros ?? PROBE_DAILY_CAP_MICROS_DEFAULT, forced, ...(source === "openrouter" ? { openRouterPolicy: (name: string) => policies.get(name) } : {}) });
+  if (offersNothingNew(source, previous, probes.models, now)) {
+    ports.log({ event: CATALOG_LOG.nothingOffered, source, reason: "kept_previous", detail: `${String(probes.models.length)} models` });
+    return undefined;
+  }
   const next: CatalogSnapshot = { version: (previous?.version ?? 0) + 1, source, savedAt: now, models: probes.models };
   if (!await store.save(next, previous?.version ?? 0)) { ports.log({ event: CATALOG_LOG.saveFailed, source, reason: "version_moved", detail: "compare and set" }); return undefined; }
   const daily = catalogDailyLine(previous, probes.models, now, { source, probing });
   ports.log({ event: CATALOG_LOG.daily, source, ...daily });
   // Rovara's own AI is the baseline every company can fall back on: when it has no working model the operator hears of it by name, in its own line.
   if (daily.baseline === "broken") ports.log({ event: CATALOG_LOG.baselineBroken, source, reason: "no_working_model" });
-  return { discovered: found?.length ?? 0, priced: probes.models.filter((m) => m.price !== undefined).length, probed: probes.ran, passed: probes.passed, failed: probes.failed, spentMicros: probes.spentMicros, skippedProbes: probes.skipped, offered: probes.models.filter((m) => modelOffered(m, undefined, now)).length };
+  return { discovered: found?.length ?? 0, priced: probes.models.filter((m) => m.price !== undefined).length, probed: probes.ran, passed: probes.passed, failed: probes.failed, spentMicros: probes.spentMicros, skippedProbes: probes.skipped, offered: probes.models.filter((m) => modelOffered(m, undefined, now, source)).length };
 }
 
 /** The whole job. Returns the number of providers that saved a new catalog. Never throws. */

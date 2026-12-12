@@ -9,12 +9,12 @@ export const DECISION_FOCUS_PARAM = "decision";
 
 /**
  * The fixed words on a decision's buttons, one table for every surface (the web card, its inline high-risk Approve, the projector's actions, Slack). One vocabulary (owner, "Task decision journey"):
- * Approve, Request changes, Answer, Retry, Merge; "Open" goes to the card where it is decided; "Show the evidence" opens what a medium card needs looked at first; "Not now" only where it truly defers.
+ * Approve, Ask for changes (owner word pick: it replaced "Request changes" everywhere), Answer, Retry, Merge; "Open" goes to the card where it is decided; "Show the evidence" opens what a medium card needs looked at first; "Not now" only where it truly defers.
  */
 export const DECISION_LABELS = {
   approve: "Approve",
   approveWithReason: "Approve with a reason",
-  requestChanges: "Request changes",
+  requestChanges: "Ask for changes",
   answer: "Answer",
   retry: "Retry",
   /** Slice 3: a merge decides on the card, so the button says what it does. */

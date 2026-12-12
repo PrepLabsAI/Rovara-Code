@@ -48,7 +48,6 @@ function routes(taskId: string): Array<{ route: string; method: string; path: st
     { route: "involved list", method: "GET", path: "/v1/dev/tasks" },
     { route: "decisions list", method: "GET", path: "/v1/app/decisions" },
     { route: "merge state", method: "GET", path: `/v1/app/tasks/${taskId}/merge` },
-    { route: "feature choices", method: "GET", path: `/v1/app/tasks/${taskId}/feature-choices` },
     { route: "answers (a move)", method: "POST", path: `${t}/answers`, body: { requestId: randomUUID(), answers: [] } },
     { route: "cancel (a move)", method: "POST", path: `${t}/cancel`, body: { requestId: randomUUID() } },
   ];

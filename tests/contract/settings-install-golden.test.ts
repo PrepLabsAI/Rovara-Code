@@ -64,13 +64,15 @@ const DELETED_PARAMETERS = {
  *    BrokerSdkTracing (default false), after PublicApiUrl in the control plane's list, and the broker gets the second packed as `bt`, after `pu`. Their rows are `install.control-plane.BrokerMemoryMb`
  *    and `install.control-plane.BrokerSdkTracing`.
  *  - SLACK-LINK (Slack account linking in the app): the broker also gets the existing CoreAttentionEmailHost (the web app's host) as the packed `wo`, read as the https origin WEB_APP_ORIGIN, after `bt`.
+ *  - DESIGN-REVIEW-ON (owner 2026-12-11): the broker also gets the constant `coreDesignReview` as the packed `dr`, read as the variable DESIGN_REVIEW_ENABLED, after `wo`. Its row is `core.designReview` (declaredIn neither,
+ *    like `core.outboxStreamRelay`): a constant the template writes (infra/lib/core-engine.ts), not a stack parameter.
  */
 const ON_CODE_NEXT_SINCE_BASE = {
   keptAdded: { foundation: ["PublicApiUrl"], "control-plane": ["PublicApiUrl", "BrokerMemoryMb", "BrokerSdkTracing"] } as Record<string, string[]>,
   deletedFromKept: { "control-plane": ["TaskPersonProofEnabled", "CompanySignIn", "CompanySelfServe", "SlackCompanyWorkspaces", "CoreAgentModelChoice"], slack: ["CompanySignIn", "SlackCompanyWorkspacesState"] } as Record<string, string[]>,
   /** Packed settings deleted since the base (#1614 and CoreAgentModelChoice removal), by key. */
   packedRemoved: ["companySignIn", "slackCompanyWorkspaces", "coreAgentModelChoice"],
-  packedAdded: [{ key: "publicApiUrl", code: "pu", variable: "ROVARA_PUBLIC_API_URL", httpsOrigin: true }, { key: "brokerSdkTracing", code: "bt", variable: "ROVARA_BROKER_SDK_TRACING" }, { key: "webAppOrigin", code: "wo", variable: "WEB_APP_ORIGIN", httpsOrigin: true }] as Golden["brokerSettings"],
+  packedAdded: [{ key: "publicApiUrl", code: "pu", variable: "ROVARA_PUBLIC_API_URL", httpsOrigin: true }, { key: "brokerSdkTracing", code: "bt", variable: "ROVARA_BROKER_SDK_TRACING" }, { key: "webAppOrigin", code: "wo", variable: "WEB_APP_ORIGIN", httpsOrigin: true }, { key: "coreDesignReview", code: "dr", variable: "DESIGN_REVIEW_ENABLED" }] as Golden["brokerSettings"],
   /** Packed settings that sit in the middle of the list: inserted right after the named key. */
   packedInserted: [{ after: "coreSystemRuns", entry: { key: "coreOutboxStreamRelay", code: "rl", variable: "ROVARA_CORE_OUTBOX_STREAM_RELAY" } }] as Array<{ after: string; entry: Golden["brokerSettings"][number] }>,
 };

@@ -75,6 +75,8 @@ export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
   /** When the asker or a co-owner last reminded the company's admins of a plan that waits on one (`task.remind-admins`: at most once an hour), and the request that did it (a press twice is one reminder). */
   adminRemindedAt?: string;
   adminRemindedRequestId?: string;
+  /** The asker's name, for the notice the admins read (`task.remind-admins`). */
+  adminRemindedBy?: string;
   provider: string;
   charge: WorkspaceCharge;
   companyId: string;
@@ -100,7 +102,7 @@ export type TaskRecord = Omit<DeveloperTaskRecord, "provider" | "charge"> & {
    * F2-B: a person's Stop of this task (the owner's, a co-owner's or a company admin's) and when, with the workflow revision it stopped at. Written in the stop's own claim, before the cancel, so the standing can say Stopped:
    * it holds while nothing has started the work again (the step the stop blocked is revision + 1; a retry moves past it). A sibling attribute: released readers of the task row ignore it. Never read by the old engine.
    */
-  personStop?: { at: string; revision?: number };
+  personStop?: { at: string; revision?: number; byAdmin?: string };
   /**
    * SF-1a: how big the Quick plan looked when it was written (`core/decisions/quick-size.ts`): codes and counts, never sentences. Written once with the plan, in the same commit; a sibling attribute because released readers of the
    * workflow are strict. Read only through `readQuickSize` (contracts), which is tolerant: absent or unreadable is "no record", and nothing recomputes it.

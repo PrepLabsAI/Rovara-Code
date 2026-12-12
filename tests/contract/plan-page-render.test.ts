@@ -414,8 +414,8 @@ describe("comments, suggestions and answers on the plan page", () => {
     };
     expect(await note({ author: owner, sentWith: "APPROVE" })).toBe("Sent with your approval, so it can't be edited.");
     expect(await note({ author: teammate, sentWith: "APPROVE" })).toBe("Sent with the owner's approval, so it can't be edited.");
-    expect(await note({ author: owner, sentWith: "REQUEST_CHANGES" })).toBe("Sent with Request changes, so it can't be edited.");
-    expect(await note({ author: teammate, sentWith: "REQUEST_CHANGES" })).toBe("Sent with Request changes, so it can't be edited.");
+    expect(await note({ author: owner, sentWith: "REQUEST_CHANGES" })).toBe("Sent with Ask for changes, so it can't be edited.");
+    expect(await note({ author: teammate, sentWith: "REQUEST_CHANGES" })).toBe("Sent with Ask for changes, so it can't be edited.");
     // A comment whose decision is not known says only that it was sent with one.
     expect(await note({ author: owner })).toBe("Sent with a decision, so it can't be edited.");
     // Someone else's comment carries no note, and the old wording is gone.

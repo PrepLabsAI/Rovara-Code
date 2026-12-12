@@ -10,8 +10,9 @@
 // re-runs the probe and it passes). A SEED model is one the gateway already offered before the catalog existed (the hard-coded lists: Rovara AI's allow-list, the OpenAI and
 // Anthropic key lists). It is recorded for the operator's view and is probed like any model, but its probe works the other way round: a discovered model is offered only once its probe
 // passes, while a seed (offered before the catalog existed, and saved by companies as their step models) stays offered while it waits for its check and is held back only when its probe
-// for its current version actually FAILED (`catalogCheck`: waiting, passed or failed, sent on the offered list as the model's `status`: `waiting_for_check` or `failed_check` with the reason). A seed still needs an exact
-// price (money is never guessed), and a seed that later leaves the provider's list stays offered (it may still be served by name), where a discovered model that is gone is not.
+// for its current version actually FAILED (`catalogCheck`: waiting, passed or failed, sent on the offered list as the model's `status`: `waiting_for_check` or `failed_check` with the reason). A discovered model needs an exact
+// price (money is never guessed there); a Rovara AI seed with none is still offered and charged conservatively (price-doubt.ts, owner D7). A seed of the key providers that later leaves the provider's list stays offered (it may still be served by name);
+// a Rovara AI seed that Bedrock's list no longer shows is `missing`, and so is a discovered model that is gone: neither is offered.
 //
 // RETIRING: a provider's own lifecycle word for a model it still serves but is phasing out (Bedrock's LEGACY). Such a model goes through the same gates and stays offered while the provider
 // lists it, but it is never a new default: the live view places it after every other model (model-catalog-view.ts) and the first name of a list is what a default falls back to.
@@ -23,6 +24,7 @@
 // One record list per provider (`rovara` is Rovara's own Bedrock account, `openai` and `anthropic` are the providers' lists read with Rovara's own discovery key, `openrouter` holds only the
 // OpenRouter models Rovara has decided to try: one in use, or the same model as one another source offers; OpenRouter keeps its full live list as its own item, openrouter-catalog.ts).
 // A provider with no Rovara key is skipped and reported as such (model-catalog-daily.ts); its catalog stays as the last run left it.
+import { POLICY_DEFAULT_MODELS } from "@preplabsai/rovara-gateway-client/rovara-ai-models";
 import { record, whole } from "./model-gateway-token.js";
 import { MODEL_DISPLAY_NAME_MAX, gatewayDisplayName } from "./model-display-name.js";
 
@@ -35,7 +37,7 @@ export type HideSource = typeof HIDE_SOURCES[number];
 export const isHideSource = (value: unknown): value is HideSource => (HIDE_SOURCES as readonly unknown[]).includes(value);
 
 export const CATALOG_STATES = ["discovered", "priced", "tool_verified", "offered"] as const;
-export type CatalogState = typeof CATALOG_STATES[number] | "hidden" | "failed" | "retired";
+export type CatalogState = typeof CATALOG_STATES[number] | "hidden" | "failed" | "retired" | "missing" | "unavailable";
 
 /** The most models one provider's catalog holds (Bedrock lists a few hundred; OpenAI about a hundred and fifty after the family filter). */
 export const CATALOG_MODELS_MAX = 1024;
@@ -49,6 +51,11 @@ export interface CatalogProbe {
   reason?: ProbeReason;
   inputTokens: number; outputTokens: number; costMicros: number; reasoning: ReasoningSeen;
 }
+/** Why a model the list shows cannot be called from this account: Bedrock says the account has no access to it, or its quota is zero (model-catalog-access.ts). Fixed words, never provider text. */
+export const ACCESS_REASONS = ["no_access", "no_quota"] as const;
+export type AccessReason = typeof ACCESS_REASONS[number];
+/** What the catalog records when a model's access or quota is missing; absent when it is fine or was not read. */
+export interface CatalogAccess { state: AccessReason; at: number }
 export const PROBE_REASONS = ["no_tool_call", "wrong_tool", "refused", "provider_error", "unreadable", "over_cost_cap", "stopped_early"] as const;
 export type ProbeReason = typeof PROBE_REASONS[number];
 
@@ -79,6 +86,8 @@ export interface CatalogModel {
   goneAt?: number;
   price?: CatalogPrice | undefined;
   probe?: CatalogProbe | undefined;
+  /** Set when Bedrock says this account cannot call the model (no access, or a zero quota): never offered, and the row says which. Absent: no problem is known. */
+  access?: CatalogAccess | undefined;
 }
 /** An operator's dated retirement: the day, the provider's own named replacement and the page it came from (an address, for the audit), with who entered it. */
 export interface OperatorRetirement { on: number; replacement?: string; page: string; actor: string; at: number }
@@ -110,6 +119,10 @@ export function validOperatorRetirement(value: unknown): value is OperatorRetire
   const r = record(value);
   return r !== undefined && whole(r.on) && (r.replacement === undefined || (typeof r.replacement === "string" && NAME.test(r.replacement))) && typeof r.page === "string" && URL_TEXT.test(r.page) && typeof r.actor === "string" && r.actor.length >= 1 && r.actor.length <= 300 && whole(r.at);
 }
+export function validCatalogAccess(value: unknown): value is CatalogAccess {
+  const a = record(value);
+  return a !== undefined && (ACCESS_REASONS as readonly unknown[]).includes(a.state) && whole(a.at);
+}
 export function validCatalogProbe(value: unknown): value is CatalogProbe {
   const p = record(value);
   return p !== undefined && text(p.version, 256) && whole(p.at) && typeof p.passed === "boolean" && (p.by === "auto" || p.by === "operator" || p.by === "manual")
@@ -124,7 +137,7 @@ function validLifecycle(m: Record<string, unknown>): boolean {
 export function validCatalogModel(value: unknown): value is CatalogModel {
   const m = record(value);
   return m !== undefined && typeof m.name === "string" && NAME.test(m.name) && text(m.id, 256) && text(m.version, 256) && (m.displayName === undefined || text(m.displayName, MODEL_DISPLAY_NAME_MAX)) && (m.origin === "seed" || m.origin === "discovered")
-    && validLifecycle(m) && whole(m.discoveredAt) && whole(m.seenAt) && (m.price === undefined || validCatalogPrice(m.price)) && (m.probe === undefined || validCatalogProbe(m.probe));
+    && validLifecycle(m) && whole(m.discoveredAt) && whole(m.seenAt) && (m.price === undefined || validCatalogPrice(m.price)) && (m.probe === undefined || validCatalogProbe(m.probe)) && (m.access === undefined || validCatalogAccess(m.access));
 }
 export function validCatalogSnapshot(value: unknown): value is CatalogSnapshot {
   const s = record(value);
@@ -170,26 +183,33 @@ export const retirementDay = (on: number): string => new Date(on).toISOString().
 
 /**
  * The model's state. `hidden` is the operator overlay's answer for it (true: hidden, false: explicitly shown, undefined: no overlay). A model past its dated retirement (`now` given) is `retired` and never
- * offered, whatever else holds. No price: never offered; a probe that failed for the current
+ * offered, whatever else holds. On Rovara's own Bedrock (`source` rovara) a seed the list no longer shows is `missing` and a model Bedrock says the account cannot call (no access, no quota) is `unavailable`: neither is offered.
+ * No price: a discovered model is never offered, and a Rovara AI seed is (a price in doubt is charged conservatively, price-doubt.ts); a probe that failed for the current
  * version: never offered. A discovered model is offered only with a passed probe for its current version while still listed. A seed is offered while it waits for its check (no probe yet for its
  * current version, a throttled provider, the day's cap): a company's saved step model never stops working because a check has not run yet (catalogCheck says it is waiting).
  */
-export function modelState(model: CatalogModel, hidden: boolean | undefined, now?: number): CatalogState {
+export function modelState(model: CatalogModel, hidden: boolean | undefined, now?: number, source?: CatalogSource): CatalogState {
   if (hidden === true) return "hidden";
   if (now !== undefined && shutDown(model, now)) return "retired";
+  // Rovara's own Bedrock list is the truth for what exists: a seed the list no longer shows is missing, not offered (it was only ever offered "by name"). Another provider's seeds stay offered (a saved choice keeps working).
+  // A model the policy names as a step's default is never missing for that reason: a list that came back short (a first run, a partial answer) must not leave a step with no default.
+  if (source === "rovara" && model.origin === "seed" && model.goneAt !== undefined && !POLICY_DEFAULT_MODELS.includes(model.name)) return "missing";
+  if (model.access !== undefined) return "unavailable";
   if (probeFailed(model)) return "failed";
-  if (model.price === undefined) return "discovered";
+  // A seed with no exact price on Rovara's own Bedrock is still offered: a price in doubt never refuses a call (price-doubt.ts, D7); the gateway charges the conservative price and logs the doubt. A discovered model with no price is not offered.
+  if (model.price === undefined) return model.origin === "seed" && source === "rovara" ? "offered" : "discovered";
   if (model.origin === "seed") return "offered";
   if (!toolVerified(model)) return "priced";
   return model.goneAt === undefined ? "offered" : "tool_verified";
 }
 /** The model's tool-calling check as people read it: passed for its current version, failed for it (with the probe's fixed reason word), or still waiting for one. */
-export type CatalogCheck = { check: "passed" } | { check: "waiting" } | { check: "failed"; reason: ProbeReason | "unknown" };
+export type CatalogCheck = { check: "passed" } | { check: "waiting" } | { check: "failed"; reason: ProbeReason | AccessReason | "unknown" };
 export function catalogCheck(model: CatalogModel): CatalogCheck {
+  if (model.access !== undefined) return { check: "failed", reason: model.access.state };
   if (probeFailed(model)) return { check: "failed", reason: model.probe?.reason ?? "unknown" };
   return toolVerified(model) ? { check: "passed" } : { check: "waiting" };
 }
-export const modelOffered = (model: CatalogModel, hidden: boolean | undefined, now?: number): boolean => modelState(model, hidden, now) === "offered";
+export const modelOffered = (model: CatalogModel, hidden: boolean | undefined, now?: number, source?: CatalogSource): boolean => modelState(model, hidden, now, source) === "offered";
 
 /** One listed model merged over what the catalog already held (price and probe kept, a seed stays a seed, never gone while listed). */
 function mergeFound(old: CatalogModel | undefined, f: DiscoveredModel, seeds: ReadonlyMap<string, string>, now: number): CatalogModel {
@@ -213,13 +233,24 @@ function mergeFound(old: CatalogModel | undefined, f: DiscoveredModel, seeds: Re
  * The catalog after one discovery. A model in `found` is kept (its price and probe survive; a new version of it drops the old probe's standing, not its record), a new one is added
  * at `discovered` (or as a seed when its name is one of `seeds`), and a model the list no longer shows is marked gone, never deleted (its history stays). Every seed is recorded, listed or not.
  */
+/**
+ * What the successful list does not show: a model marked gone (once) and counted, so a list that stops showing it for VANISHED_RUNS runs reads as retiring now; every seed recorded, listed or not. A seed that is another name
+ * for a listed model (the dated name of a Claude profile the list shows under its undated name: one Bedrock id) is listed, not gone.
+ */
+function keepUnlisted(out: Map<string, CatalogModel>, prior: ReadonlyMap<string, CatalogModel>, found: readonly DiscoveredModel[], seeds: ReadonlyMap<string, string>, now: number): void {
+  const listedIds = new Set(found.map((f) => f.id));
+  for (const [name, old] of prior) {
+    if (out.has(name)) continue;
+    if (old.origin === "seed" && listedIds.has(old.id)) { const { goneAt: _goneAt, goneRuns: _goneRuns, ...alive } = old; out.set(name, { ...alive, seenAt: now }); continue; } // eslint-disable-line @typescript-eslint/no-unused-vars -- dropped on purpose
+    out.set(name, { ...old, ...(old.goneAt === undefined ? { goneAt: now } : {}), goneRuns: (old.goneRuns ?? 0) + 1 });
+  }
+  for (const [name, id] of seeds) if (!out.has(name)) out.set(name, { name, id, version: id, origin: "seed", discoveredAt: now, seenAt: now, ...(listedIds.has(id) ? {} : { goneAt: now }) });
+}
 export function mergeDiscovery(previous: CatalogSnapshot | undefined, source: CatalogSource, found: readonly DiscoveredModel[], seeds: ReadonlyMap<string, string>, now: number): CatalogSnapshot {
   const prior = new Map((previous?.models ?? []).map((m) => [m.name, m]));
   const out = new Map<string, CatalogModel>();
   for (const f of found) out.set(f.name, mergeFound(prior.get(f.name), f, seeds, now));
-  // A model the successful list does not show: marked gone (once) and counted, so a list that stops showing it for VANISHED_RUNS runs reads as retiring now.
-  for (const [name, old] of prior) if (!out.has(name)) out.set(name, { ...old, ...(old.goneAt === undefined ? { goneAt: now } : {}), goneRuns: (old.goneRuns ?? 0) + 1 });
-  for (const [name, id] of seeds) if (!out.has(name)) out.set(name, { name, id, version: id, origin: "seed", discoveredAt: now, seenAt: now, goneAt: now });
+  keepUnlisted(out, prior, found, seeds, now);
   return { version: (previous?.version ?? 0) + 1, source, savedAt: now, models: [...out.values()].slice(0, CATALOG_MODELS_MAX) };
 }
 

@@ -3,11 +3,12 @@
 // normal close path WITH its open Rovara pull request (the branch stays, so the pull request can be reopened) - but never a task whose work may not be published: that one gets one last reminder instead.
 //
 //   - Reads are bounded: up to `STALE_WAIT_PAGES_PER_PASS` pages of the company's open sessions a pass (`STALE_WAIT_PAGE` each) and the time budget, the place kept in the store between passes (a deployed schedule is a different function instance each time), and one task read each.
-//   - Idempotent: every notice is one NOTIFY row per task, wait revision and step, written only while absent, BEFORE the notice is queued; a revision that moves (a person answered, a new wait began) starts the clock again.
+//   - Idempotent: every notice is one NOTIFY row per task, wait revision and step, written only while absent, BEFORE the notice is told; a revision that moves (a person answered, a new wait began) starts the clock again.
 //   - Design review keeps its own timings (core/design-review/wait.ts): a review's wait is never judged here.
 //   - NOTHING HERE APPROVES, ANSWERS OR DECIDES. The close is the one thing it does, and only after the notice stood for its lead time and the unpublished-work check passed.
 import { AgentXError, INDEX_EXPIRY_ATTRIBUTE, change, companyScoped, designWaitOf, openAgentSessionKey, sessionEventId, when, type AgentSessionRecord, type DocumentStore, type StoredDocument } from "@agentx/contracts";
-import { attentionKindOf, queueStaleWaitNotice, type PeopleOf } from "../notify/attention.js";
+import { attentionKindOf } from "../notifier/web-drain.js";
+import type { PeopleOf } from "../notifier/web-people.js";
 import { staleWaitClosedWords, type StaleWaitNote } from "../notify/stale-wait-words.js";
 import { SessionStore } from "../sessions/store.js";
 import { closeLoadedTask } from "../task-flow/close.js";
@@ -19,6 +20,7 @@ import type { TaskRecord } from "../task-flow/records.js";
 import { log } from "../task-flow/support.js";
 import { waitsOnPerson } from "../task-flow/waits-on-person.js";
 import { publishedWorkCheck } from "./published-work.js";
+import { tellStaleWait } from "./tell.js";
 import { STALE_WAIT_TIMINGS, staleWaitDue, type StaleWaitStep, type StaleWaitTimings } from "./timings.js";
 
 /** Most pages (of `STALE_WAIT_PAGE` sessions) one pass reads: 2,000 sessions, so 96 passes a day cover about 190,000 session reads, ten times a 20,000-session company's open list. */
@@ -47,7 +49,7 @@ export interface StaleWaitPorts {
   timings?: StaleWaitTimings | undefined;
   /** The time this pass may use (ms). Default: no limit beyond the page. */
   budgetMs?: number | undefined;
-  /** The task's People, when the host keeps them (see `queueAttention`). Absent: the owner and the people the session names. */
+  /** The task's People, when the host keeps them (see `sessionPeople`). Absent: the owner and the people the session names. */
   peopleOf?: PeopleOf | undefined;
   pageSize?: number | undefined;
   /** Most pages one pass reads. Default: `STALE_WAIT_PAGES_PER_PASS`. */
@@ -203,7 +205,7 @@ async function finalInstead(ports: StaleWaitPorts, task: TaskRecord, revision: n
   return sent === "reminded" ? "skipped_unpublished" : sent === "already_sent" ? "final_sent" : sent;
 }
 
-/** One notice, once: its row first (only while absent), then the notice in the attention queue. A notice that could not be queued gives its row back, so the next pass tries again. */
+/** One notice, once: its row first (only while absent), then the notice through the notifier (`tellStaleWait`). A notice that could not be told gives its row back, so the next pass tries again. */
 async function sendNotice(ports: StaleWaitPorts, task: TaskRecord, revision: number, step: StaleWaitStep, nowMs: number): Promise<StaleWaitOutcome> {
   const { flow } = ports;
   const key = staleWaitNotifyKey(task.taskId, revision, step);
@@ -214,8 +216,8 @@ async function sendNotice(ports: StaleWaitPorts, task: TaskRecord, revision: num
   const written = await flow.store.put({ item: { ...key, entityType: "STALE_WAIT_NOTIFY", schemaVersion: 1, taskId: task.taskId, workflowRevision: revision, step, at, orgId: flow.companyId, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(nowMs / 1000) + NOTICE_KEEP_BACKSTOP_SECONDS }, condition: when.absent() });
   if (!written.applied) return "already_sent";
   const session = live;
-  const queued = await queueStaleWaitNotice({ store: flow.store, ...(flow.now === undefined ? {} : { now: flow.now }), log: (entry) => log(flow, entry), ...(ports.peopleOf === undefined ? {} : { peopleOf: ports.peopleOf }) }, { session, note: step, revision });
-  if (queued === 0) {
+  const told = await tellStaleWait(flow, ports.peopleOf, { session, note: step, revision });
+  if (told === 0) {
     await flow.store.delete({ key, condition: when.present() }).catch(() => undefined);
     return "no_route";
   }

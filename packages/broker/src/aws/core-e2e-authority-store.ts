@@ -7,6 +7,7 @@ import { combinedChecks } from "../core/task-flow/transaction-checks.js";
 import { grantKeyFor } from "./company-layout.js";
 import { ownPartitionRow } from "./company-check.js";
 import { codeRetentionStore } from "../core-host/retention.js";
+import { withRequestMemo } from "./request-read-memo-client.js";
 import type { HostedCreatorAuthority } from "../core/e2e/hosted-authority.js";
 
 type Inputs = { documentClient: { send(command: unknown): Promise<unknown> }; stateTableName: string; signInTableName: string | undefined };
@@ -29,7 +30,8 @@ export function hostedAuthorityStore(store: DocumentStore, inputs: Inputs): Docu
           ...(action.ExpressionAttributeValues === undefined ? {} : { ExpressionAttributeValues: Object.fromEntries(Object.entries(action.ExpressionAttributeValues).map(([name, value]) => [name, fromWire(value, name)])) }) };
         return { [step.Put ? "Put" : step.Update ? "Update" : step.Delete ? "Delete" : "ConditionCheck"]: decoded };
       });
-      return inputs.documentClient.send(new TransactWriteCommand({ ...command.input, TransactItems: steps }));
+      // Through the memo-aware client: a write empties the request's read memo, like every other write.
+      return withRequestMemo(inputs.documentClient).send(new TransactWriteCommand({ ...command.input, TransactItems: steps }));
     },
   } }));
   return new Proxy(store, { get(target, property) {

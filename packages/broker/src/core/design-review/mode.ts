@@ -24,6 +24,11 @@ export type DesignModeInput = {
   isHighRiskApprover?: boolean;
   /** The person typed `quick:` or pressed Quick (an explicit path of QUICK). */
   quick?: boolean;
+  /**
+   * Present only when the project has NO setting of its own (it never chose Off, Auto or Always): the task then gets a design review by default when it is big (`big-task.ts`: large or high-risk), whatever Understand's own
+   * `design.needed` said. A project's own mode is never touched by it.
+   */
+  byDefault?: { big: boolean };
 };
 
 export { skipVerdict, skipRefusalText, designReasonPhrase, type SkipVerdict };
@@ -52,6 +57,9 @@ export type DesignModeDecision =
     skip: SkipVerdict;
   };
 
+/** Whether Auto turns the review on: Understand says the design is needed, or (a project with no setting of its own) the task is big. */
+const needsDesign = (design: { needed: boolean } | undefined, byDefault: { big: boolean } | undefined): boolean => design?.needed === true || byDefault?.big === true;
+
 /**
  * The resolution of the mode, in the order the table gives it. Understand must have returned `ready` first: `answer` (a Just-answer) and `questions` are not decided, so a task that was
  * answered never gets a design review, and `design first:` waits for Understand to be ready like everything else.
@@ -61,7 +69,7 @@ export type DesignModeDecision =
  * 2. the person pressed Skip and the skip rules allow it: OFF, decidedBy `person_skip` (a refused Skip is ignored and recorded in `skipRefused`);
  * 3. setting `never`: OFF;
  * 4. setting `always`: ON for every ready task;
- * 5. setting `auto`: ON when `design.needed`; else OFF. An explicit `quick:` turns it OFF here, with its reason.
+ * 5. setting `auto`: ON when `design.needed` (or, for a project with no setting of its own, when the task is big: `byDefault`); else OFF. An explicit `quick:` turns it OFF here, with its reason.
  * `quick:` under `always`, or beside design first, runs Full and says so.
  */
 export function resolveDesignMode(input: DesignModeInput): DesignModeDecision {
@@ -91,7 +99,7 @@ export function resolveDesignMode(input: DesignModeInput): DesignModeDecision {
   }
   if (setting.mode === "never") return off("never", "setting_never");
   if (setting.mode === "always") return on("always");
-  if (design?.needed === true) return quick ? off("auto", "quick_chosen") : on("auto");
+  if (needsDesign(design, input.byDefault)) return quick ? off("auto", "quick_chosen") : on("auto");
   return off("auto", "not_needed");
 }
 

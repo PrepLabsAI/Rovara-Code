@@ -160,6 +160,14 @@ const sha256 = (text: string): string => createHash("sha256").update(text).diges
 const unavailable = (planSha256: string, reason: PlanDryRunUnavailableReason): PlanDryRunReport => ({ schemaVersion: PLAN_DRY_RUN_SCHEMA_VERSION, status: "UNAVAILABLE", planSha256, reason });
 const cancelled = (signal: AbortSignal): Error => (signal.reason instanceof Error ? signal.reason : new Error("the plan dry run was cancelled"));
 
+/** The progress line of a dry run: how many checks were tried and how many of them could not run (broken, or not run at all). Only counts, from the fixed report. */
+export function planDryRunWords(report: PlanDryRunReport): string {
+  if (report.status !== "COMPLETE") return "Rovara could not try the proposed checks on the code as the task started.";
+  const tried = report.checks.filter((check) => check.class !== "not-checked").length;
+  const couldNot = report.checks.filter((check) => check.class === "broken" || check.class === "not-run").length;
+  return `Rovara tried ${String(tried)} of the proposed checks on the code as the task started${couldNot === 0 ? "" : `; ${String(couldNot)} could not run`}.`;
+}
+
 /** Tries the checks on the unchanged code and returns the fixed report. Never throws except for the operation's own cancellation. */
 export async function runPlanDryRun(input: PlanDryRunInput): Promise<PlanDryRunReport> {
   const planSha256 = sha256(input.planText);

@@ -109,6 +109,8 @@ export interface WorkflowSubjectOptions {
    */
   checkDecision?: (context: { task: Record<string, unknown>; workflow: WorkflowSnapshot; attempt: DecisionAttempt; /** Every verified approver, the first being the one the decision is recorded under. */ approvers: readonly Principal[] }) => void | Promise<void>;
   /** Task fields written in the SAME update as the decision (they ride the task's own write, so they cannot be added as extra items). Used to freeze the task's limit at plan approval. */
+  /** The workflow the decision writes, when the host has more to say of it (design review's second decision point turns the review on as the requirements are approved). Runs after the engine answered; the result is what is committed. */
+  afterDecision?: (context: { task: Record<string, unknown>; before: WorkflowSnapshot; after: WorkflowSnapshot; attempt: DecisionAttempt }) => Promise<WorkflowSnapshot>;
   decidedTaskOps?: (context: { task: Record<string, unknown>; before: WorkflowSnapshot; after: WorkflowSnapshot; attempt: DecisionAttempt }) => readonly ChangeOp[] | Promise<readonly ChangeOp[]>;
   onDecided?: (context: { taskId: string; task: Record<string, unknown>; before: WorkflowSnapshot; after: WorkflowSnapshot; attempt: DecisionAttempt; approver: Principal; at: string; /** The risk the request was graded at. */ risk?: DecisionRisk | undefined }) => readonly TransactItem[] | Promise<readonly TransactItem[]>;
   /** Whether a verified repository collaborator may decide as a project approver (decision 45.3). Default true. Ignored when `actorFor` is given. */
@@ -214,6 +216,11 @@ async function approveApplicationPlan(options: WorkflowSubjectOptions, attempt: 
   return attempt.outcome === "approve" && artifact !== undefined && options.applicationPlanning !== undefined
     ? options.applicationPlanning.approve({ task: { ...task, workflow: before } as ApplicationTask, before, after, artifact, at })
     : undefined;
+}
+
+/** The workflow the decision writes: the engine's answer, as the host's own `afterDecision` has it. */
+async function workflowAfterDecision(options: Pick<WorkflowSubjectOptions, "afterDecision">, context: Parameters<NonNullable<WorkflowSubjectOptions["afterDecision"]>>[0]): Promise<WorkflowSnapshot> {
+  return options.afterDecision === undefined ? context.after : options.afterDecision(context);
 }
 
 export function createWorkflowDocumentSubject(options: WorkflowSubjectOptions): DecisionSubject {
@@ -337,6 +344,7 @@ export function createWorkflowDocumentSubject(options: WorkflowSubjectOptions): 
       const taskId = loaded.request.subject.id;
       const application = await approveApplicationPlan(options, attempt, task, workflow, after, decidedArtifact, at);
       if (application !== undefined) after = application.workflow;
+      after = await workflowAfterDecision(options, { task, before: workflow, after, attempt });
       const decidedExtra = options.onDecided === undefined ? [] : await options.onDecided({ taskId, task, before: workflow, after, attempt, approver, at, risk: loaded.request.risk });
       // The live access fences of every approver the engine accepted (the People revision): a change of who may act between the check and the commit refuses the decision.
       const fences = new Map<string, TransactItem>();

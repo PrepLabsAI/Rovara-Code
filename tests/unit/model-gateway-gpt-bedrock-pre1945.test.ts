@@ -258,11 +258,12 @@ describe("encrypted reasoning from a GPT-6 model is dropped, never a throw (it i
 });
 
 describe("beta AND production hold all three GPT models back until a real two-turn tool call passes: in the list and on a call", () => {
-  const HELD = { beta: parseDisabledAgentModels(MODEL_GATEWAY_ROVARA_AI_DISABLED.beta), production: parseDisabledAgentModels(MODEL_GATEWAY_ROVARA_AI_DISABLED.production) };
+  // One policy, the same on every environment: both environments' held list is the one value.
+  const HELD = { beta: parseDisabledAgentModels(MODEL_GATEWAY_ROVARA_AI_DISABLED), production: parseDisabledAgentModels(MODEL_GATEWAY_ROVARA_AI_DISABLED) };
   it("both environments' disabled value names every GPT id exactly as the seed does, the seed entries stay in the built-in list (turning on is one context line), and the CDK context carries it", () => {
     for (const env of ["beta", "production"] as const) {
       for (const id of IDS) expect(HELD[env].has(id), `${env} ${id}`).toBe(true);
-      expect(modelGatewayCdkContext(env, "us-east-1", "a".repeat(40)).rovaraModelGatewayRovaraAiDisabled).toBe(MODEL_GATEWAY_ROVARA_AI_DISABLED[env]);
+      expect(modelGatewayCdkContext(env, "us-east-1", "a".repeat(40)).rovaraModelGatewayRovaraAiDisabled).toBe(MODEL_GATEWAY_ROVARA_AI_DISABLED);
       const o = offeredModelsFor("rovara", { models: parseRovaraAiModels(ALL, "us-east-1") }, HELD[env]);
       expect(o.ok && o.models.filter((m) => m.includes("gpt-6"))).toEqual([]);
     }
@@ -270,7 +271,7 @@ describe("beta AND production hold all three GPT models back until a real two-tu
     for (const id of IDS) expect(seeded.get(id)).toBe(id);
     // Beta's value is the Fable hold plus the three GPT ids: turning the GPT models on is removing those three ids from beta's line, and nothing else.
     const gptOff = (v: string | undefined) => (v ?? "").split(",").filter((m) => !m.includes("gpt-6")).join(",");
-    expect(gptOff(MODEL_GATEWAY_ROVARA_AI_DISABLED.beta)).toBe("claude-fable-5-2");
+    expect(gptOff(MODEL_GATEWAY_ROVARA_AI_DISABLED)).toBe("claude-fable-5-2");
   });
   const held: Array<[string, string]> = [["beta", IDS[0]], ["beta", IDS[1]], ["beta", IDS[2]], ["production", IDS[0]], ["production", IDS[1]], ["production", IDS[2]], ["beta", "claude-fable-5-2"], ["production", "claude-fable-5-2"]];
   it.each(held)("%s: a call for %s is refused whatever the token names, with no fallback saved: nothing is sent and nothing is billed", async (env, id) => {

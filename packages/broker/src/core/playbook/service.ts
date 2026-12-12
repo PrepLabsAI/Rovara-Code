@@ -7,6 +7,7 @@
 //  - a host that did not answer: the step waits and tries again.
 import {
   agentXError,
+  lessonKey,
   type AuditSink,
   type CodeSettings,
   type DocumentStore,
@@ -29,7 +30,9 @@ import { runningProcessOf } from "./process.js";
 import { stepInstructionLayers, wholeAgentLayers } from "./process-reviewers.js";
 import type { PlaybookReading, PlaybookSource } from "./source.js";
 import { designReviewFileRefusal, readProjectPlaybook, syncProjectPlaybook, type PlaybookSyncResult } from "./store.js";
-import { computeHowWeWork } from "./view.js";
+import { computeHowWeWork, type TeamRuleRow } from "./view.js";
+import { languagesFoundOf } from "./languages-found.js";
+import { liveRules, readTeamRules, ruleSentence } from "../../lessons/team-rules.js";
 import { environmentAtStart } from "../environment/derive.js";
 import { environmentRepositoriesOf } from "../environment/store.js";
 import { checkCoverageOf } from "./check-coverage.js";
@@ -151,10 +154,28 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
   const environmentChecksOf = async (definition: { name: string; repositories: unknown } | undefined): Promise<Array<{ label: string }>> =>
     definition === undefined ? [] : (await environmentAtStart(deps.store, deps.companyId, definition.name, environmentRepositoriesOf(definition.repositories))).checks;
   /** Whether Rovara has any check it can run for the project (saved setups, then the scan's detectors) and the CI steps it could not read; undefined when it could not tell. */
-  const coverageOf = async (definition: { name: string } | undefined, saved: number): Promise<HowWeWorkView["stages"][number]["checkCoverage"]> => {
-    if (definition === undefined) return undefined;
-    const scans = deps.scans === undefined ? undefined : await deps.scans(definition.name).catch(() => undefined);
-    return checkCoverageOf(saved, scans);
+  const scansOf = async (definition: { name: string } | undefined): Promise<readonly ScanRepo[] | undefined> =>
+    definition === undefined || deps.scans === undefined ? undefined : deps.scans(definition.name).catch(() => undefined);
+  /** The check stage's coverage and the languages found, from ONE read of the scans. */
+  const scanFactsOf = async (definition: { name: string } | undefined, saved: number): Promise<{ checkCoverage: HowWeWorkView["stages"][number]["checkCoverage"]; languages: string[] }> => {
+    const scans = await scansOf(definition);
+    return { checkCoverage: definition === undefined ? undefined : checkCoverageOf(saved, scans), languages: languagesFoundOf(scans) };
+  };
+  /**
+   * Hosted: the rules made from lessons (team rules), each with the lesson it came from (its title, read from the lesson's own row, and the day the rule was made). A rule whose lesson cannot be read is still listed, without it. A team rules row that
+   * cannot be read leaves them out: the page never fails for them, and a step is still told them by its own read.
+   */
+  const teamRulesOf = async (project: string): Promise<TeamRuleRow[] | undefined> => {
+    if (!appRules) return undefined;
+    try {
+      const rules = liveRules(await readTeamRules(deps.store, deps.companyId, project));
+      return await Promise.all(rules.map(async (rule): Promise<TeamRuleRow> => {
+        const row = await deps.store.get(lessonKey(deps.companyId, project, rule.fromLesson)).catch(() => undefined);
+        const title = row?.["entityType"] === "LESSON" && typeof row["title"] === "string" && row["title"].trim() !== "" ? row["title"].trim() : undefined;
+        const [repo, ...more] = rule.repos;
+        return { id: rule.id, text: ruleSentence(rule), ...(title === undefined ? {} : { fromLesson: { title, day: new Date(rule.createdAt).toISOString().slice(0, 10) } }), ...(repo !== undefined && more.length === 0 && /^[a-z][a-z0-9-]{0,62}$/u.test(repo) ? { repo } : {}) };
+      }));
+    } catch { return undefined; }
   };
 
   return {
@@ -174,7 +195,7 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
       const stored = await readProjectPlaybook({ store: deps.store, companyId: deps.companyId }, project);
       const environmentChecks = await environmentChecksOf(registered?.definition);
       return {
-        view: computeHowWeWork({ project, playbookRevision: stored.revision, file: shown.status === "ok" ? file : undefined, ...(appRules ? { appRules: (await projectRules(project)).rules } : {}), definition: registered?.definition, environmentChecks, checkCoverage: await coverageOf(registered?.definition, environmentChecks.length), codeSettings }),
+        view: computeHowWeWork({ project, playbookRevision: stored.revision, file: shown.status === "ok" ? file : undefined, ...(appRules ? { appRules: (await projectRules(project)).rules } : {}), teamRules: await teamRulesOf(project), definition: registered?.definition, environmentChecks, ...(await scanFactsOf(registered?.definition, environmentChecks.length)), codeSettings }),
         file: stateOf(shown),
         playbook: stored,
       };
@@ -186,7 +207,7 @@ export function createPlaybookService(deps: PlaybookServiceDeps): PlaybookServic
       const file = playbookIsEmpty(parsed.file) ? undefined : parsed.file;
       const stored = await readProjectPlaybook({ store: deps.store, companyId: deps.companyId }, project);
       const environmentChecks = await environmentChecksOf(registered?.definition);
-      return { view: computeHowWeWork({ project, playbookRevision: stored.revision, file, ...(appRules ? { appRules: (await projectRules(project)).rules } : {}), definition: registered?.definition, environmentChecks, checkCoverage: await coverageOf(registered?.definition, environmentChecks.length), codeSettings: await codeSettingsOf(project) }) };
+      return { view: computeHowWeWork({ project, playbookRevision: stored.revision, file, ...(appRules ? { appRules: (await projectRules(project)).rules } : {}), teamRules: await teamRulesOf(project), definition: registered?.definition, environmentChecks, ...(await scanFactsOf(registered?.definition, environmentChecks.length)), codeSettings: await codeSettingsOf(project) }) };
     },
     async pin(project) {
       const { reading } = await current(project);

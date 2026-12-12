@@ -48,6 +48,14 @@ export const CORE_OUTBOX_STREAM_RELAY_VARIABLE = "ROVARA_CORE_OUTBOX_STREAM_RELA
 export const CORE_OUTBOX_STREAM_RELAY_ON = "on";
 
 /**
+ * Design review (owner 2026-12-11): the variable the infrastructure sets to exactly `1` on EVERY install, so the design review stage exists everywhere the same way (beta and production alike). It is a constant of the template,
+ * never an operator choice: whether a company allows it, and whether a project runs it (Off, Auto or Always, or by default on large or high-risk tasks), are the company's and the project's own settings. The broker alone reads it
+ * (broker/src/core/design-review/switch.ts), as the packed setting `coreDesignReview`.
+ */
+export const CORE_DESIGN_REVIEW_VARIABLE = "DESIGN_REVIEW_ENABLED";
+export const CORE_DESIGN_REVIEW_ON = "1";
+
+/**
  * Core switch-on blocker (2026-11-17): where the core engine's model calls go on an AWS install, as stack parameters of their own, so `agentx upgrade` keeps them like the other core
  * settings (a template overlay was dropped by every upgrade). Both the broker and the dispatcher get them packed in AGENTX_SETTINGS (broker-environment.ts: a URL's slashes cannot
  * be packed, so the stack holds the gateway's HOST and the function gets `https://<host>`), and core-host/gateway-model-access.ts reads the variables. Both empty (the default):

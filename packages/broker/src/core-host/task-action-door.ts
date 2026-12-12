@@ -72,7 +72,8 @@ export interface TaskActionDoorInput {
 }
 
 export async function taskActionDoorAnswer(input: TaskActionDoorInput): Promise<BrokerResponse> {
-  const body = parseBody(TaskActionPressRequestSchema, input.body);
+  // A body the door cannot read is refused only to someone with a standing on the task; anyone else is told the missing task's answer, whatever they sent.
+  const body = await Promise.resolve().then(() => parseBody(TaskActionPressRequestSchema, input.body)).catch(async (error: unknown) => { await input.viewActions(); throw error; });
   // The id: an action the registry knows is pressed; any other is a link of the view (never posted) or unknown.
   if (!TaskViewActionIdSchema.safeParse(input.actionId).success || !KNOWN.has(input.actionId)) {
     const link = (await input.viewActions().catch(rethrowNotFound)).some((action) => action.id === input.actionId && action.href !== undefined);

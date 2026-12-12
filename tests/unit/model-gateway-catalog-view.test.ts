@@ -102,25 +102,19 @@ describe("the operator's hide and unhide", () => {
   });
 });
 
-describe("a seed with no exact price is held back, and no unhide brings it back (money is never guessed)", () => {
+describe("a Rovara AI seed with no exact price is still offered and charged conservatively (price-doubt.ts); the own-key sources hold it back", () => {
   const probed = (id: string, passed = true) => ({ version: id, at: T, passed, by: "auto" as const, inputTokens: 1, outputTokens: 1, costMicros: 1, reasoning: "none" as const });
   const seedRecord = (name: string, id: string, over: Partial<CatalogModel> = {}): CatalogModel => ({ name, id, version: id, origin: "seed", discoveredAt: T, seenAt: T, price, probe: probed(id), ...over });
-  it("Rovara AI: the offered list and admission drop the unpriced seed, the unhide does not undo it, and the refusal can tell why", async () => {
-    const { view, state } = live({ rovara: snap("rovara", [seedRecord("claude-opus-5-5", "us.anthropic.claude-opus-5-5"), seedRecord("us.amazon.ergo-1.0", "us.amazon.ergo-1.0", { price: undefined })]) });
+  it("Rovara AI: the offered list keeps the unpriced seed, it is not disabled and not refused as unpriced (the call is charged at the conservative price); a discovered model with no price is still not offered", async () => {
+    const { view } = live({ rovara: snap("rovara", [seedRecord("claude-opus-5-5", "us.anthropic.claude-opus-5-5"), seedRecord("us.amazon.ergo-1.0", "us.amazon.ergo-1.0", { price: undefined }), verified("qwen.new", "qwen.new", { price: undefined })]) });
     const disabled = view.disabled(new Set()); const models = view.rovaraModels(SEED);
     await view.reload();
-    expect(offeredModelsFor("rovara", { models }, disabled, { catalog: view })).toEqual({ ok: true, models: ["claude-opus-5-5"] });
-    expect(disabled.has("us.amazon.ergo-1.0")).toBe(true);
-    expect(view.rovaraUnpriced("us.amazon.ergo-1.0")).toBe(true);
-    expect(view.rovaraUnpriced("claude-opus-5-5")).toBe(false);
-    state.overlay = hide("rovara", "us.amazon.ergo-1.0", false, 2);
-    await view.reload();
-    expect(disabled.has("us.amazon.ergo-1.0")).toBe(true);
-    // Its price comes back at the next run: offered again.
-    state.snaps = { rovara: snap("rovara", [seedRecord("claude-opus-5-5", "us.anthropic.claude-opus-5-5"), seedRecord("us.amazon.ergo-1.0", "us.amazon.ergo-1.0")], 2) };
-    await view.reload();
-    expect(disabled.has("us.amazon.ergo-1.0")).toBe(false);
     expect(offeredModelsFor("rovara", { models }, disabled, { catalog: view })).toEqual({ ok: true, models: ["claude-opus-5-5", "us.amazon.ergo-1.0"] });
+    expect(disabled.has("us.amazon.ergo-1.0")).toBe(false);
+    expect(view.rovaraUnpriced("us.amazon.ergo-1.0")).toBe(false);
+    expect(view.rovaraUnpriced("claude-opus-5-5")).toBe(false);
+    expect(view.rovaraUnpriced("qwen.new")).toBe(true);
+    expect([...models.keys()]).not.toContain("qwen.new");
   });
   it("own-key sources: an unpriced seed is not listed and not served; a priced one is; no record at all leaves the constants as they were", async () => {
     const { view } = live({ openai: snap("openai", [seedRecord("gpt-6.2-sol", "gpt-6.2-sol", { price: undefined }), seedRecord("gpt-6.1-terra", "gpt-6.1-terra")]) });
@@ -182,7 +176,7 @@ describe("the size limit is configurable and no longer fixed", () => {
 describe("a never-probed seed stays usable; only a failed probe holds a seed back", () => {
   const seed = (name: string, id: string, over: Partial<CatalogModel> = {}): CatalogModel => ({ name, id, version: id, origin: "seed", discoveredAt: T, seenAt: T, price, ...over });
   const probe = (id: string, passed: boolean) => ({ version: id, at: T, passed, by: "auto" as const, inputTokens: 1, outputTokens: 1, costMicros: 1, reasoning: "none" as const, ...(passed ? {} : { reason: "no_tool_call" as const }) });
-  it("Rovara AI: a never-probed seed is offered and not disabled; a failed one is held back and disabled; a passed one is offered (a seed the list no longer shows too)", async () => {
+  it("Rovara AI: a never-probed seed is offered and not disabled; a failed one is held back and disabled; a passed one is offered; a seed Bedrock's list no longer shows is missing, held back and disabled", async () => {
     const { view } = live({ rovara: snap("rovara", [
       seed("claude-opus-5-5", "us.anthropic.claude-opus-5-5", { probe: probe("us.anthropic.claude-opus-5-5", true), goneAt: T }),
       seed("us.amazon.ergo-1.0", "us.amazon.ergo-1.0", { probe: probe("us.amazon.ergo-1.0", false) }),
@@ -191,8 +185,8 @@ describe("a never-probed seed stays usable; only a failed probe holds a seed bac
     const seeds = new Map([...SEED, ["zai.glm-5", "zai.glm-5"]]);
     const disabled = view.disabled(new Set()); const models = view.rovaraModels(seeds);
     await view.reload();
-    expect(offeredModelsFor("rovara", { models }, disabled, { catalog: view })).toEqual({ ok: true, models: ["claude-opus-5-5", "zai.glm-5"] });
-    expect([...disabled]).toEqual(["us.amazon.ergo-1.0"]);
+    expect(offeredModelsFor("rovara", { models }, disabled, { catalog: view })).toEqual({ ok: true, models: ["zai.glm-5"] });
+    expect([...disabled]).toEqual(["claude-opus-5-5", "us.amazon.ergo-1.0"]);
     expect(view.rovaraUnpriced("zai.glm-5")).toBe(false);
   });
   it("the check reads waiting, failed with its reason, or passed; a name the catalog does not know says nothing", async () => {

@@ -108,7 +108,7 @@ describe("the release data the control plane deploy carries", () => {
 
   it("the install default model is the register's build default on both environments, and a value the stack accepts", () => {
     for (const env of RELEASE_ENVIRONMENTS) {
-      expect(CONTROL_PLANE_RELEASE_PARAMETERS[env].CoreAgentModel).toBe(RELEASE_MODEL_REGISTER.defaults[env].build);
+      expect(CONTROL_PLANE_RELEASE_PARAMETERS[env].CoreAgentModel).toBe(RELEASE_MODEL_REGISTER.defaults.build);
       expect(isCoreAgentModelId(CONTROL_PLANE_RELEASE_PARAMETERS[env].CoreAgentModel!)).toBe(true);
     }
   });

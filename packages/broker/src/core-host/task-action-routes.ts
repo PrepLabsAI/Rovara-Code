@@ -24,6 +24,7 @@ import { readTask } from "../core/task-flow/reads.js";
 import { queueBlockOf, type QueueBlock } from "../core/task-flow/task-queue-read.js";
 import { readsOwnQueue } from "./app/task-view.js";
 import { taskStandingFor, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
+import { proofSummaryOfTask } from "../core/build-step/requirement-proof.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import type { ChatThreads } from "./chat-threads.js";
 import { chatApprovalMethod, chatPressToken } from "./hosted-chat-approval.js";
@@ -420,7 +421,11 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
       if (membership === undefined) return undefined;
       const target = await options.mount(membership.companyId);
       const task = await readTask(target.runtime.flow.deps, taskId);
-      return task === undefined || task.companyId !== membership.companyId ? undefined : standingOf(target, membership, deployed, task, standingOptions);
+      const served = task === undefined || task.companyId !== membership.companyId ? undefined : await standingOf(target, membership, deployed, task, standingOptions);
+      // W1211 D5: a list row that waits to be merged carries the proof summary's counts (one proof read per merge ask, never per row).
+      if (served === undefined || standingOptions?.rowProof !== true || served.view.wait?.code !== "READY_TO_MERGE") return served;
+      const proof = await proofSummaryOfTask(target.runtime.flow.deps, task!, task!.workflow);
+      return proof?.summary === undefined ? served : { ...served, proof: { level: proof.level, counts: proof.summary.counts } };
     },
 
     /**

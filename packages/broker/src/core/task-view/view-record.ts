@@ -3,7 +3,7 @@
 //
 // `version` is the workflow's own revision: it rises when the engine moves the task. A change the revision does not see (CI turns green, the queue moves) still changes the view, so a poller trusts the ETag, never the number.
 import { createHash } from "node:crypto";
-import { EMPTY_PROOF, proofLevelFor, taskMoneyValue, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewApproval, type TaskViewCore, type TaskViewCost, type TaskViewMergeApproval, type TaskViewOverride, type TaskViewNeeds, type TaskViewPullRequest, type TaskViewSpendSource, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
+import { EMPTY_PROOF, proofLevelFor, taskMoneyValue, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewApproval, type TaskViewCore, type TaskViewCost, type TaskViewMergeApproval, type TaskViewOverride, type TaskViewNeeds, type TaskViewStep, type TaskViewPullRequest, type TaskViewSpendSource, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskRecord } from "../task-flow/records.js";
 import { clip } from "./view.js";
 
@@ -28,6 +28,8 @@ export interface TaskViewExtras {
   needs?: TaskViewNeeds | undefined;
   /** The overrides on the task (`viewOverridesOf`), for every reader of the view. */
   overrides?: TaskViewOverride[] | undefined;
+  /** The model each step ran on (`viewStepsOf`). */
+  steps?: TaskViewStep[] | undefined;
 }
 
 /** Where the task was asked from, in the view's five words: the origin the server wrote, else the client the task started under. */
@@ -136,7 +138,7 @@ export function assembleTaskView(record: TaskRecord, core: TaskViewCore, extras:
     prs: pullRequestsOf(record.workflow, extras.prChecks ?? "none"),
     proofHere: proofHereOf(proof), updatedAt: record.updatedAt,
     // The members the page may add when it has them: left out (never null or empty) when this install does not serve them.
-    ...presentOnly({ canMessage: extras.canMessage, card: extras.card, approvedBy: extras.approvedBy, deciders: extras.deciders, mergeApproval: extras.mergeApproval, needs: extras.needs, overrides: extras.overrides }),
+    ...presentOnly({ canMessage: extras.canMessage, card: extras.card, approvedBy: extras.approvedBy, deciders: extras.deciders, mergeApproval: extras.mergeApproval, needs: extras.needs, overrides: extras.overrides, steps: extras.steps }),
     ...(extras.card !== undefined || extras.cardUnavailable === undefined || core.wait?.code !== "PLAN_APPROVAL" ? {} : { cardUnavailable: extras.cardUnavailable }),
   };
 }

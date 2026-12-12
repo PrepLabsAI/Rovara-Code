@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
-  OVERRIDE_REASON_MIN, WorkflowSnapshotSchema, approvedAnywayLine, createWorkflowSnapshot, decideWorkflow, submitWorkflowArtifact, type ActionResult, type WorkflowSnapshot,
+  OVERRIDE_REASON_MIN, redactText, WorkflowSnapshotSchema, approvedAnywayLine, createWorkflowSnapshot, decideWorkflow, submitWorkflowArtifact, type ActionResult, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { planApproveAnywayWhen } from "../../packages/broker/src/core/task-actions/effects/plan.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
@@ -177,6 +177,15 @@ describe("what a person types is kept redacted on the decision", () => {
     const reason = after.decisions.at(-1)!.reason;
     expect(reason).not.toContain(SECRET);
     expect(reason).toContain("Please also handle retries.");
+  });
+
+  it("a change text of 500 characters whose redaction is longer is still decided, kept at 500 characters and redacted", () => {
+    const text = "Fetch from https://u:p@x.io first. ".repeat(20).slice(0, 500);
+    expect(redactText(text).length).toBeGreaterThan(500);
+    const after = decideWorkflow(blockedPlan(), request({ decision: "REQUEST_CHANGES", reason: text }), actor, { now: NOW, allowedSkipStages: [] });
+    const reason = after.decisions.at(-1)!.reason;
+    expect(reason.length).toBeLessThanOrEqual(500);
+    expect(reason).not.toContain("u:p@");
   });
 
   it("a repeat of the same press (same request id and words) is still a repeat, not a different decision", () => {

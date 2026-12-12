@@ -3,13 +3,12 @@
 //   registry          the company's own registry, with its `channel` point served by the company-scoped chat seam (`ChatThreads`): an adapter made for company A reaches company A's workspaces only, with A's token.
 //   companyOf         which company a chat tenant belongs to: a thread of another company's tenant (or nobody's) is never sent to.
 //   link              the task's page (`<origin>/app/sessions/<id>`), a plain https address or nothing.
-//   thread            none: the people-facing notices (`core/notify`) go to the places a person chose and never to the start thread, which the one notifier tells.
 import type { AdapterRegistry, OrgId, WorkflowSnapshot } from "@agentx/contracts";
 import { channelThreadHandler, messageSeenThreadNotice } from "../core/channel/thread-notices.js";
 import type { CodeMilestoneHandler } from "../core/milestones/milestones.js";
 import { PendingMilestoneDelivery } from "../core/milestones/pending-delivery.js";
 import type { ChannelMemberRule } from "../core/channel/company.js";
-import type { AttentionDeliveryDependencies } from "../core/notify/attention.js";
+import type { WebDrainDeps } from "../core/notifier/index.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { TaskThread } from "../core/channel/threads.js";
 import { projectPageUrl, sessionPageUrl } from "../core/decisions/open-path.js";
@@ -40,15 +39,14 @@ export function hostedChannelView(threads: Pick<ChatThreads, "adapterFor" | "cha
 
 /**
  * How the people-facing notices (`core/notify`: a person's chosen chat, their email) reach this company's chats. The thread a task was started from is NOT one of their places any more (ONE-PLAN 1211): it is told by the one notifier
- * from the task's view (`aws/hosted-notifier.ts`), so `thread` answers nothing and a "needs you" is never sent to it twice.
+ * from the task's view (`aws/hosted-notifier.ts`), so the delivery has no thread and a "needs you" is never sent to it twice.
  */
-export function hostedThreadNotification(input: HostedThreadNotificationInputs): Pick<AttentionDeliveryDependencies, "registry" | "companyOf" | "link" | "thread"> {
+export function hostedThreadNotification(input: HostedThreadNotificationInputs): Pick<WebDrainDeps, "registry" | "companyOf" | "link"> {
   const { threads, registry, companyId } = input;
   return {
     registry: hostedChannelView(threads, registry, companyId),
     companyOf: threads.companyOf,
     link: (session) => (session.orgId === companyId ? sessionPageUrl(input.origin(), session.sessionId) : undefined),
-    thread: async () => undefined,
   };
 }
 

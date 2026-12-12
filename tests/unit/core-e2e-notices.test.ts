@@ -11,6 +11,8 @@ import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
 import { createNoticeService, type NoticeServiceOptions } from "../../packages/broker/src/services/notices.js";
 import { failedBaseline, fiveScenarios, row } from "../support/e2e-scenario-results.js";
+import { writeNotifyPrefs } from "../../packages/broker/src/core/notify/prefs.js";
+import { queueAttention } from "../support/queue-attention.js";
 
 const ORG = TEST_COMPANY as OrgId;
 const AT = "2026-11-21T12:00:00.000Z";
@@ -46,10 +48,11 @@ async function delivery(options: { allowed?: boolean; otherCompany?: boolean; pr
   const extra: Pick<NoticeServiceOptions, "e2e"> = { e2e: async () => { projectionReads += 1; if (options.projectionFails) throw new Error("unavailable"); return applicationE2ENotice(w.objects, w.task); } };
   const notices = createNoticeService({ store: w.store, registry, now: () => new Date(AT), access: async () => options.allowed === false ? undefined : { owner: true },
     companyOf: () => options.otherCompany === true ? "org_11111111111111111111" : ORG,
-    log: () => undefined, thread: async () => ({ personId: ownerId, conversation: { channel: "examplechat", tenant: "team", space: "room", thread: "thread" } }), ...extra });
+    log: () => undefined, ...extra });
+  await writeNotifyPrefs({ store: w.store, now: () => new Date(AT) }, ORG, ownerId, { targets: [{ channel: "examplechat", conversation: { channel: "examplechat", tenant: "team", space: "room", thread: "thread" } }] });
   await w.store.transact(createTaskSessionItems({ orgId: ORG, sessionId, taskId: TASK, project: "demo", agent: { agentId: "rovara-code", name: "Rovara Code", version: 1 }, title: "Orders", owner, origin: "app", payer: { kind: "member", developerId: ownerId }, now: AT }));
   let facts: SessionTaskFacts = { companyId: ORG, taskId: TASK, project: "demo", ownerDeveloperId: ownerId, runStatus: "RUNNING", workflow: { stage: "IMPLEMENT", state: "RUNNING" }, step: "Coding", updatedAt: AT };
-  const deps: SummaryDependencies = { store: w.store, facts: { read: async () => facts }, cost: { costUsd: async () => 0 }, now: () => new Date(AT), onChange: [(change) => notices.queue(change)] };
+  const deps: SummaryDependencies = { store: w.store, facts: { read: async () => facts }, cost: { costUsd: async () => 0 }, now: () => new Date(AT), onChange: [async (change) => { await queueAttention({ store: w.store, now: () => new Date(AT) }, change); }] };
   await refreshSessionSummary(deps, ORG, sessionId);
   facts = { ...facts, workflow: { stage: "VERIFY", state: "BLOCKED" }, step: "Verification" };
   await refreshSessionSummary(deps, ORG, sessionId);

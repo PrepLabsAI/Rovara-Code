@@ -12,9 +12,11 @@ import { MAX_PER_ORGANIZATION, MAX_PER_PERSON, WORKSPACE_LIMITS_KEY, isWholeLimi
 import { emailIndexKey } from "../developer/store.js";
 import { profileAvatarUrl, profileDisplayName } from "../developer/github-profile.js";
 import { ownerKeyForSubject } from "./lambda.js";
-import { ownPartitionRow, resolveCompany, type CompanyMembershipReader } from "./company-check.js";
+import { membershipKey, ownPartitionRow, resolveCompany, type CompanyMembershipReader } from "./company-check.js";
 import { grantKeyFor, projectMemberRowKeyFor, projectMembersPkFor, requireNamedCompany } from "./company-layout.js";
-import { OrgIdSchema } from "@agentx/contracts";
+import { OrgIdSchema, companyScoped, type AuditEvent } from "@agentx/contracts";
+import { rawOutboxPut } from "../events/outbox-put.js";
+import { stageAuditOf } from "../plugins/audit-sink/document/sink.js";
 
 export interface AdminActionDependencies {
   documentClient: { send(command: unknown): Promise<unknown> };
@@ -137,7 +139,8 @@ export function projectMemberKey(project: string, developerId: string, companyId
 function conditionFailed(error: unknown): boolean {
   if (conditional(error)) return true;
   const reasons = (error as { name?: unknown; CancellationReasons?: Array<{ Code?: unknown } | undefined> }).CancellationReasons;
-  return (error as { name?: unknown }).name === "TransactionCanceledException" && (reasons ?? []).some((reason) => reason?.Code === "ConditionalCheckFailed");
+  // A competing transaction on the same rows cancels this one with TransactionConflict: that, too, is "the rows were not as the write needed them".
+  return (error as { name?: unknown }).name === "TransactionCanceledException" && (reasons ?? []).some((reason) => reason?.Code === "ConditionalCheckFailed" || reason?.Code === "TransactionConflict");
 }
 
 /** Spec 065: a project's members as its side of each grant records them, oldest first. */
@@ -189,6 +192,139 @@ export async function grantProjectAccess(deps: AdminActionDependencies, admin: {
     return { granted: true, already: true };
   }
   return { granted: true, already: false };
+}
+
+/** The words a project role is shown by on the wire (`projectMemberRoleOf` in the contracts): the stored `administrator` grant is a maintainer, `developer` a contributor. */
+export type ProjectRoleWord = "contributor" | "maintainer";
+const GRANT_OF_WORD: Readonly<Record<ProjectRoleWord, "administrator" | "developer">> = { maintainer: "administrator", contributor: "developer" };
+const WORD_OF_GRANT: Readonly<Record<"administrator" | "developer", ProjectRoleWord>> = { administrator: "maintainer", developer: "contributor" };
+/** A project always keeps one maintainer: said in fixed words, never with a name. */
+export const LAST_MAINTAINER_WORDS = "A project needs at least one maintainer. Make someone else a maintainer first.";
+
+export interface ProjectRoleChange { from: ProjectRoleWord | "none"; to: ProjectRoleWord }
+export type ProjectRoleResult = ({ outcome: "granted" | "promoted" | "demoted" } & ProjectRoleChange) | { outcome: "already_member"; role: ProjectRoleWord };
+
+/**
+ * Sets a person's role on a project (a maintainer is exactly the project administrator grant, `projectMemberRoleOf`): a new grant at either role, a contributor raised to maintainer, a maintainer lowered to contributor.
+ * The caller has already checked that the person asking may change members. `audit` names the audit event of the change once every refusal is past: it is staged in the SAME transaction as the grant rows, so a change is never made without its record
+ * and a record is never left for a change that was not made.
+ * A maintainer is lowered only when another maintainer stays: the project's maintainers are counted from the project's side of each grant. Both rows of a grant change in one transaction, conditioned on the role they were read at.
+ */
+export async function setProjectMemberRole(deps: AdminActionDependencies, admin: { issuer: string; subject: string }, project: string, developerId: string, companyId: string, role: ProjectRoleWord, audit: (change: ProjectRoleChange) => AuditEvent): Promise<ProjectRoleResult> {
+  const current = await projectGrant(deps, project, developerId, companyId);
+  const from: ProjectRoleChange["from"] = current === undefined ? "none" : WORD_OF_GRANT[current.role];
+  if (from === role) return { outcome: "already_member", role };
+  const keeper = from === "maintainer" ? await requireAnotherMaintainer(deps, project, developerId, companyId) : undefined;
+  const record = rawOutboxPut(deps.tableName, stageAuditOf(audit({ from, to: role })));
+  const now = new Date(deps.now()).toISOString();
+  try {
+    await deps.documentClient.send(new TransactWriteCommand({ TransactItems: current === undefined ? newGrantItems(deps, admin, project, developerId, companyId, role, now, record) : roleChangeItems(deps, admin, project, developerId, companyId, current.role, role, now, record, keeper) }));
+  } catch (error) {
+    if (!conditionFailed(error)) throw error;
+    // Someone changed this grant between the read and the write: say so rather than guess which of the two won.
+    throw agentXError("CHANGE_STALE", "This person's role changed while you were changing it. Reload and try again.");
+  }
+  return { outcome: current === undefined ? "granted" : role === "maintainer" ? "promoted" : "demoted", from, to: role };
+}
+
+type RawPut = ReturnType<typeof rawOutboxPut>;
+
+/**
+ * A maintainer is lowered only while another LIVE one stays: the project's other maintainers, counted from the project's side of each grant, who are still members of this company (a grant outlives the person who left). Returns one such person, whom
+ * the write itself then holds in place (see `roleChangeItems`): a plain count could be out of date by the time the write runs.
+ */
+async function requireAnotherMaintainer(deps: AdminActionDependencies, project: string, developerId: string, companyId: string): Promise<string> {
+  const others = (await listProjectMembers(deps, project, companyId)).filter((member) => member.role === "administrator" && member.developerId !== developerId);
+  for (const other of others) {
+    const live = deps.companies?.membershipOf === undefined ? true : (await deps.companies.membershipOf(other.developerId))?.companyId === companyId;
+    if (live) return other.developerId;
+  }
+  throw agentXError("CONFIG_INVALID", LAST_MAINTAINER_WORDS);
+}
+
+/** A person with no grant gets both rows of one, at the role asked, and the audit record, in one transaction. */
+function newGrantItems(deps: AdminActionDependencies, admin: { issuer: string; subject: string }, project: string, developerId: string, companyId: string, role: ProjectRoleWord, now: string, record: RawPut) {
+  const stored = GRANT_OF_WORD[role];
+  return [
+    { Put: { TableName: deps.tableName, Item: { ...grantKeyFor(companyId, developerId, project), entityType: "MEMBERSHIP", ownerKey: developerId, projectName: project, role: stored, grantId: randomUUID(), grantedBy: admin, grantedAt: now }, ConditionExpression: "attribute_not_exists(pk)" } },
+    { Put: { TableName: deps.tableName, Item: { ...projectMemberKey(project, developerId, companyId), entityType: "PROJECT_MEMBER", role: stored, grantedAt: now } } },
+    record,
+  ];
+}
+
+/**
+ * A person with a grant has the role on both rows changed, each conditioned on the role it was read at, and the audit record, in one transaction. When a maintainer is lowered, `keeper` (another live maintainer) is held by condition checks in the SAME
+ * transaction: their project-side row must still say maintainer and, where the sign-in table is known, their company membership must still be live. Two maintainers lowering each other then cannot both commit: the second sees the first's change, or DynamoDB
+ * cancels it as a conflict.
+ */
+function roleChangeItems(deps: AdminActionDependencies, admin: { issuer: string; subject: string }, project: string, developerId: string, companyId: string, was: "administrator" | "developer", role: ProjectRoleWord, now: string, record: RawPut, keeper?: string) {
+  const change = { UpdateExpression: "SET #role = :to, roleChangedAt = :at, roleChangedBy = :by", ConditionExpression: "#role = :from", ExpressionAttributeNames: { "#role": "role" }, ExpressionAttributeValues: { ":to": GRANT_OF_WORD[role], ":from": was, ":at": now, ":by": admin } };
+  const held = keeper === undefined ? [] : [
+    { ConditionCheck: { TableName: deps.tableName, Key: projectMemberKey(project, keeper, companyId), ConditionExpression: "#role = :administrator", ExpressionAttributeNames: { "#role": "role" }, ExpressionAttributeValues: { ":administrator": "administrator" } } },
+    ...(deps.signInTableName === undefined || deps.companies === undefined ? [] : [{ ConditionCheck: { TableName: deps.signInTableName, Key: membershipKey(keeper), ConditionExpression: "companyId = :company AND attribute_not_exists(revokedAt)", ExpressionAttributeValues: { ":company": companyId } } }]),
+  ];
+  return [
+    { Update: { TableName: deps.tableName, Key: grantKeyFor(companyId, developerId, project), ...change } },
+    { Update: { TableName: deps.tableName, Key: projectMemberKey(project, developerId, companyId), ...change } },
+    ...held,
+    record,
+  ];
+}
+
+/** The most people the "who can I add" list holds, and the most member rows one read looks at. */
+export const PROJECT_CANDIDATES_MAX = 200;
+const CANDIDATE_ROWS_MAX = 1_000;
+const CANDIDATE_NAME_BATCH = 10;
+
+/**
+ * The people a project maintainer may add: the company's live plain members (an owner or admin already has full access, so they are never listed) who hold no grant on the project, with the name each signed in under, by
+ * name. Read from the company's own member list in the sign-in table (one partition, never another company's), at most `PROJECT_CANDIDATES_MAX` of them; `complete` is false when the list was cut (too many people, or
+ * more member rows than one read looks at), never a guess that nobody else is left. Absent without the sign-in table (nobody can be named).
+ */
+export async function listProjectCandidates(deps: AdminActionDependencies, project: string, companyId: string): Promise<{ candidates: Array<{ developerId: string; name: string }>; complete: boolean } | undefined> {
+  if (deps.signInTableName === undefined) return undefined;
+  const company = requireNamedCompany(companyId);
+  const onProject = new Set((await listProjectMembers(deps, project, company)).map((member) => member.developerId));
+  const eligible = await plainMemberIds(deps, deps.signInTableName, company, onProject);
+  const named = await namedCandidates(deps, eligible.ids.slice(0, PROJECT_CANDIDATES_MAX));
+  return { candidates: named.sort((a, b) => a.name.localeCompare(b.name, "en") || a.developerId.localeCompare(b.developerId)), complete: eligible.complete && eligible.ids.length <= PROJECT_CANDIDATES_MAX };
+}
+
+/** The ids of the company's live plain members who are not in `except`, read from the company's own member list; `complete` is false when the read stopped at its row limit. */
+async function plainMemberIds(deps: AdminActionDependencies, table: string, company: string, except: ReadonlySet<string>): Promise<{ ids: string[]; complete: boolean }> {
+  const pk = companyScoped(company, "MEMBERS");
+  const ids: string[] = [];
+  let start: Record<string, unknown> | undefined;
+  let rows = 0;
+  do {
+    const page = await deps.documentClient.send(new QueryCommand({
+      TableName: table, KeyConditionExpression: "pk = :pk AND begins_with(sk, :member)", ExpressionAttributeValues: { ":pk": pk, ":member": "MEMBER#" }, ConsistentRead: true,
+      ...(start === undefined ? {} : { ExclusiveStartKey: start }),
+    })) as { Items?: Array<Record<string, unknown>>; LastEvaluatedKey?: Record<string, unknown> };
+    for (const item of page.Items ?? []) {
+      rows += 1;
+      const personId = item.personId;
+      const own = item.pk === pk && item.entityType === "COMPANY_MEMBER_VIEW" && item.companyId === company && typeof personId === "string" && item.sk === `MEMBER#${personId}`;
+      if (own && item.role === "member" && item.revokedAt === undefined && !except.has(personId)) ids.push(personId);
+    }
+    start = page.LastEvaluatedKey;
+    if (start !== undefined && rows >= CANDIDATE_ROWS_MAX) return { ids, complete: false };
+  } while (start !== undefined);
+  return { ids, complete: true };
+}
+
+/** Each person with the name they signed in under (a person with no readable name, or who was removed, is left out), a few at a time. */
+async function namedCandidates(deps: AdminActionDependencies, ids: readonly string[]): Promise<Array<{ developerId: string; name: string }>> {
+  const named: Array<{ developerId: string; name: string }> = [];
+  for (let at = 0; at < ids.length; at += CANDIDATE_NAME_BATCH) {
+    const names = await Promise.all(ids.slice(at, at + CANDIDATE_NAME_BATCH).map(async (developerId) => {
+      const record = await signInItem(deps, { pk: `DEVELOPER#${developerId}`, sk: "META" });
+      const name = record === undefined || record.revoked === true ? undefined : profileDisplayName(record);
+      return name === undefined ? undefined : { developerId, name };
+    }));
+    for (const one of names) if (one !== undefined) named.push(one);
+  }
+  return named;
 }
 
 /** Revoked where the grant lives for `companyId` (the caller's LIVE membership): the company's own partition. */

@@ -344,7 +344,7 @@ export async function learnFromEndedTaskTyped(deps: TaskLearningDeps, input: { w
       // Whether every draft reached the curator: a draft cut at the deadline or one that failed leaves the send-back unmarked, so the task's end can still learn it.
       let everyDraft = true;
       for (const draft of result.drafts) {
-        // At the deadline no new draft is started (the store's writes are refused too, `deadline-guard.ts`). The model has been paid for; what is cut is lost, not repeated.
+        // At the deadline no new draft is started. The model has been paid for; what is cut is lost, not repeated.
         if (signal?.aborted === true) { everyDraft = false; deps.log?.("learning.drafts_cut_at_deadline", { task: logRef(input.workspaceId, input.taskId) }); break; }
         try { await processDraftRetrying(processDeps, key, draft, { ...(deps.log === undefined ? {} : { log: (event, fields) => deps.log!(event, { task: logRef(input.workspaceId, input.taskId), ...fields }) }) }); } catch { everyDraft = false; deps.log?.("learning.draft_failed", { task: logRef(input.workspaceId, input.taskId) }); }
       }

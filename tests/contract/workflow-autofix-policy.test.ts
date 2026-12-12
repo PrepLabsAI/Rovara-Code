@@ -180,6 +180,11 @@ describe("AUTOFIX policy: reviews", () => {
     expect(decide(blocked("REVIEW", WORKFLOW_AUTO_REVIEW_FAILED_MESSAGE))).toEqual({ action: "RETRY", stage: "REVIEW", codes: ["review-not-run"] });
   });
 
+  it("asks a person when a review that timed out also lost its usage record: it may have been paid for, so it is not retried by itself", () => {
+    expect(decide(blocked("REVIEW", undefined, { reviews: [review("CRITIC", "FAILED", [], { failureReason: "TIMEOUT", usageUnrecorded: true }), review("SECURITY", "PASS")] })))
+      .toEqual({ action: "ASK", reason: "needs-a-person", codes: ["review-unusable"] });
+  });
+
   it("asks, and never retries by itself, when a review stopped because its base rule files could not be verified", () => {
     expect(decide(blocked("REVIEW", WORKFLOW_BLOCK_REASONS.ruleFilesUnverified))).toEqual({ action: "ASK", reason: "needs-a-person", codes: ["rule-files-unverified"] });
   });

@@ -6,7 +6,9 @@ import { type ChannelEvent, type CodeMilestone, type ConversationRef, type Docum
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
-import { PENDING_PK, deliverAttention, queueSetupBroken, queueUpkeepPaused, writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
+import { writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
+import { tellSetupBrokenIn, tellUpkeepPausedIn } from "../support/tell-notice.js";
+import { PENDING_PK, drainWebSink } from "../../packages/broker/src/core/notifier/index.js";
 import { attentionEmail } from "../../packages/broker/src/core/notify/email-text.js";
 import { PR_VIEW, ticketWorld } from "../support/ticket-notifier-world.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -248,10 +250,10 @@ function adminWorld(recipients: (orgId: OrgId, project: string) => Promise<reado
   adapter.deliver = async (event) => { sends.push(event); await realDeliver(event); };
   registry.register("channel", "examplechat", adapter);
   const logs: Array<Record<string, unknown>> = [];
-  const queue = (orgId: OrgId, project: string, recheckKey: string) => queueSetupBroken({ store, now: () => new Date(clock.ms), log: (entry) => logs.push(entry), recipients }, { orgId, project, recheckKey });
+  const queue = (orgId: OrgId, project: string, recheckKey: string) => tellSetupBrokenIn({ store, now: () => new Date(clock.ms), log: (entry) => logs.push(entry), recipients }, { orgId, project, recheckKey });
   const prefs = async (orgId: OrgId, person: string) => { await writeNotifyPrefs({ store, now: () => new Date(clock.ms) }, orgId, person, { targets: [{ channel: CONVERSATION.channel, conversation: CONVERSATION }], muted: false }); };
-  type Upkeep = NonNullable<Parameters<typeof deliverAttention>[0]["upkeep"]>;
-  const deliver = (upkeep: Upkeep | undefined) => deliverAttention({ store, registry, now: () => clock.ms, log: quiet, ...(upkeep === undefined ? {} : { upkeep }) });
+  type Upkeep = NonNullable<Parameters<typeof drainWebSink>[0]["upkeep"]>;
+  const deliver = (upkeep: Upkeep | undefined) => drainWebSink({ store, registry, now: () => clock.ms, log: quiet, ...(upkeep === undefined ? {} : { upkeep }) });
   const pending = async () => (await store.query({ pk: PENDING_PK })).items;
   return { store, adapter, sends, queue, prefs, deliver, pending, logs };
 }
@@ -262,29 +264,31 @@ describe("the admins' notice: one message for the project, not one per task", ()
 
   it("keeps only person ids, gives the marker back when nobody could be told or the read failed, and never throws on a bad identity", async () => {
     const none = adminWorld(async () => ["not-a-person", "", "ADMIN"]);
-    expect(await none.queue(COMPANY, "payments", KEY_A)).toEqual({ queued: 0, deduped: false });
+    expect(await none.queue(COMPANY, "payments", KEY_A)).toEqual({ told: 0, deduped: false });
     expect(await none.store.get(repairToldKey(COMPANY, "payments", KEY_A))).toBeUndefined();
     let attempts = 0;
     const flaky = adminWorld(async () => { attempts += 1; if (attempts === 1) throw new Error("directory down"); return [ADMIN_1]; });
-    expect(await flaky.queue(COMPANY, "payments", KEY_A)).toEqual({ queued: 0, deduped: false });
+    expect(await flaky.queue(COMPANY, "payments", KEY_A)).toEqual({ told: 0, deduped: false });
     expect(flaky.logs.map((entry) => entry["event"])).toContain("setup_broken.notice_recipients_failed");
-    expect(await flaky.queue(COMPANY, "payments", KEY_A)).toEqual({ queued: 1, deduped: false });
+    expect(await flaky.queue(COMPANY, "payments", KEY_A)).toEqual({ told: 1, deduped: false });
     const bad = adminWorld();
-    expect(await bad.queue(COMPANY, "Bad#Name", KEY_A)).toEqual({ queued: 0, deduped: false });
-    expect(await bad.queue(COMPANY, "payments", "not-hex")).toEqual({ queued: 0, deduped: false });
+    expect(await bad.queue(COMPANY, "Bad#Name", KEY_A)).toEqual({ told: 0, deduped: false });
+    expect(await bad.queue(COMPANY, "payments", "not-hex")).toEqual({ told: 0, deduped: false });
     expect(await bad.pending()).toHaveLength(0);
     const many = adminWorld(async () => Array.from({ length: 80 }, (_, index) => index.toString(16).padStart(64, "0")));
-    expect((await many.queue(COMPANY, "payments", KEY_A)).queued).toBe(50);
+    expect((await many.queue(COMPANY, "payments", KEY_A)).told).toBe(50);
   });
 
-  it("a failed write of the rows leaves no marker and no partial notice: a later read writes it", async () => {
+  it("a write that fails for one admin is counted and gives the marker back: a later read tells everybody, and no row piles up", async () => {
     const w = adminWorld();
     let fail = true;
-    const transact = w.store.transact.bind(w.store);
-    w.store.transact = async (items) => { if (fail) { fail = false; throw new Error("store down"); } return transact(items); };
-    expect(await w.queue(COMPANY, "payments", KEY_A)).toEqual({ queued: 0, deduped: false });
-    expect(await w.pending()).toHaveLength(0);
-    expect(await w.queue(COMPANY, "payments", KEY_A)).toEqual({ queued: 2, deduped: false });
+    const put = w.store.put.bind(w.store);
+    w.store.put = async (input) => { if (fail && input.item["entityType"] === "NOTIFY_PENDING") { fail = false; throw new Error("store down"); } return put(input); };
+    expect(await w.queue(COMPANY, "payments", KEY_A)).toEqual({ told: 1, deduped: false });
+    expect(w.logs.map((entry) => entry["event"])).toContain("notifier.sink_failed");
+    expect(await w.pending()).toHaveLength(1);
+    expect(await w.queue(COMPANY, "payments", KEY_A)).toEqual({ told: 2, deduped: false });
+    expect(await w.pending()).toHaveLength(2);
   });
 
   it("is delivered to the Slack target an admin chose in the same words as the web card, with the one action that fits and no cost", async () => {
@@ -403,7 +407,7 @@ describe("nightly upkeep's read says why it is paused, to the people who manage 
     const store = new MemoryDocumentStore();
     const deps = { store, companyId: COMPANY, now: () => clock.ms, standing: async () => ({ access, companyAdmin: access === "manage" }), available: () => true, noConsentNeeded: true as const };
     const night = async (day: string, outcome: string, org: OrgId = COMPANY, project = "payments") => store.put({ item: { ...upkeepNightKey({ orgId: org, project }, day), entityType: "UPKEEP_NIGHT", orgId: org, project, day, outcome, wiki: "skipped", at: iso() } });
-    const notice = (reason: "no_budget" | "monthly_limit" | "cost_too_high", month?: string) => queueUpkeepPaused({ store, now: () => new Date(clock.ms), recipients: async () => [ADMIN_1] }, { orgId: COMPANY, project: "payments", reason, ...(month === undefined ? {} : { month }) });
+    const notice = (reason: "no_budget" | "monthly_limit" | "cost_too_high", month?: string) => tellUpkeepPausedIn({ store, now: () => new Date(clock.ms), recipients: async () => [ADMIN_1] }, { orgId: COMPANY, project: "payments", reason, ...(month === undefined ? {} : { month }) });
     return { store, deps, night, notice };
   }
 
@@ -447,11 +451,11 @@ import { readFileSync } from "node:fs";
 describe("the admins' notice holds when two readers of one break meet", () => {
   it("a reader that read the marker as absent just before the other wrote it still writes nothing (the marker's own write is conditional)", async () => {
     const w = adminWorld();
-    expect(await w.queue(COMPANY, "payments", KEY_A)).toEqual({ queued: 2, deduped: false });
+    expect(await w.queue(COMPANY, "payments", KEY_A)).toEqual({ told: 2, deduped: false });
     const key = repairToldKey(COMPANY, "payments", KEY_A);
     const realGet = w.store.get.bind(w.store);
     w.store.get = async (request) => (request.pk === key.pk && request.sk === key.sk ? undefined : realGet(request));
-    expect(await w.queue(COMPANY, "payments", KEY_A)).toEqual({ queued: 0, deduped: true });
+    expect(await w.queue(COMPANY, "payments", KEY_A)).toEqual({ told: 0, deduped: true });
     expect(await w.pending()).toHaveLength(2);
   });
 });

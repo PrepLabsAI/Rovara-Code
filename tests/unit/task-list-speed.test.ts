@@ -81,7 +81,7 @@ describe("the detailed task list of a person with many closed tasks", () => {
     expect(page.tasks.map((task) => task.taskId)).toEqual([...rows].reverse().map((row) => row.taskId));
   });
 
-  it("reads detail for the open rows only: a closed or cancelled row has none, and the core's detail reads are never asked for it", async () => {
+  it("reads detail for the open rows only: a closed or cancelled row carries only its finished view (W1211-02), and the core's detail reads are never asked for it", async () => {
     const db = new FakeDynamoDb();
     const rows = fiftyRows();
     rows.forEach((row) => seed(db, row));
@@ -92,7 +92,10 @@ describe("the detailed task list of a person with many closed tasks", () => {
     expect([...core.calls.standing].sort()).toEqual(open);
     for (const task of page.tasks) {
       if (task.status === "RUNNING") expect(task).toMatchObject({ costUsd: 1, runLimitUsd: 5 });
-      else expect(Object.keys(task).sort()).toEqual(["createdAt", "project", "shared", "status", "taskId", "title", "updatedAt"]);
+      else {
+        expect(Object.keys(task).sort()).toEqual(["createdAt", "project", "shared", "status", "taskId", "title", "updatedAt", "view"]);
+        expect((task as { view?: unknown }).view).toMatchObject({ status: "done", outcome: "closed" });
+      }
     }
   });
 

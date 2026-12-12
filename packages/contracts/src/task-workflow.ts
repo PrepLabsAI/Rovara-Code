@@ -365,6 +365,8 @@ export const WorkflowReviewReportSchema = z.object({
     z.array(z.preprocess((value) => typeof value === "string" ? { text: value.trim().slice(0, 600), origin: "INTRODUCED" } : value, WorkflowReviewFindingSchema)).max(20)),
   readOnly: z.literal(true),
   recordedAt: z.string().datetime(),
+  /** The review ran a session whose usage could not be recorded, besides the reason it failed (`failureReason`): it is never retried by itself, since it may have been paid for. */
+  usageUnrecorded: z.literal(true).optional(),
   /** The base-to-candidate diff the reviewer saw was cut to fit its limit: the review covered only part of the change. */
   partialDiff: z.literal(true).optional(),
   /** Rovara Code v2: the code reviewer's own risk level for this change (one of three words; the security review states none). Kept only on a 1.1.0 task. */

@@ -67,14 +67,14 @@ import { createTaskActions, type TaskActions } from "../core/task-flow/task-acti
 import type { ApprovalInput } from "../core/task-actions/index.js";
 import { CARD_UNAVAILABLE, assembleTaskView, planCardResultOf, planCardViewResultOf, taskRowViewOf, type StandingOptions, type TaskStanding } from "../core/task-view/index.js";
 import { costOf as taskCostOf, type TaskViewExtras } from "../core/task-view/view-record.js";
-import { approvedByOf, decidersSentence, mergeApprovalOf, needsOf, viewOverridesOf } from "../core/task-view/view-more.js";
+import { approvedByOf, decidersSentence, mergeApprovalOf, needsOf, viewOverridesOf, viewStepsOf } from "../core/task-view/view-more.js";
 import { overridesOf } from "../core/task-flow/overrides.js";
 import { planDeciderOf, type PlanDeciderBasis } from "../core/task-flow/plan-decider.js";
 import { TASK_VIEW_PATH, taskViewAnswer } from "./task-view-route.js";
 import { TASK_ACTION_DOOR_PATH, taskActionDoorAnswer, type TaskActionDoor } from "./task-action-door.js";
 import { stopTaskOnRequest } from "../core/task-flow/stop-request.js";
 import { setTaskModelChange } from "../core/task-flow/model-change.js";
-import { modelMembersOf } from "../core/task-flow/model-picks.js";
+import { modelMembersOf, picksOfTask } from "../core/task-flow/model-picks.js";
 import { SECURITY_ACCEPT_ON_THE_PAGE } from "../core/task-flow/security-accept.js";
 import { routeDecisionCards, type DecisionCaller, type DecisionRouteDependencies } from "../core/decisions/routes.js";
 import type { SessionMembers } from "../core/sessions/access.js";
@@ -95,7 +95,7 @@ import { isProjectBrowserEvidencePath, routeProjectBrowserEvidence } from "./pro
 import { hostedTestingView, observeHostedBlockedTask } from "./known-failing.js";
 import { developerTaskView, readsOwnQueue } from "./app/task-view.js";
 import { proofIndexOf } from "./app/proof-index.js";
-import { proofSummaryOfTask, requirementProofOf } from "../core/build-step/requirement-proof.js";
+import { proofCountAwaitsFileList, proofSummaryOfTask, requirementProofOf } from "../core/build-step/requirement-proof.js";
 import { hostedBlockedWhy } from "./blocked-why.js";
 import { loadEvidencePack } from "../core/proof/evidence-keep.js";
 import { hostedEvidenceBlobs } from "./hosted-evidence.js";
@@ -130,6 +130,7 @@ import { isEvalCheckPath, routeHostedEvalCheck, type HostedEvalCheckWiring } fro
 import { isAgentDirectoryPath, routeHostedAgentDirectory } from "./agent-directory-routes.js";
 import { isAgentGuardrailsPath, routeHostedAgentGuardrails } from "./agent-guardrails-routes.js";
 import { isIdentityLinkingSettingPath, routeHostedIdentityLinkingSetting } from "./identity-linking-setting-routes.js";
+import { isDesignReviewCompanyPath, routeHostedDesignReviewCompany } from "./design-review-company-routes.js";
 import { isSystemRunsPath, routeHostedSystemRuns } from "./system-runs-routes.js";
 import { isCompanyRecordsPath, routeCompanyRecords } from "./company-records-routes.js";
 import type { CompanyRecordsGateway } from "./company-records-gateway.js";
@@ -385,7 +386,7 @@ const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
   isHostedMergePath, isHostDecidePath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
-  isEnvironmentScanPath, isEnvironmentBuildsPath, isEnvironmentSessionPath, isEvalCheckPath, isAgentDirectoryPath, isAgentGuardrailsPath, isIdentityLinkingSettingPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
+  isEnvironmentScanPath, isEnvironmentBuildsPath, isEnvironmentSessionPath, isEvalCheckPath, isAgentDirectoryPath, isAgentGuardrailsPath, isIdentityLinkingSettingPath, isDesignReviewCompanyPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
   isTicketUpdatesPath, isProjectSecretsPath, isIntakePath, isPrFeedbackPath, isProjectRulesPath, isProjectBrowserEvidencePath,
 ];
 
@@ -726,29 +727,43 @@ async function overridesMember(flow: TaskFlowDeps, taskId: string): Promise<Pick
   return overrides === undefined ? {} : { overrides };
 }
 
+/** The model each step ran on, from the task's recorded model choices (the same picks the pull request prints); a read that fails leaves them out. */
+async function stepsMember(flow: TaskFlowDeps, record: TaskRecord): Promise<Pick<TaskViewExtras, "steps">> {
+  const steps = viewStepsOf(await picksOfTask(flow, record));
+  return steps === undefined ? {} : { steps };
+}
+
+/** Who may decide the plan and on what basis, for a task that waits for its approval; a read that fails leaves it out. */
+async function planBasisOf(target: Mounted, record: TaskRecord, caller: DeployedCaller, membership: CompanyMembership): Promise<PlanDeciderBasis | undefined> {
+  const workflow = record.workflow;
+  const who = { principal: caller.principal, companyRole: membership.role, ...(caller.scriptToken === undefined ? {} : { scriptToken: caller.scriptToken }) };
+  const task = { taskId: record.taskId, companyId: target.runtime.companyId, developerId: record.developerId, project: record.project, ownerKey: record.ownerKey, ...(workflow === undefined ? {} : { workflow }) };
+  return (await planDeciderOf(target.runtime.flow.deps, who, task).catch(() => undefined))?.basis;
+}
+
 /**
  * ONE-PLAN 1210 (mocks 12-11): what the full view adds beyond the standing: the proof record of the task's current code (with its summary box), who approved the plan, who may decide, what Merge asks of this reader, and Home's "needs you" item.
  * Every part is read for THIS reader and fails soft (a part that cannot be read is left out; the view never fails because of one). The proof is the one `proofSummaryOfTask` builds, read only for a task that has a candidate.
  */
-async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, caller: DeployedCaller, membership: CompanyMembership): Promise<Pick<TaskViewExtras, "proof" | "approvedBy" | "deciders" | "mergeApproval" | "needs" | "overrides">> {
+async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, caller: DeployedCaller, membership: CompanyMembership): Promise<Pick<TaskViewExtras, "proof" | "approvedBy" | "deciders" | "mergeApproval" | "needs" | "overrides" | "steps">> {
   if (served === undefined) return {};
   const flow = target.runtime.flow.deps;
   const reader = { id: caller.principal.personId, name: caller.principal.displayName };
   const workflow = record.workflow;
-  const proof = workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow, record, workflow).catch(() => undefined);
+  // The record is read whole (the merge's inputs come from it, as the merge's own read); only the count waits on the code host's list of changed files (`proofCountAwaitsFileList`), never the merge move or its inputs.
+  const fullProof = workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow, record, workflow).catch(() => undefined);
+  const countHeld = fullProof !== undefined && await proofCountAwaitsFileList(flow, record, workflow);
+  const proof = countHeld ? undefined : fullProof;
   const offers = served.standing.actions;
   const code = served.view.wait?.code;
-  let planBasis: PlanDeciderBasis | undefined;
-  if (code === "PLAN_APPROVAL") {
-    planBasis = (await planDeciderOf(flow, { principal: caller.principal, companyRole: membership.role, ...(caller.scriptToken === undefined ? {} : { scriptToken: caller.scriptToken }) }, { taskId: record.taskId, companyId: target.runtime.companyId, developerId: record.developerId, project: record.project, ownerKey: record.ownerKey, ...(workflow === undefined ? {} : { workflow }) }).catch(() => undefined))?.basis;
-  }
+  const planBasis = code === "PLAN_APPROVAL" ? await planBasisOf(target, record, caller, membership) : undefined;
   const mergeMove = served.view.action?.id === "task.merge";
   const mergeRisk = mergeMove && served.view.status === "needs_you" ? await target.mergeRisk?.(membership, caller, record).catch(() => undefined) : undefined;
   const approvedBy = approvedByOf(record, reader);
-  const mergeApproval = mergeApprovalOf(served.view, proof, offers);
+  const mergeApproval = mergeApprovalOf(served.view, fullProof, offers, { countHeld });
   const needs = needsOf(served.view, { taskId: record.taskId, planBasis, mergeRisk, offers });
   return {
-    ...(await overridesMember(flow, record.taskId)),
+    ...(await overridesMember(flow, record.taskId)), ...(await stepsMember(flow, record)),
     ...(proof === undefined ? {} : { proof }), ...(approvedBy === undefined ? {} : { approvedBy }),
     ...(code === "PLAN_APPROVAL" || code === "READY_TO_MERGE" ? { deciders: decidersSentence(record.developerName) } : {}),
     ...(mergeApproval === undefined ? {} : { mergeApproval }), ...(needs === undefined ? {} : { needs }),
@@ -994,7 +1009,8 @@ async function viewOfTask(ctx: RouteContext, taskId: string): Promise<TaskView> 
  */
 async function handleTaskActionDoor(ctx: RouteContext, taskId: string, actionId: string): Promise<BrokerResponse> {
   return await taskActionDoorAnswer({
-    body: jsonBodyOf(ctx.request), taskId, actionId, door: ctx.target.door, membership: ctx.membership, caller: ctx.caller,
+    // Read when the door judges the body (a getter), so a body that is not JSON is refused only to someone with a standing on the task, like any other unreadable body (else a stranger learns the task exists).
+    get body() { return jsonBodyOf(ctx.request); }, taskId, actionId, door: ctx.target.door, membership: ctx.membership, caller: ctx.caller,
     // A link action (an `href`) is opened and never pressed; any other id the registry does not know is unknown. Only such an id asks the view, and only for a reader with a standing on the task (else: no such task).
     viewActions: async () => {
       const record = await readTask(ctx.target.runtime.flow.deps, taskId);
@@ -1341,6 +1357,13 @@ async function handleCompanyAndToolsRoute(ctx: RouteContext): Promise<RouteOutco
   if (isIdentityLinkingSettingPath(ctx.path, ctx.request.method)) {
     // Identity linking design 1207 (C2): the company's "Recognise people by their work email" switch. The company's own store; the live role from membership (read for this request) decides inside: an owner or admin reads and changes it; the audit event commits with the change.
     return await routeHostedIdentityLinkingSetting({
+      request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, role: ctx.membership.role, store: ctx.target.runtime.flow.deps.store,
+      audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
+    });
+  }
+  if (isDesignReviewCompanyPath(ctx.path, ctx.request.method)) {
+    // The company's design review setting (owner 2026-12-11): allow or forbid it, and the stricter-only lock. The company's own store; the live role from membership (read for this request) decides inside: an owner or admin reads and changes it; the audit event commits with the change.
+    return await routeHostedDesignReviewCompany({
       request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, role: ctx.membership.role, store: ctx.target.runtime.flow.deps.store,
       audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
     });

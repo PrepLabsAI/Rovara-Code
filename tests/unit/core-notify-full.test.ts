@@ -9,12 +9,11 @@ import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-r
 import { FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
 import { createFakeEmailSender, createUnavailableEmailSender } from "../../packages/broker/src/ports/email.js";
 import { createInProcessRealtime } from "../../packages/broker/src/ports/realtime.js";
+import { queueAttention } from "../support/queue-attention.js";
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, refreshSessionSummary, taskSessionId, type SessionTaskFacts, type SummaryDependencies } from "../../packages/broker/src/core/sessions/index.js";
-import {
-  ATTENTION_RETRY_BASE_MS, ATTENTION_TARGET_TRIES_MAX, EMAIL_TARGET, PENDING_PK, attentionEmail, attentionNotice, dayBefore, deliverAttention, digestSlotDay, holdOf, inQuietHours, localClock, prefsKey, queueAttention, readNotifyPrefs,
-  writeNotifyPrefs,
-} from "../../packages/broker/src/core/notify/index.js";
+import { attentionEmail, dayBefore, digestSlotDay, holdOf, inQuietHours, localClock, prefsKey, readNotifyPrefs, writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
+import { ATTENTION_RETRY_BASE_MS, ATTENTION_TARGET_TRIES_MAX, EMAIL_TARGET, PENDING_PK, attentionNotice, drainWebSink } from "../../packages/broker/src/core/notifier/index.js";
 
 const ORG = TEST_COMPANY as OrgId;
 const OWNER = testOwnerPrincipal();
@@ -49,7 +48,7 @@ async function world(options: { email?: EmailSender | "none"; startMs?: number }
   // A session's first refresh after creation is never announced; this one makes the next change into Needs you a real change.
   const needsYou = async (index: number) => { await move(index, {}); await move(index, { workflow: { stage: "IMPLEMENT", state: "RUNNING" } }); await move(index, { workflow: { stage: "PLAN_REVIEW", state: "WAITING" } }); };
   const pending = async () => (await store.query({ pk: PENDING_PK })).items;
-  const deliver = (overrides: Record<string, unknown> = {}) => deliverAttention({
+  const deliver = (overrides: Record<string, unknown> = {}) => drainWebSink({
     store, registry, now: () => clock.ms, log: () => undefined, link: (session) => `https://rovara.example/app/sessions/${session.sessionId}`,
     address: async (_org: OrgId, person: string) => (person === OWNER_ID ? ADDRESS : undefined),
     emailLinks: { settings: "https://rovara.example/app/account#notifications", unsubscribe: "https://rovara.example/app/account?notify=unsubscribe#notifications", home: "https://rovara.example/app" }, ...overrides,

@@ -21,13 +21,41 @@ export function hasControlCharacter(value: string): boolean {
   return false;
 }
 
+/**
+ * Beta 1211: true when the text holds a character a person cannot see: a format character (zero-width space, joiner and non-joiner, direction marks and overrides, the tag block, a soft hyphen, a byte-order mark) or a line or
+ * paragraph separator. In a check a planner writes, such a character makes the check look for text no file holds (or holds only by the same trick), while the plan shows the same words as a check that works: it is refused, so
+ * the planner writes the check again in plain text.
+ */
+export function hasHiddenCharacter(value: string): boolean {
+  return HIDDEN_CHARACTER.test(value);
+}
+
+/**
+ * Every character a person cannot see, the one list `hasHiddenCharacter` and the plan's check block both read: format and control characters, line and paragraph separators, variation selectors, the Hangul and Braille
+ * blanks (U+3164, U+2800, U+115F, U+1160, U+FFA0) and the tag block (U+E0000 to U+E007F). Review 1211: the format characters alone let a blank that renders as nothing through.
+ */
+export const HIDDEN_CHARACTER_CLASS = "\\p{Cf}\\p{Cc}\\p{Zl}\\p{Zp}\\u{FE00}-\\u{FE0F}\\u{3164}\\u{2800}\\u{115F}\\u{1160}\\u{FFA0}\\u{E0000}-\\u{E007F}";
+const HIDDEN_CHARACTER = new RegExp(`[${HIDDEN_CHARACTER_CLASS}]`, "u");
+
+const HIDDEN_CHARACTERS = new RegExp(`[${HIDDEN_CHARACTER_CLASS}]`, "gu");
+/** The text without any invisible character: for a NAME shown to a person (a CI step's name, a check's label), which is cleaned rather than refused; a plan being accepted refuses them (`proposedCheckProblem`). */
+export function withoutHiddenCharacters(value: string): string {
+  return value.replace(HIDDEN_CHARACTERS, "");
+}
+
+/** The refusal of a check's arguments when one holds a line break or a control character, or its label or an argument a character no one can see; undefined when none does. */
+function argumentTextProblem(label: string, args: readonly string[]): string | undefined {
+  if (args.some(hasControlCharacter)) return "its arguments may not contain line breaks or control characters";
+  return [label, ...args].some(hasHiddenCharacter) ? "its label and arguments may not contain invisible characters (zero-width characters, direction marks); write them as plain text" : undefined;
+}
+
 /** A plain program name, or a `./` path inside the repository. */
 export function proposedCheckExecutableAllowed(value: string): boolean {
   return BARE_EXECUTABLE.test(value) || (RELATIVE_EXECUTABLE.test(value) && RelativeWorkspacePathSchema.safeParse(value.slice(2)).success);
 }
 
 const ExecutableSchema = z.string().refine(proposedCheckExecutableAllowed);
-const PlainText = (schema: z.ZodString) => schema.refine((value) => !hasControlCharacter(value));
+const PlainText = (schema: z.ZodString) => schema.refine((value) => !hasControlCharacter(value) && !hasHiddenCharacter(value));
 
 export const WorkflowProposedCheckInputSchema = z.object({
   label: PlainText(z.string().trim().min(1).max(80)),
@@ -138,6 +166,18 @@ export function builtinFileCheckOf(command: { executable: string; args: readonly
   return shaped !== undefined && WorkflowBuiltinCheckPathSchema.safeParse(shaped.path).success && WorkflowBuiltinCheckTextSchema.safeParse(shaped.text).success ? shaped : undefined;
 }
 
+const DisplayBuiltinCheckPathSchema = RelativeWorkspacePathSchema.refine((value) => !hasControlCharacter(value) && !builtinCheckPathRefused(value));
+const DisplayBuiltinCheckTextSchema = z.string().min(1).max(WORKFLOW_BUILTIN_CHECK_TEXT_MAX).refine((value) => !hasControlCharacter(value));
+
+/**
+ * The same reading as `builtinFileCheckOf` for the one job of NAMING a check: a text or file holding an invisible character is still a built-in file check, so its plain name can drop the character
+ * (`plainCheckLabel`). Only a plan being accepted refuses the character (`builtinFileCheckOf`, the structured schema, `proposedCheckProblem`); showing a name never refuses it.
+ */
+export function builtinFileCheckForDisplayOf(command: { executable: string; args: readonly string[] }): { kind: WorkflowBuiltinCheckKind; text: string; path: string } | undefined {
+  const shaped = builtinFileCheckShapeOf(command);
+  return shaped !== undefined && DisplayBuiltinCheckPathSchema.safeParse(shaped.path).success && DisplayBuiltinCheckTextSchema.safeParse(shaped.text).success ? shaped : undefined;
+}
+
 const CHECK_FIELDS = new Set(["label", "cwd", "executable", "args", "timeoutSeconds"]);
 
 /**
@@ -156,7 +196,8 @@ export function proposedCheckProblem(value: unknown, repositoryPaths?: readonly 
     return "its program must be a plain program name or a ./ path inside the repository";
   }
   if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string")) return "its arguments must be a list of text";
-  if ((args as string[]).some(hasControlCharacter)) return "its arguments may not contain line breaks or control characters";
+  const textProblem = argumentTextProblem(label, args as string[]);
+  if (textProblem !== undefined) return textProblem;
   if (args.length > 32 || (args as string[]).some((arg) => arg.length > 1_024)) return "it may have at most 32 arguments of at most 1,024 characters each";
   if (timeoutSeconds !== undefined && (typeof timeoutSeconds !== "number" || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 1_800)) {
     return "its timeout must be a whole number of seconds from 1 to 1800";

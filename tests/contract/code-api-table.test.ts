@@ -47,13 +47,16 @@ describe("the one route table", () => {
     // JOIN-REQUESTS (Code API 1.41, auth redesign 1209 item 23): eight developer rows, web app only: the person's found, ask, own requests and cancel, and the company's join policy, policy save, approve and decline (216 became 224).
     // AUTH-SESSIONS: seven developer rows, the person's own sessions and sign-in alerts (web app only in practice, full access in the table), after the members sign-ins rows (224 became 231). Only their scope: no schema, no version bump.
     // IDENTITY-LINK (AUTH-IDENTITY #21): four more developer rows, GET /v1/dev/me/identity-link and POST .../start, .../finish and .../decline, full access only (231 became 235). No schema, no version bump.
+    // DESIGN-REVIEW-COMPANY (owner 2026-12-11): two app rows for the company's design review setting, GET and POST /v1/app/org/design-review, after the identity-linking rows (117 became 119). Only their scope: no schema, no version bump.
     // TE-H1 BROWSER-EVIDENCE (Code API 1.43): three app rows, GET, PUT and DELETE /v1/app/projects/{project}/browser-evidence (a project's browser-evidence recipe; company owner or admin only), after the per-repo rules rows (114 became 117). The PUT and DELETE rows carry schemas, so the version moves (1.42 became 1.43).
     // ONE-PLAN 1210 (M3): one more developer row, GET /v1/dev/tasks/{taskId}/view (the task view alone, with an ETag), 235 became 236; Code API 1.44.
+    // SPEND-SPLIT (Code API 1.47): one more app row, GET /v1/app/org/report/spend (the month by AI source and by step, and the tasks started per project; company owner or admin only), 117 became 118.
     // ONE-PLAN 1210 (action door): one more developer row, POST /v1/dev/tasks/{taskId}/actions/{actionId} (the task view's one action door; tasks:act, with a request and a response schema), 236 became 237; Code API 1.46.
     // Row 141 (Code API 1.47, unreleased): one developer row, GET /v1/dev/projects/{project}/profile (the project's saved profile), after the Environment read row (237 became 238). Only its scope: no schema, no version bump.
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([238, 117]);
+    // OP-LATER-DELETE (12-11): the app row GET /v1/app/tasks/{taskId}/feature-choices is deleted (nothing calls it since the plan card lost its feature line), 117 became 116. A plain `full` row: no schema, the 1.47 digest is untouched.
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([238, 119]);
     expect(digest(DEV_ROUTES.map(keyOf))).toBe("58217ccfa8c126c0176ce632dbec71781be22f2bd675a42ee3f2fc93b8f5aa33");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("a75c18aa15c50623313a312714a5684cfe80513d92a838715275d6517ba0cd08");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("982935bfa039ab9ceaec0209a559ed76a4172ec93b57f46fd0fb4fca6062975f");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {
@@ -73,6 +76,7 @@ describe("the one route table", () => {
       "company.github.read", "company.slack.read", "slack.channels.list", "slack.channel.read", "company.linear.read",
       "project.rules.read", "project.rules.save",
       "project.browserEvidence.read", "project.browserEvidence.save", "project.browserEvidence.delete",
+      "report.spend.read",
       "company.limits.read", "company.limits.save", "company.rules.read", "company.rules.save", "company.ai_source.read", "company.ai_source.save", "company.learning_switch.read", "company.learning_switch.save",
     ]);
   });

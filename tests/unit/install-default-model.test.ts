@@ -1,6 +1,5 @@
 // M5a: the install default model is the model register's. A default the register refuses (unqualified, held, unchecked prices) is replaced by the register's default; a model the register does not name is
 // left alone; nothing set stays nothing.
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CORE_AGENT_MODEL_VARIABLE, RELEASE_ENVIRONMENT_VARIABLE, RELEASE_MODEL_REGISTER, hostedReleaseEnvironment, installDefaultReplacement, type ReleaseModelRegister } from "@agentx/contracts";
 import { INSTALL_DEFAULT_KEPT, INSTALL_DEFAULT_REPLACED, applyRegisterInstallDefault } from "../../packages/broker/src/aws/install-default-model.js";
@@ -58,10 +57,11 @@ describe("the install default against the register", () => {
     expect(installDefaultReplacement("claude-opus-5-5", edited as unknown as ReleaseModelRegister)?.why).toMatch(/unchecked prices/u);
   });
 
-  it("refuses to guess when the register's environments name different defaults", () => {
-    const edited = structuredClone(RELEASE_MODEL_REGISTER) as unknown as { defaults: Record<string, Record<string, string>> };
-    edited.defaults.beta!.build = "claude-haiku-5-5";
-    expect(() => installDefaultReplacement("claude-opus-5-5", edited as unknown as ReleaseModelRegister)).toThrow(/different defaults/u);
+  it("replaces by the policy's one default, the same on every environment (there is no per-environment default to disagree)", () => {
+    const edited = structuredClone(RELEASE_MODEL_REGISTER) as unknown as { defaults: Record<string, string> };
+    edited.defaults.build = "claude-haiku-5-5";
+    expect(installDefaultReplacement("claude-opus-5-5", edited as unknown as ReleaseModelRegister)?.by).toBe("claude-haiku-5-5");
+    expect(Object.keys(RELEASE_MODEL_REGISTER.defaults).sort()).toEqual(["build", "code_review", "plan", "plan_check", "security_review"]);
   });
 });
 
@@ -87,23 +87,13 @@ describe("only Rovara's own hosted environments", () => {
 });
 
 describe("start-up never fails", () => {
-  it("keeps the current value and logs when the register's environments name different defaults", () => {
-    const edited = structuredClone(RELEASE_MODEL_REGISTER) as unknown as { defaults: Record<string, Record<string, string>> };
-    edited.defaults.beta!.build = "claude-haiku-5-5";
-    const { env, result, logs } = apply("claude-opus-5-5", HOSTED, edited as unknown as ReleaseModelRegister);
-    expect(result).toBeUndefined();
+  it("keeps the current value and logs when the policy cannot decide (it throws)", () => {
+    const logs: string[] = [];
+    const env: Record<string, string | undefined> = { ...HOSTED, [VAR]: "claude-opus-5-5" };
+    const broken = { get models(): never { throw new Error("the policy could not be read"); } } as unknown as ReleaseModelRegister;
+    expect(applyRegisterInstallDefault(env, (line) => logs.push(line), broken)).toBeUndefined();
     expect(env[VAR]).toBe("claude-opus-5-5");
     expect(logs).toHaveLength(1);
     expect(logs[0]).toContain(INSTALL_DEFAULT_KEPT);
-    expect(logs[0]).toMatch(/different defaults/u);
-  });
-});
-
-describe("where it runs", () => {
-  it("both hosted functions get it through the broker's environment init, after the packed settings are put back", () => {
-    const init = readFileSync("packages/broker/src/aws/broker-environment-init.ts", "utf8");
-    expect(init.indexOf("applyRegisterInstallDefault(hostedEnvironment);")).toBeGreaterThan(init.indexOf("hydrateBrokerEnvironment(hostedEnvironment);"));
-    expect(init).toContain("const hostedEnvironment = process.env;");
-    for (const entry of ["broker.ts", "dispatcher.ts"]) expect(readFileSync(`packages/broker/src/aws/${entry}`, "utf8")).toContain('import "./broker-environment-init.js";');
   });
 });

@@ -5,6 +5,7 @@
 import { WorkflowTransitionError, enableDesignReview, type IntentAssessment, type OrgId, type WorkflowSnapshot } from "@agentx/contracts";
 import { isExplicitPath } from "../../rovara-code/explicit-path.js";
 import type { ProjectPlaybookReader } from "./playbook-store.js";
+import { isBigTask } from "./big-task.js";
 import { resolveDesignMode } from "./mode.js";
 import { readEffectiveWhenAllowed } from "./setting.js";
 import { designReviewEnabled } from "./switch.js";
@@ -18,9 +19,14 @@ export interface DesignModeAtUnderstandInput {
   assessment: IntentAssessment;
   now: string;
   env?: NodeJS.ProcessEnv;
+  /** The person's words (the task's request), for the big-task default's estimate of the files and words it names. */
+  requestText?: string | undefined;
   /** The person typed `design first:` in the request (the task record's `designFirst`): the mode is ON, whatever the project's setting says. */
   designFirst?: { by: string } | undefined;
 }
+
+/** The big-task default's input for the mode table: present only for a project with no setting of its own. */
+const byDefaultOf = (applies: boolean, task: Parameters<typeof isBigTask>[0]): { byDefault?: { big: boolean } } => (applies ? { byDefault: { big: isBigTask(task) } } : {});
 
 /**
  * The workflow with the design review switched on when the mode says so, else the workflow unchanged. Only a `ready` answer is decided (a question, or an answered task, never gets a review). A read of the setting that fails
@@ -35,7 +41,9 @@ export async function withDesignReviewMode(deps: ProjectPlaybookReader, input: D
   const effective = await readEffectiveWhenAllowed(deps, input.orgId, input.project);
   if (effective === undefined) return workflow;
   // What the person asked for, as far as the start recorded it: an explicit Quick path. (`design first:` and Skip arrive with the Slack and Linear intake; they are not invented here.)
-  const decision = resolveDesignMode({ setting: effective.setting, assessment, quick: isExplicitPath(workflow) && workflow.path === "QUICK", ...(input.designFirst === undefined ? {} : { designFirst: true }) });
+  // A project with no setting of its own gets a design review by default when the task is big (large or high-risk); a project that chose keeps exactly what it chose.
+  const byDefault = byDefaultOf(effective.byDefault, { assessment, requestText: input.requestText, at: input.now });
+  const decision = resolveDesignMode({ setting: effective.setting, assessment, quick: isExplicitPath(workflow) && workflow.path === "QUICK", ...byDefault, ...(input.designFirst === undefined ? {} : { designFirst: true }) });
   if (!decision.decided || !decision.on) return workflow;
   if (decision.decidedBy !== "auto" && decision.decidedBy !== "always" && decision.decidedBy !== "person") return workflow;
   try {

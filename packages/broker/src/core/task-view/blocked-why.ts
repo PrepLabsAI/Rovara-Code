@@ -1,7 +1,7 @@
 // Why a task is Blocked ("Needs a person"), in plain words, for the task read's `blocked` member (G1205-215, G1205-220): the failed check's name and the last lines of its output (secrets removed), a missing project secret as its own
 // reason, and the next action. Pure: the route reads the evidence pack and the output tail and hands them in. Nothing here is stored, and the stored block reason is unchanged (other readers compare it).
 import {
-  BLOCKED_FINDINGS_MAX, KEEP_GOING_UNREADABLE, WORKFLOW_BLOCK_REASONS, blockingFindings, findingIsRisk, isPlanUnreadableBlockReason, planUnreadableWords, reviewAcceptorsSentence, openSecondReviewFindings, readStop, redactBlockReason, typedStopOf, stopOf, stopForReader, redactText, reviewCleared, rovaraWords,
+  BLOCKED_FINDINGS_MAX, KEEP_GOING_UNREADABLE, outsidePlanNote, WORKFLOW_BLOCK_REASONS, blockingFindings, findingIsRisk, isPlanUnreadableBlockReason, planUnreadableWords, reviewAcceptorsSentence, openSecondReviewFindings, readStop, redactBlockReason, typedStopOf, stopOf, stopForReader, redactText, reviewCleared, rovaraWords,
   spentOfLimitWords, storedPlanUnreadableCategory, withoutRestatedFindings, workflowCheckResultBroken, workflowSelectedChecks, workflowStopOf, legacyWorkflowStopOf, type EvidencePack, type KeepGoingAnswererNow, type TypedStop, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { autoFixAskReasonSentence, type AutoFixAsk } from "../../developer/autofix-messages.js";
@@ -27,6 +27,12 @@ export type BlockedKind = (typeof BLOCKED_KINDS)[number];
 const REASON_MAX = 400;
 /** A sentence cut to the wire's limit, on a word where it can. */
 const cut = (text: string, max = REASON_MAX): string => (text.length <= max ? text : `${text.slice(0, max - 3).trimEnd()}...`);
+
+/** A reason with the unplanned-files note of the flow ("Changed 2 files the plan did not name: ...") after it, both cut so the whole stays inside the wire's limit; the reason alone when the change touched no file the plan did not name. */
+function withOutsidePlan(text: string, workflow: Pick<WorkflowSnapshot, "flow">): string {
+  const note = outsidePlanNote(workflow.flow);
+  return note === "" ? cut(text) : `${cut(text, REASON_MAX - 161)} ${cut(note, 160)}`;
+}
 
 export interface BlockedWhy {
   /** What kind of stop it is. Every stop has one. */
@@ -116,7 +122,7 @@ function reviewBlockWhy(workflow: WorkflowSnapshot): BlockedWhy | undefined {
   const who = roles.size === 2 ? "The code and security reviews" : roles.has("security") ? "The security review" : "The code review";
   const more = all.length - listed.length;
   const sentence = `${who} found ${all.length === 1 ? "1 problem that blocks" : `${String(all.length)} problems that block`} this change: ${listed.map(findingPart).join("; ")}${more > 0 ? `; and ${String(more)} more` : ""}.`;
-  return { kind: "review_block", reason: cut(sentence), next: REVIEW_BLOCK_NEXT, actions: [...REVIEW_BLOCK_ACTIONS], acceptBy: reviewAcceptorsSentence(roles.has("security")), findings: listed, ...(more > 0 ? { moreFindings: more } : {}) };
+  return { kind: "review_block", reason: withOutsidePlan(sentence, workflow), next: REVIEW_BLOCK_NEXT, actions: [...REVIEW_BLOCK_ACTIONS], acceptBy: reviewAcceptorsSentence(roles.has("security")), findings: listed, ...(more > 0 ? { moreFindings: more } : {}) };
 }
 
 /** The first failed (or broken) check result of the code the task holds now, with its plain name. */
@@ -225,7 +231,7 @@ function blockedWhyBase(input: { workflow: WorkflowSnapshot | undefined; taskId?
   const why = failed.broken ? `The check "${failed.name}" could not run.` : `The check "${failed.name}" failed.`;
   // Why Rovara asked a person instead of fixing it by itself (its record, for this blocked revision), in the card's own words.
   const asked = ask === undefined ? "" : ` ${autoFixAskReasonSentence(ask.reason, ask.capUsd, true, ask.codes)}`;
-  return { kind: "checks_failed", reason: cut(`${why}${asked}`), ...RETRY_OR_CHANGE, actions: [...RETRY_OR_CHANGE.actions], ...failedCheckMember(failed, output) };
+  return { kind: "checks_failed", reason: withOutsidePlan(`${why}${asked}`, workflow), ...RETRY_OR_CHANGE, actions: [...RETRY_OR_CHANGE.actions], ...failedCheckMember(failed, output) };
 }
 
 /**

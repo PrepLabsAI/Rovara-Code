@@ -26,7 +26,6 @@ import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import { taskPointerKey } from "../developer/task-records.js";
 import type { ChatThreadInput, ChatThreadInputResult } from "../core-host/chat-thread-input.js";
 import type { ChatDirectMessage, ChatDirectMessageResult } from "../core-host/chat-direct-message.js";
-import type { ChatDecisionPress, ChatDecisionResult } from "../core-host/chat-decision.js";
 
 /** The state table, as every AWS reader holds it. */
 export interface EngineStateTable {
@@ -40,7 +39,7 @@ export const TASK_ENTRY_OPERATIONS = [
   "readers", "share", "cancel", "close", "workflow/decision", "canvas-closeout/retry", "answers", "evidence",
   "continue", "workflow/retry", "workflow/review", "workflow/send-back", "workflow/review-findings",
   "diff", "pull-requests", "workflow/publish-retry", "workflow/keep-pull-requests", "workflow/feedback", "workflow/feedback-decision",
-  "workflow/feedback-retry", "e2e-publication-context", "model-change",
+  "workflow/feedback-retry", "e2e-publication-context", "model-change", "view", "actions", "spec", "checks", "changes", "timeline", "comments/resolve",
 ] as const;
 export type TaskEntryOperation = (typeof TASK_ENTRY_OPERATIONS)[number];
 
@@ -51,6 +50,9 @@ export function taskEntryOperation(rest: string): TaskEntryOperation | undefined
   const name = rest.slice(1);
   if (/^people\/requests\/[^/]+$/u.test(name)) return "people/requests";
   if (/^readers(?:\/[^/]+)?$/u.test(name)) return "readers";
+  if (/^actions\/[^/]+$/u.test(name)) return "actions";
+  if (/^comments\/[^/]+\/resolve$/u.test(name)) return "comments/resolve";
+  if (name === "actions" || name === "comments/resolve") return undefined;
   if (name === "read" || name === "people/requests") return undefined;
   return (TASK_ENTRY_OPERATIONS as readonly string[]).includes(name) ? name as TaskEntryOperation : undefined;
 }
@@ -232,12 +234,6 @@ export interface CoreTaskEntry {
    */
   taskQueue?(caller: CoreEntryCaller, taskId: string): Promise<QueueBlock | undefined>;
   /**
-   * HW5b: a press of Approve (or the words typed for Request changes) on the plan card a core task's chat thread was given, as a request to the company's approval gate (`core-host/chat-decision.ts`): the caller is the person the broker
-   * resolved from the chat account, and the core checks the account, the workspace, the card, the risk and the person's authority again. A refusal writes nothing and is an answer, not a throw; a throw means nothing was decided (the chat
-   * may try again). Absent: the deployment takes no decision from a chat (the card is the sign-in card).
-   */
-  chatDecision?(caller: CoreEntryCaller, press: ChatDecisionPress): Promise<ChatDecisionResult>;
-  /**
    * S1: what one core task offers this person now (the task action registry, `core/task-actions`). `undefined`: the deployment does not serve the registry for them. Absent: the deployment serves no registry.
    */
   taskActions?(caller: CoreEntryCaller, taskId: string): Promise<ActionOffer[] | undefined>;
@@ -293,8 +289,6 @@ export function coreTaskEntryFrom(
   recordThread?: (deployed: DeployedCaller, input: { taskId: string; conversation: ConversationRef; actor: ActorRef }) => Promise<boolean>,
   /** L4-U5d: the deployment's thread input, asked with the caller as the core knows them. Absent: the entry has no `threadInput`. */
   threadInput?: (deployed: DeployedCaller, input: ChatThreadInput) => Promise<ChatThreadInputResult>,
-  /** HW5b: the deployment's chat decision, asked with the caller as the core knows them. Absent: the entry has no `chatDecision`. */
-  chatDecision?: (deployed: DeployedCaller, press: ChatDecisionPress) => Promise<ChatDecisionResult>,
   /** The deployment's direct message, asked with the caller as the core knows them. Absent: the entry has no `directMessage`. */
   directMessage?: (deployed: DeployedCaller, input: ChatDirectMessage) => Promise<ChatDirectMessageResult>,
 ): CoreTaskEntry {
@@ -347,15 +341,6 @@ export function coreTaskEntryFrom(
         try { deployed = await deployedCallerOf(caller); } catch (error) { rethrowMembershipReadFailure(error); return undefined; }
         if (deployed === undefined) return undefined;
         try { return await taskStanding(deployed, taskId, options); } catch (error) { rethrowMembershipReadFailure(error); return undefined; }
-      },
-    }),
-    ...(chatDecision === undefined ? {} : {
-      async chatDecision(caller: CoreEntryCaller, press: ChatDecisionPress): Promise<ChatDecisionResult> {
-        // No membership is the same refusal as a person who may not: nothing is written.
-        let deployed: DeployedCaller | undefined;
-        try { deployed = await deployedCallerOf(caller); } catch { deployed = undefined; }
-        if (deployed === undefined) return { outcome: "refused", reason: "not_approved" };
-        return await chatDecision(deployed, press);
       },
     }),
     ...(threadInput === undefined ? {} : {
@@ -443,8 +428,19 @@ export function coreAnswerValue(answer: BrokerResponse): unknown {
  */
 export async function serveCoreTaskRoute(entry: CoreTaskEntry | undefined, request: BrokerRequest, caller: CoreEntryCaller, taskId: string, missing: () => Promise<unknown>): Promise<unknown> {
   if (entry === undefined) return await missing();
+  const answer = await answerTaskRoute((asked, by) => entry.route(asked, by), request, caller, taskId);
+  // The task view and its action door are the core's answers as they are: the view's ETag header and bodiless 304, and a held press's `confirm`/`confirmDigest` beside its refusal, would be lost as a value.
+  if (RAW_ANSWER_OPERATIONS.has(taskEntryOperation(request.path.split("?")[0]!.replace(/^\/v1\/dev\/tasks\/[^/]+/u, "")) ?? "read")) return new CoreRawAnswer(answer);
   // A success with no body (204) answers `{}`, never `undefined`: a caller reads `undefined` as "not the core's" (the Slack keep press falls back to the old handler on it).
-  return coreAnswerValue(await answerTaskRoute((asked, by) => entry.route(asked, by), request, caller, taskId)) ?? {};
+  return coreAnswerValue(answer) ?? {};
+}
+
+/** The operations whose core answer the developer route sends on unchanged (status, headers and body). */
+const RAW_ANSWER_OPERATIONS: ReadonlySet<TaskEntryOperation> = new Set(["view", "actions"]);
+
+/** A core answer the developer route returns as it is, never re-serialized as a value. */
+export class CoreRawAnswer {
+  constructor(readonly response: BrokerResponse) {}
 }
 
 

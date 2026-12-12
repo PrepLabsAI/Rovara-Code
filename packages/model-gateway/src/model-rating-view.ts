@@ -5,7 +5,7 @@
 //   1. the bands: more "full" jobs, then more "light" ones (a model with no rating at all is last);
 //   2. the measured score, where there is one: more caught of the planted, then fewer wrong blocks of the correct (a measured model with no equal is above a model nobody scored: "any model rated full counts as stronger than one never tested");
 //   3. the typed tier of the stop-gap row (a stand-in until every model has a score).
-import { STOP_GAP_AS_OF, STOP_GAP_ROWS } from "./model-rating-seed.js";
+import { POLICY_RATINGS as STOP_GAP_ROWS, POLICY_RATINGS_AS_OF as STOP_GAP_AS_OF } from "@preplabsai/rovara-gateway-client/rovara-ai-models";
 import { RATING_JOBS, type JobRating, type RatingBand, type RatingItem, type RatingJob, type RatingScore, type RatingSource } from "./model-rating-store.js";
 
 const BEDROCK_REGION_PREFIX = /^(?:us-gov|us|eu|apac|global|au|jp|in|ca)\./u;

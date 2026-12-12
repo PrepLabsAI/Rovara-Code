@@ -24,6 +24,7 @@ import {
   hostedAttentionAddress, lambdaAttentionEmailSender, verifiedSignInAddress,
 } from "../../packages/broker/src/aws/attention-email.js";
 import { ATTENTION_EMAIL_LINK_PLACEHOLDER as PLACEHOLDER, attentionEmailSenderHandler, checkedAttentionEmailRequest } from "../../packages/broker/src/aws/attention-email-sender.js";
+import { queueAttention } from "../support/queue-attention.js";
 
 const ORG = TEST_COMPANY as OrgId;
 const OTHER_ORG = "org_attnemailother000001" as OrgId;
@@ -107,7 +108,7 @@ describe("the switch", () => {
     expect(root).toContain("...(attention === undefined ? [] : [attentionEmailModule(attention.sender)])");
     // Batch 14: the same seams, now spread next to the upkeep and human-edit ones.
     // Batch b18 (#1030): the attention email's seams ride in one notification object beside the chat thread's.
-    expect(root).toContain("...(attention === undefined ? {} : { address: attention.addressFor(flow.deps.store), emailLinks: attention.links, remember: attention.rememberFor(flow.deps.store) }),");
+    expect(root).toContain("...(attention === undefined ? {} : { address: attention.addressFor(flow.deps.store), emailLinks: attention.links }),");
     expect(root).toContain("...(attention === undefined ? {} : { unsubscribeKey: attention.unsubscribeKey })");
     expect(root).not.toContain("client-sesv2");
     const broker = readFileSync("packages/broker/src/aws/broker.ts", "utf8");
@@ -446,7 +447,7 @@ describe("a hosted person with no chat is told by email, in the core's words", (
     const parts = attentionEmailFromEnvironment({ env: ENV_ON, lambda: () => lambda, documentClient, signInTableName: "signin", callbackSigningKey: "callback-signing-key-for-tests", now: () => NOW, membershipOf: async (personId) => (personId === PERSON ? { companyId: options.companyId ?? ORG } : undefined), log: () => undefined })!;
     if (options.sender !== false) registry.register("email", "hosted-attention-email", parts.sender);
     // As the core root wires it: with the switch off there are no attention parts at all.
-    const notices = createNoticeService({ store, registry, now: () => new Date(NOW), log: () => undefined, inbox: true, ...(options.sender === false ? {} : { address: parts.addressFor(store), emailLinks: parts.links, remember: parts.rememberFor(store) }) });
+    const notices = createNoticeService({ store, registry, now: () => new Date(NOW), log: () => undefined, ...(options.sender === false ? {} : { address: parts.addressFor(store), emailLinks: parts.links }) });
     const taskId = "00000000-0000-4000-8000-0000000000e1";
     const sessionId = taskSessionId(taskId);
     await store.transact(createTaskSessionItems({ orgId: ORG, sessionId, taskId, project: "web", agent: AGENT, title: "Add retry", owner: HOSTED, origin: "app", payer: { kind: "member", developerId: PERSON_HASH } as never, now: T0 }));
@@ -454,7 +455,7 @@ describe("a hosted person with no chat is told by email, in the core's words", (
     await store.put({ item: { pk: `DEVTASK#${taskId}`, sk: "META", developerId: PERSON, provider: HOSTED_IDENTITY_PROVIDER, companyId: ORG, sessionId } });
     const facts: { value: SessionTaskFacts } = { value: { companyId: ORG, taskId, project: "web", ownerDeveloperId: PERSON_HASH, runStatus: "RUNNING", workflow: { stage: "IMPLEMENT", state: "RUNNING" }, step: "Coding", updatedAt: T0 } };
     let ms = NOW - 3_600_000;
-    const deps: SummaryDependencies = { store, facts: { read: async () => facts.value }, cost: { costUsd: async () => 0 }, now: () => new Date(ms), log: () => undefined, onChange: [async (change) => { await notices.queue(change); }] };
+    const deps: SummaryDependencies = { store, facts: { read: async () => facts.value }, cost: { costUsd: async () => 0 }, now: () => new Date(ms), log: () => undefined, onChange: [async (change) => { if (await queueAttention({ store, now: () => new Date(NOW) }, change) > 0 && options.sender !== false) await parts.rememberFor(store)(change); }] };
     for (const [stage, state] of [["IMPLEMENT", "RUNNING"], ["PLAN_REVIEW", "WAITING"]] as const) { facts.value = { ...facts.value, workflow: { stage, state } }; ms += 1_000; await refreshSessionSummary(deps, ORG, sessionId); }
     return { store, notices, sent, signInReads, sessionId, invokes };
   }

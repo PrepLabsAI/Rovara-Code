@@ -2,7 +2,7 @@
 // result is a proposal like any other: it joins the planner's proposed checks (`withCiChecks`), is shown to the person in the plan, and runs only after they approve it. Nothing here runs a
 // command or believes the repository: the files are parsed as data, only plain single-program commands that verify code are kept (no shell syntax at all), and every folder stays inside the
 // repository. Anything that can't be read leaves the plan as it was.
-import { WORKFLOW_PROPOSED_CHECKS_MAX, hasControlCharacter, proposedCheckProblem, type CiCheckInput } from "@agentx/contracts";
+import { WORKFLOW_PROPOSED_CHECKS_MAX, hasControlCharacter, proposedCheckProblem, withoutHiddenCharacters, type CiCheckInput } from "@agentx/contracts";
 import { parseSafeYaml } from "../safe-yaml.js";
 
 /**
@@ -254,7 +254,7 @@ function readStep(step: Json, input: { file: string; defaults: unknown; reposito
 /** A check the CI requires, unless the rules for a proposed check would refuse it (it would make every check of the plan unreadable). */
 function addCheck(step: Json, command: { words: string[]; cwd: string }, input: { file: string; repositoryPath: string }, reading: CiReading): void {
   const [executable = "", ...args] = command.words;
-  const name = typeof step["name"] === "string" ? oneLine(step["name"]) : "";
+  const name = typeof step["name"] === "string" ? oneLine(withoutHiddenCharacters(step["name"])) : "";
   const label = `CI: ${name === "" ? command.words.join(" ") : name}`.slice(0, LABEL_MAX).trim();
   if (proposedCheckProblem({ label, cwd: command.cwd, executable, args }, [input.repositoryPath]) !== undefined || reading.checks.length >= CI_CHECKS_MAX) return;
   reading.checks.push({ label, cwd: command.cwd, executable, args, source: input.file });

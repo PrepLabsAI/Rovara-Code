@@ -7,7 +7,8 @@ import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-r
 import { FakeChannelAdapter } from "../../packages/broker/src/ports/fake-channel-adapter.js";
 import { TEST_COMPANY, testOwnerPrincipal } from "../support/test-owner.js";
 import { createTaskSessionItems, developerIdOf, taskSessionId } from "../../packages/broker/src/core/sessions/index.js";
-import { deliverAttention, writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
+import { writeNotifyPrefs } from "../../packages/broker/src/core/notify/index.js";
+import { drainWebSink } from "../../packages/broker/src/core/notifier/index.js";
 import { PLAN_ADMIN_REMINDER, pendingRowKey } from "../../packages/broker/src/core/notify/pending-keys.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 
@@ -31,7 +32,7 @@ async function world(task: Record<string, unknown> = { workflow: waiting, runEst
   registry.register("channel", "examplechat", adapter);
   for (const id of [OWNER_ID, ADMIN_ID]) await writeNotifyPrefs({ store, now: () => new Date(NOW_MS) }, ORG, id, { targets: [{ channel: CONVERSATION.channel, conversation: CONVERSATION }], muted: false });
   const row = (developerId: string, remindedBy = "Pat Asker") => store.put({ item: { ...pendingRowKey(ORG, developerId, SESSION, PLAN_ADMIN_REMINDER), entityType: "NOTIFY_PENDING", orgId: ORG, developerId, sessionId: SESSION, kind: PLAN_ADMIN_REMINDER, at: T0, remindedBy, [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(NOW_MS / 1000) + 86_400 } });
-  const deliver = (adminNotice?: (org: string, who: string) => Promise<boolean>) => deliverAttention({ store, registry, now: () => NOW_MS, log: () => undefined, link: (session) => `https://example.test/sessions/${session.sessionId}`, ...(adminNotice === undefined ? {} : { adminNotice }) });
+  const deliver = (adminNotice?: (org: string, who: string) => Promise<boolean>) => drainWebSink({ store, registry, now: () => NOW_MS, log: () => undefined, link: (session) => `https://example.test/sessions/${session.sessionId}`, ...(adminNotice === undefined ? {} : { adminNotice }) });
   return { store, adapter, row, deliver };
 }
 const isAdmin = async (_org: string, who: string) => who === ADMIN_ID;

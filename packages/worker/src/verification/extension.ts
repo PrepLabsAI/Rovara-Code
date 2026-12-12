@@ -12,6 +12,7 @@ import {
   type CheckEntry,
   type CheckOutcome,
   type CheckReport,
+  type TestProof,
 } from "@agentx/contracts";
 import type { BoundaryResult, CustomMessageEntryDraft, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { redactedTail } from "../collected-process.js";
@@ -84,6 +85,8 @@ export interface VerificationOptions {
     onTurn?: () => void;
     /** A plain line for the task's timeline. */
     onNote?: (message: string) => void;
+    /** Beta 1211: the comparison whose record the report keeps (never one that gave the builder a turn), so the run can save it beside the report as `test-proof.json` for the broker's proof table. */
+    onProof?: (proof: TestProof) => void;
   };
   /**
    * "Test the tests" (owner design 2026-12-03): after a round whose checks passed, the hook decides whether to plant small mistakes in the changed lines, and when some survive it gives the agent ONE extra turn with them (a
@@ -322,6 +325,7 @@ async function newTestsStep(
     return { turn: { type: "custom_message", customType: CHECKS_MESSAGE_TYPE, content: newTestsFeedback(compared.proof), display: false } };
   }
   const record = newTestsRecord(compared.proof, proofTurn);
+  if (record !== undefined) { try { compare.onProof?.(compared.proof); } catch { /* a sink that throws never changes the report */ } }
   if (record?.outcome === "did_not_prove") note(compare.onNote, NEW_TESTS_STILL_UNPROVEN_LINE);
   return record === undefined ? {} : { newTests: record };
 }
