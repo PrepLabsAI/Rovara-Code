@@ -565,7 +565,7 @@ async function listRowStatus(deps: DeveloperTaskRouteDependencies, caller: Devel
   const standing = TaskRowStandingSchema.safeParse(rowStandingOf(served.standing));
   const statusView = TaskStatusSchema.safeParse(served.statusView);
   // ONE-PLAN 1210 (M3): the row's view is the same core the task read serves, with the workflow's revision as its version.
-  const view = TaskRowViewSchema.safeParse({ id: task.taskId, version: task.workflow?.revision ?? 0, ...served.view, ...(served.proof === undefined ? {} : { proof: served.proof }) });
+  const view = TaskRowViewSchema.safeParse({ id: task.taskId, version: task.workflow?.revision ?? 0, ...served.view, ...(served.proof === undefined ? {} : { rowProof: served.proof }) });
   return { ...(standing.success ? { standing: standing.data } : {}), ...(statusView.success ? { statusView: statusView.data } : {}), ...(view.success ? { view: view.data } : {}) };
 }
 

@@ -712,14 +712,14 @@ describe("the AWS readers see only workflow rows", () => {
     expect(workspaceReads()).toEqual([]);
   });
 
-  it("W1211 D5: ?detail=1 asks the core for the row's proof and carries it on the row's view, so Today's merge rows show the proof chips again", async () => {
+  it("W1211 D5: ?detail=1 asks the core for the row's proof and carries it on the row's view as `rowProof`, so Today's merge rows show the proof chips again", async () => {
     const proof: TaskRowProof = { level: "partly_proven", counts: { total: 3, proven: 2, notProven: 1, couldNotCheck: 0, failed: 0 } };
     const { db, task, dev } = await coreWorld({ actions: true, rowProof: proof });
     db.set({ ...(db.get(`DEVTASK#${task.taskId}`, "META") as Record<string, unknown> & { pk: string; sk: string }), developerId: MAYA.developerId });
     db.set(indexRowOf(task.taskId, MAYA));
     const row = await detailRow(dev, MAYA, task.taskId) as { view?: unknown } | undefined;
-    expect(row?.view).toMatchObject({ id: task.taskId, proof });
-    expect(parseTaskRowView(row?.view)?.proof).toEqual(proof);
+    expect(row?.view).toMatchObject({ id: task.taskId, rowProof: proof });
+    expect(parseTaskRowView(row?.view)?.rowProof).toEqual(proof);
   });
 
   it("?detail=1 says the status of a task that moved on: a person's Stop reads Stopped on the row as it does on the task read", async () => {
