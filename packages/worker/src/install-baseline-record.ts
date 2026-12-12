@@ -6,7 +6,7 @@
 import { mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
-import { parseTestChangeLine, type SetupLeftOut } from "@agentx/contracts";
+import { parseTestChangeLine, unquoteGitPath, type SetupLeftOut } from "@agentx/contracts";
 import {
   FINGERPRINT, INSTALL_BASELINE_FILE, INSTALL_BASELINE_MAX_PATHS, fingerprintsOf, installOnlyPaths, isBaselinePath, isLockfilePath, readInstallRecord, readRepositoryRecord, readText, repositoryKeyOf,
   type FileFingerprint, type InstallBaselineFile, type LeftOutSummary, type RepositoryRecord,
@@ -285,7 +285,7 @@ export async function installOnlyPathsOf(directory: string, rootPath: string): P
 
 /**
  * A `git status --porcelain=v1` text without the lines of files the install left and the task has not touched (and of a lockfile the repository does not have, which is left out too): what it says is the task's own
- * change. A path Git quotes is kept (it is never hidden on a guess).
+ * change. A path Git quotes is read back first (`withoutInstallOnlyLines`).
  */
 export async function statusWithoutInstallOnly(directory: string, rootPath: string, status: string): Promise<string> {
   if (status.trim() === "") return status;
@@ -298,10 +298,16 @@ export async function statusWithoutInstallOnly(directory: string, rootPath: stri
   }
 }
 
-/** The status text without the lines of `only` (`XY path`, or `?? path`) and without an untracked lockfile that was not claimed. */
+/**
+ * The status text without the lines of `only` (`XY path`, or `?? path`) and without an untracked lockfile that was not claimed. Git quotes a path with a space or a non-ASCII letter in `status --short`, so the path is
+ * read back before it is compared (beta 1212: `.venv/.../launcher manifest.xml` stayed in the status and was listed as a file the plan did not name).
+ */
 export function withoutInstallOnlyLines(status: string, only: readonly string[], claimed: ReadonlySet<string> = new Set()): string {
   const left = new Set(only);
-  const hidden = (line: string): boolean => line.length > 3 && (left.has(line.slice(3)) || (line.startsWith("?? ") && isLockfilePath(line.slice(3)) && !claimed.has(line.slice(3)) && basename(line.slice(3)) !== ""));
+  const hidden = (line: string): boolean => {
+    const path = line.length > 3 ? unquoteGitPath(line.slice(3)) : "";
+    return path !== "" && (left.has(path) || (line.startsWith("?? ") && isLockfilePath(path) && !claimed.has(path) && basename(path) !== ""));
+  };
   return status.split("\n").filter((line) => !hidden(line)).join("\n");
 }
 

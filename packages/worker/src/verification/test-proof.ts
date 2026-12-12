@@ -13,6 +13,8 @@
 //                  named, ImportError, SyntaxError, TypeScript errors, "failed to run", collection errors, "is not a function", Rust, Go and
 //                  Java compile errors). Checked first, so a mixed run never claims a proof it cannot back.
 //   assertion      AssertionError, "expected X to be Y", pytest's `assert` lines, Go's `--- FAIL`, Expected/Actual pairs.
+//   new code       the failure names only things the change itself added ("slugify is not a function", "cannot import name 'clamp'"): the test cannot find the code it tests (missing-new-code.ts). It proves the change like an
+//                  assertion does, and is checked before "load failure"; any other missing thing or unreadable file keeps it a load failure.
 //   neither        a failure AgentX cannot tell is "could not run on the original code" (never "proves").
 // A verdict is per check, unless the check's own command already writes a vitest/jest JSON or a JUnit XML report to a path its arguments name
 // (--outputFile, --junitxml): then it is per test, for the tests in the changed files. AgentX never alters a customer's command.
@@ -25,6 +27,7 @@ import { runChecks, type CheckPlan, type CheckRunners } from "./checks.js";
 import { isTestPath } from "./test-paths.js";
 import { testIdResolver, withTestIds, type TestIdContext } from "./test-ids.js";
 import { absentOnNew, displayLine, originalRunLooksCut, parseTestReport, skipRise } from "./test-report.js";
+import { absentOnBase, addedCodeIn, namesOnlyNewCode, type AddedCode } from "./missing-new-code.js";
 import { isUnconfirmedStop, isWorkspaceUnsafe, git, gitOriginalCode, type OriginalCode, type OriginalCodeRepository } from "./original-code.js";
 
 /** The whole run on the original code gets this long, inside what is left of the check round's budget. */
@@ -186,6 +189,11 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
     if (!unconfirmedStop && options.runners.reportRoot === undefined) for (const report of reports.values()) await restoreFile(report);
   }
 
+  const repositories = perRepository.map(({ repository }) => repository);
+  const addedInAll = await addedCodeOfRepositories(repositories);
+  // What the change added, less every missing name these failures give that the original code already had (`absentOnBase`).
+  const newCodeFor = (outputs: readonly string[]): Promise<AddedCode | undefined> => (addedInAll === undefined ? Promise.resolve(undefined) : absentOnBase(addedInAll, outputs, repositories));
+  const added = await newCodeFor(ran.entries.map((entry) => entry.output));
   const perCheck: TestProofItem[] = [];
   const perTest = new Map<string, TestProofItem[]>();
   const pending: Array<{ index: number; base: { checkId: string; label: string }; entry: CheckEntry }> = [];
@@ -196,12 +204,12 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
       perCheck.push({ ...base, granularity: "check", verdict: "not_checked", reason: "infrastructure" });
       return;
     }
-    perCheck.push({ ...base, granularity: "check", ...classifyEntry(entry, options.signal.aborted) });
+    perCheck.push({ ...base, granularity: "check", ...classifyEntry(entry, options.signal.aborted, added) });
     pending.push({ index, base, entry });
   });
   for (const { index, base, entry } of pending) {
     const tests = entry.after === "passed" || entry.after === "failed"
-      ? await perTestItems(base, reports.get(index), ran.oldReports.get(index), changedPresent, entry.after === "passed", testIdResolver({ root: options.rootPath, cwd: commands[index]!.cwd })) : undefined;
+      ? await perTestItems(base, reports.get(index), ran.oldReports.get(index), changedPresent, entry.after === "passed", testIdResolver({ root: options.rootPath, cwd: commands[index]!.cwd }), newCodeFor) : undefined;
     if (tests !== undefined) perTest.set(base.checkId, tests);
   }
   // TE-B3: what the run on the original code shows about the tests the change did not touch (skips that rose, tests that ran before and are gone now), from the same two reports.
@@ -300,9 +308,12 @@ function looksLikeTestCheck(command: ProjectCommand, entry: CheckEntry, changedT
   const words = [command.executable, ...command.args];
   if (isTestCommandHead(words)) return true;
   if (/^(?:npm|pnpm|yarn|bun)$/.test(command.executable) && /^test(?::[\w:.-]*)?$/.test(words[1] === "run" ? words[2] ?? "" : words[1] ?? "")) return true;
+  // An interpreter run on a changed test file (`python3 tests/test_mathx.py -v`, `node test/index.test.js`) is a test run (beta 1212: such a check was never compared with the original code, so its requirements could not be proven).
+  if (INTERPRETERS.test(command.executable) && command.args.some((arg) => !arg.startsWith("-") && changedTestPaths.some((path) => path === arg || path.endsWith(`/${arg}`) || arg.endsWith(`/${path}`)))) return true;
   // The full relative path: a bare file name in a linter's output proves nothing.
   return changedTestPaths.some((path) => entry.output.includes(path));
 }
+const INTERPRETERS = /^(?:python[\d.]*|node|deno|bun|ruby|perl|php)$/u;
 
 function labelOf(entry: CheckEntry | undefined, command: ProjectCommand): string {
   const text = entry?.label ?? [command.executable, ...command.args].join(" ");
@@ -310,7 +321,7 @@ function labelOf(entry: CheckEntry | undefined, command: ProjectCommand): string
 }
 
 /** One check's verdict from its run on the original code. */
-function classifyEntry(entry: CheckEntry, stopped: boolean): { verdict: TestProofVerdict; reason: TestProofReason } {
+function classifyEntry(entry: CheckEntry, stopped: boolean, added: AddedCode | undefined): { verdict: TestProofVerdict; reason: TestProofReason } {
   if (stopped) return { verdict: "not_checked", reason: "stopped" };
   if (entry.after === "passed") return { verdict: "does_not_prove", reason: "passed_on_old" };
   if (entry.after === "timed_out") return { verdict: "not_checked", reason: "timed_out" };
@@ -319,14 +330,21 @@ function classifyEntry(entry: CheckEntry, stopped: boolean): { verdict: TestProo
   }
   // A failure with no exit code is a command that never ran to an end (it could not be started): nothing is known about the code.
   if (entry.exitCode === undefined || entry.exitCode === null) return { verdict: "not_checked", reason: "infrastructure" };
-  return failureVerdict(entry.output);
+  return failureVerdict(entry.output, added);
+}
+
+/** What the change adds to the code of every repository, together; undefined when any repository's cannot be read (then no failure is taken for missing new code). */
+async function addedCodeOfRepositories(repositories: readonly TestProofRepository[]): Promise<AddedCode | undefined> {
+  const parts = await Promise.all(repositories.map((repository) => addedCodeIn(repository)));
+  if (parts.some((part) => part === undefined)) return undefined;
+  return { words: new Set(parts.flatMap((part) => [...part!.words])), files: new Set(parts.flatMap((part) => [...part!.files])) };
 }
 
 const LOAD_FAILURE = [
   /Cannot find (?:module|package)\b/i, /Failed to (?:resolve|load) (?:import|url|module|entry)/i, /does not provide an export named/i,
   /ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND/, /ModuleNotFoundError|ImportError/, /\bSyntaxError\b/, /error TS\d{3,5}:/, /Test suite failed to run/i,
   /ERROR collecting|errors? during collection/i, /is not exported by|has no exported member|Module '[^']*' has no exported/i,
-  /TypeError: [^\n]{0,200} is not a (?:function|constructor)/, /ReferenceError: [^\n]{0,200} is not defined/,
+  /\bis not a (?:function|constructor)\b/, /ReferenceError: [^\n]{0,200} is not defined/,
   /cannot find symbol|cannot find name|undefined reference to|no required module provides package|error\[E\d{4}\]|could not compile|compilation (?:failed|error)|build failed|\[build failed\]/i,
   /\n# [\w./-]+\n[^\n]*\.go:\d+:\d+:/, /undefined: \w+/, /no such file or directory/i,
 ];
@@ -341,8 +359,9 @@ const ASSERTION_FAILURE = [
   /^E\s+assert\b/m, ASSERT_THEN_WHERE, /--- FAIL: /, /\bExpected:?[\s\S]{0,200}\b(?:Actual|Received|Got):?/i, PYTEST_FAILED_ASSERT, /Assertion (?:failed|error)/i,
 ];
 
-/** The verdict for a failure on the original code, from the check's output. See the heuristic at the top of this file. */
-export function failureVerdict(output: string): { verdict: TestProofVerdict; reason: TestProofReason } {
+/** The verdict for a failure on the original code, from the check's output (and, when known, what the change added to the code). See the heuristic at the top of this file. */
+export function failureVerdict(output: string, added?: AddedCode): { verdict: TestProofVerdict; reason: TestProofReason } {
+  if (added !== undefined && namesOnlyNewCode(output, added)) return { verdict: "proves_change", reason: "new_code_missing_on_old" };
   if (LOAD_FAILURE.some((pattern) => pattern.test(output))) return { verdict: "could_not_run_on_old", reason: "load_failure_on_old" };
   if (ASSERTION_FAILURE.some((pattern) => pattern.test(output))) return { verdict: "proves_change", reason: "assertion_failed_on_old" };
   return { verdict: "could_not_run_on_old", reason: "unrecognized_failure_on_old" };
@@ -447,6 +466,7 @@ async function perTestItems(
   changedPaths: readonly string[],
   checkPassed: boolean,
   resolve: ReturnType<typeof testIdResolver>,
+  newCodeFor: (outputs: readonly string[]) => Promise<AddedCode | undefined>,
 ): Promise<TestProofItem[] | undefined> {
   if (report === undefined || report.before.state !== "ok" || old === undefined || old.state !== "ok") return undefined;
   // The very bytes the new run wrote: the old run did not write a report of its own, so this says nothing about the old code.
@@ -463,6 +483,7 @@ async function perTestItems(
   const idOf = async (record: TestRecord): Promise<string> => testIdOf(await resolve(record));
   const oldByKey = new Map<string, TestRecord>();
   for (const record of oldTests) oldByKey.set(await idOf(record), record);
+  const added = await newCodeFor(oldTests.filter((record) => record.status === "failed").map((record) => record.message));
   const items: TestProofItem[] = [];
   for (const record of newTests) {
     const id = await idOf(record);
@@ -471,7 +492,7 @@ async function perTestItems(
     const item = { ...base, granularity: "test" as const, test: isValidTestId(id) ? redactText(id) : displayLine(id) };
     if (found === undefined || found.status === "skipped") items.push({ ...item, verdict: "could_not_run_on_old", reason: "test_missing_on_old" });
     else if (found.status === "passed") items.push({ ...item, verdict: "does_not_prove", reason: "passed_on_old" });
-    else items.push({ ...item, ...failureVerdict(found.message) });
+    else items.push({ ...item, ...failureVerdict(found.message, added) });
   }
   return items;
 }

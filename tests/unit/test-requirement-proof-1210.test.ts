@@ -83,6 +83,32 @@ describe("T2: what TESTPROOF measured on the original code", () => {
     }
   });
 
+  // Kills: a test of a NEW function that cannot find it on the original code (the worker measured it names only code the change added) reading as "could not load" (beta 1212: W1, W2 and W9 were never Proven).
+  it("a test that failed only because the code it tests is new proves the change, like an assertion that failed", () => {
+    expect(only({ proofItems: [item("proves_change", "new_code_missing_on_old")] })).toMatchObject({ result: "proven", reason: "test_failed_before_passes_now" });
+  });
+
+  // Kills: the keep rule leaking to a requirement the plan did not mark to keep, or ignoring the review and the other links.
+  describe("a requirement to keep (the plan's \"Passes today, must keep passing\")", () => {
+    const keep = { claims: [{ ...CLAIM, visual: false, keepsBehaviour: true }], changedSources: [] };
+    const PASSES_BOTH = item("does_not_prove", "passed_on_old");
+
+    it("a test that passes before and after is its proof, once the independent review passed: behaviour unchanged", () => {
+      expect(only({ ...keep, proofItems: [PASSES_BOTH] })).toMatchObject({ result: "proven", reason: "test_unchanged_passes_both" });
+      expect(only({ ...keep, proofItems: [PASSES_BOTH], reviews: {} })).toMatchObject({ result: "could_not_check", reason: "review_not_asked" });
+      expect(only({ ...keep, proofItems: [PASSES_BOTH], reviews: { c1: { ran: true, verdict: verdictOf({ real: answer(false, "asserts nothing") }) } } })).toMatchObject({ result: "checked_not_proven", reason: "review_failed" });
+    });
+
+    it("a test that failed on the original code still reads as any other; a test that could not load there does not prove it", () => {
+      expect(only({ ...keep, proofItems: [PROVES] })).toMatchObject({ result: "proven", reason: "test_failed_before_passes_now" });
+      expect(only({ ...keep, proofItems: [item("could_not_run_on_old", "load_failure_on_old")] })).toMatchObject({ result: "checked_not_proven", reason: "test_needed_new_code" });
+    });
+
+    it("a requirement the plan did not mark to keep: passing before is still no proof of the change", () => {
+      expect(only({ claims: [{ ...CLAIM, visual: false }], changedSources: [], proofItems: [PASSES_BOTH] })).toMatchObject({ result: "checked_not_proven", reason: "test_passes_without_change" });
+    });
+  });
+
   // Kills: an unrecognised failure or a timeout being read as a proof or as "passes without the change".
   it("an unrecognised failure or a stop on the original code is could-not-check", () => {
     for (const items of [[item("could_not_run_on_old", "unrecognized_failure_on_old")], [item("not_checked", "timed_out")]]) {

@@ -268,6 +268,50 @@ describe("the proof table reads the rules (the wiring is live)", () => {
     expect(row.ruleVerdict).toMatchObject({ reason: "test_passes_without_change" });
   });
 
+  // Kills: beta 1212 (a plain new function and its test were never Proven): the test's failure to find code the change added read as "could not load", so nothing the new test carried could ever be Proven.
+  it("a new test that failed only because the code it tests is new is Proven after the review; any other load failure still is not", () => {
+    const withReason = (reason: string, verdict: string) => ({ ...(testProof as object), items: (testProof as { items: unknown[] }).items.map((entry) => ({ ...(entry as object), verdict, reason })) }) as never;
+    const row = rowOf({ ...live({ "1": REVIEWED, "2": REVIEWED }), testProof: withReason("new_code_missing_on_old", "proves_change") }, "1");
+    expect(row.result).toBe("proven");
+    expect(row.ruleVerdict).toMatchObject({ result: "proven", reason: "test_failed_before_passes_now" });
+    const other = rowOf({ ...live({ "1": REVIEWED, "2": REVIEWED }), testProof: withReason("load_failure_on_old", "could_not_run_on_old") }, "1");
+    expect(other.result).toBe("passed");
+    expect(other.ruleVerdict).toMatchObject({ reason: "test_needed_new_code" });
+  });
+
+  // Kills: beta 1212 W5 (a refactor): a characterization test that passes before and after read "the test also passes without the change" on every row. The plan marks a requirement to keep with `expectOnBase: "pass"`.
+  describe("a requirement the plan marks to keep (expectOnBase pass)", () => {
+    const passesOnOld = { ...(testProof as object), items: (testProof as { items: unknown[] }).items.map((entry) => ({ ...(entry as object), verdict: "does_not_prove", reason: "passed_on_old" })) } as never;
+    const keepPlan: PlanDocument = { ...PLAN, checks: { ...PLAN.checks!, expectOnBase: { ui: "pass", api: "fail" } } };
+    const kept = (reviews: Record<string, TestReviewOutcome>): ProofContext => ({ ...live(reviews), plan: keepPlan, testProof: passesOnOld });
+
+    it("is Proven by a reviewed test that passes before and after, and the row says behaviour unchanged", () => {
+      const proof = kept({ "1": REVIEWED, "2": REVIEWED });
+      const row = rowOf(proof, "1");
+      expect(row.result).toBe("proven");
+      expect(row.ruleVerdict).toMatchObject({ result: "proven", reason: "test_unchanged_passes_both", provenBy: ["test"] });
+      expect(proofSection(workflowOf(), proof, undefined, files)!(0).join("\n")).toContain("Proven: test (behaviour unchanged, passes before and after)");
+      const record = proofSummaryOfParts(workflowOf(), proofParts(workflowOf(), proof, files), proof, files);
+      expect(record.requirements.find((entry) => entry.id === "1")).toMatchObject({ status: "proven", provenBy: "test" });
+    });
+
+    it("still needs the review of the test, and a requirement the plan expects to FAIL today is not helped by passing there", () => {
+      expect(rowOf(kept({ "2": REVIEWED }), "1").ruleVerdict).toMatchObject({ result: "could_not_check", reason: "review_not_asked" });
+      expect(rowOf(kept({ "1": REVIEWED, "2": REVIEWED }), "2")).toMatchObject({ result: "passed", ruleVerdict: { reason: "test_passes_without_change" } });
+    });
+
+    // Kills (review 2087): the older table taking "passed before and after" as proof for a requirement to keep with NO reviewed test behind it (a proof verified before the rules, or a suite run with no Rovara test):
+    // any check that passed both times, whatever it exercised, read Proven with nobody having looked at it.
+    it("is never Proven by a pass before and after without the rule's reviewed test", () => {
+      const legacy: ProofContext = { ...baseProof, plan: keepPlan, testProof: passesOnOld };
+      expect(rowOf(legacy, "1").ruleVerdict).toBeUndefined();
+      expect(rowOf(legacy, "1").result).toBe("passed");
+      expect(rowOf(legacy, "1").evidence.every((entry) => entry.state !== "proven")).toBe(true);
+      const failedReview: TestReviewOutcome = { ran: true, verdict: { checks: answer(false, "does not exercise it"), failsForRightReason: answer(true), real: answer(true) } };
+      expect(rowOf(kept({ "1": failedReview, "2": REVIEWED }), "1")).toMatchObject({ result: "passed", ruleVerdict: { reason: "review_failed" } });
+    });
+  });
+
   // Kills: (b) proven by the screen's test in the table, and (a)/(b) merged.
   it("(b) is proven only by the refusal test, (a) by the screen's: each is read on its own", () => {
     const proof = live({ "1": REVIEWED, "2": REVIEWED });
@@ -358,6 +402,51 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     const passesOnOld = { ...(testProof as object), items: (testProof as { items: unknown[] }).items.map((entry) => ({ ...(entry as object), verdict: "does_not_prove", reason: "passed_on_old" })) } as never;
     await runTestReviews(deps, task, { workflow: workflowOf(), proof: { ...baseProof, testProof: passesOnOld }, read: files, files: patched });
     expect(prompts).toHaveLength(0);
+  });
+
+  // Review 2087: a reviewer that answers question 2 by the new readings (a stub of the rules the prompt gives: the measured reason, the keep flag, and an assertion about the result).
+  const ruleReviewer = (prompt: string): string => {
+    const data = JSON.parse(prompt.split("\n").at(-2)!) as { testDiff: string; results: { original: { reason: string }; keepsBehaviour?: boolean } };
+    const asserts = /expect\([^\n]*\)\.(?:toBe|toEqual|toBeInTheDocument)\(/u.test(data.testDiff);
+    const reason = data.results.original.reason;
+    const right = reason === "assertion_failed_on_old" || (asserts && (reason === "new_code_missing_on_old" || (reason === "passed_on_old" && data.results.keepsBehaviour === true)));
+    return JSON.stringify({ checks: { pass: true, reason: "about the requirement" }, failsForRightReason: { pass: right, reason: right ? "right reason" : "would pass with any implementation" }, real: { pass: true, reason: "real" } });
+  };
+  const withItems = (verdict: string, reason: string) => ({ ...(testProof as object), items: (testProof as { items: unknown[] }).items.map((entry) => ({ ...(entry as object), verdict, reason })) }) as never;
+
+  // Kills: a W1-shaped test (a new function, its test fails on the old code only because the function is not there) never reaching Proven through the real review path.
+  it("a new function's test that asserts its result is Proven through the review; an imports-only test is rejected", async () => {
+    const proof: ProofContext = { ...baseProof, testProof: withItems("proves_change", "new_code_missing_on_old") };
+    const good = world({ call: async (prompt) => ruleReviewer(prompt) });
+    await runTestReviews(good.deps, good.task, { workflow: workflowOf(), proof, read: files, files: patched });
+    expect(good.prompts[0]).toContain("new_code_missing_on_old");
+    const reviewed = proofParts(workflowOf(), await proofWithKeptTestRules(good.deps, good.task, workflowOf(), proof), files)!.table.rows;
+    expect(reviewed.map((row) => row.result)).toEqual(["proven", "proven"]);
+
+    const importsOnly = patched.map((file) => (file.path === "src/orders/OrdersPage.test.tsx" ? { ...file, patch: ['@@ -0,0 +1,4 @@', '+import { OrdersPage } from "./OrdersPage";', '+it("admin sees the Export CSV button", () => {', "+  render(<OrdersPage />);", "+});"].join("\n") } : file.path === "src/orders/export.test.ts" ? { ...file, patch: ['@@ -0,0 +1,4 @@', '+import { exportOrders } from "./export";', '+it("a member is refused", async () => {', '+  await exportOrders({ role: "member" });', "+});"].join("\n") } : file));
+    const bad = world({ call: async (prompt) => ruleReviewer(prompt) });
+    await runTestReviews(bad.deps, bad.task, { workflow: workflowOf(), proof, read: files, files: importsOnly });
+    const rejected = proofParts(workflowOf(), await proofWithKeptTestRules(bad.deps, bad.task, workflowOf(), proof), files)!.table.rows;
+    expect(rejected.every((row) => row.result !== "proven")).toBe(true);
+    expect(bad.prompts.length).toBeGreaterThan(0);
+    expect(rejected.some((row) => row.ruleVerdict?.reason === "review_failed")).toBe(true);
+  });
+
+  // Kills: the keep flag never reaching the reviewer (so a keep test is always failed), or reaching it for a requirement that is not to keep.
+  it("a requirement to keep: the reviewer is told so, and a test that passes before and after is Proven", async () => {
+    const keepPlan: PlanDocument = { ...PLAN, checks: { ...PLAN.checks!, expectOnBase: { ui: "pass", api: "fail" } } };
+    const proof: ProofContext = { ...baseProof, plan: keepPlan, testProof: withItems("does_not_prove", "passed_on_old") };
+    const { deps, task, prompts } = world({ call: async (prompt) => ruleReviewer(prompt) });
+    await runTestReviews(deps, task, { workflow: workflowOf(), proof, read: files, files: patched });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain('"keepsBehaviour":true');
+    const rows = proofParts(workflowOf(), await proofWithKeptTestRules(deps, task, workflowOf(), proof), files)!.table.rows;
+    expect(rows.map((row) => [row.result, row.ruleVerdict?.reason])).toEqual([["proven", "test_unchanged_passes_both"], ["passed", "test_passes_without_change"]]);
+    // Not to keep: no flag, and the same reviewer fails the pass before and after.
+    const plain = world({ call: async (prompt) => ruleReviewer(prompt) });
+    await runTestReviews(plain.deps, plain.task, { workflow: workflowOf(), proof: { ...baseProof, testProof: withItems("proves_change", "assertion_failed_on_old") }, read: files, files: patched });
+    expect(plain.prompts.length).toBeGreaterThan(0);
+    expect(plain.prompts.every((prompt) => !prompt.includes('"keepsBehaviour"'))).toBe(true);
   });
 
   // Kills: a missing meter counting as "room": the review made unmetered (the lighter flow's reviewers do that; a test review never does).

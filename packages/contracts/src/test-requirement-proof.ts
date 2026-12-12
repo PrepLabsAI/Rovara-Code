@@ -8,9 +8,11 @@ import { testReviewFailureWords, testReviewPasses, type TestReviewOutcome } from
  * result and stays so. What changes is the proof LEVEL of the requirement a check is linked to (`plan.checks.proves`):
  *
  *  T1. The check passed on the candidate. A failure there fails the claim; no result is "could not check".
- *  T2. TESTPROOF measured an ASSERTION failing on the original code (`proves_change`). A load failure (`load_failure_on_old`, `test_missing_on_old`) never proves: a test of a brand-new
- *      component fails to load whatever it asserts. A failure TESTPROOF could not tell (`unrecognized_failure_on_old`), a timeout, a stop or no proof at all is "could not check".
- *      A test that passed on the original code too proves nothing ("it passes without the change"). BINDING: this is the one reading of TESTPROOF for a requirement a Rovara-written test carries; the table's older
+ *  T2. TESTPROOF measured the test FAILING on the original code (`proves_change`): an assertion that failed, or the test's own failure to find code the change added (`new_code_missing_on_old`: a test of a new function
+ *      calls it, and it is not there; beta 1212). Any other load failure (`load_failure_on_old`, `test_missing_on_old`: a package that is missing, a file that does not parse, a name nobody added) never proves: a test of a
+ *      brand-new component fails to load whatever it asserts. A failure TESTPROOF could not tell (`unrecognized_failure_on_old`), a timeout, a stop or no proof at all is "could not check".
+ *      A test that passed on the original code too proves nothing ("it passes without the change"), except for a requirement the plan marks to KEEP (`keepsBehaviour`, the plan's "Passes today, must keep passing"): there a test
+ *      that passes before and after IS the proof that behaviour is unchanged (`test_unchanged_passes_both`). BINDING: this is the one reading of TESTPROOF for a requirement a Rovara-written test carries; the table's older
  *      "the suite passed and the tests could not load there" reading no longer proves it. ONE WEAK LINK BLOCKS: the checks linked to a claim are read one by one and the claim is as proven as its weakest
  *      (a test that also passes without the change makes the claim "checked, not proven" even when another linked check does fail on the original code).
  *  T3. Weakening blocks: a skip that rose among the tests the change did not touch, or a test that ran on the original code and is gone from the new run (TestProofWeakening), is "checked, not
@@ -34,6 +36,7 @@ import { testReviewFailureWords, testReviewPasses, type TestReviewOutcome } from
 
 export const TEST_REQUIREMENT_REASONS = [
   "test_failed_before_passes_now",
+  "test_unchanged_passes_both",
   "test_failed_now",
   "test_not_run",
   "test_passes_without_change",
@@ -54,6 +57,7 @@ export type TestRequirementReason = (typeof TEST_REQUIREMENT_REASONS)[number];
 /** The fixed sentences. Each is plain words with no test, claim or file text in it. */
 export const TEST_REQUIREMENT_WORDS: Readonly<Record<TestRequirementReason, string>> = {
   test_failed_before_passes_now: "Test in the change: failed before, passes now",
+  test_unchanged_passes_both: "Test in the change: behaviour unchanged, passes before and after",
   test_failed_now: "Test in the change: it fails on the change",
   test_not_run: "Couldn't check: the test did not run on the change",
   test_passes_without_change: "Not proven: the test also passes without the change",
@@ -80,6 +84,8 @@ export interface TestRequirementClaim {
   visual: boolean;
   /** The requirement is the server half of a permission requirement (a member is refused when calling the action): rules T5b and T6 apply instead of T4 and T5. */
   refusal?: boolean | undefined;
+  /** The plan marks the requirement as one to keep ("Passes today, must keep passing": every check that proves it is predicted to pass on the unchanged code): a test that passes before and after proves it. */
+  keepsBehaviour?: boolean | undefined;
 }
 
 /** What a requirement is about, from its own words and, for the plan card's sentence ("calls <action> as a member and expects a refusal"), the planner's proof sentence. Pure text; never a model. */
@@ -272,7 +278,7 @@ function backedChecksOf(claimId: string, input: TestRequirementInput): string[] 
 const ITEM_ORDER = ["strong", "unclear", "needed_new_code", "passes_without_change"] as const;
 type ItemReading = (typeof ITEM_ORDER)[number];
 function itemReading(item: TestRequirementItem): ItemReading {
-  if (item.verdict === "proves_change" && item.reason === "assertion_failed_on_old") return "strong";
+  if (item.verdict === "proves_change") return "strong";
   if (item.verdict === "could_not_run_on_old" && (item.reason === "load_failure_on_old" || item.reason === "test_missing_on_old")) return "needed_new_code";
   if (item.verdict === "does_not_prove") return "passes_without_change";
   return "unclear";
@@ -287,14 +293,14 @@ const ITEM_VERDICT: Readonly<Record<Exclude<ItemReading, "strong">, Verdict>> = 
  * T1 to T3: what the linked checks and TESTPROOF say, for any requirement. The checks are read one by one and the WEAKEST wins: one check that also passes without the change (or could not be told, or needed the
  * new code to load) keeps the claim from Proven, whatever another linked check measured. Only when every item measured an assertion failing on the original code does the claim go on (to T3, T4 to T6).
  */
-function measuredVerdict(checkIds: readonly string[], input: TestRequirementInput): Verdict | undefined {
+function measuredVerdict(checkIds: readonly string[], input: TestRequirementInput, keeps: boolean): Verdict | undefined {
   const status = (checkId: string) => input.checkResults.find((result) => result.checkId === checkId)?.status;
   if (checkIds.some((checkId) => status(checkId) === "FAILED")) return verdictOf("failed", "test_failed_now");
   if (checkIds.some((checkId) => status(checkId) !== "PASS")) return verdictOf("could_not_check", "test_not_run");
   const items = input.proofItems.filter((item) => checkIds.includes(item.checkId) && item.verdict !== "not_applicable");
   // A linked check with no item says nothing about the original code: that is no measurement, never a proof.
   const unmeasured = checkIds.filter((checkId) => !items.some((item) => item.checkId === checkId));
-  const readings = items.map(itemReading);
+  const readings = items.map((item) => { const reading = itemReading(item); return keeps && reading === "passes_without_change" ? "strong" : reading; });
   const weakest = ITEM_ORDER.slice().reverse().find((reading) => readings.includes(reading));
   if (unmeasured.length > 0 && (weakest === undefined || weakest === "strong")) return ITEM_VERDICT.unclear;
   if (weakest !== undefined && weakest !== "strong") return ITEM_VERDICT[weakest];
@@ -342,7 +348,7 @@ const reviewOfCheck = (input: TestRequirementInput, checkId: string, claimId: st
  * T6: the independent review of every test check linked to the requirement. Every other rule has to pass first, so a test that fails them is never paid for a review. The weakest review wins: a review that failed, then one
  * that could not run, then one not asked yet; only when every linked test passed its review is the requirement Proven.
  */
-function reviewVerdict(claimId: string, checkIds: readonly string[], input: TestRequirementInput): { verdict: Verdict; review?: TestReviewOutcome } {
+function reviewVerdict(claimId: string, checkIds: readonly string[], input: TestRequirementInput, provenReason: TestRequirementReason): { verdict: Verdict; review?: TestReviewOutcome } {
   const reviews = checkIds.map((checkId) => reviewOfCheck(input, checkId, claimId));
   const failed = reviews.find((review) => review?.ran === true && !testReviewPasses(review.verdict));
   if (failed !== undefined) return { verdict: verdictOf("checked_not_proven", "review_failed"), review: failed };
@@ -350,7 +356,7 @@ function reviewVerdict(claimId: string, checkIds: readonly string[], input: Test
   if (notRun?.ran === false) return { verdict: verdictOf("could_not_check", REVIEW_NOT_SET_UP_FAILURES.has(notRun.failure) ? "review_not_set_up" : "review_not_checked"), review: notRun };
   const passed = reviews[0];
   if (passed === undefined || reviews.some((review) => review === undefined)) return { verdict: verdictOf("could_not_check", "review_not_asked") };
-  return { verdict: verdictOf("proven", "test_failed_before_passes_now"), review: passed };
+  return { verdict: verdictOf("proven", provenReason), review: passed };
 }
 
 /** The verdict a refusal or a visual requirement decides before any review is asked (none while the review is pending, or for any other requirement). */
@@ -368,8 +374,11 @@ export function testRequirementProofOf(input: TestRequirementInput): TestRequire
   for (const claim of input.claims) {
     const checkIds = backedChecksOf(claim.claimId, input);
     if (checkIds.length === 0) continue;
-    const early = measuredVerdict(checkIds, input) ?? kindVerdict(claim, input);
-    const decided = early === undefined ? reviewVerdict(claim.claimId, checkIds, input) : { verdict: early };
+    const keeps = claim.keepsBehaviour === true;
+    const early = measuredVerdict(checkIds, input, keeps) ?? kindVerdict(claim, input);
+    // A requirement to keep reads "behaviour unchanged" when a linked test passed on the original code; one a linked test failed on there reads as any other.
+    const unchanged = keeps && input.proofItems.some((item) => checkIds.includes(item.checkId) && item.verdict === "does_not_prove");
+    const decided = early === undefined ? reviewVerdict(claim.claimId, checkIds, input, unchanged ? "test_unchanged_passes_both" : "test_failed_before_passes_now") : { verdict: early };
     verdicts.push({ claimId: claim.claimId, ...decided.verdict, checkIds, ...(decided.review === undefined ? {} : { review: decided.review }) });
   }
   return verdicts;

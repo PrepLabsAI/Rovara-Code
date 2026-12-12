@@ -1,0 +1,147 @@
+// Beta 1212: a task that adds a plain new function and its test was never Proven. On the original code the new test fails because the function is not there ("slugify is not a function", "cannot import name 'clamp'"),
+// which is a failure the run could not call an assertion (a load failure never proves), so every requirement read "nothing shows it would fail". That failure IS the test showing the change is needed, but only when
+// what it cannot find is code THE CHANGE ADDED. A missing package, a syntax error in a file the change did not write, or a name nobody added is some other failure and proves nothing.
+//
+// The two halves, both read from facts the run has: what the change's own non-test code adds (`addedCodeOf`, from the diff between the start commit's tree and the candidate's), and what a failure says is missing
+// (`namesOnlyNewCode`). The failure is the change's only when it names at least one missing thing, every missing thing it names is an added one, and no other line of it is a file that does not parse or compile.
+// A missing NAME counts only when it is on a line the change adds AND appears in no code file of the original commit (`absentOnBase`): a word that was already there (`map`, `config`, `json`) is missing for some other
+// reason. A missing MODULE counts only when it is a code file the change created (never a word on an added line: `import requests` does not make a missing `requests` package the change's).
+// When the two cannot be told apart (no diff, a language whose messages are not read here, Git cannot answer) the caller keeps the older reading (a load failure, which proves nothing).
+import { basename, dirname } from "node:path";
+import { isTestPath } from "./test-paths.js";
+import { git } from "./original-code.js";
+
+/** A file whose added lines say nothing about code: data, documents and lock files. Their words (a dependency's name) must never stand for code the change wrote. */
+const NOT_CODE = /\.(?:json|lock|md|mdx|txt|ya?ml|toml|ini|cfg|csv|svg|snap|map)$|(?:^|\/)go\.sum$/iu;
+const isCodePath = (path: string): boolean => !isTestPath(path) && !NOT_CODE.test(path);
+const WORD = /[A-Za-z_$][\w$]*/gu;
+const WORDS_MAX = 200_000;
+const LINE_MAX = 2_000;
+/** The most missing names one failure check asks the original commit about; a failure naming more is not read as missing new code. */
+const NAMES_ASKED_MAX = 20;
+
+/** What the change's own code adds: every word on a line it adds to a non-test code file (`words`), and the name of each code file it creates (`files`: `slugify.js` is `slugify`; `app/__init__.py` is `app`). */
+export interface AddedCode { readonly words: ReadonlySet<string>; readonly files: ReadonlySet<string> }
+
+const stemOf = (path: string): string => {
+  const name = basename(path).replace(/\.[^.]*$/u, "");
+  return name === "index" || name === "__init__" ? basename(dirname(path)) : name;
+};
+
+const pathOfHeader = (line: string): string => line.slice(4).replace(/^"?b\//u, "").replace(/"$/u, "");
+/** Whether the file a `+++ ` header names is code the change wrote (not removed, not a test, not data). */
+const countsAsCode = (line: string): boolean => line !== "+++ /dev/null" && isCodePath(pathOfHeader(line));
+
+/** The words of one added line, up to `WORDS_MAX` in all. */
+const addWords = (words: Set<string>, line: string): void => {
+  if (words.size >= WORDS_MAX) return;
+  for (const word of line.slice(1, LINE_MAX).match(WORD) ?? []) words.add(word);
+};
+
+/** The added words of a unified diff (`git diff -U0` between two trees). Pure. */
+export function addedCodeOf(diff: string): AddedCode {
+  const words = new Set<string>();
+  const files = new Set<string>();
+  let counting = false;
+  let created = false;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) { counting = false; created = false; continue; }
+    if (line.startsWith("--- ")) { created = line === "--- /dev/null"; continue; }
+    if (line.startsWith("+++ ")) {
+      counting = countsAsCode(line);
+      if (counting && created) files.add(stemOf(pathOfHeader(line)));
+      continue;
+    }
+    if (counting && line.startsWith("+")) addWords(words, line);
+  }
+  return { words, files };
+}
+
+interface Repository { directory: string; startCommit: string; candidateTreeSha: string }
+
+/** What the change added to the code of one repository (`diff-tree` of the start commit's tree against the candidate's); undefined when Git cannot say. Never throws. */
+export async function addedCodeIn(repository: Repository): Promise<AddedCode | undefined> {
+  try {
+    return addedCodeOf(await git(repository.directory, ["diff-tree", "-r", "-p", "-U0", "--no-renames", "--no-ext-diff", "--no-textconv", `${repository.startCommit}^{tree}`, repository.candidateTreeSha], {}, false));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a word is in a code file (not a test, not data) of the original commit. Git's "no match" (exit 1) is false; any other fault throws. */
+async function onBase(repository: Repository, name: string): Promise<boolean> {
+  let out: string;
+  try {
+    out = await git(repository.directory, ["grep", "-l", "-w", "-F", "-I", "-e", name, repository.startCommit, "--"], {}, false);
+  } catch (error) {
+    if ((error as { code?: unknown }).code === 1) return false;
+    throw error;
+  }
+  const prefix = `${repository.startCommit}:`;
+  return out.split("\n").some((line) => line !== "" && isCodePath(line.startsWith(prefix) ? line.slice(prefix.length) : line));
+}
+
+/**
+ * `added` without the missing names these failures give that were already in the original code of any repository (`items.map is not a function`: `map` was there before the change, so it is missing for another reason).
+ * Undefined when Git cannot answer or a failure names too many: then no failure is taken for missing new code. Never throws.
+ */
+export async function absentOnBase(added: AddedCode, outputs: readonly string[], repositories: readonly Repository[]): Promise<AddedCode | undefined> {
+  const asked = [...new Set(outputs.flatMap((output) => missingOf(output).names))].filter((name) => added.words.has(name));
+  if (asked.length === 0) return added;
+  if (asked.length > NAMES_ASKED_MAX) return undefined;
+  try {
+    const present = new Set<string>();
+    for (const name of asked) for (const repository of repositories) if (await onBase(repository, name)) present.add(name);
+    return { words: new Set([...added.words].filter((word) => !present.has(word))), files: added.files };
+  } catch {
+    return undefined;
+  }
+}
+
+// The messages that say a name or a module is missing, one capture each. JavaScript and TypeScript (Node, Vitest, Jest, tsc), Python (unittest, pytest) and Go; other languages are not read here and keep the older reading.
+const MISSING_NAME: readonly RegExp[] = [
+  /([A-Za-z_$][\w$]*)\)? is not a (?:function|constructor)\b/gu,
+  /(?<![\w$'])([A-Za-z_$][\w$]*) is not defined\b/gu,
+  /does not provide an export named '([^']+)'/gu,
+  /has no exported member (?:named )?'([^']+)'/gu,
+  /cannot import name '([^']+)'/gu,
+  /has no attribute '([^']+)'/gu,
+  /name '([^']+)' is not defined/gu,
+  /\bundefined: ([A-Za-z_]\w*)/gu,
+];
+const MISSING_MODULE: readonly RegExp[] = [
+  /Cannot find (?:module|package) '([^']+)'/gu,
+  /No module named '([^']+)'/gu,
+  /Failed to (?:resolve import|load url) "?([^"\s]+)/gu,
+];
+/** A line that names no missing thing and says some other file does not parse or compile: a failure that is not about missing code. */
+const UNRELATED = /\bSyntaxError\b|\bIndentationError\b|error TS\d{3,5}:|error\[E\d{4}\]|\.go:\d+:\d+:|no such file or directory/iu;
+/** A line that says a VALUE is missing (`None.json`, `undefined()`), not code: never the change's missing code, whatever name it gives. */
+const MISSING_VALUE = /'NoneType' object has no attribute|\b(?:undefined|null) is not a (?:function|constructor)\b/u;
+
+/** The name a module path ends in: `../src/slugify.js` and `app.slug` are `slugify` and `slug`. */
+const moduleStemOf = (path: string): string => {
+  const name = (path.split(/[\\/]/u).filter((part) => part !== "").at(-1) ?? "").replace(/\.(?:[cm]?[jt]sx?|py)$/u, "");
+  return name.split(".").at(-1)!;
+};
+
+/** What a failure says is missing, line by line, and whether any line is a failure of another kind. */
+function missingOf(output: string): { names: string[]; modules: string[]; unrelated: boolean } {
+  const found = { names: [] as string[], modules: [] as string[], unrelated: false };
+  for (const rawLine of output.split("\n")) {
+    const line = rawLine.slice(0, LINE_MAX);
+    const names = MISSING_NAME.flatMap((pattern) => [...line.matchAll(pattern)].map((match) => match[1]!));
+    const modules = MISSING_MODULE.flatMap((pattern) => [...line.matchAll(pattern)].map((match) => moduleStemOf(match[1]!)));
+    if (MISSING_VALUE.test(line) || (names.length + modules.length === 0 && UNRELATED.test(line))) found.unrelated = true;
+    found.names.push(...names);
+    found.modules.push(...modules);
+  }
+  return found;
+}
+
+/** Whether a failure's output says only that code the change added is missing (see the top of this file). `added` must already be `absentOnBase` for the same output. */
+export function namesOnlyNewCode(output: string, added: AddedCode): boolean {
+  const { names, modules, unrelated } = missingOf(output);
+  if (unrelated || names.length + modules.length === 0) return false;
+  return names.every((name) => added.words.has(name)) && modules.every((module) => added.files.has(module));
+}

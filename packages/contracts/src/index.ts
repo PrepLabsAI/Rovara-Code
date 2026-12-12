@@ -294,6 +294,7 @@ export * from "./evidence.js";
 export * from "./never-commit.js";
 // N4 / R3-6: the guard against a login bypass in a task's change, and the test-path rule it and the worker share.
 export * from "./test-paths.js";
+export * from "./git-path.js";
 export * from "./login-bypass.js";
 export * from "./override.js";
 export * from "./login-bypass-scan.js";

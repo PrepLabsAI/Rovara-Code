@@ -244,6 +244,21 @@ describe("what the install left is not the task's change", () => {
     expect(await published(repo.directory, repo.baseCommitSha)).toEqual(["package-lock.json", "package.json"]);
   });
 
+  // Beta 1212 (W3): `status --short` quotes a path with a space or a bracket, and the quoted text was never matched to the recorded path, so `.venv/.../launcher manifest.xml` was "a file the plan did not name".
+  it("a file the install left with a space or a bracket in its name is hidden from the status like any other, and the agent's own such file is not", async () => {
+    const root = await workspace();
+    const repo = await repository(root, "known-failing", { "app/durations.py": "x = 1\n" });
+    await mkdir(join(repo.directory, ".venv/lib/site-packages/setuptools/command"), { recursive: true });
+    await writeFile(join(repo.directory, ".venv/lib/site-packages/setuptools/command/launcher manifest.xml"), "<m/>\n");
+    await writeFile(join(repo.directory, ".venv/lib/site-packages/setuptools/script (dev).tmpl"), "t\n");
+    await writeFile(join(repo.directory, ".venv/plain.txt"), "p\n");
+    await recordInstallBaseline(root, ["repo/known-failing"]);
+    await writeFile(join(repo.directory, "my notes (draft).txt"), "mine\n");
+    const status = (await execFile("git", ["-C", repo.directory, "status", "--short", "--untracked-files=all"], { encoding: "utf8" })).stdout;
+    expect(status).toContain("script (dev).tmpl");
+    expect(await statusWithoutInstallOnly(repo.directory, root, status)).toBe('?? "my notes (draft).txt"\n');
+  });
+
   it("a file a reading step wrote before the install began is not recorded as the install's", async () => {
     const root = await workspace();
     const repo = await repository(root, "orders", { "package.json": "{}\n" });
