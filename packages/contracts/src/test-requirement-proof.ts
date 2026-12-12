@@ -23,7 +23,7 @@ import { testReviewFailureWords, testReviewPasses, type TestReviewOutcome } from
  *      and only with the review (T6). A test that renders the screen does not prove it, and this test does not prove the screen's half ("a member does not see it"), which is proven separately by T4 and T5.
  *  T6. (Every requirement a test Rovara wrote carries.) The independent review (`test-review-verdict.ts`): a separate model call, not the builder, answers three questions about the test, and all three
  *      must pass. A failed question is "Not proven: Rovara's test didn't pass review (<fixed sentence for that question>)". Not yet asked is `review_not_asked` (the caller asks, then runs the rule again); a review that could not
- *      run is `review_not_checked`, never proven. The coder wrote both the code and the test, so someone else reads the test.
+ *      run is `review_not_checked` (`review_not_set_up` when the install has no reviewer, meter or model for it), never proven. The coder wrote both the code and the test, so someone else reads the test.
  *
  * Only a requirement that a check carrying Rovara's own tests is linked to has a verdict here: a check with no changed test behind it (the project's existing tests, CI, a linter) is none of this rule's
  * business and its proof is unchanged (the proof table's own reading).
@@ -46,6 +46,7 @@ export const TEST_REQUIREMENT_REASONS = [
   "test_not_a_refusal",
   "review_not_asked",
   "review_not_checked",
+  "review_not_set_up",
   "review_failed",
 ] as const;
 export type TestRequirementReason = (typeof TEST_REQUIREMENT_REASONS)[number];
@@ -65,6 +66,7 @@ export const TEST_REQUIREMENT_WORDS: Readonly<Record<TestRequirementReason, stri
   test_not_a_refusal: "Not proven: no test calls the action as a member and expects a refusal",
   review_not_asked: "Couldn't check: nobody has reviewed Rovara's test yet",
   review_not_checked: "Couldn't check: Rovara's test could not be reviewed",
+  review_not_set_up: "Couldn't check: Rovara's test review isn't set up for this project",
   /** The start of the sentence; `testRequirementSentence` adds the reviewer's one line. */
   review_failed: "Not proven: Rovara's test didn't pass review",
 };
@@ -141,7 +143,7 @@ export interface TestRequirementInput {
   changedTests: readonly ChangedTestSource[];
   /** The non-test files the change touched. */
   changedSources: readonly string[];
-  /** The independent review of the test per claim id (`reviewRovaraTest`); a claim with no entry was not asked. */
+  /** The independent review of each test check, under `testReviewKey(checkId)` (`reviewRovaraTest`, once per check; older rows keep one per claim id). A check with no entry was not asked. */
   reviews: Readonly<Record<string, TestReviewOutcome | undefined>>;
   /**
    * The proof is stamped with the rules but no review (and no test text) is kept for this code yet, or it could not be kept: the rules that read the test's text (T4, T5, T5b) cannot be judged, so they are left to the
@@ -324,12 +326,31 @@ function refusalVerdict(input: TestRequirementInput): Verdict | undefined {
   return asMemberRefused ? undefined : verdictOf("checked_not_proven", "test_not_a_refusal");
 }
 
-/** T6: the independent review. Every other rule has to pass first, so a test that fails them is never paid for a review. */
-function reviewVerdict(claimId: string, input: TestRequirementInput): { verdict: Verdict; review?: TestReviewOutcome } {
-  const review = input.reviews[claimId];
-  if (review === undefined) return { verdict: verdictOf("could_not_check", "review_not_asked") };
-  if (!review.ran) return { verdict: verdictOf("could_not_check", "review_not_checked"), review };
-  return { verdict: testReviewPasses(review.verdict) ? verdictOf("proven", "test_failed_before_passes_now") : verdictOf("checked_not_proven", "review_failed"), review };
+/** The kept failures of a review that mean the install cannot review at all (no reviewer to call, no meter to price the call, no model the checking stage may use): "isn't set up", never "nobody has reviewed". */
+export const REVIEW_NOT_SET_UP_FAILURES: ReadonlySet<string> = new Set(["no_reviewer", "no_meter", "no_model"]);
+
+/**
+ * Where the review of one test check is kept in `reviews`: the review is of Rovara's TEST, asked once per check that carries it (owner 1212), and its verdict applies to every requirement that check covers, named or
+ * inherited. A review kept under a requirement's own id (rows written before 1212) still answers for that requirement.
+ */
+export const testReviewKey = (checkId: string): string => `check:${checkId}`;
+
+/** The review that answers for one check of a requirement: the check's own, else one kept under the requirement's id (older rows). */
+const reviewOfCheck = (input: TestRequirementInput, checkId: string, claimId: string): TestReviewOutcome | undefined => input.reviews[testReviewKey(checkId)] ?? input.reviews[claimId];
+
+/**
+ * T6: the independent review of every test check linked to the requirement. Every other rule has to pass first, so a test that fails them is never paid for a review. The weakest review wins: a review that failed, then one
+ * that could not run, then one not asked yet; only when every linked test passed its review is the requirement Proven.
+ */
+function reviewVerdict(claimId: string, checkIds: readonly string[], input: TestRequirementInput): { verdict: Verdict; review?: TestReviewOutcome } {
+  const reviews = checkIds.map((checkId) => reviewOfCheck(input, checkId, claimId));
+  const failed = reviews.find((review) => review?.ran === true && !testReviewPasses(review.verdict));
+  if (failed !== undefined) return { verdict: verdictOf("checked_not_proven", "review_failed"), review: failed };
+  const notRun = reviews.find((review) => review?.ran === false);
+  if (notRun?.ran === false) return { verdict: verdictOf("could_not_check", REVIEW_NOT_SET_UP_FAILURES.has(notRun.failure) ? "review_not_set_up" : "review_not_checked"), review: notRun };
+  const passed = reviews[0];
+  if (passed === undefined || reviews.some((review) => review === undefined)) return { verdict: verdictOf("could_not_check", "review_not_asked") };
+  return { verdict: verdictOf("proven", "test_failed_before_passes_now"), review: passed };
 }
 
 /** The verdict a refusal or a visual requirement decides before any review is asked (none while the review is pending, or for any other requirement). */
@@ -348,7 +369,7 @@ export function testRequirementProofOf(input: TestRequirementInput): TestRequire
     const checkIds = backedChecksOf(claim.claimId, input);
     if (checkIds.length === 0) continue;
     const early = measuredVerdict(checkIds, input) ?? kindVerdict(claim, input);
-    const decided = early === undefined ? reviewVerdict(claim.claimId, input) : { verdict: early };
+    const decided = early === undefined ? reviewVerdict(claim.claimId, checkIds, input) : { verdict: early };
     verdicts.push({ claimId: claim.claimId, ...decided.verdict, checkIds, ...(decided.review === undefined ? {} : { review: decided.review }) });
   }
   return verdicts;
