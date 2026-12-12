@@ -6,7 +6,7 @@
 // A claim is NOT static-only when the plan self-check says so: `planQualityFindings` gives a `claim-static-only` finding for a claim proved only by checks that read files (`grep`, `cat`, `test`) and
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
-import { PROOF_RULES_VERSION, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, isRefusalRequirement, isVisualRequirement, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, isRefusalRequirement, isVisualRequirement, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
@@ -226,10 +226,15 @@ export function pageCheckInputOf(plan: Pick<PlanDocument, "claims" | "pageChecks
 const signedInProvenLabel = (signIn: SignInMark | undefined): string => (signIn?.by === "standin" ? provenByWordFor("browser-signed-in-standin", [{ signIn }]) : PROVEN_BY_WORDS["browser-signed-in"]);
 const SIGNED_IN_STATE: Readonly<Record<SignedInRequirementVerdict["result"], ProofEvidenceState>> = { proven: "proven", checked_not_proven: "passed", failed: "failed", could_not_check: "not_checked" };
 
-/** The signed-in evidence of the requirements in `covered`: one row per verdict. A proven one says so in the one fixed phrase; any other says what happened in the verdict's own fixed sentence ("Couldn't check: <reason>" when it did not run). */
+const signedInEvidenceLabel = (verdict: SignedInRequirementVerdict): string => {
+  const words = verdict.result === "proven" ? signedInProvenLabel(verdict.signIn) : signedInProofWords(verdict.reason);
+  return verdict.result === "could_not_check" ? words : `${words}; ${SIGNED_IN_NETWORK_NOTE}`;
+};
+
+/** The signed-in evidence of the requirements in `covered`: one row per verdict. A proven one says so in the one fixed phrase; any other says what happened in the verdict's own fixed sentence ("Couldn't check: <reason>" when it did not run). A check that ran adds the network note: the app's outside traffic was limited by the gateway allow-list, not blocked (option A, owner 2026-12-12). */
 function signedInEvidenceFor(verdicts: readonly SignedInRequirementVerdict[] | undefined, covered: ReadonlySet<string>): ProofEvidence[] {
   return (verdicts ?? []).filter((verdict) => covered.has(verdict.claimId)).map((verdict): ProofEvidence => ({
-    kind: "signed_in", label: verdict.result === "proven" ? signedInProvenLabel(verdict.signIn) : signedInProofWords(verdict.reason), state: SIGNED_IN_STATE[verdict.result],
+    kind: "signed_in", label: signedInEvidenceLabel(verdict), state: SIGNED_IN_STATE[verdict.result],
   }));
 }
 

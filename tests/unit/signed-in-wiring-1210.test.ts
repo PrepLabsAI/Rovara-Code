@@ -183,9 +183,9 @@ describe("from the plan to 'Proven: signed-in browser check'", () => {
     expect(signedInChecksDigestOfDispatch(payload)).toBe(signedInChecksDigestOf(CHECKS));
     const text = await sectionFor(pack);
     expect(text).toContain("Proven: signed-in browser check");
-    expect(text).toMatch(/\| 1: Admins see an "Export CSV" button[^|]*\| Proven: signed-in browser check \| ✅ Proven: signed-in browser check \|/u);
+    expect(text).toMatch(/\| 1: Admins see an "Export CSV" button[^|]*\| Proven: signed-in browser check; network limited by allow-list, not blocked \| ✅ Proven: signed-in browser check \|/u);
     const table = tableOf(plan(), rows);
-    expect(table.rows.find((row) => row.claimId === "1")).toMatchObject({ result: "proven", evidence: [{ kind: "signed_in", label: "Proven: signed-in browser check", state: "proven" }], ruleVerdict: { kind: "signed_in", provenBy: ["signed_in"] } });
+    expect(table.rows.find((row) => row.claimId === "1")).toMatchObject({ result: "proven", evidence: [{ kind: "signed_in", label: "Proven: signed-in browser check; network limited by allow-list, not blocked", state: "proven" }], ruleVerdict: { kind: "signed_in", provenBy: ["signed_in"] } });
     // The proof record says the same (never "Proven: test").
     const summary = buildProofSummary({ table, checkResults: [], pictures: [] });
     expect(summary.requirements.find((requirement) => requirement.id === "1")).toMatchObject({ status: "proven", provenBy: "browser-signed-in" });
