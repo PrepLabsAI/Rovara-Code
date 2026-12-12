@@ -16,7 +16,7 @@ import {
   planRelease, settingsForParity, settingsPath, signInSinceParameters, typedParametersFromEnvironment, wasNowLines, withoutParameters, type LiveParameters, type SettingsEnvironment,
 } from "../../scripts/release-data/settings.js";
 import { formatCommand, type Runner } from "../../scripts/release-common.js";
-import { loadPublicApiUrlContracts, parseProductionReleaseArgs, planReleaseSettings, type ProductionReleaseOptions } from "../../scripts/release-production.js";
+import { assertTestServiceMirror, loadPublicApiUrlContracts, parseProductionReleaseArgs, planReleaseSettings, type ProductionReleaseOptions } from "../../scripts/release-production.js";
 import { runWasNow, wasNowReport } from "../../scripts/release-data/was-now.js";
 import { skipLambdaBundling } from "../support/skip-bundling.js";
 
@@ -320,14 +320,14 @@ describe("typed parameters the plan now carries", () => {
 });
 
 describe("parity covers them", () => {
-  it("both environments render every settings key, and the two real differences are on the allow-list with a reason", () => {
+  it("both environments render every settings key, and the real differences are on the allow-list with a reason", () => {
     const [beta, production] = [releaseDataFor("beta"), releaseDataFor("production")];
     for (const key of ["controlPlane.parameter.DeveloperSignInSlack", "controlPlane.parameter.DeveloperOidcIssuer", "controlPlane.parameter.DeveloperSignInGithub", "controlPlane.parameter.SlackViaChannel", "slackOrchestrator.parameter.ModelId", "linear.appSecretName", "slack.app.slashCommands", "signIn.github.secretName"]) {
       expect(Object.keys(beta), key).toContain(key);
       expect(Object.keys(production), key).toContain(key);
     }
     const result = checkParity(beta, production, loadAllowList());
-    expect(result.allowed.map((d) => d.key)).toEqual(expect.arrayContaining(["slack.app.slashCommands", "slackOrchestrator.parameter.GateClassifierModelId"]));
+    expect(result.allowed.map((d) => d.key)).toEqual(expect.arrayContaining(["slack.app.slashCommands", "controlPlane.context.agentxSigninEnvLabel"]));
     expect(result.failures).toEqual([]);
   });
 
@@ -416,6 +416,39 @@ describe("the release, end to end up to the first deploy", () => {
     expect(source).toContain("...settings.controlPlaneArguments,");
     expect(source).toContain("...settings.orchestratorArguments,");
     expect(source).toContain("...data.withoutParameters(optionalControlPlaneParameters(), CONTROL_PLANE_STACK, settings.suppliedNames),");
+  });
+
+  // B1 (owner 2026-12-12): production's mirror repositories were empty and this release switches TestServiceImages to mirrored: the release must see the copies first.
+  describe("the test-service mirror check", () => {
+    const empty = (calls: string[][]): Runner => ({ aws: (args: readonly string[]) => { calls.push([...args]); return { status: 255, stdout: "", stderr: "ImageNotFoundException" }; } }) as unknown as Runner;
+    const none = { Parameters: [{ ParameterKey: "TestServiceImages", ParameterValue: "none" }] };
+
+    it("refuses a switch to mirrored while the copies are not in the registry, asking ECR only to read", async () => {
+      const calls: string[][] = [];
+      await expect(assertTestServiceMirror(empty(calls), options(false), "111111111111", none as never)).rejects.toThrow(/TestServiceImages would switch to mirrored[\s\S]*nothing was deployed[\s\S]*FAIL/u);
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls.every((call) => call[0] === "ecr" && (call[1] === "describe-images" || call[1] === "batch-get-image"))).toBe(true);
+    });
+
+    it("also refuses when the control plane does not exist yet (a first release)", async () => {
+      await expect(assertTestServiceMirror(empty([]), options(false), "111111111111", undefined)).rejects.toThrow(/would switch to mirrored/u);
+    });
+
+    it("asks nothing when the control plane already runs mirrored", async () => {
+      const calls: string[][] = [];
+      await expect(assertTestServiceMirror(empty(calls), options(false), "111111111111", { Parameters: [{ ParameterKey: "TestServiceImages", ParameterValue: "mirrored" }] })).resolves.toBeUndefined();
+      expect(calls).toEqual([]);
+    });
+
+    it("runs before the settings plan and before anything is deployed, and the runtime deploy carries the empty OpenRouter secret", () => {
+      const source = readFileSync("scripts/release-production.ts", "utf8");
+      const release = source.slice(source.indexOf("export async function releaseProduction("));
+      const check = release.indexOf("await assertTestServiceMirror(runner, options, identity.Account");
+      expect(check).toBeGreaterThan(-1);
+      expect(check).toBeLessThan(release.indexOf("planReleaseSettings(runner"));
+      expect(check).toBeLessThan(release.indexOf("deployFoundation(runner, options)"));
+      expect(release).toContain("...runtimeData.runtimeParameterArguments(RUNTIME_STACK),");
+    });
   });
 
   it("the command line the release logs never carries an id or a secret", () => {

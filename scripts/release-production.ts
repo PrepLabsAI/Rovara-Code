@@ -44,6 +44,9 @@ interface ReleaseDataApi {
   controlPlaneContextArguments(env: "beta" | "production"): string[];
   controlPlaneParameterArguments(env: "beta" | "production", stack: string): string[];
   parameterWasNowLines(env: "beta" | "production", deployed: (name: string) => string | undefined): string[];
+  CONTROL_PLANE_RELEASE_PARAMETERS: Readonly<Record<"beta" | "production", Readonly<Record<string, string>>>>;
+  runtimeParameterArguments(stack: string): string[];
+  runtimeParameterWasNowLines(deployed: (name: string) => string | undefined): string[];
   releaseSettingsPlan(input: {
     env: "beta" | "production"; controlPlaneStack: string; orchestratorStack: string; controlPlane: StackDescription | undefined; orchestrator: StackDescription | undefined;
     environment: NodeJS.ProcessEnv; nowMs: number;
@@ -552,6 +555,8 @@ export async function releaseProduction(
 
   // CODE-PUBLIC-URL: decided before anything is deployed, so a refusal leaves AWS as it was.
   const publicApiUrl = plannedPublicApiUrl(readPublicApiInputs(runner, options));
+  // B1: a release that switches the install to mirrored test-service images refuses, before anything is deployed, while the starter copies are not in this account's registry.
+  await assertTestServiceMirror(runner, options, identity.Account, describeIfExists(runner, options.region, CONTROL_PLANE_STACK));
   // M5b: every setting this release would change, as one was/now report for both stacks, before anything is deployed; a sign-in difference stops here unless confirmed.
   const settings = planReleaseSettings(runner, options, identity.Account);
 
@@ -567,6 +572,9 @@ export async function releaseProduction(
   }
   const foundation = describeStack(runner, options.region, FOUNDATION_STACK);
 
+  // F4 (owner 2026-12-12): the install-wide OpenRouter secret is cleared on the runtime stack too; was/now printed before the deploy, like the control plane's.
+  const runtimeData = loadedReleaseData();
+  process.stdout.write(`\nInstall parameters this release sets on ${RUNTIME_STACK}:\n${runtimeData.runtimeParameterWasNowLines((name) => (existingSettings === undefined ? undefined : stackParameter(existingSettings, name))).join("\n")}\n`);
   runner.run("npx", [
     "cdk",
     "deploy",
@@ -585,6 +593,7 @@ export async function releaseProduction(
     "--parameters",
     `${RUNTIME_STACK}:WorkerImageUri=${workerImage}`,
     ...executorImageArguments(executorImage),
+    ...runtimeData.runtimeParameterArguments(RUNTIME_STACK),
     "--parameters",
     `${RUNTIME_STACK}:ModelProvider=${modelProvider}`,
     "--parameters",
@@ -808,6 +817,23 @@ function assertFoundationHasNoPendingChanges(runner: Runner, options: ReleaseOpt
 /** The page label of the account this release runs in: "beta" in the beta account the release already knows (by account, as the canary lock does, never by profile name), nothing anywhere else. */
 export function signInEnvLabelContext(account: string, betaAccount: string | undefined): readonly string[] {
   return betaAccount !== undefined && account === betaAccount ? ["-c", `${SIGNIN_ENV_LABEL_CONTEXT_KEY}=beta`] : [];
+}
+
+/**
+ * B1 (owner 2026-12-12): production's five test-service ECR repositories exist but were empty, and this release switches TestServiceImages to mirrored. When the release sets mirrored and the live control plane does not
+ * hold it yet, the five copies must already be in this account's registry (the same check as `scripts/test-services-mirror.ts --verify`, through the AWS CLI); otherwise the release stops with the missing ones named.
+ * A control plane that already runs mirrored is left alone (beta). The mirror's environment name is `production` in both accounts: the legacy install's repositories (infra/lib/ec2-workers.ts).
+ */
+export async function assertTestServiceMirror(runner: Runner, options: ProductionReleaseOptions, accountId: string, controlPlane: StackDescription | undefined): Promise<void> {
+  const data = loadedReleaseData();
+  const wanted = data.CONTROL_PLANE_RELEASE_PARAMETERS[data.releaseEnvironmentFor(accountId, knownBetaAccount(process.env))].TestServiceImages;
+  if (wanted !== "mirrored" || (controlPlane !== undefined && stackParameter(controlPlane, "TestServiceImages") === "mirrored")) return;
+  const { assertMirrorPresent, ecrMirrorRegistry } = await import("./test-services-mirror.js");
+  assertMirrorPresent(`${accountId}.dkr.ecr.${options.region}.amazonaws.com`, "production", ecrMirrorRegistry((args) => {
+    const result = runner.aws([...args, "--region", options.region], true);
+    if (result.status !== 0) throw new Error("not readable");
+    return result.stdout;
+  }));
 }
 
 /** The release's settings plan, printed as one report before any deploy (control plane and Slack orchestrator), and refused for a sign-in difference the operator did not confirm. */

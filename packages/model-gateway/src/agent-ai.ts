@@ -63,8 +63,8 @@ export const AGENT_SOURCE_OF_KIND: Readonly<Record<AiSourceKind, string>> = Obje
  * The company sources that were live before the per-install switch (DEC 236 and DEC 238). They keep working exactly as before, switch
  * or no switch: turning them off on an install that uses them would stop its agents. Whether to gate them too is an owner question.
  * `bedrock_byo` is pre-switch only on an install that names NO kinds at all (an install from before the switch). Once an install names
- * its kinds (beta and production always do), own Bedrock for the agents needs `bedrock` among them, and production may not name it
- * (PRODUCTION_SOURCE_KINDS): DEC 254zzz520 covers the product route (the customer's tests), not the agents.
+ * its kinds (beta and production always do), own Bedrock for the agents needs `bedrock` among them; production names it too since the owner's go of 2026-12-12
+ * (infra/lib/model-gateway-switches.ts, PRODUCTION_SOURCE_KINDS). DEC 254zzz520 covers the product route (the customer's tests) separately.
  */
 export const PRE_SWITCH_AGENT_SOURCES: readonly string[] = ["anthropic_key", "bedrock_byo"];
 /** The pre-switch sources that stay live only on an install that names no kinds (see PRE_SWITCH_AGENT_SOURCES). */

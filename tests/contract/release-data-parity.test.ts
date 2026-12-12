@@ -19,13 +19,18 @@ describe("today's release data", () => {
   it("the allow-list is short and every row says why, who decided and until when", () => {
     expect(allow.length).toBeLessThanOrEqual(5);
     for (const row of allow) expect(Object.values(row).every((v) => typeof v === "string" && v.trim() !== "")).toBe(true);
-    expect(allow.map((r) => r.key)).toEqual([
-      "gateway.context.rovaraAiSourceKinds",
-      "controlPlane.context.agentxVerificationResults",
-      "controlPlane.context.agentxSigninEnvLabel",
-      "slack.app.slashCommands",
-      "slackOrchestrator.parameter.GateClassifierModelId",
-    ]);
+    expect(allow.map((r) => r.key)).toEqual(["controlPlane.context.agentxSigninEnvLabel", "slack.app.slashCommands"]);
+  });
+
+  it("the owner's 2026-12-12 prod decisions are in the data: one gate classifier, verification results and own Bedrock on both, no install-wide OpenRouter secret on either", () => {
+    for (const data of [beta, production]) {
+      expect(data["slackOrchestrator.parameter.GateClassifierModelId"]).toBe("us.anthropic.claude-haiku-4-5-20251001-v1:0");
+      expect(data["controlPlane.context.agentxVerificationResults"]).toBe("1");
+      expect(data["gateway.context.rovaraAiSourceKinds"]).toBe("openai,bedrock,openrouter");
+      expect(data["controlPlane.parameter.OpenRouterSecretArn"]).toBe("");
+      expect(data["slackOrchestrator.parameter.OpenRouterSecretArn"]).toBe("");
+    }
+    expect(diffReleaseData(beta, production).map((d) => d.key)).toEqual(["controlPlane.context.agentxSigninEnvLabel", "slack.app.slashCommands"]);
   });
 
   it("TestServiceImages is mirrored on both and is not a difference (the first item of the check)", () => {
@@ -42,7 +47,7 @@ describe("today's release data", () => {
   it("covers the model lists, switches and parameters it claims to", () => {
     const keys = Object.keys(beta);
     for (const prefix of ["controlPlane.parameter.", "controlPlane.context.", "gateway.context.", "models.offered", "models.held", "models.default.", "models.registerVersion", "slackOrchestrator.parameter.", "signIn.", "slack.", "linear."]) expect(keys.some((k) => k.startsWith(prefix))).toBe(true);
-    expect(Object.keys(production).sort()).toEqual(keys.filter((k) => k !== "controlPlane.context.agentxVerificationResults").sort());
+    expect(Object.keys(production).sort()).toEqual([...keys].sort());
   });
 
   it("says nothing about the commit or the environment's own name", () => {
@@ -70,37 +75,32 @@ describe("the check fails when it should", () => {
   });
 
   it("an allow-list row whose difference is gone is stale and fails", () => {
-    const caughtUp = { ...production, "gateway.context.rovaraAiSourceKinds": beta["gateway.context.rovaraAiSourceKinds"]! };
+    const caughtUp = { ...production, "slack.app.slashCommands": beta["slack.app.slashCommands"]! };
     const result = checkParity(beta, caughtUp, allow);
-    expect(result.staleAllowRows).toEqual(["gateway.context.rovaraAiSourceKinds"]);
+    expect(result.staleAllowRows).toEqual(["slack.app.slashCommands"]);
     expect(parityOk(result)).toBe(false);
   });
 
   it("each row pins the beta and production values it allows, and today's are those", () => {
     const pins = Object.fromEntries(allow.map((r) => [r.key, [r.beta, r.production]]));
     expect(pins).toEqual({
-      "gateway.context.rovaraAiSourceKinds": ["openai,bedrock,openrouter", "openai,openrouter"],
-      "controlPlane.context.agentxVerificationResults": ["1", "(not set)"],
       "controlPlane.context.agentxSigninEnvLabel": ["beta", "(not set)"],
       "slack.app.slashCommands": ["(not set)", "/rovara"],
-      "slackOrchestrator.parameter.GateClassifierModelId": ["us.anthropic.claude-haiku-4-5-20251001-v1:0", "amazon.nova-lite-v1:0"],
     });
   });
 
   it("an allowed key with any other value fails: production ahead of beta, or a beta value nobody approved", () => {
-    const ahead = checkParity(beta, { ...production, "controlPlane.context.agentxVerificationResults": "1", "gateway.context.rovaraAiSourceKinds": "openai,openrouter,live" }, allow);
+    const ahead = checkParity(beta, { ...production, "slack.app.slashCommands": "/rovara,/other" }, allow);
     expect(parityOk(ahead)).toBe(false);
-    expect(ahead.failures).toContainEqual({ key: "gateway.context.rovaraAiSourceKinds", beta: "openai,bedrock,openrouter", production: "openai,openrouter,live" });
-    // The verification-results row is now a real match no more: both sides say 1, so the row is stale.
-    expect(ahead.staleAllowRows).toEqual(["controlPlane.context.agentxVerificationResults"]);
-    const otherBeta = checkParity({ ...beta, "gateway.context.rovaraAiSourceKinds": "openai,bedrock,openrouter,extra" }, production, allow);
-    expect(otherBeta.failures).toEqual([{ key: "gateway.context.rovaraAiSourceKinds", beta: "openai,bedrock,openrouter,extra", production: "openai,openrouter" }]);
-    expect(otherBeta.allowed.map((d) => d.key)).not.toContain("gateway.context.rovaraAiSourceKinds");
+    expect(ahead.failures).toContainEqual({ key: "slack.app.slashCommands", beta: "(not set)", production: "/rovara,/other" });
+    const otherBeta = checkParity({ ...beta, "controlPlane.context.agentxSigninEnvLabel": "staging" }, production, allow);
+    expect(otherBeta.failures).toEqual([{ key: "controlPlane.context.agentxSigninEnvLabel", beta: "staging", production: "(not set)" }]);
+    expect(otherBeta.allowed.map((d) => d.key)).not.toContain("controlPlane.context.agentxSigninEnvLabel");
   });
 
   it("a row without a pinned value fails as a bad row", () => {
-    const rows = allow.map((r) => (r.key === "gateway.context.rovaraAiSourceKinds" ? { ...r, production: "" } : r));
-    expect(checkParity(beta, production, rows).badAllowRows).toEqual(["gateway.context.rovaraAiSourceKinds"]);
+    const rows = allow.map((r) => (r.key === "slack.app.slashCommands" ? { ...r, production: "" } : r));
+    expect(checkParity(beta, production, rows).badAllowRows).toEqual(["slack.app.slashCommands"]);
   });
 
   it("a row without a reason, owner or until fails", () => {
@@ -115,13 +115,10 @@ describe("the check fails when it should", () => {
     expect(production["gateway.context.rovaraModelGatewayRovaraAi"]).toBe("catalog");
   });
 
-  it("an empty allow-list fails today, naming the five known differences", () => {
+  it("an empty allow-list fails today, naming the two known differences", () => {
     expect(checkParity(beta, production, []).failures.map((d) => d.key)).toEqual([
       "controlPlane.context.agentxSigninEnvLabel",
-      "controlPlane.context.agentxVerificationResults",
-      "gateway.context.rovaraAiSourceKinds",
       "slack.app.slashCommands",
-      "slackOrchestrator.parameter.GateClassifierModelId",
     ]);
   });
 });

@@ -19785,6 +19785,96 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
             },
             {
               "Action": [
+                "ecr:DescribeImages",
+                "ecr:BatchGetImage",
+              ],
+              "Effect": "Allow",
+              "Resource": [
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition",
+                      },
+                      ":ecr:us-east-1:",
+                      {
+                        "Ref": "AWS::AccountId",
+                      },
+                      ":repository/agentx-production--test-services/postgres-16/postgres",
+                    ],
+                  ],
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition",
+                      },
+                      ":ecr:us-east-1:",
+                      {
+                        "Ref": "AWS::AccountId",
+                      },
+                      ":repository/agentx-production--test-services/postgres-17/postgres",
+                    ],
+                  ],
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition",
+                      },
+                      ":ecr:us-east-1:",
+                      {
+                        "Ref": "AWS::AccountId",
+                      },
+                      ":repository/agentx-production--test-services/mysql-8/mysql",
+                    ],
+                  ],
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition",
+                      },
+                      ":ecr:us-east-1:",
+                      {
+                        "Ref": "AWS::AccountId",
+                      },
+                      ":repository/agentx-production--test-services/redis-7/redis",
+                    ],
+                  ],
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition",
+                      },
+                      ":ecr:us-east-1:",
+                      {
+                        "Ref": "AWS::AccountId",
+                      },
+                      ":repository/agentx-production--test-services/mongo-7/mongo",
+                    ],
+                  ],
+                },
+              ],
+              "Sid": "ReadTestServiceMirror",
+            },
+            {
+              "Action": [
                 "codeconnections:UseConnection",
                 "codestar-connections:UseConnection",
               ],

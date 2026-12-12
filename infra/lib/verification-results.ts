@@ -1,7 +1,7 @@
 // infra/lib/verification-results.ts
 /**
  * Known-failing and verification results (broker core/test-env/known-failing.ts `verificationResultsEnabled`) are behind ROVARA_VERIFICATION_RESULTS=1, which no stack set until now, so the path
- * never ran on a hosted environment (plan 6.1, M6a). The beta release turns it on through this context; production's release passes none, so its template is unchanged until the owner's go.
+ * never ran on a hosted environment (plan 6.1, M6a). Both releases turn it on through this context (beta first; production by the owner's go of 2026-12-12); a self-hosted deploy passes none, so its template is unchanged.
  * app.ts reads the context from the merged context object it already holds (no tryGetContext: the settings lint's count is unchanged) and gives it to the control plane as a prop;
  * scripts/release-data/control-plane.ts is the release data that says which environment passes it (tests/contract/release-data-verification-results.test.ts keeps the two names in step).
  */

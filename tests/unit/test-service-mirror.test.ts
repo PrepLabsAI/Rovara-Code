@@ -4,7 +4,7 @@ import { ownerCatalogOf, ownerImageReferences, ownerStarterEntries, OWNER_STARTE
 import { mirroredStarterEntries, testServiceMirrorRepositories } from "../../packages/contracts/src/test-service-mirror.js";
 import { testServicesMirrorOutput } from "../../packages/worker/src/test-services-mirror-cli.js";
 import { testServicesConfigFromEnvironment } from "../../packages/worker/src/test-services-run.js";
-import { mirrorPlan, verifyMirror, type MirrorRegistry } from "../../scripts/test-services-mirror.js";
+import { assertMirrorPresent, ecrMirrorRegistry, mirrorPlan, verifyMirror, type MirrorRegistry } from "../../scripts/test-services-mirror.js";
 
 const REGISTRY = "111122223333.dkr.ecr.us-west-2.amazonaws.com";
 const digestOf = (reference: string): string => reference.slice(reference.indexOf("@sha256:") + 8);
@@ -87,5 +87,52 @@ describe("the copy script", () => {
     const result = verifyMirror(steps, registry);
     expect(result.ok).toBe(false);
     expect(result.lines.some((line) => line.startsWith("FAIL"))).toBe(true);
+  });
+});
+
+// B1 (owner 2026-12-12): the release asks ECR, through the AWS CLI, the same questions --verify asks crane, and refuses to switch to mirrored while a copy is missing.
+describe("the release's check of the copies, through the AWS CLI", () => {
+  const steps = mirrorPlan(REGISTRY, "production");
+  const amd64 = `sha256:${"b".repeat(64)}`;
+  const index = JSON.stringify({ manifests: [{ digest: amd64, platform: { os: "linux", architecture: "amd64" } }] });
+  /** An ECR that holds every copy (by digest, by tag, and each index's amd64 image), except the repositories named in `missing`. */
+  const ecr = (missing: readonly string[] = [], calls: string[][] = []) => (args: readonly string[]): string => {
+    calls.push([...args]);
+    const repository = args[args.indexOf("--repository-name") + 1]!;
+    const id = args[args.indexOf("--image-ids") + 1]!;
+    if (missing.some((name) => repository.includes(name))) throw new Error("ImageNotFoundException");
+    if (args[1] === "batch-get-image") return index;
+    if (id === `imageDigest=${amd64}`) return `${amd64}\n`;
+    const step = steps.find((candidate) => candidate.target.includes(`${repository}:`) && (id.startsWith("imageTag=") ? candidate.target.endsWith(`:${id.slice(9)}`) : candidate.pinned.endsWith(id.slice(12))))!;
+    return `${step.digest}\n`;
+  };
+
+  it("passes when all five copies are there, asking ECR only to describe and read images", () => {
+    const calls: string[][] = [];
+    expect(() => assertMirrorPresent(REGISTRY, "production", ecrMirrorRegistry(ecr([], calls)))).not.toThrow();
+    expect(calls.length).toBeGreaterThan(5);
+    expect(calls.every((call) => call[0] === "ecr" && ["describe-images", "batch-get-image"].includes(call[1]!))).toBe(true);
+    expect(calls.every((call) => !call.some((word) => word.includes(REGISTRY)))).toBe(true);
+  });
+
+  it("refuses, naming the copy that is missing and what to do, when one is not there", () => {
+    expect(() => assertMirrorPresent(REGISTRY, "production", ecrMirrorRegistry(ecr(["mysql-8"])))).toThrow(/nothing was deployed[\s\S]*FAIL .*mysql[\s\S]*--copy/u);
+  });
+
+  it("refuses an empty registry: every one of the five fails, so an empty mirror never ships silently", () => {
+    let message = "";
+    try { assertMirrorPresent(REGISTRY, "production", ecrMirrorRegistry(ecr(["agentx-production--test-services"]))); } catch (error) { message = String(error); }
+    expect(message.match(/^FAIL /gmu)).toHaveLength(5);
+  });
+
+  it("reads a reference by digest or by tag into the repository and the image id", () => {
+    const calls: string[][] = [];
+    const registry = ecrMirrorRegistry((args) => { calls.push([...args]); return ""; });
+    registry.digest(`${REGISTRY}/agentx-production--test-services/redis-7/redis@sha256:${"c".repeat(64)}`);
+    registry.digest(`${REGISTRY}/agentx-production--test-services/redis-7/redis:7-ccccccccccc`);
+    expect(calls.map((call) => [call[call.indexOf("--repository-name") + 1], call[call.indexOf("--image-ids") + 1]])).toEqual([
+      ["agentx-production--test-services/redis-7/redis", `imageDigest=sha256:${"c".repeat(64)}`],
+      ["agentx-production--test-services/redis-7/redis", "imageTag=7-ccccccccccc"],
+    ]);
   });
 });
