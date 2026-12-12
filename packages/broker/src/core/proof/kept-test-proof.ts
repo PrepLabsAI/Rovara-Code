@@ -27,8 +27,11 @@ export async function keptTestProofOf(deps: { store: Pick<DocumentStore, "query"
     const parts = sk.slice(ARTIFACT_PREFIX.length).split("#");
     const [operationId, name] = parts;
     if (parts.length !== 2 || name !== TEST_PROOF_ARTIFACT || operationId === undefined || operationId === "" || typeof objectKey !== "string") return [];
-    // Only an object under this workspace's own prefix, named for the run the row is for.
-    if (!objectKey.startsWith("private/") || !objectKey.includes(`/${workspaceId}/`) || !objectKey.endsWith(`/${operationId}/${TEST_PROOF_ARTIFACT}`)) return [];
+    // Only an object under this workspace's own prefix, named for the run the row is for: the core callback's key (`workspaces/<workspace>/operations/<run>/test-proof.json`, services/callbacks.ts artifactObjectKey; what
+    // every worker run writes, beta 1212) or Cloud's owner-keyed one. Beta 1212: only the owner-keyed shape was taken, so the worker's real proof was skipped and every row stayed "nothing shows it would fail".
+    const callbackKey = objectKey === `workspaces/${workspaceId}/operations/${operationId}/${TEST_PROOF_ARTIFACT}`;
+    const ownerKeyed = objectKey.startsWith("private/") && objectKey.includes(`/${workspaceId}/`) && objectKey.endsWith(`/${operationId}/${TEST_PROOF_ARTIFACT}`);
+    if (!callbackKey && !ownerKeyed) return [];
     return [{ objectKey, createdAt: typeof row["createdAt"] === "string" ? row["createdAt"] : "" }];
   }).sort((left, right) => right.createdAt.localeCompare(left.createdAt)).slice(0, PROOFS_READ);
   for (const entry of kept) {
