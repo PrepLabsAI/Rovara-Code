@@ -15,7 +15,7 @@ const TEMPLATE_FILE = /\.(?:vue|svelte|html?|astro|erb|ejs|hbs|php)$/iu;
 /** A path that is a code file (or a template) a check might read. */
 const isCodeFile = (path: string): boolean => isMutationCodePath(path) || TEMPLATE_FILE.test(path);
 /** Words that make a requirement about what the code does, not only about the text of a file (read outside quoted text). */
-const BEHAVIOUR_WORD_LIST = "users?|customers?|visitors?|can|cannot|returns?|responds?|calls?|throws?|raises?|renders?|displays?|shows?|clicks?|requests?|endpoints?|api|routes?|when|whenever|if|unless|after|fails?|errors?|posts?|submits?|saves?|stores?|creates?|deletes?|updates?|sends?|runs?|executes?";
+const BEHAVIOUR_WORD_LIST = "users?|customers?|visitors?|can|cannot|returns?|returned|responds?|calls?|called|invoked?|invokes|triggered|fired|sent|emitted|throws?|raises?|renders?|displays?|shows?|clicks?|requests?|endpoints?|api|routes?|when|whenever|if|unless|after|fails?|errors?|posts?|submits?|saves?|stores?|creates?|deletes?|updates?|sends?|runs?|executes?";
 const BEHAVIOUR_WORDS = new RegExp(`\\b(?:${BEHAVIOUR_WORD_LIST})\\b`, "iu");
 /** Words that say the requirement is about a document's text (the README, a section, the text it says): only then is "pull requests" the name of a thing the document talks about. */
 const DOCUMENT_WORDS = /\b(?:readme|contributing|changelog|docs?|documentation|guide|text|wording|section|heading|paragraph|sentence|markdown)\b|\.(?:md|mdx|rst|txt|adoc)\b/iu;

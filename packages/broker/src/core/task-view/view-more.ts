@@ -31,17 +31,17 @@ export function approvedByOf(record: TaskRecord, reader: ViewReader | undefined)
 }
 
 /** What Merge asks of this reader now: the counts and the inputs (`mergeProofInputsOf`), with the existing send-back offered beside a failed requirement. Present only while Merge is the move and the proof is a record. */
-export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: ProofSummary | undefined, offers: readonly ActionOffer[]): TaskViewMergeApproval | undefined {
+/** `countHeld`: the proof count waits on the code host's list of changed files; the inputs still show, the summary and the not-proven list wait with the count (review 1211). */
+export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: ProofSummary | undefined, offers: readonly ActionOffer[], options: { countHeld?: boolean } = {}): TaskViewMergeApproval | undefined {
   if (core.action?.id !== "task.merge" || proof === undefined) return undefined;
   // The merge's own count (`mergeProofStandingOf`): a failed check needs a reason like a failed requirement.
   const standing = mergeProofStandingOf(proof);
   const fix = standing.failed > 0 ? offers.find((offer) => offer.id === "work.send-back") : undefined;
+  const inputs = { ...standing, fields: mergeProofInputsOf(standing), ...(fix === undefined ? {} : { askToFix: { id: fix.id, label: MERGE_PROOF_WORDS.askToFix, allowed: true } }) };
+  if (options.countHeld === true) return inputs;
   const notProven = mergeUnprovenOf(proof);
-  return {
-    ...standing, fields: mergeProofInputsOf(standing), ...(fix === undefined ? {} : { askToFix: { id: fix.id, label: MERGE_PROOF_WORDS.askToFix, allowed: true } }),
-    // Beta 1211: the proof summary rides on the merge move, so "Ready to merge" is never drawn alone beside requirements that are not proven. It asks nothing: the inputs above stay the only gate.
-    summary: proof.summary ?? proofSummaryLineOf(proof), ...(notProven.length === 0 ? {} : { notProven }),
-  };
+  // Beta 1211: the proof summary rides on the merge move, so "Ready to merge" is never drawn alone beside requirements that are not proven. It asks nothing: the inputs above stay the only gate.
+  return { ...inputs, summary: proof.summary ?? proofSummaryLineOf(proof), ...(notProven.length === 0 ? {} : { notProven }) };
 }
 
 /** The requirements the record does not count as proven, in its order, each with its own state and reason (redacted again: the merge card is read by every decider). */

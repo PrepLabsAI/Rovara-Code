@@ -124,6 +124,8 @@ describe("the proof rule is not weakened", () => {
       "The webhook handles pull requests", "The service validates merge requests", "The CI workflow triggers on pull requests", "Pull requests are labelled automatically",
       "Cache is cleared after a user saves the profile section", "After submit the confirmation line appears", "Logs are written after each request line",
       "The API returns results after login", "Users can open pull requests from the UI", "Show the banner above the page",
+      "The handler is called after the first line", "The hook is invoked before the header line", "An event is triggered below the title section", "The webhook is fired after the last entry",
+      "A receipt is sent after the summary paragraph", "The total is returned after the table", "A warning is emitted above the heading",
     ]) expect(requirementIsAboutFileText(text), text).toBe(false);
     for (const text of ["README welcomes pull requests", "The heading goes after the Tests section", "CONTRIBUTING.md says merge requests need one approval"]) expect(requirementIsAboutFileText(text), text).toBe(true);
   });
@@ -174,6 +176,18 @@ describe("the merge move carries the proof summary", () => {
       { id: "1", text: "requirement 1", state: "not_proven", reason: "it passed, but nothing shows it would fail without the change" },
       { id: "1.2", text: "requirement 1.2", state: "not_proven" },
     ]);
+  });
+
+  it("review 1211: while the count waits on the code host's list, the merge move and its inputs still show; only the summary and the list wait", () => {
+    const proof = proofOf([req("1", "not_checked", "could_not_check", "a reason"), req("1.1", "proven")]);
+    const shown = mergeApprovalOf(merge, proof, [])!;
+    const held = mergeApprovalOf(merge, proof, [], { countHeld: true })!;
+    expect(held).toBeDefined();
+    expect(held.fields).toEqual(shown.fields);
+    expect(held.fields.length).toBeGreaterThan(0);
+    expect({ couldNotCheck: held.couldNotCheck, failed: held.failed }).toEqual({ couldNotCheck: shown.couldNotCheck, failed: shown.failed });
+    expect(held.summary).toBeUndefined();
+    expect(held.notProven).toBeUndefined();
   });
 
   it("every requirement proven: the summary says safe and lists nothing", () => {

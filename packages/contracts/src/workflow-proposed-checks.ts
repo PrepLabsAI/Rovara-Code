@@ -3,12 +3,12 @@ import { WORKFLOW_PROPOSED_CHECKS_MAX, WorkflowCheckProposalSchema, type Workflo
 import { type WorkflowCheckProposal } from "./task-workflow-node.js";
 import {
   WORKFLOW_PROPOSED_CHECK_DEFAULT_TIMEOUT_SECONDS, WorkflowBuiltinCheckInputSchema, WorkflowCheckExpectOnBaseSchema, WorkflowProposedCheckInputSchema as ProposedCheckInputSchema, builtinFileCheckCommand,
-  hasControlCharacter, hasHiddenCharacter, type WorkflowBuiltinCheckKind, type WorkflowCheckExpectOnBase,
+  HIDDEN_CHARACTER_CLASS, hasControlCharacter, hasHiddenCharacter, type WorkflowBuiltinCheckKind, type WorkflowCheckExpectOnBase,
 } from "./workflow-check-input.js";
 
 export {
   WORKFLOW_BUILTIN_CHECK_KINDS, WORKFLOW_BUILTIN_CHECK_TEXT_MAX, WORKFLOW_BUILTIN_CHECK_VERBS, WORKFLOW_FEEDBACK_CHECK_COMMAND_MAX, WORKFLOW_PROPOSED_CHECK_DEFAULT_TIMEOUT_SECONDS, WorkflowBuiltinCheckInputSchema, WorkflowCheckExpectOnBaseSchema,
-  WorkflowProposedCheckInputSchema, builtinFileCheckCommand, builtinFileCheckOf, builtinFileCheckShapeOf, feedbackReplacementCheckProblem, hasControlCharacter, hasHiddenCharacter, proposedCheckExecutableAllowed, proposedCheckProblem,
+  WorkflowProposedCheckInputSchema, builtinFileCheckCommand, builtinFileCheckOf, builtinFileCheckShapeOf, feedbackReplacementCheckProblem, HIDDEN_CHARACTER_CLASS, hasControlCharacter, hasHiddenCharacter, proposedCheckExecutableAllowed, proposedCheckProblem,
   type WorkflowBuiltinCheckInput, type WorkflowBuiltinCheckKind, type WorkflowCheckExpectOnBase, type WorkflowProposedCheckInput,
 } from "./workflow-check-input.js";
 
@@ -86,8 +86,9 @@ export function proposedCheckTextIssues(rawChecks: unknown): string[] {
 /** The issue of one check whose label, arguments, text or file path holds a character no one can see (none when no value does). */
 function hiddenCharacterIssues(name: string, entry: { label: unknown; text: unknown; path: unknown; args: unknown }): string[] {
   const values: unknown[] = [entry.label, entry.text, entry.path, ...(Array.isArray(entry.args) ? (entry.args as unknown[]) : [])];
-  if (!values.some((value) => typeof value === "string" && hasHiddenCharacter(value))) return [];
-  return [`check ${name.replace(/[\p{Cf}\u2028\u2029]/gu, "")}: the label, arguments, text and file path may not contain invisible characters (zero-width characters, direction marks); write them as plain text`];
+  // A line break or another ASCII control character has its own issue above; this one is for what is left.
+  if (!values.some((value) => typeof value === "string" && hasHiddenCharacter(value.replace(/[\u0000-\u001F\u007F]/gu, "")))) return [];
+  return [`check ${name.replace(new RegExp(`[${HIDDEN_CHARACTER_CLASS}]`, "gu"), "")}: the label, arguments, text and file path may not contain invisible characters (zero-width characters, direction marks); write them as plain text`];
 }
 
 interface FenceScan {

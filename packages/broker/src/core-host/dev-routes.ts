@@ -95,7 +95,7 @@ import { isProjectBrowserEvidencePath, routeProjectBrowserEvidence } from "./pro
 import { hostedTestingView, observeHostedBlockedTask } from "./known-failing.js";
 import { developerTaskView, readsOwnQueue } from "./app/task-view.js";
 import { proofIndexOf } from "./app/proof-index.js";
-import { proofSummaryOfTask, requirementProofOf } from "../core/build-step/requirement-proof.js";
+import { proofCountAwaitsFileList, proofSummaryOfTask, requirementProofOf } from "../core/build-step/requirement-proof.js";
 import { hostedBlockedWhy } from "./blocked-why.js";
 import { loadEvidencePack } from "../core/proof/evidence-keep.js";
 import { hostedEvidenceBlobs } from "./hosted-evidence.js";
@@ -742,7 +742,10 @@ async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskSta
   const flow = target.runtime.flow.deps;
   const reader = { id: caller.principal.personId, name: caller.principal.displayName };
   const workflow = record.workflow;
-  const proof = workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow, record, workflow, {}, { holdUntilFileList: true }).catch(() => undefined);
+  // The record is read whole (the merge's inputs come from it, as the merge's own read); only the count waits on the code host's list of changed files (`proofCountAwaitsFileList`), never the merge move or its inputs.
+  const fullProof = workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow, record, workflow).catch(() => undefined);
+  const countHeld = fullProof !== undefined && await proofCountAwaitsFileList(flow, record, workflow);
+  const proof = countHeld ? undefined : fullProof;
   const offers = served.standing.actions;
   const code = served.view.wait?.code;
   let planBasis: PlanDeciderBasis | undefined;
@@ -752,7 +755,7 @@ async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskSta
   const mergeMove = served.view.action?.id === "task.merge";
   const mergeRisk = mergeMove && served.view.status === "needs_you" ? await target.mergeRisk?.(membership, caller, record).catch(() => undefined) : undefined;
   const approvedBy = approvedByOf(record, reader);
-  const mergeApproval = mergeApprovalOf(served.view, proof, offers);
+  const mergeApproval = mergeApprovalOf(served.view, fullProof, offers, { countHeld });
   const needs = needsOf(served.view, { taskId: record.taskId, planBasis, mergeRisk, offers });
   return {
     ...(await overridesMember(flow, record.taskId)), ...(await stepsMember(flow, record)),
