@@ -421,7 +421,7 @@ async function descriptionTargetsOf(deps: TaskFlowDeps, task: TaskRecord, pullRe
  * Beta 1212 (fx-db-app, GET /version): the review of Rovara's own test was asked ONLY at publish (`verifyPublishedChanges` before the files were kept). That publication read no test proof (it ran before the reader took the
  * worker's own key), so nothing was owed then and nothing was kept; once the proof was read, every page said "nobody has reviewed Rovara's test yet" and nothing ever asked again. So the merge sweep asks here too, for a
  * verified code with no settled review: the same `runTestReviews` (same model, same task meter and call caps, kept once), from the patches the publication kept (`PUBLISHED_DIFF`). A review it keeps rewrites the
- * descriptions with the new words. With no kept review it looks at most `TEST_REVIEW_SWEEPS_MAX` times; a kept one that is settled is never asked again. Never throws but for a code host's rate limit.
+ * descriptions with the new words. Short of a settled review it looks at most `TEST_REVIEW_SWEEPS_MAX` times without keeping one; a kept one that is settled is never asked again. Never throws but for a code host's rate limit.
  */
 async function reviewOwedTests(deps: TaskFlowDeps, task: TaskRecord, input: SweepReviewInput): Promise<void> {
   const { candidate, kept, location } = input;
@@ -430,7 +430,8 @@ async function reviewOwedTests(deps: TaskFlowDeps, task: TaskRecord, input: Swee
   if (Number.isNaN(verifiedAt) || (deps.now?.() ?? new Date()).getTime() - verifiedAt < TEST_REVIEW_QUIET_MS) return;
   try {
     const state = await testReviewsState(deps, location.workspaceKey, candidate.digest);
-    if (state === "settled" || (state === "none" && tries >= TEST_REVIEW_SWEEPS_MAX)) return;
+    // Bounded for any state but settled: a kept row whose open entry the rule no longer owes (an older row's requirement-id key, a plan that moved on) stays "unsettled" for good, and would be read on every sweep.
+    if (state === "settled" || tries >= TEST_REVIEW_SWEEPS_MAX) return;
     const outcome = await askOwedTestReviews(deps, task, input);
     log(deps, { event: "test_review.sweep", taskId: task.taskId, outcome });
     if (outcome !== "reviewed") await deps.store.update({ key: verifiedFilesKey(location.workspaceKey, candidate.digest), ops: [change.set("testReviewSweeps", tries + 1)], condition: when.present() }).catch(() => undefined);

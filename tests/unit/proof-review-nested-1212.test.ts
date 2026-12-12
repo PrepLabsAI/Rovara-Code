@@ -235,6 +235,19 @@ describe("the merge sweep asks a review publish never asked (beta 1212)", () => 
     expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("none");
   });
 
+  // Kills: the sweep bound applied only with no kept row: a kept row with an open entry the rule no longer owes (an older row's requirement-id key) is read on every sweep for ever.
+  it("a kept row that stays unsettled with nothing owed is looked at a bounded number of times", async () => {
+    const w = world();
+    const workspace = await published(w);
+    await w.store.put({ item: { ...testReviewsKey(workspace, CODE.digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, candidateDigest: CODE.digest, reviewedAt: now,
+      reviews: { "1": { ran: false, failure: "outage" }, [testReviewKey("proposed-1")]: REVIEWED } as never, attempts: { "1": 1, [testReviewKey("proposed-1")]: 1 } as never, testSources: [] as never } });
+    w.advance(TEST_REVIEW_QUIET_MS + 1);
+    expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("unsettled");
+    for (let index = 0; index < TEST_REVIEW_SWEEPS_MAX + 3; index += 1) await verifyPublishedChanges(w.deps, taskOf(w));
+    expect(w.prompts).toHaveLength(0);
+    expect((await w.store.get(verifiedFilesKey(workspace, CODE.digest)))?.["testReviewSweeps"]).toBe(TEST_REVIEW_SWEEPS_MAX);
+  });
+
   // Kills: an install with no reviewer leaving the rows at "nobody has reviewed" after the sweep.
   it("an install with no reviewer: the sweep keeps 'no_reviewer' and the rows say the review isn't set up", async () => {
     const w = world({ reviewer: false });
