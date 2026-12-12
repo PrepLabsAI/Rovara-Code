@@ -10,7 +10,8 @@ import { toDocument } from "../../packages/broker/src/core/task-flow/records.js"
 import { readFeedbackBundles } from "../../packages/broker/src/core/pr-feedback/artifacts.js";
 import { composeHostedPrFeedbackRoutes } from "../../packages/broker/src/core-host/pr-feedback-routes.js";
 import { TASK_MESSAGE_WORDS, messageVerdictOf, postTaskMessage, readTaskMessages, type MessageChannel } from "../../packages/broker/src/core-host/app/task-message.js";
-import { CHANGES_ASKED_WORDS } from "../../packages/broker/src/core/notifier/plan-note-words.js";
+import { CHANGES_ASKED_WORDS, CHANGES_SENT_WORDS } from "../../packages/broker/src/core/notifier/plan-note-words.js";
+import { stepNotes } from "../../packages/broker/src/core/sessions/notes.js";
 import { OWNER, OWNER_ID, SESSION } from "../support/service-host.js";
 import { addChatThreadInput } from "../../packages/broker/src/core-host/chat-thread-input.js";
 import { deliverTicketPrompt } from "../../packages/broker/src/core-host/ticket-messages.js";
@@ -48,7 +49,32 @@ it.each([["web", "Rovara app"], ["slack", "Slack"], ["linear", "Linear"]] as con
   const rows = await w.h.store.query({ pk: dispatchPartition(ORG), sk: { op: "beginsWith", prefix: "" } });
   expect(rows.items).toMatchObject([{ kind: "REVIEW", workflowRevision: task.workflow!.revision }]);
   // The person sees their message in the task's list, with who sent it and from where.
-  expect(await readTaskMessages(w.h.store, task)).toMatchObject([{ source: channel, author: { name: "Dana Reyes" }, text: "Please rename the helper to retryOnce." }]);
+  expect(await readTaskMessages(w.h.store, task)).toMatchObject([{ source: channel, author: { name: "Dana Reyes" }, text: "Please rename the helper to retryOnce.", state: "sent", detail: CHANGES_ASKED_WORDS }]);
+});
+
+it("the echo never promises the change: Rovara reads the ask and the owner confirms what to change", () => {
+  expect(CHANGES_ASKED_WORDS).toBe("Rovara will read it and ask you to confirm the changes.");
+  expect(CHANGES_SENT_WORDS).toBe("Sent. Rovara will read it and ask you to confirm the changes.");
+});
+
+it("no step's prompt carries an ask as a message: the fix step gets only what the owner selected from the round", async () => {
+  const w = await served();
+  await ask(w, "web", "m1", "Please rename the helper to retryOnce.");
+  const notes = await stepNotes(w.h.store, (await readTask(w.h.deps, TASK_ID))!, "r1", { nowMs: w.clock.ms });
+  expect(notes.suffix).toBe("");
+  expect(notes.shownMessageIds).toEqual([]);
+  expect(notes.waitingMessageIds).toEqual([]);
+  // It is still passed (the mark moves past it), so no later step reads it either.
+  expect(notes.fedThrough).toBeDefined();
+});
+
+it("after someone else pushed to the branch the round reads no feedback, so an ask is refused in words, never saved to sit unread", async () => {
+  const w = await served();
+  await w.world.seedTracking();
+  expect((await ask(w, "web", "m0")).outcome).toBe("saved");
+  await w.world.seedTracking({ headByRovara: false });
+  expect(await ask(w, "web", "m1")).toEqual({ outcome: "refused", reason: "pull_request_open", words: TASK_MESSAGE_WORDS.pullRequestOpen });
+  expect((await readTaskMessages(w.h.store, (await readTask(w.h.deps, TASK_ID))!)).map(message => message.text)).toEqual(["Please rename the helper to retryOnce."]);
 });
 
 it("the same message sent again is the same ask: no second note and no second round", async () => {
@@ -109,7 +135,7 @@ it("a reply in the task's Slack thread asks for changes, and is told so; a teamm
   const deps = { chatThreads: { companyOf: () => ORG }, runtimeFor: async () => ({ flow: { deps: w.h.deps } }), now: () => w.clock.ms } as never;
   const input = { taskId: TASK_ID, conversation, actor: { channel: "slack", tenant: "T1", userId: "U1" }, messageId: "1.2", text: "Please rename the helper.", mention: true, smallTalk: false };
   expect(await addChatThreadInput(deps, { principal: OWNER }, input)).toEqual({ outcome: "captured", notice: "changes_asked" });
-  expect(THREAD_INPUT_WORDS.changes_asked).toBe(CHANGES_ASKED_WORDS);
+  expect(THREAD_INPUT_WORDS.changes_asked).toBe(CHANGES_SENT_WORDS);
   expect((await readTask(w.h.deps, TASK_ID))!.workflow!.feedbackReview?.status).toBe("COLLECTING");
   expect(await addChatThreadInput(deps, { principal: OWNER }, { ...input, messageId: "1.2" })).toEqual({ outcome: "duplicate" });
   const stranger = { ...OWNER, personId: "person-stranger-0000001" };

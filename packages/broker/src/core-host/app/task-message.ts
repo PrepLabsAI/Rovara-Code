@@ -26,6 +26,7 @@ import { CHANGES_ASKED_WORDS, REVIEW_LIMIT_WORDS } from "../../core/notifier/pla
 import { neutralizeSlackMentions } from "../../core/sessions/slack-mentions.js";
 import { sendLiveSteer } from "../../core/sessions/live-steer.js";
 import { NOTE_SK_PREFIX, claimLiveDelivery, endLiveClaim, noteKey, sessionNoteItems } from "../../core/sessions/notes.js";
+import { readMergeTracking } from "../../core/merge/store.js";
 import { isCoreFeedbackTask } from "../../core/pr-feedback/ownership.js";
 import { collectTrackedFeedback } from "../../core/pr-feedback/service.js";
 import { taskNotFound } from "../../core/task-flow/access.js";
@@ -126,6 +127,10 @@ export function plainMessageText(raw: string): string {
 export const taskMessageIdOf = (companyId: string, taskId: string, channel: MessageChannel, key: string): string =>
   `msg_${createHash("sha256").update(["task-message", companyId, taskId, channel, key].join("\u0000"), "utf8").digest("hex").slice(0, 20)}`;
 
+/** What a message not yet read says of itself: an ask for changes on the pull request says what Rovara does with it; one a step had no room for says it waits for the next step. */
+const sentDetailOf = (note: AppNote): { detail?: string } =>
+  note.pullRequestAsk === true ? { detail: TASK_MESSAGE_WORDS.changesAsked } : note.waitingSince !== undefined ? { detail: TASK_MESSAGE_WORDS.waiting } : {};
+
 /** One stored note as the list shows it: `answered` when Rovara replied to it as a question, `seen` once read (live or by a step), else `sent`. */
 export function taskMessageViewOf(note: AppNote, fedThrough?: string): TaskMessageView {
   const seenAt = note.seenAt ?? note.liveDeliveredAt ?? note.settledAt;
@@ -135,7 +140,7 @@ export function taskMessageViewOf(note: AppNote, fedThrough?: string): TaskMessa
   return {
     messageId: note.messageId, source: note.channel === undefined || note.channel === "github" ? (note.source === "linear" ? "linear" : "web") : note.channel, author: { developerId: note.developerId, name: plainName(note.name) ?? "A teammate" },
     text: redactText(note.text), at: note.receivedAt, state, ...(seenAt === undefined ? {} : { seenAt }), ...(note.answeredAt === undefined ? {} : { answeredAt: note.answeredAt }),
-    ...(state === "sent" && note.waitingSince !== undefined ? { detail: TASK_MESSAGE_WORDS.waiting } : {}),
+    ...(state === "sent" ? sentDetailOf(note) : {}),
   };
 }
 
@@ -194,6 +199,8 @@ async function waitingPullRequest(flow: TaskFlowDeps, task: TaskRecord | undefin
   if (task === undefined || workflow === undefined || channel === "github") return undefined;
   if (workflow.stage !== "WAIT_FOR_MERGE" || workflow.state !== "WAITING" || !(workflow.pullRequests ?? []).some((pullRequest) => pullRequest.state === "OPEN" || pullRequest.state === "UNKNOWN")) return undefined;
   if (!servesPrFeedbackDecisions(flow) || !(await isCoreFeedbackTask(flow, task))) return "none";
+  // Someone else pushed to the pull request's branch: the round reads no feedback there (`collectTrackedFeedback`), so an ask would sit unread. It is refused in words instead.
+  if ((await readMergeTracking(flow.store, task.taskId, task.companyId)).some((item) => !item.headByRovara)) return "none";
   return workflowFeedbackReviewRounds(workflow) >= WORKFLOW_FEEDBACK_AUTO_REVIEW_ROUNDS_MAX ? "limit" : "ask";
 }
 

@@ -16,7 +16,9 @@ export const approveOnPageWords = (url?: string  ): string => {
   return `Approve on the Rovara page${link === undefined ? "." : `: ${link}`}`;
 };
 
-/** UX lane PR-ASK (1212): what a person is told when they ask for changes on a task whose pull request waits: the same sentence on the web page, in Slack and in Linear. */
-export const CHANGES_ASKED_WORDS = "Rovara will make these changes on the pull request.";
+/** UX lane PR-ASK (1212): what a person is told when they ask for changes on a task whose pull request waits. Rovara reviews the ask first and the owner confirms what to change (the PR feedback round), so it never promises the change. */
+export const CHANGES_ASKED_WORDS = "Rovara will read it and ask you to confirm the changes.";
+/** The same in a chat (Slack, Linear), where nothing else says it was sent: the web page's echo reads the same ("Sent. " and the message's `detail`). */
+export const CHANGES_SENT_WORDS = `Sent. ${CHANGES_ASKED_WORDS}`;
 /** The same, when the review limit of the PR feedback round is used (`WORKFLOW_FEEDBACK_AUTO_REVIEW_ROUNDS_MAX`): the ask is refused in words, never dropped. */
 export const REVIEW_LIMIT_WORDS = "Rovara has already reviewed changes on this pull request as many times as it starts on its own. Change it on GitHub, or merge it as it is.";

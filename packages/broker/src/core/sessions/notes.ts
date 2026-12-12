@@ -180,8 +180,9 @@ function takeNotes(all: readonly WorkflowThreadNote[], nonce: string, skip: read
   const shown: WorkflowThreadNote[] = [];
   let consumed = 0;
   for (const note of open) {
-    // An answered note is not an instruction, so the prompt skips it; it still counts as given to this step (its time moves the mark).
-    if (note.answeredAt === undefined && !(isAppNote(note) && skip.includes(note.messageId))) {
+    // An answered note is not an instruction, so the prompt skips it; it still counts as given to this step (its time moves the mark). An ask for changes on the waiting pull request (`pullRequestAsk`) is the PR feedback
+    // round's: the fix step gets only what the owner selected from it, so no step's prompt carries it as a message.
+    if (note.answeredAt === undefined && !(isAppNote(note) && (skip.includes(note.messageId) || note.pullRequestAsk === true))) {
       const fits = holdsAll(notesPromptSection([...shown, note], nonce));
       // A note that can never fit, even alone, is passed (as before) rather than holding every later note back for ever.
       if (!fits && shown.length > 0) break;
@@ -189,7 +190,7 @@ function takeNotes(all: readonly WorkflowThreadNote[], nonce: string, skip: read
     }
     consumed += 1;
   }
-  const waiting = open.slice(consumed).filter((note): note is AppNote => isAppNote(note) && note.answeredAt === undefined).map((note) => note.messageId);
+  const waiting = open.slice(consumed).filter((note): note is AppNote => isAppNote(note) && note.answeredAt === undefined && note.pullRequestAsk !== true).map((note) => note.messageId);
   return { shown, consumed, waiting };
 }
 
