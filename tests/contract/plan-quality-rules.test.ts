@@ -268,6 +268,21 @@ describe("claim-not-covered and claim-static-only", () => {
     expect(quality(readme).map((finding) => [finding.code, finding.claimIds])).toEqual([["claim-static-only", ["1.1.1"]]]);
   });
 
+  it("sends back a behaviour requirement run only by a one-off script (beta 1212 W4), and takes a test, a file-text requirement and a docs-only task as fine", () => {
+    const oneOff = check("proposed-1", "Summary answers", "node", ["-e", "const o=require('./src/orders');process.exit(o.summarize(1001).total===2999?0:1)"]);
+    const test = check("proposed-2", "Orders tests", "node", ["--test", "test/orders.test.js"]);
+    const claims = [{ id: "1", text: "A client gets the item count and total for an order.", children: [{ id: "1.1", text: "The total is the sum of quantity times unit price." }, { id: "1.2", text: "An unknown order gets 404." }] }, { id: "2", text: "Tests cover the summary." }];
+    const oneOffOnly = (plan: PlanDocument, input: QualityInput = {}) => quality(plan, input).filter((finding) => finding.code === "claim-one-off-only");
+    expect(oneOffOnly(withChecks([oneOff, test], { "proposed-1": ["1.1", "1.2"], "proposed-2": ["2"] }, { claims }))).toMatchObject([{ revisable: true, claimIds: ["1.1", "1.2"] }]);
+    // The same one-off beside the test that covers the claims is fine; so is one-off coverage of a Not changing entry-free docs task, and a one-off for text.
+    expect(oneOffOnly(withChecks([oneOff, test], { "proposed-1": ["1.1", "1.2"], "proposed-2": ["1.1", "1.2", "2"] }, { claims }))).toEqual([]);
+    expect(oneOffOnly(withChecks([oneOff], { "proposed-1": ["1.1", "1.2"] }, { claims }), { needs: { docsOnly: true } })).toEqual([]);
+    const textClaims = [{ id: "1", text: "A comment in src/orders.js says totals are in cents." }];
+    expect(oneOffOnly(withChecks([oneOff], { "proposed-1": ["1"] }, { claims: textClaims }))).toEqual([]);
+    // A one-off script is told once, and the sentence names the fix.
+    expect(autoRevisableFindings(oneOffOnly(withChecks([oneOff], { "proposed-1": ["1.1"] }, { claims })), true)[0]?.plannerLine).toContain("test");
+  });
+
   it("classifies commands: readers read, runners run, a find that executes runs", () => {
     expect(isStaticReaderCommand({ executable: "grep", args: ["x", "y"] })).toBe(true);
     expect(isStaticReaderCommand({ executable: "sh", args: ["-c", "grep -q x y && cat y | wc -l"] })).toBe(true);

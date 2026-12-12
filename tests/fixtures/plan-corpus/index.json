@@ -143,9 +143,10 @@
         "readsWithoutChecks": true,
         "findingCodes": [
           "claim-not-covered",
+          "claim-one-off-only",
           "claim-static-only"
         ],
-        "revisableFindings": 2
+        "revisableFindings": 3
       }
     },
     {
@@ -172,9 +173,10 @@
         "findingCodes": [
           "check-command-lint",
           "claim-names-path",
+          "claim-one-off-only",
           "claim-static-only"
         ],
-        "revisableFindings": 3
+        "revisableFindings": 4
       }
     },
     {
@@ -189,9 +191,10 @@
         "findingCodes": [
           "check-command-lint",
           "claim-names-path",
-          "claim-not-covered"
+          "claim-not-covered",
+          "claim-one-off-only"
         ],
-        "revisableFindings": 4
+        "revisableFindings": 5
       }
     },
     {
@@ -452,8 +455,10 @@
       "expect": {
         "reads": true,
         "readsWithoutChecks": true,
-        "findingCodes": [],
-        "revisableFindings": 0
+        "findingCodes": [
+          "claim-one-off-only"
+        ],
+        "revisableFindings": 1
       }
     }
   ]

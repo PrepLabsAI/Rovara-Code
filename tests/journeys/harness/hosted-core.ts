@@ -126,6 +126,8 @@ export async function createJourneyWorld(options: { modelGateway?: { url: string
   await mkdir(repository, { recursive: true });
   git(repository, "init", "--quiet", "--initial-branch=main");
   await writeFile(join(repository, "package.json"), JSON.stringify({ name: "demo", version: "1.0.0" }));
+  // A script of the project (not a one-off program on the command line, which a plan's behaviour requirement cannot rest on): FILE_CHECK_PLAN's check runs it, and it passes only once health.txt exists.
+  await writeFile(join(repository, "check-health.js"), "process.exit(require('fs').existsSync('health.txt') ? 0 : 1);\n");
   git(repository, "add", "-A");
   git(repository, "commit", "--quiet", "-m", "the project as the task starts");
   git(repository, "remote", "add", "origin", "https://github.com/example/demo.git");
