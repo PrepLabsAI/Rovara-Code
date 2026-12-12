@@ -21,7 +21,7 @@ import type { TaskCaller, TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import { isStatusQuestion, statusAnswerOf } from "./chat-task-status.js";
 import { messageStandingOf, postTaskMessage, taskMessageIdOf } from "./app/task-message.js";
-import { addChatThreadInput, isDirectMessage, type ChatThreadInputDeps, type ChatThreadInputResult } from "./chat-thread-input.js";
+import { addChatThreadInput, isDirectMessage, refusedNotice, type ChatThreadInputDeps, type ChatThreadInputResult } from "./chat-thread-input.js";
 import type { DeployedCaller } from "./dev-routes.js";
 import type { ActorRef, ConversationRef } from "@agentx/contracts";
 
@@ -172,6 +172,6 @@ async function sendToTask(flow: TaskFlowDeps, deployed: DeployedCaller, caller: 
     person: { developerId: developerIdOf(deployed.principal), name: deployed.principal.displayName.trim().slice(0, 200) || "Rovara member" }, text: input.text, fence: standing.fence,
   });
   if (posted.outcome === "not_allowed") return { outcome: "refused", notice: "not_allowed" };
-  if (posted.outcome === "refused") return posted.reason === "rate_limited" ? { outcome: "refused", notice: "rate_limited" } : { outcome: "refused", notice: "not_saved" };
+  if (posted.outcome === "refused") return refusedNotice(posted.reason);
   return posted.repeated ? { outcome: "duplicate" } : { outcome: "captured", notice: "note_saved" };
 }

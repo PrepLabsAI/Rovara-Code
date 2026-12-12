@@ -9,7 +9,7 @@ export function threadInputWordsOf(notice: ThreadInputNotice, link?: unknown): s
 }
 
 /** What the broker says happened to a reply in a core task's thread, besides `captured`, `duplicate`, `refused` and `small_talk`. Only these are read; anything else is not a notice. */
-export const THREAD_INPUT_NOTICES = ["answers_saved", "plan_note_saved", "note_saved", "not_allowed", "answers_unclear", "rate_limited", "not_saved", "already_started"] as const;
+export const THREAD_INPUT_NOTICES = ["answers_saved", "plan_note_saved", "note_saved", "not_allowed", "answers_unclear", "rate_limited", "not_saved", "already_started", "pull_request_open"] as const;
 export type ThreadInputNotice = typeof THREAD_INPUT_NOTICES[number];
 
 export const THREAD_INPUT_WORDS: Readonly<Record<ThreadInputNotice, string>> = {
@@ -21,6 +21,8 @@ export const THREAD_INPUT_WORDS: Readonly<Record<ThreadInputNotice, string>> = {
   rate_limited: "You have sent a lot of messages to this task in the last hour. Wait a little, then try again.",
   not_saved: "I couldn't save this reply for the task. It may be closed, or it already has as many replies as I keep.",
   already_started: "Already started.",
+  // The task's pull request is open and nothing is running: the website's words (`TASK_MESSAGE_WORDS.pullRequestOpen`), so Slack never says "closed or full" for it.
+  pull_request_open: "The pull request is open and nothing is running, so Rovara has no next step to read a message. To ask for changes, comment on the pull request on GitHub: Rovara reads the comments and asks you which to fix.",
 };
 
 /**

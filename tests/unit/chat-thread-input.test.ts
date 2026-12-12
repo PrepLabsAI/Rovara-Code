@@ -19,7 +19,7 @@ import { testOwnerPrincipal } from "../support/test-owner.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import type { DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
 import { MESSAGE_RATE_LIMITED, MESSAGES_PER_HOUR } from "../../packages/broker/src/core-host/app/host.js";
-import { readTaskMessages } from "../../packages/broker/src/core-host/app/task-message.js";
+import { TASK_MESSAGE_WORDS, readTaskMessages } from "../../packages/broker/src/core-host/app/task-message.js";
 import { addChatThreadInput, answersFromReply, cleanedReplyText, type ChatThreadInput } from "../../packages/broker/src/core-host/chat-thread-input.js";
 import { THREAD_INPUT_WORDS } from "../../packages/broker/src/aws/slack-thread-input-words.js";
 import { FAKE_COMPANY, createFakeWorld, type FakeWorld } from "../support/core-host-fakes.js";
@@ -286,6 +286,18 @@ describe("the reply goes by what the task waits for", () => {
       const rowsBefore = await full.rows();
       expect(await full.send(full.owner, { text: "no room" })).toEqual({ outcome: "refused", notice: "not_saved" });
       expect(await full.rows()).toBe(rowsBefore);
+    });
+
+    it("an open pull request with nothing running refuses the reply with the website's words (comment on the pull request), never 'closed or full', and saves nothing", async () => {
+      const waiting = await world({ state: "running" });
+      await waiting.w.store.update({ key: taskKey(waiting.task.taskId), ops: [
+        change.set(["workflow", "stage"], "WAIT_FOR_MERGE"), change.set(["workflow", "state"], "WAITING"),
+        change.set(["workflow", "pullRequests"], [{ repositoryId: "demo", number: 1, url: "https://example.com/pull/1", required: true, state: "OPEN" }]),
+      ] });
+      const before = await waiting.rows();
+      expect(await waiting.send(waiting.owner, { text: "please rename the helper" })).toEqual({ outcome: "refused", notice: "pull_request_open" });
+      expect(await waiting.rows()).toBe(before);
+      expect(THREAD_INPUT_WORDS.pull_request_open).toBe(TASK_MESSAGE_WORDS.pullRequestOpen);
     });
 
     it("an ended task takes nothing: a closed task, and a task whose workflow ended", async () => {

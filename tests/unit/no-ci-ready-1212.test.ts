@@ -110,7 +110,7 @@ describe("a no-CI pull request whose own checks gave a person something to weigh
   it.each([
     ["a check that was already failing before the change", { checkId: "unit", status: "FAILED", alreadyFailing: true }],
     ["a check whose command could not run", { checkId: "unit", status: "FAILED", broken: true, reason: "needs secret DATABASE_URL" }],
-  ])("%s: ready to merge, the merge card asks for the person's reason, never 'checks are failing'", async (_name, result) => {
+  ])("%s: ready to merge (the proof lists the check as it was), never 'checks are failing'", async (_name, result) => {
     const facts = await factsFor([result, { checkId: "extra", status: "PASS" }]);
     expect(facts).toMatchObject({ pullRequestReady: true, failedChecks: false, noCi: true });
     const view = viewOf(facts);
@@ -120,9 +120,12 @@ describe("a no-CI pull request whose own checks gave a person something to weigh
 });
 
 describe("while Rovara still looks for CI that has not reported, the page never says 'Waiting on CI'", () => {
-  const factsFor = async (overrides: Record<string, unknown>) => {
+  // Rovara pushed one minute before the read: inside the wait (`NO_CI_GRACE_MS`) that settles whether the repository has CI.
+  const pushedAt = new Date(Date.parse(NOW) - 60_000).toISOString();
+  const factsFor = async (overrides: Record<string, unknown>, nowMs = Date.parse(NOW)) => {
     const world = await seed({ workflow: waitingForMerge() });
-    await world.h.store.put({ item: JSON.parse(JSON.stringify({ ...mergeTrackingKey(TASK_ID, "demo", 7), entityType: "MERGE_TRACKING", ...trackingItem(world.h.deps.companyId, overrides) })) as never });
+    world.h.deps.now = () => new Date(nowMs);
+    await world.h.store.put({ item: JSON.parse(JSON.stringify({ ...mergeTrackingKey(TASK_ID, "demo", 7), entityType: "MERGE_TRACKING", ...trackingItem(world.h.deps.companyId, { lastRovaraPushAt: pushedAt, ...overrides }) })) as never });
     return standingFactsOf(world.h.deps, await taskOf(world.h));
   };
   it("nothing has ever reported and the wait has not ended: Rovara is checking, with no CI chip", async () => {
@@ -139,6 +142,17 @@ describe("while Rovara still looks for CI that has not reported, the page never 
       const facts = await factsFor(overrides);
       expect(facts.ciSettling, JSON.stringify(overrides)).toBeUndefined();
       expect(viewOf(facts).wait?.code, JSON.stringify(overrides)).toBe("CI_RUNNING");
+    }
+  });
+  it("past the wait a head that is still pending has CI that is slow to start (its workflow files are there): 'Waiting on CI' again, never 'checking' for ever", async () => {
+    const settling = { ci: "pending", checksEverSeen: false, review: "not_requested" };
+    const late = await factsFor(settling, Date.parse(NOW) + 10 * 60_000);
+    expect(late.ciSettling).toBeUndefined();
+    expect(viewOf(late).wait?.code).toBe("CI_RUNNING");
+    // No push time known, a check the customer marked that has not reported, or checks that could not be read: never "checking whether this repository has CI".
+    for (const overrides of [{ lastRovaraPushAt: undefined }, { ciMarked: [{ name: "build", state: "waiting" }] }, { ciUnreadableSince: pushedAt }]) {
+      const facts = await factsFor({ ...settling, ...overrides });
+      expect(facts.ciSettling, JSON.stringify(overrides)).toBeUndefined();
     }
   });
 });

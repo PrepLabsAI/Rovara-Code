@@ -33,7 +33,7 @@ import { waitingForAnswers } from "../core/sessions/steer.js";
 import { answerRequestTaken, answerTaskOnRequest } from "../core/task-flow/answer-request.js";
 import type { TaskCaller, TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
-import { postTaskMessage } from "./app/task-message.js";
+import { postTaskMessage, type TaskMessageRefusal } from "./app/task-message.js";
 import type { ChatThreads } from "./chat-threads.js";
 import type { DeployedCaller } from "./dev-routes.js";
 
@@ -62,7 +62,7 @@ export type ChatThreadInputResult =
   | { outcome: "captured"; notice: "plan_note_saved"; link?: string }
   | { outcome: "duplicate" }
   | { outcome: "small_talk" }
-  | { outcome: "refused"; notice: "not_allowed" | "answers_unclear" | "rate_limited" | "not_saved" }
+  | { outcome: "refused"; notice: "not_allowed" | "answers_unclear" | "rate_limited" | "not_saved" | "pull_request_open" }
   /** SLACK-UX-1207: a choice word after the choice was taken. `path` is the path the task runs on; `link` its page in the web app (absent where the app's address is not known: no link, never the API's). */
   | { outcome: "refused"; notice: "already_started"; started: { path?: "QUICK" | "FULL"; link?: string } };
 
@@ -76,6 +76,10 @@ export interface ChatThreadInputDeps {
 
 const NOT_ALLOWED: ChatThreadInputResult = { outcome: "refused", notice: "not_allowed" };
 const NOT_SAVED: ChatThreadInputResult = { outcome: "refused", notice: "not_saved" };
+
+/** The notice of a reply `postTaskMessage` refused: its own words where Slack has them (an open pull request says to comment on it), else "not saved". */
+export const refusedNotice = (reason: TaskMessageRefusal): ChatThreadInputResult =>
+  reason === "rate_limited" || reason === "pull_request_open" ? { outcome: "refused", notice: reason } : NOT_SAVED;
 
 const sha = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 
@@ -221,7 +225,7 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
     taskId: task.taskId, channel: "slack", key: input.messageId, messageId: noteMessageIdOf(digest), replyRef: `${input.conversation.tenant}:${input.conversation.space}:${input.messageId}`, person: author, text, fence: standing,
   });
   if (posted.outcome === "not_allowed") return NOT_ALLOWED;
-  if (posted.outcome === "refused") return posted.reason === "rate_limited" ? { outcome: "refused", notice: "rate_limited" } : NOT_SAVED;
+  if (posted.outcome === "refused") return refusedNotice(posted.reason);
   // Already saved (a repeat, or the other copy of the same mention): nothing was written.
   if (posted.repeated) return { outcome: "duplicate" };
   return noteSavedResult(deps, task, planReview);

@@ -122,8 +122,8 @@ export interface ReadinessWorkflow {
 
 /**
  * Whether Rovara's own checks and reviews passed on the code the workflow holds (MARK-READY round 2: where the repository has no CI, they are what a person's Merge rests on): the checks were run on exactly this
- * candidate and every one is cleared (`workflowCheckResultCleared`, the rule that lets the task open its pull request at all: a pass, a command that could not run, or a failure the unchanged code had too; the merge asks the
- * person's tick or reason for those, `mergeProofInputsOf`, so a task is never left waiting on a result nobody can act on: beta 2026-12-12) (none were selected: review only), and every review of this candidate is finished and cleared. Evidence that is absent is "not run".
+ * candidate and every one is cleared (`workflowCheckResultCleared`, the rule that lets the task open its pull request at all: a pass, a command that could not run, or a failure the unchanged code had too, so a task is never left
+ * waiting on a result nobody can act on: beta 2026-12-12; the proof lists each such check as it was, and a requirement whose checks could not run reads "Couldn't check", which Merge asks the person's tick for, `mergeProofInputsOf`) (none were selected: review only), and every review of this candidate is finished and cleared. Evidence that is absent is "not run".
  */
 export function ownChecksPassed(workflow: ReadinessWorkflow): boolean {
   const digest = workflow.candidate?.digest;

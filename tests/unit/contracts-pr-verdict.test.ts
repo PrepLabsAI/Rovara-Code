@@ -161,6 +161,7 @@ describe("the Proven line gives the reasons the proof record gives, by requireme
       { id: "3", text: "c", result: "passed", shown: { state: "not_proven", reason: "this check always passes" } }, { id: "4", text: "d", result: "passed" },
     ] });
     expect(v.lines.proven).toBe(`0 of 4 requirements proven. 2 couldn't check (${why}). 1 not proven (this check always passes). 1 not proven (it passed, but nothing shows it would fail without the change).`);
+    expect(v.drawers.requirements).toBe("Requirements and proof: 0 of 4 proven, 2 not proven (checked), 2 couldn't check");
   });
 });
 

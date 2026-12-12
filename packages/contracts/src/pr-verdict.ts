@@ -329,6 +329,12 @@ export function provenRequirementCount(requirements: readonly Pick<VerdictRequir
   return { total: requirements.length, proven: requirements.filter((requirement) => requirement.result === "proven" && requirement.notProvenReason === undefined).length };
 }
 
+/** How many requirements a check passed for that the record says could not be checked (the drawer counts them too, so its parts add up to the total). */
+const couldNotCheckWords = (counts: RequirementCounts): string => {
+  const count = [...counts.couldNotWhy.values()].reduce((sum, each) => sum + each, 0);
+  return count > 0 ? `, ${String(count)} couldn't check` : "";
+};
+
 /** One phrase per reason the proof record gives: "2 couldn't check (the run on the unchanged code gave no clear answer)." */
 const reasonWords = (lead: string, reasons: ReadonlyMap<string, number>): string[] => [...reasons].map(([why, count]) => `${count} ${lead} (${why}).`);
 
@@ -699,7 +705,7 @@ export function prVerdictOf(rawInput: PrVerdictInput): PrVerdict {
   ];
   const checksSummary = input.checks.length === 0 ? "Checks: none recorded" : `Checks: ${checkParts.join(", ")}`;
 
-  const requirementsSummary = input.requirementsPending === true ? "Requirements and proof: being updated for the latest change" : counts === undefined ? undefined : `Requirements and proof: ${counts.proven} of ${counts.total} proven${counts.failed > 0 ? `, ${counts.failed} failed` : ""}${counts.passed + counts.passedNotProven > 0 ? `, ${counts.passed + counts.passedNotProven} not proven (checked)` : ""}${counts.partly > 0 ? `, ${counts.partly} not proven (partly tested)` : ""}${counts.notTested > 0 ? `, ${counts.notTested} not proven (not tested)` : ""}${counts.alreadyFailing > 0 ? `, ${counts.alreadyFailing} not proven (${ALREADY_FAILING_WORDS})` : ""}`;
+  const requirementsSummary = input.requirementsPending === true ? "Requirements and proof: being updated for the latest change" : counts === undefined ? undefined : `Requirements and proof: ${counts.proven} of ${counts.total} proven${counts.failed > 0 ? `, ${counts.failed} failed` : ""}${counts.passed + counts.passedNotProven > 0 ? `, ${counts.passed + counts.passedNotProven} not proven (checked)` : ""}${couldNotCheckWords(counts)}${counts.partly > 0 ? `, ${counts.partly} not proven (partly tested)` : ""}${counts.notTested > 0 ? `, ${counts.notTested} not proven (not tested)` : ""}${counts.alreadyFailing > 0 ? `, ${counts.alreadyFailing} not proven (${ALREADY_FAILING_WORDS})` : ""}`;
 
   const setupParts = ((): string[] => {
     const tally = new Map<string, number>();
