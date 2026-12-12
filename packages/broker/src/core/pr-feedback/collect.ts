@@ -2,7 +2,7 @@
 import {
   ChangeRequestFeedbackSchema, WorkflowSnapshotSchema, WORKFLOW_FEEDBACK_AUTO_REVIEW_ROUNDS_MAX, workflowFeedbackReviewRounds, WorkflowFeedbackBundleCommentsSchema, WorkflowFeedbackBundleSchema,
   collectWorkflowFeedbackBundles, hostRateLimitRetryAt, repositoriesNeedingPullRequest, when,
-  type ChangeRequestFeedback, type ObjectStorage, type ReadBudget, type WorkflowFeedbackBundle, type WorkflowFeedbackThreadObservation, type WorkflowSnapshot,
+  type ChangeRequestFeedback, type FeedbackComment, type ObjectStorage, type ReadBudget, type WorkflowFeedbackBundle, type WorkflowFeedbackThreadObservation, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { isCoreFeedbackTask } from "./ownership.js";
 import { findLinkedChangeRequest } from "../proof/revert/linked-change-requests.js";
@@ -11,6 +11,7 @@ import { workflowUpdateItem } from "../merge/store.js";
 import { decisionIndexItems } from "../task-flow/decision-index.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { dispatchRowItem } from "../task-flow/dispatch-rows.js";
+import { readTaskNotes } from "../sessions/notes.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { feedbackDigest, feedbackPrefix, FEEDBACK_ARTIFACT_MAX_BYTES, FEEDBACK_INPUTS_MAX_BYTES, prepareFeedbackBundle, saveFeedbackBundle } from "./artifacts.js";
 
@@ -44,10 +45,20 @@ export class FeedbackHeadMoved extends Error {}
 
 const KIND = { review: "REVIEW", review_comment: "REVIEW_COMMENT", discussion: "DISCUSSION" } as const;
 
+/**
+ * The asks for changes people sent from the web app, Slack or Linear while the pull request waited (`AppNote.pullRequestAsk`), as discussion comments of the pull request, named by the person and where they sent it from.
+ * The round reads them as it reads a comment typed on GitHub: collection and the owner's decision both build their bundles here, so the two always agree.
+ */
+async function askedComments(store: TaskFlowDeps["store"], taskId: string): Promise<FeedbackComment[]> {
+  const from = { web: "Rovara app", slack: "Slack", linear: "Linear" } as const;
+  return (await readTaskNotes(store, taskId, undefined, { includeAnswered: true })).flatMap(note => !("pullRequestAsk" in note) || note.pullRequestAsk !== true ? []
+    : [{ id: `message:${note.messageId}`, kind: "discussion" as const, url: "", author: `${note.name.slice(0, 70).trim() || "A teammate"} (${from[note.channel === "slack" || note.channel === "linear" ? note.channel : "web"]})`, updatedAt: note.receivedAt, body: note.text }]);
+}
+
 type Pull = NonNullable<WorkflowSnapshot["pullRequests"]>[number];
-function bundleOf(task: TaskRecord, pr: Pull, read: ChangeRequestFeedback, now: string): { bundle: WorkflowFeedbackBundle; observations: WorkflowFeedbackThreadObservation[]; reopened: boolean } {
+function bundleOf(task: TaskRecord, pr: Pull, read: ChangeRequestFeedback, asked: readonly FeedbackComment[], now: string): { bundle: WorkflowFeedbackBundle; observations: WorkflowFeedbackThreadObservation[]; reopened: boolean } {
   const current = task.workflow!;
-  const comments = read.comments.map(comment => ({ ...comment, kind: KIND[comment.kind], url: comment.url === "" ? pr.url : comment.url,
+  const comments = [...read.comments, ...asked].map(comment => ({ ...comment, kind: KIND[comment.kind], url: comment.url === "" ? pr.url : comment.url,
     bodyDigest: feedbackDigest(comment.body), bodyBytes: Buffer.byteLength(comment.body, "utf8") }));
   // Validate the entire comment set before filtering; duplicate identities never disappear through a resolved-thread filter.
   if (new Set(comments.map(comment => comment.id)).size !== comments.length) throw new Error("duplicate feedback comment identity");
@@ -109,7 +120,8 @@ export async function readCurrentFeedback(deps: PrFeedbackCollectionDeps, task: 
     const open = workflow.pullRequests?.filter(pr => pr.state === "OPEN" || pr.state === "UNKNOWN") ?? [];
 
     if (repositoriesNeedingPullRequest(workflow.candidate.repositories).some(repo => !open.some(pr => pr.required && pr.repositoryId === repo.repositoryId))) throw new Error("feedback evidence does not match the pinned candidate");
-    for (const pr of open) {
+    const asked = await askedComments(deps.flow.store, task.taskId);
+    for (const [index, pr] of open.entries()) {
       const home = await deps.repository(task.project, task.startingRevision, pr.repositoryId, task.companyId);
       if (home === undefined) throw new Error("feedback evidence does not match the pinned candidate");
       const linked = await findLinkedChangeRequest(deps.flow.store, { hostKind: home.codeHost.kind, repositoryAddress: home.url, id: String(pr.number) });
@@ -120,7 +132,8 @@ export async function readCurrentFeedback(deps: PrFeedbackCollectionDeps, task: 
         || read.comments.some(comment => comment.url !== "" && comment.url !== pr.url && !["#", "?", "/"].some(separator => comment.url.startsWith(pr.url + separator)))
         || read.changeRequest.state !== "open" || pr.candidateDigest !== workflow.candidate.digest) throw new Error("feedback evidence does not match the pinned candidate");
       requireCandidateHead(workflow, pr, read);
-      const next = bundleOf(task, pr, read, new Date(deps.now()).toISOString());
+      // The asks belong to the first pull request only: one ask is one comment of the round, never one per repository.
+      const next = bundleOf(task, pr, read, index === 0 ? asked : [], new Date(deps.now()).toISOString());
       bundles.push(next.bundle); observations.push(...next.observations); reopened ||= next.reopened;
     }
   observations.sort((a, b) => a.repositoryId.localeCompare(b.repositoryId) || a.number - b.number || a.threadId.localeCompare(b.threadId));

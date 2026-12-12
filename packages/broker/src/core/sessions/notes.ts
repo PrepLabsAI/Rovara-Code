@@ -55,6 +55,8 @@ export interface SessionNoteInput {
   taskId: string; source: "app" | "linear"; developerId: string; name: string; isOwner: boolean; sessionId: string; messageId: string; text: string;
   /** Where the person sent it from, and the chat's or tracker's own name for it (where the "Seen" receipt goes). Absent: the website's, as before channels. */
   channel?: "web" | "slack" | "linear" | "github"; replyRef?: string;
+  /** An ask for changes on the task's waiting pull request (`AppNote.pullRequestAsk`). */
+  pullRequestAsk?: true;
 }
 
 /**
@@ -78,7 +80,7 @@ export function sessionNoteItems(
   const note: AppNote = AppNoteSchema.parse({
     schemaVersion: 1, source: input.source, taskId: task.taskId, developerId: input.developerId, name: input.name, isOwner: input.isOwner, sessionId: input.sessionId, messageId: input.messageId,
     text, truncated: text.length < trimmed.length, receivedAt, workflowRevision: task.workflow.revision,
-    ...(input.channel === undefined ? {} : { channel: input.channel }), ...(input.replyRef === undefined ? {} : { replyRef: input.replyRef }),
+    ...(input.channel === undefined ? {} : { channel: input.channel }), ...(input.replyRef === undefined ? {} : { replyRef: input.replyRef }), ...(input.pullRequestAsk === true ? { pullRequestAsk: true } : {}),
   });
   const countCondition: Condition = when.and(
     when.exists("workflow"), when.notExists("closedAt"), when.or(when.notExists("threadNoteCount"), when.lt("threadNoteCount", WORKFLOW_THREAD_NOTES_MAX)),
