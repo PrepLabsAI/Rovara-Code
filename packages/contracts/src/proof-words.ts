@@ -4,7 +4,8 @@
 import { standInProvenByNote } from "./sign-in-mark.js";
 import type { RequirementEvidenceKind } from "./requirement-proof-rule.js";
 import type { MergeProofStanding } from "./merge-proof-rules.js";
-import { PROOF_SHOWN_STATES, PROVEN_BY, proofLevelFor, type CheckResult, type ProofLevel, type ProofRequirement, type ProofShownCounts, type ProofShownState, type ProofSummary, type ProofSummaryLine, type ProvenBy } from "./proof-record.js";
+import { redactText } from "./redaction.js";
+import { PROOF_SHOWN_STATES, PROVEN_BY, proofLevelFor, type CheckResult, type ProofCheck, type ProofLevel, type ProofRequirement, type ProofShownCounts, type ProofShownState, type ProofSummary, type ProofSummaryLine, type ProvenBy } from "./proof-record.js";
 
 /**
  * The four words a person meets on EVERY surface (ONE-PLAN 1210 UX, FABLE-E2E-REVIEW-1211 section 4): Proven (how), Not proven (why), Couldn't check (why), Failed. One spelling: "Couldn't check", never "Could not check". Every internal
@@ -250,14 +251,25 @@ export function proofShownCounts(proof: ProofSummary): ProofShownCounts {
   return { total: requirements.length, proven: count("proven"), notProven: count("not_proven"), couldNotCheck: count("could_not_check"), failed: count("failed") };
 }
 
+/** The words that say why a check gave no verdict on the change because it failed the same way before it. */
+export const ALREADY_FAILING_WORDS = "already failing before this change";
+
+/** One line for a check that gave no verdict, in the words the checks sentence uses: "The test suite couldn't run (missing DATABASE_URL)." or "The test suite was already failing before this change." Redacted: the merge card is read by every decider. */
+const noVerdictCheckWords = (check: ProofCheck): string => {
+  const why = check.result === "could_not_run" && check.reason !== undefined ? ` (${check.reason.replace(/\.$/u, "")})` : "";
+  return redactText(`${check.name} ${check.result === "could_not_run" ? "couldn't run" : `was ${ALREADY_FAILING_WORDS}`}${why}.`);
+};
+
 /**
  * What Merge asks of a proof: the requirements that "Couldn't check" and the failures (requirements that read "Failed" plus the checks that failed: the box says "Not safe to merge yet" for either, so Merge needs a reason for either).
+ * In a repo with no CI (`noCi`) Rovara's own checks are the only testing, so a check that couldn't run or was already failing, and that no requirement lists, is named too (`uncheckedChecks`, one line each) and asks the same tick.
  * The one function the task view, the action door and the merge core's own read all use, so none counts differently.
  */
-export function mergeProofStandingOf(proof: ProofSummary): MergeProofStanding {
+export function mergeProofStandingOf(proof: ProofSummary, options: { noCi?: boolean | undefined } = {}): MergeProofStanding {
   const counts = proofShownCounts(proof);
   const checks = checkCounts(proof).fail;
-  return { couldNotCheck: counts.couldNotCheck, failed: counts.failed + checks, ...(checks > 0 ? { failedChecks: checks } : {}) };
+  const unchecked = options.noCi === true ? proof.checks.filter((check) => check.coversNoRequirement === true && (check.result === "could_not_run" || check.result === "failing_before")).map(noVerdictCheckWords) : [];
+  return { couldNotCheck: counts.couldNotCheck, failed: counts.failed + checks, ...(checks > 0 ? { failedChecks: checks } : {}), ...(unchecked.length > 0 ? { uncheckedChecks: unchecked } : {}) };
 }
 
 const lines = (count: number): string => `${String(count)} ${count === 1 ? "requirement" : "requirements"}`;

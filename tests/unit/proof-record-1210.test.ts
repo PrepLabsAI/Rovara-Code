@@ -355,6 +355,17 @@ describe("failing before: a stored baseline if there is one, else the task's own
     expect(record.checks).toMatchObject([{ name: "Lint", result: "failing_before" }, { name: "Types", result: "fail", reason: NOT_TOLD_APART_WORDS }, { name: "e2e", result: "could_not_run", reason: "the browser did not start" }]);
   });
 
+  it("marks a check that gave no verdict and that no requirement lists (Merge asks for it in a repo with no CI); a check a requirement lists, and a passing one, are not marked", () => {
+    const listed = { claimId: "1", requirement: "Requirement 1", evidence: [{ kind: "check" as const, label: "Tests", state: "not_checked" as const }], result: "not_tested" as const };
+    const record = buildProofSummary({ table: { rows: [listed], notTested: [] }, checkResults: [
+      { checkId: "t", label: "Tests", status: "FAILED", couldNotRun: true, reason: "missing DATABASE_URL" },
+      { checkId: "lint", label: "Lint", status: "FAILED", couldNotRun: true },
+      { checkId: "types", label: "Types", status: "FAILED", alreadyFailing: true },
+      { checkId: "fmt", label: "Format", status: "PASS" },
+    ] });
+    expect(record.checks.map((check) => [check.name, check.result, check.coversNoRequirement])).toEqual([["Tests", "could_not_run", undefined], ["Lint", "could_not_run", true], ["Types", "failing_before", true], ["Format", "pass", undefined]]);
+  });
+
   // The known-failing fixture: two tests are broken on purpose. A check that fails with exactly those two ids is "failing before, unchanged"; a new failing id is a new failure (the lane brief: only new failures block).
   describe("the known-failing fixture's two broken tests", () => {
     const BROKEN_ADDITION = "tests/test_calc.py::test_known_broken_addition";

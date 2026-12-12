@@ -319,7 +319,10 @@ export function buildProofSummary(input: ProofSummaryInput): ProofSummary {
   const rows = input.table.rows;
   const built = rows.map((row) => requirementOf(row, input));
   const requirements = built.map((entry) => entry.requirement);
-  const checks = [...input.checkResults.map((result) => checkOf(result, input)), ...(input.scenarioRows ?? []).map((row) => scenarioCheckOf(row, input.proofLink ?? ""))];
+  // A check that gave no verdict and that no requirement lists as evidence is marked, so a repo with no CI asks the person's tick for it at Merge (`mergeProofStandingOf`).
+  const listed = new Set(rows.flatMap((row) => row.evidence.filter((item) => item.kind === "check").map((item) => clean(item.label, NAME_MAX))));
+  const unlisted = (check: ProofCheck): ProofCheck => ((check.result === "could_not_run" || check.result === "failing_before") && !listed.has(check.name) ? { ...check, coversNoRequirement: true } : check);
+  const checks = [...input.checkResults.map((result) => unlisted(checkOf(result, input))), ...(input.scenarioRows ?? []).map((row) => scenarioCheckOf(row, input.proofLink ?? ""))];
   const provenByPicture = new Set(requirements.filter((requirement) => requirement.status === "proven" && requirement.evidence.some((entry) => entry.kind === "picture")).map((requirement) => requirement.id));
   // What nothing covers: requirements that are not proven (with the reason), the plan's scenarios and checks that did not run, and the gaps the profile and the run name. A requirement a picture proved is not listed.
   const gaps: NotCheckedItem[] = [

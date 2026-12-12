@@ -14,6 +14,7 @@
 import type { AdapterRegistry, ApprovalRequest, AuditSink, CodeSettings, OrgId, Principal } from "@agentx/contracts";
 import { agentXError, mergeProofStandingOf } from "@agentx/contracts";
 import type { CoreRuntime } from "../core-host/core-runtime.js";
+import { noCiOf } from "../core/task-view/index.js";
 import type { MergeDependencies } from "../core/merge/merge.js";
 import type { MergeTask } from "../core/merge/seams.js";
 import type { CodeSettingsReader } from "../core/merge/seams.js";
@@ -90,7 +91,8 @@ export function hostedMergeDependencies(input: { runtime: CoreRuntime; registry:
       if (record === undefined || workflow === undefined || workflow.definitionVersion !== "1.1.0" || workflow.candidate === undefined) return undefined;
       const proof = await proofSummaryOfTask(flow, record, workflow);
       if (proof === undefined) throw new Error("the proof could not be read");
-      return mergeProofStandingOf(proof);
+      // No CI: Rovara's own checks are the only testing, so a check that gave no verdict is named too (the same fact the task page reads).
+      return mergeProofStandingOf(proof, await noCiOf(store, companyId, record));
     },
     repositoryEdges: createTaskRepositoryEdgesSeam({ flow, blobs: hostedEvidenceBlobs({ blobs: registry.require("object-storage"), store, companyId }), companyId }),
   };
