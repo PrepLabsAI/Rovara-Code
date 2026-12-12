@@ -3,13 +3,14 @@
 //     parents read "Couldn't check: nobody has reviewed Rovara's test yet" while the parts, carried by the same unreviewed test, read "Proven: test".
 //  2. The review was asked only at publish. That publication read no test proof yet, so it owed none and kept nothing; once the proof was read, every row said "nobody has reviewed" and nothing asked again. The merge
 //     sweep now asks for a verified code with no settled review. An install that cannot review says why ("isn't set up"), never "nobody has reviewed".
+// The review is of Rovara's TEST: asked once per test check, and its verdict answers for every row that test covers (owner 1212).
 // Each case names the mutant it kills.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { PROOF_RULES_VERSION, type PlanDocument } from "@agentx/contracts";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import type { TestReviewOutcome } from "../../packages/contracts/src/test-review-verdict.js";
-import { testRequirementProofOf } from "../../packages/contracts/src/test-requirement-proof.js";
+import { testRequirementProofOf, testReviewKey } from "../../packages/contracts/src/test-requirement-proof.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { ruleCheckProves } from "../../packages/broker/src/core/proof/proof-table.js";
 import { readKeptTestRules, runTestReviews, testReviewsKey, testReviewsState, testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
@@ -71,14 +72,14 @@ describe("issue 1: one rule for every row a new test carries", () => {
     }
   });
 
-  // Kills: the parts never becoming Proven once the test passed review (the fix over-blocking).
-  it("once the test passed review for each row, every row is Proven", () => {
-    const rows = rowsOf(live(Object.fromEntries(ALL.map((id) => [id, REVIEWED]))));
+  // Kills: the parts never becoming Proven once the test passed its review (the fix over-blocking).
+  it("once the test passed its one review, every row it covers is Proven", () => {
+    const rows = rowsOf(live({ [testReviewKey("proposed-1")]: REVIEWED }));
     expect(rows.map((row) => [row.claimId, row.result])).toEqual(ALL.map((id) => [id, "proven"]));
   });
 
-  // Kills: a part borrowing its parent's review (a review asked of one requirement standing for another).
-  it("a part whose own review is not in is not Proven, though its parent's is", () => {
+  // Kills: an older row's review kept under a requirement id proving a part it was never asked about.
+  it("a review kept under one requirement's id (older rows) answers for that requirement only", () => {
     const rows = rowsOf(live({ "1": REVIEWED, "1.1": REVIEWED }));
     expect(rows.find((row) => row.claimId === "1.1.1")).toMatchObject({ result: "passed", ruleVerdict: { reason: "review_not_asked" } });
     // A parent is no better than its parts.
@@ -99,7 +100,7 @@ describe("issue 2: an install that cannot review says why", () => {
   // Kills: "not set up" reading as "nobody has reviewed" or as an outage.
   it("no reviewer, no meter or no model reads 'isn't set up for this project'; an outage still reads 'could not be reviewed'", () => {
     for (const failure of ["no_reviewer", "no_meter", "no_model"]) {
-      const row = rowsOf(live(Object.fromEntries(ALL.map((id) => [id, { ran: false, failure }])))).find((entry) => entry.claimId === "1.1.1")!;
+      const row = rowsOf(live({ [testReviewKey("proposed-1")]: { ran: false, failure } })).find((entry) => entry.claimId === "1.1.1")!;
       expect(row.ruleVerdict, failure).toMatchObject({ result: "could_not_check", reason: "review_not_set_up", words: "Couldn't check: Rovara's test review isn't set up for this project" });
     }
     const outage = testRequirementProofOf({ claims: [{ claimId: "c", text: "x", visual: false }], checkProves: { k: ["c"] }, checkResults: [{ checkId: "k", status: "PASS" }], proofItems: [{ checkId: "k", verdict: "proves_change", reason: "assertion_failed_on_old" }], weakening: [], changedTests: [{ path: "t.py", source: "" }], changedSources: [], reviews: { c: { ran: false, failure: "unavailable" } } });
@@ -141,26 +142,54 @@ async function published(w: ReturnType<typeof world>, verifiedAt = now) {
 const openWorkflow = () => workflowOf({ pullRequests: [{ repositoryId: "fx-db-app", number: 3, url: "https://github.com/acme/fx-db-app/pull/3", headSha: "f".repeat(40), candidateDigest: CODE.digest, required: true, state: "OPEN" }] } as never);
 const taskOf = (w: ReturnType<typeof world>) => ({ ...(w.task as object), workflow: openWorkflow() }) as never;
 
-describe("runTestReviews asks for every row the rule owes a review, parts included", () => {
-  // Kills: the parts left out of the reviews (they would read "nobody has reviewed" for ever), or charged outside the task's meter.
-  it("one metered review per row, each on the task's own meter, and the parts are shown the test's measurement", async () => {
+describe("runTestReviews asks ONE review per test, and its verdict answers for every row the test covers", () => {
+  // Kills: one review per requirement row (six paid calls for one test), or the parts left out of the verdict, or a review charged outside the task's meter.
+  it("one metered review for the one test check; all six rows read Proven from it", async () => {
     const w = world();
     expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched })).toBe("reviewed");
-    expect(w.prompts).toHaveLength(ALL.length);
-    expect(w.metered).toEqual(ALL.map(() => ({ taskId, purpose: "code_review" })));
-    // The part 1.1.1 is linked to its parent's run: the reviewer is told the test failed on an assertion on the original code, not "no proof".
-    expect(w.prompts.find((prompt) => prompt.includes("The body is"))).toContain("assertion_failed_on_old");
+    expect(w.prompts).toHaveLength(1);
+    expect(w.metered).toEqual([{ taskId, purpose: "code_review" }]);
+    // The reviewer is shown every requirement the test covers, parts included, and the test's measurement on the original code.
+    for (const text of ["The response status is 200", "The body is", "The test asserts the version value"]) expect(w.prompts[0]).toContain(text);
+    expect(w.prompts[0]).toContain("assertion_failed_on_old");
     const kept = await readKeptTestRules(w.deps, (await workspaceKeys(w.deps, "ws-1")).workspaceKey, CODE.digest);
-    expect(Object.keys(kept!.reviews).sort()).toEqual([...ALL].sort());
+    expect(Object.keys(kept!.reviews)).toEqual([testReviewKey("proposed-1")]);
+    expect(rowsOf({ ...proof, testRules: kept }).map((row) => [row.claimId, row.result])).toEqual(ALL.map((id) => [id, "proven"]));
+    // Settled: asked again, nothing is sent.
+    expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched })).toBe("already");
+    expect(w.prompts).toHaveLength(1);
   });
 
-  // Kills: an install with no meter making the review unmetered, or the row not saying why.
+  // Kills: the cap counting rows: a test that covers 20 requirements must cost one review, not 20 (and never run into the 16-call cap).
+  it("a test that covers 20 rows runs exactly one review and proves all 20", async () => {
+    const claims = Array.from({ length: 20 }, (_, index) => ({ id: String(index + 1), text: `GET /version answers case ${String(index + 1)}` }));
+    const wide: PlanDocument = { ...PLAN, claims, checks: { ...PLAN.checks!, proves: { "proposed-1": claims.map((claim) => claim.id) } } };
+    const context: ProofContext = { ...proof, plan: wide };
+    const w = world();
+    expect(await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof: context, read: files, files: patched })).toBe("reviewed");
+    expect(w.prompts).toHaveLength(1);
+    expect(w.metered).toHaveLength(1);
+    const kept = await readKeptTestRules(w.deps, (await workspaceKeys(w.deps, "ws-1")).workspaceKey, CODE.digest);
+    const rows = proofParts(workflowOf(), { ...context, testRules: kept }, files)!.table.rows;
+    expect(rows).toHaveLength(20);
+    expect(rows.every((row) => row.result === "proven")).toBe(true);
+  });
+
+  // Kills: a failed review of the test proving some of the rows it covers.
+  it("a test that fails its review proves none of the rows it covers", () => {
+    const failed: TestReviewOutcome = { ran: true, verdict: { checks: answer(true), failsForRightReason: answer(false), real: answer(true) } };
+    const rows = rowsOf(live({ [testReviewKey("proposed-1")]: failed }));
+    expect(rows.map((row) => row.ruleVerdict!.reason)).toEqual(ALL.map(() => "review_failed"));
+    expect(rows.some((row) => row.result === "proven")).toBe(false);
+  });
+
+  // Kills: an install with no meter making the review unmetered, or the rows not saying why.
   it("no meter: no call, kept as 'no_meter', and every row reads 'isn't set up'", async () => {
     const w = world({ meter: false });
     await runTestReviews(w.deps, w.task, { workflow: workflowOf(), proof, read: files, files: patched });
     expect(w.prompts).toHaveLength(0);
     const kept = await readKeptTestRules(w.deps, (await workspaceKeys(w.deps, "ws-1")).workspaceKey, CODE.digest);
-    expect(kept!.reviews["1.1.1"]).toEqual({ ran: false, failure: "no_meter" });
+    expect(kept!.reviews[testReviewKey("proposed-1")]).toEqual({ ran: false, failure: "no_meter" });
     expect(rowsOf({ ...proof, testRules: kept }).map((row) => row.ruleVerdict!.reason)).toEqual(ALL.map(() => "review_not_set_up"));
   });
 });
@@ -172,7 +201,7 @@ describe("the merge sweep asks a review publish never asked (beta 1212)", () => 
     const workspace = await published(w);
     w.advance(TEST_REVIEW_QUIET_MS + 1);
     expect(await verifyPublishedChanges(w.deps, taskOf(w))).toBe("already");
-    expect(w.prompts).toHaveLength(ALL.length);
+    expect(w.prompts).toHaveLength(1);
     expect(w.metered.every((entry) => entry.taskId === taskId && entry.purpose === "code_review")).toBe(true);
     expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("settled");
     expect((await w.store.get(testReviewsKey(workspace, CODE.digest)))?.["candidateDigest"]).toBe(CODE.digest);
@@ -180,7 +209,7 @@ describe("the merge sweep asks a review publish never asked (beta 1212)", () => 
     expect(rowsOf({ ...proof, testRules: kept }).map((row) => row.result)).toEqual(ALL.map(() => "proven"));
     // Settled: the next sweep asks nothing again (no second charge).
     await verifyPublishedChanges(w.deps, taskOf(w));
-    expect(w.prompts).toHaveLength(ALL.length);
+    expect(w.prompts).toHaveLength(1);
   });
 
   // Kills: a sweep racing the publication's own ask (two charges for one review).

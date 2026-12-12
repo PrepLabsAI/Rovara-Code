@@ -339,7 +339,7 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     const workflow = workflowOf();
     await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched });
     const kept = await readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest);
-    expect(kept?.reviews["1"]).toEqual({ ran: false, failure: "no_reviewer" });
+    expect(kept?.reviews["check:ui"]).toEqual({ ran: false, failure: "no_reviewer" });
     void store;
   });
 
@@ -368,8 +368,8 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("reviewed");
     expect(prompts).toHaveLength(0);
     const kept = await readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest);
-    expect(kept?.reviews["1"]).toMatchObject({ ran: false });
-    expect(kept?.reviews["2"]).toMatchObject({ ran: false });
+    expect(kept?.reviews["check:ui"]).toMatchObject({ ran: false });
+    expect(kept?.reviews["check:api"]).toMatchObject({ ran: false });
     const proof = await proofWithKeptTestRules(deps, task, workflow, { ...baseProof, testProof: stampedProof });
     expect(proofParts(workflow, proof, files)!.table.rows.map((row) => [row.result, row.ruleVerdict!.reason])).toEqual([["passed", "review_not_set_up"], ["passed", "review_not_set_up"]]);
   });
@@ -395,7 +395,7 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     const workflow = workflowOf();
     await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched });
     const kept = await readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest);
-    expect(kept?.reviews["1"]).toMatchObject({ ran: false });
+    expect(kept?.reviews["check:ui"]).toMatchObject({ ran: false });
   });
 });
 
@@ -415,10 +415,10 @@ describe("runTestReviews asks again after a failure that was not paid for, at mo
     const { deps, task } = world({ call: reviewer.call });
     const workflow = workflowOf();
     expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("reviewed");
-    expect((await keptOf(deps))?.reviews["1"]).toEqual({ ran: false, failure: "unavailable" });
+    expect((await keptOf(deps))?.reviews["check:ui"]).toEqual({ ran: false, failure: "unavailable" });
     reviewer.setUp();
     expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("reviewed");
-    expect((await keptOf(deps))?.reviews["1"]).toMatchObject({ ran: true });
+    expect((await keptOf(deps))?.reviews["check:ui"]).toMatchObject({ ran: true });
     const proof = await proofWithKeptTestRules(deps, task, workflow, baseProof);
     expect(proofParts(workflow, proof, files)!.table.rows.map((row) => row.result)).toEqual(["proven", "proven"]);
     expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("already");
@@ -434,11 +434,11 @@ describe("runTestReviews asks again after a failure that was not paid for, at mo
     delete (deps as { tierReviewCall?: unknown }).tierReviewCall;
     const workflow = workflowOf();
     await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched });
-    expect((await keptOf(deps))?.reviews["1"]).toEqual({ ran: false, failure: "no_reviewer" });
+    expect((await keptOf(deps))?.reviews["check:ui"]).toEqual({ ran: false, failure: "no_reviewer" });
     (deps as { tierReviewCall?: unknown }).tierReviewCall = call;
     expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("reviewed");
     expect(prompts).toHaveLength(2);
-    expect((await keptOf(deps))?.reviews["1"]).toMatchObject({ ran: true });
+    expect((await keptOf(deps))?.reviews["check:ui"]).toMatchObject({ ran: true });
   });
 
   // Kills: a limit that is asked again for ever (each ask costs a meter call); the bound counted per run rather than per requirement.
@@ -455,7 +455,7 @@ describe("runTestReviews asks again after a failure that was not paid for, at mo
     expect(seen[2]).toBeGreaterThan(seen[1]!);
     expect(await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched })).toBe("already");
     expect(metered).toHaveLength(seen[2]!);
-    expect((await keptOf(deps))?.reviews["1"]).toEqual({ ran: false, failure: "cap" });
+    expect((await keptOf(deps))?.reviews["check:ui"]).toEqual({ ran: false, failure: "cap" });
     const proof = await proofWithKeptTestRules(deps, task, workflow, baseProof);
     expect(proofParts(workflow, proof, files)!.table.rows.map((row) => [row.result, row.ruleVerdict!.reason])).toEqual([["passed", "review_not_checked"], ["passed", "review_not_checked"]]);
   });
@@ -465,7 +465,7 @@ describe("runTestReviews asks again after a failure that was not paid for, at mo
     const malformed = world({ call: async () => "I think it is fine" });
     const workflow = workflowOf();
     await runTestReviews(malformed.deps, malformed.task, { workflow, proof: baseProof, read: files, files: patched });
-    expect((await keptOf(malformed.deps))?.reviews["1"]).toEqual({ ran: false, failure: "malformed" });
+    expect((await keptOf(malformed.deps))?.reviews["check:ui"]).toEqual({ ran: false, failure: "malformed" });
     const before = malformed.prompts.length;
     expect(await runTestReviews(malformed.deps, malformed.task, { workflow, proof: baseProof, read: files, files: patched })).toBe("already");
     expect(malformed.prompts).toHaveLength(before);
@@ -480,17 +480,17 @@ describe("runTestReviews asks again after a failure that was not paid for, at mo
   // Kills: re-asking the requirement that already ran when its sibling is retried (a second paid call).
   it("only the requirement whose review failed is asked again", async () => {
     let down = true;
-    const { deps, task, prompts } = world({ call: async (prompt) => { if (down && prompt.includes('"requirement":"A member')) throw new Error("outage"); return RECOVERED_REPLY; } });
+    const { deps, task, prompts } = world({ call: async (prompt) => { if (down && prompt.includes('"requirement":"- A member')) throw new Error("outage"); return RECOVERED_REPLY; } });
     const workflow = workflowOf();
     await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched });
     const first = await keptOf(deps);
-    expect(first?.reviews["1"]).toMatchObject({ ran: true });
-    expect(first?.reviews["2"]).toMatchObject({ ran: false });
+    expect(first?.reviews["check:ui"]).toMatchObject({ ran: true });
+    expect(first?.reviews["check:api"]).toMatchObject({ ran: false });
     down = false;
     const asked = prompts.length;
     await runTestReviews(deps, task, { workflow, proof: baseProof, read: files, files: patched });
     expect(prompts).toHaveLength(asked + 1);
-    expect(prompts[asked]).toContain('"requirement":"A member');
-    expect((await keptOf(deps))?.reviews["2"]).toMatchObject({ ran: true });
+    expect(prompts[asked]).toContain('"requirement":"- A member');
+    expect((await keptOf(deps))?.reviews["check:api"]).toMatchObject({ ran: true });
   });
 });

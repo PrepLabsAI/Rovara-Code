@@ -27,7 +27,7 @@ export interface TestReviewResults {
 export interface TestReviewInput {
   call: TierReviewCall;
   model: CheckingModel;
-  /** The requirement the test is linked to, as the plan words it. */
+  /** The requirements the test covers, as the plan words them (one line each): the review is of the test, asked once for all of them. */
   requirement: string;
   /** The diff of the test files the change added or changed (nothing else). */
   testDiff: string;

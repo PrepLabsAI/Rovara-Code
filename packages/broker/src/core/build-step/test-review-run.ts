@@ -4,16 +4,16 @@
 // WHEN       `verifyPublishedChanges` calls `runTestReviews` once per candidate, after the code host's files are read and before the description is written, so the first description that carries a Proof table already
 //            has the review (or the fixed words for why there is none). The merge sweep asks again for a verified code with no settled review (`changed-files.ts` `reviewOwedTests`, beta 1212): a publication that read no
 //            test proof yet owed none, and nothing else ever asked.
-// WHICH      Only a requirement the pure rule has taken as far as the review (a check carrying Rovara's own tests is linked to it, TESTPROOF measured an assertion failing on the original code, the naming or refusal rule held):
+// WHICH      ONE review per test check (owner 1212), its verdict answering for every requirement the check covers, named or inherited; only for a requirement the pure rule has taken as far as the review (a check carrying Rovara's own tests is linked to it, TESTPROOF measured an assertion failing on the original code, the naming or refusal rule held):
 //            a test that fails an earlier rule is never paid a review (`reviewVerdict` comes last).
 // WHO        A separate model call (`reviewRovaraTest`), on the model the checking stage's rule picks, through the install's `tierReviewCall`, metered by the install's `tierReviewMeter` and counted in the per-head and per-task caps
 //            of reviewer calls (`tier-review-budget.ts`) exactly as the lighter flow's reviewers are. No review runs without a meter answer: an install with no `tierReviewMeter` has no review ("could not check"), never an unmetered one.
 // FAIL CLOSED A reviewer that is not wired, a missing meter, a refusal, a limit, a timeout or an answer that does not read is recorded as `{ ran: false, failure }` and read as "could not check": never proven. A review that was paid for
 //            (an answer, an answer that did not read, or a call sent and not answered in time) is kept in a row of its own and never asked again for the same code. A review that was NOT paid for (an outage, a missing model or reviewer, a refused model, a spending or
-//            call limit) is asked again on the next verification of the same code, at most `TEST_REVIEW_ATTEMPTS_MAX` times for a requirement (the attempts are counted in the row); after that it stays "could not check". A proof the worker stamped with the rules version (`PROOF_RULES_VERSION`) and that has NO kept row (a read before the review ran, a throw before the
+//            call limit) is asked again on the next verification of the same code, at most `TEST_REVIEW_ATTEMPTS_MAX` times for a test (the attempts are counted in the row); after that it stays "could not check". A proof the worker stamped with the rules version (`PROOF_RULES_VERSION`) and that has NO kept row (a read before the review ran, a throw before the
 //            row was written, a row that does not read) is read by the table with the rules live and nothing reviewed: "review pending", never Proven (`proof-table.ts` `testRequirementInputOf`). Only a proof with no stamp (verified
 //            before the rules) keeps the old reading.
-import { PROOF_RULES_VERSION, readTestReviewVerdict, TestProofSchema, type ChangedTestSource, type DocumentKey, type PlanClaim, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, readTestReviewVerdict, testReviewKey, TestProofSchema, type ChangedTestSource, type DocumentKey, type PlanClaim, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -199,28 +199,52 @@ export function runTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: Test
   return tierReviewTask.run({ taskId: task.taskId }, () => reviewsOf(deps, task, input));
 }
 
-/** The independent review for each requirement the rule says is owed one (a test of Rovara's own carries it); a requirement with nothing owed is not in the answer. */
+/** The plan's checks linked to a requirement that carry Rovara's own tests: TESTPROOF has an item for the check that is not "not a test runner" (the rule's `backedChecksOf`). */
+function testChecksOf(proof: ProofContext, workflow: WorkflowSnapshot, claimId: string): string[] {
+  const parsed = TestProofSchema.safeParse(proof.testProof);
+  if (!parsed.success || parsed.data.candidateDigest !== workflow.candidate?.digest) return [];
+  const recorded = recordedCheckIdsOf(workflow);
+  const measured = new Set(parsed.data.items.filter((item) => item.verdict !== "not_applicable").flatMap((item) => { const checkId = checkIdOfProofItem(item.checkId, recorded); return checkId === undefined ? [] : [checkId]; }));
+  return linkedChecksOf(proof, claimId).filter((checkId) => measured.has(checkId));
+}
+
+/** The test checks owed a review (none settled is kept for them), each with the requirements it covers that the rule says wait on it, in the plan's order. */
+function owedTestChecks(proof: ProofContext, workflow: WorkflowSnapshot, parts: ReturnType<typeof proofParts>, kept: KeptRow | undefined): Map<string, string[]> {
+  const owed = new Map<string, string[]>();
+  for (const row of parts?.table.rows ?? []) {
+    if (row.ruleVerdict?.kind !== "test" || row.ruleVerdict.reason !== "review_not_asked") continue;
+    for (const checkId of testChecksOf(proof, workflow, row.claimId)) {
+      if (kept !== undefined && isSettledIn(kept, testReviewKey(checkId))) continue;
+      owed.set(checkId, [...(owed.get(checkId) ?? []), parts?.claimTexts.get(row.claimId) ?? row.requirement]);
+    }
+  }
+  return owed;
+}
+
+/** The most characters of the requirements one test is shown against. */
+const REQUIREMENTS_MAX_CHARS = 4_000;
+
+/**
+ * The independent review of each test check the rule says is owed one, ONCE per check (owner 1212): it is a review of Rovara's TEST, so one verdict answers for every requirement that check covers, named or inherited, and
+ * the per-code cap of reviewer calls counts tests, not requirements. The reviewer is shown every owed requirement the test covers. A check whose kept review is settled is not asked again.
+ */
 async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestReviewRunInput, parts: ReturnType<typeof proofParts>, digest: string, kept: KeptRow | undefined): Promise<Record<string, TestReviewOutcome>> {
   const { workflow, proof } = input;
-  // A requirement whose kept review is settled is not asked again; one whose review failed without an answer is (until it has been asked the most times).
-  const owed = (parts?.table.rows ?? []).filter((row) => row.ruleVerdict?.kind === "test" && row.ruleVerdict.reason === "review_not_asked"
-    && !(kept !== undefined && isSettledIn(kept, row.claimId)));
   const reviews: Record<string, TestReviewOutcome> = {};
-  if (owed.length === 0 || proof === undefined) return reviews;
+  if (proof === undefined) return reviews;
+  const owed = owedTestChecks(proof, workflow, parts, kept);
+  if (owed.size === 0) return reviews;
   const checking = await checkingModelOf(deps, task.workspaceId).catch(() => undefined);
   const call = deps.tierReviewCall;
   const testDiff = input.files.filter((file) => isTestPath(file.path) && file.status !== "removed" && (file.patch ?? "") !== "").map((file) => `--- ${file.path}\n${file.patch}`).join("\n").slice(0, REVIEW_PATCH_MAX_CHARS + 1);
-  for (const row of owed) {
-    const requirement = parts?.claimTexts.get(row.claimId) ?? row.requirement;
-    // An install with no reviewer to call cannot review: that is recorded, so the requirement says "could not be reviewed" and the task never waits on it.
-    // Anything that stops a review (no reviewer, no model, a throw) is kept as "could not be reviewed": the requirement says so in words, and the task never waits on it.
-    // No meter is "not set up" too, kept as such before any price is asked (a test review is never made unmetered): the requirement then says the review isn't set up, not that nobody has reviewed it.
-    reviews[row.claimId] = call === undefined ? { ran: false, failure: "no_reviewer" } : deps.tierReviewMeter === undefined ? { ran: false, failure: "no_meter" } : checking === undefined ? { ran: false, failure: "no_model" }
-      : await reviewRovaraTest({ call, model: checking, requirement, testDiff, results: resultsOf(proof, workflow, linkedChecksOf(proof, row.claimId)), meter: meterOf(deps, task, checking, digest, testDiff.length) }).catch((): TestReviewOutcome => ({ ran: false, failure: "review_error" }));
+  for (const [checkId, requirements] of owed) {
+    const requirement = requirements.map((text) => `- ${text}`).join("\n").slice(0, REQUIREMENTS_MAX_CHARS);
+    // Anything that stops a review (no reviewer, no meter, no model, a throw) is kept as such: every requirement the test covers says why in words, and the task never waits on it. A test review is never made unmetered.
+    reviews[testReviewKey(checkId)] = call === undefined ? { ran: false, failure: "no_reviewer" } : deps.tierReviewMeter === undefined ? { ran: false, failure: "no_meter" } : checking === undefined ? { ran: false, failure: "no_model" }
+      : await reviewRovaraTest({ call, model: checking, requirement, testDiff, results: resultsOf(proof, workflow, [checkId]), meter: meterOf(deps, task, checking, digest, testDiff.length) }).catch((): TestReviewOutcome => ({ ran: false, failure: "review_error" }));
   }
   return reviews;
 }
-
 
 /** Writes the row for this code: what was kept before, with the answers just asked put over it and their attempts counted. */
 async function keepReviews(deps: TaskFlowDeps, workspace: DocumentKey, digest: string, input: { kept: KeptRow | undefined; asked: Record<string, TestReviewOutcome>; testSources: ChangedTestSource[] }): Promise<void> {
