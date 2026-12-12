@@ -742,7 +742,7 @@ async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskSta
   const flow = target.runtime.flow.deps;
   const reader = { id: caller.principal.personId, name: caller.principal.displayName };
   const workflow = record.workflow;
-  const proof = workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow, record, workflow).catch(() => undefined);
+  const proof = workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow, record, workflow, {}, { holdUntilFileList: true }).catch(() => undefined);
   const offers = served.standing.actions;
   const code = served.view.wait?.code;
   let planBasis: PlanDeciderBasis | undefined;

@@ -2,7 +2,7 @@
 // nothing; the route resolves the facts (the proof, the reader's relation to the task, the merge risk) and passes them in. Every sentence is fixed words and the task's own names; nothing is model text. A member whose fact is not there is
 // left out, never made up.
 import {
-  MERGE_PROOF_WORDS, mergeProofInputsOf, mergeProofStandingOf, pickJobWords, pickModelName, redactText, overrideNameOf, type ActionOffer, type ModelPick, type ProofSummary, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewOverride, type TaskViewStep,
+  MERGE_PROOF_WORDS, MERGE_UNPROVEN_LISTED_MAX, consistentProof, mergeProofInputsOf, mergeProofStandingOf, proofSummaryLineOf, requirementShownState, type TaskViewMergeUnproven, pickJobWords, pickModelName, redactText, overrideNameOf, type ActionOffer, type ModelPick, type ProofSummary, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewOverride, type TaskViewStep,
 } from "@agentx/contracts";
 import { taskOwnerKey } from "../../developer/task-records.js";
 import type { OverrideRow } from "../task-flow/overrides.js";
@@ -36,7 +36,21 @@ export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: Proof
   // The merge's own count (`mergeProofStandingOf`): a failed check needs a reason like a failed requirement.
   const standing = mergeProofStandingOf(proof);
   const fix = standing.failed > 0 ? offers.find((offer) => offer.id === "work.send-back") : undefined;
-  return { ...standing, fields: mergeProofInputsOf(standing), ...(fix === undefined ? {} : { askToFix: { id: fix.id, label: MERGE_PROOF_WORDS.askToFix, allowed: true } }) };
+  const notProven = mergeUnprovenOf(proof);
+  return {
+    ...standing, fields: mergeProofInputsOf(standing), ...(fix === undefined ? {} : { askToFix: { id: fix.id, label: MERGE_PROOF_WORDS.askToFix, allowed: true } }),
+    // Beta 1211: the proof summary rides on the merge move, so "Ready to merge" is never drawn alone beside requirements that are not proven. It asks nothing: the inputs above stay the only gate.
+    summary: proof.summary ?? proofSummaryLineOf(proof), ...(notProven.length === 0 ? {} : { notProven }),
+  };
+}
+
+/** The requirements the record does not count as proven, in its order, each with its own state and reason (redacted again: the merge card is read by every decider). */
+function mergeUnprovenOf(proof: ProofSummary): TaskViewMergeUnproven[] {
+  return consistentProof(proof).requirements.flatMap((requirement): TaskViewMergeUnproven[] => {
+    const state = requirementShownState(requirement);
+    if (requirement.status === "proven" && state === "proven") return [];
+    return [{ id: requirement.id, text: redactText(requirement.text), state: state === "proven" ? "not_proven" : state, ...(requirement.reason === undefined ? {} : { reason: redactText(requirement.reason) }) }];
+  }).slice(0, MERGE_UNPROVEN_LISTED_MAX);
 }
 
 /** Why a gate needs this reader, one fixed sentence per wait. */

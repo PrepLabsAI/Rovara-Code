@@ -3,7 +3,7 @@
 // malformed optional member is left out, over-long text is shortened, and the action never dies with its decoration (P2). Pure zod, browser-safe.
 import { z } from "zod";
 import { openEnum, type UNKNOWN } from "./forward-reader.js";
-import { EMPTY_PROOF, ProofSummarySchema, type ProofSummary } from "./proof-record.js";
+import { EMPTY_PROOF, ProofSummarySchema, SummaryLineSchema, PROOF_SHOWN_STATES, type ProofShownState, type ProofSummary, type ProofSummaryLine } from "./proof-record.js";
 import { PlanCardApprovalFieldSchema, PlanCardViewSchema, type PlanCardApprovalField, type PlanCardView } from "./plan-one-screen.js";
 import { PersonRefSchema, TaskViewActionIdSchema, TaskViewActionSchema, type PersonRef, type TaskViewAction } from "./task-view-action.js";
 import { maybe, listOf, shortText } from "./tolerant-read.js";
@@ -134,7 +134,20 @@ export type TaskView = {
 };
 
 /** The merge inputs of a task now: the same list the action door and Slack offer (`mergeProofInputsOf`), with the counts they answer. */
-export type TaskViewMergeApproval = { couldNotCheck: number; failed: number; fields: PlanCardApprovalField[]; /** "Ask Rovara to fix" is offered beside Merge while a requirement failed. */ askToFix?: TaskViewAction | undefined };
+/** One requirement the merge card lists as not proven: its id, its words, its state (never `proven`) and the record's reason. */
+export type TaskViewMergeUnproven = { id: string; text: string; state: ProofShownState; reason?: string | undefined };
+/** The most not-proven requirements the merge move carries; the rest are counted in the summary's counts. */
+export const MERGE_UNPROVEN_LISTED_MAX = 20;
+export type TaskViewMergeApproval = {
+  couldNotCheck: number; failed: number; fields: PlanCardApprovalField[]; /** "Ask Rovara to fix" is offered beside Merge while a requirement failed. */ askToFix?: TaskViewAction | undefined;
+  /**
+   * Beta 1211: the proof summary ON the merge move, so the merge card draws it beside "Ready to merge" (the four counts, what changed, and why it is or is not safe: `proofSummaryLineOf`), never "Everything required is in" alone beside
+   * requirements that are not proven. From the same record the Check tab reads. It informs and gates nothing: only "Couldn't check" and "Failed" ask for input (`fields`).
+   */
+  summary?: ProofSummaryLine | undefined;
+  /** The requirements that are not proven (Not proven, Couldn't check, Failed), each with the record's reason, at most `MERGE_UNPROVEN_LISTED_MAX`. Absent when every requirement is proven. */
+  notProven?: TaskViewMergeUnproven[] | undefined;
+};
 
 const usd = z.number().finite().nonnegative();
 const PullRequestSchema: z.ZodType<TaskViewPullRequest, unknown> = z.looseObject({
@@ -150,8 +163,10 @@ export const TaskViewNeedsSchema: z.ZodType<TaskViewNeeds, unknown> = z.looseObj
   reason: shortText(200), actionId: maybe(TaskViewActionIdSchema), actionLabel: maybe(shortText(60)), href: maybe(z.string().max(2048)),
   options: listOf(z.looseObject({ id: z.string().min(1).max(128), label: shortText(80) }), 4).transform((choices) => (choices.length === 0 ? undefined : choices)), questionId: maybe(z.string().min(1).max(128)),
 });
-const MergeApprovalSchema: z.ZodType<TaskViewMergeApproval, unknown> = z.looseObject({
+const MergeUnprovenSchema: z.ZodType<TaskViewMergeUnproven, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), state: z.enum(PROOF_SHOWN_STATES), reason: maybe(shortText(300)) });
+export const TaskViewMergeApprovalSchema: z.ZodType<TaskViewMergeApproval, unknown> = z.looseObject({
   couldNotCheck: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), fields: listOf(PlanCardApprovalFieldSchema, 5), askToFix: maybe(TaskViewActionSchema),
+  summary: maybe(SummaryLineSchema), notProven: listOf(MergeUnprovenSchema, MERGE_UNPROVEN_LISTED_MAX).transform((rows) => (rows.length === 0 ? undefined : rows)),
 });
 
 /**
@@ -196,7 +211,7 @@ export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   deciders: maybe(shortText(300)),
   queue: maybe(QueueSchema),
   starting: maybe(z.boolean()),
-  mergeApproval: maybe(MergeApprovalSchema),
+  mergeApproval: maybe(TaskViewMergeApprovalSchema),
   needs: maybe(TaskViewNeedsSchema),
   adminWait: maybe(TaskAdminWaitSchema),
   overrides: maybe(listOf(OverrideSchema, 20)),
