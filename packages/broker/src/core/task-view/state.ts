@@ -34,6 +34,8 @@ export interface StandingFacts {
   reviewRound?: { round: number; max: number } | undefined;
   /** The pull request that waits is ready for a person to merge (merge tracking: open, not a draft, checks passing, reviews as asked, branch not conflicted). Absent: nothing is read (no pull request), and the line says "Ready to merge" as it always did. */
   pullRequestReady?: boolean | undefined;
+  /** Every pull request that waits sits in a repository with no CI at all (`noCiSettled`). Absent otherwise. */
+  noCi?: boolean | undefined;
   /** Why a blocked review needs a person: the reviewers found problems with the change, or the review could not finish (unreadable, timed out). Absent at any other step. */
   reviewBlock?: "findings" | "unfinished" | "not_started" | undefined;
   /** A check failed: an open pull request whose checks fail (merge tracking, read from the store) or a failing result on the current candidate. */
