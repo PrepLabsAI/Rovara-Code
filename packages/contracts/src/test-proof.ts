@@ -7,8 +7,8 @@ import { TEST_ID_MAX } from "./test-id.js";
 export const TEST_PROOF_ARTIFACT = "test-proof.json";
 
 /**
- * proves_change: failed with an assertion on the original code and passes now.
- * could_not_run_on_old: failed to load or compile on the original code (a missing file or symbol), or failed in a way AgentX could not tell.
+ * proves_change: failed with an assertion on the original code and passes now, or (`new_code_missing_on_old`) failed only because it could not find code the change itself added (a new function the new test calls).
+ * could_not_run_on_old: failed to load or compile on the original code (a missing file or symbol the change did not add, a file that does not parse), or failed in a way AgentX could not tell.
  * does_not_prove: also passes on the original code (a warning).
  * not_checked: a timeout, a stop or an infrastructure fault, so nothing is known.
  * not_applicable: the check is not a test runner (a linter, a type check): it is neither counted nor warned about.
@@ -19,6 +19,7 @@ export type TestProofVerdict = z.infer<typeof TestProofVerdictSchema>;
 /** Fixed codes only: no command output or error text is ever stored here. */
 export const TestProofReasonSchema = z.enum([
   "assertion_failed_on_old",
+  "new_code_missing_on_old",
   "load_failure_on_old",
   "unrecognized_failure_on_old",
   "passed_on_old",

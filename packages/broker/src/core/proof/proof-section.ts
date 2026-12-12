@@ -82,6 +82,8 @@ const provenWordsOf = (row: ProofRow): string | undefined => {
   if (row.ruleVerdict?.result === "proven") {
     const method = provenByOfRuleKinds(row.ruleVerdict.provenBy, { simulatedSignIn: row.ruleVerdict.simulatedSignIn, scenarioSignedIn: row.ruleVerdict.scenarioSignedIn, signedInStandIn: row.ruleVerdict.signIn?.by === "standin" });
     if (method !== "test") return `✅ ${provenByWordFor(method, [{ signIn: row.ruleVerdict.signIn }])}`;
+    // A requirement to keep, proven by a test that passes before and after: still "Proven: test", and says what the test showed.
+    if (row.ruleVerdict.reason === "test_unchanged_passes_both") return `✅ ${PROVEN_BY_WORDS.test} (behaviour unchanged, passes before and after)`;
   }
   return row.basis === "file_content" ? `✅ ${PROVEN_BY_WORDS["file-read"]}` : undefined;
 };

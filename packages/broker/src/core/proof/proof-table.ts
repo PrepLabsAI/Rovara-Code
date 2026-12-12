@@ -609,6 +609,18 @@ const checksWith = (items: TestProof["items"], recorded: readonly string[] | und
  */
 const NEEDED_NEW_CODE_REASONS: ReadonlySet<TestProof["items"][number]["reason"]> = new Set(["load_failure_on_old", "test_missing_on_old"]);
 
+/**
+ * A requirement the plan marks to KEEP (the plan card's "Passes today, must keep passing", `PlanBaseExpectation` keeps_passing): every check that proves it is predicted `pass` on the unchanged code and none `fail`. For it a test that passes
+ * before and after is the proof that behaviour is unchanged (beta 1212: a refactor's characterization test read "the test also passes without the change" on every row).
+ */
+export function keepsBehaviour(plan: PlanDocument, checkProves: Readonly<Record<string, readonly string[]>>, claimId: string): boolean {
+  const predicted = Object.entries(checkProves).filter(([, claimIds]) => claimIds.includes(claimId)).map(([checkId]) => plan.checks?.expectOnBase?.[checkId]);
+  return predicted.includes("pass") && !predicted.includes("fail");
+}
+
+/** The checks the test proof says prove a requirement: those that failed on the unchanged code and, for a requirement to keep, those that passed there. */
+const provingChecksOf = (failedBefore: ReadonlySet<string>, passedBefore: ReadonlySet<string>, keeps: boolean): ReadonlySet<string> => (keeps ? new Set([...failedBefore, ...passedBefore]) : failedBefore);
+
 /** What decides whether a passing run of the project's test suite proves a requirement. */
 interface SuiteFacts {
   /** The plan's runs of the test suite (a check whose command the plan does not list is never taken for one), each with the folder it runs in. */
@@ -670,12 +682,13 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
   const recorded = input.recordedCheckIds;
   const matching = proof !== undefined && proofMatchesRecorded(proof, recorded);
   const sourced = new Set(rules.testSources.map((file) => file.path));
+  const checkProves = ruleCheckProves(input.plan, suiteFactsOf(input, proof));
   return {
     claims: flatClaims(input.plan.claims).map((claim) => {
       const sentence = input.plan.proofInWords?.[claim.id];
-      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), refusal: isRefusalRequirement(claim.text, sentence) };
+      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), refusal: isRefusalRequirement(claim.text, sentence), keepsBehaviour: keepsBehaviour(input.plan, checkProves, claim.id) };
     }),
-    checkProves: ruleCheckProves(input.plan, suiteFactsOf(input, proof)),
+    checkProves,
     checkResults: input.checkResults.map((result) => ({ checkId: result.checkId, status: result.couldNotRun === true || failedBeforeTheChange(result) ? "UNKNOWN" as const : result.status })),
     proofItems: (matching ? proof.items : []).flatMap((item) => { const checkId = checkIdOfProofItem(item.checkId, recorded); return checkId === undefined ? [] : [{ checkId, verdict: item.verdict, reason: item.reason }]; }),
     weakening: (matching ? proof.weakening ?? [] : []).flatMap((entry) => { const checkId = checkIdOfProofItem(entry.checkId, recorded); return checkId === undefined ? [] : [{ checkId, skippedBefore: entry.skippedBefore, skippedAfter: entry.skippedAfter, absentOnNewCount: entry.absentOnNewCount }]; }),
@@ -737,9 +750,12 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   // A failure that was already there before the change is no verdict on the change: it is "not checked", like a command that could not run (the requirement it covers is not proven, never failed).
   const stateOfCheck = (checkId: string): CheckState => checkStateOfResult(resultOf.get(checkId));
   const provesChange = checksWith(proofItemsOf(proof, input.recordedCheckIds), input.recordedCheckIds, "proves_change");
+  // For a requirement to keep, the test proof's measurement that a check also passed on the unchanged code is the proof (`keepsBehaviour`).
+  const passedBefore = checksWith(proofItemsOf(proof, input.recordedCheckIds), input.recordedCheckIds, "does_not_prove", new Set(["passed_on_old"]));
   const replyStatuses = mappedReplyStatuses(proof, input);
   const checkOrder = [...new Set([...proposed.map((check) => check.id), ...Object.keys(proves)])];
   const suite = suiteFactsOf(input, proof);
+  const ruleProves = ruleCheckProves(plan, suite);
   // Rung 1: with the rules live, a requirement a Rovara-written test carries is decided by `testRequirementProofOf` (the weakest of it and the older reading wins), and one that is not Proven stops its parents from being Proven.
   const ruleVerdicts = ruleVerdictsOf(input, proof);
   const weakenedClaims = new Set<string>();
@@ -792,6 +808,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const covered = new Set([claim.id, ...flatClaims(claim.children ?? []).map((child) => child.id)]);
     const evidence: ProofEvidence[] = [];
     const checksUsed: string[] = [];
+    const proving = provingChecksOf(provesChange, passedBefore, keepsBehaviour(plan, ruleProves, claim.id));
     // The passing runs of the project's test suite that prove this claim (`suiteProvesClaim`). A requirement about the text of a file is never one of them: reading the file is its proof, so a suite run planned for its parent does not reach it.
     let suiteProves = false;
     for (const checkId of checkOrder) {
@@ -809,7 +826,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
       evidence.push({
         kind: "check",
         label: evidenceLabelOf({ madeByRovara, doubtedPass, replies, label }),
-        state: state === "passed" && provesChange.has(checkId) && reason === undefined ? "proven" : state,
+        state: state === "passed" && proving.has(checkId) && reason === undefined ? "proven" : state,
         ...(reason === undefined ? {} : { notProvenReason: reason }),
         ...(failedBeforeTheChange(resultOf.get(checkId)) ? { alreadyFailing: true as const } : {}),
       });

@@ -1654,6 +1654,7 @@
                 "type": "string",
                 "enum": [
                   "assertion_failed_on_old",
+                  "new_code_missing_on_old",
                   "load_failure_on_old",
                   "unrecognized_failure_on_old",
                   "passed_on_old",

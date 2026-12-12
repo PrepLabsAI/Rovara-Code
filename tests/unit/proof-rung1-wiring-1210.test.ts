@@ -268,6 +268,39 @@ describe("the proof table reads the rules (the wiring is live)", () => {
     expect(row.ruleVerdict).toMatchObject({ reason: "test_passes_without_change" });
   });
 
+  // Kills: beta 1212 (a plain new function and its test were never Proven): the test's failure to find code the change added read as "could not load", so nothing the new test carried could ever be Proven.
+  it("a new test that failed only because the code it tests is new is Proven after the review; any other load failure still is not", () => {
+    const withReason = (reason: string, verdict: string) => ({ ...(testProof as object), items: (testProof as { items: unknown[] }).items.map((entry) => ({ ...(entry as object), verdict, reason })) }) as never;
+    const row = rowOf({ ...live({ "1": REVIEWED, "2": REVIEWED }), testProof: withReason("new_code_missing_on_old", "proves_change") }, "1");
+    expect(row.result).toBe("proven");
+    expect(row.ruleVerdict).toMatchObject({ result: "proven", reason: "test_failed_before_passes_now" });
+    const other = rowOf({ ...live({ "1": REVIEWED, "2": REVIEWED }), testProof: withReason("load_failure_on_old", "could_not_run_on_old") }, "1");
+    expect(other.result).toBe("passed");
+    expect(other.ruleVerdict).toMatchObject({ reason: "test_needed_new_code" });
+  });
+
+  // Kills: beta 1212 W5 (a refactor): a characterization test that passes before and after read "the test also passes without the change" on every row. The plan marks a requirement to keep with `expectOnBase: "pass"`.
+  describe("a requirement the plan marks to keep (expectOnBase pass)", () => {
+    const passesOnOld = { ...(testProof as object), items: (testProof as { items: unknown[] }).items.map((entry) => ({ ...(entry as object), verdict: "does_not_prove", reason: "passed_on_old" })) } as never;
+    const keepPlan: PlanDocument = { ...PLAN, checks: { ...PLAN.checks!, expectOnBase: { ui: "pass", api: "fail" } } };
+    const kept = (reviews: Record<string, TestReviewOutcome>): ProofContext => ({ ...live(reviews), plan: keepPlan, testProof: passesOnOld });
+
+    it("is Proven by a reviewed test that passes before and after, and the row says behaviour unchanged", () => {
+      const proof = kept({ "1": REVIEWED, "2": REVIEWED });
+      const row = rowOf(proof, "1");
+      expect(row.result).toBe("proven");
+      expect(row.ruleVerdict).toMatchObject({ result: "proven", reason: "test_unchanged_passes_both", provenBy: ["test"] });
+      expect(proofSection(workflowOf(), proof, undefined, files)!(0).join("\n")).toContain("Proven: test (behaviour unchanged, passes before and after)");
+      const record = proofSummaryOfParts(workflowOf(), proofParts(workflowOf(), proof, files), proof, files);
+      expect(record.requirements.find((entry) => entry.id === "1")).toMatchObject({ status: "proven", provenBy: "test" });
+    });
+
+    it("still needs the review of the test, and a requirement the plan expects to FAIL today is not helped by passing there", () => {
+      expect(rowOf(kept({ "2": REVIEWED }), "1").ruleVerdict).toMatchObject({ result: "could_not_check", reason: "review_not_asked" });
+      expect(rowOf(kept({ "1": REVIEWED, "2": REVIEWED }), "2")).toMatchObject({ result: "passed", ruleVerdict: { reason: "test_passes_without_change" } });
+    });
+  });
+
   // Kills: (b) proven by the screen's test in the table, and (a)/(b) merged.
   it("(b) is proven only by the refusal test, (a) by the screen's: each is read on its own", () => {
     const proof = live({ "1": REVIEWED, "2": REVIEWED });

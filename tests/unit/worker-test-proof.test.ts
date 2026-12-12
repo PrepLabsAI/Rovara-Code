@@ -43,10 +43,23 @@ describe("TESTPROOF", () => {
   }
 
   // 4
-  it("classes a new test that cannot load on the original code (a missing export) as could not run, never as proving", async () => {
+  it("a new test that cannot find code the change added (a new export) fails on the original code and proves the change (beta 1212)", async () => {
     const made = await repository({ "src/bug.ts": SOURCE_1 }, { "src/bug.ts": `${SOURCE_1}export const fixed = 2;\n`, "src/bug.test.ts": `import { fixed } from "./bug.js";\nexpect(fixed).toBe(2);\n` });
     const proof = await runTestProof(proofOptions(made));
+    expect(proof.items).toEqual([expect.objectContaining({ verdict: "proves_change", reason: "new_code_missing_on_old" })]);
+  });
+
+  it("a new test that cannot load something the change did NOT add (a name nobody wrote) is still a load failure, never proving", async () => {
+    const made = await repository({ "src/bug.ts": SOURCE_1 }, { "src/bug.ts": `${SOURCE_1}export const fixed = 2;\n`, "src/bug.test.ts": `import { ghost } from "./bug.js";\nexpect(ghost).toBe(2);\n` });
+    const proof = await runTestProof(proofOptions(made));
     expect(proof.items).toEqual([expect.objectContaining({ verdict: "could_not_run_on_old", reason: "load_failure_on_old" })]);
+  });
+
+  it("a check that runs an interpreter on a changed test file is a test check (python3 tests/test_x.py), so it is compared with the original code", async () => {
+    const made = await repository({ "src/bug.ts": SOURCE_1 }, { "src/bug.ts": SOURCE_2, "src/bug.test.ts": TEST_EXPECTS(2) });
+    const command: ProjectCommand = { cwd: ".", executable: "python3", args: ["src/bug.test.ts", "-v"], timeoutSeconds: 60 };
+    const proof = await runTestProof(proofOptions(made, { plan: { source: "project", readiness: [command], projectBefore: ["unknown"] } }));
+    expect(proof.items).toEqual([expect.objectContaining({ verdict: "proves_change", reason: "assertion_failed_on_old" })]);
   });
 
   // 5
