@@ -307,7 +307,7 @@ describe("the Proof section of the version 2 pull request description", () => {
     const section = proofPart(body);
     for (let id = 31; id <= 35; id += 1) expect(section, `failed ${id}`).toMatch(new RegExp(`\\| ${id}: [^\\n]*\\| ❌ Failed \\|`, "u"));
     for (let id = 36; id <= 50; id += 1) {
-      expect(section, `not tested row ${id}`).toMatch(new RegExp(`\\| ${id}: [^\\n]*\\| ⚠ Not proven: not tested \\|`, "u"));
+      expect(section, `not tested row ${id}`).toMatch(new RegExp(`\\| ${id}: [^\\n]*\\| ⚠ Not proven: no check or scenario covers it \\|`, "u"));
       expect(section.slice(section.indexOf("What wasn't tested")), `not tested bullet ${id}`).toMatch(new RegExp(`- [^\\n]*\\b${id}\\b`, "u"));
     }
     // The markers, the risk and the closing line stay.

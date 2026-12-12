@@ -2,9 +2,9 @@
 // decision waits). Merge tracking is read from the STORE, never from the task view's optional `mergeTracking` member (the view serves it only on v2 full reads). A host adds the few facts the record does not hold (a prepare that
 // failed, the budget pause, a wait on the system, the review round it serves) through `extra`.
 import { queuePlaceOf } from "../task-flow/task-queue-read.js";
-import { DECISION_MOVES, OWNER_LEFT_PROJECT_WORDS, WORKFLOW_BLOCK_REASONS, openReviewFindings, type DocumentStore, type OrgId, type WorkflowSnapshot } from "@agentx/contracts";
+import { DECISION_MOVES, OWNER_LEFT_PROJECT_WORDS, WORKFLOW_BLOCK_REASONS, openReviewFindings, workflowCheckResultCleared, type DocumentStore, type MergeTrackingItem, type OrgId, type WorkflowSnapshot } from "@agentx/contracts";
 import { planRevisionsUsed } from "../../developer/plan-self-check.js";
-import { noCiSettled, readyToMerge } from "../merge/merge-tracking.js";
+import { NO_CI_GRACE_MS, noCiSettled, readyToMerge } from "../merge/merge-tracking.js";
 import { ownChecksOf } from "../merge/merge.js";
 import { growthOwedOf, owedLevelOf, type GrowthOwed } from "../merge/grown-owed.js";
 import { readMergeTracking } from "../merge/store.js";
@@ -80,12 +80,15 @@ const trackedOnce = (store: Pick<DocumentStore, "query">, orgId: OrgId, task: Ta
   return () => (kept ??= trackedOf(store, orgId, task));
 };
 
-/** Whether a check failed: an open pull request whose checks fail (merge tracking, from the store), or a failing result recorded for the code the task holds now. */
+/**
+ * Whether a check failed: an open pull request whose checks fail (merge tracking, from the store), or a result recorded for the code the task holds now that failed because of the change. A check that could not run, or that
+ * already failed before the change, is not "checks are failing" (`workflowCheckResultCleared`: the proof counts it, and a person weighs it at the merge).
+ */
 export async function failedChecksOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord, tracked: TrackedReader = () => trackedOf(store, orgId, task)): Promise<boolean> {
   const workflow = task.workflow;
   if (workflow === undefined) return false;
   const verification = workflow.verification;
-  if (verification !== undefined && workflow.candidate !== undefined && verification.candidateDigest === workflow.candidate.digest && verification.results.some((result) => result.status === "FAILED")) return true;
+  if (verification !== undefined && workflow.candidate !== undefined && verification.candidateDigest === workflow.candidate.digest && verification.results.some((result) => result.status === "FAILED" && !workflowCheckResultCleared(result))) return true;
   return (await tracked()).some((item) => item.state === "open" && (item.ci === "failing" || item.failingChecks.length > 0));
 }
 
@@ -106,6 +109,30 @@ export async function noCiOf(store: Pick<DocumentStore, "query">, orgId: OrgId, 
   if (workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.pullRequests === undefined || workflow.pullRequests.length === 0) return {};
   const items = await tracked();
   return items.length > 0 && items.every(noCiSettled) ? { noCi: true } : {};
+}
+
+/**
+ * The `ciSettling` fact: no check has ever reported on the pull requests that wait, and Rovara is still inside the wait that settles whether the repository has CI (`readCi`: a few minutes after its push). Nothing is known to be
+ * running, so the view says Rovara is checking, never "Waiting on CI". A repository whose base requires checks has CI by definition and a required check that has not reported has its own words (`required_missing`).
+ */
+export async function ciSettlingOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord, tracked: TrackedReader = () => trackedOf(store, orgId, task), nowMs: number = Date.now()): Promise<{ ciSettling?: true }> {
+  const workflow = task.workflow;
+  if (workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.pullRequests === undefined || workflow.pullRequests.length === 0) return {};
+  const items = await tracked();
+  return items.length > 0 && items.every((item) => noCheckReportedYet(item) && insideNoCiGrace(item, nowMs)) ? { ciSettling: true } : {};
+}
+
+/** Nothing has reported on the pull request and nothing names a check to wait for: no required or marked check, and the checks were readable. */
+const noCheckReportedYet = (item: MergeTrackingItem): boolean =>
+  item.ci === "pending" && !item.checksEverSeen && item.ciBasis === "all_checks" && (item.ciMissingChecks ?? []).length === 0 && (item.ciMarked ?? []).length === 0 && item.ciUnreadableSince === undefined;
+
+/**
+ * Whether the pull request is still inside the wait `readCi` gives a head before it reads "no CI" (`NO_CI_GRACE_MS` from Rovara's push, or from the first time a person's head was seen: `ciClockOf`). Past it, a head that is still
+ * `pending` with nothing reported has CI that is slow to start (its workflow files are there), so it says "Waiting on CI" again, never "checking" for ever.
+ */
+function insideNoCiGrace(item: MergeTrackingItem, nowMs: number): boolean {
+  const start = item.headByRovara !== false && item.lastRovaraPushAt !== undefined ? Date.parse(item.lastRovaraPushAt) : item.ciMissingSince === undefined ? Number.NaN : Date.parse(item.ciMissingSince);
+  return Number.isFinite(start) && start + NO_CI_GRACE_MS > nowMs;
 }
 
 /** What a change that grew still owes before it can merge (TIER-GROWTH-MERGE): the one reader the merge view, the press and the sessions read too. Undefined where nothing is owed or nothing waits. */
@@ -159,24 +186,26 @@ async function queuedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & P
   return { workflow: undefined, closed: false, budgetPaused: false, failedPrepare: false, needsPerson: false, planRevisionsUsed: 0, failedChecks: false, queued: { position: place?.position ?? 1, ...(place === undefined ? {} : { reason: place.why.reason }) } };
 }
 
-export async function standingFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<Pick<TaskFlowDeps, "limits">>, task: TaskRecord, extra: ExtraFacts = {}): Promise<StandingFacts> {
+export async function standingFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<Pick<TaskFlowDeps, "limits" | "now">>, task: TaskRecord, extra: ExtraFacts = {}): Promise<StandingFacts> {
   return isWaitingInQueue(task) ? queuedFactsOf(deps, task) : startedFactsOf(deps, task, extra);
 }
 
 const isWaitingInQueue = (task: TaskRecord): boolean => task.queued !== undefined && task.closedAt === undefined;
 
-async function startedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord, extra: ExtraFacts): Promise<StandingFacts> {
+const nowMsOf = (deps: Partial<Pick<TaskFlowDeps, "now">>): number => (deps.now?.() ?? new Date()).getTime();
+
+async function startedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<Pick<TaskFlowDeps, "now">>, task: TaskRecord, extra: ExtraFacts): Promise<StandingFacts> {
   const workflow = task.workflow;
   const planUsed = workflow === undefined || workflow.stage !== "PLAN" ? 0 : planRevisionsUsed(task.planSelfCheck, planDocumentKindOf(workflow), workflow.artifacts.filter((entry) => entry.type === planDocumentKindOf(workflow)).length + 1);
   // The merge tracking is read once for the three facts that need it (they run together, so each used to read it again).
   const tracked = trackedOnce(deps.store, deps.companyId, task);
-  const [needsPerson, failedChecks, preparing, stopped, pullRequestReady, startRow, growthOwed, noCi] = await Promise.all([needsPersonOf(task), failedChecksOf(deps.store, deps.companyId, task, tracked), failedPrepareOf(deps, task), stoppedByPersonOf(deps, task), pullRequestReadyOf(deps.store, deps.companyId, task, tracked), startRowOf(deps, task), growthOwedFor(deps.store, deps.companyId, task, tracked), noCiOf(deps.store, deps.companyId, task, tracked)]);
+  const [needsPerson, failedChecks, preparing, stopped, pullRequestReady, startRow, growthOwed, noCi, ciSettling] = await Promise.all([needsPersonOf(task), failedChecksOf(deps.store, deps.companyId, task, tracked), failedPrepareOf(deps, task), stoppedByPersonOf(deps, task), pullRequestReadyOf(deps.store, deps.companyId, task, tracked), startRowOf(deps, task), growthOwedFor(deps.store, deps.companyId, task, tracked), noCiOf(deps.store, deps.companyId, task, tracked), ciSettlingOf(deps.store, deps.companyId, task, tracked, nowMsOf(deps))]);
   const reviewRound = extra.reviewRound ?? reviewRoundOf(workflow);
   const reviewBlock = reviewBlockOf(workflow);
   const wait = extra.wait ?? startRow.retry;
   return {
     workflow, closed: task.closedAt !== undefined, budgetPaused: extra.budgetPaused === true, failedPrepare: extra.failedPrepare === true || (preparing && !stopped), needsPerson: needsPerson || growthOwed?.state === "needs_you", planRevisionsUsed: planUsed, failedChecks,
-    ...(pullRequestReady === undefined ? {} : { pullRequestReady }), ...noCi, ...(growthOwed === undefined ? {} : { growthOwed }), ...(reviewBlock === undefined ? {} : { reviewBlock }),
+    ...(pullRequestReady === undefined ? {} : { pullRequestReady }), ...noCi, ...ciSettling, ...(growthOwed === undefined ? {} : { growthOwed }), ...(reviewBlock === undefined ? {} : { reviewBlock }),
     ...(reviewRound === undefined ? {} : { reviewRound }), ...(wait === undefined ? {} : { wait }), ...(extra.stoppedByPerson === true || stopped ? { stoppedByPerson: true } : {}), ...(extra.runLost === true ? { runLost: true } : {}),
     ...stepDueFact(startRow),
     ...projectAdminAsk(workflow),

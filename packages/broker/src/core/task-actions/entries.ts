@@ -23,7 +23,7 @@ const money = (): TaskActionRisk => "money";
 const wordsOf = (id: TaskActionId) => (): string => ACTION_WORDS[id].label;
 /** "Approve and build" only on a plan; "Approve" on a design and on the requirements (what Approve does next is the line under the button). */
 const approveLabel = (task: TaskRecord): string => (task.workflow === undefined ? ACTION_WORDS["plan.approve"].label : planCardApproveLabel(currentDocumentType(task.workflow)));
-const retryLabel = (task: TaskRecord): string => mergeWaitRetryLabel(task.workflow?.state === "BLOCKED" && task.workflow.stage === "WAIT_FOR_MERGE" ? task.workflow.blockReason : undefined) ?? (task.workflow === undefined || retryKindOf(task.workflow) === "publish" ? stepRetryLabel("PULL_REQUEST") : stepRetryLabel(task.workflow.stage));
+const retryLabel = (task: TaskRecord): string => mergeWaitRetryLabel(task.workflow?.state === "BLOCKED" && task.workflow.stage === "WAIT_FOR_MERGE" ? task.workflow.blockReason : undefined) ?? (task.workflow === undefined || retryKindOf(task.workflow) === "publish" ? stepRetryLabel("PULL_REQUEST") : stepRetryLabel(task.workflow.stage, checkChoiceOf(task.workflow) !== undefined));
 
 export const TASK_ACTION_ENTRIES: readonly TaskActionEntry[] = [
   { id: "plan.approve", who: "plan-decider", risk: planApproveRisk, dialog: () => false, label: approveLabel, when: (env, task, caller) => planApproveWhen(env, task, caller), describe: (env, caller, task) => describeApprove(env, caller, task), perform: performApprove },

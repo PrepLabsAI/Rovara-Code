@@ -98,7 +98,7 @@ describe("file-content requirements in a change with no runtime behaviour (G1204
     expect(parts.table.notTested).toEqual([]);
     const body = bodyOf(workflow, FULL_PLAN, readme);
     // Every numbered line is a requirement (owner 2026-12-11): the plan's six lines count six, four proven by reading and two that ran code and only passed.
-    expect(proofLine(body)).toBe("**Proven** 4 of 6 requirements proven. Proven: file contents read. 2 not proven (checked, but nothing shows it would fail without the change). 3 of 3 \"Not changing\" items checked.");
+    expect(proofLine(body)).toBe("**Proven** 4 of 6 requirements proven. Proven: file contents read. 2 not proven (it passed, but nothing shows it would fail without the change). 3 of 3 \"Not changing\" items checked.");
     expect(body.split("\n").filter((line) => line.includes("✅ Proven: file contents read"))).toHaveLength(4);
     expect(body).not.toContain("its checks only read files; nothing ran the code");
     expect(requirementSummaryOf(parts)).toMatchObject({ total: 6, proven: 4 });

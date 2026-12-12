@@ -174,6 +174,17 @@ describe("a requirement a check proves is proven, and one nothing covers is said
     // The strict rule of the test proof stays: a pass nothing shows would fail without the change is checked, not proven, never promoted by the record.
     expect(rowCountsAsProven({ ...row!, evidence: undoubted(row!) })).toBe(false);
   });
+
+  it("a check that could not run, and a check that was already failing, each give their own reason on the record", () => {
+    const testPlan = planOf({ claims: [{ id: "1", text: "An export of the orders table has its columns" }], checks: { proposed: [testRun], proves: { t1: ["1"] }, expectOnBase: { t1: "fail" } } });
+    const reasonFor = (result: Record<string, unknown>) => {
+      const results = [{ checkId: "t1", status: "FAILED", ...result }] as never;
+      const table = buildProofTable({ plan: testPlan, checkResults: results, scenarioRows: [], testProof: undefined, candidateDigest: undefined });
+      return buildProofSummary({ table, checkResults: results }).requirements[0];
+    };
+    expect(reasonFor({ couldNotRun: true })).toMatchObject({ state: "could_not_check", reason: "its check couldn't run" });
+    expect(reasonFor({ alreadyFailing: true })).toMatchObject({ reason: "its check was already failing before this change" });
+  });
 });
 
 const PLAN_DIGEST = "a".repeat(64);

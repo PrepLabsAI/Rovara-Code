@@ -282,6 +282,22 @@ describe("a task that waits keeps the message until the run resumes", () => {
   });
 });
 
+describe("an open pull request with nothing running refuses a message in words that say what to do (beta 2026-12-12: it was saved and never read)", () => {
+  it("refuses a web message, saves nothing and says to comment on the pull request", async () => {
+    const t = await running();
+    await t.world.store.update({ key: taskKey(t.task.taskId), ops: [
+      change.set(["workflow", "stage"], "WAIT_FOR_MERGE"), change.set(["workflow", "state"], "WAITING"),
+      change.set(["workflow", "pullRequests"], [{ repositoryId: "demo", number: 1, url: "https://example.com/pull/1", required: true, state: "OPEN" }]),
+    ] });
+    const before = await t.keys();
+    const answer = await t.send(t.owner, "please rename the helper");
+    expect(answer?.statusCode).toBe(400);
+    expect(body(answer).error?.message).toBe(TASK_MESSAGE_WORDS.pullRequestOpen);
+    expect(TASK_MESSAGE_WORDS.pullRequestOpen).toMatch(/comment on the pull request/u);
+    expect(await t.keys()).toEqual(before);
+  });
+});
+
 describe("a finished task refuses the message in plain words", () => {
   it("refuses a closed task and saves nothing", async () => {
     const t = await running();

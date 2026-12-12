@@ -107,6 +107,8 @@ describe("the actions", () => {
   it("labels a retry by the step that stopped", () => {
     expect(stepRetryLabel("IMPLEMENT")).toBe("Retry coding");
     expect(stepRetryLabel("VERIFY")).toBe("Choose checks and retry");
+    // With no optional check to choose from the press just runs the checks again, and the label says so (beta 2026-12-12).
+    expect(stepRetryLabel("VERIFY", false)).toBe("Run the checks again");
     expect(stepRetryLabel("REVIEW")).toBe("Retry reviews");
     expect(stepRetryLabel("PULL_REQUEST")).toBe("Open the pull request again");
     expect(stepRetryLabel("SOMETHING_ELSE")).toBe("Retry");
