@@ -366,6 +366,15 @@ describe("failing before: a stored baseline if there is one, else the task's own
     expect(record.checks.map((check) => [check.name, check.result, check.coversNoRequirement])).toEqual([["Tests", "could_not_run", undefined], ["Lint", "could_not_run", true], ["Types", "failing_before", true], ["Format", "pass", undefined]]);
   });
 
+  it("a broken check that shares its label with a listed check is still marked: a shared label ties no check to a requirement", () => {
+    const listed = { claimId: "1", requirement: "Requirement 1", evidence: [{ kind: "check" as const, label: "Tests", state: "passed" as const }], result: "passed" as const };
+    const record = buildProofSummary({ table: { rows: [listed], notTested: [] }, checkResults: [
+      { checkId: "unit", label: "Tests", status: "PASS" },
+      { checkId: "e2e", label: "Tests", status: "FAILED", couldNotRun: true, reason: "missing DATABASE_URL" },
+    ] });
+    expect(record.checks.map((check) => [check.name, check.result, check.coversNoRequirement])).toEqual([["Tests", "pass", undefined], ["Tests", "could_not_run", true]]);
+  });
+
   // The known-failing fixture: two tests are broken on purpose. A check that fails with exactly those two ids is "failing before, unchanged"; a new failing id is a new failure (the lane brief: only new failures block).
   describe("the known-failing fixture's two broken tests", () => {
     const BROKEN_ADDITION = "tests/test_calc.py::test_known_broken_addition";
