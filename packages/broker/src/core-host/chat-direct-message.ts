@@ -173,5 +173,5 @@ async function sendToTask(flow: TaskFlowDeps, deployed: DeployedCaller, caller: 
   });
   if (posted.outcome === "not_allowed") return { outcome: "refused", notice: "not_allowed" };
   if (posted.outcome === "refused") return refusedNotice(posted.reason);
-  return posted.repeated ? { outcome: "duplicate" } : { outcome: "captured", notice: "note_saved" };
+  return posted.repeated ? { outcome: "duplicate" } : { outcome: "captured", notice: posted.asksChanges === true ? "changes_asked" : "note_saved" };
 }

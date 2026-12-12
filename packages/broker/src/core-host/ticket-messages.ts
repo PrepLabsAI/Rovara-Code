@@ -30,7 +30,7 @@ export interface TicketPromptInput {
 }
 
 export type TicketPromptOutcome =
-  | { outcome: "saved" | "repeated" | "stopped" | "nothing_running" | "no_task" | "not_linked" | "not_yours"; /** UX lane I: the plan waits for review, so the saved note does not change it (the words say so). */ planWaits?: { sessionId: string } }
+  | { outcome: "saved" | "repeated" | "stopped" | "nothing_running" | "no_task" | "not_linked" | "not_yours"; /** UX lane I: the plan waits for review, so the saved note does not change it (the words say so). */ planWaits?: { sessionId: string }; /** The message asks for changes on the task's open pull request (the PR feedback round collects it). */ asksChanges?: true }
   | { outcome: "refused"; words: string };
 
 export interface TicketPromptDeps {
@@ -87,5 +87,5 @@ export async function deliverTicketPrompt(deps: TicketPromptDeps, input: TicketP
   if (posted.outcome === "not_allowed") return NOT_YOURS;
   if (posted.outcome === "refused") return { outcome: "refused", words: posted.words };
   const planWaits = task?.workflow?.stage === "PLAN_REVIEW" && task.workflow.state === "WAITING";
-  return { outcome: posted.repeated ? "repeated" : "saved", ...(planWaits ? { planWaits: { sessionId: session.sessionId } } : {}) };
+  return { outcome: posted.repeated ? "repeated" : "saved", ...(planWaits ? { planWaits: { sessionId: session.sessionId } } : {}), ...(posted.asksChanges === true ? { asksChanges: true as const } : {}) };
 }

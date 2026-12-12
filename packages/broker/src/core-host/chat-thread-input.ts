@@ -57,12 +57,12 @@ export interface ChatThreadInput {
 
 /** What became of it. `notice` names the fixed words the adapter says back (the adapter owns the words, never this module). */
 export type ChatThreadInputResult =
-  | { outcome: "captured"; notice: "answers_saved" | "note_saved" }
+  | { outcome: "captured"; notice: "answers_saved" | "note_saved" | "changes_asked" }
   /** UX lane I: a note saved while the plan waits says it does not change the plan; `link` is the task's page in the web app (absent where its address is not known). */
   | { outcome: "captured"; notice: "plan_note_saved"; link?: string }
   | { outcome: "duplicate" }
   | { outcome: "small_talk" }
-  | { outcome: "refused"; notice: "not_allowed" | "answers_unclear" | "rate_limited" | "not_saved" | "pull_request_open" }
+  | { outcome: "refused"; notice: "not_allowed" | "answers_unclear" | "rate_limited" | "review_limit" | "not_saved" | "pull_request_open" }
   /** SLACK-UX-1207: a choice word after the choice was taken. `path` is the path the task runs on; `link` its page in the web app (absent where the app's address is not known: no link, never the API's). */
   | { outcome: "refused"; notice: "already_started"; started: { path?: "QUICK" | "FULL"; link?: string } };
 
@@ -77,9 +77,9 @@ export interface ChatThreadInputDeps {
 const NOT_ALLOWED: ChatThreadInputResult = { outcome: "refused", notice: "not_allowed" };
 const NOT_SAVED: ChatThreadInputResult = { outcome: "refused", notice: "not_saved" };
 
-/** The notice of a reply `postTaskMessage` refused: its own words where Slack has them (an open pull request says to comment on it), else "not saved". */
+/** The notice of a reply `postTaskMessage` refused: its own words where Slack has them (an open pull request without a feedback round says to comment on it; a used review limit says so), else "not saved". */
 export const refusedNotice = (reason: TaskMessageRefusal): ChatThreadInputResult =>
-  reason === "rate_limited" || reason === "pull_request_open" ? { outcome: "refused", notice: reason } : NOT_SAVED;
+  reason === "rate_limited" || reason === "pull_request_open" || reason === "review_limit" ? { outcome: "refused", notice: reason } : NOT_SAVED;
 
 const sha = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 
@@ -110,8 +110,9 @@ function answerOf(question: IntentQuestion, words: string): IntentAnswer | undef
   return option === undefined ? { questionId: question.id, text: [...said].slice(0, INTENT_ANSWER_MAX_CHARS).join("") } : { questionId: question.id, optionId: option.id };
 }
 
-/** What a saved note is told as: while the plan waits it says the note does not change the plan, and names the task's page (UX lane I), where there is one. */
-function noteSavedResult(deps: Pick<ChatThreadInputDeps, "origin">, task: { taskId: string; sessionId?: unknown }, planReview: boolean): ChatThreadInputResult {
+/** What a saved note is told as: an ask for changes on the open pull request says so; while the plan waits it says the note does not change the plan, and names the task's page (UX lane I), where there is one. */
+function noteSavedResult(deps: Pick<ChatThreadInputDeps, "origin">, task: { taskId: string; sessionId?: unknown }, planReview: boolean, asksChanges: boolean): ChatThreadInputResult {
+  if (asksChanges) return { outcome: "captured", notice: "changes_asked" };
   if (!planReview) return { outcome: "captured", notice: "note_saved" };
   const page = sessionPageUrl(deps.origin?.(), typeof task.sessionId === "string" ? task.sessionId : taskSessionId(task.taskId));
   return { outcome: "captured", notice: "plan_note_saved", ...(page === undefined ? {} : { link: page }) };
@@ -228,7 +229,7 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   if (posted.outcome === "refused") return refusedNotice(posted.reason);
   // Already saved (a repeat, or the other copy of the same mention): nothing was written.
   if (posted.repeated) return { outcome: "duplicate" };
-  return noteSavedResult(deps, task, planReview);
+  return noteSavedResult(deps, task, planReview, posted.asksChanges === true);
 }
 
 /** A Slack direct message with Rovara: its conversation id starts with `D` (a channel is `C`, a private channel `G`). */

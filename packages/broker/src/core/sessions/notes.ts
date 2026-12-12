@@ -55,6 +55,8 @@ export interface SessionNoteInput {
   taskId: string; source: "app" | "linear"; developerId: string; name: string; isOwner: boolean; sessionId: string; messageId: string; text: string;
   /** Where the person sent it from, and the chat's or tracker's own name for it (where the "Seen" receipt goes). Absent: the website's, as before channels. */
   channel?: "web" | "slack" | "linear" | "github"; replyRef?: string;
+  /** An ask for changes on the task's waiting pull request (`AppNote.pullRequestAsk`). */
+  pullRequestAsk?: true;
 }
 
 /**
@@ -78,7 +80,7 @@ export function sessionNoteItems(
   const note: AppNote = AppNoteSchema.parse({
     schemaVersion: 1, source: input.source, taskId: task.taskId, developerId: input.developerId, name: input.name, isOwner: input.isOwner, sessionId: input.sessionId, messageId: input.messageId,
     text, truncated: text.length < trimmed.length, receivedAt, workflowRevision: task.workflow.revision,
-    ...(input.channel === undefined ? {} : { channel: input.channel }), ...(input.replyRef === undefined ? {} : { replyRef: input.replyRef }),
+    ...(input.channel === undefined ? {} : { channel: input.channel }), ...(input.replyRef === undefined ? {} : { replyRef: input.replyRef }), ...(input.pullRequestAsk === true ? { pullRequestAsk: true } : {}),
   });
   const countCondition: Condition = when.and(
     when.exists("workflow"), when.notExists("closedAt"), when.or(when.notExists("threadNoteCount"), when.lt("threadNoteCount", WORKFLOW_THREAD_NOTES_MAX)),
@@ -178,8 +180,9 @@ function takeNotes(all: readonly WorkflowThreadNote[], nonce: string, skip: read
   const shown: WorkflowThreadNote[] = [];
   let consumed = 0;
   for (const note of open) {
-    // An answered note is not an instruction, so the prompt skips it; it still counts as given to this step (its time moves the mark).
-    if (note.answeredAt === undefined && !(isAppNote(note) && skip.includes(note.messageId))) {
+    // An answered note is not an instruction, so the prompt skips it; it still counts as given to this step (its time moves the mark). An ask for changes on the waiting pull request (`pullRequestAsk`) is the PR feedback
+    // round's: the fix step gets only what the owner selected from it, so no step's prompt carries it as a message.
+    if (note.answeredAt === undefined && !(isAppNote(note) && (skip.includes(note.messageId) || note.pullRequestAsk === true))) {
       const fits = holdsAll(notesPromptSection([...shown, note], nonce));
       // A note that can never fit, even alone, is passed (as before) rather than holding every later note back for ever.
       if (!fits && shown.length > 0) break;
@@ -187,7 +190,7 @@ function takeNotes(all: readonly WorkflowThreadNote[], nonce: string, skip: read
     }
     consumed += 1;
   }
-  const waiting = open.slice(consumed).filter((note): note is AppNote => isAppNote(note) && note.answeredAt === undefined).map((note) => note.messageId);
+  const waiting = open.slice(consumed).filter((note): note is AppNote => isAppNote(note) && note.answeredAt === undefined && note.pullRequestAsk !== true).map((note) => note.messageId);
   return { shown, consumed, waiting };
 }
 
