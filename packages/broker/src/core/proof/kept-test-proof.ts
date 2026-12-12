@@ -42,6 +42,36 @@ export async function keptTestProofOf(deps: { store: Pick<DocumentStore, "query"
   return undefined;
 }
 
+const addTo = (map: Map<string, Dependency[]>, checkId: string, dependency: Dependency): void => { map.set(checkId, [...(map.get(checkId) ?? []), dependency]); };
+
+/** The labels a kept test proof carries, by check. A fact that names no recorded check drops the whole proof (`testProof` comes back undefined, fail closed). */
+function dependenciesOfProof(testProof: TestProof | undefined, recorded: readonly string[]): { testProof: TestProof | undefined; fromProof: Map<string, Dependency[]> } {
+  const fromProof = new Map<string, Dependency[]>();
+  for (const facts of testProof?.scriptedReplies ?? []) {
+    const checkId = checkIdOfProofItem(facts.checkId, recorded);
+    if (checkId === undefined) return { testProof: undefined, fromProof };
+    if (facts.taskMade > 0) addTo(fromProof, checkId, { dependencyId: "scripted_replies", trust: "simulated", replies: "task_made" });
+    if ((facts.independent ?? 0) > 0) addTo(fromProof, checkId, { dependencyId: "scripted_replies", trust: "simulated", replies: "independent" });
+  }
+  for (const facts of testProof?.madeByRovara ?? []) {
+    const checkId = checkIdOfProofItem(facts.checkId, recorded);
+    if (checkId === undefined) return { testProof: undefined, fromProof };
+    addTo(fromProof, checkId, { dependencyId: "general_fake", trust: "made_by_rovara" });
+  }
+  return { testProof, fromProof };
+}
+
+/** The labels already on the context, the kept proof's labels, and `made_by_rovara` for every recorded result a Rovara-made fake answered that has none yet. */
+function mergedDependencies(proof: ProofContext, fromProof: ReadonlyMap<string, readonly Dependency[]>, workflow: Pick<WorkflowSnapshot, "verification">): Map<string, Dependency[]> {
+  const dependencies = new Map<string, Dependency[]>([...(proof.checkDependencies ?? new Map<string, readonly Dependency[]>())].map(([checkId, list]) => [checkId, [...list]]));
+  for (const [checkId, list] of fromProof) for (const dependency of list) addTo(dependencies, checkId, dependency);
+  for (const result of workflow.verification?.results ?? []) {
+    if (result.madeByRovara !== true || dependencies.get(result.checkId)?.some((dependency) => dependency.trust === "made_by_rovara") === true) continue;
+    addTo(dependencies, result.checkId, { dependencyId: "general_fake", trust: "made_by_rovara" });
+  }
+  return dependencies;
+}
+
 /**
  * The proof context with the kept test proof and the labels that travel with it (`checkDependencies`). A context that already has a test proof, or no current code, is unchanged; so is one for code whose checks were not recorded
  * (the proof is written with a checks run). Never throws.
@@ -56,25 +86,10 @@ export async function withKeptTestProof(deps: { store: Pick<DocumentStore, "quer
     testProof = undefined;
   }
   const recorded = recordedCheckIdsOf(workflow as WorkflowSnapshot);
-  const fromProof = new Map<string, Dependency[]>();
-  const addTo = (map: Map<string, Dependency[]>, checkId: string, dependency: Dependency): void => { map.set(checkId, [...(map.get(checkId) ?? []), dependency]); };
-  for (const facts of testProof?.scriptedReplies ?? []) {
-    const checkId = checkIdOfProofItem(facts.checkId, recorded);
-    if (checkId === undefined) { testProof = undefined; break; }
-    if (facts.taskMade > 0) addTo(fromProof, checkId, { dependencyId: "scripted_replies", trust: "simulated", replies: "task_made" });
-    if ((facts.independent ?? 0) > 0) addTo(fromProof, checkId, { dependencyId: "scripted_replies", trust: "simulated", replies: "independent" });
-  }
-  for (const facts of testProof?.madeByRovara ?? []) {
-    const checkId = checkIdOfProofItem(facts.checkId, recorded);
-    if (checkId === undefined) { testProof = undefined; break; }
-    addTo(fromProof, checkId, { dependencyId: "general_fake", trust: "made_by_rovara" });
-  }
+  const facts = dependenciesOfProof(testProof, recorded);
+  testProof = facts.testProof;
+  const fromProof = facts.fromProof;
   // A proof dropped for a fact that names no check takes none of its facts with it; the labels on the recorded results stand on their own.
-  const dependencies = new Map<string, Dependency[]>([...(proof.checkDependencies ?? new Map<string, readonly Dependency[]>())].map(([checkId, list]) => [checkId, [...list]]));
-  if (testProof !== undefined) for (const [checkId, list] of fromProof) for (const dependency of list) addTo(dependencies, checkId, dependency);
-  for (const result of workflow.verification?.results ?? []) {
-    if (result.madeByRovara !== true || dependencies.get(result.checkId)?.some((dependency) => dependency.trust === "made_by_rovara") === true) continue;
-    addTo(dependencies, result.checkId, { dependencyId: "general_fake", trust: "made_by_rovara" });
-  }
+  const dependencies = mergedDependencies(proof, testProof === undefined ? new Map() : fromProof, workflow);
   return { ...proof, ...(testProof === undefined ? {} : { testProof }), ...(dependencies.size === 0 ? {} : { checkDependencies: dependencies }) };
 }

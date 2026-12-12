@@ -733,6 +733,14 @@ async function stepsMember(flow: TaskFlowDeps, record: TaskRecord): Promise<Pick
   return steps === undefined ? {} : { steps };
 }
 
+/** Who may decide the plan and on what basis, for a task that waits for its approval; a read that fails leaves it out. */
+async function planBasisOf(target: Mounted, record: TaskRecord, caller: DeployedCaller, membership: CompanyMembership): Promise<PlanDeciderBasis | undefined> {
+  const workflow = record.workflow;
+  const who = { principal: caller.principal, companyRole: membership.role, ...(caller.scriptToken === undefined ? {} : { scriptToken: caller.scriptToken }) };
+  const task = { taskId: record.taskId, companyId: target.runtime.companyId, developerId: record.developerId, project: record.project, ownerKey: record.ownerKey, ...(workflow === undefined ? {} : { workflow }) };
+  return (await planDeciderOf(target.runtime.flow.deps, who, task).catch(() => undefined))?.basis;
+}
+
 /**
  * ONE-PLAN 1210 (mocks 12-11): what the full view adds beyond the standing: the proof record of the task's current code (with its summary box), who approved the plan, who may decide, what Merge asks of this reader, and Home's "needs you" item.
  * Every part is read for THIS reader and fails soft (a part that cannot be read is left out; the view never fails because of one). The proof is the one `proofSummaryOfTask` builds, read only for a task that has a candidate.
@@ -748,10 +756,7 @@ async function taskViewMore(target: Mounted, record: TaskRecord, served: TaskSta
   const proof = countHeld ? undefined : fullProof;
   const offers = served.standing.actions;
   const code = served.view.wait?.code;
-  let planBasis: PlanDeciderBasis | undefined;
-  if (code === "PLAN_APPROVAL") {
-    planBasis = (await planDeciderOf(flow, { principal: caller.principal, companyRole: membership.role, ...(caller.scriptToken === undefined ? {} : { scriptToken: caller.scriptToken }) }, { taskId: record.taskId, companyId: target.runtime.companyId, developerId: record.developerId, project: record.project, ownerKey: record.ownerKey, ...(workflow === undefined ? {} : { workflow }) }).catch(() => undefined))?.basis;
-  }
+  const planBasis = code === "PLAN_APPROVAL" ? await planBasisOf(target, record, caller, membership) : undefined;
   const mergeMove = served.view.action?.id === "task.merge";
   const mergeRisk = mergeMove && served.view.status === "needs_you" ? await target.mergeRisk?.(membership, caller, record).catch(() => undefined) : undefined;
   const approvedBy = approvedByOf(record, reader);
