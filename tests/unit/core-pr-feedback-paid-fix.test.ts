@@ -108,17 +108,16 @@ it("an approved fix carries only the owner's selected proposal and uses the orig
   await expect(validateFeedbackApproval(w.h.deps, operation, binding)).rejects.toBeDefined();
 });
 
-it("approval revocation before delivery starts no machine or model", async () => {
+// The dispatcher decides nothing for a person (its task access refuses every question), so the owner's live standing is proved where people are decided: on the broker, when the worker asks to authorize its approval
+// (the feedback-approval callback), before the worker reads or runs anything. A revoked owner is refused there.
+it("approval revocation before the worker starts is refused by the broker's approval check, before any work", async () => {
   const w = await reviewedFeedbackWorld();
   await decidePrFeedback(w.h.deps, w.h.owner, w.task.taskId, w.request);
   const approved = (await readTask(w.h.deps, w.task.taskId))!;
   await startImplementation(w.h.deps, { taskId: w.task.taskId, workflowRevision: approved.workflow!.revision });
-  w.h.deps.access.ownerActing = async () => undefined;
-  const start = vi.spyOn(w.h.machines, "start");
-  await runDispatchOnce(w.h.deps);
-  expect(start).not.toHaveBeenCalled();
   const operation = (await workspaceOperations(w.h.deps, w.task.workspaceId)).find(op => op.workflowMode === "IMPLEMENT")!;
-  expect(operation.status).toBe("FAILED");
+  w.h.deps.access.ownerActing = async () => undefined;
+  await expect(validateFeedbackApproval(w.h.deps, operation, operation.workflowFeedbackApproval!)).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
 });
 
 it("a co-owner's selected fix preserves the task owner binding and records the actual decider", async () => {

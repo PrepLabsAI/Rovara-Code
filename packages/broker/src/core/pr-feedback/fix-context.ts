@@ -1,6 +1,6 @@
 import {
   WorkflowFeedbackApprovalBindingSchema, WorkflowReviewFeedbackSchema, workflowFeedbackApprovalMatchesReview, agentXError,
-  type WorkflowReviewFeedback, type Principal, type WorkflowFeedbackApprovalBinding, type WorkflowFeedbackFinding,
+  type WorkflowReviewFeedback, type Principal, type WorkflowFeedbackApprovalBinding, type WorkflowFeedbackDecision, type WorkflowFeedbackFinding,
 } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { OperationRecord, TaskRecord } from "../task-flow/records.js";
@@ -30,6 +30,16 @@ export function requireSafeFeedbackSelection(task: TaskRecord, selected: Workflo
   if (selected.length === 0 || invalid) throw agentXError("CONFIG_INVALID", "Select findings with a valid fix for this candidate.");
 }
 
+/** The approval binding the owner's decision and the workflow's candidate make for a run at `activeRevision`: read from the task's own record, nothing else. */
+function approvalOf(task: TaskRecord, decision: WorkflowFeedbackDecision, activeRevision: number): WorkflowFeedbackApprovalBinding {
+  const workflow = task.workflow!;
+  return WorkflowFeedbackApprovalBindingSchema.parse({ taskId: task.taskId, requestId: decision.requestId, ownerId: task.ownerKey,
+    decisionWorkflowRevision: decision.workflowRevision, activeWorkflowRevision: activeRevision, reviewDigest: decision.reviewDigest,
+    proposalDigest: decision.proposalDigest, bundleDigests: decision.bundleDigests, candidateDigest: workflow.candidate!.digest,
+    selectedFindingIds: decision.selectedFindingIds, selectedCommentIds: decision.selectedCommentIds,
+    ...(decision.ciFailures === undefined ? {} : { ciFailuresDigest: decision.ciFailures.digest }) });
+}
+
 /**
  * The approved fix's context. `admit` (default true) asks the money check (admitRound) at the end of the evidence checks: approval (decide.ts) and start (start.ts) keep it.
  * Re-validating an approval that already passed it (validateFeedbackApproval) passes `admit: false`: from inside the fix's own run the strict hosted spend reader refuses (a run of the task is open),
@@ -46,11 +56,7 @@ export async function feedbackFixContext(deps: TaskFlowDeps, task: TaskRecord, a
   requireSafeFeedbackSelection(task, selected, decision.ownerNote);
   await refreshFeedback(deps, task);
   if (options.admit) await admitRound(deps, feedbackRoundOptions(deps), { task, caller, requestId: decision.requestId });
-  const approval = WorkflowFeedbackApprovalBindingSchema.parse({ taskId: task.taskId, requestId: decision.requestId, ownerId: task.ownerKey,
-    decisionWorkflowRevision: decision.workflowRevision, activeWorkflowRevision: activeRevision, reviewDigest: decision.reviewDigest,
-    proposalDigest: decision.proposalDigest, bundleDigests: decision.bundleDigests, candidateDigest: workflow.candidate!.digest,
-    selectedFindingIds: decision.selectedFindingIds, selectedCommentIds: decision.selectedCommentIds,
-    ...(decision.ciFailures === undefined ? {} : { ciFailuresDigest: decision.ciFailures.digest }) });
+  const approval = approvalOf(task, decision, activeRevision);
   if (!workflowFeedbackApprovalMatchesReview(approval, review)) throw agentXError("CALLBACK_FORBIDDEN", "The feedback approval no longer matches its evidence.");
   const inputs = await import("./artifacts.js").then(m => m.readFeedbackBundles(deps.feedbackArtifacts!, task));
   const comments = inputs.flatMap(input => input.bundle.comments.filter(c => selected.some(f => f.bundleDigest === input.ref.sha256 && f.commentIds.includes(c.id))));
@@ -65,13 +71,26 @@ export function feedbackFixPrompt(selected: WorkflowFeedbackFinding[], comments:
     ...(ownerNote === undefined ? [] : [`Owner instructions: ${ownerNote}`])].join("\n\n");
 }
 
-export async function validateFeedbackApproval(deps: TaskFlowDeps, operation: OperationRecord, binding: WorkflowFeedbackApprovalBinding): Promise<void> {
+/**
+ * Whether an approved fix is still the one its run was started for. `dispatcher`: the check the DISPATCHER can make. It decides nothing for a person (its task access refuses every question), holds no code host and reads no
+ * feedback artifact, so it verifies the binding against the task's own record only. The owner, the pull request and the evidence were proved on the broker at the decision and at the start, and are proved again on the broker
+ * when the worker asks (the feedback-approval callback), before the worker reads or runs anything. Asking the dispatcher for them failed every approved fix at once as "no such task" (beta 2026-12-12).
+ */
+export async function validateFeedbackApproval(deps: TaskFlowDeps, operation: OperationRecord, binding: WorkflowFeedbackApprovalBinding, options: { dispatcher: boolean } = { dispatcher: false }): Promise<void> {
   const task = await readTask(deps, binding.taskId);
   const wf = task?.workflow;
   if (operation.workflowMode !== "IMPLEMENT" || operation.companyId !== deps.companyId || task?.companyId !== deps.companyId || task.closedAt !== undefined
     || task.workspaceId !== operation.workspaceId || wf?.stage !== "IMPLEMENT" || wf.state !== "RUNNING" || wf.revision !== binding.activeWorkflowRevision
     || operation.workflowRevision !== wf.revision || JSON.stringify(operation.workflowFeedbackApproval) !== JSON.stringify(binding)
     || JSON.stringify(wf.feedbackDispatchApproval) !== JSON.stringify(binding)) throw agentXError("STALE_FENCE", "The approved feedback fix is no longer current.");
+  if (options.dispatcher) {
+    const decision = wf.feedbackDecisions?.at(-1);
+    if (wf.feedbackReview?.status !== "APPROVED" || decision?.decision !== "APPROVE") throw agentXError("CONFIG_INVALID", "The feedback fix has no current owner approval.");
+    const approval = approvalOf(task, decision, wf.revision);
+    if (!workflowFeedbackApprovalMatchesReview(approval, wf.feedbackReview)) throw agentXError("CALLBACK_FORBIDDEN", "The feedback approval no longer matches its evidence.");
+    if (JSON.stringify(approval) !== JSON.stringify(binding)) throw agentXError("STALE_FENCE", "The feedback selection changed.");
+    return;
+  }
   // The approval is verified here, not the money: it passed the check at approval and at start, and the per-run stop holds it during the run.
   const context = await feedbackFixContext(deps, task, wf.revision, { admit: false });
   if (JSON.stringify(context.approval) !== JSON.stringify(binding)) throw agentXError("STALE_FENCE", "The feedback selection changed.");

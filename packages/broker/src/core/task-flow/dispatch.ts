@@ -229,7 +229,8 @@ async function retryCloseDelivery(deps: TaskFlowDeps, queue: Queue, message: Rec
 async function feedbackApprovalRefusal(deps: TaskFlowDeps, operation: OperationRecord): Promise<string | undefined> {
   if (operation.workflowFeedbackApproval === undefined) return undefined;
   try {
-    await validateFeedbackApproval(deps, operation, operation.workflowFeedbackApproval);
+    // The dispatcher verifies the approval against the task's record only; the owner and the evidence are proved on the broker (see `validateFeedbackApproval`).
+    await validateFeedbackApproval(deps, operation, operation.workflowFeedbackApproval, { dispatcher: true });
     return undefined;
   } catch (error) {
     // The stable code goes to the log (fixed words, no ids); the person reads the sentence.
