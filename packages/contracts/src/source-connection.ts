@@ -14,6 +14,8 @@ export interface ConnectionStatus {
   /** The workspace or site the company is connected to: its id and the name people know it by. */
   tenant?: { id: string; label: string } | undefined;
   connectedBy?: string | undefined;
+  /** The connector's name for the person (never an id), when one is known. */
+  connectedByName?: string | undefined;
   connectedAt?: string | undefined;
   /** When the connection was last checked live (`whoami`). */
   checkedAt?: string | undefined;
@@ -31,6 +33,10 @@ export const ConnectionCardSchema = z.object({
   state: z.enum(CONNECTION_STATES),
   tenant: z.object({ id: z.string(), label: z.string() }).optional(),
   connectedAt: z.string().optional(),
+  /** Who connected it, by the name of a person still in the company (absent otherwise). */
+  connectedBy: z.string().max(200).optional(),
+  /** How work arrives from this source: by webhook, by poll, or both (the card can say "within 2 minutes" for a poll). */
+  inbound: z.object({ mode: z.enum(["webhook", "poll", "webhook_and_poll"]) }).optional(),
   checkedAt: z.string().optional(),
   notice: z.string().max(1000).optional(),
   /** How the person connects: a redirect to the tool (`redirect`, `install`) or a form of fields (`form`). */
@@ -65,6 +71,8 @@ export function connectionCardOf(manifest: SourceManifest, status: ConnectionSta
     connector: manifest.id, label: manifest.label, shape: manifest.shape, nouns: manifest.nouns, state,
     ...(status?.tenant === undefined ? {} : { tenant: status.tenant }),
     ...(status?.connectedAt === undefined ? {} : { connectedAt: status.connectedAt }),
+    ...(status?.connectedByName === undefined ? {} : { connectedBy: status.connectedByName }),
+    inbound: { mode: manifest.inbound.mode },
     ...(status?.checkedAt === undefined ? {} : { checkedAt: status.checkedAt }),
     ...(status?.notice === undefined ? {} : { notice: status.notice }),
     connect,

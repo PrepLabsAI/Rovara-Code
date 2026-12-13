@@ -75,6 +75,9 @@ export type TicketPressOutcome =
   | { outcome: "needs_text"; said: string }
   | { outcome: "refused"; said: string; reason: TaskActionRefusalReason | "not_linked" };
 
+/** What a host answers for a comment: the press, or that the ticket has no task (the comment is then nobody's command). */
+export type TicketCommentAnswer = TicketPressOutcome | { outcome: "no_task" };
+
 const NEEDS_TEXT = (id: TaskActionId): string => `Say what you want after the word, for example: ${id === "task.answer" ? "answer: your answer" : "changes: what to change"}.`;
 /** The lines of a confirm and what to write to go ahead: fixed words and the door's own lines (inert text made by Code), never the comment's. */
 const confirmWords = (lines: readonly string[], word: string): string => `${lines.join(" ")} To go ahead, reply "${word} confirm".`.trim();

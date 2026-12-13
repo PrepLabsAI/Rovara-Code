@@ -38,6 +38,7 @@ import { afterSlackSignIn, confirmForOldPage, type SlackPersonLinkWiring } from 
 import { isPeopleConfirmAppPath, peopleConfirmToken, routePeopleConfirmApp } from "./people-confirm-app-routes.js";
 import { SLACK_LINK_APP_PATH } from "./slack-company-wiring.js";
 import { isLinearConnectPath, routeLinearConnect, type LinearConnectWiring } from "./linear-connect-routes.js";
+import { isSourceConnectionsAppPath, isSourceConnectionsPath, routeSourceConnections, routeSourceConnectionsApp, type SourceRoutesWiring } from "./source-connection-routes.js";
 import type { HostedIntake } from "./hosted-intake.js";
 import { LESSONS_OFF, type LessonsApi } from "../core-host/lessons-api.js"; import { knowledgeSwitchedOff, type KnowledgeApi } from "../core-host/knowledge-api.js"; import { isScriptTokenHeader } from "../core/script-tokens/token-format.js";
 import type { LessonsRepeatsApi } from "../core-host/lessons-repeats-api.js";
@@ -170,6 +171,10 @@ export interface DeveloperApiConfiguration {
   slackChannels?: SlackChannelWiring;
   /** Guided onboarding PR 7: the Linear connect routes (linear-connect-routes.ts). Absent (or no company layer): those routes are unknown. */
   linearConnect?: LinearConnectWiring;
+  /** CONNECTORS: the company's Connections routes for every source connector (`source-connection-routes.ts`). Absent: they are unknown. */
+  sourceConnections?: SourceRoutesWiring;
+  /** CONNECTORS: a project's first ticket source (Jira): the host saves the new-hosted-project ticket-updates default if none is saved. */
+  onFirstTicketSource?: (companyId: string, project: string, personId: string) => Promise<void>;
   /** R1 + L1: a member links their own Linear account, and the company's admin lists and removes links (linear-account-link-routes.ts). Absent (or no company layer): those routes are unknown. */
   linearLink?: LinearLinkWiring;
   /** Slack account linking (slack-person-link-routes.ts): a person links their own Slack account in the web app, and the company's admin lists and removes links. Absent: the pending-link routes answer `not_set_up`, the others are unknown. */
@@ -2817,6 +2822,23 @@ async function linearConnectRoute(deps: DeveloperRouteDependencies, request: Ada
   }, caller, companyId, request, url);
 }
 
+/** CONNECTORS: the company's Connections routes (every source connector). Unknown, before anyone is authenticated, without the company layer or the wiring. */
+async function sourceConnectionsRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
+  const wiring = deps.developer.sourceConnections;
+  if (deps.companies === undefined || wiring === undefined) throw routeNotServed();
+  const route = devRouteOf(request.method, url.pathname);
+  if (route === undefined) throw routeNotServed("not found");
+  const caller = await authenticateCaller(deps, request.headers.authorization, route);
+  const companyId = await resolveCompany(deps.companies, caller.developerId);
+  if (companyId === undefined) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
+  return routeSourceConnections({
+    documentClient: deps.documentClient, signInTableName: deps.developer.signInTableName, wiring,
+    projectInCompany: async (project, company) => (await projectsWithPolicy(deps, [project], company)).has(project),
+    projectRole: async (project, personId, company) => (await projectGrant(memberActions(deps), project, personId, company))?.role,
+    ...(deps.developer.onFirstTicketSource === undefined ? {} : { onFirstSource: deps.developer.onFirstTicketSource }),
+  }, caller, companyId, request, url);
+}
+
 /** R1 + L1: the member's own Linear link routes and the admin's list of links. Unknown, before anyone is authenticated, without the company layer or the wiring. */
 async function linearAccountLinkRoute(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> {
   const wiring = deps.developer.linearLink;
@@ -3156,6 +3178,7 @@ function routePreAuthDeveloperPath(deps: DeveloperRouteDependencies, request: Ad
   if (isSlackChannelLinkPath(url.pathname)) return slackChannelLinkRoute(deps, request, url);
   if (isSlackInstallPath(url.pathname)) return slackInstallRoute(deps, request, url);
   if (isLinearConnectPath(url.pathname)) return linearConnectRoute(deps, request, url);
+  if (isSourceConnectionsPath(url.pathname)) return sourceConnectionsRoute(deps, request, url);
   const companyOwn = routeCompanyOwnPath(deps, request, url);
   if (companyOwn !== undefined) return companyOwn;
   if (url.pathname === "/v1/dev/company/preapprovals" || url.pathname.startsWith("/v1/dev/company/preapprovals/")) return companyPreapprovalRoute(deps, request, url);
@@ -3412,6 +3435,17 @@ export async function routeAppRequest(deps: DeveloperRouteDependencies, request:
     throw routeNotServed();
   }
   const caller = await authenticateCaller(deps, request.headers.authorization, route);
+  // CONNECTORS: the Connections card's routes are the broker's own (the source connectors' wiring is the broker's, not the core's).
+  if (isSourceConnectionsAppPath(url.pathname) && deps.developer.sourceConnections !== undefined && deps.companies !== undefined) {
+    const companyId = await resolveCompany(deps.companies, caller.developerId);
+    if (companyId === undefined) throw agentXError("AUTH_REQUIRED", SIGN_IN_AGAIN);
+    const value = await routeSourceConnectionsApp({
+      documentClient: deps.documentClient, signInTableName: deps.developer.signInTableName, wiring: deps.developer.sourceConnections,
+      projectInCompany: async (project, company) => (await projectsWithPolicy(deps, [project], company)).has(project),
+      projectRole: async (project, personId, company) => (await projectGrant(memberActions(deps), project, personId, company))?.role,
+    }, caller, companyId, request, url);
+    return { statusCode: 200, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) } as BrokerResponse;
+  }
   // The core gets the request without its credentials: the caller is already the verified one.
   const { authorization: _credential, ...headers } = request.headers;
   void _credential;

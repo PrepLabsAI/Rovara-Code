@@ -31,6 +31,7 @@ import type { TicketPromptInput, TicketPromptOutcome } from "../core-host/ticket
 import { CHANGES_SENT_WORDS, planNoteSavedWords } from "../core/notifier/plan-note-words.js";
 import { TASK_MESSAGE_WORDS } from "../core-host/app/task-message.js";
 import { STOP_NOT_YOURS } from "../core/task-flow/stop-request.js";
+import { parseTicketCommand, type TicketPressOutcome } from "../core/sources/ticket-press.js";
 import { createLinearApiAccess, workspaceOfIssueUrl, type LinearCommentRecord } from "../plugins/tracker/linear/api.js";
 import { linearTracker, type LinearTrackerAccess } from "../plugins/tracker/linear/index.js";
 import type { LinearAgentActivityInput } from "../plugins/tracker/linear/api.js";
@@ -110,6 +111,16 @@ export interface LinearAppIntakeWiring {
    * (`core-host/ticket-messages.ts`: the same store, delivery and permission rule as every message). Undefined for a company with no intake here. Absent: follow-ups are told they are not read.
    */
   deliverPrompt?: ((companyId: OrgId, input: TicketPromptInput) => Promise<TicketPromptOutcome | undefined>) | undefined;
+  /**
+   * CONNECTORS J5: a comment that is a command (`approve`, `reject`, `changes: ...`, `answer: ...`, `merge`, `stop`) is a PRESS of the one action door, as the person the comment's account is linked to (`core/sources/ticket-press.ts`). Absent, or
+   * `no_task` / `not_a_command` answered: the comment is an ordinary message to the ticket's task.
+   */
+  pressFromComment?: ((companyId: OrgId, input: { account: { provider: string; tenant: string; accountId: string }; ticket: { id: string; url: string; container: string }; commentId: string; text: string }) => Promise<TicketPressOutcome | { outcome: "no_task" }>) | undefined;
+  /**
+   * Remembers who was told a refusal on a ticket: true the FIRST time for this person on this ticket (and remembers it), false after. A teammate's comment is never answered with "only the owner can message Rovara" or "not linked" again
+   * and again under every comment of a customer's ticket. Absent: no memory (a refusal to a command is said each time).
+   */
+  toldRefusal?: ((companyId: OrgId, issueRef: string, accountId: string) => Promise<boolean>) | undefined;
   /**
    * Whether the core root has been built yet. A delivery that arrives before it (a cold start) is answered 503 so Linear tries again; a company that has no intake once the root IS built is a quiet skip, never a 503
    * (Linear would retry it for ever). Absent: the root is taken to be built.
@@ -490,9 +501,34 @@ async function deliverComment(wiring: LinearAppIntakeWiring, ids: Ids, event: Li
   if (comment.mentionsApp) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "session_comment" }); return; }
   // The team is Linear's word, not the delivery's.
   if (comment.issue.teamId === undefined || comment.issue.teamId.toLowerCase() !== heard.pick.teamId.toLowerCase()) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "other_team" }); return; }
-  const outcome = await wiring.deliverPrompt(ids.companyId, {
-    account: { provider: "linear", tenant: heard.connectedWorkspace, accountId: comment.authorId }, ticket: { id: comment.issue.ref, url: comment.issue.url }, activityId: comment.commentId, text: comment.body, stop: false,
-  });
+  const account = { provider: "linear", tenant: heard.connectedWorkspace, accountId: comment.authorId };
+  const ticket = { id: comment.issue.ref, url: comment.issue.url };
+  const reply = async (words: string): Promise<void> => {
+    try {
+      // One reply, under the thread's top comment, with an id made from the comment: the same delivery again is the same reply.
+      await linearCompanyApiAccess(wiring.connections, ids.companyId, wiring.fetch).reply!.reply({
+        orgId: ids.companyId, issueKey: comment.issue.ref, text: words, commentKey: `comment-outcome:${comment.commentId}`, parentId: comment.parentId ?? comment.commentId,
+      });
+    } catch (error) {
+      // A refusal that will never pass is logged; anything else may pass, so the delivery is given back and Linear tells it again (the message is saved once, the reply made once).
+      const permanent = error instanceof TrackerWriteRefusedError || (error instanceof AgentXError && PERMANENT_CODES.has(error.code));
+      wiring.log({ event: "linear.comment_reply_failed", ...ids, code: error instanceof AgentXError ? error.code : error instanceof TrackerWriteRefusedError ? "TRACKER_WRITE_REFUSED" : "unknown", retry: !permanent });
+      if (!permanent) throw error;
+    }
+  };
+  // A command word is addressed to Rovara: it is pressed on the one action door, and the answer is said once under the comment.
+  if (wiring.pressFromComment !== undefined && parseTicketCommand(comment.body) !== undefined) {
+    const pressed = await wiring.pressFromComment(ids.companyId, { account, ticket: { ...ticket, container: heard.pick.teamId }, commentId: comment.commentId, text: comment.body });
+    if (pressed.outcome !== "no_task" && pressed.outcome !== "not_a_command") {
+      wiring.log({ event: "linear.comment_pressed", ...ids, outcome: pressed.outcome });
+      const refusal = pressed.outcome === "refused" && (pressed.reason === "not_linked" || pressed.reason === "not_yours" || pressed.reason === "not_found");
+      // One short refusal per person per ticket: a person who was told does not hear it again under their next command.
+      if (refusal && wiring.toldRefusal !== undefined && !await wiring.toldRefusal(ids.companyId, comment.issue.ref, comment.authorId)) return;
+      await reply(pressed.said);
+      return;
+    }
+  }
+  const outcome = await wiring.deliverPrompt(ids.companyId, { account, ticket, activityId: comment.commentId, text: comment.body, stop: false });
   if (outcome === undefined) {
     if (wiring.rootBuilt?.() === false) throw agentXError("RUNTIME_UNAVAILABLE", "the core is not built yet");
     wiring.log({ event: "linear.intake_not_wired", ...ids });
@@ -501,19 +537,11 @@ async function deliverComment(wiring: LinearAppIntakeWiring, ids: Ids, event: Li
   wiring.log({ event: "linear.comment_delivered", ...ids, outcome: outcome.outcome });
   // A ticket with no Rovara task is not Rovara's conversation: nothing is said there.
   if (outcome.outcome === "no_task") return;
+  // A comment that is not addressed to Rovara (no @mention: that is the session's path, and no command word) is never answered with a refusal: a teammate's comment on a customer's ticket is theirs to write.
+  if (outcome.outcome === "not_yours" || outcome.outcome === "not_linked" || outcome.outcome === "refused") { wiring.log({ event: "linear.comment_refusal_not_said", ...ids, outcome: outcome.outcome }); return; }
   const words = promptWords(outcome, agentLinksOf(await wiring.app().catch(() => undefined)), false);
   if (words === undefined) return;
-  try {
-    // One reply, under the thread's top comment, with an id made from the comment: the same delivery again is the same reply.
-    await linearCompanyApiAccess(wiring.connections, ids.companyId, wiring.fetch).reply!.reply({
-      orgId: ids.companyId, issueKey: comment.issue.ref, text: words, commentKey: `comment-outcome:${comment.commentId}`, parentId: comment.parentId ?? comment.commentId,
-    });
-  } catch (error) {
-    // A refusal that will never pass is logged; anything else may pass, so the delivery is given back and Linear tells it again (the message is saved once, the reply made once).
-    const permanent = error instanceof TrackerWriteRefusedError || (error instanceof AgentXError && PERMANENT_CODES.has(error.code));
-    wiring.log({ event: "linear.comment_reply_failed", ...ids, code: error instanceof AgentXError ? error.code : error instanceof TrackerWriteRefusedError ? "TRACKER_WRITE_REFUSED" : "unknown", retry: !permanent });
-    if (!permanent) throw error;
-  }
+  await reply(words);
 }
 
 /**

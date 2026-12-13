@@ -58,6 +58,12 @@ export function fakeJiraCloud(): FakeJira {
     const search = /^\/rest\/api\/3\/search\/jql$/u.exec(path);
     if (search !== null) {
       const jql = url.searchParams.get("jql") ?? "";
+      // The comment reader's query: the issues of some projects that changed lately (every issue the fake holds counts as changed).
+      const projects = /project in \(([^)]*)\)/u.exec(jql);
+      if (projects !== null && /updated >= -/u.test(jql)) {
+        const keys = [...projects[1]!.matchAll(/"([A-Z][A-Z0-9_]*)"/gu)].map((match) => match[1]!);
+        return json(200, { issues: [...world.issues.values()].filter((entry) => keys.includes(entry.key.split("-")[0]!)).map((entry) => ({ key: entry.key, id: entry.id, fields: { summary: entry.summary } })) });
+      }
       const labelMatch = /labels = "([^"]+)"/u.exec(jql);
       const mine = /assignee = currentUser\(\)/u.test(jql);
       const issues = [...world.issues.values()].filter((entry) => entry.status.category !== "done" && ((labelMatch !== null && entry.labels.includes(labelMatch[1]!)) || (mine && entry.assignee === ROVARA_ACCOUNT)));
@@ -79,7 +85,7 @@ export function fakeJiraCloud(): FakeJira {
       found.status = target;
       return json(204);
     }
-    if (rest === "/comment" && method === "GET") return json(200, { comments: [...found.comments].reverse().map((comment) => ({ id: comment.id, author: { accountId: comment.author }, body: comment.body, properties: comment.properties, created: comment.created, updated: comment.updated })), total: found.comments.length });
+    if (rest === "/comment" && method === "GET") return json(200, { comments: [...found.comments].reverse().map((comment) => ({ id: comment.id, author: { accountId: comment.author, displayName: comment.author === ROVARA_ACCOUNT ? "Rovara" : "Someone", accountType: comment.author === ROVARA_ACCOUNT ? "app" : "atlassian" }, body: comment.body, properties: comment.properties, created: comment.created, updated: comment.updated })), total: found.comments.length });
     if (rest === "/comment" && method === "POST") {
       const posted = body as { body: unknown; properties?: Array<{ key: string; value: unknown }> };
       const comment: Comment = { id: String(nextComment += 1), author: ROVARA_ACCOUNT, body: posted.body, properties: posted.properties ?? [], created: "2026-12-13T12:00:00.000+0000", updated: "2026-12-13T12:00:00.000+0000" };

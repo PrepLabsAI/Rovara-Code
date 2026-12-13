@@ -46,6 +46,7 @@ import { CompanySecrets } from "./company-secrets.js";
 import { SlackCompanyTokenReader } from "./slack-company-token-reader.js";
 import { addGithubWebhookSecret, GITHUB_WEBHOOK_ROUTE, guardGithubWebhookRoute } from "./github-webhook.js";
 import { guardLinearWebhookRoute, LINEAR_WEBHOOK_ROUTE } from "./linear-webhook.js";
+import { addSourcesPollRule, JIRA_BELL_ROUTE } from "./sources-poll.js";
 import { SavedEnvImages } from "./saved-env-images.js";
 import { DeveloperSignIn, developerSignInParameters } from "./developer-signin.js";
 import { connectDispatcherLessonsPeople } from "./dispatcher-lessons-people.js";
@@ -930,6 +931,15 @@ export class ControlPlaneStack extends Stack {
     if (naming.env !== undefined) {
       new CfnOutput(this, "LinearWebhookUrl", { value: publicApiUrl(api, "/v1/linear/webhooks") });
     }
+    // CONNECTORS J4: Jira's webhook (a bell: it only means "look now"); the broker verifies Jira's own signature under the company's secret (infra/lib/sources-poll.ts). Named environments and the legacy install alike.
+    new apigwv2.CfnRoute(this, "JiraBellRoute", {
+      apiId: api.ref,
+      routeKey: JIRA_BELL_ROUTE,
+      target: `integrations/${integration.ref}`,
+      authorizationType: "NONE",
+    });
+    // CONNECTORS J2: the scheduled source poll tick, once a minute.
+    addSourcesPollRule(this, broker);
     // GitHub signs webhook bodies itself; the broker verifies its HMAC and linked repository scope.
     const githubWebhookRoute = new apigwv2.CfnRoute(this, "GithubWebhookRoute", {
       apiId: api.ref,

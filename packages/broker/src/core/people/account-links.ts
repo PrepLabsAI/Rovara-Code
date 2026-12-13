@@ -41,8 +41,8 @@ export function cleanDisplay(value: unknown): string {
 
 /** An outside account: the provider, its workspace or site, and its own id for the person. */
 export interface LinkedAccountRef { provider: string; tenant: string; accountId: string }
-/** One link as stored. `via: "self"` is the only way a link is made: the person proved the account with the provider's own sign-in. */
-export interface AccountLink extends LinkedAccountRef { personId: string; display: string; via: "self"; linkedAt: string }
+/** One link as stored. `via: "self"`: the person proved the account with the provider's own sign-in. `via: "admin"`: a company owner or admin matched the account to the member (a source with no sign-in for the member, Jira first); it is audited and only a company admin can make it. */
+export interface AccountLink extends LinkedAccountRef { personId: string; display: string; via: "self" | "admin"; linkedAt: string }
 
 export const accountLinksPk = (companyId: string): string => orgScoped(OrgIdSchema.parse(companyId), ACCOUNT_LINK);
 export const accountOfPk = (companyId: string): string => orgScoped(OrgIdSchema.parse(companyId), ACCOUNT_OF);
@@ -67,8 +67,8 @@ function auditItem(companyId: string, action: "tracker.account_linked" | "tracke
 function linkOfRow(companyId: string, row: StoredDocument | undefined, entityType: string, keyOf: (link: AccountLink) => DocumentKey): AccountLink | undefined {
   if (row === undefined || row["entityType"] !== entityType || row["companyId"] !== companyId) return undefined;
   const { provider, tenant, accountId, personId, display, linkedAt } = row;
-  if (!isLinkProvider(provider) || !isLinkKeyPart(tenant) || !isLinkKeyPart(accountId) || !isPersonId(personId) || row["via"] !== "self" || typeof linkedAt !== "string") return undefined;
-  const link: AccountLink = { provider, tenant, accountId, personId, display: cleanDisplay(display), via: "self", linkedAt };
+  if (!isLinkProvider(provider) || !isLinkKeyPart(tenant) || !isLinkKeyPart(accountId) || !isPersonId(personId) || (row["via"] !== "self" && row["via"] !== "admin") || typeof linkedAt !== "string") return undefined;
+  const link: AccountLink = { provider, tenant, accountId, personId, display: cleanDisplay(display), via: row["via"], linkedAt };
   const key = keyOf(link);
   return row["pk"] === key.pk && row["sk"] === key.sk ? link : undefined;
 }
@@ -101,12 +101,12 @@ export type AccountLinkOutcome = "linked" | "same" | "taken" | "person_has_anoth
  * `companyId`, and that `tenant` is the workspace the company is connected to. `linked`: written now. `same`: this person already holds exactly this account. `taken`: another person of the company
  * holds the account (nothing changed). `person_has_another`: this person holds a different account for the provider (nothing changed; unlink first).
  */
-export async function linkAccount(store: Pick<DocumentStore, "get" | "transact">, input: LinkedAccountRef & { companyId: string; personId: string; display: string; linkedAt: string; audit?: AccountLinkAudit }): Promise<AccountLinkOutcome> {
+export async function linkAccount(store: Pick<DocumentStore, "get" | "transact">, input: LinkedAccountRef & { companyId: string; personId: string; display: string; linkedAt: string; audit?: AccountLinkAudit; /** `admin`: an owner or admin matched it (default `self`). */ via?: "self" | "admin" }): Promise<AccountLinkOutcome> {
   const companyId = OrgIdSchema.parse(input.companyId);
   if (!isPersonId(input.personId)) throw new Error("the account link is not valid");
   const accountKey = accountLinkKey(companyId, input);
   const personKey = accountOfKey(companyId, input.personId, input.provider);
-  const fields = { companyId, provider: input.provider, tenant: input.tenant, accountId: input.accountId, personId: input.personId, display: cleanDisplay(input.display), via: "self", linkedAt: input.linkedAt };
+  const fields = { companyId, provider: input.provider, tenant: input.tenant, accountId: input.accountId, personId: input.personId, display: cleanDisplay(input.display), via: input.via ?? "self", linkedAt: input.linkedAt };
   const written = await store.transact([
     { kind: "put", item: { ...accountKey, entityType: ACCOUNT_LINK, ...fields }, condition: when.absent() },
     { kind: "put", item: { ...personKey, entityType: ACCOUNT_OF, ...fields }, condition: when.absent() },

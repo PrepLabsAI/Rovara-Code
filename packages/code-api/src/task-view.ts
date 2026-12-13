@@ -80,7 +80,7 @@ export type TaskRowViewWire = z.infer<typeof TaskRowViewWireSchema>;
 export const TaskViewWireSchema = loose({
   id: z.string().nullish(), version: z.number().nullish(),
   project: loose({ id: z.string().nullish(), name: z.string().nullish() }).nullish(),
-  source: loose({ kind: z.string().nullish(), connector: z.string().nullish(), label: z.string().nullish(), link: z.string().nullish(), requestedBy: person.nullish() }).nullish(),
+  source: loose({ kind: z.string().nullish(), link: z.string().nullish(), requestedBy: person.nullish() }).nullish(),
   /** The request as given, never rewritten. */
   asked: z.string().nullish(),
   title: z.string().nullish(),
