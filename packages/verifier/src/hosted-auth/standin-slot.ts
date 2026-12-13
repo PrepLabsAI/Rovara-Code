@@ -158,6 +158,13 @@ async function readLedger(path: string): Promise<{ requests: LedgerRow[]; readab
   } catch { return { requests: [], readable: false }; }
 }
 
+/** What `docker inspect` of the stand-in says: its status and its address (a container on the sandbox's own namespace has none of its own: it is on loopback), or "gone" when it is not there or not running. */
+function containerSeen(network: StandInSlotInput["network"], state: { code: number; stdout: string }): "gone" | { status: string; ip: string | undefined } {
+  const [status, ip] = state.stdout.trim().split(" ");
+  if (state.code !== 0 || (status !== "running" && status !== "created")) return "gone";
+  return { status, ip: typeof network === "string" ? ip : LOOPBACK };
+}
+
 /** Waits for the container's `.ready` file (written last) and an address on the run network; refuses when it died or the time ran out. */
 async function waitUntilReady(input: StandInSlotInput, layout: Layout, plan: StandInPlan, name: string, signal: AbortSignal): Promise<StandInAddresses | { refused: StandInRefusal }> {
   const sleep = input.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
@@ -167,11 +174,10 @@ async function waitUntilReady(input: StandInSlotInput, layout: Layout, plan: Sta
     if (signal.aborted) return { refused: "stand-in-not-ready" };
     const ready = await openRegularFile(join(layout.outDir, `${plan.provider}.ready`)).then(async ({ handle }) => { await handle.close(); return true; }, () => false);
     const state = await input.docker.run(["inspect", "-f", "{{.State.Status}} {{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name], { signal, timeoutMs: ADMIN_TIMEOUT_MS });
-    // A container on the sandbox's own namespace has no address of its own: it is on loopback.
-    const [status, ip] = typeof input.network === "string" ? state.stdout.trim().split(" ") : [state.stdout.trim().split(" ")[0], LOOPBACK];
+    const seen = containerSeen(input.network, state);
     // A container that is gone (the hosted one is removed as it exits) or not running is a stand-in that failed.
-    if (state.code !== 0 || (status !== "running" && status !== "created")) return { refused: "stand-in-failed" };
-    if (ready && state.code === 0 && status === "running" && ip !== undefined && IPV4.test(ip)) return { ip };
+    if (seen === "gone") return { refused: "stand-in-failed" };
+    if (ready && seen.status === "running" && seen.ip !== undefined && IPV4.test(seen.ip)) return { ip: seen.ip };
     if (now() >= readyBy) return { refused: "stand-in-not-ready" };
     await sleep(READY_POLL_MS);
   }

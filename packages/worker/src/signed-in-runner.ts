@@ -11,11 +11,12 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { ProjectCommandSchema, type AppCapability, type AppCapabilityEntry, type SignedInPageAssertion, type SignedInRecipe } from "@agentx/contracts";
 import {
   SIGNED_IN_STEP_ENTRY, SIGNED_IN_STEP_OUTPUT_MAX_BYTES, SIGNED_IN_STEP_SECRET_ENV, encodeSignedInStepPlan, encodeSignedInStepSecret, executorContainerArgs, parseSignedInStepOutput, runSignedInOnHost, signedInCouldntCheck,
-  verifyExecutorSeccompProfile, type HostedDriverPart, type SandboxRunInput, type SandboxRunResult, type SandboxRunner, type SignedInDriver, type SignedInHooks, type SignedInRunMaterial, type SignedInSideName, type SignedInStepOutput, type SignedInUnitRunner,
+  verifyExecutorSeccompProfile, type HostedDriverPart, type SignedInCheckResult, type SandboxRunInput, type SandboxRunResult, type SandboxRunner, type SignedInDriver, type SignedInHooks, type SignedInRunMaterial, type SignedInSideName, type SignedInStepOutput, type SignedInUnitRunner,
 } from "@agentx/verifier";
 import { CONTAINER_NAME, EXECUTOR_LABEL, IMAGE_REFERENCE, PROBE_SCRIPT, appRepository, keepingCandidateFiles, type BrowserEvidenceWorkInput } from "./browser-evidence-run.js";
 import { isWorkspaceUnsafe } from "./verification/original-code.js";
-import { standInRunDirectory, standInSlotOf, STAND_IN_HOST } from "./signed-in-stand-in.js";
+import type { SealedRoundView } from "./verification/checks.js";
+import { standInPlanPart, standInRunDirectory, standInSecretPart, standInSlotOf, STAND_IN_HOST } from "./signed-in-stand-in.js";
 
 /**
  * Whether this worker has what a signed-in runner needs: the executor image its boot configures (`EXECUTOR_IMAGE`, an image reference). There is NO per-environment switch: beta and production run the same worker, and a worker has
@@ -51,10 +52,10 @@ type Admitted = Readonly<{
   repositoryDirectory: string; cwd: string; originalRepositories: Array<{ directory: string; commit: string }>;
 }>;
 
-/** Where a unit can run: the task sandbox an executor image and the pinned seccomp profile, a docker client, and the one repository the app lives in. Undefined otherwise (never a guess, never the host). */
+/** Where a unit can run: the task sandbox (or the open sealed round's check sandbox, which the caller names), an executor image and the pinned seccomp profile, a docker client, and the one repository the app lives in. Undefined otherwise (never a guess, never the host). */
 function admit(work: BrowserEvidenceWorkInput, options: SignedInRunnerOptions): Admitted | undefined {
   const { docker, sandboxName, executorImage } = work;
-  if (work.runners.kind !== "sandbox" || sandboxName === undefined || !CONTAINER_NAME.test(sandboxName) || docker?.execBytes === undefined || executorImage === undefined || !IMAGE_REFERENCE.test(executorImage)) return undefined;
+  if ((work.runners.kind !== "sandbox" && work.runners.kind !== "sealed") || sandboxName === undefined || !CONTAINER_NAME.test(sandboxName) || docker?.execBytes === undefined || executorImage === undefined || !IMAGE_REFERENCE.test(executorImage)) return undefined;
   let seccompPath: string;
   try { seccompPath = (options.seccompProfile ?? work.seccompProfile ?? verifyExecutorSeccompProfile)(); } catch { return undefined; }
   const app = appRepository(work);
@@ -131,7 +132,8 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
   const now = options.now ?? Date.now;
   return (work, onFault) => {
     let faulted = false;
-    return async ({ unit, app, signal }) => {
+    /** One unit, run in the sandbox it is given (the task's own, or the open sealed round's check sandbox beside its test services). */
+    const runUnit = async ({ unit, app, signal }: Parameters<SignedInUnitRunner>[0], round: SealedRoundView | undefined): Promise<SignedInCheckResult> => {
       // Each unit has its own window: the units of one run do not share one.
       const unitStart = now();
       if (faulted) return signedInCouldntCheck("a", "host_failed");
@@ -140,7 +142,7 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
       if (admitted === undefined) return signedInCouldntCheck("a", "session_path_not_available");
       if (value === undefined) return signedInCouldntCheck("a", "app_did_not_start");
       // Fixed here, so the helpers below (function declarations lose a check made above them) read them without a guess.
-      const sandboxSide: Admitted = admitted;
+      const sandboxSide: Admitted = round === undefined ? admitted : { ...admitted, sandboxName: round.sandboxName };
       const appSide: AppCapability = value;
       const unitDeadline = unitStart + Math.min(work.budgetMs, UNIT_MS);
       const sandbox = sandboxRunnerOver(work, sandboxSide.cwd, signal);
@@ -161,25 +163,33 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
         try { return await minter({ recipe, role, account, signingSecret: material.signingSecret }); } catch (error) { if (isWorkspaceUnsafe(error)) throw error; return "failed"; }
       }
 
-      /** One role on the side whose app is up: one container. */
-      async function step(side: SignedInSideName, profileId: string, deadline: number): Promise<RoleOutcome | "app_did_not_start" | "time_limit"> {
+      /** What one role's step is made of, or the outcome that ends it before a container is started (a role, an account or two assertions it lacks; no session path here; a session that cannot be made). */
+      async function roleParts(profileId: string) {
         const check = unit.roleChecks.find((item) => item.profileId === profileId);
         const account = material.accounts.find((item) => item.profileId === profileId);
         const role = recipe.roles.find((item) => item.profileId === profileId);
         const assertions = check === undefined ? [] : [check.positive, check.negative].flatMap((id) => { const found = assertionById.get(id); return found === undefined ? [] : [found]; });
-        if (account === undefined || role === undefined || assertions.length !== 2 || (recipe.sessionPath !== "a" && recipe.sessionPath !== "c")) return { output: undefined, unavailable: true };
-        // Path c of a hosted provider: the session the stand-in made for this role (it has none for a role it does not know: "unavailable"). Any other path c: the sandbox's own helper makes the cookie.
-        const standInSession = hosted !== undefined && recipe.sessionPath === "c" ? hosted.standIn.mintSignIn(role.roleRef) : undefined;
-        if (standInSession === null) return { output: undefined, unavailable: true };
+        const unavailable: RoleOutcome = { output: undefined, unavailable: true };
+        if (account === undefined || role === undefined || assertions.length !== 2 || (recipe.sessionPath !== "a" && recipe.sessionPath !== "c")) return unavailable;
+        // Path c: the session the stand-in made for this role when the app signs in through a hosted provider (none for a role it does not know), else the cookie the sandbox's own helper makes.
+        const standInSession = hosted === undefined || recipe.sessionPath !== "c" ? undefined : hosted.standIn.mintSignIn(role.roleRef);
+        if (standInSession === null) return unavailable;
         const minted = recipe.sessionPath === "c" && hosted === undefined ? await mintCookie(role, account) : undefined;
-        if (minted === "unavailable" || minted === "failed") return minted === "failed" ? { output: undefined } : { output: undefined, unavailable: true };
+        if (minted === "unavailable") return unavailable;
+        if (minted === "failed") return { output: undefined } satisfies RoleOutcome;
+        return { account, assertions, path: recipe.sessionPath, minted, standInSession };
+      }
+
+      /** One role on the side whose app is up: one container. */
+      async function step(side: SignedInSideName, profileId: string, deadline: number): Promise<RoleOutcome | "app_did_not_start" | "time_limit"> {
+        const parts = await roleParts(profileId);
+        if ("output" in parts) return parts;
         const runMs = Math.min(STEP_MS, deadline - now() - CLEANUP_RESERVE_MS - START_MARGIN_MS);
         if (runMs < 1_000) return "time_limit";
         const name = options.newName?.() ?? `rovara-si-${randomBytes(6).toString("hex")}`;
-        const plan = encodeSignedInStepPlan({ schemaVersion: "signed-in-step/v1", side, port: appSide.port, readyPath, path: recipe.sessionPath, recipe, roleProfileId: profileId, assertions, runMs,
-          ...(hosted === undefined ? {} : { standIn: { target: hosted.standIn.publicOrigin, origins: [...new Set(hosted.standIn.bridgeOrigins)] } }) });
-        const secret = encodeSignedInStepSecret({ account: { email: account.email, password: account.password }, ...(minted === undefined ? {} : { minted }), ...(standInSession === undefined || standInSession === null ? {} : { standInSession: { cookies: [...standInSession.cookies], localStorage: [...standInSession.localStorage] } }) });
-        const parsed = await runStepContainer(sandboxSide, { name, plan, secret, runMs, assertionIds: assertions.map((assertion) => assertion.id), signal });
+        const plan = encodeSignedInStepPlan({ schemaVersion: "signed-in-step/v1", side, port: appSide.port, readyPath, path: parts.path, recipe, roleProfileId: profileId, assertions: parts.assertions, runMs, ...standInPlanPart(hosted?.standIn) });
+        const secret = encodeSignedInStepSecret({ account: { email: parts.account.email, password: parts.account.password }, ...(parts.minted === undefined ? {} : { minted: parts.minted }), ...standInSecretPart(parts.standInSession) });
+        const parsed = await runStepContainer(sandboxSide, { name, plan, secret, runMs, assertionIds: parts.assertions.map((assertion) => assertion.id), signal });
         if (parsed === undefined) return { output: undefined };
         blocked += parsed.blocked;
         // A real provider's host the page asked for is the stand-in's contact: the run ends "egress_attempted" whatever the sides said.
@@ -280,7 +290,7 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
       let result: Awaited<ReturnType<typeof runSignedInOnHost<Session>>>;
       try {
         result = await runSignedInOnHost<Session>({
-          app, roles: unit.roles, assertions: unit.assertions, roleChecks: unit.roleChecks, claimText: unit.claimText, checkoutDir: sandboxSide.repositoryDirectory, startedServices: [], seededAccounts: readsAccountsFile(app),
+          app, roles: unit.roles, assertions: unit.assertions, roleChecks: unit.roleChecks, claimText: unit.claimText, checkoutDir: sandboxSide.repositoryDirectory, startedServices: round?.services ?? [], seededAccounts: readsAccountsFile(app),
           runner: sandbox, baseEnv: {}, port: appSide.port, runId: randomUUID(), signal,
           makeDriver: ({ hooks, recipe, material }) => driverOf({ recipe, material, hooks }),
           ...(hostedUnit === undefined ? {} : { hosted: {
@@ -292,6 +302,22 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
       // A fault that must stop the task is told after the unit; no other unit starts once it is.
       if (fault !== undefined) { faulted = true; onFault(fault); }
       return result;
+    };
+    return async (input) => {
+      const { freshServices, sealedRound, endRound } = work.runners;
+      // No test services in this task: the task's own sandbox, and no service for the app (a stack that keeps sessions in a database is "sandbox_services_missing").
+      if (freshServices === undefined) return runUnit(input, undefined);
+      // Test services: the unit runs in a sealed round of its own (fresh helpers from the pinned images, seeded by the candidate's code), closed when the unit is over. A round that cannot be opened is an app that did not start.
+      let round: SealedRoundView | undefined;
+      try {
+        await freshServices.call(work.runners, input.signal);
+        round = sealedRound?.call(work.runners);
+      } catch (error) {
+        if (isWorkspaceUnsafe(error)) { faulted = true; onFault(error as Error); }
+      }
+      try {
+        return round === undefined ? signedInCouldntCheck("a", "app_did_not_start") : await runUnit(input, round);
+      } finally { await endRound?.call(work.runners).catch(() => undefined); }
     };
   };
 }

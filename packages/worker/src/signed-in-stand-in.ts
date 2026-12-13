@@ -3,7 +3,7 @@
 // (the tmpfs the host's Docker sees at the same path), never in the workspace the sandbox mounts, and the folder is removed when the unit is over.
 import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
-import type { StandInSlotInput } from "@agentx/verifier";
+import type { PreparedStandIn, SignedInStepPlan, SignedInStepSecret, StandInSlotInput } from "@agentx/verifier";
 import { EXECUTOR_LABEL } from "./browser-evidence-run.js";
 import type { DockerCli } from "./docker-cli.js";
 import { createRunDirectoryFiles } from "./service-env.js";
@@ -41,4 +41,12 @@ export function standInSlotOf(input: { docker: Pick<DockerCli, "run">; runDir: s
     docker: slotDockerOf(input.docker), runDir: input.runDir, executorImage: input.executorImage, network: { joins: input.sandbox }, labelArgs: ["--label", `${EXECUTOR_LABEL}=1`], lifetimeMs: STAND_IN_LIFETIME_MS,
     ...(uid === undefined || gid === undefined || uid === 0 || uid === 1000 ? {} : { runAsUser: `${String(uid)}:${String(gid)}` }),
   };
+}
+
+/** The part of a step's plan that names the stand-in: where it is on the sandbox's loopback and the origins the browser may be answered for. Nothing for an app with no stand-in. */
+export const standInPlanPart = (standIn: PreparedStandIn | undefined): Pick<SignedInStepPlan, "standIn"> | Record<string, never> => (standIn === undefined ? {} : { standIn: { target: standIn.publicOrigin, origins: [...new Set(standIn.bridgeOrigins)] } });
+
+/** The part of a step's secret that carries the session the stand-in made for the role (path c of a hosted provider), copied out of its read-only form. */
+export function standInSecretPart(session: ReturnType<PreparedStandIn["mintSignIn"]> | undefined): Pick<SignedInStepSecret, "standInSession"> | Record<string, never> {
+  return session === undefined || session === null ? {} : { standInSession: { cookies: [...session.cookies], localStorage: [...session.localStorage] } };
 }

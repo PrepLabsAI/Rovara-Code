@@ -95,6 +95,7 @@ export { runSignedInOnHost } from "./host/signed-in-host-run.js";
 export type { SignedInHostRunInput } from "./host/signed-in-host-run.js";
 export type { HostedDriverPart } from "./host/signed-in-hosted-auth.js";
 export type { StandInSlotInput } from "./hosted-auth/standin-slot.js";
+export type { PreparedStandIn } from "./hosted-auth/standin-contract.js";
 export type { SignedInHooks } from "./host/signed-in-host-hooks.js";
 export type { SignedInRunMaterial } from "./executor/signed-in-secrets.js";
 export { signedInCouldntCheck } from "./executor/signed-in-check.js";

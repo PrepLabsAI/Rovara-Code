@@ -753,6 +753,8 @@ interface RoundState {
   fakes: FakeUsagePort | undefined;
   /** Absent while the round is still starting. */
   runners: CheckRunners | undefined;
+  /** What the signed-in check reads of this round: each real-software helper's host name and connection variables (the values the round's env file gives every command). */
+  services: NonNullable<ReturnType<NonNullable<CheckRunners["sealedRound"]>>>["services"];
   /** Ends the sealed round (the check sandbox removed, the working sandbox put back). */
   sealedClose(): Promise<void>;
 }
@@ -1080,6 +1082,7 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
       const applyFixture = seedFileApplier({ docker, rootPath: root, repositoryPaths: input.repositoryPaths, items: resolved, helpers: session.helpers, log, onLoaded: noteSeedFile });
       const state: RoundState = {
         applyFixture, number, session, counted: countedRound.session, resets: countedRound.resets, plan, files: roundFiles, redactor: roundRedactor, startMs, dnsStarted, runners, sealedClose: closeSealed,
+        services: resolved.flatMap((item) => (item.env === undefined ? [] : [{ name: item.plan.id, host: item.env.host, env: Object.fromEntries(buildServiceEnvironment({ sandbox: "check", sinkholeUrl: SINKHOLE_URL, dependencies: [item.env] }).entries) }])),
         resetDeps: roundDeps, ledger: roundLedger, fakes: roundFakes.length === 0 ? undefined : fakeUsagePort(docker, session, roundFakes),
       };
       round = state;
@@ -1178,6 +1181,7 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
             throw error;
           }
         },
+        sealedRound() { return round === undefined ? undefined : { sandboxName: round.plan.sandboxName, services: round.services }; },
         async endRound() {
           await closeRound(true);
         },
