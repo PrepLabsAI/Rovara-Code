@@ -93,7 +93,8 @@ interface Moves { primary: readonly string[]; secondary: readonly string[] }
 /** The moves each gate offers, first match first (the registry's own ids, `task-actions.ts`). */
 const GATE_MOVES: Readonly<Record<string, Moves>> = {
   // While the plan check's blocking problems lock Approve (`planApproveWhen`) the reader holds no Approve, so Ask for changes is the primary move (it is how the problems get fixed) and "Approve anyway" (a typed reason, on the record) is beside it: the page must not draw "Waiting on ..." with no button for the person who may decide.
-  PLAN_APPROVAL: { primary: ["plan.approve", "plan.request-changes"], secondary: ["plan.request-changes", "design.first", "plan.approve-anyway", "plan.reject"] },
+  /** Close is always last, and `actionsFor` keeps it when the list is cut: a plan or design that waits is never a dead end. */
+  PLAN_APPROVAL: { primary: ["plan.approve", "plan.request-changes"], secondary: ["plan.request-changes", "design.first", "plan.approve-anyway", "plan.reject", "task.close"] },
   QUESTION: { primary: ["task.answer", "feedback.answer"], secondary: ["task.close"] },
   REVIEW_FINDINGS: { primary: ["findings.resolve", "feedback.fix", "work.send-back", "feedback.answer"], secondary: ["work.send-back", "feedback.dismiss", "pull-request.keep"] },
   /** A grown change whose higher-level reviews need a person (they found problems, or cannot run): Retry the reviews where a retry can help (`GrowthOwed.retry`), then Close, which the page can always press; asking for changes is the message box under it (a new version gets new reviews). */
@@ -113,7 +114,11 @@ const GATE_MOVES: Readonly<Record<string, Moves>> = {
 function actionsFor(moves: Moves, offers: readonly ActionOffer[]): { action?: TaskViewAction; secondary: TaskViewAction[] } {
   const primary = offerOf(offers, moves.primary);
   const secondary = moves.secondary.filter((id) => id !== primary?.id).map((id) => offers.find((offer) => offer.id === id)).filter((offer): offer is ActionOffer => offer !== undefined);
-  return { ...(primary === undefined ? {} : { action: asAction(primary) }), secondary: secondary.slice(0, TASK_VIEW_SECONDARY_MAX).map(asAction) };
+  // Close is the one move a cut never drops: it takes the last place when the list is longer than the page draws.
+  const close = secondary.find((offer) => offer.id === "task.close");
+  const kept = secondary.slice(0, TASK_VIEW_SECONDARY_MAX);
+  if (close !== undefined && !kept.includes(close)) kept[TASK_VIEW_SECONDARY_MAX - 1] = close;
+  return { ...(primary === undefined ? {} : { action: asAction(primary) }), secondary: kept.map(asAction) };
 }
 
 // ---- planned gates

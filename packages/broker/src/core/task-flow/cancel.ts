@@ -23,8 +23,19 @@ async function stopQueuedChecks(deps: TaskFlowDeps, task: NonNullable<Awaited<Re
       { kind: "check", key: location.workspaceKey, condition: when.and(when.eq("activeOperationId", null), when.eq("fence", workspace.fence)) }]);
     return { nothingRunning: !applied };
   }
+  // A step that is due but has no run yet (the dispatcher has not got it a machine: the task is "starting"): the stop blocks it and takes its due row away, in one write, so it is not started later. Retry runs it again.
+  if (workflow !== undefined && stepIsDueNotStarted(workflow)) {
+    const stopped = blockWorkflow(workflow, STOPPED_STEP_REASON, iso(deps));
+    const applied = await commitWorkflow(deps, task, stopped, [resolveRowItem(deps, task.taskId, workflow.revision),
+      { kind: "check", key: location.workspaceKey, condition: when.and(when.eq("activeOperationId", null), when.eq("fence", workspace.fence)) }]);
+    return { nothingRunning: !applied };
+  }
   return { nothingRunning: true };
 }
+
+/** The steps whose run is started by the dispatcher from a due row (`dispatchRowItem`) and that a person's Retry runs again: understanding, planning, the plan check and coding. READY is their "due, not started" state. */
+export const stepIsDueNotStarted = (workflow: { stage: string; state: string }): boolean =>
+  workflow.state === "READY" && (workflow.stage === "UNDERSTAND" || workflow.stage === "PLAN" || workflow.stage === "PLAN_CRITIQUE" || workflow.stage === "IMPLEMENT");
 
 /** Cancels the active operation. The host must authorize the caller before invoking this task-level action. */
 export async function cancelTask(deps: TaskFlowDeps, taskId: string, expectedOperationId?: string): Promise<{ nothingRunning: boolean; message?: string }> {

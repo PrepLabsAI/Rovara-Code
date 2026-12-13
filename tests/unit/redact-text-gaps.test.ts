@@ -173,3 +173,26 @@ describe("redactText: the new shapes stay linear on long input", () => {
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 });
+
+// Beta matrix trial 3 (2026-12-12): "Check Duration tests pass: <explanation>" in a plan check was stored as "[REDACTED]", because the word before the colon was read as the key "pass".
+describe("redactText: the word pass", () => {
+  it("keeps ordinary plan-check text that has the word pass before a colon", () => {
+    kept("Check Duration tests pass: the duration is shown as 2 min 5 s after the change.");
+    kept("All checks pass: lint, types and unit tests.");
+    kept("tests pass = the whole suite ran green");
+  });
+  it("still masks a password or secret in every spelling", () => {
+    leaks("password: hunter2horse", "hunter2horse");
+    leaks("PASSWORD=hunter2horse", "hunter2horse");
+    leaks("passwd: hunter2horse", "hunter2horse");
+    leaks("pwd=hunter2horse", "hunter2horse");
+    leaks("DB_PASSWORD=hunter2horse", "hunter2horse");
+  });
+  it("still masks an env-style PASS and a name that ends in pass", () => {
+    leaks("PASS=hunter2horse", "hunter2horse");
+    leaks("PASS: hunter2horse", "hunter2horse");
+    leaks("DB_PASS=hunter2horse", "hunter2horse");
+    leaks("db_pass=hunter2horse", "hunter2horse");
+    leaks("dbPass: hunter2horse", "hunter2horse");
+  });
+});
