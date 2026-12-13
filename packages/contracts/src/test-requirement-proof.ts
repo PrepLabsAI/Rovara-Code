@@ -17,7 +17,7 @@ import { testReviewFailureWords, testReviewPasses, type TestReviewOutcome } from
  *      (a test that also passes without the change makes the claim "checked, not proven" even when another linked check does fail on the original code).
  *  T3. Weakening blocks: a skip that rose among the tests the change did not touch, or a test that ran on the original code and is gone from the new run (TestProofWeakening), is "checked, not
  *      proven". A check TESTPROOF could not compare says nothing here: only a weakening it MEASURED blocks.
- *  T4. (Visual requirements only, and only where a screen is what the test looks at: a changed test uses a DOM or browser query API, or the requirement names a page or a route. A node:assert, unittest or Go test of a function
+ *  T4. (Visual requirements only, and only where a screen is what the test looks at: a changed test uses a DOM or browser query API, or the requirement names a screen (a page, a route, or a part only a screen has: a dashboard, button, badge, dialog...). A node:assert, unittest or Go test of a function
  *      that "shows" a text has no DOM to query, so it is read by T1 to T3 and T6 like any other test; beta 1212 trial 2.) Rule N, names the thing: a changed test file names what the requirement names inside a role, text, label or test-id query or an expectation (a quoted text of
  *      the requirement, else a word of three letters or more that is not a generic one) and imports a source file the change touched.
  *  T5. (Visual requirements only, where T4 applies.) A negative alone never proves: "member does not see it" passes on the original code. The naming test file needs a positive expectation or query beside it.
@@ -94,11 +94,17 @@ const REFUSAL_SENTENCE = /\bexpects? a refusal\b/iu;
 const REFUSAL_WORDS = /\b(?:refused|refuses|rejected|rejects|denied|denies|blocked)\b|\bcalls? (?:it |the \w+ )?directly\b|\b(?:cannot|can't|may not|must not) (?:call|invoke|use|run|export|delete|edit)\b/iu;
 /** A refusal that is about permission whatever else the text says. */
 const PERMISSION_REFUSAL = /\b(?:forbidden|unauthori[sz]ed|403|401)\b/iu;
-/** The words that make a plain refusal word a permission one: who may do it, or access. "Refused with an error" (an invalid argument raises) names none of them. */
-const PERMISSION_CONTEXT = /\b(?:permissions?|access|authori[sz]\w*|allowed|privileges?)\b/iu;
+/**
+ * The words that make a plain refusal word a permission one: who may do it, access, sign-in or ownership ("unauthenticated requests are rejected", "a user cannot delete another user's comment", "calling it directly is
+ * refused"). "Refused with an error" (an invalid argument raises) names none of them.
+ */
+const PERMISSION_CONTEXT = /\b(?:permissions?|access|authori[sz]\w*|(?:un)?authenticat\w*|allowed|privileges?|anonymous|logged[- ]out|signed[- ]out|not (?:logged|signed) in|credentials?|tenants?|directly|without (?:an? )?(?:valid )?(?:token|session|login|api key)|(?:auth|access|bearer|session) tokens?|another (?:user|member|account|team|organi[sz]ation)|other (?:users?|members?|accounts?|teams?|organi[sz]ations?)|someone else)\b/iu;
 const ABSENCE_TEXT = /\b(?:does not|doesn't|do not|don't|cannot|can't|no longer|never) (?:see|show|display|appear|render)\b|\bnot (?:visible|shown|displayed)\b|\bhidden\b/iu;
-/** A requirement that names a page or a route: the word, or a path such as `/orders`. */
-const PAGE_NAMED_TEXT = /\b(?:pages?|screens?|routes?|urls?)\b|(?<![\w/])\/[a-z][\w-]*(?:\/[\w-]+)*(?![\w/])/iu;
+/**
+ * A requirement that names a screen: a page, screen, route or URL, a part only a screen has (a dashboard, a button, a badge, a dialog...), a path such as `/orders`, or the root path ("on /", "`/`"). A unit test of a function
+ * that returns text never proves what such a screen shows: T4 still asks for a test that names it.
+ */
+const PAGE_NAMED_TEXT = /\b(?:pages?|screens?|routes?|urls?|dashboards?|buttons?|banners?|badges?|menus?|dialogs?|modals?|icons?|tooltips?|toolbars?|sidebars?|navbars?|ui|user interface)\b|(?<![\w/])\/[a-z][\w-]*(?:\/[\w-]+)*(?![\w/])|\b(?:on|at|visit(?:s|ing)?|open(?:s|ing)?|load(?:s|ing)?)\s+\/(?=$|[\s.,;:)!?])|`\/`/iu;
 /** A test that looks at a screen: a DOM or browser query or expectation. A test of a function that returns text has none of these. */
 const UI_TEST_API = /\b(?:(?:get|query|find)(?:All)?By(?:Role|Text|LabelText|Label|PlaceholderText|Placeholder|Title|AltText|DisplayValue|TestId)|toHaveTextContent|toBeInTheDocument|toBeVisible|toContainText|toHaveAccessibleName|toHaveText|hasText|page\.(?:goto|locator)|cy\.(?:get|contains|visit)|querySelector(?:All)?|getElementsBy\w+|getElementById|screen\.\w+)\b/u;
 const VISUAL_TEXT = /\b(?:see|sees|seen|show|shows|shown|display|displays|displayed|visible|appear|appears|render|renders|button|buttons|page|pages|screen|screens|label|labels|banner|menu|menus|link|links|column|columns|heading|headings|tab|tabs|dialog|modal|icon|badge|text)\b/iu;

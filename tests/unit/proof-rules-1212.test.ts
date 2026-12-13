@@ -38,6 +38,14 @@ describe("T4 reads a screen's names only where a screen is what the test looks a
     expect(verdictOf("The orders page shows the Export CSV button", NODE, ["src/index.js"])).toMatchObject({ reason: "test_does_not_name_requirement" });
   });
 
+  // Kills: a screen named without the word "page" (a dashboard, a badge, a button, the root path) read as a unit test's claim: a formatter's unit test never proves what a screen shows (review of #2096).
+  it("a requirement that names a part of a screen, or the root path, still needs the test to name it", () => {
+    const FORMATTER: ChangedTestSource = { path: "src/status.test.ts", source: ['import { statusLabel } from "./status";', 'it("labels", () => { expect(statusLabel("shipped")).toBe("SHIPPED"); });'].join("\n") };
+    for (const text of ["The dashboard shows a SHIPPED badge for shipped orders", "Each order's status appears as a badge", "On / each order shows its status", "The Export button is visible in the toolbar", "The request's page (`/`) shows the status"]) {
+      expect(verdictOf(text, FORMATTER, ["src/status.ts"])).toMatchObject({ result: "checked_not_proven", reason: "test_does_not_name_requirement" });
+    }
+  });
+
   // Kills: the review being skipped for a requirement T4 no longer reads: the claim is Proven only after the independent review.
   it("a requirement T4 does not read still waits for the review", () => {
     const input: TestRequirementInput = { claims: [claimOf("greet shows the name in its text")], checkProves: { k1: ["c1"] }, checkResults: [{ checkId: "k1", status: "PASS" }], proofItems: [PROVES], weakening: [], changedTests: [NODE], changedSources: ["src/index.js"], reviews: {} };
@@ -60,6 +68,8 @@ describe("T5b reads a permission refusal, not every refusal", () => {
   // Kills: narrowing too far: the permission requirements the rule was built for must still be refusals.
   it("a permission or role refusal is still one", () => {
     for (const text of ["A member who calls the export directly is refused", "Non-admins are denied access to the export", "The export returns 403", "Calling the export is forbidden for viewers", "Only owners may call the export; it is blocked for guests"]) expect(isRefusalRequirement(text)).toBe(true);
+    // Kills: the narrowing dropping sign-in, ownership and direct-call refusals that name no role word (review of #2096).
+    for (const text of ["Unauthenticated requests are rejected", "Requests without a valid token are rejected", "Logged-out visitors are blocked from the export", "A user cannot delete another user's comment", "Requests from other tenants are rejected", "Calling the delete endpoint directly is refused"]) expect(isRefusalRequirement(text), text).toBe(true);
     expect(isRefusalRequirement("A member does not see the export button")).toBe(false);
     expect(isRefusalRequirement("Members cannot export orders", "calls export as a member and expects a refusal")).toBe(true);
   });
