@@ -196,7 +196,7 @@ describe("close: irreversible, so the confirm is shown and the discard is the pe
     const { world, dispatcher } = await setup(findingsCode);
     await pressButton(world, dispatcher, OWNER, "task.close");
     const form = lastView(dispatcher).view;
-    expect(textsOf(form.blocks)).toContain("The open pull request stays on GitHub");
+    expect(textsOf(form.blocks)).not.toContain("The open pull request stays on GitHub");
     expect(form.submit?.text).toBe("Close task");
     expect((await world.world.store.get(taskKey(world.task.taskId)))!["closedAt"]).toBeUndefined();
     const closed = await dispatcher.submit({ type: "view_submission", user: { id: OWNER, team_id: "T0BSHLLUGBD" }, view: { id: "V7", callback_id: form.callback_id, private_metadata: form.private_metadata, state: { values: {} } } });

@@ -4,6 +4,7 @@ import { PLAN_CARD_WORDS, PLAN_ONE_SCREEN_MAX_CHARS, PlanOneScreenSchema, planCa
 import { claimProofKind, cutWords, planFiles, planFullCharacters, planIsTooBig, planOneScreen, planOneScreenText } from "../../packages/broker/src/developer/plan-one-screen.js";
 import { planQualityFindings } from "../../packages/broker/src/developer/plan-quality.js";
 import { planDocument } from "../support/plan-documents.js";
+import { askedWords } from "../../packages/broker/src/core/task-view/asked-words.js";
 
 const estimate: RunEstimate = { lowUsd: 1.2, highUsd: 3.1, runLimitUsd: 6, stopAtUsd: 9, basis: "history", samples: 4, minutes: { low: 12, high: 25, basis: "history", samples: 4 } };
 const options = { kind: "plan", risk: "Medium" } as const;
@@ -60,6 +61,13 @@ describe("planOneScreen", () => {
     expect(card.tooBig).toBe(false);
   });
 
+  it("quotes what the person asked without Rovara's frames: a chat request that carries a source frame shows only the person's words (beta 2026-12-13)", () => {
+    const framed = (text: string) => planDocument({ why: [{ text, author: "Dana" }] });
+    expect(planOneScreen(framed('Add a way to export the data (E2E 1213 S2) <source-result source="Slack thread" item="1" untrusted="true">\nsome thread text\n</source-result>'), { ...options, estimate }).asked).toBe("Add a way to export the data (E2E 1213 S2)");
+    expect(planOneScreen(framed("Add a way to export the data <source-result"), { ...options, estimate }).asked).toBe("Add a way to export the data");
+    expect(planOneScreen(framed("Admins want to download the orders table."), { ...options, estimate }).asked).toBe("Admins want to download the orders table.");
+    expect(askedWords("<source-result source=\"x\">only a frame</source-result>")).toBe("");
+  });
   it("is the same card every time and has no model call, clock or storage in it", () => {
     expect(planOneScreen(exportPlan(), { ...options, estimate })).toEqual(planOneScreen(exportPlan(), { ...options, estimate }));
   });
