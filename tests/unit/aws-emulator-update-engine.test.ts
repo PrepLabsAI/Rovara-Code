@@ -183,12 +183,34 @@ describe("the weekly workflow", () => {
     expect(workflow).toMatch(/^permissions:\n {2}contents: read$/mu);
   });
 
-  it("uses only first-party actions at a version tag, and the Go release of the image build", () => {
+  it("uses only first-party actions, each pinned by its full commit id, and the Go release of the image build", () => {
     const uses = [...workflow.matchAll(/uses: ([^\s]+)/gu)].map((match) => match[1]!);
     expect(uses.length).toBeGreaterThan(0);
-    for (const action of uses) expect(action, action).toMatch(/^actions\/[a-z-]+@v[0-9]+$/u);
+    for (const action of uses) expect(action, action).toMatch(/^actions\/[a-z-]+@[0-9a-f]{40}$/u);
     const containerfileGo = /^FROM docker\.io\/library\/golang:([0-9.]+)-/mu.exec(read("environments/local-aws/Containerfile"))?.[1];
     expect(workflow).toContain(`go-version: "${String(containerfileGo)}"`);
+  });
+
+  it("gives the two write tokens only to the publish step, which runs no build, test or fork code", () => {
+    const steps = workflow.split(/^ {6}- /mu).slice(1);
+    const withToken = steps.filter((step) => /ROVARA_CODE_PR_TOKEN|ROVARA_LOCAL_AWS_FORK_TOKEN/u.test(step));
+    expect(withToken).toHaveLength(1);
+    expect(withToken[0]).toMatch(/run: bash scripts\/aws-emulator\/weekly-update\.sh publish\n/u);
+    expect(withToken[0]).toContain("if: ${{ !inputs.dry_run }}");
+    expect(workflow).toMatch(/run: bash scripts\/aws-emulator\/weekly-update\.sh prepare\n/u);
+    const script = read("scripts/aws-emulator/weekly-update.sh");
+    const publish = script.slice(script.indexOf('if [ "$PHASE" = publish ]; then'), script.indexOf("# ---- 1. one update pull request at a time"));
+    expect(publish.length).toBeGreaterThan(0);
+    expect(publish).toMatch(/exit 0\nfi\n*$/u);
+    const publishCommands = publish.replace(/<<EOF\n[\s\S]*?\nEOF\n/u, "\n").split("\n").filter((line) => !line.trimStart().startsWith("#")).join("\n"); // the fork PR body names the checks
+    expect(publishCommands).not.toMatch(/\b(npm|npx|node|go|vitest|tsc|source|eval|bash)\b|\$UPDATE|^\s*\. /mu);
+    expect(publish).toContain('git_as "$FORK_TOKEN" -C "$FORK" push origin');
+    expect(script).toMatch(/GIT_CONFIG_KEY_1="core\.hooksPath" GIT_CONFIG_VALUE_1="\/dev\/null"/u);
+    expect(script).not.toMatch(/git -c "?http\.[^ ]*extraheader/u); // a token never goes on a command line
+    // the prepare phase refuses to run with a write token in its environment
+    const run = spawnSync("bash", [new URL("../../scripts/aws-emulator/weekly-update.sh", import.meta.url).pathname, "prepare"], { encoding: "utf8", env: { ...process.env, ROVARA_CODE_PR_TOKEN: "x" } });
+    expect(run.status).toBe(2);
+    expect(run.stderr).toMatch(/must not be given a write token/u);
   });
 
   it("is run by one script that never merges, never pushes forcibly and names no AWS command", () => {

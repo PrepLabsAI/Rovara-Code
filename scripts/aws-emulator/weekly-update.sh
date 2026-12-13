@@ -13,14 +13,24 @@
 # What it never does: build or push the image, pin a digest, or touch AWS (no credential is available to it; the image build and `scripts/local-aws-image.ts pin` are the controller's steps,
 # written into the pull request). It never weakens a check: every step runs under `set -e`, and a failure stops the run with the step's own message.
 #
-# Tokens (the workflow gives them; never printed): ROVARA_CODE_PR_TOKEN (a fine-grained token on this repository only: Contents and Pull requests, write) and ROVARA_LOCAL_AWS_FORK_TOKEN
-# (a fine-grained token on rovaracli/rovara-local-aws only: Contents and Pull requests, write). With DRY_RUN=1 neither is read.
+# Tokens (the workflow gives them to the publish step only; never printed): ROVARA_CODE_PR_TOKEN (a fine-grained token on this repository only: Contents and Pull requests, write) and
+# ROVARA_LOCAL_AWS_FORK_TOKEN (a fine-grained token on rovaracli/rovara-local-aws only: Contents and Pull requests, write). The prepare phase refuses to start when either is in its environment.
 set -euo pipefail
+
+# Two phases, two workflow steps, so the write tokens never sit in a process that runs the build, the tests or the fork's Go code:
+#   prepare (the default; what DRY_RUN=1 or a local run does): steps 1-5 and both commits, with NO write token; it writes $WORK/publish.state for the next phase.
+#   publish: step 6 only, given the two tokens; it reads the validated state and runs only git push (hooks off) and gh.
+PHASE="${1:-prepare}"
+case "$PHASE" in prepare|publish) ;; *) echo "usage: $0 [prepare|publish]" >&2; exit 2;; esac
+if [ "$PHASE" = prepare ]; then
+  [ -z "${ROVARA_CODE_PR_TOKEN:-}${ROVARA_LOCAL_AWS_FORK_TOKEN:-}" ] || { echo "the prepare phase must not be given a write token (it runs the build, the tests and the fork's Go code)" >&2; exit 2; }
+fi
 
 cd "$(dirname "$0")/../.."
 REPO_DIR="$PWD"
 DRY_RUN="${DRY_RUN:-0}"
 WORK="${UPDATE_WORKDIR:-$(mktemp -d)}"
+STATE="$WORK/publish.state"
 mkdir -p "$WORK"
 CODE_REPO="${GITHUB_REPOSITORY:-PrepLabsAI/Rovara-Code}"
 FORK_REPO="rovaracli/rovara-local-aws"
@@ -32,20 +42,51 @@ TABLE="packages/contracts/src/generated/aws-emulator-services.json"
 UPDATE="node scripts/aws-emulator/update-engine.ts"
 
 say() { printf 'weekly-update: %s\n' "$*" >&2; }
-need_token() {
-  [ "$DRY_RUN" = 1 ] && return 0
-  [ -n "${!1:-}" ] || { echo "::error::the secret $1 is not set; the owner adds it (a fine-grained token, see the pull request that added this workflow). Nothing was published." >&2; exit 1; }
-}
-# Authenticates ONE git command with a token without writing it to a config file or a URL.
+# Authenticates ONE git command with a token without writing it to a config file, a URL or the command line (git reads GIT_CONFIG_* from that one process's environment), with hooks off.
 git_as() {
   local token="$1"; shift
-  git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$token" | base64 | tr -d '\n')" "$@"
+  GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+    GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$token" | base64 | tr -d '\n')" \
+    GIT_CONFIG_KEY_1="core.hooksPath" GIT_CONFIG_VALUE_1="/dev/null" git "$@"
 }
 
-if [ "$DRY_RUN" != 1 ]; then
-  need_token ROVARA_CODE_PR_TOKEN
-  need_token ROVARA_LOCAL_AWS_FORK_TOKEN
-  open="$(GH_TOKEN="$ROVARA_CODE_PR_TOKEN" gh pr list --repo "$CODE_REPO" --label "$LABEL" --state open --json number,url --jq '.[] | "#\(.number) \(.url)"')"
+if [ "$PHASE" = publish ]; then
+  # ---- 6. publish: the fork first (the Code pin names its commit), then Code, then the pull requests
+  [ -f "$STATE" ] || { say "nothing to publish (the prepare phase found nothing to do)"; exit 0; }
+  CODE_TOKEN="${ROVARA_CODE_PR_TOKEN:-}"; FORK_TOKEN="${ROVARA_LOCAL_AWS_FORK_TOKEN:-}"
+  unset ROVARA_CODE_PR_TOKEN ROVARA_LOCAL_AWS_FORK_TOKEN
+  [ -n "$CODE_TOKEN" ] || { echo "::error::the secret ROVARA_CODE_PR_TOKEN is not set; the owner adds it (a fine-grained token, see the pull request that added this workflow). Nothing was published." >&2; exit 1; }
+  [ -n "$FORK_TOKEN" ] || { echo "::error::the secret ROVARA_LOCAL_AWS_FORK_TOKEN is not set; the owner adds it (a fine-grained token, see the pull request that added this workflow). Nothing was published." >&2; exit 1; }
+  # the state is read as data, never sourced: each value must match its exact shape
+  state() { local v; v="$(sed -n "s/^$1=//p" "$STATE")"; [[ "$v" =~ ^$2$ ]] || { say "the state file's $1 is not well formed"; exit 1; }; printf '%s' "$v"; }
+  NEW="$(state NEW '1\.0\.[0-9]{1,5}')"; OLD="$(state OLD '1\.0\.[0-9]{1,5}')"
+  OLD_FORK="$(state OLD_FORK '[0-9a-f]{40}')"; FORK_SHA="$(state FORK_SHA '[0-9a-f]{40}')"; CODE_SHA="$(state CODE_SHA '[0-9a-f]{40}')"
+  FORK="$WORK/fork"
+  open="$(GH_TOKEN="$CODE_TOKEN" gh pr list --repo "$CODE_REPO" --label "$LABEL" --state open --json number,url --jq '.[] | "#\(.number) \(.url)"')"
+  if [ -n "$open" ]; then say "an update pull request is already open, so nothing new is opened: $open"; exit 0; fi
+  git_as "$FORK_TOKEN" -C "$FORK" push origin "${FORK_SHA}:refs/heads/rovara/engine-$NEW" "${FORK_SHA}:refs/heads/snapshot/${FORK_SHA:0:12}"
+  git_as "$CODE_TOKEN" push origin "${CODE_SHA}:refs/heads/emulator-update/engine-$NEW"
+  GH_TOKEN="$CODE_TOKEN" gh label create "$LABEL" --repo "$CODE_REPO" --color 0E8A16 --description "Weekly AWS Emulator engine update: review, never auto-merged" 2>/dev/null || true
+  GH_TOKEN="$CODE_TOKEN" gh pr create --repo "$CODE_REPO" --base "$BASE_BRANCH" --head "emulator-update/engine-$NEW" \
+    --title "AWS Emulator engine $OLD -> $NEW (weekly update)" --body-file "$WORK/pr-body.md" --label "$LABEL" --label full-ci
+  cat > "$WORK/fork-pr-body.md" <<EOF
+Regenerates the front's service table for AWS Emulator engine $NEW (the newest signed release), opened by Rovara Code's weekly engine updater. Code's \`HOSTED_AWS_EMULATOR_BUILD.forkCommit\` names commit $FORK_SHA (pin branch \`snapshot/${FORK_SHA:0:12}\`).
+
+\`gen -check\`, \`go vet ./...\` and \`go test ./...\` pass on Linux. Not run by the job: gitleaks and the port guard with the private-name list (the controller runs both before merging).
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+EOF
+  GH_TOKEN="$FORK_TOKEN" gh pr create --repo "$FORK_REPO" --base "snapshot/${OLD_FORK:0:12}" --head "rovara/engine-$NEW" \
+    --title "Regenerate the front's service table for AWS Emulator engine $NEW" --body-file "$WORK/fork-pr-body.md" \
+    || say "the fork pull request could not be opened (the branches are pushed; open it by hand)"
+  say "done"
+  exit 0
+fi
+
+# ---- 1. one update pull request at a time (read with the job's read-only GITHUB_TOKEN; the publish phase checks again)
+rm -f "$STATE"
+if [ "$DRY_RUN" != 1 ] && [ -n "${GITHUB_TOKEN:-}" ]; then
+  open="$(GH_TOKEN="$GITHUB_TOKEN" gh pr list --repo "$CODE_REPO" --label "$LABEL" --state open --json number,url --jq '.[] | "#\(.number) \(.url)"')"
   if [ -n "$open" ]; then say "an update pull request is already open, so nothing new is opened: $open"; exit 0; fi
 fi
 
@@ -74,7 +115,7 @@ OLD_COUNT="$(node -p "JSON.parse(require('fs').readFileSync('$WORK/old-table.jso
 
 # ---- 4. the fork's front
 FORK="$WORK/fork"
-if [ "$DRY_RUN" = 1 ]; then git clone -q "https://github.com/$FORK_REPO.git" "$FORK"; else git_as "$ROVARA_LOCAL_AWS_FORK_TOKEN" clone -q "https://github.com/$FORK_REPO.git" "$FORK"; fi
+git clone -q "https://github.com/$FORK_REPO.git" "$FORK"  # the fork is public: read without a token
 git -C "$FORK" switch -q -c "rovara/engine-$NEW" "$OLD_FORK"
 $UPDATE fork-pins --fork "$FORK" --table "$TABLE" > "$WORK/service-count"
 ( cd "$FORK/front"
@@ -156,21 +197,5 @@ left="$(git status --porcelain)"
 say "code commit $CODE_SHA, fork commit $FORK_SHA; the pull request body is $WORK/pr-body.md"
 
 if [ "$DRY_RUN" = 1 ]; then say "DRY_RUN: nothing was pushed or opened"; exit 0; fi
-
-# ---- 6. publish: the fork first (the Code pin names its commit), then Code, then the pull requests
-git_as "$ROVARA_LOCAL_AWS_FORK_TOKEN" -C "$FORK" push origin "${FORK_SHA}:refs/heads/rovara/engine-$NEW" "${FORK_SHA}:refs/heads/snapshot/${FORK_SHA:0:12}"
-git_as "$ROVARA_CODE_PR_TOKEN" push origin "${CODE_SHA}:refs/heads/emulator-update/engine-$NEW"
-GH_TOKEN="$ROVARA_CODE_PR_TOKEN" gh label create "$LABEL" --repo "$CODE_REPO" --color 0E8A16 --description "Weekly AWS Emulator engine update: review, never auto-merged" 2>/dev/null || true
-GH_TOKEN="$ROVARA_CODE_PR_TOKEN" gh pr create --repo "$CODE_REPO" --base "$BASE_BRANCH" --head "emulator-update/engine-$NEW" \
-  --title "AWS Emulator engine $OLD -> $NEW (weekly update)" --body-file "$WORK/pr-body.md" --label "$LABEL" --label full-ci
-cat > "$WORK/fork-pr-body.md" <<EOF
-Regenerates the front's service table for AWS Emulator engine $NEW (the newest signed release), opened by Rovara Code's weekly engine updater. Code's \`HOSTED_AWS_EMULATOR_BUILD.forkCommit\` names commit $FORK_SHA (pin branch \`snapshot/${FORK_SHA:0:12}\`).
-
-\`gen -check\`, \`go vet ./...\` and \`go test ./...\` pass on Linux. Not run by the job: gitleaks and the port guard with the private-name list (the controller runs both before merging).
-
-🤖 Generated with [Claude Code](https://claude.com/claude-code)
-EOF
-GH_TOKEN="$ROVARA_LOCAL_AWS_FORK_TOKEN" gh pr create --repo "$FORK_REPO" --base "snapshot/${OLD_FORK:0:12}" --head "rovara/engine-$NEW" \
-  --title "Regenerate the front's service table for AWS Emulator engine $NEW" --body-file "$WORK/fork-pr-body.md" \
-  || say "the fork pull request could not be opened (the branches are pushed; open it by hand)"
-say "done"
+printf 'NEW=%s\nOLD=%s\nOLD_FORK=%s\nFORK_SHA=%s\nCODE_SHA=%s\n' "$NEW" "$OLD" "$OLD_FORK" "$FORK_SHA" "$CODE_SHA" > "$STATE"
+say "prepared; the publish phase pushes and opens the pull requests"
