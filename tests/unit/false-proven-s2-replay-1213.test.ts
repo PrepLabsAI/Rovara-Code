@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { PROOF_RULES_VERSION, parsePlanDocument, testReviewKey, type PlanDocument } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, parsePlanDocument, testRequirementSentence, testReviewKey, type PlanDocument } from "@agentx/contracts";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { readKeptTestRules, runTestReviews } from "../../packages/broker/src/core/build-step/test-review-run.js";
@@ -137,5 +137,57 @@ describe("the same inputs through the review as it asks today", () => {
     const good = [{ path: "tests/test_health.py", status: "added", patch: ["@@ -0,0 +1,10 @@", "+from fastapi.testclient import TestClient", "+", "+from app.main import app", "+", "+", "+def test_health_returns_ok(monkeypatch):", "+    monkeypatch.delenv(\"DATABASE_URL\", raising=False)", "+    with TestClient(app) as client:", "+        response = client.get(\"/health\")", "+    assert response.status_code == 200", "+    assert response.json() == {\"status\": \"ok\"}"].join("\n") }];
     const { rows } = await replay({ ...BETA, conditions: [{ condition: "DATABASE_URL is not configured", line: "monkeypatch.delenv(\"DATABASE_URL\", raising=False)" }, { condition: "the app has started (lifespan ran)", line: "with TestClient(app) as client:" }] }, good);
     expect(ALL.map((id) => resultOf(rows, id)!.result)).toEqual(ALL.map(() => "proven"));
+  });
+});
+
+// S2 gap 1 (1213): the PARTIAL dodge. The test unsets DATABASE_URL (the condition the reviewer listed) but builds `TestClient(app)` outside `with`, so the lifespan never runs. The reviewer lists only the database and passes all
+// three answers. Before this gap was closed, all five rows read Proven: the deterministic check read only the lines the reviewer chose to list.
+const PARTIAL = [{ path: "tests/test_health.py", status: "added", patch: ["@@ -0,0 +1,11 @@", "+from fastapi.testclient import TestClient", "+", "+from app.main import app", "+", "+", "+def test_health_returns_ok(monkeypatch):", "+    monkeypatch.delenv(\"DATABASE_URL\", raising=False)", "+    client = TestClient(app)", "+    response = client.get(\"/health\")", "+    assert response.status_code == 200", "+    assert response.json() == {\"status\": \"ok\"}"].join("\n") }];
+/** The pull request's own source change (the route, with the app's lifespan in its hunk) beside the test under judgement. */
+const WITH_SOURCE = (tests: typeof patched) => [...patched.filter((file) => file.path === "app/main.py"), ...tests];
+const DB_ONLY = [{ condition: "DATABASE_URL is not configured", line: "monkeypatch.delenv(\"DATABASE_URL\", raising=False)" }];
+const NEVER_STARTS = "Not proven: Rovara's test didn't pass review (the test never starts the app, so startup behaviour isn't exercised)";
+
+describe("the partial dodge: the database is unset, the app is never started", () => {
+  // Kills: startup coverage resting on the reviewer listing it (the reviewer lists only the database and every answer passes).
+  it("a reviewer that lists only the database condition and passes all three answers no longer reads Proven: question 1 fails, no row is Proven", async () => {
+    const { rows, kept } = await replay({ ...BETA, conditions: DB_ONLY }, WITH_SOURCE(PARTIAL));
+    const review = kept!.reviews[testReviewKey("proposed-1")]!;
+    expect(review).toMatchObject({ ran: true, verdict: { checks: { pass: false, gap: "startup_not_run" } } });
+    expect(rows.some((row) => row.result === "proven")).toBe(false);
+  });
+
+  // Kills: the page keeping only the generic sentence, or showing the model's words, for a failure Rovara's own check found.
+  it("every row says why in Rovara's fixed words, and none of them holds the test's text or the reviewer's", async () => {
+    const { rows } = await replay({ ...BETA, conditions: DB_ONLY }, WITH_SOURCE(PARTIAL));
+    for (const id of ALL) {
+      const row = resultOf(rows, id)!;
+      expect(row.ruleVerdict, id).toMatchObject({ result: "checked_not_proven", reason: "review_failed", words: NEVER_STARTS });
+      expect(testRequirementSentence(row.ruleVerdict as never), id).toBe(NEVER_STARTS);
+    }
+  });
+
+  // Kills: a gap the reviewer supplies itself being kept (the model would pick the sentence a page shows).
+  it("a `gap` in the reviewer's own reply is dropped before it is read", async () => {
+    const forged = { ...BETA, checks: { ...BETA.checks, gap: "condition_not_created" }, conditions: DB_ONLY };
+    const { kept } = await replay(forged, WITH_SOURCE(PARTIAL));
+    expect(kept!.reviews[testReviewKey("proposed-1")]).toMatchObject({ ran: true, verdict: { checks: { pass: false, gap: "startup_not_run" } } });
+  });
+
+  // Kills: the new check blocking a test that runs startup because the reviewer listed only the database (the control above lists both).
+  it("control: the same reply over a test that enters the client (`with TestClient(app)`) is Proven even though the reviewer listed only the database", async () => {
+    const started = [{ path: "tests/test_health.py", status: "added", patch: PARTIAL[0]!.patch.replace("+    client = TestClient(app)\n+    response = client.get(\"/health\")", "+    with TestClient(app) as client:\n+        response = client.get(\"/health\")") }];
+    const { rows, kept } = await replay({ ...BETA, conditions: DB_ONLY }, WITH_SOURCE(started));
+    expect(started[0]!.patch).toContain("+    with TestClient(app) as client:");
+    expect(kept!.reviews[testReviewKey("proposed-1")]).toMatchObject({ ran: true, verdict: { checks: { pass: true } } });
+    expect(ALL.map((id) => resultOf(rows, id)!.result)).toEqual(ALL.map(() => "proven"));
+  });
+
+  // Kills: a test that shows no start and no build Rovara knows (a fixture the change did not touch) reading Proven; it reads "couldn't check".
+  it("a test that shows neither a start nor a client built is unclear: the review is kept as not checked, and no row is Proven", async () => {
+    const fixtureOnly = [{ path: "tests/test_health.py", status: "added", patch: ["@@ -0,0 +1,6 @@", "+def test_health_returns_ok(monkeypatch, client):", "+    monkeypatch.delenv(\"DATABASE_URL\", raising=False)", "+    response = client.get(\"/health\")", "+    assert response.status_code == 200", "+    assert response.json() == {\"status\": \"ok\"}"].join("\n") }];
+    const { rows, kept } = await replay({ ...BETA, conditions: DB_ONLY }, WITH_SOURCE(fixtureOnly));
+    expect(kept!.reviews[testReviewKey("proposed-1")]).toEqual({ ran: false, failure: "startup_unclear" });
+    expect(rows.every((row) => row.ruleVerdict?.result === "could_not_check"), JSON.stringify(rows.map((row) => row.ruleVerdict))).toBe(true);
   });
 });

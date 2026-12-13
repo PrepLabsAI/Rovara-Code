@@ -52,7 +52,7 @@ export function withKeptChecks(workflow: WorkflowSnapshot, selectedProposedIds: 
   return selectedProposedIds === undefined || workflow.checkPolicy === undefined ? workflow : { ...workflow, checkPolicy: { ...workflow.checkPolicy, selectedProposedIds } };
 }
 
-const oneLineCut = (value: string, max: number): string => { const flat = Array.from(redactText(value).replace(/\s+/gu, " ").trim()); return flat.length <= max ? flat.join("") : `${flat.slice(0, max - 1).join("")}…`; };
+export const oneLineCut = (value: string, max: number): string => { const flat = Array.from(redactText(value).replace(/\s+/gu, " ").trim()); return flat.length <= max ? flat.join("") : `${flat.slice(0, max - 1).join("")}…`; };
 
 /**
  * The proposed checks the plan check doubted: each has a BLOCKING point that names it (`checkId`), whatever the checking model's rating (a doubt about a check is information, not a block), except a check whose dry run was broken

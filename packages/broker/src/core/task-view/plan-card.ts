@@ -7,10 +7,11 @@
 //  - Source code is the read rule's (`paths`): a reader who may not read source sees how many files change, never their names (and no path in a risk reason).
 //  - Money is the reader's (`money`): a reader who may not see the task's figures gets no cost, limit or minutes.
 import {
-  ACTION_WORDS, PROMPT_CHECK_ACTION_IDS, planCardWaitingOn, PlanCardViewSchema, type AlsoApprovingGroup, approvalFieldAsInputField, type PlanCardApprovalField, redactText, type DecisionRisk, type PlanCardKind, type PlanCardView, type PlanDocument, type PlanOneScreen, type PlanRiskWord, type RunEstimate, type TaskViewCore, type WorkflowArtifact, type WorkflowSnapshot,
+  ACTION_WORDS, PROMPT_CHECK_ACTION_IDS, planCardWaitingOn, PlanCardViewSchema, type AlsoApprovingGroup, approvalFieldAsInputField, doubtedCheckSentence, type PlanCardApprovalField, redactText, untrustedDoubtedCheckIds, type DecisionRisk, type PlanCardKind, type PlanCardView, type PlanDocument, type PlanOneScreen, type PlanRiskWord, type RunEstimate, type TaskViewCore, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { plainPointOf } from "../decisions/plain-point.js";
 import { critiqueIsOfEarlierVersion } from "../../rovara-code/critique-lines.js";
+import { oneLineCut } from "../plan/own-check-points.js";
 import { decidersSentence } from "./view-more.js";
 import { loadWorkflowDocument, type LoadedDocument } from "../../developer/plan-document-reader.js";
 import { PlanCardRulesError, planOneScreenSalvaging, ruleCodeOf } from "../../developer/plan-one-screen.js";
@@ -173,11 +174,14 @@ export async function planCardResultOf(read: PlanCardRead, task: TaskRecord, inp
 }
 
 /** The check's one-line result from the lines it shows (JOURNEY-CODE): the blocking ones are problems, every other line is a note; a check with only notes has "No blocking problems". The one sentence every surface prints. */
-export function planCheckVerdictOf(lines: ReadonlyArray<{ blocking: boolean }>): string {
+export function planCheckVerdictOf(lines: ReadonlyArray<{ blocking: boolean }>, doubted = 0): string {
   const blocking = lines.filter((line) => line.blocking).length;
   const notes = lines.length - blocking;
   const count = (n: number, one: string, many: string): string => `${String(n)} ${n === 1 ? one : many}`;
   if (blocking > 0) return `${count(blocking, "blocking problem", "blocking problems")} found${notes === 0 ? "" : `, and ${count(notes, "note", "notes")}`}.`;
+  // S2 gap 2 (1213): after the last check a blocking point about one of Rovara's own checks is kept as a note and the check is DOUBTED (`own-check-points.ts`). The one-line result must not say "No blocking problems" over those: the check's
+  // own verdict was to revise, so it says how many checks are doubted and what that means.
+  if (doubted > 0) return `${count(doubted, "doubted check", "doubted checks")} (${doubted === 1 ? "it runs" : "they run"}, but ${doubted === 1 ? "counts" : "count"} as proof only if you trust ${doubted === 1 ? "it" : "them"})${notes - doubted > 0 ? `, and ${count(notes - doubted, "other note", "other notes")}` : ""}.`;
   return notes === 0 ? "No problems found." : `No blocking problems, ${count(notes, "note", "notes")}.`;
 }
 
@@ -189,8 +193,18 @@ export function planCheckOf(workflow: WorkflowSnapshot | undefined): PlanCardVie
   if (workflow !== undefined && currentDocumentType(workflow) === "design") return designCheckOf(workflow);
   const critique = workflow?.critique;
   if (workflow === undefined || critique === undefined || critiqueIsOfEarlierVersion(critique) || currentDocumentType(workflow) !== "plan") return undefined;
-  const lines = (critique.critiques.at(-1)?.points ?? []).slice(0, 8).map((point) => ({ text: redactText(plainPointOf(point.text, 200).text), blocking: point.severity === "blocking" })).filter((line) => line.text !== "");
-  return lines.length === 0 ? undefined : { lines, verdict: planCheckVerdictOf(lines) };
+  // The points the check made BLOCKING about one of Rovara's own checks are notes by now and recorded as doubted (`checkPolicy.doubted`, `own-check-points.ts`): the card says them in the doubt's own sentence (the one the plan card's
+  // points use) and counts them apart, so it never reads "No blocking problems" over a check the plan check wanted revised.
+  const policy = workflow.checkPolicy;
+  const doubts = new Map((policy?.doubted ?? []).map((entry) => [entry.text, entry] as const));
+  const untrusted = new Set(untrustedDoubtedCheckIds(policy));
+  const marked = (critique.critiques.at(-1)?.points ?? []).slice(0, 8).map((point) => {
+    const doubt = point.severity === "blocking" ? undefined : doubts.get(oneLineCut(point.text, 500));
+    const trusted = doubt !== undefined && !untrusted.has(doubt.checkId);
+    return { blocking: point.severity === "blocking", doubted: doubt !== undefined && !trusted, text: redactText(doubt === undefined ? plainPointOf(point.text, 200).text : doubtedCheckSentence(doubt, trusted, 200)) };
+  }).filter((line) => line.text !== "");
+  const lines = marked.map((line) => ({ text: line.text, blocking: line.blocking }));
+  return lines.length === 0 ? undefined : { lines, verdict: planCheckVerdictOf(lines, marked.filter((line) => line.doubted).length) };
 }
 
 /**

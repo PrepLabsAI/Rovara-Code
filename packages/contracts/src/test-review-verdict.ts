@@ -23,12 +23,26 @@ export function oneLineReason(text: string): string {
   return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/gu, " ").trim().slice(0, TEST_REVIEW_REASON_MAX).trim();
 }
 
+/**
+ * WHY QUESTION 1 FAILED, in Rovara's own words (S2 gap 2, 1213). The reviewer's `reason` is a model's text and stays off pages; these three are what Rovara's OWN checks of the stated conditions found (`test-review.ts`
+ * `conditionsAnswerOf`), kept as a code and worded by a fixed sentence (`GAP_WORDS`) that holds no test, claim or file text, so a page can say why without a word of the model's or the test's. Only Rovara sets it
+ * (a `gap` in a reviewer's reply is dropped before the reply is read).
+ */
+export const CHECK_GAPS = ["condition_not_created", "dependency_not_changed", "startup_not_run"] as const;
+export type CheckGap = (typeof CHECK_GAPS)[number];
+const GAP_WORDS: Readonly<Record<CheckGap, string>> = {
+  condition_not_created: "the test never creates the condition the requirement states",
+  dependency_not_changed: "the test never makes the dependency unreachable or unconfigured",
+  startup_not_run: "the test never starts the app, so startup behaviour isn't exercised",
+};
+
 const AnswerSchema = z.object({ pass: z.boolean(), reason: z.string().max(TEST_REVIEW_REASON_MAX).transform((value) => oneLineReason(value)) }).strict();
+const ChecksAnswerSchema = z.object({ pass: z.boolean(), reason: z.string().max(TEST_REVIEW_REASON_MAX).transform((value) => oneLineReason(value)), gap: z.enum(CHECK_GAPS).optional() }).strict();
 export type TestReviewAnswer = z.infer<typeof AnswerSchema>;
 
 /** What the reviewer answered. A pass with no reason is accepted; a refusal with no reason is not (a "no" has to say why). */
 export const TestReviewVerdictSchema = z.object({
-  checks: AnswerSchema,
+  checks: ChecksAnswerSchema,
   failsForRightReason: AnswerSchema,
   real: AnswerSchema,
 }).strict().superRefine((verdict, context) => {
@@ -72,5 +86,7 @@ const QUESTION_WORDS: Readonly<Record<TestReviewQuestion, string>> = {
 export function testReviewFailureWords(verdict: TestReviewVerdict): string {
   const failed = firstFailedReview(verdict);
   if (failed === undefined) throw new Error("the review passed");
+  // A failure Rovara's own check found says so in its own fixed words; the reviewer's text is never shown.
+  if (failed.question === "checks" && verdict.checks.gap !== undefined) return `Not proven: Rovara's test didn't pass review (${GAP_WORDS[verdict.checks.gap]})`;
   return `Not proven: Rovara's test didn't pass review (${QUESTION_WORDS[failed.question]})`;
 }
