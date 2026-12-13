@@ -1,7 +1,7 @@
 import { readingMembership } from "../core/membership-read.js";
 import { rememberUnlessFailed } from "../core/request-memo.js";
 import { hostedAutofixDayBudgetHasRoom } from "../core-host/autofix-day-budget.js";
-import type { E2ESourceSnapshot } from "@agentx/contracts";
+import type { E2ESourceSnapshot, Tracker } from "@agentx/contracts";
 import { withRequestMemo } from "./request-read-memo-client.js";
 import { hostedAuthorityStore } from "./core-e2e-authority-store.js";
 import { wireHostedApplicationE2E } from "./core-application-e2e.js";
@@ -370,7 +370,7 @@ export interface BrokerCoreRootInputs {
   /** CONNECTORS J5: the member a ticket account of a source other than Linear is (Jira's: `core/sources/jira-identity.ts`). */
   ticketAccountResolvers?: HostedIntakeDeps["accountResolvers"];
   /** CONNECTORS J3: the trackers of the other ticket sources (Jira) a company's tickets are written with, over that company's own connection. */
-  ticketTrackersFor?: ((companyId: OrgId) => (system: string) => import("@agentx/contracts").Tracker | undefined) | undefined;
+  ticketTrackersFor?: ((companyId: OrgId) => (system: string) => Tracker | undefined) | undefined;
 }
 
 export interface BrokerCoreRoot {
@@ -968,7 +968,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   // ONE-PLAN 1210: the owner's reader of a task (the core's own `taskStanding`, asked as the task's owner), filled once the dev routes exist; every company's one notifier asks it at notice time, never before.
   const ownerStanding: { read?: (caller: { developerId: string; name: string }, taskId: string) => Promise<TaskStanding | undefined> } = {};
   const resolveApprovalProofKey = () => (inputs.callbackSigningKey === undefined ? undefined : approvalProofKeyOf(inputs.callbackSigningKey));
-  const chatApproval = hostedChatApproval(inputs.chatThreads, { membershipOf, projectGrantRole }, resolveApprovalProofKey());
+  const chatApproval = hostedChatApproval(inputs.chatThreads, { membershipOf, projectGrantRole }, resolveApprovalProofKey(), inputs.ticketChannels);
   // Web task channel C8 (option b): the attention email, OFF unless ROVARA_ATTENTION_EMAIL is `on` (attention-email.ts). One attempt per invoke: a send whose answer was lost is never sent again.
   const attention = attentionEmailFromEnvironment({ env, lambda: () => new LambdaClient({ maxAttempts: 1 }), documentClient: inputs.documentClient, signInTableName: inputs.signInTableName, callbackSigningKey: inputs.callbackSigningKey, now: () => now().getTime(), membershipOf, log });
   // L2b: read when first needed (a serving switch only); a broken setting throws in fixed words and refuses the runtime.

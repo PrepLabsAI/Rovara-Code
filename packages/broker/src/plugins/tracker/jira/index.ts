@@ -434,9 +434,12 @@ export function jiraTracker(options: JiraApiOptions): JiraTracker {
         const author = rec(comment["author"]);
         const accountId = str(author["accountId"]);
         const own = arr(comment["properties"]).some((property) => rec(property)["key"] === JIRA_MARKER_PROPERTY);
+        // A comment edited by anyone but its author (a Jira admin may edit every comment) says what its author never wrote: it is nobody's, so it is never pressed or delivered as the author's.
+        const editor = str(rec(comment["updateAuthor"])["accountId"]);
+        const editedByAnother = updated > created && editor !== accountId;
         const parsed = SubjectCommentSchema.safeParse({
           id, subject: { kind: "item", ref: item },
-          author: { login: cut(str(author["displayName"]) ?? accountId ?? "unknown", 200), ...(accountId === undefined ? {} : { hostUserId: accountId }), isBot: own || str(author["accountType"]) !== "atlassian" || accountId === undefined },
+          author: { login: cut(str(author["displayName"]) ?? accountId ?? "unknown", 200), ...(accountId === undefined ? {} : { hostUserId: accountId }), isBot: own || editedByAnother || str(author["accountType"]) !== "atlassian" || accountId === undefined },
           body: cut(adfText(comment["body"]), 65_536), createdAt: new Date(created).toISOString(), updatedAt: new Date(updated).toISOString(),
         });
         return parsed.success ? [parsed.data] : [];

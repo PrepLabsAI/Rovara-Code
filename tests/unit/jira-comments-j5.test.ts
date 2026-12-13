@@ -99,6 +99,41 @@ describe("the Jira comment reader", () => {
     expect(await runJiraCommentsTick(deps)).toMatchObject({ messaged: 1 });
   });
 
+  it("a comment someone else edited (a Jira admin may edit every comment) is nobody's: never pressed or delivered as its author's; its author's own edit still counts", async () => {
+    const w = await world();
+    const later = new Date(NOW - 10_000).toISOString().replace("Z", "+0000");
+    w.say("PAY-7", "231", ADA_ACCOUNT, "approve");
+    Object.assign(w.jira.issues.get("PAY-7")!.comments.at(-1)!, { editor: "712020:jira-admin", updated: later });
+    w.say("PAY-7", "232", ADA_ACCOUNT, "fyi");
+    Object.assign(w.jira.issues.get("PAY-7")!.comments.at(-1)!, { editor: "712020:jira-admin", updated: later });
+    expect(await runJiraCommentsTick(w.deps)).toMatchObject({ comments: 0, pressed: 0, messaged: 0 });
+    w.say("PAY-7", "233", ADA_ACCOUNT, "approve");
+    Object.assign(w.jira.issues.get("PAY-7")!.comments.at(-1)!, { updated: later });
+    expect(await runJiraCommentsTick(w.deps)).toMatchObject({ comments: 1, pressed: 1 });
+    expect(w.presses).toMatchObject([{ commentId: "233", accountId: ADA_ACCOUNT }]);
+  });
+
+  it("a long ticket's new comment is read: Jira answers oldest first, 100 a page, so the reader goes past the first page", async () => {
+    const w = await world();
+    const old = new Date(NOW - 86_400_000).toISOString().replace("Z", "+0000");
+    for (let index = 0; index < 150; index += 1) {
+      w.say("PAY-7", String(1_000 + index), ADA_ACCOUNT, `old ${String(index)}`);
+      Object.assign(w.jira.issues.get("PAY-7")!.comments.at(-1)!, { created: old, updated: old });
+    }
+    w.say("PAY-7", "2000", ADA_ACCOUNT, "approve");
+    expect(await runJiraCommentsTick(w.deps)).toMatchObject({ comments: 1, pressed: 1 });
+    expect(w.presses).toMatchObject([{ commentId: "2000" }]);
+  });
+
+  it("the tick is bounded: past its budget a company waits for the next tick, counted, and nothing of it is read", async () => {
+    const w = await world();
+    w.say("PAY-7", "241", ADA_ACCOUNT, "approve");
+    const before = w.jira.calls.length;
+    expect(await runJiraCommentsTick(w.deps, { budgetMs: 0 })).toMatchObject({ companies: 0, skipped: 1, comments: 0 });
+    expect(w.jira.calls).toHaveLength(before);
+    expect(await runJiraCommentsTick(w.deps)).toMatchObject({ companies: 1, pressed: 1 });
+  });
+
   it("a connection that needs reconnecting is skipped and counted", async () => {
     const w = await world();
     await w.connections.markNeedsReconnect(A, "jira");
@@ -126,7 +161,7 @@ describe("the door's seams for a ticket source", () => {
 
   it("the door sees a ticket channel as a place that exists for it, answers the company and the person from the source's own rows, and leaves the chat seam as it was", async () => {
     const slack = { companyOf: async () => A, adapterFor: (_c: OrgId, channel: string) => (channel === "slack" ? ({} as ChannelAdapter) : undefined), personOf: async () => ({ personId: "slack-person", via: "link" as const }), channels: ["slack"] };
-    const threads = withTicketChannels(slack as never, { jira: { companyOf: async (tenant) => (tenant === FAKE_SITE_HOST ? A : undefined), personOf: async (_c, userId) => (userId === ADA_ACCOUNT ? { personId: MEMBER } : undefined) } })!;
+    const threads = withTicketChannels(slack, { jira: { companyOf: async (tenant) => (tenant === FAKE_SITE_HOST ? A : undefined), personOf: async (_c, userId) => (userId === ADA_ACCOUNT ? { personId: MEMBER } : undefined) } })!;
     expect(threads.adapterFor(A, "jira")).toBeDefined();
     expect(threads.adapterFor(A, "slack")).toBeDefined();
     expect(threads.adapterFor(A, "teams")).toBeUndefined();
@@ -137,6 +172,6 @@ describe("the door's seams for a ticket source", () => {
     expect(await threads.personOf!(A, { channel: "jira", tenant: FAKE_SITE_HOST, userId: "712020:nobody" })).toBeUndefined();
     expect(await threads.personOf!(A, { channel: "slack", tenant: "T1", userId: "U1" })).toEqual({ personId: "slack-person", via: "link" });
     // Delivering through a ticket channel is never possible: it is a place for the door's check only.
-    expect(() => threads.adapterFor(A, "jira")!.deliver).toThrow();
+    expect(() => Reflect.get(threads.adapterFor(A, "jira")!, "deliver")).toThrow();
   });
 });

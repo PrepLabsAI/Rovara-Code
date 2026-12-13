@@ -6,7 +6,7 @@
 //   poll          the scheduled tick: Jira sources through each company's own tracker, then the comments of tickets that have a task
 //   ticketChannels, ticketAccountResolvers, ticketTrackersFor   what the core root needs so a Jira ticket's accounts, comments and write-back go through the same door, identity and notifier as every other source
 import type { KMSClient } from "@aws-sdk/client-kms";
-import { OrgIdSchema, type DocumentStore, type OrgId, type Tracker } from "@agentx/contracts";
+import { INDEX_EXPIRY_ATTRIBUTE, OrgIdSchema, type OrgId, type Tracker } from "@agentx/contracts";
 import { accountLinkOf } from "../core/people/account-links.js";
 import { createSourceIngress, type IngressAnswer } from "../core/sources/ingress.js";
 import { jiraBellConnector } from "../core/sources/jira-bell.js";
@@ -63,7 +63,7 @@ export function sourceWiring(input: {
     connectors: [jiraBellConnector({ connections })], now,
     log: (entry) => input.log(entry),
     store: {
-      claim: async (_connector, delivery) => (await store.put({ item: { pk: `SOURCE_DELIVERY#jira`, sk: delivery.id, entityType: "SOURCE_DELIVERY", at: new Date(now()).toISOString(), expiresAt: Math.floor(now() / 1000) + 14 * 86_400 }, condition: { op: "notExists", path: ["pk"] } })).applied,
+      claim: async (_connector, delivery) => (await store.put({ item: { pk: `SOURCE_DELIVERY#jira`, sk: delivery.id, entityType: "SOURCE_DELIVERY", at: new Date(now()).toISOString(), [INDEX_EXPIRY_ATTRIBUTE]: Math.floor(now() / 1000) + 14 * 86_400 }, condition: { op: "notExists", path: ["pk"] } })).applied,
       release: async (_connector, delivery) => { await store.delete({ key: { pk: `SOURCE_DELIVERY#jira`, sk: delivery.id } }); },
       companyOfTenant: (_connector, tenant) => connections.companyOfTenant(JIRA_CONNECTOR, tenant),
     },
@@ -74,6 +74,11 @@ export function sourceWiring(input: {
     return company === undefined ? undefined : OrgIdSchema.parse(company);
   };
   const linkedPerson = (provider: string) => async (companyId: OrgId, userId: string, tenant: string) => {
+    // A Jira account counts only while the company's Jira connection works and is to THAT site (the rule `jira-identity.ts` keeps for every other Jira read).
+    if (provider === JIRA_CONNECTOR) {
+      const connection = await connections.connection(companyId, JIRA_CONNECTOR).catch(() => undefined);
+      if (connection === undefined || connection.state !== "working" || connection.tenantId !== tenant) return undefined;
+    }
     const link = await accountLinkOf(store, companyId, { provider, tenant, accountId: userId }).catch(() => undefined);
     return link === undefined ? undefined : { personId: link.personId };
   };

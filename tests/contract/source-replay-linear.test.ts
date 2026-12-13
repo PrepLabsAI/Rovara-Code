@@ -13,7 +13,7 @@ const ORG = "org-1";
 const COMPANY = "org_aaaaaaaaaaaaaaaaaaaa";
 
 interface Trace { calls: string[]; delivered: unknown[]; unrouted: unknown[]; logs: Array<Record<string, unknown>> }
-function wiringFor(options: { taken?: boolean; connected?: "connected" | "needs_reconnect" | "none"; knownWorkspace?: boolean; picks?: Array<{ project: string; teamId: string }>; throwOn?: "takeDelivery" | "deliver" | "companyOfWorkspace"; issueTeam?: string | undefined }): { w: LinearWebhookWiring; trace: Trace } {
+function wiringFor(options: { taken?: boolean; connected?: "connected" | "needs_reconnect" | "none"; knownWorkspace?: boolean; picks?: Array<{ project: string; teamId: string }>; throwOn?: "takeDelivery" | "deliver" | "companyOfWorkspace" | "app"; issueTeam?: string | undefined; noApp?: true }): { w: LinearWebhookWiring; trace: Trace } {
   const trace: Trace = { calls: [], delivered: [], unrouted: [], logs: [] };
   const connected = options.connected ?? "connected";
   const w: LinearWebhookWiring = {
@@ -25,7 +25,7 @@ function wiringFor(options: { taken?: boolean; connected?: "connected" | "needs_
       teamPicks: async () => { trace.calls.push("teamPicks"); return (options.picks ?? [{ project: "payments", teamId: "team-1" }]).map((pick) => ({ ...pick })) as never; },
       markRevoked: async (id: string) => { trace.calls.push(`markRevoked:${id}`); return undefined as never; },
     },
-    app: async () => ({ clientId: CLIENT, clientSecret: "cs", webhookSecret: SECRET, redirectUri: "https://example.invalid/cb" }),
+    app: async () => { if (options.throwOn === "app") throw new Error("down"); return options.noApp === true ? undefined : { clientId: CLIENT, clientSecret: "cs", webhookSecret: SECRET, redirectUri: "https://example.invalid/cb" }; },
     now: () => NOW,
     deliver: async (event) => { trace.calls.push("deliver"); if (options.throwOn === "deliver") throw new Error("down"); trace.delivered.push(event); },
     issueTeam: async (_company, issueId) => { trace.calls.push(`issueTeam:${issueId}`); return options.issueTeam; },
@@ -68,6 +68,8 @@ const CASES: Case[] = [
   { name: "a store that is down at the claim", raw: issue("team-1"), options: { throwOn: "takeDelivery" } },
   { name: "a store that is down at the workspace read", raw: issue("team-1"), options: { throwOn: "companyOfWorkspace" } },
   { name: "a delivery that fails after the claim", raw: issue("team-1"), options: { throwOn: "deliver" } },
+  { name: "the app is not set up", raw: issue("team-1"), options: { noApp: true } },
+  { name: "the app's settings cannot be read", raw: issue("team-1"), options: { throwOn: "app" } },
   { name: "no signature", raw: issue("team-1"), headers: () => ({}) },
   { name: "a signature over another body", raw: issue("team-1"), headers: () => ({ "linear-signature": sign("other") }) },
   { name: "a stale delivery", raw: JSON.stringify({ type: "Issue", action: "create", organizationId: ORG, webhookTimestamp: NOW - 120_000, data: { teamId: "team-1" } }) },

@@ -13,6 +13,10 @@ import { jiraScopeOf } from "./jira-source.js";
 import { sendTicketComment } from "../notifier/sender.js";
 
 const KEEP_SECONDS = 14 * 86_400;
+/** Comment pages read for one ticket in one tick (100 a page). */
+const COMMENT_PAGES_MAX = 10;
+/** How long one tick of the comment reader may take (the scheduled call shares the broker's 30 seconds with the source poll's 15). */
+export const JIRA_COMMENTS_TICK_BUDGET_MS = 10_000;
 const part = /^[A-Za-z0-9._:-]{1,100}$/u;
 
 /** Whether this is the FIRST refusal said to this person on this ticket (remembered 30 days, ids only): true once, false after. A fault is the caller's. */
@@ -39,39 +43,54 @@ export interface JiraCommentsReport { companies: number; issues: number; comment
 
 const REFUSALS: ReadonlySet<string> = new Set(["not_linked", "not_yours", "not_found"]);
 
-/** One tick of the comment reader, over every company that has a Jira source. Never throws for one company's fault: it is counted and logged by name, and the next tick reads again. */
-export async function runJiraCommentsTick(deps: JiraCommentsDeps, options: { sinceMinutes?: number; issuesPerCompany?: number } = {}): Promise<JiraCommentsReport> {
-  const report: JiraCommentsReport = { companies: 0, issues: 0, comments: 0, pressed: 0, messaged: 0, skipped: 0 };
+/**
+ * The Jira project keys each company reads, company by company. The tick is bounded, so past its budget the rest wait for the next minute: the order turns each minute, so a slow company never keeps the same others waiting for ever.
+ */
+async function jiraProjectsByCompany(table: IntakeTable): Promise<Array<[OrgId, Set<string>]>> {
   const keysOf = new Map<OrgId, Set<string>>();
-  for (const record of await listAllIntakeSources(deps.table)) {
+  for (const record of await listAllIntakeSources(table)) {
     if (intakeSystemOf(record.ref) !== "jira" || record.ref.connection === undefined) continue;
     const keys = keysOf.get(record.orgId) ?? new Set<string>();
     keys.add(record.ref.connection);
     keysOf.set(record.orgId, keys);
   }
-  for (const [companyId, projects] of keysOf) {
+  const companies = [...keysOf.entries()];
+  const turn = companies.length === 0 ? 0 : Math.floor(table.now() / 60_000) % companies.length;
+  return [...companies.slice(turn), ...companies.slice(0, turn)];
+}
+
+/** One tick of the comment reader, over every company that has a Jira source. Never throws for one company's fault: it is counted and logged by name, and the next tick reads again. */
+export async function runJiraCommentsTick(deps: JiraCommentsDeps, options: { sinceMinutes?: number; issuesPerCompany?: number; budgetMs?: number } = {}): Promise<JiraCommentsReport> {
+  const deadline = deps.table.now() + (options.budgetMs ?? JIRA_COMMENTS_TICK_BUDGET_MS);
+  const report: JiraCommentsReport = { companies: 0, issues: 0, comments: 0, pressed: 0, messaged: 0, skipped: 0 };
+  for (const [companyId, projects] of await jiraProjectsByCompany(deps.table)) {
+    if (deps.table.now() >= deadline) { report.skipped += 1; continue; }
     try {
       const tracker = await deps.trackerFor(companyId);
       const tenant = await deps.tenantOf(companyId);
       if (tracker === undefined || tenant === undefined) { report.skipped += 1; continue; }
       report.companies += 1;
-      await readCompany(deps, report, { companyId, tracker, tenant, projects: [...projects], sinceMinutes: options.sinceMinutes ?? 10, limit: options.issuesPerCompany ?? 30 });
+      await readCompany(deps, report, { companyId, tracker, tenant, projects: [...projects], sinceMinutes: options.sinceMinutes ?? 10, limit: options.issuesPerCompany ?? 30, deadline });
     } catch { report.skipped += 1; deps.log("jira_comments.company_failed", { companyId }); }
   }
   return report;
 }
 
-async function readCompany(deps: JiraCommentsDeps, report: JiraCommentsReport, input: { companyId: OrgId; tracker: JiraTracker; tenant: string; projects: string[]; sinceMinutes: number; limit: number }): Promise<void> {
+async function readCompany(deps: JiraCommentsDeps, report: JiraCommentsReport, input: { companyId: OrgId; tracker: JiraTracker; tenant: string; projects: string[]; sinceMinutes: number; limit: number; deadline: number }): Promise<void> {
   const scope = jiraScopeOf(input.companyId);
   const keys = await input.tracker.updatedKeys({ projects: input.projects, sinceMinutes: input.sinceMinutes, limit: input.limit }, scope);
   const since = new Date(deps.table.now() - (input.sinceMinutes + 1) * 60_000).toISOString();
   for (const key of keys) {
-    if (!JIRA_KEY.test(key)) continue;
+    if (!JIRA_KEY.test(key) || deps.table.now() >= input.deadline) continue;
     const ticket = { id: key, url: `https://${input.tenant}/browse/${key}` };
     if (!await deps.hasTask(input.companyId, ticket)) continue;
     report.issues += 1;
-    const page = await input.tracker.comments!({ tracker: "jira", id: key, url: ticket.url }, { since }, scope);
-    for (const comment of page.comments) await readComment(deps, report, { ...input, ticket, key, scope }, comment);
+    // Jira answers comments oldest first, 100 a page: a long ticket's new comments are on its last pages, so every page is read (to a cap), never only the first.
+    for (let page: number | undefined = 1, read = 0; page !== undefined && read < COMMENT_PAGES_MAX; read += 1) {
+      const answer = await input.tracker.comments!({ tracker: "jira", id: key, url: ticket.url }, { since, page }, scope);
+      for (const comment of answer.comments) await readComment(deps, report, { ...input, ticket, key, scope }, comment);
+      page = answer.nextPage;
+    }
   }
 }
 
