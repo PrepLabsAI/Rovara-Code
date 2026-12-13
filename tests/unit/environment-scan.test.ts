@@ -51,7 +51,7 @@ describe("a repository's own files", () => {
   it("installs Python through the environment's own tool, never a global pip", async () => {
     expect(texts((await scan(FIXTURES["python with uv"]!)).install)).toEqual(["uv sync"]);
     const plain = await scan(FIXTURES["python with requirements"]!);
-    expect(texts(plain.install)).toEqual(["python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"]);
+    expect(texts(plain.install)).toEqual(["python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt"]);
     expect(texts(plain.checks)).toEqual([".venv/bin/pytest -q --junitxml=reports/junit.xml"]);
     // The check is one program, so it keeps its test selection; the install line is a shell line and has none to give.
     expect(plain.checks[0]!.selectArgs).toEqual(["{tests}"]);

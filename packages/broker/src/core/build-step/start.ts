@@ -34,10 +34,11 @@ import { mutationDispatchPart } from "./mutation-check.js";
 import { browserEvidencePart } from "./browser-evidence-part.js";
 import { detectedChecksPart } from "./detected-checks.js";
 import { fakesFor } from "../plan/plan-setup.js";
+import { projectTestCommands } from "../plan/context.js";
 import { reopenFailedRePrepare } from "../task-flow/re-prepare.js";
 import {
   AUTOMATIC_REVIEW_NOTE, AUTOMATIC_REVIEW_ONLY_NOTE, NO_PUBLISH_NOTE, implementPrompt, ownerConstraintsSection, promptTagId, reviewCheckCommand, reviewPrompt, selectedCheckCommands,
-  sendBackPrompt, sendBackProblemsPromptSection,
+  sendBackPrompt, sendBackProblemsPromptSection, verifiedTestsNote,
 } from "./prompts.js";
 /** The timeline line and milestone text of the setup warning (DEC 254zzz447): fixed words, never the check's failing step (repository text). */
 const SETUP_WARNING_TIMELINE = SETUP_NEEDS_REPAIR_WARNING;
@@ -145,7 +146,7 @@ async function feedbackPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: Wo
 }
 
 async function implementationPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, requestId: string,
-  feedback: Awaited<ReturnType<typeof feedbackFixContext>> | undefined, found2: ReturnType<typeof sendBackProblems>, ownerRound: boolean) {
+  feedback: Awaited<ReturnType<typeof feedbackFixContext>> | undefined, found2: ReturnType<typeof sendBackProblems>, ownerRound: boolean, verifiedTests: Awaited<ReturnType<typeof projectTestCommands>> = []) {
   let prompt: string;
   let approvedPlan: WorkflowApprovedPlan | undefined;
   if (feedback !== undefined) {
@@ -167,7 +168,7 @@ async function implementationPrompt(deps: TaskFlowDeps, task: TaskRecord, workfl
     const findTests = workflowIsReviewOnly(workflow.checkPolicy);
     prompt = found2.length === 0 && !ownerRound
       ? implementPrompt(plan, approved, findTests)
-      : sendBackPrompt({ findTests, problems: sendBackProblemsPromptSection(found2, promptTagId(task, requestId)), plan, constraints: ownerConstraintsSection(workflow, plan), ownerNote: await lastOwnerWords(deps, task, workflow), approved });
+      : sendBackPrompt({ findTests, problems: sendBackProblemsPromptSection(found2, promptTagId(task, requestId), verifiedTests), plan, constraints: ownerConstraintsSection(workflow, plan), ownerNote: await lastOwnerWords(deps, task, workflow), approved });
   }
   return { prompt, approvedPlan };
 }
@@ -239,8 +240,10 @@ export async function startImplementation(deps: TaskFlowDeps, row: RowRef, manua
   // A round the owner started (a send-back or findings decision just made) always carries the owner's words, even when no check or review problem was recorded (a change ready to
   // publish, coding that stopped): the coder is never handed only the plan or a CI/conflict fix prompt while the owner's instructions sit unread.
   const ownerRound = await ownerStartedRound(deps, task.taskId, workflow);
-  const { prompt: implementation, approvedPlan } = await implementationPrompt(deps, task, workflow, requestId, feedback, found2, ownerRound);
-  const prompt = withOwnerInstructions(implementation, manual);
+  // The project's verified test commands, read from its profile (the planner's own source, `projectTestCommands`): the coder runs tests the way Get ready proved they run.
+  const verifiedTests = await projectTestCommands(deps, task);
+  const { prompt: implementation, approvedPlan } = await implementationPrompt(deps, task, workflow, requestId, feedback, found2, ownerRound, verifiedTests);
+  const prompt = `${withOwnerInstructions(implementation, manual)}${verifiedTestsNote(verifiedTests)}`;
   const startFrom = fixStartHead(workflow);
   const readiness = selectedCheckCommands(workflow).readiness;
   // Ordered work (spec 059): a plan the owner approved with a work breakdown is coded as that breakdown, never as plain coding. A fix round (CI, a conflict, feedback) carries none (the worker protocol forbids it): it

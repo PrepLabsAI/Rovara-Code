@@ -315,7 +315,7 @@ describe("a project with no saved setup takes the clone phase (G1205-246: a ques
 
 describe("a CODE task on a project with no saved setup, end to end on the broker (G1205-246: the install starts on demand, with the lines Rovara detects)", () => {
   const PNPM_FILES: Record<string, string> = { "README.md": "readme", "package.json": "{\"private\":true,\"packageManager\":\"pnpm@9.12.0\"}", "pnpm-lock.yaml": "lock", "pnpm-workspace.yaml": "packages:\n  - packages/*\n", "packages/a/package.json": "{\"name\":\"a\"}" };
-  const INSTALL_LINE = "pnpm install --frozen-lockfile";
+  const INSTALL_LINE = "corepack pnpm install --frozen-lockfile";
   const FAILED_SETUP = { setup: "failed", readinessSkipped: true, failed: [{ stage: "setup", index: 1, reason: "exited", summary: "ERR_PNPM_FETCH_404" }], steps: [] };
 
   /** The default project (no saved setup: its repository's pin is `not_set_up`) over a code host that holds a pnpm workspace, so the dispatcher detects its install lines. */

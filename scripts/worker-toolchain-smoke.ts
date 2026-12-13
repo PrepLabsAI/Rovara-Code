@@ -52,6 +52,9 @@ export function toolchainSteps(mise: Record<string, string[]>): ToolchainStep[] 
         "npm install --offline --no-audit --no-fund && test -L node_modules/.bin/smoke-cli",
         "echo \"require('node:test').test('adds', () => require('node:assert').equal(1 + 1, 2));\" > smoke.test.js",
         "npm test",
+        // The other package managers a repository's lock file or `packageManager` asks for: bun is in the image; pnpm and Yarn Berry come through Node's corepack (which needs no install here, only the network at use).
+        'test "$(bun --version)" != ""',
+        'test "$(corepack --version)" != ""',
       ].join("\n"),
     },
     {
@@ -60,6 +63,7 @@ export function toolchainSteps(mise: Record<string, string[]>): ToolchainStep[] 
         `test "$(python3.12 --version)" = "Python ${python}"`,
         "python3 --version",
         "uv --version",
+        'poetry --version | grep -q "^Poetry"',
         "python3 -m venv v && ./v/bin/python -c 'print(1)'",
         "printf 'import unittest\\nclass T(unittest.TestCase):\\n    def test_adds(self):\\n        self.assertEqual(1 + 1, 2)\\n' > test_smoke.py",
         "python3.12 -m unittest",
@@ -76,7 +80,9 @@ export function toolchainSteps(mise: Record<string, string[]>): ToolchainStep[] 
         'printf \'public class Main { public static void main(String[] a) { System.out.println("ok " + Runtime.version().feature()); } }\\n\' > Main.java',
         "javac Main.java && test \"$(java Main)\" = 'ok 21'",
         "mvn -version",
-        "gradle --version",
+        // `gradle` is 8 (older builds work) and `gradle9` is 9 (a build that needs it); a project's own wrapper beats both.
+        "gradle --version | grep -q '^Gradle 8\\.'",
+        "gradle9 --version | grep -q '^Gradle 9\\.'",
       ].join("\n"),
     },
     {

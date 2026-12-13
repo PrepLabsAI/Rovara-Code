@@ -49,7 +49,9 @@ ARG UV_VERSION=0.12.20
 ARG MISE_VERSION=v2026.11.8
 ARG TEMURIN_VERSION=21.0.13+9
 ARG MAVEN_VERSION=3.9.16
-ARG GRADLE_VERSION=9.9.1
+ARG GRADLE_VERSION=8.14.9
+ARG GRADLE9_VERSION=9.9.1
+ARG BUN_VERSION=1.4.5
 ARG DOTNET_SDK_VERSION=10.0.404
 ARG RUSTUP_VERSION=1.29.2
 ARG RUST_VERSION=1.100.0
@@ -81,9 +83,10 @@ RUN set -eu; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/mise "https://github.com/jdx/mise/releases/download/$MISE_VERSION/mise-$MISE_VERSION-linux-x64"; \
     echo "32b6abe844efa43d37d7ac4ed21d2ec41e9479d66feb19b0db8d2c548cd6e36d  /tmp/mise" | sha256sum -c -; \
     install -D -m 0755 /tmp/mise /opt/rovara/bin/mise
-# Java 21 (Temurin) with Maven (from Maven Central: the Apache archive host throttles cloud builders; same archive, same SHA-512) and Gradle; Kotlin compiles through Gradle. The JDK's own source archive (lib/src.zip, 54 MB, for an IDE) is dropped to stay inside the image size budget.
+# Java 21 (Temurin) with Maven (from Maven Central: the Apache archive host throttles cloud builders; same archive, same SHA-512) and two Gradle majors: `gradle` is 8.14 (the build of an older project still works: 9 removed
+# `sourceCompatibility`, `archivesBaseName`, `mainClassName` and `compile`/`testCompile`) and `gradle9` is 9 (for a build that needs it); a project's own wrapper beats both. Kotlin compiles through Gradle. The JDK's own source archive (lib/src.zip, 54 MB, for an IDE) is dropped to stay inside the image size budget.
 RUN set -eu; \
-    mkdir -p /opt/rovara/java /opt/rovara/maven /opt/rovara/gradle; \
+    mkdir -p /opt/rovara/java /opt/rovara/maven /opt/rovara/gradle /opt/rovara/gradle9; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/temurin.tgz "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13%2B9/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13_9.tar.gz"; \
     echo "d7f5d5cf865a2902b70ff549b97586a7d3f234e016f041ab447ea740c7d66d1c  /tmp/temurin.tgz" | sha256sum -c -; \
     tar -xzf /tmp/temurin.tgz -C /opt/rovara/java --strip-components=1 --no-same-owner; \
@@ -92,9 +95,13 @@ RUN set -eu; \
     echo "831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6  /tmp/maven.tgz" | sha512sum -c -; \
     tar -xzf /tmp/maven.tgz -C /opt/rovara/maven --strip-components=1 --no-same-owner; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/gradle.zip "https://services.gradle.org/distributions/gradle-$GRADLE_VERSION-bin.zip"; \
-    echo "d8a18a7a841dd5df825d35a685fad6f2d7f12ac0c280e57b67c27b4a520ba228  /tmp/gradle.zip" | sha256sum -c -; \
+    echo "a74b0d619ee5e00f660528209c00d653b176ff2bdd98f449573c5817c74cb8ff  /tmp/gradle.zip" | sha256sum -c -; \
     unzip -q /tmp/gradle.zip -d /tmp/gradle-unzipped; \
-    cp -a "/tmp/gradle-unzipped/gradle-$GRADLE_VERSION/." /opt/rovara/gradle/
+    cp -a "/tmp/gradle-unzipped/gradle-$GRADLE_VERSION/." /opt/rovara/gradle/; \
+    curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/gradle9.zip "https://services.gradle.org/distributions/gradle-$GRADLE9_VERSION-bin.zip"; \
+    echo "d8a18a7a841dd5df825d35a685fad6f2d7f12ac0c280e57b67c27b4a520ba228  /tmp/gradle9.zip" | sha256sum -c -; \
+    unzip -q /tmp/gradle9.zip -d /tmp/gradle9-unzipped; \
+    cp -a "/tmp/gradle9-unzipped/gradle-$GRADLE9_VERSION/." /opt/rovara/gradle9/
 # .NET SDK (one current LTS), unpacked in place; its checksum is the SHA-512 Microsoft publishes in the release metadata. The translated message assemblies (*.resources.dll, 96 MB) are
 # dropped: .NET falls back to the English messages built into each assembly, and the image stays inside its size budget.
 RUN set -eu; \
@@ -145,6 +152,17 @@ RUN set -eu; \
     mkdir "/opt/mise/installs/go/$GO_VERSION"; \
     tar -xzf /tmp/go.tgz -C "/opt/mise/installs/go/$GO_VERSION" --strip-components=1 --no-same-owner; \
     for tool in node/$NODE20_VERSION/bin/node node/$NODE24_VERSION/bin/node python/$PYTHON_VERSION/bin/python3.12 go/$GO_VERSION/bin/go; do test -x "/opt/mise/installs/$tool"; done
+# bun, for a repository with bun.lock or bun.lockb (one pinned binary, linked into /usr/local/bin below). Poetry, for poetry.lock: installed from a requirements file that pins every package by hash, into its own
+# environment under the image's Python 3.12 (which is then the Python `poetry install` makes a project's environment from); `--only-binary` means no package runs a build script while the image is made.
+COPY environments/base/poetry-requirements.txt /tmp/poetry-requirements.txt
+RUN set -eu; \
+    curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/bun.zip "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip"; \
+    echo "94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb  /tmp/bun.zip" | sha256sum -c -; \
+    unzip -q /tmp/bun.zip -d /tmp/bun-unzipped; \
+    install -D -m 0755 /tmp/bun-unzipped/bun-linux-x64/bun /opt/rovara/bun/bin/bun; \
+    UV_PYTHON_DOWNLOADS=never uv venv --python "/opt/mise/installs/python/$PYTHON_VERSION/bin/python3.12" /opt/rovara/poetry; \
+    UV_PYTHON_DOWNLOADS=never uv pip install --no-cache --python /opt/rovara/poetry/bin/python --require-hashes --only-binary :all: -r /tmp/poetry-requirements.txt; \
+    test -x /opt/rovara/poetry/bin/poetry
 RUN chmod -R go-w /opt/rovara /opt/mise
 
 FROM public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
@@ -181,11 +199,13 @@ RUN set -eu; \
       /opt/mise/installs/go/*.*.*/bin/go /opt/mise/installs/go/*.*.*/bin/gofmt \
       /opt/rovara/java/bin/java /opt/rovara/java/bin/javac /opt/rovara/java/bin/jar \
       /opt/rovara/maven/bin/mvn /opt/rovara/gradle/bin/gradle \
+      /opt/rovara/bun/bin/bun /opt/rovara/poetry/bin/poetry \
       "$rust_bin/cargo" "$rust_bin/rustc" "$rust_bin/rustdoc" \
       /opt/rovara/dotnet/dotnet; do \
       test -x "$link"; \
       ln -s "$link" "/usr/local/bin/$(basename "$link")"; \
     done; \
+    ln -s /opt/rovara/gradle9/bin/gradle /usr/local/bin/gradle9; \
     /opt/rovara/node/20/bin/node --version | grep -x 'v20\..*'; \
     /opt/rovara/node/24/bin/node --version | grep -x 'v24\..*'
 WORKDIR /opt/agentx
@@ -214,7 +234,9 @@ RUN set -eu; \
 # AGENTX_WORKER_PROCESS_SCOPE: this container is the worker's own process namespace, so before a push every other
 # process of the worker's user in it is stopped (packages/worker/src/workspace-processes.ts).
 # JAVA_HOME and DOTNET_ROOT name the preinstalled SDKs for the tools that read them; neither adds anything to PATH.
+# COREPACK_NPM_REGISTRY: corepack fetches a declared pnpm or Yarn (Berry too, as @yarnpkg/cli-dist, signature-checked) from the npm registry the allow-list already has; without it Yarn 2+ comes from repo.yarnpkg.com, which it does not.
 ENV AGENTX_WORKSPACE_ROOT=/mnt/workspace \
+    COREPACK_NPM_REGISTRY=https://registry.npmjs.org \
     AGENTX_WORKER_PROCESS_SCOPE=container \
     NODE_ENV=production \
     PORT=8080 \
