@@ -3,7 +3,8 @@
 // failed, the budget pause, a wait on the system, the review round it serves) through `extra`.
 import { queuePlaceOf } from "../task-flow/task-queue-read.js";
 import { linePlaceOf } from "../machine-queue/queue.js";
-import { neverGotMachine } from "../machine-queue/ledger.js";
+import { companySlotsKey, neverGotMachine } from "../machine-queue/ledger.js";
+import { memoizedRead } from "../request-read-memo.js";
 import { DECISION_MOVES, OWNER_LEFT_PROJECT_WORDS, WORKFLOW_BLOCK_REASONS, openReviewFindings, workflowCheckResultCleared, type DocumentStore, type MergeTrackingItem, type OrgId, type WorkflowSnapshot } from "@agentx/contracts";
 import { planRevisionsUsed } from "../../developer/plan-self-check.js";
 import { NO_CI_GRACE_MS, noCiSettled, readyToMerge } from "../merge/merge-tracking.js";
@@ -76,8 +77,15 @@ async function waitFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task
 async function machineLinePositionOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord): Promise<number | undefined> {
   if (task.closedAt !== undefined || task.workspaceId === undefined) return undefined;
   try {
+    // The company's own count of runs in line, read once for a request (a list): with none in line, no row's place is read. A row that is not there is never kept by the table's read memo, so it is kept here.
+    const waiting = await memoizedRead(`machine-line-waiting:${deps.companyId}`, async () => (await deps.store.get(companySlotsKey(deps.companyId)))?.["waiting"]);
+    if (typeof waiting !== "number" || waiting <= 0) return undefined;
     const operationId = (await readWorkspace(deps, task.workspaceId))?.activeOperationId;
-    return typeof operationId === "string" ? (await linePlaceOf(deps, operationId))?.position : undefined;
+    if (typeof operationId !== "string") return undefined;
+    // Only a run not yet handed on (ACCEPTED) can be in line.
+    const operation = (await workspaceOperations(deps, task.workspaceId)).find((entry) => entry.id === operationId);
+    if (operation?.status !== "ACCEPTED") return undefined;
+    return (await memoizedRead(`machine-line-place:${deps.companyId}:${operationId}`, () => linePlaceOf(deps, operationId)))?.position;
   } catch {
     return undefined;
   }
