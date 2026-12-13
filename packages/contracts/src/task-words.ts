@@ -4,6 +4,7 @@
 // Plain exported constants: no registry, no hook. A new step is a row. The rule that picks a row for a task and a person is `taskStandingFor` (`broker/src/core/task-view`).
 
 import type { TaskActionId } from "./task-actions.js";
+import type { TaskView, TaskViewOutcome, TaskViewStage, TaskViewStatus } from "./task-view.js";
 
 // ---- phases and steps (the mock's PHN and step catalogue)
 
@@ -122,6 +123,8 @@ export const STATUS_LINES = {
   pullRequestChecking: { reason: "the pull request is not ready to merge yet", next: "Rovara keeps watching; it tells you when the pull request is ready to merge.", nextOthers: "The pull request is in review." },
   // The first minutes after the push, while Rovara looks for CI that has not reported (`NO_CI_GRACE_MS`): CI is not running yet, so the line never says "Waiting on CI".
   pullRequestSettling: { reason: "Rovara is checking whether this repository has CI to wait for", next: "Nothing to do: it looks for a few minutes after its push, then says what is left.", nextOthers: "The pull request is in review." },
+  /** JOURNEY-CODE (J4): an open pull request whose checks fail and that nothing is fixing (no failing check is named, or someone else pushed to its branch): the owner is asked, never left looking at "working". */
+  checksNotFixing: { reason: "the pull request's checks are failing and nothing is fixing them", next: "Write what to fix in the message box and Rovara asks which changes to make, or close the task.", nextOthers: "Waiting for the task owner." },
   pullRequestChecksFailing: { reason: "the pull request's checks are failing", next: "Rovara keeps watching; it tells you when the pull request is ready to merge.", nextOthers: "The pull request is in review." },
   // A blocked review says WHY a person is needed: the reviewers found problems with the change, or the review could not finish (unreadable, timed out).
   reviewFoundProblems: { reason: "the review found problems with the change", next: "Accept or fix each problem, or send it back to coding.", nextOthers: "Waiting for the task owner." },
@@ -441,6 +444,7 @@ export const ACTION_WORDS: Readonly<Record<TaskActionId, { label: string; done: 
   "people.take-ownership": { label: "Take ownership", done: "You are now the owner." },
   "task.remind-admins": { label: "Remind the admins", done: "Reminded the admins." },
   "design.first": { label: "Design first", done: "Design review is on. Rovara is writing the requirements and the design first." },
+  "task.keep-going": { label: "Raise the limit and continue", done: "Limit raised. Rovara is continuing." },
 };
 
 /**
@@ -475,6 +479,7 @@ export const NOT_ALLOWED_WORDS: Readonly<Record<TaskActionId | "task.message", s
   "people.take-ownership": "Only a person on this task's People list can take ownership of it.",
   "task.remind-admins": "Only the person who asked, or a co-owner, can remind the admins.",
   "design.first": "Only the person who asked, a project maintainer or a company admin can ask for the design first.",
+  "task.keep-going": "Only the task's owner can raise the limit and continue this task.",
   "task.message": "Only the task's owner can message Rovara while it works.",
 };
 /** What a person who may not take this move is told; any other (or no) move is the owner's plain refusal. */
@@ -555,3 +560,34 @@ export const QUICK_SIZE_WORDS: Readonly<Record<string, string>> = {
   instruction_file: "Also changes an instruction file for Rovara or another agent: {paths}.",
   hook_file: "Also changes an editor or tool setting: {paths}.",
 };
+
+// ---- JOURNEY-CODE (J14): ONE status vocabulary and ONE step-name set for every surface that tells a person where a task is (the web pill's status, Slack, Linear, the pull request, DM and email). They were three status tables (the web pill's,
+// the notifier's six words, and the older status line's) and about four sets of step names. Every table below is read by the others; a guard test fails on a surface that keeps a word of its own.
+
+/** The six status words (section 5.3), one table. */
+export const STATUS_LABEL: Readonly<Record<TaskViewStatus, string>> = {
+  queued: "Queued", working: "Working", needs_you: "Needs you", waiting: "Waiting on someone", done: "Done", stopped: "Stopped",
+};
+export const OUTCOME_LABEL: Readonly<Record<TaskViewOutcome, string>> = { merged: "Merged", answered: "Answered", closed: "Closed" };
+
+/** The status word a reader sees: "Done · Merged" for a task that ended, else the plain word. The same on every surface. */
+export function statusWordOf(view: Pick<TaskView, "status" | "outcome">): string {
+  return view.status === "done" && view.outcome !== undefined ? `${STATUS_LABEL.done} · ${OUTCOME_LABEL[view.outcome]}` : STATUS_LABEL[view.status];
+}
+
+/** The four steps a task moves through before it is done, in order, and the one name of each. */
+export const STAGE_ORDER = ["plan", "build", "proof", "pull_request"] as const satisfies readonly TaskViewStage[];
+export const STAGE_LABEL: Readonly<Record<TaskViewStage, string>> = { plan: "Plan", build: "Build", proof: "Proof", pull_request: "Pull request", done: "Done" };
+/** What Linear's `action` activity calls the step (present tense, for the session's feed). */
+export const STAGE_ACTION_LABEL: Readonly<Record<TaskViewStage, string>> = { plan: "Planning", build: "Building", proof: "Checking", pull_request: "Opening a pull request", done: "Finishing" };
+
+/** The step a workflow stage belongs to, in the view's five words (the one mapping: the task view, a retry's activity line and every surface read it). */
+export function stageOfWorkflowStage(stage: string | undefined, over = false): TaskViewStage {
+  if (over || stage === "MERGED" || stage === "CLOSED") return "done";
+  if (stage === undefined || stage === "UNDERSTAND" || stage === "PLAN" || stage === "PLAN_CRITIQUE" || stage === "PLAN_REVIEW") return "plan";
+  if (stage === "IMPLEMENT") return "build";
+  if (stage === "VERIFY" || stage === "REVIEW") return "proof";
+  return stage === "PULL_REQUEST" || stage === "WAIT_FOR_MERGE" ? "pull_request" : "build";
+}
+/** The name of the step a workflow stage belongs to ("Plan", "Build", "Proof", "Pull request"). */
+export const stepNameOfStage = (stage: string): string => STAGE_LABEL[stageOfWorkflowStage(stage)];

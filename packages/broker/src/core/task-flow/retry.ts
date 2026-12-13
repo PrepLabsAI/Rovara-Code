@@ -1,7 +1,7 @@
 // Lane L9-wire: the retry of a blocked step. Lane L10 adds the steps after the plan (coding, the checks, the reviews, the pull request): each is the build step's own move, on the same plan and the same code.
 // The retry of a blocked Understand or Plan step. L6a leaves "the retry entry point for a BLOCKED Understand/Plan" to the sessions (L6b): a blocked step becomes READY again at the next
 // revision, with a dispatch row in the same commit, and the row is run at once (the recovery sweep does it otherwise).
-import { WORKFLOW_BLOCK_REASONS, redactText, isBranchConflictStopReason, WorkflowSnapshotSchema, WorkflowTransitionError, agentXError, isBranchSyncGiveUpReason, isCiFixRetryReason, retryWorkflowBranchSync, retryWorkflowCiFix, when, workflowMergeWaitRetryOffered, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
+import { WORKFLOW_BLOCK_REASONS, stepNameOfStage, redactText, isBranchConflictStopReason, WorkflowSnapshotSchema, WorkflowTransitionError, agentXError, isBranchSyncGiveUpReason, isCiFixRetryReason, retryWorkflowBranchSync, retryWorkflowCiFix, when, workflowMergeWaitRetryOffered, type TransactItem, type WorkflowSnapshot } from "@agentx/contracts";
 import { wakeMergeTrackingForPerson } from "../../services/merge-tracking.js";
 import { askForSync } from "../branch-sync/human-activity.js";
 import { taskOwnerKey } from "../../developer/task-records.js";
@@ -10,7 +10,9 @@ import { dispatchRowItem } from "./dispatch-rows.js";
 import { readTask } from "./reads.js";
 import type { TaskRecord } from "./records.js";
 import { commitWorkflow, runDispatchRow } from "./stage-machine.js";
-import { requireRoomUnderCap } from "./owner-round.js";
+import { requireRoomUnderCap, requireStartableWorkspace } from "./owner-round.js";
+import { readWorkspace } from "./stage-machine.js";
+import { startFirstPrepareAgain } from "./re-prepare.js";
 import { iso } from "./support.js";
 import { startPublication } from "../build-step/publish.js";
 import { startChecksRerun, startReview } from "../build-step/start.js";
@@ -30,15 +32,15 @@ export const NOTHING_TO_RETRY_STEP = "There is nothing to retry: the task is not
 /** A Retry pressed while the step is already going again (a second press, or a teammate's): the words say that, so the person knows their first press worked. */
 export const STEP_ALREADY_RUNNING = "This step is already running again. Nothing more to do: it shows its progress on the task page.";
 
-/** The step names a Retry line says, by the stage the retry runs (the task page's own step names). */
-const RETRY_STEP_NAMES: Readonly<Record<string, string>> = { UNDERSTAND: "Understand", PLAN: "Plan", PLAN_CRITIQUE: "Plan check", IMPLEMENT: "Build", VERIFY: "Tests", REVIEW: "Review", PULL_REQUEST: "Pull request", WAIT_FOR_MERGE: "Merge" };
+/** The step names a Retry line says, by the stage the retry runs: the one step-name set (JOURNEY-CODE: Plan, Build, Proof, Pull request), the same on every surface. A stage with no step of its own has no line. */
+const retryStepName = (stage: string): string | undefined => (["UNDERSTAND", "PLAN", "PLAN_CRITIQUE", "IMPLEMENT", "VERIFY", "REVIEW", "PULL_REQUEST", "WAIT_FOR_MERGE"].includes(stage) ? stepNameOfStage(stage) : undefined);
 
 /**
  * The activity line a person's Retry writes with the step it starts: "<name> asked to retry the Plan step". Undefined when the step has no name here. The person's name is one line, no control characters, at most 60 characters; with no
  * name the line says "A person".
  */
 export function retryActivityLine(name: string | undefined, stage: string): string | undefined {
-  const step = RETRY_STEP_NAMES[stage];
+  const step = retryStepName(stage);
   if (step === undefined) return undefined;
   const who = redactText(name ?? "").replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 60);
   return `${who === "" ? "A person" : who} asked to retry the ${step} step`;
@@ -106,6 +108,16 @@ function refuseStoppedConflictFix(workflow: WorkflowSnapshot): void {
 /** The activity line a retry's first event carries: an automatic resume's own, else the person's press. */
 const retryFirstEvent = (autoResume: { firstEvent: string } | undefined, askedLine: string | undefined): string | undefined => autoResume?.firstEvent ?? askedLine;
 
+/**
+ * A workspace whose first preparation a person stopped (a Stop while the task was starting) is prepared again by the Retry of its first step, and the task goes on as it does after a new start (`startFirstPrepareAgain`). A workspace that cannot
+ * be prepared again (the preparation failed on its own, or the task gave its place back) is refused in the words the other steps use (`requireStartableWorkspace`).
+ */
+async function prepareAgainIfStopped(deps: TaskFlowDeps, task: TaskRecord): Promise<void> {
+  const workspace = await readWorkspace(deps, task.workspaceId);
+  if (workspace === undefined || await startFirstPrepareAgain(deps, task, workspace)) return;
+  await requireStartableWorkspace(deps, (await readWorkspace(deps, task.workspaceId)) ?? workspace);
+}
+
 export async function retryBlockedStep(deps: TaskFlowDeps, taskId: string, expectedRevision?: number, autoResume?: { expectedBlockReason: string; extra: readonly TransactItem[]; firstEvent: string }, by?: string, askedLine?: string): Promise<void> {
   const task = await readTask(deps, taskId);
   const workflow = task?.workflow;
@@ -135,6 +147,7 @@ export async function retryBlockedStep(deps: TaskFlowDeps, taskId: string, expec
   }
   if (await retryAtMergeWait(deps, task, workflow, now, by)) return;
   if (workflow.stage !== "UNDERSTAND" && workflow.stage !== "PLAN" && workflow.stage !== "PLAN_CRITIQUE" && workflow.stage !== "IMPLEMENT") throw agentXError("CONFIG_INVALID", NOTHING_TO_RETRY_STEP);
+  await prepareAgainIfStopped(deps, task);
   const { blockReason: _blockReason, ...rest } = workflow;
   void _blockReason;
   const next = WorkflowSnapshotSchema.parse({ ...rest, revision: workflow.revision + 1, state: "READY", updatedAt: now });

@@ -7,6 +7,7 @@ import { DESIGN_REVIEW_PACKET_PATH, handleDesignReviewPacket } from "../../packa
 import { readSlotPacket } from "../../packages/broker/src/core/design-review/packet-store.js";
 import { checkDesignApproval, designApprovalRecordItems, designRiskOf, gradeApprovalRisk } from "../../packages/broker/src/core/design-review/decision.js";
 import { SubjectRefusal } from "../../packages/broker/src/core/decisions/approval-gate.js";
+import { DESIGN_REASON_REQUIRED_MESSAGE } from "../../packages/broker/src/core/design-review/approval.js";
 import { gradePlanRisk } from "../../packages/broker/src/core/decisions/plan-risk.js";
 import { NO_LESSONS_USED } from "../../packages/broker/src/core/build-step/changed-files.js";
 import { workflowPullRequestBody } from "../../packages/broker/src/core/proof/workflow-pull-request-body.js";
@@ -136,7 +137,7 @@ describe("approving a design with an open blocker", () => {
     expect(waiting).toMatchObject({ stage: "PLAN_REVIEW", state: "WAITING", reviewPhase: "DESIGN" });
     // No reason: refused in the review's own words. A reason: allowed. Other outcomes are not held to it.
     expect(() => checkDesignApproval(waiting, { outcome: "approve" })).toThrow(SubjectRefusal);
-    expect(() => checkDesignApproval(waiting, { outcome: "approve", reason: "   " })).toThrow(/reason/u);
+    expect(() => checkDesignApproval(waiting, { outcome: "approve", reason: "   " })).toThrow(DESIGN_REASON_REQUIRED_MESSAGE);
     expect(() => checkDesignApproval(waiting, { outcome: "approve", reason: "The plan sets the limit." })).not.toThrow();
     expect(() => checkDesignApproval(waiting, { outcome: "request_changes" })).not.toThrow();
     expect(() => checkDesignApproval(waiting, { outcome: "reject", reason: "no" })).not.toThrow();

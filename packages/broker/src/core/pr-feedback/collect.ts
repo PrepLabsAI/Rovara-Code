@@ -1,7 +1,7 @@
 // Collection reads the host, never event text, and starts no machine or model.
 import {
   ChangeRequestFeedbackSchema, WorkflowSnapshotSchema, WORKFLOW_FEEDBACK_AUTO_REVIEW_ROUNDS_MAX, workflowFeedbackReviewRounds, WorkflowFeedbackBundleCommentsSchema, WorkflowFeedbackBundleSchema,
-  collectWorkflowFeedbackBundles, hostRateLimitRetryAt, repositoriesNeedingPullRequest, when,
+  collectWorkflowFeedbackBundles, hostRateLimitRetryAt, repositoriesNeedingPullRequest, sameJsonContent, when,
   type ChangeRequestFeedback, type FeedbackComment, type ObjectStorage, type ReadBudget, type WorkflowFeedbackBundle, type WorkflowFeedbackThreadObservation, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { isCoreFeedbackTask } from "./ownership.js";
@@ -159,7 +159,7 @@ async function reviewedIdentities(deps: PrFeedbackCollectionDeps, task: TaskReco
 
 async function rememberThreads(deps: PrFeedbackCollectionDeps, task: TaskRecord, observations: WorkflowFeedbackThreadObservation[]): Promise<"unchanged" | "collected" | "retry"> {
   const wf = task.workflow!;
-  if (observations.length === 0 || JSON.stringify(wf.feedbackThreadObservations ?? []) === JSON.stringify(observations)) return "unchanged";
+  if (observations.length === 0 || sameJsonContent(wf.feedbackThreadObservations ?? [], observations)) return "unchanged";
   const next = WorkflowSnapshotSchema.parse({ ...wf, revision: wf.revision + 1, feedbackThreadObservations: observations, updatedAt: new Date(deps.now()).toISOString() });
   const update = workflowUpdateItem(task.taskId, next, wf.revision, wf);
   update.condition = when.and(update.condition!, when.eq("companyId", task.companyId));
