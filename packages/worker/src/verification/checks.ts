@@ -494,7 +494,8 @@ export function createCheckRunners(options: CheckRunnerOptions): CheckRunners {
   if (Object.hasOwn(options, "sealed")) throw new Error("sealed checks are made only by a sealed check round");
   const devcontainer = options.devcontainer;
   // Ruling K: a devcontainer session's replays run in the devcontainer, never on the host.
-  const sandboxCommands = options.sandbox === undefined ? undefined : executionFor(SANDBOX_TARGET, { sandbox: options.sandbox });
+  // TOOL-STORE: the checks are proof commands: their tools come from the image and the read-only tool store, never from the workspace cache the agent writes (proof-tools.ts).
+  const sandboxCommands = options.sandbox === undefined ? undefined : executionFor(SANDBOX_TARGET, { sandbox: options.sandbox, proof: true });
   const operations = options.bashOperations
     ?? (devcontainer !== undefined ? devcontainerBashOperations(devcontainer.cli, devcontainer.target)
       : sandboxCommands !== undefined ? sandboxCommands.bashOperations() : localBashOperations({ explicit: options.local === true }));

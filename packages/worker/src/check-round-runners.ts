@@ -43,7 +43,7 @@ interface SealedSeam {
  * The agent's replay gets the AgentX git identity only: the worker's own environment is not copied into the sealed sandbox, and the run's variables come from the seam's env file, which wins over any `env` of the command.
  */
 function createSealedCheckRunners(rootPath: string, seam: SealedSeam): CheckRunners {
-  const commandOptions: ContainerCommandOptions = { ...sandboxCommandOptions(rootPath), target: "sealed" };
+  const commandOptions: ContainerCommandOptions = { ...sandboxCommandOptions(rootPath, "proof"), target: "sealed" };
   const operations = containerBashOperations(seam.exec, commandOptions);
   const canonicalRoot = realpath(resolve(rootPath));
   canonicalRoot.catch(() => undefined);

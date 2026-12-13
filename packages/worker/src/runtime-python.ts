@@ -5,6 +5,8 @@ import type { ScanVersion } from "@preplabsai/rovara-code-api";
 
 /** The Pythons offered: the ones python-build-standalone ships and uv fetches. 3.9 is still offered (uv fetches it and repositories still pin it); 3.8 and older, and versions newer than 3.14, are not. */
 export const OFFERED_PYTHON: readonly string[] = ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"];
+/** The minors the image carries as `python3.<minor>` on PATH (Debian's 3.11 and the default 3.12): a proof command finds those, and the tool store's, and nothing a uv download left in the workspace. */
+export const IMAGE_PYTHON: readonly string[] = ["3.11", "3.12"];
 /** A program of a Python project; a refused Python stops exactly the commands that start with one. */
 export const isPythonProgram = (program: string): boolean => /^(?:python[0-9.]*|pip[0-9.]*|uvx?|poetry|pipenv|pdm|hatch|tox|pytest|py\.test|ruff|mypy|flake8|black)$/u.test(program);
 
@@ -21,12 +23,12 @@ export function pythonMinorOf(spec: string): string | undefined {
   return match === null ? undefined : `${match[1]!}.${match[2]!}`;
 }
 
-const listed = (): string => `${OFFERED_PYTHON[0]!} to ${OFFERED_PYTHON[OFFERED_PYTHON.length - 1]!}`;
+const listed = (offered: readonly string[]): string => `${offered[0]!} to ${offered[offered.length - 1]!}`;
 
 /** The Python for the Python entries of one folder (the first pin, in the reader's order: `.python-version`, then `.tool-versions`, then mise), or undefined when the folder pins none. */
-export function choosePython(versions: readonly Pick<ScanVersion, "tool" | "spec">[]): PythonChoice | undefined {
+export function choosePython(versions: readonly Pick<ScanVersion, "tool" | "spec">[], offered: readonly string[] = OFFERED_PYTHON): PythonChoice | undefined {
   const pin = versions.filter((entry) => entry.tool === "python").map((entry) => pythonMinorOf(entry.spec)).find((minor) => minor !== undefined);
   if (pin === undefined) return undefined;
-  if (OFFERED_PYTHON.includes(pin)) return { minor: pin, used: pin };
-  return { used: `needs ${pin}`, refusal: `needs Python ${pin}; Rovara offers Python ${listed()}` };
+  if (offered.includes(pin)) return { minor: pin, used: pin };
+  return { used: `needs ${pin}`, refusal: `needs Python ${pin}; Rovara offers Python ${listed(offered)}` };
 }
