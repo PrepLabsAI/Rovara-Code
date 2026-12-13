@@ -9,6 +9,7 @@
 //
 // Public edition: no CodeArtifact yet (the install is shared by many companies; a CodeArtifact domain is install-wide until a per-org binding exists). A company's own secret is read for that company
 // only, so the company entries need no edition. The public registries (npmjs, PyPI, Maven Central) need no entry and no credential: they stay reachable under the default allow-list.
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AgentXNameSchema } from "./names.js";
 import { e2eSecretSpellings } from "./e2e-secret-spellings.js";
@@ -25,6 +26,13 @@ export const PREPARE_REGISTRIES_FEATURE = "prepare.registries.v1" as const;
 export const PREPARE_COMPANY_REGISTRIES_FEATURE = "prepare.registries.companyInstallStep.v1" as const;
 /** A worker that lists this takes `registriesWithheld` in a PREPARE payload: the broker could not read the company's package token settings for this task start, so it says so instead of "the company has no package token". */
 export const PREPARE_REGISTRIES_WITHHELD_FEATURE = "prepare.registries.withheld.v1" as const;
+
+/**
+ * The feature a worker lists ONLY when its install step also installs a company's MAVEN and PYTHON registries (PRIVATE-REGISTRIES, owner 2026-12-12; worker/src/private-install-formats.ts). An older worker that lists
+ * `prepare.registries.companyInstallStep.v1` treats any registry it does not know as a project's own and would hand that token to the project's setup commands, so the broker never sends a Maven or Python company entry
+ * (nor GitHub Packages' Maven host) to a worker without this feature.
+ */
+export const PREPARE_COMPANY_FORMATS_FEATURE = "prepare.registries.companyFormats.v1" as const;
 
 export const REGISTRY_FORMATS = ["npm", "pypi", "maven"] as const;
 export type RegistryFormat = (typeof REGISTRY_FORMATS)[number];
@@ -67,6 +75,20 @@ const RegistryUrlSchema = z.string().max(2_048).superRefine((value, context) => 
 const ScopeSchema = z.string().regex(NPM_SCOPE);
 /** An npm scope as a company's registry entry names it (`@acme`). */
 export const RegistryScopeSchema = ScopeSchema;
+/** A Maven groupId (or the prefix of one) a repository serves: `com.acme` serves `com.acme` and everything under `com.acme.`. */
+const MAVEN_GROUP = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}(?:\.[A-Za-z0-9][A-Za-z0-9_-]{0,62}){0,9}$/;
+/** A Python package name as PEP 503 normalizes it (lower case, runs of `-`, `_` and `.` become one `-`): the only spelling a company's entry holds, so two spellings of one name never both match. */
+const PYPI_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const RegistryMavenGroupSchema = z.string().max(200).regex(MAVEN_GROUP);
+export const RegistryPypiNameSchema = z.string().max(100).regex(PYPI_NAME);
+/** PEP 503 normalization of a package name as a person or a lock file spells it. */
+export const normalizePypiName = (name: string): string => name.trim().toLowerCase().replace(/[-_.]+/g, "-");
+/** What one entry's scopes are, by format: npm scopes (`@acme`), Maven groupId prefixes (`com.acme`), Python package names (`acme-core`). */
+export function registryScopeSchemaOf(format: RegistryFormat): z.ZodType<string> {
+  return format === "maven" ? RegistryMavenGroupSchema : format === "pypi" ? RegistryPypiNameSchema : ScopeSchema;
+}
+/** Whether a Maven artifact's group path (`com/acme/lib`) is served by one of the entry's groupId prefixes. */
+export const mavenGroupServes = (groups: readonly string[], groupId: string): boolean => groups.some((group) => groupId === group || groupId.startsWith(`${group}.`));
 const RegistryNameSchema = AgentXNameSchema;
 
 /** The sentence a project gets when it names a generic registry: its token is the company's, set once. */
@@ -148,8 +170,11 @@ export const PrepareRegistrySchema = z.object({
   kind: z.enum(["npm", "pypi", "maven", "codeartifact"]),
   format: z.enum(REGISTRY_FORMATS),
   url: RegistryUrlSchema,
-  scope: ScopeSchema.optional(),
-}).strict();
+  /** An npm scope, a Maven groupId prefix or a Python package name, by `format` (a project's CodeArtifact entry has an npm scope only). */
+  scope: z.string().max(214).optional(),
+}).strict().superRefine((entry, context) => {
+  if (entry.scope !== undefined && !registryScopeSchemaOf(entry.format).safeParse(entry.scope).success) context.addIssue({ code: "custom", path: ["scope"], message: "the scope does not fit the registry's format" });
+});
 export type PrepareRegistry = z.infer<typeof PrepareRegistrySchema>;
 export const PrepareRegistriesSchema = z.array(PrepareRegistrySchema).min(1).max(REGISTRIES_MAX);
 export type PrepareRegistries = z.infer<typeof PrepareRegistriesSchema>;
@@ -175,40 +200,91 @@ export type RegistryCredential = z.infer<typeof RegistryCredentialSchema>;
 // ---- the company's registry secrets
 
 /**
- * The registry hosts a company may hold a package token for (v1). A fixed table: the form, the exchange and the card refuse any other host. `key` is the host's id in the secret's name, `tokenPrefix` what
- * its token starts with and `tokenShape` the whole shape the save-time check holds it to. GitHub Packages' npm registry takes a classic personal access token only. npmjs.com takes an npm access token: `npm_`
- * and then base62 characters (npm's granular and automation tokens are 40 characters, `npm_` and 36; GitHub's own secret-scanning pattern for them is `npm_[A-Za-z0-9]{36}`), so the check takes 36 or more and does not pin the length.
+ * The registry hosts a company may hold a package token for. A fixed table of well-known hosts (each is on the default allow-list by its exact name, so an install reaches it with no staff step): the form, the exchange and the card refuse any other host
+ * here. `key` is the host's id in the secret's name, `tokenPrefix` what its token starts with and `tokenShape` the whole shape the save-time check holds it to. GitHub Packages' npm and Maven registries take a classic personal access token only.
+ * npmjs.com takes an npm access token: `npm_` and then base62 characters (npm's granular and automation tokens are 40 characters, `npm_` and 36; GitHub's own secret-scanning pattern for them is `npm_[A-Za-z0-9]{36}`), so the check takes 36 or more and does not pin the length.
+ * Maven and Python registries a company runs itself (Nexus, Artifactory, GitLab, a CodeArtifact the project does not bind) are NOT here: they are CUSTOM hosts (`parseCustomRegistryUrl`), one exact https address each, kept under their own key (`customRegistryKey`).
  */
 export const PRIVATE_REGISTRY_HOSTS = {
   "npm.pkg.github.com": { key: "ghnpm", format: "npm", tokenPrefix: "ghp_", tokenShape: /^ghp_[\x21-\x7e]+$/u },
   "registry.npmjs.org": { key: "npmjs", format: "npm", tokenPrefix: "npm_", tokenShape: /^npm_[A-Za-z0-9]{36,}$/u },
+  "maven.pkg.github.com": { key: "ghmvn", format: "maven", tokenPrefix: "ghp_", tokenShape: /^ghp_[\x21-\x7e]+$/u },
 } as const satisfies Record<string, { key: string; format: RegistryFormat; tokenPrefix: string; tokenShape: RegExp }>;
 export type PrivateRegistryHost = keyof typeof PRIVATE_REGISTRY_HOSTS;
 export const isPrivateRegistryHost = (host: string): host is PrivateRegistryHost => Object.hasOwn(PRIVATE_REGISTRY_HOSTS, host);
 
-/** What a company set for one host: the npm scopes whose packages come from it. Never a token. */
-export interface CompanyRegistryEntry { host: PrivateRegistryHost; scopes: readonly string[] }
+/** The formats a company may point at a host of its own. npm stays on the fixed table. */
+export const CUSTOM_REGISTRY_FORMATS = ["maven", "pypi"] as const;
+export type CustomRegistryFormat = (typeof CUSTOM_REGISTRY_FORMATS)[number];
+/** At most this many custom registries per company (a Maven and a Python one on each of a few hosts is plenty). */
+export const CUSTOM_REGISTRIES_MAX = 4;
+
+/** Hosts that are public registries or upload endpoints: a token for them is never needed for a read, and a PyPI token is an upload token. */
+const PUBLIC_REGISTRY_REFUSED = new Set(["pypi.org", "files.pythonhosted.org", "upload.pypi.org", "test.pypi.org", "repo.maven.apache.org", "repo1.maven.org", "central.sonatype.com", "central.sonatype.org", "registry.npmjs.org", "registry.yarnpkg.com"]);
+/** Top labels that name a private or reserved network, never a public registry. */
+const INTERNAL_TOP_LABELS = new Set(["internal", "local", "localhost", "lan", "intranet", "home", "corp", "private", "test", "invalid", "onion", "arpa", "localdomain", "example"]);
+const URL_PATH = /^(?:\/[A-Za-z0-9._~-]{1,100}){0,8}\/?$/;
+
+export type CustomRegistryUrlResult = { ok: true; host: string; url: string } | { ok: false; reason: "not_https" | "not_a_host" | "internal" | "public" | "path" };
 
 /**
- * The name of a company's package token for one host: `agentx/<env>/org-connectors/<company>/pkgreg_<hostKey>`. ONE secret per company per host (npm keys its token by host, and the scopes are the entry's
- * metadata, not part of the name). Built from the company of the run and the fixed host table, never from anything a worker, a browser or a project sends: the company is part of the name, the secrets
- * adapter reads a company path for that company only, and the company-tagged session fences it again in IAM. Undefined when the company id or the host is not valid.
+ * A company's own Maven or Python registry address, held to the rules that keep the install's token going to ONE exact, public, https host: `https://`, no credentials, no port, no query or fragment, a name of at least two
+ * labels (never an IP number, never a wildcard), not a private or reserved name, not a public registry, and a plain path of at most 8 safe segments (a Nexus or Artifactory repository, a GitLab project's package URL).
+ * Answers the host and the address as kept: lower-case, with no trailing slash.
+ */
+export function parseCustomRegistryUrl(value: string): CustomRegistryUrlResult {
+  let url: URL;
+  if (typeof value !== "string" || value.length > 512 || /[\s\\*]/u.test(value)) return { ok: false, reason: "not_a_host" };
+  try { url = new URL(value); } catch { return { ok: false, reason: "not_a_host" }; }
+  if (url.protocol !== "https:") return { ok: false, reason: "not_https" };
+  if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "" || url.port !== "" || value.includes("?") || value.includes("#") || value.includes("@")) return { ok: false, reason: "not_a_host" };
+  const host = url.hostname.toLowerCase();
+  if (!isRegistryHostname(host)) return { ok: false, reason: "not_a_host" };
+  if (INTERNAL_TOP_LABELS.has(host.split(".").at(-1)!)) return { ok: false, reason: "internal" };
+  if (PUBLIC_REGISTRY_REFUSED.has(host)) return { ok: false, reason: "public" };
+  if (!URL_PATH.test(url.pathname) || url.pathname.split("/").some((part) => part === "." || part === "..")) return { ok: false, reason: "path" };
+  return { ok: true, host, url: `https://${host}${url.pathname.replace(/\/+$/, "")}` };
+}
+
+/**
+ * What a company set for one registry: the host, the format (implied by the fixed table, stated for a Maven or Python entry), the scopes whose packages come from it (npm scopes, Maven groupId prefixes, Python package names) and, for a Maven
+ * or Python entry, the repository's address (an npm host's is `https://<host>/`; GitHub Packages' Maven needs its `/<owner>/<repository>` path too). Never a token.
+ */
+export interface CompanyRegistryEntry { host: string; scopes: readonly string[]; format?: RegistryFormat; url?: string }
+export const entryFormatOf = (entry: Pick<CompanyRegistryEntry, "host" | "format">): RegistryFormat => entry.format ?? (isPrivateRegistryHost(entry.host) ? PRIVATE_REGISTRY_HOSTS[entry.host].format : "npm");
+/** The address a package manager is pointed at: the entry's own (Maven, Python), `https://<host>/` for an npm host. A kept address has no trailing slash; the renderers add the one their tool wants. */
+export const entryUrlOf = (entry: Pick<CompanyRegistryEntry, "host" | "url">): string => entry.url ?? `https://${entry.host}/`;
+/** The registry's id in its secret's name and its settings row: the fixed table's key, or `c<m|p><16 hex>` of the format and exact host for a custom one. */
+export function registryKeyOf(host: string, format?: RegistryFormat): string | undefined {
+  if (isPrivateRegistryHost(host)) return PRIVATE_REGISTRY_HOSTS[host].key;
+  if (format === undefined || !(CUSTOM_REGISTRY_FORMATS as readonly string[]).includes(format) || !isRegistryHostname(host) || host !== host.toLowerCase()) return undefined;
+  return `c${format === "maven" ? "m" : "p"}${createHash("sha256").update(`${format}\0${host}`).digest("hex").slice(0, 16)}`;
+}
+
+/**
+ * The name of a company's package token for one registry: `agentx/<env>/org-connectors/<company>/pkgreg_<key>`. ONE secret per company per registry (npm keys its token by host; a custom host is one per format and host, and the scopes are the entry's
+ * metadata, not part of the name). Built from the company of the run and the fixed table or the validated custom host, never from anything a worker, a browser or a project sends: the company is part of the name, the secrets
+ * adapter reads a company path for that company only, and the company-tagged session fences it again in IAM. Undefined when the company id, the host or the format is not valid.
  * The company-side store that SAVES the secret must write exactly this name.
  */
-export function companyRegistrySecretName(env: string, orgId: string, host: string): string | undefined {
-  if (!OrgIdSchema.safeParse(orgId).success || !isPrivateRegistryHost(host) || !/^[a-z][a-z0-9-]{0,62}$/.test(env)) return undefined;
-  return `agentx/${env}/org-connectors/${orgId}/pkgreg_${PRIVATE_REGISTRY_HOSTS[host].key}`;
+export function companyRegistrySecretName(env: string, orgId: string, host: string, format?: RegistryFormat): string | undefined {
+  const key = registryKeyOf(host, format);
+  if (!OrgIdSchema.safeParse(orgId).success || key === undefined || !/^[a-z][a-z0-9-]{0,62}$/.test(env)) return undefined;
+  return `agentx/${env}/org-connectors/${orgId}/pkgreg_${key}`;
 }
 
-/** The registry name a worker asks for one scope of a company entry by: the host's key and the scope's place in the entry's sorted scopes (`ghnpm-1`). Stable for one list of entries; a list that changed refuses the ask. */
-export function companyRegistryNames(entries: readonly CompanyRegistryEntry[]): Array<{ name: string; host: PrivateRegistryHost; scope: string }> {
-  return entries.flatMap((entry) => [...new Set(entry.scopes)].sort().map((scope, index) => ({ name: `${PRIVATE_REGISTRY_HOSTS[entry.host].key}-${String(index + 1)}`, host: entry.host, scope })));
+/** The registry name a worker asks for one scope of a company entry by: the registry's key and the scope's place in the entry's sorted scopes (`ghnpm-1`). Stable for one list of entries; a list that changed refuses the ask. */
+export function companyRegistryNames(entries: readonly CompanyRegistryEntry[]): Array<{ name: string; host: string; format: RegistryFormat; url: string; scope: string }> {
+  return entries.flatMap((entry) => {
+    const key = registryKeyOf(entry.host, entryFormatOf(entry));
+    return key === undefined ? [] : [...new Set(entry.scopes)].sort().map((scope, index) => ({ name: `${key}-${String(index + 1)}`, host: entry.host, format: entryFormatOf(entry), url: entryUrlOf(entry), scope }));
+  });
 }
 
-/** What a worker is told of the company's entries: one registry per scope (npm routes each scope to the host), each asked for by its name. An entry with no scope routes nothing and is left out. */
+/** What a worker is told of the company's entries: one registry per scope (npm routes each scope to the host; Maven and Python name the groupIds and packages the address serves), each asked for by its name. An entry with no valid scope routes nothing and is left out. */
 export function prepareRegistriesOfCompany(entries: readonly CompanyRegistryEntry[]): PrepareRegistry[] {
-  return companyRegistryNames(entries).filter((item) => ScopeSchema.safeParse(item.scope).success)
-    .map((item) => ({ name: item.name, kind: PRIVATE_REGISTRY_HOSTS[item.host].format, format: PRIVATE_REGISTRY_HOSTS[item.host].format, url: `https://${item.host}/`, scope: item.scope }));
+  return companyRegistryNames(entries).filter((item) => registryScopeSchemaOf(item.format).safeParse(item.scope).success)
+    .map((item) => ({ name: item.name, kind: item.format, format: item.format, url: item.format === "npm" ? `https://${item.host}/` : item.url, scope: item.scope }));
 }
 
 // ---- what a project may name, by edition and org

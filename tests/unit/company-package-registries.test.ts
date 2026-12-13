@@ -147,13 +147,13 @@ describe("who may write (a LIVE company owner or admin only)", () => {
       const got = await w.call("GET", { role: role as OrgRole });
       expect(got.status, role).toBe(200);
       const view = CompanyRegistriesViewSchema.parse(got.body);
-      expect(view.registries).toEqual([{ host: HOST, state: "set", revision: 1, scopes: ["@acme", "@beta"], setAt: new Date(T0).toISOString(), setBy: PERSON }, { host: "registry.npmjs.org", state: "not_set", revision: 0, scopes: [] }]);
+      expect(view.registries).toEqual([{ host: HOST, format: "npm", state: "set", revision: 1, scopes: ["@acme", "@beta"], setAt: new Date(T0).toISOString(), setBy: PERSON }, { host: "registry.npmjs.org", format: "npm", state: "not_set", revision: 0, scopes: [] }, { host: "maven.pkg.github.com", format: "maven", state: "not_set", revision: 0, scopes: [] }]);
       expect(got.text).not.toContain(CANARY);
       expect(got.text).not.toContain("token");
       expect(got.headers["cache-control"]).toBe("no-store");
     }
     const empty = await world().call("GET");
-    expect(CompanyRegistriesViewSchema.parse(empty.body).registries).toEqual([{ host: HOST, state: "not_set", revision: 0, scopes: [] }, { host: "registry.npmjs.org", state: "not_set", revision: 0, scopes: [] }]);
+    expect(CompanyRegistriesViewSchema.parse(empty.body).registries).toEqual([{ host: HOST, format: "npm", state: "not_set", revision: 0, scopes: [] }, { host: "registry.npmjs.org", format: "npm", state: "not_set", revision: 0, scopes: [] }, { host: "maven.pkg.github.com", format: "maven", state: "not_set", revision: 0, scopes: [] }]);
   });
 });
 
@@ -291,7 +291,8 @@ describe("the body, the host, the revision and replays (a signed write)", () => 
     for (const body of bad) {
       const answer = await w.call("PUT", { body });
       expect(answer.status).toBe(400);
-      expect(errorOf(answer).message).toBe(COMPANY_REGISTRY_WORDS.bodyInvalid);
+      // A scope that is not an npm scope (`acme`, a repeated one) is named by the npm scope words; every other shape fault is the body words.
+      expect([COMPANY_REGISTRY_WORDS.scopesNpm, COMPANY_REGISTRY_WORDS.bodyInvalid]).toContain(errorOf(answer).message);
       expect(answer.text).not.toContain(CANARY);
     }
     for (const host of ["registry.yarnpkg.com", "NPM.PKG.GITHUB.COM", "REGISTRY.NPMJS.ORG", "registry.npmjs.org.evil.example", "npm.pkg.github.com.evil.example", "__proto__", "constructor"]) {
@@ -355,7 +356,7 @@ describe("set, replace, delete: the secret and the audit rows", () => {
   it("a save writes the secret under exactly the name the exchange reads; a second save is a new version of it (the row says replaced); the token is stored as the whole value", async () => {
     const w = world();
     const first = await w.put(CANARY);
-    expect(first.body).toEqual({ host: HOST, state: "set", revision: 1, scopes: ["@acme"], setAt: new Date(T0).toISOString(), setBy: PERSON });
+    expect(first.body).toEqual({ host: HOST, format: "npm", state: "set", revision: 1, scopes: ["@acme"], setAt: new Date(T0).toISOString(), setBy: PERSON });
     w.tick(1_000);
     const second = await w.put(CANARY_TWO, { expectedRevision: 1, scopes: ["@beta", "@acme"] });
     expect(second.body).toMatchObject({ state: "set", revision: 2, scopes: ["@acme", "@beta"], setAt: new Date(T0 + 1_000).toISOString() });
@@ -415,7 +416,7 @@ describe("set, replace, delete: the secret and the audit rows", () => {
     await w.put(CANARY);
     w.tick(1_000);
     const removed = await w.del({ expectedRevision: 1 });
-    expect(removed.body).toEqual({ host: HOST, state: "being_removed", revision: 2, scopes: ["@acme"], setAt: new Date(T0).toISOString(), setBy: PERSON, removedAt: new Date(T0 + 1_000).toISOString() });
+    expect(removed.body).toEqual({ host: HOST, format: "npm", state: "being_removed", revision: 2, scopes: ["@acme"], setAt: new Date(T0).toISOString(), setBy: PERSON, removedAt: new Date(T0 + 1_000).toISOString() });
     expect(w.secrets.calls.filter((c) => c.op === "scheduleDelete")).toEqual([{ op: "scheduleDelete", company: COMPANY_A, name: NAME_A }]);
     const reader = companyRegistryStore({ env: ENV, store: w.store, secrets: w.secrets.store, now: w.now });
     expect(await reader.entries(COMPANY_A)).toEqual([]);
@@ -423,7 +424,7 @@ describe("set, replace, delete: the secret and the audit rows", () => {
     expect((await w.del({ expectedRevision: 2 })).status).toBe(404);
     expect(CompanyRegistriesViewSchema.parse((await w.call("GET")).body).registries[0]!.state).toBe("being_removed");
     w.tick(DAY + 2_000);
-    expect(CompanyRegistriesViewSchema.parse((await w.call("GET")).body).registries[0]).toEqual({ host: HOST, state: "not_set", revision: 2, scopes: [] });
+    expect(CompanyRegistriesViewSchema.parse((await w.call("GET")).body).registries[0]).toEqual({ host: HOST, format: "npm", state: "not_set", revision: 2, scopes: [] });
     // The window is over: the secret is gone, so the next save creates it (nothing to restore).
     const again = await w.put(CANARY_TWO, { expectedRevision: 2 });
     expect(again.status).toBe(200);
@@ -455,7 +456,7 @@ describe("set, replace, delete: the secret and the audit rows", () => {
     // The restore is audited before it happens, and the adoption after; none of it carries the value.
     expect(order).toEqual(["audit:package_registry.token_set", "secret:put-registry", "audit:package_registry.secret_restored", "audit:package_registry.secret_adopted"]);
     const restored = w.audited.find((event) => event.action === COMPANY_REGISTRY_AUDIT.restored)!;
-    expect(restored.details).toEqual({ host: HOST, by: PERSON, role: "owner" });
+    expect(restored.details).toEqual({ host: HOST, format: "npm", by: PERSON, role: "owner" });
     expect(restored.actor).toEqual({ type: "person", id: PERSON });
     expect(Date.parse(restored.at)).toBe(T0 + 2 * DAY);
     expect(w.audited.map((event) => event.action)).toContain(COMPANY_REGISTRY_AUDIT.adopted);
@@ -548,7 +549,7 @@ describe("the row is the one source of truth for the token in force (review F1) 
     expect(await companyRegistryStore({ env: ENV, store: w.store, secrets: w.secrets.store, now: w.now }).token(COMPANY_A, HOST)).toEqual({ token: CANARY_TWO });
     // The adoption is audited (who, host; no value).
     const adopted = w.audited.find((event) => event.action === COMPANY_REGISTRY_AUDIT.adopted)!;
-    expect(adopted.details).toEqual({ host: HOST, by: PERSON, role: "owner" });
+    expect(adopted.details).toEqual({ host: HOST, format: "npm", by: PERSON, role: "owner" });
     expect(JSON.stringify(w.audited)).not.toContain(CANARY);
   });
 
@@ -745,14 +746,14 @@ describe("npmjs.com through the route, and two registries side by side", () => {
     expect((await w.put(CANARY)).body).toMatchObject({ host: HOST, revision: 1, state: "set" });
     expect((await putNpm(w, NPM_CANARY)).body).toMatchObject({ host: NPMJS, revision: 1, state: "set" });
     const view = CompanyRegistriesViewSchema.parse((await w.call("GET")).body);
-    expect(view.registries.map((line) => [line.host, line.state, line.scopes])).toEqual([[HOST, "set", ["@acme"]], [NPMJS, "set", ["@acme-npm"]]]);
+    expect(view.registries.map((line) => [line.host, line.state, line.scopes])).toEqual([[HOST, "set", ["@acme"]], [NPMJS, "set", ["@acme-npm"]], ["maven.pkg.github.com", "not_set", []]]);
     const names = w.secrets.puts.map((one) => one.name).sort();
     expect(names).toEqual([`agentx/${ENV}/org-connectors/${COMPANY_A}/pkgreg_ghnpm`, `agentx/${ENV}/org-connectors/${COMPANY_A}/pkgreg_npmjs`]);
     // Replacing npm moves npm's revision only; removing GitHub leaves npm set.
     expect((await putNpm(w, npmToken(36, "Y"), { expectedRevision: 1 })).body).toMatchObject({ host: NPMJS, revision: 2, state: "set" });
-    expect((await w.del({ expectedRevision: 1 })).body).toMatchObject({ host: HOST, state: "being_removed" });
+    expect((await w.del({ expectedRevision: 1 })).body).toMatchObject({ host: HOST, format: "npm", state: "being_removed" });
     const after = CompanyRegistriesViewSchema.parse((await w.call("GET")).body);
-    expect(after.registries.map((line) => [line.host, line.state, line.revision])).toEqual([[HOST, "being_removed", 2], [NPMJS, "set", 2]]);
+    expect(after.registries.map((line) => [line.host, line.state, line.revision])).toEqual([[HOST, "being_removed", 2], [NPMJS, "set", 2], ["maven.pkg.github.com", "not_set", 0]]);
     expect(w.audited.map((event) => [event.action, (event.details as { host?: string }).host])).toEqual([
       [COMPANY_REGISTRY_AUDIT.set, HOST], [COMPANY_REGISTRY_AUDIT.set, NPMJS], [COMPANY_REGISTRY_AUDIT.replace, NPMJS], [COMPANY_REGISTRY_AUDIT.delete, HOST],
     ]);

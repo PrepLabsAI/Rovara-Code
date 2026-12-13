@@ -6,6 +6,9 @@
 // The token then goes: the file and its folder are removed and their absence is asserted, the workspace is scanned for the token (every spelling, and by hash for every token ever issued for it), and only then may any sandbox start
 // (`assertNoInstallSecrets` is called by every start path). The project's own commands never see the token; they reinstall from the cache, offline (package-cache.ts).
 //
+// PRIVATE-REGISTRIES (2026-12-12): the same step also installs a company's Maven and Python registries (private-install-formats.ts: `mvn dependency:go-offline`, `uv sync --frozen --no-build`, `pip download` of wheels), each with its own tmpfs config
+// file (a settings.xml, a netrc for the registry's host alone), a READ-ONLY repository mount and its cache folder; the registry's scopes are checked against the lock file before the token is fetched (uv, pip) or against Maven's own record after the run.
+//
 // A per-repository outcome (an unaccepted token, a refused manager) is RECORDED in the manifest (`privateInstall`), never thrown. Only the fail-closed cases throw `RegistryTokenLeakError` and taint the workspace: a token found
 // where the agent can read it, a file or container that cannot be removed, a scan that cannot finish, a repository's tracked files or history that changed. The preparation then wipes the workspace; for a token found, a scan that
 // cannot finish and a changed history (the error's `skip`) it goes on from a fresh clone WITHOUT this step (prepare.ts), and for a file or container that cannot be removed it stops, as the token may still be on the machine.
@@ -18,6 +21,10 @@ import {
   GITHUB_PACKAGES_HOST, NPMJS_HOST, PRIVATE_INSTALL_SENTENCES, classifyInstallOutput, inspectRepository, isRetryable, parseNpmrc, renderDerivedNpmrcFor, renderUserNpmrcFor, renderYarnrcFor, selectManager, userconfigFileOf, yarnTokenTrap, yarnrcFileOf,
   type HeldScopes, type HostAccess, type InstallManager, type InstallRunResult, type LockfileKind, type PrivateInstallOutcome, type RepositoryInspection, type RoutedScopes,
 } from "./private-install-plan.js";
+import {
+  FORMAT_FILES, classifyFormatOutput, formatHoldingsOf, inspectMaven, inspectPython, mavenCacheMismatch, pipRequirementFiles, renderMavenSettings, renderNetrc,
+  type FormatAccess, type FormatHolding, type FormatManager, type PythonLock,
+} from "./private-install-formats.js";
 import {
   INSTALL_LABEL, INSTALL_WORKSPACE_LABEL, assertInstallContainerArgs, installContainerArgs, installContainerName, installNetworkAddresses, installNetworkCreateArgs, installNetworkName, installNetworkSlot, installNameServers, installRepositoryKey,
   type InstallContainerInput,
@@ -36,11 +43,13 @@ export const NETWORK_RETRY_DELAY_MS = 10_000;
 const DOCKER_CALL_TIMEOUT_MS = 60_000;
 /** What a token may be made of for the config files to carry it without quoting or expansion (the same rule as registry-config.ts). */
 const SAFE_TOKEN = /^[A-Za-z0-9._~+/=-]+$/u;
+/** The user name a Maven or Python registry takes beside the token (the same rule the broker held it to at save time). */
+const SAFE_USERNAME = /^[A-Za-z0-9._~@-]{1,128}$/u;
 
 export interface PrivateInstallEntry {
   repo: string;
   host: string;
-  manager: LockfileKind | "unknown";
+  manager: LockfileKind | FormatManager | "unknown";
   lockfileSha256?: string;
   outcome: PrivateInstallOutcome;
   /** For `refused_npmrc_key`: the KEY that was refused (never its value). */
@@ -92,11 +101,8 @@ export interface PrivateInstallInput {
 export function splitRegistries(registries: readonly PrepareRegistry[] | undefined): { company: PrepareRegistry[]; others: PrepareRegistry[] } {
   const company: PrepareRegistry[] = [];
   const others: PrepareRegistry[] = [];
-  for (const registry of registries ?? []) {
-    let host: string | undefined;
-    try { host = new URL(registry.url).hostname.toLowerCase(); } catch { host = undefined; }
-    (host !== undefined && isPrivateRegistryHost(host) ? company : others).push(registry);
-  }
+  // The company's entries are every registry that is not a project's own CodeArtifact one (PRIVATE-REGISTRIES: a company's Maven or Python registry may be on any host).
+  for (const registry of registries ?? []) (registry.kind === "codeartifact" ? others : company).push(registry);
   return { company, others };
 }
 
@@ -118,15 +124,20 @@ interface InstallJob {
   routed: RoutedScopes;
   /** The hosts whose tokens this repository's install needs: those it names and those its `.npmrc` routes to. */
   hosts: PrivateRegistryHost[];
+  /** What names this job's container, its token files and its cache run (the repository, and for Maven and Python the manager too: one repository may have both). */
+  unit: string;
+  /** A Maven or Python job (PRIVATE-REGISTRIES): the registry it installs from and, for Python, the parsed lock. */
+  format?: { holding: FormatHolding; lock?: PythonLock };
 }
 type Planned = { kind: "skip" } | { kind: "entry"; entry: PrivateInstallEntry } | { kind: "job"; job: InstallJob };
 
 interface Holding { host: PrivateRegistryHost; name: string; scopes: string[] }
 
-/** The company's registries grouped by host: ONE token is asked for per host (by the first registry name of that host), and its scopes are every scope set for it. */
+/** The company's npm registries grouped by host: ONE token is asked for per host (by the first registry name of that host), and its scopes are every scope set for it. Maven and Python registries are `formatHoldingsOf`. */
 export function holdingsOf(registries: readonly PrepareRegistry[]): Holding[] {
   const byHost = new Map<PrivateRegistryHost, Holding>();
   for (const registry of registries) {
+    if (registry.format !== "npm") continue;
     let host: string;
     try { host = new URL(registry.url).hostname.toLowerCase(); } catch { continue; }
     if (!isPrivateRegistryHost(host)) continue;
@@ -144,8 +155,10 @@ interface Context {
   options: PrivateInstallOptions;
   root: string;
   environment: NodeJS.ProcessEnv;
-  /** What the company holds, one per host in host order: the registry name its token is asked for by, and the scopes set for it. */
+  /** What the company holds at npm hosts, one per host in host order: the registry name its token is asked for by, and the scopes set for it. */
   holdings: Holding[];
+  /** What the company holds for Maven and Python (PRIVATE-REGISTRIES): one per (format, host). */
+  formatHoldings: FormatHolding[];
   now: () => number;
   log: (event: Record<string, unknown>) => void;
 }
@@ -168,13 +181,20 @@ async function alreadyInstalled(ctx: Context, repo: string, directory: string, i
   return modules?.isDirectory() === true ? earlier : undefined;
 }
 
+/** What stops any install here, whatever the repository holds: a devcontainer, a machine that is not Rovara's hosted worker. */
+function environmentRefusal(ctx: Context): { outcome: PrivateInstallOutcome } | undefined {
+  if (ctx.input.hasDevcontainer) return { outcome: "refused_devcontainer" };
+  if (ctx.environment["AGENTX_RUNTIME"] !== "ec2" || ctx.options.image === undefined || ctx.options.image === "") return { outcome: "refused_not_ec2" };
+  return undefined;
+}
+
 /** The refusal that does not need a token, in the plan's order; undefined when the repository can join the install set. */
 function refusalFor(ctx: Context, inspected: RepositoryInspection): { outcome: PrivateInstallOutcome; detail?: string } | undefined {
   if (ctx.input.registries.length === 0) return { outcome: ctx.input.registriesWithheld === true ? "untested_withheld" : "untested_missing" };
   // A host the repository names that the company holds no token for (GitHub Packages named, a token held for npmjs.com only).
   if (inspected.hosts.some((host) => !ctx.holdings.some((holding) => holding.host === host))) return { outcome: "untested_missing" };
-  if (ctx.input.hasDevcontainer) return { outcome: "refused_devcontainer" };
-  if (ctx.environment["AGENTX_RUNTIME"] !== "ec2" || ctx.options.image === undefined || ctx.options.image === "") return { outcome: "refused_not_ec2" };
+  const environment = environmentRefusal(ctx);
+  if (environment !== undefined) return environment;
   if (inspected.npmrc.kind === "other") return { outcome: "refused_npmrc_key", detail: "(not a regular file)" };
   return undefined;
 }
@@ -214,7 +234,40 @@ async function planRepository(ctx: Context, repository: { name: string; path: st
   const earlier = await alreadyInstalled(ctx, repository.name, directory, inspected);
   if (earlier !== undefined) return { kind: "entry", entry: earlier };
   const entry = entryOf(repository.name, inspected, "installed");
-  return { kind: "job", job: { repo: repository.name, directory, manager: selection.manager, entry, routed: reading?.routed ?? {}, hosts, ...(reading === undefined ? {} : { keptNpmrc: reading.kept }), ...(selection.manager === "yarn1" && inspected.yarnrc.kind === "file" ? { blankYarnrc: true as const } : {}) } };
+  return { kind: "job", job: { repo: repository.name, unit: repository.name, directory, manager: selection.manager, entry, routed: reading?.routed ?? {}, hosts, ...(reading === undefined ? {} : { keptNpmrc: reading.kept }), ...(selection.manager === "yarn1" && inspected.yarnrc.kind === "file" ? { blankYarnrc: true as const } : {}) } };
+}
+
+// ---- Maven and Python (PRIVATE-REGISTRIES): the plan for the registries of one repository, decided before any token is fetched
+
+const formatEntry = (repo: string, holding: FormatHolding, manager: FormatManager, outcome: PrivateInstallOutcome, extra: { lockfileSha256?: string; detail?: string } = {}): PrivateInstallEntry => ({ repo, host: holding.host, manager, outcome, ...extra });
+
+/** The entry of a refusal that needs no token: Maven's has no outcome of its own (`refused_maven_config`); a Python refusal over requirements is a pip one. */
+function refusedFormatEntry(repo: string, holding: FormatHolding, manager: FormatManager, found: { outcome?: PrivateInstallOutcome; detail?: string }): PrivateInstallEntry {
+  const outcome = found.outcome ?? "refused_maven_config";
+  return formatEntry(repo, holding, outcome === "refused_requirements" ? "pip" : manager, outcome, found.detail === undefined ? {} : { detail: found.detail });
+}
+
+/** One registry's plan for one repository: nothing (the repository does not name it), an entry (a refusal), or a job. */
+async function planOneFormat(ctx: Context, repository: { name: string; path: string }, directory: string, holding: FormatHolding): Promise<Planned> {
+  const manager: FormatManager = holding.format === "maven" ? "maven" : "uv";
+  let found: Awaited<ReturnType<typeof inspectMaven>> | Awaited<ReturnType<typeof inspectPython>>;
+  try { found = holding.format === "maven" ? await inspectMaven(directory, holding) : await inspectPython(directory, holding); } catch { return { kind: "skip" }; }
+  if (found.kind === "none") return { kind: "skip" };
+  if (found.kind === "refused") return { kind: "entry", entry: refusedFormatEntry(repository.name, holding, manager, found) };
+  const chosen: FormatManager = "manager" in found ? found.manager : "maven";
+  const environment = environmentRefusal(ctx);
+  if (environment !== undefined) return { kind: "entry", entry: formatEntry(repository.name, holding, chosen, environment.outcome) };
+  const lock = "lock" in found ? found.lock : undefined;
+  const entry = formatEntry(repository.name, holding, chosen, "installed", "lockfileSha256" in found ? { lockfileSha256: found.lockfileSha256 } : {});
+  return { kind: "job", job: { repo: repository.name, unit: `${repository.name}\0${chosen}\0${holding.id}`, directory, manager: chosen, entry, routed: {}, hosts: [], format: { holding, ...(lock === undefined ? {} : { lock }) } } };
+}
+
+async function planFormatRepository(ctx: Context, repository: { name: string; path: string }): Promise<Planned[]> {
+  const directory = contained(ctx.root, repository.path);
+  if (directory === undefined) return [];
+  const planned: Planned[] = [];
+  for (const holding of ctx.formatHoldings) planned.push(await planOneFormat(ctx, repository, directory, holding));
+  return planned;
 }
 
 // ---- the run
@@ -227,12 +280,13 @@ async function assertNoLiveSandboxes(docker: DockerCli, workspace: string): Prom
   if (listed.exitCode !== 0 || listed.stdout.trim() !== "") throw agentXError("RUNTIME_UNAVAILABLE", "Rovara did not install private packages because a sandbox of this workspace is already running");
 }
 
-async function fetchToken(ctx: Context, holding: Holding): Promise<{ token: string } | { outcome: PrivateInstallOutcome }> {
+/** The registry's token (and the user name saved with it) from the broker's exchange, asked for by registry name. */
+async function fetchToken(ctx: Context, holding: { name: string }): Promise<{ token: string; username: string | undefined } | { outcome: PrivateInstallOutcome }> {
   let credential: RegistryCredential;
   try { credential = await ctx.options.provider(holding.name); } catch { return { outcome: "failed_token_unavailable" }; }
   const expired = credential.expiresAt !== undefined && Date.parse(credential.expiresAt) <= ctx.now();
-  if (!SAFE_TOKEN.test(credential.token) || credential.token.length < REGISTRY_TOKEN_MIN_LENGTH || expired) return { outcome: "refused_unsafe_token" };
-  return { token: credential.token };
+  if (!SAFE_TOKEN.test(credential.token) || credential.token.length < REGISTRY_TOKEN_MIN_LENGTH || expired || (credential.username !== undefined && !SAFE_USERNAME.test(credential.username))) return { outcome: "refused_unsafe_token" };
+  return { token: credential.token, username: credential.username };
 }
 
 interface RunState {
@@ -279,22 +333,28 @@ async function runOnce(state: RunState, args: string[]): Promise<InstallRunResul
   return { exitCode: result.exitCode, stdout: scrub(result.stdout), stderr: scrub(result.stderr), timedOut: result.timedOut === true };
 }
 
-async function runJob(state: RunState, job: InstallJob, directory: InstallDirectory, access: readonly HostAccess[]): Promise<PrivateInstallOutcome> {
+/** The commands of a job's install, in order: npm and yarn 1 run one; Maven and uv one; pip two (the company's names, then pypi.org's). */
+const commandCountOf = (job: InstallJob): number => (job.format?.holding.format === "pypi" && job.manager === "pip" ? 1 + (pipHasPublic(job) ? 1 : 0) : 1);
+const pipHasPublic = (job: InstallJob): boolean => job.format?.lock?.kind === "pip" && pipRequirementFiles(job.format.lock.lines, job.format.holding).publicText !== "";
+
+/** One of a job's commands in its own container, retried once on a network fault; the outcome. */
+async function runCommand(state: RunState, job: InstallJob, directory: InstallDirectory, access: readonly HostAccess[], command: number): Promise<PrivateInstallOutcome> {
   const { ctx } = state;
+  const name = installContainerName(ctx.options.operationId, job.unit);
   const input: InstallContainerInput = {
-    operationId: ctx.options.operationId, repository: job.repo, workspace: state.workspace, image: ctx.options.image!, rootPath: ctx.root, repositoryDirectory: job.directory, manager: job.manager, secretsDirectory: directory.directory,
+    operationId: ctx.options.operationId, repository: job.unit, workspace: state.workspace, image: ctx.options.image!, rootPath: ctx.root, repositoryDirectory: job.directory, manager: job.manager, secretsDirectory: directory.directory,
     ...(job.keptNpmrc === undefined ? {} : { derivedNpmrc: true }), ...(job.blankYarnrc === true ? { blankYarnrc: true } : {}), hostCpus: ctx.options.hostCpus ?? availableParallelism(), hostMemoryBytes: ctx.options.hostMemoryBytes ?? totalmem(),
     dns: state.nameServers,
+    ...(job.format === undefined ? {} : { commandIndex: command, indexUrl: job.format.holding.url, hasPublic: pipHasPublic(job) }),
   };
   const args = installContainerArgs(input);
   assertInstallContainerArgs(args, input);
-  const name = installContainerName(ctx.options.operationId, job.repo);
   let outcome: PrivateInstallOutcome = "failed_unknown";
   for (let attempt = 0; attempt < 2; attempt += 1) {
     // A container of this name left by a crashed or earlier run of the same operation would make `docker run` fail on the name: it is removed first, and one that cannot be confirmed gone stops the step like any other.
     if (!await removeContainer(ctx.options.docker, name)) throw new RegistryTokenLeakError("Rovara could not confirm that an earlier package install container was gone, so the workspace was set aside and will be set up again from a fresh clone");
     const result = await runOnce(state, args);
-    outcome = classifyInstallOutput(result, access.map((entry) => entry.host));
+    outcome = job.format === undefined ? classifyInstallOutput(result, access.map((entry) => entry.host)) : classifyFormatOutput(result, [job.format.holding.host]);
     // A stop that did not stop: the container may still hold the token and write the workspace.
     if (!await removeContainer(ctx.options.docker, name)) throw new RegistryTokenLeakError("Rovara could not confirm that the package install container stopped, so the workspace was set aside and will be set up again from a fresh clone");
     if (!isRetryable(outcome) || attempt === 1) break;
@@ -303,17 +363,47 @@ async function runJob(state: RunState, job: InstallJob, directory: InstallDirect
   return outcome;
 }
 
+/** After a Maven install: a scoped group that came from another repository, or one the company's repository should not have served, drops the cache (none of it is kept). */
+async function mavenCacheRefused(root: string, holding: FormatHolding): Promise<boolean> {
+  const cache = join(root, PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_FOLDERS.maven);
+  if (await mavenCacheMismatch(cache, holding) === undefined) return false;
+  await rm(cache, { recursive: true, force: true });
+  return true;
+}
+
+async function runJob(state: RunState, job: InstallJob, directory: InstallDirectory, access: readonly HostAccess[]): Promise<PrivateInstallOutcome> {
+  let outcome: PrivateInstallOutcome = "failed_unknown";
+  for (let command = 0; command < commandCountOf(job); command += 1) {
+    outcome = await runCommand(state, job, directory, access, command);
+    if (outcome !== "installed") return outcome;
+  }
+  return job.format?.holding.format === "maven" && await mavenCacheRefused(state.ctx.root, job.format.holding) ? "refused_index_mismatch" : outcome;
+}
+
 /**
  * The token files: an empty global config, and for EACH repository its own npm userconfig and yarn rc, and for a repository with an `.npmrc` its derived copy, all three with only the hosts that repository's install
  * needs (its container is pointed at its own files by name), so no repository's install reads a token for a host it does not name.
  */
-async function writeTokenFiles(directory: InstallDirectory, jobs: readonly InstallJob[], access: readonly HostAccess[], operationId: string): Promise<void> {
+async function writeTokenFiles(directory: InstallDirectory, jobs: readonly InstallJob[], access: readonly HostAccess[], formatAccess: ReadonlyMap<string, FormatAccess>, operationId: string): Promise<void> {
   await directory.write("empty", "");
   for (const job of jobs) {
-    const key = installRepositoryKey(operationId, job.repo), own = accessOf(access, job);
+    const key = installRepositoryKey(operationId, job.unit);
+    if (job.format !== undefined) { await writeFormatFiles(directory, job, key, formatAccess.get(job.format.holding.id)!); continue; }
+    const own = accessOf(access, job);
     await directory.write(userconfigFileOf(key), renderUserNpmrcFor(own));
     await directory.write(yarnrcFileOf(key), renderYarnrcFor(own));
     if (job.keptNpmrc !== undefined) await directory.write(`${key}.npmrc`, renderDerivedNpmrcFor(job.keptNpmrc, own));
+  }
+}
+
+/** The token files of a Maven or Python job: only its own registry's credential, in the one file its tool reads. */
+async function writeFormatFiles(directory: InstallDirectory, job: InstallJob, key: string, access: FormatAccess): Promise<void> {
+  if (job.manager === "maven") { await directory.write(FORMAT_FILES.settings(key), renderMavenSettings(access)); return; }
+  await directory.write(FORMAT_FILES.netrc(key), renderNetrc(access));
+  if (job.manager === "pip" && job.format?.lock?.kind === "pip") {
+    const files = pipRequirementFiles(job.format.lock.lines, access.holding);
+    await directory.write(FORMAT_FILES.privateRequirements(key), files.privateText);
+    await directory.write(FORMAT_FILES.publicRequirements(key), files.publicText);
   }
 }
 
@@ -332,7 +422,7 @@ async function prepareCache(root: string, managers: ReadonlySet<InstallManager>)
 
 const asError = (value: unknown): Error => (value instanceof Error ? value : new Error("the package install failed"));
 
-async function executeJobs(state: RunState, jobs: readonly InstallJob[], access: readonly HostAccess[]): Promise<PrivateInstallEntry[]> {
+async function executeJobs(state: RunState, jobs: readonly InstallJob[], access: readonly HostAccess[], formatAccess: ReadonlyMap<string, FormatAccess>): Promise<PrivateInstallEntry[]> {
   const { ctx } = state;
   const secretsRoot = ctx.options.secretsRoot ?? INSTALL_SECRETS_ROOT;
   const docker = ctx.options.docker;
@@ -343,7 +433,7 @@ async function executeJobs(state: RunState, jobs: readonly InstallJob[], access:
   try {
     await prepareCache(ctx.root, new Set(jobs.map((job) => job.manager)));
     directory = await openInstallDirectory(secretsRoot, ctx.options.operationId);
-    await writeTokenFiles(directory, jobs, access, ctx.options.operationId);
+    await writeTokenFiles(directory, jobs, access, formatAccess, ctx.options.operationId);
     network = await createNetwork(docker, ctx.options.operationId, state.workspace);
     for (const job of jobs) results.push({ ...job.entry, outcome: await runJob(state, job, directory, accessOf(access, job)) });
   } catch (error) {
@@ -352,7 +442,7 @@ async function executeJobs(state: RunState, jobs: readonly InstallJob[], access:
   // The token goes FIRST, whatever happened: the file and its folder, and their absence asserted. A removal that fails is a leak and wins over any other failure.
   let removalFailure: unknown;
   try { await directory?.remove(); } catch (error) { removalFailure = error; }
-  for (const job of jobs) if (!await removeContainer(docker, installContainerName(ctx.options.operationId, job.repo))) removalFailure ??= new RegistryTokenLeakError("Rovara could not remove the package install container, so the workspace was set aside and will be set up again from a fresh clone");
+  for (const job of jobs) if (!await removeContainer(docker, installContainerName(ctx.options.operationId, job.unit))) removalFailure ??= new RegistryTokenLeakError("Rovara could not remove the package install container, so the workspace was set aside and will be set up again from a fresh clone");
   if (network !== undefined) await call(docker, ["network", "rm", network]);
   if (removalFailure !== undefined) throw asError(removalFailure);
   if (failure !== undefined) throw asError(failure);
@@ -374,24 +464,32 @@ async function scanWorkspace(root: string, tokens: readonly string[], issued: re
 }
 
 /**
- * One token per host the repositories need, asked for once each. A repository whose host's token cannot be had is recorded with that reason (`refused`); the others (`runnable`) go on.
+ * One token per registry the repositories need, asked for once each (an npm host, or a Maven or Python registry). A repository whose registry's token cannot be had is recorded with that reason (`refused`); the others (`runnable`) go on.
  */
-async function fetchTokens(ctx: Context, jobs: readonly InstallJob[]): Promise<{ tokens: Map<PrivateRegistryHost, string>; runnable: InstallJob[]; refused: PrivateInstallEntry[] }> {
+async function fetchTokens(ctx: Context, jobs: readonly InstallJob[]): Promise<{ tokens: Map<PrivateRegistryHost, string>; formatAccess: Map<string, FormatAccess>; runnable: InstallJob[]; refused: PrivateInstallEntry[] }> {
   const tokens = new Map<PrivateRegistryHost, string>();
-  const failed = new Map<PrivateRegistryHost, PrivateInstallOutcome>();
+  const formatAccess = new Map<string, FormatAccess>();
+  const failed = new Map<string, PrivateInstallOutcome>();
   for (const holding of ctx.holdings.filter((candidate) => jobs.some((job) => job.hosts.includes(candidate.host)))) {
     const fetched = await fetchToken(ctx, holding);
     if ("outcome" in fetched) failed.set(holding.host, fetched.outcome); else tokens.set(holding.host, fetched.token);
   }
+  for (const holding of ctx.formatHoldings.filter((candidate) => jobs.some((job) => job.format?.holding.id === candidate.id))) {
+    const fetched = await fetchToken(ctx, holding);
+    if ("outcome" in fetched) failed.set(holding.id, fetched.outcome); else formatAccess.set(holding.id, { holding, token: fetched.token, username: fetched.username });
+  }
   const runnable: InstallJob[] = [], refused: PrivateInstallEntry[] = [];
   for (const job of jobs) {
-    const host = job.hosts.find((candidate) => failed.has(candidate));
-    if (host === undefined) runnable.push(job); else refused.push({ ...job.entry, outcome: failed.get(host)! });
+    const key = failedKeyOf(job, failed);
+    if (key === undefined) runnable.push(job); else refused.push({ ...job.entry, outcome: failed.get(key)! });
   }
-  return { tokens, runnable, refused };
+  return { tokens, formatAccess, runnable, refused };
 }
 
-/** What the run writes per host: the scopes routed to it (the company's, and those the repositories' `.npmrc` files route) and its token, for the hosts the runnable repositories need. */
+/** The registry of a job whose token could not be had, if any. */
+const failedKeyOf = (job: InstallJob, failed: ReadonlyMap<string, PrivateInstallOutcome>): string | undefined => (job.format === undefined ? job.hosts.find((candidate) => failed.has(candidate)) : failed.has(job.format.holding.id) ? job.format.holding.id : undefined);
+
+/** What the run writes per npm host: the scopes routed to it (the company's, and those the repositories' `.npmrc` files route) and its token, for the hosts the runnable repositories need. */
 const accessFor = (holdings: readonly Holding[], jobs: readonly InstallJob[], tokens: ReadonlyMap<PrivateRegistryHost, string>): HostAccess[] => holdings.filter((holding) => jobs.some((job) => job.hosts.includes(holding.host))).map((holding) => ({
   host: holding.host, token: tokens.get(holding.host)!, scopes: [...new Set([...holding.scopes, ...jobs.flatMap((job) => job.routed[holding.host] ?? [])])],
 }));
@@ -401,9 +499,9 @@ async function installAll(ctx: Context, jobs: readonly InstallJob[]): Promise<Pr
   const workspace = workspaceKey(ctx.root);
   await assertNoLiveSandboxes(options.docker, workspace);
   try { await (options.assertTmpfs ?? assertSecureInstallTmpfs)(options.secretsRoot ?? INSTALL_SECRETS_ROOT); } catch { return refusedAll(jobs, "refused_no_secure_tmpfs"); }
-  const { tokens, runnable, refused } = await fetchTokens(ctx, jobs);
+  const { tokens, formatAccess, runnable, refused } = await fetchTokens(ctx, jobs);
   if (runnable.length === 0) return refused;
-  const secrets = [...tokens.values()];
+  const secrets = [...tokens.values(), ...[...formatAccess.values()].map((entry) => entry.token)];
   const issued = await readIssuedTokens(ctx.root);
   await recordIssuedTokens(ctx.root, secrets);
   const startedAt = ctx.now();
@@ -412,11 +510,24 @@ async function installAll(ctx: Context, jobs: readonly InstallJob[]): Promise<Pr
     ctx, tokens: secrets, workspace, deadline: startedAt + STEP_INSTALL_MS, sleep: options.sleep ?? ((ms) => new Promise<void>((done) => { setTimeout(done, ms); })),
     nameServers: options.nameServers ?? await workerNameServers(),
   };
-  const results = await executeJobs(state, runnable, accessFor(ctx.holdings, runnable, tokens));
+  const results = await executeJobs(state, runnable, accessFor(ctx.holdings, runnable, tokens), formatAccess);
   await assertRepositoriesUntouched(ctx.root, runnable, before);
   await scanWorkspace(ctx.root, secrets, issued, startedAt - 2_000);
   if (results.some((entry) => entry.outcome === "installed")) await writeFile(join(ctx.root, PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_MARKER), "installed\n");
   return [...refused, ...results];
+}
+
+/** Every repository's plan: the entries already decided (refusals) and the jobs to run. */
+async function planAll(ctx: Context): Promise<{ entries: PrivateInstallEntry[]; jobs: InstallJob[] }> {
+  const entries: PrivateInstallEntry[] = [];
+  const jobs: InstallJob[] = [];
+  for (const repository of ctx.input.repositories) {
+    for (const planned of [await planRepository(ctx, repository), ...await planFormatRepository(ctx, repository)]) {
+      if (planned.kind === "entry") entries.push(planned.entry);
+      else if (planned.kind === "job") jobs.push(planned.job);
+    }
+  }
+  return { entries, jobs };
 }
 
 /**
@@ -427,14 +538,8 @@ export async function runPrivateInstallStep(input: PrivateInstallInput): Promise
   if (options === undefined || !privateInstallApplies(input.readOnly, options)) return {};
   const environment = options.environment ?? process.env;
   const log = options.log ?? ((event: Record<string, unknown>) => { console.log(JSON.stringify({ component: "worker", ...event })); });
-  const ctx: Context = { input, options, root: resolve(input.rootPath), environment, holdings: holdingsOf(input.registries), now: options.now ?? Date.now, log };
-  const entries: PrivateInstallEntry[] = [];
-  const jobs: InstallJob[] = [];
-  for (const repository of input.repositories) {
-    const planned = await planRepository(ctx, repository);
-    if (planned.kind === "entry") entries.push(planned.entry);
-    else if (planned.kind === "job") jobs.push(planned.job);
-  }
+  const ctx: Context = { input, options, root: resolve(input.rootPath), environment, holdings: holdingsOf(input.registries), formatHoldings: formatHoldingsOf(input.registries), now: options.now ?? Date.now, log };
+  const { entries, jobs } = await planAll(ctx);
   const results = jobs.length === 0 ? [] : await installAll(ctx, jobs);
   const all = [...entries, ...results];
   for (const entry of all) {

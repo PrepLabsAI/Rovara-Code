@@ -4,7 +4,7 @@
 //   - a preparation that only reads (`readOnly`: a wiki build, a saved-image build) runs none of the project's code, so it carries none; the one exception is a Get ready session's (`prepareInstallsCompanyPackages`), which carries the company's entries only;
 //   - the registries are the project's CodeArtifact entries, and EVERY entry the project's COMPANY set (owner decision 254zzz434): each host's token covers the company's projects alike, so there is no
 //     per-project choice to miss. The company's entries come from the company store, for the company of the run's own records.
-import { AgentXError, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, isPrivateRegistryHost, REGISTRY_PROBLEM_MESSAGES, agentXError, prepareRegistriesOf, prepareRegistriesOfCompany, registryProblems, REGISTRIES_MAX, type BoundRegistryDomain, type Edition, type PrepareRegistries, type ProjectRegistry } from "@agentx/contracts";
+import { AgentXError, PREPARE_COMPANY_FORMATS_FEATURE, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, REGISTRY_PROBLEM_MESSAGES, agentXError, prepareRegistriesOf, prepareRegistriesOfCompany, registryProblems, REGISTRIES_MAX, type BoundRegistryDomain, type Edition, type PrepareRegistries, type PrepareRegistry, type ProjectRegistry } from "@agentx/contracts";
 import type { CodeArtifactMinter, CompanyRegistryStore } from "./mint.js";
 
 /** The feature message: a worker that does not list `prepare.registries.v1` is refused at delivery with this, the same sentence as an old worker meeting any new field. */
@@ -76,7 +76,10 @@ export async function registriesPrepareFor(input: {
   return { registries, ...(withheld ? { registriesWithheld: true as const } : {}) };
 }
 
-const isCompany = (entry: { url: string }): boolean => isPrivateRegistryHost(new URL(entry.url).host);
+/** A company's entry (a package token held by the company), not a project's own CodeArtifact one. */
+const isCompany = (entry: { kind: string }): boolean => entry.kind !== "codeartifact";
+/** A company entry only a worker with the Maven and Python install step may be given: any format but npm, or GitHub Packages' Maven host (an older worker would read it as a project's own registry and hand the token to the project's setup commands). */
+const needsFormats = (entry: { kind: string; format: string }): boolean => isCompany(entry) && entry.format !== "npm";
 
 /**
  * What this worker can be told. The "settings could not be read" field goes only to a worker that lists it. A task's own start goes on without the company's entries when the worker cannot install them itself: withholding
@@ -85,10 +88,13 @@ const isCompany = (entry: { url: string }): boolean => isPrivateRegistryHost(new
 function forWorkerOf(answer: RegistriesAnswer, input: { bestEffort?: boolean | undefined; features: readonly string[]; onCompanyDropped?: ((reason: "unreadable" | "worker_feature_missing") => void) | undefined }): RegistriesAnswer {
   const { registriesWithheld, registries } = answer;
   const told = registriesWithheld === true && input.features.includes(PREPARE_REGISTRIES_WITHHELD_FEATURE) ? { registriesWithheld } : {};
-  if (input.bestEffort !== true || registries?.some(isCompany) !== true || input.features.includes(PREPARE_COMPANY_REGISTRIES_FEATURE)) return { ...(registries === undefined ? {} : { registries }), ...told };
+  if (input.bestEffort !== true || registries === undefined) return { ...(registries === undefined ? {} : { registries }), ...told };
+  // A task's own start leaves out what its worker cannot install itself (never to a worker that would hand it to project commands): all company entries without the install step, the Maven and Python ones without the formats step.
+  const keeps = (entry: PrepareRegistry): boolean => !isCompany(entry) || (input.features.includes(PREPARE_COMPANY_REGISTRIES_FEATURE) && (!needsFormats(entry) || input.features.includes(PREPARE_COMPANY_FORMATS_FEATURE)));
+  const kept = registries.filter(keeps);
+  if (kept.length === registries.length) return { registries, ...told };
   input.onCompanyDropped?.("worker_feature_missing");
-  const own = registries.filter((entry) => !isCompany(entry));
-  return own.length === 0 ? told : { registries: own, ...told };
+  return kept.length === 0 ? told : { registries: kept, ...told };
 }
 
 /**
@@ -108,5 +114,6 @@ export async function registriesForPrepare(input: Parameters<typeof registriesPr
   if (!input.features.includes(PREPARE_REGISTRIES_FEATURE)) return REGISTRY_FEATURE_MISSING;
   // A company's package token goes only to a worker that installs it in its own step (P2), never to one that would hand it to the project's setup commands.
   if (answer.registries.some(isCompany) && !input.features.includes(PREPARE_COMPANY_REGISTRIES_FEATURE)) return REGISTRY_FEATURE_MISSING;
+  if (answer.registries.some(needsFormats) && !input.features.includes(PREPARE_COMPANY_FORMATS_FEATURE)) return REGISTRY_FEATURE_MISSING;
   return answer;
 }

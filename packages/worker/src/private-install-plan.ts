@@ -23,12 +23,13 @@ export interface HostAccess { host: PrivateRegistryHost; scopes: readonly string
 /** Where the install container reads its token files (the host folder is mounted read-only at this fixed path). */
 export const INSTALL_MOUNT_PATH = "/run/rovara-install";
 /** The package managers the worker image ships (official node image: npm 10 and yarn 1.22). pnpm and Yarn Berry are refused until an image lane pins them. */
-export type InstallManager = "npm" | "yarn1";
+export type InstallManager = "npm" | "yarn1" | "maven" | "uv" | "pip";
 export type LockfileKind = "npm" | "yarn1" | "pnpm" | "berry";
 
 export const PRIVATE_INSTALL_OUTCOMES = [
   "installed", "untested_missing", "untested_withheld", "untested_refused", "registry_unreachable",
   "refused_manager_not_in_image", "refused_ambiguous_lockfile", "refused_no_lockfile", "refused_npmrc_key", "refused_devcontainer", "refused_not_ec2", "refused_no_secure_tmpfs", "refused_unsafe_token",
+  "refused_index_mismatch", "refused_maven_config", "refused_requirements", "registry_not_allowed",
   "failed_token_unavailable", "failed_network", "failed_public_registry", "failed_engine", "failed_timeout", "failed_changed_files", "failed_unknown",
 ] as const;
 export type PrivateInstallOutcome = (typeof PRIVATE_INSTALL_OUTCOMES)[number];
@@ -39,13 +40,17 @@ export const PRIVATE_INSTALL_SENTENCES: Readonly<Record<Exclude<PrivateInstallOu
   untested_withheld: "Rovara could not read the company's package token settings for this run, so private packages were not installed",
   untested_refused: "the package token was not accepted by the registry",
   registry_unreachable: "Rovara staff must turn on GitHub Packages for this install",
-  refused_manager_not_in_image: "this repository's package manager is not in Rovara's image yet (npm and yarn 1 only)",
+  refused_manager_not_in_image: "this repository's package manager is not in Rovara's image yet (npm, yarn 1, Maven, uv and pip only)",
   refused_ambiguous_lockfile: "this repository has more than one lockfile, so Rovara cannot tell which package manager to use",
   refused_no_lockfile: "this repository has no lockfile, so Rovara cannot install private packages safely",
   refused_npmrc_key: "this repository's .npmrc sets something Rovara does not allow for a private install",
   refused_devcontainer: "a project with a devcontainer cannot use private package registries yet",
   refused_not_ec2: "private package installs run on Rovara's hosted workers only",
   refused_no_secure_tmpfs: "this machine has no private memory-only folder for the package token",
+  refused_index_mismatch: "a package the company's registry serves comes from another registry in this repository's lock file, or a package that is not the registry's comes from it",
+  refused_maven_config: "this repository's Maven setup (a build extension, or an .mvn file that sets options) could run its code while the package token is present",
+  refused_requirements: "this repository's requirements.txt has a line Rovara does not allow for a private install (only name==version lines, with hashes for the private packages)",
+  registry_not_allowed: "the registry's address is not on this install's list of reachable sites; ask whoever runs this Rovara install to allow it",
   refused_unsafe_token: "Rovara cannot use the company's package token",
   failed_token_unavailable: "Rovara could not get the company's package token for this run",
   failed_network: "the registry could not be reached",

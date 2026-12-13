@@ -70,7 +70,7 @@ describe("a company's package token", () => {
     expect(isPrivateRegistryHost("constructor")).toBe(false);
   });
   it("is offered to a worker as one registry per scope, each asked for by a stable name, and an entry with no scope routes nothing", () => {
-    expect(companyRegistryNames([{ host: HOST, scopes: ["@other", "@acme", "@acme"] }])).toEqual([{ name: "ghnpm-1", host: HOST, scope: "@acme" }, { name: "ghnpm-2", host: HOST, scope: "@other" }]);
+    expect(companyRegistryNames([{ host: HOST, scopes: ["@other", "@acme", "@acme"] }])).toEqual([{ name: "ghnpm-1", host: HOST, format: "npm", url: `https://${HOST}/`, scope: "@acme" }, { name: "ghnpm-2", host: HOST, format: "npm", url: `https://${HOST}/`, scope: "@other" }]);
     expect(prepareRegistriesOfCompany([ENTRY])).toStrictEqual([
       { name: "ghnpm-1", kind: "npm", format: "npm", url: "https://npm.pkg.github.com/", scope: "@acme" },
       { name: "ghnpm-2", kind: "npm", format: "npm", url: "https://npm.pkg.github.com/", scope: "@other" },
