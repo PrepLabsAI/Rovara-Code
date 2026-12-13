@@ -20,7 +20,7 @@
 // Each reply is added once: its id is made from the chat message's own id (the same for the two copies Slack sends of a mention and for a retry), so a repeat is a `duplicate`, never a second note or a second answer.
 import { createHash } from "node:crypto";
 import {
-  AgentXError, INTENT_ANSWER_MAX_CHARS, SESSION_MESSAGE_MAX_CHARS, SLACK_CHANNEL, redactText, taskStatusNext, taskStatusText,
+  AgentXError, INTENT_ANSWER_MAX_CHARS, SESSION_MESSAGE_MAX_CHARS, SLACK_CHANNEL, redactText, taskStatusInViewWords, taskStatusNext,
   type ActorRef, type ConversationRef, type IntentAnswer, type IntentQuestion, type OrgId, type TransactItem,
 } from "@agentx/contracts";
 import { tenantIsCompanys } from "../core/channel/company.js";
@@ -250,7 +250,7 @@ export const isStatusQuestion = (text: string): boolean => STATUS_QUESTION.test(
 function statusWords(task: { workflow?: Parameters<typeof statusOfTask>[0]["workflow"]; closedAt?: unknown }): string {
   const status = statusOfTask({ workflow: task.workflow }, "running", { ended: task.closedAt !== undefined });
   const next = taskStatusNext(status, true);
-  return `${taskStatusText(status)}.${next === undefined ? "" : ` ${noStop(next)}.`}`;
+  return `${taskStatusInViewWords(status)}.${next === undefined ? "" : ` ${noStop(next)}.`}`;
 }
 const noStop = (value: string): string => value.replace(/[.\s]+$/u, "");
 

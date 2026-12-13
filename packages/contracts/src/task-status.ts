@@ -20,7 +20,8 @@ export function taskStatusInViewWords(status: { state: string; reason?: string |
     case "needs_you": case "failed": case "queued": return taskStatusText(status);
     case "understanding": case "planning": case "reviewing_design": case "building": case "checking": return `${STATUS_LABEL.working}: ${lower(word)}`;
     case "ready_to_merge": return `${STATUS_LABEL.needs_you}: ready to merge`;
-    case "paused_budget": return `${STATUS_LABEL.stopped}: it reached its spending limit`;
+    // The task page shows this as the owner's gate (Raise the limit and continue), so the line says Needs you, never Stopped.
+    case "paused_budget": return `${STATUS_LABEL.needs_you}: it reached its spending limit`;
     case "finished_run": return `${STATUS_LABEL.stopped}: it finished its run`;
     case "merged": return `${STATUS_LABEL.done} · ${OUTCOME_LABEL.merged}`;
     case "closed": return `${STATUS_LABEL.done} · ${OUTCOME_LABEL.closed}`;

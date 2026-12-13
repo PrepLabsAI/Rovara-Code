@@ -88,7 +88,8 @@ export const LINEAR_COMMENT_PAGES_MAX = 5;
 const COMMENT_CURSORS_MAX = 20;
 const COMMENTS_QUERY = `query($id: String!, $first: Int!, $after: String, $filter: CommentFilter) { viewer { id } issue(id: $id) { identifier url comments(first: $first, after: $after, filter: $filter) { pageInfo { hasNextPage endCursor } nodes { id body createdAt updatedAt user { id } botActor { id } } } } }`;
 /** One comment by id, with who wrote it, its parent and the issue it is on (`Comment`, `botActor`, `parent`). */
-const COMMENT_QUERY = "query($id: String!) { viewer { id } comment(id: $id) { id body user { id } botActor { id } parent { id } issue { id identifier url team { id } } } }";
+/** `viewer` names the app (its id, profile address and handle) so a comment that @mentions Rovara, or replies under one, is known: Linear makes that an agent session, and the session's own path answers it. */
+const COMMENT_QUERY = "query($id: String!) { viewer { id url displayName } comment(id: $id) { id body user { id } botActor { id } parent { id body } issue { id identifier url team { id } } } }";
 const ISSUE_TEAM_QUERY = "query($id: String!) { issue(id: $id) { id team { id } } }";
 const STATE_TYPES: readonly string[] = ["triage", "backlog", "unstarted", "started", "completed", "canceled"];
 const ASKED_QUERY = `query($filter: IssueFilter!, $first: Int!) { viewer { id } issues(first: $first, filter: $filter) { nodes { id identifier title description url project { id name url } parent { id identifier title url }
@@ -121,7 +122,11 @@ export type LinearAgentPromptReader = (input: { activityId: string; signal?: Abo
  * One comment on an issue as Linear holds it (a person's new comment is a doorbell; its author, text and place come from here, never from the delivery's body). `authorId` is the Linear account that wrote it; absent for an app
  * or integration comment. `parentId` is the comment it replies to (a reply goes under the thread's top comment).
  */
-export interface LinearCommentRecord { commentId: string; authorId: string | undefined; ownOrBot: boolean; body: string; parentId: string | undefined; issue: { id: string; ref: string; url: string; teamId: string | undefined } }
+export interface LinearCommentRecord {
+  commentId: string; authorId: string | undefined; ownOrBot: boolean; body: string; parentId: string | undefined; issue: { id: string; ref: string; url: string; teamId: string | undefined };
+  /** The comment, or the top comment it replies under, mentions this app (its id, its profile address or its @handle): Linear starts or prompts an agent session for it, and the session's path is the one that answers. */
+  mentionsApp: boolean;
+}
 /** Reads one comment with the company's token. Undefined: no such comment. A comment written by an app (a bot actor) or by the token's own account is read with `ownOrBot` set: nobody's message. */
 export type LinearCommentReader = (input: { commentId: string; signal?: AbortSignal | undefined }) => Promise<LinearCommentRecord | undefined>;
 /** An issue's team by the issue's id (the doorbell for an event whose body does not say). Undefined: no such issue. */
@@ -237,6 +242,14 @@ export function isForward(from: LinearWorkflowState | undefined, to: LinearWorkf
   if (now === undefined || next === undefined) return false;
   if (next !== now) return next > now;
   return from.position !== undefined && to.position !== undefined && to.position > from.position;
+}
+
+/** Whether a comment's text mentions the app: its account id (a `<user id>` reference), its profile address, or its @handle as a word. An app Linear did not name is never mentioned. */
+function appMentionOf(id: string | undefined, url: string | undefined, handle: string | undefined): (text: string) => boolean {
+  const lowerUrl = url?.replace(/\/+$/u, "").toLowerCase();
+  const escaped = handle?.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const handleWord = escaped === undefined ? undefined : new RegExp(`(?:^|[^\\w@])@${escaped}(?![\\w-])`, "iu");
+  return (text) => (id !== undefined && text.includes(id)) || (lowerUrl !== undefined && lowerUrl !== "" && text.toLowerCase().includes(lowerUrl)) || (handleWord?.test(text) ?? false);
 }
 
 /** What Rovara asks Linear, over the owner's API key: the shape `linearTracker` takes as access. */
@@ -656,7 +669,11 @@ export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<
     const [issueId, ref, url] = [str(issue["id"]), normalizeIssueKey(str(issue["identifier"])), str(issue["url"])];
     if (str(found["id"]) !== commentId || issueId === undefined || ref === undefined || url === undefined) return undefined;
     const ownOrBot = str(rec(found["botActor"])["id"]) !== undefined || author === undefined || (viewer !== undefined && author === viewer);
-    return { commentId, authorId: author, ownOrBot, body: cut(str(found["body"]) ?? "", 20_000), parentId: str(rec(found["parent"])["id"]), issue: { id: issueId, ref, url, teamId: str(rec(issue["team"])["id"]) } };
+    const app = rec(answer.data["viewer"]);
+    const mentions = appMentionOf(viewer, str(app["url"]), str(app["displayName"]));
+    const parent = rec(found["parent"]);
+    const body = str(found["body"]) ?? "";
+    return { commentId, authorId: author, ownOrBot, body: cut(body, 20_000), parentId: str(parent["id"]), issue: { id: issueId, ref, url, teamId: str(rec(issue["team"])["id"]) }, mentionsApp: mentions(body) || mentions(str(parent["body"]) ?? "") };
   };
 
   /** The team of one issue by id (one small read). */
