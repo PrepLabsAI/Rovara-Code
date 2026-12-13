@@ -10,6 +10,7 @@ import {
 import type { TestEnvDeps } from "./deps.js";
 import { fixtureDigestsOfPlan } from "./fixture-lookup.js";
 import { testEnvImplementPlanFor, testEnvPlanFor } from "./task-plan.js";
+import type { FixtureDrafting } from "./fixture-drafting.js";
 import { autoServicesItem, withAutoServices, type DetectAtStart } from "./auto-services.js";
 import { testEnvironmentForStart } from "./usable.js";
 import { TEST_SERVICES_UNAVAILABLE_WORDS } from "./test-services-switch.js";
@@ -57,8 +58,16 @@ export function withoutUnsupportedAutoServices(kind: string, payload: Record<str
   if (kind !== "task" || plan === undefined) return;
   const optional = plan.dependencies?.some((dependency) => dependency.neverBlock === true) === true;
   if (plan.autoDerived !== true && !optional) return;
-  if (featuresForTestPlan(undefined, plan).filter((feature) => feature.startsWith(TEST_SERVICES_FEATURE_PREFIX)).every((feature) => listed.includes(feature))) return;
+  const served = (candidate: TestEnvTaskPlan): boolean => featuresForTestPlan(undefined, candidate).filter((feature) => feature.startsWith(TEST_SERVICES_FEATURE_PREFIX)).every((feature) => listed.includes(feature));
+  if (served(plan)) return;
   if (plan.autoDerived === true) {
+    // FAKES-PROD, per dependency: a worker that cannot serve a fake still gets the other derived services; only the fakes are left out.
+    const withoutFakes = (plan.dependencies ?? []).filter((dependency) => dependency.backing !== "fake");
+    if (withoutFakes.length > 0 && withoutFakes.length < (plan.dependencies ?? []).length && served({ ...plan, dependencies: withoutFakes })) {
+      payload["testEnvironment"] = { ...plan, dependencies: withoutFakes };
+      log({ event: "test_services.auto_fakes_dropped_unsupported_worker" });
+      return;
+    }
     const { dependencies: _dependencies, autoDerived: _auto, ...rest } = plan;
     void _dependencies; void _auto;
     payload["testEnvironment"] = rest;
@@ -99,11 +108,13 @@ export interface TaskTestEnvironment {
   stepPlan(input: { project: string; taskId: string; mode: "IMPLEMENT" | "CHECKS"; readiness?: readonly ProjectCommand[] }): Promise<StepTestPlan | undefined>;
 }
 
-export function createTaskTestEnvironment(deps: TestEnvDeps, options: { orgId: OrgId; /** Reads the repositories' services at the start when the project's profile has none (a task that starts without setup). Only the broker holds a code host. */ detectAtStart?: DetectAtStart | undefined }): TaskTestEnvironment {
+export function createTaskTestEnvironment(deps: TestEnvDeps, options: { orgId: OrgId; /** Reads the repositories' services at the start when the project's profile has none (a task that starts without setup). Only the broker holds a code host. */ detectAtStart?: DetectAtStart | undefined; /** Drafts fakes of the outside APIs the project calls (fixture-drafting.ts). Absent: nothing is drafted. A start waits for it at most `FIXTURE_START_WAIT_MS`, and it never fails a start. */ fixtureDrafting?: FixtureDrafting | undefined }): TaskTestEnvironment {
   const env = deps.env ?? process.env;
   return {
     async forStart(input) {
       const { pin, used } = await testEnvironmentForStart(deps, { orgId: options.orgId, project: input.project, taskId: input.taskId }, env);
+      // Fakes drafted from public API documentation: a project whose code calls an outside API with no fake gets a pending one (a person approves it on its card). Never blocks, never fails the start.
+      if (options.fixtureDrafting !== undefined && input.definition !== undefined) await options.fixtureDrafting.atStart({ project: input.project, definition: input.definition }).catch(() => undefined);
       // AUTO-SERVICES: what the task's checks need (from the profile, or read now when it has none). The approved environment, when it starts services of its own, still wins at each step.
       const auto = await autoServicesItem(deps, options, { orgId: options.orgId, project: input.project, taskId: input.taskId, definition: input.definition }, env);
       return { ...(pin === undefined ? {} : { pin }), ...(used === undefined ? {} : { environment: used.environment }), ...(auto === undefined ? {} : { extra: [auto] }) };

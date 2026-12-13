@@ -17,8 +17,9 @@
 // approved environment, which still wins: when a task pinned one with its own dependencies, nothing here is added.
 //
 // DEGRADES, never blocks by itself: a task whose services cannot be derived or pinned (no catalog, a dev container, a service Rovara cannot start) runs its checks as it always did, and the record says what was left out.
+import { approvedFixturesForDependencies, approvedFixturesOf, fakeDependencyIdsOf, recordsOf, type ApprovedFixture } from "./fixture-lookup.js";
 import {
-  TestEnvDependenciesSchema, TestEnvironmentBodySchema, formatCommandLine, projectPk, testEnvDigest,
+  TestEnvDependenciesSchema, TestEnvDependencyCandidateSchema, TestEnvironmentBodySchema, formatCommandLine, projectPk, testEnvDigest,
   type DocumentKey, type OrgId, type ProjectCommand, type ProjectProfile, type TestEnvDependency, type TestEnvDependencyCandidate, type TestEnvTaskPlan, type TestEnvironmentBody, type TransactItem, type UnitServices, type VerifiedCatalog,
 } from "@agentx/contracts";
 import { STARTS_ON_ITS_OWN } from "@agentx/environment";
@@ -60,6 +61,8 @@ const AutoRecordSchema = z.object({
   dependencies: TestEnvDependenciesSchema,
   notes: z.array(z.string().max(400)).max(40),
   migrate: AutoMigrateSchema.optional(),
+  /** FAKES-PROD: the outside services the project calls (`http:<host>` candidates), so each STEP backs them with the fakes approved by then (a fake approved with the plan is used by this task's coding and check steps). */
+  outside: z.array(TestEnvDependencyCandidateSchema).max(8).optional(),
 }).strict();
 export type AutoRecord = z.infer<typeof AutoRecordSchema>;
 
@@ -101,11 +104,11 @@ function candidatesOf(placed: readonly PlacedServices[]): TestEnvDependencyCandi
 const migrationTarget = (dependencies: readonly TestEnvDependency[]): number => dependencies.findIndex((dependency) => dependency.kind === "database" && dependency.backing.kind === "local");
 
 /** The dependencies a task starts, and the fixed notes about what was left out, from the units' services. Pure apart from the catalog. */
-export function autoDependenciesOf(placed: readonly PlacedServices[], context: { catalog: VerifiedCatalog | undefined; projectId: string }): { dependencies: TestEnvDependency[]; notes: string[]; migrate?: AutoMigrate } {
+export function autoDependenciesOf(placed: readonly PlacedServices[], context: { catalog: VerifiedCatalog | undefined; projectId: string; /** The approved fixture sets of this company and project, for the outside services the project calls (`approvedFixturesForDependencies`): an outside API with one is backed by it (a fake that fails on a request the set has no answer for). */ fixtures?: readonly ApprovedFixture[] | undefined }): { dependencies: TestEnvDependency[]; notes: string[]; migrate?: AutoMigrate } {
   const notes: string[] = placed.flatMap((unit) => unit.services.notes);
   const candidates = candidatesOf(placed);
   if (candidates.length === 0) return { dependencies: [], notes };
-  const proposal = proposeDependencies(candidates, { catalog: context.catalog, edition: "public", projectId: context.projectId, prodDeny: { accountIds: [], hosts: [], arnPrefixes: [] } });
+  const proposal = proposeDependencies(candidates, { catalog: context.catalog, edition: "public", projectId: context.projectId, prodDeny: { accountIds: [], hosts: [], arnPrefixes: [] }, ...(context.fixtures === undefined ? {} : { fixtures: context.fixtures }) });
   notes.push(...proposal.notes);
   let dependencies = proposal.dependencies;
   let carried: AutoMigrate | undefined;
@@ -156,10 +159,13 @@ export async function autoServicesItem(deps: TestEnvPlanDeps, options: { detectA
     }
     if (placed.length === 0) return undefined;
     const catalog = await Promise.resolve(deps.serviceCatalog?.()).catch(() => undefined);
-    const derived = autoDependenciesOf(placed, { catalog, projectId: input.project });
-    if (derived.dependencies.length === 0 && derived.notes.length === 0) return undefined;
+    // The approved fakes of the outside services the project calls (the one `fixtures` argument of the shared proposal; a store that cannot be asked gives none).
+    const fixtures = await approvedFixturesForDependencies(recordsOf(deps.fixtureStore), input.orgId, input.project, fakeDependencyIdsOf(candidatesOf(placed)));
+    const derived = autoDependenciesOf(placed, { catalog, projectId: input.project, fixtures });
     const notes = catalog === undefined && derived.dependencies.length === 0 && candidatesOf(placed).length > 0 ? [...derived.notes, AUTO_NOTES.noCatalog] : derived.notes;
-    return { kind: "put", item: documentOf({ ...autoKey(input.orgId, input.project, input.taskId), entityType: "TEST_ENV_AUTO", orgId: input.orgId, project: input.project, taskId: input.taskId, source, dependencies: derived.dependencies, ...(derived.migrate === undefined ? {} : { migrate: derived.migrate }), notes: [...new Set(notes)].map((note) => note.slice(0, 400)).slice(0, 40), ...expiryOf(deps.now() + AUTO_TTL_SECONDS * 1000) }) };
+    const outside = candidatesOf(placed).filter((candidate) => candidate.family.startsWith("http:")).slice(0, 8);
+    if (derived.dependencies.length === 0 && derived.notes.length === 0 && outside.length === 0) return undefined;
+    return { kind: "put", item: documentOf({ ...autoKey(input.orgId, input.project, input.taskId), entityType: "TEST_ENV_AUTO", orgId: input.orgId, project: input.project, taskId: input.taskId, source, dependencies: derived.dependencies, ...(derived.migrate === undefined ? {} : { migrate: derived.migrate }), ...(outside.length === 0 ? {} : { outside }), notes: [...new Set(notes)].map((note) => note.slice(0, 400)).slice(0, 40), ...expiryOf(deps.now() + AUTO_TTL_SECONDS * 1000) }) };
   } catch {
     return undefined;
   }
@@ -170,11 +176,26 @@ export async function readAutoServices(deps: Pick<TestEnvDeps, "store">, orgId: 
   try {
     const stored = (await deps.store.get(autoKey(orgId, project, taskId))) as Record<string, unknown> | undefined;
     if (stored === undefined || stored["orgId"] !== orgId || stored["project"] !== project || stored["taskId"] !== taskId) return undefined;
-    const parsed = AutoRecordSchema.safeParse({ source: stored["source"], dependencies: stored["dependencies"], notes: stored["notes"], ...(stored["migrate"] === undefined ? {} : { migrate: stored["migrate"] }) });
+    const parsed = AutoRecordSchema.safeParse({ source: stored["source"], dependencies: stored["dependencies"], notes: stored["notes"], ...(stored["migrate"] === undefined ? {} : { migrate: stored["migrate"] }), ...(stored["outside"] === undefined ? {} : { outside: stored["outside"] }) });
     return parsed.success ? parsed.data : undefined;
   } catch {
     return undefined;
   }
+}
+
+/**
+ * FAKES-PROD: the task's derived dependencies with each outside service backed by the fake approved for it NOW (approved with the plan by its approver, or on the company card since the start), never by a pending one.
+ * A fake approved at the start and since withdrawn is left out on its own; the other services stay. A list the contract would refuse keeps the start's dependencies without fakes.
+ */
+async function withFakesApprovedNow(deps: TestEnvPlanDeps, input: { orgId: OrgId; project: string }, kept: AutoRecord, catalog: VerifiedCatalog | undefined): Promise<TestEnvDependency[]> {
+  const others = kept.dependencies.filter((dependency) => dependency.backing.kind !== "fake");
+  const outside = kept.outside ?? [];
+  if (outside.length === 0) return others;
+  const fixtures = await approvedFixturesForDependencies(recordsOf(deps.fixtureStore), input.orgId, input.project, fakeDependencyIdsOf(outside));
+  if (fixtures.length === 0) return others;
+  const fakes = proposeDependencies(outside, { catalog, edition: "public", projectId: input.project, prodDeny: { accountIds: [], hosts: [], arnPrefixes: [] }, fixtures }).dependencies.filter((dependency) => dependency.backing.kind === "fake");
+  const merged = [...others, ...fakes.filter((fake) => !others.some((other) => other.id === fake.id))];
+  return TestEnvDependenciesSchema.safeParse(merged).success ? merged : others;
 }
 
 /**
@@ -187,13 +208,15 @@ export async function readAutoServices(deps: Pick<TestEnvDeps, "store">, orgId: 
 export async function withAutoServices(deps: TestEnvPlanDeps, input: { orgId: OrgId; project: string; taskId: string; mode: "IMPLEMENT" | "CHECKS"; readiness?: readonly ProjectCommand[] }, env: NodeJS.ProcessEnv, plan: TestEnvTaskPlan | undefined): Promise<TestEnvTaskPlan | undefined> {
   if (plan?.dependencies !== undefined || !testEnvironmentEnabled(env) || !testServicesEnabled(env)) return plan;
   const kept = await readAutoServices(deps, input.orgId, input.project, input.taskId);
-  if (kept === undefined || kept.dependencies.length === 0) return plan;
+  if (kept === undefined || (kept.dependencies.length === 0 && (kept.outside ?? []).length === 0)) return plan;
   try {
     if (await projectUsesDevcontainer(deps, input.orgId, input.project)) return plan;
     const catalog = await Promise.resolve(deps.serviceCatalog?.()).catch(() => undefined);
-    const dependencies = input.mode === "CHECKS" ? kept.dependencies : kept.dependencies.map((dependency) => ({ ...dependency, seeds: dependency.seeds.filter((seed) => !("command" in seed)) }));
+    const current = await withFakesApprovedNow(deps, input, kept, catalog);
+    if (current.length === 0) return plan;
+    const dependencies = input.mode === "CHECKS" ? current : current.map((dependency) => ({ ...dependency, seeds: dependency.seeds.filter((seed) => !("command" in seed)) }));
     const body = derivedBodyOf(dependencies);
-    const planned = taskDependencyPlansOf({ body, catalog, edition: "public", projectId: input.project });
+    const planned = taskDependencyPlansOf({ body, catalog, edition: "public", projectId: input.project, fixtures: await approvedFixturesOf(recordsOf(deps.fixtureStore), input.orgId, input.project, body) });
     if (!planned.ok) return plan;
     // The plan's `autoDerived` says never-block of every dependency here; no dependency carries its own `neverBlock` (that mark is for one added beside a person's own), so the plan is byte-identical to what a worker
     // that knows `autoDerived` but not `neverBlock` (the same feature, task.testServices.autoDerived.v1) parses.

@@ -70,7 +70,7 @@ const plain = (text: string): string => redactText(text).replace(/[\p{Cc}\p{Cf}]
  * What `sanitizeTestEnvDraft` needs for test services. `env` reads the install switch (default: the process environment). `propose` is given only by a reader that has the signed catalog and wants the
  * dependencies the broker proposes from the candidates; the write at the end of a setup draft gives none and keeps the validated candidates only.
  */
-export interface DraftDependencyOptions { env?: NodeJS.ProcessEnv; propose?: { catalog: DependencyProposalContext["catalog"]; edition: DependencyProposalContext["edition"]; projectId: string } }
+export interface DraftDependencyOptions { env?: NodeJS.ProcessEnv; propose?: { catalog: DependencyProposalContext["catalog"]; edition: DependencyProposalContext["edition"]; projectId: string; fixtures?: DependencyProposalContext["fixtures"] } }
 
 /**
  * The draft as the broker keeps it, or undefined when the worker's report is not a safe draft. Never throws.
@@ -128,7 +128,7 @@ function sanitizeOrRefuse(raw: unknown, options?: DraftDependencyOptions): { dra
   let dependencyNotes: string[] = [];
   let routed: RoutedSeed[] = [];
   if (servicesOn && options?.propose !== undefined && draft.dependencies !== undefined && draft.dependencies.length > 0) {
-    const proposed = proposeDependencies(draft.dependencies, { catalog: options.propose.catalog, edition: options.propose.edition, projectId: options.propose.projectId, prodDeny: environment.prodDeny });
+    const proposed = proposeDependencies(draft.dependencies, { catalog: options.propose.catalog, edition: options.propose.edition, projectId: options.propose.projectId, prodDeny: environment.prodDeny, fixtures: options.propose.fixtures });
     const seeded = attachDraftSeeds(proposed.dependencies, draft.seedCommands, draft.seedFiles);
     if (seeded.dependencies.length > 0) environment.dependencies = seeded.dependencies;
     dependencyNotes = [...proposed.notes, ...seeded.notes];

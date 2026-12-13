@@ -3,7 +3,7 @@
 //
 // The shrink order, level by level (`proofSection(...)(level)`): 0 full evidence; 1 fewer and shorter evidence entries; 2 evidence as counts; 3 the same, and the proven and passed rows folded into one
 // count line; 4 shorter requirement text and bullets without text. A failed row, a partly tested row and a not-tested item are listed at every level: they are what a reader must not miss.
-import { ALREADY_FAILING_WORDS, checkedNotProvenRowWords, proofShownWords, type ProofShownState, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, provenByWordFor, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PlanClaim, type PlanDocument, type ProvenBy, type SignInMark, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow } from "@agentx/contracts";
+import { ALREADY_FAILING_WORDS, checkedNotProvenRowWords, proofShownWords, type ProofShownState, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, provenByWordFor, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PlanClaim, type PlanDocument, type ProvenBy, type SignInMark, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow, madeFieldsOf } from "@agentx/contracts";
 import { contentProofOf } from "./content-only.js";
 import { inertLine } from "./inert-text.js";
 import { isTestPath } from "./verification-report.js";
@@ -180,7 +180,7 @@ function recordedCheckResults(workflow: WorkflowSnapshot, recorded: NonNullable<
     checkId: result.checkId, label: labels.get(result.checkId), status: result.status,
     couldNotRun: workflowCheckResultBroken(result) || result.neverStarted === true,
     ...(result.alreadyFailing === true ? { alreadyFailing: true } : {}), ...(result.reason === undefined ? {} : { reason: result.reason }),
-    ...(result.madeByRovara === true ? { madeByRovara: true as const } : {}),
+    ...madeFieldsOf(result),
     ...(result.proofNote === undefined ? {} : { proofNote: result.proofNote }),
   }));
 }

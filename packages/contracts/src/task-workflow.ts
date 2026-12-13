@@ -1,3 +1,4 @@
+import { docsFakeServiceSchema } from "./outside-api-docs.js";
 import { z } from "zod";
 import { sha256Hex } from "./web-hash.js";
 import { readerOf, type ForwardReader } from "./forward-reader.js";
@@ -283,6 +284,8 @@ export const VerificationResultsSchema = z.object({
     madeByRovara: z.literal(true).optional(),
     /** CLEAN-PROOF-2: the check's proof note (private packages from the task's workspace, or a round that was not on a clean copy): shown beside the result on every surface. Absent on every other result. */
     proofNote: ProofNoteSchema.optional(),
+    /** Owner decision 12-13: the Rovara-made fake that answered was an APPROVED, digest-pinned one drafted from this service's public API docs (the service's name). It is then added evidence, labelled, and counts toward Proven under the ordinary proof rule. Only with `madeByRovara`. */
+    docsFake: docsFakeServiceSchema.optional(),
   }).strict()).max(100),
   /** No check was selected for this task: the candidate was validated and goes to review with no check results. */
   reviewOnly: z.boolean().optional(),

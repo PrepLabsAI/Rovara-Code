@@ -135,6 +135,21 @@ describe("beta 1211: a new test that fails on the original code and passes now",
     expect(requirementSummaryOf(proofParts(faked, { ...proof!, testRules: { reviews: { "1": { ran: true, verdict: { checks: { pass: true, reason: "ok" }, failsForRightReason: { pass: true, reason: "ok" }, real: { pass: true, reason: "ok" } } } }, testSources: [] } }, FILES))!.proven).toBe(0);
   });
 
+  it("owner decision 12-13: a check an approved fake drafted from public API docs answered carries the service, so it is added evidence the table can prove with; another Rovara-made fake beside it keeps it out", async () => {
+    const docs = workflowOf({ "proposed-1": { madeByRovara: true, docsFake: "Stripe" } });
+    const first = await world([{ operationId: BUILD_OP, content: MEASURED, createdAt: "2026-12-12T02:10:50.000Z" }]);
+    const proof = await proofWithKeptTestRules(first.deps, first.task, docs, PROOF);
+    expect(proof?.checkDependencies?.get("proposed-1")).toEqual([{ dependencyId: "docs_fake", trust: "made_by_rovara", docsFake: "Stripe" }]);
+    expect(await runTestReviews(first.deps, first.task, { workflow: docs, proof, read: FILES, files: PATCHED })).toBe("reviewed");
+    const reviewed = await proofWithKeptTestRules(first.deps, first.task, docs, PROOF);
+    expect(requirementSummaryOf(proofParts(docs, reviewed, FILES))).toMatchObject({ total: 6, proven: 6 });
+    // a general fake also wrote its fact into the kept proof for the same check: the strict label wins, and nothing is proven by it
+    const withFact = { ...MEASURED, madeByRovara: [{ checkId: "readiness:0", served: 1 }] };
+    const second = await world([{ operationId: BUILD_OP, content: withFact, createdAt: "2026-12-12T02:10:50.000Z" }]);
+    const strict = await proofWithKeptTestRules(second.deps, second.task, docs, PROOF);
+    expect(strict?.checkDependencies?.get("proposed-1")?.some((dependency) => dependency.docsFake === undefined && dependency.trust === "made_by_rovara")).toBe(true);
+  });
+
   it("a proof that does not read but carries reply or fake facts is never replaced by an older one", async () => {
     const { deps, location } = await world([
       { operationId: BUILD_OP, content: MEASURED, createdAt: "2026-12-12T02:10:50.000Z" },

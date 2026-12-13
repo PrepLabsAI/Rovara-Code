@@ -3,26 +3,7 @@
 // and the second-review module, lane L9) computes them. Selecting the approved plan, reading the proof inputs and publishing stay with the task flow.
 import { testStrengthPlainLines } from "./test-strength-lines.js";
 import { planApprovalSkipped } from "../task-flow/stage-selection.js";
-import {
-  attributionBodyLines,
-  clientNameOfRecord,
-  prVerdictForCheck,
-  workflowReviewsSawPartialDiff,
-  hideEmailAddresses,
-  redactText,
-  type RovaraCheckVerdict,
-  type WorkflowSnapshot,
-  NOT_VERIFIED_WORDS,
-  agentRerunOutcome,
-  agentRerunSentence,
-  workflowIsReviewOnly,
-  planCardPlainLines,
-  planSummaryLines,
-  workflowFindingAccepted,
-  reviewCleared,
-  reviewNoteFindings,
-  reviewGateOfReport,
-} from "@agentx/contracts";
+import { attributionBodyLines, clientNameOfRecord, prVerdictForCheck, workflowReviewsSawPartialDiff, hideEmailAddresses, redactText, type RovaraCheckVerdict, type WorkflowSnapshot, NOT_VERIFIED_WORDS, agentRerunOutcome, agentRerunSentence, workflowIsReviewOnly, planCardPlainLines, planSummaryLines, workflowFindingAccepted, reviewCleared, reviewNoteFindings, reviewGateOfReport, docsFakeOf, docsFakeLabel } from "@agentx/contracts";
 import { GENERAL_FAKE_MADE_NOTE, ROVARA_TITLE_PREFIX, inertEvidenceText, proofNotesSummaryOf } from "@agentx/contracts";
 import { PULL_REQUEST_PARTIAL_REVIEW_LINE, PULL_REQUEST_STATUS_END, PULL_REQUEST_STATUS_START, ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
 import type { LoadedDocument } from "../../developer/plan-document-reader.js";
@@ -324,6 +305,8 @@ function openingNoteOf(workflow: WorkflowSnapshot, reviewOnly: boolean): string 
 }
 
 /** What follows "passed" on a check's status line: the Made by Rovara words, and (CLEAN-PROOF-2) the result's proof note, inert. */
-function resultNotes(result: { madeByRovara?: true | undefined; proofNote?: string | undefined }): string {
-  return `${result.madeByRovara === true ? ` (${GENERAL_FAKE_MADE_NOTE})` : ""}${result.proofNote === undefined ? "" : ` (${inertEvidenceText(result.proofNote, 160)})`}`;
+function resultNotes(result: { madeByRovara?: true | undefined; docsFake?: string | undefined; proofNote?: string | undefined }): string {
+  const docs = docsFakeOf(result);
+  const made = docs !== undefined ? `, ${docsFakeLabel(docs)}` : result.madeByRovara === true ? ` (${GENERAL_FAKE_MADE_NOTE})` : "";
+  return `${made}${result.proofNote === undefined ? "" : ` (${inertEvidenceText(result.proofNote, 160)})`}`;
 }

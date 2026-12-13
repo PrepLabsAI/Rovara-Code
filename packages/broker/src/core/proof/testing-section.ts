@@ -8,11 +8,7 @@
 //
 // The section's shrink order (`testingSectionLines(view, level)`, level 0..4): 0 every row in full; 1 commands cut to 60 characters; 2 and above the passed rows fold into one count line; 3 and above the other
 // commands are cut to 40. NEVER dropped at any level: the result line, and every blocked, failed, not-run, pending and already-failing row with its fixed reason.
-import {
-  E2E_PROJECT_CHECK_ID, TESTING_WHAT_MAX, builtinFileCheckOf, shellCommandCodeSpanText, TESTING_REASON_CLASS, TESTING_REASON_TEXT, TESTING_RESULT_LABELS, TESTING_ROW_STATUS_LABELS, TESTING_ROWS_MAX, TESTING_COMMAND_MAX, TESTING_LABEL_MAX, TestingViewSchema, redactText, testingSummary,
-  workflowCheckResultBroken, workflowSelectedChecks,
-  type AutoFixBudget, type AutoFixFacts, type EvidencePack, type TestingBlockedReason, type TestingReason, type TestingRow, type TestingView, type WorkflowSnapshot,
-} from "@agentx/contracts";
+import { E2E_PROJECT_CHECK_ID, TESTING_WHAT_MAX, builtinFileCheckOf, shellCommandCodeSpanText, TESTING_REASON_CLASS, TESTING_REASON_TEXT, TESTING_RESULT_LABELS, TESTING_ROW_STATUS_LABELS, TESTING_ROWS_MAX, TESTING_COMMAND_MAX, TESTING_LABEL_MAX, TestingViewSchema, redactText, testingSummary, workflowCheckResultBroken, workflowSelectedChecks, type AutoFixBudget, type AutoFixFacts, type EvidencePack, type TestingBlockedReason, type TestingReason, type TestingRow, type TestingView, type WorkflowSnapshot, docsFakeOf, docsFakeLabel, docsFakeSupportWords, madeFieldsOf } from "@agentx/contracts";
 import { GENERAL_FAKE_MADE_NOTE, inertEvidenceText } from "@agentx/contracts";
 import { classifyTestingResult, hasUnconfirmedFailingTest, type FullSuiteState, type KnownFailingEntry, type ResultWaiting } from "./verification-result.js";
 import { atWordBoundary, inertCodeLine, inertLine } from "./inert-text.js";
@@ -85,7 +81,7 @@ function rowsOf(input: TestingViewInput, outcome: { result: TestingView["result"
       rows.push(outcome.result === "blocked_by_environment" && firstBlocked !== undefined ? { label, ...cmd, status: "blocked", reason: firstBlocked } : { label, ...cmd, status: "not_run", reason: "check_not_run" });
     } else if (result.status === "PASS") {
       const passed = proof?.tests?.passed;
-      rows.push({ label, ...cmd, status: "passed", ...(passed === undefined ? {} : { passedTests: passed }), ...(result.madeByRovara === true ? { madeByRovara: true as const } : {}), ...noteOf(result) });
+      rows.push({ label, ...cmd, status: "passed", ...(passed === undefined ? {} : { passedTests: passed }), ...madeFieldsOf(result), ...noteOf(result) });
     } else if (workflowCheckResultBroken(result) || result.neverStarted === true) {
       rows.push({ label, ...cmd, ...couldNotRunRow(result) });
     } else if (proof?.after === "timed_out") {
@@ -126,8 +122,25 @@ export function testingViewOf(input: TestingViewInput): TestingViewOutcome {
 const ROW_MARK: Readonly<Record<TestingRow["status"], string>> = { passed: "✅", failed: "❌", blocked: "⛔", not_run: "⚠", pending: "⏳", known_failing: "⚠" };
 const cell = (text: string): string => text.replaceAll("|", "¦").replaceAll("`", "'");
 
+/** The services of the approved docs fakes that answered a passed row. */
+const docsServicesOf = (rows: readonly TestingRow[]): string[] => rows.flatMap((row) => { const service = row.status === "passed" ? docsFakeOf(row) : undefined; return service === undefined ? [] : [service]; });
+
+/** The count lines for passed rows a Rovara-made fake answered: an approved docs fake is added evidence (said so), any other keeps "Made by Rovara". */
+function fakeCountLinesOf(rows: readonly TestingRow[]): string[] {
+  const docs = docsServicesOf(rows);
+  const made = rows.filter((row) => row.status === "passed" && row.madeByRovara === true && docsFakeOf(row) === undefined).length;
+  const plural = (count: number): string => `${String(count)} check${count === 1 ? "" : "s"}`;
+  return [...(docs.length === 0 ? [] : [`- ${plural(docs.length)} passed, ${docsFakeSupportWords(docs)}`]), ...(made === 0 ? [] : [`- ${plural(made)} passed (${GENERAL_FAKE_MADE_NOTE})`])];
+}
+
+/** Owner decision 12-13: a pass against an approved fake drafted from the service's public API docs is added evidence, said as such; any other Rovara-made fake keeps the old words. */
+function fakeWordsOf(row: TestingRow): string {
+  const docs = docsFakeOf(row);
+  return docs !== undefined ? ` (${docsFakeLabel(docs)})` : row.madeByRovara === true ? ` (${GENERAL_FAKE_MADE_NOTE})` : "";
+}
+
 function rowResult(row: TestingRow): string {
-  if (row.status === "passed") return `${ROW_MARK.passed} ${row.passedTests === undefined ? "passed" : `${String(row.passedTests)} passed`}${row.madeByRovara === true ? ` (${GENERAL_FAKE_MADE_NOTE})` : ""}${row.proofNote === undefined ? "" : ` (${cell(inertEvidenceText(row.proofNote, 160))})`}`;
+  if (row.status === "passed") return `${ROW_MARK.passed} ${row.passedTests === undefined ? "passed" : `${String(row.passedTests)} passed`}${fakeWordsOf(row)}${row.proofNote === undefined ? "" : ` (${cell(inertEvidenceText(row.proofNote, 160))})`}`;
   // A check that could not run says so with its reason (owner and website wording), never "blocked".
   if (row.status === "blocked" && (row.reason === "check_command_broken" || row.reason === "check_could_not_start")) return `${ROW_MARK.blocked} Couldn't run: ${row.detail === undefined ? TESTING_REASON_TEXT[row.reason] : cell(row.detail)}`;
   const word = TESTING_ROW_STATUS_LABELS[row.status];
@@ -217,12 +230,12 @@ function testingMinimalLines(view: TestingView, extra: readonly string[]): strin
     groups.set(key, (groups.get(key) ?? 0) + 1);
   }
   const passed = view.rows.filter((row) => row.status === "passed" && row.madeByRovara !== true).length;
-  const madePassed = view.rows.filter((row) => row.status === "passed" && row.madeByRovara === true).length;
+  const fakeLines = fakeCountLinesOf(view.rows);
   const lines = [testingHeading(view), testingSummary(view)];
-  if (groups.size > 0 || passed > 0 || madePassed > 0) {
+  if (groups.size > 0 || passed > 0 || fakeLines.length > 0) {
     lines.push("", ...[...groups].map(([what, count]) => `- ${String(count)} check${count === 1 ? "" : "s"} ${what}`));
     if (passed > 0) lines.push(`- ${String(passed)} check${passed === 1 ? "" : "s"} passed`);
-    if (madePassed > 0) lines.push(`- ${String(madePassed)} check${madePassed === 1 ? "" : "s"} passed (${GENERAL_FAKE_MADE_NOTE})`);
+    lines.push(...fakeLines);
     lines.push("", "Every check, with its command, is listed on the task page.");
   }
   if (extra.length > 0) lines.push("", ...extra);

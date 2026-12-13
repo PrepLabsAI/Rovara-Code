@@ -1,7 +1,7 @@
 // Lane L12, slice 3: the local proof page's report for a task, from what the broker itself recorded about the checked code: the verification results of the approved checks, the reviews, the risk it judged, and the
 // evidence pack kept for this very code (if one was). Every line is the broker's own words; a name from the repository or a worker is made inert (`inertPlanLine`) and redacted, and nothing here repeats a
 // claim the broker could not check (a missing pack says "no evidence was kept", it never fills the gap).
-import { FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, GENERAL_FAKE_MADE_NOTE, NOT_VERIFIED_WORDS, failureCauseWords, redactText, workflowSelectedChecks, type EvidencePack, type WorkflowReviewReport, type WorkflowSnapshot } from "@agentx/contracts";
+import { FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, GENERAL_FAKE_MADE_NOTE, NOT_VERIFIED_WORDS, failureCauseWords, redactText, workflowSelectedChecks, type EvidencePack, type WorkflowReviewReport, type WorkflowSnapshot, docsFakeOf, docsFakeLabel } from "@agentx/contracts";
 import type { ProofFailuresView, ProofReportView, ProofRowView } from "../../core/page-views.js";
 import { rerunProofRows } from "../../core/proof/agent-rerun.js";
 import { inertPlanLine } from "../../core/proof/inert-text.js";
@@ -9,6 +9,9 @@ import type { TaskRecord } from "../../core/task-flow/records.js";
 
 const words = (text: string, max = 200): string => Array.from(inertPlanLine(redactText(text).replace(/\s+/gu, " ")).trim()).slice(0, max).join("");
 /** One line of repository- or worker-written text as the proof page shows it: redacted, on one line, made inert, cut to `max` characters. The proof index (proof-index.ts) shows the same words. */
+/** What a check a Rovara-made fake answered says: the approved docs fake's own words (owner decision 12-13), else the general one. */
+const fakeDetailOf = (result: { madeByRovara?: true | undefined; docsFake?: string | undefined }): string => { const service = docsFakeOf(result); return service === undefined ? GENERAL_FAKE_MADE_NOTE : docsFakeLabel(service); };
+
 export const proofWords = words;
 const OUTCOME: Record<EvidencePack["checks"][number]["after"], ProofRowView["status"]> = { passed: "passed", failed: "failed", timed_out: "failed", unknown: "not_run", not_run: "not_run" };
 const KIND_WORDS: Record<string, string> = { test: "tests", lint: "lint", types: "types", build: "build", security: "security scan", migration: "migration", other: "check" };
@@ -106,7 +109,7 @@ export function proofReportOf(task: TaskRecord, workflow: WorkflowSnapshot, pack
 
 /** A recorded result's detail: a program that is not installed, a Rovara-made fake, and (CLEAN-PROOF-2) the proof note of a result that ran. */
 function detailOfResult(result: NonNullable<WorkflowSnapshot["verification"]>["results"][number]): { detail?: string } {
-  const base = result.status === "FAILED" && result.programNotFound === true ? "the program is not installed on the worker" : result.madeByRovara === true ? GENERAL_FAKE_MADE_NOTE : undefined;
+  const base = result.status === "FAILED" && result.programNotFound === true ? "the program is not installed on the worker" : result.madeByRovara === true ? fakeDetailOf(result) : undefined;
   const note = result.proofNote !== undefined && (result.status === "PASS" || result.status === "FAILED") ? words(result.proofNote, 160) : undefined;
   const detail = base === undefined ? note : note === undefined ? base : `${base}; ${note}`;
   return detail === undefined ? {} : { detail };

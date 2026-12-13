@@ -66,6 +66,7 @@ import { SeedFileError, loadSeedFile, readSeedFile, seedFileDigest } from "./ser
 import { seedLockHoldsInCheckout } from "./service-seed-lock.js";
 import { createFixtureDelivery, type FixtureDelivery, type FixtureSetCallback } from "./fixture-delivery.js";
 import { fakeUsagePort, type FakeUsagePort } from "./fake-usage.js";
+import { docsFakeRoundsOf, withDocsFakeMarks } from "./docs-fake-marks.js";
 import {
   createDockerServiceRunner, type SandboxAttachment, type ServiceRunner, type ServiceSession,
 } from "./service-runner.js";
@@ -1113,7 +1114,7 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
       // A rejection before the round was handed over is the start's failure; after it, `sealedClose` reports it.
       running.then(() => undefined, (error: unknown) => failStart(error));
       closeSealed = async () => { release(); await running; };
-      const runners = await ready;
+      const sealedRunners = await ready;
 
       // The round's own emulator: its prepare step (the project's declared resources, created through the control API with THIS round's token) and its ledger port.
       const roundRunId = `${runId}-r${String(number)}`;
@@ -1122,11 +1123,14 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
       const roundLedger = emulatorItem === undefined ? undefined : emulatorLedgerPort(controlTargetOf(emulatorItem, session, roundFiles, roundRunId));
       const countedRound = countResets(session);
       const roundFakes = resolved.flatMap((item) => (item.fake === undefined ? [] : [{ id: item.plan.id, digest: item.fake.digest }]));
+      const roundFakeUsage = roundFakes.length === 0 ? undefined : fakeUsagePort(docker, session, roundFakes);
+      // Owner decision 12-13: a fake whose delivered set was drafted from public API docs earns its own mark on the checks it answered (docs-fake-marks.ts); any other fake is as it was.
+      const runners = withDocsFakeMarks(sealedRunners, { fakes: docsFakeRoundsOf(resolved, fixtures), read: roundFakeUsage });
       const applyFixture = seedFileApplier({ docker, rootPath: where.root, repositoryPaths: where.repositoryPaths, items: resolved, helpers: session.helpers, log, onLoaded: noteSeedFile });
       const state: RoundState = {
         applyFixture, where, number, session, counted: countedRound.session, resets: countedRound.resets, plan, files: roundFiles, redactor: roundRedactor, startMs, dnsStarted, runners, sealedClose: closeSealed,
         services: resolved.flatMap((item) => (item.env === undefined ? [] : [{ name: item.plan.id, host: item.env.host, env: Object.fromEntries(buildServiceEnvironment({ sandbox: "check", sinkholeUrl: SINKHOLE_URL, dependencies: [item.env] }).entries) }])),
-        resetDeps: roundDeps, ledger: roundLedger, fakes: roundFakes.length === 0 ? undefined : fakeUsagePort(docker, session, roundFakes),
+        resetDeps: roundDeps, ledger: roundLedger, fakes: roundFakeUsage,
       };
       round = state;
 
@@ -1355,6 +1359,16 @@ export async function startTaskTestServices(input: StartTaskTestServicesInput): 
     (input.config?.log ?? defaultLog)({ event: "test-services.auto.skipped" });
   };
   // A stop that could not be confirmed still ends the step: nothing may run after it.
+  // FAKES-PROD (integration issue 5), per dependency: a fake whose approved set cannot be delivered now is left out with its own note and the other services still start. Checked before the start, because a CHECKS run
+  // first asks for the set inside a sealed round, where a refusal would leave every check of the round unrun.
+  const planned = await withoutUndeliverableFakes(input.plan, input.fixtureSet);
+  if (planned.left.length > 0) {
+    input.onAutoServicesSkipped?.(autoServicesSkippedNote(planned.left, SENTENCES.fixtures), undefined);
+    (input.config?.log ?? defaultLog)({ event: "test-services.auto.fake_skipped" });
+    if ((planned.plan.dependencies ?? []).length === 0) return undefined;
+  }
+  input = { ...input, plan: planned.plan };
+  if (input.plan?.dependencies === undefined) return undefined;
   try {
     return await startPlannedTestServices(input);
   } catch (error) {
@@ -1364,6 +1378,25 @@ export async function startTaskTestServices(input: StartTaskTestServicesInput): 
     // The person's own dependencies still start (and still fail the step if they cannot), now without the ones nobody asked for.
     return startPlannedTestServices({ ...input, plan: { ...input.plan, dependencies: required } });
   }
+}
+
+/** How long the check that a fake's set can be delivered may take, per fake. */
+const FAKE_PRECHECK_MS = 15_000;
+
+/** An auto-derived plan without the fakes whose approved set the run's callback cannot deliver now (no callback, a refusal, a set that does not check), and the names of those left out. Never throws. */
+export async function withoutUndeliverableFakes(plan: TestEnvTaskPlan, callback: FixtureSetCallback | undefined): Promise<{ plan: TestEnvTaskPlan; left: string[] }> {
+  const dependencies = plan.dependencies ?? [];
+  if (!dependencies.some((dependency) => dependency.backing === "fake")) return { plan, left: [] };
+  const delivery = callback === undefined ? undefined : createFixtureDelivery(callback);
+  const left = new Set<string>();
+  for (const dependency of dependencies) {
+    if (dependency.backing !== "fake") continue;
+    const digest = dependency.fake?.fixtureSetRef;
+    const ok = delivery !== undefined && digest !== undefined && await delivery(digest, AbortSignal.timeout(FAKE_PRECHECK_MS)).then(() => true, () => false);
+    if (!ok) left.add(dependency.id);
+  }
+  if (left.size === 0) return { plan, left: [] };
+  return { plan: { ...plan, dependencies: dependencies.filter((dependency) => !left.has(dependency.id)) }, left: dependencies.filter((dependency) => left.has(dependency.id)).map((dependency) => dependency.name) };
 }
 
 /** The note a step gives when the services derived from the project's files could not start: their names (catalog words), the fixed reason, and what it means for the checks. */

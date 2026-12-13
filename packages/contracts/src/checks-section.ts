@@ -1,5 +1,6 @@
 // Spec 051 FR-008 (D-2, D-7): the pull request's checks section, and whether the checks make it a draft. Pure and
 // deterministic: the same checks always give the same text, so a retried callback opens the same pull request.
+import { docsFakeAlsoTestedLine, docsFakeOf } from "./outside-api-docs.js";
 import { z } from "zod";
 import { EVIDENCE_TRUST_CLASS_WORDS } from "./check-kinds.js";
 import { TEST_RESULT_WORDS, checkResultNote } from "./check-result-notes.js";
@@ -278,7 +279,9 @@ function sourceText(source: CheckReport["source"]): string {
 function checkLine(check: CheckEntry, atPublish: boolean): string {
   const classText = atPublish && check.class === "regression" ? "regression (passed at preparation, fails now)" : CLASS_TEXT[check.class];
   // General fakes: a check a Rovara-made fake answered says so on its own line. Fixed words; no service, variable or path.
-  const made = check.madeByRovara === true ? ` (${EVIDENCE_TRUST_CLASS_WORDS.made_by_rovara}: answered by a fake Rovara made, never change proof)` : "";
+  // Owner decision 12-13: an approved fake drafted from the service's public API docs is ADDED evidence on its own line, never a weaker pass. Any other Rovara-made fake keeps the old words.
+  const docs = docsFakeOf(check);
+  const made = docs !== undefined ? ` (${docsFakeAlsoTestedLine(docs, check.after === "passed")})` : check.madeByRovara === true ? ` (${EVIDENCE_TRUST_CLASS_WORDS.made_by_rovara}: answered by a fake Rovara made, never change proof)` : "";
   // CLEAN-PROOF-2: the check's proof note, beside its result.
   const noted = check.proofNote === undefined ? "" : ` (${inertEvidenceText(check.proofNote, 160)})`;
   return `- ${inlineCode(check.label)}: ${OUTCOME_TEXT[check.before]} → ${OUTCOME_TEXT[check.after]}, ${classText}${made}${noted}${resultNote(check)}`;

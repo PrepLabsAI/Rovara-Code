@@ -50,6 +50,7 @@ import { dispatcherStoredAgentModelChoice, storedOfferedList } from "../../core-
 import { createCompanyTaskSpend } from "../../core-host/company-task-spend.js";
 import { createUnreportedRunSettler } from "../../core-host/unreported-run-settle.js";
 import { createTaskTestEnvironment } from "../../core/test-env/seam.js";
+import { hostedFixturesFor } from "../hosted-fixtures.js";
 import { savedEnvDispatchLeaseFor } from "../../core/test-env/saved-env-dispatch-lease.js";
 import { hostedServiceCatalog } from "../hosted-test-services.js";
 import { createWikiForStep } from "../../core/wiki/agent-context.js";
@@ -370,7 +371,7 @@ export function createDispatcherCoreHost(inputs: DispatcherCoreInputs): { app: C
         // The dispatcher's role reads only the admission objects today, so a read of the others fails closed here until the install grants it (the first eval round needs no read at all).
         artifacts: createCompanyArtifactReader({ blobs: registry.require("object-storage"), store: registry.require("storage"), companyId, refused: (reason) => inputs.log({ event: "dispatch.artifact_read_refused", companyId, reason }) }),
         // DEC 254zm: a coding or verification step is told the plan of the test environment its task pinned (the company's own records; the owner starter list is the catalog while test services are switched on).
-        testEnvironment: createTaskTestEnvironment({ store: registry.require("storage"), now: () => now().getTime(), env, serviceCatalog: hostedServiceCatalog(env) }, { orgId: companyId }),
+        testEnvironment: createTaskTestEnvironment({ store: registry.require("storage"), now: () => now().getTime(), env, serviceCatalog: hostedServiceCatalog(env), fixtureStore: hostedFixturesFor(registry, env, now).factory }, { orgId: companyId }),
         // Saved project images: a rebuild's preparation is delivered with its job's lease token, asked for here, for this company and the job the broker stored (core/test-env/saved-env-dispatch-lease.ts).
         // Switch off: no seam, and a rebuild's preparation is not delivered.
         ...savedEnvLeaseOption(registry, companyId, env, now),

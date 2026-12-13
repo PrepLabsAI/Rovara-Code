@@ -7,10 +7,7 @@
 // Shrink (design 2.7), level by level: 0 full; 1 and 2 the tables fold their passed rows (as before); 3 "What Rovara used" becomes a count and a link, and the requirement table folds its proven rows; 4 every drawer body becomes
 // "Listed in the Rovara Check and on the task page"; 5 the list keeps its first 10 items. The quote, the heading, the six lines, the first 10 items, the markers and the closing line never shrink away.
 // Free text never reaches a `<summary>`: summaries are the verdict's (fixed words and counts).
-import {
-  EVAL_NOT_RUN_SENTENCES, TESTING_REASON_TEXT, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestProof, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview,
-  type WorkflowSnapshot, workflowIsReviewOnly, workflowReviewsSawPartialDiff,
-} from "@agentx/contracts";
+import { EVAL_NOT_RUN_SENTENCES, TESTING_REASON_TEXT, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestProof, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview, type WorkflowSnapshot, workflowIsReviewOnly, workflowReviewsSawPartialDiff, madeFieldsOf } from "@agentx/contracts";
 import { isStaticReaderCommand } from "../../developer/plan-quality.js";
 import { nothingRanOf, rerunCheckRows, rerunFieldOf } from "./agent-rerun.js";
 import { boundEvidence } from "./evidence-lines.js";
@@ -82,7 +79,7 @@ export function checkRowsOf(workflow: WorkflowSnapshot): TestingRow[] {
     if (result === undefined || result.status === "UNKNOWN") return { label, ...cmd, status: "not_run", reason: "check_not_run" };
     // CLEAN-PROOF-2: a result that ran carries its proof note into the row (the table says it beside the result).
     const note = result.proofNote === undefined ? {} : { proofNote: result.proofNote };
-    if (result.status === "PASS") return { label, ...cmd, status: "passed", ...(result.madeByRovara === true ? { madeByRovara: true as const } : {}), ...note };
+    if (result.status === "PASS") return { label, ...cmd, status: "passed", ...madeFieldsOf(result), ...note };
     if (result.couldNotRun === true) return { label, ...cmd, status: "blocked", reason: "check_command_broken", ...(result.reason === undefined ? {} : { detail: plainText(result.reason, 160) }) };
     return result.alreadyFailing === true ? { label, ...cmd, status: "known_failing", reason: "known_failing_only", ...note } : { label, ...cmd, status: "failed", reason: "check_failed", ...note };
   });

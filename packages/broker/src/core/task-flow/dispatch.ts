@@ -60,6 +60,7 @@ import { readEffectiveAddresses } from "../addresses/store.js";
 import { EGRESS_POLICY_KINDS, egressPhaseOf, egressPolicyFor, withoutRecordS3Names } from "../egress/policy.js";
 import { ENVIRONMENT_WORDS, PROJECT_SECRET_WORDS } from "@preplabsai/rovara-code-api";
 import { testServicesMissingWords, withoutUnsupportedAutoServices } from "../test-env/seam.js";
+import { fixtureDigestsOfDispatch } from "../test-env/fixture-callback.js";
 import { RUN_START_ACTION, cancelInvocation, cancelReasonOf, figureOps, isSpendStopCode, queuedCancelOf, spendStopReason, type SpendFigures } from "./money-stop.js";
 import { isTerminalStatus, readOperation, recordOperationResult } from "./results.js";
 import { withoutUnsupportedPhase, withoutUnsupportedSetupMode } from "../prepare/outcome.js";
@@ -650,6 +651,9 @@ function payloadWithNewTestsFlag(spec: OperationRecord["dispatch"], features: re
 }
 
 /** Builds the worker's invocation, or a sentence saying why this operation cannot be sent to this worker. */
+/** The `fixture-set` callback, named in the capability only when the dispatched plan names a fake. */
+const fixtureActionsOf = (payload: unknown): CallbackAction[] => (fixtureDigestsOfDispatch(payload).length === 0 ? [] : ["fixture-set"]);
+
 async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, workspace: WorkspaceRecord, features: readonly string[], standing: StandingInstructionsPayload | undefined, stepModel?: Extract<StepModelOutcome, { ok: true }>): Promise<WorkerInvocation | string> {
   const spec = operation.dispatch;
   const secret = Buffer.from(deps.callbackSigningKey);
@@ -663,7 +667,7 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
   const browserDropped = browserEvidenceUnsupportedBy(spec, features);
   const capability = new CallbackCapabilities(secret).issue({
     workspaceId: workspace.id, operationId: operation.id, fence: operation.fence,
-    actions: [...BASE_ACCESS_ACTIONS, ...(spec.kind === "prepare" && spec.payload["savedEnv"] !== undefined ? ["saved-env-login", "saved-env-fallback"] : []), ...(spec.extraActions ?? []).filter((action) => (!evalDropped || action !== EVAL_PLAN_DELIVERY_ACTION) && (!browserDropped || (action !== "browser-evidence" && action !== "browser-evidence-sign-in"))), ...(modelRoute === undefined && !healthAccess ? [] : ["model-access"])] as CallbackAction[], expiresInSeconds: CAPABILITY_SECONDS,
+    actions: [...BASE_ACCESS_ACTIONS, ...(spec.kind === "prepare" && spec.payload["savedEnv"] !== undefined ? ["saved-env-login", "saved-env-fallback"] : []), ...(spec.extraActions ?? []).filter((action) => (!evalDropped || action !== EVAL_PLAN_DELIVERY_ACTION) && (!browserDropped || (action !== "browser-evidence" && action !== "browser-evidence-sign-in"))), ...(modelRoute === undefined && !healthAccess ? [] : ["model-access"]), ...fixtureActionsOf(spec.payload)] as CallbackAction[], expiresInSeconds: CAPABILITY_SECONDS,
   });
   let payload: Record<string, unknown> = { ...payloadWithNewTestsFlag(spec, features), ...(spec.kind === "task" && deps.moneyStop !== undefined ? { usageCheckpoints: true } : {}), ...(modelRoute === undefined ? {} : { modelRoute }), ...(standing === undefined ? {} : { standingInstructions: standing }), ...(stepModel?.selection.thinkingLevel === undefined ? {} : { model: stepModel.selection }) };
   if (spec.kind === "task" && payload["evalRequest"] !== undefined && !features.includes(EVAL_ROUND_FEATURE)) {
