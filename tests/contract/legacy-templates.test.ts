@@ -70,7 +70,8 @@ const BOUNDED_STACK_PINS: Record<string, string> = {
   // Stale waits (re-pin): every digest of the control plane in this file moved for exactly the one new `stale-waits` schedule, rate(15 minutes) (core-host/jobs.ts, CORE_JOB_SCHEDULES); nothing else in the template changed.
   AgentXControlPlane: "7807f32c8abf60e83e19d643281a154fc9d1617a50548b2f2a46873b9ed4dfe7",
   // X86 PR-4 (re-pin): moved for exactly the x86 flip of the stack templates (the worker launch template m6i.large and its x86_64 AMI parameter, the session state machine's one sized launch path, the five m6i types in the IAM allow-list, the pin parameter worker-qualified-ami-x86 and the requalifier's AMI parameter); the old value was 37cec1f7...
-  AgentXProductionFoundation: "ad8b0abe55a5296bb58051d053606dbf5da06f212170236a92e30eb854db7de4",
+  // EMULATOR-IMAGE (re-pin): moved for exactly the sixth test-service starter copy repository (Rovara local AWS's, private, empty until its image is built into it) and its place in the worker role's TestServiceImageRead resources; the old value was ad8b0abe...
+  AgentXProductionFoundation: "58687e3b8553056549e9519248156437cec2075fd640a6167a8d071d660387ea",
   // #1614 (re-pin): the Slack stack lost exactly its two company mode parameters (CompanySignIn, SlackCompanyWorkspacesState) and their two container variables; the old value was 545e3b68...
   // X86 PR-3 (2026-11-29): re-pinned for exactly the Fargate task definition's CpuArchitecture (ARM64 to X86_64) and the image URI description (linux/amd64); the named-templates snapshot shows the same two lines. Before: ef222171757ade8347ec9bec469aac7d844c9e7173405953f992da738af8d2d6.
   AgentXSlackOrchestrator: "105833e0631cfbbfd436194f9d29ea9dd8f4b27719d5b2505902adb61ced14dd",
@@ -122,12 +123,14 @@ const BOUNDED_STACK_PINS_BEFORE_RETAIN: Record<string, string> = {
   // AUTH-SESSIONS (re-pin): the same change; The old value was c0c26efa...
   AgentXControlPlane: "3b9e668c487474a7afaad109f75bfd4ac4e346aa0ab57744d0b13b67605f3eea",
   // X86 PR-4 (re-pin): moved for exactly the x86 flip of the stack templates (the worker launch template m6i.large and its x86_64 AMI parameter, the session state machine's one sized launch path, the five m6i types in the IAM allow-list, the pin parameter worker-qualified-ami-x86 and the requalifier's AMI parameter); the old value was e7c873b1...
-  AgentXProductionFoundation: "cb781a77fd5922fd812516a6cae440d89c18332bff94f67b853f1d8c5aedb7db",
+  // EMULATOR-IMAGE (re-pin): the same move as the full template's, with the RETAIN policies taken out: the sixth test-service starter copy repository and its place in TestServiceImageRead; the old value was cb781a77...
+  AgentXProductionFoundation: "485ec4cf8c75e6af4caf7cdc8b1f01d7e3e76ec59809f3d5b14ae0a6f285b122",
 };
 // Worker ECR scope lane (2026-11-23): the Foundation pin moved only by the worker role's ECR statements (narrowed read, new Deny). The pin recorded before the lane (Fix A's) is kept
 // below and re-derived in the test: Foundation minus exactly those two statement changes hashes to it.
 // X86 PR-4 (re-pin): moved for exactly the x86 flip of the stack templates (the worker launch template m6i.large and its x86_64 AMI parameter, the session state machine's one sized launch path, the five m6i types in the IAM allow-list, the pin parameter worker-qualified-ami-x86 and the requalifier's AMI parameter); the old value was 97922644...
-const FOUNDATION_PIN_BEFORE_WORKER_ECR_SCOPE = "488cf958acced300d08e839b759f53d09090aa7c223a5b77ce3b68e15c38f5d7";
+// EMULATOR-IMAGE (re-pin): moved for exactly the sixth starter copy repository (its statement resource is the read lane's and stays out of this hash); the old value was 488cf958...
+const FOUNDATION_PIN_BEFORE_WORKER_ECR_SCOPE = "fcf54537e61e7ad702872fddf8f2c9e127d1fabe692cb43cd516c09b5426ec79";
 // Batch F adds only Outputs.ModelRunPriceVersion; the invariant below retains code/next's full pin.
 // The separate proof removes it; existing snapshots retain the capability output.
 describe("legacy production templates", () => {

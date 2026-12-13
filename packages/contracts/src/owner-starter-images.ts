@@ -52,10 +52,12 @@ for (const image of OWNER_STARTER_IMAGES) OwnerListEntrySchema.parse({ reference
 // NOT part of OWNER_STARTER_IMAGES: a laptop's pre-approved list stays the five databases, and a laptop never pulls this image. The hosted starter list (`hostedStarterImages`) is those five and, once it has a digest, this one: the
 // install's registry mirror (test-service-mirror.ts), the worker's boot pull and the hosted catalog are all made from it, so the emulator is copied, pulled and planned exactly like a database.
 //
-// THE DIGEST IS NOT SET YET. The image is the Rovara front and AWS Emulator `AWS_EMULATOR_ENGINE_VERSION` in one linux/amd64 image, built by the public CI copy of the fork (image/Containerfile.engine, `platforms: linux/amd64`) and
-// published at `HOSTED_AWS_EMULATOR_SOURCE`. Until that image exists there is no digest to pin, so the list has no emulator and nothing here changes: no copy is made, no worker pulls it, and an AWS service reads "not available
-// yet". To switch it on: build and publish the image, put the index digest it printed in `HOSTED_AWS_EMULATOR_DIGEST` (64 lower-case hex characters, no `sha256:`), have the change reviewed (this file is a guard file), then copy
-// the image into each install's registry (scripts/test-services-mirror.ts --copy) before the release that carries it (the release refuses while a starter copy is missing).
+// THE DIGEST IS SET ONCE THE IMAGE EXISTS, and not before. The image is the Rovara front and AWS Emulator `AWS_EMULATOR_ENGINE_VERSION` in one linux/amd64 image, built in the install's own AWS account by the CodeBuild
+// project of infra/lib/local-aws-image-build.ts and kept ONLY in that account's private ECR repository (owner decision 2026-12-13; hosted-aws-emulator.ts). Until a digest is set there is nothing to pin, so the list has no
+// emulator, no worker pulls it, and an AWS service reads "not available yet" (a check that needs one reads "couldn't run", never "failed"). The empty repository exists from the first deploy (`testServiceMirrorRepositoryNames`).
+// To switch it on, in EVERY stage at once (beta and production share this constant): build the image (EMULATOR-IMAGE-BETA-1213.md), run `npx tsx scripts/local-aws-image.ts pin <index digest>` (64 lower-case hex
+// characters, no `sha256:`), have the change reviewed (this file is a guard file), copy the image by digest into the other account's repository (scripts/test-services-mirror.ts `--from-registry`) before the release that
+// carries it (the release refuses while a starter copy is missing).
 export const HOSTED_AWS_EMULATOR_DIGEST: string | undefined = undefined;
 
 /** The emulator as a starter image, or undefined while it has no digest. `digest` is for tests; the release's own is `HOSTED_AWS_EMULATOR_DIGEST`. */
@@ -64,7 +66,7 @@ export function hostedAwsEmulatorImage(digest: string | undefined = HOSTED_AWS_E
   const image: OwnerStarterImage = {
     requested: `${HOSTED_AWS_EMULATOR_IMAGE_NAME}:${AWS_EMULATOR_ENGINE_VERSION}`, family: HOSTED_AWS_EMULATOR_FAMILY, version: AWS_EMULATOR_ENGINE_VERSION,
     reference: `${HOSTED_AWS_EMULATOR_SOURCE.registry}/${HOSTED_AWS_EMULATOR_SOURCE.repository}@sha256:${digest}`,
-    source: `index manifest of ${HOSTED_AWS_EMULATOR_SOURCE.registry}/${HOSTED_AWS_EMULATOR_SOURCE.repository}, the Rovara front with AWS Emulator ${AWS_EMULATOR_ENGINE_VERSION}, built by the public CI copy of the fork for linux/amd64 (the engine package's x86_64 build)`,
+    source: `index manifest named ${HOSTED_AWS_EMULATOR_SOURCE.registry}/${HOSTED_AWS_EMULATOR_SOURCE.repository} (a name only, never pulled), the Rovara front with AWS Emulator ${AWS_EMULATOR_ENGINE_VERSION}, built in the install's own account from the public snapshot of the fork for linux/amd64 (the engine package's x86_64 build), kept in a private ECR repository`,
   };
   OwnerListEntrySchema.parse({ reference: image.reference, family: image.family, version: image.version });
   return image;

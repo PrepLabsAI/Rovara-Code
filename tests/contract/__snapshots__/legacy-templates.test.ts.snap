@@ -13719,6 +13719,26 @@ exports[`legacy production templates > AgentXProductionFoundation is unchanged 1
                     ],
                   ],
                 },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition",
+                      },
+                      ":ecr:",
+                      {
+                        "Ref": "AWS::Region",
+                      },
+                      ":",
+                      {
+                        "Ref": "AWS::AccountId",
+                      },
+                      ":repository/agentx-production--test-services/rovara-local-aws-1/rovara-local-aws",
+                    ],
+                  ],
+                },
               ],
               "Sid": "TestServiceImageRead",
             },
@@ -14103,6 +14123,31 @@ exports[`legacy production templates > AgentXProductionFoundation is unchanged 1
           {
             "Key": "Starter",
             "Value": "mongo-7",
+          },
+        ],
+      },
+      "Type": "AWS::ECR::Repository",
+      "UpdateReplacePolicy": "Retain",
+    },
+    "Ec2WorkersTestServiceMirrorRepository5BF4A3605": {
+      "DeletionPolicy": "Retain",
+      "Properties": {
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256",
+        },
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true,
+        },
+        "ImageTagMutability": "IMMUTABLE",
+        "RepositoryName": "agentx-production--test-services/rovara-local-aws-1/rovara-local-aws",
+        "Tags": [
+          {
+            "Key": "Purpose",
+            "Value": "test-service-starter-copy",
+          },
+          {
+            "Key": "Starter",
+            "Value": "rovara-local-aws-1.0.385",
           },
         ],
       },

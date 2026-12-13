@@ -3,8 +3,10 @@
 // Cloud gets this entry from its signed catalog. Code has no signed catalog: its hosted workers run the owner starter list (owner-starter-images.ts), a list of digest-pinned images the install keeps its own copies of
 // (test-service-mirror.ts). This file is the emulator's part of that list, and it is pure data and two small checks; nothing here reads a file, the environment or the network.
 //
-//   - WHICH IMAGE. The Rovara front and one pinned AWS Emulator release in one x86_64 image, published at `HOSTED_AWS_EMULATOR_SOURCE` and copied into the install's ECR by digest like the five database images. AWS publishes no
-//     image of its own, only an x86_64 and an aarch64 package of each release, so Rovara builds this one (the engine image of the public CI copy of the fork, `image/Containerfile.engine`, built for linux/amd64).
+//   - WHICH IMAGE. The Rovara front and one pinned AWS Emulator release in one x86_64 image. AWS publishes no image of its own, only an x86_64 and an aarch64 package of each release, so Rovara builds this one
+//     (`environments/local-aws/Containerfile`, from the public snapshot of the fork at `HOSTED_AWS_EMULATOR_BUILD.forkCommit`, by the CodeBuild project of infra/lib/local-aws-image-build.ts) and stores it ONLY in a private
+//     ECR repository of the install's own account (owner decision 2026-12-13: never a public registry). The same build is run once; the other account gets the same bytes, by digest, from the copy script
+//     (scripts/test-services-mirror.ts `--from-registry`), so the digest pinned in owner-starter-images.ts is the one in every account.
 //   - WHICH ENGINE. The release the generated service table was made from (`AWS_EMULATOR_ENGINE_VERSION`): code refuses an entry that names another (`checkEmulatorEngine`), because the table's operations and fidelity scores
 //     describe that release and no other.
 //   - HOW IT RUNS. The same fixed profile the signed catalog gives the entry (user 10001, read-only root, a 64 MiB tmpfs on /tmp, port 4566, health GET /_rovara/health, reset over HTTP), and the same service tiers.
@@ -18,8 +20,31 @@ export const HOSTED_AWS_EMULATOR_FAMILY = "local-aws" as const;
 /** The last name of the image's repository, in the source registry and in the install's copy: what says that an entry of this family is the emulator image (the family is read from it, as a database's is from `postgres`). */
 export const HOSTED_AWS_EMULATOR_IMAGE_NAME = "rovara-local-aws";
 
-/** Where the image is published, for the copy into the install's registry. Public: the copy needs no sign-in. */
-export const HOSTED_AWS_EMULATOR_SOURCE = { registry: "ghcr.io", repository: `rovaracli/${HOSTED_AWS_EMULATOR_IMAGE_NAME}` } as const;
+/**
+ * The NAME the image has in the starter list (the broker's catalog keys an image by its repository and digest, never by where it is pulled from). Nothing is published there and nothing ever pulls from it: `.invalid` is a host
+ * that can never resolve, so no copy can be made from it by mistake. The image lives only in each install's own private ECR repository (`testServiceMirrorRepositoryNames`).
+ */
+export const HOSTED_AWS_EMULATOR_SOURCE = { registry: "private.rovara.invalid", repository: `svc/${HOSTED_AWS_EMULATOR_IMAGE_NAME}` } as const;
+
+/**
+ * What the build pins, and where it comes from: the ONE home of these values (the build gives them to the Containerfile as build arguments and to the build script as variables; a test reads the Containerfile and the
+ * stack against them). To move to another engine release: change the release (regenerate the service table, `AWS_EMULATOR_ENGINE_VERSION`), the package's sha256 for linux/amd64 and, if the fork changed, its snapshot commit.
+ */
+export const HOSTED_AWS_EMULATOR_BUILD = {
+  /** The public snapshot of the fork (the Go front, its licence files and README), cloned anonymously. Only source is public; the image never is. */
+  forkRepository: "https://github.com/rovaracli/rovara-local-aws",
+  /** The snapshot commit (`snapshot/4fc51481cd93`: the fork's rovara/engine-1.0.385 for CI). The build refuses a checkout that is not exactly this commit. */
+  forkCommit: "db7decc7fcafc3f743e31d6421b70a63911552c0",
+  /** The image's one platform: every Rovara machine is x86_64. */
+  platform: "linux/amd64",
+  /** AWS's signed x86_64 package of the table's engine release, `aws-emulator_<release>-1_amd64.deb`, read and verified 2026-12-13 (gpgv VALIDSIG by the signer below). */
+  engineDebSha256: "5344b39e76089633f3cc2d8795e5554ff0a89f4c26bc316fa748b3909423d3f5",
+  /** The fingerprint of AWS's publishing key: the only key the package's signature may be by. */
+  engineSignerFingerprint: "98BCF336A3BE53B734E967C52E5BF49BD940F624",
+  engineBaseUrl: "https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS",
+  /** The Containerfile, in this repository. */
+  containerfile: "environments/local-aws/Containerfile",
+} as const;
 
 /** Whether an image repository is the emulator's: only its last name counts (the same rule as for a database), so the install's copy and the source both pass. */
 export const isHostedAwsEmulatorRepository = (repository: string): boolean => repository.split("/").at(-1) === HOSTED_AWS_EMULATOR_IMAGE_NAME;
