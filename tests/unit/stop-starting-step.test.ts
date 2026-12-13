@@ -8,7 +8,11 @@ import { toDocument } from "../../packages/broker/src/core/task-flow/records.js"
 import { dispatchRowKey, taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { dispatchRowItem } from "../../packages/broker/src/core/task-flow/dispatch-rows.js";
 import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
-import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
+import { readTask, workspaceOperations } from "../../packages/broker/src/core/task-flow/reads.js";
+import { retryBlockedStep } from "../../packages/broker/src/core/task-flow/retry.js";
+import { runDueDispatches } from "../../packages/broker/src/core/task-flow/stage-machine.js";
+import { NEVER_STARTED_TASK } from "../../packages/broker/src/core/task-flow/owner-round.js";
+import type { WorkspaceRecord } from "../../packages/broker/src/core/task-flow/records.js";
 import { stopWhen } from "../../packages/broker/src/core/task-actions/effects/moves.js";
 
 async function due(stage: "UNDERSTAND" | "PLAN" | "IMPLEMENT" | "VERIFY" = "PLAN", state: "READY" | "RUNNING" = "READY") {
@@ -51,5 +55,46 @@ describe("Stop while a task's step is due and its machine has not started", () =
     const before = (await readTask(w.deps, w.task.taskId))!;
     await cancelTask(w.deps, w.task.taskId);
     expect((await readTask(w.deps, w.task.taskId))!.workflow).toEqual(before.workflow);
+  });
+
+  it("loses no stop to a dispatcher that starts the step in the same moment: the run it started is stopped", async () => {
+    const w = await due();
+    const transact = w.store.transact.bind(w.store);
+    let raced = false;
+    // The dispatcher's start commits between the stop's read and its write (the stop's write is the one that deletes the due row).
+    w.store.transact = async (items) => {
+      if (!raced && items.some((item) => item.kind === "delete")) {
+        raced = true;
+        w.store.transact = transact;
+        await runDueDispatches(w.deps);
+        expect((await readTask(w.deps, w.task.taskId))!.workflow).toMatchObject({ stage: "PLAN", state: "RUNNING" });
+      }
+      return transact(items);
+    };
+    expect(await cancelTask(w.deps, w.task.taskId)).toMatchObject({ nothingRunning: false });
+    expect(raced).toBe(true);
+    expect((await readTask(w.deps, w.task.taskId))!.workflow).toMatchObject({ stage: "PLAN", state: "BLOCKED", blockReason: STOPPED_STEP_REASON });
+    const run = (await workspaceOperations(w.deps, w.task.workspaceId)).find((operation) => operation.kind === "task")!;
+    expect(run.status).toBe("CANCELLED");
+  });
+});
+
+describe("Stop while the workspace's first preparation runs and the first step waits for it", () => {
+  it("blocks the step; a Retry is refused in plain words, never left sitting \"starting\" with nothing due", async () => {
+    const h = createHarness({ understandFirst: true });
+    await h.registerProject();
+    const started = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "Add a health endpoint", workflow: true });
+    for (let round = 0; round < 6 && (await h.flow.dispatchOnce({ maxMessages: 10 })).received > 0; round += 1) h.clock.advance(70);
+    const location = await workspaceKeys(h.deps, started.task.workspaceId);
+    const before = (await readTask(h.deps, started.task.taskId))!;
+    expect(((await h.store.get(location.workspaceKey)) as unknown as WorkspaceRecord).status).toBe("PREPARING");
+    expect(before.workflow).toMatchObject({ stage: "UNDERSTAND", state: "READY" });
+    expect(stopWhen(before)).toEqual({ revision: 0 });
+
+    expect(await cancelTask(h.deps, started.task.taskId)).toMatchObject({ nothingRunning: false });
+    const stopped = (await readTask(h.deps, started.task.taskId))!.workflow!;
+    expect(stopped).toMatchObject({ stage: "UNDERSTAND", state: "BLOCKED", blockReason: STOPPED_STEP_REASON });
+    await expect(retryBlockedStep(h.deps, started.task.taskId)).rejects.toThrow(NEVER_STARTED_TASK);
+    expect((await readTask(h.deps, started.task.taskId))!.workflow).toEqual(stopped);
   });
 });

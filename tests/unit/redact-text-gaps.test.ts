@@ -1,7 +1,7 @@
 // REDACT-BLOCK-REASON scope 3: the shapes redactText used to leave alone (payment webhook secrets, Notion, Vercel and DigitalOcean tokens, monitoring DSNs, signature values outside a query, Digest headers, a
 // bare password in prose, an AWS secret key in prose). Each shape has positive cases (the value is gone, and a second pass changes nothing) and negative cases (ordinary prose and code are returned as they were).
 import { describe, expect, it } from "vitest";
-import { redactText } from "../../packages/contracts/src/redaction.js";
+import { redactSecrets, redactText } from "../../packages/contracts/src/redaction.js";
 
 // Every secret-shaped value is built at run time: no key-shaped literal is in this file.
 const alnum = (length: number, seed = 0): string => Array.from({ length }, (_, i) => "AbCdEfGh1j2K3m4N5p6Q7r8S9tUvWxYz"[(i * 7 + seed) % 32]).join("");
@@ -194,5 +194,18 @@ describe("redactText: the word pass", () => {
     leaks("DB_PASS=hunter2horse", "hunter2horse");
     leaks("db_pass=hunter2horse", "hunter2horse");
     leaks("dbPass: hunter2horse", "hunter2horse");
+  });
+  it("still masks a lone pass with a one-word value, in any case, and every quoted or compound spelling", () => {
+    leaks("pass: hunter2horse", "hunter2horse");
+    leaks("Pass=hunter2horse", "hunter2horse");
+    leaks("smtp:\n  user: mailer\n  pass: hunter2horse", "hunter2horse");
+    leaks('{"user": "mailer", "pass": "correct horse battery"}', "correct horse battery");
+    leaks("api_pass=hunter2horse", "hunter2horse");
+    leaks("smtp-pass: hunter2horse", "hunter2horse");
+    leaks("postgres://admin:hunter2horse@db.internal:5432/app", "hunter2horse");
+  });
+  it("still masks a pass object key and a --pass flag (only prose in free text is kept)", () => {
+    expect(JSON.stringify(redactSecrets({ auth: { user: "mailer" }, smtp: { user: "mailer", pass: "hunter2horse" } }))).not.toContain("hunter2horse");
+    expect(redactSecrets(["openssl", "enc", "-pass", "hunter2horse"])).not.toContain("hunter2horse");
   });
 });

@@ -19,12 +19,12 @@ function ci(term: string): string {
 // accessTokenExpiry, SharedAccessKeyName). Look-alikes such as author, authority, tokenizer,
 // secretary and max_tokens never contain a whole term word.
 const TERM_WORDS = new Set([
-  "password", "passwords", "passwd", "passphrase", "pwd", "secret", "secrets", "token", "credential", "credentials",
+  "password", "passwords", "passwd", "passphrase", "pass", "pwd", "secret", "secrets", "token", "credential", "credentials",
   "cookie", "cookies", "authorization", "auth", "bearer", "apikey", "accesskey", "privatekey", "secretkey", "accountkey",
   "sharedaccesskey", "sessionid", "sessiontoken", "sessionkey",
 ]);
-// "pass" alone is also an ordinary word ("Check Duration tests pass: the run ended"), so it is a credential term only in an env-style name written in capitals (PASS=, PASS:) or as one word of a longer name (db_pass=, dbPass:). passwd, pwd and password always are.
-const CAPITAL_ONLY_TERMS = new Set(["pass"]);
+// "pass" alone is also an ordinary word in prose ("Check Duration tests pass: the run ended"). It stays a credential key everywhere (an object key, a --pass flag, PASS=, db_pass=, pass: hunter2); only in free text, a lone
+// "pass" that is not in capitals and is followed by a sentence (words with spaces between) is read as prose (`redactKeyValues`).
 // A word that ends with one of these (PGPASSWORD, csrftoken, xapikey) is a term too.
 const GLUED_SUFFIX = /(?:password|passwd|passphrase|token|secret|apikey|accesskey|accountkey)$/;
 // "<word> key" pairs (api key, access key, AccountKey, SharedAccessKey).
@@ -47,20 +47,14 @@ function keyWords(key: string): string[] {
     .filter((word) => word.length > 0);
 }
 
-/** Whether "pass" names a credential in this key: only in capitals, or beside another word (see CAPITAL_ONLY_TERMS). */
-const passIsCredential = (key: string, words: readonly string[]): boolean => !/[a-z]/.test(key) || words.length > 1;
-const isTermWord = (word: string, passAllowed: boolean): boolean => TERM_WORDS.has(word) || GLUED_SUFFIX.test(word) || (passAllowed && CAPITAL_ONLY_TERMS.has(word));
-
 /** Whether a key (an object key, a KEY=value name, a --flag or an XML tag) names a credential. */
 export function isCredentialKey(key: string): boolean {
-  const tail = key.length > 256 ? key.slice(-256) : key;
-  const words = keyWords(tail);
-  const passAllowed = passIsCredential(tail, words);
+  const words = keyWords(key.length > 256 ? key.slice(-256) : key);
   for (let i = 0; i < words.length; i += 1) {
     const word = words[i] ?? "";
     const next = words[i + 1] ?? "";
     let last = -1;
-    if (isTermWord(word, passAllowed)) last = i;
+    if (TERM_WORDS.has(word) || GLUED_SUFFIX.test(word)) last = i;
     else if ((next === "key" || next === "keys") && KEY_PAIR_WORDS.has(word)) last = i + 1;
     else if (word === "session" && SESSION_PAIR_WORDS.has(next)) last = i + 1;
     if (last >= 0 && !words.slice(last + 1).some((later) => METADATA_WORDS.has(later))) return true;
@@ -327,6 +321,10 @@ function redactKeyValues(text: string): string {
     const head = text.slice(match.index, cursor);
     const stopLine = lineStop(cursor);
     const indent = lineIndent(text, lineStart);
+    // "tests pass: the duration is shown" is prose, not a key: a lone, unquoted, lowercase "pass" whose value is words with spaces between them (read over a bounded window, so the scan stays linear). A one-word value
+    // (pass: hunter2), a quoted key or value, and any other spelling (PASS=, db_pass=) are still masked.
+    if (/^pass$/iu.test(key) && /[a-z]/u.test(key) && !/["'`]/u.test(before) && !/["'`\\]/u.test(text[cursor] ?? "")
+      && !/["'`]/u.test(match[0]) && /^[^\s"'`]+[ \t]+\S/u.test(text.slice(cursor, Math.min(stopLine, cursor + 64)))) return null;
 
     // Value on the following indented lines (YAML), or a YAML block scalar: | or >.
     const blockIndicator = /^[|>][+-]?\d?[ \t]*$/.test(text.slice(cursor, stopLine));

@@ -51,18 +51,21 @@ export type PlanCardLog = (event: { event: "plan_card.unavailable" | "plan_card.
 
 /**
  * A reviewed design the planner revised after its review is stored as the template's Markdown (`designResolveOutcome`), so it has no structure of its own. Its card is made from what is still true of the task: the requirements the design covers
- * (the last structured design's, else the requirements') with the revised design's own title and the files it names (`planChangeFilesOf`, the Markdown rule). The risk word is never taken from this: it is the gate's own, from the Markdown itself.
- * Undefined when the task has no structured document to take the requirements from.
+ * (the structured requirements, which a design revision does not change; else the last structured design's), with the revised design's own title and the files it names (`planChangeFilesOf`, the Markdown rule). What only the EARLIER design
+ * said of its own scope (what it leaves alone, leaves out, or risks) is not shown: the revision may have changed it, and the card must not show the person a scope the approved document no longer has. The approval binds the revised
+ * document's own digest. The risk word is never taken from this: it is the gate's own, from the Markdown itself. Undefined when the task has no structured document to take the requirements from.
  */
 async function reviewedDesignBaseOf(read: PlanCardRead, task: TaskRecord, workflow: WorkflowSnapshot, markdown: Extract<LoadedDocument, { format: "markdown" }>): Promise<PlanDocument | undefined> {
   const own = `private/${task.ownerKey}/${task.workspaceId}/`;
   const structured = workflow.artifacts.filter((entry) => entry.format === "structured" && (entry.type === "design" || entry.type === "requirements") && entry.objectKey.startsWith(own));
-  const base = structured.filter((entry) => entry.type === "design").at(-1) ?? structured.at(-1);
+  const base = structured.filter((entry) => entry.type === "requirements").at(-1) ?? structured.at(-1);
   const loaded = base === undefined ? undefined : await loadWorkflowDocument(read, base, {}).catch(() => undefined);
   if (loaded?.format !== "structured") return undefined;
   const heading = /^#[ \t]+(\S.*)$/mu.exec(markdown.markdown)?.[1];
   const files = planChangeFilesOf(markdown);
-  return { ...loaded.plan, ...(heading === undefined || redactText(heading).trim() === "" ? {} : { title: redactText(heading).trim().slice(0, 80) }), filesChanged: files.length > 0 ? files : undefined };
+  const { notInPlan: _notInPlan, workBreakdown: _breakdown, ...requirements } = loaded.plan;
+  void _notInPlan; void _breakdown;
+  return { ...requirements, notChanging: [], risks: [], ...(heading === undefined || redactText(heading).trim() === "" ? {} : { title: redactText(heading).trim().slice(0, 80) }), filesChanged: files.length > 0 ? files : undefined };
 }
 
 /** The task's waiting document: the latest stored version of the document the workflow waits on, read from the task's own object folder and checked against its digest. `undefined` when the task does not wait on one; `{ unavailable }` when it does and it cannot be read. `designBase`: the structure a revised, reviewed design's card is made from (see `reviewedDesignBaseOf`). */

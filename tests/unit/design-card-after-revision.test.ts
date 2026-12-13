@@ -13,10 +13,15 @@ const prefix = `private/${OWNER}/${WORKSPACE}/`;
 
 const REVISED = "# Retry failed payments, with a cap\n\n## §1 Problem and goal\nR1 and R2.\n\n## §3 Proposed design\nChange `payments/src/retry.ts` to cap the retries.\n";
 
-function world(options: { revised?: boolean; structuredBase?: boolean } = {}) {
+function world(options: { revised?: boolean; structuredBase?: boolean; requirements?: boolean } = {}) {
   const objects = new Map<string, string>();
-  const structured = canonicalPlanJson(planDocument());
+  const structured = canonicalPlanJson(planDocument({ notInPlan: ["Refunds are left out of this design."], notChanging: ["payments/src/refund.ts stays as it is."] }));
   const artifacts: Array<Record<string, unknown>> = [];
+  if (options.requirements === true) {
+    const requirements = canonicalPlanJson(planDocument({ title: "Requirements", claims: [{ id: "1", text: "A failed payment is retried at most three times." }] }));
+    objects.set(`${prefix}plan-documents/r1.json`, requirements);
+    artifacts.push({ id: "r1", type: "requirements", version: 1, sha256: sha(requirements), producer: "x", objectKey: `${prefix}plan-documents/r1.json`, createdAt: "2026-12-12T09:00:00.000Z", format: "structured" });
+  }
   if (options.structuredBase !== false) {
     objects.set(`${prefix}plan-documents/d1.json`, structured);
     artifacts.push({ id: "d1", type: "design", version: 1, sha256: sha(structured), producer: "x", objectKey: `${prefix}plan-documents/d1.json`, createdAt: "2026-12-12T10:00:00.000Z", format: "structured" });
@@ -39,6 +44,20 @@ describe("a reviewed design the planner revised (stored as Markdown)", () => {
     expect(result.card).toMatchObject({ kind: "design", title: "Retry failed payments, with a cap" });
     expect(result.card!.requirements.length).toBeGreaterThan(0);
     expect(result.card!.files).toContain("payments/src/retry.ts");
+  });
+
+  it("shows none of the earlier design's own scope (left out, left alone, risks): the revision may have changed it", async () => {
+    const result = await planCardResultOf(world().read, world().task, { paths: true, money: undefined });
+    expect(result.card!.notInPlan).toBeUndefined();
+    expect(result.card!.wontTouch).toEqual([]);
+    expect(result.card!.risk.reason).not.toContain("slow gateway");
+  });
+
+  it("takes the requirements from the structured requirements, which a design revision does not change", async () => {
+    const w = world({ requirements: true });
+    const result = await planCardResultOf(w.read, w.task, { paths: true, money: undefined });
+    expect(result.card!.requirements.map((entry) => entry.text)).toEqual(["A failed payment is retried at most three times."]);
+    expect(result.card!.title).toBe("Retry failed payments, with a cap");
   });
 
   it("keeps the file names back from a reader who may not read source", async () => {
