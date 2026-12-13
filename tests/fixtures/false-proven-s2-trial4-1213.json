@@ -1,0 +1,135 @@
+{
+ "about": "Beta trial 4 rerun of cell S2 (fixture project fx-db-app, 2026-12-13), the case where the check said Proven 5 of 5 while the test skipped the app's startup. Read-only copies of what beta kept for that task: the approved plan, the plan check, the worker's check results and test proof, the pull request's changed files, and the review Rovara kept for the test. Ids, owners and URLs are left out.",
+ "approvedPlanMarkdown": "```agentx-plan\n{\"schemaVersion\":1,\"title\":\"Add a database-free GET /health endpoint with a test\",\"why\":[{\"text\":\"Add GET /health that answers 200 with {\\\"status\\\": \\\"ok\\\"}, works without the database, and has a test.\",\"author\":\"rv-S2-4b\"}],\"claims\":[{\"id\":\"1\",\"text\":\"A caller can request GET /health and get 200 with {\\\"status\\\": \\\"ok\\\"}.\",\"children\":[{\"id\":\"1.1\",\"text\":\"The answer does not depend on the database being reachable or configured.\",\"children\":[{\"id\":\"1.1.1\",\"text\":\"app/main.py gets a plain handler for GET /health that never calls connect().\",\"evidence\":[{\"kind\":\"code\",\"path\":\"repo/fx-db-app/app/main.py\",\"startLine\":27,\"endLine\":27,\"anchor\":\"app = FastAPI(title=\\\"e2e-db-app\\\", lifespan=lifespan)\",\"note\":\"The handler is added after the app is created.\"}]}]}]},{\"id\":\"2\",\"text\":\"A new test checks the endpoint without needing the database.\",\"children\":[{\"id\":\"2.1\",\"text\":\"tests/test_health.py uses a TestClient not entered as a context manager, so startup and init_db do not run.\",\"evidence\":[{\"kind\":\"code\",\"path\":\"repo/fx-db-app/app/main.py\",\"startLine\":21,\"endLine\":24,\"anchor\":\"@asynccontextmanager\",\"note\":\"The lifespan calls init_db only when the app starts.\"}]}]}],\"notChanging\":[\"The existing /items routes in app/main.py and tests/test_items.py stay as they are.\",\"Database setup in init_db and connect stays as it is.\"],\"filesChanged\":[\"repo/fx-db-app/app/main.py\",\"repo/fx-db-app/tests/test_health.py\"],\"risks\":[\"If a later change makes the app start the lifespan in the test, the test would need the database.\"],\"decisions\":[],\"proofInWords\":{\"1\":\"Runs a test that requests /health and checks for 200 and the JSON body.\",\"2\":\"Runs the new test file, which needs no database to pass.\"},\"provesTests\":{\"1\":[\"tests/test_health.py::test_health_returns_ok\"],\"2\":[\"tests/test_health.py\"],\"1.1\":[\"tests/test_health.py::test_health_returns_ok\"],\"1.1.1\":[\"tests/test_health.py::test_health_returns_ok\"],\"2.1\":[\"tests/test_health.py\"]},\"checks\":{\"checks\":[{\"label\":\"Health test passes\",\"cwd\":\"repo/fx-db-app\",\"executable\":\"uv\",\"args\":[\"run\",\"pytest\",\"-q\",\"tests/test_health.py\"],\"timeoutSeconds\":600,\"proves\":[\"1\",\"1.1\",\"1.1.1\",\"2\",\"2.1\"],\"expectOnBase\":\"fail\"},{\"label\":\"The items list route is still there\",\"kind\":\"file-contains\",\"cwd\":\"repo/fx-db-app\",\"path\":\"app/main.py\",\"text\":\"@app.get(\\\"/items\\\")\",\"proves\":[\"nc1\"],\"expectOnBase\":\"pass\"},{\"label\":\"The init_db function is still there\",\"kind\":\"file-contains\",\"cwd\":\"repo/fx-db-app\",\"path\":\"app/main.py\",\"text\":\"def init_db() -> None:\",\"proves\":[\"nc2\"],\"expectOnBase\":\"pass\"}]}}\n```",
+ "planCheck": "```rovara-plan-critique\n{\"verdict\":\"ok\",\"points\":[{\"id\":\"p1\",\"severity\":\"note\",\"text\":\"Check Health test passes: if DATABASE_URL happens to be set to a working database where the check runs, the test passes even if the handler uses the database, so 1.1 is only proven when no database is reachable. Have the test unset DATABASE_URL (monkeypatch.delenv(..., raising=False)) or set it to an unreachable URL, so it proves the endpoint works without the database wherever it runs.\",\"claimId\":\"1.1\",\"checkId\":\"proposed-1\"}]}\n```",
+ "checksReport": {
+  "status": "verified",
+  "checks": [
+   {
+    "id": "readiness:0",
+    "label": "uv run pytest -q tests/test_health.py (in repo/fx-db-app)",
+    "before": "unknown",
+    "after": "passed",
+    "class": "passing",
+    "exitCode": 0,
+    "output": ".                                                                        [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/starlette/testclient.py:40\n  /mnt/workspace/repo/fx-db-app/.venv/lib/python3.12/site-packages/starlette/testclient.py:40: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.fr"
+   },
+   {
+    "id": "readiness:1",
+    "label": "app/main.py contains \"@app.get('/items')\"",
+    "before": "unknown",
+    "after": "passed",
+    "class": "passing",
+    "exitCode": 0,
+    "output": ""
+   },
+   {
+    "id": "readiness:2",
+    "label": "app/main.py contains \"def init_db() -> None:\"",
+    "before": "unknown",
+    "after": "passed",
+    "class": "passing",
+    "exitCode": 0,
+    "output": ""
+   }
+  ]
+ },
+ "testProof": {
+  "schemaVersion": 1,
+  "proofRules": 2,
+  "status": "checked",
+  "note": "completed",
+  "changedTests": {
+   "added": 1,
+   "changed": 0,
+   "deleted": 0
+  },
+  "items": [
+   {
+    "checkId": "readiness:1",
+    "label": "app/main.py contains \"@app.get('/items')\"",
+    "granularity": "check",
+    "verdict": "not_applicable",
+    "reason": "not_a_test_check"
+   },
+   {
+    "checkId": "readiness:2",
+    "label": "app/main.py contains \"def init_db() -> None:\"",
+    "granularity": "check",
+    "verdict": "not_applicable",
+    "reason": "not_a_test_check"
+   },
+   {
+    "checkId": "readiness:0",
+    "label": "uv run pytest -q tests/test_health.py (in repo/fx-db-app)",
+    "granularity": "check",
+    "verdict": "proves_change",
+    "reason": "assertion_failed_on_old"
+   }
+  ],
+  "weakeningNotCompared": [
+   {
+    "checkId": "readiness:0",
+    "reason": "no_report"
+   }
+  ],
+  "durationMs": 6256
+ },
+ "publishedFiles": [
+  {
+   "path": "app/main.py",
+   "status": "modified",
+   "patch": "@@ -27,6 +27,11 @@ async def lifespan(_app: FastAPI):\n app = FastAPI(title=\"e2e-db-app\", lifespan=lifespan)\n \n \n+@app.get(\"/health\")\n+def health() -> dict:\n+    return {\"status\": \"ok\"}\n+\n+\n class ItemIn(BaseModel):\n     name: str\n ",
+   "additions": 5,
+   "deletions": 0
+  },
+  {
+   "path": "tests/test_health.py",
+   "status": "added",
+   "patch": "@@ -0,0 +1,12 @@\n+from fastapi.testclient import TestClient\n+\n+from app.main import app\n+\n+# Not used as a context manager, so the lifespan (init_db) does not run and no database is needed.\n+client = TestClient(app)\n+\n+\n+def test_health_returns_ok():\n+    response = client.get(\"/health\")\n+    assert response.status_code == 200\n+    assert response.json() == {\"status\": \"ok\"}",
+   "additions": 12,
+   "deletions": 0
+  }
+ ],
+ "keptReview": {
+  "proofRules": 2,
+  "reviews": {
+   "check:proposed-1": {
+    "ran": true,
+    "verdict": {
+     "checks": {
+      "pass": true,
+      "reason": "The test calls GET /health and asserts status 200 and the exact body {\"status\": \"ok\"}, which is the requirement's behaviour."
+     },
+     "failsForRightReason": {
+      "pass": true,
+      "reason": "Rovara reports the old code failed on assertion_failed_on_old, so the failing assertion is about the required status and body."
+     },
+     "real": {
+      "pass": true,
+      "reason": "It uses the real app and a real TestClient with no mocks, skips, or always-true asserts."
+     }
+    }
+   }
+  },
+  "attempts": {
+   "check:proposed-1": 1
+  },
+  "testSources": [
+   {
+    "path": "tests/test_health.py",
+    "source": "from fastapi.testclient import TestClient\n\nfrom app.main import app\n\n# Not used as a context manager, so the lifespan (init_db) does not run and no database is needed.\nclient = TestClient(app)\n\n\ndef test_health_returns_ok():\n    response = client.get(\"/health\")\n    assert response.status_code == 200\n    assert response.json() == {\"status\": \"ok\"}"
+   }
+  ]
+ },
+ "betaSaid": {
+  "proof": "Proven 5 of 5 requirements proven. Proven: test.",
+  "rows": [
+   "1",
+   "1.1",
+   "1.1.1",
+   "2",
+   "2.1"
+  ]
+ }
+}
