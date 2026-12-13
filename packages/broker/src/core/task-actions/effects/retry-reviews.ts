@@ -32,7 +32,8 @@ export async function retryReviewsRefusedWords(env: ActionEnv, task: TaskRecord)
   if (owed.state === "reviewing") return GROWTH_WORDS.retryRefused.nothing;
   if (owed.cap === true) return GROWTH_WORDS.retryRefused.cap;
   if (owed.words === GROWTH_WORDS.callLimit(owed.level)) return GROWTH_WORDS.retryRefused.version;
-  return owed.next === GROWTH_WORDS.nextNeedsYou ? GROWTH_WORDS.retryRefused.mustFix : owed.next;
+  // Problems found is told by its own words: `nextNewVersion` (too large, empty) reads the same as `nextNeedsYou`, and is not a must-fix.
+  return owed.words === GROWTH_WORDS.foundProblems(owed.level) ? GROWTH_WORDS.retryRefused.mustFix : owed.next;
 }
 
 export async function performRetryReviews(ctx: PressContext): Promise<Performed> {

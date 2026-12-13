@@ -259,7 +259,11 @@ export async function runGrownReviews(input: { call: TierReviewCall; model: Chec
   const called = { any: false };
   for (const role of ["code_review", "security_review"] as const) {
     const done = await roleReview(input, role, called);
-    if (done === undefined) return { completed: false, findings: 0, mustFix: 0, failure: DEFERRED, roles };
+    // Deferred only while every review before it answered: a round whose first review did not complete cannot complete, so its failure is recorded now (and counts a run) rather than lost to a deferral the next pass repeats.
+    if (done === undefined) {
+      if (results.every((result) => result.completed)) return { completed: false, findings: 0, mustFix: 0, failure: DEFERRED, roles };
+      break;
+    }
     results.push(done);
     roles[role] = { completed: done.completed, mustFix: done.mustFix };
     // A review that could not run (no answer) leaves the other one unasked: nothing more is paid for a round that cannot complete.

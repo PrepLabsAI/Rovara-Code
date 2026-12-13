@@ -70,6 +70,14 @@ describe("each review is kept the moment its call returns", () => {
     expect(first.asked.length + next.asked.length).toBe(2);
   });
 
+  it("a first review that did not answer is recorded as a failed round, never deferred: a deferral would lose its failure and ask it again on every pass", async () => {
+    const { keep } = keepOf();
+    const down = counting({ code_review: "not json" });
+    const result = await round(down.call, keep, { canStart: () => false });
+    expect(result).toMatchObject({ completed: false, failure: "malformed" });
+    expect(down.asked).toEqual(["code_review"]);
+  });
+
   it("a pass that has time runs both reviews in one go", async () => {
     const { keep } = keepOf();
     const both = counting();
@@ -153,6 +161,7 @@ describe("the reviews' Retry (task.retry-reviews)", () => {
       ["0 findings, 0 must be fixed; did not run (call_limit); runs=1", GROWTH_WORDS.retryRefused.version, "call_limit"],
       ["0 findings, 0 must be fixed; did not run (cap); runs=0; limit=task", GROWTH_WORDS.retryRefused.cap, "cap"],
       ["1 findings, 1 must be fixed", GROWTH_WORDS.retryRefused.mustFix, "must fix"],
+      ["0 findings, 0 must be fixed; did not run (too_large); runs=1", GROWTH_WORDS.nextNewVersion, "too large (not a must-fix)"],
     ];
     for (const [detail, said, name] of cases) {
       const world = await seedWorld([detail]);
