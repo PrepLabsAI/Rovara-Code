@@ -66,10 +66,12 @@ export function upkeepAvailableFor(flag: CoreSwitch): (companyId: string) => boo
  * The standing of an UNATTENDED wiki refresh at each page (`WikiBuildCallbackDeps.upkeepOn`): the company's system runs are effective now (ceiling AND consent) AND the project's own upkeep switch is ON now. It has
  * no person's standing: withdrawing the consent, switching the project off or taking the ceiling away ends the run at its next page (`access_lost`). Never throws: anything unreadable is "no".
  */
-export function hostedUpkeepOn(inputs: { gate: { enabled(): boolean | Promise<boolean> }; store: Pick<DocumentStore, "get">; companyId: OrgId }): (project: string) => Promise<boolean> {
-  return async (project) => {
+export function hostedUpkeepOn(inputs: { gate: { enabled(): boolean | Promise<boolean> }; store: Pick<DocumentStore, "get">; companyId: OrgId }): (project: string, options?: { auto?: boolean }) => Promise<boolean> {
+  return async (project, options) => {
     try {
       if ((await inputs.gate.enabled()) !== true) return false;
+      // An AUTOMATIC build (a project connected or gained a repository) goes on while the company's automatic runs are on; it is not nightly upkeep, so the project's upkeep switch does not stop it.
+      if (options?.auto === true) return true;
       return await upkeepIsOn({ store: inputs.store as DocumentStore, companyId: inputs.companyId }, project);
     } catch {
       return false;
@@ -89,6 +91,9 @@ export interface HostedSystemRunsOptions {
    * night starts no AI and says `no_cost_cap`, as in P1.
    */
   refresh?: UpkeepNightDeps["refresh"] | undefined;
+  /** The wiki's free freshness check and the status of tonight's AI upkeep (see `UpkeepNightDeps`). Absent: none. */
+  wikiDrift?: UpkeepNightDeps["wikiDrift"] | undefined;
+  wikiStatus?: UpkeepNightDeps["wikiStatus"] | undefined;
   enforcesDollars?: boolean | undefined;
   /** The admins' notice of a pause before a start (`upkeepPauseHooks(...).paused`). Absent: nobody is told. */
   paused?: UpkeepNightDeps["paused"] | undefined;
@@ -142,6 +147,7 @@ export function createHostedSystemRuns(options: HostedSystemRunsOptions): Hosted
         if (answer.outcome === "refused") throw new Error(`system_run_${answer.reason}`);
       },
       refresh: options.refresh ?? (async () => ({ outcome: "no_cost_cap" as const })),
+      ...(options.wikiDrift === undefined ? {} : { wikiDrift: options.wikiDrift }), ...(options.wikiStatus === undefined ? {} : { wikiStatus: options.wikiStatus }),
       paused: options.paused ?? (async () => undefined),
       log,
     };

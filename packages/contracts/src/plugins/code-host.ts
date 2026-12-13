@@ -611,6 +611,11 @@ export interface CodeHost {
    * folders with `directoryEntries`, never present the cut list as the whole tree. A host that cannot answer THROWS (a refused read is never an empty tree).
    */
   repositoryTree?(repository: RepositoryRef, revision: string, scope: HostScope, options?: { timeoutMs?: number }): Promise<RepositoryTreeRead>;
+  /**
+   * Ask `code_find` (optional, add-only, read-only): the paths of files on the repository's DEFAULT branch whose text contains every word (plain letters, digits and `_`, at most 6), from ONE request, at most `max` (1 to 30).
+   * Paths only, never content. A host's index may lag its branch, so a caller opens a file at its own commit before it relies on it. A host that cannot answer THROWS.
+   */
+  searchCode?(repository: RepositoryRef, words: readonly string[], scope: HostScope, options: { max: number; timeoutMs?: number }): Promise<{ paths: string[]; complete: boolean }>;
   /** Wiki W0 (optional, add-only, read-only): the direct children of one directory at `revision` (`""` = the root). Same refusals as `fileAtRevision` for a bad path. A host that cannot answer THROWS. */
   directoryEntries?(repository: RepositoryRef, path: string, revision: string, scope: HostScope, options?: { timeoutMs?: number }): Promise<DirectoryRead>;
   /**

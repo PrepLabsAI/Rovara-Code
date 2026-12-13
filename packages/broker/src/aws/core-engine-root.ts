@@ -117,6 +117,11 @@ import { createLessonsSlackSwitchApi, type LessonsSlackSwitchApi } from "../core
 import { createKnowledgeSwitchApi, type KnowledgeSwitchApi } from "../core-host/knowledge-switch-api.js";
 import { createHostedSystemRuns, effectiveSystemRunsGateOf, hostedSystemRunsFor, hostedUpkeepOn, readSystemRunsSwitch, upkeepAvailableFor } from "../core-host/system-runs.js";
 import { createHostedAutomationStop, createHostedWikiRefresh } from "../core-host/wiki-refresh.js";
+import { createWikiAlways, hostedWikiDriftDeps } from "../core-host/wiki-always.js";
+import { runWikiDrift } from "../core/wiki/drift.js";
+import { recordWikiUpkeepStatus } from "../core/wiki/freshness.js";
+import { createWikiStore } from "../core/wiki/store.js";
+import type { PluginKind } from "@agentx/contracts";
 import { createUpkeepAdministers, createUpkeepRecipients } from "../core-host/upkeep-recipients.js";
 import { tellSetupBroken } from "../core/setup-agent/broken-notice.js";
 import { webTeller } from "../core/notifier/index.js";
@@ -1422,17 +1427,32 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         const modelConfigured = (): boolean => { try { return modelGateway() !== undefined; } catch { return false; } };
         // A wiki build whose pinned commit is gone from the default branch (a rewrite) is started again ONCE over a new snapshot, with no person asked (the broker has the code host; the dispatcher wires nothing).
         flow.deps.wikiBuildResnapshot = hostedWikiResnapshot({ flow: flow.deps, companyId, now: () => now().getTime(), map: wikiMapForNight, standing: setupRunStanding, modelAccessConfigured: modelConfigured });
+        const wikiRefresh = createHostedWikiRefresh({ flow: flow.deps, companyId, now: () => now().getTime(), gate: upkeep.gate, admission: flow.deps.admission, modelAccessConfigured: modelConfigured(), map: wikiMapForNight, cap: upkeepCapFor(companyId), log });
+        // The free freshness check's code host: the same company-bound registry the file map reads.
+        const wikiHostFor = (repository: { host?: { kind: PluginKind } | undefined }) => codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } });
+        const wikiDrift = hostedWikiDriftDeps({ flow: flow.deps, companyId, now: () => now().getTime(), hostFor: wikiHostFor });
+        const wikiStatus = { store: flow.deps.store, companyId, now: () => now().getTime() };
         const systemRuns = createHostedSystemRuns({
           flow, companyId, flag: systemRunsFlag.value, now: () => now().getTime(), log,
           enforcesDollars: admissionEnforcesCost(flow.deps.admission), paused: (input) => upkeep.pauses.paused(input), cap: upkeepCapFor(companyId),
-          refresh: createHostedWikiRefresh({ flow: flow.deps, companyId, now: () => now().getTime(), gate: upkeep.gate, admission: flow.deps.admission, modelAccessConfigured: modelConfigured(), map: wikiMapForNight, cap: upkeepCapFor(companyId), log }),
+          refresh: wikiRefresh, wikiDrift: (project) => runWikiDrift(wikiDrift, project), wikiStatus: (project, status) => recordWikiUpkeepStatus(wikiStatus, project, status),
+        });
+        // Owner decision 2026-12-13: the free freshness check runs for every project with a wiki, and Rovara builds the full wiki by itself when a project connects or gains a repository (with its reason written when it cannot).
+        const wikiAlways = createWikiAlways({
+          companyId, store: flow.deps.store, now: () => now().getTime(), drift: wikiDrift, log,
+          auto: {
+            ...wikiStatus, log,
+            repositories: async (project) => (await flow.deps.projects.latest(project))?.definition.repositories.map((repository) => repository.name),
+            pages: async (project) => (await createWikiStore({ store: flow.deps.store, companyId, now: () => now().getTime() }).readIndex(project)).length,
+            start: (project, input) => wikiRefresh(project, new Date(now().getTime()).toISOString().slice(0, 10), { includeUnwritten: true, auto: input }),
+          },
         });
         const afterMerge = createLocalAfterMerge({ flow: flow.deps, registry, companyId, now: () => now().getTime(), log });
         const provided = inputs.services?.(companyId, flow, registry, buildProvidedServiceWiring(milestones, lessons, upkeep)) ?? {};
         // The work of the always-wired `notify-deliver` pass, in the order it runs (aws/notify-deliver-pass.ts): the "waiting on you" index's reconcile and backfill (core-host/decisions-reconcile.ts) last, with what is left of the pass.
         const withReconcile = withNotifyDeliverWork(provided, {
           milestones, linear: inputs.linearIntake !== undefined, store: registry.require("storage"), audit: registry.require("audit-sink"), flow, companyId, now: () => now().getTime(), log,
-          reconcile: decisionsReconcileFor(registry, companyId, flow),
+          reconcile: decisionsReconcileFor(registry, companyId, flow), wikiAlways,
         });
         return {
           ...withReconcile, ...(lessons === undefined ? {} : { lessons: lessons.service }),
@@ -1529,6 +1549,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             modelAccessConfigured: () => { try { return modelGateway() !== undefined; } catch { return false; } },
             map: wikiMapWiring,
             displayName: displayNameOf,
+            driftHostFor: (repository) => codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } }),
           },
           // Lead 4 N1 + L4-P1: the nightly upkeep switch. The same live standing as the wiki controls. `available` follows the company's SystemRuns flag (default off): the system starter and the hourly `upkeep-night` job exist exactly there, so with the flag off the page hides the switch and a change is refused. (The per-project schedule is not used: one hourly job starts every due project.)
           upkeep: { standing: setupRunStanding, available: upkeepAvailableFor(systemRunsFlag.value),
@@ -1571,6 +1592,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             standing: setupRunStanding,
             projectRepositories: async (companyId, project) => (companyId !== runtime.companyId ? undefined : (await runtime.flow.deps.projects.latest(project))?.definition.repositories.map((repository) => repository.name)),
             displayName: displayNameOf,
+            // Batch WIKI-CODE: the operator's ceiling for Rovara's automatic runs, one of the locks the wiki's freshness line reports on.
+            automaticRunsAllowed: upkeepAvailableFor(systemRunsFlag.value),
             // Lead 4 L4-LP3W: "Team lessons for this area" reads this company's own lessons library, and no other company's.
             lessonsOf: (companyId) => (companyId === runtime.companyId ? lessonsByCompany.get(companyId)?.runtime.load : undefined),
             // L4-WKS: the company's "Knowledge stays in Rovara" for the MCP wiki tools (any caller but the web app). The company's own switch is read from its own store even where lessons are not on for it (no lessons runtime);

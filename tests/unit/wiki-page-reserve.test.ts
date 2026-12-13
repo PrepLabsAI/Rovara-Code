@@ -28,7 +28,7 @@ function world(overrides: Partial<WikiBuildDeps> = {}) {
   const deps: WikiBuildDeps = {
     store, companyId: COMPANY_A, now: () => clock.now, starter, standing, modelAccessConfigured: true, aiKey: async () => "connected",
     fileMap: async () => map, defaultBranchHeads: async () => [{ repo: "api", commit: API_SHA }, { repo: "web", commit: WEB_SHA }],
-    limitSetting: async () => ({ budgetCents: 2_500 }), ...overrides,
+    limitSetting: async () => ({ budgetCents: 2_500, pages: 9 }), ...overrides,
   };
   const loop: WikiPageLoopDeps = { store, companyId: COMPANY_A, now: () => clock.now, standing, read: reader(FILES).read, sink };
   return { store, deps, loop, clock };
@@ -148,7 +148,7 @@ describe("a page that was out when its run ended: Continue charges what it meter
       await nextWikiPage(w.loop, scope, { spentCents: 0 });
       await endWikiBuild(w.store, scope, "infrastructure", () => w.clock.now);
       // The limits are read as they are now: a cap of $3.20 holds one more page (reserve $3) after nothing was spent, but not after a page charged at its reserve.
-      w.deps.limitSetting = async () => ({ budgetCents: 320 });
+      w.deps.limitSetting = async () => ({ budgetCents: 320, pages: 9 });
       expect(await wikiBuildState(w.deps, "beacon")).toMatchObject(offer);
     }
   });

@@ -47,13 +47,13 @@ describe("the staged plan", () => {
     { id: "first-web-lib", kind: "write_first", repo: "web", path: "app/lib", label: "Write these first? app/lib", defaultOn: false },
   ]);
 
-  it("stage 1 (overview, repositories), then modules most active first, then the connections page; tests get no page; a default-on skip chip leaves folders out", () => {
+  it("the planning step first, then stage 1 (overview, repositories), modules most active first, the connections page and the architecture page; tests get no page; a default-on skip chip leaves folders out", () => {
     const plan = planWikiPages({ map: twoRepos, repositories: ["api", "web"], pages: 300 });
     expect(plan.pages.map((page) => [page.id, page.stage, page.order])).toEqual([
-      ["overview", 1, "fixed"], ["repo-api", 1, "fixed"], ["repo-web", 1, "fixed"],
+      ["plan-topics", 1, "fixed"], ["overview", 1, "fixed"], ["repo-api", 1, "fixed"], ["repo-web", 1, "fixed"],
       [modulePageId("api", "src/auth"), 2, "activity"], [modulePageId("web", "app/pages"), 2, "activity"], [modulePageId("api", "src/billing"), 2, "activity"],
       [modulePageId("api", "src/old"), 2, "activity"], [modulePageId("web", "app/lib"), 2, "size"],
-      ["connections", 3, "fixed"],
+      ["connections", 3, "fixed"], ["architecture", 4, "fixed"],
     ]);
     expect(plan.skipped).toBe(1);
     for (const page of plan.pages) expect(WikiPageIdSchema.safeParse(page.id).success).toBe(true);
@@ -72,16 +72,16 @@ describe("the staged plan", () => {
     expect(plan.pages.map((page) => page.path).filter(Boolean)).not.toContain("secrets/keys");
   });
 
-  it("the page limit cuts module pages, never stage 1 or the connections page", () => {
-    const plan = planWikiPages({ map: twoRepos, repositories: ["api", "web"], pages: 5 });
-    expect(plan.pages.map((page) => page.id)).toEqual(["overview", "repo-api", "repo-web", modulePageId("api", "src/auth"), "connections"]);
+  it("the page limit cuts module pages, never stage 1, the connections page or the architecture page (and a small limit has no planning step)", () => {
+    const plan = planWikiPages({ map: twoRepos, repositories: ["api", "web"], pages: 6 });
+    expect(plan.pages.map((page) => page.id)).toEqual(["overview", "repo-api", "repo-web", modulePageId("api", "src/auth"), "connections", "architecture"]);
     expect(plan.modulesLeftOut).toBe(4);
   });
 
   it("one repository: no connections page; an unavailable or unpinned repository gets no page", () => {
     const map = fileMap([repoEntry("api", [area("src")]), repoEntry("web", [area("app")], { status: "unavailable", unavailable: "Rovara can no longer read this repository." }), repoEntry("docs", [area("guides")])]);
     const plan = planWikiPages({ map, repositories: ["api", "web"], pages: 300 });
-    expect(plan.pages.map((page) => page.id)).toEqual(["overview", "repo-api", modulePageId("api", "src")]);
+    expect(plan.pages.map((page) => page.id)).toEqual(["plan-topics", "overview", "repo-api", modulePageId("api", "src"), "architecture"]);
   });
 
   it("the map's per-repository module cap holds", () => {

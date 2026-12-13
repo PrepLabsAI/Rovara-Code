@@ -7,7 +7,8 @@
 //  - Wiki text is untrusted data: a page is written from repository text, so it is framed, cleaned of hidden characters and of frame tags, and never changes an instruction.
 //  - `wikiReadReport`: a small progress-event report (which pages were given, which the agent read), kept per company, project AND task (`wikiUseKey`) so the task page can show "Wiki pages this
 //    task read". It is the worker's own report, not proof.
-//  - The project's switch "Give the wiki to agents" is a row (`wikiAgentSwitchKey`), OFF until a person turns it on.
+//  - The project's switch "Give the wiki to agents" is a row (`wikiAgentSwitchKey`). With no row it is ON once the project has a good build (owner decision 2026-12-13); a person's row (on or off) decides after that. What is given is a
+//    short index in the prompt plus on-demand reads of the page files; page text is never put in the prompt.
 import { z } from "zod";
 import { OrgIdSchema, type OrgId } from "./browser-ids.js";
 import { orgScoped } from "./company-scope.js";
@@ -114,7 +115,7 @@ export interface WikiUseKey { pk: string; sk: string }
 export function wikiUsePartition(orgId: OrgId, project: string): string {
   return orgScoped(OrgIdSchema.parse(orgId), `WIKIUSE#${ProjectPart.parse(project)}`);
 }
-/** The project's "Give the wiki to agents" switch row. Absent means OFF. */
+/** The project's "Give the wiki to agents" switch row. Absent means: ON once the project has a good build. */
 export const wikiAgentSwitchKey = (orgId: OrgId, project: string): WikiUseKey => ({ pk: wikiUsePartition(orgId, project), sk: "SWITCH" });
 /** What one task's agents were given and read of this project's wiki (keyed company, project and task). */
 export const wikiUseKey = (orgId: OrgId, project: string, taskId: string): WikiUseKey => ({ pk: wikiUsePartition(orgId, project), sk: `TASK#${WikiTaskIdSchema.parse(taskId)}` });

@@ -20,6 +20,12 @@ export const ANSWER_LIMITS = {
   codeFiles: 6,
   /** Lines of one code read. */
   linesPerRead: 200,
+  /** `code_find` lookups (path and name search) one answer may make, the paths one shows, and the repository entries one search looks through. */
+  codeFinds: 3,
+  findHits: 20,
+  findScanEntries: 20_000,
+  /** The files a `code_find` lists by TEXT (the code host's own search, one request per repository). */
+  findTextHits: 10,
   /** A code line longer than this is cut. */
   lineChars: 400,
   /** One tool result, in UTF-8 bytes, after framing is applied to the text. */
@@ -71,6 +77,8 @@ export const AnswerRequestSchema = z.object({
   context: z.string().max(4_000).regex(NO_CONTROL_BUT_NEWLINES).optional(),
   /** Optional task context, loaded by Code under the asker's live read authority. */
   taskId: WikiTaskIdSchema.optional(),
+  /** "Ask about this page": the wiki page the person is reading. It only tells the model where to start; every sentence still cites code Code re-checked. */
+  pageId: WikiPageIdSchema.optional(),
 }).strict();
 export type AnswerRequest = z.infer<typeof AnswerRequestSchema>;
 
@@ -154,6 +162,17 @@ export const AnswerResponseSchema = z.object({
   action: AnswerActionSchema.optional(),
 }).strict();
 export type AnswerResponse = z.infer<typeof AnswerResponseSchema>;
+
+/** GET /v1/app/projects/{project}/wiki/answers: this person's own retained questions on the project (any channel, not tied to a task), newest first. */
+export const AnswerListResponseSchema = z.object({
+  entries: z.array(z.object({
+    answerId: WikiIdSchema, threadId: z.string().max(100).optional(),
+    question: z.string().max(2_000), answer: z.string().max(6_000), outcome: z.enum(["answered", "partly", "not_found"]), createdAt: z.string().datetime(),
+    sources: z.array(AnswerCitationSchema).max(ANSWER_LIMITS.sources), wikiPages: z.array(WikiPageIdSchema).max(20),
+  }).strict()).max(200),
+  more: z.boolean(),
+}).strict();
+export type AnswerListResponse = z.infer<typeof AnswerListResponseSchema>;
 
 /** GET /v1/app/projects/{project}/tasks/{taskId}/answers: only this asker's retained turns. */
 export const AnswerHistoryResponseSchema = z.object({

@@ -478,6 +478,11 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: "/v1/app/projects/{project}/wiki/search", requires: "full" },
   { method: "GET", path: "/v1/app/projects/{project}/wiki/pages/{pageId}", requires: "full" },
   { method: "GET", path: "/v1/app/projects/{project}/wiki/pages/{pageId}/sources", requires: "full" },
+  // Batch WIKI-CODE: the Cloud reader's view reads (core-host/wiki-view-routes.ts; contracts/src/wiki-view.ts): the tree, the builds, the settings drawer's data and the person's own questions. Any live role on the project; nothing is written.
+  { method: "GET", path: "/v1/app/projects/{project}/wiki/tree", requires: "full" },
+  { method: "GET", path: "/v1/app/projects/{project}/wiki/history", requires: "full" },
+  { method: "GET", path: "/v1/app/projects/{project}/wiki/settings", requires: "full" },
+  { method: "GET", path: "/v1/app/projects/{project}/wiki/answers", requires: "full" },
   // Lead 4 L4-MF3: the company-wide agent directory (core-host/agent-directory-routes.ts): full access only, then a LIVE company owner or administrator (anyone else gets a fixed 403). Read only.
   { method: "GET", path: "/v1/app/agents", requires: "full" },
   // Lead 4 L4-LP3W: the team's approved lessons an agent is told in the page's code area (any live role on the project; nothing is written).

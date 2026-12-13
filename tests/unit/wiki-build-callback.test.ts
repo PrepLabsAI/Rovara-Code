@@ -32,7 +32,7 @@ function stage() {
     const map = { ...fileMap([repoEntry("api", [area("src", { rank: 1 })])]), project };
     const deps: WikiBuildDeps = {
       store, companyId: company, now: () => NOW, starter: new FakeStarter(store), standing, modelAccessConfigured: true, aiKey: async () => "connected",
-      fileMap: async () => map, defaultBranchHeads: async () => [{ repo: "api", commit: API_SHA }], limitSetting: async () => ({ budgetCents: 1_000, pageReserveCents: 100 }),
+      fileMap: async () => map, defaultBranchHeads: async () => [{ repo: "api", commit: API_SHA }], limitSetting: async () => ({ budgetCents: 1_000, pageReserveCents: 100, pages: 9 }),
     };
     await startWikiBuild(deps, ADMIN, project, { requestId: randomUUID() });
     const pointer = (await readWikiBuildPointer(store, company, project))!;

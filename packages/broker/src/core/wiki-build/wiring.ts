@@ -43,7 +43,7 @@ export function wikiBuildCallbackWiring(options: WikiWiringBase & {
   standing(personId: string, project: string): Promise<WikiBuildStanding>;
   readFor(project: string): CitationFileReader;
   /** Lead 4 N1: nightly upkeep ON for a project of this company (the unattended run's own standing) and the admins' notice of a pause. Both absent: an unattended run ends `access_lost` and tells nobody. */
-  upkeepOn?: ((project: string) => Promise<boolean>) | undefined;
+  upkeepOn?: ((project: string, options?: { auto?: boolean }) => Promise<boolean>) | undefined;
   onUpkeepPaused?: WikiBuildCallbackDeps["onUpkeepPaused"];
 }): Omit<WikiBuildCallbackDeps, "store" | "companyId" | "now"> {
   const wiki = createWikiStore({ store: options.store, companyId: options.companyId, now: options.now });

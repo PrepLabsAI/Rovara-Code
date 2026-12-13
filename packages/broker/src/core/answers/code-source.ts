@@ -14,7 +14,7 @@ export interface AnswerRepositoryHandle {
   name: string;
   defaultBranch: string;
   repository: RepositoryRef;
-  host: Pick<CodeHost, "baseBranchHead" | "fileAtRevision"> & Partial<Pick<CodeHost, "repositoryTree" | "directoryEntries">>;
+  host: Pick<CodeHost, "baseBranchHead" | "fileAtRevision"> & Partial<Pick<CodeHost, "repositoryTree" | "directoryEntries" | "searchCode">>;
   scope: HostScope;
 }
 
@@ -32,6 +32,18 @@ export function createAnswerCodeSource(handles: readonly AnswerRepositoryHandle[
     if (handle === undefined || !READABLE_COMMIT.test(commit) || handle.host.directoryEntries === undefined) return undefined;
     const read = await handle.host.directoryEntries(handle.repository, path, commit, handle.scope, { timeoutMs: options.timeoutMs });
     return read.entries.map((entry) => ({ name: entry.name, kind: entry.kind === "file" ? "file" as const : entry.kind === "dir" ? "dir" as const : "other" as const }));
+  };
+  const tree: NonNullable<AnswerCodeSource["tree"]> = async (repository, commit, options) => {
+    const handle = byName.get(repository);
+    if (handle === undefined || !READABLE_COMMIT.test(commit) || handle.host.repositoryTree === undefined) return undefined;
+    const listed = await handle.host.repositoryTree(handle.repository, commit, handle.scope, { timeoutMs: options.timeoutMs });
+    const files = listed.entries.filter((entry) => entry.kind === "file").map((entry) => entry.path);
+    return { paths: files.slice(0, options.max), complete: listed.complete && files.length <= options.max };
+  };
+  const search: NonNullable<AnswerCodeSource["search"]> = async (repository, words, options) => {
+    const handle = byName.get(repository);
+    if (handle === undefined || handle.host.searchCode === undefined) return undefined;
+    return await handle.host.searchCode(handle.repository, words, handle.scope, { max: options.max, timeoutMs: options.timeoutMs });
   };
   return {
     repositories: handles.map((handle) => handle.name),
@@ -51,5 +63,7 @@ export function createAnswerCodeSource(handles: readonly AnswerRepositoryHandle[
     },
     read,
     ...(handles.some((handle) => handle.host.directoryEntries !== undefined) ? { list } : {}),
+    ...(handles.some((handle) => handle.host.repositoryTree !== undefined) ? { tree } : {}),
+    ...(handles.some((handle) => handle.host.searchCode !== undefined) ? { search } : {}),
   };
 }

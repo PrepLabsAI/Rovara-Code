@@ -175,6 +175,12 @@ function transcriptOf(input: { question: string; context: string | undefined; ta
   return parts.join("\n\n");
 }
 
+/** The person's context with the "ask about this page" line after it; undefined when there is neither. */
+function withPageHint(context: string | undefined, hint: string | undefined): string | undefined {
+  const parts = [context, hint].filter((part): part is string => part !== undefined);
+  return parts.length === 0 ? undefined : parts.join("\n");
+}
+
 export function createAnswerService(deps: AnswerServiceDeps) {
   const log = (entry: Record<string, unknown>): void => deps.log?.({ component: "answers", ...entry });
   const failed = (cause: "access_unavailable" | "repository_unavailable" | "answer_store_unavailable" | "rate_limit_unavailable" | "model_unavailable" | "thread_unavailable" | "briefing_unavailable" | "code_lookup_unavailable" | "wiki_search_unavailable" | "wiki_read_unavailable" | "citation_read_unavailable" | "model_output_invalid", detail?: Record<string, string | number | boolean>): void => {
@@ -250,6 +256,15 @@ export function createAnswerService(deps: AnswerServiceDeps) {
       const text = await Promise.race([Promise.resolve().then(() => deps.briefing!(input)), new Promise<undefined>((resolve) => { timer = setTimeout(() => { resolve(undefined); }, ANSWER_BRIEFING_WAIT_MS); timer.unref?.(); })]);
       return typeof text === "string" && text.trim() !== "" ? text : undefined;
     } catch { failed("briefing_unavailable"); return undefined; } finally { if (timer !== undefined) clearTimeout(timer); }
+  }
+
+  /** One line saying which wiki page the question is about, or undefined. Never throws. */
+  async function pageHintOf(project: string, pageId: string | undefined): Promise<string | undefined> {
+    if (pageId === undefined) return undefined;
+    try {
+      const read = await deps.wiki.readPage(project, pageId, "agent");
+      return read === undefined ? undefined : `The person is reading the wiki page "${plainLine(read.page.title, 120)}" (page id ${read.page.pageId}) and asks about it. Read it first with wiki_read, then check the code it points at.`;
+    } catch { return undefined; }
   }
 
   async function ask(input: AskInput): Promise<AnswerResponse> {
@@ -352,6 +367,8 @@ export function createAnswerService(deps: AnswerServiceDeps) {
         throw unavailable();
       }
 
+      // "Ask about this page": where the person is reading. It only tells the model where to look first (it still has to read the code and cite it); a page that is not there, or not readable for an agent, adds nothing.
+      const pageHint = await pageHintOf(project, request.pageId);
       const briefing = await briefingFor({ project, question: request.question, repos: code.projectRepositories });
       // G1205-244: the repositories' names, top-level files and manifests, so a project with an empty wiki still gives the model something to open.
       const overview = await repositoryOverviewWithin(code, heads);
@@ -364,7 +381,7 @@ export function createAnswerService(deps: AnswerServiceDeps) {
       let unusable = false; // set only when the loop breaks on the last bad reply, so `final` is still undefined then
       for (let turn = 0; ; turn += 1) {
         if (session === undefined || !hasQuestionRoom(budget, ceilingCents, deps.now())) { ranOut = true; break; }
-        const transcript = transcriptOf({ question: request.question, context: request.context, taskFrame, briefing, overview: overview.text, thread, exchanges, exhausted: toolbox.exhausted });
+        const transcript = transcriptOf({ question: request.question, context: withPageHint(request.context, pageHint), taskFrame, briefing, overview: overview.text, thread, exchanges, exhausted: toolbox.exhausted });
         let reply;
         try {
           budget.turns += 1;
