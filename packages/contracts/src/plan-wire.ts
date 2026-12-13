@@ -126,6 +126,29 @@ const WirePageExpectSchema = z.object({
   equals: z.string().optional().describe("kind text only: the exact text expected"),
 }).strict();
 
+/** One pass rule of an AI behaviour check, flat: `text` goes with contains, not_contains, regex and rubric; `max` with max_chars; json_valid has neither. */
+const WirePromptRuleSchema = z.object({
+  kind: z.enum(["rubric", "contains", "not_contains", "regex", "json_valid", "max_chars"]).describe("rubric: a sentence a judge reads; the others are exact rules checked in code"),
+  text: z.string().optional().describe("the sentence, the text or the pattern"),
+  max: z.number().optional().describe("kind max_chars only: the most characters an answer may have"),
+}).strict();
+
+const WirePromptCheckSchema = z.object({
+  id: z.string().describe("ai1, ai2 and so on (at most ai8)"),
+  proves: z.array(z.string()).describe("the IDs of the requirements this input speaks to; may be empty for a guard"),
+  role: z.enum(["proves", "guards"]).describe("proves: the new behaviour a requirement asks for (it must fail on the old prompt). guards: behaviour that must not break"),
+  input: z.string().describe("one input the app's AI feature receives, as a customer would type it"),
+  source: z.enum(["drafted", "project_eval", "golden_file"]).describe("drafted by you, or taken from the project's own eval cases or golden files"),
+  sourceRef: z.string().optional().describe("the repository path of the case when it is not drafted"),
+  rules: z.array(WirePromptRuleSchema),
+}).strict();
+
+const WirePromptRunnerSchema = z.object({
+  command: z.array(z.string()).describe("the argv of the runner command (no shell), for example [\"python\", \"rovara/prompt_runner.py\"]"),
+  cwd: z.string().optional().describe("a folder of the repository to run in; leave out for the root"),
+  file: z.string().optional().describe("the runner's own file when this task adds it"),
+}).strict();
+
 const WirePageCheckSchema = z.object({
   id: z.string().describe("pc1, pc2 and so on"),
   proves: z.array(z.string()).describe("the IDs of the requirements this check proves"),
@@ -193,6 +216,8 @@ const planShape = {
   signedInChecks: z.array(WireSignedInCheckSchema).optional().describe("only when the prompt asks for signed-in checks: what a page shows to an admin and to a member, tied to the requirements it proves"),
   signUpSetup: WireSignUpSetupSchema.optional().describe("only when the prompt asks for the sign-up setup of the signed-in checks: how each test account is made"),
   pageChecks: z.array(WirePageCheckSchema).optional().describe("only when the prompt asks for page checks: what a page of the running app must show, tied to the requirements it proves"),
+  promptChecks: z.array(WirePromptCheckSchema).optional().describe("only when the prompt asks for AI behaviour checks: inputs for the app's AI feature and the rules an answer must pass, run on the old and the new prompt"),
+  promptRunner: WirePromptRunnerSchema.optional().describe("with promptChecks: the one command that makes the app answer one input"),
 };
 
 const RequirementsWireSchema = z.object(commonShape).strict();
@@ -213,7 +238,7 @@ function present(entry: Json): Json {
 }
 
 /** The optional lists a strict provider may fill with an empty list to say "none": an empty one is the same as one left out (the reader wants at least one entry in each). */
-const OPTIONAL_LISTS: readonly string[] = ["filesChanged", "notInPlan", "expectedTestChanges", "setupChanges", "interfaces", "alternatives", "risks", "proofInWords", "provesTests", "noCheck", "pageChecks", "signedInChecks"];
+const OPTIONAL_LISTS: readonly string[] = ["filesChanged", "notInPlan", "expectedTestChanges", "setupChanges", "interfaces", "alternatives", "risks", "proofInWords", "provesTests", "noCheck", "pageChecks", "signedInChecks", "promptChecks"];
 /** The plan's own `risks` is required (it may hold "None"); only the design's `risks` is optional. */
 const isOptionalList = (key: string, inside: string | undefined): boolean => OPTIONAL_LISTS.includes(key) && (key !== "risks" || inside === "design");
 
@@ -264,6 +289,19 @@ function checkOf(check: WireCheck): Json {
   return check.kind === "command"
     ? present({ label: common.label, cwd: common.cwd, executable: check.executable, args: check.args ?? [], timeoutSeconds: common.timeoutSeconds, proves: common.proves, expectOnBase: common.expectOnBase })
     : present({ label: common.label, kind: check.kind, cwd: common.cwd, path: check.path, text: check.text, timeoutSeconds: common.timeoutSeconds, proves: common.proves, expectOnBase: common.expectOnBase });
+}
+
+/** An AI behaviour check as the document holds it: each rule's unused members are dropped (`text` or `max` only where its kind takes one). */
+function promptCheckOf(check: Json): Json {
+  const rules = Array.isArray(check["rules"]) ? (check["rules"] as unknown[]).filter(isRecord).map((rule) => present({ kind: rule["kind"], text: rule["text"], max: rule["max"] })) : check["rules"];
+  return present({ ...check, rules });
+}
+
+/** The AI behaviour members of the document (`promptChecks`, `promptRunner`) from the answer tool's arguments. */
+function promptMembersOf(wire: Json): Json {
+  const checks = wire["promptChecks"];
+  const runner = wire["promptRunner"];
+  return { promptChecks: Array.isArray(checks) ? (checks as unknown[]).filter(isRecord).map(promptCheckOf) : checks, promptRunner: isRecord(runner) ? present(runner) : runner };
 }
 
 function setupChangeOf(item: WireSetupChange): Json {
@@ -324,6 +362,7 @@ export function planFromWire(args: unknown): Json {
   set("signedInChecks", Array.isArray(wire["signedInChecks"]) ? (wire["signedInChecks"] as unknown[]).filter(isRecord).map(pageCheckOf) : wire["signedInChecks"]);
   set("signUpSetup", signUpSetupOf(wire["signUpSetup"]));
   set("pageChecks", Array.isArray(wire["pageChecks"]) ? (wire["pageChecks"] as unknown[]).filter(isRecord).map(pageCheckOf) : wire["pageChecks"]);
+  for (const [member, value] of Object.entries(promptMembersOf(wire))) set(member, value);
   set("setupChanges", Array.isArray(wire["setupChanges"]) ? (wire["setupChanges"] as unknown[]).filter(isRecord).map((item) => setupChangeOf(item as unknown as WireSetupChange)) : wire["setupChanges"]);
   set("workBreakdown", isRecord(wire["workBreakdown"]) ? { schemaVersion: 1, ...wire["workBreakdown"] } : wire["workBreakdown"]);
   set("noChangeNeeded", wire["noChangeNeeded"]);

@@ -445,6 +445,10 @@ export const ACTION_WORDS: Readonly<Record<TaskActionId, { label: string; done: 
   "task.remind-admins": { label: "Remind the admins", done: "Reminded the admins." },
   "design.first": { label: "Design first", done: "Design review is on. Rovara is writing the requirements and the design first." },
   "task.keep-going": { label: "Raise the limit and continue", done: "Limit raised. Rovara is continuing." },
+  // PROMPT-CHECKS: the plan card's AI behaviour checks (the `prompt_checks` group of `alsoApproving`). Each press is a request for changes the planner applies exactly; the plan is then approved again.
+  "prompt_check.edit": { label: "Edit an AI behaviour input", done: "Asked the planner to change the input" },
+  "prompt_check.delete": { label: "Remove an AI behaviour input", done: "Asked the planner to remove the input" },
+  "prompt_check.add": { label: "Add an AI behaviour input", done: "Asked the planner to add the input" },
 };
 
 /**
@@ -480,6 +484,9 @@ export const NOT_ALLOWED_WORDS: Readonly<Record<TaskActionId | "task.message", s
   "task.remind-admins": "Only the person who asked, or a co-owner, can remind the admins.",
   "design.first": "Only the person who asked, a project maintainer or a company admin can ask for the design first.",
   "task.keep-going": "Only the task's owner can raise the limit and continue this task.",
+  "prompt_check.edit": "Only the person who asked, a project maintainer or a company admin can change this plan's AI behaviour inputs.",
+  "prompt_check.delete": "Only the person who asked, a project maintainer or a company admin can change this plan's AI behaviour inputs.",
+  "prompt_check.add": "Only the person who asked, a project maintainer or a company admin can change this plan's AI behaviour inputs.",
   "task.message": "Only the task's owner can message Rovara while it works.",
 };
 /** What a person who may not take this move is told; any other (or no) move is the owner's plain refusal. */

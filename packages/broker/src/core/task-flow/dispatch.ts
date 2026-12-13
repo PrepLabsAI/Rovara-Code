@@ -65,6 +65,7 @@ import { RUN_START_ACTION, cancelInvocation, cancelReasonOf, figureOps, isSpendS
 import { isTerminalStatus, readOperation, recordOperationResult } from "./results.js";
 import { withoutUnsupportedPhase, withoutUnsupportedSetupMode } from "../prepare/outcome.js";
 import { mutationClaimOps, mutationUnsupportedBy, withoutUnsupportedMutation } from "../build-step/mutation-check.js";
+import { needsEvalGateway, withoutUnsupportedPromptChecks } from "../build-step/prompt-checks-part.js";
 import { browserEvidenceUnsupportedBy, withoutUnsupportedBrowserEvidence, withoutUnsupportedPageChecks, withoutUnsupportedSignedInChecks } from "../build-step/browser-evidence-part.js";
 import { readWorkspace } from "./stage-machine.js";
 import { dispatchQueueName, iso, log } from "./support.js";
@@ -676,7 +677,7 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
   }
   // The gateway's address is the dispatcher's own (never a stored or queued value): whatever a stored payload carried is dropped, and it is sent only with an eval request to a worker that lists the feature.
   delete payload["evalGatewayUrl"];
-  if (spec.kind === "task" && payload["evalRequest"] !== undefined && features.includes(EVAL_GATEWAY_FEATURE) && EvalGatewayOriginSchema.safeParse(deps.evalGatewayUrl).success) payload["evalGatewayUrl"] = deps.evalGatewayUrl;
+  if (spec.kind === "task" && needsEvalGateway(payload) && features.includes(EVAL_GATEWAY_FEATURE) && EvalGatewayOriginSchema.safeParse(deps.evalGatewayUrl).success) payload["evalGatewayUrl"] = deps.evalGatewayUrl;
   // L4-EVP: the prompt locations ride with the eval request only to a worker that lists them; an older worker's strict parse would refuse the field.
   if (spec.kind === "task" && payload["evalPromptLocations"] !== undefined && (payload["evalRequest"] === undefined || !features.includes(EVAL_PROMPT_LOCATIONS_FEATURE))) {
     delete payload["evalPromptLocations"];
@@ -694,6 +695,8 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
   withoutUnsupportedBrowserEvidence(browserDropped, payload, (entry) => log(deps, entry));
   // Rung 2: a verification run's page checks go only to a worker whose executor image evaluates them.
   withoutUnsupportedPageChecks(payload, features, (entry) => log(deps, entry));
+  // AI behaviour checks go only to a worker that lists them; an older worker runs the task without them (the proof then says "Couldn't check").
+  withoutUnsupportedPromptChecks(payload, features, (entry) => log(deps, entry));
   withoutUnsupportedSignedInChecks(payload, features, (entry) => log(deps, entry));
   // AUTO-SERVICES: services derived from the project's files go only to a worker that can start them and degrade on its own; any other worker runs the step without them, never refused (seam.ts).
   withoutUnsupportedAutoServices(spec.kind, payload, features, (entry) => log(deps, entry));

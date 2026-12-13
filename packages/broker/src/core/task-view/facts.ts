@@ -255,9 +255,15 @@ const isWaitingInQueue = (task: TaskRecord): boolean => task.queued !== undefine
 
 const nowMsOf = (deps: Partial<Pick<TaskFlowDeps, "now">>): number => (deps.now?.() ?? new Date()).getTime();
 
+/** The plan revisions used so far: only while the task is at its plan. */
+function planRevisionsUsedBy(task: TaskRecord): number {
+  const workflow = task.workflow;
+  return workflow === undefined || workflow.stage !== "PLAN" ? 0 : planRevisionsUsed(task.planSelfCheck, planDocumentKindOf(workflow), workflow.artifacts.filter((entry) => entry.type === planDocumentKindOf(workflow)).length + 1);
+}
+
 async function startedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<Pick<TaskFlowDeps, "now">>, task: TaskRecord, extra: ExtraFacts): Promise<StandingFacts> {
   const workflow = task.workflow;
-  const planUsed = workflow === undefined || workflow.stage !== "PLAN" ? 0 : planRevisionsUsed(task.planSelfCheck, planDocumentKindOf(workflow), workflow.artifacts.filter((entry) => entry.type === planDocumentKindOf(workflow)).length + 1);
+  const planUsed = planRevisionsUsedBy(task);
   // The merge tracking is read once for the three facts that need it (they run together, so each used to read it again).
   const tracked = trackedOnce(deps.store, deps.companyId, task);
   const [needsPerson, failedChecks, preparing, stopped, pullRequestReady, startRow, growthOwed, noCi, ciSettling] = await Promise.all([needsPersonOf(task), failedChecksOf(deps.store, deps.companyId, task, tracked), failedPrepareOf(deps, task), stoppedByPersonOf(deps, task), pullRequestReadyOf(deps.store, deps.companyId, task, tracked), startRowOf(deps, task), growthOwedFor(deps.store, deps.companyId, task, tracked), noCiOf(deps.store, deps.companyId, task, tracked), ciSettlingOf(deps.store, deps.companyId, task, tracked, nowMsOf(deps))]);

@@ -19,7 +19,7 @@ const REFUSAL_REASON: Record<string, "stale" | "not_yours" | "not_offered"> = {
   // A plan above $25 is approved only by a company owner or admin: this person may not (the page and the card say why).
   needs_admin: "not_yours",
 };
-function refusalOf(reason: string): Error {
+export function refusalOf(reason: string): Error {
   const mapped = REFUSAL_REASON[reason] ?? "not_yours";
   const code = mapped === "stale" ? "TASK_ACTION_STALE" : mapped === "not_offered" ? "TASK_ACTION_NOT_OFFERED" : "FORBIDDEN";
   // A plan above $25 refused for its approver's role says so (the fixed "not allowed" sentence would tell the asker they may approve it).

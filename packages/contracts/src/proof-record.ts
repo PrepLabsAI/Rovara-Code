@@ -31,7 +31,7 @@ export type ProofTestReview = TestReviewOutcome;
  * come from data. The order is strongest first. `browser-signed-in-standin` is a signed-in browser check that signed in through a Rovara stand-in for a hosted sign-in service (the requirement then carries `signIn`): weaker than a
  * real signed-in check, and it says so.
  */
-export const PROVEN_BY = ["browser-signed-in", "browser-signed-in-standin", "browser-signed-out", "test-simulated-sign-in", "test", "file-read"] as const;
+export const PROVEN_BY = ["browser-signed-in", "browser-signed-in-standin", "browser-signed-out", "test-simulated-sign-in", "test", "prompt-check", "file-read"] as const;
 export type ProvenBy = (typeof PROVEN_BY)[number];
 
 /**
@@ -76,6 +76,8 @@ export type ProofShownCounts = { total: number; proven: number; notProven: numbe
 export type ProofSummaryLine = { counts: ProofShownCounts; changed?: string | undefined; safe: string; tone: "safe" | "check" | "blocked" };
 
 /** The proof of one task (Appendix A.4's `ProofSummary`). `ProofRecord` is the same type under the name the build briefs use. */
+/** The AI behaviour checks block as the record carries it: `PromptChecksView` (prompt-checks-view.ts), named loosely here so this browser-read module reaches no Node import. */
+export type ProofPromptChecksBlock = { readonly state: "done" | "not_run" | "unplanned"; readonly withAnswers: boolean; readonly [key: string]: unknown };
 export type ProofSummary = {
   level: ProofLevel;
   requirements: ProofRequirement[];
@@ -85,6 +87,16 @@ export type ProofSummary = {
   candidate?: ProofCandidate | undefined;
   /** The summary box's counts and two sentences. Absent in a record an older Code wrote: a client then counts the requirements itself. */
   summary?: ProofSummaryLine | undefined;
+  /**
+   * PROMPT-CHECKS (review 1213, finish b): the AI behaviour checks' one-line verdict (`promptCheckLineOf`: counts and fixed words only, never an input, an answer or a reason), said by the done message in Slack and Linear beside the proof
+   * line. Absent: the task ran no AI behaviour check.
+   */
+  aiBehaviour?: string | undefined;
+  /**
+   * PROMPT-CHECKS (the view contract's `proof.promptChecks`): the "AI behaviour checks" block under the Proof table, WITHOUT answers or inputs (`withAnswers: false`: counts, fixed words, the judge's name), so every reader of the record may see
+   * it. Absent: no AI behaviour check ran or was due.
+   */
+  promptChecks?: ProofPromptChecksBlock | undefined;
 };
 export type ProofRecord = ProofSummary;
 
@@ -112,6 +124,9 @@ export const ProofSummarySchema: z.ZodType<ProofSummary, unknown> = z.looseObjec
   notChecked: listOf(NotCheckedSchema, 50),
   candidate: maybe(CandidateSchema),
   summary: maybe(SummaryLineSchema),
+  aiBehaviour: maybe(z.string().min(1).max(300)),
+  // Kept loose here (the view's own schema reaches the prompt-change detector, which is not browser-safe): a reader parses it with `PromptChecksViewSchema` (prompt-checks-view.ts).
+  promptChecks: maybe(z.custom<ProofPromptChecksBlock>((value) => typeof value === "object" && value !== null && !Array.isArray(value))),
 });
 export const ProofRecordSchema = ProofSummarySchema;
 

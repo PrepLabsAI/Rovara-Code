@@ -72,12 +72,21 @@ export interface EvalApproval {
   model?: string;
   approver: { personId: string; provider: string };
 }
+/**
+ * AI behaviour checks (PROMPT-CHECKS-DESIGN-1213): a hold whose grant names a PLAN (`selection` starts with `PLAN_SELECTION_PREFIX`, `inputsDigest` is the approved plan's digest) is keyed to that plan's approval, not to the project's stored eval
+ * spend approval. The source is told what was asked (the task and the plan digest) and answers the approval of THAT plan for THAT task (its approver, and the budget a plan approval allows), or undefined. Every other check of the hold (the grant must
+ * equal the approved spend, the approver's current role, the project's budget, the key's connection, the caps) is unchanged.
+ */
+export const PLAN_SELECTION_PREFIX = "plan:";
+export interface EvalApprovalWant { readonly taskId: string; readonly selection: string; readonly inputsDigest: string }
+/** What a hold asks the approval source about its plan, or nothing for an ordinary eval grant. */
+const planWantOf = (taskId: string, grant: Pick<EvalGrant, "selection" | "inputsDigest">): EvalApprovalWant | undefined => (grant.selection.startsWith(PLAN_SELECTION_PREFIX) ? { taskId, selection: grant.selection, inputsDigest: grant.inputsDigest } : undefined);
 export interface EvalApprovalSource {
   /**
    * The project's current approved eval spend; undefined when none or rejected; EVAL_APPROVAL_STALE when one is recorded but no
    * longer counts (too old, or its approver withdrawn: approve again). A failed read throws (503, nothing held).
    */
-  current(iss: string, cid: string, project: string, signal?: AbortSignal): Promise<EvalApproval | typeof EVAL_APPROVAL_STALE | undefined>;
+  current(iss: string, cid: string, project: string, signal?: AbortSignal, want?: EvalApprovalWant): Promise<EvalApproval | typeof EVAL_APPROVAL_STALE | undefined>;
   /** The approver's CURRENT role in that project (membership re-read, never cached); undefined when no longer a member. */
   roleOf(iss: string, cid: string, project: string, approver: EvalApproval["approver"], signal?: AbortSignal): Promise<EvalRole | undefined>;
 }
@@ -367,7 +376,7 @@ export class ProductEvalStages {
     let approval: EvalApproval | typeof EVAL_APPROVAL_STALE | undefined; let role: EvalRole | undefined; let budget: { calls: number; costMicros: number }; let connected: boolean;
     try {
       if (await raced(context.blocked(claims), signal)) return HOLD_REFUSED;
-      approval = await raced(this.#options.approvals.current(claims.iss, claims.cid, claims.pid, signal), signal);
+      approval = await raced(this.#options.approvals.current(claims.iss, claims.cid, claims.pid, signal, planWantOf(claims.tid, grant)), signal);
       if (approval === undefined) return HOLD_REFUSED;
       // Recorded, but no longer counted (stale or withdrawn): refused, and the app is told to ask for the approval again.
       if (approval === EVAL_APPROVAL_STALE) return APPROVAL_STALE;

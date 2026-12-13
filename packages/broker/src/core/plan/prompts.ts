@@ -51,6 +51,7 @@ function browserAsksOf(input: StructuredPlanInput): Pick<Parameters<typeof planD
 export function structuredPlanRules(input: StructuredPlanInput): string {
   const instructions = planDocumentInstructions({
     kind: input.kind, path: input.path, anchors: true, planQuality: true,
+    ...(input.kind === "plan" ? { promptChecks: true } : {}),
     ...(input.kind !== "plan" || input.e2ePlanningContext === undefined ? {} : { e2ePlanningContext: input.e2ePlanningContext }),
     ...(input.kind === "plan" ? browserAsksOf(input) : {}),
     ...(input.rovaraV2 ? { noChangeOption: true, requiredParts: true, setupChanges: true } : {}),

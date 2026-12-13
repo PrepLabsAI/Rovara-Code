@@ -10,7 +10,7 @@ import {
   AgentXError, EVAL_PLAN_DELIVERY_ACTION, GENERAL_FAKES_FEATURE, WORKFLOW_BLOCK_REASONS, outsidePlanNote, promptLocationsOf, abandonWorkflowFix, blockWorkflow, isBaseMergedRetry, sendBackProblems, workflowIsReviewOnly, workflowRequestId, workflowReviewRoles, workflowSelectedChecks, workflowVerificationPosition, workflowPublicationRetryable,
   WORKFLOW_PLAN_MAX_BYTES, ownerPlanInstructions, type GeneralFakesPayload, type JsonValue, type ProjectCommand, type ProjectDefinition, type PromptLocation, type WorkflowApprovedPlan, type WorkflowDependencyInvocation, type WorkflowReviewChecks, type WorkflowSnapshot, type TransactItem,
 } from "@agentx/contracts";
-import { evalRequestForChecks } from "../proof/eval-round-reader.js";
+import { evalRequestUnlessPromptChecks, promptChecksMember, promptChecksPart } from "./prompt-checks-part.js";
 import { readCiEvidence, ciFixPrompt, ciFixPromptWithoutOutput } from "../ci-fix/ci-fix.js";
 import { conflictFixPrompt } from "../branch-sync/branch-sync.js";
 import { withTestRule } from "../proof/verification-report.js";
@@ -393,10 +393,12 @@ export async function startChecksRerun(deps: TaskFlowDeps, row: RowRef, retry: {
     await commitWorkflow(deps, task, { ...blockWorkflow(workflow, testPlan, receivedAt), verificationRetries: next.verificationRetries });
     return settled(deps, row, "STALE");
   }
-  const evalRequest = await evalRequestForChecks(deps, task, workflow);
+  // AI behaviour checks cover what the legacy eval request does for a plan that carries them (same sealed round, same gateway): such a task is not sent both, so nothing is paid for twice.
+  const promptChecks = await promptChecksPart(deps, task, workflow);
+  const evalRequest = await evalRequestUnlessPromptChecks(deps, task, workflow, promptChecks);
   const evalPromptLocations = evalRequest === undefined ? undefined : await promptLocationsFor(deps, task);
   const generalFakes = generalFakesLeftTo(await generalFakesOf(deps, task, workflow), testPlan?.plan);
-  const payload = jsonOf({ ...(evalRequest === undefined ? {} : { evalRequest }), ...(evalPromptLocations === undefined ? {} : { evalPromptLocations }), ...(readiness.length === 0 ? {} : { readiness }), ...(testPlan === undefined ? {} : { testEnvironment: testPlan.plan }), ...browser.payload, ...(generalFakes === undefined ? {} : { generalFakes }), ...baseOf(task, workflow) });
+  const payload = jsonOf({ ...(evalRequest === undefined ? {} : { evalRequest }), ...promptChecksMember(promptChecks), ...(evalPromptLocations === undefined ? {} : { evalPromptLocations }), ...(readiness.length === 0 ? {} : { readiness }), ...(testPlan === undefined ? {} : { testEnvironment: testPlan.plan }), ...browser.payload, ...(generalFakes === undefined ? {} : { generalFakes }), ...baseOf(task, workflow) });
   const accepted = await acceptStep(deps, {
     ...byOf(row), task, workspace, requestId: manualRequestId(retry.manual, "agentx-checks", task.taskId, workflow.revision), prompt: withOwnerInstructions("Run the task's selected checks again on the current code. Do not edit files.", retry.manual), workflowMode: "CHECKS",
     workflow: { current: workflow, next }, extra: [resolveRowItem(deps, task.taskId, row.workflowRevision)], payload,

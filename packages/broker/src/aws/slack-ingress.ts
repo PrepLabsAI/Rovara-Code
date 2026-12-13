@@ -351,7 +351,15 @@ export async function recordThreadNoteThroughBroker(
   if (body.outcome !== "captured" && body.outcome !== "duplicate" && body.outcome !== "refused" && body.outcome !== "small_talk") throw new Error("broker thread note failed");
   // The core's answers also say which fixed words to use; anything that is not one of ours is not a notice.
   const started = body.notice === "already_started" ? startedOf(body.started) : undefined;
-  return { outcome: body.outcome, ...(body.core === true && isThreadInputNotice(body.notice) ? { notice: body.notice, core: true as const } : body.core === true ? { core: true as const } : {}), ...(started === undefined ? {} : { started }), ...(body.notice === "plan_note_saved" && typeof body.link === "string" ? { link: body.link } : {}), ...(body.notice === "status_answer" && typeof body.words === "string" && body.words.length <= 1_000 ? { words: body.words } : {}) };
+  return { outcome: body.outcome, ...(body.core === true && isThreadInputNotice(body.notice) ? { notice: body.notice, core: true as const } : body.core === true ? { core: true as const } : {}), ...(started === undefined ? {} : { started }), ...noticeDetailsOf(body) };
+}
+
+/** The words a notice carries beyond its code: the task's page for `plan_note_saved`, the task's status line (bounded) for `status_answer`. */
+function noticeDetailsOf(body: Record<string, unknown>): { link?: string; words?: string } {
+  return {
+    ...(body.notice === "plan_note_saved" && typeof body.link === "string" ? { link: body.link } : {}),
+    ...(body.notice === "status_answer" && typeof body.words === "string" && body.words.length <= 1_000 ? { words: body.words } : {}),
+  };
 }
 
 /** What the broker said of a task that already started: only the path's own two words and a string for the link (`alreadyStartedWords` checks the link again before it is said). */
@@ -947,8 +955,7 @@ async function workflowThreadReply(
   if (mention.kind === "mention") {
     // L4-U5d: a task the core owns says its own fixed words, privately, and is never sent on as a question: the question reader answers from the old task records, which a core task does not have.
     if (answer.core === true) {
-      if (answer.notice === "status_answer" && answer.words !== undefined) await ephemeral(dependencies, log, thread, mention.userId, answer.words);
-      else if (outcome !== "duplicate") await ephemeral(dependencies, log, thread, mention.userId, threadInputWordsOf(isThreadInputNotice(answer.notice) ? answer.notice : outcome === "captured" ? "note_saved" : "not_saved", answer.link));
+      await tellCoreAnswer(dependencies, log, mention, outcome, answer);
       return respond(200, { ok: true });
     }
     // The note is saved. A mention that could be a question is sent to the Slack service to decide; it answers or
@@ -957,6 +964,12 @@ async function workflowThreadReply(
     await ephemeral(dependencies, log, thread, mention.userId, outcome === "refused" ? THREAD_NOTE_NOT_SAVED : TASK_NOTE_SAVED_TEXT);
   }
   return respond(200, { ok: true });
+}
+
+/** What a task the core owns says back, privately, to the person who mentioned it: its status line, or the fixed words of its notice (nothing for a duplicate). */
+async function tellCoreAnswer(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, outcome: ThreadNoteOutcome, answer: ThreadNoteAnswer): Promise<void> {
+  if (answer.notice === "status_answer" && answer.words !== undefined) await ephemeral(dependencies, log, mention.thread, mention.userId, answer.words);
+  else if (outcome !== "duplicate") await ephemeral(dependencies, log, mention.thread, mention.userId, threadInputWordsOf(isThreadInputNotice(answer.notice) ? answer.notice : outcome === "captured" ? "note_saved" : "not_saved", answer.link));
 }
 
 /** Slack also delivers an @AgentX reply as a plain message: this is that plain copy (its app_mention copy is the one handled). */

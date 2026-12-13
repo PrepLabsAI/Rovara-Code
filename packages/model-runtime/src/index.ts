@@ -4,6 +4,9 @@ import { openRouterRouting, readProviderKey, requireKeyedModel } from "./config.
 import { ROUTE_PROVIDER, bedrockClaudeModelIds, catalogModel, catalogModelByName, proxyGeographyOfModelId } from "./catalog.js";
 import { gatewayModelCost } from "./gateway-cost.js";
 export { ROUTE_PROVIDER };
+/** PROMPT-CHECKS review 1213: the AI behaviour checks' judge prices its calls at the gateway's own stated rates and reaches the gateway's internal entrance with its certificate authority. */
+export { gatewayModelCost, type GatewayModelCost } from "./gateway-cost.js";
+export { pinnedOriginFetch } from "./pinned-origin-fetch.js";
 import { TRANSPORTS, carriesUnsignedReasoning, gatewayAnthropicCompat, requestCompat } from "./transport.js";
 import { TOOL_DECLARATIONS_MISSING_WORDS, toolBlocksWithoutTools } from "./tool-history.js";
 import { transcriptSentTo } from "./thinking-binding.js";

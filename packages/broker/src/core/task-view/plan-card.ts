@@ -7,7 +7,7 @@
 //  - Source code is the read rule's (`paths`): a reader who may not read source sees how many files change, never their names (and no path in a risk reason).
 //  - Money is the reader's (`money`): a reader who may not see the task's figures gets no cost, limit or minutes.
 import {
-  planCardWaitingOn, PlanCardViewSchema, type AlsoApprovingGroup, approvalFieldAsInputField, type PlanCardApprovalField, redactText, type DecisionRisk, type PlanCardKind, type PlanCardView, type PlanDocument, type PlanOneScreen, type PlanRiskWord, type RunEstimate, type TaskViewCore, type WorkflowArtifact, type WorkflowSnapshot,
+  ACTION_WORDS, PROMPT_CHECK_ACTION_IDS, planCardWaitingOn, PlanCardViewSchema, type AlsoApprovingGroup, approvalFieldAsInputField, type PlanCardApprovalField, redactText, type DecisionRisk, type PlanCardKind, type PlanCardView, type PlanDocument, type PlanOneScreen, type PlanRiskWord, type RunEstimate, type TaskViewCore, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { plainPointOf } from "../decisions/plain-point.js";
 import { critiqueIsOfEarlierVersion } from "../../rovara-code/critique-lines.js";
@@ -89,6 +89,12 @@ async function waitingDocumentOf(read: PlanCardRead, task: TaskRecord): Promise<
   if (loaded.format === "structured") return { kind, loaded, workflow, artifact };
   const designBase = reviewedDesign ? await reviewedDesignBaseOf(read, task, workflow, loaded).catch(() => undefined) : undefined;
   return designBase === undefined ? { unavailable: CARD_UNAVAILABLE.markdown } : { kind, loaded, workflow, artifact, designBase };
+}
+
+/** PROMPT-CHECKS: the waiting document as a structured PLAN (the registry's AI behaviour moves read their forms from it), or undefined. */
+export async function waitingPlanDocumentOf(read: PlanCardRead, task: TaskRecord): Promise<PlanDocument | undefined> {
+  const waiting = await waitingDocumentOf(read, task);
+  return waiting === undefined || "unavailable" in waiting || waiting.kind !== "plan" || waiting.loaded.format !== "structured" ? undefined : waiting.loaded.plan;
 }
 
 /**
@@ -211,6 +217,11 @@ export function designCheckOf(workflow: WorkflowSnapshot): PlanCardView["planChe
   return facts.reviewers.verified > 0 ? { lines: [line(`${String(facts.reviewers.verified)} fresh ${facts.reviewers.verified === 1 ? "reviewer" : "reviewers"} read the design and found no open problems.`, false)], verdict: "No problems found." } : undefined;
 }
 
+/** The three AI behaviour moves as view actions (their forms are described at the press from the waiting plan, so `needsDialog`). */
+function promptCheckGroupActions(binding: NonNullable<TaskViewCore["action"]>["binding"]): TaskViewCore["secondary"] {
+  return PROMPT_CHECK_ACTION_IDS.map((id) => ({ id, label: ACTION_WORDS[id].label, allowed: true, needsDialog: true, ...(binding === undefined ? {} : { binding }) }));
+}
+
 /** What the view layer adds to a card beyond the reader's own state: the plan check's lines, who may decide, and whether Approve is offered while blocking problems stand. */
 export interface PlanCardMore { workflow?: WorkflowSnapshot | undefined; askedBy?: string | undefined }
 
@@ -237,6 +248,11 @@ export function planCardViewResultOf(card: PlanOneScreen | undefined, core: Pick
   // Who may decide is said on both states (a reader who may not decide reads who can); Approve is not offered while a blocking plan-check problem stands (the door refuses it too), and "Ask for changes" is.
   const blocked = planBlockingProblems(more?.workflow).length > 0;
   const approval = { ...(mayDecide ? { state: "needs_you", ...(fields === undefined || fields.length === 0 ? {} : { fields, form: fields.map(approvalFieldAsInputField) }) } : { state: "waiting_on", waitingOn: waitingOnSentence(core.wait) }), canApprove: redactText(decidersSentence(more?.askedBy)), ...(blocked ? { approveOffered: false } : {}) };
-  const parsed = PlanCardViewSchema.safeParse({ ...card, ...(planCheck === undefined ? {} : { planCheck }), approval });
+  // PROMPT-CHECKS: the AI behaviour group's own moves, for a reader who may decide the plan, bound to the plan version this card shows (the binding of the view's plan action); nobody else is served them.
+  const alsoApproving = card.alsoApproving === undefined ? undefined : card.alsoApproving.map((group) => {
+    const { actions: _drop, ...plain } = group; void _drop;
+    return group.kind === "prompt_checks" && mayDecide && core.action?.binding !== undefined ? { ...plain, actions: promptCheckGroupActions(core.action.binding) } : plain;
+  });
+  const parsed = PlanCardViewSchema.safeParse({ ...card, ...(alsoApproving === undefined ? {} : { alsoApproving }), ...(planCheck === undefined ? {} : { planCheck }), approval });
   return parsed.success ? { card: parsed.data } : { unavailable: { ...CARD_UNAVAILABLE.view, rules: parsed.error.issues.map(ruleCodeOf) } };
 }

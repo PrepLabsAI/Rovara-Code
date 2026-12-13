@@ -159,6 +159,31 @@ export function answersFromReply(text: string, questions: readonly IntentQuestio
   return answers;
 }
 
+/** Understand's questions are waiting: a mention answers them, the web's own move. A plain reply never does (a person talking in the thread must not answer for the task by accident). */
+async function answerWaitingQuestions(flow: TaskFlowDeps, deployed: DeployedCaller, given: { caller: TaskCaller; task: NonNullable<Awaited<ReturnType<typeof readTask>>>; workflow: NonNullable<NonNullable<Awaited<ReturnType<typeof readTask>>>["workflow"]>; input: ChatThreadInput; text: string; digest: string; requestId: string }): Promise<ChatThreadInputResult> {
+  const { caller, task, workflow, input, text, digest, requestId } = given;
+  if ((await acting(flow, deployed, task)) === undefined) return input.smallTalk ? { outcome: "small_talk" } : NOT_ALLOWED;
+  // This very reply was saved as a note while the task was still working (its plain copy, or a delivery that failed and is retried): it is not also an answer.
+  if ((await flow.store.get(noteKey(task.taskId, noteMessageIdOf(digest)))) !== undefined) return { outcome: "duplicate" };
+  if (text === "") return NOT_SAVED;
+  // A plain reply never answers (a person talking in the thread must not answer for the task by accident): the way to answer is said, once per thread, by the adapter (a direct message has no thread to mention in).
+  if (!input.mention) return isDirectMessage(input.conversation) ? NOT_SAVED : MENTION_TO_ANSWER;
+  const asked = workflow.intent?.assessment;
+  if (asked?.kind !== "questions" || workflow.intent === undefined) return NOT_SAVED;
+  const answers = answersFromReply(text, asked.questions);
+  if (answers === undefined) return { outcome: "refused", notice: "answers_unclear" };
+  try {
+    const answered = await answerTaskOnRequest(flow, caller, task.taskId, () => ({ requestId, round: workflow.intent!.rounds, answers }));
+    return answered.repeated ? { outcome: "duplicate" } : { outcome: "captured", notice: "answers_saved" };
+  } catch (error) {
+    if (!(error instanceof AgentXError)) throw error;
+    // Not the task's owner (or the task is not this person's to see): the same words. The task moved on while the reply was read, or the same id was used for other words: nothing was saved.
+    if (error.code === "TASK_NOT_FOUND" || error.code === "FORBIDDEN") return NOT_ALLOWED;
+    if (error.code === "INTENT_NOT_WAITING" || error.code === "CONFIG_INVALID" || error.code === "IDEMPOTENCY_CONFLICT") return NOT_SAVED;
+    throw error;
+  }
+}
+
 export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: DeployedCaller, input: ChatThreadInput): Promise<ChatThreadInputResult> {
   const { companyId } = deployed.principal;
   // The conversation, its actor and the person's company are one workspace and one company: a workspace of another company is never this company's thread.
@@ -189,28 +214,7 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   if ((await acting(flow, deployed, task)) !== undefined && await answerRequestTaken(flow, task, requestId)) return { outcome: "duplicate" };
 
   // ---- Understand's questions are waiting: a mention answers them, the web's own move.
-  if (waitingForAnswers(workflow)) {
-    if ((await acting(flow, deployed, task)) === undefined) return input.smallTalk ? { outcome: "small_talk" } : NOT_ALLOWED;
-    // This very reply was saved as a note while the task was still working (its plain copy, or a delivery that failed and is retried): it is not also an answer.
-    if ((await flow.store.get(noteKey(task.taskId, noteMessageIdOf(digest)))) !== undefined) return { outcome: "duplicate" };
-    if (text === "") return NOT_SAVED;
-    // A plain reply never answers (a person talking in the thread must not answer for the task by accident): the way to answer is said, once per thread, by the adapter (a direct message has no thread to mention in).
-    if (!input.mention) return isDirectMessage(input.conversation) ? NOT_SAVED : MENTION_TO_ANSWER;
-    const asked = workflow.intent?.assessment;
-    if (asked?.kind !== "questions" || workflow.intent === undefined) return NOT_SAVED;
-    const answers = answersFromReply(text, asked.questions);
-    if (answers === undefined) return { outcome: "refused", notice: "answers_unclear" };
-    try {
-      const answered = await answerTaskOnRequest(flow, caller, task.taskId, () => ({ requestId, round: workflow.intent!.rounds, answers }));
-      return answered.repeated ? { outcome: "duplicate" } : { outcome: "captured", notice: "answers_saved" };
-    } catch (error) {
-      if (!(error instanceof AgentXError)) throw error;
-      // Not the task's owner (or the task is not this person's to see): the same words. The task moved on while the reply was read, or the same id was used for other words: nothing was saved.
-      if (error.code === "TASK_NOT_FOUND" || error.code === "FORBIDDEN") return NOT_ALLOWED;
-      if (error.code === "INTENT_NOT_WAITING" || error.code === "CONFIG_INVALID" || error.code === "IDEMPOTENCY_CONFLICT") return NOT_SAVED;
-      throw error;
-    }
-  }
+  if (waitingForAnswers(workflow)) return await answerWaitingQuestions(flow, deployed, { caller, task, workflow, input, text, digest, requestId });
 
   // ---- A word of the Quick or Full card, said again after its choice was taken: told so, never saved as input for the task.
   if (input.choiceWord === true) {

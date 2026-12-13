@@ -29,6 +29,7 @@ import { installBuildSystemProfiles } from "./build-systems.js";
 import { modelFallbackReporter, resolveTaskSessionModel, secondReviewerRuntimes, taskMissingKeyAuthorizer } from "./task-model.js";
 import { createDefaultPiSessionAdapter } from "./pi-session.js";
 import { evalEnvironmentWithGateway, evalFinalCheckForTask, evalHostSourcesFor } from "./verification/eval-wiring.js";
+import { promptChecksHostMember } from "./verification/prompt-check-host.js";
 import { chatGptTokenSource } from "./chatgpt-token.js";
 import { agentSkillsSource } from "./agent-step.js";
 import { brokerContextCall, contextToolsCatalogSource } from "./context-sources/bridge.js";
@@ -264,6 +265,8 @@ const state = createWorkerServerState(
           model: session.model,
           meteredProxy: session.meteredProxy,
           ...(evalFinalCheck === undefined ? {} : { evalFinalCheck }),
+          // AI behaviour checks: the sealed rounds, the gateway's product route and the judges (verification/prompt-check-host.ts).
+          ...promptChecksHostMember({ payload: invocation.payload, invocation, controlPlaneUrl, environment: process.env, docker: evalDocker, workspaceKey: () => setupWorkspaceKey(rootPath) }),
           ...signedInRunnerForMember(signedInRunnerFor),
           // SR-1: the second reviewer's models, each with its own session (and proxy route).
           ...(invocation.payload.workflowSecondReviewer === undefined ? {} : { secondReviewer: { candidates: secondReviewerRuntimes(invocation.payload, proxy, process.env, (slot) => lazyModelProxy({ baseUrl: process.env.AGENTX_MODEL_PROXY_URL || controlPlaneUrl, source: modelAccessSource({ controlPlaneUrl, capability: invocation.callbackCapability, slot }) })) ?? [], ...(invocation.payload.workflowSecondReviewer.context === undefined ? {} : { context: invocation.payload.workflowSecondReviewer.context }) } }),

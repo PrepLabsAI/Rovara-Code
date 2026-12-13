@@ -36,6 +36,19 @@ export function withEvalPinnedCandidate<T>(repositories: readonly CandidateRepos
   return pins.run(Object.freeze({ repositories: [...repositories], candidates: candidates.map(candidate => Object.freeze({ ...candidate })), signal, ...(round === undefined ? {} : { round: Object.freeze({ ...round }) }) }), run);
 }
 
+/**
+ * AI behaviour checks: the pinned check's repository, its two commits and the round, for the single-repository task (the runner is a path of one repository). Undefined outside `withEvalPinnedCandidate`, with no round, for a task of several
+ * repositories, or when the candidate is not a commit: the checks then cannot run in a fresh sealed round ("Couldn't check", never a block).
+ */
+export function pinnedFreshRepository(): { readonly directory: string; readonly baseCommit: string; readonly candidateCommit: string; readonly candidateTree: string; readonly round: EvalCheckRound } | undefined {
+  const pin = pins.getStore();
+  if (pin === undefined || pin.round === undefined || pin.signal.aborted || pin.repositories.length !== 1 || pin.candidates.length !== 1) return undefined;
+  const repository = pin.repositories[0]!; const candidate = pin.candidates[0]!;
+  const base = repository.baseCommitSha;
+  if (base === undefined || !objectId.test(base) || candidate.repositoryId !== repository.repositoryId || candidate.baseCommitSha !== base || !objectId.test(candidate.commitSha) || !objectId.test(candidate.treeSha)) return undefined;
+  return { directory: repository.directory, baseCommit: base, candidateCommit: candidate.commitSha, candidateTree: candidate.treeSha, round: pin.round };
+}
+
 /** True while a pinned candidate is in force (inside `withEvalPinnedCandidate`). The worker-verification test uses it to pin WHERE the shared plan read happens. */
 export function evalPinnedCandidateActive(): boolean { return pins.getStore() !== undefined; }
 
