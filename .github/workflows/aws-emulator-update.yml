@@ -4,7 +4,10 @@ name: AWS Emulator engine update
 # the Foundation template pins, and the touched tests. It publishes nothing. When there is an update it uploads the two commits (as `git format-patch` files) and the checked state file as the workflow
 # artifact `emulator-update`, and opens (or updates) ONE issue labelled `emulator-update` that names the release, the differences, the checks and the controller's commands. A quiet week does nothing.
 #
-# There is no personal access token, no secret and no write token: the job's own GITHUB_TOKEN reads the repository and writes issues (the two permissions below), and nothing else.
+# There is no personal access token, no secret and no write token. Two jobs, so the job that runs the build, the tests and the fork's Go code never has a token that can write anything:
+#   prepare (contents: read, issues: read): reads the release list and the open update pull requests (gh only, before any build), then prepares with NO token in its environment and uploads the artifact;
+#   notify  (contents: read, issues: write; needs prepare): a fresh runner that runs only mainline's script and gh, from the artifact's strictly parsed state file, and opens or updates the issue. Its
+#            token is never on the runner that ran untrusted code (a step there could otherwise read it from the runner's memory or rewrite the script a later step runs).
 # The controller publishes: `scripts/aws-emulator/publish-update.sh <run id>` on the Mac with its own `gh` login downloads the artifact, re-verifies the package's sha256 and signature itself (never trusting the
 # artifact alone), re-applies the commits as m2, re-runs the table `--check`, runs gitleaks and the port guard on both ranges, pushes the fork branches and the Code branch, opens the pull request (`emulator-update`,
 # `full-ci`) and closes the issue. Nothing here merges anything: a person reviews the pull request.
@@ -21,34 +24,37 @@ on:
   schedule:
     - cron: "23 7 * * 1"
 
-permissions:
-  contents: read
-  issues: write
+permissions: {}
 
 concurrency:
   group: aws-emulator-update
   cancel-in-progress: false
 
 jobs:
-  update:
+  prepare:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      updated: ${{ steps.prepare.outputs.updated }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: mainline
           fetch-depth: 1
           persist-credentials: false
+      # no package cache: nothing this job writes is restored into another workflow
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version-file: .node-version
-          cache: npm
       # The same Go release the image build compiles the front with (environments/local-aws/Containerfile: golang:1.26.11); a test keeps the two equal.
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: "1.26.11"
           cache: false
-      # The only step before the last that holds the job token, and it runs gh only: it reads AWS's release list and whether an update pull request is already open, into files.
+      # The only step of this job that holds the (read-only) job token, and it runs gh only, before anything is built: AWS's release list and the open update pull requests, into files.
       - name: Read the release list and the open update pull requests
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -72,9 +78,31 @@ jobs:
           path: ${{ runner.temp }}/emulator-update/artifact
           if-no-files-found: error
           retention-days: 30
+
+  notify:
+    needs: prepare
+    if: ${{ needs.prepare.outputs.updated == 'true' && !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: mainline
+          fetch-depth: 1
+          persist-credentials: false
+      # Node runs update-engine.ts (the strict state parser) directly: no npm install, no package from the artifact
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: emulator-update
+          path: ${{ runner.temp }}/emulator-update/artifact
       # Holds the job token and runs gh only: opens (or updates) the one issue for the controller.
       - name: Open or update the emulator-update issue
-        if: ${{ steps.prepare.outputs.updated == 'true' && !inputs.dry_run }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}

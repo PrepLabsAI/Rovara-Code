@@ -21,6 +21,8 @@
 //        Parses the prepared update's state file STRICTLY (every key, in order, each value of its exact shape, nothing else; see parseState) and prints one value. The file is data, never sourced.
 //   node scripts/aws-emulator/update-engine.ts files code|fork
 //        The only paths the update's Code commit / fork commit may change, one per line (the prepare phase stages exactly these; the publish script refuses a commit that changes anything else).
+//   node scripts/aws-emulator/update-engine.ts foundation-check --diff <git diff -U0 output>
+//        Exit 0 only when the diff changes nothing but 64-hex pins and the one Starter tag value: every removed line, with those values masked, pairs with an added line (see foundationEditsOutsidePins).
 //
 // Node runs this file directly, so only erasable syntax and only Node's own modules. Every network call is a read of a public address; no credential is read here (GITHUB_TOKEN, optional and for the rate limit only, is read
 // when set; the workflow's prepare step holds none and reads the release list from a file).
@@ -197,6 +199,23 @@ export function rewriteForkGenPins(text: string, pins: { tableSha256: string; en
 export function setForkModelsSha(text: string, sha: string): string {
   if (!HEX64.test(sha)) return fail("the models sha256 is not 64 hex");
   return replaceOnce(text, /^(\s*pinModelsSHA\s*= )""$/mu, `$1"${sha}"`, "pinModelsSHA");
+}
+
+/**
+ * The lines of a `git diff -U0` of the Foundation pin files that change more than a 64-hex pin or the Starter tag value (`rovara-local-aws-<release>`): with those values masked, the removed lines and the
+ * added lines must be the same lines (as a multiset). Empty = only pins moved. A line merely CONTAINING a hash is not enough: any other change on it (or an added line with no removed twin) is reported.
+ */
+export function foundationEditsOutsidePins(diff: string): string[] {
+  const mask = (line: string): string => line.replace(/[0-9a-f]{64}/gu, "<sha256>").replace(/rovara-local-aws-1\.0\.[0-9]{1,5}/gu, "rovara-local-aws-<release>");
+  const changed = diff.split("\n").filter((line) => /^[+-]/u.test(line) && !/^(\+\+\+|---) /u.test(line));
+  const removed = changed.filter((line) => line.startsWith("-")).map((line) => mask(line.slice(1)));
+  const outside: string[] = [];
+  for (const line of changed.filter((candidate) => candidate.startsWith("+"))) {
+    const twin = removed.indexOf(mask(line.slice(1)));
+    if (twin < 0) outside.push(line);
+    else removed.splice(twin, 1);
+  }
+  return [...outside, ...removed.map((line) => `-${line}`)];
 }
 
 /** The fork files that state the service count in prose or in a test. */
@@ -397,8 +416,13 @@ export async function main(argv: readonly string[]): Promise<number> {
       process.stdout.write(`${(kind === "code" ? CODE_COMMIT_FILES : FORK_COMMIT_FILES).join("\n")}\n`);
       return 0;
     }
+    case "foundation-check": {
+      const outside = foundationEditsOutsidePins(readFileSync(resolve(argOf(args, "--diff")), "utf8"));
+      if (outside.length > 0) return fail(`the Foundation pin edits change more than hashes and the Starter tag value:\n${outside.slice(0, 20).join("\n")}`);
+      return 0;
+    }
     default:
-      return fail("usage: node scripts/aws-emulator/update-engine.ts resolve|apply|set-fork-commit|fork-pins|set-models-sha|diff|state-get|files ...");
+      return fail("usage: node scripts/aws-emulator/update-engine.ts resolve|apply|set-fork-commit|fork-pins|set-models-sha|diff|state-get|files|foundation-check ...");
   }
 }
 

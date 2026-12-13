@@ -11,7 +11,8 @@
 #                                      3. regenerates Code's service table from that release's source and scores (gen-service-table.ts, then `--check`);
 #                                      4. regenerates the fork's front (a commit on the fork commit Code pins; vet + tests) and moves forkCommit to it;
 #                                      5. re-pins the Foundation template pins that move with the Starter tag (repin-foundation.ts, which refuses anything wider) and runs the touched tests;
-#                                      6. writes the two commits as `git format-patch` files plus a state file into $WORK/artifact (the workflow uploads that directory as an artifact). Nothing is pushed.
+#                                      6. writes the two commits as `git format-patch` files, the state file and the table diff into $WORK/artifact (the workflow uploads that directory as an artifact).
+#                                         Nothing is pushed.
 #   notify   (the job token: gh only)  opens (or updates) ONE issue labelled `emulator-update` that names the release, the differences, the checks and the controller's commands. A quiet week does nothing.
 #
 # What it never does: push, open a pull request, merge, build or push the image, pin a digest, or touch AWS (no credential is available to it). Every step runs under `set -e`, and a failure stops the run
@@ -45,7 +46,8 @@ if [ "$PHASE" = fetch ]; then
   # reads only: the public release list and the open update pull requests (GH_TOKEN is the job token, which can do nothing here but read)
   GH_TOKEN="${GITHUB_TOKEN:?the fetch phase needs the job token (GITHUB_TOKEN)}"; export GH_TOKEN
   gh api "repos/aws/aws-emulator/releases?per_page=100" > "$WORK/releases.json"
-  gh pr list --repo "$CODE_REPO" --label "$LABEL" --state open --json number,url --jq '.[] | "#\(.number) \(.url)"' > "$WORK/open-update-pr.txt"
+  # through the issues list (it lists pull requests too, marked pull_request), so the job needs no pull-requests permission
+  gh api "repos/$CODE_REPO/issues?labels=$LABEL&state=open&per_page=100" --jq '.[] | select(.pull_request) | "#\(.number) \(.html_url)"' > "$WORK/open-update-pr.txt"
   say "fetched the release list; open update pull requests: $(wc -l < "$WORK/open-update-pr.txt" | tr -d ' ')"
   exit 0
 fi
@@ -68,7 +70,11 @@ if [ "$PHASE" = notify ]; then
     echo
     echo "## What differs ($OLD -> $NEW)"
     echo
-    cat "$OUT/table-diff.md"
+    # the job's own words, fenced and without backticks so no text in it can render as markdown or close the fence (the controller's commands below use only the run id)
+    echo '```text'
+    tr -d '`' < "$OUT/table-diff.md" | head -c 20000
+    echo
+    echo '```'
     echo
     echo "## Verified in the job"
     echo
@@ -84,7 +90,7 @@ if [ "$PHASE" = notify ]; then
     echo "scripts/aws-emulator/publish-update.sh $RUN_ID"
     echo '```'
     echo
-    echo "The script downloads the artifact, re-verifies the package's sha256 and signature itself (never trusting the artifact alone), re-applies the two commits as m2, re-runs \`--check\` on the table and the fork's \`gen -check\`, runs gitleaks and the port guard on both ranges, pushes the fork branches \`rovara/engine-$NEW\` and \`snapshot/<12>\` (never main, never forced) and a Code branch, opens the Code pull request (labels \`$LABEL\`, \`full-ci\`) and closes this issue. It never merges."
+    echo "The script downloads the artifact, re-verifies the package's sha256 and signature itself (never trusting the artifact alone), re-applies the two commits as m2 (the fork commit only when its tree is exactly the one the pinned fork's own generator makes on the Mac), re-runs \`--check\` on the table, runs gitleaks and the port guard on both ranges, pushes the fork branches \`rovara/engine-$NEW\` and \`snapshot/<12>\` (never main, never forced) and a Code branch, opens the Code pull request (labels \`$LABEL\`, \`full-ci\`) and closes this issue. It never merges."
     echo
     echo "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
   } > "$WORK/issue-body.md"
@@ -127,7 +133,6 @@ $UPDATE apply --resolved "$WORK/engine/resolved.json"
 node scripts/aws-emulator/gen-service-table.ts --engine-src "$SRC" --scores "$SCORES"
 node scripts/aws-emulator/gen-service-table.ts --engine-src "$SRC" --scores "$SCORES" --check
 $UPDATE diff --old "$WORK/old-table.json" --new "$TABLE" > "$OUT/table-diff.md"
-OLD_COUNT="$(node -p "JSON.parse(require('fs').readFileSync('$WORK/old-table.json','utf8')).services.length")"
 
 # ---- 4. the fork's front
 FORK="$WORK/fork"
@@ -167,38 +172,7 @@ npx vitest run --maxWorkers=2 \
   tests/unit/aws-emulator-update-engine.test.ts tests/contract/local-aws-image-build-infrastructure.test.ts tests/contract/legacy-templates.test.ts tests/contract/named-templates.test.ts
 node scripts/aws-emulator/gen-service-table.ts --engine-src "$SRC" --scores "$SCORES" --check
 
-# ---- the pull request body
-{
-  echo "Moves the AWS Emulator engine from \`$OLD\` to \`$NEW\`, AWS's newest signed release. Prepared by the weekly engine updater (a GitHub Actions job with no write token) and published by the controller with \`scripts/aws-emulator/publish-update.sh\`, which re-verified the package and re-applied the commits. **A person reviews it, nothing here merges it**."
-  echo
-  echo "## What differs ($OLD -> $NEW)"
-  echo
-  cat "$OUT/table-diff.md"
-  echo
-  echo "## Pins moved"
-  echo
-  echo "- \`scripts/aws-emulator/gen-service-table.ts\`: version \`$NEW\`, commit \`$(field commit)\`, scores sha256 \`$(field scoresGzSha256)\` (gzip) / \`$(field scoresJsonSha256)\` (unzipped; the release's scores asset, equal to the digest GitHub publishes for it)."
-  echo "- \`HOSTED_AWS_EMULATOR_BUILD.engineDebSha256\`: \`$(field debSha256)\`. **Verified by \`scripts/aws-emulator/verify-engine-package.sh\`**: sha256 of \`aws-emulator_${NEW}-1_amd64.deb\` and gpgv VALIDSIG by the pinned signer \`98BCF336...F624\` (the publishing key's fingerprint is checked first). The Containerfile checks both again at build time."
-  echo "- \`HOSTED_AWS_EMULATOR_BUILD.forkCommit\`: \`$FORK_SHA\` (fork branch \`rovara/engine-$NEW\`, pin branch \`snapshot/${FORK_SHA:0:12}\`, both pushed by \`publish-update.sh\` with its own commit id; the front regenerated from the same table; services $OLD_COUNT -> $(cat "$WORK/service-count"))."
-  echo "- The three Foundation template pins and the two stored snapshots, moved by \`scripts/aws-emulator/repin-foundation.ts\`, which refuses anything but the emulator repository's one Starter tag value (\`rovara-local-aws-$NEW\`)."
-  echo
-  echo "## Checks"
-  echo
-  echo "- The job (Linux, no token): the generated table is reproducible (\`gen-service-table.ts --check\`); the fork's \`gen -check\`, \`go vet ./...\` and \`go test ./...\` pass."
-  echo "- The job's Vitest files: the service table, the generator, the hosted emulator, the wide AWS plan, the updater, the image-build infrastructure and the legacy and named template tests."
-  echo "- The controller's \`publish-update.sh\` (on the Mac, before it pushed anything): see the section it appends below."
-  echo
-  echo "## After this merges (the controller's steps; no AWS credential exists in GitHub)"
-  echo
-  echo "1. **Foundation deploy** (beta, then prod at the owner's go): the emulator repository's \`Starter\` tag moves to \`rovara-local-aws-$NEW\`, so the Foundation stack changes by that one tag value. \`cdk diff\` first; expect only that tag."
-  echo "2. **Build the image** with CodeBuild at the merged commit: \`aws codebuild start-build --project-name rovara-beta-local-aws-image --environment-variables-override name=CODE_COMMIT,value=<merged commit>,type=PLAINTEXT\` (see EMULATOR-IMAGE-BETA-1213.md step 3); read \`LOCAL_AWS_IMAGE_DIGEST\`."
-  echo "3. **Pin the digest**: \`npx tsx scripts/local-aws-image.ts pin <digest>\` in a fresh branch (a guard file: the diff must be ONE line), PR with \`full-ci\`."
-  echo "4. **Copy to prod** by digest (\`scripts/test-services-mirror.ts --from-registry\`) and prove with a real task: its proof shows \`Emulated by AWS Emulator $NEW\`."
-  echo
-  echo "Until step 3 merges, the image of the previous release stays pinned and \`checkEmulatorEngine\` refuses a mismatch, so merge this PR only when the controller is ready to run steps 1 to 3 (the service table and the image must move together)."
-  echo
-  echo "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
-} > "$OUT/pr-body.md"
+# (the pull request body is written by publish-update.sh from what it verified: nothing the job writes reaches the pull request)
 
 # exactly the files the update owns (update-engine.ts files code): publish-update.sh refuses a commit that changes anything else
 $UPDATE files code | xargs git add --
