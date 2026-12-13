@@ -226,7 +226,8 @@ export const GROWTH_WORDS = {
   callLimit: (level: string): string => `This change grew to ${level}, and Rovara has already asked the reviewer as many times as it will for this version, so it did not run the ${level} reviews again. It can't merge yet.`,
   /** The whole task was put to the reviewer as many times as Rovara will by itself: a count, not a spending limit. A person decides: Retry lets it ask again (the count starts again once, audited). */
   taskCallLimit: (level: string): string => `This change grew to ${level}, and Rovara has already asked the reviewer as many times as it will for this task by itself, so it stopped before the ${level} reviews. It can't merge yet.`,
-  nextTaskCallLimit: "Ask for changes to get a new version reviewed, or close the task.",
+  /** The task's own count is used up: Retry the reviews is what lets it ask again (the count starts again once, for the press). Asking for changes is not offered here as the way on: it is a new version, and the count is the task's. */
+  nextTaskCallLimit: "Retry the reviews to let Rovara ask again, or close the task.",
   /**
    * The same states in one short sentence each, for the headline, the pill and the status line (the headline holds `TASK_VIEW_HEADLINE_MAX` characters, reason and next step together: the full sentences above were cut off mid-sentence
    * there, and the next step with them). The full sentence stays what the merge view and the press say.
@@ -251,7 +252,16 @@ export const GROWTH_WORDS = {
   /** Found problems, or could not run on this version: a new version gets new reviews. */
   nextNeedsYou: "Ask for changes to get a new version reviewed, or close the task.",
   /** Could not run: a retry asks for the reviews again on this version. */
-  nextRetry: "Ask for changes to get a new version reviewed, or close the task.",
+  nextRetry: "Retry the reviews, ask for changes to get a new version reviewed, or close the task.",
+  /** The reviews cannot run on this version and a retry would meet the same answer (it is too large, or this version used its own calls): a new version is reviewed afresh. */
+  nextNewVersion: "Ask for changes to get a new version reviewed, or close the task.",
+  /** Why a press of Retry the reviews was refused (the move is offered only where a retry can help; each cause says what will work). */
+  retryRefused: {
+    mustFix: "The reviews found problems that must be fixed, and a retry would not change that. Ask for changes to get a new version reviewed, or close the task.",
+    cap: "A spending limit stopped the reviews, and a retry cannot lift it. Raise the limit (or wait for it to reset) and Rovara runs them again by itself, or close the task.",
+    version: "Rovara has already asked the reviewer as many times as it will for this version, so a retry would be refused again. Ask for changes to get a new version reviewed, or close the task.",
+    nothing: "There are no reviews to retry on this version right now.",
+  },
   nextUnsupported: "Choose another checking model, or close the task.",
   nextRaiseLimit: "Raise the task's spending limit, or close the task.",
   /** The project's per-task limit stopped them: a project admin, or a company owner or admin, raises it in the project's settings. */
@@ -359,7 +369,7 @@ export const DISPATCH_GAVE_UP_WORDS: Readonly<Record<DispatchGaveUpCode, string>
 /** The action ids that make the pill "Needs you" for a person who is offered one. NOT `task.merge` (a pull request that waits is "In review"), `task.stop`, `task.close`, `task.continue`, `people.*` or `pull-request.keep`. */
 export const DECISION_MOVES: readonly string[] = [
   "plan.approve", "plan.approve-anyway", "plan.request-changes", "plan.reject", "hold.release", "task.answer", "step.retry", "task.review", "work.send-back", "findings.resolve",
-  "feedback.fix", "feedback.dismiss", "feedback.answer", "feedback.retry-review", "pull-request.open",
+  "feedback.fix", "feedback.dismiss", "feedback.answer", "feedback.retry-review", "task.retry-reviews", "pull-request.open",
 ];
 
 // ---- the status model's words (legacy column: the old "one status model" keys stay until the CLI, MCP and inbox move, step 4)
@@ -417,6 +427,7 @@ export const ACTION_WORDS: Readonly<Record<TaskActionId, { label: string; done: 
   "task.merge": { label: "Merge", done: "Merged." },
   "task.continue": { label: "Send more instructions", done: "Instructions sent." },
   "task.review": { label: "Review again", done: "Reviewing again." },
+  "task.retry-reviews": { label: "Retry the reviews", done: "Retrying the reviews." },
   "pull-request.open": { label: "Open a pull request", done: "Opening the pull request." },
   "task.answer": { label: "Answer the questions", done: "Answers sent." },
   "people.view": { label: "People", done: "" },
@@ -450,6 +461,7 @@ export const NOT_ALLOWED_WORDS: Readonly<Record<TaskActionId | "task.message", s
   "task.merge": "Only the task's owner, a co-owner, a project admin or a company admin can merge this task.",
   "task.continue": "Only the task's owner can send more instructions.",
   "task.review": "Only the task's owner can ask for the reviews again.",
+  "task.retry-reviews": "Only the task's owner can retry the reviews.",
   "pull-request.open": "Only the task's owner can open the pull request.",
   "task.answer": "Only the task's owner can answer its questions.",
   "people.view": "Only the task's owner can see who is on this task.",

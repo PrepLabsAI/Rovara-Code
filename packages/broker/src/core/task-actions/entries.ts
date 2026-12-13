@@ -15,6 +15,7 @@ import {
 import { describeApprove, describeApproveAnyway, describeReject, describeRequestChanges, performApprove, performApproveAnyway, performReject, performRequestChanges, planApproveAnywayRisk, planApproveAnywayWhen, planApproveRisk, planApproveWhen, planWhen } from "./effects/plan.js";
 import { describeHoldRelease, holdReleaseRisk, holdReleaseWhen, performHoldRelease } from "./effects/hold.js";
 import { performRemindAdmins, remindAdminsWhen } from "./effects/remind-admins.js";
+import { performRetryReviews, retryReviewsWhen } from "./effects/retry-reviews.js";
 import { describeDesignFirst, designFirstWhen, performDesignFirst } from "./effects/design-first.js";
 import type { TaskActionEntry } from "./types.js";
 
@@ -33,6 +34,7 @@ export const TASK_ACTION_ENTRIES: readonly TaskActionEntry[] = [
   { id: "hold.release", who: "plan-decider", risk: holdReleaseRisk, label: wordsOf("hold.release"), when: (env, task) => holdReleaseWhen(env, task), describe: describeHoldRelease, perform: performHoldRelease },
   { id: "step.retry", who: "owner", risk: money, label: retryLabel, dialog: (task) => task.workflow !== undefined && retryKindOf(task.workflow) === "checks" && checkChoiceOf(task.workflow) !== undefined, when: (_env, task) => stepRetryWhen(task), describe: (env, _caller, task) => describeStepRetry(env, task), perform: performStepRetry },
   { id: "task.review", who: "owner", risk: money, label: () => stepRetryLabel("REVIEW"), dialog: () => false, when: (_env, task) => reviewWhen(task), describe: describeReview, perform: performReview },
+  { id: "task.retry-reviews", who: "owner", risk: money, label: wordsOf("task.retry-reviews"), when: (env, task) => retryReviewsWhen(env, task), perform: performRetryReviews },
   { id: "work.send-back", who: "owner", risk: money, label: wordsOf("work.send-back"), when: (_env, task) => sendBackWhen(task), describe: describeSendBack, perform: performSendBack },
   { id: "findings.resolve", who: "owner", risk: findingsRisk, label: wordsOf("findings.resolve"), when: (_env, task) => findingsWhen(task), describe: describeFindings, perform: performFindings },
   { id: "feedback.fix", who: "owner", risk: money, label: wordsOf("feedback.fix"), when: (_env, task) => feedbackChoiceWhen(task), describe: describeFix, perform: performFix },

@@ -187,6 +187,15 @@ export function grownReviewPrompt(role: GrownReviewRole, level: "standard" | "ri
   ].join("\n");
 }
 
+/** The place one review's answer is kept (see `tier-review-budget.ts` `roleReviewKeep`): `get` the answer already paid for, `put` one that has just returned (only a completed one is kept). */
+export interface RoleKeep {
+  get(role: GrownReviewRole): Promise<GrownReviewResult | undefined>;
+  put(role: GrownReviewRole, result: GrownReviewResult): Promise<void>;
+}
+
+/** The failure word of a round that stopped before a review because the pass had no time left for it: nothing was asked, nothing is recorded, and the next pass asks the review that is missing. */
+export const DEFERRED = "deferred";
+
 export interface GrownReviewResult {
   /** Every review ran and answered in the right shape. */
   completed: boolean;
@@ -223,16 +232,34 @@ async function oneReview(call: TierReviewCall, model: ModelSelection | undefined
   return { completed: true, findings: findings.length, mustFix: findings.filter((finding) => (finding as { mustFix: boolean }).mustFix).length };
 }
 
+/**
+ * One review of the round: the one that passed on this head already, the one kept when its call returned, or a call made now (and kept the moment it returns). Undefined: not started, the pass has no time to see it through. A pass's first
+ * call always starts; a later one only when `canStart` says so (a call the function's end cuts off is paid for and lost).
+ */
+async function roleReview(input: Parameters<typeof runGrownReviews>[0], role: GrownReviewRole, called: { any: boolean }): Promise<GrownReviewResult | undefined> {
+  if (input.passed?.includes(role) === true) return { completed: true, findings: 0, mustFix: 0 };
+  const kept = await input.keep?.get(role);
+  if (kept !== undefined) return kept;
+  if (called.any && input.canStart?.() === false) return undefined;
+  called.any = true;
+  const done = await oneReview(input.call, input.model.model, role, grownReviewPrompt(role, input.level, input.files, input.patchText), input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter === undefined ? undefined : (prompt) => input.meter!(role, prompt));
+  await input.keep?.put(role, done);
+  return done;
+}
+
 /** The reviews of a grown tier (code and security) on exactly the patch given (the gate's read at the current head). Both must complete; what cannot be put to them does not complete. */
-export async function runGrownReviews(input: { call: TierReviewCall; model: CheckingModel; level: "standard" | "risky"; files: readonly string[]; patchText: string; timeoutMs?: number; meter?: (purpose: TierReviewPurpose, prompt: string) => Promise<TierMeterAnswer>; /** Reviews that already passed on this head: not asked, not paid for, again. */ passed?: readonly GrownReviewRole[] }): Promise<GrownReviewResult> {
+export async function runGrownReviews(input: { call: TierReviewCall; model: CheckingModel; level: "standard" | "risky"; files: readonly string[]; patchText: string; timeoutMs?: number; meter?: (purpose: TierReviewPurpose, prompt: string) => Promise<TierMeterAnswer>; /** Reviews that already passed on this head: not asked, not paid for, again. */ passed?: readonly GrownReviewRole[];
+  /** Each review's answer, kept the moment it returns and read before it is asked: a round that is cut off after one review pays for the other one only. */ keep?: RoleKeep;
+  /** Asked before a call that follows another call of this round: false (the pass has no time left to see an answer through) leaves it for the next pass, unrecorded. */ canStart?: () => boolean }): Promise<GrownReviewResult> {
   if (input.model.refused !== undefined) return { completed: false, findings: 0, mustFix: 0, failure: "refused" };
   if (input.patchText.trim() === "") return { completed: false, findings: 0, mustFix: 0, failure: "empty" };
   if (input.patchText.length > REVIEW_PATCH_MAX_CHARS) return { completed: false, findings: 0, mustFix: 0, failure: "too_large" };
   const results: GrownReviewResult[] = [];
   const roles: NonNullable<GrownReviewResult["roles"]> = {};
+  const called = { any: false };
   for (const role of ["code_review", "security_review"] as const) {
-    const done: GrownReviewResult = input.passed?.includes(role) === true ? { completed: true, findings: 0, mustFix: 0 }
-      : await oneReview(input.call, input.model.model, role, grownReviewPrompt(role, input.level, input.files, input.patchText), input.timeoutMs ?? REVIEW_TIMEOUT_MS, input.meter === undefined ? undefined : (prompt) => input.meter!(role, prompt));
+    const done = await roleReview(input, role, called);
+    if (done === undefined) return { completed: false, findings: 0, mustFix: 0, failure: DEFERRED, roles };
     results.push(done);
     roles[role] = { completed: done.completed, mustFix: done.mustFix };
     // A review that could not run (no answer) leaves the other one unasked: nothing more is paid for a round that cannot complete.

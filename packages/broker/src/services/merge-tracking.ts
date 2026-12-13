@@ -318,8 +318,8 @@ export interface MergeTrackingService {
   pauseUntil(retryAt: number): void;
   /** Waits for a sweep that is running. */
   idle(): Promise<void>;
-  /** The lighter flow's checks for the tasks the sweeps found owing them, each in its own allowance (model calls take long; the sweep never waits for them). Answers how many ran. */
-  tierChecks(): Promise<number>;
+  /** The lighter flow's checks for the tasks the sweeps found owing them, each in its own allowance (model calls take long; the sweep never waits for them). Answers how many ran. `endsAt`: when the function running the pass ends (ms since the epoch), so no review call is started that it would cut off. */
+  tierChecks(options?: { endsAt?: number }): Promise<number>;
 }
 
 /** What recording a merge needs: the flow's store, the milestones and the session's timeline of ONE company (the tracking pass and the Merge press give the same). */
@@ -653,11 +653,11 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   };
   const stallLogged = new Map<string, number>();
   let tierRunning: Promise<number> | undefined;
-  const runTierPass = async (): Promise<number> => {
+  const runTierPass = async (endsAt: number): Promise<number> => {
     await readCooldown();
     const rows = (await queryAll(store, { pk: companyScoped(companyId, "TIER_CHECKS_DUE"), sk: { op: "beginsWith", prefix: "TASK#" }, filter: when.eq("companyId", companyId) }).catch(() => []))
       .sort((left, right) => Number(left["lastRunAt"] ?? 0) - Number(right["lastRunAt"] ?? 0));
-    const passEnds = now() + TIER_PASS_MAX_MS;
+    const passEnds = Math.min(now() + TIER_PASS_MAX_MS, endsAt);
     let ran = 0;
     for (const row of rows) {
       if (cooldownUntil !== undefined && now() < cooldownUntil) break;
@@ -677,7 +677,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       const { budget, stop } = createReadBudget(now, { requests: TIER_CHECKS_MAX_REQUESTS, ms: Math.min(TIER_CHECKS_MAX_MS, left) });
       let outcome: Awaited<ReturnType<typeof runTierChecks>> | undefined;
       try {
-        outcome = await runTierChecks(flow, task, budget.beforeRequest, options.paidStore);
+        outcome = await runTierChecks(flow, task, budget.beforeRequest, options.paidStore, endsAt);
         ran += 1;
       } catch (error) {
         const limitedUntil = hostRateLimitRetryAt(error);
@@ -847,9 +847,9 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     pauseUntil(retryAt) { cooldownUntil = Math.max(cooldownUntil ?? 0, retryAt); void remember(cooldownUntil); },
     pausedUntil: () => (cooldownUntil !== undefined && now() < cooldownUntil ? cooldownUntil : undefined),
     async idle() { await sweeping?.catch(() => undefined); await tierRunning?.catch(() => undefined); },
-    tierChecks() {
+    tierChecks(tierOptions) {
       // One pass at a time; a task's checks never run twice at once in this process.
-      tierRunning ??= runTierPass().finally(() => { tierRunning = undefined; });
+      tierRunning ??= runTierPass(tierOptions?.endsAt ?? Number.POSITIVE_INFINITY).finally(() => { tierRunning = undefined; });
       return tierRunning;
     },
   };
