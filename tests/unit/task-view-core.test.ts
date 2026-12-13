@@ -30,19 +30,19 @@ const ROWS: Row[] = [
   // the six words, each reachable
   { name: "queued: a task that waits for a place", facts: { queued: { position: 2 } }, status: "queued", stage: "plan", wait: "QUEUED_CAPACITY", who: "rovara", headline: /^Queued\./u },
   { name: "queued: no machine is free", facts: { workflow: wf("IMPLEMENT", "READY"), wait: "no_machine" }, status: "queued", stage: "build", wait: "QUEUED_CAPACITY", who: "rovara" },
-  { name: "working: the code is built", facts: { workflow: wf("IMPLEMENT", "RUNNING") }, status: "working", stage: "build", who: "rovara", headline: /^Rovara is working: Build\./u },
-  { name: "working: a CI fix round says which", facts: { workflow: wf("IMPLEMENT", "RUNNING", { fixSource: "ci", fixRounds: { ci: 2, conflict: 0, feedbackAuto: 0 } }) }, status: "working", stage: "build", headline: /fixing it: Build\. Rovara is fixing the failing checks \(round 2/u },
+  { name: "working: the code is built", facts: { workflow: wf("IMPLEMENT", "RUNNING") }, status: "working", stage: "build", who: "rovara", headline: /^Rovara is working: Building\./u },
+  { name: "working: a CI fix round says which", facts: { workflow: wf("IMPLEMENT", "RUNNING", { fixSource: "ci", fixRounds: { ci: 2, conflict: 0, feedbackAuto: 0 } }) }, status: "working", stage: "build", headline: /fixing it: Building\. Rovara is fixing the failing checks \(round 2/u },
   { name: "working: the reviews run", facts: { workflow: wf("REVIEW", "RUNNING") }, status: "working", stage: "proof" },
   { name: "working: a provider wait is Rovara's, not a person's", facts: { workflow: wf("IMPLEMENT", "READY"), wait: "rate_limit" }, status: "working", stage: "build", who: "rovara", headline: /limiting requests/u },
   { name: "needs you: the plan waits for the reader who may approve it", facts: PLAN, reader: { needed: true, offers: ["plan.approve", "plan.request-changes", "plan.reject", "task.stop"] },
-    status: "needs_you", stage: "plan", action: "plan.approve", secondary: ["plan.request-changes", "plan.reject"], wait: "PLAN_APPROVAL", who: "you", headline: /plan is waiting for approval\. Review it and approve/u },
+    status: "needs_you", stage: "plan", action: "plan.approve", secondary: ["plan.request-changes", "plan.reject"], wait: "PLAN_APPROVAL", who: "you", headline: /^Plan to approve\. Review it and approve/u },
   { name: "needs you: questions about the request", facts: { workflow: wf("UNDERSTAND", "WAITING"), needsPerson: true }, reader: { needed: true, offers: ["task.answer"] }, status: "needs_you", stage: "plan", action: "task.answer", wait: "QUESTION", who: "you" },
   { name: "needs you: the reviewers found problems is a gate, not a stop", facts: { workflow: wf("REVIEW", "BLOCKED"), needsPerson: true, reviewBlock: "findings" }, reader: { needed: true, offers: ["findings.resolve", "work.send-back"] },
     status: "needs_you", stage: "proof", action: "findings.resolve", secondary: ["work.send-back"], wait: "REVIEW_FINDINGS", who: "you" },
   { name: "needs you: Keep going at the limit is a gate, not a stop", facts: { workflow: wf("REVIEW", "BLOCKED", { blockReason: WORKFLOW_BLOCK_REASONS.budgetPaused }) }, reader: { offers: ["task.continue", "task.close"] },
     status: "needs_you", stage: "proof", action: "task.continue", secondary: ["task.close"], wait: "TASK_LIMIT_REACHED", who: "you" },
   { name: "needs you: a pull request ready to merge, for the reader who may merge it (never Done)", facts: { workflow: wf("WAIT_FOR_MERGE", "WAITING"), pullRequestReady: true }, reader: { offers: ["task.merge", "task.close"] },
-    status: "needs_you", stage: "pull_request", action: "task.merge", wait: "READY_TO_MERGE", who: "you" },
+    status: "needs_you", stage: "pull_request", action: "task.merge", wait: "READY_TO_MERGE", who: "you", headline: /^Ready to merge: review the pull request and merge it\./u },
   { name: "needs you: a person's own Stop: retry resumes it", facts: { workflow: wf("IMPLEMENT", "BLOCKED", { blockReason: "stopped" }), stoppedByPerson: true }, reader: { offers: ["step.retry", "task.close"] }, status: "needs_you", stage: "build", action: "step.retry", who: "you" },
   { name: "waiting: the same plan for someone who cannot approve it (the task's owner is named)", facts: PLAN, reader: { needed: false }, status: "waiting", stage: "plan", wait: "PLAN_APPROVAL", who: "person" },
   { name: "waiting: a gate that waits on a project admin names the role", facts: { ...PLAN, askedRole: "project_admin" }, reader: { needed: false }, status: "waiting", stage: "plan", who: "role", wait: "PLAN_APPROVAL" },
@@ -273,6 +273,13 @@ describe("review fixes on the first build (Opus FAIL at 37187eb0e)", () => {
       expect(core.stop?.cause).toContain("[REDACTED]");
       expect(core.headline).toContain("[REDACTED]");
     }
+  });
+
+  it("a document that waits to be approved says what it is, as the task page's card does, on every surface (beta 2026-12-13)", () => {
+    const say = (reviewPhase: string): string => viewOf({ workflow: wf("PLAN_REVIEW", "WAITING", { path: "FULL", reviewPhase }), needsPerson: true }, { needed: true, offers: ["plan.approve", "plan.request-changes"] }).core.headline;
+    expect(say("REQUIREMENTS")).toMatch(/^Requirements to approve\. Review it and approve/u);
+    expect(say("DESIGN")).toMatch(/^Design to approve\. Review it and approve/u);
+    expect(say("PLAN")).toMatch(/^Plan to approve\. Review it and approve/u);
   });
 
   it("a person's Stop does not hide a decision the reader holds: the owner offered plan.approve (not step.retry) gets the plan as their move", () => {

@@ -163,12 +163,25 @@ describe("review findings", () => {
 });
 
 describe("close", () => {
+  it("says an open pull request stays on GitHub only when the task has one", async () => {
+    const withPr = WorkflowSnapshotSchema.parse({
+      ...blockedReview({}, [report("CRITIC", "PASS", []), report("SECURITY", "PASS", [])]), stage: "WAIT_FOR_MERGE", state: "WAITING", blockReason: undefined,
+      pullRequests: [{ repositoryId: "demo", number: 7, url: "https://example.com/pull/7", required: true, state: "OPEN", candidateDigest: code.digest, headSha: "b".repeat(40) }],
+    });
+    const world = await seed({ workflow: withPr });
+    const described = describeOk(await describeAction(envOf(world), ownerCaller(world), { actionId: "task.close", taskId: TASK_ID, binding: { revision: 6 } }));
+    expect(described.confirm!.lines).toContain("The open pull request stays on GitHub.");
+    const merged = await seed({ workflow: WorkflowSnapshotSchema.parse({ ...withPr, pullRequests: [{ ...withPr.pullRequests![0]!, state: "MERGED" }] }) });
+    const after = describeOk(await describeAction(envOf(merged), ownerCaller(merged), { actionId: "task.close", taskId: TASK_ID, binding: { revision: 6 } }));
+    expect(after.confirm!.lines.join("\n")).not.toContain("pull request");
+  });
   it("always asks for the confirm (danger), and a close without its digest writes nothing", async () => {
     const world = await seed();
     const binding = { revision: 6 };
     const described = describeOk(await describeAction(envOf(world), ownerCaller(world), { actionId: "task.close", taskId: TASK_ID, binding }));
     expect(described.confirm).toMatchObject({ danger: true, button: "Close task" });
-    expect(described.confirm!.lines.join("\n")).toContain("pull request stays on GitHub");
+    // No pull request exists on this task, so the confirm does not say one stays on GitHub (beta 12-13).
+    expect(described.confirm!.lines.join("\n")).not.toContain("pull request");
     expect(described.confirm!.lines.join("\n")).toContain("evidence");
     const before = await stateOf(world.h);
     expect(refused(await performRegistryAction(envOf(world), ownerCaller(world), press("task.close", binding)))).toMatchObject({ reason: "needs_input", writes: "none" });

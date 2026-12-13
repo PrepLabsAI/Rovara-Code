@@ -58,6 +58,7 @@ describe("where a task says it came from", () => {
     { name: "a GitHub issue", record: { origin: "github_issue", client: "GitHub" }, want: { kind: "github", label: "GitHub" } },
     { name: "the web app", record: { origin: "app", client: "the web app" }, want: { kind: "web", label: "Web" } },
     { name: "the CLI", record: { origin: "cli", client: "the CLI" }, want: { kind: "api", label: "API" } },
+    { name: "Slack's company start (origin cli, the linked Slack account on the record) is Slack, not the API", record: { origin: "cli", client: "Slack", slackUserId: "U123" }, want: { kind: "slack", connector: "slack", label: "Slack" } },
     { name: "a CLI start that CLAIMS to be Slack stays the CLI", record: { origin: "cli", client: "Slack" }, want: { kind: "api", label: "API" } },
     { name: "an old record with the web app's client and no origin", record: { client: "the web app" }, want: { kind: "web", label: "Web" } },
     { name: "a schedule", record: { origin: "schedule", client: "an AI tool" }, want: { kind: "api", label: "API" } },

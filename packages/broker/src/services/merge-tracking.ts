@@ -111,8 +111,13 @@ type ReadState = "github_read_incomplete" | "feedback_incomplete";
 /** A due row of the recovery index, as one sweep reads it. */
 interface DueRow { taskId: string; attempts: number; quiet: number; nextAttemptAt: number; lastAttemptAt: number; lastHintAt: number; /** Why the last pass failed (`PassFailureClass`), while the row has not been read since: a pass that timed out is given the whole window next. */ lastFailure?: string; /** The last pass could not read the pull request's files from the code host: the change's tier is still owed. */ verifyOwed: boolean }
 interface RowOutcome { result: MergeRecoveryResult; readState?: ReadState }
-/** Fairness: the fewest failed attempts first, then the longest since the last attempt (round robin), then the earliest due. */
-const dueOrder = (left: DueRow, right: DueRow): number => left.attempts - right.attempts || left.lastAttemptAt - right.lastAttemptAt || left.nextAttemptAt - right.nextAttemptAt || (left.taskId < right.taskId ? -1 : left.taskId > right.taskId ? 1 : 0);
+/**
+ * Fairness: the fewest failed attempts first, then the rows that changed on their last read (`quiet` 0: a new pull request settling "is there CI here", a draft being taken out of draft) before the rows that have been quiet for passes (a pull
+ * request that waits for a person to merge), then the longest since the last attempt (round robin), then the earliest due. Without the `quiet` step a row that had just changed went to the back of the round robin after every read, and a no-CI
+ * pull request, which needs four or five reads in a row to reach "Ready to merge", waited a whole round (about five minutes with ten rows due) between each: 25 to 36 minutes in all (beta 2026-12-13). A quiet row is not starved: the
+ * longest overdue row still goes first in one slot of each pass (`orderDue`).
+ */
+const dueOrder = (left: DueRow, right: DueRow): number => left.attempts - right.attempts || left.quiet - right.quiet || left.lastAttemptAt - right.lastAttemptAt || left.nextAttemptAt - right.nextAttemptAt || (left.taskId < right.taskId ? -1 : left.taskId > right.taskId ? 1 : 0);
 /**
  * How long past its due time a row may wait before aging beats the attempts penalty. Healthy rows come due every poll, so a row that has waited more than a few polls unread is being starved by them (prod 2026-12-10: a new
  * pull request whose first pass timed out, attempts 1, sorted behind ten healthy rows that were due again every minute and was never read again).

@@ -7,6 +7,7 @@ import { EMPTY_PROOF, proofLevelFor, taskMoneyValue, type CheckResult, type Plan
 import type { TaskRecord } from "../task-flow/records.js";
 import { sourceOfRecord } from "../sources/registry.js";
 import { clip, stageOf } from "./view.js";
+import { askedWords } from "./asked-words.js";
 
 /** What a caller adds that the record does not hold: the reader's share of the task's money (left out for a reader who may not see it). */
 export interface TaskViewExtras {
@@ -141,7 +142,7 @@ export function assembleTaskView(record: TaskRecord, core: TaskViewCore, extras:
     id: record.taskId, version: record.workflow?.revision ?? 0,
     project: { id: record.project, name: record.project },
     source: { ...sourceOfRecord(record), requestedBy: { id: record.developerId, name: record.developerName } },
-    asked: record.requestText ?? record.title, title: clip(record.title, 80),
+    asked: (record.requestText === undefined ? "" : askedWords(record.requestText)) || record.title, title: clip(record.title, 80),
     ...core, ...(core.stage === "done" ? { reached: stageReachedOf(record.workflow) } : {}), ...(questions === undefined || core.wait === undefined ? {} : { wait: { ...core.wait, questions } }),
     proof,
     ...(cost === undefined ? {} : { cost }),

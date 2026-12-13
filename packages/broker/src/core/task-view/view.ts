@@ -7,12 +7,13 @@
 // a block the engine has not typed yet is `PLATFORM_ERROR`, its cause the block's own sentence, until the typed-stop lane raises it at the source. The old pill (`standing.pill`) stays for older readers and is NOT derived from the status: a
 // blocked step the owner may retry is a "Needs you" pill there and Stopped here (an intended difference, see the tests).
 import {
-  ROLE_WORDS, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, stageOfWorkflowStage, taskStatusFor,
-  type ActionOffer, type PersonRef, type RoleKey, type StopCode, type StopFixer, type TaskStatus, type TaskViewAction, type TaskViewCore, type TaskViewOutcome, type TaskViewStatus,
+  PLAN_CARD_WORDS, ROLE_WORDS, STAGE_ACTION_LABEL, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, stageOfWorkflowStage, taskStatusFor,
+  type ActionOffer, type PersonRef, type RoleKey, type StopCode, type StopFixer, type TaskStatus, type TaskViewAction, type TaskViewCore, type TaskViewOutcome, type TaskViewStage, type TaskViewStatus,
   CI_FIX_STOP_PREFIX, isLoginBypassHold, stopOf as stopWordsOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode,
 } from "@agentx/contracts";
 import { typedBlockStopOf } from "./blocked-why.js";
 import { pausedAtLimit } from "../task-flow/keep-going.js";
+import { planDocumentKindOf } from "../plan/answer.js";
 import { stopRefOf } from "./stop-ref.js";
 import type { StandingFacts, TaskState } from "./state.js";
 
@@ -305,16 +306,20 @@ const DECISION_LINES: Readonly<Partial<Record<WaitCode, { reason: string; next: 
 };
 function lineOf(input: ViewInput, gate: Gate | undefined): { reason?: string | undefined; next?: string | undefined; nextOthers?: string | undefined } {
   if (gate?.code === "CHECKS_FAILING") return STATUS_LINES.checksNotFixing;
+  // One set of words on every surface (beta 2026-12-13): a pull request that waits to be merged says "Ready to merge" and a document that waits to be approved says what it is ("Requirements to approve", "Design to approve", "Plan to approve"), as the
+  // task page's card does, never the older "A decision is waiting" or "The plan is waiting for approval" that Slack and Linear printed.
+  if (gate?.code === "READY_TO_MERGE") return STATUS_LINES.readyToMerge;
+  if (gate?.code === "PLAN_APPROVAL" && input.facts.workflow !== undefined && input.facts.stoppedByPerson !== true) return { reason: PLAN_CARD_WORDS.label[planDocumentKindOf(input.facts.workflow)], next: STATUS_LINES.planWaiting.next, nextOthers: STATUS_LINES.planWaiting.nextOthers };
   const own = gate?.code === undefined || gate.moves === "STOPPED_BY_PERSON" || input.facts.stoppedByPerson !== true ? undefined : DECISION_LINES[gate.code];
   return own ?? input.state.status;
 }
 
-function headlineOf(status: TaskViewStatus, input: ViewInput, stop: StopDraft | undefined, gate: Gate | undefined): string {
-  const words = headlineWordsOf(status, input, stop, gate);
+function headlineOf(status: TaskViewStatus, stage: TaskViewStage, input: ViewInput, stop: StopDraft | undefined, gate: Gate | undefined): string {
+  const words = headlineWordsOf(status, stage, input, stop, gate);
   return input.facts.noCi === true && (status === "needs_you" || status === "waiting" || status === "working") ? join(words, `${NO_CI_WORDS}.`) : words;
 }
 
-function headlineWordsOf(status: TaskViewStatus, input: ViewInput, stop: StopDraft | undefined, gate: Gate | undefined): string {
+function headlineWordsOf(status: TaskViewStatus, stage: TaskViewStage, input: ViewInput, stop: StopDraft | undefined, gate: Gate | undefined): string {
   const line = lineOf(input, gate);
   switch (status) {
     case "stopped": return join(VIEW_WORDS.stoppedPrefix, stop?.cause);
@@ -322,7 +327,8 @@ function headlineWordsOf(status: TaskViewStatus, input: ViewInput, stop: StopDra
     case "waiting": return join(sentence(line.reason), sentence(line.nextOthers ?? STATUS_LINES.decisionWaiting.nextOthers), gate?.alsoDecides === true ? ALSO_DECIDES_WORDS : undefined);
     case "queued": return join("Queued.", sentence(line.reason));
     default: {
-      const step = input.state.step?.title;
+      // The step is named in the stage's own words ("Planning", "Building", "Checking": the words the task page's chips say), never the strip's internal step titles ("Spec layer 3: Steps", "Design review (lighter)"): Slack, Linear and the page then say the same thing.
+      const step = input.state.step === undefined ? undefined : STAGE_ACTION_LABEL[stage];
       return join(`${pillOf(input.state.pill === "decision" ? "working" : input.state.pill).words}${step === undefined ? "" : `: ${step}`}.`, sentence(line.reason));
     }
   }
@@ -368,7 +374,7 @@ export function projectTaskViewCore(input: ViewInput): TaskViewCore {
   const wait = waitOf(gate, input);
   const firstStepStarted = firstStepStartedOf(input);
   return {
-    stage, status, headline: clip(headlineOf(status, input, draft, gate), TASK_VIEW_HEADLINE_MAX), move: moveOf(status, input, holder, stop?.stop.action.allowed === true),
+    stage, status, headline: clip(headlineOf(status, stage, input, draft, gate), TASK_VIEW_HEADLINE_MAX), move: moveOf(status, input, holder, stop?.stop.action.allowed === true),
     ...(action === undefined ? {} : { action }), secondary: endMovesOf([...(stop === undefined ? own.secondary : stop.secondary), ...stopWhileWorkingOf(input, status, stop === undefined && gate === undefined)], action, input, status),
     ...(stop === undefined ? {} : { stop: stop.stop }), ...(wait === undefined ? {} : { wait }), firstStepStarted,
     ...queueMembersOf(input, status, firstStepStarted),

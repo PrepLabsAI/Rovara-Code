@@ -174,6 +174,21 @@ it("orders the due rows by failed attempts, then by the longest since the last a
   expect(order).toEqual([b, a, c, TASK_ID]);
 });
 
+it("reads a row that changed on its last read before the rows that have been quiet for passes, so a no-CI pull request is not made to wait a whole round between its reads (beta 2026-12-13)", async () => {
+  const w = await world();
+  const [a, b, c] = await w.addTasks(3);
+  // Last attempted: TASK_ID longest ago, then a, b, c. TASK_ID and a have been quiet; b and c changed on their last read (c is the newest of all).
+  const set = (id: string, quiet: number, lastAttemptAt: number) => w.h.store.update({ key: recoveryRowKey(id), ops: [change.set("attempts", 0), change.set("quiet", quiet), change.set("lastAttemptAt", lastAttemptAt), change.set("nextAttemptAt", 0)] });
+  await set(TASK_ID, 4, 10);
+  await set(a!, 2, 20);
+  await set(b!, 0, 30);
+  await set(c!, 0, 40);
+  const order: string[] = [];
+  hooks.current.reconcile = async (taskId) => { order.push(taskId); return { kind: "OBSERVED" }; };
+  await w.tracking.sweep({ budgetMs: 2_000 });
+  expect(order).toEqual([b, c, a, TASK_ID]);
+});
+
 // Beta 2026-12-08: a row whose `/files` read failed (attempts 1) sorted behind every row with fewer attempts, eight rows were deferred every pass, and its changed files were never read again (the description said "not tested").
 describe("a row whose changed files were not read is read again first (beta 2026-12-08)", () => {
   const owe = (w: Awaited<ReturnType<typeof world>>, taskId: string, attempts: number, lastAttemptAt: number) =>

@@ -89,7 +89,7 @@ export function answersBlock(intent: WorkflowIntent | undefined): string {
 }
 
 /** What Understand found, for the plan step: the restatement and the assumptions, in their own block. "" until Understand is ready. */
-function understandingBlock(intent: WorkflowIntent | undefined): string {
+export function understandingBlock(intent: WorkflowIntent | undefined): string {
   const found = intent?.assessment;
   if (found?.kind !== "ready") return "";
   return [PLAN_UNDERSTANDING_HEADER, inert(found.restatement), ...(found.assumptions.length === 0 ? [] : ["Assumptions:", ...found.assumptions.map((assumption) => `- ${inert(assumption)}`)])].join("\n");
