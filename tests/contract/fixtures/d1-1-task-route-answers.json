@@ -141,7 +141,7 @@
  },
  "admin | GET /": {
   "status": 200,
-  "sha": "a7fb0ac4ef39d5d2"
+  "sha": "aa5004588f0966db"
  },
  "admin | GET /answers": {
   "status": 404,
@@ -761,7 +761,7 @@
  },
  "admin | start": {
   "status": 200,
-  "sha": "5b4defbd01267c99"
+  "sha": "2bf70efd0bf7aa19"
  },
  "colleague | DELETE /": {
   "status": 404,
@@ -905,7 +905,7 @@
  },
  "colleague | GET /": {
   "status": 200,
-  "sha": "bb360cabb57e515f"
+  "sha": "ac321a923e31a125"
  },
  "colleague | GET /answers": {
   "status": 404,
@@ -1525,7 +1525,7 @@
  },
  "colleague | start": {
   "status": 200,
-  "sha": "5b4defbd01267c99"
+  "sha": "2bf70efd0bf7aa19"
  },
  "colleague, moves unwired | DELETE /": {
   "status": 404,
@@ -5345,7 +5345,7 @@
  },
  "old task owner | start": {
   "status": 200,
-  "sha": "2b2be0af4dfe41a6"
+  "sha": "6dc2f3dad8582211"
  },
  "owner | DELETE /": {
   "status": 404,
@@ -5489,7 +5489,7 @@
  },
  "owner | GET /": {
   "status": 200,
-  "sha": "670aed8f959aca5b"
+  "sha": "b3a5eb3033e52cc6"
  },
  "owner | GET /answers": {
   "status": 404,
@@ -6109,7 +6109,7 @@
  },
  "owner | start": {
   "status": 200,
-  "sha": "2b2be0af4dfe41a6"
+  "sha": "6dc2f3dad8582211"
  },
  "owner, moves unwired | DELETE /": {
   "status": 404,
@@ -7017,7 +7017,7 @@
  },
  "script token | GET /": {
   "status": 200,
-  "sha": "b6735854c18fab0b"
+  "sha": "fea8e34f21a51309"
  },
  "script token | GET /answers": {
   "status": 404,
@@ -9165,7 +9165,7 @@
  },
  "stranger | start": {
   "status": 200,
-  "sha": "2b2be0af4dfe41a6"
+  "sha": "6dc2f3dad8582211"
  },
  "stranger, moves unwired | DELETE /": {
   "status": 404,

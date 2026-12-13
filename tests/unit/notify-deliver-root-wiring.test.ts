@@ -51,10 +51,10 @@ describe("the deployed root's notify-deliver pass", () => {
   it("the root builds the pass through the one composition (aws/notify-deliver-pass.ts), and nothing else wraps notify-deliver", () => {
     const root = readFileSync("packages/broker/src/aws/core-engine-root.ts", "utf8");
     expect(root).toMatch(/withNotifyDeliverWork\(provided,/u);
-    for (const wrapper of ["withTaskEndReconcile(", "withMilestoneSweep(", "withDecisionsReconcile("]) expect(root, wrapper).not.toContain(wrapper);
+    for (const wrapper of ["withTaskEndReconcile(", "withMilestoneSweep(", "withDecisionsReconcile(", "withWikiAlways("]) expect(root, wrapper).not.toContain(wrapper);
     const composition = readFileSync("packages/broker/src/aws/notify-deliver-pass.ts", "utf8");
     // The order: the reconcile is the outermost wrap (it runs after the notices, with what is left), the task-end reconcile over the milestone sweep over the notices.
-    expect(composition).toMatch(/return withDecisionsReconcile\(withSweep,/u);
+    expect(composition).toMatch(/return withWikiAlways\(withDecisionsReconcile\(withSweep,/u);
     expect(composition).toMatch(/const withSweep = withTaskEndReconcile\(\s*withMilestoneSweep\(provided,/u);
   });
 });

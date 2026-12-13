@@ -662,7 +662,8 @@ describe("the AWS readers see only workflow rows", () => {
     const projected = await coreTasks.taskMoney!({ developerId: MAYA.developerId, sessionId: "s", name: "Maya" }, task.taskId);
     // DECLARED CHANGE (source label, 2026-12-10): the row also carries the optional `startedFrom`, the task read's words for where the task started (this task's record says an app origin, so "a signed-in app"). Nothing else moved.
     // M1 STATUS: the row also carries where the task stands for its reader (the one rule's pill, phase and step) and the person-free status line; the exact values are pinned in the test below.
-    const served = (await coreTasks.taskStanding!({ developerId: MAYA.developerId, sessionId: "s", name: "Maya" }, task.taskId))!;
+    // A list row asks for its standing the way the list does (`decision-only`): the page's Stop on a working task (JOURNEY-CODE) is an offer a row never carries.
+    const served = (await coreTasks.taskStanding!({ developerId: MAYA.developerId, sessionId: "s", name: "Maya" }, task.taskId, { offers: "decision-only", rowProof: true }))!;
     expect(DeveloperTaskDetailedListResponseSchema.parse(listed.body)).toEqual({ tasks: [{
       taskId: task.taskId, title: "Core work", project: "payments", status: "RUNNING", shared: false, createdAt: row.createdAt, updatedAt: row.updatedAt,
       workflow: { stage: task.workflow!.stage, state: task.workflow!.state, revision: task.workflow!.revision, path: "QUICK" }, costUsd: 1.25, runLimitUsd: 7.5, money: projected?.money,

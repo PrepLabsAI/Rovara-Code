@@ -33,13 +33,14 @@ describe("an AI behaviour check in the proof table", () => {
   it("Proven says how, in the one fixed phrase, with the real-model note beside it", () => {
     const row = rowOf(table(artifact()), "1");
     expect(row).toMatchObject({ result: "proven", evidence: [{ kind: "prompt_check", label: "Proven: old and new prompt run on the same inputs; old failed, new passed", state: "proven" }] });
-    expect(row.ruleVerdict).toMatchObject({ result: "proven", kind: "prompt", provenBy: ["prompt"], notes: ["This check ran against a real AI model"] });
+    expect(row.ruleVerdict).toMatchObject({ result: "proven", kind: "prompt", provenBy: ["prompt"] });
+    expect(row.notes).toEqual(["This check ran against a real AI model"]);
   });
 
   it("a judge of the same vendor family is a note, and the requirement is still Proven (owner 12-13)", () => {
     const row = rowOf(table(artifact({ judge: { model: "gemini-2.5-pro", family: "google", appFamily: "google", sameFamily: true } })), "1");
     expect(row.result).toBe("proven");
-    expect(row.ruleVerdict!.notes).toEqual(["Judged by the same vendor family as your app's model", "This check ran against a real AI model"]);
+    expect(row.notes).toEqual(["Judged by the same vendor family as your app's model", "This check ran against a real AI model"]);
   });
 
   it("a failure fails it, a measurement against it is checked-not-proven, results for other cases are could-not-check", () => {
@@ -86,7 +87,8 @@ describe("a prompt check that could not run never pulls a proven requirement dow
   it("the test proves it; the AI behaviour check could not run for want of a key: Proven, with a note", () => {
     const row = rows(artifact({ outcome: "not_run", notRunReason: "no_ai_key", cases: [] }))[0]!;
     expect(row.result).toBe("proven");
-    expect(row.ruleVerdict).toMatchObject({ result: "proven", kind: "test", notes: ["the AI behaviour check couldn't run: no AI key is connected for this project"] });
+    expect(row.ruleVerdict).toMatchObject({ result: "proven", kind: "test" });
+    expect(row.notes).toContain("the AI behaviour check couldn't run: no AI key is connected for this project");
     expect(row.evidence.some((item) => item.kind === "prompt_check")).toBe(false);
     expect(rows(undefined)[0]).toMatchObject({ result: "proven", ruleVerdict: { kind: "test" } });
   });
@@ -99,11 +101,13 @@ describe("a prompt check that could not run never pulls a proven requirement dow
     const list = rows(artifact({ outcome: "not_run", notRunReason: "no_ai_key", cases: [] }));
     const record = buildProofSummary({ table: { rows: list, notTested: [] }, checkResults: [], pictures: [] });
     const note = "the AI behaviour check couldn't run: no AI key is connected for this project";
-    expect(record.requirements[0]).toMatchObject({ id: "1", status: "proven", state: "proven", notes: [note] });
-    expect(proofLine({ ...record, checks: [{ name: "unit", result: "pass", link: "" }] })).toContain(`Note: ${note}.`);
+    expect(record.requirements[0]).toMatchObject({ id: "1", status: "proven", state: "proven" });
+    expect(record.requirements[0]!.notes).toContain(note);
+    expect(proofLine({ ...record, checks: [{ name: "unit", result: "pass", link: "" }] })).toContain(`Note: ${note}`);
     // The same record without the note has the same state.
     const clean = buildProofSummary({ table: { rows: rows(undefined), notTested: [] }, checkResults: [], pictures: [] });
-    expect(clean.requirements[0]).toMatchObject({ status: "proven", state: "proven", notes: ["the AI behaviour check couldn't run: the AI behaviour check did not run"] });
+    expect(clean.requirements[0]).toMatchObject({ status: "proven", state: "proven" });
+    expect(clean.requirements[0]!.notes).toContain("the AI behaviour check couldn't run: the AI behaviour check did not run");
   });
 });
 

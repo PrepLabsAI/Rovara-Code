@@ -7,7 +7,10 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { GROWTH_WORDS, type WorkflowSnapshot } from "../../packages/contracts/src/index.js";
+import { GROWTH_WORDS, uncheckedCount, type MergeProofStanding, type WorkflowSnapshot } from "../../packages/contracts/src/index.js";
+/** The merge tick for what the merge view showed (Couldn't check and Not proven need one tick, owner 2026-12-13): the count, or nothing when it asked none. */
+const tickOf = (view: { proof?: MergeProofStanding }): { acceptUnchecked?: number } => (view.proof === undefined || uncheckedCount(view.proof) === 0 ? {} : { acceptUnchecked: uncheckedCount(view.proof) });
+
 import { SESSION_FULL_REFRESH_MS } from "../../packages/broker/src/core/sessions/sweep.js";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
 import { REVIEWER_CALLS_PER_HEAD_MAX } from "../../packages/broker/src/core/build-step/tier-review-budget.js";
@@ -127,8 +130,8 @@ function approveHead(w: JourneyWorld, pullRequest: Awaited<ReturnType<JourneyWor
 const viewOf = async (w: JourneyWorld, taskId: string) => (await w.maya("GET", `/v1/app/tasks/${taskId}/merge`)).body as { ready: boolean; message?: string };
 /** The merge button as the web app draws it (the view), then the press the web app makes with what the view showed. */
 async function press(w: JourneyWorld, taskId: string) {
-  const seen = (await w.maya("GET", `/v1/app/tasks/${taskId}/merge`)).body as { mayMerge: boolean; ready: boolean; message?: string; risk: string; heads: unknown };
-  const answer = await w.maya("POST", `/v1/app/tasks/${taskId}/merge`, { requestId: randomUUID(), expectedHeads: seen.heads, risk: seen.risk });
+  const seen = (await w.maya("GET", `/v1/app/tasks/${taskId}/merge`)).body as { mayMerge: boolean; ready: boolean; message?: string; risk: string; heads: unknown; proof?: MergeProofStanding };
+  const answer = await w.maya("POST", `/v1/app/tasks/${taskId}/merge`, { requestId: randomUUID(), expectedHeads: seen.heads, risk: seen.risk, ...tickOf(seen) });
   return { view: { mayMerge: seen.mayMerge, ready: seen.ready, message: seen.message, risk: seen.risk }, status: answer.status, body: answer.body };
 }
 const REFUSED = (message: string) => ({ error: { code: "MERGE_NOT_READY", message } });

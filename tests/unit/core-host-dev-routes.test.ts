@@ -309,7 +309,8 @@ describe("the project wiki's reads on the deployed API", () => {
     const routes = createCoreDevRoutes({ app, companyOf, wiring: () => ({ ...WIRED, wiki }) });
     const index = await routes.route(get(WIKI), remember(OTHER));
     expect(index?.statusCode).toBe(200);
-    expect(JSON.parse(index!.body)).toEqual({ project: "payments", state: "empty", agentsEnabled: false, pages: [] });
+    // WIKI-CODE (12-13): the index carries the real freshness line; a project with no wiki says "No wiki yet.".
+    expect(JSON.parse(index!.body)).toEqual({ project: "payments", state: "empty", agentsEnabled: false, pages: [], freshness: { line: "No wiki yet.", pagesChanged: 0, pagesRepinned: 0, pagesTotal: 0, pinned: [], state: "empty", upkeep: { ran: false } } });
     expect(seen).toEqual([`${OTHER}/payments`]);
     void world;
   });

@@ -1345,11 +1345,22 @@ export function checksExcusedBy(reason: string, personsOwn: number): boolean {
  * Otherwise starts the run or throws one fixed-sentence error (the task then fails before the agent runs, as a sandbox that cannot start does). A plan with dependencies on a task with no sandbox, on a dev container or
  * in a nightly run is refused.
  */
-export async function startTaskTestServices(input: StartTaskTestServicesInput): Promise<TestServicesRun | undefined> {
-  const dependencies = input.plan?.dependencies;
+export async function startTaskTestServices(given: StartTaskTestServicesInput): Promise<TestServicesRun | undefined> {
   // NEVER-BLOCK: a dependency nobody asked for never fails the step. The plan's `autoDerived` says it of all of them (an older broker); a dependency's own `neverBlock` says it of that one (a fake or the emulator beside the person's).
-  const optional = dependencies?.filter((dependency) => input.plan?.autoDerived === true || dependency.neverBlock === true) ?? [];
-  if (input.plan === undefined || dependencies === undefined || optional.length === 0) return startPlannedTestServices(input);
+  const neverBlocks = (plan: TestEnvTaskPlan, dependency: TaskDependencyPlan): boolean => plan.autoDerived === true || dependency.neverBlock === true;
+  if (given.plan === undefined || given.plan.dependencies === undefined || !given.plan.dependencies.some((dependency) => neverBlocks(given.plan!, dependency))) return startPlannedTestServices(given);
+  // FAKES-PROD (integration issue 5), per dependency: a fake whose approved set cannot be delivered now is left out with its own note and the other services still start. Checked before the start, because a CHECKS run
+  // first asks for the set inside a sealed round, where a refusal would leave every check of the round unrun.
+  const planned = await withoutUndeliverableFakes(given.plan, given.fixtureSet);
+  if (planned.left.length > 0) {
+    given.onAutoServicesSkipped?.(autoServicesSkippedNote(planned.left, SENTENCES.fixtures), undefined);
+    (given.config?.log ?? defaultLog)({ event: "test-services.auto.fake_skipped" });
+    if ((planned.plan.dependencies ?? []).length === 0) return undefined;
+  }
+  const input: StartTaskTestServicesInput = { ...given, plan: planned.plan };
+  const dependencies = planned.plan.dependencies ?? [];
+  const optional = dependencies.filter((dependency) => neverBlocks(planned.plan, dependency));
+  if (optional.length === 0) return startPlannedTestServices(input);
   const required = dependencies.filter((dependency) => !optional.includes(dependency));
   const skipped = (error: unknown): void => {
     const reason = error instanceof Error ? error.message.replace(/^RUNTIME_UNAVAILABLE: /u, "") : SENTENCES.start_failed;
@@ -1358,25 +1369,15 @@ export async function startTaskTestServices(input: StartTaskTestServicesInput): 
     input.onAutoServicesSkipped?.(autoServicesSkippedNote(names, reason, excused), excused ? { names, reason } : undefined);
     (input.config?.log ?? defaultLog)({ event: "test-services.auto.skipped" });
   };
-  // A stop that could not be confirmed still ends the step: nothing may run after it.
-  // FAKES-PROD (integration issue 5), per dependency: a fake whose approved set cannot be delivered now is left out with its own note and the other services still start. Checked before the start, because a CHECKS run
-  // first asks for the set inside a sealed round, where a refusal would leave every check of the round unrun.
-  const planned = await withoutUndeliverableFakes(input.plan, input.fixtureSet);
-  if (planned.left.length > 0) {
-    input.onAutoServicesSkipped?.(autoServicesSkippedNote(planned.left, SENTENCES.fixtures), undefined);
-    (input.config?.log ?? defaultLog)({ event: "test-services.auto.fake_skipped" });
-    if ((planned.plan.dependencies ?? []).length === 0) return undefined;
-  }
-  input = { ...input, plan: planned.plan };
-  if (input.plan?.dependencies === undefined) return undefined;
   try {
     return await startPlannedTestServices(input);
   } catch (error) {
+    // A stop that could not be confirmed still ends the step: nothing may run after it.
     if (error instanceof RunnerKillUnconfirmedError) throw error;
     skipped(error);
     if (required.length === 0) return undefined;
     // The person's own dependencies still start (and still fail the step if they cannot), now without the ones nobody asked for.
-    return startPlannedTestServices({ ...input, plan: { ...input.plan, dependencies: required } });
+    return startPlannedTestServices({ ...input, plan: { ...planned.plan, dependencies: required } });
   }
 }
 

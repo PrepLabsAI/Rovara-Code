@@ -335,9 +335,9 @@ export async function checkWikiPage(input: WikiPageCheckInput): Promise<WikiPage
       repos.set(edge.citation.repo, edge.citation.commit);
       return claimId;
     });
-    blocks.push({ kind: "heading", blockId: `b${String(blockN + 1).padStart(3, "0")}`, level: 2, text: "Diagram" }, { kind: "diagram", blockId: `b${String(blockN + 2).padStart(3, "0")}`, mermaid: mermaid!, claimIds: ids });
+    blocks.push({ kind: "heading", blockId: `b${String(blockN + 1).padStart(3, "0")}`, level: 2, text: "Diagram" }, { kind: "diagram", blockId: `b${String(blockN + 2).padStart(3, "0")}`, mermaid, claimIds: ids });
     blockN += 2;
-    bytes += Buffer.byteLength("Diagram", "utf8") + Buffer.byteLength(mermaid!, "utf8") + texts.reduce((sum, text) => sum + Buffer.byteLength(text, "utf8"), 0);
+    bytes += Buffer.byteLength("Diagram", "utf8") + Buffer.byteLength(mermaid, "utf8") + texts.reduce((sum, text) => sum + Buffer.byteLength(text, "utf8"), 0);
     kept += keptEdges.length;
   };
   addDiagram();

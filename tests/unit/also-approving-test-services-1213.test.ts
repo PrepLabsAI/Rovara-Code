@@ -16,7 +16,7 @@ describe("also approving: test services", () => {
     expect(groups[1]!.after).toBe("Rovara starts these for the checks. Nothing to approve.");
   });
   it("names no folder or file to a reader who may not read source code", () => {
-    const withMigration = alsoApprovingOf({ plan: {}, autoServices: record({ migrate: { cwd: "apps/api", line: "npx prisma migrate deploy", file: "apps/api/prisma/schema.prisma" } as never }) });
+    const withMigration = alsoApprovingOf({ plan: {}, autoServices: record({ migrate: { cwd: "apps/api", line: "npx prisma migrate deploy", file: "apps/api/prisma/schema.prisma" } }) });
     expect(withMigration[0]!.lines.join(" ")).toContain("apps/api");
     const stripped = groupWithoutPaths(withMigration);
     expect(stripped[0]!.lines.join(" ")).not.toMatch(/apps\/api|schema\.prisma/u);

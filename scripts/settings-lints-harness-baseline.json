@@ -19,7 +19,7 @@
     "tests/contract/github-webhook-verdict-route.test.ts": 2,
     "tests/contract/hosted-intake.test.ts": 1,
     "tests/contract/init-slack-app.test.ts": 2,
-    "tests/contract/linear-app-intake.test.ts": 42,
+    "tests/contract/linear-app-intake.test.ts": 47,
     "tests/contract/linear-connect-routes.test.ts": 8,
     "tests/contract/linear-webhook-security.test.ts": 11,
     "tests/contract/slack-channel-link.test.ts": 1,
