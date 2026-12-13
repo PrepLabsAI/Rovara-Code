@@ -15,7 +15,7 @@ import { PAGE_CHECK_PROOF_WORDS, type PageCheckProofReason, type PageCheckProofR
  *  - Otherwise any evidence that is "checked, not proven" (a measurement that came out against it) keeps the claim from Proven: a proving test beside a scenario that only shows something is absent is NOT Proven.
  *  - Otherwise any evidence that "could not check" keeps it from Proven, and says so.
  *  - Only when every kind linked to the claim proves it is the claim Proven (and it says which kinds).
- *  - EXCEPT (owner 2026-12-13): a page check or signed-in check that COULD NOT RUN says nothing about the claim, so it never pulls down a claim other evidence settles. The claim keeps its real verdict (a test proved it: Proven) and
+ *  - EXCEPT (owner 2026-12-13): a page check or signed-in check that COULD NOT RUN says nothing about the claim, so it never pulls down a claim other evidence PROVES. The claim keeps its real verdict (a test proved it: Proven) and
  *    carries a visible note, "the page check couldn't run: <reason>" (`couldNotRun`). A check that RAN and failed still counts. When nothing else is linked to the claim, the could-not-run check is all there is: "Couldn't check".
  *
  * Words are the fixed sentences of the kind that decided the claim. A claim no evidence is linked to has no verdict here.
@@ -36,7 +36,7 @@ export interface RequirementProofVerdict {
   review?: TestReviewOutcome | undefined;
   /** Set when the claim is proven by a test read from its whole check, not from its own tests (no plan link, or no per-test report): the reviewer matched it to the test, not a test name. */
   matchedByReviewer?: true | undefined;
-  /** The page checks and signed-in checks linked to the claim that could not run and were set aside because other evidence settled the claim (absent: none). Each is a fixed sentence, shown beside the verdict on every surface. */
+  /** The page checks and signed-in checks linked to the claim that could not run and were set aside because other evidence proved the claim (absent: none). Each is a fixed sentence, shown beside the verdict on every surface. */
   couldNotRun?: CouldNotRunNote[] | undefined;
   /** Set when the signed-in check that proves the claim signed in through a Rovara stand-in for a hosted service: the claim is then proven by the weaker `browser-signed-in-standin`. */
   signIn?: SignInMark | undefined;
@@ -78,10 +78,12 @@ export function requirementProofOf(input: RequirementProofInput): RequirementPro
   const order = [...new Set(candidates.map((candidate) => candidate.claimId))];
   return order.map((claimId) => {
     const all = candidates.filter((candidate) => candidate.claimId === claimId);
-    // A page or signed-in check that could not run is set aside when something else is linked to the claim; alone, it is the claim's "Couldn't check".
+    // A page or signed-in check that could not run is set aside only when everything else linked to the claim PROVES it (a verdict a real test proved is never lowered by a check that did not run); otherwise it counts as it always
+    // did, and alone it is the claim's "Couldn't check".
     const counted = all.filter((candidate) => !couldNotRun(candidate));
-    const own = counted.length > 0 ? counted : all;
-    const setAside: CouldNotRunNote[] = counted.length > 0 ? all.filter(couldNotRun).map((candidate) => ({ kind: candidate.kind as CouldNotRunNote["kind"], note: couldNotRunNoteOf(candidate.kind as CouldNotRunNote["kind"], requirementProofWords({ kind: candidate.kind, reason: candidate.reason, review: undefined })) })) : [];
+    const keepsProven = counted.length > 0 && counted.every((candidate) => candidate.result === "proven");
+    const own = keepsProven ? counted : all;
+    const setAside: CouldNotRunNote[] = keepsProven ? all.filter(couldNotRun).map((candidate) => ({ kind: candidate.kind as CouldNotRunNote["kind"], note: couldNotRunNoteOf(candidate.kind as CouldNotRunNote["kind"], requirementProofWords({ kind: candidate.kind, reason: candidate.reason, review: undefined })) })) : [];
     // The weakest reading is the claim's: a failure, then a measurement against it, then "could not check". Ties keep the first (tests, then scenarios, then page checks, then signed-in checks), so the words are stable.
     const weakest = own.reduce((top, next) => (WEAKNESS[next.result] > WEAKNESS[top.result] ? next : top));
     const standIn = weakest.result === "proven" ? own.find((candidate) => candidate.kind === "signed_in" && candidate.signIn?.by === "standin")?.signIn : undefined;

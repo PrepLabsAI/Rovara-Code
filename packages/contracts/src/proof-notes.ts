@@ -52,7 +52,7 @@ export function caveatNotes(caveats: readonly CheckCaveat[] | undefined): string
 }
 
 /**
- * Whether a check with this caveat, when it could not run (or, for a fake- or AI-answered check, failed), is SET ASIDE from the requirement's verdict when other evidence settled the requirement (owner 2026-12-13): it adds its note and
+ * Whether a check with this caveat, when it could not run (or, for a fake- or AI-answered check, failed), is SET ASIDE from the requirement's verdict when other evidence proved the requirement (owner 2026-12-13): it adds its note and
  * lowers nothing. A check that ran for real and failed is never set aside.
  */
 export const caveatSetsAside = (caveat: CheckCaveat, state: "passed" | "failed" | "not_checked"): boolean =>

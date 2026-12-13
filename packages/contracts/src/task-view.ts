@@ -142,7 +142,7 @@ export type TaskViewMergeApproval = {
   couldNotCheck: number; /** How many requirements read "Not proven" (absent: none): the same tick as `couldNotCheck` covers them. */ notProvenCount?: number | undefined; failed: number; fields: PlanCardApprovalField[]; /** "Ask Rovara to fix" is offered beside Merge while a requirement failed. */ askToFix?: TaskViewAction | undefined;
   /**
    * Beta 1211: the proof summary ON the merge move, so the merge card draws it beside "Ready to merge" (the four counts, what changed, and why it is or is not safe: `proofSummaryLineOf`), never "Everything required is in" alone beside
-   * requirements that are not proven. From the same record the Check tab reads. It informs and gates nothing: only "Couldn't check" and "Failed" ask for input (`fields`).
+   * requirements that are not proven. From the same record the Check tab reads. It informs and gates nothing: only "Couldn't check", "Not proven" (one tick for both) and "Failed" ask for input (`fields`).
    */
   summary?: ProofSummaryLine | undefined;
   /** The requirements that are not proven (Not proven, Couldn't check, Failed), each with the record's reason, at most `MERGE_UNPROVEN_LISTED_MAX`. Absent when every requirement is proven. */

@@ -167,9 +167,9 @@ describe("the merge move carries the proof summary", () => {
   const req = (id: string, status: ProofRequirement["status"], state?: ProofRequirement["state"], reason?: string): ProofRequirement => ({ id, text: `requirement ${id}`, status, evidence: status === "proven" ? [{ kind: "file", label: "README has Contributing heading", link: "" }] : [], ...(status === "proven" ? { provenBy: "file-read" as const } : {}), ...(state === undefined ? {} : { state }), ...(reason === undefined ? {} : { reason }) });
   const proofOf = (requirements: ProofRequirement[]): ProofSummary => ({ ...EMPTY_PROOF, requirements, checks: [{ name: "Tests", result: "pass", link: "" }] });
 
-  it("says the counts, why it is or is not safe, and lists what is not proven with the reason, without asking anything for Not proven", () => {
+  it("says the counts, why it is or is not safe, and lists what is not proven with the reason; Not proven asks the one tick (owner 2026-12-13)", () => {
     const approval = mergeApprovalOf(merge, proofOf([req("1", "not_proven", "not_proven", "it passed, but nothing shows it would fail without the change"), req("1.1", "proven"), req("1.2", "not_checked")]), [])!;
-    expect(approval.fields).toEqual([]);
+    expect(approval.fields).toEqual([{ id: "accept_unchecked", kind: "tick", label: "I accept that these 2 requirements are not proven", required: true, value: "2" }]);
     expect(approval.summary).toMatchObject({ counts: { total: 3, proven: 1, notProven: 2, couldNotCheck: 0, failed: 0 }, tone: "check" });
     expect(approval.summary!.safe).toContain("1 of 3 requirements proven");
     expect(approval.notProven).toEqual([
