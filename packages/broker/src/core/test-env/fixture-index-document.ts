@@ -4,7 +4,7 @@
 // The spec slice an approval pins (`mockSpecSliceKey`) is its own row under its own partition, as the store's contract says.
 // Writes are conditional: a new row only if absent (`putIfAbsent`), a change only if the row's `version` is the one read (`replace`). A row that does not read back as a fixture record of the key it sits under is "none",
 // never trusted. No row expires: a fake is kept until it is withdrawn.
-import { projectPk, queryAll, when, mockSpecSliceDigest, type DocumentStore, type MockSpecSlice, type OrgId, type StoredDocument } from "@agentx/contracts";
+import { projectPk, queryAll, when, mockSpecSliceDigest, type DocumentStore, type MockSpecSlice, type StoredDocument } from "@agentx/contracts";
 import { fixtureStoreId, type FixtureIndexPort, type FixtureRecord } from "./fixture-store.js";
 
 export const FIXTURE_ROW_PREFIX = "FIXTURE#";
@@ -15,7 +15,7 @@ const RECORDED_FROM: ReadonlySet<string> = new Set(["synthetic", "test_account",
 const text = (value: unknown): value is string => typeof value === "string" && value !== "";
 const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
-const keyOf = (orgId: string, project: string, digest: string) => ({ pk: projectPk(orgId as OrgId, project), sk: `${FIXTURE_ROW_PREFIX}${digest}` });
+const keyOf = (orgId: string, project: string, digest: string) => ({ pk: projectPk(orgId, project), sk: `${FIXTURE_ROW_PREFIX}${digest}` });
 
 /** The row as a stored document, or the record when a document reads back as exactly one. */
 const documentOf = (record: FixtureRecord): StoredDocument => ({ ...JSON.parse(JSON.stringify(record)) as Record<string, never>, ...keyOf(record.orgId, record.project, record.digest), entityType: "FIXTURE_RECORD" });
@@ -45,7 +45,7 @@ export function documentFixtureIndex(store: Pick<DocumentStore, "get" | "put" | 
       return (await store.put({ item: documentOf(record), condition: when.and(when.exists("pk"), when.eq("version", expectedVersion), when.eq("orgId", record.orgId), when.eq("project", record.project)) })).applied;
     },
     async listByDependency(orgId, project, dependencyId) {
-      const items = await queryAll(store, { pk: projectPk(orgId as OrgId, project), sk: { op: "beginsWith", prefix: FIXTURE_ROW_PREFIX }, filter: when.eq("dependencyId", dependencyId), limit: LIST_MAX });
+      const items = await queryAll(store, { pk: projectPk(orgId, project), sk: { op: "beginsWith", prefix: FIXTURE_ROW_PREFIX }, filter: when.eq("dependencyId", dependencyId), limit: LIST_MAX });
       return items.slice(0, LIST_MAX).flatMap((item) => { const row = recordOf(item, orgId, project); return row === undefined || row.dependencyId !== dependencyId ? [] : [row]; });
     },
     async putMockSpecSlice(key, digest, slice) {

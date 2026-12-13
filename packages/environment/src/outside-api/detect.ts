@@ -27,7 +27,19 @@ export interface DetectedOutsideService {
 }
 export interface OutsideDetection { services: DetectedOutsideService[]; truncated: boolean }
 
-const lineOf = (text: string, index: number): number => text.slice(0, index).split("\n").length;
+/** The line of an index, by a binary search over the line starts of the file (built once per file, linear): a file with thousands of calls costs thousands of searches, never thousands of rescans of the text. */
+let indexed: { text: string; starts: number[] } | undefined;
+const lineOf = (text: string, index: number): number => {
+  if (indexed?.text !== text) {
+    const starts = [0];
+    for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) starts.push(at + 1);
+    indexed = { text, starts };
+  }
+  const { starts } = indexed;
+  let low = 0, high = starts.length - 1;
+  while (low < high) { const mid = (low + high + 1) >> 1; if (starts[mid]! <= index) low = mid; else high = mid - 1; }
+  return low + 1;
+};
 const snake = (word: string): string => word.replace(/([a-z0-9])([A-Z])/gu, "$1_$2").toLowerCase();
 
 // ---- SDKs
@@ -48,14 +60,14 @@ const pluralOf = (resource: string): string => (resource.endsWith("s") ? resourc
 interface Found { host: string; name: string; method: Method; path: string; file: string; line: number; inTest: boolean }
 
 function stripeOperations(file: string, text: string, inTest: boolean): Found[] {
-  if (!/\bfrom\s+["']stripe["']|require\(\s*["']stripe["']\s*\)|^\s*import\s+stripe\b|\bfrom\s+stripe\s+import\b/mu.test(text)) return [];
+  if (!/\bfrom[ \t]+["']stripe["']|require\([ \t]*["']stripe["'][ \t]*\)|^[ \t]*import[ \t]+stripe\b|\bfrom[ \t]+stripe[ \t]+import\b/mu.test(text)) return [];
   const found: Found[] = [];
   const add = (action: string | undefined, resource: string, index: number): void => {
     const mapped = action === undefined ? undefined : NODE_STRIPE_ACTIONS[action]?.(resource);
     if (mapped !== undefined) found.push({ host: "api.stripe.com", name: `${resource}.${action ?? ""}`, ...mapped, file, line: lineOf(text, index), inTest });
   };
   // Node: `stripe.charges.create(`, `this.stripeClient.paymentIntents.retrieve(`.
-  for (const match of text.matchAll(/\b[A-Za-z_.]*[Ss]tripe[A-Za-z_]*\.([a-z][A-Za-z]*)\.(create|retrieve|update|list|del|cancel|confirm|capture)\s*\(/gu)) {
+  for (const match of text.matchAll(/\b[A-Za-z_.]{0,60}[Ss]tripe[A-Za-z_]{0,40}\.([a-z][A-Za-z]*)\.(create|retrieve|update|list|del|cancel|confirm|capture)\s*\(/gu)) {
     if (match[1] === "webhooks") continue;
     add(match[2], snake(match[1]!), match.index);
   }
@@ -69,9 +81,9 @@ function stripeOperations(file: string, text: string, inTest: boolean): Found[] 
 
 const TWILIO_PATHS: Readonly<Record<string, string>> = { messages: "/2010-04-01/Accounts/{AccountSid}/Messages.json", calls: "/2010-04-01/Accounts/{AccountSid}/Calls.json" };
 function twilioOperations(file: string, text: string, inTest: boolean): Found[] {
-  if (!/\bfrom\s+["']twilio["']|require\(\s*["']twilio["']\s*\)|^\s*import\s+twilio\b|\bfrom\s+twilio\b/mu.test(text)) return [];
+  if (!/\bfrom[ \t]+["']twilio["']|require\([ \t]*["']twilio["'][ \t]*\)|^[ \t]*import[ \t]+twilio\b|\bfrom[ \t]+twilio\b/mu.test(text)) return [];
   const found: Found[] = [];
-  for (const match of text.matchAll(/\b[A-Za-z_.]*(?:[Cc]lient|twilio)[A-Za-z_]*\.(messages|calls)\.create\s*\(/gu)) {
+  for (const match of text.matchAll(/\b[A-Za-z_.]{0,60}(?:[Cc]lient|twilio)[A-Za-z_]{0,40}\.(messages|calls)\.create\s*\(/gu)) {
     found.push({ host: "api.twilio.com", name: `${match[1]!}.create`, method: "POST", path: TWILIO_PATHS[match[1]!]!, file, line: lineOf(text, match.index), inTest });
   }
   return found;

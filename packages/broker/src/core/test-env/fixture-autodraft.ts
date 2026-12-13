@@ -6,7 +6,7 @@
 //   - One draft at a time per service: the row is claimed with a condition before any page is fetched or any model is asked, so two starts at once draft one set.
 //   - A service that already has a pending or approved set is left alone; a rejected or withdrawn one is drafted again only after the row's day is over.
 //   - What is kept of the project's code is names and numbers: the host, the method and path template of each call, the files and lines, the names of base-address variables (`FIXTURESEEN#<host>`), so a later plan
-//     (`withApprovedFakes`, fixture-plan.ts) can back the service with an approved set without reading the repository again.
+//     (the proposal AUTO-SERVICES makes at a task start, `autoDependenciesOf`) can back the service with an approved set without reading the repository again.
 //   - The model is the install's own answers model, billed to the company like any other Rovara call; the pages are fetched through the broker's own guarded outside fetch (public addresses only, https, redirects re-checked).
 import { randomBytes } from "node:crypto";
 import {
@@ -145,7 +145,7 @@ export function guardedDocsPort(source: OutsideDocsSource, guarded: GuardedFetch
         let size = 0;
         const reader = response.body.getReader();
         for (;;) {
-          const { done, value } = await reader.read();
+          const { done, value } = (await reader.read()) as { done: boolean; value?: Uint8Array | undefined };
           if (done || value === undefined) break;
           const room = maxBytes - size;
           chunks.push(value.length > room ? value.slice(0, room) : value);

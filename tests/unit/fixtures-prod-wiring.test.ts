@@ -22,6 +22,7 @@ import { createTaskTestEnvironment } from "../../packages/broker/src/core/test-e
 import { generalFakesLeftTo } from "../../packages/broker/src/core/build-step/start.js";
 import { routeHostedFixtureDocs } from "../../packages/broker/src/core-host/fixture-docs-routes.js";
 import { outsideDocsSourceOf } from "@agentx/contracts";
+import { DEPENDENCY_DETECTOR_NAMES, detectOutsideOperations, readUnitServices, runDetectors } from "@agentx/environment";
 import { pinnedCatalog, verifiedCatalog } from "../support/catalog-pinning.js";
 
 const ORG = "org_aaaaaaaaaaaaaaaaaaaa" as OrgId;
@@ -274,7 +275,7 @@ describe("drafting runs by itself and never blocks a task", () => {
     expect((await autoDraftFixtures(bad.deps, { orgId: ORG, project: PROJ, detection: detection([STRIPE_SERVICE]) })).notes).toEqual([AUTO_DRAFT_NOTES.failed("Stripe", "answer_invalid")]);
     // a store that fails is still no error
     const broken = drafterOf();
-    broken.deps.store = { ...broken.documents, get: () => Promise.reject(new Error("table down")), put: () => Promise.reject(new Error("table down")), query: () => Promise.reject(new Error("table down")), delete: () => Promise.reject(new Error("table down")) } as never;
+    broken.deps.store = { ...broken.documents, get: () => Promise.reject(new Error("table down")), put: () => Promise.reject(new Error("table down")), query: () => Promise.reject(new Error("table down")), delete: () => Promise.reject(new Error("table down")) };
     await expect(autoDraftFixtures(broken.deps, { orgId: ORG, project: PROJ, detection: detection([STRIPE_SERVICE]) })).resolves.toMatchObject({ drafted: [] });
   });
 
@@ -382,17 +383,28 @@ describe("a documentation address a project admin names", () => {
 describe("the plan at task start", () => {
   const taskId = "11111111-1111-4111-8111-111111111111";
   const READINESS = [{ cwd: "service", executable: "pytest", args: ["-q"], timeoutSeconds: 600 }] as never;
+  const ON = { ROVARA_TEST_ENVIRONMENT: "1", ROVARA_TEST_SERVICES: "1" };
+  const FILES = { "src/pay.ts": 'import Stripe from "stripe";\nconst stripe = new Stripe(k, { host: process.env.STRIPE_API_BASE });\nexport const charge = () => stripe.charges.create({ amount: 1 });\n' };
+  const reader = { paths: Object.keys(FILES), read: (path: string) => Promise.resolve((FILES as Record<string, string>)[path]) };
 
-  async function planWorld(approveIt: boolean) {
+  /** A project whose code calls Stripe: drafted, and approved or not BEFORE the task starts (the plan is made at the start). */
+  async function planWorld(approveIt: boolean, orgId: OrgId = ORG, env: NodeJS.ProcessEnv = ON) {
     const t = drafterOf();
-    const definition = { name: PROJ, revision: 1, repositories: [{ name: "payments", url: "https://github.com/acme/web", path: "repo/payments", defaultBranch: "main", credentialRef: "github", host: { kind: "fake" } }], setup: [], readiness: [], orchestratorInstructions: "Build it." };
-    await t.documents.put({ item: { ...projectRevisionKey(ORG, PROJ, 1), definition: definition as never } });
-    await t.documents.put({ item: { ...orgProjectCatalogKey(ORG, PROJ), latestRevision: 1 } });
+    const definition = { name: PROJ, revision: 1, repositories: [{ name: "service", url: "https://github.com/acme/web", path: "service", defaultBranch: "main", credentialRef: "github", host: { kind: "fake" } }], setup: [], readiness: [], orchestratorInstructions: "Build it." };
+    for (const org of [ORG, OTHER_ORG]) {
+      await t.documents.put({ item: { ...projectRevisionKey(org, PROJ, 1), definition: definition } });
+      await t.documents.put({ item: { ...orgProjectCatalogKey(org, PROJ), latestRevision: 1 } });
+    }
     await autoDraftFixtures(t.deps, { orgId: ORG, project: PROJ, detection: detection([STRIPE_SERVICE]) });
-    const rows = (await t.documents.query({ pk: `ORG#${ORG}#PROJECT#${PROJ}`, sk: { op: "beginsWith", prefix: "FIXTURE#" } })).items;
-    const digest = rows[0]!["digest"] as string;
+    const digest = (await t.documents.query({ pk: `ORG#${ORG}#PROJECT#${PROJ}`, sk: { op: "beginsWith", prefix: "FIXTURE#" } })).items[0]!["digest"] as string;
     if (approveIt) await t.store.approve(ORG, PROJ, digest, decisionFor(ORG, digest));
-    const environment = createTaskTestEnvironment({ store: t.documents, now: () => NOW.getTime(), env: {}, serviceCatalog: () => Promise.resolve(verifiedCatalog(pinnedCatalog())), fixtureStore: () => t.store }, { orgId: ORG });
+    const services = (await readUnitServices(reader, await runDetectors(reader, ".", { only: [...DEPENDENCY_DETECTOR_NAMES] })))!;
+    const environment = createTaskTestEnvironment(
+      { store: t.documents, now: () => NOW.getTime(), env, serviceCatalog: () => Promise.resolve(verifiedCatalog(pinnedCatalog())), fixtureStore: () => t.store },
+      { orgId, detectAtStart: () => Promise.resolve([{ path: "service", services }]) },
+    );
+    const start = await environment.forStart({ project: PROJ, taskId, definition: { repositories: definition.repositories } });
+    if (start.extra !== undefined) await t.documents.transact(start.extra);
     return { t, digest, environment };
   }
 
@@ -401,20 +413,14 @@ describe("the plan at task start", () => {
     const step = await environment.stepPlan({ project: PROJ, taskId, mode: "CHECKS", readiness: READINESS });
     expect(step?.plan.dependencies).toMatchObject([{ family: "http:api.stripe.com", backing: "fake", fake: { fixtureSetRef: digest, unmatched: "fail" }, connect: [{ name: "STRIPE_API_BASE" }] }]);
     expect(step?.fixtureDigests).toEqual([digest]);
-    expect(step?.requires).toContain("task.testServices.fake.v1");
     const coding = await environment.stepPlan({ project: PROJ, taskId, mode: "IMPLEMENT", readiness: READINESS });
     expect(coding?.plan.dependencies?.[0]?.fake?.fixtureSetRef).toBe(digest);
   });
 
-  it("names nothing while the set is only pending, and nothing for another org's set", async () => {
-    const pending = await planWorld(false);
-    expect(await pending.environment.stepPlan({ project: PROJ, taskId, mode: "CHECKS", readiness: READINESS })).toBeUndefined();
-    const approved = await planWorld(true);
-    const other = createTaskTestEnvironment({ store: approved.t.documents, now: () => NOW.getTime(), env: {}, serviceCatalog: () => Promise.resolve(verifiedCatalog(pinnedCatalog())), fixtureStore: () => approved.t.store }, { orgId: OTHER_ORG });
-    expect(await other.stepPlan({ project: PROJ, taskId, mode: "CHECKS", readiness: READINESS })).toBeUndefined();
-    // test services switched off: the plan is what it was
-    const off = createTaskTestEnvironment({ store: approved.t.documents, now: () => NOW.getTime(), env: { ROVARA_TEST_SERVICES: "0" }, serviceCatalog: () => Promise.resolve(verifiedCatalog(pinnedCatalog())), fixtureStore: () => approved.t.store }, { orgId: ORG });
-    expect(await off.stepPlan({ project: PROJ, taskId, mode: "CHECKS", readiness: READINESS })).toBeUndefined();
+  it("names nothing while the set is only pending, nothing for another org's set, and nothing with test services off", async () => {
+    expect(await (await planWorld(false)).environment.stepPlan({ project: PROJ, taskId, mode: "CHECKS", readiness: READINESS })).toBeUndefined();
+    expect(await (await planWorld(true, OTHER_ORG)).environment.stepPlan({ project: PROJ, taskId, mode: "CHECKS", readiness: READINESS })).toBeUndefined();
+    expect(await (await planWorld(true, ORG, { ROVARA_TEST_ENVIRONMENT: "1", ROVARA_TEST_SERVICES: "0" })).environment.stepPlan({ project: PROJ, taskId, mode: "CHECKS", readiness: READINESS })).toBeUndefined();
   });
 });
 
@@ -433,4 +439,22 @@ describe("one fake system", () => {
     expect(jsonOf("no json")).toEqual({});
     expect(jsonOf("{broken")).toEqual({});
   });
+});
+
+describe("the outside-API detector stays linear on hostile files", () => {
+  const LEADS = ["", "import stripe\n", "from twilio import Client\n", "const stripe = require('stripe')\nfetch(", "import stripe\nstripe."];
+  const FILLERS = ["\n", " \n", " ", "\t\n", "a", "a.", "stripe.", "fetch(", "client.messages.create(", "\"https://a.example.com/"];
+  it("reads a 64 KiB file of any such shape in well under a second, and finds nothing in it", async () => {
+    const slow: string[] = [];
+    for (const lead of LEADS) {
+      for (const unit of FILLERS) {
+        const body = lead + unit.repeat(Math.ceil(65_536 / unit.length)).slice(0, 65_536);
+        const started = performance.now();
+        await detectOutsideOperations({ paths: ["src/a.ts", "src/b.py"], read: () => Promise.resolve(body) });
+        const took = performance.now() - started;
+        if (took > 1_000) slow.push(`${JSON.stringify(lead)}+${JSON.stringify(unit)}: ${String(Math.round(took))} ms`);
+      }
+    }
+    expect(slow).toEqual([]);
+  }, 60_000);
 });

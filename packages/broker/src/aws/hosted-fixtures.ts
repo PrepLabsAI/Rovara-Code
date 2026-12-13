@@ -44,6 +44,6 @@ export function hostedFixtureDrafting(input: { registry: AdapterRegistry; compan
 }
 
 async function readDeny(registry: Registry, env: NodeJS.ProcessEnv, now: () => Date, orgId: string, project: string) {
-  const found = await readApprovedTestEnvironment({ store: registry.require("storage"), now: () => now().getTime(), env }, orgId as OrgId, project);
+  const found = await readApprovedTestEnvironment({ store: registry.require("storage"), now: () => now().getTime(), env }, orgId, project);
   return found?.environment.prodDeny ?? { accountIds: [], hosts: [], arnPrefixes: [] };
 }

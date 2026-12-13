@@ -15,18 +15,21 @@ async function firstExisting(context: BuildContext, names: readonly string[]): P
 
 type Setup = NonNullable<Awaited<ReturnType<BuildDetector>>["setupCommands"]>;
 
+/** The tool prefix of the environment the install lines make: `uv run ` with a uv lockfile, `poetry run ` with a poetry one, else the virtual environment's own `.venv/bin/`. */
+export const pythonToolPrefix = (paths: readonly string[]): string => (paths.includes("uv.lock") ? "uv run " : paths.includes("poetry.lock") ? "poetry run " : ".venv/bin/");
+
 /** The install line(s) for what the repository has (uv, poetry, requirements, or the project itself), pushed onto `setup`; the tool prefix of the environment they make (`uv run `, `poetry run `, `.venv/bin/`). */
 function pythonInstall(paths: readonly string[], pyproject: { path: string; text: string } | undefined, command: (line: string, timeoutSeconds: number) => ReturnType<typeof parseCommandLine>, setup: Setup): string {
   const venv = "python3 -m venv .venv";
-  if (paths.includes("uv.lock")) { setup.push({ value: command("uv sync", 900), source: { path: "uv.lock", line: 1 } }); return "uv run "; }
-  if (paths.includes("poetry.lock")) { setup.push({ value: command("poetry install", 900), source: { path: "poetry.lock", line: 1 } }); return "poetry run "; }
+  if (paths.includes("uv.lock")) { setup.push({ value: command("uv sync", 900), source: { path: "uv.lock", line: 1 } }); return pythonToolPrefix(paths); }
+  if (paths.includes("poetry.lock")) { setup.push({ value: command("poetry install", 900), source: { path: "poetry.lock", line: 1 } }); return pythonToolPrefix(paths); }
   if (paths.includes("requirements.txt")) {
     setup.push({ value: command(`${venv} && .venv/bin/pip install -r requirements.txt`, 900), source: { path: "requirements.txt", line: 1 } });
     if (paths.includes("requirements-dev.txt")) setup.push({ value: command(".venv/bin/pip install -r requirements-dev.txt", 900), source: { path: "requirements-dev.txt", line: 1 } });
   } else if (pyproject !== undefined && /^\[(?:project|tool\.poetry)\]/mu.test(pyproject.text)) {
     setup.push({ value: command(`${venv} && .venv/bin/pip install -e .`, 900), source: { path: "pyproject.toml", line: findLine(pyproject.text, /^\[(?:project|tool\.poetry)\]/mu) ?? 1 } });
   }
-  return ".venv/bin/";
+  return pythonToolPrefix(paths);
 }
 
 /** Whether the test files are written with `unittest` (a `unittest.TestCase` class or an import of it), read from the first few. A file that cannot be read says nothing. */

@@ -371,6 +371,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
     ...(deps.workEvents === true && run?.setupAgent === undefined && startIsReported({ origin: origin.data, receivedAt }) ? startWorkEventItems({ companyId: deps.companyId, taskId, project: request.project, origin: reportOriginOf(origin.data), receivedAt, workflow: task.workflow }) : []),
     ...driftItems,
     ...(testEnvironment?.pin === undefined ? [] : [testEnvironment.pin]),
+    ...(testEnvironment?.extra ?? []),
     ...(run?.setupAgent === undefined ? [] : [setupAgentPointerItem({ orgId: deps.companyId, project: request.project, taskId, requestId: request.requestId, requestedBy: developerIdOf(principal), basedOnRevision: revision, startedAt: receivedAt, limits: run.setupAgent.limits, seenTaskId: run.setupAgent.seenTaskId })]),
     ...(run?.wikiBuild === undefined ? [] : run.wikiBuild.itemsFor(taskId)),
   ];

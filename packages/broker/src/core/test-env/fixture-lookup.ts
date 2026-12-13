@@ -85,7 +85,7 @@ export async function approvedFixturesForDependencies(store: Pick<FixtureReadPor
 
 /**
  * The dependency ids a fake of these candidates would be filed under: for an outside API the service's name from the documentation table (`stripe`). The proposal's own naming, so the lookup and the proposal agree. Candidates
- * of any other family name nothing.
+ * of any other family name nothing. A host with no entry in the table is filed under its own name (the drafter files a fake of it so).
  */
 export const fakeDependencyIdsOf = (candidates: readonly Pick<TestEnvDependencyCandidate, "family">[]): string[] =>
-  candidates.flatMap((candidate) => { const source = candidate.family.startsWith("http:") ? outsideDocsSourceOf(candidate.family.slice(5)) : undefined; return source === undefined ? [] : [testEnvDependencyIdFromName(source.name)]; });
+  candidates.flatMap((candidate) => (candidate.family.startsWith("http:") ? [testEnvDependencyIdFromName(outsideDocsSourceOf(candidate.family.slice(5))?.name ?? candidate.family.slice(5))] : []));

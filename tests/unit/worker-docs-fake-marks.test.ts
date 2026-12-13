@@ -6,7 +6,7 @@ import { isDocsFixtureSet, withDocsFakeMarks } from "../../packages/worker/src/d
 import type { FakeUsagePort } from "../../packages/worker/src/fake-usage.js";
 import type { CheckRunners } from "../../packages/worker/src/verification/checks.js";
 import { fakeDependencyIdsOf } from "../../packages/broker/src/core/test-env/fixture-lookup.js";
-import { detectOutsideApi } from "../../packages/worker/src/env-detect/outside-api.js";
+import { detectOutsideApi } from "../../packages/environment/src/env-detect/outside-api.js";
 
 const entry = (id: string, after: CheckEntry["after"] = "passed"): CheckEntry => ({ id, label: id, source: "project", before: "passed", after, class: "passing", output: "", durationMs: 1 });
 const summary = (calls: number, trusted = true) => ({ schemaVersion: 1 as const, trusted, matched: calls, unmatched: 0, synthesized: 0, faults: 0, foreign: 0 });
@@ -77,7 +77,7 @@ describe("the detector and the lookup ids", () => {
     expect(await detectOutsideApi({ repo: { paths: ["a.ts"], read: () => Promise.resolve("export const x = 1;") } } as never)).toEqual({});
   });
 
-  it("names the dependency ids of the candidates a fake can be filed for", () => {
-    expect(fakeDependencyIdsOf([{ family: "http:api.stripe.com" }, { family: "http:api.example-pay.com" }, { family: "postgres" }, { family: "http:api.twilio.com" }])).toEqual(["stripe", "twilio"]);
+  it("names the dependency ids of the candidates a fake can be filed for (a host with no table entry under its own name)", () => {
+    expect(fakeDependencyIdsOf([{ family: "http:api.stripe.com" }, { family: "http:api.example-pay.com" }, { family: "postgres" }, { family: "http:api.twilio.com" }])).toEqual(["stripe", "api-example-pay-com", "twilio"]);
   });
 });

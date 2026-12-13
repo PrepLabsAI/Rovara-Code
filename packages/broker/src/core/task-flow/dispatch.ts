@@ -59,7 +59,7 @@ import { environmentRepositoriesOf } from "../environment/store.js";
 import { readEffectiveAddresses } from "../addresses/store.js";
 import { EGRESS_POLICY_KINDS, egressPhaseOf, egressPolicyFor, withoutRecordS3Names } from "../egress/policy.js";
 import { ENVIRONMENT_WORDS, PROJECT_SECRET_WORDS } from "@preplabsai/rovara-code-api";
-import { testServicesMissingWords } from "../test-env/seam.js";
+import { testServicesMissingWords, withoutUnsupportedAutoServices } from "../test-env/seam.js";
 import { fixtureDigestsOfDispatch } from "../test-env/fixture-callback.js";
 import { RUN_START_ACTION, cancelInvocation, cancelReasonOf, figureOps, isSpendStopCode, queuedCancelOf, spendStopReason, type SpendFigures } from "./money-stop.js";
 import { isTerminalStatus, readOperation, recordOperationResult } from "./results.js";
@@ -692,6 +692,8 @@ async function buildInvocation(deps: TaskFlowDeps, operation: OperationRecord, w
   // Rung 2: a verification run's page checks go only to a worker whose executor image evaluates them.
   withoutUnsupportedPageChecks(payload, features, (entry) => log(deps, entry));
   withoutUnsupportedSignedInChecks(payload, features, (entry) => log(deps, entry));
+  // AUTO-SERVICES: services derived from the project's files go only to a worker that can start them and degrade on its own; any other worker runs the step without them, never refused (seam.ts).
+  withoutUnsupportedAutoServices(spec.kind, payload, features, (entry) => log(deps, entry));
   // L4-EVH: the same for the opt-in health run's preparation, which has no eval request but the run itself.
   if (spec.kind === "prepare" && payload["evalHealth"] !== undefined && features.includes(EVAL_GATEWAY_FEATURE) && EvalGatewayOriginSchema.safeParse(deps.evalGatewayUrl).success) payload["evalGatewayUrl"] = deps.evalGatewayUrl;
   // The lessons the step is given are chosen now, from the lessons as they are at this moment (a lesson retired since the step was queued is not sent). A worker that does not list the feature gets none.

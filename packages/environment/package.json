@@ -11,6 +11,10 @@
     "./thread": {
       "types": "./dist/scan/thread.d.ts",
       "default": "./dist/scan/thread.js"
+    },
+    "./env-detect/*": {
+      "types": "./dist/env-detect/*.d.ts",
+      "default": "./dist/env-detect/*.js"
     }
   },
   "types": "./dist/index.d.ts",
