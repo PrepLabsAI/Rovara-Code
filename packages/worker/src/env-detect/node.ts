@@ -2,7 +2,7 @@
 import { awsClientCandidate, callArguments, candidate, gcpClientFamily, hardcodedEndpoint, isOwnedElsewhere, mergeCandidates, normalizeAwsService, scanDrivers, type DriverRule } from "./dependency-candidates.js";
 import type { ProjectCommand } from "@agentx/contracts";
 import { readsDatabaseSetting } from "./env-config.js";
-import { detectNodeMajor, OFFERED_NODE, type NodeChoice } from "./node-version.js";
+import { DEFAULT_NODE_MAJOR, detectNodeMajor, type NodeChoice } from "./node-version.js";
 import { type DependencyCandidate, type Detection, type Detector, type DetectorContext, type Located, findLine } from "./types.js";
 
 const detectNodeSeeds: Detector = async ({ repo, cwd }) => {
@@ -206,14 +206,13 @@ async function nodeVersionNotes(repo: DetectorContext["repo"]): Promise<string[]
 
 /** The sentence for one folder with a hint, or undefined when there is nothing worth saying (see nodeVersionNotes). */
 function folderNodeNote(folder: string, choice: NodeChoice, rootMajor: number | undefined): string | undefined {
-  const [, other] = OFFERED_NODE;
   const source = choice.source === undefined || typeof choice.source === "string" ? "" : ` (${choice.source.path} line ${String(choice.source.line)})`;
-  if (choice.major === other.major) {
+  if (choice.major !== DEFAULT_NODE_MAJOR) {
     return folder === ""
-      ? `This repository asks for Node ${String(other.major)}${source}; its commands run with Node ${String(other.major)} instead of the default.`
-      : `In ${folder}, this repository asks for Node ${String(other.major)}${source}; commands run there use Node ${String(other.major)} instead of the default.`;
+      ? `This repository asks for Node ${String(choice.major)}${source}; its commands run with Node ${String(choice.major)} instead of the default.`
+      : `In ${folder}, this repository asks for Node ${String(choice.major)}${source}; commands run there use Node ${String(choice.major)} instead of the default.`;
   }
-  if (folder !== "" && rootMajor === other.major) return `In ${folder}, the files ask for the default Node${source}; commands run there use Node ${String(choice.major)}, not the Node ${String(other.major)} the repository root asks for.`;
+  if (folder !== "" && rootMajor !== undefined && rootMajor !== DEFAULT_NODE_MAJOR) return `In ${folder}, the files ask for the default Node${source}; commands run there use Node ${String(choice.major)}, not the Node ${String(rootMajor)} the repository root asks for.`;
   return undefined;
 }
 

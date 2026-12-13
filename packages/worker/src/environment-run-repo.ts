@@ -412,6 +412,7 @@ function lookedPlaces(scan: ScanRepo): string[] {
 }
 
 function rowOf(ctx: RunContext, work: Work, aiStart: number): SessionRow {
+  const toolchain = ctx.state.repo === undefined ? undefined : ctx.toolchains.get(ctx.state.repo);
   const noTests = work.checks.length === 0 && work.outcome !== "failed" && work.reason !== "needs_token" && work.reason !== "not_checked";
   return {
     outcome: work.outcome, ...(work.reason === undefined ? {} : { reason: work.reason }), install: work.install, checks: work.checks,
@@ -419,6 +420,8 @@ function rowOf(ctx: RunContext, work: Work, aiStart: number): SessionRow {
     asks: work.asks, verified: work.verified === true, aiCents: spentSince(ctx, aiStart), notes: work.notes, startedFrom: startedFrom(work),
     // N3: only a row the clean copy verified carries the start (the broker keeps it on a verified row only, too).
     ...(work.app !== undefined && work.verified === true ? { app: work.app } : {}),
+    // PR-5: the versions the run's commands used (read before the first command ran); left out when the repository's files name none.
+    ...(toolchain === undefined || Object.keys(toolchain).length === 0 ? {} : { toolchain }),
   };
 }
 

@@ -40,19 +40,19 @@ describe("each kind of file", () => {
 });
 
 describe("each range form", () => {
-  it.each<[string, 22 | 24 | undefined]>([
+  it.each<[string, 20 | 22 | 24 | undefined]>([
     [">=22", 22], [">=22.5.0", 22], [">=24", 24], [">=24.0.0", 24], [">=23", 24], [">22", 24], [">24", undefined], [">=26", undefined],
-    ["^22", 22], ["^22.3.0", 22], ["^22.30.0", undefined], ["^24.1.0", 24], ["^24.30.0", undefined], ["^20", undefined],
+    ["^22", 22], ["^22.3.0", 22], ["^22.30.0", undefined], ["^24.1.0", 24], ["^24.30.0", undefined], ["^20", 20], ["^18", undefined],
     ["~22.23.0", 22], ["~22.2.0", undefined], ["~24.22", 24], ["~24", 24],
     ["22.x", 22], ["24.x.x", 24], ["22.23.x", 22], ["24.*", 24], ["*", 22], ["x", 22], ["", 22],
-    ["20 || 22", 22], ["20 || 24", 24], ["^20 || ^22 || ^24", 22], ["22 || 24", 22],
-    [">=20 <24", 22], [">=20 <22", undefined], [">=22 <25", 22], [">=23 <25", 24], [">= 24", 24], ["<24", 22], ["<=22", 22], ["<22", undefined],
+    ["20 || 22", 22], ["20 || 24", 20], ["^20 || ^22 || ^24", 22], ["22 || 24", 22],
+    [">=20 <24", 22], [">=20 <22", 20], [">=22 <25", 22], [">=23 <25", 24], [">= 24", 24], ["<24", 22], ["<=22", 22], ["<22", 20], ["<20", undefined],
     ["20 - 22", 22], ["23 - 24", 24], ["24 - 26", 24], ["25 - 26", undefined],
     ["v24", 24], ["=24", 24], ["22.23.2", 22], ["24.21.0", 24],
   ])("engines.node %j", async (range, expected) => {
     const choice = await pick({ "package.json": pkg({ engines: { node: range } }) });
     if (expected === undefined) {
-      expect(choice.notes.join(" ")).toContain("Rovara offers Node 22 and 24; this repo asks for ");
+      expect(choice.notes.join(" ")).toContain("Rovara offers Node 20, 22 and 24; this repo asks for ");
       expect(choice.major).toBe(22);
     } else {
       expect(choice.major).toBe(expected);
@@ -61,8 +61,8 @@ describe("each range form", () => {
   });
 
   it.each<[string, readonly number[] | undefined]>([
-    ["lts/*", [22, 24]], ["node", [22, 24]], ["stable", [22, 24]], ["latest", [22, 24]], ["lts", [22, 24]], ["LTS/*", [22, 24]],
-    ["lts/jod", [22]], ["lts/krypton", [24]], ["lts/iron", []], ["lts/lithium", []], ["lts/-1", [24]], ["lts/-2", [22]], ["lts/-3", []], ["lts/nonsense", undefined], ["lts-krypton", [24]],
+    ["lts/*", [20, 22, 24]], ["node", [20, 22, 24]], ["stable", [20, 22, 24]], ["latest", [20, 22, 24]], ["lts", [20, 22, 24]], ["LTS/*", [20, 22, 24]],
+    ["lts/jod", [22]], ["lts/krypton", [24]], ["lts/iron", [20]], ["lts/hydrogen", []], ["lts/lithium", []], ["lts/-1", [24]], ["lts/-2", [22]], ["lts/-3", [20]], ["lts/-4", []], ["lts/nonsense", undefined], ["lts-krypton", [24]],
     ["22", [22]], ["v22.1", [22]], ["24.22", [24]], ["24.x", [24]], ["iojs", undefined], ["$(curl evil)", undefined],
   ])("an alias or pin %j", (spec, expected) => {
     expect(majorsFor(spec, true)).toEqual(expected);
@@ -107,7 +107,7 @@ describe("several hints", () => {
   it("a request no offered Node meets is one plain line, and the other hints still decide", async () => {
     const choice = await pick({ ".nvmrc": "24", "package.json": pkg({ engines: { node: ">=26" } }) });
     expect(choice.major).toBe(24);
-    expect(choice.notes).toContain("Rovara offers Node 22 and 24; this repo asks for >=26.");
+    expect(choice.notes).toContain("Rovara offers Node 20, 22 and 24; this repo asks for >=26.");
     expect((await pick({ "package.json": pkg({ engines: { node: ">=26" } }) })).major).toBe(22);
   });
 
@@ -161,7 +161,7 @@ describe("the detector's notes", () => {
 
   it("gives the plain unsatisfiable line for >=26 and does not crash", async () => {
     const detection = await detect({ "package.json": pkg({ scripts: { test: "vitest" }, engines: { node: ">=26" } }), "package-lock.json": "{}" });
-    expect(detection.notes).toContain("Rovara offers Node 22 and 24; this repo asks for >=26.");
+    expect(detection.notes).toContain("Rovara offers Node 20, 22 and 24; this repo asks for >=26.");
   });
 
   it("reads each folder the way the runtime reads a command's cwd: a package that asks for 24 is said, and a package that keeps the default under a root that asks for 24 is too", async () => {
@@ -176,7 +176,7 @@ describe("the detector's notes", () => {
     expect(inside.notes.join(" ")).not.toContain("Node 24");
   });
 
-  it("offers exactly the two majors the image carries", () => {
-    expect(OFFERED_NODE.map((offered) => offered.major)).toEqual([22, 24]);
+  it("offers exactly the three majors the image carries", () => {
+    expect(OFFERED_NODE.map((offered) => offered.major)).toEqual([20, 22, 24]);
   });
 });

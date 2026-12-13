@@ -27,6 +27,8 @@ export interface ProfileRow {
   asks: ReadonlyArray<{ kind?: string | undefined; name?: string | undefined }>;
   /** N3: the app start the run saw answer 2xx on its clean copy (only on a verified row). */
   app?: { start: string; port: number; health: string; status: number } | undefined;
+  /** PR-5: the tool versions the run's commands used (`{ node: "24" }`), reported by the worker and checked on arrival. */
+  toolchain?: Readonly<Record<string, string>> | undefined;
 }
 
 const WORDS: Readonly<Record<string, string>> = Object.freeze({
@@ -59,6 +61,7 @@ export function unitRunOfRow(row: ProfileRow, evidence: CapabilityEvidence, now:
     ...(test === undefined ? {} : { test }),
     // N3: only a verified row's start counts, and only a 2xx answer (the row schema holds both; checked again here, the profile is what a browser run later reads).
     ...(row.app === undefined || !row.verified || row.app.status < 200 || row.app.status > 299 ? {} : { app: { ok: true, evidence, start: row.app.start, port: row.app.port, health: row.app.health, pages: [row.app.health] } }),
+    ...(row.toolchain === undefined ? {} : { toolchainUsed: { ...row.toolchain } }),
     cleanCopy: row.verified,
     access: { canPush: true, evidence: { ...evidence, at: now } },
   };
