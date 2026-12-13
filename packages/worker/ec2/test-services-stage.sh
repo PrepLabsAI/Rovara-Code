@@ -90,10 +90,10 @@ ts_address_pools() {
 # Docker answers `docker info` (30 tries, 2 s apart; each probe capped at 15 s or what is left of the boot time), else 1; it never runs past the boot deadline (BOOT_DEADLINE).
 ts_docker_ready() { local i; for i in $(seq 1 30); do timeout "$(try_seconds 15)s" docker info >/dev/null 2>&1 && return 0; ((SECONDS < BOOT_DEADLINE)) || return 1; sleep 2; done; return 1; }
 
-# The install's copies, as the worker image names them. Fixed form only, at most TS_MAX_IMAGES; anything else is none.
+# The install's copies, as the worker image names them (a database's name is one word; Rovara local AWS's has hyphens). Fixed form only, at most TS_MAX_IMAGES; anything else is none.
 ts_mirror_references() {
   local registry=$1 environment=$2 line count=0 pattern
-  pattern="^${registry//./\\.}/agentx-${environment}--test-services/[a-z0-9]+-[0-9]{1,3}/[a-z0-9]+@sha256:[a-f0-9]{64}\$"
+  pattern="^${registry//./\\.}/agentx-${environment}--test-services/[a-z0-9]+(-[a-z0-9]+)*-[0-9]{1,3}/[a-z0-9]+(-[a-z0-9]+)*@sha256:[a-f0-9]{64}\$"
   timeout --foreground --kill-after=10s "$(try_seconds 60)s" docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
     --entrypoint node "$AGENTX_WORKER_IMAGE" "$TS_CLI" refs "$registry" "$environment" 2>/dev/null | while IFS= read -r line; do
     count=$((count + 1))

@@ -9,7 +9,7 @@
 // (task-flow/dispatch.ts), and every other step runs as before.
 //
 // Leaf module: it reads only the environment it is given, and makes no AWS call.
-import { TEST_SERVICE_IMAGES_SETTING_VARIABLE, ownerCatalogOf, ownerStarterEntries, type VerifiedCatalog } from "@agentx/contracts";
+import { TEST_SERVICE_IMAGES_SETTING_VARIABLE, hostedStarterEntries, ownerCatalogOf, type OwnerListEntry, type VerifiedCatalog } from "@agentx/contracts";
 import type { ServiceCatalogSource } from "../core/test-env/dependency-plan.js";
 import { TEST_SERVICES_UNAVAILABLE_VARIABLE, testServicesSwitchedOn } from "../core/test-env/test-services-switch.js";
 
@@ -35,10 +35,12 @@ export function markHostedTestServices(env: Record<string, string | undefined>, 
 
 let starterCatalog: VerifiedCatalog | undefined;
 /**
- * The hosted catalog source: the owner starter list compiled into this release (contracts owner-starter-images.ts, a guard file), as `ownerCatalogOf` makes it, the same catalog the laptop builds from the same list.
- * No signing key and no download: Code's release is the trust anchor, exactly as on a laptop. Undefined while test services are switched off.
+ * The hosted catalog source: the hosted starter list compiled into this release (contracts owner-starter-images.ts, a guard file: the databases and, once its image is published and pinned, Rovara local AWS), as `ownerCatalogOf`
+ * makes it, the same catalog the worker builds from the copies that arrived. No signing key and no download: Code's release is the trust anchor, exactly as on a laptop. Undefined while test services are switched off.
+ * `entries` is for tests (a list of their own); a release always uses the compiled-in list, and its catalog is made once.
  */
-export function hostedServiceCatalog(env: NodeJS.ProcessEnv): ServiceCatalogSource | undefined {
+export function hostedServiceCatalog(env: NodeJS.ProcessEnv, entries?: readonly OwnerListEntry[]): ServiceCatalogSource | undefined {
   if (!testServicesSwitchedOn(env)) return undefined;
-  return async () => (starterCatalog ??= ownerCatalogOf(ownerStarterEntries()));
+  if (entries !== undefined) return async () => ownerCatalogOf(entries);
+  return async () => (starterCatalog ??= ownerCatalogOf(hostedStarterEntries()));
 }

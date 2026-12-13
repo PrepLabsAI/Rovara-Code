@@ -130,6 +130,7 @@ import { withMultiRepoReportLifetime, type MultiRepoChecks } from "./multi-repo-
 import { createRepositoryCheckSupplier } from "./multi-repo-supplier.js";
 import { startTaskTestServices, withTestServices, type TestServicesConfig } from "./test-services-run.js";
 import { repositoryBasesOf, withCheckBaseCommit } from "./check-base-commit.js";
+import { withServicesNotStarted, type ServicesNotStarted } from "./services-not-started.js";
 import { modelHelperPlanFor, modelHelperReplyCollector, withModelHelperRound, type ModelHelperRoundSource, type ScriptedReplyFacts } from "./model-helper-round.js";
 import type { FixtureSetCallback } from "./fixture-delivery.js";
 
@@ -472,9 +473,11 @@ async function runTask(
   }
   // AUTO-SERVICES: the note when services derived from the project's files could not start (the step goes on without them); shown with the run's first diagnostics.
   const servicesNotes: string[] = [];
+  // ... and what it could not start, for the checks that fail for want of it (`withServicesNotStarted`): they read "couldn't run" with the reason, not "failed".
+  let servicesNotStarted: ServicesNotStarted | undefined;
   // Test services (slice 1): a plan with dependencies starts them now, for the whole task. Nothing at all happens for a plan without them. Torn down by the sandbox's dispose, on every exit path.
   const testServices = await startTaskTestServices({ plan: step?.kind === "agent" ? undefined : invocation.payload.testEnvironment, mode, sandbox, devcontainer: devcontainer !== undefined, nightly: invocation.payload.nightlyRun !== undefined, operationId: invocation.operationId, rootPath: canonicalRoot,
-    repositoryPaths: manifest.repositories.map((repository) => resolve(canonicalRoot, repository.path)), config: dependencies.testServices, artifactSink: dependencies.artifactSink, cancellation: dependencies.cancellationController, fixtureSet: dependencies.fixtureSet, onAutoServicesSkipped: (note) => { servicesNotes.push(note); } })
+    repositoryPaths: manifest.repositories.map((repository) => resolve(canonicalRoot, repository.path)), config: dependencies.testServices, artifactSink: dependencies.artifactSink, cancellation: dependencies.cancellationController, fixtureSet: dependencies.fixtureSet, onAutoServicesSkipped: (note, skipped) => { servicesNotes.push(note); servicesNotStarted = skipped; } })
     .catch((error: unknown) => reportFeedbackReviewStartFailure(error));
   const replyCollector = modelHelperReplyCollector();
   const repositoryBases = candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase);
@@ -486,7 +489,7 @@ async function runTask(
   // Every project command a check round runs is told the base commit of its repository (`$ROVARA_BASE_SHA`, contracts/src/check-base-sha.ts), on the run against the unchanged code and on the run against the change.
   // Outermost, so the other wrappers see the commands with it filled in. A nightly run has no task base and is left as it is.
   const checkBases = invocation.payload.nightlyRun === undefined ? repositoryBasesOf(canonicalRoot, repositoryBases) : [];
-  const scopeChecks = (runners: CheckRunners) => withCheckBaseCommit(repositoryChecks.scope(runners), checkBases);
+  const scopeChecks = (runners: CheckRunners) => withServicesNotStarted(withCheckBaseCommit(repositoryChecks.scope(runners), checkBases), () => servicesNotStarted);
   // R56: the agent's file tools run in the same container as its shell, never in the worker (sandbox-file-tools.ts), for every
   // Pi session of this task: the main ones, the feedback review and the critic and security reviews.
   const fileToolsDocker = dependencies.docker ?? (dependencies.taskShell?.kind === "sandbox" ? dependencies.taskShell.docker : undefined) ?? createDockerCli();

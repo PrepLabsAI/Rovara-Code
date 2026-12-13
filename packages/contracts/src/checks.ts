@@ -86,6 +86,12 @@ export const CheckEntrySchema = z.object({
    * ran to a pass, a failure or a timeout; absent on every other check (an entry without it is byte-identical to before). Older workers send none.
    */
   madeByRovara: z.literal(true).optional(),
+  /**
+   * AUTO-SERVICES: Rovara could not start the test services it derived from the project's own files for this step (the names, as the catalog words them, and the fixed reason), so the step ran without them. Set by the worker, never read
+   * from the check's output (the code under test prints what it likes), and only on a check that did not pass. The broker reads a failure that shows a service connection problem, on a check that was not passing before, as "couldn't run"
+   * with these words, not as the change's failure. Absent on every other check (an entry without it is byte-identical to before). Older workers send none.
+   */
+  servicesNotStarted: z.object({ names: z.array(z.string().min(1).max(60)).min(1).max(6), reason: z.string().min(1).max(300) }).strict().optional(),
 }).strict();
 export type CheckEntry = z.infer<typeof CheckEntrySchema>;
 

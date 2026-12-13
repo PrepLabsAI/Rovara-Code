@@ -6,6 +6,7 @@ import { DEPENDENCY_DETECTOR_NAMES, readUnitServices, runDetectors, type Reposit
 import { emptyDetection } from "@agentx/environment/env-detect/types";
 import { createTaskTestEnvironment, withoutUnsupportedAutoServices } from "../../packages/broker/src/core/test-env/seam.js";
 import { HOSTED_TEST_SERVICE_IMAGES_VARIABLE, hostedServiceCatalog, markHostedTestServices } from "../../packages/broker/src/aws/hosted-test-services.js";
+import { hostedStarterEntries } from "@agentx/contracts";
 import { startTaskTestServices } from "../../packages/worker/src/test-services-run.js";
 import { readAutoServices, type DetectAtStart } from "../../packages/broker/src/core/test-env/auto-services.js";
 import { writeProjectProfile } from "../../packages/broker/src/core/environment/profile-store.js";
@@ -27,8 +28,11 @@ const servicesOf = async (files: Record<string, string>): Promise<UnitServices> 
 const DB_FILES = { "docker-compose.yml": "services:\n  db:\n    image: postgres:16\n", ".env.example": "DATABASE_URL=postgresql://app:app@localhost:5432/app\n", "alembic.ini": "[alembic]\n", "alembic/env.py": "import os\nurl = os.environ[\"DATABASE_URL\"]\n", "requirements.txt": "pytest\nalembic\npsycopg2-binary\n" };
 const NO_DB_FILES = { "package.json": JSON.stringify({ scripts: { test: "vitest run" } }), "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" };
 
-async function world(options: { env?: NodeJS.ProcessEnv; catalog?: boolean | "hosted"; profile?: UnitServices | "none"; detect?: DetectAtStart; devcontainer?: boolean } = {}) {
-  const catalog = options.catalog === false ? undefined : options.catalog === "hosted" ? await hostedServiceCatalog({})!() : verifiedCatalog(pinnedCatalog());
+/** A digest for the emulator's image in the hosted list: the shipped list has none yet (it is inert), so the tests that need it pin one through the same function a release uses. */
+const EMULATOR_DIGEST = "e".repeat(64);
+
+async function world(options: { env?: NodeJS.ProcessEnv; catalog?: boolean | "hosted" | "hosted+emulator"; profile?: UnitServices | "none"; detect?: DetectAtStart; devcontainer?: boolean } = {}) {
+  const catalog = options.catalog === false ? undefined : options.catalog === "hosted" ? await hostedServiceCatalog({})!() : options.catalog === "hosted+emulator" ? await hostedServiceCatalog({}, hostedStarterEntries(EMULATOR_DIGEST))!() : verifiedCatalog(pinnedCatalog());
   const h = await bench({ project: PROJECT, env: options.env ?? ON, ...(catalog === undefined ? {} : { serviceCatalog: async () => catalog }), ...(options.devcontainer === undefined ? {} : { devcontainer: options.devcontainer }) });
   if (options.profile !== undefined && options.profile !== "none") {
     const profile: ProjectProfile = { projectId: PROJECT, version: 1, updatedAt: "2026-12-12T10:00:00Z", units: [UnitProfileSchema.parse({ path: ".", language: ["python"], services: options.profile })] };
@@ -185,8 +189,10 @@ describe("never blocked on setup (owner rule): services no person asked for are 
     expect(await startTaskTestServices({ ...base, plan, onAutoServicesSkipped: (note) => notes.push(note) })).toBeUndefined();
     expect(notes).toHaveLength(1);
     expect(notes[0]).toMatch(/^Rovara couldn't start Postgres: .+ This step runs without it; a check that needs it could not run for that reason, not because of the change\.$/u);
-    const { autoDerived: _auto, ...approved } = plan;
+    const { autoDerived: _auto, ...approvedPlan } = plan;
     void _auto;
+    // What a person approved carries neither mark: neither the plan's nor any dependency's.
+    const approved = { ...approvedPlan, dependencies: approvedPlan.dependencies!.map(({ neverBlock: _never, ...rest }) => { void _never; return rest; }) };
     await expect(startTaskTestServices({ ...base, plan: approved })).rejects.toThrow();
   });
 });
@@ -202,17 +208,39 @@ describe("with the REAL hosted catalog (the owner starter list)", () => {
   it("the hosted environment as the broker marks it: with the starter copies mirrored, a task gets postgres; without them, nothing is derived", async () => {
     const mirrored: Record<string, string | undefined> = { ROVARA_TEST_ENVIRONMENT: "1", [HOSTED_TEST_SERVICE_IMAGES_VARIABLE]: "mirrored" };
     markHostedTestServices(mirrored);
-    const on = await world({ profile: await servicesOf(DB_FILES), catalog: "hosted", env: mirrored as NodeJS.ProcessEnv });
+    const on = await world({ profile: await servicesOf(DB_FILES), catalog: "hosted", env: mirrored });
     expect((await on.plan())?.dependencies?.map((dependency) => dependency.family)).toEqual(["postgres"]);
     const notMirrored: Record<string, string | undefined> = { ROVARA_TEST_ENVIRONMENT: "1" };
     expect(markHostedTestServices(notMirrored)).toBe("workers");
-    expect((await world({ profile: await servicesOf(DB_FILES), catalog: "hosted", env: notMirrored as NodeJS.ProcessEnv })).start.extra).toBeUndefined();
+    expect((await world({ profile: await servicesOf(DB_FILES), catalog: "hosted", env: notMirrored })).start.extra).toBeUndefined();
   });
 
-  it("S3 and DynamoDB are NOT started on hosted today (the hosted catalog has no local AWS entry): no plan, and the record says why", async () => {
-    const w = await world({ profile: await servicesOf({ "app/store.py": 'import boto3\ns3 = boto3.client("s3")\n', "requirements.txt": "boto3\n" }), catalog: "hosted" });
+  const AWS_FILES = { "app/store.py": 'import boto3\ns3 = boto3.client("s3")\ntable = boto3.resource("dynamodb")\nqueue = boto3.client("sqs")\n', "requirements.txt": "boto3\n" };
+
+  it("S3, DynamoDB and SQS are NOT started while the hosted list has no emulator image (what ships until its digest is pinned): no plan, and the record says why", async () => {
+    const w = await world({ profile: await servicesOf(AWS_FILES), catalog: "hosted" });
     expect(await w.plan()).toBeUndefined();
     expect((await readAutoServices(w.h.deps, ORG, PROJECT, "t1"))?.notes.length).toBeGreaterThan(0);
+  });
+
+  it("with the emulator in the hosted list, a project that uses S3, DynamoDB and SQS gets Rovara local AWS: one helper, the starter's digest, in the sealed round and while coding", async () => {
+    const w = await world({ profile: await servicesOf(AWS_FILES), catalog: "hosted+emulator" });
+    for (const mode of ["CHECKS", "IMPLEMENT"] as const) {
+      const plan = (await w.plan(mode))!;
+      expect(plan.dependencies?.map((dependency) => dependency.family).sort()).toEqual(["aws:dynamodb", "aws:s3", "aws:sqs"]);
+      expect(new Set(plan.dependencies!.map((dependency) => dependency.backing))).toEqual(new Set(["emulated"]));
+      expect(new Set(plan.dependencies!.map((dependency) => `${dependency.catalogId}|${dependency.repository}|${dependency.digest}`))).toEqual(new Set([`local-aws@1|svc/local-aws|${EMULATOR_DIGEST}`]));
+      // The code reaches the emulator by its alias, which the first dependency carries; the endpoint variables are the worker's, set from the plan's `aws` block.
+      expect(plan.dependencies!.filter((dependency) => dependency.aliases.length > 0)).toHaveLength(1);
+      expect(plan.dependencies!.every((dependency) => dependency.aws?.region === "us-east-1")).toBe(true);
+      // The plan's `autoDerived` says never-block of all of them; no dependency carries its own mark (a worker that knows only `autoDerived` parses the plan).
+      expect(plan.dependencies!.some((dependency) => "neverBlock" in dependency)).toBe(false);
+    }
+  });
+
+  it("a project with a database AND S3 gets both from the hosted list", async () => {
+    const w = await world({ profile: await servicesOf({ ...DB_FILES, ...AWS_FILES }), catalog: "hosted+emulator" });
+    expect((await w.plan())?.dependencies?.map((dependency) => dependency.family).sort()).toEqual(["aws:dynamodb", "aws:s3", "aws:sqs", "postgres"]);
   });
 });
 void projectStore;

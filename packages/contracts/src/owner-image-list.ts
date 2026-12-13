@@ -13,6 +13,7 @@ import { registerOwnerListCatalog, isOwnerListCatalog } from "./service-catalog-
 import { ServiceCatalogSchema, type CatalogEntry, type ServiceCatalog } from "./service-catalog.js";
 import { GCP_PACK, GCP_PACK_FAMILIES, gcpPackSourceMatches, isGcpPackFamily, type GcpPackFamily } from "./gcp-pack-images.js";
 import type { VerifiedCatalog } from "./service-catalog-images.js";
+import { HOSTED_AWS_EMULATOR_FAMILY, HOSTED_AWS_EMULATOR_PROFILE, isHostedAwsEmulatorRepository } from "./hosted-aws-emulator.js";
 
 export { isOwnerListCatalog };
 
@@ -93,11 +94,12 @@ export type OwnerImageFamily = (typeof OWNER_IMAGE_FAMILIES)[number];
 export const OwnerImageFamilySchema = z.enum(OWNER_IMAGE_FAMILIES);
 
 /**
- * Every family a list ENTRY may have: the four an owner may approve, and the GCP pack's (gcp-pack-images.ts). The pack's families are in the STARTER list only (owner-starter-images.ts, `OWNER_GCP_PACK_IMAGES`): an owner's own approval
- * (`ownerImageRequest`, the env list, a stored approval) stays on the four, so a repository or a person can never name an image for a pack family. An entry of a pack family must name exactly the repository the pack gives it.
+ * Every family a list ENTRY may have: the four an owner may approve, the GCP pack's (gcp-pack-images.ts) and Rovara local AWS (hosted-aws-emulator.ts). The pack's families and the emulator are in the STARTER list only
+ * (owner-starter-images.ts, `OWNER_GCP_PACK_IMAGES`, `hostedStarterImages`): an owner's own approval (`ownerImageRequest`, the env list, a stored approval) stays on the four, so a repository or a person can never name an image for a
+ * pack family or for the emulator. An entry of a pack family must name exactly the repository the pack gives it; an entry of the emulator's family must be an image named `rovara-local-aws`.
  */
-export type OwnerListFamily = OwnerImageFamily | GcpPackFamily;
-export const OWNER_LIST_FAMILIES = [...OWNER_IMAGE_FAMILIES, ...GCP_PACK_FAMILIES] as const;
+export type OwnerListFamily = OwnerImageFamily | GcpPackFamily | typeof HOSTED_AWS_EMULATOR_FAMILY;
+export const OWNER_LIST_FAMILIES = [...OWNER_IMAGE_FAMILIES, ...GCP_PACK_FAMILIES, HOSTED_AWS_EMULATOR_FAMILY] as const;
 export const OwnerListFamilySchema = z.enum(OWNER_LIST_FAMILIES);
 
 /** The family an image is by its repository's last name (`postgres`, `mysql`, `redis`, `mongo`; `valkey` runs as Redis), or undefined for any other image: nothing else has a run profile, so nothing else can be approved. */
@@ -176,6 +178,8 @@ const PROFILES: Record<OwnerListFamily, Pick<CatalogEntry, "run" | "health" | "r
     reset: { kind: "restart" },
     licence: GCP_PACK.spanner.licence,
   },
+  // Rovara local AWS: the fixed profile of the signed catalog's entry (hosted-aws-emulator.ts); `ownerCatalogOf` adds the emulator block (the service tiers and the engine release) and the entry's own platform.
+  "local-aws": HOSTED_AWS_EMULATOR_PROFILE,
   // Plain HTTP and memory only (the image defaults to a self-signed https server and a data directory).
   gcs: {
     run: { user: "65532:65532", readOnlyRoot: true, tmpfs: [{ path: "/tmp", sizeMiB: 16 }], ports: [4443], extraArgs: ["gcs_http_memory"] },
@@ -209,7 +213,7 @@ export const OwnerListEntrySchema = z
     // Pinned means a digest and NOTHING else: a tag is a name that can move, so a reference with one is refused here, in the broker, in the worker and in the guard's list alike.
     if (parsed === undefined || parsed.digest === undefined || parsed.tag !== undefined || !Hex64.test(parsed.digest)) context.addIssue({ code: "custom", path: ["reference"], message: "an owner-approved image is named by registry, repository and digest only" });
     else if (entry.reference !== pinnedImageReference(parsed, parsed.digest)) context.addIssue({ code: "custom", path: ["reference"], message: "the reference is written in its full form" });
-    else if (isGcpPackFamily(entry.family) ? !gcpPackSourceMatches(entry.family, parsed.registry, parsed.repository) : familyOfRepository(parsed.repository) !== entry.family) context.addIssue({ code: "custom", path: ["family"], message: "the family is the image's own" });
+    else if (entry.family === HOSTED_AWS_EMULATOR_FAMILY ? !isHostedAwsEmulatorRepository(parsed.repository) : isGcpPackFamily(entry.family) ? !gcpPackSourceMatches(entry.family, parsed.registry, parsed.repository) : familyOfRepository(parsed.repository) !== entry.family) context.addIssue({ code: "custom", path: ["family"], message: "the family is the image's own" });
   });
 export type OwnerListEntry = z.infer<typeof OwnerListEntrySchema>;
 
@@ -299,8 +303,8 @@ export const OWNER_LIST_REGISTRY = "owner-list.invalid";
 export const OWNER_LIST_CATALOG_ENV = "owner";
 
 /**
- * The catalog of an owner list, or undefined for an empty one. Every entry is `backing: "local"`, `ownerApproved`, digest-pinned, in the public edition, with the family's fixed profile; there is no emulator, fake or helper entry, so a
- * dependency that needs one is "not available yet" at the broker. The highest version of each family is its default. Deterministic: the same list gives the same catalog in the broker and in the worker.
+ * The catalog of an owner list, or undefined for an empty one. Every entry is `ownerApproved`, digest-pinned, in the public edition, with the family's fixed profile; the entries are real software (`backing: "local"`) and, in the starter
+ * list only, Rovara local AWS (`backing: "emulated"`, hosted-aws-emulator.ts). There is no fake or helper entry, so a dependency that needs one is "not available yet" at the broker, and so is an AWS service while the list has no emulator. The highest version of each family is its default. Deterministic: the same list gives the same catalog in the broker and in the worker.
  */
 export function ownerCatalogOf(entries: readonly unknown[]): VerifiedCatalog | undefined {
   const list = normalizeOwnerList(entries);
@@ -310,12 +314,15 @@ export function ownerCatalogOf(entries: readonly unknown[]): VerifiedCatalog | u
   const catalogEntries = list.map((entry): CatalogEntry => {
     const digest = parseImageReference(entry.reference)!.digest!;
     const profile = PROFILES[entry.family];
+    // Rovara local AWS is the one emulated entry (hosted-aws-emulator.ts): its image is built for x86_64 only (every Rovara machine is x86), and it names the engine release and the service tiers like the signed catalog's entry.
+    const emulated = entry.family === HOSTED_AWS_EMULATOR_FAMILY;
     return {
-      id: ownerCatalogIdOf(entry.family, entry.version), family: entry.family, backing: "local", version: entry.version,
+      id: ownerCatalogIdOf(entry.family, entry.version), family: entry.family, backing: emulated ? "emulated" : "local", version: entry.version,
       status: Number(majorOfVersion(entry.version)) === highest.get(entry.family) ? "default" : "available",
-      image: { repository: `svc/${entry.family}`, digest, platforms: ["linux/arm64", "linux/amd64"] },
+      image: { repository: `svc/${entry.family}`, digest, platforms: emulated ? ["linux/amd64"] : ["linux/arm64", "linux/amd64"] },
       run: structuredClone(profile.run), health: structuredClone(profile.health), resources: structuredClone(profile.resources), connect: structuredClone(profile.connect), reset: structuredClone(profile.reset),
       licence: profile.licence ?? "owner-approved", editions: ["public"], ownerApproved: true,
+      ...(emulated ? { emulator: structuredClone(HOSTED_AWS_EMULATOR_PROFILE.emulator) } : {}),
     };
   });
   const catalog: ServiceCatalog = ServiceCatalogSchema.parse({ schemaVersion: 1, revision: OWNER_LIST_CATALOG_REVISION, pinned: true, entries: catalogEntries });

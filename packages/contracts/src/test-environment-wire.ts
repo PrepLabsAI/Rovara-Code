@@ -244,6 +244,12 @@ export const TaskDependencyPlanSchema = z
     reset: z.enum(TEST_ENV_DEPENDENCY_RESETS),
     /** Only on an `emulated` entry: the AWS services this dependency needs from Rovara local AWS, the region the code is told, and where the project declares its resources (a file, never read by the broker). */
     aws: z.object({ services: z.array(AwsPlanServiceSchema).min(1).max(AWS_PLAN_SERVICES_MAX), region: TestEnvRegionSchema, resources: IacSeedRefSchema.optional() }).strict().optional(),
+    /**
+     * NEVER-BLOCK, per dependency (the plan's `autoDerived` says it for the whole plan): nobody asked for this dependency (Rovara derived it from the project's own files, or it is a fake or an emulator added to a plan a person
+     * approved), so when it cannot start the step runs without it and says so, never fails. A dependency without it is the person's: its failure still fails the step. Sent only to a worker that lists
+     * `TEST_SERVICES_AUTO_DERIVED_FEATURE`; any other worker is sent the plan without these dependencies (`withoutUnsupportedAutoServices`). Absent on every other dependency (byte-identical to before).
+     */
+    neverBlock: z.literal(true).optional(),
   })
   .strict()
   .superRefine((plan, context) => {
