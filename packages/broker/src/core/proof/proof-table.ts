@@ -381,6 +381,9 @@ function mappedReplyStatuses(proof: TestProof | undefined, provenance: ProofProv
   return mapped;
 }
 
+/** CLEAN-PROOF-2: the check's proof note as an evidence member, made inert (a package name's `@scope` never pings anyone). */
+const noteOfResult = (result: Pick<ProofCheckResult, "proofNote"> | undefined): { note?: string } => (result?.proofNote === undefined ? {} : { note: inertEvidenceText(result.proofNote, 160) });
+
 /** A passing check the plan check doubted that no person trusted (D3). */
 const isDoubtedPass = (state: ProofEvidenceState, doubted: ReadonlySet<string>, checkId: string): boolean => state === "passed" && doubted.has(checkId);
 
@@ -847,7 +850,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
         state: state === "passed" && proving.has(checkId) && reason === undefined ? "proven" : state,
         ...(reason === undefined ? {} : { notProvenReason: reason }),
         ...(failedBeforeTheChange(resultOf.get(checkId)) ? { alreadyFailing: true as const } : {}),
-        ...(resultOf.get(checkId)?.proofNote === undefined ? {} : { note: inertEvidenceText(resultOf.get(checkId)!.proofNote!, 160) }),
+        ...noteOfResult(resultOf.get(checkId)),
       });
     }
     evidence.push(...scenarioEvidenceOf(scenarioProves, covered, scenarioState, titleOfScenario));

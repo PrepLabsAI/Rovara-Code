@@ -27,7 +27,6 @@ export const PRIVATE_LIBRARY_FOLDER = "private-libraries";
 const TARBALL_MAX_BYTES = 256 * 1024 * 1024;
 const TREE_MAX_ENTRIES = 50_000;
 const TREE_MAX_BYTES = 512 * 1024 * 1024;
-const LOCKFILE_MAX_BYTES = 64 * 1024 * 1024;
 
 /** The registry hosts whose packages are private libraries: GitHub Packages and AWS CodeArtifact. (npmjs.com is the public default host for every scope, so a private scope there cannot be told apart by its address.) */
 export function isPrivateLibraryHost(host: string): boolean {
@@ -84,18 +83,25 @@ export function privateLibrariesOf(lockfileText: string): LockfileReading {
   if (!isObject(lock)) return { ok: false };
   const byKey = new Map<string, PrivateLibrary>();
   for (const entry of lockEntries(lock)) {
-    const resolved = entry.holder.resolved;
-    const version = entry.holder.version;
-    if (typeof resolved !== "string" || typeof version !== "string") continue;
-    const host = hostOf(resolved);
-    if (host === undefined || !isPrivateLibraryHost(host)) continue;
-    const integrity = typeof entry.holder.integrity === "string" ? entry.holder.integrity : undefined;
-    const key = `${entry.name}@${version}\0${resolved}\0${integrity ?? ""}`;
+    const found = privateEntryOf(entry);
+    if (found === "unreadable") return { ok: false };
+    if (found === undefined) continue;
+    const key = `${found.name}@${found.version}\0${found.resolved}\0${found.integrity ?? ""}`;
     const known = byKey.get(key);
-    if (known === undefined) byKey.set(key, { name: entry.name, version, integrity, resolved, paths: entry.path === undefined ? [] : [entry.path] });
-    else if (entry.path !== undefined) known.paths.push(entry.path);
+    if (known === undefined) byKey.set(key, found);
+    else known.paths.push(...found.paths);
   }
   return { ok: true, libraries: [...byKey.values()].sort((a, b) => `${a.name}@${a.version}`.localeCompare(`${b.name}@${b.version}`)) };
+}
+
+/** The private library one lockfile entry is, undefined when it is not one, "unreadable" when it is one the lockfile gives no version for (it cannot be matched to anything). */
+function privateEntryOf(entry: LockEntry): PrivateLibrary | "unreadable" | undefined {
+  const { resolved, version, integrity } = entry.holder;
+  if (typeof resolved !== "string") return undefined;
+  const host = hostOf(resolved);
+  if (host === undefined || !isPrivateLibraryHost(host)) return undefined;
+  if (typeof version !== "string") return "unreadable";
+  return { name: entry.name, version, integrity: typeof integrity === "string" ? integrity : undefined, resolved, paths: entry.path === undefined ? [] : [entry.path] };
 }
 
 /** The private libraries' identities (`name@version` with the integrity) of a lockfile: the base lockfile's are the trust anchor of the candidate's. */
@@ -155,29 +161,49 @@ export async function tarballFromCache(workspaceRoot: string, library: Pick<Priv
 
 // ---- the workspace copy (the worst case)
 
-/** Every file of a package folder is a regular file and no folder is a link; the nested `node_modules` is not part of the package. Returns the number of bytes, or the reason it cannot be copied. */
-async function treeIsPlain(folder: string): Promise<{ ok: true } | { ok: false }> {
-  let entries = 0;
-  let bytes = 0;
+/** Every file of a package folder is a regular file and no folder is a link; the nested `node_modules` is not part of the package. */
+async function treeIsPlain(folder: string): Promise<{ ok: boolean }> {
+  const budget = { entries: 0, bytes: 0 };
   const stack = [folder];
-  while (stack.length > 0) {
-    const current = stack.pop()!;
-    for (const entry of await readdir(current, { withFileTypes: true })) {
-      if (current === folder && entry.name === "node_modules") continue;
-      entries += 1;
-      if (entries > TREE_MAX_ENTRIES) return { ok: false };
-      if (entry.isSymbolicLink()) return { ok: false };
-      const path = join(current, entry.name);
-      if (entry.isDirectory()) stack.push(path);
-      else if (entry.isFile()) { bytes += (await lstat(path)).size; if (bytes > TREE_MAX_BYTES) return { ok: false }; }
-      else return { ok: false };
-    }
-  }
+  while (stack.length > 0) if (!(await listingIsPlain(folder, stack.pop()!, stack, budget))) return { ok: false };
   return { ok: true };
 }
 
+/** One folder's entries: plain files and folders only, within the budget; the folders found are pushed on `stack`. */
+async function listingIsPlain(top: string, current: string, stack: string[], budget: { entries: number; bytes: number }): Promise<boolean> {
+  for (const entry of await readdir(current, { withFileTypes: true })) {
+    if (current === top && entry.name === "node_modules") continue;
+    budget.entries += 1;
+    if (budget.entries > TREE_MAX_ENTRIES || entry.isSymbolicLink()) return false;
+    const path = join(current, entry.name);
+    if (entry.isDirectory()) stack.push(path);
+    else if (entry.isFile()) budget.bytes += (await lstat(path)).size;
+    else return false;
+    if (budget.bytes > TREE_MAX_BYTES) return false;
+  }
+  return true;
+}
+
+/** Every folder from the repository down to `source` is a real folder (a link in node_modules, a workspace link, is not a copy of a package). */
+async function viaRealFolders(root: string, source: string): Promise<boolean> {
+  for (let current = source; current !== root; current = dirname(current)) {
+    const info = await lstat(current).catch(() => undefined);
+    if (info === undefined || info.isSymbolicLink() || !info.isDirectory()) return false;
+  }
+  return true;
+}
+
+/** `source` is the lockfile's package: inside the repository, real folders all the way, a `package.json` with its name and version, and a plain tree. */
+async function isThePackage(root: string, source: string, library: PrivateLibrary): Promise<boolean> {
+  if (relative(root, source).split(sep)[0] === ".." || !source.startsWith(`${root}${sep}`) || !(await viaRealFolders(root, source))) return false;
+  let manifest: Json | undefined;
+  try { const parsed: unknown = JSON.parse(await readFile(join(source, "package.json"), "utf8")); manifest = isObject(parsed) ? parsed : undefined; } catch { manifest = undefined; }
+  if (manifest === undefined || manifest.name !== library.name || manifest.version !== library.version) return false;
+  return (await treeIsPlain(source).catch(() => ({ ok: false }))).ok;
+}
+
 /**
- * The package's folder in the agent's workspace, copied (never mounted) into `staging/package`, read-only, and checked to be that package: a plain tree, `package.json` with the lockfile's name and version. Returns the folder, or undefined
+ * The package's folder in the agent's workspace, copied (never mounted) into `staging/package` and checked to be that package: a plain tree, `package.json` with the lockfile's name and version. Returns the folder, or undefined
  * when the workspace does not hold this package (the caller then gives the (c) reason).
  */
 export async function copyFromWorkspace(repositoryDirectory: string, library: PrivateLibrary, staging: string): Promise<string | undefined> {
@@ -185,18 +211,7 @@ export async function copyFromWorkspace(repositoryDirectory: string, library: Pr
   if (root === undefined) return undefined;
   for (const path of library.paths.length === 0 ? [join("node_modules", library.name)] : library.paths) {
     const source = resolve(root, path);
-    if (relative(root, source).split(sep)[0] === ".." || !source.startsWith(`${root}${sep}`)) continue;
-    // Every folder on the way is a real folder: a link in node_modules (a workspace link) is not a copy of a package.
-    let plain = true;
-    for (let current = source; current !== root; current = dirname(current)) {
-      const info = await lstat(current).catch(() => undefined);
-      if (info === undefined || info.isSymbolicLink() || !info.isDirectory()) { plain = false; break; }
-    }
-    if (!plain) continue;
-    let manifest: Json | undefined;
-    try { const parsed: unknown = JSON.parse(await readFile(join(source, "package.json"), "utf8")); manifest = isObject(parsed) ? parsed : undefined; } catch { manifest = undefined; }
-    if (manifest === undefined || manifest.name !== library.name || manifest.version !== library.version) continue;
-    if (!(await treeIsPlain(source).catch(() => ({ ok: false as const }))).ok) continue;
+    if (!(await isThePackage(root, source, library))) continue;
     const destination = join(staging, "package");
     await rm(destination, { recursive: true, force: true });
     await mkdir(staging, { recursive: true, mode: 0o755 });

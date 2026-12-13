@@ -5,6 +5,7 @@ import { join, relative, resolve } from "node:path";
 import type { CheckRunners } from "./verification/checks.js";
 import type { CandidateRepositoryIdentity, CandidateRepositoryInput } from "./verification/candidate.js";
 import { createProofRound, type ProofRound, type ProofRepository } from "./proof-round.js";
+import type { CleanRoundRoots, TestServicesRun } from "./test-services-run.js";
 import { TASK_SANDBOX_IMAGE_ENVIRONMENT, taskSandboxFor, taskShellSelection, type TaskShellSelection, type TaskSandbox } from "./task-sandbox.js";
 import { toolStoreRoot } from "./tool-store.js";
 import { makeWorkerScratch } from "./worker-scratch.js";
@@ -27,49 +28,85 @@ export interface ProofRoundWiring {
   progress: (message: string) => void;
 }
 
-/** The proof round of this stage, or undefined when the stage's checks do not run in a plain task sandbox (they then run as before). */
-export function proofRoundFor(input: ProofRoundWiring): ProofRound | undefined {
-  if (input.injectedRunners !== undefined || input.sandbox === undefined || input.devcontainer || input.localShell || input.testServices) return undefined;
+/**
+ * The proof round of this stage, or the reason there is none (the checks then run as they always did: a dev container, the local shell, a sealed round with test services whose worker cannot make a clean copy, runners a test injected). A
+ * task WITH test services gets a SEALED round (CLEAN-PROOF-2): it makes the clean checkout and installs the dependencies, and the services' own sealed round runs the checks in it.
+ */
+export function proofRoundOrReason(input: ProofRoundWiring): { round: ProofRound } | { reason: string } {
   const shell = input.taskShell ?? taskShellSelection();
-  if (shell.kind !== "sandbox") return undefined;
-  const environment = shell.environment ?? process.env;
-  const image = shell.image ?? environment[TASK_SANDBOX_IMAGE_ENVIRONMENT];
-  if (image === undefined || image === "") return undefined;
+  const unavailable = unavailableReason(input, shell);
+  if (unavailable !== undefined) return { reason: unavailable };
+  const environment = (shell.kind === "sandbox" ? shell.environment : undefined) ?? process.env;
+  const image = (shell.kind === "sandbox" ? shell.image : undefined) ?? environment[TASK_SANDBOX_IMAGE_ENVIRONMENT]!;
   const root = resolve(input.rootPath);
+  const repositories = repositoriesOf(input, root);
+  if (typeof repositories === "string") return { reason: repositories };
+  return { round: createProofRound({
+    rootPath: root, repositories, agentSandbox: input.sandbox, image, progress: input.progress, ...(input.testServices ? { sealed: true } : {}),
+    dependencyRoot: toolStoreRoot(environment) ?? join(tmpdir(), "rovara-dependency-store"),
+    scratch: (prefix) => makeWorkerScratch(prefix),
+    newSandbox: (rootPath, purpose) => {
+      // CLEAN-PROOF-2: a task with a model helper has its model names blocked in the working sandbox. A round's container blocks the same names (so a check never reaches a real model host), but is NOT on the helper's network and does not
+      // own the helper (the working sandbox does): the names then point at an address nothing answers, which is "blocked by name". The prefetch holds no project code and needs no block.
+      const block = purpose === "prefetch" ? undefined : input.sandbox?.modelHostBlock();
+      const made = taskSandboxFor(shell, { rootPath, taskId: `${input.operationId}-${purpose}`, ...(block === undefined ? {} : { modelBlock: { block } }) });
+      if (made === undefined) throw new Error("this worker has no task sandbox to make a clean round in");
+      return made;
+    },
+  }) };
+}
+
+/** Why this stage cannot make a clean round (the words the results carry when it is a task with test services), or undefined when it can. */
+function unavailableReason(input: ProofRoundWiring, shell: TaskShellSelection): string | undefined {
+  if (input.injectedRunners !== undefined) return "this stage's checks ran on runners the worker was given, not on a fresh container";
+  if (input.sandbox === undefined || input.localShell) return "this worker ran the task's commands outside a task sandbox";
+  if (input.devcontainer) return "this project's checks run in its dev container";
+  if (shell.kind !== "sandbox") return "this worker has no task sandbox to make a clean copy in";
+  const image = shell.image ?? (shell.environment ?? process.env)[TASK_SANDBOX_IMAGE_ENVIRONMENT];
+  return image === undefined || image === "" ? "this worker has no task sandbox image to make a clean copy with" : undefined;
+}
+
+/** The repositories of the round with the commits the broker bound, or the reason there are none to check out. */
+function repositoriesOf(input: ProofRoundWiring, root: string): ProofRepository[] | string {
   const repositories: ProofRepository[] = [];
   for (const repository of input.repositories) {
     const identity = input.candidate.find((entry) => entry.repositoryId === repository.repositoryId);
-    if (identity === undefined) return undefined;
+    if (identity === undefined) return "the committed candidate of a repository was not known";
     repositories.push({
       repositoryId: repository.repositoryId, directory: resolve(repository.directory), path: relative(root, resolve(repository.directory)) || ".",
       baseCommit: repository.baseCommitSha, candidateCommit: identity.commitSha, candidateTree: identity.treeSha,
     });
   }
-  if (repositories.length === 0) return undefined;
-  return createProofRound({
-    rootPath: root, repositories, agentSandbox: input.sandbox, image, progress: input.progress,
-    dependencyRoot: toolStoreRoot(environment) ?? join(tmpdir(), "rovara-dependency-store"),
-    scratch: (prefix) => makeWorkerScratch(prefix),
-    newSandbox: (rootPath, purpose) => {
-      const made = taskSandboxFor(shell, { rootPath, taskId: `${input.operationId}-${purpose}` });
-      if (made === undefined) throw new Error("this worker has no task sandbox to make a clean round in");
-      return made;
-    },
-  });
+  return repositories.length === 0 ? "the task has no repository to check out" : repositories;
+}
+
+/** The proof round of this stage, or undefined when the stage's checks do not run in a plain task sandbox (they then run as before). */
+export function proofRoundFor(input: ProofRoundWiring): ProofRound | undefined {
+  const made = proofRoundOrReason(input);
+  return "round" in made ? made.round : undefined;
 }
 
 /** What the CHECKS stage uses: the runners (clean rounds, or the `fallback` the stage always had), how it says the round's notes in its progress, and how it ends the round. */
 export interface StageProof {
   runners: CheckRunners;
+  /**
+   * For a task with test services: the clean roots its sealed rounds mount (`TestServicesRun.useCleanRoots`), or, when this stage cannot make a clean round, the reason (`markNotClean`: the results say they were not on a clean copy).
+   * Absent for a task without test services.
+   */
+  services: { roots: CleanRoundRoots } | { notClean: string } | undefined;
   sayNotes(): Promise<void>;
   close(): Promise<void>;
 }
 
 export function stageProof(input: ProofRoundWiring & { fallback(): CheckRunners; say(message: string): Promise<unknown> }): StageProof {
-  const round = proofRoundFor(input);
+  const made = proofRoundOrReason(input);
+  const round = "round" in made ? made.round : undefined;
   let said = 0;
   return {
     runners: round === undefined ? input.fallback() : round.runners,
+    services: !input.testServices ? undefined
+      : round === undefined ? { notClean: "reason" in made ? made.reason : "this worker could not make a clean copy" }
+        : { roots: { sealedRoot: () => round.sealedRoot(), reportRoot: () => round.runners.reportRoot!(), originalCode: round.runners.originalCode!, markEntries: (entries) => round.runners.markEntries!(entries) } },
     async sayNotes() {
       const notes = round === undefined ? [] : round.notes();
       for (const message of notes.slice(said)) await input.say(message);
@@ -77,4 +114,11 @@ export function stageProof(input: ProofRoundWiring & { fallback(): CheckRunners;
     },
     async close() { if (round !== undefined) await round.close(); },
   };
+}
+
+/** CLEAN-PROOF-2: a task with test services checks in the services' sealed rounds: they mount the clean checkout the stage's proof round makes, or, when the stage cannot make one, their results say they were not on a clean copy. */
+export function bindTestServicesToProof(testServices: Pick<TestServicesRun, "useCleanRoots" | "markNotClean"> | undefined, proof: Pick<StageProof, "services">): void {
+  if (testServices === undefined || proof.services === undefined) return;
+  if ("roots" in proof.services) testServices.useCleanRoots(proof.services.roots);
+  else testServices.markNotClean(proof.services.notClean);
 }

@@ -341,6 +341,8 @@ export function taskSandboxRunArgs(input: TaskSandboxRunInput): string[] {
 export interface SandboxServices {
   wrapExec(inner: ContainerExec): ContainerExec;
   teardown(): Promise<void>;
+  /** True when the sandbox joined no services network and holds no working-phase wiring (a CHECKS run): its container can be killed and started again without losing anything. */
+  restartable?: boolean | undefined;
 }
 
 export interface TaskSandboxOptions {
@@ -419,6 +421,11 @@ export class TaskSandbox {
 
   private readonly rawExec: ContainerExec;
   private readonly isolatePort: () => Promise<void>;
+
+  /** The model block this sandbox starts with (its `--add-host` names), for a round container that must keep the same names blocked; undefined when it has none. Never the way to the helper: a round container does not join it. */
+  modelHostBlock(): ModelHostBlock | undefined {
+    return this.options.modelBlock?.block;
+  }
 
   /** Test services: from now on every command gets the run's variables, and `dispose()` tears the run down first. Call once, after `start()`. */
   attachServices(services: SandboxServices): void {
@@ -506,14 +513,15 @@ export class TaskSandbox {
 
   /**
    * CLEAN-PROOF: ends every process in this sandbox before a proof round, by container (`docker kill` of the container, then `docker rm --force`: the whole PID namespace, a daemonised or `setsid` process included; never by pattern or
-   * process name) and checks the container is gone. Then the sandbox is ready to start a new empty container under the same name when something next runs in it, so the rest of the operation goes on. A sandbox with test services
-   * or a model block attached is not restartable here (their network wiring is made once): it is refused, and the caller does not run the round on it. Nothing is returned for a sandbox that never started.
-   * True only when the container is verified gone.
+   * process name) and checks the container is gone. Then the sandbox is ready to start a new empty container under the same name when something next runs in it, so the rest of the operation goes on. Nothing is returned for a sandbox that never started.
+   * A sandbox with test services attached is not restartable here unless the run says so (`attachServices(..., { restartable: true })`: a CHECKS run has no working phase, so there is no wiring made once to lose): it is refused, and the caller does
+   * not run the round on it. A MODEL BLOCK does not refuse it (CLEAN-PROOF-2): the block's wiring is made at every container start (`startContainer` adds its `--add-host` names and joins the helper's network again), so the restarted
+   * container is wired as the first was, and the helper (Rovara's own container on its own network, never the agent's) stays up for it. True only when the container is verified gone.
    */
   async stopAllProcesses(): Promise<boolean> {
     if (this.disposed) return true;
     if (this.starting === undefined) return true;
-    if (this.services !== undefined || this.options.modelBlock !== undefined) return false;
+    if (this.services !== undefined && this.services.restartable !== true) return false;
     await this.starting.catch(() => undefined);
     await this.docker.run(["kill", this.name], { timeoutMs: DOCKER_CALL_TIMEOUT_MS }).catch(() => undefined);
     const removed = await this.remove();
@@ -690,7 +698,7 @@ function logEvent(event: Record<string, unknown>): void {
 }
 
 /** The sandbox for a selection, or undefined for the local shell (refused on the EC2 runtime). */
-export function taskSandboxFor(selection: TaskShellSelection, input: { rootPath: string; taskId: string }): TaskSandbox | undefined {
+export function taskSandboxFor(selection: TaskShellSelection, input: { rootPath: string; taskId: string; /** A clean proof round's container keeps the working sandbox's blocked model names (no helper network, no teardown). */ modelBlock?: { block: ModelHostBlock } }): TaskSandbox | undefined {
   if (selection.kind === "local") {
     assertLocalTaskExecutionAllowed(process.env, { explicit: true });
     return undefined;
