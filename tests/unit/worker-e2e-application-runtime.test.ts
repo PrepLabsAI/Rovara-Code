@@ -113,7 +113,7 @@ describe("the application CHECKS feature as /ping reports it (never waits on Doc
   it("tells the worker's log why browser checks are on or off once the first answer is known, and again only when it changes (worker.started is written before any answer)", async () => {
     vi.useFakeTimers();
     try {
-      let code = 0;
+      const code = 0;
       const docker = { run: vi.fn(async () => ({ code, stdout: "", stderr: "" })) };
       const seen: string[] = [];
       const monitor = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "x64", docker, intervalMs: 30_000,
