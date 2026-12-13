@@ -199,10 +199,16 @@ export const PAGE_CHECKS_GUIDANCE = "Page checks: this project's app starts, so 
 export const SIGNED_IN_CHECKS_GUIDANCE = "Signed-in checks: this project's app starts and Rovara can sign in to it in its sandbox, so a requirement about a page or an action BEHIND SIGN-IN (what an admin sees and a member does not) can be proved in a browser as a test admin and a test member. For each such requirement write `signedInChecks`, a top-level array (at most 6 entries, for at most 3 requirements), each { \"id\": \"sc1\" (then sc2, sc3...), \"proves\": [\"<claim ID>\"], \"role\": \"admin\" | \"member\" (the test account that looks at the page; not an ARIA role), \"route\": \"/orders\", \"expect\": [...] }, with `expect` written exactly as in `pageChecks`. One requirement is ONE unit of exactly two checks, the admin's and the member's, and each role has exactly one positive expectation (`visible` or `text`) and exactly one `hidden` expectation. The admin's positive is the thing the requirement names (the Export CSV button), and it must FAIL on the code as it is today and pass after your change; the member's `hidden` expectation is the SAME element (the same role and name, or the same text), so the member does not see it. Give the admin a `hidden` expectation of something no signed-in person should see on that page (an access-denied message), and give the member a positive expectation of something the member does see on that page today (its main heading), so the member's sign-in is shown to work. Name what the requirement names in the admin's positive (words of the requirement itself, not the page's own title and not a common word such as \"the\" or \"page\"), taken from the repository, exactly as for `pageChecks`. Use signedInChecks instead of a signed-in scenario (`sessionPath` and `role`) for a requirement that only needs a page to show or hide something; keep a signed-in scenario for what needs clicks or typing, and never plan both for the same requirement. A requirement about a signed-out page keeps `pageChecks`. The server half of a permission (a member who calls it directly is refused) stays a test, never a page. Give every requirement a signed-in check proves its `proofInWords` sentence (for example \"shows the orders page to an admin and finds the button, and to a member and finds none\").";
 
 /**
+ * Sign-up setup (path b, SIGNEDIN-SIGNUP): asked only when the signed-in checks are, and the project's app signs in through its own sign-up form. The member is the plan's `signUpSetup`
+ * (packages/contracts/src/signed-in-sign-up-setup.ts): how each test account is made. The person approves it with the plan; it runs only in Rovara's sandbox. Exported so the wording stays pinned by a test.
+ */
+export const SIGN_UP_SETUP_GUIDANCE = "Sign-up setup: this project's app signs people in through its own sign-up form, so Rovara makes the test admin and the test member itself, in its sandbox, and needs you to say HOW, read from the repository. Write `signUpSetup`, a top-level object { \"roles\": [...], \"mail\": {...} }, with one entry in `roles` for each role your signed-in checks use. A role is { \"role\": \"admin\" | \"member\", \"how\": \"form\", \"path\": \"/signup\" (the app's sign-up page, no query), \"fields\": [{ \"label\": \"<a label the form shows>\", \"value\": \"<a plain value>\" }] (only the extra fields the form asks for besides email and password, such as a name or a company; at most 4; never a password, a secret or an address), \"confirmByEmail\": true | false (true when the app mails a link that the new account must follow), \"setRole\": { \"executable\": \"<program>\", \"args\": [\"...\"] } (optional: the app's own command that gives the new account this role; a fresh sign-up has the app's default role, so every role but one needs it) } or { \"role\": ..., \"how\": \"command\", \"command\": { \"executable\": ..., \"args\": [...] } } (the app's own seed or admin command that makes the account with its role). A command is a plain program name (or ./ and a path inside the repository) and its arguments, run directly with no shell in the app's own folder: one argument holds {{email}}, and {{password}} and {{role}} may be used; Rovara fills them with a fresh test account for every run, so never write a real email, a password or a secret, a web address, or a program that reaches the network. When a role has confirmByEmail true, give `mail`: the name or names of the settings the app reads for its mail server, as { \"hostEnv\": \"SMTP_HOST\", \"portEnv\": \"SMTP_PORT\" } or { \"urlEnv\": \"SMTP_URL\" }; Rovara points them at a fake inbox inside the sandbox. Give `mail` only then. The owner approves this setup with the plan, and Rovara runs nothing of it before.";
+
+/**
  * Asked only of a worker that lists the plan-quality feature (it also parses the members named here), for every coding plan, Quick and Full alike:
  * Rovara runs the same checks on a Quick plan as on a Full one and sends the plan back to the planner once when they find a problem.
  */
-const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean, appPages: readonly string[] = []): string => [
+const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean, appPages: readonly string[] = [], signUpSetup = false): string => [
   PLAN_QUALITY_OPEN,
   "Rovara checks every coding plan before the owner sees it, and sends it back once if a check finds a problem. A quick plan is held to the same standard as a full one. Before you answer, go through this list.",
   "- Cover every ask: before you write the claims, list what the request asks for (each change, deliverable, command to run, text to paste somewhere). Every ask is a claim of the plan, or an entry in `notInPlan`: a top-level array of up to 5 strings, each \"<what was asked>: <why this plan does not do it>\", which the owner sees as \"Not in this plan\". Never leave an ask out without saying so; leave `notInPlan` out when the plan covers every ask.",
@@ -216,6 +222,7 @@ const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean, appPa
   `- ${TEST_LOADS_ON_BASE_GUIDANCE}`,
   ...(pageChecks ? [`- ${PAGE_CHECKS_GUIDANCE}${appPages.length === 0 ? "" : ` The app's pages, from the project profile: ${appPages.join(", ")}. A requirement about what shows on the page the request names, or on one of these, needs its page check even when its own words name no path.`}`] : []),
   ...(pageChecks && signedInChecks ? [`- ${SIGNED_IN_CHECKS_GUIDANCE}`] : []),
+  ...(pageChecks && signedInChecks && signUpSetup ? [`- ${SIGN_UP_SETUP_GUIDANCE}`] : []),
   `- ${CHECK_RUNNABLE_GUIDANCE}`,
   "- Checks the repository's CI runs: read its workflow files and list each check CI requires that this change could affect (for example its test command or its linter) in `checks`, unless the project's own checks, listed with the checks guidance, already cover it.",
   "- Expected values (a CSV row, a label, a status text, a count) come from the current code, which you read, not from memory.",
@@ -232,8 +239,16 @@ const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean, appPa
  * not asked for `signedInChecks` unless the executing worker lists `task.signedInRunner.v1`.
  */
 export function withoutSignedInChecksText(prompt: string): string {
-  return prompt.replace(`\n- ${SIGNED_IN_CHECKS_GUIDANCE}`, "");
+  return withoutSignUpSetupText(prompt).replace(`\n- ${SIGNED_IN_CHECKS_GUIDANCE}`, "");
 }
+
+/** A planning prompt as a worker that lists a signed-in runner but not `task.signedInSignUp.v1` gets it: without the sign-up setup guidance (its strict parser would refuse the `signUpSetup` member a plan that followed it would carry). */
+export function withoutSignUpSetupText(prompt: string): string {
+  return prompt.replace(`\n- ${SIGN_UP_SETUP_GUIDANCE}`, "");
+}
+
+/** Whether a planning prompt asks for the sign-up setup. */
+export const asksForSignUpSetup = (prompt: string): boolean => prompt.includes(SIGN_UP_SETUP_GUIDANCE);
 
 /** Whether a planning prompt asks for signed-in checks. */
 export const asksForSignedInChecks = (prompt: string): boolean => prompt.includes(SIGNED_IN_CHECKS_GUIDANCE);
@@ -379,6 +394,8 @@ export function planDocumentInstructions(input: {
   appPages?: readonly string[];
   /** Rung 3: with `pageChecks`, the profile also has auth facts Rovara can sign in with, so the coding plan is asked for `signedInChecks` too. Absent: not mentioned. */
   signedInChecks?: boolean;
+  /** Path b: with `signedInChecks`, the app's sign-in is its own sign-up form, so the coding plan is also asked for `signUpSetup`. Absent: not mentioned. */
+  signUpSetup?: boolean;
   /** L4-SC (DEC 254z c): a coding plan may propose the task's setup changes (`setupChanges`). Absent: the prompt stays as it was. */
   setupChanges?: boolean;
 }): string {
@@ -409,7 +426,7 @@ export function planDocumentInstructions(input: {
     ...(checks && input.requiredParts === true ? [PLAN_PARTS_SENTENCE] : []),
     ...designPartsOf(input).rules,
     ...(checks && input.setupChanges === true ? [SETUP_CHANGES_INSTRUCTION] : []),
-    ...(checks && input.planQuality === true ? [planQualityGuidance(input.pageChecks === true, input.signedInChecks === true, input.appPages)] : []),
+    ...(checks && input.planQuality === true ? [planQualityGuidance(input.pageChecks === true, input.signedInChecks === true, input.appPages, input.signUpSetup === true)] : []),
     ...(e2eContext === undefined ? [] : [
       "E2EFeaturePlanIntent has exactly these members: { schemaVersion: 1, requestedTargetIds: string[], portableOperationRefs?: { operationId, applicationId, requestedTargetIds, packageExportSubpath, moduleSpecifier, callableSelector: { kind: \"default\" } | { kind: \"named\", exportName } }[], mockFixtureRefs?: { componentId, requestedTargetId, operationId, sourcePath, sourceSha256 }[], accountContextRefs: { applicationId, profileId, sourcePath, sourceSha256 }[], scenarios: { scenarioId, requirementId, requestedTargetIds, required, accountProfileId, minimumEvidence: \"source\" | \"mock-contract\" | \"runtime\" | \"external-live\", requiredRealComponentIds: string[], steps: E2EStep[], assertions: E2EAssertion[] }[], semanticExportDeltas: { applicationId, operationId, requestedTargetIds, expectedExportNames: string[], reason }[] }. Each scenario needs at least one assertion; `invoke-contract` steps must use a listed operation and a target listed on that operation.",
       e2eContext.status === "available"

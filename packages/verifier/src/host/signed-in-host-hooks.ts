@@ -10,12 +10,14 @@ import type { SignedInMinter, SignedInRepoLogin, SignedInSignUp } from "../execu
 import { signedInMinterFor, sessionPathOf, sweepStaleSignedInHelpers, type SandboxRunner, type SignedInSandboxServices, type SignedInStackMinter } from "../executor/signed-in-minters.js";
 import { createRepoLogin, type RepoLoginMaterialOf, type RepoLoginPlanResult, type RepoLoginRunner } from "../executor/signed-in-repo-login.js";
 import type { SignedInSecrets } from "../executor/signed-in-secrets.js";
-import { createSignUp, signUpAllowedBy, type MailSource, type SandboxCommandRunner } from "../executor/signed-in-signup.js";
+import { createSignUp, signUpAllowedBy, type MailSource, type SandboxCommandRunner, type SignUpParts } from "../executor/signed-in-signup.js";
 
 /** What the host knows for path b, from the recipe or the profile. Anything it cannot fill is left out, and a role that then cannot be told apart makes path b unavailable. */
 export type SignedInSignUpFacts = Readonly<{
-  /** The agent-written command by `roleRef`, with `{{email}}`. */
+  /** The agent-written command by `roleRef`, with `{{email}}`, that gives a signed-up account its role. */
   roleCommands?: Readonly<Record<string, string>>;
+  /** The agent-written command by `roleRef`, with `{{email}}` (and `{{password}}`), that MAKES the account with its role: the browser does not sign that role up. */
+  createCommands?: Readonly<Record<string, string>>;
   /** The sandbox's own runner (never the host). */
   runCommand?: SandboxCommandRunner;
   mail?: MailSource;
@@ -45,6 +47,8 @@ export type SignedInHookInput = Readonly<{
 export type SignedInHooks = Readonly<{
   minter?: SignedInMinter;
   signUp?: SignedInSignUp;
+  /** Path b without a browser in this process (the hosted worker: the browser is a step container, the commands run in the sandbox): the parts of the sign-up, each run where it belongs. */
+  signUpParts?: SignUpParts;
   repoLogin?: SignedInRepoLogin;
   /** The repo's login without a browser (path a): runs its command once per side in the sandbox and gives back what a browser needs to sign the role in. For a driver whose browser is in another container (the hosted worker's step). */
   repoLoginMaterial?: RepoLoginMaterialOf;
@@ -59,7 +63,7 @@ export type SignedInHooks = Readonly<{
  * which needs the sandbox runner.
  */
 export function signUpCanSetRoles(recipe: SignedInRecipe, facts: SignedInSignUpFacts | undefined): boolean {
-  const withoutCommand = recipe.roles.filter((role) => facts?.roleCommands?.[role.roleRef] === undefined).length;
+  const withoutCommand = recipe.roles.filter((role) => facts?.roleCommands?.[role.roleRef] === undefined && facts?.createCommands?.[role.roleRef] === undefined).length;
   const anyCommand = recipe.roles.length - withoutCommand > 0;
   return withoutCommand <= 1 && (!anyCommand || facts?.runCommand !== undefined);
 }
@@ -80,7 +84,7 @@ function signUpFor(input: SignedInHookInput): ReturnType<typeof createSignUp> | 
     // The confirmation link carries a one-time credential: told to the register before the browser opens it.
     register: (values) => input.secrets.registerIssued(values),
     ...(facts?.paths === undefined ? {} : { paths: facts.paths }), ...(facts?.extraFields === undefined ? {} : { extraFields: facts.extraFields }), ...(facts?.mail === undefined ? {} : { mail: facts.mail }),
-    ...(facts?.serviceHosts === undefined ? {} : { serviceHosts: facts.serviceHosts }), ...(facts?.roleCommands === undefined ? {} : { roleCommands: facts.roleCommands }), ...(facts?.runCommand === undefined ? {} : { runCommand: facts.runCommand }),
+    ...(facts?.serviceHosts === undefined ? {} : { serviceHosts: facts.serviceHosts }), ...(facts?.roleCommands === undefined ? {} : { roleCommands: facts.roleCommands }), ...(facts?.createCommands === undefined ? {} : { createCommands: facts.createCommands }), ...(facts?.runCommand === undefined ? {} : { runCommand: facts.runCommand }),
   });
 }
 
@@ -107,7 +111,7 @@ export function buildSignedInHooks(input: SignedInHookInput): SignedInHooks {
   const repoLogin = path === "a" ? repoLoginFor(input) : undefined;
   return Object.freeze({
     ...(minter === undefined ? {} : { minter }),
-    ...(signUp === undefined ? {} : { signUp: signUp.signUp }),
+    ...(signUp === undefined ? {} : { signUp: signUp.signUp, signUpParts: signUp.parts }),
     ...(repoLogin === undefined ? {} : { repoLogin: repoLogin.repoLogin, repoLoginMaterial: repoLogin.material }),
     housekeeping: async () => { if (path === "c" && input.runner !== undefined) await sweepStaleSignedInHelpers({ cwd: input.cwd, runner: input.runner }); },
     record: (): SignedInRecord => ({

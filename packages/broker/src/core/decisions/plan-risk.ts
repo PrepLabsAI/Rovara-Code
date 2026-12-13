@@ -8,7 +8,7 @@
 // KNOWN LIMIT: "a check proves this claim" is what the PLAN asserts (its `checks.proves` and `scenarioProves`); nothing here runs the check, so a plan can claim proof it does not have and look less
 // risky. The backstop is the merge card, whose tier comes from the pull request's actual changed files and the checks that really ran.
 import type { DecisionRisk, WorkflowSnapshot } from "@agentx/contracts";
-import { planHasSetupChanges } from "@agentx/contracts";
+import { SETUP_CHANGE_CARD_WORDS, SIGN_UP_SETUP_CARD_WORDS, SIGN_UP_SETUP_TITLE, planHasSetupChanges, setupChangeLines, signUpSetupLines } from "@agentx/contracts";
 import type { LoadedDocument } from "../../developer/plan-document-reader.js";
 import { raiseRisk } from "@agentx/contracts";
 import { standingBlockingTexts } from "../../rovara-code/critique-lines.js";
@@ -30,6 +30,22 @@ export interface PlanFacts {
 function designFiles(workflow: Pick<WorkflowSnapshot, "designReview"> | undefined): string[] {
   const rounds = workflow?.designReview?.rounds ?? [];
   return rounds.flatMap((round) => round.findings.flatMap((finding) => finding.citations.flatMap((citation) => (citation.kind === "code" ? [citation.path] : []))));
+}
+
+/** The groups a plan's drawer shows beyond its files: the setup change, and the sign-up setup of the signed-in checks. Both are approved with the plan; each group ends with what approving it does. Nothing for a plan with neither. */
+export function planDetailGroups(loaded: LoadedDocument | undefined): Array<{ title: string; lines: string[] }> {
+  if (loaded?.format !== "structured") return [];
+  const { setupChanges, signUpSetup } = loaded.plan;
+  return [
+    ...(setupChanges === undefined || setupChanges.length === 0 ? [] : [{ title: `Setup change (${String(setupChanges.length)})`, lines: [...setupChangeLines(setupChanges), SETUP_CHANGE_CARD_WORDS] }]),
+    ...(signUpSetup === undefined ? [] : [{ title: SIGN_UP_SETUP_TITLE, lines: [...signUpSetupLines(signUpSetup), SIGN_UP_SETUP_CARD_WORDS] }]),
+  ];
+}
+
+/** What a plan's card item carries for its setup: the `setupChange` flag (the chip and the tier) and the drawer's groups. Nothing for a plan with no setup. */
+export function planSetupCardMembers(loaded: LoadedDocument | undefined): { setupChange?: true; details?: Array<{ title: string; lines: string[] }> } {
+  const details = planDetailGroups(loaded);
+  return { ...(loaded !== undefined && planFactsOf(loaded).setupChange === true ? { setupChange: true as const } : {}), ...(details.length === 0 ? {} : { details }) };
 }
 
 export function planFactsOf(loaded: LoadedDocument | undefined, workflow?: Pick<WorkflowSnapshot, "designReview">): PlanFacts {

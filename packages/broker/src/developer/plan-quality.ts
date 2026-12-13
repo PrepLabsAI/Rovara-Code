@@ -1,6 +1,6 @@
 import { isPermissionClaim, isServerRefusalClaim } from "./plan-permission.js";
 import {
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, isKeepBehaviourRequirement, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, isKeepBehaviourRequirement, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, signUpSetupProblems, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
   type PlanClaim, type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
@@ -46,6 +46,8 @@ export interface PlanQualityNeeds {
   appPages?: readonly string[];
   /** The test commands Get ready verified for the project (as the planner was told them). Given (even empty) means the profile was read: a plan that runs a test runner none of them uses is flagged (`unverified-runner`). Absent: not judged. */
   verifiedTests?: ReadonlyArray<{ command: string; path: string }>;
+  /** The project's app signs in through its own sign-up form (path b) and its worker runs a sign-up setup: a plan with signed-in checks needs `signUpSetup`, and one without it, or with one that cannot tell the roles apart, is flagged. Absent or false: not asked, not flagged. */
+  signUp?: boolean;
 }
 
 const PORTABLE_STEP_KINDS = new Set(["invoke-contract", "inspect-contract"]);
@@ -624,6 +626,24 @@ function pageCheckNamingFindings(plan: PlanDocument): PlanQualityFinding[] {
   return ids.length === 0 ? [] : [planQualityFinding({ code: "page-check-not-naming", checkIds: ids })];
 }
 
+/**
+ * `sign-up-setup-missing` and `sign-up-setup-invalid` (path b, SIGNEDIN-SIGNUP): the app signs in through its own sign-up form and the plan has signed-in checks. A role the checks use with no setup is missing; a setup that cannot tell
+ * the roles apart (two form sign-ups and no role command), or that asks for a confirmation by email without naming the mail settings (or names them with none asked for), is invalid. Shown on the card; the planner revises the plan once.
+ * What a setup may hold (no secret, no outside address, a command's shape) is the schema's: a plan that breaks it does not read, and the planner's format retry fixes it.
+ */
+function signUpSetupFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQualityFinding[] {
+  const checks = plan.signedInChecks ?? [];
+  if (needs.signUp !== true || checks.length === 0) return [];
+  const roles = [...new Set(checks.map((check) => check.role))];
+  const held = new Set((plan.signUpSetup?.roles ?? []).map((entry) => entry.role));
+  const missing = roles.filter((role) => !held.has(role));
+  const invalid = signUpSetupProblems(plan.signUpSetup, roles).filter((problem) => problem !== "role_missing");
+  return [
+    ...(missing.length === 0 ? [] : [planQualityFinding({ code: "sign-up-setup-missing", kinds: missing })]),
+    ...(invalid.length === 0 ? [] : [planQualityFinding({ code: "sign-up-setup-invalid", kinds: invalid })]),
+  ];
+}
+
 /** What a check's proof counts as: reading files, a one-off program, or code that runs (a run of the project's test suite always runs code). */
 const coverageKindOf = (command: Pick<WorkflowCheck["command"], "executable" | "args">, suite: boolean): "reading" | "oneOff" | "runtime" => {
   if (isStaticReaderCommand(command)) return "reading";
@@ -709,6 +729,7 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...permissionFindings(plan),
     ...pageCheckFindings(plan, needs),
     ...pageCheckNamingFindings(plan),
+    ...signUpSetupFindings(plan, needs),
     ...claimNamesPathFindings(plan, needs),
     ...newFilesTestFindings(plan),
     ...sizeFindings(plan),

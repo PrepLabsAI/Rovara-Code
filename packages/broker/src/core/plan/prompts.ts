@@ -35,8 +35,16 @@ export interface StructuredPlanInput {
   appPages?: readonly string[] | undefined;
   /** Rung 3: the app starts and the profile's auth facts give Rovara a sign-in path, so a coding plan is also asked for signed-in checks. Only with `appStarts`. */
   signedIn?: boolean | undefined;
+  /** Path b: with `signedIn`, the app's sign-in is its own sign-up form, so the coding plan is also asked for `signUpSetup` (how each role's test account is made). */
+  signUp?: boolean | undefined;
   /** Present for a task with a check policy: the repositories the checks run in and the checks that always run. */
   checks?: { repositoryPaths: readonly string[]; required: readonly Pick<WorkflowCheck, "label" | "command">[]; verifiedTests?: ReadonlyArray<{ command: string; path: string }> | undefined } | undefined;
+}
+
+/** What a coding plan is asked for about the app in a browser: page checks when the app starts, the pages it has, signed-in checks when Rovara can sign in, and the sign-up setup when the sign-in is the app's own sign-up form. */
+function browserAsksOf(input: StructuredPlanInput): Pick<Parameters<typeof planDocumentInstructions>[0], "pageChecks" | "appPages" | "signedInChecks" | "signUpSetup"> {
+  if (input.appStarts !== true) return {};
+  return { pageChecks: true, ...(input.appPages === undefined || input.appPages.length === 0 ? {} : { appPages: input.appPages }), ...(input.signedIn === true ? { signedInChecks: true, ...(input.signUp === true ? { signUpSetup: true } : {}) } : {}) };
 }
 
 /** The rules of a structured planning run for one document kind. */
@@ -44,7 +52,7 @@ export function structuredPlanRules(input: StructuredPlanInput): string {
   const instructions = planDocumentInstructions({
     kind: input.kind, path: input.path, anchors: true, planQuality: true,
     ...(input.kind !== "plan" || input.e2ePlanningContext === undefined ? {} : { e2ePlanningContext: input.e2ePlanningContext }),
-    ...(input.kind === "plan" && input.appStarts === true ? { pageChecks: true, ...(input.appPages === undefined || input.appPages.length === 0 ? {} : { appPages: input.appPages }), ...(input.signedIn === true ? { signedInChecks: true } : {}) } : {}),
+    ...(input.kind === "plan" ? browserAsksOf(input) : {}),
     ...(input.rovaraV2 ? { noChangeOption: true, requiredParts: true, setupChanges: true } : {}),
     ...(input.retired === undefined || input.retired.length === 0 ? {} : { retired: input.retired }),
   });

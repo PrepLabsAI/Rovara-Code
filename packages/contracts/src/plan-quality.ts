@@ -3,6 +3,7 @@ import { BROWSER_RUNNER_WORDS } from "./browser-runner-words.js";
 import { CHECK_BASE_SHA_PLACEHOLDER } from "./check-base-sha.js";
 import { E2E_DISPLAY_ASSERTION_KINDS } from "./e2e-view-node.js";
 import { PLAN_ONE_SCREEN_MAX_CHARS, planTooBigSentence } from "./plan-one-screen.js";
+import type { SignUpSetupProblem } from "./signed-in-sign-up-setup.js";
 
 /**
  * Plan quality findings: what the broker's plan self-check says is wrong, or missing, in a coding plan that parsed.
@@ -47,6 +48,10 @@ export const PLAN_QUALITY_CODES = [
   "page-check-not-naming",
   /** A check runs a test file, and the plan creates every file that test could load: on the unchanged code the test cannot load, so the rule will say it needed new code and never prove the claim. Shown on the card, never revised by itself, never blocks. */
   "test-needs-new-files",
+  /** The app signs in through its own sign-up form and the plan has signed-in checks, but no `signUpSetup` says how a role's test account is made. Shown on the card; the planner revises the plan once for it. */
+  "sign-up-setup-missing",
+  /** The plan's `signUpSetup` read, but cannot tell the roles apart or has no mail settings for a confirmation it asks for. Shown on the card; the planner revises the plan once for it. */
+  "sign-up-setup-invalid",
   /** A level 1 requirement names a file path instead of what a person can see or do. Shown on the card, never blocks; the planner revises the plan once for it. */
   "claim-names-path",
   /** A requirement that says behaviour stays the same (a refactor, a move) is proved by a check the plan predicts will FAIL on the unchanged code. A test of unchanged behaviour passes there: its prediction should be "pass". Shown on the card; the planner revises the plan once for it. */
@@ -101,6 +106,8 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "page-check-missing": true,
   "page-check-not-naming": true,
   "test-needs-new-files": false,
+  "sign-up-setup-missing": true,
+  "sign-up-setup-invalid": true,
   "claim-names-path": true,
   "keep-claim-expects-fail": true,
   "plan-too-big": false,
@@ -165,6 +172,20 @@ function idList(ids: readonly string[] | undefined): string {
 function claimWords(ids: readonly string[] | undefined): string {
   return idList(ids).replace(/\bnc([1-9][0-9]{0,2})\b/g, "Not changing $1");
 }
+
+/** The problems of a sign-up setup that read, as fixed words for the owner and for the planner. */
+const SIGN_UP_PROBLEM_WORDS: Readonly<Record<SignUpSetupProblem, string>> = {
+  role_missing: "a role the signed-in checks use has no setup",
+  roles_not_told_apart: "two roles sign up through the form and neither has a command that sets its role, so they would be the same person",
+  mail_missing: "a sign-up confirms by email but the plan names no mail settings",
+  mail_unused: "mail settings are named but no sign-up confirms by email",
+};
+const SIGN_UP_PROBLEM_PLANNER: Readonly<Record<SignUpSetupProblem, string>> = {
+  role_missing: "A role a signed-in check uses has no entry in `signUpSetup.roles`; add one for it.",
+  roles_not_told_apart: "Two roles sign up through the form and neither has a `setRole` command, so a fresh sign-up gives both the app's default role. Give every role but one a `setRole` command, or make its account with how \"command\".",
+  mail_missing: "A form sign-up has confirmByEmail true but `signUpSetup.mail` is missing. Name the setting or settings the app reads for its mail server (hostEnv and portEnv, or urlEnv), read from the repository.",
+  mail_unused: "`signUpSetup.mail` is given but no sign-up has confirmByEmail true. Remove it, or set confirmByEmail on the sign-up that sends a mail.",
+};
 
 const LINT_SENTENCES: Record<PlanQualityLint, { owner: string; planner: string }> = {
   "reads-code-text": {
@@ -293,6 +314,21 @@ function pageCheckMissingPlannerLine(input: PlanQualityFindingInput): string {
   return `page-check-missing: ${idList(input.claimIds)} ${about}, which needs no sign-in, and this project's app starts, but no \`pageChecks\` entry proves it. Add one: the page's path, and a positive expectation (visible or text) that names what the requirement says, taken from the repository, that fails on the code as it is today and passes after. If the requirement is only how something looks (colour, spacing, size), give it \`noCheck\` with kind "appearance" instead.`;
 }
 
+/** The sentences of the two sign-up setup findings (path b): fixed words, with the role names and the fixed problem codes the plan check gave. */
+function signUpSetupSentences(input: PlanQualityFindingInput): { owner: string; planner: string } {
+  if (input.code === "sign-up-setup-missing") {
+    return {
+      owner: `The app signs in through its own sign-up form, but the plan does not say how the test ${idList(input.kinds)} account is made, so its signed-in browser checks cannot run.`,
+      planner: `sign-up-setup-missing: this project's app signs in through its own sign-up form, and the plan has signedInChecks, but \`signUpSetup\` has no setup for the ${idList(input.kinds)} role. Add \`signUpSetup\`: one entry in \`roles\` for each role a signed-in check uses, read from the repository: how: "form" with the sign-up page's path, its extra fields, confirmByEmail, and a setRole command that gives the account its role; or how: "command" with the app's own command that makes the account. A command is a program and its arguments (one holds {{email}}, and {{password}} and {{role}} may be used), run in the app's folder, never a real email, password or secret.`,
+    };
+  }
+  const problems = (input.kinds ?? []) as SignUpSetupProblem[];
+  return {
+    owner: `The plan's sign-up setup cannot work as written: ${problems.map((kind) => SIGN_UP_PROBLEM_WORDS[kind] ?? "it is not usable").join("; ")}.`,
+    planner: `sign-up-setup-invalid: ${problems.map((kind) => SIGN_UP_PROBLEM_PLANNER[kind] ?? "the setup is not usable").join(" ")}`,
+  };
+}
+
 function sentences(input: PlanQualityFindingInput): { owner: string; planner: string } {
   switch (input.code) {
     case "mock-missing-for-target":
@@ -398,6 +434,9 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
         owner: `${claimWords(input.claimIds)} says behaviour stays the same, but the check that proves it is planned to fail on the current code. A test of behaviour that stays the same passes there.`,
         planner: `keep-claim-expects-fail: ${idList(input.claimIds)} says behaviour stays the same (a refactor, a move), and every check that proves it has expectOnBase "fail". A test of unchanged behaviour passes on the code as it is today: write it against the current behaviour and set its expectOnBase to "pass".`,
       };
+    case "sign-up-setup-missing":
+    case "sign-up-setup-invalid":
+      return signUpSetupSentences(input);
     case "claim-names-path":
       return {
         owner: `${claimWords(input.claimIds)} names a file in the code instead of what a person can see or do.`,

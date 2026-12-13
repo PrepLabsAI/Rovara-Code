@@ -105,4 +105,6 @@ export type { SandboxRunInput, SandboxRunResult, SandboxRunner } from "./executo
 export {
   SIGNED_IN_STEP_ASSERTIONS_MAX, SIGNED_IN_STEP_ENTRY, SIGNED_IN_STEP_OUTPUT_MAX_BYTES, SIGNED_IN_STEP_PATHS, SIGNED_IN_STEP_SECRET_ENV, STORAGE_STATE_MAX_CHARS, encodeSignedInStepPlan, encodeSignedInStepSecret, parseSignedInStepOutput, runSignedInStep,
 } from "./executor/signed-in-step.js";
+export { SIGNED_IN_INBOX_ENTRY } from "./executor/signed-in-inbox.js";
+export { signUpCommandsOf } from "./host/signed-in-sign-up-facts.js";
 export type { SignedInStepOutput, SignedInStepPlan, SignedInStepSecret } from "./executor/signed-in-step.js";
