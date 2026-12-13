@@ -10,7 +10,7 @@ const PASS = { checks: { pass: true, reason: "asserts the Export CSV button" }, 
 const MODEL: CheckingModel = { model: { provider: "p", modelId: "m" }, sameModelAsChecked: false };
 const RESULTS = { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" } } as const;
 
-function input(over: Partial<TestReviewInput> = {}, reply: unknown = PASS): TestReviewInput & { calls: Array<{ prompt: string; purpose: string }> } {
+function input(over: Partial<TestReviewInput> = {}, reply: unknown = { ...PASS, conditions: [] }): TestReviewInput & { calls: Array<{ prompt: string; purpose: string }> } {
   const calls: Array<{ prompt: string; purpose: string }> = [];
   const call: TierReviewCall = async ({ prompt, purpose }) => { calls.push({ prompt, purpose }); return typeof reply === "string" ? reply : JSON.stringify(reply); };
   return Object.assign({ call, model: MODEL, meter: async () => true as const, requirement: 'Admins see an "Export CSV" button', testDiff: "diff --git a/OrdersPage.test.tsx b/OrdersPage.test.tsx\n+expect(getByText('Export CSV'))\n", results: RESULTS, ...over }, { calls });
@@ -131,7 +131,7 @@ describe("the reviewer call", () => {
 
   // Kills: a fenced JSON reply not being read (models fence), and a fenced reply with extra text being refused.
   it("a reply in a json fence reads", async () => {
-    expect(await reviewRovaraTest(input({}, `\`\`\`json\n${JSON.stringify(PASS)}\n\`\`\``))).toEqual({ ran: true, verdict: PASS });
+    expect(await reviewRovaraTest(input({}, `\`\`\`json\n${JSON.stringify({ ...PASS, conditions: [] })}\n\`\`\``))).toEqual({ ran: true, verdict: PASS });
   });
 
   // Kills: no model, nothing to read, or too much to read going to the model anyway.

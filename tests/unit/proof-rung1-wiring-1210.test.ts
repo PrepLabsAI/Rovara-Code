@@ -403,7 +403,7 @@ function world(over: { call?: (prompt: string) => Promise<string>; meter?: () =>
   const store = new MemoryDocumentStore();
   const prompts: string[] = [];
   const metered: string[] = [];
-  const reply = JSON.stringify({ checks: { pass: true, reason: "asserts the button" }, failsForRightReason: { pass: true, reason: "assertion failed on the old page" }, real: { pass: true, reason: "renders the real page" } });
+  const reply = JSON.stringify({ checks: { pass: true, reason: "asserts the button" }, failsForRightReason: { pass: true, reason: "assertion failed on the old page" }, real: { pass: true, reason: "renders the real page" }, conditions: [] });
   const deps = {
     store, companyId: ORG, now: () => new Date(now), log: () => undefined,
     installModel: async () => ({ provider: "test", modelId: "reviewer" }),
@@ -476,7 +476,7 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     const asserts = /expect\([^\n]*\)\.(?:toBe|toEqual|toBeInTheDocument)\(/u.test(data.testDiff);
     const reason = data.results.original.reason;
     const right = reason === "assertion_failed_on_old" || (asserts && (reason === "new_code_missing_on_old" || (reason === "passed_on_old" && data.results.keepsBehaviour === true)));
-    return JSON.stringify({ checks: { pass: true, reason: "about the requirement" }, failsForRightReason: { pass: right, reason: right ? "right reason" : "would pass with any implementation" }, real: { pass: true, reason: "real" } });
+    return JSON.stringify({ checks: { pass: true, reason: "about the requirement" }, failsForRightReason: { pass: right, reason: right ? "right reason" : "would pass with any implementation" }, real: { pass: true, reason: "real" }, conditions: [] });
   };
   const withItems = (verdict: string, reason: string) => ({ ...(testProof as object), items: (testProof as { items: unknown[] }).items.map((entry) => ({ ...(entry as object), verdict, reason })) }) as never;
 
@@ -578,7 +578,7 @@ describe("runTestReviews asks again after a failure that was not paid for, at mo
     let up = false;
     return { setUp: () => { up = true; }, call: async (): Promise<string> => { if (!up) throw new Error("outage"); return RECOVERED_REPLY; } };
   };
-  const RECOVERED_REPLY = JSON.stringify({ checks: { pass: true, reason: "a" }, failsForRightReason: { pass: true, reason: "b" }, real: { pass: true, reason: "c" } });
+  const RECOVERED_REPLY = JSON.stringify({ checks: { pass: true, reason: "a" }, failsForRightReason: { pass: true, reason: "b" }, real: { pass: true, reason: "c" }, conditions: [] });
   const keptOf = async (deps: never) => readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest);
 
   // Kills: an outage kept for good ("could not check" until the code changes); the next verification not asking again.

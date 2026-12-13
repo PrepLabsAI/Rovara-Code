@@ -149,6 +149,12 @@ export const BEHAVIOUR_PROOF_GUIDANCE = "Prove what code DOES by running it, nev
  * A requirement that says behaviour stays the same (a refactor, a move, a rename) is proved by a test written against today's behaviour, which PASSES on the code as it is today. Its `expectOnBase` is "pass"; "fail" is for a test of new behaviour.
  * The plan check (`keep-claim-expects-fail`) sends back a plan that predicts such a test fails. Exported so the text stays pinned by a test.
  */
+/**
+ * FALSE PROVEN 1213: a plan for "GET /health does not need the database" proposed a test that built the app's test client so its startup (which needs the database) never ran, and wrote that dodge in as a claim of its own.
+ * A requirement about behaviour under a condition is proved only by a test that creates the condition and runs the real code path, startup included; the test review now refuses a test that cannot point to that line.
+ */
+export const STATED_CONDITION_GUIDANCE = "A requirement about behaviour under a condition (a dependency unreachable, missing or not configured; a setting or environment variable unset; \"does not depend on X\" or \"works without X\"; after startup) is proved only by a test that CREATES that condition inside the test (unset the variable or point it at an unreachable address, make the dependency fail) and then runs the real code path under it, the way it runs for real, startup and initialization included. Say in that check's label how the test creates the condition (for example \"Health answers with DATABASE_URL unset and the app started\"). Never plan a test that avoids the condition, such as building the app or client so its startup or initialization does not run, or replacing the dependency so the code never reaches it, and never write such a dodge as a claim: Rovara's test review refuses a test that does not visibly create the condition, and the requirement then reads Not proven.";
+
 export const KEEP_BEHAVIOUR_GUIDANCE = "A requirement that says behaviour stays the same (a refactor, a move, a rename) is proved by a test of today's behaviour that passes before and after your change: give that check `expectOnBase` \"pass\", never \"fail\" (\"fail\" is only for a test of behaviour that does not exist yet).";
 
 /**
@@ -520,6 +526,7 @@ export function planChecksInstructions(
     CHECK_ARGUMENT_GUIDANCE,
     CHECK_RUNNABLE_GUIDANCE,
     KEEP_BEHAVIOUR_GUIDANCE,
+    STATED_CONDITION_GUIDANCE,
     LINE_COUNT_GUIDANCE,
     CHANGED_FILES_GUIDANCE,
     "Checks run on the Rovara worker, which has git, python3, node and npm, and uv and uvx, plus whatever the project's setup installs.",
