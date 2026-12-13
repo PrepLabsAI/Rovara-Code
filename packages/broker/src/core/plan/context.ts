@@ -12,28 +12,48 @@ import type { StructuredPlanContext, StructuredPlanInput } from "./prompts.js";
 import type { ApplicationE2ESeams } from "../e2e/application-seams.js";
 import { offersApplicationE2EPlan } from "../../e2e/feature-plan-executable-kinds.js";
 import { readProjectProfile } from "../environment/profile-store.js";
-import { provenAppUnitOf } from "../proof/browser-evidence-derived.js";
+import { appPagesOf, provenAppUnitOf } from "../proof/browser-evidence-derived.js";
 import { signedInOfferOf } from "../../e2e/feature-plan-signed-in.js";
 
 /**
- * What the task's project profile says about browser proof, for the coding planner and the plan check: `appStarts` (Get ready proved the app starts: the planner is asked for page checks) and `signedIn` (and the app's auth facts give Rovara a
- * sign-in path in its sandbox: it is also asked for signed-in checks). Read fail-closed: a profile that does not read says neither.
+ * What the task's project profile says about browser proof, for the coding planner and the plan check: `appStarts` (Get ready proved the app starts: the planner is asked for page checks), `appPages` (the pages Get ready found in the app, which a
+ * requirement about a page shows is checked on when its own words name none) and `signedIn` (and the app's auth facts give Rovara a sign-in path in its sandbox: it is also asked for signed-in checks). Read fail-closed: a profile that does not read says none.
  */
-export async function projectBrowserFacts(deps: Pick<TaskFlowDeps, "store" | "companyId" | "signedInChecksPerWorker">, task: Pick<TaskRecord, "project">): Promise<{ appStarts: boolean; signedIn: boolean }> {
+export async function projectBrowserFacts(deps: Pick<TaskFlowDeps, "store" | "companyId" | "signedInChecksPerWorker">, task: Pick<TaskRecord, "project">): Promise<{ appStarts: boolean; signedIn: boolean; appPages: string[] }> {
   try {
-    const unit = provenAppUnitOf(await readProjectProfile(deps.store, deps.companyId, task.project));
-    if (unit === undefined) return { appStarts: false, signedIn: false };
+    const profile = await readProjectProfile(deps.store, deps.companyId, task.project);
+    const unit = provenAppUnitOf(profile);
+    if (unit === undefined) return { appStarts: false, signedIn: false, appPages: [] };
     const offer = signedInOfferOf(unit.app?.auth);
-    return { appStarts: true, signedIn: deps.signedInChecksPerWorker === true && offer !== undefined && offer.sessionPath !== null };
+    return { appStarts: true, signedIn: deps.signedInChecksPerWorker === true && offer !== undefined && offer.sessionPath !== null, appPages: appPagesOf(profile) };
   } catch {
-    return { appStarts: false, signedIn: false };
+    return { appStarts: false, signedIn: false, appPages: [] };
   }
 }
 
-/** Whether the task's project profile says its app starts (Get ready proved it): the coding planner is then asked for page checks, and the plan check flags a page requirement with none. */
-export async function projectAppStarts(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "project">): Promise<boolean> {
-  return (await projectBrowserFacts(deps, task)).appStarts;
+const VERIFIED_TEST_COMMAND_MAX = 200;
+const VERIFIED_TEST_COMMANDS_MAX = 5;
+/**
+ * The test commands Get ready verified (a unit's `test` capability, verified and not stale), for the coding planner: it writes its checks with the project's own runner (`.venv/bin/pytest`), never a system `python3 -m pytest` that lacks the
+ * project's packages (beta 1212 trial 2). One line each, cut short; read fail-closed (a profile that does not read gives none).
+ */
+export async function projectTestCommands(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "project">): Promise<Array<{ command: string; path: string }>> {
+  try {
+    const profile = await readProjectProfile(deps.store, deps.companyId, task.project);
+    return (profile?.units ?? []).flatMap((unit) => {
+      const command = unit.test?.state === "verified" && unit.test.stale !== true ? unit.test.value?.command.replace(/\s+/gu, " ").trim().slice(0, VERIFIED_TEST_COMMAND_MAX) : undefined;
+      return command === undefined || command === "" ? [] : [{ command, path: unit.path }];
+    }).slice(0, VERIFIED_TEST_COMMANDS_MAX);
+  } catch {
+    return [];
+  }
 }
+
+/** The planner's rules from the profile's browser facts: nothing unless the app starts; then the pages it has and whether a sign-in path exists. */
+const browserRulesOf = (facts: Awaited<ReturnType<typeof projectBrowserFacts>>): Pick<StructuredPlanInput, "appStarts" | "appPages" | "signedIn"> => (facts.appStarts
+  ? { appStarts: true, ...(facts.appPages.length === 0 ? {} : { appPages: facts.appPages }), ...(facts.signedIn ? { signedIn: true } : {}) }
+  : {});
+const verifiedTestsOf = (tests: Awaited<ReturnType<typeof projectTestCommands>>): { verifiedTests?: typeof tests } => (tests.length === 0 ? {} : { verifiedTests: tests });
 
 const ORDER: readonly PlanDocumentKind[] = ["requirements", "design", "plan"];
 
@@ -85,13 +105,14 @@ export async function structuredPlanContextOf(deps: Omit<TaskFlowDeps, "applicat
   const policy = workflow.checkPolicy;
   const e2ePlanningContext = kind === "plan" ? await deps.applicationE2E?.planning.context({ ...task, workflow }) : undefined;
   // Rung 2: only a coding plan of a project whose app is known to start is asked for page checks.
-  const facts = kind === "plan" ? await projectBrowserFacts(deps, task) : { appStarts: false, signedIn: false };
+  const facts = kind === "plan" ? await projectBrowserFacts(deps, task) : { appStarts: false, signedIn: false, appPages: [] };
+  const verifiedTests = kind === "plan" ? await projectTestCommands(deps, task) : [];
   return {
     rules: {
-      ...(facts.appStarts ? { appStarts: true, ...(facts.signedIn ? { signedIn: true } : {}) } : {}),
+      ...browserRulesOf(facts),
       ...(e2ePlanningContext === undefined ? {} : { e2ePlanningContext }),
       kind, path: workflow.path, rovaraV2: workflow.definitionVersion === "1.1.0", retired: [...retiredClaimIds(earlier.map((entry) => entry.plan))],
-      ...(policy === undefined || project === undefined ? {} : { checks: { repositoryPaths: project.definition.repositories.map((repository) => repository.path), required: policy.required } }),
+      ...(policy === undefined || project === undefined ? {} : { checks: { repositoryPaths: project.definition.repositories.map((repository) => repository.path), required: policy.required, ...verifiedTestsOf(verifiedTests) } }),
     },
     ...(previous === undefined ? {} : { previous }),
   };

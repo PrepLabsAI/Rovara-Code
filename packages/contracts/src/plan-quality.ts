@@ -142,11 +142,14 @@ export type PlanQualityFindingInput = {
   targetReason?: PlanQualityTargetReason;
   /** `check-base-mismatch` only, and only in the planner's line (never stored as a member): what each check gave on the unchanged code, so the planner can tell which of its two statements is wrong. */
   observed?: Readonly<Record<string, "passed" | "failed">>;
+  /** `page-check-missing` only, and only in the planner's line (never stored as a member): the app's pages, when the requirements name none. */
+  pages?: readonly string[];
   steps?: ReadonlyArray<{ scenarioId: string; assertionKind: (typeof E2E_DISPLAY_ASSERTION_KINDS)[number]; stepIndex?: number; expected?: string }>;
 };
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
 const SHOWN_IDS = 5;
+const SHOWN_PAGES = 5;
 /** IDs as words: an ID with odd characters shows as "(unnamed)"; past five, "and N more". */
 function idList(ids: readonly string[] | undefined): string {
   const safe = (ids ?? []).map((id) => (SAFE_ID.test(id) ? id : "(unnamed)"));
@@ -276,6 +279,12 @@ function checkCommandLintSentences(input: PlanQualityFindingInput): { owner: str
   };
 }
 
+/** The planner's line for a page requirement with no page check: when the requirements name no page, it says it is about what a page of the app shows and names the app's pages. */
+function pageCheckMissingPlannerLine(input: PlanQualityFindingInput): string {
+  const about = input.pages === undefined || input.pages.length === 0 ? "names a page" : `is about what a page of the app shows (its pages: ${input.pages.slice(0, SHOWN_PAGES).join(", ")})`;
+  return `page-check-missing: ${idList(input.claimIds)} ${about}, which needs no sign-in, and this project's app starts, but no \`pageChecks\` entry proves it. Add one: the page's path, and a positive expectation (visible or text) that names what the requirement says, taken from the repository, that fails on the code as it is today and passes after. If the requirement is only how something looks (colour, spacing, size), give it \`noCheck\` with kind "appearance" instead.`;
+}
+
 function sentences(input: PlanQualityFindingInput): { owner: string; planner: string } {
   switch (input.code) {
     case "mock-missing-for-target":
@@ -364,7 +373,7 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
     case "page-check-missing":
       return {
         owner: `${claimWords(input.claimIds)} is about a page that needs no sign-in, and the app starts, but no browser check of that page is planned. Without one it is proved only if a test covers it.`,
-        planner: `page-check-missing: ${idList(input.claimIds)} names a page that needs no sign-in and this project's app starts, but no \`pageChecks\` entry proves it. Add one: the page's path, and a positive expectation (visible or text) that names what the requirement says, taken from the repository, that fails on the code as it is today and passes after.`,
+        planner: pageCheckMissingPlannerLine(input),
       };
     case "page-check-not-naming":
       return {

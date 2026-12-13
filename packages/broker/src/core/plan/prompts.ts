@@ -31,10 +31,12 @@ export interface StructuredPlanInput {
   retired?: readonly string[] | undefined;
   /** Rung 2: the project's verified profile says its app starts, so a coding plan is asked for page checks. */
   appStarts?: boolean | undefined;
+  /** With `appStarts`: the pages Get ready found in the app, named to the planner beside the page-check ask. */
+  appPages?: readonly string[] | undefined;
   /** Rung 3: the app starts and the profile's auth facts give Rovara a sign-in path, so a coding plan is also asked for signed-in checks. Only with `appStarts`. */
   signedIn?: boolean | undefined;
   /** Present for a task with a check policy: the repositories the checks run in and the checks that always run. */
-  checks?: { repositoryPaths: readonly string[]; required: readonly Pick<WorkflowCheck, "label" | "command">[] } | undefined;
+  checks?: { repositoryPaths: readonly string[]; required: readonly Pick<WorkflowCheck, "label" | "command">[]; verifiedTests?: ReadonlyArray<{ command: string; path: string }> | undefined } | undefined;
 }
 
 /** The rules of a structured planning run for one document kind. */
@@ -42,11 +44,11 @@ export function structuredPlanRules(input: StructuredPlanInput): string {
   const instructions = planDocumentInstructions({
     kind: input.kind, path: input.path, anchors: true, planQuality: true,
     ...(input.kind !== "plan" || input.e2ePlanningContext === undefined ? {} : { e2ePlanningContext: input.e2ePlanningContext }),
-    ...(input.kind === "plan" && input.appStarts === true ? { pageChecks: true, ...(input.signedIn === true ? { signedInChecks: true } : {}) } : {}),
+    ...(input.kind === "plan" && input.appStarts === true ? { pageChecks: true, ...(input.appPages === undefined || input.appPages.length === 0 ? {} : { appPages: input.appPages }), ...(input.signedIn === true ? { signedInChecks: true } : {}) } : {}),
     ...(input.rovaraV2 ? { noChangeOption: true, requiredParts: true, setupChanges: true } : {}),
     ...(input.retired === undefined || input.retired.length === 0 ? {} : { retired: input.retired }),
   });
-  const checks = input.kind === "plan" && input.checks !== undefined ? `\n\n${planChecksInstructions(input.checks.repositoryPaths, input.checks.required)}` : "";
+  const checks = input.kind === "plan" && input.checks !== undefined ? `\n\n${planChecksInstructions(input.checks.repositoryPaths, input.checks.required, input.checks.verifiedTests)}` : "";
   return `Planning phase only. Do not edit, write, or create files. Inspect the request and repository. ${PLAN_PHASE_LIMITS} Avoid filler and include only material risks or genuine unanswered questions. ${PLAN_PLAIN_ENGLISH} This document is shown to the owner for approval before the next phase or code changes.\n\n${instructions}${checks}`;
 }
 

@@ -7,12 +7,12 @@ import { describe, expect, it } from "vitest";
 import {
   PAGE_NAME_GENERIC_WORDS, PLAN_QUALITY_CODES, SignedInChecksSchema, signedInRequirementProofOf, parsePlanDocument, planBlockFromWire, signedInUnitsOf, SIGNED_IN_RUNNER_FEATURE, WORKER_INVOCATION_FEATURES, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, pageCheckProofOf, planQualityFinding, type OrgId, type PageCheck, type PlanDocument, type ProjectProfile,
 } from "@agentx/contracts";
-import { PAGE_CHECKS_GUIDANCE, SIGNED_IN_CHECKS_GUIDANCE, asksForSignedInChecks, withoutSignedInChecksText, TEST_LOADS_ON_BASE_GUIDANCE, asksForPlanQuality, planDocumentInstructions, withoutPlanQualityText } from "../../packages/broker/src/developer/plan-instructions.js";
+import { PAGE_CHECKS_GUIDANCE, SIGNED_IN_CHECKS_GUIDANCE, planChecksInstructions, asksForSignedInChecks, withoutSignedInChecksText, TEST_LOADS_ON_BASE_GUIDANCE, asksForPlanQuality, planDocumentInstructions, withoutPlanQualityText } from "../../packages/broker/src/developer/plan-instructions.js";
 import { planQualityFindings } from "../../packages/broker/src/developer/plan-quality.js";
 import { autoRevisableFindings } from "../../packages/broker/src/developer/plan-self-check.js";
 import { claimProofKind, planOneScreen } from "../../packages/broker/src/developer/plan-one-screen.js";
 import { structuredPlanRules } from "../../packages/broker/src/core/plan/prompts.js";
-import { projectAppStarts, projectBrowserFacts } from "../../packages/broker/src/core/plan/context.js";
+import { projectBrowserFacts, projectTestCommands } from "../../packages/broker/src/core/plan/context.js";
 import { appStartsInProfile } from "../../packages/broker/src/core/proof/browser-evidence-derived.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { writeProjectProfile } from "../../packages/broker/src/core/environment/profile-store.js";
@@ -97,10 +97,10 @@ describe("2.1 the profile says whether the app starts", () => {
 
   it("is read from the stored profile, and a project with no profile is a no", async () => {
     const store = new MemoryDocumentStore();
-    expect(await projectAppStarts({ store, companyId: org }, { project: "p1" })).toBe(false);
+    expect((await projectBrowserFacts({ store, companyId: org }, { project: "p1" })).appStarts).toBe(false);
     expect(await writeProjectProfile(store, org, "p1", profileOf("verified"), undefined)).toBe(true);
-    expect(await projectAppStarts({ store, companyId: org }, { project: "p1" })).toBe(true);
-    expect(await projectAppStarts({ store, companyId: org }, { project: "other" })).toBe(false);
+    expect((await projectBrowserFacts({ store, companyId: org }, { project: "p1" })).appStarts).toBe(true);
+    expect((await projectBrowserFacts({ store, companyId: org }, { project: "other" })).appStarts).toBe(false);
   });
 });
 
@@ -137,6 +137,76 @@ describe("2.1 the plan check flags a page requirement with no page check", () =>
       expect(codes(pagePlan({ claims: [{ id: "1", text }] }), true).some((finding) => finding.code === "page-check-missing"), text).toBe(false);
     }
     expect(codes(pagePlan({ noCheck: { "1": { kind: "appearance", reason: "Only a person can judge it." } } }), true).some((finding) => finding.code === "page-check-missing")).toBe(false);
+  });
+
+  // Beta 1212 trial 2 (fx-orders-ui): the approved plan had no pageChecks. The requirements named no page (the request named "/"), so the rule never fired, and the guidance called "badge text in capitals" appearance.
+  describe("a requirement about what a page shows, with no page named in the requirements", () => {
+    const badge = (over: Partial<PlanDocument> = {}) => pagePlan({ claims: [{ id: "1", text: "Each order's status appears as a badge in capital letters" }, { id: "2", text: "Cancelled orders can be restored later" }], ...over });
+    const found = (plan: PlanDocument, needs: Parameters<typeof planQualityFindings>[1]["needs"]) => planQualityFindings(plan, { kind: "plan", needs }).find((finding) => finding.code === "page-check-missing");
+
+    // Kills: the rule firing only for a path in a requirement's own words (W6: the "/" was only in the request).
+    it("is flagged from the app's pages (the profile's, and a path the request names), and the planner's line names them", () => {
+      const flagged = found(badge(), { appStarts: true, appPages: ["/", "/orders"] });
+      expect(flagged).toMatchObject({ code: "page-check-missing", claimIds: ["1"], revisable: true });
+      expect(flagged!.plannerLine).toContain("its pages: /, /orders");
+    });
+
+    // Kills: flagging a plan with no pages to point at, or a project whose app does not start.
+    it("says nothing without pages, or when the app is not known to start", () => {
+      expect(found(badge(), { appStarts: true })).toBeUndefined();
+      expect(found(badge(), { appStarts: true, appPages: [] })).toBeUndefined();
+      expect(found(badge(), { appPages: ["/"] })).toBeUndefined();
+    });
+
+    // Kills: the fallback firing on a requirement that is not about a page, or beside one that names its page already (then the plan's own pages decide).
+    it("leaves alone a requirement that shows nothing, a plan whose requirements name a page, one with a page check and one the plan says no check can prove", () => {
+      expect(found(badge({ claims: [{ id: "1", text: "Payments that time out are retried" }] }), { appStarts: true, appPages: ["/"] })).toBeUndefined();
+      expect(found(pagePlan({ claims: [{ id: "1", text: "The /orders page shows an \"Export CSV\" button" }, { id: "2", text: "Each order's status appears as a badge" }] }), { appStarts: true, appPages: ["/"] })).toMatchObject({ claimIds: ["1"] });
+      expect(found(badge({ pageChecks: [pageCheck()] }), { appStarts: true, appPages: ["/"] })?.claimIds).toBeUndefined();
+      expect(found(badge({ noCheck: { "1": { kind: "appearance", reason: "Only a person can judge it." } } }), { appStarts: true, appPages: ["/"] })).toBeUndefined();
+      expect(found(badge({ claims: [{ id: "1", text: "Admins see each order's status as a badge" }] }), { appStarts: true, appPages: ["/"] })).toBeUndefined();
+    });
+
+    // Kills: the guidance still telling the planner that visible text is appearance.
+    it("the guidance says visible text and visibility are page checks, and pure styling is not", () => {
+      expect(PAGE_CHECKS_GUIDANCE).toMatch(/Visible text and whether an element is there ARE page checks/u);
+      expect(PAGE_CHECKS_GUIDANCE).toMatch(/pure styling \(colour, spacing, size, layout/u);
+      const asked = structuredPlanRules({ kind: "plan", path: "FULL", rovaraV2: true, appStarts: true, appPages: ["/", "/orders"] });
+      expect(asked).toContain("The app's pages, from the project profile: /, /orders.");
+      expect(structuredPlanRules({ kind: "plan", path: "FULL", rovaraV2: true, appStarts: true })).not.toContain("The app's pages, from the project profile");
+    });
+  });
+
+  // Beta 1212 trial 2 (fx-py-small, R4): the plan ran the system `python3 -m pytest`, which has no pytest; the project's verified command is its own environment's.
+  describe("the project's verified test command reaches the planner", () => {
+    const profileWithTest = (test: unknown): ProjectProfile => ({ projectId: "p1", version: 1, updatedAt: "2026-12-10T10:00:00Z", units: [{ path: "repo/fx-py", language: ["python"], ...(test === undefined ? {} : { test }) }] } as unknown as ProjectProfile);
+    const verified = { state: "verified", source: "scan", value: { command: ".venv/bin/pytest -q", tests: 4, minutes: 1, baselineRef: "k" } };
+
+    it("a verified, fresh test command is read from the stored profile; a missing or stale one gives none", async () => {
+      const read = async (test: unknown) => { const store = new MemoryDocumentStore(); await writeProjectProfile(store, org, "p1", profileWithTest(test), undefined); return projectTestCommands({ store, companyId: org }, { project: "p1" }); };
+      expect(await read(verified)).toEqual([{ command: ".venv/bin/pytest -q", path: "repo/fx-py" }]);
+      expect(await read({ ...verified, stale: true })).toEqual([]);
+      expect(await read({ state: "missing", source: "scan" })).toEqual([]);
+      expect(await read(undefined)).toEqual([]);
+      expect(await projectTestCommands({ store: new MemoryDocumentStore(), companyId: org }, { project: "p1" })).toEqual([]);
+    });
+
+    // Kills: the verified command never reaching the checks guidance, so the planner reaches for a system runner.
+    it("the checks guidance lists it and says to run tests the project's way, and says nothing without one", () => {
+      const asked = planChecksInstructions(["repo/fx-py"], [], [{ command: ".venv/bin/pytest -q", path: "repo/fx-py" }]);
+      expect(asked).toContain("- .venv/bin/pytest -q (in repo/fx-py)");
+      expect(asked).toContain("./.venv/bin/pytest");
+      expect(asked).toContain("never a system program of your own");
+      expect(planChecksInstructions(["repo/fx-py"])).not.toContain("The project's own test commands");
+      expect(structuredPlanRules({ kind: "plan", path: "FULL", rovaraV2: true, checks: { repositoryPaths: ["repo/fx-py"], required: [], verifiedTests: [{ command: ".venv/bin/pytest -q", path: "repo/fx-py" }] } })).toContain("- .venv/bin/pytest -q (in repo/fx-py)");
+    });
+
+    it("the profile's pages are read with the app facts", async () => {
+      const store = new MemoryDocumentStore();
+      const unit = { path: ".", language: ["typescript"], app: { state: "verified", source: "scan", evidence: { runId: "r1", commit: "a".repeat(40), at: "2026-12-10T10:00:00Z", logLink: "/x" }, value: { start: "npm run dev", port: 3000, health: "/", pages: ["/", "/orders", "/api/orders"], services: [], env: [] } } };
+      await writeProjectProfile(store, org, "p1", { projectId: "p1", version: 1, updatedAt: "2026-12-10T10:00:00Z", units: [unit] } as unknown as ProjectProfile, undefined);
+      expect(await projectBrowserFacts({ store, companyId: org }, { project: "p1" })).toMatchObject({ appStarts: true, appPages: ["/", "/orders"] });
+    });
   });
 
   it("a page check covers its requirement for the coverage rule too, so a browser-proved requirement is not 'not covered'", () => {
@@ -321,10 +391,10 @@ describe("rung 3: the planner writes signedInChecks when the profile has a sign-
   it("the profile's auth facts decide: a hosted provider, or no auth facts at all, is no sign-in path", async () => {
     const hosted = { library: "clerk", stack: "node", sessionKind: "hosted", signUp: false };
     const cookie = { library: "lucia", stack: "node", sessionKind: "db", signUp: true };
-    expect(await projectBrowserFacts({ store: await storeWith(appOfAuth(hosted)), companyId: org }, { project: "p1" })).toEqual({ appStarts: true, signedIn: false });
-    expect(await projectBrowserFacts({ store: await storeWith(appOfAuth(undefined)), companyId: org }, { project: "p1" })).toEqual({ appStarts: true, signedIn: false });
-    expect(await projectBrowserFacts({ store: await storeWith(appOfAuth(cookie)), companyId: org, signedInChecksPerWorker: true }, { project: "p1" })).toEqual({ appStarts: true, signedIn: true });
-    expect(await projectBrowserFacts({ store: new MemoryDocumentStore(), companyId: org }, { project: "p1" })).toEqual({ appStarts: false, signedIn: false });
+    expect(await projectBrowserFacts({ store: await storeWith(appOfAuth(hosted)), companyId: org }, { project: "p1" })).toEqual({ appStarts: true, signedIn: false, appPages: [] });
+    expect(await projectBrowserFacts({ store: await storeWith(appOfAuth(undefined)), companyId: org }, { project: "p1" })).toEqual({ appStarts: true, signedIn: false, appPages: [] });
+    expect(await projectBrowserFacts({ store: await storeWith(appOfAuth(cookie)), companyId: org, signedInChecksPerWorker: true }, { project: "p1" })).toEqual({ appStarts: true, signedIn: true, appPages: [] });
+    expect(await projectBrowserFacts({ store: new MemoryDocumentStore(), companyId: org }, { project: "p1" })).toEqual({ appStarts: false, signedIn: false, appPages: [] });
   });
 
   const check = (id: string, role: "admin" | "member", expect: unknown[], over: Record<string, unknown> = {}) => ({ id, proves: ["1"], role, route: "/orders", expect, ...over });
@@ -406,9 +476,9 @@ describe("rung 3 needs a real runner: no runner, no signed-in guidance", () => {
     const cookie = { library: "lucia", stack: "node", sessionKind: "db", signUp: true };
     await writeProjectProfile(store, org, "p1", { projectId: "p1", version: 1, updatedAt: "2026-12-10T10:00:00Z", units: [{ path: ".", language: ["typescript"], app: { state: "verified", source: "scan", auth: cookie, evidence: { runId: "r1", commit: "a".repeat(40), at: "2026-12-10T10:00:00Z", logLink: "/x" }, value: { start: "npm run dev", port: 3000, health: "/", pages: [], services: [], env: [] } } }] } as unknown as ProjectProfile, undefined);
     // Nothing sets the flag today outside the hosted EC2 delivery: a host without it is never asked.
-    expect(await projectBrowserFacts({ store, companyId: org }, { project: "p1" })).toEqual({ appStarts: true, signedIn: false });
-    expect(await projectBrowserFacts({ store, companyId: org, signedInChecksPerWorker: false }, { project: "p1" })).toEqual({ appStarts: true, signedIn: false });
-    expect(await projectBrowserFacts({ store, companyId: org, signedInChecksPerWorker: true }, { project: "p1" })).toEqual({ appStarts: true, signedIn: true });
+    expect(await projectBrowserFacts({ store, companyId: org }, { project: "p1" })).toEqual({ appStarts: true, signedIn: false, appPages: [] });
+    expect(await projectBrowserFacts({ store, companyId: org, signedInChecksPerWorker: false }, { project: "p1" })).toEqual({ appStarts: true, signedIn: false, appPages: [] });
+    expect(await projectBrowserFacts({ store, companyId: org, signedInChecksPerWorker: true }, { project: "p1" })).toEqual({ appStarts: true, signedIn: true, appPages: [] });
   });
 });
 

@@ -177,7 +177,7 @@ export const TEST_LOADS_ON_BASE_GUIDANCE = "The test that proves a claim must be
  * path and expectations that are data, never code. A locator is a role and a name, or a text; a test id or selector is not a shape the plan can hold, so the planner reads the name or text a test-id element shows from the repository. Exported
  * so the guidance text stays pinned by a test.
  */
-export const PAGE_CHECKS_GUIDANCE = "Page checks: this project's app starts, so a requirement about what a page SHOWS to someone who is not signed in can be proved in a browser. For such a requirement write `pageChecks`, a top-level array of up to 10 entries, each { \"id\": \"pc1\" (then pc2, pc3...), \"proves\": [\"<claim ID>\"], \"route\": \"/orders\" (the page's path on the app's own address: no host, no query), \"expect\": [up to 5 of { \"kind\": \"visible\" | \"hidden\" | \"text\", \"by\": { \"role\": \"<ARIA role such as button, heading or link>\", \"name\": \"<its accessible name>\" } or { \"text\": \"<text an element shows>\" }, \"equals\": \"<the exact text, only for kind text>\" }] }. A page check is data: there is no test id, no selector and no script. Take every role name and text from the repository you read (the button text, the label, the heading or the aria-label in the component, or the text an element with a data-testid shows), never from memory. Each check has a POSITIVE expectation (`visible` or `text`) whose role name, text or `equals` is words of the requirement itself (the label of the button the requirement names, not the page's own title and not a common word such as \"the\" or \"page\"), and it is expected to FAIL on the code as it is today (the page or the element is not there yet) and pass after your change. A `hidden` expectation never proves on its own: it counts only beside a positive one. Write no page check for a page behind a sign-in or for a requirement about who may see something (those keep their other proof), for how something looks, or for an API; and a page check does not replace the test of what the code does. Give every requirement a page check proves its `proofInWords` sentence as for any check (for example \"opens the orders page and looks for the Export CSV button\").";
+export const PAGE_CHECKS_GUIDANCE = "Page checks: this project's app starts, so a requirement about what a page SHOWS to someone who is not signed in can be proved in a browser. For such a requirement write `pageChecks`, a top-level array of up to 10 entries, each { \"id\": \"pc1\" (then pc2, pc3...), \"proves\": [\"<claim ID>\"], \"route\": \"/orders\" (the page's path on the app's own address: no host, no query), \"expect\": [up to 5 of { \"kind\": \"visible\" | \"hidden\" | \"text\", \"by\": { \"role\": \"<ARIA role such as button, heading or link>\", \"name\": \"<its accessible name>\" } or { \"text\": \"<text an element shows>\" }, \"equals\": \"<the exact text, only for kind text>\" }] }. A page check is data: there is no test id, no selector and no script. Take every role name and text from the repository you read (the button text, the label, the heading or the aria-label in the component, or the text an element with a data-testid shows), never from memory. Each check has a POSITIVE expectation (`visible` or `text`) whose role name, text or `equals` is words of the requirement itself (the label of the button the requirement names, not the page's own title and not a common word such as \"the\" or \"page\"), and it is expected to FAIL on the code as it is today (the page or the element is not there yet) and pass after your change. A `hidden` expectation never proves on its own: it counts only beside a positive one. Visible text and whether an element is there ARE page checks, even when the requirement is worded as how something \"looks\": text that must equal \"SHIPPED\" on the orders page is `kind` \"text\" with `equals`, a badge or a button that must show up is `visible`. Write no page check for pure styling (colour, spacing, size, layout: give it `noCheck` with kind \"appearance\"), for a page behind a sign-in or for a requirement about who may see something (those keep their other proof), or for an API; and a page check does not replace the test of what the code does. Give every requirement a page check proves its `proofInWords` sentence as for any check (for example \"opens the orders page and looks for the Export CSV button\").";
 
 /**
  * Signed-in checks (rung 3, FABLE-E2E-REVIEW-1211): asked only when the project's verified profile says its app starts AND has auth facts Rovara can sign in with (a sign-in path in its sandbox). The members are the plan's `signedInChecks`
@@ -190,7 +190,7 @@ export const SIGNED_IN_CHECKS_GUIDANCE = "Signed-in checks: this project's app s
  * Asked only of a worker that lists the plan-quality feature (it also parses the members named here), for every coding plan, Quick and Full alike:
  * Rovara runs the same checks on a Quick plan as on a Full one and sends the plan back to the planner once when they find a problem.
  */
-const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean): string => [
+const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean, appPages: readonly string[] = []): string => [
   PLAN_QUALITY_OPEN,
   "Rovara checks every coding plan before the owner sees it, and sends it back once if a check finds a problem. A quick plan is held to the same standard as a full one. Before you answer, go through this list.",
   "- Cover every ask: before you write the claims, list what the request asks for (each change, deliverable, command to run, text to paste somewhere). Every ask is a claim of the plan, or an entry in `notInPlan`: a top-level array of up to 5 strings, each \"<what was asked>: <why this plan does not do it>\", which the owner sees as \"Not in this plan\". Never leave an ask out without saying so; leave `notInPlan` out when the plan covers every ask.",
@@ -202,7 +202,7 @@ const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean): stri
   `- ${PROPOSED_CHECKS_LIMIT_ADVICE}`,
   "- Keep every proof simple and correct: one program with plain arguments, whose exit status is the answer. That a file holds a line or some text is a `file-contains` check, that a line is the file's LAST line (the request says \"ends with\" or \"append to the end\") is a `file-ends-with` check, and that it lacks some text is a `file-not-contains` check: never an awk, grep, python or node script (Rovara cannot prove a requirement with a script that reads a file). A command whose exit status does not depend on the result (`tail`, `cat`, `ls`, `echo`, `git diff --name-only`) proves nothing. Scale the proofs to the change, but a change to what code does always has a test that runs.",
   `- ${TEST_LOADS_ON_BASE_GUIDANCE}`,
-  ...(pageChecks ? [`- ${PAGE_CHECKS_GUIDANCE}`] : []),
+  ...(pageChecks ? [`- ${PAGE_CHECKS_GUIDANCE}${appPages.length === 0 ? "" : ` The app's pages, from the project profile: ${appPages.join(", ")}. A requirement about what shows on the page the request names, or on one of these, needs its page check even when its own words name no path.`}`] : []),
   ...(pageChecks && signedInChecks ? [`- ${SIGNED_IN_CHECKS_GUIDANCE}`] : []),
   `- ${CHECK_RUNNABLE_GUIDANCE}`,
   "- Checks the repository's CI runs: read its workflow files and list each check CI requires that this change could affect (for example its test command or its linter) in `checks`, unless the project's own checks, listed with the checks guidance, already cover it.",
@@ -363,6 +363,8 @@ export function planDocumentInstructions(input: {
   planQuality?: boolean;
   /** Rung 2: the project's verified profile says its app starts, so the coding plan is asked for `pageChecks` (only with `planQuality`). Absent: the prompt does not mention page checks. */
   pageChecks?: boolean;
+  /** With `pageChecks`: the pages Get ready found in the app (paths only), named beside the page-check ask. */
+  appPages?: readonly string[];
   /** Rung 3: with `pageChecks`, the profile also has auth facts Rovara can sign in with, so the coding plan is asked for `signedInChecks` too. Absent: not mentioned. */
   signedInChecks?: boolean;
   /** L4-SC (DEC 254z c): a coding plan may propose the task's setup changes (`setupChanges`). Absent: the prompt stays as it was. */
@@ -395,7 +397,7 @@ export function planDocumentInstructions(input: {
     ...(checks && input.requiredParts === true ? [PLAN_PARTS_SENTENCE] : []),
     ...designPartsOf(input).rules,
     ...(checks && input.setupChanges === true ? [SETUP_CHANGES_INSTRUCTION] : []),
-    ...(checks && input.planQuality === true ? [planQualityGuidance(input.pageChecks === true, input.signedInChecks === true)] : []),
+    ...(checks && input.planQuality === true ? [planQualityGuidance(input.pageChecks === true, input.signedInChecks === true, input.appPages)] : []),
     ...(e2eContext === undefined ? [] : [
       "E2EFeaturePlanIntent has exactly these members: { schemaVersion: 1, requestedTargetIds: string[], portableOperationRefs?: { operationId, applicationId, requestedTargetIds, packageExportSubpath, moduleSpecifier, callableSelector: { kind: \"default\" } | { kind: \"named\", exportName } }[], mockFixtureRefs?: { componentId, requestedTargetId, operationId, sourcePath, sourceSha256 }[], accountContextRefs: { applicationId, profileId, sourcePath, sourceSha256 }[], scenarios: { scenarioId, requirementId, requestedTargetIds, required, accountProfileId, minimumEvidence: \"source\" | \"mock-contract\" | \"runtime\" | \"external-live\", requiredRealComponentIds: string[], steps: E2EStep[], assertions: E2EAssertion[] }[], semanticExportDeltas: { applicationId, operationId, requestedTargetIds, expectedExportNames: string[], reason }[] }. Each scenario needs at least one assertion; `invoke-contract` steps must use a listed operation and a target listed on that operation.",
       e2eContext.status === "available"
@@ -444,6 +446,7 @@ export const SETUP_CHANGES_INSTRUCTION = [
 export function planChecksInstructions(
   repositoryPaths: readonly string[],
   required: ReadonlyArray<{ label: string; command: { cwd: string; executable: string; args: readonly string[] } }> = [],
+  verifiedTests: ReadonlyArray<{ command: string; path: string }> = [],
 ): string {
   const example = JSON.stringify({
     checks: [{ label: "The new test passes", cwd: repositoryPaths[0] ?? "repo", executable: "npm", args: ["test", "--", "<the test file you add or update>"], timeoutSeconds: 600, proves: ["1"], expectOnBase: "fail" }],
@@ -466,6 +469,7 @@ export function planChecksInstructions(
     LINE_COUNT_GUIDANCE,
     CHANGED_FILES_GUIDANCE,
     "Checks run on the Rovara worker, which has git, python3, node and npm, and uv and uvx, plus whatever the project's setup installs.",
+    ...(verifiedTests.length === 0 ? [] : [`The project's own test commands, which Get ready ran and verified:\n${verifiedTests.map((test) => `- ${test.command} (in ${test.path})`).join("\n")}\nRun tests the way these do, with the project's own runner and its own environment (a program inside the repository, such as \`.venv/bin/pytest\`, is written \`./.venv/bin/pytest\` in \`executable\`), never a system program of your own (\`python3 -m pytest\` fails where the project's packages are not installed system-wide).`]),
     own,
     `Put the checks in the plan's \`checks\` member, in exactly this JSON shape:\n\n\`\`\`json\n${example}\n\`\`\`\n\nIn \`proves\`, list the IDs of the claims each check proves; \`expectOnBase\` is the result you expect of the check on the code as it is today, before your change ("pass" or "fail"). A check may also prove a Not changing item: write \`nc1\`, \`nc2\` and so on, counting the \`notChanging\` entries from 1. If no check sensibly applies, give an empty checks list and set none_reason to one sentence saying why.`,
   ].join("\n");

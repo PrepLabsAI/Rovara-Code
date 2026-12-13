@@ -26,14 +26,10 @@ function claimTexts(claims: readonly PlanClaim[], out: string[] = []): string[] 
   return out;
 }
 
-/**
- * The pages the plan's requirements name, in the order they are named, each once. Only a path a recipe may hold (`isBrowserEvidenceRoute`), never an API path or a folder a plan names files by, and at most the recipe's own cap.
- * A plan that names none (or no plan) gives none.
- */
-export function planPages(plan: Pick<PlanDocument, "claims"> | undefined): string[] {
-  if (plan === undefined) return [];
+/** The pages the texts name, in the order they are named, each once: only a path a recipe may hold (`isBrowserEvidenceRoute`), never an API path or a folder a plan names files by, and at most the recipe's own cap. */
+export function pagePathsIn(texts: Iterable<string>): string[] {
   const seen = new Set<string>();
-  for (const text of claimTexts(plan.claims)) {
+  for (const text of texts) {
     for (const match of text.matchAll(PATH_IN_TEXT)) {
       const path = match[0];
       const first = path.split("/")[1] ?? "";
@@ -45,6 +41,13 @@ export function planPages(plan: Pick<PlanDocument, "claims"> | undefined): strin
   return [...seen];
 }
 
+/**
+ * The pages the plan's requirements name, in the order they are named, each once (`pagePathsIn`). A plan that names none (or no plan) gives none.
+ */
+export function planPages(plan: Pick<PlanDocument, "claims"> | undefined): string[] {
+  return plan === undefined ? [] : pagePathsIn(claimTexts(plan.claims));
+}
+
 /** The units of a profile that run an app: a unit whose Run-the-app capability is not "not needed" (a library, a docs-only folder). A unit deeper than a repository's top folder is not one a recipe can start from. */
 const appUnitsOf = (profile: ProjectProfile): UnitProfile[] => profile.units.filter((unit) => unit.app !== undefined && unit.app.state !== "not_needed" && !unit.path.includes("/"));
 
@@ -54,6 +57,12 @@ const appUnitsOf = (profile: ProjectProfile): UnitProfile[] => profile.units.fil
  */
 export function appStartsInProfile(profile: ProjectProfile | undefined): boolean {
   return provenAppUnitOf(profile) !== undefined;
+}
+
+/** The pages Get ready found in the proven app (`app.pages`), as paths a recipe may hold (the root `/` too), at most the recipe's own cap. None without a proven app. */
+export function appPagesOf(profile: ProjectProfile | undefined): string[] {
+  const pages = (provenAppUnitOf(profile)?.app?.value?.pages ?? []).filter((path) => isBrowserEvidenceRoute(path) && !NOT_A_PAGE.has((path.split("/")[1] ?? "").toLowerCase()));
+  return [...new Set(pages)].slice(0, BROWSER_EVIDENCE_RECIPE_ROUTES_MAX);
 }
 
 /** The one unit whose start Get ready proved (verified, fresh, with its run as evidence), or undefined (none, or several: nothing is guessed). */

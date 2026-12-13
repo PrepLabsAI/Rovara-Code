@@ -17,10 +17,11 @@ import { testReviewFailureWords, testReviewPasses, type TestReviewOutcome } from
  *      (a test that also passes without the change makes the claim "checked, not proven" even when another linked check does fail on the original code).
  *  T3. Weakening blocks: a skip that rose among the tests the change did not touch, or a test that ran on the original code and is gone from the new run (TestProofWeakening), is "checked, not
  *      proven". A check TESTPROOF could not compare says nothing here: only a weakening it MEASURED blocks.
- *  T4. (Visual requirements only.) Rule N, names the thing: a changed test file names what the requirement names inside a role, text, label or test-id query or an expectation (a quoted text of
+ *  T4. (Visual requirements only, and only where a screen is what the test looks at: a changed test uses a DOM or browser query API, or the requirement names a screen (a page, a route, or a part only a screen has: a dashboard, button, badge, dialog...). A node:assert, unittest or Go test of a function
+ *      that "shows" a text has no DOM to query, so it is read by T1 to T3 and T6 like any other test; beta 1212 trial 2.) Rule N, names the thing: a changed test file names what the requirement names inside a role, text, label or test-id query or an expectation (a quoted text of
  *      the requirement, else a word of three letters or more that is not a generic one) and imports a source file the change touched.
- *  T5. (Visual requirements only.) A negative alone never proves: "member does not see it" passes on the original code. The naming test file needs a positive expectation or query beside it.
- *  T5b. (Refusal requirements only, `isRefusalRequirement`: "a member is refused when they call it directly", the server half of a permission requirement.) The changed test must call the action as a member
+ *  T5. (Visual requirements only, where T4 applies.) A negative alone never proves: "member does not see it" passes on the original code. The naming test file needs a positive expectation or query beside it.
+ *  T5b. (Refusal requirements only, `isRefusalRequirement`: "a member is refused when they call it directly", the server half of a permission requirement; an input "refused with an error" is a plain failure, not a refusal.) The changed test must call the action as a member
  *      and expect a refusal (a role word and a refusal expectation, in a file that imports a source file the change touched). It is proven only when that test also fails on the original code and passes now (T1 to T3),
  *      and only with the review (T6). A test that renders the screen does not prove it, and this test does not prove the screen's half ("a member does not see it"), which is proven separately by T4 and T5.
  *  T6. (Every requirement a test Rovara wrote carries.) The independent review (`test-review-verdict.ts`): a separate model call, not the builder, answers three questions about the test, and all three
@@ -90,8 +91,22 @@ export interface TestRequirementClaim {
 
 /** What a requirement is about, from its own words and, for the plan card's sentence ("calls <action> as a member and expects a refusal"), the planner's proof sentence. Pure text; never a model. */
 const REFUSAL_SENTENCE = /\bexpects? a refusal\b/iu;
-const REFUSAL_TEXT = /\b(?:refused|refuses|rejected|rejects|denied|denies|forbidden|blocked|403|401)\b|\bcalls? (?:it |the \w+ )?directly\b|\b(?:cannot|can't|may not|must not) (?:call|invoke|use|run|export|delete|edit)\b/iu;
+const REFUSAL_WORDS = /\b(?:refused|refuses|rejected|rejects|denied|denies|blocked)\b|\bcalls? (?:it |the \w+ )?directly\b|\b(?:cannot|can't|may not|must not) (?:call|invoke|use|run|export|delete|edit)\b/iu;
+/** A refusal that is about permission whatever else the text says. */
+const PERMISSION_REFUSAL = /\b(?:forbidden|unauthori[sz]ed|403|401)\b/iu;
+/**
+ * The words that make a plain refusal word a permission one: who may do it, access, sign-in or ownership ("unauthenticated requests are rejected", "a user cannot delete another user's comment", "calling it directly is
+ * refused"). "Refused with an error" (an invalid argument raises) names none of them.
+ */
+const PERMISSION_CONTEXT = /\b(?:permissions?|access|authori[sz]\w*|(?:un)?authenticat\w*|allowed|privileges?|anonymous|logged[- ]out|signed[- ]out|not (?:logged|signed) in|credentials?|tenants?|directly|without (?:an? )?(?:valid )?(?:token|session|login|api key)|(?:auth|access|bearer|session) tokens?|another (?:user|member|account|team|organi[sz]ation)|other (?:users?|members?|accounts?|teams?|organi[sz]ations?)|someone else)\b/iu;
 const ABSENCE_TEXT = /\b(?:does not|doesn't|do not|don't|cannot|can't|no longer|never) (?:see|show|display|appear|render)\b|\bnot (?:visible|shown|displayed)\b|\bhidden\b/iu;
+/**
+ * A requirement that names a screen: a page, screen, route or URL, a part only a screen has (a dashboard, a button, a badge, a dialog...), a path such as `/orders`, or the root path ("on /", "`/`"). A unit test of a function
+ * that returns text never proves what such a screen shows: T4 still asks for a test that names it.
+ */
+const PAGE_NAMED_TEXT = /\b(?:pages?|screens?|routes?|urls?|dashboards?|buttons?|banners?|badges?|menus?|dialogs?|modals?|icons?|tooltips?|toolbars?|sidebars?|navbars?|ui|user interface)\b|(?<![\w/])\/[a-z][\w-]*(?:\/[\w-]+)*(?![\w/])|\b(?:on|at|visit(?:s|ing)?|open(?:s|ing)?|load(?:s|ing)?)\s+\/(?=$|[\s.,;:)!?])|`\/`/iu;
+/** A test that looks at a screen: a DOM or browser query or expectation. A test of a function that returns text has none of these. */
+const UI_TEST_API = /\b(?:(?:get|query|find)(?:All)?By(?:Role|Text|LabelText|Label|PlaceholderText|Placeholder|Title|AltText|DisplayValue|TestId)|toHaveTextContent|toBeInTheDocument|toBeVisible|toContainText|toHaveAccessibleName|toHaveText|hasText|page\.(?:goto|locator)|cy\.(?:get|contains|visit)|querySelector(?:All)?|getElementsBy\w+|getElementById|screen\.\w+)\b/u;
 const VISUAL_TEXT = /\b(?:see|sees|seen|show|shows|shown|display|displays|displayed|visible|appear|appears|render|renders|button|buttons|page|pages|screen|screens|label|labels|banner|menu|menus|link|links|column|columns|heading|headings|tab|tabs|dialog|modal|icon|badge|text)\b/iu;
 const ROLE_TEXT = /\b(?:members?|admins?|administrators?|owners?|viewers?|guests?|roles?|permissions?|signed[- ]in|sign-in|logged[- ]in)\b/iu;
 
@@ -101,7 +116,8 @@ const ROLE_TEXT = /\b(?:members?|admins?|administrators?|owners?|viewers?|guests
  */
 export function isRefusalRequirement(text: string, proofSentence?: string): boolean {
   if (proofSentence !== undefined && REFUSAL_SENTENCE.test(proofSentence)) return true;
-  return !ABSENCE_TEXT.test(text) && REFUSAL_TEXT.test(text);
+  if (ABSENCE_TEXT.test(text)) return false;
+  return PERMISSION_REFUSAL.test(text) || (REFUSAL_WORDS.test(text) && (ROLE_TEXT.test(text) || PERMISSION_CONTEXT.test(text)));
 }
 
 /** A requirement about what a person sees or does not see on a screen. A refusal requirement is not one. */
@@ -311,6 +327,8 @@ function measuredVerdict(checkIds: readonly string[], input: TestRequirementInpu
 
 /** T4 and T5: a visual requirement's test has to name the thing, be about the change and hold a positive expectation. */
 function visualVerdict(claim: TestRequirementClaim, input: TestRequirementInput): Verdict | undefined {
+  // Rule N reads DOM queries: with no screen to look at (a unit test of a function) and no page or route named, there is nothing for it to read, and the test stands on T1 to T3 and the review.
+  if (!PAGE_NAMED_TEXT.test(claim.text) && !input.changedTests.some((file) => UI_TEST_API.test(file.source))) return undefined;
   const quoted = quotedTextsOf(claim.text);
   const naming = input.changedTests.map((file) => ({ file, ...namingOf(file, claim, quoted) })).filter((entry) => entry.names);
   if (naming.length === 0) return verdictOf("checked_not_proven", "test_does_not_name_requirement");

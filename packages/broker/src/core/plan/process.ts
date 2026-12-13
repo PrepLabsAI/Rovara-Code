@@ -21,7 +21,7 @@ import type { OperationRecord, TaskRecord } from "../task-flow/records.js";
 import { answerWithCiChecks } from "./ci.js";
 import { PLAN_UNREADABLE_ERRORS_MAX, planDocumentKindOf, readPlanAnswer } from "./answer.js";
 import { checksToKeep, earlierChecksOf, revisionState, withEarlierChecks } from "./kept-checks.js";
-import { earlierPlans, projectAppStarts } from "./context.js"; import { commentAnswersField } from "./comment-answers.js";
+import { earlierPlans, projectBrowserFacts } from "./context.js"; import { pagePathsIn } from "../proof/browser-evidence-derived.js"; import { commentAnswersField } from "./comment-answers.js";
 import { planDocumentPrefix, putOnce, sha256Of, structuredArtifactOf } from "./store.js";
 
 /** The planning run's progress events, oldest first, at most 500 (the newest: the dry run's report is the last one it made). */
@@ -68,7 +68,7 @@ function droppedWhy(id: string, findings: readonly PlanQualityFinding[], passesB
 }
 
 /** What dropping the plan's flagged own checks leaves: the plan, the proposal's ids to remove, the findings of the remaining plan, and one plain note per dropped check. Undefined when no check is flagged. */
-function dropFlaggedChecks(plan: PlanDocument, findings: readonly PlanQualityFinding[], needs: { docsOnly: boolean; appStarts?: boolean }, tried: ReadonlyArray<{ checkId: string; class: PlanDryRunClass }> = []): { plan: PlanDocument; droppedIds: string[]; findings: PlanQualityFinding[]; notes: PlanSelfCheckNote[] } | undefined {
+function dropFlaggedChecks(plan: PlanDocument, findings: readonly PlanQualityFinding[], needs: PlanNeeds, tried: ReadonlyArray<{ checkId: string; class: PlanDryRunClass }> = []): { plan: PlanDocument; droppedIds: string[]; findings: PlanQualityFinding[]; notes: PlanSelfCheckNote[] } | undefined {
   const passesBefore = passesBeforeAsItShouldNot(plan, tried);
   const flagged = [...new Set([...flaggedOwnCheckIds(plan, findings), ...passesBefore])];
   if (flagged.length === 0) return undefined;
@@ -99,13 +99,21 @@ function planDocsOnly(workflow: NonNullable<TaskRecord["workflow"]>, plan: PlanD
   return isDocsOnlyTier({ flow: { tier: { kinds: kept === undefined || kept.source === "estimate" ? kinds : [...kept.kinds, ...kinds] } } });
 }
 
+/** The page facts the plan self-check rules need: whether the app starts, and the pages a page requirement is checked on when its own words name none (the app's pages from the profile, and the paths the request names). */
+interface AppFacts { appStarts: boolean; appPages: string[] }
+type PlanNeeds = { docsOnly: boolean; appStarts?: boolean; appPages?: string[] };
+
 /** What the plan self-check rules need of the task: whether the change is documents only, and (rung 2) whether the project's app starts, which makes a page requirement with no page check worth a warning. */
-const needsOf = (docsOnly: boolean, appStarts: boolean): { docsOnly: boolean; appStarts?: boolean } => (appStarts ? { docsOnly, appStarts } : { docsOnly });
+const needsOf = (docsOnly: boolean, app: AppFacts): PlanNeeds => (app.appStarts ? { docsOnly, appStarts: true, ...(app.appPages.length > 0 ? { appPages: app.appPages } : {}) } : { docsOnly });
 
-/** Whether the app is known to start, asked only for a coding plan that is being checked. */
-const appStartsToCheck = async (deps: TaskFlowDeps, task: TaskRecord, run: { kind: string; selfCheckOn: boolean }): Promise<boolean> => run.selfCheckOn && run.kind === "plan" && (await projectAppStarts(deps, task));
+/** Whether the app is known to start and which pages it has, asked only for a coding plan that is being checked. */
+async function appFactsToCheck(deps: TaskFlowDeps, task: TaskRecord, run: { kind: string; selfCheckOn: boolean }): Promise<AppFacts> {
+  if (!run.selfCheckOn || run.kind !== "plan") return { appStarts: false, appPages: [] };
+  const facts = await projectBrowserFacts(deps, task);
+  return { appStarts: facts.appStarts, appPages: [...new Set([...facts.appPages, ...pagePathsIn([task.requestText ?? ""])])] };
+}
 
-function afterDrops(state: PlanState, needs: { docsOnly: boolean; appStarts?: boolean }): PlanState {
+function afterDrops(state: PlanState, needs: PlanNeeds): PlanState {
   const dropped = dropFlaggedChecks(state.plan, state.findings, needs, state.tried);
   if (dropped === undefined) return state;
   return {
@@ -157,7 +165,7 @@ export async function processPlanAnswer(
   let tried: Array<{ checkId: string; class: PlanDryRunClass }> = [];
   // Why the rules did not run, when they did not: kept in the record as "not checked". A plan whose `checks` member was not read (a task with no check policy) cannot be judged: every claim would look unproved.
   // Rung 2: whether the project's app is known to start (the planner was asked for page checks exactly then).
-  const appStarts = await appStartsToCheck(deps, task, { kind, selfCheckOn });
+  const app = await appFactsToCheck(deps, task, { kind, selfCheckOn });
   let skipped: PlanSelfCheckSkipReason | undefined = !selfCheckOn ? "disabled" : kind !== "plan" ? "not-a-coding-plan" : read.plan.checks === undefined ? "checks-not-read" : undefined;
   if (skipped === undefined) {
     try {
@@ -167,7 +175,7 @@ export async function processPlanAnswer(
       const outcome = readPlanDryRunOutcome({
         events: proposed.length === 0 ? [] : await operationEvents(deps, input.operation), planText: answer.content, proposed, workerFeatures: [PLAN_DRY_RUN_FEATURE],
       });
-      findings = [...planQualityFindings(plan, { kind: "plan", needs: needsOf(planDocsOnly(workflow, plan, iso(deps)), appStarts) }), ...planDryRunFindings({ outcome, expectOnBase: plan.checks?.expectOnBase })];
+      findings = [...planQualityFindings(plan, { kind: "plan", needs: needsOf(planDocsOnly(workflow, plan, iso(deps)), app) }), ...planDryRunFindings({ outcome, expectOnBase: plan.checks?.expectOnBase })];
       notes = [...kept.notes, ...selfCheckNotes(outcome)];
       tried = outcome.status === "TRIED" ? outcome.results.map((result) => ({ checkId: result.checkId, class: result.class })) : [];
     } catch (error) {
@@ -181,7 +189,7 @@ export async function processPlanAnswer(
     const revisable = autoRevisableFindings(findings, true);
     if (revisable.length > 0 && revisionLeft) return askAgain(planRevisionPrompt(revisable), checksToKeep(plan));
     // The one revision is spent (or there is nothing to revise): a check Rovara wrote and then flagged is Rovara's mistake, never the person's to judge. It is dropped here, before the person is asked, and said so in plain words.
-    ({ plan, canonical, proposal, findings, notes, tried } = afterDrops({ plan, canonical, proposal, findings, notes, tried }, needsOf(planDocsOnly(workflow, plan, iso(deps)), appStarts)));
+    ({ plan, canonical, proposal, findings, notes, tried } = afterDrops({ plan, canonical, proposal, findings, notes, tried }, needsOf(planDocsOnly(workflow, plan, iso(deps)), app)));
   }
 
   const prefix = planDocumentPrefix(task, answer.artifact.id);
