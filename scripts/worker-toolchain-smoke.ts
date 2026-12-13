@@ -18,7 +18,7 @@ export interface ToolchainStep {
   script: string;
 }
 
-/** The exact versions mise.toml names, per tool (`node = ["20.20.2", "24.22.3"]` gives node: ["20.20.2", "24.22.3"]). */
+/** The exact versions mise.toml names, per tool (`node = ["20.20.2", "24.24.0"]` gives node: ["20.20.2", "24.24.0"]). */
 export function miseVersions(text: string): Record<string, string[]> {
   const versions: Record<string, string[]> = {};
   for (const match of text.matchAll(/^([a-z]+)\s*=\s*(\[[^\]]*\]|"[^"]*")\s*$/gm)) {

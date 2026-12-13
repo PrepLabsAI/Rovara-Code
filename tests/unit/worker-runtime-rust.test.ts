@@ -19,7 +19,7 @@ describe("chooseRust", () => {
     expect(chooseRust([rust("1.75.0")], true)).toEqual({ image: false, used: "1.75.0" });
     expect(chooseRust([rust("nightly-2025-03-01")], true)).toEqual({ image: false, used: "nightly-2025-03-01" });
     expect(chooseRust([rust("beta")], true)).toEqual({ image: false, used: "beta" });
-    expect(chooseRust([rust("1.100.0-x86_64-unknown-linux-gnu")], true)).toEqual({ image: false, used: "1.100.0" });
+    expect(chooseRust([rust("1.100.1-x86_64-unknown-linux-gnu")], true)).toEqual({ image: false, used: "1.100.1" });
   });
 
   it("an image without rustup cannot fetch another Rust, and says so instead of using its own", () => {

@@ -95,8 +95,8 @@ describe("the worker image", () => {
     expect(toolsStage).toContain("ARG UV_VERSION=0.12.20");
     expect(toolsStage).toContain("6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f  /tmp/uv.tgz");
     expect(toolsStage).toContain('https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz');
-    expect(toolsStage).toContain("ARG BUILDX_VERSION=v0.38.2");
-    expect(toolsStage).toContain("7992ec09413b80ff57ba4e081f56fc833d7bac1d5e71143c6c809e7e6065f6d6  /tmp/docker-buildx");
+    expect(toolsStage).toContain("ARG BUILDX_VERSION=v0.39.1");
+    expect(toolsStage).toContain("903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4  /tmp/docker-buildx");
     expect(finalStage).toContain("COPY --from=tools /usr/local/lib/docker/cli-plugins/docker-buildx /usr/local/lib/docker/cli-plugins/docker-buildx");
     expect(finalStage).toContain("COPY --from=tools /usr/local/bin/uv /usr/local/bin/uv");
     expect(finalStage).toContain("COPY --from=tools /usr/local/bin/uvx /usr/local/bin/uvx");
@@ -104,7 +104,7 @@ describe("the worker image", () => {
 
   // X86: one file names the default versions, the Dockerfile unpacks exactly those from SHA-pinned archives, and mise itself is pinned (for PR-5) but never run at build.
   it("unpacks the default Node 20 and 24, Python and Go from SHA-pinned archives at the versions environments/base/mise.toml names, with a pinned mise kept off every PATH", () => {
-    expect(toolsStage).toContain("ARG MISE_VERSION=v2026.11.8");
+    expect(toolsStage).toContain("ARG MISE_VERSION=v2026.12.7");
     expect(toolsStage).not.toMatch(/bin\/mise install|MISE_DATA_DIR|COPY environments\/base\/mise.toml/);
     expect(toolsStage).toContain(`ARG NODE20_VERSION=${mise.node![0]}`);
     expect(toolsStage).toContain(`ARG NODE24_VERSION=${mise.node![1]}`);
