@@ -200,6 +200,9 @@ const commandOf = (repoPath: string, step: { executable: string; args: readonly 
  */
 function entryScope(ecosystem: Ecosystem, hasPrivateLibraries: boolean, lockBytes: Buffer | undefined, commit: string | undefined): string | undefined {
   if (hasPrivateLibraries) return randomUUID();
+  // Gradle's prefetch RUNS the project's build logic with the network (its scripts, but also buildSrc's and an included build's Java/Kotlin sources, an in-project annotation processor, the test sources testClasses compiles), and that code
+  // can write anything into modules-2. No file list can key all of it, so an entry is ONE COMMIT's alone: the candidate's build logic never fills the entry the original code's side (or another task) reads, whatever files it left alone.
+  if (ecosystem === "gradle") return commit ?? randomUUID();
   const local = ecosystem === "pip" && lockBytes !== undefined && lockBytes.toString("utf8").split("\n").some((line) => PIP_LOCAL_LINE.test(line.replace(/#.*$/u, "")));
   return local ? commit ?? randomUUID() : undefined;
 }

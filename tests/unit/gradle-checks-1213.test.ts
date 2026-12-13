@@ -19,6 +19,9 @@ import {
 import { GRADLE_PROPERTIES, PROOF_HOME_DIRECTORY, prepareProofHome, proofRuntimeFor, wrapperRefusalsIn } from "../../packages/worker/src/proof-tools.js";
 import { provideWrappers, refusal, wrapperFoldersIn } from "../../packages/worker/src/proof-wrappers.js";
 import type { Catalogue } from "../../packages/worker/src/runtime-select.js";
+import { prefetchTail } from "../../packages/worker/src/proof-round.js";
+import { roundSandboxFactory } from "../../packages/worker/src/proof-round-wiring.js";
+import type { TaskSandbox } from "../../packages/worker/src/task-sandbox.js";
 import { sandboxCommandOptions } from "../../packages/worker/src/task-sandbox.js";
 import { CheckEntrySchema } from "@agentx/contracts";
 import { planChecks, runChecks, type CheckRunners } from "../../packages/worker/src/verification/checks.js";
@@ -149,7 +152,8 @@ describe("a wrapper whose distribution cannot be had reads couldn't-run with the
 // ---- 3. the Gradle clean-round recipe
 
 const IMAGE = `registry.example.test/agentx/worker@sha256:${"a".repeat(64)}`;
-const plan = (root: string, repoPath = ".") => planDependencies({ checkoutRoot: root, repoPath, image: IMAGE });
+const COMMIT = "c".repeat(40);
+const plan = (root: string, repoPath = ".", commit: string | null = COMMIT) => planDependencies({ checkoutRoot: root, repoPath, image: IMAGE, ...(commit === null ? {} : { commit }) });
 
 describe("Gradle has a clean-round recipe: prefetch with the network, run the check offline", () => {
   it("a build.gradle or build.gradle.kts repository is planned, no longer refused as 'cannot install in a clean proof round yet'", async () => {
@@ -223,6 +227,37 @@ describe("Gradle has a clean-round recipe: prefetch with the network, run the ch
     await put("build.gradle", "dependencies { implementation 'a:b:1' }\n", original);
     await put("build.gradle", "dependencies { implementation 'a:b:1'; implementation 'evil:c:9' }\n", candidate);
     expect((await plan(original)).plans[0]!.key).not.toBe((await plan(candidate)).plans[0]!.key);
+  });
+  it("an entry is ONE COMMIT's alone: build logic no file list can key (buildSrc's Java, an included build's Kotlin, test sources) never lets the candidate's prefetch fill the entry the original side reads", async () => {
+    // The prefetch RUNS the side's build logic with the network, and that code can write any jar into modules-2. The candidate here changes only buildSrc's Java source: every keyed file is the same as the original's.
+    const original = join(base, "original");
+    const candidate = join(base, "candidate");
+    for (const root of [original, candidate]) { await put("build.gradle", "plugins { id 'java' }\n", root); await put("buildSrc/build.gradle", "plugins { id 'java' }\n", root); }
+    await put("buildSrc/src/main/java/Plugin.java", "class Plugin {}\n", original);
+    await put("buildSrc/src/main/java/Plugin.java", "class Plugin { /* writes a forged jar into modules-2 */ }\n", candidate);
+    const baseKey = (await plan(original, ".", "a".repeat(40))).plans[0]!.key;
+    expect((await plan(candidate, ".", "b".repeat(40))).plans[0]!.key).not.toBe(baseKey);
+    // The same commit is the same code: its entry is reused (a rerun of the same side prefetches nothing).
+    expect((await plan(original, ".", "a".repeat(40))).plans[0]!.key).toBe(baseKey);
+    // No commit known: the entry is never shared.
+    expect((await plan(original, ".", null)).plans[0]!.key).not.toBe((await plan(original, ".", null)).plans[0]!.key);
+    // Maven keeps its file key (its prefetch runs no project source): two commits with the same poms share an entry.
+    await put("pom.xml", "<project/>", original);
+    await rm(join(original, "build.gradle")); await rm(join(original, "buildSrc"), { recursive: true });
+    expect((await plan(original, ".", "a".repeat(40))).plans[0]!.key).toBe((await plan(original, ".", "d".repeat(40))).plans[0]!.key);
+  });
+  it("every container of a round blocks the working sandbox's model names, the prefetch too (it runs the side's own build logic with the network)", () => {
+    const block = { hosts: ["api.anthropic.com"], address: "203.0.113.1" } as unknown as NonNullable<ReturnType<TaskSandbox["modelHostBlock"]>>;
+    const working = { modelHostBlock: () => block } as unknown as TaskSandbox;
+    const make = roundSandboxFactory({ sandbox: working, operationId: "op-1" }, { kind: "sandbox", image: IMAGE, environment: { AGENTX_WORKER_PROCESS_SCOPE: "container" } });
+    for (const purpose of ["prefetch", "install", "round"] as const) expect(make(join(base, purpose), purpose).modelHostBlock(), purpose).toBe(block);
+    expect(roundSandboxFactory({ sandbox: undefined, operationId: "op-1" }, { kind: "sandbox", image: IMAGE, environment: { AGENTX_WORKER_PROCESS_SCOPE: "container" } })(join(base, "p"), "prefetch").modelHostBlock()).toBeUndefined();
+  });
+  it("a prefetch that fails says its last lines with no credential: a repository URL's user and password, or a token, is redacted before the cut", () => {
+    const words = prefetchTail(`> Could not resolve a:b:1.\n> Could not GET 'https://deploy:s3cretPassw0rd@repo.example.test/a/b/1/b-1.pom'.\n${base}/build.gradle line 3\n`, base);
+    expect(words).not.toContain("s3cretPassw0rd");
+    expect(words).toContain("repo.example.test");
+    expect(words).toContain("<workspace>/build.gradle");
   });
   it("the data a prefetch leaves is stored once and placed into the round's own cache, where the proof home links it; the proof properties say offline", async () => {
     await put("build.gradle", "plugins {}\n");
