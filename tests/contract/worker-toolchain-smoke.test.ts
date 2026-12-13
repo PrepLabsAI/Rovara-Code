@@ -16,8 +16,8 @@ describe("the worker image's toolchain smoke", () => {
   });
 
   it("keeps the worker's own Node pinned while a Node 20 or 24 command gets it (the Node 24 step reads its version from mise.toml)", () => {
-    expect(WORKER_NODE_VERSION).toBe("v22.23.2");
-    expect(steps[0]!.script).toBe(`test "$(node --version)" = v22.23.2`);
+    expect(WORKER_NODE_VERSION).toBe("v22.24.0");
+    expect(steps[0]!.script).toBe(`test "$(node --version)" = v22.24.0`);
     const [node20, node24] = mise.node!;
     const nodeStep = steps.find((step) => step.name.startsWith("Node 20"))!;
     expect(nodeStep.script).toContain(`PATH=/opt/rovara/node/20/bin:$PATH node --version)" = v${node20}`);

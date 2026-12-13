@@ -8,7 +8,7 @@ import { createCredentialRedactor } from "../../packages/verifier/src/executor/r
 // Task 4.3b: the host reads an agent step's ledger and recordings back as operator evidence (executor-readback.ts), next to the captures and the log head. Neither file is a verdict input.
 const PASSWORD = "pw-Zk39-very-secret-value";
 const result = { schemaVersion: "e2e-executor-result/v1", exitCode: 0, reason: null, startedAt: "2026-10-20T00:00:00.000Z", finishedAt: "2026-10-20T00:01:00.000Z",
-  node: { version: "v22.23.2", execPath: "/usr/local/bin/node", platform: "linux", arch: "arm64" }, runId: "r", groupId: "g", shards: [] } as never;
+  node: { version: "v22.24.0", execPath: "/usr/local/bin/node", platform: "linux", arch: "arm64" }, runId: "r", groupId: "g", shards: [] } as never;
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
 async function outDirWith(files: Record<string, Buffer | string>): Promise<string> {

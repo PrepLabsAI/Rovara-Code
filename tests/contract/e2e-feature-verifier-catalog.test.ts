@@ -5,8 +5,8 @@ import { admitE2EFeatureVerifier, e2eFeatureVerifierKey, E2EFeatureVerifierRecor
 
 const binding = { deploymentMode: "ec2-ebs" as const, launchTemplateId: "lt-0123456789abcdef",
   subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef" }], volumeSizeGiB: 32, volumeType: "gp3" as const };
-const runnerEnvironment = { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "arm64", runtime: "node v22.23.2" };
-const runnerToolchain = { execPath: process.execPath, version: "v22.23.2" as const, platform: process.platform, arch: process.arch };
+const runnerEnvironment = { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "arm64", runtime: "node v22.24.0" };
+const runnerToolchain = { execPath: process.execPath, version: "v22.24.0" as const, platform: process.platform, arch: process.arch };
 const sha = (value: unknown) => createHash("sha256").update(canonicalJson(value)).digest("hex");
 const record = {
   schemaVersion: 1 as const, entityType: "E2E_FEATURE_VERIFIER" as const, runtimeCatalogId: "default-verifier", catalogRevision: 3,

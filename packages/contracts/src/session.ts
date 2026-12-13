@@ -191,9 +191,17 @@ export const ProjectSetupRunnerEnvironmentSchema = z.object({
 }).strict();
 export type ProjectSetupRunnerEnvironment = z.infer<typeof ProjectSetupRunnerEnvironmentSchema>;
 
+/**
+ * The ONE Node 22 patch release the Rovara worker, verifier and images are pinned to (a security pin: the supervisor refuses any other process.version).
+ * Everything in code reads this; the places that cannot (Dockerfile tags and digests, .node-version, ci-images.json, release.yml, JSON fixtures) are kept equal to it by
+ * tests/contract/node-pin.test.ts. To move the pin: change these two lines, then run that test and follow its messages.
+ */
+export const PINNED_NODE_SEMVER = "22.24.0" as const;
+export const PINNED_NODE_VERSION = "v22.24.0" as const;
+
 /** Exact supervisor Node executable and host identity selected by the ready-only verifier registry. */
 export const ProjectSetupRunnerToolchainSchema = z.object({
-  execPath: z.string().min(1).max(4096), version: z.literal("v22.23.2"),
+  execPath: z.string().min(1).max(4096), version: z.literal(PINNED_NODE_VERSION),
   platform: z.string().min(1).max(64), arch: z.string().min(1).max(64),
 }).strict();
 export type ProjectSetupRunnerToolchain = z.infer<typeof ProjectSetupRunnerToolchainSchema>;

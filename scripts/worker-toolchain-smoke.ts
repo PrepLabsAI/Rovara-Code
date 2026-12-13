@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 /**
  * The one definition of how the universal worker image's toolchains are smoke-tested (X86 design sections 3 and 8): one small program per language, built and run INSIDE
- * the image as the user a task runs as, plus the check that the worker's own Node is still the pinned v22.23.2 while a Node 24 command gets 24. It is used by the CI
+ * the image as the user a task runs as, plus the check that the worker's own Node is still the pinned v22.24.0 while a Node 24 command gets 24. It is used by the CI
  * `worker-image` job (`npx tsx scripts/worker-toolchain-smoke.ts <image>`) and by the release's worker smoke (`smokeTestWorker` in release-common.ts), so what CI builds
  * and what a release ships are proved by the same commands. Default versions are read from environments/base/mise.toml, the one place they are written.
  */
@@ -27,7 +27,7 @@ export function miseVersions(text: string): Record<string, string[]> {
   return versions;
 }
 
-export const WORKER_NODE_VERSION = "v22.23.2";
+export const WORKER_NODE_VERSION = "v22.24.0";
 
 /** The steps, for the default versions in `mise` (`miseVersions` of environments/base/mise.toml). */
 export function toolchainSteps(mise: Record<string, string[]>): ToolchainStep[] {

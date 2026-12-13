@@ -11,7 +11,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { CANDIDATE_RESPONSE_SCOPE, CONTAINED_SOCKET, reconcileOwnedContainers, runContainedCandidate, validateCandidatePacket } from "../../packages/verifier/src/contained-candidate.js";
 
 const DOCKER = "/opt/homebrew/bin/docker";
-const NODE = "/Users/abhishekgarg/.local/share/charterarc/toolchains/node-v22.23.2-darwin-arm64/bin/node";
+const NODE = "/Users/abhishekgarg/.local/share/charterarc/toolchains/node-v22.24.0-darwin-arm64/bin/node";
 const FIXTURE_ENTRY = "café #?.mjs";
 const roots: string[] = [];
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");

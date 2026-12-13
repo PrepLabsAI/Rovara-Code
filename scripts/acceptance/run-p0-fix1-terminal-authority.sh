@@ -21,9 +21,9 @@ fi
 TMPDIR_REAL=$(cd "$TMPDIR" && pwd -P)
 EVIDENCE_REAL=$(cd "$CONTAINED_FOUNDATION_EVIDENCE_DIR" && pwd -P)
 case "$EVIDENCE_REAL/" in "$TMPDIR_REAL/"*) echo "UNAVAILABLE: evidence must be outside TMPDIR" >&2; exit 2 ;; esac
-NODE=/Users/abhishekgarg/.local/share/charterarc/toolchains/node-v22.23.2-darwin-arm64/bin/node
-if [ ! -x "$NODE" ] || [ "$("$NODE" --version)" != "v22.23.2" ] || [ "$("$NODE" -p 'process.execPath')" != "$NODE" ]; then
-  echo "UNAVAILABLE: exact pinned Node v22.23.2 is unavailable" >&2
+NODE=/Users/abhishekgarg/.local/share/charterarc/toolchains/node-v22.24.0-darwin-arm64/bin/node
+if [ ! -x "$NODE" ] || [ "$("$NODE" --version)" != "v22.24.0" ] || [ "$("$NODE" -p 'process.execPath')" != "$NODE" ]; then
+  echo "UNAVAILABLE: exact pinned Node v22.24.0 is unavailable" >&2
   exit 2
 fi
 command -v docker >/dev/null 2>&1 || { echo "UNAVAILABLE: Docker CLI is unavailable" >&2; exit 2; }

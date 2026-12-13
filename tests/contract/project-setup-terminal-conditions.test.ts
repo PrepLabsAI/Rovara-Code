@@ -14,7 +14,7 @@ const checksFor = (companyId: string) => projectSetupTerminalAuthorityChecks("st
         { availabilityZone: "us-east-1a", subnetId: "subnet-12345678" }, { availabilityZone: "us-east-1b", subnetId: "subnet-87654321" },
       ], volumeSizeGiB: 20, volumeType: "gp3" },
       manifestDigest: "b".repeat(64), runnerEnvironmentDigest: "c".repeat(64), runnerEnvironment: { ci: true, trustNoticeShown: false, os: "Linux", arch: "arm64", runtime: "Node.js 22" },
-      runnerToolchainDigest: "d".repeat(64), runnerToolchain: { execPath: "/usr/bin/node", version: "v22.23.2", platform: "linux", arch: "arm64" },
+      runnerToolchainDigest: "d".repeat(64), runnerToolchain: { execPath: "/usr/bin/node", version: "v22.24.0", platform: "linux", arch: "arm64" },
       endpoint: "https://verifier.example.test", generation: 9, transportCorrelationId: "00000000-0000-4000-8000-000000000001",
       supportedSetupScopes: ["source-interface"], state: "READY", qualifiedAt: "2026-10-13T10:00:00.000Z", expiresAt: "2026-10-13T11:00:00.000Z",
     }, { setupExecutionId: "00000000-0000-4000-8000-000000000002", subjectId: "00000000-0000-4000-8000-000000000003",

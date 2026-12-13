@@ -6,7 +6,7 @@
 # Chromium runs with its own sandbox (no --no-sandbox), which needs the pinned seccomp profile
 # packages/verifier/assets/executor-seccomp.json: the runtime starts this image with it, and without it Chromium does not start.
 # Base images come from ECR Public by digest: CodeBuild's shared IPs hit Docker Hub pull limits.
-FROM public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS build
+FROM public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS build
 
 WORKDIR /opt/agentx
 COPY package.json package-lock.json tsconfig.json tsconfig.base.json ./
@@ -38,7 +38,7 @@ RUN npm prune --omit=dev --workspaces
 COPY environments/e2e-executor/firebase-tools/package.json environments/e2e-executor/firebase-tools/package-lock.json /opt/firebase-tools/
 RUN npm ci --prefix /opt/firebase-tools --ignore-scripts --omit=dev --no-audit --no-fund
 
-FROM public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
+FROM public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 
 WORKDIR /opt/agentx
 COPY --from=build /opt/agentx/package-lock.json ./package-lock.json

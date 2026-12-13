@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { z } from "zod";
 import { canonicalJson } from "./canonical-json.js";
-import { Ec2RuntimeBindingSchema, ProjectSetupRunnerEnvironmentSchema, ProjectSetupRunnerToolchainSchema } from "./session.js";
+import { Ec2RuntimeBindingSchema, PINNED_NODE_VERSION, ProjectSetupRunnerEnvironmentSchema, ProjectSetupRunnerToolchainSchema } from "./session.js";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const RUNTIME_IMAGE = "node@sha256:48e4b67d85f87bd551df43704e24d252f56cc5f8e9718841aace50f19948f0f9";
@@ -265,7 +265,7 @@ export const RuntimeInstallationProposalSchema = z.object({
   const expectedIds = RuntimeInstallProbeIdSchema.options;
   if (expectedIds.some((id, index) => proposal.probes[index]?.probeId !== id)) context.addIssue({ code: "custom", path: ["probes"], message: "proposal must contain the fixed setup-positive, feature-positive, feature-negative probe sequence" });
   if (Date.parse(proposal.createdAt) < Date.parse(proposal.challenge.issuedAt) || Date.parse(proposal.createdAt) >= Date.parse(proposal.challenge.expiresAt)) context.addIssue({ code: "custom", path: ["createdAt"], message: "proposal must be created during its challenge window" });
-  if (proposal.runnerToolchain.version !== "v22.23.2" || proposal.runnerToolchain.arch !== proposal.challenge.profileId.split("-")[1] || proposal.runnerToolchain.platform !== (proposal.challenge.profileId.startsWith("linux-") ? "linux" : "darwin")) context.addIssue({ code: "custom", path: ["runnerToolchain"], message: "runner toolchain must match the challenge's fixed runtime profile" });
+  if (proposal.runnerToolchain.version !== PINNED_NODE_VERSION || proposal.runnerToolchain.arch !== proposal.challenge.profileId.split("-")[1] || proposal.runnerToolchain.platform !== (proposal.challenge.profileId.startsWith("linux-") ? "linux" : "darwin")) context.addIssue({ code: "custom", path: ["runnerToolchain"], message: "runner toolchain must match the challenge's fixed runtime profile" });
   if (proposal.runnerEnvironment.arch !== proposal.runnerToolchain.arch || !proposal.runnerEnvironment.os.toLowerCase().startsWith(`${proposal.runnerToolchain.platform} `)
     || proposal.runnerEnvironment.runtime !== `node ${proposal.runnerToolchain.version}`) context.addIssue({ code: "custom", path: ["runnerEnvironment"], message: "runner environment must retain the observed OS release, architecture, and exact Node runtime" });
   try {

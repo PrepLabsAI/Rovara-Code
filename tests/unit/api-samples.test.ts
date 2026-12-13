@@ -158,7 +158,7 @@ describe("the recorder and the settled listing", () => {
     const row = (bytes: Uint8Array, step: number) => ({ caseId: "case-a", kind: "api-sample", sha256: sha(bytes), bytes: bytes.byteLength, step });
     await writeFile(join(out, "artifacts.json"), JSON.stringify({ schemaVersion: "e2e-executor-artifacts/v1", artifacts: [row(clean, 0), row(dirty, 1)] }));
     const result = { schemaVersion: "e2e-executor-result/v1", exitCode: 0, reason: null, startedAt: "2026-10-20T00:00:00.000Z", finishedAt: "2026-10-20T00:01:00.000Z",
-      node: { version: "v22.23.2", execPath: "/usr/local/bin/node", platform: "linux", arch: "arm64" }, runId: "r", groupId: "g", shards: [] } as never;
+      node: { version: "v22.24.0", execPath: "/usr/local/bin/node", platform: "linux", arch: "arm64" }, runId: "r", groupId: "g", shards: [] } as never;
     const snapshot = await snapshotExecutorOutput(out, result, { containsCredential: (bytes) => redactor().contains(bytes) });
     expect(snapshot.executorEvidence.captures!.files.map((file) => file.name)).toEqual([captureApiSampleFileName(0, 0)]);
     expect(snapshot.executorEvidence.captures!.artifacts).toMatchObject([{ kind: "api-sample", step: 0 }, { kind: "api-sample", step: 1, omitted: "credential-match" }]);

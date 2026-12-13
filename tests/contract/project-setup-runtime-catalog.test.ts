@@ -8,9 +8,9 @@ const binding = {
   subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef" }], volumeSizeGiB: 32, volumeType: "gp3" as const,
 };
 const digest = createHash("sha256").update(canonicalJson(binding)).digest("hex");
-const runnerEnvironment = { ci: true, trustNoticeShown: false, os: "darwin 24.0.0", arch: "arm64", runtime: "node v22.23.2" };
+const runnerEnvironment = { ci: true, trustNoticeShown: false, os: "darwin 24.0.0", arch: "arm64", runtime: "node v22.24.0" };
 const runnerEnvironmentDigest = createHash("sha256").update(canonicalJson(runnerEnvironment)).digest("hex");
-const runnerToolchain = { execPath: process.execPath, version: "v22.23.2" as const, platform: process.platform, arch: process.arch };
+const runnerToolchain = { execPath: process.execPath, version: "v22.24.0" as const, platform: process.platform, arch: process.arch };
 const runnerToolchainDigest = createHash("sha256").update(canonicalJson(runnerToolchain)).digest("hex");
 const record = {
   schemaVersion: 1 as const, entityType: "PROJECT_SETUP_RUNTIME" as const, runtimeCatalogId: "default-verifier", catalogRevision: 3,

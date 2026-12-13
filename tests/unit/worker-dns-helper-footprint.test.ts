@@ -45,7 +45,7 @@ describe("the DNS helpers load little enough for their 128 MB limit", () => {
       return Number(child.stdout.trim()) / 1024;
     };
     const lean = peak("@agentx/contracts/dns-helper");
-    // About 55 MB measured (node 22.23.2); the node process alone is about 40 MB. Under 96 MB leaves the helper's sockets and record room inside 128 MB.
+    // About 55 MB measured (node 22.24.0); the node process alone is about 40 MB. Under 96 MB leaves the helper's sockets and record room inside 128 MB.
     expect(lean).toBeLessThan(96);
     // The barrel is the reason for the entry: if it ever became small, this test should be revisited, not the limit raised.
     expect(peak("@agentx/contracts")).toBeGreaterThan(lean + 50);

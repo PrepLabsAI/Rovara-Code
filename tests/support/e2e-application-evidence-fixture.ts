@@ -18,7 +18,7 @@ const frame = (artifactId: string, value: unknown) => {
   return { ref: { artifactId, sha256: sha(body), byteLength: body.byteLength, mediaType: "application/json" }, bytes: body };
 };
 const rawFrame = (artifactId: string, body: Uint8Array) => ({ ref: { artifactId, sha256: sha(body), byteLength: body.byteLength, mediaType: "application/octet-stream" }, bytes: Buffer.from(body) });
-const pinnedToolchain = { execPath: process.execPath, version: process.version as "v22.23.2",
+const pinnedToolchain = { execPath: process.execPath, version: process.version as "v22.24.0",
   platform: process.platform as "darwin" | "linux" | "win32", arch: process.arch as "arm64" | "x64" };
 /** The runner limits every application run is configured with. */
 export const RUNNER_LIMITS = { maxAgentContextBytes: 16_384, maxLedgerBytes: 8_192, maxObservationBytes: 262_144, maxEventsPerStep: 1_000, maxModelTokensPerCall: 64_000 };

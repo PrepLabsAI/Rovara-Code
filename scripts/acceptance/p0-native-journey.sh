@@ -7,10 +7,10 @@ unavailable() {
 }
 
 node22=${AGENTX_NODE22:-}
-[ -n "$node22" ] || unavailable 'set AGENTX_NODE22 to the pinned Node 22.23.2 executable'
+[ -n "$node22" ] || unavailable 'set AGENTX_NODE22 to the pinned Node 22.24.0 executable'
 [ -x "$node22" ] || unavailable 'AGENTX_NODE22 is not an executable file'
 node_version=$("$node22" --version 2>/dev/null) || unavailable 'pinned Node executable could not report its version'
-[ "$node_version" = 'v22.23.2' ] || unavailable "expected Node v22.23.2, got $node_version"
+[ "$node_version" = 'v22.24.0' ] || unavailable "expected Node v22.24.0, got $node_version"
 [ "$("$node22" -p 'process.execPath')" = "$node22" ] || unavailable 'Node executable path did not remain exact'
 
 tmp=${TMPDIR:-}

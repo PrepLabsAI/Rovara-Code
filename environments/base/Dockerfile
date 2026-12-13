@@ -1,8 +1,8 @@
 # The universal worker image (X86 design section 3): ONE native linux/amd64 image that is the worker, the task sandbox and the setup sandbox
 # (packages/worker/ec2/boot.sh sets AGENTX_SANDBOX_IMAGE to the worker image). No per-architecture branches: every download below is one URL with one checksum.
 # Base images come from ECR Public by digest: CodeBuild's shared IPs hit Docker Hub pull limits. The digest is a multi-platform index, so on an x86 builder it
-# resolves to amd64. The worker's own Node stays 22.23.2 (a security pin: packages/verifier/src/application-collection.ts refuses any other process.version).
-FROM public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS build
+# resolves to amd64. The worker's own Node stays 22.24.0 (a security pin: packages/verifier/src/application-collection.ts refuses any other process.version).
+FROM public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS build
 
 WORKDIR /opt/agentx
 COPY package.json package-lock.json tsconfig.json tsconfig.base.json ./
@@ -41,7 +41,7 @@ RUN rm -rf node_modules/aws-cdk-lib node_modules/@aws-cdk node_modules/construct
 
 # Everything that is downloaded, in one stage, each by a pinned SHA-256 (vendor-published checksums, read 2026-11-29; none of these is older than two weeks except
 # where the vendor ships rarely). Docker publishes none for its static builds, so the Docker CLI and Compose values were computed from the downloads.
-FROM public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS tools
+FROM public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS tools
 ARG DOCKER_VERSION=29.8.1
 ARG COMPOSE_VERSION=v5.5.1
 ARG BUILDX_VERSION=v0.38.2
@@ -147,7 +147,7 @@ RUN set -eu; \
     for tool in node/$NODE20_VERSION/bin/node node/$NODE24_VERSION/bin/node python/$PYTHON_VERSION/bin/python3.12 go/$GO_VERSION/bin/go; do test -x "/opt/mise/installs/$tool"; done
 RUN chmod -R go-w /opt/rovara /opt/mise
 
-FROM public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
+FROM public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 
 # What a repository's setup and tests reach for, from Debian: Python 3 with pip and venv, C and C++ (gcc, make, cmake, pkg-config and the common -dev headers), Git LFS,
 # Ruby and PHP with Composer, and the shared libraries .NET needs. tini, pinned, runs as PID 1 and reaps the processes a command leaves behind: commands run in their own
