@@ -7,6 +7,7 @@ import type { RouteCall } from "./server.js";
 
 const invalid: GuardFailure = { ok: false, status: 400, code: "invalid_request", message: "Recording not allowed" };
 const allowed = new Set(["system", "transcript", "frames", "pcm", "model", "maxTokens"]);
+export const RECORDING_MODEL = "gpt-6.3-astra";
 const rate = 16_000;
 function wave(pcm: unknown): { url: string; tokens: number } | undefined {
   if (typeof pcm !== "string" || pcm.length > 1_920_000 || pcm.length < 216 || pcm.length % 4 !== 0) return undefined;
@@ -24,7 +25,7 @@ function wave(pcm: unknown): { url: string; tokens: number } | undefined {
 export function guardRecording(bytes: Buffer, headers: Readonly<Record<string, string | undefined>>, limits: ModelLimitsSource): RouteCall | GuardFailure {
   if (bytes.length > 2_650_000 || !headersOk(headers)) return invalid;
   const data = jsonBody(bytes);
-  if (!data || Object.keys(data).some(k => !allowed.has(k)) || data.model !== "gpt-6.3-astra" ||
+  if (!data || Object.keys(data).some(k => !allowed.has(k)) || data.model !== RECORDING_MODEL ||
       typeof data.system !== "string" || data.system.length > 3000 || typeof data.transcript !== "string" || data.transcript.length > 12000 ||
       data.maxTokens !== 1800 || !Array.isArray(data.frames) || data.frames.length < 1 || data.frames.length > 4 ||
       data.frames.some((image: unknown) => typeof image !== "string" || image.length > 150000 || !image.startsWith("/9j/"))) return invalid;

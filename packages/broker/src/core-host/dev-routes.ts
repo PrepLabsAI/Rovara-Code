@@ -1484,6 +1484,10 @@ async function handleCompanyAndToolsRoute(ctx: RouteContext): Promise<RouteOutco
       audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target), log: ctx.log,
     });
   }
+  return UNMATCHED;
+}
+
+async function handleAnswersRoute(ctx: RouteContext): Promise<RouteOutcome> {
   if (isRecordingPath(ctx.path, ctx.request.method)) {
     return routeRecording({ request: ctx.request, path: ctx.path, personId: ctx.caller.principal.personId, companyId: ctx.target.runtime.companyId,
       store: ctx.target.runtime.flow.deps.store, wiring: requireWired(ctx.target.wiring.answers), now: () => nowOf(ctx.target) });
@@ -1499,6 +1503,10 @@ async function handleCompanyAndToolsRoute(ctx: RouteContext): Promise<RouteOutco
       tasks: answerTasks(ctx.target, ctx.caller, ctx.membership.role),
     });
   }
+  return UNMATCHED;
+}
+
+async function handleEnvironmentToolsRoute(ctx: RouteContext): Promise<RouteOutcome> {
   if (isEnvironmentSessionPath(ctx.path, ctx.request.method)) {
     // SESSION-1: the Get ready session. The run is a setup-agent task, so it starts under the setup run's own standing and audit; the project's code repositories are the answers' own.
     return await routeHostedEnvironmentSession({
@@ -1648,6 +1656,8 @@ const ROUTE_HANDLERS: readonly RouteHandler[] = [
   handleSetupAndWikiRoute,
   handleProjectOpsRoute,
   handleCompanyAndToolsRoute,
+  handleAnswersRoute,
+  handleEnvironmentToolsRoute,
   handleProjectStateRoute,
   handleScriptTokenRoute,
 ];

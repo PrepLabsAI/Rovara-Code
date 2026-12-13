@@ -84,6 +84,13 @@ export interface HttpAnswersGatewayOptions {
 
 interface Open { companyId: OrgId; project: string; key: string; expiresAt: number }
 
+function answerText(model: string, body: { content?: unknown } | undefined): string {
+  const content = model === ASTRA ? astraBlocks(body) : body?.content;
+  const blocks = Array.isArray(content) ? content as Array<{ type?: unknown; text?: unknown }> : undefined;
+  if (blocks === undefined || blocks.some((block) => block === null || typeof block !== "object")) throw refused("unavailable");
+  return blocks.filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text as string).join("");
+}
+
 const refused = (reason: AnswersGatewayRefusal): AnswersGatewayError => new AnswersGatewayError(reason);
 
 async function boundedText(response: Response): Promise<string> {
@@ -199,10 +206,7 @@ export function createHttpAnswersGateway(options: HttpAnswersGatewayOptions): An
         throw refused("unavailable");
       }
       if (response.status !== 200) throw refused("unavailable");
-      const content = options.model === ASTRA ? astraBlocks(body) : body?.content;
-      const blocks = Array.isArray(content) ? content as Array<{ type?: unknown; text?: unknown }> : undefined;
-      if (blocks === undefined || blocks.some((block) => block === null || typeof block !== "object")) throw refused("unavailable");
-      const answer = blocks.filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text as string).join("");
+      const answer = answerText(options.model, body);
       const tokens = whole(body?.usage?.input_tokens) && whole(body?.usage?.output_tokens) ? { input: body.usage.input_tokens, output: body.usage.output_tokens } : undefined;
       const usd = Number(response.headers.get(ANSWERS_COST_HEADER) ?? Number.NaN);
       const costCents = Number.isFinite(usd) && usd >= 0 && usd <= COST_USD_MAX ? Math.ceil(usd * 100) : undefined;

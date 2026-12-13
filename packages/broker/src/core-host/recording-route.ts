@@ -3,7 +3,7 @@ import { AGENTX_NAME_PATTERN, type DocumentStore, type OrgId } from "@agentx/con
 import type { BrokerRequest, BrokerResponse } from "../handler.js";
 import type { HostedAnswersWiring } from "./answer-routes.js";
 import { RecordingDraft, RecordingRequest, recordingBytes, type RecordedInput } from "../core/answers/recording.js";
-import { AnswerModelRefused, type AnswerModelReply } from "../core/answers/ports.js";
+import { AnswerModelRefused, type AnswerModel, type AnswerModelReply } from "../core/answers/ports.js";
 import { createStartSuggestRate } from "../core/answers/start-suggest-rate.js";
 
 const pathOf = /^\/v1\/app\/projects\/([^/]+)\/code\/recording-draft$/u;
@@ -71,27 +71,31 @@ export async function routeRecording(input: Input): Promise<BrokerResponse> {
     if (!await createStartSuggestRate({ store, companyId, now }).takeRecording(project, personId)) {
       return fail(429, "TOO_MANY_REQUESTS", "Recording draft limit reached for this hour.");
     }
-    const ceilingCents = 160;
-    const session = await model.open({ companyId, project, personId, answerId: "a" + randomBytes(16).toString("hex").slice(0,31), ceilingCents });
-    let reply: AnswerModelReply | undefined;
-    try {
-      reply = await session.complete({
-        system: instructions, transcript: JSON.stringify({ notes: body.notes, durationMs: body.durationMs, narration: !!body.pcm,
-          frames: body.frames.map(({ atMs }, i) => ({ frame: i + 1, atMs })) }),
-        recording: { frames: body.frames, ...(body.pcm === undefined ? {} : { pcm: body.pcm }) },
-        remainingCents: ceilingCents, maxOutputTokens: 1800, signal: AbortSignal.timeout(18_000),
-      });
-      const draft = RecordingDraft.parse(JSON.parse(reply.text));
-      if (draft.evidence.some(e => e.frame > body.frames.length)) return unavailable();
-      return json(200, draft);
-    } finally {
-      await session.finish({ tokens: (reply?.tokens?.input ?? 0) + (reply?.tokens?.output ?? 0),
-        ...(reply?.costCents === undefined ? {} : { costCents: reply.costCents }) });
-    }
+    return await draftRecording(model, { companyId, project, personId }, body);
   } catch (error) {
     if (error instanceof AnswerModelRefused && ["over_budget", "paused"].includes(error.reason)) {
       return fail(403, "MODEL_NOT_ALLOWED", "Check the workspace AI settings or spending limit.");
     }
     return unavailable();
+  }
+}
+
+async function draftRecording(model: AnswerModel, scope: { companyId: OrgId; project: string; personId: string }, body: RecordedInput): Promise<BrokerResponse> {
+  const ceilingCents = 160;
+  const session = await model.open({ ...scope, answerId: "a" + randomBytes(16).toString("hex").slice(0,31), ceilingCents });
+  let reply: AnswerModelReply | undefined;
+  try {
+    reply = await session.complete({
+      system: instructions, transcript: JSON.stringify({ notes: body.notes, durationMs: body.durationMs, narration: !!body.pcm,
+        frames: body.frames.map(({ atMs }, i) => ({ frame: i + 1, atMs })) }),
+      recording: { frames: body.frames, ...(body.pcm === undefined ? {} : { pcm: body.pcm }) },
+      remainingCents: ceilingCents, maxOutputTokens: 1800, signal: AbortSignal.timeout(18_000),
+    });
+    const draft = RecordingDraft.parse(JSON.parse(reply.text));
+    if (draft.evidence.some(e => e.frame > body.frames.length)) return unavailable();
+    return json(200, draft);
+  } finally {
+    await session.finish({ tokens: (reply?.tokens?.input ?? 0) + (reply?.tokens?.output ?? 0),
+      ...(reply?.costCents === undefined ? {} : { costCents: reply.costCents }) });
   }
 }
