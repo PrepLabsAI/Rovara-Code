@@ -111,7 +111,7 @@ export class Ec2WorkerFoundation extends Construct {
     // else is read, so the read is that prefix and not every repository in the account. It overlaps the read half of EcrPullThroughCache below on purpose (either could be dropped alone). A
     // worker image outside the prefix is refused at plan time (packages/cli/src/deploy/parameters.ts).
     // The legacy deployment (production) reads exactly its one worker image repository, the one its release pushes to (release-common.ts DEFAULT_REPOSITORY, the same name the release roles are
-    // scoped to), and the five starter copies below: its ExecutorImageUri is `none` and it has no pull-through cache. It no longer reads every repository in the account (the release images, the
+    // scoped to), and the five starter copies below: its release pushes the executor image to that same repository (EXECUTOR_IMAGE_RELEASE) and it has no pull-through cache. It no longer reads every repository in the account (the release images, the
     // Cloud gateway, the CDK asset store, another install's saved environments): customer repository code and the AI agent run on this role.
     const imageRepositories = naming.env === undefined ? AGENTX_PRODUCTION_WORKER_REPOSITORY : `${naming.pullThroughPrefix}/*`;
     this.instanceRole.addToPolicy(new iam.PolicyStatement({

@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { MODEL_GATEWAY_DEFAULT_REGION, modelGatewayCdkContext } from "../model-gateway-release/context.js";
 import { signInEnvLabelContext } from "../release-production.js";
-import { CONTROL_PLANE_RELEASE_CONTEXT, CONTROL_PLANE_RELEASE_PARAMETERS, FOUNDATION_RELEASE_OPEN_PHASE, effectiveWorkerSandboxEgress, parityParameterValue, type ReleaseEnvironment } from "./control-plane.js";
+import { CONTROL_PLANE_RELEASE_CONTEXT, CONTROL_PLANE_RELEASE_PARAMETERS, EXECUTOR_IMAGE_RELEASE, FOUNDATION_RELEASE_OPEN_PHASE, effectiveWorkerSandboxEgress, parityParameterValue, type ReleaseEnvironment } from "./control-plane.js";
 import { REGISTER_STEPS, heldModelList, loadModelRegister, offeredModelIds, type ModelRegister } from "./model-register.js";
 import { settingsForParity } from "./settings.js";
 
@@ -50,6 +50,7 @@ export function releaseDataFor(env: ReleaseEnvironment, register: ModelRegister 
   for (const [key, value] of Object.entries(modelGatewayCdkContext(env, MODEL_GATEWAY_DEFAULT_REGION, "0".repeat(40)))) {
     if (!IDENTITY_KEYS.has(key)) data[`gateway.context.${key}`] = value;
   }
+  data["runtime.executorImage"] = EXECUTOR_IMAGE_RELEASE[env];
   Object.assign(data, settingsForParity(env));
   data["models.registerVersion"] = register.version;
   data["models.offered"] = offeredModelIds(register).join(",");

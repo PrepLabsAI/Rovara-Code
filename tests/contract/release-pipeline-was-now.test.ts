@@ -1,5 +1,5 @@
 // Release data, was / now / same: the install parameters' report runs BEFORE the approval gate, as its own action with its own role (not in the Code Preflight, whose role reads and decrypts the private port-guard names),
-// and puts the result in the approval summary. Its role holds a read of the control plane stack, logs, the read-only clone and the artifact read: no KMS, no SSM, no names, no secret, no write.
+// and puts the result in the approval summary. Its role holds a read of the control plane and runtime stacks, logs, the read-only clone and the artifact read: no KMS, no SSM, no names, no secret, no write.
 // Synthesized template only: no AWS.
 import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
@@ -65,7 +65,7 @@ describe("the install parameters' was / now / same is shown before the approval,
     expect(built.env.variables[RELEASE_PARAMETER_CHANGES_VARIABLE]).toBe("not compared");
   });
 
-  it("its role reads the control plane stack and nothing else of CloudFormation, and has no KMS, SSM, secret or port-guard names access, and no write", () => {
+  it("its role reads the control plane stack and the runtime stack and nothing else of CloudFormation, and has no KMS, SSM, secret or port-guard names access, and no write", () => {
     const statements = policyOf(roleOf(AGENTX_PRODUCTION_PARAMETER_REPORT_PROJECT_NAME));
     const granted = actionsOf(statements);
     expect(granted.length).toBeGreaterThan(0);
@@ -77,6 +77,13 @@ describe("the install parameters' was / now / same is shown before the approval,
     expect(describe).toHaveLength(1);
     expect(JSON.stringify(describe[0]!.Resource)).toContain("stack/AgentXControlPlane/*");
     expect(JSON.stringify(describe[0]!.Resource)).not.toContain("*/*");
+    // The runtime stack, read-only and that stack only: its ExecutorImageUri change reaches the approval summary (scripts/release-was-now.ts).
+    const runtime = statements.filter((statement) => statement.Sid === "ReadRuntimeParameters");
+    expect(runtime).toHaveLength(1);
+    expect(runtime[0]!.Action).toBe("cloudformation:DescribeStacks");
+    expect(JSON.stringify(runtime[0]!.Resource)).toContain("stack/AgentXProductionRuntime/*");
+    expect(JSON.stringify(runtime[0]!.Resource)).not.toMatch(/\*\/\*|AgentXControlPlane|Foundation|Slack/u);
+    expect(statements.filter((statement) => [statement.Action ?? []].flat().includes("cloudformation:DescribeStacks"))).toHaveLength(2);
     const text = JSON.stringify(statements);
     expect(text).not.toContain("PortGuardNames");
     expect(text).not.toContain("kms:");
