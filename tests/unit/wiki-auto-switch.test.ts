@@ -198,6 +198,19 @@ describe("OFF stops the AI spend of a running automatic build and of the night",
     expect(await on("beacon", { auto: true })).toBe(false);
   });
 
+  // MUTANT (review 2142): a running NIGHTLY rewrite goes on at its next page after the project's automatic wiki switch is turned off (only the upkeep switch is read).
+  it("a nightly rewrite's page loop continues only while BOTH the upkeep switch and the automatic wiki switch are ON", async () => {
+    const store = new MemoryDocumentStore();
+    await consent(store);
+    await setUpkeepEnabled({ store, companyId: COMPANY_A, now: () => T0, standing: async () => ({ access: "manage" }) }, { personId: PERSON, project: "beacon", requestId: randomUUID(), on: true, fromPage: true });
+    const on = hostedUpkeepOn({ gate: gate(store), store, companyId: COMPANY_A });
+    expect(await on("beacon")).toBe(false);
+    await writeWikiAutoSwitch(deps(store), "beacon", true);
+    expect(await on("beacon")).toBe(true);
+    await writeWikiAutoSwitch(deps(store), "beacon", false);
+    expect(await on("beacon")).toBe(false);
+  });
+
   it("the nightly upkeep rewrites no page for a project whose switch is OFF (the free checks still run), and does for one that is ON", async () => {
     const store = new MemoryDocumentStore();
     await setUpkeepEnabled({ store, companyId: COMPANY_A, now: () => T0, standing: async () => ({ access: "manage" }) }, { personId: PERSON, project: "beacon", requestId: randomUUID(), on: true, fromPage: true });

@@ -74,7 +74,10 @@ export function hostedUpkeepOn(inputs: { gate: { enabled(): boolean | Promise<bo
       // An AUTOMATIC build goes on while the company's automatic runs are on AND the project's own "build and keep the wiki up to date automatically" switch is ON (turning it off stops the build at its next page, batch
       // WIKI-AUTO-SWITCH); it is not nightly upkeep, so the project's upkeep switch does not stop it.
       if (options?.auto === true) return await readWikiAutoSwitch({ store: inputs.store as DocumentStore, companyId: inputs.companyId }, project);
-      return await upkeepIsOn({ store: inputs.store as DocumentStore, companyId: inputs.companyId }, project);
+      // The nightly refresh rewrites pages only while BOTH the project's upkeep switch and its automatic wiki switch are ON: turning the wiki switch off stops a running nightly rewrite at its next page too (no AI spend
+      // the admin did not ask for).
+      const scope = { store: inputs.store as DocumentStore, companyId: inputs.companyId };
+      return (await upkeepIsOn(scope, project)) && (await readWikiAutoSwitch(scope, project));
     } catch {
       return false;
     }

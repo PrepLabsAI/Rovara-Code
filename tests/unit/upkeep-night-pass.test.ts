@@ -224,7 +224,8 @@ describe("the hosted wiring, end to end on the task flow's fakes", () => {
 
 describe("the unattended refresh's standing at each page (hostedUpkeepOn)", () => {
   const consent = async (store: MemoryDocumentStore, company: OrgId, enabled = true) => { await store.put({ item: { ...systemRunsConsentKey(company), entityType: "SYSTEM_RUNS_CONSENT", orgId: company, enabled, changedAt: "2026-11-17T00:00:00.000Z" } }); };
-  const upkeep = async (store: MemoryDocumentStore, company: OrgId, project: string, on = true) => { await setUpkeepEnabled({ store, companyId: company, now: () => 1, standing: async () => ({ access: "manage" }) }, { personId: PERSON, project, requestId: crypto.randomUUID(), on, fromPage: true }); };
+  // Batch WIKI-AUTO-SWITCH: the nightly rewrite's standing also needs the project's automatic wiki switch ON (turned on here with upkeep; its own case is in wiki-auto-switch.test.ts).
+  const upkeep = async (store: MemoryDocumentStore, company: OrgId, project: string, on = true) => { await setUpkeepEnabled({ store, companyId: company, now: () => 1, standing: async () => ({ access: "manage" }) }, { personId: PERSON, project, requestId: crypto.randomUUID(), on, fromPage: true }); if (on) await writeWikiAutoSwitch({ store, companyId: company, now: () => 1 }, project, true); };
   const gateOf = (store: MemoryDocumentStore, company: OrgId, flag = "on") => effectiveSystemRunsGateOf(parseCoreSwitch(flag).value, company, store);
 
   // MUTANT: the standing reads the project's switch alone (consent withdrawn mid-run does not end it), or the gate alone.
