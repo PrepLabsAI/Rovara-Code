@@ -10,7 +10,9 @@ import { dispatchRowItem } from "./dispatch-rows.js";
 import { readTask } from "./reads.js";
 import type { TaskRecord } from "./records.js";
 import { commitWorkflow, runDispatchRow } from "./stage-machine.js";
-import { requireRoomUnderCap } from "./owner-round.js";
+import { requireRoomUnderCap, requireStartableWorkspace } from "./owner-round.js";
+import { readWorkspace } from "./stage-machine.js";
+import { startFirstPrepareAgain } from "./re-prepare.js";
 import { iso } from "./support.js";
 import { startPublication } from "../build-step/publish.js";
 import { startChecksRerun, startReview } from "../build-step/start.js";
@@ -106,6 +108,16 @@ function refuseStoppedConflictFix(workflow: WorkflowSnapshot): void {
 /** The activity line a retry's first event carries: an automatic resume's own, else the person's press. */
 const retryFirstEvent = (autoResume: { firstEvent: string } | undefined, askedLine: string | undefined): string | undefined => autoResume?.firstEvent ?? askedLine;
 
+/**
+ * A workspace whose first preparation a person stopped (a Stop while the task was starting) is prepared again by the Retry of its first step, and the task goes on as it does after a new start (`startFirstPrepareAgain`). A workspace that cannot
+ * be prepared again (the preparation failed on its own, or the task gave its place back) is refused in the words the other steps use (`requireStartableWorkspace`).
+ */
+async function prepareAgainIfStopped(deps: TaskFlowDeps, task: TaskRecord): Promise<void> {
+  const workspace = await readWorkspace(deps, task.workspaceId);
+  if (workspace === undefined || await startFirstPrepareAgain(deps, task, workspace)) return;
+  await requireStartableWorkspace(deps, (await readWorkspace(deps, task.workspaceId)) ?? workspace);
+}
+
 export async function retryBlockedStep(deps: TaskFlowDeps, taskId: string, expectedRevision?: number, autoResume?: { expectedBlockReason: string; extra: readonly TransactItem[]; firstEvent: string }, by?: string, askedLine?: string): Promise<void> {
   const task = await readTask(deps, taskId);
   const workflow = task?.workflow;
@@ -135,6 +147,7 @@ export async function retryBlockedStep(deps: TaskFlowDeps, taskId: string, expec
   }
   if (await retryAtMergeWait(deps, task, workflow, now, by)) return;
   if (workflow.stage !== "UNDERSTAND" && workflow.stage !== "PLAN" && workflow.stage !== "PLAN_CRITIQUE" && workflow.stage !== "IMPLEMENT") throw agentXError("CONFIG_INVALID", NOTHING_TO_RETRY_STEP);
+  await prepareAgainIfStopped(deps, task);
   const { blockReason: _blockReason, ...rest } = workflow;
   void _blockReason;
   const next = WorkflowSnapshotSchema.parse({ ...rest, revision: workflow.revision + 1, state: "READY", updatedAt: now });

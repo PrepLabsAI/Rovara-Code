@@ -33,6 +33,7 @@ import { hostedMergePressAsPerson, hostedMergeReadiness, hostedMergeStanding, ty
 import type { CompanyMembership, CoreDevWiring, DeployedCaller, DeployedDecisionCaller } from "./dev-routes.js";
 import type { CoreRuntime } from "./core-runtime.js";
 import { orIfNotMembershipFailure } from "../core/membership-read.js";
+import { WEB_APPROVAL_REASON } from "../core/design-review/approval.js";
 import { withSharedDocumentLoads } from "../developer/plan-document-reader.js";
 
 /** What the hosted install gives the registry for a chat: the chat seam (which company a workspace is, which person an account is), the install's proof key, and the company's approval gate. */
@@ -199,8 +200,6 @@ export function webPlanHostFor(input: { runtime: CoreRuntime; wiring: CoreDevWir
     },
   };
 }
-/** The reason a decision made with one button carries (the decision record requires one; a form's words replace it). */
-const WEB_APPROVAL_REASON = "Approved on the task page.";
 
 /** The merge core's own press, as the person: its WHO rule, its lock, its audit and its gates, bound to the heads and risk the confirm showed. */
 function mergeHostFor(input: { runtime: CoreRuntime; flow: TaskFlowDeps; wiring: CoreDevWiring; membership: CompanyMembership; now: () => number; audit: TaskFlowDeps["audit"]; log: TaskActionRoutesOptions["log"] }): MergeHost | undefined {
