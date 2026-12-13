@@ -23,6 +23,7 @@ import type { createEnvironmentTools, NotedAsk } from "./environment-tools.js";
 import { createRunContext, type RunContext } from "./environment-run-context.js";
 import { runRepo } from "./environment-run-repo.js";
 import { packageKeysBeforeInstall } from "./package-key-files.js";
+import { toolchainUsedIn } from "./runtime-select.js";
 import type { PromptLocationItem } from "./environment-run-locations.js";
 import type { SetupJournalEntry } from "@agentx/contracts";
 import type { PiSessionHandle } from "./pi-session.js";
@@ -97,6 +98,8 @@ export interface SessionRow {
   noAutomatedTests?: { looked: string[] };
   /** N3: the start the run saw answer 2xx on the clean copy (only on a verified row). */
   app?: AppStartFact;
+  /** PR-5: the tool versions the run's commands used for the repository's top folder, by tool (`{ node: "24" }`); only tools the repository's files name. */
+  toolchain?: Record<string, string>;
 }
 
 export async function runEnvironmentSession(input: EnvironmentRunInput): Promise<EnvironmentRunResult> {
@@ -132,6 +135,8 @@ async function readBeforeAnyCommand(ctx: RunContext, planned: readonly SetupAgen
     ctx.scans.set(repository.name, await ctx.input.ports.scanRepo(repository.directory, repository.name, repository.resolvedCommit!));
     // N3: read with the same trust as the scan (before any command, so no customer code has touched the files); best effort, never a reason to fail the repository.
     ctx.appStarts.set(repository.name, await ctx.input.ports.appStart?.(repository.directory, repository.name, repository.resolvedCommit!).catch(() => undefined));
+    // PR-5: the versions its commands will run with, read the way the commands read them (runtime-select.ts), before any command touched the files; best effort.
+    ctx.toolchains.set(repository.name, await toolchainUsedIn(repository.directory).catch(() => ({})));
     await ctx.input.ports.trustedCopy.make(repository.directory, repository.name).then((path) => { ctx.trusted.set(repository.name, path); }, () => undefined);
   }
   await reportLocations(ctx, planned);
@@ -173,8 +178,9 @@ async function sendRow(ctx: RunContext, repository: SetupAgentRepository, row: S
   const send = (body: Record<string, unknown>) => ctx.input.ports.callback({ kind: "repo_result", repo: repository.name, commit: repository.resolvedCommit!, ...body });
   const fallback = () => send({ startedFrom: row.startedFrom, outcome: "needs_you", reason: "needs_choice", install: [], checks: [], verified: false, asks: [], aiCents: row.aiCents, notes: [ROW_REFUSED_NOTE] });
   // A broker one release older reads the row strictly and refuses what a later release added. The row is sent again with each newer member left out, one more at a time and cumulatively, each step only when the row carries that member:
-  // N3 the app start (`app`; the profile keeps Run-the-app missing, as it was), M6a the `tests` of a check (no baseline is stored then, and nothing else changes), then the package-token members of an ask. Then the refused-row note.
+  // PR-5 the versions used (`toolchain`; the profile then shows the versions as written), N3 the app start (`app`; the profile keeps Run-the-app missing, as it was), M6a the `tests` of a check (no baseline is stored then, and nothing else changes), then the package-token members of an ask. Then the refused-row note.
   const steps: Array<(body: SessionRow) => SessionRow> = [];
+  if (row.toolchain !== undefined) steps.push(({ toolchain: _toolchain, ...rest }) => { void _toolchain; return rest; });
   if (row.app !== undefined) steps.push(({ app: _app, ...rest }) => { void _app; return rest; });
   if (row.checks.some((check) => check.tests !== undefined)) steps.push((body) => ({ ...body, checks: body.checks.map(({ tests, ...rest }) => { void tests; return rest; }) }));
   if (row.asks.some((ask) => ask.detail !== undefined || ask.scopes !== undefined)) steps.push((body) => ({ ...body, asks: body.asks.map(({ scopes, detail, ...rest }) => { void scopes; void detail; return rest; }) }));

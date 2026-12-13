@@ -6,7 +6,7 @@ import { openDirectory } from "./candidate-fs.js";
 import { join, resolve } from "node:path";
 import { agentXError, type ProjectCommand } from "@agentx/contracts";
 import { createLocalBashOperations, type BashOperations } from "@earendil-works/pi-coding-agent";
-import { nodePathPrefixFor } from "./node-runtime.js";
+import { runtimeFor } from "./runtime-select.js";
 import { containerBashOperations, runContainerCommand, type ContainerCommandOptions, type ContainerExec } from "./devcontainer.js";
 import type { ShellSession } from "./shell-session.js";
 import { fileOpsExec, type FileOpsTarget } from "./file-ops-exec.js";
@@ -101,9 +101,9 @@ export const SANDBOX_PYTHON_USER_BASE_DIRECTORY = ".agentx-python";
  */
 export function sandboxCommandOptions(rootPath: string): ContainerCommandOptions {
   const base = join(resolve(rootPath), SANDBOX_PYTHON_USER_BASE_DIRECTORY);
-  // Lane E: a repository whose own files ask for Node 24 gets it first on PATH (node-runtime.ts); every other command is unchanged.
+  // PR-5: a repository whose own files ask for another Node, Java or Python than the image's default gets it (runtime-select.ts); every other command is unchanged.
   // Private packages P2a: and the package caches' environment (package-cache.ts). HOME-CACHES: and every other tool's download cache under `.agentx-cache` (home-cache.ts); a project's own `env` wins over all of them.
-  return { target: "sandbox", unsetEnvironment: SANDBOX_UNSET_ENVIRONMENT, defaultEnvironment: { ...homeCacheEnvironment(rootPath), PYTHONUSERBASE: base, ...packageCacheEnvironment(rootPath) }, pathSuffix: [join(base, "bin")], pathPrefixFor: (cwd) => nodePathPrefixFor(rootPath, cwd) };
+  return { target: "sandbox", unsetEnvironment: SANDBOX_UNSET_ENVIRONMENT, defaultEnvironment: { ...homeCacheEnvironment(rootPath), PYTHONUSERBASE: base, ...packageCacheEnvironment(rootPath) }, pathSuffix: [join(base, "bin")], runtimeFor: (cwd) => runtimeFor(rootPath, cwd) };
 }
 /**
  * The environment variable that names a network the sandboxes join, made and walled by whoever starts the worker (`rovara up`, lane

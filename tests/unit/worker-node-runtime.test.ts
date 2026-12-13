@@ -38,7 +38,7 @@ const local: ContainerExec = (command, options) => new Promise((resolve) => {
   child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString(); options.onStderr?.(chunk); });
   child.on("close", (code) => resolve({ exitCode: code, stdout, stderr }));
 });
-const options = (): ContainerCommandOptions => ({ pathPrefixFor: (cwd) => nodePathPrefixFor(root, cwd, fakeBin) });
+const options = (): ContainerCommandOptions => ({ runtimeFor: async (cwd) => ({ pathPrefix: await nodePathPrefixFor(root, cwd, fakeBin), env: {} }) });
 const command = (cwd: string, extra: Partial<ProjectCommand> = {}): ProjectCommand => ({ cwd, executable: "node", args: ["-v"], timeoutSeconds: 30, ...extra });
 const nodeIn = async (cwd: string, extra: Partial<ProjectCommand> = {}): Promise<string> => (await runContainerCommand(local, root, command(cwd, extra), undefined, options())).stdout.trim();
 
@@ -114,8 +114,8 @@ describe("the agent's shell and the sandbox's own options", () => {
     await put("wants24/.nvmrc", "24");
     await put("plain/package.json", "{}");
     const shared = sandboxCommandOptions(root);
-    expect(await shared.pathPrefixFor!(join(root, "wants24"))).toEqual([NODE_24_BIN]);
-    expect(await shared.pathPrefixFor!(join(root, "plain"))).toEqual([]);
+    expect((await shared.runtimeFor!(join(root, "wants24"))).pathPrefix).toEqual([NODE_24_BIN]);
+    expect((await shared.runtimeFor!(join(root, "plain"))).pathPrefix).toEqual([]);
     expect(NODE_24_BIN).toBe("/opt/rovara/node/24/bin");
     expect(shared.pathSuffix).toEqual([join(root, ".agentx-python", "bin")]);
   });

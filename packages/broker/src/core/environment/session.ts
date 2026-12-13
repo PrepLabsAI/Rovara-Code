@@ -353,6 +353,8 @@ export const REPORTED_APP_START = z.object({
   health: z.string().min(1).max(500).regex(/^\/[^\p{Cc}\p{Cf}\s?#]*$/u),
   status: z.number().int().min(200).max(299),
 }).strict();
+/** PR-5: the tool versions the run's commands used, by tool (`{ node: "24", java: "17" }`). Short words and numbers only: a value is the worker's fixed table, never repository text, and is checked again here. */
+export const REPORTED_TOOLCHAIN = z.record(z.string().regex(/^[a-z][a-z0-9-]{0,19}$/u), z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._;,<>= -]{0,63}$/u)).refine((used) => Object.keys(used).length <= 8, "at most 8 tools");
 /** The body of the worker's `repo_result` callback. Strict: nothing else is read. */
 export const RepoResultBodySchema = z.object({
   kind: z.literal("repo_result"), repo: z.string().min(1).max(200), commit: z.string().regex(/^[a-f0-9]{40,64}$/u), startedFrom: z.enum(["record", "draft", "scan", "none"]),
@@ -361,6 +363,7 @@ export const RepoResultBodySchema = z.object({
   noAutomatedTests: z.object({ looked: z.array(z.enum(ENVIRONMENT_TEST_PLACES)).max(ENVIRONMENT_TEST_PLACES.length) }).strict().optional(),
   verified: z.boolean(), asks: z.array(ReportedAsk).max(10), aiCents: z.number().int().min(0).max(10_000), notes: z.array(z.string().max(400)).max(10),
   app: REPORTED_APP_START.optional(),
+  toolchain: REPORTED_TOOLCHAIN.optional(),
 }).strict();
 export type RepoResultBody = z.infer<typeof RepoResultBodySchema>;
 
@@ -472,6 +475,8 @@ async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, 
     verified: body.verified && !refused, asks: body.asks.map(askOf), aiCents: body.aiCents, notes, at,
     // N3: an app start is kept only on a row that is itself verified (the clean copy proved the install and the checks first).
     ...(body.app === undefined || !body.verified || refused ? {} : { app: body.app }),
+    // PR-5: the versions the run's commands used, kept as the profile's `toolchainUsed`.
+    ...(body.toolchain === undefined ? {} : { toolchain: body.toolchain }),
     ...(pinned.base === undefined ? {} : { baseRevision: pinned.base.revision }), ...(change === undefined ? {} : { change }), ...(review === undefined ? {} : { review }), ...(image === undefined ? {} : { image }),
   };
 }
