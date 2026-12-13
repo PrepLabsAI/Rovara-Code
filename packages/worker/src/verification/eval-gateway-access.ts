@@ -51,6 +51,8 @@ export interface EvalGatewayAccessOptions {
   readonly fetch?: typeof fetch;
   readonly controlTimeoutMs?: number;
   readonly streamBytes?: number;
+  /** PLAN-APPROVAL-CLAIM: the broker's signed plan-approval claim (`promptChecks.access.hold.claim`), sent with a hold whose grant names a plan. Never sent with any other grant. */
+  readonly planClaim?: string;
 }
 
 /** The one fixed fault of a call whose cost could not be read. Never carries a provider word, a header or the token. */
@@ -219,7 +221,9 @@ export function createEvalGatewayAccess(gatewayUrl: string, tokenSource: EvalGat
       const apiKey = await token();
       if (apiKey === undefined) return undefined;
       let answer: Record<string, unknown> | undefined;
-      try { answer = await control(EVAL_GATEWAY_HOLD_PATH, { grant: sent, calls, costMicros }, apiKey); } catch { return undefined; }
+      // PLAN-APPROVAL-CLAIM: a plan-keyed grant carries the broker's signed claim (opaque here: the gateway verifies it); an ordinary eval grant never does.
+      const claim = typeof grant.selection === "string" && grant.selection.startsWith("plan:") ? options.planClaim : undefined;
+      try { answer = await control(EVAL_GATEWAY_HOLD_PATH, { grant: sent, calls, costMicros, ...(claim === undefined ? {} : { claim }) }, apiKey); } catch { return undefined; }
       if (answer === undefined || typeof answer.scope !== "string" || !SCOPE.test(answer.scope)) return undefined;
       const scope = answer.scope;
       if (answer.calls !== calls || answer.costMicros !== costMicros) {

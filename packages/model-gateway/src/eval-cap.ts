@@ -54,6 +54,8 @@ export const EVAL_CAP_TOKEN_KIND: SignedTokenKind<EvalCapClaims> = { typ: SERVIC
 /** What the cap answer needs to say whether the project's own AI key is connected (ProductEvalStages.connected). */
 export interface EvalConnectionSource {
   connected(scope: { iss: string; cid: string; pid: string }, signal: AbortSignal): Promise<boolean | undefined>;
+  /** PLAN-APPROVAL-CLAIM: the project's product row and eval budget (ProductEvalStages.access). Absent: the answer has no `access`, exactly as before. */
+  access?(scope: { iss: string; cid: string; pid: string }, signal: AbortSignal): Promise<{ row: string; budget: { calls: number; costMicros: number } } | undefined>;
 }
 export interface EvalCapHandlerOptions {
   /** createSignedTokenVerifier(..., EVAL_CAP_TOKEN_KIND) over this gateway's one install. */
@@ -64,7 +66,8 @@ export interface EvalCapHandlerOptions {
   connection?: EvalConnectionSource;
   now?: () => number;
 }
-export interface EvalCapAnswer { company: string; project: string; monthlyCapMicros: number; connected?: boolean }
+/** `access` (PLAN-APPROVAL-CLAIM, additive): the product row the project's own AI source is on and its eval budget per stage run, only with a connected source. The broker builds a plan-keyed hold from it (it never carries a key or an address). */
+export interface EvalCapAnswer { company: string; project: string; monthlyCapMicros: number; connected?: boolean; access?: { row: string; budget: { calls: number; costMicros: number } } }
 
 const ANSWERS = EVAL_AUTHORITY_ANSWERS;
 
@@ -118,6 +121,13 @@ export async function answerEvalCap(options: EvalCapHandlerOptions, request: Req
     try { connected = await options.connection.connected({ iss: claims.iss, cid, pid }, own.signal); } catch { connected = undefined; }
     finally { clearTimeout(timer); signal.removeEventListener("abort", stop); }
     if (typeof connected === "boolean") answer.connected = connected;
+    // The row and budget the plan-keyed hold is built from: read only for a connected source, bounded like the connection, and left out (unknown) on any fault.
+    if (connected === true && options.connection.access !== undefined) {
+      const own = new AbortController(); const stop = (): void => own.abort(); signal.addEventListener("abort", stop, { once: true });
+      const timer = setTimeout(stop, EVAL_CAP_CONNECTION_MS);
+      try { const found = await options.connection.access({ iss: claims.iss, cid, pid }, own.signal); if (found !== undefined) answer.access = found; } catch { /* unknown: no access member */ }
+      finally { clearTimeout(timer); signal.removeEventListener("abort", stop); }
+    }
   }
   return { status: 200, body: answer };
 }

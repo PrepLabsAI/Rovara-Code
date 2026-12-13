@@ -70,6 +70,8 @@ export interface EvalApproval {
   selection: string; inputsDigest: string; maxCalls: number; maxCostMicros: number;
   /** When set, every call of a stage must name this model. */
   model?: string;
+  /** PLAN-APPROVAL-CLAIM: when set (epoch ms), the stage's time is cut to it: a hold made from a plan claim lives no longer than the claim. */
+  expiresAt?: number;
   approver: { personId: string; provider: string };
 }
 /**
@@ -78,9 +80,15 @@ export interface EvalApproval {
  * equal the approved spend, the approver's current role, the project's budget, the key's connection, the caps) is unchanged.
  */
 export const PLAN_SELECTION_PREFIX = "plan:";
-export interface EvalApprovalWant { readonly taskId: string; readonly selection: string; readonly inputsDigest: string }
+export interface EvalApprovalWant {
+  readonly taskId: string; readonly selection: string; readonly inputsDigest: string;
+  /** The signed plan-approval claim the broker gave the worker for this task (plan-approval-claim.ts); the source verifies it. Absent: the hold carried none. */
+  readonly claim?: string;
+}
 /** What a hold asks the approval source about its plan, or nothing for an ordinary eval grant. */
-const planWantOf = (taskId: string, grant: Pick<EvalGrant, "selection" | "inputsDigest">): EvalApprovalWant | undefined => (grant.selection.startsWith(PLAN_SELECTION_PREFIX) ? { taskId, selection: grant.selection, inputsDigest: grant.inputsDigest } : undefined);
+const planWantOf = (taskId: string, grant: Pick<EvalGrant, "selection" | "inputsDigest">, claim: string | undefined): EvalApprovalWant | undefined => (grant.selection.startsWith(PLAN_SELECTION_PREFIX) ? { taskId, selection: grant.selection, inputsDigest: grant.inputsDigest, ...(claim === undefined ? {} : { claim }) } : undefined);
+/** The claim a plan hold carries is one token: bounded before anything reads it. */
+export const PLAN_CLAIM_MAX_CHARS = 5_000;
 export interface EvalApprovalSource {
   /**
    * The project's current approved eval spend; undefined when none or rejected; EVAL_APPROVAL_STALE when one is recorded but no
@@ -106,6 +114,8 @@ export interface ProductEvalContext {
   caps: CapsSource;
   /** The project's own product key is connected (only its install, company and project are read). */
   connected(scope: Pick<TaskClaims, "iss" | "cid" | "pid">, signal: AbortSignal): Promise<boolean>;
+  /** The product row (provider) the project's own AI source is on: the first served source it has. Undefined: none. Absent: this route cannot say (the cap answer then carries no `access`). */
+  rowOf?(scope: Pick<TaskClaims, "iss" | "cid" | "pid">, signal: AbortSignal): Promise<string | undefined>;
   blocked(claims: TaskClaims): Promise<boolean>;
   block(claims: TaskClaims): Promise<void>;
 }
@@ -238,7 +248,7 @@ export function readGrant(value: unknown): EvalGrant | undefined {
 function validApproval(a: unknown): a is EvalApproval {
   const r = record(a); const approver = record(r?.approver);
   return r !== undefined && approver !== undefined && typeof r.selection === "string" && typeof r.inputsDigest === "string" && positive(r.maxCalls) && positive(r.maxCostMicros)
-    && (r.model === undefined || typeof r.model === "string") && typeof approver.personId === "string" && typeof approver.provider === "string";
+    && (r.model === undefined || typeof r.model === "string") && (r.expiresAt === undefined || (typeof r.expiresAt === "number" && Number.isFinite(r.expiresAt))) && typeof approver.personId === "string" && typeof approver.provider === "string";
 }
 
 /**
@@ -358,6 +368,18 @@ export class ProductEvalStages {
     return (await raced(context.connected({ iss: scope.iss, cid: scope.cid, pid: scope.pid }, signal), signal)) === true;
   }
 
+  /**
+   * PLAN-APPROVAL-CLAIM (the cap answer's `access`): the product row the project's own AI source is on and the project's eval budget per stage run (its own, else DEC 203's default), for the broker to build a plan-keyed hold from. Never a key or an address.
+   * Undefined when the stages are not bound, the route cannot name a row, or the project has no served source. A read that fails or is aborted throws (the caller leaves the answer out).
+   */
+  async access(scope: { iss: string; cid: string; pid: string }, signal: AbortSignal): Promise<{ row: string; budget: { calls: number; costMicros: number } } | undefined> {
+    const context = this.#context; if (context?.rowOf === undefined) return undefined;
+    const row = await raced(context.rowOf(scope, signal), signal);
+    if (row === undefined) return undefined;
+    const budget = await raced((this.#options.budget ?? (async () => EVAL_DEFAULT_BUDGET))(scope.iss, scope.cid, scope.pid), signal);
+    return positive(budget.calls) && positive(budget.costMicros) ? { row, budget: { calls: budget.calls, costMicros: budget.costMicros } } : undefined;
+  }
+
   async hold(claims: TaskClaims, body: unknown, signal: AbortSignal): Promise<{ status: number; body: Record<string, unknown> }> {
     const context = this.#context; if (context === undefined) return UNAVAILABLE;
     if (this.#pendingHolds >= EVAL_OPEN_STAGES_MAX) return BUSY;
@@ -367,7 +389,11 @@ export class ProductEvalStages {
   }
   async #hold(context: ProductEvalContext, claims: TaskClaims, body: unknown, signal: AbortSignal): Promise<{ status: number; body: Record<string, unknown> }> {
     const input = record(body);
-    if (input === undefined || !exactKeys(input, ["grant", "calls", "costMicros"]) || !positive(input.calls) || !positive(input.costMicros)) return HOLD_REFUSED;
+    // `claim` (PLAN-APPROVAL-CLAIM) is the one optional member: the broker's signed plan-approval claim, sent by the worker with a plan-keyed grant. Any other member, or a claim that is not a bounded string, is the same refusal.
+    const claimed = input !== undefined && Object.hasOwn(input, "claim");
+    if (input === undefined || !exactKeys(input, claimed ? ["grant", "calls", "costMicros", "claim"] : ["grant", "calls", "costMicros"]) || !positive(input.calls) || !positive(input.costMicros)) return HOLD_REFUSED;
+    if (claimed && (typeof input.claim !== "string" || input.claim.length === 0 || input.claim.length > PLAN_CLAIM_MAX_CHARS)) return HOLD_REFUSED;
+    const claim = claimed ? input.claim as string : undefined;
     const calls = input.calls; const costMicros = input.costMicros;
     const grant = readGrant(input.grant);
     // The grant must be this token's company and project.
@@ -376,7 +402,7 @@ export class ProductEvalStages {
     let approval: EvalApproval | typeof EVAL_APPROVAL_STALE | undefined; let role: EvalRole | undefined; let budget: { calls: number; costMicros: number }; let connected: boolean;
     try {
       if (await raced(context.blocked(claims), signal)) return HOLD_REFUSED;
-      approval = await raced(this.#options.approvals.current(claims.iss, claims.cid, claims.pid, signal, planWantOf(claims.tid, grant)), signal);
+      approval = await raced(this.#options.approvals.current(claims.iss, claims.cid, claims.pid, signal, planWantOf(claims.tid, grant, claim)), signal);
       if (approval === undefined) return HOLD_REFUSED;
       // Recorded, but no longer counted (stale or withdrawn): refused, and the app is told to ask for the approval again.
       if (approval === EVAL_APPROVAL_STALE) return APPROVAL_STALE;
@@ -401,7 +427,9 @@ export class ProductEvalStages {
     if (signal.aborted) return UNAVAILABLE;
     if (!validCaps(caps)) return UNAVAILABLE;
     const id = randomUUID();
-    const now = this.#now(); const deadline = now + this.#stageMs;
+    // A hold made from a plan claim lives no longer than the claim (its expiry is the claim's, verified by the source): a claim already out of time holds nothing.
+    const now = this.#now(); const deadline = Math.min(now + this.#stageMs, approval.expiresAt ?? Number.POSITIVE_INFINITY);
+    if (!(deadline > now)) return HOLD_REFUSED;
     // The company's open-stage limit: a slot is taken (one conditional write, shared by every task) before any money moves, and
     // given back when the parent hold is settled (or when its time is up).
     let slotted: boolean;

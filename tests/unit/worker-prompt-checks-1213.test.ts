@@ -230,6 +230,24 @@ describe("the binding", () => {
     expect(rowOnlyPin("vertex")(frame("vertex", "/v1/projects/my-proj-123/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent"))).toBe(true);
   });
 
+  // PLAN-APPROVAL-CLAIM: the claim in the hold of the payload is what the worker sends with the stage's one hold, and nothing else is added.
+  it("sends the broker's plan-approval claim with the stage's hold", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchImpl = (async (url: unknown, init?: RequestInit) => { if (String(url).endsWith("/v1/product/eval/hold")) bodies.push(JSON.parse(init!.body as string) as Record<string, unknown>); return new Response("{}", { status: 422, headers: { "content-type": "application/json" } }); }) as unknown as typeof fetch;
+    const facts = JSON.stringify({ metadataBlocked: true, runWalls: true, ipv6Drops: true, prepull: "none", prepulled: 0, loggedOut: true, dockerVersion: "27.0" });
+    const environment = { AGENTX_WORKER_IMAGE: `img@sha256:${"a".repeat(64)}`, AGENTX_TEST_SERVICES_BOOT_FACTS: facts } as NodeJS.ProcessEnv;
+    const made = createPromptCheckPorts({
+      host: host({ environment, gateway: { origin: "https://gw.example", tokenSource: async () => "task-token-abcdefghijklmnop", fetch: fetchImpl } }),
+      payload: payload({ row: "gemini", runsOn: "Gemini", hold: { ...hold, claim: "header.payload.signature" }, judges: [] }), runner: RUNNER, pin, signal,
+    });
+    expect(typeof made).toBe("object");
+    if (typeof made === "string") return;
+    await made.ports.runCase({ side: "old", check: { id: "ai1", role: "proves", proves: ["1"], input: "x", source: "drafted", rules: [{ kind: "contains", text: "y" }] }, runs: 1, signal }).catch(() => undefined);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toMatchObject({ claim: "header.payload.signature", grant: { selection: "plan:x", inputsDigest: "a".repeat(64) } });
+    await made.close().catch(() => undefined);
+  });
+
   // Kills: the runner's answers file being read by the sandbox's per-case-report reader as a test report.
   it("the runner's answers file is not a per-case report, so the sandbox copies it as it is", () => {
     const text = JSON.stringify({ ai1: { runs: [{ printed: "hi", calls: 1 }, { printed: "hi", calls: 1 }, { printed: "hi", calls: 1 }] } });

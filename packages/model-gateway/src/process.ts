@@ -30,6 +30,7 @@ import { DynamoEvalStageStore } from "./dynamo-eval-stages.js";
 import { DynamoProductKeyTable } from "./dynamo-product-keys.js";
 import { DynamoProductOverrunTasks } from "./dynamo-product-overrun.js";
 import { storedEvalApprovals, storedEvalBudget } from "./eval-approvals.js";
+import { PLAN_APPROVAL_TOKEN_KIND } from "./plan-approval-claim.js";
 import { storedLearningKeys } from "./learning-keys.js";
 import { createTokenHttp, VertexTokens, type TokenHttp } from "./product-vertex-token.js";
 import { ProductKeyStore } from "./product-keys.js";
@@ -971,7 +972,9 @@ function deployedRoutes(config: ServeConfig, deps: ServeDependencies, shared: { 
   if (deps.product === undefined) {
     // The product meter is its own cap (owner 2026-11-29): it shares the agent meter's overrun marker and source stops but takes none of its company row.
     const productMeter = new DynamoMeter({ db, tables: { meter: p.meter, ledger: p.ledger, markers: p.markers }, now, combinedCompany, combinedCompanyRow: false });
-    const evalStages = new ProductEvalStages({ approvals: storedEvalApprovals(store, now), budget: storedEvalBudget(store), now, store: new DynamoEvalStageStore(db, p.stages) });
+    // PLAN-APPROVAL-CLAIM: a plan-keyed hold is approved by the broker's signed plan-approval claim (the install's task key, pinned like every service token), never by the stored spend approval.
+    const planVerify = createSignedTokenVerifier({ registry: new StaticInstallRegistry([config.install]), readJwks: createJwksReader(deps.fetch ?? fetch), now }, PLAN_APPROVAL_TOKEN_KIND);
+    const evalStages = new ProductEvalStages({ approvals: storedEvalApprovals(store, now, { verify: planVerify }), budget: storedEvalBudget(store), now, store: new DynamoEvalStageStore(db, p.stages) });
     // Vertex (DEC 229b), only when the federation role is configured: tokens minted with this task's own credentials.
     const vertex = p.vertexFederationRoleArn === undefined ? undefined : new VertexTokens({ http: deps.vertexHttp ?? createTokenHttp(), aws: shared.credentials, federationRoleArn: p.vertexFederationRoleArn, awsRegion: config.region, now });
     const routes = createProductRoutes({

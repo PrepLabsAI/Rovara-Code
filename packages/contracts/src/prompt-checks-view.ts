@@ -4,6 +4,7 @@
 // Pure zod, browser-safe.
 import { z } from "zod";
 import { maybe, listOf, shortText } from "./tolerant-read.js";
+import { TaskViewActionSchema, type TaskViewAction } from "./task-view-action.js";
 import {
   PROMPT_CASE_OUTCOME_WORDS, PROMPT_CASE_OUTCOMES, PROMPT_CHANGE_WORDS, PROMPT_NOT_COMPARED, PROMPT_NOT_COMPARED_WORDS, PROMPT_NOT_RUN_NEEDS_KEY, PROMPT_NOT_RUN_WORDS, PROMPT_RUNS, PROMPT_SAME_FAMILY_NOTE,
   promptCheckCountsOf, promptJudgeMeterLines, type PromptCheck, type PromptChecksArtifact,
@@ -33,7 +34,9 @@ export const PromptCaseViewSchema: z.ZodType<PromptCaseView, unknown> = z.looseO
 });
 
 export interface PromptChecksView {
-  state: "done" | "not_run" | "unplanned"; why?: string | undefined; actionIds: string[]; judgeLine?: string | undefined; sameFamily?: boolean | undefined; runsOn?: string | undefined; cases: PromptCaseView[];
+  state: "done" | "not_run" | "unplanned"; why?: string | undefined; actionIds: string[];
+  /** Link-style moves beside `why`, for the ids that are a page and not a registry press: `add_ai_key` opens the project's AI screen (`href`). Absent: draw the ids as before. Never carries a registry press. */
+  actions?: TaskViewAction[] | undefined; judgeLine?: string | undefined; sameFamily?: boolean | undefined; runsOn?: string | undefined; cases: PromptCaseView[];
   counts?: { inputs: number; changed: number; held: number; fixed: number; broke: number; failed: number; unsteady: number; notCompared: number } | undefined; changed: string[]; sample: string;
   goldenFile?: "committed" | "missing" | "different" | undefined; withAnswers: boolean;
   /** Review 1213: fixed lines on how the judge's spend was held (by calls when its price was not stated; its cap reached). */
@@ -46,6 +49,7 @@ export const PromptChecksViewSchema: z.ZodType<PromptChecksView, unknown> = z.lo
   why: maybe(shortText(300)),
   /** Buttons beside `why`, by action id: "retry", "add_ai_key" (no key), "add_prompt_checks" (unplanned). The registry's own ids and forms; Cloud draws them as any action. */
   actionIds: listOf(z.string().regex(/^[a-z][a-z0-9_.-]{0,63}$/u), 3),
+  actions: maybe(listOf(TaskViewActionSchema, 3)),
   /** "judged by Claude Haiku 5.5 (a different AI company from your app's model)" or "... (judged by the same vendor family as your app's model)". */
   judgeLine: maybe(shortText(200)), sameFamily: maybe(z.boolean()),
   /** "Runs on: Vertex AI". Never a key or an address. */
@@ -63,6 +67,10 @@ export const PromptChecksViewSchema: z.ZodType<PromptChecksView, unknown> = z.lo
   notes: listOf(shortText(300), 3).transform((rows) => (rows.length === 0 ? undefined : rows)),
 });
 
+/** Where a person adds the project's AI key: the web app's own page (the stop links' pattern, `typed-stop-words.ts`: Code names the address, a surface opens it). */
+export const promptKeyPath = (project: string): string => `/app/admin/product-ai?project=${encodeURIComponent(project)}&manage=1`;
+export const ADD_AI_KEY_LABEL = "Add an AI key";
+
 const sideView = (side: PromptSide | undefined, withAnswers: boolean): PromptSideView | undefined => (side === undefined ? undefined : {
   runs: side.runs, passes: side.passes,
   ...(withAnswers ? { answers: side.answers.map((answer) => ({ text: answer.text, ...(answer.printed === undefined ? {} : { printed: answer.printed }), passed: answer.passed, ...(answer.reasons === undefined ? {} : { reasons: answer.reasons }) })) } : {}),
@@ -71,7 +79,7 @@ const sideView = (side: PromptSide | undefined, withAnswers: boolean): PromptSid
 /**
  * The view from the saved artifact and the approved plan's cases (for the input and the rules in words, only with `withAnswers`). A case's `result` is fixed words. Never throws; undefined when there is no artifact (the Proof tab draws nothing).
  */
-export function promptChecksViewOf(artifact: PromptChecksArtifact | undefined, plan: { promptChecks?: readonly PromptCheck[] | undefined } = {}, options: { withAnswers: boolean } = { withAnswers: false }): PromptChecksView | undefined {
+export function promptChecksViewOf(artifact: PromptChecksArtifact | undefined, plan: { promptChecks?: readonly PromptCheck[] | undefined } = {}, options: { withAnswers: boolean; project?: string | undefined } = { withAnswers: false }): PromptChecksView | undefined {
   if (artifact === undefined) return undefined;
   const withAnswers = options.withAnswers;
   const reason = artifact.notRunReason;
@@ -90,6 +98,7 @@ export function promptChecksViewOf(artifact: PromptChecksArtifact | undefined, p
     state: artifact.outcome,
     ...(artifact.outcome === "not_run" ? { why: `${PROMPT_NOT_RUN_WORDS[reason ?? "not_connected"]}.` } : artifact.outcome === "unplanned" ? { why: `AI behaviour changed (${(artifact.changes ?? []).map((kind) => PROMPT_CHANGE_WORDS[kind]).join(", ") || "the model call"}) and the plan had no prompt checks: ${artifact.unplanned === "guards_run" ? "the project's own guard cases were run" : "not checked"}.` } : {}),
     actionIds: artifact.outcome === "not_run" ? [...(reason !== undefined && PROMPT_NOT_RUN_NEEDS_KEY.has(reason) ? ["add_ai_key"] : []), "retry"] : artifact.outcome === "unplanned" && artifact.unplanned !== "guards_run" ? ["add_prompt_checks"] : [],
+    ...(artifact.outcome === "not_run" && reason !== undefined && PROMPT_NOT_RUN_NEEDS_KEY.has(reason) && options.project !== undefined && options.project !== "" ? { actions: [{ id: "add_ai_key", label: ADD_AI_KEY_LABEL, allowed: true, href: promptKeyPath(options.project) } satisfies TaskViewAction] } : {}),
     ...(artifact.judge === undefined ? {} : { judgeLine: `judged by ${artifact.judge.model}${artifact.judge.sameFamily ? ` (${PROMPT_SAME_FAMILY_NOTE})` : " (a different AI company from your app's model)"}`, sameFamily: artifact.judge.sameFamily }),
     ...(artifact.runsOn === undefined ? {} : { runsOn: artifact.runsOn }),
     cases, counts, changed: (artifact.changes ?? []).map((kind) => PROMPT_CHANGE_WORDS[kind]),
