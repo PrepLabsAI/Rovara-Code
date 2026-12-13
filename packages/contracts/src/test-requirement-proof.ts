@@ -347,8 +347,9 @@ function measuredVerdict(claimId: string, checkIds: readonly string[], input: Te
   if (checkIds.some((checkId) => status(checkId) === "FAILED")) return verdictOf("failed", "test_failed_now");
   if (checkIds.some((checkId) => status(checkId) !== "PASS")) return verdictOf("could_not_check", "test_not_run");
   const { items, scopedChecks } = itemsOfClaim(claimId, checkIds, input);
-  // A check read per test whose linked tests are none of the new ones: the requirement's own test did not change, so it was never shown failing before.
-  if (items.length === 0 && scopedChecks.length > 0) return verdictOf("checked_not_proven", "test_not_among_new");
+  // The requirement's linked tests are none of the new ones in every check read per test: its own test did not change, so it was never shown failing before. A check read as a whole beside it never stands in for the missing
+  // test (review 12-13: otherwise the whole check's measurement proved a requirement whose named test never changed).
+  if (scopedChecks.length > 0 && !items.some((item) => scopedChecks.includes(item.checkId))) return verdictOf("checked_not_proven", "test_not_among_new");
   // A linked check with no item says nothing about the original code: that is no measurement, never a proof (a check read per test has its own items above).
   const unmeasured = checkIds.filter((checkId) => !scopedChecks.includes(checkId) && !items.some((item) => item.checkId === checkId));
   const readings = items.map((item) => { const reading = itemReading(item); return keeps && reading === "passes_without_change" ? "strong" : reading; });
@@ -362,12 +363,15 @@ function measuredVerdict(claimId: string, checkIds: readonly string[], input: Te
 
 /** Whether a test id (`file::name`) is one a plan link names: the same id, a test file, or a test name (a file link may be a path suffix). */
 export function testMatchesLink(testId: string, link: string): boolean {
-  const wanted = link.trim().replace(/^\.\//u, "");
+  // A JUnit 5 report names a Java test `name()`, a plan link may not: the trailing empty brackets are not part of the name on either side.
+  const plain = (text: string): string => text.trim().replace(/^\.\//u, "").replace(/\(\)$/u, "");
+  const wanted = plain(link);
   if (wanted === "") return false;
-  const at = testId.indexOf("::");
-  const file = at < 0 ? "" : testId.slice(0, at);
-  const name = at < 0 ? testId : testId.slice(at + 2);
-  if (wanted.includes("::")) return testId === wanted || testId.endsWith(`/${wanted}`);
+  const id = plain(testId);
+  const at = id.indexOf("::");
+  const file = at < 0 ? "" : id.slice(0, at);
+  const name = at < 0 ? id : id.slice(at + 2);
+  if (wanted.includes("::")) return id === wanted || id.endsWith(`/${wanted}`);
   return name === wanted || file === wanted || file.endsWith(`/${wanted}`);
 }
 
@@ -376,19 +380,32 @@ export function testMatchesLink(testId: string, link: string): boolean {
  * have none, which is "not among the new tests"); every other check (no link, or no per-test report) speaks as a whole, as before.
  */
 function itemsOfClaim(claimId: string, checkIds: readonly string[], input: TestRequirementInput): { items: TestRequirementItem[]; scopedChecks: string[] } {
-  const links = input.testLinks?.[claimId] ?? [];
   const items: TestRequirementItem[] = [];
   const scopedChecks: string[] = [];
   for (const checkId of checkIds) {
-    const own = input.proofItems.filter((item) => item.checkId === checkId && item.verdict !== "not_applicable");
-    const perTest = own.filter((item) => item.granularity === "test" && item.test !== undefined);
-    if (links.length === 0 || perTest.length === 0) { items.push(...own); continue; }
+    const linked = linkedTestItemsOf(input.testLinks?.[claimId], input.proofItems, checkId);
+    if (linked === undefined) { items.push(...input.proofItems.filter((item) => item.checkId === checkId && item.verdict !== "not_applicable")); continue; }
     scopedChecks.push(checkId);
-    items.push(...perTest.filter((item) => links.some((link) => testMatches(item, link))));
+    items.push(...linked);
   }
   return { items, scopedChecks };
 }
-const testMatches = (item: TestRequirementItem, link: string): boolean => item.test !== undefined && testMatchesLink(item.test, link);
+
+/**
+ * The per-test items of ONE check that speak for a requirement with plan links (`links`): the new or changed tests of that check the links name (possibly none: "not among the new tests"). Undefined when the check is read as a
+ * whole for it: the requirement has no link, or the check wrote no per-test report. The rule (T1 to T3) and the review (T6) read the same tests through this one function.
+ */
+export function linkedTestItemsOf(links: readonly string[] | undefined, items: readonly TestRequirementItem[], checkId: string): TestRequirementItem[] | undefined {
+  const perTest = items.filter((item) => item.checkId === checkId && item.verdict !== "not_applicable" && item.granularity === "test" && item.test !== undefined);
+  if (links === undefined || links.length === 0 || perTest.length === 0) return undefined;
+  return perTest.filter((item) => links.some((link) => testMatchesLink(item.test!, link)));
+}
+
+/**
+ * Where the PER-REQUIREMENT review of one check is kept (per-test proof, owner 2026-12-13): a requirement read from its own linked tests is reviewed on its own, told exactly which tests are its proof, so one review of a check never
+ * answers for a requirement whose tests it was not asked about. A requirement read from the whole check keeps the check's review (`testReviewKey`).
+ */
+export const testReviewKeyForRequirement = (checkId: string, claimId: string): string => `check:${checkId}#claim:${claimId}`;
 
 /** T4 and T5: a visual requirement's test has to name the thing, be about the change and hold a positive expectation. */
 function visualVerdict(claim: TestRequirementClaim, input: TestRequirementInput): Verdict | undefined {
@@ -432,7 +449,8 @@ const reviewOfCheck = (input: TestRequirementInput, checkId: string, claimId: st
  * that could not run, then one not asked yet; only when every linked test passed its review is the requirement Proven.
  */
 function reviewVerdict(claimId: string, checkIds: readonly string[], input: TestRequirementInput, provenReason: TestRequirementReason): { verdict: Verdict; review?: TestReviewOutcome } {
-  const reviews = checkIds.map((checkId) => reviewOfCheck(input, checkId, claimId));
+  // A check read from the requirement's own linked tests answers only through the review asked for THIS requirement and those tests: never the check's shared review, never an older row's.
+  const reviews = checkIds.map((checkId) => (linkedTestItemsOf(input.testLinks?.[claimId], input.proofItems, checkId) === undefined ? reviewOfCheck(input, checkId, claimId) : input.reviews[testReviewKeyForRequirement(checkId, claimId)]));
   const failed = reviews.find((review) => review?.ran === true && !testReviewPasses(review.verdict));
   if (failed !== undefined) return { verdict: verdictOf("checked_not_proven", "review_failed"), review: failed };
   const notRun = reviews.find((review) => review?.ran === false);

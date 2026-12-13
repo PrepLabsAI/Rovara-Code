@@ -2,13 +2,20 @@
 // on both sides never sinks another requirement; a requirement whose linked test did not change is Not proven; a check with no per-test report (or a requirement with no link) is read as before, with the review matching it, and says so.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { PROOF_RULES_VERSION, proofNote, parsePlanDocument, planBlockFromWire, planFromWire, proofLine, requirementProofOf, testMatchesLink, testRequirementProofOf, testReviewKey, type PlanDocument, type TestRequirementInput, type TestRequirementItem } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, proofNote, parsePlanDocument, planBlockFromWire, planFromWire, proofLine, requirementProofOf, testMatchesLink, testRequirementProofOf, testReviewKey, testReviewKeyForRequirement, PROVES_TESTS_FEATURE, WORKER_INVOCATION_FEATURES, type PlanDocument, type TestRequirementInput, type TestRequirementItem } from "@agentx/contracts";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import type { TestReviewOutcome } from "../../packages/contracts/src/test-review-verdict.js";
 import { buildProofSummary } from "../../packages/broker/src/core/proof/proof-summary.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { testReviewPrompt } from "../../packages/broker/src/core/build-step/test-review.js";
+import { readKeptTestRules, runTestReviews } from "../../packages/broker/src/core/build-step/test-review-run.js";
+import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
+import { workspaceKeys } from "../../packages/broker/src/core/task-flow/workspace-location.js";
+import { planQualityFindings } from "../../packages/broker/src/developer/plan-quality.js";
+import { PROVES_TESTS_GUIDANCE, asksForProvesTests, withoutProvesTestsText } from "../../packages/broker/src/developer/plan-instructions.js";
+import { WORKER_IMPLEMENTED_FEATURES } from "../../packages/worker/src/implemented-features.js";
+import { ORG } from "../support/service-host.js";
 
 const MATCHED = proofNote("matched_by_reviewer");
 const WRONG = "tests/auth.test.ts::rejects a wrong password";
@@ -16,13 +23,15 @@ const UNKNOWN = "tests/auth.test.ts::rejects an unknown user";
 const LOCKED = "tests/auth.test.ts::rejects a locked account";
 const answer = (pass: boolean) => ({ pass, reason: pass ? "ok" : "no good" });
 const REVIEWED: TestReviewOutcome = { ran: true, verdict: { checks: answer(true), failsForRightReason: answer(true), real: answer(true) } };
+/** The check's shared review and each linked requirement's own review, all passed. */
+const allReviewed = (checkId: string): Record<string, TestReviewOutcome> => ({ [testReviewKey(checkId)]: REVIEWED, ...Object.fromEntries(["1", "2", "3"].map((id) => [testReviewKeyForRequirement(checkId, id), REVIEWED])) });
 
 describe("the rule reads a requirement's own tests", () => {
   const claims = ["1", "2", "3"].map((claimId) => ({ claimId, text: `Requirement ${claimId} is rejected`, visual: false }));
   const perTest = (test: string, verdict: TestRequirementItem["verdict"], reason: TestRequirementItem["reason"]): TestRequirementItem => ({ checkId: "k", granularity: "test", test, verdict, reason });
   const input = (items: TestRequirementItem[], links: Record<string, string[]> | undefined): TestRequirementInput => ({
     claims, checkProves: { k: ["1", "2", "3"] }, checkResults: [{ checkId: "k", status: "PASS" }], proofItems: items, weakening: [],
-    changedTests: [{ path: "tests/auth.test.ts", source: "x" }], changedSources: [], reviews: { [testReviewKey("k")]: REVIEWED }, ...(links === undefined ? {} : { testLinks: links }),
+    changedTests: [{ path: "tests/auth.test.ts", source: "x" }], changedSources: [], reviews: allReviewed("k"), ...(links === undefined ? {} : { testLinks: links }),
   });
   const LINKS = { "1": [WRONG], "2": [UNKNOWN], "3": [LOCKED] };
   const resultsOf = (verdicts: ReturnType<typeof testRequirementProofOf>) => verdicts.map((verdict) => [verdict.claimId, verdict.result, verdict.reason]);
@@ -106,7 +115,7 @@ describe("the proof table and the record, from a per-test report", () => {
     const proof: ProofContext = {
       plan: plan(links), planOnly: true, checkBaseRuns: { "proposed-1": "failed" },
       testProof: { schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 10, proofRules: PROOF_RULES_VERSION, items } as never,
-      testRules: { reviews: { [testReviewKey("proposed-1")]: REVIEWED }, testSources: testSourcesOf(patched) },
+      testRules: { reviews: allReviewed("proposed-1"), testSources: testSourcesOf(patched) },
     };
     const files = { files: [{ repository: "app", path: "src/auth.ts", added: 6, removed: 1 }, { repository: "app", path: "tests/auth.test.ts", added: 9, removed: 0 }], complete: true };
     return proofParts(workflow(), proof, files)!.table.rows;
@@ -157,5 +166,123 @@ describe("the planner can link a requirement to its tests", () => {
     expect(document["provesTests"]).toEqual({ "1": [WRONG] });
     const read = parsePlanDocument(planBlockFromWire(wire), { kind: "requirements" });
     expect(read.ok ? read.plan.provesTests : read.errors).toEqual({ "1": [WRONG] });
+  });
+});
+
+// ---- Finish (review 12-13): the review answers PER REQUIREMENT, told exactly which tests are its proof.
+describe("T6 answers per linked requirement", () => {
+  const claims = [{ claimId: "1", text: "A wrong password is rejected", visual: false }, { claimId: "2", text: "An unknown user is rejected", visual: false }];
+  const items: TestRequirementItem[] = [
+    { checkId: "k", granularity: "test", test: WRONG, verdict: "proves_change", reason: "assertion_failed_on_old" },
+    { checkId: "k", granularity: "test", test: UNKNOWN, verdict: "proves_change", reason: "assertion_failed_on_old" },
+  ];
+  const input = (reviews: Record<string, TestReviewOutcome>): TestRequirementInput => ({
+    claims, checkProves: { k: ["1", "2"] }, checkResults: [{ checkId: "k", status: "PASS" }], proofItems: items, weakening: [],
+    changedTests: [{ path: "tests/auth.test.ts", source: "x" }], changedSources: [], reviews, testLinks: { "1": [WRONG], "2": [UNKNOWN] },
+  });
+  // Kills: one shared review of the check answering for a requirement whose own tests it was never asked about (the agent links requirement 2 to a trivial failing-then-passing test and one review of the check passes them all).
+  it("the check's shared review does not prove a linked requirement: each needs its own", () => {
+    expect(testRequirementProofOf(input({ [testReviewKey("k")]: REVIEWED })).map((verdict) => [verdict.claimId, verdict.result, verdict.reason])).toEqual([["1", "could_not_check", "review_not_asked"], ["2", "could_not_check", "review_not_asked"]]);
+    const failed: TestReviewOutcome = { ran: true, verdict: { checks: { pass: false, reason: "only checks that the function exists" }, failsForRightReason: answer(true), real: answer(true) } };
+    const verdicts = testRequirementProofOf(input({ [testReviewKeyForRequirement("k", "1")]: REVIEWED, [testReviewKeyForRequirement("k", "2")]: failed }));
+    expect(verdicts.map((verdict) => [verdict.claimId, verdict.result, verdict.reason])).toEqual([["1", "proven", "test_failed_before_passes_now"], ["2", "checked_not_proven", "review_failed"]]);
+  });
+
+  it("the prompt tells the reviewer exactly which tests are this requirement's proof, and to judge only those", () => {
+    const prompt = testReviewPrompt({ requirement: "- An unknown user is rejected", testDiff: "+it(\"rejects an unknown user\", ...)", results: { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" }, linkedTests: [{ test: UNKNOWN, original: { verdict: "proves_change", reason: "assertion_failed_on_old" } }] } }, "b");
+    expect(prompt).toContain("results.linkedTests");
+    expect(prompt).toContain("THOSE tests only");
+    expect(prompt).toContain("rejects an unknown user");
+  });
+});
+
+describe("runTestReviews asks one review per linked requirement, with its own tests", () => {
+  const taskId = "7b1c52e3-1d53-4a53-9d3b-0b6e9d0e2c33";
+  const now = "2026-12-13T09:00:00.000Z";
+  const CODE = createCandidateManifest([{ repositoryId: "app", commitSha: "f".repeat(40), treeSha: "9".repeat(40), baseCommitSha: "6".repeat(40) }]);
+  const SUITE = { id: "proposed-1", label: "Auth tests pass", command: { cwd: "app", executable: "vitest", args: ["run", "--reporter=json", "--outputFile=r.json"], timeoutSeconds: 120 } };
+  const workflow = (): WorkflowSnapshot => {
+    const review = (role: "CRITIC" | "SECURITY") => ({ operationId: randomUUID(), candidateDigest: CODE.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: now });
+    return WorkflowSnapshotSchema.parse({
+      ...createWorkflowSnapshot({ taskId, ownerId: "a".repeat(64), now, definitionVersion: "1.1.0" }),
+      stage: "PULL_REQUEST", state: "READY", candidate: CODE,
+      checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed: [SUITE] },
+      verification: { candidateDigest: CODE.digest, producer: "agentx-worker-checks", environmentId: "ws-1", recordedAt: now, results: [{ checkId: "proposed-1", status: "PASS" }] },
+      reviews: [review("CRITIC"), review("SECURITY")], flow: { rulesVersion: 1, tier: { level: "standard", kinds: ["code_config"], source: "diff", reasons: [], at: now } },
+    });
+  };
+  const item = (test: string) => ({ checkId: "readiness:0", label: SUITE.label, granularity: "test", test, verdict: "proves_change", reason: "assertion_failed_on_old" });
+  const plan: PlanDocument = {
+    schemaVersion: 1, title: "Login rejections", why: [{ text: "Bad logins must be refused.", author: "Priya" }], notChanging: [], risks: [], decisions: [],
+    claims: [{ id: "1", text: "A wrong password is rejected" }, { id: "2", text: "An unknown user is rejected" }],
+    checks: { proposed: [SUITE], proves: { "proposed-1": ["1", "2"] }, expectOnBase: { "proposed-1": "fail" } },
+    provesTests: { "1": [WRONG], "2": [UNKNOWN] },
+  };
+  const proof: ProofContext = {
+    plan, planOnly: true, checkBaseRuns: { "proposed-1": "failed" },
+    testProof: { schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 2, changed: 0, deleted: 0 }, durationMs: 10, proofRules: PROOF_RULES_VERSION, items: [item(WRONG), item(UNKNOWN), item("tests/auth.test.ts::still logs in")] } as never,
+  };
+  const patched = [{ path: "tests/auth.test.ts", status: "modified", patch: "@@ -1 +1,3 @@\n+it(\"rejects a wrong password\", () => { expect(login(\"bad\")).toBe(false); });\n+it(\"rejects an unknown user\", () => { expect(login(\"nobody\")).toBe(false); });" }, { path: "src/auth.ts", status: "modified", patch: "@@ -1 +1 @@\n+export const login = (who) => who === \"ok\";" }];
+  const files = { files: [{ repository: "app", path: "src/auth.ts", added: 6, removed: 1 }, { repository: "app", path: "tests/auth.test.ts", added: 9, removed: 0 }], complete: true };
+
+  it("two linked requirements: two reviews, each told only its own test, kept under its own key, and both rows Proven", async () => {
+    const store = new MemoryDocumentStore();
+    const prompts: string[] = [];
+    const reply = JSON.stringify({ checks: { pass: true, reason: "asserts the rejection" }, failsForRightReason: { pass: true, reason: "failed on the assertion" }, real: { pass: true, reason: "calls the real login" } });
+    const deps = {
+      store, companyId: ORG, now: () => new Date(now), log: () => undefined, installModel: async () => ({ provider: "test", modelId: "reviewer" }), codeHosts: {}, projects: { revision: async () => undefined },
+      tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return reply; }, tierReviewMeter: async () => true,
+    } as never;
+    const task = { taskId, workspaceId: "ws-1", project: "app", startingRevision: 1 } as never;
+    expect(await runTestReviews(deps, task, { workflow: workflow(), proof, read: files, files: patched })).toBe("reviewed");
+    expect(prompts).toHaveLength(2);
+    const linkedOf = (prompt: string) => (JSON.parse(prompt.split("\n").find((line) => line.startsWith("{\"requirement\""))!) as { results: { linkedTests?: Array<{ test: string }> } }).results.linkedTests?.map((entry) => entry.test);
+    expect(prompts.map(linkedOf)).toEqual([[WRONG], [UNKNOWN]]);
+    expect(prompts[0]).toContain("A wrong password is rejected");
+    expect(prompts[0]).not.toContain("An unknown user is rejected");
+    const kept = await readKeptTestRules(deps, (await workspaceKeys(deps, "ws-1")).workspaceKey, CODE.digest);
+    expect(Object.keys(kept!.reviews).sort()).toEqual([testReviewKeyForRequirement("proposed-1", "1"), testReviewKeyForRequirement("proposed-1", "2")]);
+    const rows = proofParts(workflow(), { ...proof, testRules: kept }, files)!.table.rows;
+    expect(rows.map((row) => [row.claimId, row.result])).toEqual([["1", "proven"], ["2", "proven"]]);
+    expect(rows[0]!.notes).toBeUndefined();
+  });
+});
+
+// ---- Finish (review 12-13): the planner is asked for the links, only from a worker that can read them, and the plan check flags a missing one.
+describe("the planner fills provesTests and the plan check flags a missing link", () => {
+  const SUITE = { id: "proposed-1", label: "Auth tests pass", command: { cwd: "app", executable: "npx", args: ["vitest", "run", "tests/auth.test.ts"], timeoutSeconds: 120 } };
+  const FILE = { id: "proposed-2", label: "README says so", command: { cwd: "app", executable: "agentx-file-contains", args: ["README.md", "login"], timeoutSeconds: 10 } };
+  const plan = (links?: Record<string, string[]>): PlanDocument => ({
+    schemaVersion: 1, title: "Login rejections", why: [{ text: "Bad logins must be refused.", author: "Priya" }], notChanging: [], risks: [], decisions: [],
+    claims: [{ id: "1", text: "A wrong password is rejected" }, { id: "2", text: "An unknown user is rejected" }, { id: "3", text: "The README mentions login" }],
+    checks: { proposed: [SUITE, FILE], proves: { "proposed-1": ["1", "2"], "proposed-2": ["3"] }, expectOnBase: { "proposed-1": "fail", "proposed-2": "fail" } },
+    ...(links === undefined ? {} : { provesTests: links }),
+  });
+  it("a claim a test run proves with no named test is flagged; a named one and a file-check claim are not", () => {
+    const finding = planQualityFindings(plan({ "1": [WRONG] }), { kind: "plan" }).find((entry) => entry.code === "proves-tests-missing");
+    expect(finding).toMatchObject({ claimIds: ["2"], revisable: false });
+    expect(finding!.ownerSentence).toContain("does not name which test proves it");
+    expect(planQualityFindings(plan({ "1": [WRONG], "2": [UNKNOWN] }), { kind: "plan" }).some((entry) => entry.code === "proves-tests-missing")).toBe(false);
+  });
+  it("the planning prompt asks for provesTests, and an older worker is sent the prompt without it", () => {
+    expect(PROVES_TESTS_GUIDANCE).toContain("`provesTests`");
+    expect(PROVES_TESTS_GUIDANCE).toContain("file::name");
+    const prompt = `Plan.\n- ${PROVES_TESTS_GUIDANCE}\n- next`;
+    expect(asksForProvesTests(prompt)).toBe(true);
+    expect(withoutProvesTestsText(prompt)).toBe("Plan.\n- next");
+    expect(WORKER_IMPLEMENTED_FEATURES).toContain(PROVES_TESTS_FEATURE);
+    expect(WORKER_INVOCATION_FEATURES).toContain(PROVES_TESTS_FEATURE);
+  });
+});
+
+describe("a check read as a whole never stands in for a linked test that did not change", () => {
+  it("linked test absent from the per-test check, a whole check beside it: Not proven", () => {
+    const input: TestRequirementInput = {
+      claims: [{ claimId: "1", text: "A wrong password is rejected", visual: false }], checkProves: { a: ["1"], b: ["1"] },
+      checkResults: [{ checkId: "a", status: "PASS" }, { checkId: "b", status: "PASS" }],
+      proofItems: [{ checkId: "a", granularity: "test", test: "tests/auth.test.ts::something else", verdict: "proves_change", reason: "assertion_failed_on_old" }, { checkId: "b", granularity: "check", verdict: "proves_change", reason: "assertion_failed_on_old" }],
+      weakening: [], changedTests: [{ path: "tests/auth.test.ts", source: "x" }], changedSources: [], reviews: { [testReviewKey("a")]: REVIEWED, [testReviewKey("b")]: REVIEWED, [testReviewKeyForRequirement("a", "1")]: REVIEWED }, testLinks: { "1": [WRONG] },
+    };
+    expect(testRequirementProofOf(input)[0]).toMatchObject({ result: "checked_not_proven", reason: "test_not_among_new" });
   });
 });

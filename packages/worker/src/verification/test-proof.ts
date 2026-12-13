@@ -17,7 +17,8 @@
 //                  assertion does, and is checked before "load failure"; any other missing thing or unreadable file keeps it a load failure.
 //   neither        a failure AgentX cannot tell is "could not run on the original code" (never "proves").
 // A verdict is per check, unless the check's own command already writes a vitest/jest JSON or a JUnit XML report to a path its arguments name
-// (--outputFile, --junitxml): then it is per test, for the tests in the changed files. AgentX never alters a customer's command.
+// (--outputFile, --junitxml), or produces another report it ALREADY writes (gotestsum's files, Gradle's and Maven's JUnit folders, `go test -json` or libtest JSON as its own output: test-proof-reports.ts): then it is per test, for
+// the tests in the changed files. AgentX never alters a customer's command.
 import { lstat, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { PROOF_RULES_VERSION, TestProofWriteSchema, isTestRunnerCommand, isValidTestId, shellLineOf, redactText, testIdOf, type CheckEntry, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening } from "@agentx/contracts";
@@ -28,6 +29,7 @@ import { isTestPath } from "./test-paths.js";
 import { testIdResolver, withTestIds, type TestIdContext } from "./test-ids.js";
 import { absentOnNew, displayLine, originalRunLooksCut, parseTestReport, skipRise } from "./test-report.js";
 import { absentOnBase, addedCodeIn, namesOnlyNewCode, queriedByNewTest, type AddedCode } from "./missing-new-code.js";
+import { classFileMatches, declaringTestFile, extraReportSourceOf, readFolderRecords, recordsOfReport, type ProofReportSource, type TestRecord } from "./test-proof-reports.js";
 import { isUnconfirmedStop, isWorkspaceUnsafe, git, gitOriginalCode, type OriginalCode, type OriginalCodeRepository } from "./original-code.js";
 
 /** The whole run on the original code gets this long, inside what is left of the check round's budget. */
@@ -151,11 +153,8 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
   // deleted before that run (so a stale one is never read as its result) and put back after it.
   const reports = new Map<number, ReportFile>();
   for (const index of runIndexes) {
-    const spec = reportSpecOf(commands[index]!);
-    const path = spec === undefined ? undefined : await safeReportPath(options.runners.reportRoot?.() ?? options.rootPath, commands[index]!, spec);
-    if (spec === undefined || path === undefined) continue;
-    const before = await readBytes(path);
-    if (before.state !== "unreadable") reports.set(index, { spec, path, before });
+    const report = await candidateReportOf(commands[index]!, entryOf(index), options.runners.reportRoot?.() ?? options.rootPath);
+    if (report !== undefined) reports.set(index, report);
   }
 
   const subPlan: CheckPlan = { source: "project", readiness: runIndexes.map((index) => commands[index]!), projectBefore: runIndexes.map(() => "unknown" as const) };
@@ -168,14 +167,12 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
   let unconfirmedStop = false;
   try {
     ran = await originalCode.run(async () => {
-      if (options.runners.reportRoot === undefined) for (const report of reports.values()) await unlink(report.path).catch(() => undefined);
+      // Only a report FILE is taken away before the run (a build tool's folder is its own, and a run that writes nothing leaves the candidate's there: the same records on both sides, which prove nothing).
+      if (options.runners.reportRoot === undefined) for (const report of reports.values()) if (report.spec.source === "file") await unlink(report.path).catch(() => undefined);
       const round = await runChecks(subPlan, options.runners, { budgetMs, signal: options.signal });
       // Read while the original code is shown, before the files are put back.
       const oldReports = new Map<number, ReadResult>();
-      for (const [index, report] of reports) {
-        const path = options.runners.reportRoot === undefined ? report.path : await safeReportPath(options.runners.reportRoot(), commands[index]!, report.spec);
-        oldReports.set(index, path === undefined ? { state: "missing" } : await readBytes(path));
-      }
+      for (const [index, report] of reports) oldReports.set(index, await oldReportOf(report, { command: commands[index]!, entry: round.entries[runIndexes.indexOf(index)], root: options.runners.reportRoot?.() ?? options.rootPath, moved: options.runners.reportRoot !== undefined }));
       return { entries: round.entries, oldReports };
     });
   } catch (error) {
@@ -186,7 +183,7 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
     }
     return result("not_checked", options.signal.aborted ? "stopped" : "original_code_unavailable", changedTests, items);
   } finally {
-    if (!unconfirmedStop && options.runners.reportRoot === undefined) for (const report of reports.values()) await restoreFile(report);
+    if (!unconfirmedStop && options.runners.reportRoot === undefined) for (const report of reports.values()) if (report.spec.source === "file") await restoreFile(report);
   }
 
   const repositories = perRepository.map(({ repository }) => repository);
@@ -209,9 +206,11 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
     perCheck.push({ ...base, granularity: "check", ...classifyEntry(entry, options.signal.aborted, added, queried[position]) });
     pending.push({ index, base, entry });
   });
+  // Go and libtest name no test file: their tests are tied to the changed test file that declares them (test-proof-reports.ts `declaringTestFile`), read only when such a report is there.
+  const sources = [...reports.values()].some((report) => report.spec.kind !== "json") ? await candidateTests(perRepository) : new Map<string, string>();
   for (const { index, base, entry } of pending) {
     const tests = entry.after === "passed" || entry.after === "failed"
-      ? await perTestItems(base, reports.get(index), ran.oldReports.get(index), changedPresent, entry.after === "passed", testIdResolver({ root: options.rootPath, cwd: commands[index]!.cwd }), newCodeFor) : undefined;
+      ? await perTestItems(base, reports.get(index), ran.oldReports.get(index), { paths: changedPresent, sources }, entry.after === "passed", testIdResolver({ root: options.rootPath, cwd: commands[index]!.cwd }), newCodeFor) : undefined;
     if (tests !== undefined) perTest.set(base.checkId, tests);
   }
   // TE-B3: what the run on the original code shows about the tests the change did not touch (skips that rose, tests that ran before and are gone now), from the same two reports.
@@ -242,10 +241,12 @@ interface Weakened { compared: TestProofWeakening[]; notCompared: Array<{ checkI
  * change's own test files are not compared: the original run shows them as the change wrote them, and in the usual test-first case the new test fails to load there.
  */
 async function weakeningOf(checkId: string, oldEntry: CheckEntry, report: ReportFile | undefined, old: ReadResult | undefined, changedPaths: readonly string[], context: TestIdContext, args: readonly string[]): Promise<TestProofWeakening | { reason: TestProofNotComparedReason }> {
-  if (report === undefined || report.before.state !== "ok" || old === undefined || old.state !== "ok" || old.bytes.equals(report.before.bytes)) return { reason: "no_report" };
+  // Only a report file the command names is compared for skips and lost tests: a build tool's folder can keep the candidate's files of classes the old run did not reach, and an output is a cut tail.
+  if (report === undefined || report.spec.source !== "file" || (report.spec.kind !== "json" && report.spec.kind !== "junit") || report.before.state !== "ok" || old === undefined || old.state !== "ok" || old.bytes.equals(report.before.bytes)) return { reason: "no_report" };
   if (oldEntry.after !== "passed" && oldEntry.after !== "failed") return { reason: "original_run_incomplete" };
-  const was = parseTestReport(old.bytes.toString("utf8"), report.spec.kind);
-  const now = parseTestReport(report.before.bytes.toString("utf8"), report.spec.kind);
+  const kind = report.spec.kind === "json" ? "json" : "junit";
+  const was = parseTestReport(old.bytes.toString("utf8"), kind);
+  const now = parseTestReport(report.before.bytes.toString("utf8"), kind);
   if (was === undefined || now === undefined) return { reason: "no_report" };
   const [before, after] = [await withTestIds(was, context), await withTestIds(now, context)];
   if (originalRunLooksCut(before, after, changedPaths, args)) return { reason: "original_run_truncated" };
@@ -401,7 +402,12 @@ export function failureVerdict(output: string, added?: AddedCode, queried?: read
 // ---- Per-test verdicts, only from a report the check's own command already writes ----
 
 interface ReportSpec { kind: "json" | "junit"; argument: string }
-interface TestRecord { file: string | undefined; name: string; status: "passed" | "failed" | "skipped"; message: string; classname?: string; fileGiven?: boolean }
+/** The report TESTPROOF reads per test: a file the command names (`reportSpecOf`), or another source it already produces (`extraReportSourceOf`). */
+type ProofReport = { kind: "json" | "junit"; source: "file"; argument: string } | ProofReportSource;
+const proofReportOf = (command: ProjectCommand): ProofReport | undefined => {
+  const spec = reportSpecOf(command);
+  return spec === undefined ? extraReportSourceOf(command) : { ...spec, source: "file" };
+};
 
 /** A report path and format the command's arguments name (vitest and jest --outputFile, pytest --junitxml). The command is never altered. */
 export function reportSpecOf(command: ProjectCommand): ReportSpec | undefined {
@@ -431,13 +437,34 @@ export function reportSpecOf(command: ProjectCommand): ReportSpec | undefined {
 }
 
 type ReadResult = { state: "ok"; bytes: Buffer } | { state: "missing" } | { state: "unreadable" };
-interface ReportFile { spec: ReportSpec; path: string; before: ReadResult }
+interface ReportFile { spec: ProofReport; path: string; before: ReadResult }
+
+/** The candidate's report of one check: its own output (`go test -json`, libtest JSON), or the file or folder it writes; undefined when there is none to read. */
+async function candidateReportOf(command: ProjectCommand, entry: CheckEntry | undefined, root: string): Promise<ReportFile | undefined> {
+  const spec = proofReportOf(command);
+  if (spec === undefined) return undefined;
+  if (spec.source === "output") return entry === undefined || entry.output === "" ? undefined : { spec, path: "", before: { state: "ok", bytes: Buffer.from(entry.output) } };
+  const path = await safeReportPath(root, command, spec);
+  if (path === undefined) return undefined;
+  const before = await readReport(spec, path, root);
+  return before.state === "unreadable" ? undefined : { spec, path, before };
+}
+
+/** The original code's report of one check, read while the original code is shown: its run's output, or the file or folder again (at the clean round's root when the run happened there). */
+async function oldReportOf(report: ReportFile, at: { command: ProjectCommand; entry: CheckEntry | undefined; root: string; moved: boolean }): Promise<ReadResult> {
+  if (report.spec.source === "output") return at.entry === undefined || at.entry.output === "" ? { state: "missing" } : { state: "ok", bytes: Buffer.from(at.entry.output) };
+  const path = at.moved ? await safeReportPath(at.root, at.command, report.spec) : report.path;
+  return path === undefined ? { state: "missing" } : readReport(report.spec, path, at.root);
+}
+
+/** One side's report: a file's bytes, or a build tool's folder read into records (kept as JSON text, so both sides compare byte for byte). */
+const readReport = (spec: ProofReport, path: string, root: string): Promise<ReadResult> => (spec.source === "folder" ? readFolderRecords(path, root) : readBytes(path));
 
 /**
  * The report file's real path, only when it lies inside the workspace root and is not a symlink: AgentX never reads or writes through a link that could
  * lead outside. The file need not exist (its directory must).
  */
-async function safeReportPath(root: string, command: ProjectCommand, spec: ReportSpec): Promise<string | undefined> {
+async function safeReportPath(root: string, command: ProjectCommand, spec: Pick<ProofReport, "argument"> & { source?: ProofReport["source"] }): Promise<string | undefined> {
   try {
     const realRoot = await realpath(root);
     const target = resolve(root, command.cwd, spec.argument);
@@ -445,7 +472,7 @@ async function safeReportPath(root: string, command: ProjectCommand, spec: Repor
     const fromRoot = relative(realRoot, path);
     if (fromRoot === "" || fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || resolve(realRoot, fromRoot) !== path) return undefined;
     const existing = await lstat(path).catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? undefined : null));
-    if (existing === null || existing?.isSymbolicLink() === true || (existing !== undefined && !existing.isFile())) return undefined;
+    if (existing === null || existing?.isSymbolicLink() === true || (existing !== undefined && !(spec.source === "folder" ? existing.isDirectory() : existing.isFile()))) return undefined;
     return path;
   } catch {
     return undefined;
@@ -494,7 +521,7 @@ async function perTestItems(
   base: { checkId: string; label: string },
   report: ReportFile | undefined,
   old: ReadResult | undefined,
-  changedPaths: readonly string[],
+  changed: { paths: readonly string[]; sources: ReadonlyMap<string, string> },
   checkPassed: boolean,
   resolve: ReturnType<typeof testIdResolver>,
   newCodeFor: (outputs: readonly string[]) => Promise<AddedCode | undefined>,
@@ -502,12 +529,14 @@ async function perTestItems(
   if (report === undefined || report.before.state !== "ok" || old === undefined || old.state !== "ok") return undefined;
   // The very bytes the new run wrote: the old run did not write a report of its own, so this says nothing about the old code.
   if (old.bytes.equals(report.before.bytes)) return undefined;
-  const inChanged = (record: TestRecord): string | undefined =>
-    record.file === undefined ? undefined : changedPaths.find((path) => sameFile(record.file!, path));
-  const parse = report.spec.kind === "json" ? parseJsonReport : parseJunitReport;
-  const newTests = parse(report.before.bytes.toString("utf8")).filter((record) => record.status === "passed" && inChanged(record) !== undefined);
+  const kind = report.spec.kind;
+  const parse = parserOf(kind);
+  // Each test tied to its changed test file: by the file the report names, by its dotted class (Java, Kotlin), or (Go, libtest, which name no file) by the ONE changed test file that declares it.
+  const placed = (record: TestRecord): TestRecord => placedInChanged(record, kind, changed);
+  const inChanged = (record: TestRecord): string | undefined => (record.file === undefined ? undefined : changed.paths.find((path) => sameFile(record.file!, path)));
+  const newTests = parse(report.before.bytes.toString("utf8")).map(placed).filter((record) => record.status === "passed" && inChanged(record) !== undefined);
   if (newTests.length === 0) return undefined;
-  const oldTests = parse(old.bytes.toString("utf8"));
+  const oldTests = parse(old.bytes.toString("utf8")).map(placed);
   // The report must agree with the check's own exit code: a failed check with no failing test (or a passed one with a failing test) is not a report to trust.
   if (oldTests.length === 0 || oldTests.some((record) => record.status === "failed") === checkPassed) return undefined;
   // A test is named by its ID (contracts `testIdOf`): the same string the nightly run, the evidence pack and the marks use, so the pull request's "fail on the original code" count and a mark name the same test.
@@ -520,12 +549,39 @@ async function perTestItems(
     const id = await idOf(record);
     const found = oldByKey.get(id);
     // An id that is not valid is shown as a plain line and is never in the set the broker matches.
-    const item = { ...base, granularity: "test" as const, test: isValidTestId(id) ? redactText(id) : displayLine(id) };
+    const item = { ...base, granularity: "test" as const, test: isValidTestId(id) ? redactedTestId(id) : displayLine(id) };
     if (found === undefined || found.status === "skipped") items.push({ ...item, verdict: "could_not_run_on_old", reason: "test_missing_on_old" });
     else if (found.status === "passed") items.push({ ...item, verdict: "does_not_prove", reason: "passed_on_old" });
     else items.push({ ...item, ...failureVerdict(found.message, added) });
   }
   return items;
+}
+
+/** The per-test reader of a report kind: this file's own JSON and JUnit readers, or the shared ones (test-proof-reports.ts). */
+const parserOf = (kind: ProofReport["kind"]): ((text: string) => TestRecord[]) => (kind === "json" ? parseJsonReport : kind === "junit" ? parseJunitReport : (text) => recordsOfReport(kind, text));
+
+/**
+ * A record whose file is no changed path, tied to one when that is certain: a JUnit dotted class whose path a changed Java or Kotlin test file ends with, or (Go, libtest) the one changed test file that declares the test. The record then
+ * names that file (and no classname, so its id is `file::name`); any other record is as it was.
+ */
+function placedInChanged(record: TestRecord, kind: ProofReport["kind"], changed: { paths: readonly string[]; sources: ReadonlyMap<string, string> }): TestRecord {
+  if (record.file !== undefined && changed.paths.some((path) => sameFile(record.file!, path))) return record;
+  const byClass = kind === "junit" || kind === "records" ? changed.paths.filter((path) => classFileMatches(record, path)) : [];
+  // gotestsum's JUnit file names a Go package as the classname, as `go test -json` does: the same declaring-file rule places it.
+  const file = byClass.length === 1 ? byClass[0] : kind === "libtest" ? declaringTestFile(record, kind, changed.sources) : declaringTestFile(record, "gotest", changed.sources);
+  if (file === undefined) return record;
+  const { classname: _classname, ...rest } = record;
+  void _classname;
+  return { ...rest, file, fileGiven: true };
+}
+
+/**
+ * A test id redacted part by part (the file, then the name): redacting `file::name` whole read `auth_test.go::TestX` as an `auth:` credential and blanked every test of a file named for auth, so no plan link could name it. Each part is
+ * still redacted in full; only the joint `::` is never read as a key-value separator.
+ */
+function redactedTestId(id: string): string {
+  const at = id.indexOf("::");
+  return at < 0 ? redactText(id) : `${redactText(id.slice(0, at))}::${redactText(id.slice(at + 2))}`;
 }
 
 /** A report's file (absolute, relative, or a dotted module path with no extension) against a changed path relative to the repository. */
