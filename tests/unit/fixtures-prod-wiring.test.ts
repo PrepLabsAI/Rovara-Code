@@ -1,0 +1,436 @@
+// Fakes drafted from public API documentation, wired end to end on a hosted install (owner decision 12-13): the fixture store on the state table's document port and the object store, the worker's `fixture-set` callback, the
+// fake cards a maintainer approves, drafting that runs by itself and never blocks a task, and the plan that carries an approved set. Every case here runs the real modules over in-memory ports.
+import { createHmac, createHash } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
+import { DecisionCardsViewSchema, orgProjectCatalogKey, projectRevisionKey, type OrgId, type OutsideOperation, type TestEnvProdDeny } from "@agentx/contracts";
+import { presignedGetUrl } from "../../packages/aws-adapters/src/s3/presign.js";
+import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
+import { documentFixtureIndex } from "../../packages/broker/src/core/test-env/fixture-index-document.js";
+import { createFixtureStore, createMemoryFixturePorts, fixtureStoreId, verifiedFixtureDecision, type FixtureStore } from "../../packages/broker/src/core/test-env/fixture-store.js";
+import { buildFixtureSet } from "../../packages/broker/src/core/test-env/fixture-draft.js";
+import { handleFixtureSetCallback, fixtureDigestsOfDispatch, FIXTURE_SET_NOT_AVAILABLE } from "../../packages/broker/src/core/test-env/fixture-callback.js";
+import { fixtureCardActs, fixtureCardItems } from "../../packages/broker/src/core-host/fixture-card-items.js";
+import { createDecisionPerformer } from "../../packages/broker/src/core/decisions/performer.js";
+import { routeDecisionCards, type DecisionCaller, type DecisionSources } from "../../packages/broker/src/core/decisions/routes.js";
+import { decisionCardPath } from "../../packages/broker/src/core/decisions/project.js";
+import { inMemoryDecisionStore } from "../../packages/broker/src/core/decisions/store.js";
+import {
+  AUTO_DRAFT_NOTES, adminDocsSourceOf, autoDraftFixtures, jsonOf, listFixtureDocsUrls, readSeenServices, saveFixtureDocsUrl, type AutoDraftDeps, type GuardedFetch,
+} from "../../packages/broker/src/core/test-env/fixture-autodraft.js";
+import { createFixtureDrafting } from "../../packages/broker/src/core/test-env/fixture-drafting.js";
+import { createTaskTestEnvironment } from "../../packages/broker/src/core/test-env/seam.js";
+import { generalFakesLeftTo } from "../../packages/broker/src/core/build-step/start.js";
+import { routeHostedFixtureDocs } from "../../packages/broker/src/core-host/fixture-docs-routes.js";
+import { outsideDocsSourceOf } from "@agentx/contracts";
+import { pinnedCatalog, verifiedCatalog } from "../support/catalog-pinning.js";
+
+const ORG = "org_aaaaaaaaaaaaaaaaaaaa" as OrgId;
+const OTHER_ORG = "org_bbbbbbbbbbbbbbbbbbbb" as OrgId;
+const PROJ = "web";
+const NOW = new Date("2026-12-13T12:00:00.000Z");
+const NO_DENY: TestEnvProdDeny = { accountIds: [], hosts: [], arnPrefixes: [] };
+const STRIPE = outsideDocsSourceOf("api.stripe.com")!;
+
+const OPERATIONS: OutsideOperation[] = [
+  { host: "api.stripe.com", name: "charges.create", method: "POST", path: "/v1/charges", seen: [{ file: "src/pay.ts", line: 3, inTest: false }] },
+  { host: "api.stripe.com", name: "paymentIntents.retrieve", method: "GET", path: "/v1/payment_intents/{id}", seen: [{ file: "src/pay.ts", line: 4, inTest: false }] },
+];
+const ANSWER = {
+  answers: [
+    { operation: "POST /v1/charges", path: "/v1/charges", requestContentType: "application/x-www-form-urlencoded", requestBody: "amount=1000&currency=usd&source=tok_test", status: 200, responseBody: { id: "ch_test_0001", object: "charge", paid: true }, note: "success" },
+    { operation: "GET /v1/payment_intents/{id}", path: "/v1/payment_intents/pi_test_0001", status: 200, responseBody: { id: "pi_test_0001", status: "succeeded" } },
+  ],
+};
+const draftOf = () => {
+  const built = buildFixtureSet({ service: STRIPE, operations: OPERATIONS, answer: ANSWER, page: { url: "https://docs.stripe.com/api/charges", sha256: "b".repeat(64), text: "docs" }, today: "2026-12-13", deny: NO_DENY });
+  if (!built.ok) throw new Error(built.reason);
+  return built.draft;
+};
+
+/** One install's world: the state table's document port, the object store, and the store over both for the org's own deny list. */
+function world(options: { enabled?: () => boolean } = {}) {
+  const documents = new MemoryDocumentStore();
+  const ports = createMemoryFixturePorts({ signUrl: (key, seconds) => `https://bucket.example.com/${key}?sig=1&expires=${String(seconds)}` });
+  const store: FixtureStore = createFixtureStore({ enabled: options.enabled ?? (() => true), objects: ports.objects, index: documentFixtureIndex(documents), denyFor: () => Promise.resolve(NO_DENY), now: () => NOW });
+  return { documents, ports, store };
+}
+const decisionFor = (orgId: string, digest: string, action: "approve" | "reject" = "approve", project = PROJ) => verifiedFixtureDecision({ orgId, project, actor: "maya", role: "maintainer", action, digest, signedInAt: undefined, schemaSynth: false })!;
+async function submitDraft(store: FixtureStore, orgId: OrgId = ORG, project = PROJ) {
+  const submitted = await store.submit(orgId, project, draftOf().set, { actor: "rovara", recordedFrom: "written" });
+  if (!submitted.ok) throw new Error(submitted.reason);
+  return submitted.record;
+}
+
+describe("the signed read link", () => {
+  it("is AWS's own worked example: the same signature for the same request", () => {
+    const url = presignedGetUrl({
+      bucket: "examplebucket", key: "test.txt", region: "us-east-1", host: "examplebucket.s3.amazonaws.com", expiresIn: 86_400, at: new Date("2013-05-24T00:00:00Z"),
+      credentials: { accessKeyId: "AKIAIOSFODNN7EXAMPLE", secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" },
+    });
+    expect(url).toContain("X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404");
+    expect(url.startsWith("https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&")).toBe(true);
+    void createHmac; void createHash;
+  });
+});
+
+describe("the fixture store on the document port", () => {
+  it("round-trips a set through the state table's rows: pending, approved, listed by service, with the spec slice pinned", async () => {
+    const { store, documents } = world();
+    const record = await submitDraft(store);
+    expect(record).toMatchObject({ orgId: ORG, project: PROJ, status: "pending", origin: "imported", dependencyId: "stripe", storeId: fixtureStoreId(ORG, PROJ, record.digest) });
+    // one row, under the project's own partition
+    const rows = await documents.query({ pk: `ORG#${ORG}#PROJECT#${PROJ}`, sk: { op: "beginsWith", prefix: "FIXTURE#" } });
+    expect(rows.items.map((row) => row.sk)).toEqual([`FIXTURE#${record.digest}`]);
+    expect((await store.approvedOf(ORG, PROJ, "stripe"))).toEqual({ ok: true, records: [] });
+    const approved = await store.approve(ORG, PROJ, record.digest, decisionFor(ORG, record.digest));
+    expect(approved.ok && approved.record.status).toBe("approved");
+    const listed = await store.approvedOf(ORG, PROJ, "stripe");
+    expect(listed.ok && listed.records.map((row) => row.digest)).toEqual([record.digest]);
+    expect(await store.specSlice(ORG, PROJ, record.digest)).toMatchObject({ ok: true });
+    // submitting the same bytes again is the same row; a decided set cannot be decided again
+    const again = await store.submit(ORG, PROJ, draftOf().set, { actor: "rovara", recordedFrom: "written" });
+    expect(again).toMatchObject({ ok: true, created: false });
+    expect(await store.approve(ORG, PROJ, record.digest, decisionFor(ORG, record.digest))).toEqual({ ok: false, reason: "already_decided" });
+  });
+
+  it("keeps two orgs, and two projects, apart: another org's digest is not found, its rows are not listed, and its set cannot be decided or delivered", async () => {
+    const { store } = world();
+    const record = await submitDraft(store);
+    await store.approve(ORG, PROJ, record.digest, decisionFor(ORG, record.digest));
+    expect(await store.record(OTHER_ORG, PROJ, record.digest)).toEqual({ ok: false, reason: "not_found" });
+    expect(await store.record(ORG, "other", record.digest)).toEqual({ ok: false, reason: "not_found" });
+    expect(await store.approvedOf(OTHER_ORG, PROJ, "stripe")).toEqual({ ok: true, records: [] });
+    expect(await store.deliver(OTHER_ORG, PROJ, record.digest)).toEqual({ ok: false, reason: "not_found" });
+    expect(await store.deliver(ORG, "other", record.digest)).toEqual({ ok: false, reason: "not_found" });
+    expect(await store.deliverById(OTHER_ORG, PROJ, fixtureStoreId(ORG, PROJ, record.digest))).toEqual({ ok: false, reason: "not_found" });
+    // the same bytes in the other org are another object with its own row, still pending
+    const theirs = await submitDraft(store, OTHER_ORG);
+    expect(theirs.storeId).not.toBe(record.storeId);
+    expect(theirs.status).toBe("pending");
+    // a decision minted for one org is refused in another
+    expect(await store.approve(OTHER_ORG, PROJ, theirs.digest, decisionFor(ORG, theirs.digest))).toEqual({ ok: false, reason: "unauthorised" });
+  });
+
+  it("treats a row that does not read back as the one its key says as none, never as another org's set", async () => {
+    const { store, documents } = world();
+    const record = await submitDraft(store);
+    const key = { pk: `ORG#${ORG}#PROJECT#${PROJ}`, sk: `FIXTURE#${record.digest}` };
+    const row = (await documents.get(key))!;
+    await documents.put({ item: { ...row, orgId: OTHER_ORG } });
+    expect(await store.record(ORG, PROJ, record.digest)).toEqual({ ok: false, reason: "not_found" });
+    await documents.put({ item: { ...row, status: "unknown" } });
+    expect(await store.record(ORG, PROJ, record.digest)).toEqual({ ok: false, reason: "not_found" });
+  });
+});
+
+describe("the worker's fixture-set callback", () => {
+  const plan = (digest: string) => ({ testEnvironment: { dependencies: [{ backing: "fake", fake: { fixtureSetRef: digest, unmatched: "fail" } }] } });
+  const deps = (store: FixtureStore) => ({ fixtures: store, now: () => NOW.getTime() });
+
+  it("hands out a fresh signed address of an approved set the plan names, for its own org and project, ending within five minutes", async () => {
+    const { store } = world();
+    const record = await submitDraft(store);
+    await store.approve(ORG, PROJ, record.digest, decisionFor(ORG, record.digest));
+    const reply = await handleFixtureSetCallback(deps(store), { orgId: ORG, project: PROJ }, plan(record.digest), { digest: record.digest });
+    expect(reply.digest).toBe(record.digest);
+    expect(reply.url).toMatch(/^https:\/\/bucket\.example\.com\/private\/org_a+\/fixtures\/web\//u);
+    expect(Date.parse(reply.expiresAt) - NOW.getTime()).toBeLessThanOrEqual(300_000);
+  });
+
+  it("refuses another org's set, an unapproved set, a withdrawn one, a set the plan does not name, and a body with more than a digest, all in the same words", async () => {
+    const { store } = world();
+    const record = await submitDraft(store);
+    const asked = (orgId: OrgId, project: string, payload: unknown, body: unknown) => handleFixtureSetCallback(deps(store), { orgId, project }, payload, body);
+    // pending
+    await expect(asked(ORG, PROJ, plan(record.digest), { digest: record.digest })).rejects.toThrow(FIXTURE_SET_NOT_AVAILABLE);
+    await store.approve(ORG, PROJ, record.digest, decisionFor(ORG, record.digest));
+    // another org (the plan names the digest, the store has it for ORG only), and another project
+    await expect(asked(OTHER_ORG, PROJ, plan(record.digest), { digest: record.digest })).rejects.toThrow(FIXTURE_SET_NOT_AVAILABLE);
+    await expect(asked(ORG, "other", plan(record.digest), { digest: record.digest })).rejects.toThrow(FIXTURE_SET_NOT_AVAILABLE);
+    // a digest the dispatched plan does not name
+    await expect(asked(ORG, PROJ, plan("c".repeat(64)), { digest: record.digest })).rejects.toThrow(FIXTURE_SET_NOT_AVAILABLE);
+    await expect(asked(ORG, PROJ, {}, { digest: record.digest })).rejects.toThrow(FIXTURE_SET_NOT_AVAILABLE);
+    // the body names a digest and nothing else
+    await expect(asked(ORG, PROJ, plan(record.digest), { digest: record.digest, orgId: OTHER_ORG })).rejects.toThrow(/digest and nothing else/u);
+    // withdrawn
+    await store.withdraw(ORG, PROJ, record.digest, verifiedFixtureDecision({ orgId: ORG, project: PROJ, actor: "maya", role: "maintainer", action: "withdraw", digest: record.digest, signedInAt: undefined, schemaSynth: false })!);
+    await expect(asked(ORG, PROJ, plan(record.digest), { digest: record.digest })).rejects.toThrow(FIXTURE_SET_NOT_AVAILABLE);
+  });
+
+  it("reads the digests a task's plan and a preparation's services name, and nothing else", () => {
+    const digest = "d".repeat(64);
+    expect(fixtureDigestsOfDispatch({ testEnvironment: { dependencies: [{ backing: "fake", fake: { fixtureSetRef: digest } }, { backing: "local" }] } })).toEqual([digest]);
+    expect(fixtureDigestsOfDispatch({ testServices: { dependencies: [{ backing: "fake", fake: { fixtureSetRef: digest } }] } })).toEqual([digest]);
+    expect(fixtureDigestsOfDispatch({ readiness: [] })).toEqual([]);
+    expect(fixtureDigestsOfDispatch(undefined)).toEqual([]);
+  });
+});
+
+describe("the approve route and the card feed", () => {
+  const MAINTAINER: DecisionCaller = { orgId: ORG, developerId: "dev-maintainer" };
+  const MEMBER: DecisionCaller = { orgId: ORG, developerId: "dev-member" };
+  const REQ = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+  async function routes() {
+    const { store, documents } = world();
+    await documents.put({ item: { ...orgProjectCatalogKey(ORG, PROJ), entityType: "PROJECT_CATALOG" } });
+    const record = await submitDraft(store);
+    const may = (caller: DecisionCaller): boolean => caller.developerId === MAINTAINER.developerId;
+    const sources: DecisionSources = {
+      list: (caller) => fixtureCardItems({ store: documents, fixtures: store, log: () => undefined, mayAnswer: () => Promise.resolve(may(caller)) }, ORG),
+      locks: () => Promise.resolve({}),
+    };
+    const performer = createDecisionPerformer({ approve_fixture_set: fixtureCardActs({ fixtures: store, companyId: ORG, personOf: (caller) => caller.developerId, mayAnswer: (caller) => Promise.resolve(may(caller)) }) });
+    const decisions = inMemoryDecisionStore(() => NOW.getTime());
+    const deps = { sources, performer, store: decisions, now: () => NOW.getTime() };
+    const call = (caller: DecisionCaller, method: string, pathname: string, body?: unknown) => routeDecisionCards(deps, caller, { method, pathname, searchParams: new URLSearchParams(), body });
+    return { store, documents, record, call, performer };
+  }
+
+  it("shows a pending fake, with its source page and the calls it answers, only to a person who may decide it", async () => {
+    const t = await routes();
+    const view = DecisionCardsViewSchema.parse((await t.call(MAINTAINER, "GET", "/v1/app/decisions"))?.body);
+    expect(view.cards.map((card) => card.kind)).toEqual(["approve_fixture_set"]);
+    const detail = JSON.stringify(view.details[view.cards[0]!.id]);
+    expect(detail).toContain("https://docs.stripe.com/api/charges");
+    expect(detail).toContain("POST /v1/charges");
+    expect(DecisionCardsViewSchema.parse((await t.call(MEMBER, "GET", "/v1/app/decisions"))?.body).cards).toEqual([]);
+  });
+
+  it("a maintainer approves it with the existing decision, after opening the evidence; a member has no such card and a forged press is refused by the store's own lock", async () => {
+    const t = await routes();
+    const view = DecisionCardsViewSchema.parse((await t.call(MAINTAINER, "GET", "/v1/app/decisions"))?.body);
+    const card = view.cards[0]!;
+    const path = decisionCardPath(card.id);
+    const shownDigest = view.digests[card.id]!;
+    // a member: no card, so no route
+    await expect(t.call(MEMBER, "POST", `${path}/approve`, { requestId: REQ(1), shownDigest })).rejects.toThrow(/no longer waiting/u);
+    await expect(t.call(MEMBER, "POST", `${path}/reject`, { requestId: REQ(2), reason: "not_now" })).rejects.toThrow(/no longer waiting/u);
+    // the performer on its own, with the live rule saying no: refused, and nothing is decided
+    const item = (await fixtureCardItems({ store: t.documents, fixtures: t.store, log: () => undefined, mayAnswer: () => Promise.resolve(true) }, ORG))[0]!;
+    expect(await t.performer.approve(MEMBER, { card, item, requestId: REQ(3) })).toEqual({ kind: "refused", reason: "forbidden" });
+    expect((await t.store.record(ORG, PROJ, t.record.digest) as { record: { status: string } }).record.status).toBe("pending");
+    // the maintainer must open the evidence first, then approves
+    await expect(t.call(MAINTAINER, "POST", `${path}/approve`, { requestId: REQ(4), shownDigest })).rejects.toThrow(/Open the evidence first/u);
+    expect((await t.call(MAINTAINER, "POST", `${path}/evidence-opened`, { requestId: REQ(5), shownDigest }))?.statusCode).toBe(200);
+    const answer = await t.call(MAINTAINER, "POST", `${path}/approve`, { requestId: REQ(6), shownDigest });
+    expect(answer?.statusCode).toBe(200);
+    expect((await t.store.record(ORG, PROJ, t.record.digest) as { record: { status: string; decidedBy: string } }).record).toMatchObject({ status: "approved", decidedBy: "dev-maintainer" });
+    // an approved fake is not a card any more
+    expect(DecisionCardsViewSchema.parse((await t.call(MAINTAINER, "GET", "/v1/app/decisions"))?.body).cards).toEqual([]);
+  });
+
+  it("a card of an older set cannot approve another: the digest on the card is the one decided", async () => {
+    const t = await routes();
+    const item = (await fixtureCardItems({ store: t.documents, fixtures: t.store, log: () => undefined, mayAnswer: () => Promise.resolve(true) }, ORG))[0]!;
+    const stale = { ...item, contentVersion: "e".repeat(64) };
+    const outcome = await t.performer.approve(MAINTAINER, { card: { id: "approve_fixture_set:x", kind: "approve_fixture_set" } as never, item: stale, requestId: REQ(7) });
+    expect(outcome).toEqual({ kind: "refused", reason: "stale" });
+    expect((await t.store.record(ORG, PROJ, t.record.digest) as { record: { status: string } }).record.status).toBe("pending");
+  });
+});
+
+// ---- drafting
+
+const stripeGuarded = (calls: string[] = []): GuardedFetch => async (address) => { calls.push(address); return new Response("Create a charge. POST /v1/charges", { status: 200 }); };
+function drafterOf(over: Partial<AutoDraftDeps> = {}) {
+  const w = world();
+  const deps: AutoDraftDeps = {
+    store: w.documents, fixtures: w.store, index: documentFixtureIndex(w.documents), model: { draft: () => Promise.resolve(ANSWER) }, guardedFetch: stripeGuarded(), deny: () => Promise.resolve(NO_DENY), now: () => NOW.getTime(), ...over,
+  };
+  return { ...w, deps };
+}
+const detection = (services: Array<{ host: string; name: string; operations: OutsideOperation[]; envNames?: string[] }>) => ({ services: services.map((service) => ({ ...service, hasDocsSource: outsideDocsSourceOf(service.host) !== undefined, envNames: service.envNames ?? [] })) });
+const STRIPE_SERVICE = { host: "api.stripe.com", name: "Stripe", operations: OPERATIONS, envNames: ["STRIPE_API_BASE"] };
+
+describe("drafting runs by itself and never blocks a task", () => {
+  it("drafts a pending set for an outside API with none, reading one allowed page, and records what was seen for the plan", async () => {
+    const calls: string[] = [];
+    const t = drafterOf({ guardedFetch: stripeGuarded(calls) });
+    const result = await autoDraftFixtures(t.deps, { orgId: ORG, project: PROJ, detection: detection([STRIPE_SERVICE]) });
+    expect(result).toEqual({ drafted: ["Stripe"], notes: [] });
+    expect(calls).toEqual(["https://docs.stripe.com/api/charges"]);
+    const rows = await t.documents.query({ pk: `ORG#${ORG}#PROJECT#${PROJ}`, sk: { op: "beginsWith", prefix: "FIXTURE#" } });
+    expect(rows.items).toHaveLength(1);
+    expect(rows.items[0]).toMatchObject({ status: "pending", origin: "imported", recordedFrom: "written", submittedBy: "rovara" });
+    expect(await readSeenServices(t.documents, ORG, PROJ)).toMatchObject([{ host: "api.stripe.com", envNames: ["STRIPE_API_BASE"] }]);
+    // the second look finds a set waiting and drafts nothing more
+    expect(await autoDraftFixtures(t.deps, { orgId: ORG, project: PROJ, detection: detection([STRIPE_SERVICE]) })).toEqual({ drafted: [], notes: [] });
+    expect((await t.documents.query({ pk: `ORG#${ORG}#PROJECT#${PROJ}`, sk: { op: "beginsWith", prefix: "FIXTURE#" } })).items).toHaveLength(1);
+  });
+
+  it("turns every failure into a note and never throws: a model that is down, a page that cannot be read, no model, an answer in the wrong shape", async () => {
+    const down = drafterOf({ model: { draft: () => Promise.reject(new Error("down")) } });
+    expect(await autoDraftFixtures(down.deps, { orgId: ORG, project: PROJ, detection: detection([STRIPE_SERVICE]) })).toEqual({ drafted: [], notes: [AUTO_DRAFT_NOTES.failed("Stripe", "model_unavailable")] });
+    // a failed service is left alone for the day, not tried at every start
+    const model = vi.fn(() => Promise.resolve(ANSWER));
+    const retry = drafterOf({ model: { draft: model }, guardedFetch: () => Promise.reject(new Error("net")) });
+    const first = await autoDraftFixtures(retry.deps, { orgId: ORG, project: PROJ, detection: detection([STRIPE_SERVICE]) });
+    expect(first.notes).toEqual([AUTO_DRAFT_NOTES.failed("Stripe", "docs_unreadable")]);
+    expect(await autoDraftFixtures(retry.deps, { orgId: ORG, project: PROJ, detection: detection([STRIPE_SERVICE]) })).toEqual({ drafted: [], notes: [] });
+    expect(model).not.toHaveBeenCalled();
+    expect(await autoDraftFixtures(drafterOf({ model: undefined }).deps, { orgId: ORG, project: PROJ, detection: detection([STRIPE_SERVICE]) })).toEqual({ drafted: [], notes: [AUTO_DRAFT_NOTES.off] });
+    const bad = drafterOf({ model: { draft: () => Promise.resolve({ nothing: true }) } });
+    expect((await autoDraftFixtures(bad.deps, { orgId: ORG, project: PROJ, detection: detection([STRIPE_SERVICE]) })).notes).toEqual([AUTO_DRAFT_NOTES.failed("Stripe", "answer_invalid")]);
+    // a store that fails is still no error
+    const broken = drafterOf();
+    broken.deps.store = { ...broken.documents, get: () => Promise.reject(new Error("table down")), put: () => Promise.reject(new Error("table down")), query: () => Promise.reject(new Error("table down")), delete: () => Promise.reject(new Error("table down")) } as never;
+    await expect(autoDraftFixtures(broken.deps, { orgId: ORG, project: PROJ, detection: detection([STRIPE_SERVICE]) })).resolves.toMatchObject({ drafted: [] });
+  });
+
+  it("a hanging model does not hold Get ready or a task start past the wait, and a start of a project with no repository reads nothing", async () => {
+    const hung = drafterOf({ model: { draft: () => new Promise(() => undefined) } });
+    const files: Record<string, string> = { "src/pay.ts": 'import Stripe from "stripe";\nconst stripe = new Stripe(k, { host: process.env.STRIPE_API_BASE });\nstripe.charges.create({ amount: 1 });\n' };
+    const handle = {
+      name: "web", defaultBranch: "main", repository: { url: "https://github.com/acme/web" }, scope: { orgId: ORG },
+      host: { baseBranchHead: () => Promise.resolve("a".repeat(40)), repositoryTree: () => Promise.resolve({ entries: Object.keys(files).map((path) => ({ kind: "file", path })), complete: true }), fileAtRevision: (_r: unknown, path: string) => Promise.resolve(files[path]) },
+    };
+    const drafting = createFixtureDrafting({ orgId: ORG, store: hung.documents, codeHosts: undefined, drafter: () => hung.deps, env: {}, now: () => NOW.getTime(), waitMs: 60 });
+    const started = Date.now();
+    expect(await drafting.atGetReady({ project: PROJ, handle: handle as never, commit: "a".repeat(40) })).toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(await drafting.atStart({ project: PROJ, definition: { repositories: [{ name: "web", url: "https://github.com/acme/web" }] } })).toBeUndefined();
+    // switched off: nothing is looked at
+    const off = createFixtureDrafting({ orgId: ORG, store: hung.documents, codeHosts: undefined, drafter: () => { throw new Error("must not be asked"); }, env: { ROVARA_TEST_SERVICES: "0" }, now: () => NOW.getTime() });
+    expect(await off.atGetReady({ project: PROJ, handle: handle as never, commit: "a".repeat(40) })).toBeUndefined();
+  });
+
+  it("at the end of Get ready, reads the repository the run read and drafts a pending set for what it calls", async () => {
+    const t = drafterOf();
+    const files: Record<string, string> = { "src/pay.ts": 'import Stripe from "stripe";\nconst stripe = new Stripe(k, { host: process.env.STRIPE_API_BASE });\nexport const charge = () => stripe.charges.create({ amount: 1 });\n' };
+    const handle = {
+      name: "web", defaultBranch: "main", repository: { url: "https://github.com/acme/web" }, scope: { orgId: ORG },
+      host: { baseBranchHead: () => Promise.resolve("a".repeat(40)), repositoryTree: () => Promise.resolve({ entries: Object.keys(files).map((path) => ({ kind: "file", path })), complete: true }), fileAtRevision: (_r: unknown, path: string) => Promise.resolve(files[path]) },
+    };
+    const drafting = createFixtureDrafting({ orgId: ORG, store: t.documents, codeHosts: undefined, drafter: () => ({ ...t.deps, model: { draft: () => Promise.resolve({ answers: [{ operation: "POST /v1/charges", path: "/v1/charges", requestBody: "amount=1", requestContentType: "application/x-www-form-urlencoded", status: 200, responseBody: { id: "ch_test_0001" } }] }) } }), env: {}, now: () => NOW.getTime() });
+    expect(await drafting.atGetReady({ project: PROJ, handle: handle as never, commit: "a".repeat(40) })).toEqual({ drafted: ["Stripe"], notes: [] });
+    expect((await t.documents.query({ pk: `ORG#${ORG}#PROJECT#${PROJ}`, sk: { op: "beginsWith", prefix: "FIXTURE#" } })).items).toHaveLength(1);
+  });
+
+  it("the start never fails or waits on a drafter that throws", async () => {
+    const drafting = { atStart: vi.fn(() => Promise.reject(new Error("boom"))), atGetReady: vi.fn() };
+    const env = createTaskTestEnvironment({ store: new MemoryDocumentStore(), now: () => NOW.getTime(), env: {} }, { orgId: ORG, fixtureDrafting: drafting });
+    await expect(env.forStart({ project: PROJ, taskId: "11111111-1111-4111-8111-111111111111", definition: { repositories: [] } })).resolves.toEqual({});
+    expect(drafting.atStart).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a documentation address a project admin names", () => {
+  const OTHER = { host: "api.example-pay.com", name: "api.example-pay.com", operations: [{ host: "api.example-pay.com", name: "POST /v1/refunds/{param}", method: "POST" as const, path: "/v1/refunds/{param}", seen: [{ file: "src/refund.ts", line: 2, inTest: true }] }] };
+  const REFUND_ANSWER = { answers: [{ operation: "POST /v1/refunds/{param}", path: "/v1/refunds/re_test_1", requestBody: {}, status: 200, responseBody: { id: "re_test_1", status: "succeeded" } }] };
+
+  it("takes only one https page: no http, user information, port, query, fragment or whole site", () => {
+    expect(adminDocsSourceOf("api.example-pay.com", "https://docs.example-pay.com/api/refunds")).toMatchObject({ host: "api.example-pay.com", fetch: [{ host: "docs.example-pay.com", pathPrefixes: ["/api/refunds"] }] });
+    for (const bad of ["http://docs.example-pay.com/api", "https://u:p@docs.example-pay.com/api", "https://docs.example-pay.com:8443/api", "https://docs.example-pay.com/api?x=1", "https://docs.example-pay.com/api#a", "https://docs.example-pay.com/", "https://127.0.0.1/api", "https://localhost/api", "https://docs.example-pay.com/a/../b"]) expect(adminDocsSourceOf("api.example-pay.com", bad), bad).toBeUndefined();
+    expect(adminDocsSourceOf("not a host", "https://docs.example-pay.com/api")).toBeUndefined();
+  });
+
+  it("a service with no built-in source is a note until an admin names a page; then it is drafted from that page, still pending, and the page is fetched only at the named address", async () => {
+    const calls: string[] = [];
+    const t = drafterOf({ model: { draft: () => Promise.resolve(REFUND_ANSWER) }, guardedFetch: stripeGuarded(calls) });
+    const first = await autoDraftFixtures(t.deps, { orgId: ORG, project: PROJ, detection: detection([OTHER]) });
+    expect(first).toEqual({ drafted: [], notes: [AUTO_DRAFT_NOTES.noSource("api.example-pay.com")] });
+    expect(calls).toEqual([]);
+    expect(await saveFixtureDocsUrl(t.documents, ORG, PROJ, { host: "api.example-pay.com", url: "http://docs.example-pay.com/api/refunds", setBy: "dev", at: "2026-12-13T12:00:00.000Z" })).toBe(false);
+    expect(await saveFixtureDocsUrl(t.documents, ORG, PROJ, { host: "api.example-pay.com", url: "https://docs.example-pay.com/api/refunds", setBy: "dev", at: "2026-12-13T12:00:00.000Z" })).toBe(true);
+    expect(await listFixtureDocsUrls(t.documents, ORG, PROJ)).toMatchObject([{ host: "api.example-pay.com", url: "https://docs.example-pay.com/api/refunds" }]);
+    // naming a page clears the day's "no source" row, so the next look drafts
+    const second = await autoDraftFixtures(t.deps, { orgId: ORG, project: PROJ, detection: detection([OTHER]) });
+    expect(second).toEqual({ drafted: ["api.example-pay.com"], notes: [] });
+    expect(calls).toEqual(["https://docs.example-pay.com/api/refunds"]);
+    const rows = await t.documents.query({ pk: `ORG#${ORG}#PROJECT#${PROJ}`, sk: { op: "beginsWith", prefix: "FIXTURE#" } });
+    expect(rows.items[0]).toMatchObject({ status: "pending", family: "http:api.example-pay.com" });
+  });
+
+  it("the project's own OpenAPI file goes the same path: drafted from it, citing its address, pending until approved", async () => {
+    const calls: string[] = [];
+    const spec = new TextEncoder().encode("openapi: 3.0.0\nservers:\n  - url: https://api.example-pay.com\npaths:\n  /v1/refunds/{id}:\n    post: {}\n");
+    const address = "https://github.com/acme/web/blob/" + "a".repeat(40) + "/openapi.yaml";
+    const t = drafterOf({ model: { draft: () => Promise.resolve(REFUND_ANSWER) }, guardedFetch: stripeGuarded(calls) });
+    const result = await autoDraftFixtures(t.deps, { orgId: ORG, project: PROJ, detection: detection([OTHER]), ownSpec: () => Promise.resolve({ address, bytes: spec }) });
+    expect(result.drafted).toEqual(["api.example-pay.com"]);
+    expect(calls).toEqual([]);
+    const row = (await t.documents.query({ pk: `ORG#${ORG}#PROJECT#${PROJ}`, sk: { op: "beginsWith", prefix: "FIXTURE#" } })).items[0]!;
+    const review = await t.store.review(ORG, PROJ, row["digest"] as string);
+    expect(review.ok && review.review.source?.url).toBe(address);
+    expect(review.ok && review.record.status).toBe("pending");
+  });
+
+  it("is named only by a company owner or admin or the project's administrator: a reader is refused, a stranger sees nothing", async () => {
+    const documents = new MemoryDocumentStore();
+    const audit: unknown[] = [];
+    const call = (standing: unknown, method: string, body?: unknown) => routeHostedFixtureDocs({
+      request: { method, path: `/v1/app/projects/${PROJ}/fake-docs`, headers: {}, body: body === undefined ? undefined : JSON.stringify(body) } as never, path: `/v1/app/projects/${PROJ}/fake-docs`,
+      principal: { personId: "p".repeat(64) } as never, companyId: ORG, flow: { store: documents, projects: { latest: () => Promise.resolve({ definition: {} }) } } as never,
+      wiring: { standing: () => Promise.resolve(standing as never) }, audit: { record: (event) => { audit.push(event); return Promise.resolve(); } }, now: () => NOW.getTime(),
+    });
+    const body = { host: "api.example-pay.com", url: "https://docs.example-pay.com/api/refunds" };
+    expect((await call(undefined, "GET")).statusCode).toBe(404);
+    expect((await call({ access: "view" }, "GET")).statusCode).toBe(200);
+    expect((await call({ access: "view" }, "PUT", body)).statusCode).toBe(403);
+    expect(audit).toEqual([]);
+    const managed = { access: "manage", basis: "company-admin", role: "admin" };
+    expect((await call(managed, "PUT", { host: "api.example-pay.com", url: "http://docs.example-pay.com/api" })).statusCode).toBeGreaterThanOrEqual(400);
+    expect((await call(managed, "PUT", { ...body, extra: 1 })).statusCode).toBeGreaterThanOrEqual(400);
+    const saved = await call(managed, "PUT", body);
+    expect(saved.statusCode).toBe(200);
+    expect(JSON.parse(saved.body ?? "{}")).toMatchObject({ canEdit: true, docs: [{ host: "api.example-pay.com", url: body.url }] });
+    expect(audit).toHaveLength(1);
+  });
+});
+
+describe("the plan at task start", () => {
+  const taskId = "11111111-1111-4111-8111-111111111111";
+  const READINESS = [{ cwd: "service", executable: "pytest", args: ["-q"], timeoutSeconds: 600 }] as never;
+
+  async function planWorld(approveIt: boolean) {
+    const t = drafterOf();
+    const definition = { name: PROJ, revision: 1, repositories: [{ name: "payments", url: "https://github.com/acme/web", path: "repo/payments", defaultBranch: "main", credentialRef: "github", host: { kind: "fake" } }], setup: [], readiness: [], orchestratorInstructions: "Build it." };
+    await t.documents.put({ item: { ...projectRevisionKey(ORG, PROJ, 1), definition: definition as never } });
+    await t.documents.put({ item: { ...orgProjectCatalogKey(ORG, PROJ), latestRevision: 1 } });
+    await autoDraftFixtures(t.deps, { orgId: ORG, project: PROJ, detection: detection([STRIPE_SERVICE]) });
+    const rows = (await t.documents.query({ pk: `ORG#${ORG}#PROJECT#${PROJ}`, sk: { op: "beginsWith", prefix: "FIXTURE#" } })).items;
+    const digest = rows[0]!["digest"] as string;
+    if (approveIt) await t.store.approve(ORG, PROJ, digest, decisionFor(ORG, digest));
+    const environment = createTaskTestEnvironment({ store: t.documents, now: () => NOW.getTime(), env: {}, serviceCatalog: () => Promise.resolve(verifiedCatalog(pinnedCatalog())), fixtureStore: () => t.store }, { orgId: ORG });
+    return { t, digest, environment };
+  }
+
+  it("names an approved set, pinned by its digest, for the outside service the project calls (a request the set has no answer for fails)", async () => {
+    const { digest, environment } = await planWorld(true);
+    const step = await environment.stepPlan({ project: PROJ, taskId, mode: "CHECKS", readiness: READINESS });
+    expect(step?.plan.dependencies).toMatchObject([{ family: "http:api.stripe.com", backing: "fake", fake: { fixtureSetRef: digest, unmatched: "fail" }, connect: [{ name: "STRIPE_API_BASE" }] }]);
+    expect(step?.fixtureDigests).toEqual([digest]);
+    expect(step?.requires).toContain("task.testServices.fake.v1");
+    const coding = await environment.stepPlan({ project: PROJ, taskId, mode: "IMPLEMENT", readiness: READINESS });
+    expect(coding?.plan.dependencies?.[0]?.fake?.fixtureSetRef).toBe(digest);
+  });
+
+  it("names nothing while the set is only pending, and nothing for another org's set", async () => {
+    const pending = await planWorld(false);
+    expect(await pending.environment.stepPlan({ project: PROJ, taskId, mode: "CHECKS", readiness: READINESS })).toBeUndefined();
+    const approved = await planWorld(true);
+    const other = createTaskTestEnvironment({ store: approved.t.documents, now: () => NOW.getTime(), env: {}, serviceCatalog: () => Promise.resolve(verifiedCatalog(pinnedCatalog())), fixtureStore: () => approved.t.store }, { orgId: OTHER_ORG });
+    expect(await other.stepPlan({ project: PROJ, taskId, mode: "CHECKS", readiness: READINESS })).toBeUndefined();
+    // test services switched off: the plan is what it was
+    const off = createTaskTestEnvironment({ store: approved.t.documents, now: () => NOW.getTime(), env: { ROVARA_TEST_SERVICES: "0" }, serviceCatalog: () => Promise.resolve(verifiedCatalog(pinnedCatalog())), fixtureStore: () => approved.t.store }, { orgId: ORG });
+    expect(await off.stepPlan({ project: PROJ, taskId, mode: "CHECKS", readiness: READINESS })).toBeUndefined();
+  });
+});
+
+describe("one fake system", () => {
+  it("leaves out a general fake for a service an approved fake already answers, and keeps the rest strict", () => {
+    const plan = { dependencies: [{ backing: "fake", connect: [{ name: "STRIPE_API_BASE" }] }, { backing: "local", connect: [{ name: "DATABASE_URL" }] }] };
+    expect(generalFakesLeftTo({ services: [{ variable: "STRIPE_API_BASE" }, { variable: "PAYMENTS_API_URL" }] }, plan)).toEqual({ services: [{ variable: "PAYMENTS_API_URL" }] });
+    expect(generalFakesLeftTo({ services: [{ variable: "STRIPE_API_BASE" }] }, plan)).toBeUndefined();
+    expect(generalFakesLeftTo({ services: [{ variable: "DATABASE_URL" }] }, plan)).toEqual({ services: [{ variable: "DATABASE_URL" }] });
+    expect(generalFakesLeftTo(undefined, plan)).toBeUndefined();
+    expect(generalFakesLeftTo({ services: [{ variable: "X_URL" }] }, undefined)).toEqual({ services: [{ variable: "X_URL" }] });
+  });
+
+  it("reads a model's JSON out of a fenced or chatty reply, and an unreadable one as the wrong shape", () => {
+    expect(jsonOf("Here you go:\n```json\n{\"answers\":[]}\n```")).toEqual({ answers: [] });
+    expect(jsonOf("no json")).toEqual({});
+    expect(jsonOf("{broken")).toEqual({});
+  });
+});

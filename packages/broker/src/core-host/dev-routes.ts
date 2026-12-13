@@ -139,6 +139,7 @@ import { isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "./h
 import { createTaskActionRoutes, type TaskActionChat } from "./task-action-routes.js";
 import type { CompanyAdmin } from "../core/task-actions/types.js";
 import { isTicketUpdatesPath, routeHostedTicketUpdates, type HostedTicketUpdatesWiring } from "./ticket-updates-routes.js";
+import { isFixtureDocsPath, routeHostedFixtureDocs } from "./fixture-docs-routes.js";
 import { isProjectSecretsPath, routeHostedProjectSecrets, type HostedProjectSecretsWiring } from "./project-secrets-routes.js";
 import { isIntakePath, routeHostedIntake, type HostedIntakeAppWiring } from "./intake-routes.js";
 import { roleMay, taskMay } from "../developer/role-may.js";
@@ -387,7 +388,7 @@ const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boo
   isHostedMergePath, isHostDecidePath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
   isEnvironmentScanPath, isEnvironmentBuildsPath, isEnvironmentSessionPath, isEvalCheckPath, isAgentDirectoryPath, isAgentGuardrailsPath, isIdentityLinkingSettingPath, isDesignReviewCompanyPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
-  isTicketUpdatesPath, isProjectSecretsPath, isIntakePath, isPrFeedbackPath, isProjectRulesPath, isProjectBrowserEvidencePath,
+  isTicketUpdatesPath, isFixtureDocsPath, isProjectSecretsPath, isIntakePath, isPrFeedbackPath, isProjectRulesPath, isProjectBrowserEvidencePath,
 ];
 
 /** Only the methods the core's handlers serve: anything else under these paths stays the old broker's (a playbook PUT is its editor's). */
@@ -1327,6 +1328,13 @@ async function handleProjectOpsRoute(ctx: RouteContext): Promise<RouteOutcome> {
     // SECRETS: the company's own runtime and store; the standing is read live for this request; the request's audit sink names the caller. No route answers a stored value.
     return await routeHostedProjectSecrets({
       request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps, wiring: requireWired(ctx.target.wiring.projectSecrets),
+      audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
+    });
+  }
+  if (isFixtureDocsPath(ctx.path, ctx.request.method)) {
+    // Fakes of outside APIs: the documentation page a project admin names for a service with no built-in source. The standing is the ticket settings' (read live inside); the request's audit sink names the caller.
+    return await routeHostedFixtureDocs({
+      request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps, wiring: requireWired(ctx.target.wiring.ticketUpdates),
       audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
     });
   }

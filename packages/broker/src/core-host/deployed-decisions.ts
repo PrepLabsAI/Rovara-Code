@@ -27,6 +27,8 @@ import { createDecisionService, type DecisionService, type DecisionServiceOption
 import { auditViaCaller } from "../core/audit-read/index.js";
 import { hostedKnownFailing } from "./known-failing.js";
 import { setupAskItems } from "./setup-ask-items.js";
+import { fixtureCardActs, fixtureCardItems } from "./fixture-card-items.js";
+import type { FixtureStore } from "../core/test-env/fixture-store.js";
 import { createDecisionGate } from "../core/decisions/approval-gate.js";
 import { CARD_REFUSAL_OF_GATE } from "../core/decisions/performer.js";
 import type { Credential, DecisionOutcome } from "../core/decisions/approval-gate.js";
@@ -368,6 +370,8 @@ export interface DeployedDecisionCardsOptions {
    * company and judged by the live owner rule like any other, so a stale or foreign id shows nothing. At most INVOLVED_TASKS_MAX are read; a throw lists only the person's own. Absent: the person's own index.
    */
   involvedTaskIds?: (caller: DeployedDecisionCaller) => Promise<readonly string[]>;
+  /** The install's fixture store: the fakes waiting for a person are cards, and an approve or reject on one is the store's own decision. Absent: no fake cards. */
+  fixtures?: Pick<FixtureStore, "review" | "approve" | "reject"> | undefined;
   log?: (entry: Record<string, unknown>) => void;
 }
 
@@ -628,6 +632,11 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
         mayAnswer: async (project) => roleMay(viewer.role, "project.environment.save")
           || roleMay(viewer.role, "project.environment.save", { name: project, role: await liveGrant(live, personId, project).catch(() => undefined) }),
       }, companyId);
+      // Fakes waiting for a person (drafted from public API documentation or the project's own OpenAPI file): the people who may answer a setup ask may decide them, read live.
+      const fixtureCards: Promise<DecisionItem[]> = oneTask !== undefined || options.fixtures === undefined ? Promise.resolve([]) : fixtureCardItems({
+        store: deps.store, fixtures: options.fixtures, log,
+        mayAnswer: async (project) => roleMay(viewer.role, "project.environment.save") || roleMay(viewer.role, "project.environment.save", { name: project, role: await liveGrant(live, personId, project).catch(() => undefined) }),
+      }, companyId).catch(() => []);
       /** The ids not drawn yet, each marked drawn (a task listed twice is judged once). */
       const unseen = (ids: readonly string[]): string[] => ids.filter((id) => { if (seen.has(id)) return false; seen.add(id); return true; });
       // A plan above the spending limit waits on every live company owner and admin too (the admins' pool, `waiting-index.ts`): one row per task, read only while the person is an owner or admin NOW (the live membership above, never the row).
@@ -677,6 +686,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       failing.catch(() => undefined);
       const [, asks] = await Promise.all([cards(), setupAsks]);
       items.push(...asks);
+      items.push(...await fixtureCards);
       items.push(...await failing);
       // One line per listing for the measuring: how many rows were judged, how many a task that can draw no card left out without a proof, how many paid the proofs, how many cards, and how long. Counts only.
       if (oneTask === undefined) log({ event: "decisions.list_timing", rows: drawn, skipped: tally.skipped, proved: tally.proved, cards: items.length, ms: Math.round(performance.now() - started) });
@@ -896,7 +906,14 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     const result = await kfGate.decide({ companyId, kind: "known_failing", subjectId: input.item.subjectId, requestId: input.requestId, outcome, seen: binding, credentials: [credential], card: { cardId: input.card.id, contentVersion: input.item.contentVersion }, details: { webApp: true } });
     return result.status === "refused" ? { kind: "refused", reason: CARD_REFUSAL_OF_GATE[result.reason] } : { kind: "done" };
   };
-  const performer: DecisionPerformer<DeployedDecisionCaller> = createDecisionPerformer<DeployedDecisionCaller>({ ...Object.fromEntries(WORKFLOW_DOCUMENT_CARD_KINDS.map((kind) => [kind, deployedHandler])), fix_setup: { approve: kfAct("approve"), reject: kfAct("reject") }, approve_spend: keepGoingCardActs({ deps, companyId, ownTask, personOf: (caller) => personOfCaller(companyId, caller) }) });
+  // The same live rule as the listing's: a company owner or admin, or the project's administrator, decides a fake of the project.
+  const mayDecideFake = async (caller: DeployedDecisionCaller, project: string): Promise<boolean> => {
+    const person = await forPerson(caller);
+    if (person === undefined) return false;
+    return roleMay(person.viewer.role, "project.environment.save") || roleMay(person.viewer.role, "project.environment.save", { name: project, role: await liveGrant(person.live, person.personId, project).catch(() => undefined) });
+  };
+  const fixtureHandler: KindHandler<DeployedDecisionCaller> | undefined = options.fixtures === undefined ? undefined : fixtureCardActs<DeployedDecisionCaller>({ fixtures: options.fixtures, companyId, personOf: (caller) => personOfCaller(companyId, caller), mayAnswer: mayDecideFake });
+  const performer: DecisionPerformer<DeployedDecisionCaller> = createDecisionPerformer<DeployedDecisionCaller>({ ...Object.fromEntries(WORKFLOW_DOCUMENT_CARD_KINDS.map((kind) => [kind, deployedHandler])), ...(fixtureHandler === undefined ? {} : { approve_fixture_set: fixtureHandler }), fix_setup: { approve: kfAct("approve"), reject: kfAct("reject") }, approve_spend: keepGoingCardActs({ deps, companyId, ownTask, personOf: (caller) => personOfCaller(companyId, caller) }) });
 
   return {
     decideWorkflow, sources, performer, store: documentDecisionStore({ store: deps.store, now: nowMs }), now: nowMs, reconcilePerson, omissionLog: companyLog(companyId, log),
@@ -935,6 +952,8 @@ export interface DeployedDevWiringInputs {
   decisionProofs?: DecisionProofIssuer | undefined;
   /** The company's code settings. Absent: no how we work. */
   codeSettings?: CodeSettingsReader | undefined;
+  /** The install's fixture store, for the fake cards. Absent: none. */
+  fixtures?: Pick<FixtureStore, "review" | "approve" | "reject"> | undefined;
   /** The free scan of each of a project's repositories, for How we work's Check step (the answers' code repositories through the scan memo). Absent: the Check step says nothing from the scan. */
   scans?: PlaybookServiceDeps["scans"];
   log?: (entry: Record<string, unknown>) => void;
@@ -943,7 +962,7 @@ export interface DeployedDevWiringInputs {
 /** Lane L11's part of one company's `CoreDevWiring`: the session levels always, the decision cards with the point's proof issuer, how we work with a code host and the settings. */
 export function deployedDevWiringParts(inputs: DeployedDevWiringInputs): Pick<CoreDevWiring, "members" | "decisions" | "workflowDecision" | "playbook" | "prFeedback"> {
   const playbook = deployedPlaybook({ runtime: inputs.runtime, registry: inputs.registry, codeSettings: inputs.codeSettings, scans: inputs.scans });
-  const decisions = inputs.decisionProofs === undefined ? undefined : deployedDecisionCards({ runtime: inputs.runtime, registry: inputs.registry, people: inputs.people, proofs: inputs.decisionProofs, ...(inputs.env === undefined ? {} : { env: inputs.env }), involvedTaskIds: (caller) => involvedTaskIds(inputs.runtime.flow.deps, caller.principal), ...(inputs.log === undefined ? {} : { log: inputs.log }) });
+  const decisions = inputs.decisionProofs === undefined ? undefined : deployedDecisionCards({ runtime: inputs.runtime, registry: inputs.registry, people: inputs.people, proofs: inputs.decisionProofs, ...(inputs.env === undefined ? {} : { env: inputs.env }), involvedTaskIds: (caller) => involvedTaskIds(inputs.runtime.flow.deps, caller.principal), ...(inputs.fixtures === undefined ? {} : { fixtures: inputs.fixtures }), ...(inputs.log === undefined ? {} : { log: inputs.log }) });
   return {
     prFeedback: hostedPrFeedbackRoutes(inputs.runtime.flow.deps),
     members: deployedSessionMembers(inputs.runtime.companyId, inputs.people),

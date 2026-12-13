@@ -89,6 +89,17 @@ function fixStartHead(workflow: WorkflowSnapshot): string | undefined {
 }
 
 /** General fakes (DEC 234): the CHECKS payload field while the task's project revision has the setting on; undefined (off) otherwise, and when the project cannot be read. */
+/**
+ * One fake system, not two (owner decision 12-13): a service whose base-address variable an APPROVED, digest-pinned fake of the step's plan already sets is answered by that fake, so the project's general fake (made on the spot
+ * from its OpenAPI file, never approved) is left out for it. A general fake that remains answers as it always did, strictly: made up, Made by Rovara, never change proof.
+ */
+export function generalFakesLeftTo(fakes: GeneralFakesPayload | undefined, plan: { dependencies?: ReadonlyArray<{ backing: string; connect: ReadonlyArray<{ name: string }> }> | undefined } | undefined): GeneralFakesPayload | undefined {
+  if (fakes === undefined) return undefined;
+  const taken = new Set((plan?.dependencies ?? []).filter((dependency) => dependency.backing === "fake").flatMap((dependency) => dependency.connect.map((entry) => entry.name)));
+  const services = fakes.services.filter((service) => !taken.has(service.variable));
+  return services.length === 0 ? undefined : { services };
+}
+
 async function generalFakesOf(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<GeneralFakesPayload | undefined> {
   try {
     const setting = (await deps.projects.revision(task.project, task.startingRevision))?.definition.generalFakes;
@@ -265,7 +276,7 @@ export async function startImplementation(deps: TaskFlowDeps, row: RowRef, manua
   }
   const operationId = graph === undefined ? undefined : newId(deps);
   // General fakes (slice 2): the coding run verifies with the same fakes a CHECKS round would, but only when it has checks to run.
-  const generalFakes = readiness === undefined || readiness.length === 0 ? undefined : await generalFakesOf(deps, task, workflow);
+  const generalFakes = readiness === undefined || readiness.length === 0 ? undefined : generalFakesLeftTo(await generalFakesOf(deps, task, workflow), testPlan?.plan);
   const baselineSource = await requestImplementationBaseline(deps, task);
   // "Test the tests" (mutation on the changed lines): its payload, or nothing; a worker without the feature is sent it without (mutation-check.ts).
   const mutation = await mutationDispatchPart(deps, task, workflow, readiness);
@@ -381,7 +392,7 @@ export async function startChecksRerun(deps: TaskFlowDeps, row: RowRef, retry: {
   }
   const evalRequest = await evalRequestForChecks(deps, task, workflow);
   const evalPromptLocations = evalRequest === undefined ? undefined : await promptLocationsFor(deps, task);
-  const generalFakes = await generalFakesOf(deps, task, workflow);
+  const generalFakes = generalFakesLeftTo(await generalFakesOf(deps, task, workflow), testPlan?.plan);
   const payload = jsonOf({ ...(evalRequest === undefined ? {} : { evalRequest }), ...(evalPromptLocations === undefined ? {} : { evalPromptLocations }), ...(readiness.length === 0 ? {} : { readiness }), ...(testPlan === undefined ? {} : { testEnvironment: testPlan.plan }), ...browser.payload, ...(generalFakes === undefined ? {} : { generalFakes }), ...baseOf(task, workflow) });
   const accepted = await acceptStep(deps, {
     ...byOf(row), task, workspace, requestId: manualRequestId(retry.manual, "agentx-checks", task.taskId, workflow.revision), prompt: withOwnerInstructions("Run the task's selected checks again on the current code. Do not edit files.", retry.manual), workflowMode: "CHECKS",

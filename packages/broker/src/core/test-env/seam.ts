@@ -10,6 +10,8 @@ import {
 import type { TestEnvDeps } from "./deps.js";
 import { fixtureDigestsOfPlan } from "./fixture-lookup.js";
 import { testEnvImplementPlanFor, testEnvPlanFor } from "./task-plan.js";
+import { withApprovedFakes } from "./fixture-plan.js";
+import type { FixtureDrafting } from "./fixture-drafting.js";
 import { testEnvironmentForStart } from "./usable.js";
 import { TEST_SERVICES_UNAVAILABLE_WORDS } from "./test-services-switch.js";
 
@@ -55,23 +57,27 @@ export interface StepTestPlan {
 
 export interface TaskTestEnvironment {
   /** `pin` joins the start's transaction; `environment` is the approved body the task uses, which the task's check policy is built from (its checks come first). */
-  forStart(input: { project: string; taskId: string }): Promise<{ pin?: TransactItem; environment?: TestEnvironmentBody }>;
+  forStart(input: { project: string; taskId: string; /** The project's stored definition: where its repositories sit, for the services the task's checks need (AUTO-SERVICES). */ definition?: { repositories: readonly unknown[] } }): Promise<{ pin?: TransactItem; environment?: TestEnvironmentBody }>;
   /** `CHECKS` runs get the full plan (their first commands must be the environment's checks); `IMPLEMENT` gets only the dependency plan, and only when the environment has dependencies. A plan that cannot be built throws a fixed sentence (the caller blocks the step with it). */
   stepPlan(input: { project: string; taskId: string; mode: "IMPLEMENT" | "CHECKS"; readiness?: readonly ProjectCommand[] }): Promise<StepTestPlan | undefined>;
 }
 
-export function createTaskTestEnvironment(deps: TestEnvDeps, options: { orgId: OrgId }): TaskTestEnvironment {
+export function createTaskTestEnvironment(deps: TestEnvDeps, options: { orgId: OrgId; /** Drafts fakes of the outside APIs the project calls (fixture-drafting.ts). Absent: nothing is drafted. A start waits for it at most `FIXTURE_START_WAIT_MS`, and it never fails a start. */ fixtureDrafting?: FixtureDrafting | undefined }): TaskTestEnvironment {
   const env = deps.env ?? process.env;
   return {
     async forStart(input) {
       const { pin, used } = await testEnvironmentForStart(deps, { orgId: options.orgId, project: input.project, taskId: input.taskId }, env);
+      // Fakes drafted from public API documentation: a project whose code calls an outside API with no fake gets a pending one (a person approves it on its card). Never blocks, never fails the start.
+      if (options.fixtureDrafting !== undefined && input.definition !== undefined) await options.fixtureDrafting.atStart({ project: input.project, definition: input.definition }).catch(() => undefined);
       return { ...(pin === undefined ? {} : { pin }), ...(used === undefined ? {} : { environment: used.environment }) };
     },
     async stepPlan(input) {
       const scope = { orgId: options.orgId, project: input.project, taskId: input.taskId };
-      const plan = input.mode === "CHECKS"
+      const environmentPlan = input.mode === "CHECKS"
         ? input.readiness === undefined ? undefined : await testEnvPlanFor(deps, { ...scope, readiness: input.readiness }, env)
         : await testEnvImplementPlanFor(deps, { ...scope, ...(input.readiness === undefined ? {} : { readiness: input.readiness }) }, env);
+      // The project's APPROVED fakes of the outside services its code calls (fixture-plan.ts): only approved, digest-pinned sets, only for services the plan does not already start.
+      const plan = await withApprovedFakes(deps, { orgId: options.orgId, project: input.project, mode: input.mode, ...(input.readiness === undefined ? {} : { readiness: input.readiness }) }, env, environmentPlan);
       return plan === undefined ? undefined : { plan, fixtureDigests: fixtureDigestsOfPlan(plan), requires: featuresForTestPlan(undefined, plan) };
     },
   };

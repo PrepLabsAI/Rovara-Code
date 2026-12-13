@@ -20,7 +20,7 @@ export type FixtureStoreFactory = (denyFor: FixtureDenyFor) => FixtureReadPort;
 const NO_DENY_LIST: FixtureDenyFor = () => Promise.reject(new Error("a record read needs no production list"));
 
 /** The store for a read of rows (`record`) only. Undefined without a factory. */
-export const recordsOf = (factory: FixtureStoreFactory | undefined): Pick<FixtureReadPort, "record"> | undefined => factory?.(NO_DENY_LIST);
+export const recordsOf = (factory: FixtureStoreFactory | undefined): Pick<FixtureReadPort, "record" | "approvedOf"> | undefined => factory?.(NO_DENY_LIST);
 
 /** An approved fixture set, as the plan and the evidence need it. */
 export interface ApprovedFixture {

@@ -58,3 +58,15 @@ export function fixtureObjectPortOf(storage: ObjectStorage, options: { presign?:
     },
   };
 }
+
+/** The longest a signed read of the object store lives (S3's own limit for a link signed this way). The store's 15-minute figure is clamped to it, and the callback answers the time the link really ends. */
+export const FIXTURE_PRESIGN_MAX_SECONDS = 300;
+
+/**
+ * The `presign` option of `fixtureObjectPortOf` for an object store that can sign read links (`S3ObjectStorage.presignGet`; the port itself has none). A store that cannot makes the port refuse, as before. The link is for one key,
+ * served as a JSON download, and lives at most `FIXTURE_PRESIGN_MAX_SECONDS`.
+ */
+export function fixturePresignOf(storage: ObjectStorage): ((key: string, expiresInSeconds: number) => Promise<string>) | undefined {
+  const signer = (storage as { presignGet?: (key: string, options: { contentType: string; disposition: "inline" | "attachment"; expiresInSeconds?: number }) => Promise<string> }).presignGet;
+  return signer === undefined ? undefined : (key, seconds) => signer.call(storage, key, { contentType: "application/json", disposition: "attachment", expiresInSeconds: Math.min(seconds, FIXTURE_PRESIGN_MAX_SECONDS) });
+}

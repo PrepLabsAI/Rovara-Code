@@ -68,7 +68,7 @@ export function unitRunOfRow(row: ProfileRow, evidence: CapabilityEvidence, now:
 }
 
 /** The repository at the run's commit as a detector sees it: the files' paths from one tree read, and the bounded reader over its host. Undefined when the host cannot list (nothing is guessed). */
-async function readerAt(handle: ScanRepositoryHandle, commit: string) {
+export async function readerAt(handle: ScanRepositoryHandle, commit: string) {
   if (handle.host.repositoryTree === undefined) return undefined;
   const tree = await handle.host.repositoryTree(handle.repository, commit, handle.scope, { timeoutMs: HOST_TIMEOUT_MS });
   const paths = tree.entries.filter((entry) => entry.kind === "file").map((entry) => entry.path);

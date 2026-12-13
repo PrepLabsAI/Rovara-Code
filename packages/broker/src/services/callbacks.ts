@@ -50,6 +50,7 @@ import { readDesignTemplate } from "../core/design-review/template.js";
 import { DESIGN_REVIEW_RESULT_MAX_BYTES } from "../core/design-review/outcome.js";
 import { handleSetupAgentCallback, type SetupAgentCallbackDeps } from "../core/environment/callback.js";
 import { handleWikiBuildCallback, type WikiBuildCallbackDeps } from "../core/wiki-build/callback.js";
+import { FIXTURE_SET_ACTION, handleFixtureSetCallback, type FixtureCallbackDeps } from "../core/test-env/fixture-callback.js";
 import type { RepositoryCredential, RepositoryGrantService } from "../repository-access.js";
 import { registryCredentialRoute } from "../core/project-registries/operations.js";
 import { projectSecretsRoute } from "../core/project-secrets/exchange.js"; import { exchangeGitCredential } from "./repository-exchange.js";
@@ -123,6 +124,8 @@ export interface CallbackDeps {
    * nothing the worker sends is read but the result's own body, and only for the request and claim this operation was made for. Absent: a health run is not served.
    */
   evalHealth?: EvalHealthRunDeps | undefined;
+  /** Test services: the install's fixture store, for the worker's `fixture-set` callback (a fresh read address of an approved set its own plan names). Absent: the action is not served. */
+  fixtures?: Pick<FixtureCallbackDeps, "fixtures"> | undefined;
 }
 
 const json = (statusCode: number, value: unknown): BrokerResponse => ({ statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
@@ -142,7 +145,7 @@ async function operationOf(deps: CallbackDeps, workspaceId: string, operationId:
 
 /** The actions this install answers; any other the worker can make is "not available". */
 const PUBLICATION_CALLBACKS = { codebuild: publicationGateCallback, "pull-request": openPullRequest };
-export const SERVED_ACTIONS: ReadonlySet<string> = new Set(["codebuild", "feedback-bundles", "feedback-approval", "events", "artifacts", "result", "candidate-export", "candidate-build-source", "baseline-source", "e2e-admission", "e2e-evidence", "browser-evidence", "browser-evidence-sign-in", "pull-request", "pull-request-update", "setup-agent", "wiki-build", EVAL_PLAN_DELIVERY_ACTION, EVAL_HEALTH_RESULT_PATH]);
+export const SERVED_ACTIONS: ReadonlySet<string> = new Set(["codebuild", "feedback-bundles", "feedback-approval", "events", "artifacts", "result", "candidate-export", "candidate-build-source", "baseline-source", "e2e-admission", "e2e-evidence", "browser-evidence", "browser-evidence-sign-in", "pull-request", "pull-request-update", "setup-agent", "wiki-build", EVAL_PLAN_DELIVERY_ACTION, EVAL_HEALTH_RESULT_PATH, FIXTURE_SET_ACTION]);
 export const TERMINAL_OUTPUT_REFUSAL = "terminal operations cannot publish more output";
 
 /**
@@ -414,7 +417,7 @@ export function createCallbackHandler(deps: CallbackDeps): (request: BrokerReque
       const token = request.headers[CAPABILITY_HEADER];
       if (token === undefined || token === "") throw agentXError("CALLBACK_FORBIDDEN", "callback capability is required");
       if ((!SERVED_ACTIONS.has(action) && !(deps.savedEnv !== undefined && savedEnvWorkerRouteOf(request.method, bare) !== undefined)) || (action === "setup-agent" && deps.setupAgent === undefined) || (action === "wiki-build" && deps.wikiBuild === undefined) || (action === "browser-evidence-sign-in" && deps.browserEvidenceSignIn === undefined)
-        || (action === EVAL_PLAN_DELIVERY_ACTION && deps.evalPlan === undefined) || (action === EVAL_HEALTH_RESULT_PATH && deps.evalHealth === undefined)) {
+        || (action === EVAL_PLAN_DELIVERY_ACTION && deps.evalPlan === undefined) || (action === EVAL_HEALTH_RESULT_PATH && deps.evalHealth === undefined) || (action === FIXTURE_SET_ACTION && deps.fixtures === undefined)) {
         // A callback this install does not serve yet. The capability is still checked, so the answer tells an unauthorised caller nothing.
         capabilities.verify(token, action as CallbackAction);
         throw agentXError("NOT_FOUND", "this callback is not available on this install");
@@ -482,6 +485,22 @@ export function createCallbackHandler(deps: CallbackDeps): (request: BrokerReque
           // The pointer's task must be this company's AND this operation's workspace's own.
           return task !== undefined && task.companyId === deps.flow.companyId && task.workspaceId === operation.workspaceId ? task.project : undefined;
         } }, operation);
+        return { ...json(200, answer), headers: { "content-type": "application/json", "cache-control": "no-store" } };
+      }
+      if (action === FIXTURE_SET_ACTION) {
+        // The run's own company and project (the operation's, never the body's): an approved set its dispatched plan names, as a fresh signed address. No cache keeps it.
+        const located = await locateWorkspace({ store: deps.flow.store, companyId: operation.companyId }, operation.workspaceId);
+        let project: string | undefined;
+        if (located !== undefined) {
+          if (operation.kind === "prepare") project = fromDocument<WorkspaceRecord>(located.workspace)?.projectName;
+          else {
+            const pointer = fromDocument<TaskPointerRecord>(await deps.flow.store.get((await workspaceKeys(deps.flow, operation.workspaceId)).taskPointerKey()));
+            const task = pointer === undefined ? undefined : await readTask(deps.flow, pointer.taskId);
+            project = task !== undefined && task.companyId === deps.flow.companyId && task.workspaceId === operation.workspaceId ? task.project : undefined;
+          }
+        }
+        if (typeof project !== "string" || project === "") throw agentXError("NOT_FOUND", "that fixture set is not available to this run");
+        const answer = await handleFixtureSetCallback({ fixtures: deps.fixtures!.fixtures, now: () => (deps.flow.now?.() ?? new Date()).getTime() }, { orgId: operation.companyId, project }, operation.dispatch?.payload, bodyOf(request));
         return { ...json(200, answer), headers: { "content-type": "application/json", "cache-control": "no-store" } };
       }
       if (action === EVAL_HEALTH_RESULT_PATH) {
