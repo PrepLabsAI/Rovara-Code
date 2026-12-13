@@ -30,6 +30,8 @@ const UV_VALUE_FLAGS: ReadonlySet<string> = new Set(["--python", "-p", "--with",
 const NPX_VALUE_FLAGS: ReadonlySet<string> = new Set(["-p", "--package"]);
 const GO_VALUE_FLAGS: ReadonlySet<string> = new Set(["-C"]);
 const NONE: ReadonlySet<string> = new Set();
+const ENV_VALUE_FLAGS: ReadonlySet<string> = new Set(["-u", "-C", "--unset", "--chdir"]);
+const TIMEOUT_VALUE_FLAGS: ReadonlySet<string> = new Set(["-s", "-k", "--signal", "--kill-after"]);
 
 /** The index of the first word at or after `from` that is not a flag or a flag's value; stops at `--`. */
 function afterFlags(words: readonly string[], from: number, valueFlags: ReadonlySet<string>): number {
@@ -76,6 +78,20 @@ function packageManagerRunsTests(words: readonly string[], from: number, options
   return script === "test" || (options.testScripts === true && script !== undefined && TEST_SCRIPT.test(script)) || (script !== undefined && script === first && RUNNERS.has(script));
 }
 
+/** A build tool's test task: cargo, make, Maven, Gradle (`gradle9` too, a versioned launcher a toolchain image installs), rake; undefined for any other program. */
+function buildToolRunsTests(name: string, args: readonly string[], options: TestCommandOptions): boolean | undefined {
+  if (name === "cargo") {
+    const [subcommand, next] = positionals(args, 0, CARGO_VALUE_FLAGS).filter((word) => !word.startsWith("+"));
+    return subcommand === "test" || (subcommand === "nextest" && next === "run");
+  }
+  if (name === "make" || name === "gmake") return positionals(args, 0, MAKE_VALUE_FLAGS).some((word) => word === "test" || word === "check" || (options.testScripts === true && TEST_TARGET.test(word)));
+  if (name === "mvn" || name === "mvnw" || name === "mvnd") return !args.some((word) => /^-D(?:skipTests|maven\.test\.skip)(?:=true)?$/u.test(word)) && positionals(args, 0, MAVEN_VALUE_FLAGS).includes("test");
+  // `gradle build -x test` leaves the tests out: `-x` takes the task as its value, so that `test` is never read as a task.
+  if (/^gradle\d*$/u.test(name) || name === "gradlew") return positionals(args, 0, GRADLE_VALUE_FLAGS).some((word) => /^(?:[\w.-]*:)*test$/u.test(word));
+  if (name === "rake") return positionals(args, 0, NONE).some((word) => word === "test" || word === "spec");
+  return undefined;
+}
+
 /** The words that follow the program as the program's arguments are read, per program. */
 function programRunsTests(name: string, words: readonly string[], from: number, options: TestCommandOptions): boolean {
   const args = words.slice(from);
@@ -85,18 +101,8 @@ function programRunsTests(name: string, words: readonly string[], from: number, 
   if (PACKAGE_MANAGERS.has(name)) return packageManagerRunsTests(words, from, options);
   if (name === "go") return positionals(args, 0, GO_VALUE_FLAGS)[0] === "test";
   if (name === "dotnet") return positionals(args, 0, NONE)[0] === "test";
-  if (name === "cargo") {
-    const [subcommand, next] = positionals(args, 0, CARGO_VALUE_FLAGS).filter((word) => !word.startsWith("+"));
-    return subcommand === "test" || (subcommand === "nextest" && next === "run");
-  }
-  if (name === "make" || name === "gmake") return positionals(args, 0, MAKE_VALUE_FLAGS).some((word) => word === "test" || word === "check" || (options.testScripts === true && TEST_TARGET.test(word)));
-  if (name === "mvn" || name === "mvnw" || name === "mvnd") return !args.some((word) => /^-D(?:skipTests|maven\.test\.skip)(?:=true)?$/u.test(word)) && positionals(args, 0, MAVEN_VALUE_FLAGS).includes("test");
-  // `gradle build -x test` leaves the tests out: `-x` takes the task as its value, so that `test` is never read as a task.
-  // A versioned Gradle launcher (`gradle9`, as a toolchain image installs it) is Gradle.
-  if (/^gradle\d*$/u.test(name) || name === "gradlew") return positionals(args, 0, GRADLE_VALUE_FLAGS).some((word) => /^(?:[\w.-]*:)*test$/u.test(word));
-  if (name === "rake") return positionals(args, 0, NONE).some((word) => word === "test" || word === "spec");
   if (name === "php") { const [script, next] = positionals(args, 0, NONE); return script !== undefined && (script.slice(script.lastIndexOf("/") + 1) === "phpunit" || (script === "artisan" && next === "test")); }
-  return false;
+  return buildToolRunsTests(name, args, options) ?? false;
 }
 
 export interface TestCommandOptions {
@@ -118,28 +124,38 @@ export function isTestRunnerCommand(words: readonly string[], options: TestComma
   let index = 0;
   // Each pass removes one wrapper or prefix; the bound only guards against a pathological line.
   for (let pass = 0; pass < 12 && index < words.length; pass += 1) {
-    const word = words[index]!;
-    const name = programName(word);
-    if (ASSIGNMENT.test(word)) { index += 1; continue; }
-    if (name === "env") { index = afterFlags(words, index + 1, new Set(["-u", "-C", "--unset", "--chdir"])); continue; }
-    if (name === "timeout") {
-      const duration = afterFlags(words, index + 1, new Set(["-s", "-k", "--signal", "--kill-after"]));
-      if (!DURATION.test(words[duration] ?? "")) return false;
-      index = duration + 1;
-      continue;
-    }
-    // `corepack pnpm test`, `corepack yarn test`: corepack only picks the package manager's pinned version, then runs it.
-    if (name === "corepack") { index = afterFlags(words, index + 1, NONE); continue; }
-    if (name === "npx" || name === "bunx" || name === "pnpx" || name === "uvx") { index = afterFlags(words, index + 1, NPX_VALUE_FLAGS); continue; }
-    if ((name === "uv" || name === "poetry" || name === "pipenv") && words[index + 1] === "run") { index = afterFlags(words, index + 2, UV_VALUE_FLAGS); continue; }
-    if (name === "bundle" && words[index + 1] === "exec") { index = afterFlags(words, index + 2, NONE); continue; }
-    if (name === "npm" || name === "pnpm" || name === "yarn") {
-      const subcommand = afterFlags(words, index + 1, PACKAGE_MANAGER_VALUE_FLAGS);
-      if (words[subcommand] === "exec" || words[subcommand] === "dlx") { index = afterFlags(words, subcommand + 1, NPX_VALUE_FLAGS); continue; }
-    }
-    return programRunsTests(name, words, index + 1, options);
+    const next = afterPrefix(words, index);
+    if (next === STOP) return false;
+    if (next === undefined) return programRunsTests(programName(words[index]!), words, index + 1, options);
+    index = next;
   }
   return false;
+}
+
+const STOP = -1;
+/** Where the command goes on after the prefix or wrapper at `index` (`env`, `NAME=value`, `timeout N`, `corepack`, `npx`, `uv run`, `bundle exec`, `pnpm exec`), undefined when `index` is the program itself, STOP for a line that cannot run. */
+function afterPrefix(words: readonly string[], index: number): number | undefined {
+  const word = words[index]!;
+  const name = programName(word);
+  if (ASSIGNMENT.test(word)) return index + 1;
+  if (name === "env") return afterFlags(words, index + 1, ENV_VALUE_FLAGS);
+  if (name === "timeout") {
+    const duration = afterFlags(words, index + 1, TIMEOUT_VALUE_FLAGS);
+    return DURATION.test(words[duration] ?? "") ? duration + 1 : STOP;
+  }
+  // `corepack pnpm test`, `corepack yarn test`: corepack only picks the package manager's pinned version, then runs it.
+  if (name === "corepack") return afterFlags(words, index + 1, NONE);
+  if (name === "npx" || name === "bunx" || name === "pnpx" || name === "uvx") return afterFlags(words, index + 1, NPX_VALUE_FLAGS);
+  return afterRunSubcommand(words, index, name);
+}
+
+/** Past a tool's run-a-program subcommand (`uv run`, `poetry run`, `pipenv run`, `bundle exec`, `pnpm exec`, `yarn dlx`), or undefined when there is none. */
+function afterRunSubcommand(words: readonly string[], index: number, name: string): number | undefined {
+  if ((name === "uv" || name === "poetry" || name === "pipenv") && words[index + 1] === "run") return afterFlags(words, index + 2, UV_VALUE_FLAGS);
+  if (name === "bundle" && words[index + 1] === "exec") return afterFlags(words, index + 2, NONE);
+  if (name !== "npm" && name !== "pnpm" && name !== "yarn") return undefined;
+  const subcommand = afterFlags(words, index + 1, PACKAGE_MANAGER_VALUE_FLAGS);
+  return words[subcommand] === "exec" || words[subcommand] === "dlx" ? afterFlags(words, subcommand + 1, NPX_VALUE_FLAGS) : undefined;
 }
 
 /** The longest run of words read from one starting point of a line of text. */
