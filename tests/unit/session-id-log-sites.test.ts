@@ -13,7 +13,7 @@ import { expect, it } from "vitest";
 import ts from "typescript";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-const MAX_FILES = 3600, MAX_BYTES = 56 * 1024 * 1024, MAX_MS = 60_000; // Code train 73 holds 3054 sources (38.6 MB); the byte/time bounds and the fail-closed scanning stay fixed.
+const MAX_FILES = 3800, MAX_BYTES = 56 * 1024 * 1024, MAX_MS = 60_000; // Code train 73 holds 3054 sources (38.6 MB); 12-13 combined release: files raised 3600 to 3800 (3617 sources, 44 MB); the byte/time bounds and the fail-closed scanning stay fixed.
 const FAIL = "unclassifiable";
 const SESSION_NAME = /session_?id$/i;
 const LOG_HELPERS = new Set(["log", "logger", "brokerLogLine", "logEvent", "logLine", "stderrLog"]);
