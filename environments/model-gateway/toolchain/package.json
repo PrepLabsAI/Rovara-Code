@@ -5,6 +5,6 @@
   "description": "The compiler the model gateway image build uses; versions and integrity hashes are copied from the root lockfile (a test holds them equal).",
   "devDependencies": {
     "@types/node": "22.20.8",
-    "typescript": "5.9.3"
+    "typescript": "6.0.3"
   }
 }

@@ -24,6 +24,6 @@
     "ai": "7.0.127",
     "e2e": "file:../../upstream/e2e-0.20.0.tgz",
     "playwright-core": "1.63.0",
-    "typescript": "5.9.3"
+    "typescript": "6.0.3"
   }
 }
