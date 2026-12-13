@@ -205,7 +205,8 @@ export interface ProofTableInput {
   /** Design review (DR12): claim id to the existing `§3.N` subsections of the approved design that name it (`designLinksByClaim`). Absent: rows are exactly as before. */
   designLinks?: ReadonlyMap<string, readonly string[]> | undefined;
   /** Rung 1: the rules for a test Rovara wrote in its own change, and the review they rest on. Absent: the table is exactly as it was. */
-  testRules?: ProofTestRules | undefined;  /**
+  testRules?: ProofTestRules | undefined;
+  /**
    * FALSE PROVEN 1213: the change's files, the host's COMPLETE list (repository and path). A process requirement is shown by the project's whole-suite run only when the change edits no file that sets up how that suite runs (`SUITE_SETUP_FILE`):
    * otherwise the run may be of the change's own script, not the project's suite. Absent (the list is not known or not complete): it is never shown by the run.
    */
@@ -796,6 +797,28 @@ function runRecordClaimsOf(input: Pick<ProofTableInput, "plan" | "checkResults" 
   return claims.map((claim) => ({ claimId: claim.id, suiteRun: isSuiteRunRequirement(claim.text), runs }));
 }
 
+/** A process requirement leaves out a test planned for it when some check linked to it (or a part of it) is not one of the plan's whole-suite runs. */
+function testPlannedForProcess(processClaim: boolean, checkOrder: readonly string[], wholeSuiteRuns: ReadonlySet<string>, proves: Readonly<Record<string, readonly string[]>>, covered: ReadonlySet<string>): boolean {
+  return processClaim && checkOrder.some((checkId) => !wholeSuiteRuns.has(checkId) && (proves[checkId] ?? []).some((id) => covered.has(id)));
+}
+/** The checks that can be evidence of a requirement: all of the plan's, but for a process requirement only the runs of the whole suite (a test of the code planned for it is no evidence of it). */
+const checksOfClaim = (processClaim: boolean, checkOrder: readonly string[], wholeSuiteRuns: ReadonlySet<string>): readonly string[] => processClaim ? checkOrder.filter((checkId) => wholeSuiteRuns.has(checkId)) : checkOrder;
+/** What a process requirement's row is (undefined for any other requirement), before its parts: proven only by the run record's rule, otherwise passed when a run passed. */
+const processBaseOf = (processClaim: boolean, ruled: RequirementProofVerdict | undefined, passed: boolean): ProofResult | undefined => !processClaim ? undefined : ruled?.kind === "run" && ruled.result === "proven" ? "proven" : passed ? "passed" : "not_tested";
+/** The runs of the whole suite are a process requirement's evidence even when the plan did not name them for it (they are the process it asks for): added to `checksUsed`, `evidence` and `notes` in place. */
+function addProcessEvidence(part: { processClaim: boolean; claim: PlanClaim; wholeSuiteRuns: ReadonlySet<string>; checksUsed: string[]; evidence: ProofEvidence[]; notes: string[]; leftOutTest: boolean; labelOf: (checkId: string) => string; stateOf: (checkId: string) => ProofEvidenceState }): void {
+  const { processClaim, claim, wholeSuiteRuns, checksUsed, evidence, notes, leftOutTest, labelOf, stateOf } = part;
+  if (!processClaim) return;
+  for (const checkId of isSuiteRunRequirement(claim.text) ? wholeSuiteRuns : []) {
+    if (checksUsed.includes(checkId)) continue;
+    checksUsed.push(checkId);
+    evidence.push({ kind: "check", label: labelOf(checkId), state: stateOf(checkId) });
+  }
+  // A run of the suite shows the process; it is not "a test that fails without the change".
+  for (const item of evidence) if (item.state === "proven") item.state = "passed";
+  if (leftOutTest) notes.push(proofNote("process_not_by_test"));
+}
+
 function suiteFactsOf(input: ProofTableInput, proof: TestProof | undefined): SuiteFacts {
   const items = proofItemsOf(proof, input.recordedCheckIds);
   return { checks: suiteRunsOf(input.plan), changedTests: input.changedTestFiles ?? [], neededNewCode: checksWith(items, input.recordedCheckIds, "could_not_run_on_old", NEEDED_NEW_CODE_REASONS) };
@@ -1044,9 +1067,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     let suiteProves = false;
     // A requirement that asks for a process (run and report the suite): a test of the code planned for it is no evidence of it, only the plan's runs of the whole suite are (the run record, `runRecordProofOf`). A linked test is left out and says so.
     const processClaim = isProcessRequirement(claim.text);
-    let leftOutTest = false;
-    for (const checkId of checkOrder) {
-      if (processClaim && !wholeSuiteRuns.has(checkId)) { leftOutTest = leftOutTest || (proves[checkId] ?? []).some((id) => covered.has(id)); continue; }
+    const leftOutTest = testPlannedForProcess(processClaim, checkOrder, wholeSuiteRuns, proves, covered);
+    for (const checkId of checksOfClaim(processClaim, checkOrder, wholeSuiteRuns)) {
       // A check planned for a requirement covers the criteria under it, but only in a change with no runtime behaviour and only a check that reads a changed document: a criterion about behaviour never borrows its parent's pass.
       if (!checkCoversClaim(proves[checkId] ?? [], covered, inheritFrom(contentOnly, readers, checkId, ancestors, suiteRunCovers(suite, checkId, claim)))) continue;
       checksUsed.push(checkId);
@@ -1074,16 +1096,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
       });
     }
     // The runs of the whole suite are this requirement's evidence even when the plan did not name them for it (they are the process it asks for).
-    if (processClaim) {
-      for (const checkId of isSuiteRunRequirement(claim.text) ? wholeSuiteRuns : []) {
-        if (checksUsed.includes(checkId)) continue;
-        checksUsed.push(checkId);
-        evidence.push({ kind: "check", label: labelOfCheck.get(checkId) ?? checkId, state: stateOfCheck(checkId) });
-      }
-      // A run of the suite shows the process; it is not "a test that fails without the change".
-      for (const item of evidence) if (item.state === "proven") item.state = "passed";
-      if (leftOutTest) notes.push(proofNote("process_not_by_test"));
-    }
+    addProcessEvidence({ processClaim, claim, wholeSuiteRuns, checksUsed, evidence, notes, leftOutTest, labelOf: (checkId) => labelOfCheck.get(checkId) ?? checkId, stateOf: stateOfCheck });
     evidence.push(...scenarioEvidenceOf(scenarioProves, covered, scenarioState, titleOfScenario));
     // Rung 2: a signed-out page check linked to this requirement or one under it.
     evidence.push(...pageCheckEvidenceFor(input.pageChecks, covered, setAside));
@@ -1098,11 +1111,10 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     // A requirement about the text of a file (a comment, a docstring, a documentation line), whatever file: a passing check that reads that file proves it, like a document's text. Behaviour keeps the strict rule.
     const provenOnEvidence = evidenceProvesText(claim, { contentOnly, evidence, checksUsed, readers: readersOf(claim, ancestors), staticChecks, proposed: readingProofs, childResults });
     // A failure is never hidden by a proof beside it.
-    const base: ProofResult = has("failed") || childResults.some((entry) => entry.result === "failed") ? "failed"
-      : processClaim ? (ruled?.kind === "run" && ruled.result === "proven" ? "proven" : has("passed") ? "passed" : "not_tested")
-      : provenOnEvidence || suiteProves ? "proven"
-        : evidence.length > 0 && staticOnly.has(claim.id) ? "not_tested"
-          : has("passed") ? "passed" : "not_tested";
+    const ordinaryBase: ProofResult = provenOnEvidence || suiteProves ? "proven"
+      : evidence.length > 0 && staticOnly.has(claim.id) ? "not_tested"
+        : has("passed") ? "passed" : "not_tested";
+    const base: ProofResult = has("failed") || childResults.some((entry) => entry.result === "failed") ? "failed" : processBaseOf(processClaim, ruled, has("passed")) ?? ordinaryBase;
     // Some evidence is not enough to call the whole claim tested: a child that is not (fully) tested, or a linked check or scenario that did not run, leaves it partly tested.
     const partChildren = childResults.filter((entry) => entry.result === "not_tested" || entry.result === "partly_tested");
     const linkedDidNotRun = has("not_checked");

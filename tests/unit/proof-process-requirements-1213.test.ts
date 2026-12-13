@@ -25,13 +25,13 @@ function planOf(texts: readonly string[], proves: Record<string, string[]>, extr
     schemaVersion: 1, title: "Mask tokens", why: [{ text: "Add maskToken and run the whole suite.", author: "w7" }], notChanging: [], risks: [], decisions: [],
     claims: texts.map((text, index) => ({ id: String(index + 1), text })),
     checks: { proposed: [UNIT], alsoRun: [SUITE], proves, expectOnBase: { unit: "fail" }, ...extra },
-  } as PlanDocument;
+  };
 }
 // The W7 plan: the unit test is linked to BOTH requirements; the suite is the project's own check (alsoRun), linked to none.
 const W7 = planOf([BEHAVIOUR, PROCESS], { unit: ["1", "2"] });
 
 const PATCH = ["@@ -0,0 +1,6 @@", "+from app.mask import mask_token", "+", "+", "+def test_mask_token_keeps_last_four():", "+    assert mask_token(\"abcdefgh1234\") == \"********1234\""].join("\n");
-const PASSED_REVIEW: TestReviewOutcome = { ran: true, verdict: { checks: { pass: true, reason: "asserts the masked text" }, failsForRightReason: { pass: true, reason: "the old code had no maskToken" }, real: { pass: true, reason: "real function" } } } as TestReviewOutcome;
+const PASSED_REVIEW: TestReviewOutcome = { ran: true, verdict: { checks: { pass: true, reason: "asserts the masked text" }, failsForRightReason: { pass: true, reason: "the old code had no maskToken" }, real: { pass: true, reason: "real function" } } };
 const proofOfTests = { schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 900, proofRules: PROOF_RULES_VERSION, items: [{ checkId: "readiness:0", label: UNIT.label, granularity: "check", verdict: "proves_change", reason: "assertion_failed_on_old" }, { checkId: "readiness:1", label: SUITE.label, granularity: "check", verdict: "not_applicable", reason: "not_a_test_check" }] } as never;
 
 type SuiteRun = "PASS" | "FAILED" | "UNKNOWN" | "absent" | "ALREADY_FAILING";
@@ -186,8 +186,8 @@ describe("review 2143: shown by the run only for the project's own whole suite, 
   // Kills: an agent-PROPOSED check (kind "test", a command that runs nothing and exits 0) counted as the whole suite.
   it("a check the plan proposed is never the whole suite, whatever its kind or command", () => {
     const fake = { id: "fake-suite", label: "Whole suite", kind: "test", command: { cwd: "repo/fx-needs-secret", executable: "true", args: [], timeoutSeconds: 60 } };
-    const plan = planOf([BEHAVIOUR, PROCESS], { unit: ["1"], "fake-suite": ["2"] }, { proposed: [UNIT, fake], alsoRun: [] } as never);
-    const built = parts(plan, "PASS", { suiteCheck: fake as typeof SUITE });
+    const plan = planOf([BEHAVIOUR, PROCESS], { unit: ["1"], "fake-suite": ["2"] }, { proposed: [UNIT, fake], alsoRun: [] });
+    const built = parts(plan, "PASS", { suiteCheck: fake });
     expect(verdictOf(built)).toMatchObject({ reason: "run_not_recorded", status: expect.not.stringMatching(/^proven$/u) as string });
     expect(rowOf(built, "2").result).not.toBe("proven");
     // Nor is it listed as the run that shows the process.
