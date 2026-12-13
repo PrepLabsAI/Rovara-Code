@@ -28,7 +28,7 @@ function world() {
     table: { store, now: () => clock.now }, log: (event) => { logs.push(`${company}:${event}`); },
     memberOfAccount: async (_org, account) => (account.provider === "jira" && account.accountId === ADA_ACCOUNT ? MEMBER : undefined),
     mayStart: async () => true,
-    start: async (_org, developerId, request) => { started.push(`${company}:${developerId.slice(0, 2)}:${request.binding?.kind === "tracker_item" ? request.binding.id : ""}`); return { task: { taskId: `task-${String(started.length)}` }, sessionId: `ses_${String(started.length)}` } as never; },
+    start: async (_org, developerId, request) => { started.push(`${company}:${developerId.slice(0, 2)}:${request.binding?.kind === "tracker_item" ? request.binding.id : ""}`); return { task: { taskId: `task-${String(started.length)}` }, sessionId: `ses_${String(started.length)}` }; },
     sessionOfTicket: async () => undefined,
   });
   const connect = (company: OrgId) => connectJira({ connections, fetch: jira.fetch, log: () => undefined, webhookAddress: () => "https://app.example.test/x" }, { companyId: company, personId: "dev_ada", site: FAKE_SITE_HOST, email: FAKE_EMAIL, token: FAKE_TOKEN });

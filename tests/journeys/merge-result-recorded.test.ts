@@ -31,7 +31,7 @@ describe("G1205-249: the merge press records the merge at once", () => {
     await hostReady(world, pullRequest);
     const view = await world.maya("GET", `/v1/app/tasks/${taskId}/merge`);
     expect(view.body, JSON.stringify(view)).toMatchObject({ mayMerge: true, ready: true });
-    const pressed = await world.maya("POST", `/v1/app/tasks/${taskId}/merge`, { requestId: randomUUID(), expectedHeads: view.body.heads, risk: view.body.risk, ...tickOf(view.body as { proof?: MergeProofStanding }) });
+    const pressed = await world.maya("POST", `/v1/app/tasks/${taskId}/merge`, { requestId: randomUUID(), expectedHeads: view.body.heads, risk: view.body.risk, ...tickOf(view.body) });
     expect(pressed.status, JSON.stringify(pressed.body)).toBe(200);
 
     // NO job has run: the press itself recorded it.

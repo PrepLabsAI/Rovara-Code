@@ -42,7 +42,7 @@ async function bellWorld(): Promise<InboundWorld & { due: () => Promise<number>;
   };
   const ingress = createSourceIngress({
     connectors: [jiraBellConnector({ connections })], store: ingressStore, now: () => NOW, log: () => undefined,
-    handlers: { look: async ({ context }) => { if (failNext) { failNext = false; throw new Error("store"); } looks.push(context.companyId); await markIntakeSourcesDue(table, context.companyId as OrgId, "jira"); } },
+    handlers: { look: async ({ context }) => { if (failNext) { failNext = false; throw new Error("store"); } looks.push(context.companyId); await markIntakeSourcesDue(table, context.companyId, "jira"); } },
   });
   let counter = 0;
   const delivery = (over: { company?: OrgId; secret?: string; stamp?: number; id?: string; body?: Record<string, unknown> } = {}): Delivery => {
@@ -71,7 +71,7 @@ async function bellWorld(): Promise<InboundWorld & { due: () => Promise<number>;
     failNextHandler: () => { failNext = true; },
     clock: { elapsedMsOfAck: async () => 0 },
   };
-  return world as never;
+  return world;
 }
 
 runContract("the Jira bell passes the inbound contract", inboundChecks.filter((check) => !check.name.startsWith("5 ")), bellWorld);

@@ -70,7 +70,7 @@ import type { CoreDevWiring, DeployedDecisionCaller } from "./dev-routes.js";
 import { APPROVAL_PROOF_METHOD, issueApprovalProof, issueKnownFailingApprovalProof, type HostedChatApproval, type ApprovalProofInput } from "./hosted-approvers.js";
 import type { ChatThreads } from "./chat-threads.js";
 import type { TicketChannelSeam } from "./ticket-threads.js";
-import { setupChangeLines, type PlanCheckPoint } from "@agentx/contracts";
+import { type PlanCheckPoint } from "@agentx/contracts";
 
 /** The company's own records of its people, as the broker keeps them. A read that fails throws (the caller refuses); `undefined` is "none". */
 export interface DeployedPeople {

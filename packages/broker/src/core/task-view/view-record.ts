@@ -35,7 +35,7 @@ export interface TaskViewExtras {
 
 /** Where the task was asked from, in the view's five words (the registry's reading, `sourceOfRecord`). */
 export function sourceKindOf(record: Pick<TaskRecord, "origin" | "client" | "slackUserId" | "ticket">): TaskSourceKind {
-  return sourceOfRecord(record).kind as TaskSourceKind;
+  return sourceOfRecord(record).kind;
 }
 
 type Verification = NonNullable<WorkflowSnapshot["verification"]>["results"][number];

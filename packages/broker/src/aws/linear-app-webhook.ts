@@ -19,7 +19,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { verifyLinearSignature } from "../plugins/tracker/linear/webhook.js";
 import type { LinearAppSettings, LinearConnections } from "./linear-connections.js";
-import { errorBody, LINEAR_MANIFEST, type ErrorEnvelope } from "@agentx/contracts";
+import { LINEAR_MANIFEST, type ErrorEnvelope } from "@agentx/contracts";
 import type { InboundContext, InboundFace, SourceConnector, SourceIntent } from "../core/sources/connector.js";
 import { createSourceIngress, type IngressStore } from "../core/sources/ingress.js";
 
@@ -60,9 +60,6 @@ export type LinearWebhookAnswer = { status: 200; body: { ok: true } } | { status
 
 export const WEBHOOK_REFUSED = "the delivery is not a valid Linear app delivery";
 export const WEBHOOK_NOT_SET_UP = "Linear app webhooks are not set up";
-const OK: LinearWebhookAnswer = { status: 200, body: { ok: true } };
-const refused = (): LinearWebhookAnswer => ({ status: 401, body: errorBody({ code: "CALLBACK_FORBIDDEN", message: WEBHOOK_REFUSED }) });
-const unavailable = (): LinearWebhookAnswer => ({ status: 503, body: errorBody({ code: "RUNTIME_UNAVAILABLE", message: WEBHOOK_NOT_SET_UP }) });
 
 const Id = z.string().regex(/^[A-Za-z0-9-]{1,100}$/);
 const Envelope = z.object({ type: z.string().max(64), action: z.string().max(64), organizationId: Id, webhookTimestamp: z.number().int().positive() }).passthrough();

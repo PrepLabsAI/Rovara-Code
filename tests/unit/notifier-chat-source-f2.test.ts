@@ -11,8 +11,8 @@ const base: TaskView = {
   stage: "plan", status: "working", headline: "Planning the change.", move: { who: "rovara" }, secondary: [], proof: { level: "not_proven", requirements: [], checks: [], pictures: [], notChecked: [] }, cost: { spentUsd: 0.1, limitUsd: 5 }, prs: [],
   proofHere: "", updatedAt: "2026-12-13T12:00:00.000Z",
 } as unknown as TaskView;
-const stopped: TaskView = { ...base, version: 5, stage: "build", status: "stopped", headline: "The install needs NPM_TOKEN for a private registry.", move: { who: "you" } } as TaskView;
-const done: TaskView = { ...base, version: 9, stage: "done", status: "done", outcome: "merged", headline: "Merged: pull request #8.", move: { who: "nobody" }, prs: [{ repo: "orders", url: "https://github.example/o/orders/pull/8", number: 8, state: "merged", checks: "pass" }] } as TaskView;
+const stopped: TaskView = { ...base, version: 5, stage: "build", status: "stopped", headline: "The install needs NPM_TOKEN for a private registry.", move: { who: "you" } };
+const done: TaskView = { ...base, version: 9, stage: "done", status: "done", outcome: "merged", headline: "Merged: pull request #8.", move: { who: "nobody" }, prs: [{ repo: "orders", url: "https://github.example/o/orders/pull/8", number: 8, state: "merged", checks: "pass" }] };
 const ctx = { taskUrl: "https://app.rovara.example/s/ses_1" };
 
 async function sendAll(binding: Binding, channel: string, views: TaskView[]): Promise<ChannelEvent[]> {
@@ -22,7 +22,7 @@ async function sendAll(binding: Binding, channel: string, views: TaskView[]): Pr
   const notifier = createNotifier({
     viewOf: async () => views[Math.min(index, views.length - 1)], bindings: async () => [binding],
     seen: { read: async (taskId, b) => store.get(`${taskId}/${b.kind}/${b.ref}`), write: async (taskId, b, seen) => { store.set(`${taskId}/${b.kind}/${b.ref}`, seen); } },
-    sinks: { slack: chatSink((name) => (name === channel ? { deliver: async (event) => { events.push(event as ChannelEvent); } } : undefined), () => Date.parse("2026-12-13T12:00:00Z")) },
+    sinks: { slack: chatSink((name) => (name === channel ? { deliver: async (event) => { events.push(event); } } : undefined), () => Date.parse("2026-12-13T12:00:00Z")) },
     now: () => 1_000, log: () => undefined,
   });
   for (index = 0; index < views.length; index += 1) await notifier.notify(TASK);
@@ -53,7 +53,7 @@ describe("a chat thread of another source is worded exactly as a Slack thread is
   });
 
   it("a chat binding whose adapter is missing fails the send (owed again), never a throw to the task", async () => {
-    const events = await sendAll({ ...other, conversation: { ...other.conversation, channel: "nobody" } } as Binding, "simchat", [base]);
+    const events = await sendAll({ ...other, conversation: { ...other.conversation, channel: "nobody" } }, "simchat", [base]);
     expect(events).toEqual([]);
   });
 });

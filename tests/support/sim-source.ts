@@ -48,7 +48,7 @@ export function simWorld(options: SimOptions = {}): InboundWorld & { recorded: {
       if (Math.abs(now - parsed.ts) > 60_000) return { ok: false, reason: "refused" };
       return { ok: true, delivery: { id: parsed.id, tenant: parsed.tenant, parsed, raw: delivery.rawBody } };
     },
-    async normalise(delivery, context) {
+    async normalise(delivery) {
       const body = delivery.parsed as SimBody;
       const project = BOARDS[delivery.tenant]!.project;
       const event = { kind: body.kind, action: "update", body };

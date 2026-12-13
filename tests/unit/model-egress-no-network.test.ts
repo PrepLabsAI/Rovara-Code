@@ -103,6 +103,8 @@ const F1C_CALLERS: ReadonlySet<string> = new Set([
   "packages/worker/src/product-gateway-egress.ts",
   // EVAL-WIRE-CHANGED-PROMPT-CLASSIFIER (#796): reads egress frames only to classify them locally against F4/F8 (no transport, no host, no network).
   "packages/worker/src/verification/eval-changed-prompt.ts",
+  // PROMPT-CHECKS (12-13): the AI behaviour check takes the app's answers from the model helper's egress frames (the answer taker and its binding); local classification and the check's own gateway route only, no provider host.
+  "packages/worker/src/verification/prompt-check-answers.ts", "packages/worker/src/verification/prompt-check-binding.ts",
   // E1-0 (arch growth checks): the copied-contracts baseline is a data listing of every copied contract file's path (it lists packages/contracts/src/model-egress/address.ts as one entry); it holds no code and calls nothing.
   "scripts/copied-contracts-baseline.json",
 ]);

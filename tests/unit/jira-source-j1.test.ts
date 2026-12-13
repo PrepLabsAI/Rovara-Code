@@ -32,7 +32,7 @@ describe("connecting Jira", () => {
   it("is checked live, saved sealed, and shows the webhook address and secret once", async () => {
     const w = world();
     const result = await w.connect();
-    expect(result).toMatchObject({ outcome: "connected", site: FAKE_SITE_HOST, webhook: { address: expect.stringContaining("/v1/sources/jira/events") } });
+    expect(result).toMatchObject({ outcome: "connected", site: FAKE_SITE_HOST, webhook: { address: expect.stringContaining("/v1/sources/jira/events") as string } });
     expect(result.webhook.secret.length).toBeGreaterThanOrEqual(32);
     expect(await w.connections.status(A, JIRA_CONNECTOR)).toMatchObject({ state: "working", tenant: { id: FAKE_SITE_HOST } });
     expect(JSON.stringify(await w.connections.status(A, JIRA_CONNECTOR))).not.toContain(FAKE_TOKEN);
@@ -123,8 +123,8 @@ describe("the ticket write-back over the company's connection", () => {
 
   it("one comment per key, edited in place, and it never asks Jira who it is (the connection knows)", async () => {
     const { tracker, ref, jira } = await connected();
-    const first = await tracker.comment!(ref, "Working on it.", scope, { key: "status:t1" } as never);
-    const again = await tracker.comment!(ref, "Working on it.", scope, { key: "status:t1" } as never);
+    const first = await tracker.comment!(ref, "Working on it.", scope, { key: "status:t1" });
+    const again = await tracker.comment!(ref, "Working on it.", scope, { key: "status:t1" });
     expect(first).toEqual(again);
     expect(jira.issues.get("PAY-7")!.comments).toHaveLength(1);
     await tracker.updateComment!(ref, (first as { commentId: string }).commentId, "Needs you: the plan is ready.", scope);
@@ -188,7 +188,7 @@ describe("the ticket write-back over the company's connection", () => {
 
   it("an internal note stays internal for a task only its owner can see", async () => {
     const { tracker, ref, jira } = await connected();
-    await tracker.comment!(ref, "private word", scope, { key: "k1", requirePrivate: true } as never);
+    await tracker.comment!(ref, "private word", scope, { key: "k1", requirePrivate: true });
     expect(JSON.stringify(jira.issues.get("PAY-7")!.comments[0]!.properties)).toContain("sd.public.comment");
   });
 
