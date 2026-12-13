@@ -37,6 +37,8 @@ describe("which commands read as a test runner", () => {
     ["python running a script", ["python3", "tools/gen.py"]],
     ["python -m of something else", ["python3", "-m", "pip", "install", "pytest"]],
     ["env with nothing after it", ["env", "PYTHONPATH=src"]],
+    ["an env prefix before a deploy script", ["env", "X=1", "./scripts/deploy"]],
+    ["timeout before a server", ["timeout", "5", "python3", "server.py"]],
     ["nothing", []],
   ])("%s is not one", (_name, words) => {
     expect(isTestRunnerCommand(words)).toBe(false);
@@ -150,6 +152,40 @@ describe("a check whose runner or build cannot start, on the unchanged code too 
     expect(result).not.toHaveProperty("broken");
   });
 
+  // Review of #2094: tests that ran and failed are the code's, even when a test's own captured output names a missing module, script or program; and a test module the change was meant to write is not a runner.
+  it.each([
+    ["a test module the change was meant to write", "/usr/bin/python3: No module named tests.test_new\n"],
+    ["pytest: all tests failed, a captured subprocess said Missing script", 'FAILED tests/test_cli.py::test_build\n----- Captured stderr call -----\nnpm ERR! Missing script: "build"\n1 failed in 0.21s\n'],
+    ["pytest: a captured python launcher error", "FAILED tests/test_cli.py::test_run\n----- Captured stderr call -----\n/usr/bin/python3: No module named pytest\n= 1 failed in 0.3s =\n"],
+    ["jest: every test failed", 'npm ERR! Missing script: "lint"\nTests:       2 failed, 2 total\n'],
+    ["vitest: every test failed", "sh: mytool: command not found\n Tests  1 failed (1)\n"],
+    ["mocha: every test failed", 'Missing script: "x"\n  0 passing (4ms)\n  1 failing\n'],
+    ["node --test: every test failed", "bash: line 1: helper: command not found\n# pass 0\n# fail 1\n"],
+    ["go: a test failed", "bash: tool: command not found\n--- FAIL: TestRun (0.00s)\nFAIL\n"],
+    ["gradle: tests ran and failed", "A problem occurred configuring project ':sub'.\n5 tests completed, 1 failed\nBUILD FAILED in 3s\n"],
+    ["cargo: a test failed", "sh: cc: command not found\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n"],
+    ["unittest: every test failed", "/usr/bin/python3: No module named pytest\nFAILED (failures=2)\n"],
+  ])("%s is not a runner that could not start", (_name, output) => {
+    expect(runnerBrokenReason(output)).toBeUndefined();
+    const [result] = verificationResultsOf(selected, [entry({ output })]);
+    expect(result).toMatchObject({ status: "FAILED", alreadyFailing: true });
+    expect(result).not.toHaveProperty("broken");
+  });
+
+  it("a check the plan proposed to prove the new behaviour: a missing script or broken build file is the change's to fix, not \"couldn't run\"", () => {
+    const npm = [{ id: "badge", command: { executable: "npm", args: ["run", "test:badge"], cwd: "." } }];
+    for (const output of ['npm ERR! Missing script: "test:badge"\n', GRADLE]) {
+      const [result] = verificationResultsOf(npm, [entry({ output })], new Set(["badge"]));
+      expect(result).toMatchObject({ status: "FAILED" });
+      expect(result).not.toHaveProperty("broken");
+      expect(result).not.toHaveProperty("alreadyFailing");
+      expect(workflowCheckResultCleared(result!)).toBe(false);
+    }
+    // The same check excused (the plan expected it to pass, or it is a test-suite run) may still read "couldn't run".
+    const [excused] = verificationResultsOf(npm, [entry({ output: 'npm ERR! Missing script: "test:badge"\n' })], new Set(["badge"]), new Set(["badge"]));
+    expect(excused).toMatchObject({ broken: true });
+  });
+
   it("only a check that failed on the unchanged code too: a broken runner after the change alone is the change's", () => {
     const [result] = verificationResultsOf(selected, [entry({ before: "passed", class: "regression", output: "/usr/bin/python3: No module named pytest\n" })]);
     expect(result).not.toHaveProperty("broken");
@@ -209,6 +245,28 @@ describe("a lookup that finds nothing: the narrow rule (W6)", () => {
   it("proves nothing when no word of the lookup is something the change added", () => {
     const queried = queriedByNewTest(TAP(FRAME), TESTS)!;
     expect(failureVerdict(TAP(FRAME), { words: new Set(["unrelated"]), files: new Set() }, queried).verdict).toBe("could_not_run_on_old");
+  });
+
+  // Review of #2094: the test's title, a comment and the lines of an earlier test are not the lookup.
+  it("never reads the test's title, a comment or an earlier test as the lookup", () => {
+    const tests = new Map([["test/badge.test.js", [
+      'test("other", () => { assert.ok(render({}).find("status-badge")); });',
+      'test("shows the status badge", () => {',
+      '  // the status-badge cell, see "status-badge"',
+      '  const found = render({}).find("cell"); // was "status-badge"',
+      '  assert.equal(found.textContent, "x");',
+      "});",
+    ].join("\n")]]);
+    const queried = queriedByNewTest(TAP("TestContext.<anonymous> (/w/test/badge.test.js:5:24)"), tests)!;
+    expect(queried).toEqual(["cell"]);
+    expect(failureVerdict(TAP(FRAME), NEW, queried).verdict).toBe("could_not_run_on_old");
+  });
+
+  it("a one-line test: only its body after the arrow is the lookup", () => {
+    const tests = new Map([["test/badge.test.js", 'test("shows the title", () => assert.equal(render({}).find("status-badge").textContent, "Shipped"));']]);
+    const queried = queriedByNewTest(TAP("TestContext.<anonymous> (/w/test/badge.test.js:1:60)"), tests)!;
+    expect(queried).toEqual(expect.arrayContaining(["status", "badge", "Shipped"]));
+    expect(queried).not.toContain("title");
   });
 
   it.each([

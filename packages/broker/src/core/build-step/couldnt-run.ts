@@ -48,19 +48,28 @@ export function couldNotRunReason(input: { exitCode: number | null | undefined; 
 }
 
 /**
- * Output of a test runner or build that never got to run a test: the interpreter cannot start the runner (`python3: No module named pytest`, only in the launcher's own unquoted form: a quoted `ModuleNotFoundError` is
- * code the check imports), or the build file cannot be read (Gradle's evaluation failures, a missing npm script). Closed patterns, linear in the text.
+ * Output of a test runner or build that never got to run a test. The interpreter cannot start the RUNNER (`python3: No module named pytest`, only in the launcher's own unquoted form and only for a runner's module: a quoted
+ * `ModuleNotFoundError` is code the check imports, and `python3 -m tests.test_new` naming a test module the change was meant to write is the change's own failure), or the project's build file cannot be read (Gradle's evaluation
+ * failures, a missing npm script). Closed patterns, linear in the text.
  */
-const RUNNER_BROKEN = /(?:^|\n)\S{0,80}python[\d.]{0,5}: No module named [\w.-]{1,60}(?:\n|$)|A problem occurred (?:evaluating|configuring) (?:root |settings |script )?(?:project|settings|script)\b|Could not set unknown property '[^'\n]{1,60}'|Plugin \[id: '[^'\n]{1,80}'\] was not found|Missing script: "?[\w:.-]{1,40}"?/u;
+const RUNNER_MISSING = /(?:^|\n)\S{0,80}python[\d.]{0,5}: No module named (?:pytest|nose2?|coverage|tox|nox)(?:\n|$)/u;
+const BUILD_BROKEN = /A problem occurred (?:evaluating|configuring) (?:root |settings |script )?(?:project|settings|script)\b|Could not set unknown property '[^'\n]{1,60}'|Plugin \[id: '[^'\n]{1,80}'\] was not found|Missing script: "?[\w:.-]{1,40}"?/u;
+/**
+ * A runner's summary of a run in which tests ran and some failed (`showsTestsRan` reads only passing runs): pytest `2 failed in 0.1s`, jest and vitest `Tests: 1 failed`, mocha `1 failing`, node:test `# fail 1`, go `--- FAIL:`,
+ * unittest `FAILED (failures=1)`, cargo `test result: FAILED.`, Gradle `5 tests completed, 1 failed`, Maven `Tests run: 3, Failures: 1`, rspec `3 examples, 1 failure`, bun `1 fail`. Such a failure is the code's, whatever else the output
+ * prints (a test's own captured output may well say "Missing script" or "No module named").
+ */
+const TESTS_FAILED = /^\s*(?:=+ )?[1-9]\d* (?:failed|errors?)\b.*\bin [\d.]+s\b|^\s*Tests:?\s+[^\n]*?\b[1-9]\d* failed\b|^\s*[1-9]\d* failing\b|^\s*(?:# |ℹ )fail [1-9]|^\s*--- FAIL: |^FAILED \((?:failures|errors)=[1-9]|^test result: FAILED\.|\b\d+ tests? completed, [1-9]\d* failed\b|\bTests run: [1-9]\d*, Failures: \d+|^[1-9]\d* examples?, [1-9]\d* failures?\b|^\s*[1-9]\d* fail\b/mu;
 export const RUNNER_BROKEN_REASON = "its test runner or build fails on the unchanged code too";
 
 /**
- * Why a check that failed the same way before and after the change did not really run, or undefined when it did: its output shows no test ran and says the runner or the build itself could not start (RUNNER_BROKEN), or a program
- * is not installed (`missingProgramIn`). An assertion failure, or any output that shows a test ran, never counts: that failure is the code's.
+ * Why a check that failed the same way before and after the change did not really run, or undefined when it did: its output shows no test ran (no passing or failing summary) and says the runner itself could not start
+ * (RUNNER_MISSING), a program is not installed (`missingProgramIn`), or, unless `environmentOnly`, the project's build itself could not start (BUILD_BROKEN). `environmentOnly` is for a check the plan proposed to prove the new
+ * behaviour: a missing npm script or a broken build file there is the change's to fix, so it stays the change's failure. An assertion failure, or any output that shows a test ran, never counts: that failure is the code's.
  */
-export function runnerBrokenReason(output: string): string | undefined {
-  if (showsTestsRan(output)) return undefined;
+export function runnerBrokenReason(output: string, environmentOnly = false): string | undefined {
+  if (showsTestsRan(output) || TESTS_FAILED.test(output)) return undefined;
   const program = missingProgramIn(output);
   if (program !== undefined) return redactText(`${program} isn't installed`).slice(0, 160);
-  return RUNNER_BROKEN.test(output) ? RUNNER_BROKEN_REASON : undefined;
+  return RUNNER_MISSING.test(output) || (!environmentOnly && BUILD_BROKEN.test(output)) ? RUNNER_BROKEN_REASON : undefined;
 }

@@ -86,18 +86,19 @@ const failedBefore = (entry: Pick<CheckEntry, "before">): boolean => entry.befor
 /** The secret names behind a "needs secret" reason: the reason is set while the output names secrets only when it is that reason (the first rule of `couldNotRunReason`). */
 const secretsOfReason = (reason: string | undefined, output: string): string[] => (reason === undefined ? [] : missingSecretNamesIn(output));
 
-/** Why a check that failed the same way on the unchanged code did not really run (`runnerBrokenReason`); undefined for any other check. */
-const brokenOnUnchangedCode = (entry: CheckEntry): string | undefined => (entry.class === "already_failing" && failedBefore(entry) ? runnerBrokenReason(entry.output) : undefined);
+/** Why a check that failed the same way on the unchanged code did not really run (`runnerBrokenReason`; `environmentOnly` for a check the plan proposed to prove the new behaviour); undefined for any other check. */
+const brokenOnUnchangedCode = (entry: CheckEntry, environmentOnly: boolean): string | undefined => (entry.class === "already_failing" && failedBefore(entry) ? runnerBrokenReason(entry.output, environmentOnly) : undefined);
 
 /**
  * Why a failed check did not really run, if it did not: the worker's spawn errors, a command the shell refused, a missing secret or program. Four rules keep a failure of the change from being read as "could not run":
  *   - a check that PASSED on the unchanged code (class `regression`) ran there, so what stops it now is the change (it deleted a script, a dependency, a config), whatever its output says;
  *   - a check whose before could not be measured is cleared for a command that could not run only when a plain program name (never a path inside the repository, which the change may have removed) is what was not found;
- *   - a check that failed the same way on the unchanged code and whose output shows no test ran, only a runner or build that cannot start (`runnerBrokenReason`), could not run: it is not "already failing" (nothing was measured);
+ *   - a check that failed the same way on the unchanged code and whose output shows no test ran, only a runner or build that cannot start (`runnerBrokenReason`), could not run: it is not "already failing" (nothing was measured).
+ *     For a check the plan proposed to prove the new behaviour (`toProve`) only the environment counts (a runner or program not installed): a missing npm script or a broken build file there is the change's to fix;
  *   - a missing secret clears a check only through names that read as environment variables (see `couldnt-run.ts`), and only when the unchanged code was measured failing too (and the worker found no failure line after the
  *     change that it did not have, so the same secret was missing there): with an unknown before, the change itself may have made the secret needed (it removed a default), so the check stays a failure.
  */
-function stoppedShortOf(check: SelectedCheck, entry: CheckEntry): { programNotFound: boolean; neverStarted: boolean; reason: string | undefined; broken: boolean; missingSecrets: string[] } {
+function stoppedShortOf(check: SelectedCheck, entry: CheckEntry, toProve: boolean): { programNotFound: boolean; neverStarted: boolean; reason: string | undefined; broken: boolean; missingSecrets: string[] } {
   // The worker's report of a program it could not start, which is all the check's output then holds; any other spawn error with no exit code is the same.
   const spawnMissing = entry.output.trim() === `spawn ${check.command.executable} ENOENT`;
   const neverStarted = !spawnMissing && entry.exitCode == null && /^spawn \S+ E[A-Z]+$/u.test(entry.output.trim());
@@ -109,7 +110,7 @@ function stoppedShortOf(check: SelectedCheck, entry: CheckEntry): { programNotFo
   const secret = neverStarted || !failedBefore(entry) ? undefined : couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: false });
   const commandCleared = stoppedShort && !neverStarted && (entry.before !== "unknown" || (tool !== undefined && !tool.includes("/")));
   // It failed the same way on the unchanged code and its output shows no test ran, only a runner or build that cannot start: not "already failing" (nothing was measured), it could not run.
-  const brokenBefore = brokenOnUnchangedCode(entry);
+  const brokenBefore = brokenOnUnchangedCode(entry, toProve);
   const reason = neverStarted ? undefined : secret ?? (commandCleared ? couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: true }) : brokenBefore);
   // A reason that is set while the output names secrets is the missing-secret reason (it is the first rule of `couldNotRunReason`): the names go with it as their own member.
   return { programNotFound: spawnMissing && commandCleared, neverStarted, reason, broken: neverStarted || commandCleared || secret !== undefined || brokenBefore !== undefined, missingSecrets: secretsOfReason(reason, entry.output) };
@@ -140,16 +141,16 @@ export function outputTailOf(output: string): string | undefined {
 }
 
 /** One selected check's recorded result from the worker's entry for it (or none: UNKNOWN). */
-function recordedResultOf(check: SelectedCheck, entry: CheckEntry | undefined): RecordedCheckResult {
+function recordedResultOf(check: SelectedCheck, entry: CheckEntry | undefined, toProve: boolean): RecordedCheckResult {
   const status = entry === undefined || entry.after === "not_run" || entry.after === "unknown" ? "UNKNOWN" as const : entry.after === "passed" ? "PASS" as const : "FAILED" as const;
   const madeByRovara = entry?.madeByRovara === true ? { madeByRovara: true as const } : {};
   if (status !== "FAILED" || entry === undefined) return { checkId: check.id, status, ...madeByRovara };
-  return { checkId: check.id, status, ...failedFactsOf(check, entry), ...madeByRovara };
+  return { checkId: check.id, status, ...failedFactsOf(check, entry, toProve), ...madeByRovara };
 }
 
 /** What is known about a check that failed: why it stopped short, whether it already failed, and the last lines of its output. */
-function failedFactsOf(check: SelectedCheck, entry: CheckEntry): Partial<RecordedCheckResult> {
-  const { programNotFound, neverStarted, reason, broken, missingSecrets } = stoppedShortOf(check, entry);
+function failedFactsOf(check: SelectedCheck, entry: CheckEntry, toProve: boolean): Partial<RecordedCheckResult> {
+  const { programNotFound, neverStarted, reason, broken, missingSecrets } = stoppedShortOf(check, entry, toProve);
   // The worker's own measure on the unchanged code (class `already_failing`: it failed before and still fails). A command that could not run is not "already failing": it never ran.
   const alreadyFailing = !broken && !neverStarted && entry.class === "already_failing";
   const tail = broken || neverStarted || alreadyFailing ? undefined : outputTailOf(entry.output);
@@ -184,7 +185,8 @@ export function verificationResultsOf(selected: readonly { id: string; command: 
   const byId = new Map(entries.filter((entry) => entry.source === "project").map((entry) => [entry.id, entry]));
   return selected.map((check, index) => {
     const entry = byId.get(`readiness:${index}`);
-    const result = recordedResultOf(check, entry);
+    // A check the plan proposed to prove the new behaviour (not excusable): a missing script or broken build file is the change's to fix, never "couldn't run".
+    const result = recordedResultOf(check, entry, proposedIds.has(check.id) && !excusable.has(check.id));
     if (detectedIds.has(check.id) && result.status === "PASS" && !showsTestsRan(entry?.output ?? "")) return { checkId: check.id, status: "UNKNOWN" as const };
     // A check the plan proposed to prove the NEW behaviour is never excused as "already failing" (failing on the unchanged code is what it should do before the work), except one the plan expected to pass there or a test-suite run.
     if (!proposedIds.has(check.id) || excusable.has(check.id) || result.alreadyFailing !== true) return result;

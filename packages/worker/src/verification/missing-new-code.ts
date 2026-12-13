@@ -156,14 +156,32 @@ const FRAME = /^\s*(?:(?:at|❯)\s+)?(?:[^()\n]*\()?([^\s()]+?):(\d+):\d+\)?\s*$
 const LOOKUP_LINES_ABOVE = 3;
 const FRAME_LINES_MAX = 12;
 const LITERAL = /(["'`])((?:\\.|(?!\1)[^\\\n]){1,200}?)\1/gu;
+/** A test's declaration (`it("shows the badge", …)`): its title, and any line above it (another test), says nothing about the lookup. */
+const TEST_DECLARATION = /^\s*(?:it|test|describe|context|suite|specify)(?:\.\w+)*\s*\(/u;
+/** A comment line, and a comment after code: its words are not what the test looks up. */
+const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*|#)/u;
+const TRAILING_COMMENT = /\s\/\/.*$|\/\*.*?\*\//gu;
 
-/** The words in the string literals on the failing line of a test (`frame`: its file and line) and the lines just above it; undefined when that file is not one of the changed tests. */
+/**
+ * The words in the string literals on the failing line of a test (`frame`: its file and line) and the lines just above it inside the same test (never a comment, and never the test's title or a line above it); undefined when that
+ * file is not one of the changed tests.
+ */
 function lookupWords(frame: RegExpExecArray, tests: ReadonlyMap<string, string>): string[] | undefined {
   const file = [...tests.keys()].find((path) => frame[1]!.endsWith(`/${path}`) || frame[1] === path);
   if (file === undefined) return undefined;
   const at = Number(frame[2]);
-  const source = tests.get(file)!.split("\n").slice(Math.max(0, at - 1 - LOOKUP_LINES_ABOVE), at);
-  return source.flatMap((text) => [...text.slice(0, LINE_MAX).matchAll(LITERAL)].flatMap((literal) => literal[2]!.match(WORD) ?? [])).filter((word) => word.length >= 3);
+  const window = tests.get(file)!.split("\n").slice(Math.max(0, at - 1 - LOOKUP_LINES_ABOVE), at).map((text) => text.slice(0, LINE_MAX));
+  const kept: string[] = [];
+  for (const [offset, text] of window.reverse().entries()) {
+    if (TEST_DECLARATION.test(text)) {
+      // A one-line test (`it("t", () => find(".x").y)`): only its body, after the arrow, is the lookup.
+      const body = offset === 0 ? text.indexOf("=>") : -1;
+      if (body >= 0) kept.push(text.slice(body + 2));
+      break;
+    }
+    if (!COMMENT_LINE.test(text)) kept.push(text.replace(TRAILING_COMMENT, ""));
+  }
+  return kept.flatMap((text) => [...text.matchAll(LITERAL)].flatMap((literal) => literal[2]!.match(WORD) ?? [])).filter((word) => word.length >= 3);
 }
 
 /**
