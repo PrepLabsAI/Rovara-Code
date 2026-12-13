@@ -194,6 +194,8 @@ export const CreateClientProjectRequestSchema = z.object({
   name: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/).optional(),
   setupCommands: z.array(z.string().trim().min(1).max(1_000)).max(16).optional(),
   testCommands: z.array(z.string().trim().min(1).max(1_000)).max(16).optional(),
+  /** Batch WIKI-AUTO-SWITCH: "Build the wiki automatically?" at connect. Absent: the company's default (ON when never saved). Written as the new project's own switch row. */
+  wikiAuto: z.boolean().optional(),
 }).strict();
 export type CreateClientProjectRequest = z.infer<typeof CreateClientProjectRequestSchema>;
 
@@ -215,11 +217,12 @@ export const CreateClientProjectsRequestSchema = z.object({
   name: CreateClientProjectRequestSchema.shape.name,
   setupCommands: CreateClientProjectRequestSchema.shape.setupCommands,
   testCommands: CreateClientProjectRequestSchema.shape.testCommands,
+  wikiAuto: CreateClientProjectRequestSchema.shape.wikiAuto,
 }).strict();
 export type CreateClientProjectsRequest = z.infer<typeof CreateClientProjectsRequestSchema>;
 
 /** Guided onboarding PR 6: `POST /v1/dev/client/projects/bulk` (projects:create): one project per repository, each named after its repository. */
-export const BulkCreateClientProjectsRequestSchema = z.object({ repositories: uniqueRepositories }).strict();
+export const BulkCreateClientProjectsRequestSchema = z.object({ repositories: uniqueRepositories, wikiAuto: CreateClientProjectRequestSchema.shape.wikiAuto }).strict();
 export type BulkCreateClientProjectsRequest = z.infer<typeof BulkCreateClientProjectsRequestSchema>;
 /**
  * Why one repository of a bulk create made no project, in fixed words:

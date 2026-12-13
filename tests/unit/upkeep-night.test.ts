@@ -13,6 +13,7 @@ import { PENDING_PK } from "../../packages/broker/src/core/notifier/index.js";
 import { runUpkeepNight, type UpkeepNightDeps } from "../../packages/broker/src/core/upkeep/night.js";
 import { nightRequestId, startUpkeepWikiRefresh, type UpkeepRefreshDeps } from "../../packages/broker/src/core/upkeep/refresh.js";
 import { setUpkeepEnabled, upkeepIsOn, type UpkeepSettingsDeps } from "../../packages/broker/src/core/upkeep/settings.js";
+import { writeWikiAutoSwitch } from "../../packages/broker/src/core/wiki/auto-switch.js";
 import { UPKEEP_DEFAULT_CRON_UTC, createUpkeepSchedule, fireUpkeep, subscribeUpkeep, upkeepPauseHooks, upkeepScheduleName } from "../../packages/broker/src/core/upkeep/wiring.js";
 import { API_SHA, COMPANY_A, COMPANY_B, FakeSink, FakeStarter, WEB_SHA, area, fileMap, reader, repoEntry } from "../support/wiki-build-fixtures.js";
 
@@ -72,7 +73,8 @@ function world(options: Options = {}) {
     store, companyId: company, now, standing, read: reader({ [`api:src/server.ts@${API_SHA}`]: API_FILE }).read, sink, recordBuild: async (record) => { records.push(record); },
     upkeepOn: (project) => upkeepIsOn({ store, companyId: company }, project), onUpkeepPaused: (scope, reason) => hooks.onRunPaused(scope, reason),
   };
-  const on = async (project = "beacon") => { await setUpkeepEnabled(settings, { personId: PERSON_ADMIN, project, requestId: randomUUID(), on: true, fromPage: true }); };
+  // Batch WIKI-AUTO-SWITCH: the night rewrites pages only where the project's automatic wiki switch is ON too (read at the unattended door).
+  const on = async (project = "beacon") => { await setUpkeepEnabled(settings, { personId: PERSON_ADMIN, project, requestId: randomUUID(), on: true, fromPage: true }); await writeWikiAutoSwitch({ store, companyId: company, now }, project, true); };
   const seed = async (project: string, ids: string[] = FULL) => { for (const id of ids) await wiki.writePage(project, page(id)); };
   const pendingRows = async () => (await store.query({ pk: PENDING_PK })).items;
   return { store, company, clock, starter, records, wiki, build, refreshDeps, settings, night, loop, calls, logs, on, seed, admissions, pendingRows, hooks };
@@ -232,6 +234,21 @@ describe("money: the AI step needs an enforced dollar cap, upkeep ON for the pro
     // The door itself refuses too (a caller that skipped the night's own check): the refresh answers no_cost_cap.
     expect(await startUpkeepWikiRefresh(w.refreshDeps, { project: "beacon", day: "2026-11-17" })).toEqual({ outcome: "no_cost_cap" });
     expect(w.starter.started).toHaveLength(0);
+  });
+
+  // MUTANT (review 2142): the unattended door does not read the project's automatic wiki switch itself (a caller that forgot to ask, or a switch turned OFF since the caller read it, would spend).
+  it("the door itself needs the project's automatic wiki switch ON, for the nightly refresh AND the automatic build", async () => {
+    const w = world();
+    await w.on();
+    await w.seed("beacon");
+    await stale(w);
+    await writeWikiAutoSwitch({ store: w.store, companyId: w.company, now: () => w.clock.ms }, "beacon", false);
+    await expect(startUpkeepWikiRefresh(w.refreshDeps, { project: "beacon", day: "2026-11-17" })).rejects.toMatchObject({ code: "NOT_AVAILABLE_HERE" });
+    await expect(startUpkeepWikiRefresh(w.refreshDeps, { project: "beacon", day: "2026-11-17", includeUnwritten: true, auto: { requestKey: "k", rewriteMaps: false } })).rejects.toMatchObject({ code: "NOT_AVAILABLE_HERE" });
+    expect(w.starter.started).toHaveLength(0);
+    expect(w.admissions).toHaveLength(0);
+    await writeWikiAutoSwitch({ store: w.store, companyId: w.company, now: () => w.clock.ms }, "beacon", true);
+    expect(await startUpkeepWikiRefresh(w.refreshDeps, { project: "beacon", day: "2026-11-17", includeUnwritten: true, auto: { requestKey: "k", rewriteMaps: false } })).toMatchObject({ outcome: "started" });
   });
 
   it("the door reads THIS project's switch: ON for beacon never starts a run for other", async () => {
