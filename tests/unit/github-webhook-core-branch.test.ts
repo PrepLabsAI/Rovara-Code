@@ -388,6 +388,26 @@ describe("a signed delivery that maps to nothing is 202 IGNORED with zero writes
     expect(w.legacy).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["unknown_installation", async () => undefined, () => comment({ installation: { id: 999 } }), 999],
+    ["no_link", async () => undefined, () => comment({ issue: { number: 99, pull_request: { url: "https://api.github.com/x" } } }), 77],
+    ["installation_inactive", async (w: World) => { await w.bindings.markLifecycle(77, "suspend", "550e8400-e29b-41d4-a716-0000000000f1"); }, () => comment(), 77],
+  ] as const)("%s: the ignored line carries the installation id and the delivery id, and no payload text", async (reason, arrange, payload, installationId) => {
+    const w = await world();
+    await arrange(w);
+    const deliveryId = "550e8400-e29b-41d4-a716-0000000000d1";
+    await w.post("issue_comment", { ...(payload() as Record<string, unknown>), comment: { id: 5, body: "private words of a reviewer" } }, { deliveryId });
+    const ignored = w.logs.filter((entry) => entry.event === "github_webhook.ignored");
+    expect(ignored).toEqual([{ event: "github_webhook.ignored", reason, hook: "issue_comment", installationId, deliveryId }]);
+    for (const forbidden of ["private words", "example/demo", ORG_A, ORG_B]) expect(JSON.stringify(w.logs)).not.toContain(forbidden);
+  });
+
+  it("an ignored line for any other reason carries no installation id", async () => {
+    const w = await world();
+    await w.post("pull_request", pullRequest("labeled"));
+    expect(w.logs.filter((entry) => entry.event === "github_webhook.ignored")).toEqual([{ event: "github_webhook.ignored", reason: "unsupported_action", hook: "pull_request" }]);
+  });
+
   it("the answer to GitHub says nothing about why", async () => {
     const w = await world();
     const known = await w.post("issue_comment", comment({ installation: { id: 999 } }));
