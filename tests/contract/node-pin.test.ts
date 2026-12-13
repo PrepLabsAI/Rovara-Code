@@ -66,9 +66,13 @@ describe("the Node pin", () => {
     // Not a pin: version-range parsing examples, fake Node versions the CLI's prerequisite checks are shown, the engines floor, and the tests that assert a stale Node is refused.
     const NOT_A_PIN = new Set(["tests/unit/worker-env-detect-node-version.test.ts", "tests/unit/install-qualification-web.test.ts", "tests/contract/node-pin.test.ts", "tests/contract/node-version-check.test.ts",
       "packages/cli/src/node-version.ts", "tests/contract/init-prerequisites.test.ts", "tests/support/init-fakes.ts"]);
+    // Recorded past evidence, kept byte-identical to the released blobs that scripts/port-guard-accepted.json binds an accepted secret finding to (a 64-hex content digest under a
+    // field the secret scanner mistakes for a key). A range must not change such a file, so these three keep the Node version they were recorded on. Named and explicit: no pattern.
+    const RECORDED_EVIDENCE = new Set(["tests/fixtures/web-api-probe-evidence/web-agent-wrong-action-v1.json", "tests/fixtures/web-api-probe-evidence/web-agent-scripted-v1.json",
+      "tests/fixtures/web-api-probe-evidence/web-agent-app-isolation-v1.json"]);
     const stale: string[] = [];
     for (const file of files) {
-      if (NOT_A_PIN.has(file)) continue;
+      if (NOT_A_PIN.has(file) || RECORDED_EVIDENCE.has(file)) continue;
       let text: string;
       try { text = read(file); } catch { continue; }
       text.split("\n").forEach((line, index) => {
