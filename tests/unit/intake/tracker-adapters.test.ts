@@ -274,12 +274,19 @@ describe("the Jira adapter over the owner's token", () => {
     const sent: unknown[] = [];
     const { fetch: impl } = fakeFetch((call) => {
       if (call.method === "POST") { sent.push(call.body); return { status: 204 }; }
-      return { body: { transitions: [{ id: "31", name: "Start", to: { name: "In Progress" } }, { id: "41", name: "Finish", to: { name: "Done" } }] } };
+      // The issue's own status (read first: the move is forward only), then what it can move to.
+      if (call.url.includes("?fields=status")) return { body: { fields: { status: { name: "To Do", statusCategory: { key: "new" } } } } };
+      return { body: { transitions: [{ id: "31", name: "Start", to: { name: "In Progress", statusCategory: { key: "indeterminate" } } }, { id: "41", name: "Finish", to: { name: "Done", statusCategory: { key: "done" } } }, { id: "51", name: "Back", to: { name: "Backlog", statusCategory: { key: "new" } } }] } };
     });
     const tracker = make(impl);
     expect(await tracker.setStatusByName!(ref, "in progress", SCOPE)).toBe("moved");
     expect(sent).toEqual([{ transition: { id: "31" } }]);
     expect(await tracker.setStatusByName!(ref, "Shipped", SCOPE)).toBe("no_such_status");
+    // Forward only: a status in an earlier category is left, and so is one whose category is not known.
+    expect(await tracker.setStatusByName!(ref, "Backlog", SCOPE)).toBe("moved");
+    const level = make(fakeFetch((call) => (call.url.includes("?fields=status") ? { body: { fields: { status: { name: "In Review", statusCategory: { key: "indeterminate" } } } } } : { body: { transitions: [{ id: "51", name: "Back", to: { name: "Backlog", statusCategory: { key: "new" } } }, { id: "61", name: "Odd", to: { name: "Odd" } }] } })).fetch);
+    expect(await level.setStatusByName!(ref, "Backlog", SCOPE)).toBe("not_forward");
+    expect(await level.setStatusByName!(ref, "Odd", SCOPE)).toBe("not_forward");
   });
 
   it("refuses an item of another tracker and an id that is not a Jira key", async () => {

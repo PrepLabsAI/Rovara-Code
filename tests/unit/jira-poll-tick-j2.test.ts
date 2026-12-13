@@ -76,9 +76,11 @@ describe("the hosted Jira poll tick", () => {
     await w.addSource(B);
     await w.connect(A);
     await w.connections.markNeedsReconnect(A, JIRA_CONNECTOR);
+    const before = w.jira.calls.length;
     const report = await runSourcesPollTick(w.deps, { systems: ["jira"] });
     expect(report).toMatchObject({ companies: 0, polled: 0, skippedCompanies: { no_connection: 2 } });
-    expect(w.jira.calls).toEqual([]);
+    // Nothing was asked of Jira for either company.
+    expect(w.jira.calls.slice(before)).toEqual([]);
   });
 
   it("one company's fault does not stop the next company", async () => {
