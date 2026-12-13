@@ -108,7 +108,7 @@ describe("a working sandbox with a model block no longer refuses the round (4b)"
     const tree = await gitIn(workspace, "rev-parse", "HEAD^{tree}");
     const round = proofRoundFor({
       injectedRunners: undefined, taskShell: { kind: "sandbox", docker: fake.docker, image: IMAGE, environment: { ...environment, AGENTX_TOOL_STORE: toolStore } }, sandbox: agent, devcontainer: false, bashOperations: true, localShell: false, testServices: false,
-      rootPath: workspace, operationId: "op", repositories: [{ repositoryId: "app", directory: workspace, baseCommitSha: commits }], candidate: [{ repositoryId: "app", commitSha: commits, treeSha: tree, baseCommitSha: commits }], progress: () => undefined,
+      rootPath: workspace, operationId: "op", repositories: [{ repositoryId: "app", directory: workspace, baseCommitSha: commits }], candidate: [{ repositoryId: "app", commitSha: commits, treeSha: tree, baseCommitSha: commits }], progress: () => undefined, sharedFolders: { base, runtimeRoot: base },
     })!;
     const result = await round.runners.runProjectCommand(command("echo", ["hi"]), SIGNAL);
     expect(result.exitCode).toBe(0);
@@ -134,7 +134,7 @@ describe("the general fakes of a clean round are connected to the round's contai
     await agent.start();
     const round = proofRoundFor({
       injectedRunners: undefined, taskShell: { kind: "sandbox", docker: fake.docker, image: IMAGE, environment }, sandbox: agent, devcontainer: false, bashOperations: true, localShell: false, testServices: false,
-      rootPath: workspace, operationId: "op", repositories: [{ repositoryId: "app", directory: workspace, baseCommitSha: commits.base }], candidate: [{ repositoryId: "app", commitSha: commits.candidate, treeSha: commits.candidateTree, baseCommitSha: commits.base }], progress: () => undefined,
+      rootPath: workspace, operationId: "op", repositories: [{ repositoryId: "app", directory: workspace, baseCommitSha: commits.base }], candidate: [{ repositoryId: "app", commitSha: commits.candidate, treeSha: commits.candidateTree, baseCommitSha: commits.base }], progress: () => undefined, sharedFolders: { base, runtimeRoot: base },
     })!;
     const started: Array<string | undefined> = [];
     const hosted: HostedFakesLauncher = {
@@ -289,15 +289,17 @@ describe("a task with test services gets a clean round (3)", () => {
     h.run.useCleanRoots(h.roots);
     await h.go();
     const original = h.runners.originalCode!([{ directory: workspace, commit: h.commits.base, overlay: [] }]);
-    await original.run(async () => { await h.go(); });
+    let duringOriginal: string | undefined;
+    await original.run(async () => { await h.go(); duringOriginal = h.runners.reportRoot!(); });
     expect(h.state.roots).toHaveLength(2);
     expect(h.state.roots[0]!.srcX).toBe("export const x = 2;\n");
     expect(h.state.roots[1]!.srcX).toBe("export const x = 1;\n");
     expect(h.state.roots[1]!.rootPath).not.toBe(h.state.roots[0]!.rootPath);
     expect(await readFile(join(workspace, "src", "x.ts"), "utf8")).toBe("export const x = 2;\n");
     expect(h.state.setups).toHaveLength(2);
-    // The checks' reports are read from the folder of the side that ran last.
-    expect(h.runners.reportRoot!()).toBe(h.state.roots[1]!.rootPath);
+    // The checks' reports are read from the original code's folder only while its phase runs; after it, from the candidate's again (a reader after the phase, the evidence, must never take the original code's reports for the change's).
+    expect(duringOriginal).toBe(h.state.roots[1]!.rootPath);
+    expect(h.runners.reportRoot!()).toBe(h.state.roots[0]!.rootPath);
     await h.close();
   });
 
@@ -337,5 +339,96 @@ describe("a task with test services gets a clean round (3)", () => {
     const without = stageProof({ ...input, taskShell: { kind: "sandbox" as const, docker: fake.docker, environment: { AGENTX_TOOL_STORE: toolStore } }, fallback: () => ({}) as CheckRunners });
     expect(without.services).toEqual({ notClean: "this worker has no task sandbox image to make a clean copy with" });
     expect(stageProof({ ...input, testServices: false, fallback: () => ({}) as CheckRunners }).services).toBeUndefined();
+  });
+});
+
+// ---- Review fixes: the folder a hosted worker's round mounts, the label on every fallback, the pictures of a clean round
+
+describe("a hosted worker's round mounts a folder the host's Docker sees (the real defaultCopyRoot rule)", () => {
+  const hosted = { AGENTX_SANDBOX_IMAGE: IMAGE, AGENTX_WORKER_PROCESS_SCOPE: "container" } as NodeJS.ProcessEnv;
+  async function roundWith(sharedFolders: { base: string; runtimeRoot: string }) {
+    const commits = await makeRepository(workspace, false);
+    const fake = fakeServicesDocker();
+    const environment = { ...hosted, AGENTX_TOOL_STORE: toolStore };
+    const agent = new TaskSandbox({ rootPath: workspace, taskId: "agent", docker: fake.docker, image: IMAGE, environment, log: () => undefined });
+    await agent.start();
+    const round = proofRoundFor({
+      injectedRunners: undefined, taskShell: { kind: "sandbox", docker: fake.docker, image: IMAGE, environment }, sandbox: agent, devcontainer: false, bashOperations: true, localShell: false, testServices: false,
+      rootPath: workspace, operationId: "op", repositories: [{ repositoryId: "app", directory: workspace, baseCommitSha: commits.base }], candidate: [{ repositoryId: "app", commitSha: commits.candidate, treeSha: commits.candidateTree, baseCommitSha: commits.base }], progress: () => undefined, sharedFolders,
+    })!;
+    return { round, fake };
+  }
+
+  it("the round's folder is made inside the folder the worker and Docker share, and that is the path the round's container binds (never the worker container's own /tmp)", async () => {
+    const runtimeRoot = join(base, "agentx-runtime");
+    await mkdir(join(runtimeRoot, "tmp"), { recursive: true });
+    const { round, fake } = await roundWith({ base: join(runtimeRoot, "tmp"), runtimeRoot });
+    await round.runners.runProjectCommand(command("echo", ["hi"]), SIGNAL);
+    const roundRun = runsNamed(fake.calls, "-round-")[0]!;
+    const binds = roundRun.flatMap((arg, at) => (roundRun[at - 1] === "--volume" ? [arg] : [])).filter((bind) => !bind.endsWith(":ro"));
+    expect(binds).toHaveLength(1);
+    const [from, to] = binds[0]!.split(":");
+    expect(from).toBe(to);
+    expect(from!.startsWith(`${join(runtimeRoot, "tmp")}/proof-`)).toBe(true);
+    await round.close();
+  });
+
+  it("with no such folder (the temporary directory is the worker container's own), the round is not made: couldn't run with the reason, and no round container starts", async () => {
+    const runtimeRoot = join(base, "agentx-runtime");
+    await mkdir(join(base, "worker-tmp"), { recursive: true });
+    const { round, fake } = await roundWith({ base: join(base, "worker-tmp"), runtimeRoot });
+    const refusal = round.runners.runProjectCommand(command("echo", ["hi"]), SIGNAL);
+    await expect(refusal).rejects.toBeInstanceOf(CheckNotRunError);
+    await expect(refusal).rejects.toThrow("Rovara did not run this check on a clean copy of the code: no folder the worker and Docker share");
+    expect(runsNamed(fake.calls, "-round-")).toEqual([]);
+    await round.close();
+  });
+});
+
+describe("every fallback without a clean round says so on each result that ran", () => {
+  const entry = (after: CheckEntry["after"]): CheckEntry => ({ id: "readiness:0", label: "npm test", source: "project", before: "passed", after, class: "passing", output: "", durationMs: 1 });
+  const input = {
+    injectedRunners: undefined, taskShell: { kind: "sandbox" as const, image: IMAGE, environment: {} as NodeJS.ProcessEnv }, sandbox: undefined, devcontainer: false, bashOperations: true, localShell: false, testServices: false,
+    rootPath: workspace, operationId: "op", repositories: [], candidate: [], progress: () => undefined, say: async () => undefined,
+  };
+  const plain = (): CheckRunners => ({ runProjectCommand: async () => ({ exitCode: 0, timedOut: false, stdout: "", stderr: "" }) }) as unknown as CheckRunners;
+
+  it("a dev container, the local shell, no sandbox: the results that ran carry the not-clean note with the reason; one that did not run carries none", async () => {
+    for (const [over, reason] of [[{ devcontainer: true, sandbox: {} as TaskSandbox }, "this project's checks run in its dev container"], [{ localShell: true }, "this worker ran the task's commands outside a task sandbox"], [{}, "this worker ran the task's commands outside a task sandbox"]] as const) {
+      const proof = stageProof({ ...input, ...over, fallback: plain });
+      const marked = proof.runners.markEntries!([entry("passed"), entry("failed"), entry("not_run")]);
+      expect(marked.map((item) => item.proofNote)).toEqual([`not run on a clean copy of the code: ${reason}`, `not run on a clean copy of the code: ${reason}`, undefined]);
+      const round = await runChecks({ source: "project", readiness: [command("npm", ["test"]) as ProjectCommand], projectBefore: ["passed"] }, proof.runners, { budgetMs: 10_000, signal: SIGNAL });
+      expect(round.entries[0]).toMatchObject({ after: "passed", proofNote: `not run on a clean copy of the code: ${reason}` });
+    }
+  });
+
+  it("runners a test injected are left as they are (a seam the worker never sets)", () => {
+    const injected = plain();
+    expect(stageProof({ ...input, injectedRunners: injected, fallback: () => injected }).runners).toBe(injected);
+  });
+});
+
+describe("the pictures of a clean round follow the round (browser evidence)", () => {
+  it("the capture joins the round's container for each side, the 'before' is the round's own original code (never the workspace swapped in place), and the signed-in runner (one container for both sides) is not given the round", async () => {
+    const { saveStageBrowserEvidence } = await import("../../packages/worker/src/browser-evidence-stage.js");
+    const calls: string[] = [];
+    let seen: Parameters<NonNullable<Parameters<typeof saveStageBrowserEvidence>[0]["dependencies"]["collectBrowserEvidence"]>>[0] | undefined;
+    const runners = {
+      kind: "sandbox" as const, runProjectCommand: async () => ({ exitCode: 0, timedOut: false, stdout: "", stderr: "" }),
+      sandboxName: async () => "agentx-task-op-round-1",
+      originalCode: () => ({ run: async <T>(work: () => Promise<T>): Promise<T> => { calls.push("round original"); return work(); } }),
+    };
+    await saveStageBrowserEvidence({
+      recipe: { start: { command: "npm", args: ["start"] }, port: 3000, routes: ["/"] } as never, signedIn: { units: [] } as never, repositories: [{ repositoryId: "app", directory: workspace }], candidate: [], rootPath: workspace, runners: runners as never, sandboxName: "agentx-task-op",
+      dependencies: { signedInUnitRunner: (async () => { throw new Error("not given"); }) as never, collectBrowserEvidence: async (work) => { seen = work; throw new Error("stop here"); } },
+      discardReports: async () => { calls.push("discard"); }, docker: undefined, signal: SIGNAL, budgetMs: 10_000, progress: async () => undefined,
+    });
+    expect(seen).toBeDefined();
+    expect(await seen!.sandboxNameNow!()).toBe("agentx-task-op-round-1");
+    await seen!.originalCode([{ directory: workspace, commit: "1".repeat(40) }]).run(async () => undefined);
+    expect(calls).toEqual(["discard", "round original"]);
+    expect(seen!.signedInRunner).toBeUndefined();
+    expect(seen!.signedInRunnerFor).toBeUndefined();
   });
 });

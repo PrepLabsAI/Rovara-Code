@@ -89,12 +89,12 @@ function rowsOf(input: TestingViewInput, outcome: { result: TestingView["result"
     } else if (workflowCheckResultBroken(result) || result.neverStarted === true) {
       rows.push({ label, ...cmd, ...couldNotRunRow(result) });
     } else if (proof?.after === "timed_out") {
-      rows.push({ label, ...cmd, status: "blocked", reason: "timed_out" });
+      rows.push({ label, ...cmd, status: "blocked", reason: "timed_out", ...noteOf(result) });
     } else if (proof?.after === "failed" && proof.class === "already_failing" && hasUnconfirmedFailingTest(proof, input.alreadyFailing)) {
       // Failed before, but with a failing test that was not failing before (or one the change added): the code's fault, however the old failure looks.
-      rows.push({ label, ...cmd, status: "failed", reason: "new_failing_test" });
+      rows.push({ label, ...cmd, status: "failed", reason: "new_failing_test", ...noteOf(result) });
     } else if (proof?.after === "failed" && proof.class === "already_failing") {
-      rows.push(outcome.result === "partially_verified" ? { label, ...cmd, status: "known_failing", reason: "known_failing_only" } : { label, ...cmd, status: "blocked", reason: "fails_on_original_code" });
+      rows.push(outcome.result === "partially_verified" ? { label, ...cmd, status: "known_failing", reason: "known_failing_only", ...noteOf(result) } : { label, ...cmd, status: "blocked", reason: "fails_on_original_code", ...noteOf(result) });
     } else if (outcome.result === "blocked_by_environment") {
       rows.push({ label, ...cmd, status: "blocked", reason: firstBlocked ?? "check_runner_failed" });
     } else {

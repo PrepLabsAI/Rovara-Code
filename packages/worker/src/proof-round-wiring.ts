@@ -3,12 +3,14 @@
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import type { CheckRunners } from "./verification/checks.js";
+import { joinProofNotes, notCleanNoteOf, type CheckEntry } from "@agentx/contracts";
 import type { CandidateRepositoryIdentity, CandidateRepositoryInput } from "./verification/candidate.js";
 import { createProofRound, type ProofRound, type ProofRepository } from "./proof-round.js";
 import type { CleanRoundRoots, TestServicesRun } from "./test-services-run.js";
 import { TASK_SANDBOX_IMAGE_ENVIRONMENT, taskSandboxFor, taskShellSelection, type TaskShellSelection, type TaskSandbox } from "./task-sandbox.js";
 import { toolStoreRoot } from "./tool-store.js";
 import { makeWorkerScratch } from "./worker-scratch.js";
+import { defaultCopyRoot } from "./environment-run-git.js";
 
 export interface ProofRoundWiring {
   injectedRunners: CheckRunners | undefined;
@@ -26,6 +28,11 @@ export interface ProofRoundWiring {
   repositories: readonly CandidateRepositoryInput[];
   candidate: readonly CandidateRepositoryIdentity[];
   progress: (message: string) => void;
+  /**
+   * Where a round's mounted folders are made, and the folder a hosted worker and the host's Docker see at the same path (environment-run-git.ts `defaultCopyRoot`). Default: the temporary directory and `RUNTIME_ROOT`. A test names its own
+   * pair to stand in for the host's mount; the rule (on a hosted worker, the base must be inside the shared folder) is the real one.
+   */
+  sharedFolders?: { base: string; runtimeRoot: string } | undefined;
 }
 
 /**
@@ -45,6 +52,9 @@ export function proofRoundOrReason(input: ProofRoundWiring): { round: ProofRound
     rootPath: root, repositories, agentSandbox: input.sandbox, image, progress: input.progress, ...(input.testServices ? { sealed: true } : {}),
     dependencyRoot: toolStoreRoot(environment) ?? join(tmpdir(), "rovara-dependency-store"),
     scratch: (prefix) => makeWorkerScratch(prefix),
+    // The folders a round's container mounts: on a hosted worker its containers are siblings on the host's Docker, so a bind of the worker container's own /tmp would be an empty folder on the host. The setup's clean copy uses the same
+    // folder (one the worker and Docker see at the same path, hidden from the agent's sandbox); where there is none, the round is not made and says so.
+    mountableScratch: (prefix) => defaultCopyRoot({ ...process.env, ...environment }, input.sharedFolders?.base, input.sharedFolders?.runtimeRoot, prefix),
     newSandbox: (rootPath, purpose) => {
       // CLEAN-PROOF-2: a task with a model helper has its model names blocked in the working sandbox. A round's container blocks the same names (so a check never reaches a real model host), but is NOT on the helper's network and does not
       // own the helper (the working sandbox does): the names then point at an address nothing answers, which is "blocked by name". The prefetch holds no project code and needs no block.
@@ -103,7 +113,7 @@ export function stageProof(input: ProofRoundWiring & { fallback(): CheckRunners;
   const round = "round" in made ? made.round : undefined;
   let said = 0;
   return {
-    runners: round === undefined ? input.fallback() : round.runners,
+    runners: round === undefined ? fallbackRunners(input, "reason" in made ? made.reason : undefined) : round.runners,
     services: !input.testServices ? undefined
       : round === undefined ? { notClean: "reason" in made ? made.reason : "this worker could not make a clean copy" }
         : { roots: { sealedRoot: () => round.sealedRoot(), reportRoot: () => round.runners.reportRoot!(), originalCode: round.runners.originalCode!, markEntries: (entries) => round.runners.markEntries!(entries) } },
@@ -113,6 +123,24 @@ export function stageProof(input: ProofRoundWiring & { fallback(): CheckRunners;
       said = notes.length;
     },
     async close() { if (round !== undefined) await round.close(); },
+  };
+}
+
+/**
+ * CLEAN-PROOF-2: the runners the stage always had, when it cannot make a clean round. Every result that ran on them says it was not on a clean copy, with the reason (a dev container, the local shell, no sandbox image), never silently.
+ * A task with test services is labelled by its sealed rounds instead (`bindTestServicesToProof`); runners a test injected are left as they are (a seam the worker never sets).
+ */
+function fallbackRunners(input: Pick<ProofRoundWiring, "testServices" | "injectedRunners"> & { fallback(): CheckRunners }, reason: string | undefined): CheckRunners {
+  const runners = input.fallback();
+  if (input.testServices || input.injectedRunners !== undefined || reason === undefined) return runners;
+  const note = notCleanNoteOf(reason);
+  const ran = (entry: CheckEntry): boolean => entry.after === "passed" || entry.after === "failed" || entry.after === "timed_out";
+  return {
+    ...runners,
+    markEntries(entries) {
+      const inner = runners.markEntries === undefined ? [...entries] : runners.markEntries(entries);
+      return inner.map((entry) => (ran(entry) ? { ...entry, proofNote: joinProofNotes(entry.proofNote, note)! } : entry));
+    },
   };
 }
 

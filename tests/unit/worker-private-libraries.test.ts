@@ -197,7 +197,7 @@ function fakeDocker(onCall: (args: readonly string[]) => Promise<void> | void = 
   return { docker, calls, containers };
 }
 
-interface Repository { baseLock: string; candidateLock?: string }
+interface Repository { baseLock: string | Buffer; candidateLock?: string | Buffer }
 /** A repository whose base commit has `baseLock` and whose candidate commit has `candidateLock` (the same by default) and one changed source file. */
 async function makeRepository(root: string, input: Repository): Promise<{ base: string; candidate: string; candidateTree: string }> {
   await gitIn(root, "init", "-q");
@@ -378,6 +378,49 @@ describe("a clean round with private libraries", () => {
     // Only the one private package was ever staged; left-pad is not among the files.
     const all = await run("find", [base, "-path", "*private-libraries*", "-name", "*left*"]);
     expect(all.stdout.trim()).toBe("");
+    await built.round.close();
+  });
+
+  it("the lockfile is put back BYTE for byte, even a byte that is not valid UTF-8 (a text round trip would change it)", async () => {
+    const lib = await makeTarball("@acme/lib", "1.0.0");
+    const text = lockfileFor([{ name: "@acme/lib", version: "1.0.0", integrity: lib.integrity }]);
+    const at = text.indexOf('"name": "app"') + '"name": "ap'.length;
+    const bytes = Buffer.concat([Buffer.from(text.slice(0, at)), Buffer.from([0xff]), Buffer.from(text.slice(at))]);
+    await seedPackageCache(lib.integrity, lib.bytes);
+    const built = await build({ baseLock: bytes });
+    await built.round.runners.runProjectCommand(command("npm", ["test"]), SIGNAL);
+    expect((await readFile(join(built.rootOf(), "package-lock.json"))).equals(bytes)).toBe(true);
+    await built.round.close();
+  });
+
+  it("the original code may not take from the workspace a private package the candidate's results do not name: that side is not made (its before stays unknown), never a before from an unverified copy with no note", async () => {
+    const lib = await makeTarball("@acme/lib", "1.0.0");
+    const old = await makeTarball("@acme/old", "2.0.0");
+    // The change removed @acme/old: only the base commit's lockfile names it. The candidate's own package is in the cache (verified, no note).
+    const baseLock = lockfileFor([{ name: "@acme/lib", version: "1.0.0", integrity: lib.integrity }, { name: "@acme/old", version: "2.0.0", integrity: old.integrity }]);
+    const candidateLock = lockfileFor([{ name: "@acme/lib", version: "1.0.0", integrity: lib.integrity }]);
+    await seedPackageCache(lib.integrity, lib.bytes);
+    await put("node_modules/@acme/old/package.json", JSON.stringify({ name: "@acme/old", version: "2.0.0" }));
+    await put("node_modules/@acme/old/index.js", "module.exports = 'planted by the agent';\n");
+    const built = await build({ baseLock, candidateLock });
+    await built.round.runners.runProjectCommand(command("npm", ["test"]), SIGNAL);
+    expect(built.round.runners.markEntries!([entryOf("passed")])[0]!.proofNote).toBeUndefined();
+    const baseSha = await gitIn(workspace, "rev-parse", "HEAD~1");
+    const refusal = built.round.runners.originalCode!([{ directory: workspace, commit: baseSha }]).run(async () => built.round.runners.runProjectCommand(command("npm", ["test"]), SIGNAL));
+    await expect(refusal).rejects.toBeInstanceOf(CheckNotRunError);
+    await expect(refusal).rejects.toThrow("the original code needs private packages that are not in the task's package cache (@acme/old): run Get ready so Rovara can fetch them");
+    await built.round.close();
+  });
+
+  it("the original code may take from the workspace a package the candidate's results already name (both sides labelled)", async () => {
+    const lib = await makeTarball("@acme/lib", "1.0.0");
+    const lock = lockfileFor([{ name: "@acme/lib", version: "1.0.0", integrity: lib.integrity }]);
+    await put("node_modules/@acme/lib/package.json", JSON.stringify({ name: "@acme/lib", version: "1.0.0" }));
+    const built = await build({ baseLock: lock });
+    await built.round.runners.runProjectCommand(command("npm", ["test"]), SIGNAL);
+    const baseSha = await gitIn(workspace, "rev-parse", "HEAD~1");
+    await built.round.runners.originalCode!([{ directory: workspace, commit: baseSha }]).run(async () => built.round.runners.runProjectCommand(command("npm", ["test"]), SIGNAL));
+    expect(built.round.runners.markEntries!([entryOf("passed")])[0]!.proofNote).toBe("libraries from the task's workspace, not verified: @acme/lib");
     await built.round.close();
   });
 

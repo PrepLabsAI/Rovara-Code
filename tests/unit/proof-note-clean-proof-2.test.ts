@@ -120,3 +120,43 @@ describe("the note is on every surface beside the verdict, and a Proven stays Pr
     expect(workflowPullRequestBody(task, withoutNote, "# Plan\n", undefined, { changedFiles: readme, proof })).not.toContain("not verified");
   });
 });
+
+describe("the note on the summaries that say the checks passed (chat and Linear, the task page, the status lines, the Slack reply)", () => {
+  const strip = (text: string): string => text.replaceAll("‍", "");
+  const at = (results: object[]): WorkflowSnapshot => WorkflowSnapshotSchema.parse({
+    ...createWorkflowSnapshot({ taskId, ownerId: "a".repeat(64), now, definitionVersion: "1.0.0" }),
+    stage: "REVIEW", state: "WAITING", candidate: CODE,
+    checkPolicy: { required: [{ id: "unit", label: "Unit tests", command: { cwd: "repo/sample", executable: "npm", args: ["test"], timeoutSeconds: 30 } }], optional: [], selectedOptionalIds: [], proposed: [] },
+    verification: { candidateDigest: CODE.digest, producer: "agentx-broker", environmentId: "ci", recordedAt: now, results },
+  });
+  const noted = at([{ checkId: "unit", status: "PASS", proofNote: NOTE }]);
+  const plain = at([{ checkId: "unit", status: "PASS" }]);
+
+  it("every surface carries it beside the pass, inert; a result without it reads exactly as before", async () => {
+    const { workflowMessage } = await import("../../packages/broker/src/developer/workflow-messages.js");
+    const { workflowPullRequestStatusLines } = await import("../../packages/broker/src/core/proof/workflow-pull-request-body.js");
+    const { verificationReport } = await import("../../packages/broker/src/core/proof/verification-report.js");
+    const { proofReportOf } = await import("../../packages/broker/src/core-host/app/proof-report.js");
+    const { checkRowsOf } = await import("../../packages/broker/src/core/proof/pull-request-layout.js");
+    const { reasonOf } = await import("../../packages/broker/src/core/task-view/checks.js");
+    const { checksReplyPrefix, AGENTX_PREAMBLE_VERSION, agentxPreambleSha256 } = await import("../../packages/contracts/src/index.js");
+
+    expect(strip(workflowMessage({ taskId: "t", workflow: noted })!.text)).toBe(`The check passed (${NOTE}). Code and security reviews are running on the checked code.`);
+    expect(workflowMessage({ taskId: "t", workflow: plain })!.text).toBe("The check passed. Code and security reviews are running on the checked code.");
+    expect(workflowMessage({ taskId: "t", workflow: noted })!.text).not.toContain("@acme");
+    expect(strip(workflowPullRequestStatusLines(noted, {}).find((line) => line.startsWith("Checks:"))!)).toBe(`Checks: Unit tests passed (${NOTE})`);
+    expect(workflowPullRequestStatusLines(plain, {}).find((line) => line.startsWith("Checks:"))).toBe("Checks: Unit tests passed");
+    expect(strip(verificationReport(noted, [], {}).passed[0]!.label)).toBe(`Unit tests (${NOTE})`);
+    expect(verificationReport(plain, [], {}).passed[0]!.label).toBe("Unit tests");
+    expect(strip(proofReportOf({} as never, noted, undefined).rows.find((row) => row.claim === "Unit tests")!.detail!).replace(/@\s+/gu, "@")).toBe(NOTE);
+    expect(proofReportOf({} as never, plain, undefined).rows.find((row) => row.claim === "Unit tests")).not.toHaveProperty("detail");
+    expect(checkRowsOf(noted)[0]).toMatchObject({ status: "passed", proofNote: NOTE });
+    expect(checkRowsOf(plain)[0]).not.toHaveProperty("proofNote");
+    expect(strip(reasonOf(noted, { kind: "current" }, "unit", "passed")!).replace(/@\s+/gu, "@")).toBe(NOTE);
+    expect(reasonOf(plain, { kind: "current" }, "unit", "passed")).toBeUndefined();
+    const entry = (proofNote?: string): CheckEntry => ({ id: "readiness:0", label: "npm test", source: "project", before: "passed", after: "passed", class: "passing", output: "", durationMs: 1, ...(proofNote === undefined ? {} : { proofNote }) });
+    const report = (checks: CheckEntry[]) => ({ status: "verified" as const, source: "project" as const, preambleVersion: AGENTX_PREAMBLE_VERSION, preambleSha256: agentxPreambleSha256(), checks, extraTry: "not_needed" as const, agentClaim: "success" as const });
+    expect(strip(checksReplyPrefix([report([entry(NOTE)])]))).toContain(`Proof note: ${NOTE}.`);
+    expect(checksReplyPrefix([report([entry()])])).not.toContain("Proof note");
+  });
+});

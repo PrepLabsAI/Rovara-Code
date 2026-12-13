@@ -68,19 +68,32 @@ describe("the dependency plan and its cache key", () => {
     expect(planned.notes).toEqual(["the npm packages for this repository came from its manifest, not a lockfile, so nothing pins their versions"]);
   });
 
-  it("one Node package manager per repository, the others named; ecosystems Rovara does not prefetch are named and get no plan", async () => {
+  it("one Node package manager per repository, the others named", async () => {
     await put("package.json", "{}");
     await put("package-lock.json", "{}");
     await put("yarn.lock", "# yarn");
-    await put("build.gradle", "plugins {}");
-    await put("uv.lock", "x");
     const planned = await plans();
     expect(planned.plans.map((plan) => plan.ecosystem)).toEqual(["npm"]);
-    expect(planned.notes).toEqual(expect.arrayContaining([
-      "this repository has more than one Node lockfile (package-lock.json, yarn.lock); Rovara installed from package-lock.json only",
-      "Rovara does not prefetch dependencies for build.gradle yet, so none were installed for it",
-      "Rovara does not prefetch dependencies for uv.lock yet, so none were installed for it",
-    ]));
+    expect(planned.notes).toEqual(["this repository has more than one Node lockfile (package-lock.json, yarn.lock); Rovara installed from package-lock.json only"]);
+  });
+
+  it("a stack the clean round has no install recipe for is REFUSED with the reason (its checks read couldn't run), never planned without its dependencies", async () => {
+    for (const [file, text] of [["build.gradle", "plugins {}"], ["uv.lock", "x"], ["poetry.lock", "x"], ["Pipfile.lock", "{}"], ["composer.lock", "{}"], ["Gemfile.lock", "x"], ["bun.lockb", "x"], ["bun.lock", "{}"]] as const) {
+      await rm(checkout, { recursive: true, force: true });
+      await put("package.json", "{}");
+      await put(file, text);
+      const planned = await plans();
+      expect(planned.plans).toEqual([]);
+      expect(planned.refused).toBe(`this repository uses ${file}, which Rovara cannot install in a clean proof round yet, so its checks were not run on a clean copy`);
+    }
+    await rm(checkout, { recursive: true, force: true });
+    await put("package.json", "{}");
+    await put("yarn.lock", "__metadata:\n  version: 6\n");
+    expect((await plans()).refused).toBe("this repository uses a Yarn 2 or later yarn.lock, which Rovara cannot install in a clean proof round yet, so its checks were not run on a clean copy");
+    await rm(checkout, { recursive: true, force: true });
+    await put("package.json", "{}");
+    await put("yarn.lock", "# yarn lockfile v1\n");
+    expect((await plans()).plans.map((plan) => plan.ecosystem)).toEqual(["yarn1"]);
   });
 
   it("Go, cargo, Maven and pip repositories are planned by what they hold, in their own folder of a multi-repository workspace", async () => {

@@ -6,6 +6,7 @@
 // Pure, browser-safe. Names are package names only (cut short and redacted); a note never holds output text, a path or a value.
 import { z } from "zod";
 import { redactText } from "./redaction.js";
+import { inertEvidenceText } from "./evidence-inert.js";
 
 export const PROOF_NOTE_MAX = 160;
 export const LIBRARY_NOTE_PREFIX = "libraries from the task's workspace, not verified: ";
@@ -54,4 +55,14 @@ export function withProofNote(label: string, note: string | undefined, max: numb
   if (room < 12) return note.slice(0, max);
   const cutLabel = points(label).length <= room ? label : `${points(label).slice(0, room - 1).join("")}…`;
   return `${cutLabel} (${note})`;
+}
+
+/**
+ * The proof notes of a task's results as one inert line for a summary that names no single check (a chat or Linear message, the pull request's opening line), or undefined when no result that ran carries one. A summary that says "the checks
+ * passed" must never read cleaner than the record: this line goes beside it.
+ */
+export function proofNotesSummaryOf(results: readonly { status?: string | undefined; proofNote?: string | undefined }[]): string | undefined {
+  const notes = [...new Set(results.flatMap((result) => (result.proofNote !== undefined && (result.status === "PASS" || result.status === "FAILED") ? [result.proofNote] : [])))];
+  if (notes.length === 0) return undefined;
+  return inertEvidenceText(notes.reduce<string | undefined>((joined, note) => joinProofNotes(joined, note), undefined)!, PROOF_NOTE_MAX);
 }
