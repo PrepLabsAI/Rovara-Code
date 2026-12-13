@@ -82,7 +82,7 @@ case "$journey" in
       unavailable 'the full native P0 profile requires a separate P0_SETUP_EVIDENCE_DIR'
     fi
     command -v docker >/dev/null 2>&1 || unavailable 'Docker CLI is unavailable'
-    image='node@sha256:48e4b67d85f87bd551df43704e24d252f56cc5f8e9718841aace50f19948f0f9'
+    image='node@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070'
     image_info=$(docker image inspect "$image" --format '{{.RepoDigests}} {{.Os}} {{.Architecture}}' 2>/dev/null) || unavailable 'pinned Docker image is unavailable locally; this command never pulls images'
     case "$image_info" in *"$image"*' linux arm64'*) ;; *) unavailable 'local pinned Docker image identity or platform does not match' ;; esac
     ;;

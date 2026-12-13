@@ -476,7 +476,7 @@ describe("actual pinned Docker candidate-process foundation", () => {
       nonce: randomBytes(24).toString("hex"),
       sourceDigest: hash(new TextEncoder().encode("synthetic owner row")),
       endpoint: CONTAINED_SOCKET,
-      image: "node@sha256:48e4b67d85f87bd551df43704e24d252f56cc5f8e9718841aace50f19948f0f9",
+      image: "node@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070",
       containerId: null,
       cidfile: join(stateRoot, `${symlinkRef}.cid`),
       workspace,

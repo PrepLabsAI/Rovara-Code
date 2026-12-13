@@ -5,7 +5,7 @@ import { canonicalJson } from "./canonical-json.js";
 import { Ec2RuntimeBindingSchema, PINNED_NODE_VERSION, ProjectSetupRunnerEnvironmentSchema, ProjectSetupRunnerToolchainSchema } from "./session.js";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const RUNTIME_IMAGE = "node@sha256:48e4b67d85f87bd551df43704e24d252f56cc5f8e9718841aace50f19948f0f9";
+const RUNTIME_IMAGE = "node@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070";
 const FIXED_PROBE_RECEIPTS = [
   { probeId: "source-interface-positive/v1", caseId: "case-a9eb53e1895372a6148bf5bb92aca811df9d7e7d72c6e4bf0e0341de7033e229", assertionDigest: "1c28b3d0f687398bf7abcd40fc79ebe1f273a5ce368899259e8ee0e56e09929a" },
   { probeId: "process-response-positive/v1", caseId: "case-e1a9e129a98030e665eb13a5dbbc2c643624b1bfb893d2611baaed6688b9b9a7", assertionDigest: "e1278b28ba1f5605a24c8c8c0eff3e43940ae92ec531934d897490453d85959a" },

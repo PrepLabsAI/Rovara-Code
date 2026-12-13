@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { PINNED_NODE_SEMVER, PINNED_NODE_VERSION, ProjectSetupRunnerToolchainSchema } from "../../packages/contracts/src/session.js";
+import { CONTAINED_IMAGE } from "../../packages/verifier/src/container-envelope.js";
 import { WEB_API_BUILD_IMAGE } from "../../packages/verifier/src/host/docker-application-host.js";
 import { OFFERED_NODE } from "../../packages/worker/src/env-detect/node-version.js";
 import { WORKER_NODE_VERSION } from "../../scripts/worker-toolchain-smoke.js";
@@ -43,6 +44,10 @@ describe("the Node pin", () => {
     const ref = `${node.upstream}@${node.digest}`;
     expect(WEB_API_BUILD_IMAGE).toBe(ref);
     expect(imageDigest(WEB_API_BUILD_IMAGE)).toBe(node.digest);
+    // The contained candidate image is the same node image (the same index digest on Docker Hub and ECR Public), pulled by digest on the worker host's boot.
+    expect(CONTAINED_IMAGE).toBe(`node@${node.digest}`);
+    expect(read("packages/contracts/src/runtime-installation.ts")).toContain(`"${CONTAINED_IMAGE}"`);
+    expect(read("packages/worker/ec2/boot.sh")).toContain(`readonly CONTAINED_IMAGE=${CONTAINED_IMAGE}\n`);
     let froms = 0;
     for (const dir of readdirSync("environments")) {
       let dockerfile: string;

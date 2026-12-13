@@ -55,7 +55,7 @@ const probe = (probeId: "source-interface-positive/v1" | "process-response-posit
     { caseId: "case-e1a9e129a98030e665eb13a5dbbc2c643624b1bfb893d2611baaed6688b9b9a7", assertionDigest: "e1278b28ba1f5605a24c8c8c0eff3e43940ae92ec531934d897490453d85959a" },
     { caseId: "case-e014583b1e51edfe14e5d0cb2df6bde986cd7583c6b51eb913e0891cfc2d0fbe", assertionDigest: "72bffdef0f4bf7965fa6b62dac5d04643587adac796f31c18fa399cb9f5d38af" },
   ][index]!;
-  const receipt = { scope: "contained-candidate-process-response/v1", adapterVersion: 1, plannedName: `agentx-contained-${String(index + 1).repeat(20)}`, recordRef: String(index + 1).repeat(32), containerId: String(index + 1).repeat(64), image: "node@sha256:48e4b67d85f87bd551df43704e24d252f56cc5f8e9718841aace50f19948f0f9", sourceDigest, sourceBytes,
+  const receipt = { scope: "contained-candidate-process-response/v1", adapterVersion: 1, plannedName: `agentx-contained-${String(index + 1).repeat(20)}`, recordRef: String(index + 1).repeat(32), containerId: String(index + 1).repeat(64), image: "node@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070", sourceDigest, sourceBytes,
     entry: "__agentx_adapter__/entry.mjs", exportName: "default", owner: { nonce, labels: { "agentx.owner": "contained-candidate-v1", "agentx.nonce": nonce, "agentx.source": sourceDigest } }, endpoint: "unix:///var/run/docker.sock", exitCode: 0, requestWritten: true, timedOut: false, aborted: false,
     stdoutBytes: stdoutBytes.length, stderrBytes: stderrBytes.length, aggregateBytes: stdoutBytes.length + stderrBytes.length, overflow: false, cleanup: "confirmed" };
   return {
