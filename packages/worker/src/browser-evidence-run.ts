@@ -97,7 +97,7 @@ export type BrowserEvidenceWorkInput = Readonly<{
   candidateTrees: ReadonlyMap<string, string>;
   rootPath: string;
   /** The runners of the check round: the project's commands run through them. Only the task sandbox's are used (`kind` "sandbox"). */
-  runners: Pick<CheckRunners, "kind" | "runProjectCommand">;
+  runners: Pick<CheckRunners, "kind" | "runProjectCommand" | "freshServices" | "sealedRound" | "endRound">;
   /** The task sandbox's container name; the capture container joins its network namespace. Absent (a devcontainer, the local shell): no browser evidence. */
   sandboxName: string | undefined;
   originalCode: (repositories: OriginalCodeRepository[]) => OriginalCode;

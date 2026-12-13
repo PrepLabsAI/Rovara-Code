@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { chromium, type Browser } from "playwright-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { E2E_ACCOUNTS_FILE_SEED_PROFILE, SIGNED_IN_WORDS, SignedInRecipeSchema, type SignedInPageAssertion, type SignedInRecipe, type SignedInRoleCheck } from "@agentx/contracts";
-import { parseStandInServerConfig, startStandInServer, type RunningStandIn } from "../../packages/verifier/src/hosted-auth/standin-server.js";
+import { parseStandInServerConfig, type RunningStandIn } from "../../packages/verifier/src/hosted-auth/standin-server.js";
 import { supabaseCookieName } from "../../packages/verifier/src/hosted-auth/supabase/supabase-provider.js";
 import { createChromiumSignedInDriver } from "../../packages/verifier/src/executor/signed-in-chromium.js";
 import { createSignedInRunMaterial, createSignedInSecrets } from "../../packages/verifier/src/executor/signed-in-secrets.js";
@@ -16,6 +16,7 @@ import type { DockerCli } from "../../packages/verifier/src/host/docker-applicat
 import { runHostedSignedInCheck, type HostedDriverPart } from "../../packages/verifier/src/host/signed-in-hosted-auth.js";
 import { sandboxFetch, type EgressWitness } from "../support/hosted-auth-world.js";
 import { chromiumMustBeInstalledOnCi, skipWithoutChromium } from "../support/chromium-required.js";
+import { startStandInWhenFree } from "../support/signed-in-world.js";
 
 chromiumMustBeInstalledOnCi();
 const roles = [{ profileId: "admin", roleRef: "admin", tenantRef: "tenant-a" }, { profileId: "member", roleRef: "member", tenantRef: "tenant-a" }];
@@ -56,7 +57,7 @@ function scriptedDocker(options: { failRun?: boolean } = {}) {
         if (options.failRun === true) return { code: 125, stdout: "", stderr: "no" };
         const mount = (suffix: string) => args.find((value) => value.endsWith(suffix))!.slice(0, -suffix.length);
         const config = parseStandInServerConfig(readFileSync(mount(":/standin/config.json:ro"), "utf8"));
-        servers.push(await startStandInServer(config, { host: "127.0.0.1", record: () => undefined }));
+        servers.push(await startStandInWhenFree(config, { host: "127.0.0.1", record: () => undefined }));
         writeFileSync(join(mount(":/out/standin"), "supabase.ready"), "");
         return { code: 0, stdout: "container-id", stderr: "" };
       }

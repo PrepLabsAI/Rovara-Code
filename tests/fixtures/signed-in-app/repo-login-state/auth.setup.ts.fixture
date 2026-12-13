@@ -1,0 +1,4 @@
+import { test as setup } from "@playwright/test";
+// The repo's own Playwright setup project: signs the admin and the member in and saves each browser state.
+setup("admin", async ({ page }) => { await page.goto("/login"); await page.context().storageState({ path: ".auth/admin.json" }); });
+setup("member", async ({ page }) => { await page.goto("/login"); await page.context().storageState({ path: ".auth/member.json" }); });

@@ -101,7 +101,7 @@ export type SignedInHostRunInput<Session> = Readonly<{
   /** The browser side, made by the caller (it lives in the executor): given the hooks of the chosen path and the run's material. */
   makeDriver(parts: { hooks: SignedInHooks; recipe: SignedInRecipe; material: SignedInRunMaterial; secrets: SignedInSecrets }): SignedInDriver<Session>;
   /** The hosted-auth stand-in runtime, for an app whose sign-in is a hosted provider. Without it such an app is "couldn't check". */
-  hosted?: Readonly<{ slot: HostedSignedInInput<Session>["slot"]; appOrigin: string; makeDriver: HostedSignedInInput<Session>["makeDriver"] }>;
+  hosted?: Readonly<{ slot: HostedSignedInInput<Session>["slot"]; appOrigin: string; standInHost?: string; makeDriver: HostedSignedInInput<Session>["makeDriver"] }>;
 }>;
 
 /** The auth facts of a verified app, or undefined when the app did not verify or the scan read none. */
@@ -121,7 +121,7 @@ async function runHosted<Session>(input: SignedInHostRunInput<Session>, auth: Au
   const secrets = createSignedInSecrets(material);
   return runHostedSignedInCheck({
     hosted: { provider: auth.provider, envNames: auth.env.map((entry) => entry.name) }, recipe, assertions: input.assertions, roleChecks: input.roleChecks, claimText: input.claimText, material, secrets,
-    appEnv: signedInAppEnv(recipe, material, input.port), slot: input.hosted.slot, runId: input.runId, appOrigin: input.hosted.appOrigin, makeDriver: input.hosted.makeDriver, signal: input.signal,
+    appEnv: signedInAppEnv(recipe, material, input.port), slot: input.hosted.slot, runId: input.runId, appOrigin: input.hosted.appOrigin, ...(input.hosted.standInHost === undefined ? {} : { standInHost: input.hosted.standInHost }), makeDriver: input.hosted.makeDriver, signal: input.signal,
   });
 }
 

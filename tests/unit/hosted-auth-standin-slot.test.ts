@@ -292,6 +292,8 @@ describe("the stand-in slot on the e2e host", () => {
     const first = await prepareStandIn(failing.input);
     if (!first.ok) throw new Error("expected a stand-in");
     expect(await first.standIn.start(new AbortController().signal)).toEqual({ refused: "stand-in-failed" });
+    // A `docker run -d` that failed or timed out may still have made the container: it is removed by its name (nothing else would stop it).
+    expect(failing.fake.calls).toContainEqual(["rm", "-f", "rovara-standin-run-1-supabase"]);
     let clock = 0;
     const silent = setup({ docker: fakeDocker({}) });
     const second = await prepareStandIn({ ...silent.input, now: () => (clock += 100) });
