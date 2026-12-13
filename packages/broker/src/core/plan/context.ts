@@ -33,16 +33,20 @@ export async function projectBrowserFacts(deps: Pick<TaskFlowDeps, "store" | "co
 
 const VERIFIED_TEST_COMMAND_MAX = 200;
 const VERIFIED_TEST_COMMANDS_MAX = 5;
+const QUOTE_BREAKING = /[`<>]/u;
+const oneLine = (text: string): string => text.replace(/\s+/gu, " ").trim().slice(0, VERIFIED_TEST_COMMAND_MAX);
 /**
  * The test commands Get ready verified (a unit's `test` capability, verified and not stale), for the coding planner: it writes its checks with the project's own runner (`.venv/bin/pytest`), never a system `python3 -m pytest` that lacks the
- * project's packages (beta 1212 trial 2). One line each, cut short; read fail-closed (a profile that does not read gives none).
+ * project's packages (beta 1212 trial 2). One line each (the folder too), cut short; read fail-closed (a profile that does not read gives none).
  */
 export async function projectTestCommands(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: Pick<TaskRecord, "project">): Promise<Array<{ command: string; path: string }>> {
   try {
     const profile = await readProjectProfile(deps.store, deps.companyId, task.project);
     return (profile?.units ?? []).flatMap((unit) => {
-      const command = unit.test?.state === "verified" && unit.test.stale !== true ? unit.test.value?.command.replace(/\s+/gu, " ").trim().slice(0, VERIFIED_TEST_COMMAND_MAX) : undefined;
-      return command === undefined || command === "" ? [] : [{ command, path: unit.path }];
+      const command = unit.test?.state === "verified" && unit.test.stale !== true ? oneLine(unit.test.value?.command ?? "") : "";
+      const path = oneLine(unit.path);
+      // Quoted in a prompt as data: a command or folder carrying a backtick or an angle bracket (which could close the quote or forge a tag) is left out, never rewritten.
+      return command === "" || path === "" || QUOTE_BREAKING.test(`${command}${path}`) ? [] : [{ command, path }];
     }).slice(0, VERIFIED_TEST_COMMANDS_MAX);
   } catch {
     return [];

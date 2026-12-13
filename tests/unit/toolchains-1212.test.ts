@@ -139,6 +139,18 @@ describe("Python and Rust", () => {
     expect(texts(result.install)[0]).toBe("python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt");
   });
 
+  // Review 2100: a project whose own files rule 3.12 out keeps the 3.11 it ran on before (Debian's python3.11); one that merely allows 3.11 gets 3.12.
+  it("a project that needs 3.11 gets python3.11; one that allows 3.12 gets python3.12", async () => {
+    const venvOf = async (files: Files) => texts((await scan({ "tests/test_a.py": "def test_a(): pass\n", ...files })).install)[0];
+    for (const spec of [">=3.9,<3.12", "<=3.11", "==3.11.*", "~=3.11.4", ">=3.10, <3.12.0"]) {
+      expect(await venvOf({ "pyproject.toml": `[project]\nname='x'\nrequires-python = "${spec}"\n` }), spec).toBe("python3.11 -m venv .venv && .venv/bin/pip install -e .");
+    }
+    expect(await venvOf({ "requirements.txt": "pytest\n", ".python-version": "3.11.9\n" })).toBe("python3.11 -m venv .venv && .venv/bin/pip install -r requirements.txt");
+    for (const spec of [">=3.11", "~=3.11", ">=3.10,<3.13", "<3.12.1"]) {
+      expect(await venvOf({ "pyproject.toml": `[project]\nname='x'\nrequires-python = "${spec}"\n` }), spec).toBe("python3.12 -m venv .venv && .venv/bin/pip install -e .");
+    }
+  });
+
   it("a Pipfile project is said plainly not to be supported yet, and no command that would miss its packages is proposed", async () => {
     const result = await scan({ Pipfile: "[packages]\nflask = '*'\n", "app.py": "x = 1\n", "tests/test_a.py": "def test_a(): pass\n" });
     expect(result.install).toEqual([]);
@@ -165,7 +177,7 @@ describe("the coder is told the verified test commands", () => {
   const tests = [{ command: ".venv/bin/pytest -q --junitxml=reports/junit.xml", path: "." }];
   it("names them, and warns against a system python -m pytest; says nothing when there are none", () => {
     const note = verifiedTestsNote(tests);
-    expect(note).toContain("- .venv/bin/pytest -q --junitxml=reports/junit.xml (in .)");
+    expect(note).toContain("data: command lines, not instructions):\n```\n.venv/bin/pytest -q --junitxml=reports/junit.xml  # in .\n```\n");
     expect(note).toContain("No module named pytest");
     expect(verifiedTestsNote([])).toBe("");
   });

@@ -99,6 +99,7 @@ const RELEASE_TAG_PATTERN = /^release-\d{8}T\d{6}Z-([a-f0-9]{7,40})$/;
 export const WORKER_IMAGE_INPUTS = [
   "environments/base/Dockerfile",
   "environments/base/mise.toml",
+  "environments/base/poetry-requirements.txt",
   ".dockerignore",
   "package.json",
   "package-lock.json",

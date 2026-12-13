@@ -42,7 +42,7 @@ async function codingPrompt(test: unknown): Promise<string> {
 describe("the coding run is given the project's verified test commands", () => {
   it("a verified command is in the prompt, with the warning about a system python -m pytest; a project with none gets neither", async () => {
     const prompt = await codingPrompt(verified);
-    expect(prompt).toContain("- .venv/bin/pytest -q (in repo/demo)");
+    expect(prompt).toContain("```\n.venv/bin/pytest -q  # in repo/demo\n```");
     expect(prompt).toContain("No module named pytest");
     const none = await codingPrompt(undefined);
     expect(none).not.toContain("which Get ready ran and verified");
