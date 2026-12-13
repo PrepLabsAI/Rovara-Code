@@ -49,6 +49,8 @@ export const PLAN_QUALITY_CODES = [
   "test-needs-new-files",
   /** A level 1 requirement names a file path instead of what a person can see or do. Shown on the card, never blocks; the planner revises the plan once for it. */
   "claim-names-path",
+  /** A requirement that says behaviour stays the same (a refactor, a move) is proved by a check the plan predicts will FAIL on the unchanged code. A test of unchanged behaviour passes there: its prediction should be "pass". Shown on the card; the planner revises the plan once for it. */
+  "keep-claim-expects-fail",
   /** The plan is more than fits on one screen (about 1,500 characters): shown on the card, never blocks and is not revised by itself. */
   "plan-too-big",
 ] as const;
@@ -71,6 +73,7 @@ export const PLAN_QUALITY_LINTS = [
   "script-split-argument",
   "exit-ignores-match",
   "quoted-literal",
+  "unverified-runner",
 ] as const;
 export type PlanQualityLint = (typeof PLAN_QUALITY_LINTS)[number];
 
@@ -99,6 +102,7 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "page-check-not-naming": true,
   "test-needs-new-files": false,
   "claim-names-path": true,
+  "keep-claim-expects-fail": true,
   "plan-too-big": false,
 };
 
@@ -223,6 +227,10 @@ const LINT_SENTENCES: Record<PlanQualityLint, { owner: string; planner: string }
     owner: "searches for text with a quote mark in it, but the quote style in source files (single, double or template) is not stable",
     planner: "searches for text with a quote mark in it; match the part without quotes instead",
   },
+  "unverified-runner": {
+    owner: "runs a test runner that this project's setup never installed or verified, so it may not exist where the check runs",
+    planner: "runs a test runner (pytest, tox, nox...) that none of the project's verified test commands uses, so it may not be installed where the check runs. Run the project's own verified test command (listed in the checks instructions), or for tests written with unittest `python3 -m unittest <module>`; never a runner of your own",
+  },
 };
 
 /**
@@ -272,7 +280,7 @@ function checkCommandLintSentences(input: PlanQualityFindingInput): { owner: str
   const lint = LINT_SENTENCES[input.lint ?? "grep-absence"];
   // A typed commit id is fixed by naming the base with the variable, not by a file check.
   if (input.lint === "reads-code-text") return { owner: `The proposed check ${idList(input.checkIds)} ${lint.owner}.`, planner: `check-command-lint: check ${idList(input.checkIds)} ${lint.planner}.` };
-  if (input.lint === "base-sha-literal") return { owner: `The proposed check ${idList(input.checkIds)} ${lint.owner}.`, planner: `check-command-lint: check ${idList(input.checkIds)} ${lint.planner}.` };
+  if (input.lint === "base-sha-literal" || input.lint === "unverified-runner") return { owner: `The proposed check ${idList(input.checkIds)} ${lint.owner}.`, planner: `check-command-lint: check ${idList(input.checkIds)} ${lint.planner}.` };
   return {
     owner: `The proposed check ${idList(input.checkIds)} ${lint.owner}. A file-contains or file-does-not-contain check says it exactly.`,
     planner: `check-command-lint: check ${idList(input.checkIds)} ${lint.planner}. For text in a document, a comment or a constant use a "file-contains" or "file-not-contains" check (kind, cwd, path, text) instead; what code does is proved by a test that runs.`,
@@ -384,6 +392,11 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       return {
         owner: `The test in check ${idList(input.checkIds)} loads only files this plan adds, so on the unchanged code it cannot load and cannot prove the claim: it will read "Checked, not proven". A test of something that already exists would.`,
         planner: `test-needs-new-files: the test run by check ${idList(input.checkIds)} loads only files this plan creates, so on the unchanged code it cannot load. Write it against something that exists today (the existing page, route or public function) so it loads on the old code and fails on the assertion.`,
+      };
+    case "keep-claim-expects-fail":
+      return {
+        owner: `${claimWords(input.claimIds)} says behaviour stays the same, but the check that proves it is planned to fail on the current code. A test of behaviour that stays the same passes there.`,
+        planner: `keep-claim-expects-fail: ${idList(input.claimIds)} says behaviour stays the same (a refactor, a move), and every check that proves it has expectOnBase "fail". A test of unchanged behaviour passes on the code as it is today: write it against the current behaviour and set its expectOnBase to "pass".`,
       };
     case "claim-names-path":
       return {

@@ -75,7 +75,7 @@ export function proofContextOf(fromDesign: ProofContext | undefined, plan: Pick<
 }
 
 /** What the plan's dry run found for each proposed check on the unchanged code (`proofContextWithBaseRuns`); empty when none was recorded or it cannot be read. Never throws. */
-async function planBaseRunsOf(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">): Promise<NonNullable<ProofContext["checkBaseRuns"]>> {
+export async function planBaseRunsOf(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">): Promise<NonNullable<ProofContext["checkBaseRuns"]>> {
   const plan = workflow.artifacts.filter((artifact) => artifact.type === "plan").at(-1);
   if (plan === undefined || artifacts === undefined) return {};
   try {

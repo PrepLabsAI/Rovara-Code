@@ -38,6 +38,7 @@ import { testReviewFailureWords, testReviewPasses, type TestReviewOutcome } from
 export const TEST_REQUIREMENT_REASONS = [
   "test_failed_before_passes_now",
   "test_unchanged_passes_both",
+  "test_unchanged_prediction_wrong",
   "test_failed_now",
   "test_not_run",
   "test_passes_without_change",
@@ -59,6 +60,7 @@ export type TestRequirementReason = (typeof TEST_REQUIREMENT_REASONS)[number];
 export const TEST_REQUIREMENT_WORDS: Readonly<Record<TestRequirementReason, string>> = {
   test_failed_before_passes_now: "Test in the change: failed before, passes now",
   test_unchanged_passes_both: "Test in the change: behaviour unchanged, passes before and after",
+  test_unchanged_prediction_wrong: "Test in the change: behaviour unchanged, passes before and after (the plan expected it to fail before)",
   test_failed_now: "Test in the change: it fails on the change",
   test_not_run: "Couldn't check: the test did not run on the change",
   test_passes_without_change: "Not proven: the test also passes without the change",
@@ -87,7 +89,17 @@ export interface TestRequirementClaim {
   refusal?: boolean | undefined;
   /** The plan marks the requirement as one to keep ("Passes today, must keep passing": every check that proves it is predicted to pass on the unchanged code): a test that passes before and after proves it. */
   keepsBehaviour?: boolean | undefined;
+  /** `keepsBehaviour` holds although the plan predicted a linked check would FAIL on the unchanged code: the requirement says behaviour stays the same, and that check was measured passing there (the plan's prediction was wrong, not the test). Said on the verdict. */
+  predictionWrong?: boolean | undefined;
 }
+
+/**
+ * A requirement that says behaviour stays as it is (a refactor, a move, a rename: "unchanged", "the same output", "keeps working"). Only with this reading may a test the plan predicted to FAIL on the unchanged code, and that
+ * was measured PASSING there, be read as the keep-behaviour case (`keepsBehaviour` in the proof table): a requirement that asks for something new never is, whatever the prediction. Pure text; a false match only reads a pass-before-and-after test as
+ * the proof of an unchanged behaviour, still behind the independent review of the test.
+ */
+const KEEP_BEHAVIOUR_TEXT = /\b(?:unchanged|unaltered|identical|preserv\w*|as before|(?:no|without any) (?:changes?|difference|differences) (?:in|to|of) (?:the )?(?:behaviou?r|output|results?|responses?|logic)|(?:same|identical) (?:behaviou?r|outputs?|results?|responses?|answers?|values?|logic)|(?:keeps?|continues? to|still) (?:work|behave|return|produce|pass|answer|respond)\w*|(?:stays?|remains?) (?:the same|unchanged|as (?:it|they) (?:is|are|was|were))|behaviou?r\b[^.\n]{0,30}\b(?:stays?|remains?|is kept|kept)\b)/iu;
+export const isKeepBehaviourRequirement = (text: string): boolean => KEEP_BEHAVIOUR_TEXT.test(text);
 
 /** What a requirement is about, from its own words and, for the plan card's sentence ("calls <action> as a member and expects a refusal"), the planner's proof sentence. Pure text; never a model. */
 const REFUSAL_SENTENCE = /\bexpects? a refusal\b/iu;
@@ -383,6 +395,10 @@ function kindVerdict(claim: TestRequirementInput["claims"][number], input: TestR
   return claim.refusal === true ? refusalVerdict(input) : claim.visual ? visualVerdict(claim, input) : undefined;
 }
 
+/** The reason a reviewed test proves the requirement: it failed before and passes now, or (a requirement to keep) behaviour is unchanged, with the plan's wrong prediction said. */
+const provenReasonOf = (claim: TestRequirementInput["claims"][number], unchanged: boolean): TestRequirementReason =>
+  !unchanged ? "test_failed_before_passes_now" : claim.predictionWrong === true ? "test_unchanged_prediction_wrong" : "test_unchanged_passes_both";
+
 /**
  * One verdict per claim that a check carrying Rovara's own tests is linked to, in the order of `claims`. Any other claim has none here (its proof is the proof table's own reading). The checks of one
  * claim are judged together: the claim is only as proven as its weakest link (`measuredVerdict`), and a failure of any is the claim's failure.
@@ -396,7 +412,7 @@ export function testRequirementProofOf(input: TestRequirementInput): TestRequire
     const early = measuredVerdict(checkIds, input, keeps) ?? kindVerdict(claim, input);
     // A requirement to keep reads "behaviour unchanged" when a linked test passed on the original code; one a linked test failed on there reads as any other.
     const unchanged = keeps && input.proofItems.some((item) => checkIds.includes(item.checkId) && item.verdict === "does_not_prove");
-    const decided = early === undefined ? reviewVerdict(claim.claimId, checkIds, input, unchanged ? "test_unchanged_passes_both" : "test_failed_before_passes_now") : { verdict: early };
+    const decided = early === undefined ? reviewVerdict(claim.claimId, checkIds, input, provenReasonOf(claim, unchanged)) : { verdict: early };
     verdicts.push({ claimId: claim.claimId, ...decided.verdict, checkIds, ...(decided.review === undefined ? {} : { review: decided.review }) });
   }
   return verdicts;

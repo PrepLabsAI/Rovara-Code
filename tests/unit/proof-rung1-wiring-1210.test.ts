@@ -312,6 +312,33 @@ describe("the proof table reads the rules (the wiring is live)", () => {
     });
   });
 
+  // Kills: beta 1212 trial 3 (W5): the approved plan predicted "fail" for a refactor's characterization test, which was measured passing before and after; nothing proved. A requirement that says behaviour stays the same is read as the
+  // keep case when the measurement contradicts the prediction (still behind the review, and said); an ordinary "fail" prediction that passed on the old code never is.
+  describe("a requirement that says behaviour stays the same, whose test the plan predicted to fail", () => {
+    const keepText = 'The "Export CSV" button on the orders page is unchanged';
+    const wrongPlan: PlanDocument = { ...PLAN, claims: [{ id: "1", text: keepText }, PLAN.claims[1]!], checks: { ...PLAN.checks!, expectOnBase: { ui: "fail", api: "fail" } } };
+    const passesOnOld = { ...(testProof as object), items: (testProof as { items: unknown[] }).items.map((entry) => ({ ...(entry as object), verdict: "does_not_prove", reason: "passed_on_old" })) } as never;
+    const proofWith = (reviews: Record<string, TestReviewOutcome>, plan: PlanDocument, measured: never): ProofContext => ({ ...live(reviews), plan, testProof: measured });
+
+    it("is Proven after the review, and the row says the plan expected it to fail", () => {
+      const proof = proofWith({ "1": REVIEWED, "2": REVIEWED }, wrongPlan, passesOnOld);
+      expect(rowOf(proof, "1")).toMatchObject({ result: "proven", ruleVerdict: { result: "proven", reason: "test_unchanged_prediction_wrong", provenBy: ["test"] } });
+      expect(proofSection(workflowOf(), proof, undefined, files)!(0).join("\n")).toContain("the plan expected it to fail before");
+    });
+
+    it("still needs the review of the test", () => {
+      expect(rowOf(proofWith({ "2": REVIEWED }, wrongPlan, passesOnOld), "1").ruleVerdict).toMatchObject({ result: "could_not_check", reason: "review_not_asked" });
+      expect(rowOf(proofWith({ "1": FAILED_REVIEW, "2": REVIEWED }, wrongPlan, passesOnOld), "1").result).not.toBe("proven");
+    });
+
+    // Kills: the override leaking to a requirement that asks for something new, or reading a test that FAILED on the old code differently.
+    it("never helps a requirement that does not say behaviour stays, nor a test that failed on the unchanged code", () => {
+      const asksForNew: PlanDocument = { ...wrongPlan, claims: [{ id: "1", text: 'Admins see an "Export CSV" button on the orders page' }, PLAN.claims[1]!] };
+      expect(rowOf(proofWith({ "1": REVIEWED, "2": REVIEWED }, asksForNew, passesOnOld), "1")).toMatchObject({ result: "passed", ruleVerdict: { reason: "test_passes_without_change" } });
+      expect(rowOf(proofWith({ "1": REVIEWED, "2": REVIEWED }, wrongPlan, testProof), "1").ruleVerdict).toMatchObject({ result: "proven", reason: "test_failed_before_passes_now" });
+    });
+  });
+
   // Kills: (b) proven by the screen's test in the table, and (a)/(b) merged.
   it("(b) is proven only by the refusal test, (a) by the screen's: each is read on its own", () => {
     const proof = live({ "1": REVIEWED, "2": REVIEWED });

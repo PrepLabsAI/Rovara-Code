@@ -206,7 +206,7 @@ function testChecksOf(proof: ProofContext, workflow: WorkflowSnapshot, claimId: 
 interface OwedReview { texts: string[]; keeps: boolean }
 function owedTestChecks(proof: ProofContext, workflow: WorkflowSnapshot, parts: ReturnType<typeof proofParts>, kept: KeptRow | undefined): Map<string, OwedReview> {
   const owed = new Map<string, OwedReview>();
-  const keepsOf = keepReader(proof);
+  const keepsOf = keepReader(proof, workflow);
   for (const row of parts?.table.rows ?? []) {
     if (row.ruleVerdict?.kind !== "test" || row.ruleVerdict.reason !== "review_not_asked") continue;
     const text = parts?.claimTexts.get(row.claimId) ?? row.requirement;
@@ -216,12 +216,16 @@ function owedTestChecks(proof: ProofContext, workflow: WorkflowSnapshot, parts: 
   }
   return owed;
 }
-/** Whether the plan marks a requirement to keep (`proof-table.ts` `keepsBehaviour`, over the same check map the rule reads). */
-const keepReader = (proof: ProofContext): ((claimId: string) => boolean) => {
+/** Whether the plan marks a requirement to keep (`proof-table.ts` `keepsBehaviour`, over the same check map the rule reads, and the checks TESTPROOF measured passing on the unchanged code, as the rule reads them). */
+const keepReader = (proof: ProofContext, workflow: WorkflowSnapshot): ((claimId: string) => boolean) => {
   const plan = proof.plan;
   if (plan === undefined) return () => false;
   const proves = planRuleCheckProves(plan);
-  return (claimId) => keepsBehaviour(plan, proves, claimId);
+  const parsed = TestProofSchema.safeParse(proof.testProof);
+  const recorded = recordedCheckIdsOf(workflow);
+  const passedOnOld = new Set(parsed.success && parsed.data.candidateDigest === workflow.candidate?.digest
+    ? parsed.data.items.filter((item) => item.verdict === "does_not_prove" && item.reason === "passed_on_old").flatMap((item) => checkIdOfProofItem(item.checkId, recorded) ?? []) : []);
+  return (claimId) => keepsBehaviour(plan, proves, claimId, passedOnOld);
 };
 const addOwed = (owed: Map<string, OwedReview>, checkId: string, text: string, keeps: boolean): void => {
   const before = owed.get(checkId);
