@@ -42,33 +42,33 @@ RUN rm -rf node_modules/aws-cdk-lib node_modules/@aws-cdk node_modules/construct
 # Everything that is downloaded, in one stage, each by a pinned SHA-256 (vendor-published checksums, read 2026-11-29; none of these is older than two weeks except
 # where the vendor ships rarely). Docker publishes none for its static builds, so the Docker CLI and Compose values were computed from the downloads.
 FROM public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS tools
-ARG DOCKER_VERSION=29.8.1
-ARG COMPOSE_VERSION=v5.5.1
-ARG BUILDX_VERSION=v0.38.2
+ARG DOCKER_VERSION=29.10.2
+ARG COMPOSE_VERSION=v5.8.1
+ARG BUILDX_VERSION=v0.39.1
 ARG UV_VERSION=0.12.20
-ARG MISE_VERSION=v2026.11.8
-ARG TEMURIN_VERSION=21.0.13+9
+ARG MISE_VERSION=v2026.12.7
+ARG TEMURIN_VERSION=21.0.13.1+2
 ARG MAVEN_VERSION=3.9.16
 ARG GRADLE_VERSION=8.14.9
-ARG GRADLE9_VERSION=9.9.1
+ARG GRADLE9_VERSION=9.9.4
 ARG BUN_VERSION=1.4.5
-ARG DOTNET_SDK_VERSION=10.0.404
-ARG RUSTUP_VERSION=1.29.2
-ARG RUST_VERSION=1.100.0
+ARG DOTNET_SDK_VERSION=10.0.405
+ARG RUSTUP_VERSION=1.29.3
+ARG RUST_VERSION=1.100.1
 # xz-utils: Node's archives are .tar.xz (the slim base has no xz); unzip: Gradle's distribution is a zip.
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates curl unzip xz-utils \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/docker.tgz "https://download.docker.com/linux/static/stable/x86_64/docker-$DOCKER_VERSION.tgz"; \
-    echo "d8db66739d2e28d4933786d73e918d9be643a67fbd835db1bf740d650a259e70  /tmp/docker.tgz" | sha256sum -c -; \
+    echo "6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9  /tmp/docker.tgz" | sha256sum -c -; \
     tar -xzf /tmp/docker.tgz -C /tmp docker/docker; \
     install -m 0755 /tmp/docker/docker /usr/local/bin/docker; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/docker-compose "https://github.com/docker/compose/releases/download/$COMPOSE_VERSION/docker-compose-linux-x86_64"; \
-    echo "db1889184726840f75c4f9c001048430d4f25b3be3cb084d3ddd762bc0aed576  /tmp/docker-compose" | sha256sum -c -; \
+    echo "cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359  /tmp/docker-compose" | sha256sum -c -; \
     install -D -m 0755 /tmp/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/docker-buildx "https://github.com/docker/buildx/releases/download/$BUILDX_VERSION/buildx-$BUILDX_VERSION.linux-amd64"; \
-    echo "7992ec09413b80ff57ba4e081f56fc833d7bac1d5e71143c6c809e7e6065f6d6  /tmp/docker-buildx" | sha256sum -c -; \
+    echo "903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4  /tmp/docker-buildx" | sha256sum -c -; \
     install -D -m 0755 /tmp/docker-buildx /usr/local/lib/docker/cli-plugins/docker-buildx
 # uv, which runs a Python repository's setup and tests.
 RUN set -eu; \
@@ -81,14 +81,14 @@ RUN set -eu; \
 # which is on no PATH: a mise shim reads the repository's own version files when it runs, so tasks never go through mise (X86 design section 3.3).
 RUN set -eu; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/mise "https://github.com/jdx/mise/releases/download/$MISE_VERSION/mise-$MISE_VERSION-linux-x64"; \
-    echo "32b6abe844efa43d37d7ac4ed21d2ec41e9479d66feb19b0db8d2c548cd6e36d  /tmp/mise" | sha256sum -c -; \
+    echo "76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d  /tmp/mise" | sha256sum -c -; \
     install -D -m 0755 /tmp/mise /opt/rovara/bin/mise
 # Java 21 (Temurin) with Maven (from Maven Central: the Apache archive host throttles cloud builders; same archive, same SHA-512) and two Gradle majors: `gradle` is 8.14 (the build of an older project still works: 9 removed
 # `sourceCompatibility`, `archivesBaseName`, `mainClassName` and `compile`/`testCompile`) and `gradle9` is 9 (for a build that needs it); a project's own wrapper beats both. Kotlin compiles through Gradle. The JDK's own source archive (lib/src.zip, 54 MB, for an IDE) is dropped to stay inside the image size budget.
 RUN set -eu; \
     mkdir -p /opt/rovara/java /opt/rovara/maven /opt/rovara/gradle /opt/rovara/gradle9; \
-    curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/temurin.tgz "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13%2B9/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13_9.tar.gz"; \
-    echo "d7f5d5cf865a2902b70ff549b97586a7d3f234e016f041ab447ea740c7d66d1c  /tmp/temurin.tgz" | sha256sum -c -; \
+    curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/temurin.tgz "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz"; \
+    echo "bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e  /tmp/temurin.tgz" | sha256sum -c -; \
     tar -xzf /tmp/temurin.tgz -C /opt/rovara/java --strip-components=1 --no-same-owner; \
     rm -f /opt/rovara/java/lib/src.zip; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/maven.tgz "https://repo1.maven.org/maven2/org/apache/maven/apache-maven/$MAVEN_VERSION/apache-maven-$MAVEN_VERSION-bin.tar.gz"; \
@@ -99,7 +99,7 @@ RUN set -eu; \
     unzip -q /tmp/gradle.zip -d /tmp/gradle-unzipped; \
     cp -a "/tmp/gradle-unzipped/gradle-$GRADLE_VERSION/." /opt/rovara/gradle/; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/gradle9.zip "https://services.gradle.org/distributions/gradle-$GRADLE9_VERSION-bin.zip"; \
-    echo "d8a18a7a841dd5df825d35a685fad6f2d7f12ac0c280e57b67c27b4a520ba228  /tmp/gradle9.zip" | sha256sum -c -; \
+    echo "b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b  /tmp/gradle9.zip" | sha256sum -c -; \
     unzip -q /tmp/gradle9.zip -d /tmp/gradle9-unzipped; \
     cp -a "/tmp/gradle9-unzipped/gradle-$GRADLE9_VERSION/." /opt/rovara/gradle9/
 # .NET SDK (one current LTS), unpacked in place; its checksum is the SHA-512 Microsoft publishes in the release metadata. The translated message assemblies (*.resources.dll, 96 MB) are
@@ -107,7 +107,7 @@ RUN set -eu; \
 RUN set -eu; \
     mkdir -p /opt/rovara/dotnet; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/dotnet.tgz "https://builds.dotnet.microsoft.com/dotnet/Sdk/$DOTNET_SDK_VERSION/dotnet-sdk-$DOTNET_SDK_VERSION-linux-x64.tar.gz"; \
-    echo "577d0eb17fec33d029104c5c63a1ab0accc3e28776274abef2218dbac5af18d2109b5406d26b31d76f5c245215e3ba0926a94c20246c672c41847c9e1eb1dc50  /tmp/dotnet.tgz" | sha512sum -c -; \
+    echo "04194d97c08e371b9a91fa0617ad23dc6b228d3f7c776201c01af1433d569f95f3f30c88c6617c3bbc70f54eb8b4c4333a8b02bdb3ec80fb684dce54e2a37da5  /tmp/dotnet.tgz" | sha512sum -c -; \
     tar -xzf /tmp/dotnet.tgz -C /opt/rovara/dotnet --no-same-owner; \
     find /opt/rovara/dotnet -name '*.resources.dll' -delete; \
     find /opt/rovara/dotnet -type d -empty -delete
@@ -117,7 +117,7 @@ RUN set -eu; \
 # rustup then fetches from static.rust-lang.org into the workspace cache.
 RUN set -eu; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"; \
-    echo "5be191e8c70a5007074254cb74d78dbfdd25cd5a61c27de7b8e5410122ec24f4  /tmp/rustup-init" | sha256sum -c -; \
+    echo "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55  /tmp/rustup-init" | sha256sum -c -; \
     chmod +x /tmp/rustup-init; \
     RUSTUP_HOME=/opt/rovara/rust CARGO_HOME=/tmp/cargo-home /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION"; \
     test -x "/opt/rovara/rust/toolchains/$RUST_VERSION-x86_64-unknown-linux-gnu/bin/cargo"; \
@@ -129,10 +129,10 @@ RUN set -eu; \
 # test keeps the two in step); mise stays in the image only for the resolver of PR-5, which will also own the lock file (`mise lock`, MISE_LOCKED=1). The Python archive
 # is python-build-standalone's `install_only_stripped` build, the one mise installs.
 ARG NODE20_VERSION=20.20.2
-ARG NODE24_VERSION=24.22.3
+ARG NODE24_VERSION=24.24.0
 ARG PYTHON_VERSION=3.12.16
-ARG PYTHON_BUILD_TAG=20261110
-ARG GO_VERSION=1.26.11
+ARG PYTHON_BUILD_TAG=20261211
+ARG GO_VERSION=1.26.12
 RUN set -eu; \
     install -d /opt/mise/installs/node /opt/mise/installs/python /opt/mise/installs/go; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/node20.txz "https://nodejs.org/dist/v$NODE20_VERSION/node-v$NODE20_VERSION-linux-x64.tar.xz"; \
@@ -140,15 +140,15 @@ RUN set -eu; \
     mkdir "/opt/mise/installs/node/$NODE20_VERSION"; \
     tar -xJf /tmp/node20.txz -C "/opt/mise/installs/node/$NODE20_VERSION" --strip-components=1 --no-same-owner; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/node24.txz "https://nodejs.org/dist/v$NODE24_VERSION/node-v$NODE24_VERSION-linux-x64.tar.xz"; \
-    echo "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb  /tmp/node24.txz" | sha256sum -c -; \
+    echo "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17  /tmp/node24.txz" | sha256sum -c -; \
     mkdir "/opt/mise/installs/node/$NODE24_VERSION"; \
     tar -xJf /tmp/node24.txz -C "/opt/mise/installs/node/$NODE24_VERSION" --strip-components=1 --no-same-owner; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/python.tgz "https://github.com/astral-sh/python-build-standalone/releases/download/$PYTHON_BUILD_TAG/cpython-$PYTHON_VERSION%2B$PYTHON_BUILD_TAG-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"; \
-    echo "6a9e62dad033790aef722dbd370e0ce76ce17b73627ba3ae679f537049350b39  /tmp/python.tgz" | sha256sum -c -; \
+    echo "cd332a11067f6b347839bc5f88a350b0bc00437a1e1db7629d66e03a7d4fba56  /tmp/python.tgz" | sha256sum -c -; \
     mkdir "/opt/mise/installs/python/$PYTHON_VERSION"; \
     tar -xzf /tmp/python.tgz -C "/opt/mise/installs/python/$PYTHON_VERSION" --strip-components=1 --no-same-owner; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/go.tgz "https://go.dev/dl/go$GO_VERSION.linux-amd64.tar.gz"; \
-    echo "9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec  /tmp/go.tgz" | sha256sum -c -; \
+    echo "625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f  /tmp/go.tgz" | sha256sum -c -; \
     mkdir "/opt/mise/installs/go/$GO_VERSION"; \
     tar -xzf /tmp/go.tgz -C "/opt/mise/installs/go/$GO_VERSION" --strip-components=1 --no-same-owner; \
     for tool in node/$NODE20_VERSION/bin/node node/$NODE24_VERSION/bin/node python/$PYTHON_VERSION/bin/python3.12 go/$GO_VERSION/bin/go; do test -x "/opt/mise/installs/$tool"; done

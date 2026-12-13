@@ -14,7 +14,7 @@ import type { DetectedSource, RepositoryReader } from "./types.js";
 import { findLine } from "./types.js";
 
 /** What the image carries: the default, and the per-repo one. The versions are the ones in environments/base/Dockerfile (a contract test keeps them equal). */
-export const OFFERED_NODE = [{ major: 20, version: "20.20.2" }, { major: 22, version: PINNED_NODE_SEMVER }, { major: 24, version: "24.22.3" }] as const;
+export const OFFERED_NODE = [{ major: 20, version: "20.20.2" }, { major: 22, version: PINNED_NODE_SEMVER }, { major: 24, version: "24.24.0" }] as const;
 export type OfferedNodeMajor = (typeof OFFERED_NODE)[number]["major"];
 export const DEFAULT_NODE_MAJOR: OfferedNodeMajor = 22;
 

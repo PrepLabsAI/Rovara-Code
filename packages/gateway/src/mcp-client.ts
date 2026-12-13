@@ -1,6 +1,5 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 
 export interface McpToolResult {
@@ -83,8 +82,7 @@ async function openMcp(options: Omit<McpConnectOptions, "tools"> & { tools: read
   const client = new Client({ name: "agentx-control-plane", version: "0.1.0" });
   const requestOptions = { signal: options.signal, timeout: 15_000, maxTotalTimeout: 15_000 };
   try {
-    // SDK's sessionId getter includes undefined; its Transport interface omits it under exactOptionalPropertyTypes.
-    await client.connect(transport as Transport, requestOptions);
+    await client.connect(transport, requestOptions);
     const discovered: McpConnection["tools"] = [];
     let cursor: string | undefined;
     for (let page = 0; page < 10; page += 1) {

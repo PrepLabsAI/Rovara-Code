@@ -4,7 +4,7 @@
 import type { ScanVersion } from "@preplabsai/rovara-code-api";
 
 /** The Go the image carries (environments/base/mise.toml; a contract test keeps them equal). */
-export const DEFAULT_GO = "1.26.11";
+export const DEFAULT_GO = "1.26.12";
 
 const numbers = (version: string): number[] => /^(\d{1,3})\.(\d{1,3})(?:\.(\d{1,3}))?/u.exec(version.trim())?.slice(1).map((part) => Number(part ?? 0)) ?? [];
 function newer(a: string, b: string): boolean {
