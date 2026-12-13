@@ -8,7 +8,9 @@ import { connectJira, jiraTrackerFor } from "../../packages/broker/src/core/sour
 import { runJiraCommentsTick, type JiraCommentsDeps } from "../../packages/broker/src/core/sources/jira-comments.js";
 import { replaceIntakeSources } from "../../packages/broker/src/core/intake/sources.js";
 import { jiraAccountResolver } from "../../packages/broker/src/core/sources/jira-identity.js";
-import { linkAccount } from "../../packages/broker/src/core/people/account-links.js";
+import { confirmAccountLink, linkAccount } from "../../packages/broker/src/core/people/account-links.js";
+import { unconfirmedLink } from "../../packages/broker/src/aws/hosted-intake.js";
+import { NOT_CONFIRMED_WORDS } from "../../packages/broker/src/core/sources/ticket-press.js";
 import { withTicketChannels } from "../../packages/broker/src/core-host/ticket-threads.js";
 import { ADA_ACCOUNT, FAKE_EMAIL, FAKE_SITE_HOST, FAKE_TOKEN, ROVARA_ACCOUNT, fakeJiraCloud, issue } from "../support/fake-jira-cloud.js";
 
@@ -173,5 +175,30 @@ describe("the door's seams for a ticket source", () => {
     expect(await threads.personOf!(A, { channel: "slack", tenant: "T1", userId: "U1" })).toEqual({ personId: "slack-person", via: "link" });
     // Delivering through a ticket channel is never possible: it is a place for the door's check only.
     expect(() => Reflect.get(threads.adapterFor(A, "jira")!, "deliver")).toThrow();
+  });
+
+  it("a plain comment from an admin-linked account the member has not confirmed is refused ONCE with the not-confirmed words, never delivered as a message", async () => {
+    const w = await world();
+    const deps: JiraCommentsDeps = { ...w.deps, message: async (_c, input) => { w.messages.push(input); return { outcome: "refused", words: NOT_CONFIRMED_WORDS }; } };
+    w.say("PAY-7", "301", ADA_ACCOUNT, "please change the button to blue");
+    w.say("PAY-7", "302", ADA_ACCOUNT, "and the footer too");
+    const report = await runJiraCommentsTick(deps);
+    expect(report).toMatchObject({ comments: 2, messaged: 0 });
+    // Said once under the ticket for this person, not under each comment.
+    expect(ownComments(w)).toHaveLength(1);
+    expect(JSON.stringify(ownComments(w)[0]!.body)).toContain("you have not confirmed it in Rovara");
+  });
+
+  it("the gate itself: an admin's link is unconfirmed until the member confirms it, a member's own link and no link are not", async () => {
+    const w = await world();
+    const account = { provider: "jira", tenant: FAKE_SITE_HOST, accountId: "712020:maya" };
+    expect(await unconfirmedLink(w.store, A, account)).toBe(false);
+    await linkAccount(w.store, { companyId: A, ...account, personId: MEMBER, display: "Maya", linkedAt: "2026-12-10T10:00:00.000Z", via: "admin" });
+    expect(await unconfirmedLink(w.store, A, account)).toBe(true);
+    await confirmAccountLink(w.store, A, MEMBER, "jira", { at: "2026-12-11T10:00:00.000Z", actor: MEMBER });
+    expect(await unconfirmedLink(w.store, A, account)).toBe(false);
+    const own = { provider: "jira", tenant: FAKE_SITE_HOST, accountId: "712020:own" };
+    await linkAccount(w.store, { companyId: A, ...own, personId: "b".repeat(64), display: "Own", linkedAt: "2026-12-10T10:00:00.000Z", via: "self" });
+    expect(await unconfirmedLink(w.store, A, own)).toBe(false);
   });
 });

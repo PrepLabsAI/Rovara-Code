@@ -32,6 +32,7 @@ import { isSystemPrincipal } from "../core/system-runs/access.js";
 import { linearLinkResolver } from "./linear-account-links.js";
 import type { CoreTaskEntry } from "./engine-boundary.js";
 import { accountLinkOf, linkMayDecide } from "../core/people/account-links.js";
+import { NOT_CONFIRMED_WORDS } from "../core/sources/ticket-press.js";
 import { pressFromTicketComment, type TicketCommentAnswer } from "../core/sources/ticket-press.js";
 import { sessionForSurface } from "../core/sessions/bindings.js";
 import { linearCompanyTracker } from "./linear-app-intake.js";
@@ -166,6 +167,8 @@ export function createHostedIntake(deps: HostedIntakeDeps): HostedIntake {
         const own = deps.accountResolvers?.[account.provider];
         return own !== undefined ? await own(companyId, account, principalOf, company.store) : (await linked(companyId, account))?.principal;
       };
+      // A Jira account an admin linked and the member has not confirmed serves intake and attribution, never a message to a task: the PR-feedback round can read a plain comment as asking for changes, which is a decision (the same `linkMayDecide` gate as a press).
+      if (input.account.provider === "jira" && await unconfirmedLink(company.store, companyId, input.account)) return { outcome: "refused", words: NOT_CONFIRMED_WORDS };
       return await deliverTicketPrompt({ flow: company.flow.deps, store: company.store, personOf, membershipOf: company.membershipOf }, input);
     },
     async pressFromComment(companyId, input) {
@@ -251,6 +254,16 @@ export function createHostedIntake(deps: HostedIntakeDeps): HostedIntake {
       return true;
     },
   };
+}
+
+/** Whether the account has a link nobody confirmed: one an admin made that the member has not confirmed (`linkMayDecide` is false). A link that cannot be read counts as unconfirmed; no link at all is another answer (not linked). */
+export async function unconfirmedLink(store: DocumentStore, companyId: OrgId, account: { provider: string; tenant: string; accountId: string }): Promise<boolean> {
+  try {
+    const link = await accountLinkOf(store, companyId, account);
+    return link !== undefined && !linkMayDecide(link);
+  } catch {
+    return true;
+  }
 }
 
 /** What the hosted task log is made of for ONE company: what it listens to, and who is told when an answer, a decision or a question lands in it. */

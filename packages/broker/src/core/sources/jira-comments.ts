@@ -35,7 +35,7 @@ export interface JiraCommentsDeps {
   /** Whether the ticket has a running Rovara task, and the host's two moves for a comment. */
   hasTask(companyId: OrgId, ticket: { id: string; url: string }): Promise<boolean>;
   press(companyId: OrgId, input: { connector: string; tenant: string; accountId: string; ticket: { id: string; url: string; container: string }; commentId: string; text: string }): Promise<TicketCommentAnswer | undefined>;
-  message(companyId: OrgId, input: { account: { provider: string; tenant: string; accountId: string }; ticket: { id: string; url: string }; activityId: string; text: string; system: "jira"; stop: false }): Promise<{ outcome: string } | undefined>;
+  message(companyId: OrgId, input: { account: { provider: string; tenant: string; accountId: string }; ticket: { id: string; url: string }; activityId: string; text: string; system: "jira"; stop: false }): Promise<{ outcome: string; words?: string } | undefined>;
   log(event: string, fields: Record<string, unknown>): void;
 }
 
@@ -130,5 +130,10 @@ async function handleComment(deps: JiraCommentsDeps, report: JiraCommentsReport,
   }
   // Not a command: an ordinary message to the task (the owner's rule decides; a refusal is never said to a comment that is not addressed to Rovara).
   const outcome = await deps.message(input.companyId, { account: { provider: "jira", tenant: input.tenant, accountId }, ticket: input.ticket, activityId: comment.id, text: comment.body.trim(), system: "jira", stop: false });
+  // An account an admin linked and the member has not confirmed is not delivered as a message (it could read as asking for changes): it is told so ONCE per ticket and person, the same words as a refused press.
+  if (outcome?.outcome === "refused" && outcome.words !== undefined) {
+    if (await takeRefusalNotice(deps.table.store, deps.table.now, input.companyId, "jira", input.key, accountId)) await say(outcome.words);
+    return;
+  }
   if (outcome !== undefined) report.messaged += 1;
 }

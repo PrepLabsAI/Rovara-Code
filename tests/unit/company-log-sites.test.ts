@@ -27,7 +27,7 @@ import ts from "typescript";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { expectLinearScaling } from "./../support/scaling.js";
-const MAX_FILES = 1800, MAX_BYTES = 22 * 1024 * 1024, MAX_MS = 30_000; // 12-13 combined release: bytes raised from 20 to 22 MiB (the scoped sources reach 20.0 MiB with the 12-13 lanes; was 20 MiB). owner 12-11: raised from 1750 to 1800. Code train 6 holds 1612 sources (room for the next lanes); byte/time bounds and fail-closed scanning stay fixed.
+const MAX_FILES = 1900, MAX_BYTES = 22 * 1024 * 1024, MAX_MS = 30_000; // 12-13 combined release: bytes raised from 20 to 22 MiB and files from 1800 to 1900 (the scoped sources reach 20.0 MiB and about 1,790 files with the 12-13 lanes). owner 12-11: raised from 1750 to 1800. Code train 6 holds 1612 sources (room for the next lanes); byte/time bounds and fail-closed scanning stay fixed.
 const roots = ["packages/broker/src", "packages/aws-adapters/src"];
 function scan(sources: readonly { path: string; source: string }[], clock = () => performance.now(), began = clock()): Record<string, number> {
   let bytes = 0;

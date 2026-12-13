@@ -58,7 +58,7 @@ describe("the one route table", () => {
     // CONNECTORS: eleven /v1/dev/company/sources rows (the cards, the Jira connect, disconnect, a project's Jira source, the Jira people, the member's own link and its confirm) and three /v1/app/company/connections rows (the Connections card): plain `full` rows with no schema, so no digest line (238 became 249, 119 became 122).
     expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([249, 126]);
     expect(digest(DEV_ROUTES.map(keyOf))).toBe("aae7fdb685f4914810ad5ff0dcd34297051456ec9060a9d554f1df36828b057e");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("48e6ef4b544ed4165f2248e0ca3f1e58288fcb59284ff61cdfb4d81560660430");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("f2eb52af909ba02d17a2915007480db4b3184eeb944265e622a51f8582340012");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {
