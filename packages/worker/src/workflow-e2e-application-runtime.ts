@@ -136,7 +136,9 @@ export const APPLICATION_CHECKS_REFRESH_MS = 30_000;
  */
 export function createApplicationChecksFeatureMonitor(input: { environment?: NodeJS.ProcessEnv; platform?: string; arch?: string; docker?: DockerCli; intervalMs?: number;
   /** Test seam for the agent step feature (Task 4.3a): the shared AWS files check. */
-  sharedConfigCheck?: () => void }) {
+  sharedConfigCheck?: () => void;
+  /** Called with the first answer and again whenever the answer for application checks or browser evidence changes (the worker logs it: `worker.started` is written before the first check answers, so it can never show these features). */
+  onChange?: (state: { checks: WorkflowE2EApplicationChecksAvailability; browser: BrowserEvidenceAvailability }) => void }) {
   let latest: WorkflowE2EApplicationChecksAvailability = { status: "unavailable", reason: "not-yet-checked" };
   let browserLatest: BrowserEvidenceAvailability = { status: "unavailable", reason: "not-yet-checked" };
   let browserMisses = 0;
@@ -155,6 +157,14 @@ export function createApplicationChecksFeatureMonitor(input: { environment?: Nod
   let assertionsImage = false;
   let running = false;
   let timer: ReturnType<typeof setInterval> | undefined;
+  let reported = "";
+  const report = (): void => {
+    if (input.onChange === undefined || (latest.status !== "ready" && latest.reason === "not-yet-checked") || (browserLatest.status !== "ready" && browserLatest.reason === "not-yet-checked")) return;
+    const key = JSON.stringify([latest, browserLatest]);
+    if (key === reported) return;
+    reported = key;
+    try { input.onChange({ checks: latest, browser: browserLatest }); } catch { /* a log that fails must not stop the check */ }
+  };
   const check = async (): Promise<void> => {
     if (running) return;
     running = true;
@@ -168,6 +178,7 @@ export function createApplicationChecksFeatureMonitor(input: { environment?: Nod
         if (fresh.status === "ready" || browserLatest.status !== "ready" || browserMisses >= 2) browserLatest = fresh;
         if (fresh.status === "ready") assertionsImage = await executorImageRunsPageAssertions((input.environment ?? process.env).EXECUTOR_IMAGE?.trim() ?? "", input.docker ?? createProcessDockerCli()).catch(() => false);
         else if (browserLatest.status !== "ready") assertionsImage = false;
+        report();
       };
       void judgeBrowser();
       let limit: ReturnType<typeof setTimeout> | undefined;
@@ -184,6 +195,7 @@ export function createApplicationChecksFeatureMonitor(input: { environment?: Nod
       sessionSyncImage = false;
     } finally { running = false; }
     agentSteps = judgeAgentSteps(latest);
+    report();
   };
   return {
     current: (): WorkflowE2EApplicationChecksAvailability => latest,

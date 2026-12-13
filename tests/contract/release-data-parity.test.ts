@@ -39,6 +39,12 @@ describe("today's release data", () => {
     expect(diffReleaseData(beta, production).map((d) => d.key)).not.toContain("controlPlane.parameter.TestServiceImages");
   });
 
+  it("the browser executor image is published on both environments and is not a difference (production matches beta)", () => {
+    expect(beta["runtime.executorImage"]).toBe("publish");
+    expect(production["runtime.executorImage"]).toBe("publish");
+    expect(diffReleaseData(beta, production).map((d) => d.key)).not.toContain("runtime.executorImage");
+  });
+
   it("the install default model is the same on both and is not a difference", () => {
     expect(beta["controlPlane.parameter.CoreAgentModel"]).toBe("claude-sonnet-5-5");
     expect(production["controlPlane.parameter.CoreAgentModel"]).toBe("claude-sonnet-5-5");

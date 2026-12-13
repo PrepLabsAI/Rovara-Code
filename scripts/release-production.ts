@@ -46,6 +46,7 @@ interface ReleaseDataApi {
   parameterWasNowLines(env: "beta" | "production", deployed: (name: string) => string | undefined): string[];
   CONTROL_PLANE_RELEASE_PARAMETERS: Readonly<Record<"beta" | "production", Readonly<Record<string, string>>>>;
   runtimeParameterArguments(stack: string): string[];
+  releasesExecutorImage(env: "beta" | "production"): boolean;
   runtimeParameterWasNowLines(deployed: (name: string) => string | undefined): string[];
   releaseSettingsPlan(input: {
     env: "beta" | "production"; controlPlaneStack: string; orchestratorStack: string; controlPlane: StackDescription | undefined; orchestrator: StackDescription | undefined;
@@ -428,8 +429,8 @@ export function reusableImage(runner: Runner, options: ReleaseOptions, image: De
 
 /**
  * INFRA-BETA-1130: the browser executor image of an install that has one. Until now no release built it: beta's ExecutorImageUri was pushed by hand once (an arm64-only index), so its
- * x86 workers could not pull it ("optional executor image unavailable") and the machine image bake refused it. An install whose ExecutorImageUri is absent or `none` (production) gets nothing
- * and keeps its value; any other install gets the executor built for IMAGE_PLATFORM from this commit, smoke-tested and pushed like the worker (buildAndPushImage refuses another platform
+ * x86 workers could not pull it ("optional executor image unavailable") and the machine image bake refused it. An install whose ExecutorImageUri is absent gets nothing; one that says `none` gets nothing
+ * unless the release data says its environment publishes the executor (`publishWhenNone`: beta and production both, EXECUTOR_IMAGE_RELEASE, so production matches beta); any other install gets the executor built for IMAGE_PLATFORM from this commit, smoke-tested and pushed like the worker (buildAndPushImage refuses another platform
  * before anything is pushed), or the deployed one reused when its inputs are unchanged AND the registry says it is IMAGE_PLATFORM (an arm-only index is never reused). Any failure of that
  * (the smoke included) never fails the release: it prints EXECUTOR-NOT-UPDATED and returns undefined, so the deployed value stays.
  */
@@ -439,9 +440,11 @@ export async function releaseExecutorImage(
   repositoryUri: string,
   revision: string,
   runtime: StackDescription | undefined,
+  /** Release data (`EXECUTOR_IMAGE_RELEASE`): this environment's release builds the executor even where the deployed ExecutorImageUri is still `none` (production's first). Never for a stack without the parameter. */
+  publishWhenNone = false,
 ): Promise<string | undefined> {
   const deployed = runtime === undefined ? undefined : stackParameter(runtime, "ExecutorImageUri");
-  if (deployed === undefined || deployed === "" || deployed === "none") return undefined;
+  if (deployed === undefined || (!publishWhenNone && (deployed === "" || deployed === "none"))) return undefined;
   // The executor is optional for a release (an install without one runs, and the machine image step is the same): a build or smoke failure must not stop every release, as #1775's
   // unproven smoke did. Nothing is pushed on a failed smoke (buildAndPushImage smokes before it pushes), the runtime keeps `deployed`, and the log says so unmistakably.
   try { return await buildOrReuseExecutorImage(runner, options, repositoryUri, revision); }
@@ -487,7 +490,7 @@ export async function releaseProduction(
       options.reuseUnchangedWorker
         ? "3. Reuse the deployed worker digest when no worker image input changed; otherwise build, smoke-test and push a linux/amd64 worker."
         : "3. Build, smoke-test and push a linux/amd64 worker by immutable digest.",
-      "3b. Where the runtime has a browser executor image (ExecutorImageUri not none), reuse it when its inputs are unchanged and it is linux/amd64; otherwise build, smoke-test and push a linux/amd64 executor.",
+      "3b. Where the release data says the environment has a browser executor image (beta and production both do; EXECUTOR_IMAGE_RELEASE) or the runtime already has one (ExecutorImageUri not none), reuse it when its inputs are unchanged and it is linux/amd64; otherwise build, smoke-test and push a linux/amd64 executor.",
       options.requireExistingFoundation
         ? "4. Refuse to continue unless the protected VPC/EBS capacity foundation already exists."
         : "4. Create the protected VPC/EBS capacity foundation only when it does not exist.",
@@ -544,7 +547,8 @@ export async function releaseProduction(
     ? describeStack(runner, options.region, RUNTIME_STACK)
     : undefined;
   // After the build: the executor's smoke test runs the verifier's built output.
-  const executorImage = await releaseExecutorImage(runner, options, repositoryUri, revision, existingSettings);
+  const executorImage = await releaseExecutorImage(runner, options, repositoryUri, revision, existingSettings,
+    loadedReleaseData().releasesExecutorImage(loadedReleaseData().releaseEnvironmentFor(identity.Account, knownBetaAccount(process.env))));
   const modelProvider = process.env.AGENTX_MODEL_PROVIDER
     ?? (existingSettings ? stackParameter(existingSettings, "ModelProvider") : undefined);
   const modelId = process.env.AGENTX_MODEL_ID

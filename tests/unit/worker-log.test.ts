@@ -9,7 +9,7 @@ import { agentXError, type WorkerInvocation } from "@agentx/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { OperationJournal, createWorkerServerState, handleWorkerRequest } from "../../packages/worker/src/index.js";
 import { WorkerOperationCancelledError } from "../../packages/worker/src/cancel.js";
-import { WORKER_ERROR_CLASSES, logInvocationStarted, logWorkerStarted, readPiAiVersion, type WorkerLogSink } from "../../packages/worker/src/worker-log.js";
+import { WORKER_ERROR_CLASSES, logBrowserRunnerStatus, logInvocationStarted, logWorkerStarted, readPiAiVersion, type WorkerLogSink } from "../../packages/worker/src/worker-log.js";
 
 // The invocation settles through real journal file writes. vi.waitFor defaults to 1 s, which a loaded CI runner running the whole importer batch can exceed (the file took 17 s there instead of 8 s); a generous bound costs nothing when the work is quick.
 const SETTLE_MS = { timeout: 20_000 };
@@ -101,6 +101,22 @@ describe("worker startup log line", () => {
     const expected = (JSON.parse(readFileSync(join(import.meta.dirname, "../../node_modules/@earendil-works/pi-ai/package.json"), "utf8")) as { version: string }).version;
     expect(readPiAiVersion()).toBe(expected);
     expect(readPiAiVersion()).not.toBe("unknown");
+  });
+});
+
+describe("browser runner status log line", () => {
+  it("emits one worker.browser_runner line with fixed reason codes and nothing else", () => {
+    const { sink, lines } = capture();
+    logBrowserRunnerStatus(sink, { checks: { status: "unavailable", reason: "executor-image-not-configured" }, browser: { status: "ready" } });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.level).toBe("info");
+    expect(lines[0]!.json).toEqual({ component: "worker", event: "worker.browser_runner", applicationChecks: { status: "unavailable", reason: "executor-image-not-configured" }, browserEvidence: { status: "ready" } });
+  });
+  it("replaces a reason that is not a plain code instead of echoing it", () => {
+    const { sink, lines } = capture();
+    logBrowserRunnerStatus(sink, { checks: { status: "unavailable", reason: `has a space and ${SECRETS[1]}` }, browser: { status: "ready" } });
+    expect(lines[0]!.line).not.toContain(SECRETS[1]!);
+    expect((lines[0]!.json.applicationChecks as { reason: string }).reason).toBe("unspecified");
   });
 });
 
