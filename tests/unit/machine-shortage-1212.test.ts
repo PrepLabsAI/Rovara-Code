@@ -7,9 +7,10 @@ import { MachineError, machineLineWords, machineShortageOf, type Ec2RuntimeBindi
 import { createSessionStepsHandler } from "../../packages/broker/src/aws/session-steps.js";
 import { SHORTAGE_HOLD_MS, SessionManager } from "../../packages/broker/src/aws/sessions.js";
 import { SHORTAGE_WORDS } from "../../packages/broker/src/aws/worker-machines/session-worker-machines.js";
+import { setMachineChoice } from "../../packages/broker/src/core/test-env/machine-size.js";
 import { standingFactsOf, stateOf } from "../../packages/broker/src/core/task-view/index.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
-import { waitRowKey } from "../../packages/broker/src/core/machine-queue/ledger.js";
+import { INSTALL_SLOTS_KEY, companySlotsKey, slotMarkerKey, waitRowKey } from "../../packages/broker/src/core/machine-queue/ledger.js";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 import { standardPicker } from "../support/machine-pick.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
@@ -145,11 +146,11 @@ describe("the machine adapter and the core", () => {
   });
 });
 
-function lineWorld(company = 5) {
+function lineWorld(company = 5, installVcpu?: number) {
   const lines: Array<Record<string, unknown>> = [];
   const h = createHarness({
     machines: { startingChecks: 0 }, limits: { member: 50, organization: 100 },
-    extra: () => ({ capacity: { limits: async () => ({ company }) }, log: (line: Record<string, unknown>) => { lines.push(line); } }),
+    extra: () => ({ capacity: { limits: async () => ({ company, ...(installVcpu === undefined ? {} : { installVcpu }) }) }, log: (line: Record<string, unknown>) => { lines.push(line); } }),
   });
   return { h, lines };
 }
@@ -178,5 +179,41 @@ describe("a task whose machine EC2 could not give", () => {
     expect(firstState).toMatchObject({ pill: "waiting", status: { reason: machineLineWords(1) } });
     // The second is behind it in the same line; a task that is not in line says nothing of a machine.
     expect((await stateOfTask(second.taskId)).status.reason).toBe(machineLineWords(2));
+  });
+});
+
+describe("what a machine weighs against the install's vCPU room", () => {
+  const choose = (h: Harness, rowId: string) => setMachineChoice({ store: h.store, now: () => h.clock.now }, { orgId: h.deps.companyId, project: "payments", rowId });
+
+  it("is the vCPUs of the size the project's pick gives, not a fixed two", async () => {
+    const { h } = lineWorld(5, 100);
+    await h.registerProject();
+    await choose(h, "x86_64-8-32");
+    const task = await begin(h, "big");
+    expect(await h.flow.dispatchOnce()).toMatchObject({ delivered: 1 });
+    expect((await h.store.get(slotMarkerKey(h.deps.companyId, task.workspaceId)))?.["vcpu"]).toBe(8);
+    expect((await h.store.get(INSTALL_SLOTS_KEY))?.["vcpu"]).toBe(8);
+    expect((await h.store.get(companySlotsKey(h.deps.companyId)))?.["vcpu"]).toBe(8);
+  });
+
+  it("keeps two for the default size, and a larger machine waits where a default one would still fit", async () => {
+    const small = lineWorld(5, 10);
+    await small.h.registerProject();
+    const first = await begin(small.h, "one");
+    small.h.clock.advance(5);
+    const second = await begin(small.h, "two");
+    expect(await small.h.flow.dispatchOnce({ maxMessages: 2 })).toMatchObject({ delivered: 2 });
+    expect((await small.h.store.get(slotMarkerKey(small.h.deps.companyId, first.workspaceId)))?.["vcpu"]).toBe(2);
+    expect((await small.h.store.get(INSTALL_SLOTS_KEY))?.["vcpu"]).toBe(4);
+    void second;
+    // The same room, 10 vCPUs: an 8 vCPU machine fits once (8 of 10), and the next 8 vCPU machine is put in line for the install's room.
+    const big = lineWorld(5, 10);
+    await big.h.registerProject();
+    await choose(big.h, "x86_64-8-32");
+    await begin(big.h, "a");
+    big.h.clock.advance(5);
+    const waiting = await begin(big.h, "b");
+    expect(await big.h.flow.dispatchOnce({ maxMessages: 2 })).toMatchObject({ delivered: 1, queued: 1 });
+    expect(await big.h.store.get(waitRowKey(big.h.deps.companyId, waiting.prepareId))).toMatchObject({ reason: "INSTALL", vcpu: 8 });
   });
 });
