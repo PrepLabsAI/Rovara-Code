@@ -93,6 +93,10 @@ export type { SignedInUnitRunner } from "./host/signed-in-units-run.js";
 // R3R: what the worker's production signed-in runner is made of (its sandbox runner, the step's wire and the host's run).
 export { runSignedInOnHost } from "./host/signed-in-host-run.js";
 export type { SignedInHostRunInput } from "./host/signed-in-host-run.js";
+export type { HostedDriverPart } from "./host/signed-in-hosted-auth.js";
+export type { StandInSlotInput } from "./hosted-auth/standin-slot.js";
+export type { SignedInHooks } from "./host/signed-in-host-hooks.js";
+export type { SignedInRunMaterial } from "./executor/signed-in-secrets.js";
 export { signedInCouldntCheck } from "./executor/signed-in-check.js";
 export type { SignedInCheckResult, SignedInDriver, SignedInSideName } from "./executor/signed-in-check.js";
 export type { SandboxRunInput, SandboxRunResult, SandboxRunner } from "./executor/signed-in-minters.js";

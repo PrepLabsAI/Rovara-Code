@@ -9,6 +9,7 @@
 import { z } from "zod";
 import type { Browser } from "playwright-core";
 import { SIGNED_IN_ASSERTION_RESULTS, SignedInPageAssertionSchema, SignedInRecipeSchema, type SignedInAssertionResult, type SignedInPageAssertion } from "@agentx/contracts";
+import { createProviderBridge } from "../hosted-auth/provider-bridge.js";
 import { createChromiumSignedInDriver } from "./signed-in-chromium.js";
 import type { SignedInIssuedValue } from "./signed-in-secrets.js";
 
@@ -33,6 +34,14 @@ export const SignedInStepPlanSchema = z.object({
   assertions: z.array(SignedInPageAssertionSchema).min(1).max(SIGNED_IN_STEP_ASSERTIONS_MAX),
   /** The step's own time, in ms: the program ends itself a little after it. */
   runMs: z.number().int().min(1_000).max(300_000),
+  /**
+   * An app that signs in through a hosted provider: Rovara's stand-in runs beside it on the sandbox's loopback (`target`), and the browser may load the app's origin and these named origins, which the step answers from the stand-in
+   * itself (the provider bridge). Nothing else is reachable, and a real provider's host the page asks for is refused and printed as a name.
+   */
+  standIn: z.object({
+    target: z.string().regex(/^http:\/\/127\.0\.0\.1:\d{4,5}$/u),
+    origins: z.array(z.string().regex(/^https?:\/\/[A-Za-z0-9.-]{1,253}(?::\d{1,5})?$/u)).min(1).max(16),
+  }).strict().optional(),
 }).strict().superRefine((plan, context) => {
   if (plan.recipe.sessionPath !== plan.path) context.addIssue({ code: "custom", path: ["path"], message: "the step's path is the recipe's path" });
   if (!plan.recipe.roles.some((role) => role.profileId === plan.roleProfileId)) context.addIssue({ code: "custom", path: ["roleProfileId"], message: "a role of the recipe" });
@@ -43,6 +52,11 @@ export const SignedInStepSecretSchema = z.object({
   account: z.object({ email: z.string().min(3).max(256).regex(/^[^\s@]+@[^\s@]+$/u), password: z.string().min(16).max(256) }).strict(),
   /** Path c: the cookie Rovara minted in the sandbox for this role (the program sets it; it makes none). */
   minted: z.object({ name: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/u), value: z.string().min(8).max(8_192) }).strict().optional(),
+  /** Path c of a hosted provider: the session the stand-in made for this role (the program sets it; it makes none). */
+  standInSession: z.object({
+    cookies: z.array(z.object({ name: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/u), value: z.string().min(1).max(8_192), path: z.literal("/"), httpOnly: z.boolean(), secure: z.literal(false), sameSite: z.literal("Lax") }).strict()).max(16),
+    localStorage: z.array(z.object({ name: z.string().min(1).max(256), value: z.string().max(8_192) }).strict()).max(16),
+  }).strict().optional(),
 }).strict();
 export type SignedInStepSecret = z.infer<typeof SignedInStepSecretSchema>;
 
@@ -55,6 +69,8 @@ export const SignedInStepLineSchema = z.union([
   IssuedLine,
   z.object({ t: z.literal("verdict"), id: z.string().max(64), result: z.enum(SIGNED_IN_ASSERTION_RESULTS) }).strict(),
   z.object({ t: z.literal("blocked"), count: z.number().int().min(0).max(1_000_000) }).strict(),
+  /** The host names of real provider services the page asked for (refused): names only, never a URL. */
+  z.object({ t: z.literal("contact"), hosts: z.array(z.string().max(253)).max(64) }).strict(),
 ]);
 export type SignedInStepLine = z.infer<typeof SignedInStepLineSchema>;
 
@@ -75,6 +91,19 @@ export type SignedInStepDeps = Readonly<{
   waitReady(input: { port: number; readyPath: string; timeoutMs: number }): Promise<"ready" | "app_did_not_start" | "time_limit">;
   now?: () => number;
 }>;
+
+/** The hosted-provider side of a step: the bridge to the stand-in on the sandbox's loopback, the session it made for the role (path c), and the real hosts the page asked for. Undefined for an app with no stand-in. */
+function hostedOf(plan: SignedInStepPlan, secret: SignedInStepSecret): { driver: NonNullable<Parameters<typeof createChromiumSignedInDriver>[0]["hosted"]> } | undefined {
+  if (plan.standIn === undefined) return undefined;
+  const { target, origins } = plan.standIn;
+  const browserBridge = createProviderBridge({ origins: origins.map((origin) => ({ origin, target: () => target })) });
+  const session = secret.standInSession;
+  return { driver: {
+    browserBridge,
+    mintSignIn: () => (session === undefined ? null : { cookies: session.cookies, localStorage: session.localStorage }),
+    observations: () => ({ providerContact: browserBridge.blockedProviderHosts(), unservedPaths: 0 }),
+  } };
+}
 
 const issuedLine = (value: SignedInIssuedValue): SignedInStepLine => (value.kind === "cookie"
   ? { t: "issued", kind: "cookie", name: value.name, value: value.value, httpOnly: value.httpOnly, minted: value.minted }
@@ -102,10 +131,11 @@ export async function runSignedInStep(plan: SignedInStepPlan, secret: SignedInSt
   const deadline = now() + plan.runMs;
   const ready = await deps.waitReady({ port: plan.port, readyPath: plan.readyPath, timeoutMs: Math.max(1, deadline - now()) });
   if (ready !== "ready") return [{ t: "signin", status: ready }];
-  if (plan.path === "c" && secret.minted === undefined) return [{ t: "signin", status: "unavailable" }];
+  const hosted = hostedOf(plan, secret);
+  if (plan.path === "c" && secret.minted === undefined && hosted === undefined) return [{ t: "signin", status: "unavailable" }];
   const minted = secret.minted;
   const driver = createChromiumSignedInDriver({
-    browser: deps.browser, origin: `http://127.0.0.1:${String(plan.port)}`,
+    browser: deps.browser, origin: `http://127.0.0.1:${String(plan.port)}`, ...(hosted === undefined ? {} : { hosted: hosted.driver }),
     app: { start: () => Promise.resolve("ready" as const), stop: () => Promise.resolve() },
     accounts: [{ profileId: plan.roleProfileId, email: secret.account.email, password: secret.account.password }],
     ...(minted === undefined ? {} : { minter: () => Promise.resolve({ name: minted.name, value: minted.value }) }),
@@ -122,6 +152,8 @@ export async function runSignedInStep(plan: SignedInStepPlan, secret: SignedInSt
   if (status === "ok" && signed.status === "ok") lines.push(...(await verdictLines(driver, signed.session, plan.assertions, deadline, now)));
   else if (unprintable && signed.status === "ok") await driver.closeSession(signed.session).catch(() => undefined);
   lines.push({ t: "blocked", count: driver.blockedBrowserRequests() });
+  const contact = hosted?.driver.observations().providerContact ?? [];
+  if (contact.length > 0) lines.push({ t: "contact", hosts: [...contact] });
   return lines.filter((line) => SignedInStepLineSchema.safeParse(line).success);
 }
 
@@ -131,19 +163,22 @@ export type SignedInStepOutput = Readonly<{
   /** One verdict per assertion the step was asked for; an assertion with none reads "not_run". */
   verdicts: ReadonlyMap<string, SignedInAssertionResult>;
   blocked: number;
+  /** Host names of real provider services the page asked for (a stand-in run only). */
+  contact: readonly string[];
 }>;
 
 /**
  * The program's stdout as one step's answer, or undefined when it is not exactly one: one `signin` line, one `blocked` line at most, a verdict only for an assertion that was asked for and only once, and a verdict only after a
  * sign-in that worked. Anything else is no answer at all (the role is "couldn't check").
  */
-type StepReading = { signIn: SignedInStepOutput["signIn"] | undefined; issued: SignedInIssuedValue[]; verdicts: Map<string, SignedInAssertionResult>; blocked: number | undefined };
+type StepReading = { signIn: SignedInStepOutput["signIn"] | undefined; issued: SignedInIssuedValue[]; verdicts: Map<string, SignedInAssertionResult>; blocked: number | undefined; contact: string[] | undefined };
 
 /** Takes one line into the reading; false when the line is not one the step may print here (a second sign-in or blocked count, a verdict nobody asked for or twice, or one without a sign-in that worked). */
 function takeLine(into: StepReading, item: SignedInStepLine, assertionIds: readonly string[]): boolean {
   if (item.t === "signin") { if (into.signIn !== undefined) return false; into.signIn = item.status; return true; }
   if (item.t === "issued") { into.issued.push(item.kind === "cookie" ? { kind: "cookie", name: item.name, value: item.value, httpOnly: item.httpOnly, minted: item.minted } : { kind: "storage", name: item.name, value: item.value }); return true; }
   if (item.t === "blocked") { if (into.blocked !== undefined) return false; into.blocked = item.count; return true; }
+  if (item.t === "contact") { if (into.contact !== undefined) return false; into.contact = item.hosts; return true; }
   if (into.signIn !== "ok" || !assertionIds.includes(item.id) || into.verdicts.has(item.id)) return false;
   into.verdicts.set(item.id, item.result);
   return true;
@@ -152,13 +187,13 @@ function takeLine(into: StepReading, item: SignedInStepLine, assertionIds: reado
 export function parseSignedInStepOutput(stdout: Uint8Array, assertionIds: readonly string[]): SignedInStepOutput | undefined {
   if (stdout.byteLength === 0 || stdout.byteLength > SIGNED_IN_STEP_OUTPUT_MAX_BYTES) return undefined;
   try {
-    const reading: StepReading = { signIn: undefined, issued: [], verdicts: new Map(), blocked: undefined };
+    const reading: StepReading = { signIn: undefined, issued: [], verdicts: new Map(), blocked: undefined, contact: undefined };
     for (const row of Buffer.from(stdout).toString("utf8").split("\n")) {
       if (row === "") continue;
       const line = SignedInStepLineSchema.safeParse(JSON.parse(row));
       if (!line.success || !takeLine(reading, line.data, assertionIds)) return undefined;
     }
-    return reading.signIn === undefined ? undefined : { signIn: reading.signIn, issued: reading.issued, verdicts: reading.verdicts, blocked: reading.blocked ?? 0 };
+    return reading.signIn === undefined ? undefined : { signIn: reading.signIn, issued: reading.issued, verdicts: reading.verdicts, blocked: reading.blocked ?? 0, contact: reading.contact ?? [] };
   } catch { return undefined; }
 }
 

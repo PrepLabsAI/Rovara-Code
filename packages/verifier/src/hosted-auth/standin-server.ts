@@ -127,11 +127,11 @@ const EMULATOR_READY_TIMEOUT_MS = 60_000;
 const EMULATOR_WATCH_MS = 1000;
 
 /** Firebase's container main: the emulator first, then the run's accounts in it, then the front; the host sees `.ready` only when all three are up. If the emulator dies later the whole container exits, so the host reads "stand-in failed". */
-async function startFirebase(config: FirebaseServerConfig, options: { out: string; record: StandInLedgerWriter; issued: (value: string) => void }): Promise<RunningStandIn> {
+async function startFirebase(config: FirebaseServerConfig, options: { out: string; host: string; record: StandInLedgerWriter; issued: (value: string) => void }): Promise<RunningStandIn> {
   const emulator: EmulatorProcess = await startAuthEmulator({ cli: FIREBASE_TOOLS_CLI, projectId: config.firebase.projectId, port: config.firebase.emulatorPort, workDir: join(options.out, "firebase"), timeoutMs: EMULATOR_READY_TIMEOUT_MS });
   try {
     await seedFirebaseAccounts(config.firebase);
-    const running = await startStandInServer(config, { host: "0.0.0.0", record: options.record, issued: options.issued });
+    const running = await startStandInServer(config, { host: options.host, record: options.record, issued: options.issued });
     const watch = setInterval(() => { if (emulator.exited()) process.exit(1); }, EMULATOR_WATCH_MS);
     watch.unref();
     return { ...running, close: async () => { clearInterval(watch); await running.close(); await emulator.stop(); } };
@@ -148,7 +148,12 @@ export async function runStandInFromEnvironment(environment: NodeJS.ProcessEnv):
   const issuedFile = join(out, `${config.provider}.issued`);
   const seen = new Set<string>();
   const issued = (value: string): void => { if (seen.size < ISSUED_FILE_VALUES && !seen.has(value)) { seen.add(value); appendFileSync(issuedFile, `${JSON.stringify(value)}\n`); } };
-  const running = config.provider === "firebase" ? await startFirebase(config, { out, record, issued }) : await startStandInServer(config, { host: "0.0.0.0", record, issued });
+  // `0.0.0.0` on the e2e host (the container's only network is the run's internal one). On the hosted worker the container shares the task sandbox's network namespace, so it listens on loopback only (`ROVARA_STANDIN_HOST`).
+  const host = environment.ROVARA_STANDIN_HOST === undefined ? "0.0.0.0" : text(environment.ROVARA_STANDIN_HOST, "ROVARA_STANDIN_HOST");
+  const running = config.provider === "firebase" ? await startFirebase(config, { out, host, record, issued }) : await startStandInServer(config, { host, record, issued });
   writeFileSync(join(out, `${config.provider}.ready`), "ready\n");
+  // A stand-in that outlives its run (a worker killed before it removed the container) ends itself: `ROVARA_STANDIN_LIFETIME_MS`, when the host gives one.
+  const lifetime = Number(environment.ROVARA_STANDIN_LIFETIME_MS);
+  if (Number.isInteger(lifetime) && lifetime >= 1_000) setTimeout(() => process.exit(0), lifetime).unref();
   return running;
 }

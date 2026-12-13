@@ -4,12 +4,10 @@
 // separate process on each side's code, the accounts file written by the sandbox's own file operations, the step program's logic (`runSignedInStep`) in a real Chromium, and the strict readings of the step's lines. What stands in for
 // Docker is two seams, as in rung 2's worker tests: the sandbox's `runProjectCommand` is a local process runner honouring the same command shape (cwd below the workspace root, env, abort stops the process group), and `docker.execBytes`
 // runs the step program's own function in this process with the plan from the arguments and the account from the one environment variable. No docker daemon is used (the executor image is built only by a release).
-import { spawn } from "node:child_process";
 import { cp, mkdtemp, readdir, rm, stat, writeFile, mkdir, readFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { chromium, type Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SignedInDispatchSchema, decodeBrowserEvidenceUpload, signedInRequirementProofOf, type SignedInCheck, type SignedInUnitRow } from "@agentx/contracts";
@@ -20,6 +18,7 @@ import { signedInRunnerFeatures } from "../../packages/worker/src/implemented-fe
 import { createSignedInRunnerFor, sandboxRunnerOver, signedInRunnerAvailable, signedInStepArgs } from "../../packages/worker/src/signed-in-runner.js";
 import type { OriginalCode } from "../../packages/worker/src/verification/original-code.js";
 import { chromiumMustBeInstalledOnCi, skipWithoutChromium } from "../support/chromium-required.js";
+import { freePort, localRunners } from "../support/signed-in-world.js";
 
 chromiumMustBeInstalledOnCi();
 const FIXTURE = join(process.cwd(), "tests/fixtures/signed-in-app");
@@ -32,35 +31,6 @@ const CHECKS: SignedInCheck[] = [
   { id: "sc1", proves: ["1"], role: "admin", route: "/orders", expect: [{ kind: "visible", by: exportButton }, { kind: "hidden", by: { text: "Access denied" } }] },
   { id: "sc2", proves: ["1"], role: "member", route: "/orders", expect: [{ kind: "visible", by: { role: "heading", name: "Orders" } }, { kind: "hidden", by: exportButton }] },
 ];
-
-const freePort = () => new Promise<number>((resolvePort, reject) => {
-  const server = createServer();
-  server.once("error", reject);
-  server.listen(0, "127.0.0.1", () => { const { port } = server.address() as { port: number }; server.close(() => resolvePort(port)); });
-});
-
-/** The sandbox's runner, as a local process runner: the same command shape (`cwd` below the workspace root, `env`, a timeout), and an abort stops the command's whole process group. */
-function localRunners(root: string, spawned: string[]): BrowserEvidenceWorkInput["runners"] {
-  return {
-    kind: "sandbox",
-    runProjectCommand: (command, signal) => new Promise((resolveRun, reject) => {
-      const executable = command.executable === "node" ? process.execPath : command.executable;
-      spawned.push(`${command.executable} ${command.args[0] ?? ""}`.trim());
-      const child = spawn(executable, command.args, { cwd: resolve(root, command.cwd), env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", ...command.env }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-      let stdout = "";
-      let stderr = "";
-      let timedOut = false;
-      child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
-      child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
-      const stop = () => { try { process.kill(-child.pid!, "SIGTERM"); } catch { /* gone */ } };
-      const timer = setTimeout(() => { timedOut = true; stop(); }, command.timeoutSeconds * 1000);
-      const onAbort = () => stop();
-      signal.addEventListener("abort", onAbort, { once: true });
-      child.once("error", reject);
-      child.once("close", (code) => { clearTimeout(timer); signal.removeEventListener("abort", onAbort); if (signal.aborted) reject(new Error("aborted")); else resolveRun({ exitCode: code, timedOut, stdout, stderr }); });
-    }),
-  };
-}
 
 let browser: Browser | undefined;
 const roots: string[] = [];

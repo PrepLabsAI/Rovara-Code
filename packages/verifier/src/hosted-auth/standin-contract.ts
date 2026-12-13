@@ -37,6 +37,8 @@ export type StandInPlanInput = Readonly<{
   roleClaimShape?: "string" | "array";
   authFlavors?: readonly string[];
   appOrigin?: string;
+  /** The host name the app and the browser reach the stand-in by. Default: the provider's own alias (a name on the e2e host's run network). On the hosted worker the stand-in is a loopback service of the sandbox, so the caller gives `127.0.0.1`. */
+  host?: string;
   /** The executor's session-secret register: every value the provider makes for the run is told to it the moment it exists. */
   register(value: string): void;
   /** Test seam: where the run's random bytes come from. */
@@ -97,6 +99,10 @@ export type PreparedStandIn = Readonly<{
   envNames: readonly string[];
   /** `--env-file`, `--add-host` and certificate flags to add to the app container's `docker run`. Contains no secret value: the values are in a run-owned file. Call after `start`. */
   appDockerArgs(): readonly string[];
+  /** The provider's run environment for the app (the address, the keys and the names the profile listed). Values are stand-in values made for the run and already registered as session secrets. For an app that is started by the sandbox's own runner, which adds them to the start command's env. */
+  appEnvironment(): Readonly<Record<string, string>>;
+  /** The origins the browser bridge answers from the stand-in: the one the app is told and the provider's named ones. */
+  bridgeOrigins: readonly string[];
   /** `--env-file` flag for the sandbox build commands (`NEXT_PUBLIC_*` and the server address and public key). */
   buildDockerArgs: readonly string[];
   browserBridge: ProviderBridge;
@@ -113,7 +119,7 @@ export type PreparedStandIn = Readonly<{
 }>;
 
 export type StandInAddresses = Readonly<{ ip: string }>;
-export type StandInRefusal = "real-provider-address" | "stand-in-failed" | "stand-in-not-ready" | "forbidden-value";
+export type StandInRefusal = "real-provider-address" | "stand-in-failed" | "stand-in-not-ready" | "forbidden-value" | "not-served-here";
 /** `issuedRegistered` is false when the credentials the container issued could not all be read and registered (a file that could not be read whole): the run is then "couldn't check". */
 export type StandInLedger = Readonly<{ requests: readonly { method: string; path: string; status: number }[]; ok: boolean; issuedRegistered?: boolean }>;
 
