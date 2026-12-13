@@ -2,7 +2,7 @@
 // question history. Called by `routeHostedWiki` after it proved the person's role on the project and the company's wall; everything here only READS, builds every sentence from fixed words and numbers, and is parsed with the contract's
 // strict schemas before it leaves (no stored quote, no flag author or reason, no person id).
 import {
-  AnswerListResponseSchema, WIKI_HISTORY_MAX, WIKI_READERS_LINE, WIKI_TRUST_LINE, WikiHistoryResponseSchema, WikiIndexViewResponseSchema, WikiPageViewResponseSchema, WikiSettingsResponseSchema, WikiTreeResponseSchema,
+  AnswerListResponseSchema, WIKI_AUTO_SWITCH_LABEL, WIKI_AUTO_WHO_LINE, WIKI_HISTORY_MAX, WIKI_READERS_LINE, WIKI_TRUST_LINE, WikiHistoryResponseSchema, WikiIndexViewResponseSchema, WikiPageViewResponseSchema, WikiSettingsResponseSchema, WikiTreeResponseSchema,
   buildWikiTree, effectiveWikiBuildLimits, wikiPageViewParts, type AnswerListResponse, type DocumentStore, type OrgId, type WikiBuildRecord, type WikiHistoryEntry, type WikiIndexEntry, type WikiIndexViewResponse, type WikiPageRead,
   type WikiPageViewResponse, type WikiSettingsResponse, type WikiStore, type WikiTreeResponse,
 } from "@agentx/contracts";
@@ -11,6 +11,7 @@ import { pageFreshnessOf, readWikiAutoState, readWikiUpkeepStatus, wikiFreshness
 import { measuredOf, wikiEstimateOf } from "../core/wiki-build/measured.js";
 import { readUpkeepSetting } from "../core/upkeep/settings.js";
 import { wikiAgentSwitchIsOn } from "../core/wiki/agent-context.js";
+import { readWikiAutoSwitch } from "../core/wiki/auto-switch.js";
 
 export interface WikiViewInput { store: DocumentStore; companyId: OrgId; now: () => number; automaticRunsAllowed?: ((companyId: OrgId) => boolean) | undefined }
 
@@ -52,8 +53,8 @@ export async function historyView(store: WikiStore, project: string) {
 }
 
 export async function settingsView(input: WikiViewInput, store: WikiStore, project: string, canManage: boolean): Promise<WikiSettingsResponse> {
-  const [index, builds, upkeepSetting, auto, agentsOn] = await Promise.all([
-    store.readIndex(project), store.listBuilds(project, WIKI_HISTORY_MAX), readUpkeepSetting(base(input), project), readWikiAutoState(base(input), project), wikiAgentSwitchIsOn(base(input), project),
+  const [index, builds, upkeepSetting, auto, agentsOn, autoSwitchOn] = await Promise.all([
+    store.readIndex(project), store.listBuilds(project, WIKI_HISTORY_MAX), readUpkeepSetting(base(input), project), readWikiAutoState(base(input), project), wikiAgentSwitchIsOn(base(input), project), readWikiAutoSwitch(base(input), project),
   ]);
   const freshness = await freshnessOf(input, project, index);
   const last = builds[0];
@@ -61,7 +62,7 @@ export async function settingsView(input: WikiViewInput, store: WikiStore, proje
   return WikiSettingsResponseSchema.parse({
     project, canManage,
     ...(last === undefined ? {} : { lastBuild: { ...entryOf(last), report: { ...(last.pagesPlanned === undefined ? {} : { pagesPlanned: last.pagesPlanned }), pagesWritten: last.counts.pagesWritten, claimsKept: last.counts.claimsKept, claimsDropped: last.counts.claimsDropped, skipped: last.counts.skipped } } }),
-    freshness, agents: { on: agentsOn },
+    freshness, agents: { on: agentsOn }, autoSwitch: { on: autoSwitchOn, label: WIKI_AUTO_SWITCH_LABEL, who: WIKI_AUTO_WHO_LINE },
     upkeep: { on: upkeepSetting.enabled, ran: freshness.upkeep.ran, ...(freshness.upkeep.reason === undefined ? {} : { reason: freshness.upkeep.reason }) },
     auto: auto === undefined ? { state: "not_started" } : { state: auto.state, ...(auto.reason === undefined ? {} : { reason: auto.reason }), at: auto.at },
     estimate: wikiEstimateOf({ measured: measuredOf(builds), pages, limits: effectiveWikiBuildLimits(undefined) }),

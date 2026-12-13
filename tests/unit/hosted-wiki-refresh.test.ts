@@ -11,6 +11,7 @@ import { parseCoreSwitch } from "../../packages/broker/src/core-host/flags.js";
 import { systemRunsConsentKey } from "../../packages/broker/src/core/system-runs/consent.js";
 import { nightRequestId } from "../../packages/broker/src/core/upkeep/refresh.js";
 import { setUpkeepEnabled } from "../../packages/broker/src/core/upkeep/settings.js";
+import { writeWikiAutoSwitch } from "../../packages/broker/src/core/wiki/auto-switch.js";
 import { createWikiStore } from "../../packages/broker/src/core/wiki/store.js";
 import { readWikiBuildPointer } from "../../packages/broker/src/core/wiki-build/run.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
@@ -49,6 +50,8 @@ async function build(options: Options = {}) {
   for (const id of ["overview", "repo-demo"]) await wiki.writePage("payments", page(id));
   await wiki.addFlag("payments", { pageId: "repo-demo", by: { kind: "person", personId: "p1" } });
   if (options.upkeep !== false) await setUpkeepEnabled({ store: h.store, companyId: company, now: () => h.clock.now, standing: async () => ({ access: "manage" }) }, { personId: PERSON, project: "payments", requestId: crypto.randomUUID(), on: true, fromPage: true });
+  // Batch WIKI-AUTO-SWITCH: the unattended door also needs the project's automatic wiki switch ON.
+  if (options.upkeep !== false) await writeWikiAutoSwitch({ store: h.store, companyId: company, now: () => h.clock.now }, "payments", true);
   if (options.consent !== false) await h.store.put({ item: { ...systemRunsConsentKey(company), entityType: "SYSTEM_RUNS_CONSENT", orgId: company, enabled: true, changedAt: "2026-11-17T00:00:00.000Z" } });
   const gate = effectiveSystemRunsGateOf(parseCoreSwitch(options.flag ?? "on").value, company, h.store);
   // The REAL hosted access rule over the harness's store: the system owner is accepted only with the wiki-refresh marks.

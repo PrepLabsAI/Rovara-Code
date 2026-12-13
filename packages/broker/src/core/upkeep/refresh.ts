@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { ROVARA_CODE_AGENT_ID, agentXError, systemOwnerIdOf, type OrgId, type WikiIndexEntry, type WikiStore } from "@agentx/contracts";
 import { startUnattendedRun, type AutomatedRunStarter, type UnattendedStartDeps } from "../automation/run-seam.js";
 import { upkeepAutomationSwitch } from "./wiring.js";
+import { readWikiAutoSwitch } from "../wiki/auto-switch.js";
 import { prepareUnattendedWikiRefresh, wikiBuildRequestText, type UnattendedRefreshSkip, type WikiBuildDeps } from "../wiki-build/run.js";
 import type { WikiPagePlan } from "@agentx/contracts";
 
@@ -54,8 +55,11 @@ export async function startUpkeepWikiRefresh(deps: UpkeepRefreshDeps, input: { p
     read: async (id) => (id === requestId && prepared.existing !== undefined ? prepared.existing : undefined),
   };
   try {
-    // The automatic build is not nightly upkeep: its door does not wait for the project's upkeep switch (the company's consent, the cap and Admission still stand in front of it).
-    const automation = input.auto === undefined ? upkeepAutomationSwitch({ store: deps.build.store, companyId: orgId }, project) : { enabled: () => true };
+    // The automatic build is not nightly upkeep: its door does not wait for the project's upkeep switch (the company's consent, the cap and Admission still stand in front of it). Both kinds need the project's own
+    // automatic wiki switch ON, read here at the door itself (batch WIKI-AUTO-SWITCH): a caller that forgot to ask, or a switch turned off since the caller read it, starts nothing.
+    const scope = { store: deps.build.store, companyId: orgId };
+    const upkeep = upkeepAutomationSwitch(scope, project);
+    const automation = { enabled: async () => (input.auto !== undefined || (await upkeep.enabled())) && (await readWikiAutoSwitch(scope, project)) };
     const started = await startUnattendedRun({ ...deps.run, starter, automation }, {
       requestId, project, agent: { agentId: ROVARA_CODE_AGENT_ID }, input: { text: wikiBuildRequestText(project) }, origin: "nightly",
       limits: { maxRunUsd: prepared.limits.budgetCents / 100, maxMinutes: prepared.limits.wallClockMin },

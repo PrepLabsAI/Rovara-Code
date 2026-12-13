@@ -18,6 +18,7 @@ import { PENDING_PK } from "../../packages/broker/src/core/notifier/index.js";
 import { systemRunsConsentKey } from "../../packages/broker/src/core/system-runs/consent.js";
 import { knownTaskCostMicros, readSystemRunSpend, recordSystemRunSpend, systemRunSpendKey, systemRunSpendPartition } from "../../packages/broker/src/core/system-runs/spend.js";
 import { costPartition } from "../../packages/broker/src/core/cost/ledger.js";
+import { writeWikiAutoSwitch } from "../../packages/broker/src/core/wiki/auto-switch.js";
 import { setUpkeepEnabled } from "../../packages/broker/src/core/upkeep/settings.js";
 import { upkeepPauseHooks } from "../../packages/broker/src/core/upkeep/wiring.js";
 import { createWikiStore } from "../../packages/broker/src/core/wiki/store.js";
@@ -68,6 +69,8 @@ async function build(options: Options = {}) {
     await wiki.addFlag(name, { pageId: "repo-demo", by: { kind: "person", personId: "p1" } });
   }
   if (options.upkeep !== false) await setUpkeepEnabled({ store: h.store, companyId: company, now: () => h.clock.now, standing: async () => ({ access: "manage" }) }, { personId: PERSON, project: name, requestId: crypto.randomUUID(), on: true, fromPage: true });
+  // The wiki's automatic upkeep is the project's own choice (batch WIKI-AUTO-SWITCH): these nights are for projects that turned it on.
+  await writeWikiAutoSwitch({ store: h.store, companyId: company, now: () => h.clock.now }, name, true);
   if (options.consent !== false) await h.store.put({ item: { ...systemRunsConsentKey(company), entityType: "SYSTEM_RUNS_CONSENT", orgId: company, enabled: true, changedAt: "2026-11-17T00:00:00.000Z" } });
   h.clock.now = at(DAY, 8, 10);
   const flag = parseCoreSwitch(options.flag ?? "on").value;

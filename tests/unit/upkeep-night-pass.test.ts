@@ -10,6 +10,7 @@ import { upkeepPartition } from "../../packages/broker/src/core/upkeep/keys.js";
 import type { UpkeepNightResult } from "../../packages/broker/src/core/upkeep/night.js";
 import { createHostedSystemRuns, effectiveSystemRunsGateOf, hostedUpkeepOn, readSystemRunsSwitch, systemRunsGateOf, upkeepAvailableFor } from "../../packages/broker/src/core-host/system-runs.js";
 import { CORE_JOBS } from "../../packages/broker/src/core-host/jobs.js";
+import { writeWikiAutoSwitch } from "../../packages/broker/src/core/wiki/auto-switch.js";
 import { parseCoreSwitch } from "../../packages/broker/src/core-host/flags.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
@@ -196,6 +197,8 @@ describe("the hosted wiring, end to end on the task flow's fakes", () => {
 
   it("a night: starts the nightly check as the project's system owner, audited and attributed, with no AI and no model key", async () => {
     const w = await hosted({ mode: "on" });
+    // The wiki's automatic upkeep is the project's own choice (batch WIKI-AUTO-SWITCH): with it on, the night reaches the cap check.
+    await writeWikiAutoSwitch({ store: w.h.store, companyId: w.company, now: () => 1 }, w.name, true);
     const report = await w.runs!.service.pass({ budgetMs: 10_000 });
     expect(report).toMatchObject({ started: 1, due: 1 });
     const mark = (await w.h.store.get(projectMetaKey(w.company, w.name)))?.["setupCheck"] as { startedBy: string };
@@ -221,7 +224,8 @@ describe("the hosted wiring, end to end on the task flow's fakes", () => {
 
 describe("the unattended refresh's standing at each page (hostedUpkeepOn)", () => {
   const consent = async (store: MemoryDocumentStore, company: OrgId, enabled = true) => { await store.put({ item: { ...systemRunsConsentKey(company), entityType: "SYSTEM_RUNS_CONSENT", orgId: company, enabled, changedAt: "2026-11-17T00:00:00.000Z" } }); };
-  const upkeep = async (store: MemoryDocumentStore, company: OrgId, project: string, on = true) => { await setUpkeepEnabled({ store, companyId: company, now: () => 1, standing: async () => ({ access: "manage" }) }, { personId: PERSON, project, requestId: crypto.randomUUID(), on, fromPage: true }); };
+  // Batch WIKI-AUTO-SWITCH: the nightly rewrite's standing also needs the project's automatic wiki switch ON (turned on here with upkeep; its own case is in wiki-auto-switch.test.ts).
+  const upkeep = async (store: MemoryDocumentStore, company: OrgId, project: string, on = true) => { await setUpkeepEnabled({ store, companyId: company, now: () => 1, standing: async () => ({ access: "manage" }) }, { personId: PERSON, project, requestId: crypto.randomUUID(), on, fromPage: true }); if (on) await writeWikiAutoSwitch({ store, companyId: company, now: () => 1 }, project, true); };
   const gateOf = (store: MemoryDocumentStore, company: OrgId, flag = "on") => effectiveSystemRunsGateOf(parseCoreSwitch(flag).value, company, store);
 
   // MUTANT: the standing reads the project's switch alone (consent withdrawn mid-run does not end it), or the gate alone.

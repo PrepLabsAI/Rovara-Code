@@ -8,6 +8,7 @@
 // Every sentence a person reads here is built by code from fixed words and numbers; nothing is a model's, a worker's or a repository's text. No stored quote, no flag author and no flag reason appears.
 import { z } from "zod";
 import { WIKI_BUILD_END_WORDS } from "./wiki-build.js";
+import { WIKI_AUTO_CONNECT_QUESTION, WikiAutoSwitchViewSchema } from "./wiki-auto.js";
 import {
   WIKI_BUILD_KINDS, WIKI_BUILD_STATES, WIKI_BUILD_STOP_REASONS, WikiCommitSchema, WikiIdSchema, WikiIndexResponseSchema, WikiPageIdSchema, WikiPageKindSchema, WikiPageResponseSchema,
   WikiProjectSchema, WikiRepoCommitSchema, WikiRepoSchema, WikiSourceStateSchema, type WikiCitation, type WikiIndexEntry, type WikiPageRead,
@@ -219,12 +220,28 @@ export const WikiEstimateSchema = z.object({
 }).strict();
 export type WikiEstimate = z.infer<typeof WikiEstimateSchema>;
 
+/**
+ * What the company's default answers: the choice, who may change it, and the estimate line the new-project step shows beside "Build the wiki automatically?". A new project has no finished build to measure from, so the
+ * estimate is the "not measured yet" line with the cap a build would run under.
+ */
+export const WikiAutoDefaultViewSchema = z.object({
+  on: z.boolean(),
+  canManage: z.boolean(),
+  question: z.literal(WIKI_AUTO_CONNECT_QUESTION),
+  estimate: WikiEstimateSchema,
+  changedAt: z.string().datetime({ offset: false }).optional(),
+}).strict();
+export type WikiAutoDefaultView = z.infer<typeof WikiAutoDefaultViewSchema>;
+
+
 export const WikiSettingsResponseSchema = z.object({
   project: WikiProjectSchema,
   canManage: z.boolean(),
   lastBuild: WikiHistoryEntrySchema.extend({ report: z.object({ pagesPlanned: z.number().int().min(0).optional(), pagesWritten: z.number().int().min(0), claimsKept: z.number().int().min(0), claimsDropped: z.number().int().min(0), skipped: z.number().int().min(0), endWord: z.enum(WIKI_BUILD_END_WORDS).optional() }).strict() }).strict().optional(),
   freshness: WikiFreshnessSchema,
   agents: z.object({ on: z.boolean() }).strict(),
+  /** Batch WIKI-AUTO-SWITCH: the project's automatic build and upkeep switch, who may change it (`canManage` above) and, beside it, `estimate`. */
+  autoSwitch: WikiAutoSwitchViewSchema,
   upkeep: z.object({ on: z.boolean(), ran: z.boolean(), reason: z.string().max(300).optional() }).strict(),
   auto: z.object({ state: z.enum(WIKI_AUTO_STATES), reason: z.string().max(300).optional(), at: isoTime.optional() }).strict(),
   estimate: WikiEstimateSchema,

@@ -10,12 +10,13 @@
 //     still running cannot write a page into a wiki that was just deleted (its next callback is refused). A running build must be stopped first.
 //   - `deleteProjectWiki` is the one call a project's removal makes (Cloud's project erase walk): the same three deletes without a person's standing, for a caller that already is the erase.
 import {
-  OrgIdSchema, WIKI_BUILD_WORDS, WIKI_CONTROLS_WORDS, WikiAgentSwitchBodySchema, WikiDeleteBodySchema, WikiProjectSchema, WikiRefreshBodySchema, agentXError, queryAll, when,
+  OrgIdSchema, WIKI_AUTO_SWITCH_LABEL, WIKI_AUTO_WHO_LINE, WIKI_AUTO_WORDS, WikiAutoSwitchBodySchema, WIKI_BUILD_WORDS, WIKI_CONTROLS_WORDS, WikiAgentSwitchBodySchema, WikiDeleteBodySchema, WikiProjectSchema, WikiRefreshBodySchema, agentXError, queryAll, when,
   type DocumentStore, type OrgId, type WikiAiKeyState, type WikiControlsExtra, type WikiIndexEntry, type WikiStore,
 } from "@agentx/contracts";
 import { deleteWikiUse, setWikiAgentSwitch, wikiAgentSwitchIsOn, type WikiAgentOptions } from "../wiki/agent-context.js";
 import { createWikiStore } from "../wiki/store.js";
 import { markWikiAutoDeleted } from "../wiki/freshness.js";
+import { readWikiAutoSwitch, writeWikiAutoSwitch } from "../wiki/auto-switch.js";
 import { wikiBuildPartition, wikiBuildRowKey } from "./keys.js";
 import { continueWikiBuild, readWikiBuildPointer, startWikiBuild, stopWikiBuild, wikiBuildState, type WikiBuildDeps, type WikiBuildView } from "./run.js";
 
@@ -26,7 +27,7 @@ import { continueWikiBuild, readWikiBuildPointer, startWikiBuild, stopWikiBuild,
  */
 export interface WikiControlDetails { requestId: string; on?: boolean; token: string }
 
-export type WikiControlAction = "start_requested" | "continue_requested" | "stop_requested" | "refresh_requested" | "agents_switched" | "delete_requested";
+export type WikiControlAction = "start_requested" | "continue_requested" | "stop_requested" | "refresh_requested" | "agents_switched" | "auto_switched" | "delete_requested";
 
 export interface WikiControlsDeps {
   /** The build run's seams (the starter, the standing, the key, the map, the heads, the limits). `build.store` and `build.companyId` are the company's own. */
@@ -40,6 +41,11 @@ export interface WikiControlsDeps {
    * Throws when it could not write.
    */
   record?: ((action: WikiControlAction, project: string, details: WikiControlDetails) => Promise<void>) | undefined;
+  /**
+   * Batch WIKI-AUTO-SWITCH: turning the project's automatic switch ON starts the first full build through the unattended door (`runWikiAuto` with `force`; every cap and lock still stands in front of it). A failure never
+   * undoes the switch (the always-on pass tries again). Absent (a laptop): the switch is only a row.
+   */
+  autoStart?: ((project: string) => Promise<unknown>) | undefined;
   /** The wiki's free freshness check (`runWikiDrift`). "Refresh now" runs it first, so the pages it rewrites are the ones whose cited code moved. A failure never stops the refresh. Absent: not run here. */
   drift?: ((project: string) => Promise<unknown>) | undefined;
 }
@@ -116,10 +122,10 @@ async function aiKeyOf(deps: WikiControlsDeps): Promise<WikiAiKeyState> {
 export async function wikiControlsView(deps: WikiControlsDeps, personId: string, project: string): Promise<WikiControlsView> {
   const access = await accessOf(deps, personId, project);
   if (access === "none") throw agentXError("PROJECT_NOT_FOUND", WIKI_CONTROLS_WORDS.projectNotFound);
-  const [build, index, marks, key, on] = await Promise.all([wikiBuildState(deps.build, project), indexOf(deps, project), claimMarksOf(deps, project), aiKeyOf(deps), wikiAgentSwitchIsOn(deps.agents, project)]);
+  const [build, index, marks, key, on, auto] = await Promise.all([wikiBuildState(deps.build, project), indexOf(deps, project), claimMarksOf(deps, project), aiKeyOf(deps), wikiAgentSwitchIsOn(deps.agents, project), readWikiAutoSwitch(deps.agents, project)]);
   return {
     ...build, canManage: access === "manage", aiKey: key, ...(key === "missing" ? { connectKey: WIKI_BUILD_WORDS.connectKey } : {}),
-    agents: { on }, wiki: { pages: index.length, refreshPages: index.filter((entry) => isStale(entry, marks)).length },
+    agents: { on }, auto: { on: auto, label: WIKI_AUTO_SWITCH_LABEL, who: WIKI_AUTO_WHO_LINE }, wiki: { pages: index.length, refreshPages: index.filter((entry) => isStale(entry, marks)).length },
   };
 }
 
@@ -178,6 +184,21 @@ export async function agentsSwitchControl(deps: WikiControlsDeps, personId: stri
   await requireManage(deps, personId, project);
   await recorded(deps, "agents_switched", project, { requestId: body.requestId, on: body.on, token: `${String(await wikiAgentSwitchIsOn(deps.agents, project))}>${String(body.on)}@${String(deps.build.now())}` });
   try { await setWikiAgentSwitch(deps.agents, project, body.on); } catch { throw agentXError("RUNTIME_UNAVAILABLE", WIKI_CONTROLS_WORDS.unreadable); }
+  return withView(deps, personId, project, 200);
+}
+
+/**
+ * "Build and keep this project's wiki up to date automatically" (batch WIKI-AUTO-SWITCH): the project's own row, changed by a person who manages the project (a live company owner or admin, or the project's administrator).
+ * The audit record is written BEFORE the row. ON asks the unattended door for the first full build at once; OFF stops automatic builds and refreshes (a running automatic build ends at its next page) and keeps the wiki readable.
+ */
+export async function autoSwitchControl(deps: WikiControlsDeps, personId: string, project: string, rawBody: unknown): Promise<Answer> {
+  const body = bodyOf(WikiAutoSwitchBodySchema, rawBody);
+  await requireManage(deps, personId, project);
+  const before = await readWikiAutoSwitch(deps.agents, project);
+  await recorded(deps, "auto_switched", project, { requestId: body.requestId, on: body.on, token: `${String(before)}>${String(body.on)}@${String(deps.build.now())}` });
+  try { await writeWikiAutoSwitch(deps.agents, project, body.on); } catch { throw agentXError("RUNTIME_UNAVAILABLE", WIKI_AUTO_WORDS.unreadable); }
+  // Turning it ON asks for the first build now (not at the next five-minute pass); anything the door refuses is written as the wiki's reason by `runWikiAuto`, and the switch stays.
+  if (body.on && !before && deps.autoStart !== undefined) await deps.autoStart(project).catch(() => undefined);
   return withView(deps, personId, project, 200);
 }
 

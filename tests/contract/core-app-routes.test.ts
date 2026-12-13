@@ -104,6 +104,8 @@ describe("the /v1/app route table", () => {
     ["GET", "/v1/app/sessions/s1/activity", "tasks:read"],
     // L4-P3: the company's one control over Rovara's automatic runs.
     ["GET", "/v1/app/company/system-runs", "full"], ["PUT", "/v1/app/company/system-runs", "full"],
+    // Batch WIKI-AUTO-SWITCH: the company's default for new projects' automatic wiki build, and a project's own switch.
+    ["GET", "/v1/app/company/wiki-auto", "full"], ["PUT", "/v1/app/company/wiki-auto", "full"], ["POST", "/v1/app/projects/payments/wiki-build/auto", "full"],
     // What Rovara may do on its own: the maximum autonomy of the company's guardrails.
     ["GET", "/v1/app/org/agent-guardrails", "full"], ["PUT", "/v1/app/org/agent-guardrails", "full"],
     // Identity linking design 1207 (C2): the company's "Recognise people by their work email" switch.
