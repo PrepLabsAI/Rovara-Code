@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  CheckEntrySchema, LIBRARY_NOTE_PREFIX, NOT_CLEAN_NOTE_PREFIX, PROOF_NOTE_MAX, ProofNoteSchema, TestingRowSchema, builtinFileCheckCommand, joinProofNotes, libraryNoteOf, notCleanNoteOf, withProofNote,
+  CheckEntrySchema, LIBRARY_NOTE_PREFIX, NOT_CLEAN_NOTE_PREFIX, PROOF_NOTE_MAX, ProofNoteSchema, TestingRowSchema, builtinFileCheckCommand, joinProofNotes, libraryNoteOf, notCleanNoteOf,
   type CheckEntry, type PlanDocument,
 } from "../../packages/contracts/src/index.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
@@ -27,16 +27,12 @@ describe("the note's words", () => {
     expect(libraryNoteOf(["/Users/someone"])).toBe(`${LIBRARY_NOTE_PREFIX}some packages`);
   });
 
-  it("a not-clean note is the reason in Rovara's words, redacted and on one line; notes join and the label gives way before the note does", () => {
+  it("a not-clean note is the reason in Rovara's words, redacted and on one line; notes join", () => {
     expect(notCleanNoteOf("the test services could not use a clean copy.\n")).toBe(`${NOT_CLEAN_NOTE_PREFIX}the test services could not use a clean copy`);
     expect(joinProofNotes(undefined, NOTE)).toBe(NOTE);
     expect(joinProofNotes(NOTE, undefined)).toBe(NOTE);
     expect(joinProofNotes(NOTE, NOTE)).toBe(NOTE);
     expect(joinProofNotes(NOTE, "b")).toBe(`${NOTE}; b`);
-    const text = withProofNote("npm test --prefix packages/some/very/long/folder/name --silent --run", NOTE, 120);
-    expect(text.length).toBeLessThanOrEqual(120);
-    expect(text.endsWith(`(${NOTE})`)).toBe(true);
-    expect(withProofNote("npm test", undefined, 120)).toBe("npm test");
     expect(ProofNoteSchema.safeParse("a\u0000b").success).toBe(false);
     expect(ProofNoteSchema.safeParse("x".repeat(PROOF_NOTE_MAX + 1)).success).toBe(false);
   });
@@ -92,7 +88,7 @@ describe("the note is on every surface beside the verdict, and a Proven stays Pr
   const withNote = workflowWith({ proofNote: NOTE });
   const withoutNote = workflowWith({});
 
-  it("the proof table's evidence carries the note, and the proof record shows it in the evidence label (the Proof tab) and in the check's reason; the verdict is the same as without it", () => {
+  it("the proof table's evidence carries the note, and the proof record shows it in the check's reason (never glued into the evidence label); the verdict is the same as without it", () => {
     const parts = proofParts(withNote, proof, readme)!;
     expect(parts.table.rows[0]!.evidence[0]).toMatchObject({ kind: "check" });
     expect(parts.table.rows[0]!.evidence[0]!.note!.replaceAll("\u200d", "")).toBe(NOTE);
@@ -102,10 +98,9 @@ describe("the note is on every surface beside the verdict, and a Proven stays Pr
     expect(record.level).toBe("proven");
     expect(record.level).toBe(plainRecord.level);
     expect(record.requirements[0]!.status).toBe("proven");
-    // Package names are made inert (an `@scope` never pings anyone): the note reads the same with the invisible joiner taken out.
-    expect(record.requirements[0]!.evidence[0]!.label.replace(/@[\u200d\s]+/gu, "@")).toContain(NOTE);
-    expect(record.requirements[0]!.evidence[0]!.label.length).toBeLessThanOrEqual(120);
-    expect(plainRecord.requirements[0]!.evidence[0]!.label).not.toContain("not verified");
+    // The evidence label stays the check's own (the note is not glued into it); the note is on the check.
+    expect(record.requirements[0]!.evidence[0]!.label).toBe(plainRecord.requirements[0]!.evidence[0]!.label);
+    expect(record.requirements[0]!.evidence[0]!.label).not.toContain("not verified");
     expect(record.checks[0]!.reason!.replace(/@[\u200d\s]+/gu, "@")).toBe(NOTE);
     expect(record.checks[0]!.result).toBe("pass");
     expect(plainRecord.checks[0]!.reason).toBeUndefined();

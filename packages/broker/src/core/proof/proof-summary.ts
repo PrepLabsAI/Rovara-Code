@@ -6,7 +6,7 @@
 // element, text or behaviour the requirement NAMES, run against the candidate build (`ProofAssertionInput`). A picture is evidence beside a requirement and never proves it (owner 2026-12-10: "complete and proper verification"); a visual
 // requirement with only a picture reads "needs a check". Any failing assertion for a requirement makes it not proven. A check that only read files proves nothing about what code does (G1206-286: reading a code file's text is not proof, and Rovara does not
 // plan such checks); a pass that stands on a Rovara-made mock, a doubted check or unconfirmed scripted replies is "checked, not proven". Pure: reads nothing, writes nothing, calls no model.
-import { withProofNote, ALREADY_FAILING_WORDS, PICTURE_ONLY_WORDS, checkedNotProvenRowWords, PROVEN_BY, proofLevelFor, proofReasonOf, proofSummaryLineOf, shownProofStateOf, type ProofShownState, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofPictureTrace, type ProofRequirement, type ProofSummary, type ProvenBy, type SignInMark } from "@agentx/contracts";
+import { ALREADY_FAILING_WORDS, PICTURE_ONLY_WORDS, checkedNotProvenRowWords, PROVEN_BY, proofLevelFor, proofReasonOf, proofSummaryLineOf, shownProofStateOf, type ProofShownState, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofPictureTrace, type ProofRequirement, type ProofSummary, type ProvenBy, type SignInMark } from "@agentx/contracts";
 import { allAlreadyFailing, type NotTestedItem, type ProofCheckResult, type ProofEvidence, type ProofRow, type ProofScenarioRow, type ProofTable } from "./proof-table.js";
 import { inertLine } from "./inert-text.js";
 
@@ -182,8 +182,8 @@ function assertionVerdict(requirementId: string, text: string, input: ProofSumma
 function evidenceOf(row: ProofRow, link: string): EvidenceRef[] {
   return row.evidence.filter((item: ProofEvidence) => item.state === "proven" || item.state === "passed").map((item) => ({
     kind: item.kind === "scenario" ? ("browser" as const) : row.basis === "file_content" ? ("file" as const) : ("check" as const),
-    // CLEAN-PROOF-2: a check that ran with something Rovara could not fully vouch for says so beside its label (the Proof tab shows an evidence label as it is): the label gives way, the note does not.
-    label: item.note === undefined ? clean(item.label, NAME_MAX) : withProofNote(clean(item.label, NAME_MAX), clean(item.note, NAME_MAX), NAME_MAX), link,
+    // The evidence label is the check's own; its proof note (CLEAN-PROOF-2) rides on the check (`reason` in the checks list) until the one notes[] model (PROOF-NOTES-CONTRACT-1213) carries it on the requirement too.
+    label: clean(item.label, NAME_MAX), link,
   }));
 }
 

@@ -178,9 +178,26 @@ const UNSUPPORTED_LOCKS = ["build.gradle", "build.gradle.kts", "uv.lock", "poetr
 /** The words of a repository whose stack the clean round cannot install: its checks do not run there (couldn't run), never run without their dependencies and read as failing code. */
 export const unsupportedStackRefusal = (file: string): string => `uses ${file}, which Rovara cannot install in a clean proof round yet, so its checks were not run on a clean copy`;
 
+/**
+ * Corepack: a package.json `packageManager` that names a manager the chosen recipe is not (Bun, Yarn 2 or later, or pnpm/Yarn without their own lockfile, which the npm recipe would install instead), as the words of the refusal; undefined
+ * for npm, for the recipe's own manager, and for no field.
+ */
+async function corepackManagerOf(folder: string, chosenNode: Ecosystem | undefined): Promise<string | undefined> {
+  let field: unknown;
+  try { field = (JSON.parse((await readKeyFile(join(folder, "package.json")))?.toString("utf8") ?? "{}") as { packageManager?: unknown }).packageManager; } catch { return undefined; }
+  if (typeof field !== "string") return undefined;
+  const match = /^(npm|yarn|pnpm|bun)@(\d+)/u.exec(field);
+  if (match === null) return `a packageManager Rovara does not know (${field.slice(0, 40)})`;
+  const [, name, major] = match;
+  const recipe = name === "yarn" ? (Number(major) >= 2 ? undefined : "yarn1") : name === "npm" ? "npm" : name === "pnpm" ? "pnpm" : undefined;
+  return recipe !== undefined && (recipe === chosenNode || recipe === "npm") ? undefined : `packageManager ${name}@${major}`;
+}
+
 /** The first file of a stack with no clean-round recipe (`UNSUPPORTED_LOCKS`, or a Yarn 2+ lockfile, which the Yarn 1 recipe cannot read), or undefined. */
 async function unsupportedStackOf(folder: string, chosenNode: Ecosystem | undefined): Promise<string | undefined> {
   for (const name of UNSUPPORTED_LOCKS) if (await lstat(join(folder, name)).then(() => true, () => false)) return name;
+  const manager = await corepackManagerOf(folder, chosenNode);
+  if (manager !== undefined) return manager;
   if (chosenNode !== "yarn1") return undefined;
   const yarnLock = (await readKeyFile(join(folder, "yarn.lock")))?.toString("utf8") ?? "";
   return /^__metadata:/mu.test(yarnLock) || await lstat(join(folder, ".yarnrc.yml")).then(() => true, () => false) ? "a Yarn 2 or later yarn.lock" : undefined;

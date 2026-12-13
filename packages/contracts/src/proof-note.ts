@@ -47,16 +47,6 @@ export function joinProofNotes(first: string | undefined, second: string | undef
   return `${first}; ${second}`.slice(0, PROOF_NOTE_MAX);
 }
 
-/** A label with its note beside it, within `max` characters: the label gives way first (cut with an ellipsis), never the note. Without a note, the label as it is (cut to `max`). */
-export function withProofNote(label: string, note: string | undefined, max: number): string {
-  const points = (text: string): string[] => Array.from(text);
-  if (note === undefined) return points(label).length <= max ? label : `${points(label).slice(0, max - 1).join("")}…`;
-  const room = max - points(note).length - 3;
-  if (room < 12) return note.slice(0, max);
-  const cutLabel = points(label).length <= room ? label : `${points(label).slice(0, room - 1).join("")}…`;
-  return `${cutLabel} (${note})`;
-}
-
 /**
  * The proof notes of a task's results as one inert line for a summary that names no single check (a chat or Linear message, the pull request's opening line), or undefined when no result that ran carries one. A summary that says "the checks
  * passed" must never read cleaner than the record: this line goes beside it.
