@@ -21,7 +21,7 @@ async function waitingPlan(env: ActionEnv, task: TaskRecord): Promise<PlanDocume
 const claimsOf = (plan: PlanDocument): Array<{ id: string; text: string }> => plan.claims.filter((claim) => !claim.id.includes(".")).map((claim) => ({ id: claim.id, text: claim.text }));
 
 /** Offered while the plan waits on a person who may decide it (the same binding as Ask for changes). Edit and delete need an input to act on, add room for one more; that is judged at describe and at the press, on the plan as it is. */
-export function promptCheckWhen(_action: PromptCheckActionId) {
+export function promptCheckWhen() {
   return (env: ActionEnv, task: TaskRecord, caller: ActionCaller | undefined): Promise<ActionBinding | undefined> => planWhen(env, task, caller, true);
 }
 
@@ -53,23 +53,30 @@ const quoted = (text: string): string => JSON.stringify(text.replace(/\s+/gu, " 
 /** The reason for the planner, from the reducer's result: which case, and the person's exact words. Undefined when it would pass the gate's cut. */
 export function promptCheckChangeReason(action: PromptCheckActionId, before: readonly PromptCheck[], after: readonly PromptCheck[] | undefined): string | undefined {
   const now = after ?? [];
-  const keep = " Keep every other part of the plan as it is.";
-  let reason: string;
-  if (action === "prompt_check.delete") {
-    const gone = before.find((check) => !now.some((other) => other.id === check.id));
-    reason = `Remove AI behaviour input ${gone?.id ?? "?"} from promptChecks.${keep}`;
-  } else if (action === "prompt_check.add") {
-    const added = now.find((check) => !before.some((other) => other.id === check.id));
-    if (added === undefined) return undefined;
-    const rule = added.rules.find((entry) => entry.kind === "rubric");
-    reason = `Add AI behaviour input ${added.id} to promptChecks (drafted, ${added.role === "proves" ? `proves ${added.proves.join(", ")}` : "guards"}): input ${quoted(added.input)}; passes when ${quoted(rule?.kind === "rubric" ? rule.text : "")}.${keep}`;
-  } else {
-    const edited = now.find((check) => { const old = before.find((other) => other.id === check.id); return old !== undefined && JSON.stringify(old) !== JSON.stringify(check); });
-    if (edited === undefined) return undefined;
-    const rule = edited.rules.find((entry) => entry.kind === "rubric");
-    reason = `Change AI behaviour input ${edited.id} in promptChecks (now drafted): input ${quoted(edited.input)}${rule?.kind === "rubric" ? `; passes when ${quoted(rule.text)}` : ""}.${keep}`;
-  }
-  return [...reason].length <= PROMPT_CHECK_REASON_MAX ? reason : undefined;
+  const reason = action === "prompt_check.delete" ? removalReason(before, now) : action === "prompt_check.add" ? additionReason(before, now) : editReason(before, now);
+  return reason !== undefined && [...reason].length <= PROMPT_CHECK_REASON_MAX ? reason : undefined;
+}
+
+const KEEP_REST = " Keep every other part of the plan as it is.";
+const rubricOf = (check: PromptCheck): PromptCheck["rules"][number] | undefined => check.rules.find((entry) => entry.kind === "rubric");
+
+function removalReason(before: readonly PromptCheck[], now: readonly PromptCheck[]): string {
+  const gone = before.find((check) => !now.some((other) => other.id === check.id));
+  return `Remove AI behaviour input ${gone?.id ?? "?"} from promptChecks.${KEEP_REST}`;
+}
+
+function additionReason(before: readonly PromptCheck[], now: readonly PromptCheck[]): string | undefined {
+  const added = now.find((check) => !before.some((other) => other.id === check.id));
+  if (added === undefined) return undefined;
+  const rule = rubricOf(added);
+  return `Add AI behaviour input ${added.id} to promptChecks (drafted, ${added.role === "proves" ? `proves ${added.proves.join(", ")}` : "guards"}): input ${quoted(added.input)}; passes when ${quoted(rule?.kind === "rubric" ? rule.text : "")}.${KEEP_REST}`;
+}
+
+function editReason(before: readonly PromptCheck[], now: readonly PromptCheck[]): string | undefined {
+  const edited = now.find((check) => { const old = before.find((other) => other.id === check.id); return old !== undefined && JSON.stringify(old) !== JSON.stringify(check); });
+  if (edited === undefined) return undefined;
+  const rule = rubricOf(edited);
+  return `Change AI behaviour input ${edited.id} in promptChecks (now drafted): input ${quoted(edited.input)}${rule?.kind === "rubric" ? `; passes when ${quoted(rule.text)}` : ""}.${KEEP_REST}`;
 }
 
 export function performPromptCheck(action: PromptCheckActionId) {

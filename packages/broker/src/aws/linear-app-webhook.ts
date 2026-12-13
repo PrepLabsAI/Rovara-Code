@@ -131,77 +131,103 @@ function signatureFailed(wiring: LinearWebhookWiring, rawBody: string): void {
   try { wiring.log({ event: "linear.webhook_signature_failed", ...(organizationId === undefined ? {} : { organizationId }) }); } catch { /* a log that fails changes nothing */ }
 }
 
+type WebhookEnvelope = z.infer<typeof Envelope>;
+
+/** Steps 1 to 3 of a delivery: the signature over the raw bytes, a fresh time stamp, and the delivery taken once. Either the parsed delivery, or the fixed answer to send. */
+async function acceptedDelivery(wiring: LinearWebhookWiring, app: LinearAppSettings, input: { rawBody: string | undefined; headers: Readonly<Record<string, string | undefined>> }): Promise<{ answer: LinearWebhookAnswer } | { rawBody: string; parsedBody: unknown; envelope: WebhookEnvelope }> {
+  if (input.rawBody === undefined) return { answer: refused() };
+  const raw = Buffer.from(input.rawBody, "utf8");
+  if (raw.byteLength > MAX_BODY_BYTES) return { answer: refused() };
+  // 1. The signature, over the raw bytes, before anything is parsed.
+  if (!verifyLinearSignature(raw, input.headers, app.webhookSecret)) {
+    signatureFailed(wiring, input.rawBody);
+    return { answer: refused() };
+  }
+  let parsedBody: unknown;
+  try { parsedBody = JSON.parse(input.rawBody); } catch { return { answer: refused() }; }
+  const envelope = Envelope.safeParse(parsedBody);
+  if (!envelope.success) return { answer: refused() };
+  // 2. Fresh: within the window either way (a future stamp is no more trusted than an old one).
+  if (Math.abs(wiring.now() - envelope.data.webhookTimestamp) > LINEAR_WEBHOOK_WINDOW_MS) return { answer: refused() };
+  // 3. Once.
+  try { if (!await wiring.connections.takeDelivery(input.rawBody)) return { answer: OK }; } catch { return { answer: unavailable() }; }
+  return { rawBody: input.rawBody, parsedBody, envelope: envelope.data };
+}
+
+/** The company's connection is usable for this event: connected, and to the workspace that sent it. Otherwise one line (ids only) says why. */
+async function connectedFor(wiring: LinearWebhookWiring, companyId: string, envelope: WebhookEnvelope, ringing: string): Promise<boolean> {
+  const connection = await wiring.connections.connection(companyId);
+  if (connection !== undefined && connection.status === "connected" && connection.organizationId === envelope.organizationId) return true;
+  // PR 20: no intake for a company whose connection needs reconnecting or is gone; said once per event, ids only (Cloud shows the notice, PR 13).
+  wiring.log({ companyId, event: "linear.webhook_not_connected", reason: connection === undefined ? "not_connected" : connection.status !== "connected" ? connection.status : "other_workspace", type: ringing, action: envelope.action });
+  return false;
+}
+
+/** The team an event belongs to: the body's, or (a comment whose body does not say) the issue's, read from Linear, but only when some team is picked at all (nothing is spent for a company that listens to no team). */
+async function teamOfEvent(wiring: LinearWebhookWiring, companyId: string, parsedBody: unknown, ringing: LinearProjectEvent["type"], pickCount: number): Promise<string | undefined> {
+  const teamId = teamOf(parsedBody, ringing);
+  if (teamId !== undefined || ringing !== "Comment" || pickCount === 0 || wiring.issueTeam === undefined) return teamId;
+  const issueId = commentIssueOf(parsedBody);
+  return issueId === undefined ? undefined : await wiring.issueTeam(companyId, issueId);
+}
+
+/** Step 6: the event goes to the projects whose picked team is the event's; a ticket (or session) in a team nobody picked is told once that no project is connected, when the event clearly asks Rovara. */
+async function routeToProjects(wiring: LinearWebhookWiring, input: { companyId: string; teamId: string; ringing: LinearProjectEvent["type"]; parsedBody: unknown; envelope: WebhookEnvelope; picks: readonly { teamId: string; project: string }[] }): Promise<void> {
+  const { companyId, teamId, ringing, parsedBody, envelope } = input;
+  const { action, organizationId } = envelope;
+  const projects = input.picks.filter((pick) => pick.teamId.toLowerCase() === teamId.toLowerCase()).map((pick) => pick.project);
+  if (projects.length === 0 && ringing !== "Comment") {
+    wiring.log({ companyId, event: "linear.webhook_unrouted", type: ringing, action: named(action) });
+    if (wiring.deliverUnrouted !== undefined) {
+      try { await wiring.deliverUnrouted({ companyId, teamId, type: ringing, action, body: parsedBody, organizationId }); } catch { wiring.log({ companyId, event: "linear.unrouted_failed", type: ringing }); }
+    }
+  }
+  for (const project of projects) {
+    if (wiring.deliver === undefined) wiring.log({ companyId, event: "linear.webhook_routed", project, type: ringing, action });
+    else await wiring.deliver({ companyId, project, teamId, type: ringing, action, body: parsedBody, organizationId });
+  }
+}
+
+/** Steps 4 to 6 of an accepted delivery: the bound company, a revoked app, the connection, then the routing. */
+async function routeDelivery(wiring: LinearWebhookWiring, app: LinearAppSettings, parsedBody: unknown, envelope: WebhookEnvelope): Promise<LinearWebhookAnswer> {
+  // 4. The bound company, or nothing at all.
+  const companyId = await wiring.connections.companyOfWorkspace(envelope.organizationId);
+  if (companyId === undefined) return OK;
+  const { type, action } = envelope;
+  // 5. The app was revoked in that workspace.
+  if (type === "OAuthApp" && action === "revoked") {
+    const revoked = Revoked.safeParse(parsedBody);
+    // A revoke naming another app's client is not this app's.
+    if (revoked.success && revoked.data.oauthClientId != null && revoked.data.oauthClientId !== app.clientId) return OK;
+    await wiring.connections.markRevoked(envelope.organizationId);
+    return OK;
+  }
+  const ringing = ringingType(wiring, { companyId, type, action, body: parsedBody, clientId: app.clientId });
+  if (ringing === undefined) return OK;
+  // 6. Only a connected company's projects, and only those whose picked team is the event's.
+  if (!await connectedFor(wiring, companyId, envelope, ringing)) return OK;
+  const picks = await wiring.connections.teamPicks(companyId);
+  const teamId = await teamOfEvent(wiring, companyId, parsedBody, ringing, picks.length);
+  if (teamId === undefined) {
+    wiring.log({ companyId, event: "linear.webhook_ignored", type: ringing, action: named(action), reason: "no_team" });
+    return OK;
+  }
+  await routeToProjects(wiring, { companyId, teamId, ringing, parsedBody, envelope, picks });
+  return OK;
+}
+
 /** One delivery, end to end. Never throws to the caller: every answer is one of three fixed ones (no echo of the body, the cause or a company). */
 export async function handleLinearAppWebhook(wiring: LinearWebhookWiring, input: { rawBody: string | undefined; headers: Readonly<Record<string, string | undefined>> }): Promise<LinearWebhookAnswer> {
   let app: LinearAppSettings | undefined;
   try { app = await wiring.app(); } catch { app = undefined; }
   if (app === undefined) return unavailable();
-  if (input.rawBody === undefined) return refused();
-  const raw = Buffer.from(input.rawBody, "utf8");
-  if (raw.byteLength > MAX_BODY_BYTES) return refused();
-  // 1. The signature, over the raw bytes, before anything is parsed.
-  if (!verifyLinearSignature(raw, input.headers, app.webhookSecret)) {
-    signatureFailed(wiring, input.rawBody);
-    return refused();
-  }
-  let parsedBody: unknown;
-  try { parsedBody = JSON.parse(input.rawBody); } catch { return refused(); }
-  const envelope = Envelope.safeParse(parsedBody);
-  if (!envelope.success) return refused();
-  // 2. Fresh: within the window either way (a future stamp is no more trusted than an old one).
-  if (Math.abs(wiring.now() - envelope.data.webhookTimestamp) > LINEAR_WEBHOOK_WINDOW_MS) return refused();
-  // 3. Once.
-  try { if (!await wiring.connections.takeDelivery(input.rawBody)) return OK; } catch { return unavailable(); }
+  const accepted = await acceptedDelivery(wiring, app, input);
+  if ("answer" in accepted) return accepted.answer;
   try {
-    // 4. The bound company, or nothing at all.
-    const companyId = await wiring.connections.companyOfWorkspace(envelope.data.organizationId);
-    if (companyId === undefined) return OK;
-    const { type, action } = envelope.data;
-    // 5. The app was revoked in that workspace.
-    if (type === "OAuthApp" && action === "revoked") {
-      const revoked = Revoked.safeParse(parsedBody);
-      // A revoke naming another app's client is not this app's.
-      if (revoked.success && revoked.data.oauthClientId != null && revoked.data.oauthClientId !== app.clientId) return OK;
-      await wiring.connections.markRevoked(envelope.data.organizationId);
-      return OK;
-    }
-    const ringing = ringingType(wiring, { companyId, type, action, body: parsedBody, clientId: app.clientId });
-    if (ringing === undefined) return OK;
-    // 6. Only a connected company's projects, and only those whose picked team is the event's.
-    const connection = await wiring.connections.connection(companyId);
-    if (connection === undefined || connection.status !== "connected" || connection.organizationId !== envelope.data.organizationId) {
-      // PR 20: no intake for a company whose connection needs reconnecting or is gone; said once per event, ids only (Cloud shows the notice, PR 13).
-      wiring.log({ companyId, event: "linear.webhook_not_connected", reason: connection === undefined ? "not_connected" : connection.status !== "connected" ? connection.status : "other_workspace", type: ringing, action });
-      return OK;
-    }
-    const picks = await wiring.connections.teamPicks(companyId);
-    let teamId = teamOf(parsedBody, ringing);
-    // A comment whose body does not say its issue's team: the team is read from Linear, but only when some team is picked at all (nothing is spent for a company that listens to no team).
-    if (teamId === undefined && ringing === "Comment" && picks.length > 0 && wiring.issueTeam !== undefined) {
-      const issueId = commentIssueOf(parsedBody);
-      if (issueId !== undefined) teamId = await wiring.issueTeam(companyId, issueId);
-    }
-    if (teamId === undefined) {
-      wiring.log({ companyId, event: "linear.webhook_ignored", type: ringing, action: named(action), reason: "no_team" });
-      return OK;
-    }
-    const team = teamId;
-    const projects = picks.filter((pick) => pick.teamId.toLowerCase() === team.toLowerCase()).map((pick) => pick.project);
-    if (projects.length === 0 && ringing !== "Comment") {
-      // A ticket (or session) in a team nobody picked is not dropped without a word: the intake says once that no project is connected, when the event clearly asks Rovara.
-      wiring.log({ companyId, event: "linear.webhook_unrouted", type: ringing, action: named(action) });
-      if (wiring.deliverUnrouted !== undefined) {
-        try { await wiring.deliverUnrouted({ companyId, teamId: team, type: ringing, action, body: parsedBody, organizationId: envelope.data.organizationId }); } catch { wiring.log({ companyId, event: "linear.unrouted_failed", type: ringing }); }
-      }
-    }
-    for (const project of projects) {
-      if (wiring.deliver === undefined) wiring.log({ companyId, event: "linear.webhook_routed", project, type: ringing, action });
-      else await wiring.deliver({ companyId, project, teamId, type: ringing, action, body: parsedBody, organizationId: envelope.data.organizationId });
-    }
-    return OK;
+    return await routeDelivery(wiring, app, accepted.parsedBody, accepted.envelope);
   } catch {
     // A store or delivery failure: Linear retries a 5xx, so the delivery is given back first. Fixed words only.
-    await wiring.connections.releaseDelivery(input.rawBody).catch(() => undefined);
+    await wiring.connections.releaseDelivery(accepted.rawBody).catch(() => undefined);
     return unavailable();
   }
 }

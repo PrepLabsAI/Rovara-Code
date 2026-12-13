@@ -13,18 +13,28 @@ import { evalRequestForChecks } from "../proof/eval-round-reader.js";
 
 const AI_REASONS: ReadonlySet<string> = new Set(["eval_hint", "ai_code_touched"]);
 
+/** Whether the change tier says AI code is touched (`eval_hint` or `ai_code_touched`). */
+function aiTouchedOf(workflow: WorkflowSnapshot): boolean {
+  const reasons = workflow.flow?.tier?.reasons;
+  return Array.isArray(reasons) && reasons.some((reason) => typeof reason?.code === "string" && AI_REASONS.has(reason.code));
+}
+
+/** The project's AI source for this check, learned through the one seam, or the fixed reason it is not there (never throws). */
+async function accessOf(deps: Pick<TaskFlowDeps, "promptChecksAccess">, task: TaskRecord, digest: string): Promise<{ access: PromptChecksPayload["access"]; notRun: "no_ai_key" | "not_connected" | undefined }> {
+  const found = await Promise.resolve(deps.promptChecksAccess?.(task, { digest })).catch(() => undefined);
+  const access = found === undefined || found === "no_key" ? undefined : found;
+  const notRun = found === "no_key" ? "no_ai_key" as const : found === undefined ? "not_connected" as const : undefined;
+  return { access, notRun };
+}
+
 export async function promptChecksPart(deps: Pick<TaskFlowDeps, "artifacts" | "companyId" | "store" | "promptChecksAccess">, task: TaskRecord, workflow: WorkflowSnapshot): Promise<PromptChecksPayload | undefined> {
   const approved = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
   const plan = approved?.structured;
   if (approved === undefined) return undefined;
   const planned = plan?.promptChecks !== undefined && plan.promptChecks.length > 0 && plan.promptRunner !== undefined;
-  const reasons = workflow.flow?.tier?.reasons;
-  const aiTouched = Array.isArray(reasons) && reasons.some((reason) => typeof reason?.code === "string" && AI_REASONS.has(reason.code));
-  if (!planned && !aiTouched) return undefined;
+  if (!planned && !aiTouchedOf(workflow)) return undefined;
   const digest = planned ? promptChecksDigestOf(plan.promptChecks!, plan.promptRunner) : approved.sha256;
-  const found = await Promise.resolve(deps.promptChecksAccess?.(task, { digest })).catch(() => undefined);
-  const access = found === undefined || found === "no_key" ? undefined : found;
-  const notRun = found === "no_key" ? "no_ai_key" as const : found === undefined ? "not_connected" as const : undefined;
+  const { access, notRun } = await accessOf(deps, task, digest);
   if (!planned) return { mode: "detect", pass: 1, ...(access === undefined ? {} : { access }) };
   const { pass, only, spentMicros, passesUsed } = await promptChecksPassOf(deps, task, plan);
   const stop = passesUsed === true ? "passes_used" as const : notRun;

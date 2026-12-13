@@ -131,7 +131,7 @@ describe("money", () => {
     // The worker holds only what is left; nothing left reads "the budget could not be held", before anything is held.
     const hold = { company: "c", project: "p", selection: "plan:x", inputsDigest: "a".repeat(64), maxCalls: 400, maxCostMicros: 4_000_000 };
     const payload = PromptChecksPayloadSchema.parse({ mode: "run", pass: 2, digest: "a".repeat(64), checks, runner: RUNNER, access: { row: "gemini", runsOn: "Gemini", hold, judges: [] }, spentMicros: 4_000_000 });
-    const host: PromptCheckHost = { environment: {}, docker: { run: async () => ({ exitCode: 0, stdout: "", stderr: "", timedOut: false }) } as never, workspaceKey: async () => "a".repeat(16), judges: [] };
+    const host: PromptCheckHost = { environment: {}, docker: { run: async () => ({ exitCode: 0, stdout: "", stderr: "", timedOut: false }) }, workspaceKey: async () => "a".repeat(16), judges: [] };
     expect(createPromptCheckPorts({ host, payload, runner: RUNNER, pin: undefined, signal })).toBe("budget_not_held");
     expect(PROMPT_NOT_RUN_WORDS.passes_used).toMatch(/^Couldn't check: /u);
   });

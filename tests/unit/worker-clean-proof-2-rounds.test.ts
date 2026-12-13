@@ -398,7 +398,7 @@ describe("every fallback without a clean round says so on each result that ran",
       const proof = stageProof({ ...input, ...over, fallback: plain });
       const marked = proof.runners.markEntries!([entry("passed"), entry("failed"), entry("not_run")]);
       expect(marked.map((item) => item.proofNote)).toEqual([`not run on a clean copy of the code: ${reason}`, `not run on a clean copy of the code: ${reason}`, undefined]);
-      const round = await runChecks({ source: "project", readiness: [command("npm", ["test"]) as ProjectCommand], projectBefore: ["passed"] }, proof.runners, { budgetMs: 10_000, signal: SIGNAL });
+      const round = await runChecks({ source: "project", readiness: [command("npm", ["test"])], projectBefore: ["passed"] }, proof.runners, { budgetMs: 10_000, signal: SIGNAL });
       expect(round.entries[0]).toMatchObject({ after: "passed", proofNote: `not run on a clean copy of the code: ${reason}` });
     }
   });
@@ -420,8 +420,8 @@ describe("the pictures of a clean round follow the round (browser evidence)", ()
       originalCode: () => ({ run: async <T>(work: () => Promise<T>): Promise<T> => { calls.push("round original"); return work(); } }),
     };
     await saveStageBrowserEvidence({
-      recipe: { start: { command: "npm", args: ["start"] }, port: 3000, routes: ["/"] } as never, signedIn: { units: [] } as never, repositories: [{ repositoryId: "app", directory: workspace }], candidate: [], rootPath: workspace, runners: runners as never, sandboxName: "agentx-task-op",
-      dependencies: { signedInUnitRunner: (async () => { throw new Error("not given"); }) as never, collectBrowserEvidence: async (work) => { seen = work; throw new Error("stop here"); } },
+      recipe: { start: { command: "npm", args: ["start"] }, port: 3000, routes: ["/"] } as never, signedIn: { units: [] } as never, repositories: [{ repositoryId: "app", directory: workspace }], candidate: [], rootPath: workspace, runners: runners, sandboxName: "agentx-task-op",
+      dependencies: { signedInUnitRunner: (async () => { throw new Error("not given"); }), collectBrowserEvidence: async (work) => { seen = work; throw new Error("stop here"); } },
       discardReports: async () => { calls.push("discard"); }, docker: undefined, signal: SIGNAL, budgetMs: 10_000, progress: async () => undefined,
     });
     expect(seen).toBeDefined();

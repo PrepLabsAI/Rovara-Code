@@ -10,36 +10,58 @@ import { PROOF_READ_MAX_MS, withinTime } from "./proof-keep.js";
 const OPERATIONS_MAX = 10_000;
 const component = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,200}$/u.test(value);
 
+type Keys = ReturnType<typeof workspaceKeys>;
+type ReaderDeps = Pick<TaskFlowDeps, "companyId" | "store" | "artifacts">;
+type ReaderTask = Pick<TaskRecord, "ownerKey" | "workspaceId" | "companyId">;
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Whether an operation row's dispatch carried `promptChecks`; its id and time when it did. */
+function promptOperationOf(row: Record<string, unknown>): { id: string; createdAt: string } | undefined {
+  const dispatch = row["dispatch"];
+  const payload = isObject(dispatch) ? dispatch["payload"] : undefined;
+  return isObject(payload) && payload["promptChecks"] !== undefined && component(row["id"]) && typeof row["createdAt"] === "string" ? { id: row["id"], createdAt: row["createdAt"] } : undefined;
+}
+
+/** The task's operations whose dispatch carried `promptChecks`, newest first; undefined when there are too many pages or operations to read. */
+async function promptOperations(deps: ReaderDeps, keys: Keys): Promise<Array<{ id: string; createdAt: string }> | undefined> {
+  const found: Array<{ id: string; createdAt: string }> = [];
+  let cursor: string | undefined; let pages = 0;
+  do {
+    if (++pages > 100) return undefined;
+    const page = await deps.store.query({ pk: (await keys).workspaceKey.pk, sk: { op: "beginsWith", prefix: OPERATION_SK_PREFIX }, limit: 100, ...(cursor === undefined ? {} : { cursor }) });
+    for (const row of page.items) {
+      const operation = promptOperationOf(row);
+      if (operation !== undefined) found.push(operation);
+    }
+    if (found.length > OPERATIONS_MAX) return undefined;
+    cursor = page.cursor;
+  } while (cursor !== undefined);
+  return found.sort((left, right) => (left.createdAt < right.createdAt ? 1 : left.createdAt > right.createdAt ? -1 : 0));
+}
+
+/** One operation's saved artifact, only from the operation's own folder and at most the artifact bound; undefined when there is none or it does not read. */
+async function operationArtifact(deps: ReaderDeps, artifacts: NonNullable<ReaderDeps["artifacts"]>, keys: Keys, task: ReaderTask, operationId: string): Promise<PromptChecksArtifact | undefined> {
+  const row = await deps.store.get({ pk: (await keys).workspaceKey.pk, sk: `ARTIFACT#${operationId}#${PROMPT_CHECKS_ARTIFACT}` });
+  const objectKey = row?.["objectKey"];
+  if (typeof objectKey !== "string" || objectKey.split("/").some((part) => part === "." || part === "..")) return undefined;
+  if (![`private/${task.ownerKey}/${task.workspaceId}/${operationId}/`, `workspaces/${task.workspaceId}/operations/${operationId}/`].some((prefix) => objectKey.startsWith(prefix))) return undefined;
+  const bytes = await artifacts.get(objectKey, PROMPT_CHECKS_ARTIFACT_MAX_BYTES);
+  if (bytes === undefined || bytes.length > PROMPT_CHECKS_ARTIFACT_MAX_BYTES) return undefined;
+  try { return readPromptChecksArtifact(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown); } catch { return undefined; }
+}
+
 /** The task's saved prompt-check artifacts, newest operation first, each at most the artifact bound. Never throws. */
-async function savedArtifacts(deps: Pick<TaskFlowDeps, "companyId" | "store" | "artifacts">, task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "companyId">, stopAt: (artifact: PromptChecksArtifact) => boolean): Promise<PromptChecksArtifact[]> {
+async function savedArtifacts(deps: ReaderDeps, task: ReaderTask, stopAt: (artifact: PromptChecksArtifact) => boolean): Promise<PromptChecksArtifact[]> {
   if (deps.artifacts === undefined || task.companyId !== deps.companyId || !component(task.ownerKey) || !component(task.workspaceId)) return [];
   const artifacts = deps.artifacts;
   const keys = workspaceKeys(deps, task.workspaceId);
   const result = await withinTime(PROOF_READ_MAX_MS, async () => {
-    const found: Array<{ id: string; createdAt: string }> = [];
-    let cursor: string | undefined; let pages = 0;
-    do {
-      if (++pages > 100) return [];
-      const page = await deps.store.query({ pk: (await keys).workspaceKey.pk, sk: { op: "beginsWith", prefix: OPERATION_SK_PREFIX }, limit: 100, ...(cursor === undefined ? {} : { cursor }) });
-      for (const row of page.items) {
-        const dispatch = row["dispatch"];
-        const payload = typeof dispatch === "object" && dispatch !== null && !Array.isArray(dispatch) ? (dispatch as Record<string, unknown>)["payload"] : undefined;
-        if (typeof payload === "object" && payload !== null && !Array.isArray(payload) && (payload as Record<string, unknown>)["promptChecks"] !== undefined && component(row["id"]) && typeof row["createdAt"] === "string") found.push({ id: row["id"], createdAt: row["createdAt"] });
-      }
-      if (found.length > OPERATIONS_MAX) return [];
-      cursor = page.cursor;
-    } while (cursor !== undefined);
-    found.sort((left, right) => (left.createdAt < right.createdAt ? 1 : left.createdAt > right.createdAt ? -1 : 0));
+    const found = await promptOperations(deps, keys);
+    if (found === undefined) return [];
     const out: PromptChecksArtifact[] = [];
     for (const operation of found) {
-      const row = await deps.store.get({ pk: (await keys).workspaceKey.pk, sk: `ARTIFACT#${operation.id}#${PROMPT_CHECKS_ARTIFACT}` });
-      const objectKey = row?.["objectKey"];
-      if (typeof objectKey !== "string" || objectKey.split("/").some((part) => part === "." || part === "..")) continue;
-      if (![`private/${task.ownerKey}/${task.workspaceId}/${operation.id}/`, `workspaces/${task.workspaceId}/operations/${operation.id}/`].some((prefix) => objectKey.startsWith(prefix))) continue;
-      const bytes = await artifacts.get(objectKey, PROMPT_CHECKS_ARTIFACT_MAX_BYTES);
-      if (bytes === undefined || bytes.length > PROMPT_CHECKS_ARTIFACT_MAX_BYTES) continue;
-      let parsed: PromptChecksArtifact | undefined;
-      try { parsed = readPromptChecksArtifact(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown); } catch { parsed = undefined; }
+      const parsed = await operationArtifact(deps, artifacts, keys, task, operation.id);
       if (parsed === undefined) continue;
       out.push(parsed);
       if (stopAt(parsed)) break;

@@ -103,6 +103,29 @@ function readAnswersFile(text: string, id: string, runs: number): { printed: (st
 /** The cases file the runner reads: the one frozen case, written by the worker. */
 const casesPackOf = (check: Pick<PromptCheck, "id" | "input">): string => JSON.stringify({ cases: [{ id: check.id, input: check.input }] });
 
+/** One finished run of a case, read: the answers the runner wrote, matched to the calls the bridge saw. The answers and the models are the bridge's; the runner only says which call belongs to which run. */
+async function caseRunResult(done: Awaited<ReturnType<ReturnType<typeof createEvalRunner>>>, request: { check: Pick<PromptCheck, "id">; runs: number }, sink: readonly CapturedCall[], calls: number): Promise<PromptCaseRunResult> {
+  const read = await readContainedReport({ root: done.report.root, cwd: done.report.cwd, argument: done.report.argument, maxBytes: 256 * 1024, notBeforeMs: done.report.notBeforeMs });
+  if (!read.ok) return { ok: false, reason: "runner_wrote_nothing", calls };
+  const answers = readAnswersFile(read.bytes.toString("utf8"), request.check.id, request.runs);
+  if (answers === undefined) return { ok: false, reason: "runner_wrote_nothing", calls };
+  if (sink.length === 0) return { ok: false, reason: "model_not_known", calls };
+  const grouped = callsByRun(sink, request.runs, answers.calls);
+  if (grouped === undefined) return { ok: false, reason: sink.length > request.runs * PROMPT_CHECK_LIMITS.callsPerRun ? "too_many_calls" : "answer_unreadable", calls };
+  if (grouped.some((group) => group.length > PROMPT_CHECK_LIMITS.callsPerRun)) return { ok: false, reason: "too_many_calls", calls };
+  return {
+    ok: true, calls,
+    // The answer of a run is the last answer the model gave in it (read at the bridge); what the app printed is kept beside it.
+    runs: grouped.map((group, index) => {
+      const answered = [...group].reverse().find((call) => call.answer !== undefined);
+      return { answer: answered?.answer, printed: answers.printed[index], model: group.find((call) => call.model !== undefined)?.model, carriesInput: answered?.carriesInput === true };
+    }),
+    changedCalls: done.changedPromptCalls,
+    // The coverage guard's second half (review 1213): the digests of every request this side made, so the stage can see whether any new-side request differs from every old-side one.
+    requests: sink.flatMap((call) => (call.request === undefined ? [] : [call.request])),
+  };
+}
+
 /**
  * The ports for one CHECKS invocation, or the fixed reason the run cannot happen. `payload` is the broker's, checked against the plan's digest by the caller; `pin` is this check's pinned candidate. Never throws.
  */
@@ -178,25 +201,7 @@ export function createPromptCheckPorts(input: { host: PromptCheckHost; payload: 
       const done = await createEvalRunner(exec)({ side: request.side, ids: [request.check.id], runs: request.runs as 1 | 2 | 3, call: capturingCall(opened.call, sink, request.check.input), signal: request.signal });
       const calls = opened.usage().calls - before;
       if (request.signal.aborted) return { ok: false, reason: "stopped", calls };
-      const read = await readContainedReport({ root: done.report.root, cwd: done.report.cwd, argument: done.report.argument, maxBytes: 256 * 1024, notBeforeMs: done.report.notBeforeMs });
-      if (!read.ok) return { ok: false, reason: "runner_wrote_nothing", calls };
-      const answers = readAnswersFile(read.bytes.toString("utf8"), request.check.id, request.runs);
-      if (answers === undefined) return { ok: false, reason: "runner_wrote_nothing", calls };
-      if (sink.length === 0) return { ok: false, reason: "model_not_known", calls };
-      const grouped = callsByRun(sink, request.runs, answers.calls);
-      if (grouped === undefined) return { ok: false, reason: sink.length > request.runs * PROMPT_CHECK_LIMITS.callsPerRun ? "too_many_calls" : "answer_unreadable", calls };
-      if (grouped.some((group) => group.length > PROMPT_CHECK_LIMITS.callsPerRun)) return { ok: false, reason: "too_many_calls", calls };
-      return {
-        ok: true, calls,
-        // The answer of a run is the last answer the model gave in it (read at the bridge); what the app printed is kept beside it.
-        runs: grouped.map((group, index) => {
-          const answered = [...group].reverse().find((call) => call.answer !== undefined);
-          return { answer: answered?.answer, printed: answers.printed[index], model: group.find((call) => call.model !== undefined)?.model, carriesInput: answered?.carriesInput === true };
-        }),
-        changedCalls: done.changedPromptCalls,
-        // The coverage guard's second half (review 1213): the digests of every request this side made, so the stage can see whether any new-side request differs from every old-side one.
-        requests: sink.flatMap((call) => (call.request === undefined ? [] : [call.request])),
-      };
+      return await caseRunResult(done, request, sink, calls);
     } catch (error) {
       return { ok: false, reason: reasonOfFailure(error, opened, request.signal), calls: opened.usage().calls - before };
     }

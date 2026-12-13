@@ -8,7 +8,7 @@ import {
   PROMPT_CASE_OUTCOME_WORDS, PROMPT_CASE_OUTCOMES, PROMPT_CHANGE_WORDS, PROMPT_NOT_COMPARED, PROMPT_NOT_COMPARED_WORDS, PROMPT_NOT_RUN_NEEDS_KEY, PROMPT_NOT_RUN_WORDS, PROMPT_RUNS, PROMPT_SAME_FAMILY_NOTE,
   promptCheckCountsOf, promptJudgeMeterLines, type PromptCheck, type PromptChecksArtifact,
 } from "./prompt-checks.js";
-import type { PromptSide } from "./prompt-checks.js";
+import type { PromptRule, PromptSide } from "./prompt-checks.js";
 
 export interface PromptAnswerView { text: string; printed?: string | undefined; passed: boolean; reasons?: string[] | undefined }
 export interface PromptSideView { runs: number; passes: number; answers?: PromptAnswerView[] | undefined }
@@ -68,28 +68,50 @@ const sideView = (side: PromptSide | undefined, withAnswers: boolean): PromptSid
   ...(withAnswers ? { answers: side.answers.map((answer) => ({ text: answer.text, ...(answer.printed === undefined ? {} : { printed: answer.printed }), passed: answer.passed, ...(answer.reasons === undefined ? {} : { reasons: answer.reasons }) })) } : {}),
 });
 
+const ruleWords = (rule: PromptRule): string => {
+  if (rule.kind === "json_valid") return "valid JSON";
+  if (rule.kind === "max_chars") return `at most ${String(rule.max)} characters`;
+  if (rule.kind === "rubric") return rule.text;
+  return `${rule.kind === "contains" ? "contains" : rule.kind === "not_contains" ? "does not contain" : "matches"} "${rule.text}"`;
+};
+
+function caseViewOf(found: PromptChecksArtifact["cases"][number], index: number, plan: { promptChecks?: readonly PromptCheck[] | undefined }, withAnswers: boolean): PromptCaseView {
+  const planned = withAnswers ? (plan.promptChecks ?? []).find((check) => check.id === found.id) : undefined;
+  return {
+    id: found.id, number: index + 1, role: found.role, proves: [...found.proves], source: found.source,
+    result: found.notCompared !== undefined ? PROMPT_NOT_COMPARED_WORDS[found.notCompared] : PROMPT_CASE_OUTCOME_WORDS[found.outcome!],
+    ...(found.outcome === undefined ? {} : { outcome: found.outcome }), ...(found.notCompared === undefined ? {} : { notCompared: found.notCompared }),
+    ...(found.old === undefined ? {} : { old: sideView(found.old, withAnswers)! }), ...(found.new === undefined ? {} : { new: sideView(found.new, withAnswers)! }),
+    ...(planned === undefined ? {} : { input: planned.input, rules: planned.rules.map(ruleWords) }),
+  };
+}
+
+/** Why the run said nothing about the cases: the fixed sentence for a run that could not happen, or for a change that had no planned checks. */
+function whyOf(artifact: PromptChecksArtifact): { why?: string } {
+  if (artifact.outcome === "not_run") return { why: `${PROMPT_NOT_RUN_WORDS[artifact.notRunReason ?? "not_connected"]}.` };
+  if (artifact.outcome === "unplanned") return { why: `AI behaviour changed (${(artifact.changes ?? []).map((kind) => PROMPT_CHANGE_WORDS[kind]).join(", ") || "the model call"}) and the plan had no prompt checks: ${artifact.unplanned === "guards_run" ? "the project's own guard cases were run" : "not checked"}.` };
+  return {};
+}
+
+/** The presses the card offers beside the view. */
+function actionIdsOf(artifact: PromptChecksArtifact): string[] {
+  const reason = artifact.notRunReason;
+  if (artifact.outcome === "not_run") return [...(reason !== undefined && PROMPT_NOT_RUN_NEEDS_KEY.has(reason) ? ["add_ai_key"] : []), "retry"];
+  return artifact.outcome === "unplanned" && artifact.unplanned !== "guards_run" ? ["add_prompt_checks"] : [];
+}
+
 /**
  * The view from the saved artifact and the approved plan's cases (for the input and the rules in words, only with `withAnswers`). A case's `result` is fixed words. Never throws; undefined when there is no artifact (the Proof tab draws nothing).
  */
 export function promptChecksViewOf(artifact: PromptChecksArtifact | undefined, plan: { promptChecks?: readonly PromptCheck[] | undefined } = {}, options: { withAnswers: boolean } = { withAnswers: false }): PromptChecksView | undefined {
   if (artifact === undefined) return undefined;
   const withAnswers = options.withAnswers;
-  const reason = artifact.notRunReason;
-  const cases = artifact.cases.map((found, index): PromptCaseView => {
-    const planned = withAnswers ? (plan.promptChecks ?? []).find((check) => check.id === found.id) : undefined;
-    return {
-      id: found.id, number: index + 1, role: found.role, proves: [...found.proves], source: found.source,
-      result: found.notCompared !== undefined ? PROMPT_NOT_COMPARED_WORDS[found.notCompared] : PROMPT_CASE_OUTCOME_WORDS[found.outcome!],
-      ...(found.outcome === undefined ? {} : { outcome: found.outcome }), ...(found.notCompared === undefined ? {} : { notCompared: found.notCompared }),
-      ...(found.old === undefined ? {} : { old: sideView(found.old, withAnswers)! }), ...(found.new === undefined ? {} : { new: sideView(found.new, withAnswers)! }),
-      ...(planned === undefined ? {} : { input: planned.input, rules: planned.rules.map((rule) => (rule.kind === "json_valid" ? "valid JSON" : rule.kind === "max_chars" ? `at most ${String(rule.max)} characters` : rule.kind === "rubric" ? rule.text : `${rule.kind === "contains" ? "contains" : rule.kind === "not_contains" ? "does not contain" : "matches"} "${rule.text}"`)) }),
-    };
-  });
+  const cases = artifact.cases.map((found, index): PromptCaseView => caseViewOf(found, index, plan, withAnswers));
   const counts = promptCheckCountsOf(artifact);
   return {
     state: artifact.outcome,
-    ...(artifact.outcome === "not_run" ? { why: `${PROMPT_NOT_RUN_WORDS[reason ?? "not_connected"]}.` } : artifact.outcome === "unplanned" ? { why: `AI behaviour changed (${(artifact.changes ?? []).map((kind) => PROMPT_CHANGE_WORDS[kind]).join(", ") || "the model call"}) and the plan had no prompt checks: ${artifact.unplanned === "guards_run" ? "the project's own guard cases were run" : "not checked"}.` } : {}),
-    actionIds: artifact.outcome === "not_run" ? [...(reason !== undefined && PROMPT_NOT_RUN_NEEDS_KEY.has(reason) ? ["add_ai_key"] : []), "retry"] : artifact.outcome === "unplanned" && artifact.unplanned !== "guards_run" ? ["add_prompt_checks"] : [],
+    ...whyOf(artifact),
+    actionIds: actionIdsOf(artifact),
     ...(artifact.judge === undefined ? {} : { judgeLine: `judged by ${artifact.judge.model}${artifact.judge.sameFamily ? ` (${PROMPT_SAME_FAMILY_NOTE})` : " (a different AI company from your app's model)"}`, sameFamily: artifact.judge.sameFamily }),
     ...(artifact.runsOn === undefined ? {} : { runsOn: artifact.runsOn }),
     cases, counts, changed: (artifact.changes ?? []).map((kind) => PROMPT_CHANGE_WORDS[kind]),
