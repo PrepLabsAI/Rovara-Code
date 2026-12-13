@@ -52,8 +52,9 @@ export async function browserNotRunPart(deps: Pick<TaskFlowDeps, "artifacts" | "
 
 /**
  * Rung 2: the plan's page checks as the dispatch member, for a recipe with no sign-in (assertions are for signed-out pages only), in the run that takes the pictures: a verification run (CHECKS) and a coding run (IMPLEMENT, which
- * takes them at its end). A task whose plan has page checks but no CHECKS rerun (`e2e.required` off, the common case) is judged from the coding run's own capture: the same executor, the same base-and-change comparison, the same
- * broker-bound digest (`pageChecksDigestOfDispatch`), so the verdicts are as trusted as the pictures beside them. No extra run is paid for.
+ * takes them at its end). A task whose plan has page checks but no CHECKS rerun (`e2e.required` off, the common case) is judged at the end of the coding run, but never in the sandbox the agent worked in: the worker judges them only in a
+ * clean proof round (the agent's processes stopped, a fresh container over a clean checkout of the exact commits, as the CHECKS stage does; `saveCodingRunBrowserEvidence`), and without one sends the capture no checks (they read "not run").
+ * The same executor, the same base-and-change comparison, the same broker-bound digest (`pageChecksDigestOfDispatch`). No extra run is paid for.
  */
 function pageChecksMember(recipe: BrowserEvidenceRecipe | undefined, plan: PlanDocument | undefined): { browserEvidencePageChecks?: PageCheck[] } {
   const checks = plan?.pageChecks;

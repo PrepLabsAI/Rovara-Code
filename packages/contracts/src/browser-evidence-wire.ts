@@ -35,8 +35,8 @@ export const BROWSER_EVIDENCE_CODING_FEATURE = "task.browserEvidenceCoding.v1" a
  */
 export const BROWSER_EVIDENCE_ASSERTIONS_FEATURE = "task.browserEvidenceAssertions.v1" as const;
 /**
- * The same page assertions on a coding (IMPLEMENT) run that already takes the pictures at its end (`BROWSER_EVIDENCE_CODING_FEATURE`): the worker evaluates them in that capture, on the final tree and on the base code, and reports a verdict
- * per assertion. A task whose plan has page checks but no CHECKS rerun (`e2e.required` off) is judged from this run, never left with "did not run on the change". A worker that lists only the feature above refuses `browserEvidencePageChecks`
+ * The same page assertions on a coding (IMPLEMENT) run that already takes the pictures at its end (`BROWSER_EVIDENCE_CODING_FEATURE`): the worker evaluates them in a clean proof round (never the agent's sandbox: its processes stopped, a
+ * fresh container over a clean checkout of the exact candidate and base commits), and reports a verdict per assertion; with no clean round it sends the capture no assertions. A task whose plan has page checks but no CHECKS rerun (`e2e.required` off) is judged from this run, never left with "did not run on the change". A worker that lists only the feature above refuses `browserEvidencePageChecks`
  * on a coding run (its strict parse), so the broker sends it only when /ping lists THIS one; an older worker is sent the run without the field and the assertions read "not run". Withheld with the assertions feature when the executor image lacks them.
  */
 export const BROWSER_EVIDENCE_CODING_ASSERTIONS_FEATURE = "task.browserEvidenceCodingAssertions.v1" as const;

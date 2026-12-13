@@ -135,6 +135,20 @@ describe("browser evidence at the end of a coding run", () => {
     expect((await run({ evidenceCapture: true })).failure).toMatchObject({ name: "ZodError" });
   }, 120_000);
 
+  it("PR 2158 review: the plan's page checks are never judged in the agent's own sandbox; with no clean round (runners given to the worker here) the pictures come without them and the run says so", async () => {
+    const asked: Array<Record<string, unknown>> = [];
+    const pageCheck = { id: "pc1", proves: ["1"], route: "/checkout", expect: [{ kind: "visible", by: { text: "Pay" } }] };
+    const world = await run({ evidenceCapture: true, browserEvidence: RECIPE, browserEvidencePageChecks: [pageCheck] }, {
+      collectBrowserEvidence: async (input) => { asked.push({ ...input }); return NOT_RUN; }, browserEvidenceSink: async () => undefined,
+    });
+    expect(world.failure).toBeUndefined();
+    expect(world.result?.status).toBe("SUCCEEDED");
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ recipe: RECIPE });
+    expect(asked[0]).not.toHaveProperty("pageChecks");
+    expect(world.progress.join("\n")).toContain("it did not judge the plan's page checks there");
+  }, 60_000);
+
   it("only a coding run takes the end-of-run pictures: the capture is the CHECKS stage's own for a verification run", async () => {
     let calls = 0;
     const world = await run({ workflowMode: undefined, evidenceCapture: undefined }, { collectBrowserEvidence: async () => { calls += 1; return NOT_RUN; }, browserEvidenceSink: async () => undefined });
