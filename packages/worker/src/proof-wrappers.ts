@@ -67,25 +67,35 @@ export interface WrapperNeed {
   onlyScript?: boolean;
 }
 
+/** The distribution and zip folders are the wrapper's defaults (its user home, `wrapper/dists`): a distribution kept in the project, or anywhere else, is not placed. */
+function placedAtDefaults(tool: DistributionTool, properties: Readonly<Record<string, string>>): boolean {
+  const base = tool === "gradle" ? "GRADLE_USER_HOME" : "MAVEN_USER_HOME";
+  const defaults: ReadonlyArray<readonly [string, string]> = [["distributionBase", base], ["zipStoreBase", base], ["distributionPath", "wrapper/dists"], ["zipStorePath", "wrapper/dists"]];
+  return defaults.every(([name, value]) => (properties[name] ?? value) === value);
+}
+
+/** The version and store key an archive name gives (`gradle-8.14-bin.zip`: 8.14 and 8.14-bin), or undefined. */
+function archiveVersion(tool: DistributionTool, archiveName: string): { version: string; key: string } | undefined {
+  const key = (tool === "gradle" ? GRADLE_ARCHIVE : MAVEN_ARCHIVE).exec(archiveName)?.[1];
+  if (key === undefined) return undefined;
+  return { key, version: tool === "gradle" ? key.replace(/-(?:bin|all)$/u, "") : key };
+}
+
 /** Reads one wrapper's needs from its properties text (and, for Maven, whether its jar is there). Pure. */
 export function wrapperNeed(tool: DistributionTool, text: string, jarPresent = false): WrapperNeed {
   const properties = readWrapperProperties(text);
-  const url = properties?.["distributionUrl"]?.trim();
-  const match = url === undefined ? null : PLAIN_URL.exec(url);
-  const archiveName = url?.split("/").pop() ?? "";
-  const archive = (tool === "gradle" ? GRADLE_ARCHIVE : MAVEN_ARCHIVE).exec(archiveName);
-  const key = archive?.[1];
-  const version = key === undefined ? undefined : tool === "gradle" ? key.replace(/-(?:bin|all)$/u, "") : key;
-  const base = tool === "gradle" ? "GRADLE_USER_HOME" : "MAVEN_USER_HOME";
-  const defaults = (name: string, value: string): boolean => (properties?.[name] ?? value) === value;
-  const placed = defaults("distributionBase", base) && defaults("zipStoreBase", base) && defaults("distributionPath", "wrapper/dists") && defaults("zipStorePath", "wrapper/dists");
+  const url = properties?.["distributionUrl"]?.trim() ?? "";
+  const match = PLAIN_URL.exec(url);
+  const archiveName = url.split("/").pop() ?? "";
+  const named = archiveVersion(tool, archiveName);
   const pin = properties?.["distributionSha256Sum"]?.trim().toLowerCase();
   const onlyScript = tool === "maven" && properties?.["distributionType"]?.trim() === "only-script";
   // The script-only mvnw hashes the URL as the file writes it, escapes and all; the jar and Gradle hash it unescaped. Only a URL written without escapes hashes the same for every wrapper.
   const escaped = tool === "maven" && /^[ \t\f]*distributionUrl[ \t\f]*[=:].*\\/mu.test(text);
-  const ok = !escaped && properties !== undefined && match !== null && key !== undefined && placed && (pin === undefined || /^[0-9a-f]{64}$/u.test(pin)) && (tool === "gradle" || onlyScript || jarPresent);
-  if (!ok) return { tool, ...(version === undefined ? {} : { version }), problem: true };
-  return { tool, version: version!, key, url: url!, archiveName, ...(pin === undefined ? {} : { pin }), official: OFFICIAL_HOSTS[tool].includes(match[1]!), ...(tool === "maven" ? { onlyScript } : {}) };
+  const readable = properties !== undefined && !escaped && match !== null && named !== undefined && placedAtDefaults(tool, properties);
+  const ok = readable && (pin === undefined || /^[0-9a-f]{64}$/u.test(pin)) && (tool === "gradle" || onlyScript || jarPresent);
+  if (!ok) return { tool, ...(named === undefined ? {} : { version: named.version }), problem: true };
+  return { tool, version: named.version, key: named.key, url, archiveName, ...(pin === undefined ? {} : { pin }), official: OFFICIAL_HOSTS[tool].includes(match[1]!), ...(tool === "maven" ? { onlyScript } : {}) };
 }
 
 /** A regular file of at most `max` bytes, read without following a link; undefined when there is none. */
