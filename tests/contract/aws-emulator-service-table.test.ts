@@ -17,8 +17,8 @@ const byKey = (key: string) => awsEmulatorServiceRow(key)!;
 
 describe("the generated table", () => {
   it("names the engine, its commit and the scores it was made from", () => {
-    expect(AWS_EMULATOR_ENGINE).toBe("aws-emulator@1.0.385");
-    expect(AWS_EMULATOR_ENGINE_VERSION).toBe("1.0.385");
+    expect(AWS_EMULATOR_ENGINE).toBe("aws-emulator@1.0.1217");
+    expect(AWS_EMULATOR_ENGINE_VERSION).toBe("1.0.1217");
     expect(AWS_EMULATOR_ENGINE_COMMIT).toMatch(/^[0-9a-f]{40}$/u);
     expect(AWS_EMULATOR_SCORES_SHA256).toMatch(/^[0-9a-f]{64}$/u);
     const text = readFileSync(new URL("../../packages/contracts/src/generated/aws-emulator-services.ts", import.meta.url), "utf8");
@@ -28,7 +28,7 @@ describe("the generated table", () => {
   });
 
   it("has one row per service, each key and each endpoint-variable name once", () => {
-    expect(rows).toHaveLength(436);
+    expect(rows).toHaveLength(457);
     expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
     expect(new Set(rows.map((row) => row.envKey)).size).toBe(rows.length);
     expect(new Set(rows.map((row) => row.smithyId)).size).toBe(rows.length);
@@ -223,10 +223,10 @@ describe("the browser-safe files", () => {
   it("keeps the operations that answer NotImplemented out of the table and out of the barrel", () => {
     const generated = readFileSync(new URL("../../packages/contracts/src/generated/aws-emulator-services.ts", import.meta.url), "utf8");
     const notImplemented = JSON.parse(readFileSync(new URL("../../packages/contracts/src/generated/aws-emulator-not-implemented.json", import.meta.url), "utf8")) as { services: Record<string, { notImplemented: string[]; unwired: string[] }> };
-    expect(notImplemented.services["s3"]!.notImplemented).toEqual(["CreateBucketMetadataTableConfiguration", "DeleteBucketMetadataTableConfiguration", "GetBucketMetadataTableConfiguration", "WriteGetObjectResponse"]);
+    expect(notImplemented.services["s3"]!.notImplemented).toEqual(["CreateBucketMetadataTableConfiguration", "WriteGetObjectResponse"]);
     expect(Object.values(notImplemented.services).reduce((total, entry) => total + entry.notImplemented.length, 0)).toBe(rows.reduce((total, row) => total + row.notImplementedCount, 0));
     expect(Object.values(notImplemented.services).reduce((total, entry) => total + entry.unwired.length, 0)).toBe(rows.reduce((total, row) => total + row.unwiredCount, 0));
-    expect(generated).not.toEqual(["CreateBucketMetadataTableConfiguration", "DeleteBucketMetadataTableConfiguration", "GetBucketMetadataTableConfiguration", "WriteGetObjectResponse"]);
+    expect(generated).not.toContain("CreateBucketMetadataTableConfiguration");
     expect(readFileSync(new URL("../../packages/contracts/src/index.ts", import.meta.url), "utf8")).not.toContain("not-implemented");
   });
 

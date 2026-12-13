@@ -1,0 +1,88 @@
+# Rovara local AWS for Code's AWS deployment: the Rovara front and ONE pinned AWS Emulator release in one linux/amd64 image (every Rovara machine is x86). Built by the CodeBuild project of
+# infra/lib/local-aws-image-build.ts, in the install's own account, and stored only in that account's private ECR repository (never a public registry).
+#
+# It is the recipe of the fork's image/Containerfile.engine (AWS Emulator behind the Rovara front) with the architecture made x86_64: the fork's file builds arm64 only. The fork's source is NOT copied here: the build
+# checks the public snapshot of the fork out at ONE pinned commit and hands it in as the named build context `fork` (`--build-context fork=<dir>`); the front (Go), its licence files and its README come from it.
+# Every value that pins something is a build argument the build gives from packages/contracts/src/hosted-aws-emulator.ts (HOSTED_AWS_EMULATOR_BUILD), so the engine release, the package's sha256 and its signer have
+# ONE home; this file holds no default for them and fails when one is missing.
+#
+#   front   the Go toolchain: vets and tests the front, then builds one static binary (no cgo, standard library only).
+#   engine  Debian slim: downloads AWS Emulator's signed amd64 package at the pinned release (never "latest"), checks its sha256, then checks the GPG signature against AWS's publishing key ONLY (the key's
+#           fingerprint is checked, that one key is exported into its own keyring, gpgv verifies against that keyring and the status line VALIDSIG must carry the pinned fingerprint). It unpacks the package with
+#           dpkg-deb -x (the package's install scripts never run) and checks the binary reports the pinned release.
+#   final   distroless glibc base, no RUN (it needs no shell), user 10001:10001, one port 4566, health GET /_rovara/health, the only writable path /tmp (the worker mounts a tmpfs there).
+#
+# Run contract (the fork's): with a control token the front refuses to start unless it is given its run address, the URL the code reaches it at and two signing secrets
+# (ROVARA_AWS_CONTROL_TOKEN, QUARKUS_HTTP_HOST, ROVARA_AWS_BASE_URL, ROVARA_AWS_AUTH_PRESIGN_SECRET, ROVARA_AWS_SERVICES_SQS_RECEIPT_HANDLE_SECRET); the worker writes them (service-helpers.ts). Nothing is baked in.
+
+FROM docker.io/library/golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS front
+ARG VERSION
+WORKDIR /src
+COPY --from=fork front/ /src/
+# the front tests read ../README.md (a claim check), so it travels into the test stage beside /src
+COPY --from=fork README.md /README.md
+# vet and test first: a front that fails its own tests is never shipped
+RUN go vet ./... && go test -count=1 ./...
+RUN test -n "${VERSION}" && mkdir -p /out && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/rovara-aws-front . \
+    && cp "$(go env GOROOT)/LICENSE" /out/GO-LICENSE
+
+FROM docker.io/library/debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS engine
+ARG ENGINE_VERSION
+ARG ENGINE_DEB_SHA256
+ARG ENGINE_SIGNER_FINGERPRINT
+ARG ENGINE_BASE_URL
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gnupg gpgv \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+    test -n "${ENGINE_VERSION}" && test -n "${ENGINE_DEB_SHA256}" && test -n "${ENGINE_SIGNER_FINGERPRINT}" && test -n "${ENGINE_BASE_URL}"; \
+    cd /tmp; \
+    deb="aws-emulator_${ENGINE_VERSION}-1_amd64.deb"; \
+    curl -fsSLO "${ENGINE_BASE_URL}/${deb}"; \
+    curl -fsSLO "${ENGINE_BASE_URL}/${deb}.sig"; \
+    curl -fsSLo aws-publishing.asc https://downloads.aws.com/keys/gpg/current.asc; \
+    echo "${ENGINE_DEB_SHA256}  ${deb}" | sha256sum -c -; \
+    export GNUPGHOME="$(mktemp -d)"; \
+    gpg --batch --import aws-publishing.asc; \
+    found="$(gpg --batch --with-colons --fingerprint ssm-publishing@amazon.com | awk -F: '/^fpr:/ { print $10; exit }')"; \
+    [ "${found}" = "${ENGINE_SIGNER_FINGERPRINT}" ] || { echo "the publishing key's fingerprint is not the expected one" >&2; exit 1; }; \
+    gpg --batch --export "${ENGINE_SIGNER_FINGERPRINT}" > pinned-key.gpg; \
+    gpgv --status-fd 3 --keyring ./pinned-key.gpg "${deb}.sig" "${deb}" 3> verify.status; \
+    awk -v f="${ENGINE_SIGNER_FINGERPRINT}" '$2 == "VALIDSIG" && ($3 == f || $NF == f) { ok = 1 } END { exit !ok }' verify.status; \
+    mkdir -p /rootfs; \
+    dpkg-deb -x "${deb}" /rootfs; \
+    test -x /rootfs/opt/aws-emulator/bin/aws-emulator; \
+    test -s /rootfs/opt/aws-emulator/THIRD_PARTY_LICENSES; \
+    "/rootfs/opt/aws-emulator/bin/aws-emulator" -v | grep -q "^Version: ${ENGINE_VERSION}\$"
+
+FROM gcr.io/distroless/base-debian13:nonroot@sha256:7fe4df6a4413adf5889960d345a28b4574aea0872ea47684c7244c8d88027dca AS final
+ARG VERSION
+ARG REVISION=unknown
+ARG SOURCE_URL=https://github.com/rovaracli/rovara-local-aws
+LABEL org.opencontainers.image.title="Rovara local AWS" \
+      org.opencontainers.image.description="AWS Emulator behind the Rovara front, for Rovara test environments" \
+      org.opencontainers.image.vendor="Rovara" \
+      org.opencontainers.image.source="${SOURCE_URL}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.licenses="LicenseRef-Rovara AND CC0-1.0 AND Apache-2.0 AND BSD-3-Clause" \
+      io.rovara.service="local-aws" \
+      io.rovara.engine="aws-emulator" \
+      io.rovara.licence-dir="/usr/share/licenses/rovara-local-aws" \
+      io.rovara.run.user="10001:10001" \
+      io.rovara.run.port="4566" \
+      io.rovara.run.health-path="/_rovara/health" \
+      io.rovara.run.writable-path="/tmp"
+COPY --from=front --chmod=0555 /out/rovara-aws-front /usr/local/bin/rovara-aws-front
+COPY --from=engine /rootfs/opt/aws-emulator /opt/aws-emulator
+# The licence files travel with every copy of the software.
+COPY --from=fork image/engine-licenses/ /usr/share/licenses/rovara-local-aws/
+COPY --from=engine /rootfs/opt/aws-emulator/THIRD_PARTY_LICENSES /usr/share/licenses/rovara-local-aws/THIRD_PARTY_LICENSES
+COPY --from=front /out/GO-LICENSE /usr/share/licenses/rovara-local-aws/GO-LICENSE
+ENV HOME=/tmp \
+    ROVARA_AWS_FRONT_WORKDIR=/tmp \
+    ROVARA_AWS_ENGINE_BIN=/opt/aws-emulator/bin/aws-emulator
+WORKDIR /tmp
+USER 10001:10001
+EXPOSE 4566
+ENTRYPOINT ["/usr/local/bin/rovara-aws-front"]

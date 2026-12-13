@@ -185,11 +185,11 @@ describe("determinism", () => {
   it("writes a table of valid JSON and a TypeScript file that names the engine, its commit and the scores", () => {
     const output = build();
     const table = JSON.parse(renderTableJson(output)) as { engine: string; engineCommit: string; scoresSha256: string; services: unknown[] };
-    expect(table).toMatchObject({ engine: "aws-emulator@1.0.385", engineCommit: ENGINE_COMMIT, scoresSha256: SHA });
+    expect(table).toMatchObject({ engine: "aws-emulator@1.0.1217", engineCommit: ENGINE_COMMIT, scoresSha256: SHA });
     expect(table.services).toHaveLength(3);
     JSON.parse(renderNotImplementedJson(output));
     const text = renderTypeScript(output);
-    expect(text).toContain("Engine: aws-emulator@1.0.385");
+    expect(text).toContain("Engine: aws-emulator@1.0.1217");
     expect(text).toContain(`Engine commit: ${ENGINE_COMMIT}`);
     expect(text).toContain(`Scores sha256: ${SHA}`);
     expect(text).toContain("passed / (passed + failed)");
@@ -254,7 +254,18 @@ describe("reading the engine's source tree", () => {
     expect(readServiceSources(root)).toEqual([source("service-workspaces", real)]);
   });
 
-  it.each(["other.json", "local-additions-extra.json"])("refuses an unexpected second model %s", (name) => {
+  it("ignores overlays that declare no service (access-denial.json, local-additions-*.json: 1.0.1217's CloudFront and ARC zonal shift folders)", () => {
+    const root = temp();
+    const directory = join(root, "services", "service-workspaces", "smithy-model");
+    mkdirSync(directory, { recursive: true });
+    const real = model({ namespace: "workspaces", name: "Workspaces", sdkId: "WorkSpaces", operations: ["DescribeWorkspaces"] });
+    writeFileSync(join(directory, "workspaces.json"), JSON.stringify(real));
+    const overlay = { smithy: "2.0", shapes: { "com.amazonaws.workspaces#AccessDeniedException": { type: "structure", members: {} } } };
+    for (const name of ["access-denial.json", "local-additions-distribution-summary.json", "local-additions.json"]) writeFileSync(join(directory, name), JSON.stringify(overlay));
+    expect(readServiceSources(root)).toEqual([source("service-workspaces", real)]);
+  });
+
+  it.each(["other.json", "local-additions-extra.json", "access-denial.json"])("refuses an unexpected second model %s", (name) => {
     const root = temp();
     const directory = join(root, "services", "service-workspaces", "smithy-model");
     mkdirSync(directory, { recursive: true });

@@ -11,6 +11,8 @@
 // references) and a hosted worker's (from these mirrored references) are the same catalog: the same ids, the same digests.
 import { ENVIRONMENT_NAME_PATTERN } from "./environments.js";
 import { OwnerListEntrySchema, majorOfVersion, parseImageReference, type OwnerListEntry } from "./owner-image-list.js";
+import { HOSTED_AWS_EMULATOR_IMAGE_NAME } from "./hosted-aws-emulator.js";
+import { AWS_EMULATOR_ENGINE_VERSION } from "./generated/aws-emulator-services.js";
 import { hostedStarterImages, type OwnerStarterImage } from "./owner-starter-images.js";
 
 /** An ECR registry host of one account and region: `<12 digits>.dkr.ecr.<region>.amazonaws.com`. */
@@ -31,6 +33,22 @@ export interface TestServiceMirrorRepository {
   readonly tag: string;
 }
 
+/** One repository's name: `agentx-<env>--test-services/<image>-<major>/<image>` (the one rule, for the starters, the emulator's repository before it has a digest, and the build that pushes to it). */
+const mirrorRepositoryName = (env: string, image: string, version: string): string => `agentx-${env}--test-services/${image}-${majorOfVersion(version)}/${image}`;
+
+/** The repository of Rovara local AWS in an environment's mirror, whether or not the image has a digest yet (the build pushes to it BEFORE a digest exists to pin). */
+export function hostedAwsEmulatorRepositoryName(env: string): string {
+  if (typeof env !== "string" || !ENVIRONMENT_NAME_PATTERN.test(env)) throw new Error("the test service mirror needs a named environment");
+  return mirrorRepositoryName(env, HOSTED_AWS_EMULATOR_IMAGE_NAME, AWS_EMULATOR_ENGINE_VERSION);
+}
+
+/** The ECR repositories an environment's mirror CREATES, in order: one per hosted starter image and always the emulator's, so its repository exists (private, empty) before the first build and before a digest is pinned. */
+export function testServiceMirrorRepositoryNames(env: string, starters: readonly OwnerStarterImage[] = hostedStarterImages()): Array<{ repositoryName: string; starter: string }> {
+  const names = testServiceMirrorRepositories(env, starters).map((mirror) => ({ repositoryName: mirror.repositoryName, starter: mirror.starter.requested }));
+  const emulator = hostedAwsEmulatorRepositoryName(env);
+  return names.some((entry) => entry.repositoryName === emulator) ? names : [...names, { repositoryName: emulator, starter: `${HOSTED_AWS_EMULATOR_IMAGE_NAME}:${AWS_EMULATOR_ENGINE_VERSION}` }];
+}
+
 /**
  * The repositories of an environment's mirror, one per hosted starter image (the five databases and, once it has a digest, Rovara local AWS: owner-starter-images.ts `hostedStarterImages`), in the list's order. Throws on a name
  * that is not an environment name. `starters` is for tests; a release's own is the hosted starter list.
@@ -41,8 +59,8 @@ export function testServiceMirrorRepositories(env: string, starters: readonly Ow
     const parsed = parseImageReference(starter.reference);
     if (parsed?.digest === undefined) throw new Error("a starter image is not pinned by digest");
     const image = parsed.repository.split("/").at(-1)!;
-    // The repository name carries the MAJOR version (`postgres-16`, `rovara-local-aws-1`): for the databases that is the whole version, and an engine release (`1.0.385`) must not put dots in a name the boot stage matches.
-    return { starter, repositoryName: `agentx-${env}--test-services/${image}-${majorOfVersion(starter.version)}/${image}`, digest: parsed.digest, tag: `${starter.version}-${parsed.digest.slice(0, 12)}` };
+    // The repository name carries the MAJOR version (`postgres-16`, `rovara-local-aws-1`): for the databases that is the whole version, and an engine release (`1.0.1217`) must not put dots in a name the boot stage matches.
+    return { starter, repositoryName: mirrorRepositoryName(env, image, starter.version), digest: parsed.digest, tag: `${starter.version}-${parsed.digest.slice(0, 12)}` };
   });
 }
 

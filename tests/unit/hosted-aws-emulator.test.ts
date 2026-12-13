@@ -45,7 +45,7 @@ describe("the emulator is a hosted starter image, and inert until its image has 
 
   it("with a digest it is one more starter: a digest-pinned reference in the install's registry, named like the databases, one amd64 image of the table's engine", () => {
     const image = hostedAwsEmulatorImage(DIGEST)!;
-    expect(image).toMatchObject({ family: "local-aws", version: AWS_EMULATOR_ENGINE_VERSION, reference: `ghcr.io/rovaracli/rovara-local-aws@sha256:${DIGEST}` });
+    expect(image).toMatchObject({ family: "local-aws", version: AWS_EMULATOR_ENGINE_VERSION, reference: `private.rovara.invalid/svc/rovara-local-aws@sha256:${DIGEST}` });
     expect(OwnerListEntrySchema.safeParse({ reference: image.reference, family: image.family, version: image.version }).success).toBe(true);
     const starters = hostedStarterImages(DIGEST);
     expect(starters.map((starter) => starter.family)).toEqual(["postgres", "postgres", "mysql", "redis", "mongodb", "local-aws"]);
@@ -73,18 +73,25 @@ describe("the emulator is a hosted starter image, and inert until its image has 
 
   it("only the starter list can name it: an owner's own approval, or a list entry whose image is not the emulator's, never makes one", () => {
     expect(OWNER_LIST_FAMILIES).toContain("local-aws");
-    expect(ownerImageRequest("ghcr.io/rovaracli/rovara-local-aws:1.0.385")).toEqual({ ok: false, reason: "unsupported_family" });
+    expect(ownerImageRequest("private.rovara.invalid/svc/rovara-local-aws:1.0.1217")).toEqual({ ok: false, reason: "unsupported_family" });
     expect(ownerImageRequest("docker.io/library/local-aws:1")).toEqual({ ok: false, reason: "unsupported_family" });
-    expect(OwnerListEntrySchema.safeParse({ reference: `docker.io/library/postgres@sha256:${DIGEST}`, family: "local-aws", version: "1.0.385" }).success).toBe(false);
-    expect(OwnerListEntrySchema.safeParse({ reference: `ghcr.io/rovaracli/rovara-local-aws@sha256:${DIGEST}`, family: "postgres", version: "16" }).success).toBe(false);
-    expect(OwnerListEntrySchema.safeParse({ reference: `ghcr.io/rovaracli/rovara-local-aws:1.0.385`, family: "local-aws", version: "1.0.385" }).success).toBe(false);
+    expect(OwnerListEntrySchema.safeParse({ reference: `docker.io/library/postgres@sha256:${DIGEST}`, family: "local-aws", version: "1.0.1217" }).success).toBe(false);
+    expect(OwnerListEntrySchema.safeParse({ reference: `private.rovara.invalid/svc/rovara-local-aws@sha256:${DIGEST}`, family: "postgres", version: "16" }).success).toBe(false);
+    expect(OwnerListEntrySchema.safeParse({ reference: `private.rovara.invalid/svc/rovara-local-aws:1.0.1217`, family: "local-aws", version: "1.0.1217" }).success).toBe(false);
+  });
+
+  it("an engine release past 999 (1.0.1217) is a valid list version; a longer patch, or a long major or minor, is not", () => {
+    const entry = (version: string): boolean => OwnerListEntrySchema.safeParse({ reference: `private.rovara.invalid/svc/rovara-local-aws@sha256:${DIGEST}`, family: "local-aws", version }).success;
+    expect(entry(AWS_EMULATOR_ENGINE_VERSION)).toBe(true);
+    expect(entry("1.0.1217")).toBe(true);
+    for (const bad of ["1.0.123456", "1.1217", "1217.0.1", "1.0.1217.1", "1.0.x"]) expect(entry(bad), bad).toBe(false);
   });
 
   it("the copy script copies and checks it with the databases (one more step), and the release's check names it when its copy is missing", () => {
     const starters = hostedStarterImages(DIGEST);
     const steps = testServiceMirrorRepositories("production", starters).map((mirror) => ({ requested: mirror.starter.requested, source: mirror.starter.reference, target: `${REGISTRY}/${mirror.repositoryName}:${mirror.tag}`, pinned: `${REGISTRY}/${mirror.repositoryName}@sha256:${mirror.digest}`, digest: `sha256:${mirror.digest}` }));
     expect(steps).toHaveLength(6);
-    expect(steps.at(-1)).toMatchObject({ requested: `rovara-local-aws:${AWS_EMULATOR_ENGINE_VERSION}`, source: `ghcr.io/rovaracli/rovara-local-aws@sha256:${DIGEST}` });
+    expect(steps.at(-1)).toMatchObject({ requested: `rovara-local-aws:${AWS_EMULATOR_ENGINE_VERSION}`, source: `private.rovara.invalid/svc/rovara-local-aws@sha256:${DIGEST}` });
     const amd64 = `sha256:${"b".repeat(64)}`;
     const index = JSON.stringify({ manifests: [{ digest: amd64, platform: { os: "linux", architecture: "amd64" } }] });
     const registry = (missing: string): ReturnType<typeof ecrMirrorRegistry> => ecrMirrorRegistry((args) => {
@@ -103,6 +110,20 @@ describe("the emulator is a hosted starter image, and inert until its image has 
     expect(missing.lines.filter((line) => line.startsWith("FAIL"))).toHaveLength(1);
     expect(missing.lines.find((line) => line.startsWith("FAIL"))).toContain("rovara-local-aws");
     expect(() => assertMirrorPresent(REGISTRY, "production", registry("nothing-is-missing"))).not.toThrow();
+  });
+
+  it("the emulator has NO public source: its copy step names none unless the registry it was built in is given, and then it is that registry's repository of the same name and digest", () => {
+    const starters = hostedStarterImages(DIGEST);
+    const built = "123456789012.dkr.ecr.us-east-1.amazonaws.com";
+    const alone = mirrorPlan(REGISTRY, "production", undefined, starters);
+    expect(alone.slice(0, -1).every((step) => step.copyable !== false && !step.source.includes("rovara-local-aws"))).toBe(true);
+    expect(alone.at(-1)).toMatchObject({ requested: `rovara-local-aws:${AWS_EMULATOR_ENGINE_VERSION}`, copyable: false, source: starters.at(-1)!.reference, target: `${REGISTRY}/agentx-production--test-services/rovara-local-aws-1/rovara-local-aws:${AWS_EMULATOR_ENGINE_VERSION}-${DIGEST.slice(0, 12)}` });
+    const copied = mirrorPlan(REGISTRY, "production", built, starters);
+    expect(copied.at(-1)).toMatchObject({ source: `${built}/agentx-production--test-services/rovara-local-aws-1/rovara-local-aws@sha256:${DIGEST}`, pinned: `${REGISTRY}/agentx-production--test-services/rovara-local-aws-1/rovara-local-aws@sha256:${DIGEST}` });
+    // Never from a public registry, never from itself, never from a non-registry.
+    for (const step of copied) expect(step.source).not.toMatch(/ghcr\.io|docker\.io\/rovara/u);
+    expect(() => mirrorPlan(REGISTRY, "production", REGISTRY, starters)).toThrow(/another ECR registry/u);
+    expect(() => mirrorPlan(REGISTRY, "production", "ghcr.io", starters)).toThrow(/another ECR registry/u);
   });
 
   it("the copy script can copy and check one starter alone (`--only`), for an image added after the others were copied", () => {

@@ -42,10 +42,10 @@ describe("retained resources in a named environment", () => {
         "DeveloperSignInTokenKey AWS::KMS::Key", "EventLogTable AWS::DynamoDB::Table", "GithubWebhookSecret AWS::SecretsManager::Secret", "InvokeSigningKey AWS::KMS::Key", "SlackSecret AWS::SecretsManager::Secret",
         "SlackThreadSessions AWS::S3::Bucket", "SlackThreads AWS::DynamoDB::Table", "State AWS::DynamoDB::Table", "TurnRecords AWS::DynamoDB::Table",
       ],
-      // Batch 13 (#906, DEC 254zm): the five test-service starter copy repositories, kept so a pinned copy outlives a replacement (their names are checked below).
+      // Batch 13 (#906, DEC 254zm): the six test-service starter copy repositories (the five starters and the emulator's), kept so a pinned copy outlives a replacement (their names are checked below).
       "agentx-staging-foundation": [
         "Ec2WorkersTestServiceMirrorRepository0 AWS::ECR::Repository", "Ec2WorkersTestServiceMirrorRepository1 AWS::ECR::Repository", "Ec2WorkersTestServiceMirrorRepository2 AWS::ECR::Repository",
-        "Ec2WorkersTestServiceMirrorRepository3 AWS::ECR::Repository", "Ec2WorkersTestServiceMirrorRepository4 AWS::ECR::Repository",
+        "Ec2WorkersTestServiceMirrorRepository3 AWS::ECR::Repository", "Ec2WorkersTestServiceMirrorRepository4 AWS::ECR::Repository", "Ec2WorkersTestServiceMirrorRepository5 AWS::ECR::Repository",
         // Batch 17 (#994, owner DEC 254zzz18): the two NAT addresses are kept, so Rovara's outbound addresses survive a replacement.
         "NatEip1 AWS::EC2::EIP", "NatEip2 AWS::EC2::EIP",
         "VpcFlowLogs AWS::Logs::LogGroup", "WorkspaceKey AWS::KMS::Key",
@@ -71,11 +71,11 @@ describe("retained resources in a named environment", () => {
     // Webhook lane W3: the one retained secret it adds is exactly agentx/<env>/github-webhook-secret (the inventory's size test counts it).
     const webhookSecrets = Object.entries(named["agentx-staging-control-plane"]!).filter(([id]) => id.startsWith("GithubWebhookSecret") && !id.includes("Policy"));
     expect(webhookSecrets.map(([, resource]) => resource.Properties?.Name)).toEqual(["agentx/staging/github-webhook-secret"]);
-    // Batch 13 (#906): exactly the five starter copy repositories, outside the environment's pull-through prefix.
+    // Batch 13 (#906): exactly the six starter copy repositories, outside the environment's pull-through prefix.
     const mirrors = Object.entries(named["agentx-staging-foundation"]!).filter(([id]) => id.startsWith("Ec2WorkersTestServiceMirrorRepository"));
     expect(mirrors.map(([, resource]) => resource.Properties?.RepositoryName).sort()).toEqual([
       "agentx-staging--test-services/mongo-7/mongo", "agentx-staging--test-services/mysql-8/mysql", "agentx-staging--test-services/postgres-16/postgres",
-      "agentx-staging--test-services/postgres-17/postgres", "agentx-staging--test-services/redis-7/redis",
+      "agentx-staging--test-services/postgres-17/postgres", "agentx-staging--test-services/redis-7/redis", "agentx-staging--test-services/rovara-local-aws-1/rovara-local-aws",
     ]);
   });
 
@@ -104,7 +104,7 @@ describe("retained resources in a named environment", () => {
       "AgentXControlPlane SlackThreadSessions AWS::S3::Bucket", "AgentXControlPlane SlackThreads AWS::DynamoDB::Table", "AgentXControlPlane State AWS::DynamoDB::Table",
       "AgentXControlPlane TurnRecords AWS::DynamoDB::Table",
       // #1159: the test-service starter copies, kept on delete as in named environments (test-service-mirror.ts).
-      ...[0, 1, 2, 3, 4].map((index) => `AgentXProductionFoundation Ec2WorkersTestServiceMirrorRepository${String(index)} AWS::ECR::Repository`),
+      ...[0, 1, 2, 3, 4, 5].map((index) => `AgentXProductionFoundation Ec2WorkersTestServiceMirrorRepository${String(index)} AWS::ECR::Repository`),
       // RETAIN (arch ruling 2026-11-24): the two NAT addresses are customers' allow-listed egress addresses, kept in the legacy layout as in named environments.
       "AgentXProductionFoundation NatEip1 AWS::EC2::EIP", "AgentXProductionFoundation NatEip2 AWS::EC2::EIP",
       "AgentXProductionFoundation VpcFlowLogs AWS::Logs::LogGroup", "AgentXProductionFoundation WorkspaceKey AWS::KMS::Key",

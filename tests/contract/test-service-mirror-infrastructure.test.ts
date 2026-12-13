@@ -1,14 +1,14 @@
 // DEC 254zm: the install's own copies of the test-service starter images (infra/lib/test-service-mirror.ts), on the synthesised foundation template of a named environment.
 // What must hold:
-//   1. exactly five ECR repositories, one per starter image, named from the contracts (the same names the worker's boot stage and the copy script use); immutable tags, scan on push, AES256;
+//   1. exactly six ECR repositories, one per starter image and ALWAYS the emulator's (private, empty until its image is built into it), named from the contracts (the same names the worker's boot stage and the copy script use); immutable tags, scan on push, AES256;
 //      no lifecycle rule; outside the pull-through prefix; kept on a stack delete (RetainExceptOnCreate in a named environment);
-//   2. the worker role reads exactly those five repositories with exactly three ECR read actions, in one statement; no push, delete, pull-through or create;
+//   2. the worker role reads exactly those six repositories with exactly three ECR read actions, in one statement; no push, delete, pull-through or create;
 //   3. the deploy role and the default boundary allow everything CloudFormation does for these resources (checked against the policy documents; template diffs miss the boundary);
 //   4. the legacy deployment gets none of it.
 import { Stack, type App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
-import { defaultBoundaryStatements, environmentPullThroughPrefix, mirroredStarterEntries, OWNER_STARTER_IMAGES, serviceRoleStatements, testServiceMirrorRepositories, type PolicyStatementJson } from "@agentx/contracts";
+import { defaultBoundaryStatements, environmentPullThroughPrefix, hostedAwsEmulatorRepositoryName, mirroredStarterEntries, OWNER_STARTER_IMAGES, serviceRoleStatements, testServiceMirrorRepositories, testServiceMirrorRepositoryNames, type PolicyStatementJson } from "@agentx/contracts";
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { TEST_SERVICE_MIRROR_READ_ACTIONS } from "../../infra/lib/test-service-mirror.js";
 import { skipLambdaBundling } from "../support/skip-bundling.js";
@@ -57,9 +57,11 @@ describe("the test service starter copies (DEC 254zm)", () => {
     expect(() => testServiceMirrorRepositories("")).toThrow();
   });
 
-  it("creates exactly those five repositories: immutable tags, scan on push, AES256, no lifecycle, kept on delete", () => {
+  it("creates exactly those six repositories (the five starters and the emulator's, with no digest pinned yet): immutable tags, scan on push, AES256, no lifecycle, kept on delete", () => {
     const repositories = ofType(foundation, "AWS::ECR::Repository");
-    expect(repositories.map(([, resource]) => resource.Properties.RepositoryName)).toEqual(testServiceMirrorRepositories("staging").map((mirror) => mirror.repositoryName));
+    expect(repositories.map(([, resource]) => resource.Properties.RepositoryName)).toEqual(testServiceMirrorRepositoryNames("staging").map((mirror) => mirror.repositoryName));
+    expect(repositories.map(([, resource]) => resource.Properties.RepositoryName)).toContain(hostedAwsEmulatorRepositoryName("staging"));
+    expect(repositories).toHaveLength(OWNER_STARTER_IMAGES.length + 1);
     for (const [, resource] of repositories) {
       expect(resource.Properties.ImageTagMutability).toBe("IMMUTABLE");
       expect(resource.Properties.ImageScanningConfiguration).toEqual({ ScanOnPush: true });
@@ -71,14 +73,14 @@ describe("the test service starter copies (DEC 254zm)", () => {
     }
   });
 
-  it("lets the worker role read exactly those five repositories, with exactly the three ECR read actions, in one statement, and nothing more", () => {
+  it("lets the worker role read exactly those six repositories, with exactly the three ECR read actions, in one statement, and nothing more", () => {
     const policies = ofType(foundation, "AWS::IAM::Policy").filter(([, resource]) => JSON.stringify(resource.Properties.Roles).includes("InstanceRole"));
     const statements = policies.flatMap(([, resource]) => (resource.Properties.PolicyDocument as { Statement: Statement[] }).Statement);
     const read = statements.filter((statement) => statement.Sid === "TestServiceImageRead");
     expect(read).toHaveLength(1);
     expect(read[0]).toEqual({
       Sid: "TestServiceImageRead", Effect: "Allow", Action: [...TEST_SERVICE_MIRROR_READ_ACTIONS],
-      Resource: testServiceMirrorRepositories("staging").map((mirror) => repositoryArn(mirror.repositoryName)),
+      Resource: testServiceMirrorRepositoryNames("staging").map((mirror) => repositoryArn(mirror.repositoryName)),
     });
     expect([...TEST_SERVICE_MIRROR_READ_ACTIONS]).toEqual(["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]);
     // No other statement names a copy, and no write action touches the test-services repositories anywhere in the stack.

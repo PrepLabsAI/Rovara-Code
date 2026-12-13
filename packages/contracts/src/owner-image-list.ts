@@ -204,9 +204,12 @@ const PROFILES: Record<OwnerListFamily, Pick<CatalogEntry, "run" | "health" | "r
 
 const Hex64 = /^[a-f0-9]{64}$/u;
 
+/** A version: major[.minor[.patch]], three digits each, except a patch of up to five (AWS Emulator's releases run past 999: `1.0.1217`). */
+export const OWNER_LIST_VERSION = /^\d{1,3}(?:\.\d{1,3}(?:\.\d{1,5})?)?$/u;
+
 /** The least an entry carries that the worker needs to rebuild the same catalog: the pinned reference, its family and its version. */
 export const OwnerListEntrySchema = z
-  .object({ reference: z.string().max(OWNER_IMAGE_REFERENCE_MAX), family: OwnerListFamilySchema, version: z.string().regex(/^\d{1,3}(?:\.\d{1,3}){0,2}$/u) })
+  .object({ reference: z.string().max(OWNER_IMAGE_REFERENCE_MAX), family: OwnerListFamilySchema, version: z.string().regex(OWNER_LIST_VERSION) })
   .strict()
   .superRefine((entry, context) => {
     const parsed = parseImageReference(entry.reference);
