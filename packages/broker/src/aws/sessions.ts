@@ -29,6 +29,7 @@ import {
   machineShortageOf,
 } from "@agentx/contracts";
 import { createHash } from "node:crypto";
+import { emitMachineShortage } from "./capacity-metrics.js";
 import type { DurableOutboxRecord } from "./lambda.js";
 import { failOutboxOperation } from "./outbox-failure.js";
 import type { MachinePick } from "./worker-machines/machine-size-pick.js";
@@ -226,6 +227,7 @@ export class SessionManager {
   async markFailed(workspaceId: string, generation: number, error: string): Promise<{ failed: string[] }> {
     // Quota or capacity: EC2 had no machine to give. Recorded so the next start waits instead of calling RunInstances again (`shortageHolding`).
     const shortage = machineShortageOf(error);
+    emitMachineShortage(shortage);
     const moved = await this.conditional(this.update(workspaceId, {
       set: { state: "FAILED", failedAt: this.now(), ...(shortage === undefined ? {} : { failureKind: shortage }) },
       remove: ["instanceId", "privateIp"],

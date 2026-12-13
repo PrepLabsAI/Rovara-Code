@@ -6,13 +6,15 @@
 //
 //   npx tsx scripts/release-data/parity.ts [--json]      exit 0: no difference outside the allow-list; 1: a difference, a stale allow-list row or a broken register; 2: usage
 //
+// The effective sandbox egress and the foundation's open phase are in it (the foundation's override included); the release refuses a foundation that records anything else (release-production.ts).
+//
 // Not covered here, and said so: the live probe (each qualified model callable, capabilities equal), the image digests a release builds (they are chosen per release, not written in code),
 // what the Slack and Linear apps hold on their own side (their slash commands, redirect and webhook URLs are recorded here, and set in each app), and any value set by hand in an account (the hand-edit list).
 import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { MODEL_GATEWAY_DEFAULT_REGION, modelGatewayCdkContext } from "../model-gateway-release/context.js";
 import { signInEnvLabelContext } from "../release-production.js";
-import { CONTROL_PLANE_RELEASE_CONTEXT, CONTROL_PLANE_RELEASE_PARAMETERS, parityParameterValue, type ReleaseEnvironment } from "./control-plane.js";
+import { CONTROL_PLANE_RELEASE_CONTEXT, CONTROL_PLANE_RELEASE_PARAMETERS, FOUNDATION_RELEASE_OPEN_PHASE, effectiveWorkerSandboxEgress, parityParameterValue, type ReleaseEnvironment } from "./control-plane.js";
 import { REGISTER_STEPS, heldModelList, loadModelRegister, offeredModelIds, type ModelRegister } from "./model-register.js";
 import { settingsForParity } from "./settings.js";
 
@@ -39,6 +41,9 @@ export function releaseDataFor(env: ReleaseEnvironment, register: ModelRegister 
   const data: Record<string, string> = {};
   for (const [name, value] of Object.entries(CONTROL_PLANE_RELEASE_PARAMETERS[env])) data[`controlPlane.parameter.${name}`] = parityParameterValue(name, value);
   for (const [key, value] of Object.entries(CONTROL_PLANE_RELEASE_CONTEXT[env])) if (!IDENTITY_KEYS.has(key)) data[`controlPlane.context.${key}`] = value;
+  // EFFECTIVE values (owner 2026-12-13): what the install ends up running, after the live foundation's recorded open phase overrides the parameter, not the table row alone.
+  data["effective.workerSandboxEgress"] = effectiveWorkerSandboxEgress(env);
+  data["foundation.openPhase"] = FOUNDATION_RELEASE_OPEN_PHASE[env] ?? NONE;
   // The sign-in page label comes from the release script's own function, so the check sees what the release really passes.
   const label = signInEnvLabelContext(env === "beta" ? BETA_ACCOUNT : PRODUCTION_ACCOUNT, BETA_ACCOUNT);
   data["controlPlane.context.agentxSigninEnvLabel"] = label[1]?.split("=")[1] ?? NONE;

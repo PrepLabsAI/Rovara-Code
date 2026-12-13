@@ -102,6 +102,8 @@ export class ChannelAdapters extends Construct {
       encryption: dynamodb.TableEncryption.AWS_MANAGED,
       timeToLiveAttribute: "expiresAt",
       // Retained: replay and link-notice claims expire, but the LAST_EVENT rows (the newest event per conversation) do not, and must outlive a stack deletion.
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+      deletionProtection: true,
       removalPolicy: RemovalPolicy.RETAIN,
     });
 

@@ -5,7 +5,7 @@
       "key": "controlPlane.context.agentxSigninEnvLabel",
       "beta": "beta",
       "production": "(not set)",
-      "reason": "The sign-in page says \"beta\" in the beta account; production's page says nothing extra (infra/lib/signin-env-label.ts). Wording only.",
+      "reason": "The sign-in page says \"beta\" in the beta account; production's page says nothing extra (infra/lib/signin-env-label.ts). Wording only: it names the environment, like the hosts, which are compared as set or not set. Owner call (2026-12-13): keep, or show the same label on both.",
       "owner": "owner",
       "until": "permanent: a label, not behaviour"
     },

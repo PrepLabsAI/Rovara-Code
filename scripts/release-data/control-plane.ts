@@ -37,7 +37,7 @@ function installSwitches(): Readonly<Record<string, string>> {
     SavedEnvironments: "0",
     TaskPeopleChangesEnabled: "true",
     TestServices: "1",
-    WorkerSandboxEgress: "bridge",
+    WorkerSandboxEgress: "gateway",
     WorkflowDependenciesEnabled: "true",
   };
 }
@@ -74,14 +74,45 @@ export const CONTROL_PLANE_RELEASE_PARAMETERS: Readonly<Record<ReleaseEnvironmen
 });
 
 /**
+ * The effective sandbox egress (owner 2026-12-13: production behaves exactly like beta, sandbox egress included). Task sandboxes and dev containers go through the egress gateway on BOTH environments.
+ * Two things set it, and the parity check compares the EFFECTIVE value, not the table row alone:
+ *  - the control plane parameter WorkerSandboxEgress (release data above: `gateway` on both);
+ *  - the live foundation's recorded open phase (infra/lib/open-phase-resolver.ts), which overrides the parameter to `gateway` whatever it holds (infra/lib/control-plane.ts workerSandboxEgressValue).
+ * The open phase itself (the open-phase resolver, with the DNS firewall it needs) is a foundation deploy the release never makes, so release data states the value each foundation must carry, the same on both,
+ * and the release refuses to run against a foundation that records something else (foundationOpenPhaseProblem), which puts the foundation deploy before the release.
+ */
+export const FOUNDATION_RELEASE_OPEN_PHASE: Readonly<Record<ReleaseEnvironment, "enabled" | undefined>> = Object.freeze({ beta: "enabled", production: "enabled" });
+
+/** The sandbox egress an environment ends up with: the foundation's open phase wins over the parameter, as the control plane stack does. */
+export function effectiveWorkerSandboxEgress(env: ReleaseEnvironment): string {
+  return FOUNDATION_RELEASE_OPEN_PHASE[env] === "enabled" ? "gateway" : (CONTROL_PLANE_RELEASE_PARAMETERS[env].WorkerSandboxEgress ?? "bridge");
+}
+
+/** Why the live foundation does not match release data (its recorded OpenPhase output is `recorded`, undefined when absent), or undefined when it does. */
+export function foundationOpenPhaseProblem(env: ReleaseEnvironment, recorded: string | undefined): string | undefined {
+  const wanted = FOUNDATION_RELEASE_OPEN_PHASE[env];
+  if (recorded === wanted) return undefined;
+  return `the ${env} foundation records OpenPhase=${recorded ?? "(none)"}, but release data says ${wanted ?? "(none)"} on both environments. Deploy the foundation first with -c agentxOpenPhase=enabled (and the -c agentxDnsFirewall and -c agentxEgressAllowDomains it already carries), then run the release again`;
+}
+
+/**
+ * The install vCPU cap each environment's release sets (PLATFORM-SAFETY, finding 7; context agentxMachineInstallVcpu, infra/lib/machine-capacity.ts). Both accounts' running-vCPU quota is 256 (beta's was raised 2026-12-13; the release reads the live quota and refuses a cap above it,
+ * scripts/release-protected-gate.ts assertVcpuQuotaCoversCap), and the cap leaves 16 vCPUs of headroom for the qualification machine, a manual launch and a replacement booting beside a stopping one: 240 on both, one number. The default per company (20 machines
+ * of 2 vCPUs = 40) fits well inside it (tests/contract/machine-capacity-release.test.ts). The operator's row `SETTINGS/MACHINE_CAPACITY.installVcpu`, when someone writes one, still overrides it; no release removes or writes it.
+ */
+export const MACHINE_INSTALL_VCPU: Readonly<Record<ReleaseEnvironment, number>> = Object.freeze({ beta: 240, production: 240 });
+/** The running-vCPU quota the release assumes in each account; the cap above must stay below it. */
+export const ASSUMED_VCPU_QUOTA = 256;
+
+/**
  * CDK context the release passes (`-c <key>=<value>`) beyond the ones scripts/release-production.ts already derives (the firewall, the open phase, the sign-in label).
  * agentxReleaseEnvironment names the environment (infra/lib/release-environment.ts): the model register acts only where a Rovara release says so, never on a self-hosted install.
  * agentxVerificationResults=1 on both: known-failing and verification results (ROVARA_VERIFICATION_RESULTS) ran on beta first (plan 6.1, M6a); production follows by the owner's go of 2026-12-12 (PROD-CHECKLIST P7),
  * on the condition that beta's known-failing matrix cell proves it before the release.
  */
 export const CONTROL_PLANE_RELEASE_CONTEXT: Readonly<Record<ReleaseEnvironment, Readonly<Record<string, string>>>> = Object.freeze({
-  beta: Object.freeze({ agentxReleaseEnvironment: "beta", agentxVerificationResults: "1" }),
-  production: Object.freeze({ agentxReleaseEnvironment: "production", agentxVerificationResults: "1" }),
+  beta: Object.freeze({ agentxReleaseEnvironment: "beta", agentxVerificationResults: "1", agentxMachineInstallVcpu: String(MACHINE_INSTALL_VCPU.beta) }),
+  production: Object.freeze({ agentxReleaseEnvironment: "production", agentxVerificationResults: "1", agentxMachineInstallVcpu: String(MACHINE_INSTALL_VCPU.production) }),
 });
 
 /**

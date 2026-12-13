@@ -353,6 +353,11 @@ export const MODEL_GATEWAY_COMPANY_PARTITION_PREFIX = "COMPANY#";
 export const MODEL_GATEWAY_PROVIDERS = ["anthropic"] as const;
 /** Always at least this many copies serving (plan 7.5: two tasks). */
 export const MODEL_GATEWAY_MIN_TASKS = 2;
+/** Autoscaling (PLATFORM-SAFETY, finding 8), the same on every environment: never fewer than MODEL_GATEWAY_MIN_TASKS, at most this many (10 tasks of 0.5 vCPU = 5 Fargate vCPUs, inside a new account's default Fargate quota of 6). */
+export const MODEL_GATEWAY_MAX_TASKS = 10;
+/** Target tracking: add tasks when the average CPU passes this share, or when a task takes more than this many requests a minute. A long stream is one request, so the count is calls started, not calls open. */
+export const MODEL_GATEWAY_TARGET_CPU_PERCENT = 55;
+export const MODEL_GATEWAY_TARGET_REQUESTS_PER_TASK_MINUTE = 120;
 /** One call may stream for up to an hour (provider.ts CALL_HARD_CEILING_MS): a release lets open calls finish, and the load
  * balancer does not cut a quiet stream before it. */
 export const MODEL_GATEWAY_CALL_CEILING_SECONDS = 3600;
@@ -755,7 +760,7 @@ export class CloudModelGatewayStack extends Stack {
     const service = new ecs.FargateService(this, "Service", {
       cluster,
       taskDefinition: serveTask,
-      desiredCount: MODEL_GATEWAY_MIN_TASKS,
+      // No desiredCount: the autoscaling below owns the count, so a release never resets a busy service back to two tasks (CloudFormation keeps the live count when the property is absent).
       minHealthyPercent: 100,
       maxHealthyPercent: 200,
       circuitBreaker: { enable: true, rollback: true },
@@ -789,6 +794,12 @@ export class CloudModelGatewayStack extends Stack {
       deregistrationDelay: Duration.seconds(MODEL_GATEWAY_CALL_CEILING_SECONDS),
       healthCheck: { path: "/healthz", healthyHttpCodes: "200", interval: Duration.seconds(15), healthyThresholdCount: 2, unhealthyThresholdCount: 3 },
     });
+
+    // Finding 8: two fixed 0.5 vCPU tasks carried every model stream. Target tracking on CPU and on requests per task, min MODEL_GATEWAY_MIN_TASKS, max MODEL_GATEWAY_MAX_TASKS: scale out fast (a burst), scale in slowly (open streams
+    // may last an hour; a scaled-in task drains for MODEL_GATEWAY_CALL_CEILING_SECONDS first).
+    const scaling = service.autoScaleTaskCount({ minCapacity: MODEL_GATEWAY_MIN_TASKS, maxCapacity: MODEL_GATEWAY_MAX_TASKS });
+    scaling.scaleOnCpuUtilization("Cpu", { targetUtilizationPercent: MODEL_GATEWAY_TARGET_CPU_PERCENT, scaleOutCooldown: Duration.minutes(1), scaleInCooldown: Duration.minutes(15) });
+    scaling.scaleOnRequestCount("Requests", { requestsPerTarget: MODEL_GATEWAY_TARGET_REQUESTS_PER_TASK_MINUTE, targetGroup, scaleOutCooldown: Duration.minutes(1), scaleInCooldown: Duration.minutes(15) });
 
     // The daily price fetch: the same image in price-fetch mode (packages/model-gateway/src/process.ts runPriceFetch), its own role.
     const fetchLogs = new logs.LogGroup(this, "PriceFetchLogs", { retention: logs.RetentionDays.THREE_MONTHS, removalPolicy: RemovalPolicy.RETAIN });

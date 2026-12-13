@@ -49,7 +49,8 @@ export interface ChangeSetDescription {
 }
 
 export interface ChangeSetRecord {
-  part: "gateway";
+  /** Which stack the change set is for: "gateway" or "gatewayImages" here, "controlPlane" or "runtime" for the control plane release (scripts/release-protected-gate.ts); the key of protected.json `parts`. */
+  part: string;
   stack: string;
   changeSetName: string;
   changeSetId: string | null;

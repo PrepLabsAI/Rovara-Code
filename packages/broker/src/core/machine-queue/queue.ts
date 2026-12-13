@@ -22,6 +22,8 @@ import type { WaitClass, WaitReason } from "./pick-next.js";
 /** What the install says about machines. `company` is the most machines the company runs at once; `installVcpu` (when the operator set one) is the most vCPUs the install runs. Throws when unreadable: nothing is then granted, never more than should be. */
 export interface MachineCapacity {
   limits(): Promise<{ company: number; installVcpu?: number; /** The operator's drain (a rollback is coming): nothing new queues and every waiting run is granted whatever the caps say. Absent: the queue is on. */ drain?: boolean }>;
+  /** Told, once per pass, how many runs wait for a machine and how long the oldest has waited (counts and seconds only): the host turns it into a metric an alarm reads. A fault in it never stops the pass. */
+  observe?(sample: { waiting: number; oldestWaitSeconds: number }): void;
 }
 
 /** Runs of these origins are system work: they wait behind a person's start (design 3.4). */
