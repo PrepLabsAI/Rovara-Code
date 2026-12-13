@@ -9,9 +9,9 @@
 import {
   PLAN_CARD_WORDS, ROLE_WORDS, STAGE_ACTION_LABEL, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, stageOfWorkflowStage, taskStatusFor,
   type ActionOffer, type PersonRef, type RoleKey, type StopCode, type StopFixer, type TaskStatus, type TaskViewAction, type TaskViewCore, type TaskViewOutcome, type TaskViewStage, type TaskViewStatus,
-  CI_FIX_STOP_PREFIX, isLoginBypassHold, stopOf as stopWordsOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode,
+  CHECKS_NOT_PASSED_REASON, CI_FIX_STOP_PREFIX, checkFailedUnexplainedWords, isLoginBypassHold, legacyWorkflowStopOf, limitStopHeadline, readStop, workflowStopOf, stopOf as stopWordsOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode,
 } from "@agentx/contracts";
-import { typedBlockStopOf } from "./blocked-why.js";
+import { failedCheckNameOf, typedBlockStopOf } from "./blocked-why.js";
 import { pausedAtLimit } from "../task-flow/keep-going.js";
 import { planDocumentKindOf } from "../plan/answer.js";
 import { stopRefOf } from "./stop-ref.js";
@@ -215,7 +215,10 @@ function stopOf({ facts, state }: ViewInput): StopDraft | undefined {
   const typed = facts.runLost === true || facts.askedRole === "project_admin" ? undefined : typedBlockStopOf(workflow);
   const moves = isLoginBypassHold(workflow.blockReason) && workflow.stage === "VERIFY" ? "STOP_HOLD" : "STOP";
   if (typed !== undefined) return { code: typed.code, cause: clip(sentence(typed.cause), VIEW_STOP_CAUSE_MAX), moves, typed };
-  return { code: blockedCodeOf(facts), cause: causeOf(state.status, workflow.blockReason), moves };
+  const code = blockedCodeOf(facts);
+  // A stop at a failed check names the check and why Rovara stops (`checkFailedUnexplainedWords`), where the stored reason is only "Some checks failed or couldn't be run".
+  const failed = code === "CHECK_FAILING_NEW" && rovaraWords(workflow.blockReason ?? "") === CHECKS_NOT_PASSED_REASON ? failedCheckNameOf(workflow) : undefined;
+  return { code, cause: failed === undefined ? causeOf(state.status, workflow.blockReason) : clip(sentence(checkFailedUnexplainedWords(failed)), VIEW_STOP_CAUSE_MAX), moves };
 }
 
 /** Who fixes an untyped stop: the words table's own fixer for its code, so the page and every other surface name the same one. */
@@ -300,12 +303,24 @@ function moveOf(status: TaskViewStatus, input: ViewInput, holder: RoleKey | "ci"
   }
 }
 
+/**
+ * A task held at its own spending limit says which limit and what was spent (to a reader who may see the task's money: its owner or an admin), then the one move that works: the button's own words, never the generic "Retry it, or ask for changes"
+ * (beta 2026-12-13). A reader offered no way to raise the limit is told only of the close.
+ */
+function limitLineOf(input: ViewInput): { reason: string; next: string; nextOthers: string } {
+  const workflow = input.facts.workflow!;
+  const stop = workflowStopOf(workflow) ?? legacyWorkflowStopOf(workflow) ?? readStop(workflow.stop);
+  const lines = offerOf(input.actions, ["task.keep-going", "task.continue"]) !== undefined ? STATUS_LINES.pausedAtLimit : STATUS_LINES.pausedAtLimitNoRoom;
+  return { reason: limitStopHeadline(stop, input.readerIsOwner === true || input.readerIsAdmin === true), next: lines.next, nextOthers: lines.nextOthers };
+}
+
 /** What a decision gate says when a person's Stop is also on the task: the decision's own words, not the Stop's ("Retry it" would point at a button the reader does not have). */
 const DECISION_LINES: Readonly<Partial<Record<WaitCode, { reason: string; next: string; nextOthers: string }>>> = {
   PLAN_APPROVAL: STATUS_LINES.planWaiting, QUESTION: STATUS_LINES.questionsWaiting, REVIEW_FINDINGS: STATUS_LINES.decisionWaiting,
 };
 function lineOf(input: ViewInput, gate: Gate | undefined): { reason?: string | undefined; next?: string | undefined; nextOthers?: string | undefined } {
   if (gate?.code === "CHECKS_FAILING") return STATUS_LINES.checksNotFixing;
+  if (gate?.code === "TASK_LIMIT_REACHED" && atOwnLimit(input.facts)) return limitLineOf(input);
   // One set of words on every surface (beta 2026-12-13): a pull request that waits to be merged says "Ready to merge" and a document that waits to be approved says what it is ("Requirements to approve", "Design to approve", "Plan to approve"), as the
   // task page's card does, never the older "A decision is waiting" or "The plan is waiting for approval" that Slack and Linear printed.
   if (gate?.code === "READY_TO_MERGE") return STATUS_LINES.readyToMerge;

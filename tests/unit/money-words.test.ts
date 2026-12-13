@@ -17,7 +17,7 @@ describe("the shared money words", () => {
     expect(spentOfLimitWords(4_980_001, 5_000_000)).toBe("about $4.98 spent of $5.00");
     // Never rounded UP: $0.0228 against a $0.01 limit is about $0.02, not $0.03.
     expect(spentOfLimitWords(22_765, 10_000)).toBe("about $0.02 spent of $0.01");
-    expect(spentOfLimitWords(0, 10_000)).toBe("about $0.00 spent of $0.01");
+    expect(spentOfLimitWords(0, 10_000)).toBe("under $0.01 spent of $0.01");
     expect(spentOfLimitWords(4_985_000, 5_000_000)).toBe("about $4.99 spent of $5.00");
     expect(spentOfLimitWords(undefined, 5_000_000)).toBeUndefined();
     expect(spentOfLimitWords(-1, 5)).toBeUndefined();

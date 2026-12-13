@@ -330,6 +330,29 @@ describe("a toolchain Rovara cannot provide for its proof checks (beta trial 4: 
     expect(w.rows()[0]).toMatchObject({ repo: "web", outcome: "limits", reason: "needs_version" });
     expect((w.rows()[0]!["notes"] as string[]).join(" ")).toContain("needs Go 1.27.5; Rovara offers Go 1.26.12");
   });
+  it("a check that passed while setting up but that a proof check could never run is not shown as passing (beta 2026-12-13: `go test` passed (took 19 s) beside `needs Go 1.27.5`)", async () => {
+    const w = await world({ scans: { web: scanOf("web", ["go mod download"], [["unit", "go test ./..."], ["lint", "npm run lint"]]) } });
+    await mkdir(join(w.rootPath, "repo", "web"), { recursive: true });
+    await writeFile(join(w.rootPath, "repo", "web", "go.mod"), "module example.com/x\n\ngo 1.27.5\n");
+    await runEnvironmentSession(w.input);
+    const row = w.rows()[0]!;
+    expect(row).toMatchObject({ repo: "web", outcome: "limits", reason: "needs_version" });
+    const checks = row["checks"] as Array<{ id: string; result?: { status: string } }>;
+    expect(checks.find((check) => check.id === "unit")?.result).toBeUndefined();
+    expect(checks.find((check) => check.id === "lint")?.result).toMatchObject({ status: "passed" });
+    const notes = (row["notes"] as string[]).join(" ");
+    expect(notes).toContain("unit passed while setting up, which has the internet");
+    expect(notes).toContain("needs Go 1.27.5; Rovara offers Go 1.26.12");
+    expect(notes).toContain("not counted as passing");
+  });
+  it("a go.mod the image's Go meets keeps its passing check", async () => {
+    const w = await world({ scans: { web: scanOf("web", ["go mod download"], [["unit", "go test ./..."]]) } });
+    await mkdir(join(w.rootPath, "repo", "web"), { recursive: true });
+    await writeFile(join(w.rootPath, "repo", "web", "go.mod"), "module example.com/x\n\ngo 1.22\n");
+    await runEnvironmentSession(w.input);
+    expect((w.rows()[0]!["checks"] as Array<{ result?: { status: string } }>)[0]?.result).toMatchObject({ status: "passed" });
+    expect((w.rows()[0]!["notes"] as string[]).join(" ")).not.toContain("passed while setting up");
+  });
   /** A machine with a tool store whose network is go.dev: the release list, and an archive that is a 302 to dl.google.com (the real download code runs; only fetch is fake). */
   const goDevMachine = async (blocked: boolean): Promise<void> => {
     const store = await mkdtemp(join(tmpdir(), "go-store-"));

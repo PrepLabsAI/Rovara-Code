@@ -40,12 +40,24 @@ const nearestCentWords = (micros: number): string => {
   return `$${String(Math.floor(cents / 100))}.${String(cents % 100).padStart(2, "0")}`;
 };
 
+/** What the nearest cent cannot show: an amount of less than half a cent reads "$0.00", which says nothing happened. */
+export const UNDER_A_CENT_WORDS = "under $0.01";
+
+/** What a task spent, to the nearest cent ("$0.03"), or "under $0.01" when that would read "$0.00" (beta 2026-12-13: "about $0.00 spent of $0.10" read as a stop for no reason). Undefined when it is not a believable figure. */
+export const spentAmountWords = (spentMicros: unknown): string | undefined =>
+  !isMoneyMicros(spentMicros) ? undefined : Math.round(spentMicros / 10_000) === 0 ? UNDER_A_CENT_WORDS : nearestCentWords(spentMicros);
+
+/** A limit to the nearest cent ("$0.10"); undefined when it is not a believable figure or is $0 (no AI is not a limit that was reached). */
+export const limitAmountWords = (limitMicros: unknown): string | undefined => (isMoneyMicros(limitMicros) && limitMicros > 0 ? nearestCentWords(limitMicros) : undefined);
+
 /**
  * What a task spent against its own limit, as one phrase: "about $4.98 spent of $5.00". Both are to the nearest cent (a task that spent $0.0228 against a $0.01 limit says "about $0.02 spent of $0.01", never $0.03), and
- * the spend is always "about": the cent is a rounding of the real figure. Undefined when either figure is not a believable whole micro-dollar count, or the limit is $0 (no AI is not a limit that was reached).
+ * the spend is "about": the cent is a rounding of the real figure. Spend under half a cent says "under $0.01 spent of $0.10", never "$0.00". Undefined when either figure is not a believable whole micro-dollar count, or the limit is $0 (no AI is not a limit that was reached).
  */
-export const spentOfLimitWords = (spentMicros: unknown, limitMicros: unknown): string | undefined =>
-  isMoneyMicros(spentMicros) && isMoneyMicros(limitMicros) && limitMicros > 0 ? `about ${nearestCentWords(spentMicros)} spent of ${nearestCentWords(limitMicros)}` : undefined;
+export const spentOfLimitWords = (spentMicros: unknown, limitMicros: unknown): string | undefined => {
+  const spent = spentAmountWords(spentMicros), limit = limitAmountWords(limitMicros);
+  return spent === undefined || limit === undefined ? undefined : `${spent === UNDER_A_CENT_WORDS ? "" : "about "}${spent} spent of ${limit}`;
+};
 
 /** The shares of a task's own spending limit that are warned about, once each, on the way to the stop (owner decision D7, 2026-12-10). Ascending. */
 export const SPEND_WARNING_PERCENTS = [75, 90] as const;

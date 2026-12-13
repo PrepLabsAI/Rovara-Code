@@ -69,6 +69,7 @@ export async function runRepo(ctx: RunContext, repository: SetupAgentRepository)
   toolchainLimit(ctx, repository, work);
   await closeSandbox(ctx);
   await verifyStep(ctx, repository, work);
+  holdBackRefusedChecks(ctx, repository, work);
   return rowOf(ctx, work, aiStart);
 }
 
@@ -349,6 +350,22 @@ function toolchainLimit(ctx: RunContext, repository: SetupAgentRepository, work:
   work.outcome = "limits";
   work.reason ??= "needs_version";
   for (const sentence of refusals.slice(0, 3)) work.notes.push(`Checks that prove a change cannot run here: ${sentence}.`);
+}
+
+/**
+ * A check that passed while setting up but that a proof check could never run is not shown as a passing check (beta 2026-12-13: "needs Go 1.27.5; Rovara offers Go 1.26.12" beside "go test ... passed (took 19 s)"). Setting up has the internet, so
+ * `go` fetched the newer Go and the test passed; a proof check runs without it, with the image's and the tool store's tools only, and cannot. The result is taken off the check (it reads "not run", as every check of this repository does when it is
+ * run for proof), and one note says why, in the words the check itself gives.
+ */
+function holdBackRefusedChecks(ctx: RunContext, repository: SetupAgentRepository, work: Work): void {
+  const refuse = ctx.toolchainRefusers.get(repository.name);
+  if (refuse === undefined) return;
+  const held = work.checks.filter((check) => check.result?.status === "passed" && refuse(check.text) !== undefined);
+  if (held.length === 0) return;
+  for (const check of held) { delete check.result; delete check.tests; }
+  const sentence = refuse(held[0]!.text)!;
+  const names = held.slice(0, 2).map((check) => check.label).join(", ") + (held.length > 2 ? ` and ${String(held.length - 2)} more` : "");
+  work.notes.push(`${names} passed while setting up, which has the internet; the checks that prove a change run without it and cannot run ${held.length === 1 ? "it" : "them"} (${sentence}), so ${held.length === 1 ? "it is" : "they are"} not counted as passing.`.slice(0, 400));
 }
 
 /** The address the install could not reach, when the repository did not end `ok` and asked for nothing else. */

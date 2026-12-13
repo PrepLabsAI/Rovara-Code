@@ -9,7 +9,7 @@
 // design review. A workflow that carries any of them is not one this install starts. The second review by another company is here (`core/second-review`): the review step asks the service
 // at its start and at its end, and without one the review is exactly what it was.
 import {
-  CheckReportSchema, WORKFLOW_BLOCK_REASONS, candidateCaptureBlockReasonIn, rovaraWords, stepEndedWords, stopWords, type Stop, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
+  CheckReportSchema, WORKFLOW_BLOCK_REASONS, candidateCaptureBlockReasonIn, rovaraWords, sameStopWords, stepEndedWords, stopWords, type Stop, WORKFLOW_HISTORY_REWRITTEN_MESSAGE, WORKFLOW_LEFTOVER_PROCESSES_MESSAGE, WORKFLOW_NO_CODE_CHANGE_MESSAGE, WORKFLOW_REVIEW_RESULT_INCOMPLETE_MESSAGE,
   WORKFLOW_RULE_FILES_UNVERIFIED_MESSAGE, WORKFLOW_SETUP_CHANGED_FILES_MESSAGE, WorkflowSnapshotSchema, WORKFLOW_MISSING_COMMITTED_SOURCE_EXPORT_REASON,
   BROWSER_RUNNER_WORDS, WORKFLOW_APPLICATION_ACCOUNTS_CHANGED_PREFIX, WORKFLOW_APPLICATION_RUNTIME_UNUSABLE_PREFIX, WORKFLOW_APPLICATION_SELECTION_CHANGED_PREFIX, blockWorkflow, createCandidateManifest, endWorkflowCiFixUnrelated, noChangeFindingsFrom, recordWorkflowVerification,
   submitWorkflowReview, workflowIsReviewOnly, workflowPullRequestTrees, workflowReviewRoles, workflowSelectedChecks,
@@ -61,7 +61,7 @@ export function runEndedReason(mode: "IMPLEMENT" | "CHECKS" | "REVIEW", status: 
 }
 
 /** The typed stop a block keeps, only while the block is that stop's own words (`workflowStopOf` reads it back by them). */
-const stoppedAt = (ended: Ended, reason: string): { stop?: Stop } => (ended.stop !== undefined && reason === stopWords(ended.stop) ? { stop: ended.stop } : {});
+const stoppedAt = (ended: Ended, reason: string): { stop?: Stop } => (ended.stop !== undefined && sameStopWords(reason, ended.stop) ? { stop: ended.stop } : {});
 
 /** A rerun of the checks that ran on other code than the code the task holds. */
 export const CHECKED_OTHER_CODE_REASON = WORKFLOW_BLOCK_REASONS.checkedOtherCode;
