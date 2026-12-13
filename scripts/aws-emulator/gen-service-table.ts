@@ -20,11 +20,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 export const ENGINE_NAME = "aws-emulator";
-export const ENGINE_VERSION = "1.0.1217";
-export const ENGINE_COMMIT = "52a5b51fd7465f4127609162d30f66f3dd065839";
+export const ENGINE_VERSION = "1.0.1222";
+export const ENGINE_COMMIT = "10e310aa5ba454e41771a7a6d063abbe7e1567f6";
 /** sha256 of the scores file as released (gzip) and of the same file unzipped. */
-export const SCORES_SHA256_GZ = "d43f3cbd7c1d2e9b35186b679c00b28fb47afd3729e74573f8333f2a2059fc75";
-export const SCORES_SHA256_JSON = "0e74ff9b58bfe2d5693c7b24e43140100bbf3d2fba99aba13bc9b3021c3815f2";
+export const SCORES_SHA256_GZ = "03c79391e64de993ed77abbac34438e63140cbbe8a6084b4f82d07c8dc525894";
+export const SCORES_SHA256_JSON = "03ac239e714103b27e8c1aa371822655c9a56078969b9aba0aa76bb65f6402d9";
 export const SCORES_SCHEMA_VERSION = 1;
 
 const SERVICE_KEY = /^[a-z][a-z0-9-]{1,39}$/u;

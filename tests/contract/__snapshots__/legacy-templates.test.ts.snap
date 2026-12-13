@@ -14147,7 +14147,7 @@ exports[`legacy production templates > AgentXProductionFoundation is unchanged 1
           },
           {
             "Key": "Starter",
-            "Value": "rovara-local-aws-1.0.1217",
+            "Value": "rovara-local-aws-1.0.1222",
           },
         ],
       },

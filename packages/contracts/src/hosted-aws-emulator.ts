@@ -34,15 +34,15 @@ export const HOSTED_AWS_EMULATOR_BUILD = {
   /** The public snapshot of the fork (the Go front, its licence files and README), cloned anonymously. Only source is public; the image never is. */
   forkRepository: "https://github.com/rovaracli/rovara-local-aws",
   /**
-   * The snapshot commit (`snapshot/4fc51481cd93`: the fork's rovara/engine-1.0.385 for CI). The build refuses a checkout that is not exactly this commit. The front at this commit is engine-agnostic at run time
-   * (it starts whatever engine binary the image holds), but its service identification tables (front/services_gen.go) were generated from the 1.0.385 table: until the fork publishes a front
-   * regenerated from the 1.0.1217 table, the 21 services 1.0.1217 added and the members it added to shared signing names are not told apart by the front (ledger and per-service disable).
+   * The snapshot commit (`snapshot/<first 12 of it>` on the fork): the fork's rovara/engine-<release> branch for CI. The build refuses a checkout that is not exactly this commit. The front at this commit is
+   * engine-agnostic at run time (it starts whatever engine binary the image holds), but its service identification tables (front/services_gen.go) are generated from the service table of ONE release, so this commit
+   * must be the front regenerated for `AWS_EMULATOR_ENGINE_VERSION` (the fork's `gen -check` proves it against Code's table; they move together).
    */
-  forkCommit: "db7decc7fcafc3f743e31d6421b70a63911552c0",
+  forkCommit: "49f9e2f59e1ef4d1f26681d83999bc7659ed7f46",
   /** The image's one platform: every Rovara machine is x86_64. */
   platform: "linux/amd64",
-  /** AWS's signed x86_64 package of the table's engine release (1.0.1217), `aws-emulator_1.0.1217-1_amd64.deb`, downloaded and verified 2026-12-13 (sha256, and gpgv VALIDSIG by the signer below). */
-  engineDebSha256: "41050bc3689ca4bbaf22a0aba9cde0c5031b36918d07639829661a2902a942da",
+  /** The sha256 of AWS's signed x86_64 package of the table's engine release (`aws-emulator_<AWS_EMULATOR_ENGINE_VERSION>-1_amd64.deb`), read after the gpgv VALIDSIG by the signer below (the Containerfile checks both again). */
+  engineDebSha256: "5f04ca25922d1f43a499e1ac643e7f0821db1cf01b999638ded8359bffa9cba8",
   /** The fingerprint of AWS's publishing key: the only key the package's signature may be by. */
   engineSignerFingerprint: "98BCF336A3BE53B734E967C52E5BF49BD940F624",
   engineBaseUrl: "https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS",
