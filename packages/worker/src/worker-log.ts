@@ -141,6 +141,25 @@ export function logWorkerStarted(sink: WorkerLogSink, input: WorkerStartedInput)
   });
 }
 
+export interface BrowserRunnerStatusInput {
+  checks: { readonly status: string; readonly reason?: string };
+  browser: { readonly status: string; readonly reason?: string };
+}
+
+/**
+ * Why this worker does or does not list browser checks and browser evidence on /ping. `worker.started` is written before the first availability check answers, so it never shows these features
+ * (the executor image, the shared runtime directory and the image on the host are judged in the background); this line is written once when the first answer is known and again whenever it changes.
+ * The reasons are fixed codes (`executor-image-not-configured`, `no-shared-runtime-directory`, `executor-image-not-on-host`), never a value.
+ */
+export function logBrowserRunnerStatus(sink: WorkerLogSink, input: BrowserRunnerStatusInput): void {
+  write(sink, "info", () => ({
+    component: "worker",
+    event: "worker.browser_runner",
+    applicationChecks: defined({ status: checked(input.checks.status, ENUM_VALUE) ?? "unknown", reason: input.checks.reason === undefined ? undefined : checked(input.checks.reason, ENUM_VALUE) ?? "unspecified" }),
+    browserEvidence: defined({ status: checked(input.browser.status, ENUM_VALUE) ?? "unknown", reason: input.browser.reason === undefined ? undefined : checked(input.browser.reason, ENUM_VALUE) ?? "unspecified" }),
+  }));
+}
+
 export interface WorkerInvocationLog {
   finished(outcome: Exclude<WorkerInvocationOutcome, "failed">): void;
   failed(error: unknown): void;
