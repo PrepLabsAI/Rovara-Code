@@ -221,11 +221,13 @@ describe("the broker's dispatch", () => {
   const depsFor = (value: BrowserEvidenceRecipe | undefined, reader: ReturnType<typeof approvedWith>["artifacts"]) => ({ keepEvidence: (async () => undefined) as never, artifacts: reader as never, browserEvidence: { recipe: async () => value, linesOf: async () => [] } });
   const partOf = (value: BrowserEvidenceRecipe | undefined, mode: "CHECKS" | "IMPLEMENT", pageChecks: PageCheck[] | undefined) => { const { workflow, artifacts } = approvedWith(pageChecks); return browserEvidencePart(depsFor(value, artifacts), task, mode, workflow); };
 
-  it("sends the approved plan's checks with the recipe in a verification run, and never in a coding run", async () => {
+  it("sends the approved plan's checks with the recipe in a verification run and in a coding run (which takes the pictures too), the coding run still requiring nothing", async () => {
     const checked = await partOf(recipe, "CHECKS", [check()]);
     expect(checked.payload.browserEvidencePageChecks).toEqual([check()]);
     expect(checked.requires).not.toContain(BROWSER_EVIDENCE_ASSERTIONS_FEATURE);
-    expect((await partOf(recipe, "IMPLEMENT", [check()])).payload).not.toHaveProperty("browserEvidencePageChecks");
+    const coding = await partOf(recipe, "IMPLEMENT", [check()]);
+    expect(coding.payload.browserEvidencePageChecks).toEqual([check()]);
+    expect(coding.requires).toEqual([]);
   });
 
   it("sends none without a recipe, for a recipe with a sign-in, or with no checks", async () => {

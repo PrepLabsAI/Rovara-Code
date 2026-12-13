@@ -83,6 +83,8 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   "task.browserEvidenceVideo.v1",
   // Rung 2 of the zero-setup browser proof: a CHECKS run that carries `browserEvidencePageChecks` (the approved plan's page assertions, data only, signed-out pages) evaluates them on the base code and on the change in the same run and reports a verdict per assertion (browser-evidence-page-checks.ts, the executor's browser-evidence-assertions.ts).
   "task.browserEvidenceAssertions.v1",
+  // The same page assertions on a coding run: it evaluates `browserEvidencePageChecks` at its end, only in a clean proof round and never in the agent's sandbox (browser-evidence-stage.ts `saveCodingRunBrowserEvidence`), so a task with no CHECKS rerun still gets its page verdicts.
+  "task.browserEvidenceCodingAssertions.v1",
   // Rung 3: a CHECKS run that carries `browserEvidenceSignedIn` (the approved plan's signed-in checks, the verified app and its sign-in facts) keeps one row per requirement: the verdicts of the host's signed-in runner, or the fixed reason it could not run here (browser-evidence-signed-in.ts).
   "task.browserEvidenceSignedIn.v1",
   // TE-H1 stage 3: a review's context may carry the browser evidence of the changed pages (per page: before and after taken or why not, console errors) and a few masked pictures (review.ts, browser-evidence-review.ts).

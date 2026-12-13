@@ -7,7 +7,7 @@ import { type BrowserEvidenceNotRunReason, ALREADY_FAILING_WORDS, checkedNotProv
 import { contentProofOf } from "./content-only.js";
 import { inertLine } from "./inert-text.js";
 import { ASSERTION_FAILED_WORDS, buildProofSummary, type ProofAssertionInput, type ProofPictureInput, type ProofSummaryInput } from "./proof-summary.js";
-import { browserPicturesOf } from "./proof-pictures.js";
+import { pictureCoversOf, proofPicturesOf } from "./proof-pictures.js";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 import { boundEvidence, evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
 import { allAlreadyFailing, signedInInputOf, buildProofTable, changedTestFilesOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput, type ProofTestRules, pageCheckInputOf, promptCheckInputOf } from "./proof-table.js";
@@ -36,6 +36,8 @@ export interface ProofContext {
   signedInRows?: readonly SignedInUnitRow[] | undefined;
   /** AI behaviour checks: the artifact the CHECKS run saved for exactly this code (`promptChecksOfTask`). Absent: none was saved (a requirement a prompt check was planned for then reads "could not check"). */
   promptChecks?: PromptChecksArtifact | undefined;
+  /** The pictures of the change's pages from the browser run, as the proof record carries them (`browserEvidence.picturesOf`). Absent: those the context's own `evidence.read` names, if any. A picture is evidence beside a requirement and never proves it. */
+  pictures?: readonly ProofPictureInput[] | undefined;
   /** What the plan's dry run found for each proposed check on the unchanged code (see `ProofTableInput.checkBaseRuns`); absent when none was recorded. */
   checkBaseRuns?: ProofTableInput["checkBaseRuns"];
   /** The test proof read for this code; the table ignores it unless it is bound to the workflow's candidate digest. */
@@ -137,11 +139,12 @@ const stateWordsOf = (item: ProofEvidence): string => (item.alreadyFailing === t
 const notesOf = (row: ProofRow): string => (row.notes === undefined || row.notes.length === 0 ? "" : ` (${row.notes.map((note) => inertLine(note, 200).replace(/[|\r\n]/gu, " ")).join("; ")})`);
 
 /** What `buildProofSummary` needs to judge browser assertions: the recorded assertions, the candidate and approved-plan digests they must carry, and the roles each requirement names. */
-export type AssertionFacts = Pick<ProofSummaryInput, "assertions" | "candidateDigest" | "planDigest" | "requirementRoles">;
+export type AssertionFacts = Pick<ProofSummaryInput, "assertions" | "candidateDigest" | "planDigest" | "requirementRoles" | "pictureCovers">;
 
 /** The assertion facts of a workflow and its proof context: the candidate build and the latest plan artifact's digest (the plan the owner approved), which the assertions must be frozen with. */
 export function assertionFactsOf(workflow: WorkflowSnapshot, proof: ProofContext | undefined): AssertionFacts {
-  return { assertions: proof?.assertions, candidateDigest: workflow.candidate?.digest, planDigest: workflow.artifacts.filter((artifact) => artifact.type === "plan").at(-1)?.sha256, requirementRoles: proof?.assertionRoles };
+  const pictureCovers = pictureCoversOf(proof?.plan, proofPicturesOf(proof, workflow.candidate?.digest));
+  return { assertions: proof?.assertions, candidateDigest: workflow.candidate?.digest, planDigest: workflow.artifacts.filter((artifact) => artifact.type === "plan").at(-1)?.sha256, requirementRoles: proof?.assertionRoles, ...(pictureCovers === undefined ? {} : { pictureCovers }) };
 }
 
 /** The requirements the proof record counts as proven, each with HOW it was proven (`ProvenBy`) and the labels of the checks behind it. */
@@ -320,7 +323,7 @@ export function proofSection(workflow: WorkflowSnapshot, proof: ProofContext | u
   const design = proof?.design;
   const designLinks = design === undefined ? undefined : design.linksFor(flatClaimIds(plan.claims));
   const table = proofTableOf(workflow, proof, changedFiles, plan, designLinks);
-  const { proven: provenIds, downgraded, shown: reading } = recordFactsOf(table, new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim.text])), browserPicturesOf(proof?.evidence?.read, workflow.candidate?.digest), assertionFactsOf(workflow, proof));
+  const { proven: provenIds, downgraded, shown: reading } = recordFactsOf(table, new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim.text])), proofPicturesOf(proof, workflow.candidate?.digest), assertionFactsOf(workflow, proof));
   const notTestedItems = notTestedWithout(table, provenIds);
   return (level) => {
     const { folded, shown } = foldedAndShown(table, level, downgraded);
@@ -388,7 +391,7 @@ export function proofParts(workflow: WorkflowSnapshot, proof: ProofContext | und
   const table = proofTableOf(workflow, proof, changedFiles, plan, designLinks);
   const claimTexts = new Map(flatClaims(plan.claims).map((claim) => [claim.id, claim.text]));
   // The one rule for "proven" (proof-summary.ts): the table's words, the verdict's count and the task page's count all read these ids.
-  const pictures = browserPicturesOf(proof?.evidence?.read, workflow.candidate?.digest);
+  const pictures = proofPicturesOf(proof, workflow.candidate?.digest);
   const { proven: provenIds, downgraded, shown: reading } = recordFactsOf(table, claimTexts, pictures, assertionFactsOf(workflow, proof));
   const notTestedItems = notTestedWithout(table, provenIds);
   return {

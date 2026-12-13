@@ -5,7 +5,7 @@ import { withEvalChangedPromptClassifier } from "./verification/eval-changed-pro
 import { runPromptChecksStep } from "./verification/prompt-check-step.js";
 import type { PromptCheckHost } from "./verification/prompt-check-binding.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
-import { bindTestServicesToProof, stageProof } from "./proof-round-wiring.js";
+import { bindTestServicesToProof, proofRoundFor, stageProof } from "./proof-round-wiring.js";
 import { EVAL_ROUND_ARTIFACT, type PromptChecksPayload, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedDisputesOf, statedReasonsOf, type StatedCheckDispute, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
@@ -97,7 +97,7 @@ import { assertWorkspaceReset, withWorkspaceGuard } from "./workspace-quarantine
 import { assertStepMayRun } from "./install-pending.js";
 import { beforeOriginalRuns, isWorkspaceUnsafe, gitOriginalCode, keepingAgentTree, recoverAgentFiles, type OriginalCode } from "./verification/original-code.js";
 import type { BrowserEvidenceWorkInput, collectBrowserEvidence, lookAtPage } from "./browser-evidence-run.js";
-import { codingRunBrowserRecipe, saveStageBrowserEvidence } from "./browser-evidence-stage.js";
+import { codingRunBrowserRecipe, saveCodingRunBrowserEvidence, saveStageBrowserEvidence } from "./browser-evidence-stage.js";
 import { lookAtPageToolFor } from "./browser-look-tool.js";
 import { newTestsComparison } from "./verification/build-test-proof-run.js";
 import { runTestProof, serializeTestProof, withGeneralFakeFacts, withScriptedReplyFacts } from "./verification/test-proof.js";
@@ -1638,8 +1638,12 @@ async function runTask(
       const codingRecipe = codingRunBrowserRecipe(invocation.payload);
       const captureBrowserEvidence = codingRecipe === undefined ? undefined
         : async (candidate: readonly CandidateRepository[]): Promise<void> => {
-          await saveStageBrowserEvidence({
-            recipe: codingRecipe, repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep), candidate, rootPath: canonicalRoot, runners: checkRunners, sandboxName: sandbox?.name, dependencies,
+          const repositories = candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep);
+          // The page checks are judged only in a clean proof round (never in the sandbox the agent worked in); the pictures as before.
+          await saveCodingRunBrowserEvidence({
+            cleanRound: () => proofRoundFor({ injectedRunners: dependencies.checkRunners, taskShell: dependencies.taskShell, sandbox, devcontainer: devcontainer !== undefined, bashOperations: bashOperations !== undefined, localShell,
+              testServices: false, rootPath: canonicalRoot, operationId: invocation.operationId, repositories, candidate: candidate.map(({ repositoryId, commitSha, treeSha }) => ({ repositoryId, commitSha, treeSha })), progress: (message) => { void emit("progress", { message }).catch(() => undefined); } }),
+            recipe: codingRecipe, pageChecks: invocation.payload.browserEvidencePageChecks, repositories, candidate, rootPath: canonicalRoot, runners: checkRunners, sandboxName: sandbox?.name, dependencies,
             discardReports: async () => { await discardCheckReports(readiness, canonicalRoot, candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase)).catch(() => undefined); },
             docker: dependencies.docker ?? fileToolsDocker, signal: verificationStop.signal, budgetMs: checkBudgetMs(), progress: (message) => emit("progress", { message }),
           });

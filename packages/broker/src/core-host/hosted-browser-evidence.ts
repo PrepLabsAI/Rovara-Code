@@ -13,7 +13,7 @@ import { deriveBrowserRecipe, planNeedsAPage, recipePagesOf, type DerivedBrowser
 import { readProjectProfile } from "../core/environment/profile-store.js";
 import { signedInAppOf } from "../core/proof/signed-in-app.js";
 import type { BrowserEvidenceNotRunReason, PlanDocument } from "@agentx/contracts";
-import { sessionPageUrl } from "../core/decisions/open-path.js";
+import { taskPageUrl } from "../core/decisions/open-path.js";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import { createHostedEvidence, type HostedEvidenceOptions } from "./hosted-evidence.js";
 
@@ -63,11 +63,15 @@ export function hostedBrowserEvidence(options: HostedBrowserEvidenceOptions): No
     },
     async linesOf(task, candidateDigest) {
       if (task.companyId !== options.companyId) return [];
-      return evidence.browserEvidenceLinesOf(task, candidateDigest, { taskLink: sessionPageUrl(options.webAppOrigin(), task.sessionId) });
+      return evidence.browserEvidenceLinesOf(task, candidateDigest, { taskLink: taskPageUrl(options.webAppOrigin(), task.taskId) });
     },
     async pageAssertionsOf(task, candidateDigest, pageChecksDigest) {
       if (task.companyId !== options.companyId) return undefined;
       return evidence.pageAssertionsOf(task, candidateDigest, pageChecksDigest);
+    },
+    async picturesOf(task, candidateDigest) {
+      if (task.companyId !== options.companyId) return [];
+      return evidence.browserPicturesOf(task, candidateDigest);
     },
     async notRunOf(task, candidateDigest) {
       if (task.companyId !== options.companyId) return undefined;
