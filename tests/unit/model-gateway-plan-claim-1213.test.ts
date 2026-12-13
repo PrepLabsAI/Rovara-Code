@@ -5,13 +5,13 @@ import { denyNetwork } from "./model-gateway-no-network.js";
 beforeAll(denyNetwork);
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
-import { TASK_KEY_PURPOSE } from "@agentx/contracts";
+import { PROMPT_CHECK_LIMITS, TASK_KEY_PURPOSE } from "@agentx/contracts";
 import type { TokenSigner } from "../../packages/broker/src/developer/tokens.js";
 import { PLAN_APPROVAL_AUDIENCE as BROKER_AUDIENCE, PLAN_APPROVAL_TOKEN_TYPE as BROKER_TYPE, PLAN_CLAIM_SECONDS, PLAN_SELECTION_PREFIX as BROKER_PREFIX, signPlanApprovalClaim } from "../../packages/broker/src/core-host/prompt-checks-access-http.js";
 import { FixedCapsSource } from "../../packages/model-gateway/src/caps.js";
 import { storedEvalApprovals, storedEvalBudget } from "../../packages/model-gateway/src/eval-approvals.js";
 import { StaticInstallRegistry } from "../../packages/model-gateway/src/installs.js";
-import { PLAN_APPROVAL_AUDIENCE, PLAN_APPROVAL_MAX_SECONDS, PLAN_APPROVAL_TOKEN_KIND, PLAN_APPROVAL_TOKEN_TYPE, PLAN_APPROVER_PROVIDER } from "../../packages/model-gateway/src/plan-approval-claim.js";
+import { PLAN_APPROVAL_AUDIENCE, PLAN_APPROVAL_MAX_SECONDS, PLAN_APPROVAL_TOKEN_KIND, PLAN_APPROVAL_TOKEN_TYPE, PLAN_APPROVER_PROVIDER, PLAN_CLAIM_MAX_CALLS, PLAN_CLAIM_MAX_COST_MICROS, verifiedPlanApproval, type PlanApprovalClaims } from "../../packages/model-gateway/src/plan-approval-claim.js";
 import { EVAL_HOLD_PATH, PLAN_SELECTION_PREFIX, ProductEvalStages } from "../../packages/model-gateway/src/product-eval.js";
 import { createSignedTokenVerifier } from "../../packages/model-gateway/src/token.js";
 import { handleGateway, type GatewayDependencies } from "../../packages/model-gateway/src/server.js";
@@ -159,6 +159,40 @@ describe("a plan-keyed hold is approved by the broker's signed claim", () => {
       expect((await planHold(k, claim)).status).toBe(422);
     } finally { clock.at = now; }
     expect((await planHold(k, claim)).status).toBe(200);
+  });
+
+  // Review 2134: each expiry guard on its own. The verifier lets an expired token through for 30 seconds of skew, so the claim check must refuse it by itself; and a stage's approval whose `expiresAt` is past holds nothing even
+  // from a source that did not check (the stages' own guard).
+  it("the claim check alone refuses a claim inside the verifier's skew allowance: at its expiry, and 5 seconds past it", async () => {
+    const at = now;
+    const base: PlanApprovalClaims = { iss: claims.iss, aud: PLAN_APPROVAL_AUDIENCE, jti: randomUUID(), iat: secs - 600, nbf: secs - 630, exp: secs + 60, cid, pid, tid: claims.tid, dig: DIGEST, calls: 400, cost: 4_000_000 };
+    const want = { taskId: claims.tid, selection: SELECTION, inputsDigest: DIGEST, claim: "x" };
+    const verifyAs = (c: PlanApprovalClaims) => async () => c;
+    expect(await verifiedPlanApproval(verifyAs(base), claims.iss, cid, pid, want, at)).toMatchObject({ maxCalls: 400, maxCostMicros: 4_000_000, expiresAt: (secs + 60) * 1000 });
+    expect(await verifiedPlanApproval(verifyAs({ ...base, exp: secs }), claims.iss, cid, pid, want, at)).toBeUndefined();
+    expect(await verifiedPlanApproval(verifyAs({ ...base, exp: secs - 5 }), claims.iss, cid, pid, want, at)).toBeUndefined();
+  });
+
+  it("the stages refuse an approval whose expiresAt has passed, even when the source returned it", async () => {
+    const approval = (expiresAt: number) => ({ selection: SELECTION, inputsDigest: DIGEST, maxCalls: 400, maxCostMicros: 4_000_000, expiresAt, approver: { personId: `task:${claims.tid}`, provider: PLAN_APPROVER_PROVIDER } });
+    const stagesWith = (expiresAt: number) => new ProductEvalStages({ approvals: { current: async () => approval(expiresAt), roleOf: async () => "maintainer" as const }, now: () => clock.at });
+    const at = async (expiresAt: number) => {
+      const g = await productGateway({ evalStages: stagesWith(expiresAt), companyCaps: new FixedCapsSource({ task: 1_000_000_000, projectMonth: 1_000_000_000, companyMonth: 1_000_000_000 }) });
+      return (await planHold({ g }, "x")).status;
+    };
+    expect(await at(now + 60_000)).toBe(200);
+    expect(await at(now)).toBe(422);
+    expect(await at(now - 5_000)).toBe(422);
+  });
+
+  // Review 2134: the gateway's own ceiling on a claim (not only the broker's): a task's prompt-check cap.
+  it("refuses a claim above a task's prompt-check cap even when signed by the broker and matched by the grant; the ceiling equals the contracts' limits", async () => {
+    expect(PLAN_CLAIM_MAX_CALLS).toBe(PROMPT_CHECK_LIMITS.appCalls);
+    expect(PLAN_CLAIM_MAX_COST_MICROS).toBe(PROMPT_CHECK_LIMITS.appCostMicros);
+    const k = await kitOf({ budget: { calls: 100_000, costMicros: 1_000_000_000 } });
+    expect((await planHold(k, await claimOf({ maxCalls: 401 }), { grant: { maxCalls: 401 } })).status).toBe(422);
+    expect((await planHold(k, await claimOf({ maxCostMicros: 4_000_001 }), { grant: { maxCostMicros: 4_000_001 } })).status).toBe(422);
+    expect((await planHold(k, await claimOf())).status).toBe(200);
   });
 
   it("a claim too long for its kind is refused unread: a lifetime past the longest, or a body member past the bound", async () => {

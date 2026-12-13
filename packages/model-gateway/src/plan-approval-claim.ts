@@ -9,6 +9,7 @@
 // The hold is granted only when (all checked HERE, in `verifiedPlanApproval`, against the hold's own token and grant, never against anything the claim says about itself):
 //   - the signature, the install and the clock window verify (the verifier), and the claim has NOT expired (no slack: the verifier's 30 seconds of skew are for a token not yet valid, never for an expired one);
 //   - the claim's install, company, project and task are the hold token's, and its digest is the grant's `inputsDigest` and the one the grant's `selection` names;
+//   - the cap the claim carries is never above a task's prompt-check cap (PLAN_CLAIM_MAX_CALLS / PLAN_CLAIM_MAX_COST_MICROS, checked here, not only by the broker that signed it);
 //   - the cap the claim carries is at least the grant (the hold's `grant.maxCalls`/`maxCostMicros` must EQUAL the approved spend, `ProductEvalStages.#hold`), so a hold is never larger than the claim's cap;
 // and the stage then lives no longer than the claim (`EvalApproval.expiresAt`). Every other answer is "no approval": the hold is refused with the one fixed refusal (nothing says why).
 import { COMPANY, PROJECT, record, whole } from "./model-gateway-token.js";
@@ -20,6 +21,9 @@ export const PLAN_APPROVAL_TOKEN_TYPE = "rovara-plan-approval+jwt";
 export const PLAN_APPROVAL_AUDIENCE = "rovara-model-gateway-plan-approval";
 /** The longest a claim may live: the broker issues one for the checks step it dispatches (about its time cap); the stage's own limit is the earlier of this and the claim's expiry. */
 export const PLAN_APPROVAL_MAX_SECONDS = 2 * 60 * 60;
+/** The most a claim may ever carry, whatever the broker signed: a task's AI behaviour checks cap (`PROMPT_CHECK_LIMITS.appCalls`/`appCostMicros` in @agentx/contracts; this package imports none, a test keeps them equal). Review 2134. */
+export const PLAN_CLAIM_MAX_CALLS = 400;
+export const PLAN_CLAIM_MAX_COST_MICROS = 4_000_000;
 export const PLAN_CLAIM_NAMES = ["iss", "aud", "jti", "iat", "nbf", "exp", "cid", "pid", "tid", "dig", "calls", "cost"] as const;
 /** The approver a plan claim stands for in the hold's approval record: the broker's own signature, not a person (the person's role was checked by the broker when the plan was approved). Never a stored approval's approver. */
 export const PLAN_APPROVER_PROVIDER = "rovara-plan-approval";
@@ -36,7 +40,7 @@ export function parsePlanApprovalClaims(value: unknown): PlanApprovalClaims | un
   if (typeof c.jti !== "string" || !UUID.test(c.jti) || !whole(c.iat) || !whole(c.nbf) || !whole(c.exp)) return undefined;
   if (typeof c.cid !== "string" || !COMPANY.test(c.cid) || typeof c.pid !== "string" || !PROJECT.test(c.pid)) return undefined;
   if (typeof c.tid !== "string" || c.tid.length === 0 || c.tid.length > 256 || typeof c.dig !== "string" || !DIGEST.test(c.dig)) return undefined;
-  if (!whole(c.calls) || c.calls < 1 || !whole(c.cost) || c.cost < 1) return undefined;
+  if (!whole(c.calls) || c.calls < 1 || c.calls > PLAN_CLAIM_MAX_CALLS || !whole(c.cost) || c.cost < 1 || c.cost > PLAN_CLAIM_MAX_COST_MICROS) return undefined;
   return c as unknown as PlanApprovalClaims;
 }
 /** createSignedTokenVerifier(..., PLAN_APPROVAL_TOKEN_KIND): pinned issuer and task key ids, RS256, at most PLAN_APPROVAL_MAX_SECONDS of life. */

@@ -7,7 +7,8 @@
 //      `connected: false` is "no key" (the project has no AI source connected: "Couldn't check: no AI key is connected"). A source that is connected carries `access` (the gateway's product-key row and the project's eval budget,
 //      `ProductKeyStore.evalFor`). Anything else (a non-200, a redirect, an oversized or unparseable body, another company's or project's answer, a fault, the timeout, a gateway too old to say `access`) is undefined: "not connected".
 //
-//   2. The hold. `selection: "plan:<digest>"`, `inputsDigest: <digest>`, and the caps: the project's eval budget, never more than the task's prompt-check cap (400 calls, $4: PROMPT_CHECK_LIMITS). The cap is also what the claim says.
+//   2. The hold. `selection: "plan:<digest>"`, `inputsDigest: <digest>`, and the caps: the project's eval budget, never more than what is LEFT of the task's prompt-check cap (400 calls, $4 across its runs: PROMPT_CHECK_LIMITS, less the
+//      `spentMicros` of its earlier runs, review 2134). The cap is also what the claim says.
 //
 //   3. The claim (PLAN-APPROVAL-CLAIM). The gateway holds no plan or task record, and the stored spend approval is Cloud's and the project's, so a plan-keyed hold is approved by what THIS broker says: a signed, short-lived claim with the
 //      company, the project, the task, the plan's digest, the cap and an expiry about the checks step's time cap. It is signed with the install's task key through the same signer every broker-to-gateway call uses (`signServiceToken`, a
@@ -98,17 +99,22 @@ export async function signPlanApprovalClaim(input: Pick<PromptChecksAccessInputs
 const runsOnOf = (row: ProductRow): string => PRODUCT_FAMILIES[row].label;
 
 /** The flow's `promptChecksAccess` for one company, over the gateway. */
-export function promptChecksAccessOver(input: PromptChecksAccessInputs): (task: TaskRecord, ask: { digest: string }) => Promise<PromptChecksAccess | "no_key" | undefined> {
+export function promptChecksAccessOver(input: PromptChecksAccessInputs): (task: TaskRecord, ask: { digest: string; spentMicros?: number }) => Promise<PromptChecksAccess | "no_key" | undefined> {
   return async (task, ask) => {
     try {
       const company = OrgIdSchema.safeParse(input.companyId);
       const project = ProjectSchema.safeParse(task?.project);
       if (!company.success || !project.success || typeof ask?.digest !== "string" || !/^[a-f0-9]{64}$/u.test(ask.digest) || typeof task.taskId !== "string" || task.taskId === "") return undefined;
+      // Review 2134: what is LEFT of the task's prompt-check cap after its earlier runs (a spend that is not a whole, non-negative number is no answer). Nothing left: no claim is minted.
+      const spent = ask.spentMicros ?? 0;
+      if (!Number.isSafeInteger(spent) || spent < 0) return undefined;
+      const room = PROMPT_CHECK_LIMITS.appCostMicros - spent;
+      if (room < 1) return undefined;
       const found = await askGateway(input, company.data, project.data);
       if (found === undefined || found === "no_key") return found;
-      // The caps: the project's own budget, and never more than a task's AI behaviour checks may spend. The claim says the same two numbers.
+      // The caps: the project's own budget, and never more than what is left of a task's AI behaviour checks spend. The claim says the same two numbers, so the gateway holds no more than that.
       const maxCalls = Math.min(found.budget.calls, PROMPT_CHECK_LIMITS.appCalls);
-      const maxCostMicros = Math.min(found.budget.costMicros, PROMPT_CHECK_LIMITS.appCostMicros);
+      const maxCostMicros = Math.min(found.budget.costMicros, room);
       const claim = await signPlanApprovalClaim(input, { company: company.data, project: project.data, taskId: task.taskId, digest: ask.digest, maxCalls, maxCostMicros });
       const route = await input.judgeRoute?.().catch(() => undefined);
       const judges: PromptChecksAccess["judges"] = [];

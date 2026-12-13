@@ -4,7 +4,7 @@
 //   - anything else: nothing, and the dispatch is exactly what it was.
 // The project's AI source is learned through the one seam `promptChecksAccess` (Cloud's store of the project's own keys). Without the seam, or without a key, the run says why it could not happen: never a block.
 import type { PromptChecksPayload, WorkflowSnapshot } from "@agentx/contracts";
-import { promptChecksDigestOf } from "@agentx/contracts";
+import { PROMPT_CHECK_LIMITS, promptChecksDigestOf } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { promptChecksPassOf } from "../proof/prompt-checks-reader.js";
@@ -20,11 +20,26 @@ function aiTouchedOf(workflow: WorkflowSnapshot): boolean {
 }
 
 /** The project's AI source for this check, learned through the one seam, or the fixed reason it is not there (never throws). */
-async function accessOf(deps: Pick<TaskFlowDeps, "promptChecksAccess">, task: TaskRecord, digest: string): Promise<{ access: PromptChecksPayload["access"]; notRun: "no_ai_key" | "not_connected" | undefined }> {
-  const found = await Promise.resolve(deps.promptChecksAccess?.(task, { digest })).catch(() => undefined);
+async function accessOf(deps: Pick<TaskFlowDeps, "promptChecksAccess">, task: TaskRecord, digest: string, spentMicros: number): Promise<{ access: PromptChecksPayload["access"]; notRun: "no_ai_key" | "not_connected" | undefined }> {
+  const found = await Promise.resolve(deps.promptChecksAccess?.(task, { digest, spentMicros })).catch(() => undefined);
   const access = found === undefined || found === "no_key" ? undefined : found;
   const notRun = found === "no_key" ? "no_ai_key" as const : found === undefined ? "not_connected" as const : undefined;
   return { access, notRun };
+}
+
+type RunPlan = Parameters<typeof promptChecksPassOf>[2] & { promptChecks: NonNullable<PromptChecksPayload["checks"]>; promptRunner: NonNullable<PromptChecksPayload["runner"]> };
+
+/** A planned run: the pass, and the access asked for only while the task has room left (review 2134: the hold and its claim are net of earlier spend). */
+async function runPart(deps: Pick<TaskFlowDeps, "artifacts" | "companyId" | "store" | "promptChecksAccess">, task: TaskRecord, plan: RunPlan, digest: string): Promise<PromptChecksPayload> {
+  const { pass, only, spentMicros, passesUsed } = await promptChecksPassOf(deps, task, plan);
+  // Review 2134 (money): the $4 is the TASK's across its runs, and the gateway enforces it. The hold (and the signed plan-approval claim the gateway grants it from) is made NET of what earlier runs spent, so a later run is never
+  // given a fresh $4 to hold. Both passes used, or nothing left: no access is asked for and no claim is minted at all.
+  const early = passesUsed === true ? "passes_used" as const : (spentMicros ?? 0) >= PROMPT_CHECK_LIMITS.appCostMicros ? "budget_not_held" as const : undefined;
+  const { access, notRun } = early === undefined ? await accessOf(deps, task, digest, spentMicros ?? 0) : { access: undefined, notRun: undefined };
+  const stop = early ?? notRun;
+  // With access, the hold is already net of `spentMicros` (the seam's rule), so the worker is not told it again (it would take it off twice).
+  const spent = access === undefined && spentMicros !== undefined ? { spentMicros } : {};
+  return { mode: "run", pass, digest, checks: plan.promptChecks, runner: plan.promptRunner, ...(only === undefined ? {} : { only }), ...(access === undefined ? {} : { access }), ...(stop === undefined ? {} : { notRun: stop }), ...spent };
 }
 
 export async function promptChecksPart(deps: Pick<TaskFlowDeps, "artifacts" | "companyId" | "store" | "promptChecksAccess">, task: TaskRecord, workflow: WorkflowSnapshot): Promise<PromptChecksPayload | undefined> {
@@ -34,11 +49,11 @@ export async function promptChecksPart(deps: Pick<TaskFlowDeps, "artifacts" | "c
   const planned = plan?.promptChecks !== undefined && plan.promptChecks.length > 0 && plan.promptRunner !== undefined;
   if (!planned && !aiTouchedOf(workflow)) return undefined;
   const digest = planned ? promptChecksDigestOf(plan.promptChecks!, plan.promptRunner) : approved.sha256;
-  const { access, notRun } = await accessOf(deps, task, digest);
-  if (!planned) return { mode: "detect", pass: 1, ...(access === undefined ? {} : { access }) };
-  const { pass, only, spentMicros, passesUsed } = await promptChecksPassOf(deps, task, plan);
-  const stop = passesUsed === true ? "passes_used" as const : notRun;
-  return { mode: "run", pass, digest, checks: plan.promptChecks!, runner: plan.promptRunner!, ...(only === undefined ? {} : { only }), ...(access === undefined ? {} : { access }), ...(stop === undefined ? {} : { notRun: stop }), ...(spentMicros === undefined ? {} : { spentMicros }) };
+  if (!planned) {
+    const { access } = await accessOf(deps, task, digest, 0);
+    return { mode: "detect", pass: 1, ...(access === undefined ? {} : { access }) };
+  }
+  return runPart(deps, task, plan as RunPlan, digest);
 }
 
 /** The worker features a dispatch of this part needs: none (an older worker is dropped the member, and the proof then says "Couldn't check"). */

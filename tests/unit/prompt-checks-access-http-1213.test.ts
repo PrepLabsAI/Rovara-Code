@@ -53,6 +53,19 @@ const accessWith = (fetchImpl: typeof fetch, extra: Partial<Parameters<typeof pr
 const decode = (part: string) => JSON.parse(Buffer.from(part, "base64url").toString()) as Record<string, unknown>;
 
 describe("promptChecksAccess over the gateway", () => {
+  // Review 2134 (money): the $4 is the task's across its runs, and the GATEWAY enforces it: the hold and its signed claim are net of what earlier runs spent, never a fresh $4 per run.
+  it("a later run's hold and claim carry only what is left of the task's cap; nothing left mints no claim and asks the gateway nothing", async () => {
+    const g = gateway();
+    const later = await accessWith(g.fetchImpl)(task, { digest: DIGEST, spentMicros: 1_500_000 }) as { hold: { maxCalls: number; maxCostMicros: number; claim: string } };
+    expect(later.hold).toMatchObject({ maxCalls: 400, maxCostMicros: 2_500_000 });
+    expect(await verifyClaim(later.hold.claim)).toMatchObject({ calls: 400, cost: 2_500_000 });
+    const tight = await accessWith(gateway({ access: { row: "vertex", budget: { calls: 400, costMicros: 1_000_000 } } }).fetchImpl)(task, { digest: DIGEST, spentMicros: 3_500_000 }) as { hold: { maxCostMicros: number } };
+    expect(tight.hold.maxCostMicros).toBe(500_000);
+    const none = gateway();
+    for (const spentMicros of [4_000_000, 9_000_000, -1, 1.5, Number.NaN]) expect(await accessWith(none.fetchImpl)(task, { digest: DIGEST, spentMicros })).toBeUndefined();
+    expect(none.seen).toHaveLength(0);
+  });
+
   it("a project with an AI key gets its row, its Runs on word, a hold keyed to the plan and capped, a signed claim for it, and the task's own route as the judge", async () => {
     const g = gateway();
     const found = await accessWith(g.fetchImpl)(task, { digest: DIGEST });
@@ -176,6 +189,33 @@ describe("a hosted CHECKS dispatch", () => {
     // A gateway that cannot be asked is the same as before this existed.
     expect(await promptChecksPart(deps(accessWith(gateway({ status: 503 }).fetchImpl)), task, tier)).toMatchObject({ notRun: "not_connected" });
   });
+
+  // Review 2134 (money): a later run of the same checks is given only what is LEFT of the task's $4, at the gateway (the signed claim), not only in the worker.
+  it("a later run passes the earlier spend to the seam: the hold and the claim are net of it, the worker is not told it twice, and a used-up task mints no claim", async () => {
+    approvedPlan.value = { sha256: "a".repeat(64), structured: planned };
+    const asked: unknown[] = [];
+    const g = gateway();
+    const seam = async (t: never, a: { digest: string; spentMicros?: number }) => { asked.push(a); return accessWith(g.fetchImpl)(t, a); };
+    try {
+      earlierRuns.value = { pass: 2, spentMicros: 1_500_000 };
+      const later = await promptChecksPart(deps(seam), task, tier);
+      expect(asked).toEqual([{ digest: promptChecksDigestOf(CHECKS, RUNNER), spentMicros: 1_500_000 }]);
+      expect(later).toMatchObject({ mode: "run", pass: 2, access: { hold: { maxCostMicros: 2_500_000 } } });
+      expect(later).not.toHaveProperty("spentMicros");
+      expect(await verifyClaim(later!.access!.hold.claim!)).toMatchObject({ cost: 2_500_000 });
+      asked.length = 0;
+      earlierRuns.value = { pass: 2, spentMicros: 3_000_000, passesUsed: true };
+      const used = await promptChecksPart(deps(seam), task, tier);
+      expect(used).toMatchObject({ notRun: "passes_used", spentMicros: 3_000_000 });
+      expect(used).not.toHaveProperty("access");
+      earlierRuns.value = { pass: 2, spentMicros: 4_000_000 };
+      const spent = await promptChecksPart(deps(seam), task, tier);
+      expect(spent).toMatchObject({ notRun: "budget_not_held" });
+      expect(spent).not.toHaveProperty("access");
+      expect(asked).toHaveLength(0);
+      expect(g.seen).toHaveLength(1);
+    } finally { earlierRuns.value = undefined; }
+  });
 });
 
 describe("the signed-in Proof panel carries answers only for a permitted reader", () => {
@@ -199,8 +239,12 @@ describe("the signed-in Proof panel carries answers only for a permitted reader"
 });
 
 // The checks read itself: the one place the panel with answers is served. Its reader is the read rule's own decision (`sourceCode`: the live project grant proved on this request).
-vi.mock("../../packages/broker/src/core/proof/prompt-checks-reader.js", async (original) => ({ ...(await original<object>()), promptChecksOfTask: async () => savedArtifact.value }));
-const savedArtifact = vi.hoisted(() => ({ value: undefined }));
+vi.mock("../../packages/broker/src/core/proof/prompt-checks-reader.js", async (original) => {
+  const real = await original<{ promptChecksPassOf: (...args: unknown[]) => Promise<unknown> }>();
+  return { ...real, promptChecksOfTask: async () => savedArtifact.value, promptChecksPassOf: async (...args: unknown[]) => earlierRuns.value ?? real.promptChecksPassOf(...args) };
+});
+const savedArtifact = vi.hoisted((): { value: unknown } => ({ value: undefined }));
+const earlierRuns = vi.hoisted(() => ({ value: undefined as { pass: 1 | 2; spentMicros?: number; passesUsed?: true } | undefined }));
 describe("the checks read", () => {
   const CANDIDATE = "c".repeat(64);
   const checksDigest = promptChecksDigestOf(CHECKS, RUNNER);
