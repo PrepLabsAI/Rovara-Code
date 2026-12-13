@@ -56,6 +56,8 @@ export const DECISION_MOVE_WAITS: Readonly<Record<string, { stage: WorkflowStage
   "feedback.dismiss": { stage: "WAIT_FOR_MERGE", state: "WAITING" },
   "feedback.answer": { stage: "WAIT_FOR_MERGE", state: "WAITING" },
   "feedback.retry-review": { stage: "WAIT_FOR_MERGE", state: "WAITING" },
+  // A grown change's reviews that could not run (the pull request waits for review and merge: a pass over its open head asks them again).
+  "task.retry-reviews": { stage: "WAIT_FOR_MERGE", state: "WAITING" },
   // Opening the pull request again is offered at a stop (BLOCKED) at the stage; while it is READY the engine opens it by itself.
   "pull-request.open": { stage: "PULL_REQUEST", state: "BLOCKED" },
 };

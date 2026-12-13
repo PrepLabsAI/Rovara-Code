@@ -310,6 +310,6 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       return { ...report, complete: mergeScan.complete && failed === 0, failed };
     }),
     // The tier checks have a pass of their own (core-host/jobs.ts `tier-checks`): the sweep, whatever it has due, neither starves them nor is cut short by them.
-    "tier-checks": pass(async (store) => ({ tierChecked: await trackingIn(store).tracking.tierChecks() })),
+    "tier-checks": pass(async (store, deadlineMs) => ({ tierChecked: await trackingIn(store).tracking.tierChecks({ endsAt: deadlineMs }) })),
   };
 }
