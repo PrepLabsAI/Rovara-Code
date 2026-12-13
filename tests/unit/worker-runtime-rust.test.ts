@@ -65,4 +65,10 @@ describe("the reader and the runtime", () => {
     expect(none.refuse?.("cargo test")).toBe(`needs Rust 1.75.0; Rovara offers Rust ${DEFAULT_RUST}`);
     expect(none.refuse?.("npm test")).toBeUndefined();
   });
+
+  it("only the rust-toolchain file decides (what rustup reads): a `rust` line in .tool-versions beside it is not used", async () => {
+    await put("rust-toolchain.toml", '[toolchain]\nchannel = "1.75.0"\n');
+    await put(".tool-versions", `rust ${DEFAULT_RUST}\n`);
+    expect(await runtimeFor(root, root, withRustup)).toMatchObject({ pathPrefix: ["/img/rustup/bin"], used: { rust: "1.75.0" } });
+  });
 });

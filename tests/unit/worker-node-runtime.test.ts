@@ -126,4 +126,17 @@ describe("the agent's shell and the sandbox's own options", () => {
     await runContainerCommand((argv) => { seen.push([...argv]); return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }); }, root, command("wants24"), undefined, sandboxCommandOptions(root));
     expect(seen[0]![2]).toContain(`export PATH='/opt/rovara/node/24/bin':"$PATH"; export PATH="$PATH":`);
   });
+
+  it("PR-5: the runtime's variables reach both runners under the command's own, and a refused tool is never started", async () => {
+    const picked: ContainerCommandOptions = { runtimeFor: () => Promise.resolve({ pathPrefix: [], env: { JAVA_HOME: "/img/jdk/17", UV_PYTHON: "3.10" }, refuse: (text) => (text.startsWith("java") ? "needs Java 6; Rovara offers Java 21" : undefined) }) };
+    const echo = (env?: Record<string, string>) => runContainerCommand(local, root, command(".", { executable: "sh", args: ["-c", "echo $JAVA_HOME $UV_PYTHON"], ...(env === undefined ? {} : { env }) }), undefined, picked);
+    expect((await echo()).stdout.trim()).toBe("/img/jdk/17 3.10");
+    expect((await echo({ JAVA_HOME: "/own" })).stdout.trim()).toBe("/own 3.10");
+    const seen: string[][] = [];
+    const refused = await runContainerCommand((argv) => { seen.push([...argv]); return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }); }, root, command(".", { executable: "java", args: ["-version"] }), undefined, picked);
+    expect(refused).toMatchObject({ exitCode: 1, stderr: "couldn't run: needs Java 6; Rovara offers Java 21\n" });
+    let out = "";
+    const shell = await containerBashOperations((argv) => { seen.push([...argv]); return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }); }, picked).exec("java -version", root, { onData: (data) => { out += data.toString(); }, env: {} });
+    expect([shell.exitCode, out, seen]).toEqual([1, "couldn't run: needs Java 6; Rovara offers Java 21\n", []]);
+  });
 });

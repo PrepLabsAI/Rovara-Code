@@ -3,7 +3,9 @@
 // directory that has a hint for a tool decides that tool (a package in a monorepo may have its own). The files are read where the command runs (the workspace, or a sealed round's copy of the recorded commit) by
 // `readVersions`, the scan's own reader (packages/environment/src/scan/versions.ts), except Node, whose range logic stays in env-detect/node-version.ts.
 // Safety, unchanged: reads are small and bounded and never follow a link; nothing here runs or downloads anything; every PATH folder and every environment value comes from a fixed table below, never from repository
-// text; no agent-writable folder is ever put on PATH (so a file the task wrote can only choose between versions the image carries).
+// text; no agent-writable folder is ever put on PATH. Node, Java and the image's own Rust: a file the task wrote can only choose between versions the image carries. A pinned Rust is the one exception in substance: rustup
+// (an image folder) runs the toolchain it finds in RUSTUP_HOME, which is in the workspace cache, so that toolchain has the cache's trust (home-cache.ts: agent-plantable, like CARGO_HOME's config.toml, which can already
+// replace rustc or the test runner for every Rust repository), not the image's. A trusted read-only toolchain store would lift it (design section 9).
 import { existsSync } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -157,7 +159,7 @@ const rustChooser: Chooser = {
     if (choice === undefined) return undefined;
     if (choice.refusal !== undefined) return { used: { rust: choice.used }, refuse: { runs: isRustProgram, sentence: choice.refusal } };
     if (choice.image || rustup === undefined) return { used: { rust: choice.used } };
-    // rustup keeps its toolchains in the workspace cache (the one place the sandbox may write); only its own folder, which is the image's, is on PATH.
+    // rustup keeps its toolchains in the workspace cache (the one place the sandbox may write; agent-plantable, see the header); only its own folder, which is the image's, is on PATH.
     return { used: { rust: choice.used }, pathPrefix: [rustup], env: { RUSTUP_HOME: join(workspaceRoot, SANDBOX_CACHE_DIRECTORY, "rustup") } };
   },
 };
@@ -182,9 +184,11 @@ async function decideIn(directory: string, undecided: readonly Chooser[], catalo
   for (const name of wanted) if (await isRegular(join(directory, name))) present.push(name);
   const decided = new Map<Chooser, Decision>();
   if (present.length === 0) return decided;
-  const reader: DirectoryReader = { paths: present, read: (path) => (present.includes(path) ? readRegular(join(directory, path)) : Promise.resolve(undefined)) };
   for (const chooser of undecided) {
-    if (!chooser.files.some((file) => present.includes(file))) continue;
+    // Each tool sees only its own files: a `rust` line in .tool-versions must not stand in for the rust-toolchain file rustup actually reads.
+    const own = present.filter((file) => chooser.files.includes(file));
+    if (own.length === 0) continue;
+    const reader: DirectoryReader = { paths: own, read: (path) => (own.includes(path) ? readRegular(join(directory, path)) : Promise.resolve(undefined)) };
     const decision = await chooser.choose(reader, catalogue, workspaceRoot).catch(() => undefined);
     if (decision !== undefined) decided.set(chooser, decision);
   }
