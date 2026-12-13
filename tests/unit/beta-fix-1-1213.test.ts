@@ -24,7 +24,8 @@ import { taskOwnerKey } from "../../packages/broker/src/developer/task-records.j
 import { TEST_COMPANY } from "../support/test-owner.js";
 import { performRegistryAction, type ActionCaller, type ActionEnv } from "../../packages/broker/src/core/task-actions/index.js";
 import { taskStandingFor } from "../../packages/broker/src/core/task-view/index.js";
-import { NOW, OWNER_KEY, PLAN_ARTIFACT, TASK_ID, seed, taskOf } from "../support/task-actions-world.js";
+import { NOW, OWNER_KEY, PLAN_ARTIFACT, TASK_ID, dispatchRows, seed, taskOf } from "../support/task-actions-world.js";
+import { dispatchRowItem } from "../../packages/broker/src/core/task-flow/dispatch-rows.js";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import type { TaskFlowDeps } from "../../packages/broker/src/core/task-flow/deps.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
@@ -205,15 +206,17 @@ describe("defect 2: the Slack plan message", () => {
 // ---- defect 3: the view right after Stop
 
 describe("defect 3: Stop on a RUNNING step that holds no run", () => {
-  async function stoppedWhileRunning(stage: "IMPLEMENT" | "VERIFY") {
+  // The harness clock reads 2026-11-09T10:00Z: a workspace given back at 09:00 has been idle for an hour (a lost run), one given back at 10:00 a moment ago (its run's move may be on its way).
+  async function stoppedWhileRunning(stage: "IMPLEMENT" | "VERIFY" | "PLAN", over: { releasedAt?: string; dueRow?: boolean } = {}) {
     const workflow = WorkflowSnapshotSchema.parse({ ...createWorkflowSnapshot({ taskId: TASK_ID, ownerId: OWNER_KEY, now: NOW, definitionVersion: "1.1.0" }), stage, state: "RUNNING", path: "QUICK", revision: 5, artifacts: [PLAN_ARTIFACT] });
     const access = { ...createOwnerTaskAccess(), canAct: async () => true, ownerActing: async (p: { personId: string }, t: { ownerKey: string }) => (p.personId === "local-owner" ? { actorId: t.ownerKey } : undefined) };
-    const world = await seed({ workflow, access });
+    const world = await seed({ workflow, access, workspace: { updatedAt: over.releasedAt ?? "2026-11-09T09:00:00.000Z" } });
+    if (over.dueRow === true) await world.h.store.put({ item: dispatchRowItem(world.h.deps, TASK_ID, 5, "REPLAN", "2026-11-09T10:00:00.000Z").item });
     const env: ActionEnv = { deps: world.h.deps, options: {} };
     const caller: ActionCaller = { principal: { ...world.h.owner.principal, personId: "local-owner", roles: [] }, companyRole: "member" };
     const press = await performRegistryAction(env, caller, { actionId: "task.stop", taskId: TASK_ID, binding: { revision: 0 }, requestKey: randomUUID(), via: "web" });
     const served = (await taskStandingFor(env, caller, await taskOf(world.h)))!;
-    return { press, served, task: await taskOf(world.h) };
+    return { press, served, task: await taskOf(world.h), rows: await dispatchRows(world.h) };
   }
 
   it.each(["IMPLEMENT", "VERIFY"] as const)("the %s step the person stopped is blocked at once: the view lists Retry beside Close, says Retry (never 'Waiting for the task owner'), and the stop is not 'nothing was running'", async (stage) => {
@@ -225,5 +228,18 @@ describe("defect 3: Stop on a RUNNING step that holds no run", () => {
     expect(served.view.status).toBe("needs_you");
     expect(served.view.headline).toContain("Retry it");
     expect(served.view.headline).not.toContain("Waiting for the task owner");
+  });
+
+  it("a run that gave its workspace back a moment ago keeps its own move: the Stop does not block the step (a plan written, or a pull request opened, is never dropped by a Stop pressed as the run ends)", async () => {
+    const { task } = await stoppedWhileRunning("IMPLEMENT", { releasedAt: "2026-11-09T10:00:00.000Z" });
+    expect(task.workflow?.state).toBe("RUNNING");
+    expect(task.workflow?.revision).toBe(5);
+  });
+
+  it("a step due again from its row (the planner's automatic second run) is blocked at once, and its row is taken away in the same write", async () => {
+    const { press, task, rows } = await stoppedWhileRunning("PLAN", { releasedAt: "2026-11-09T10:00:00.000Z", dueRow: true });
+    expect(press).toEqual({ status: "done" });
+    expect(task.workflow?.state).toBe("BLOCKED");
+    expect(rows).toEqual([]);
   });
 });
