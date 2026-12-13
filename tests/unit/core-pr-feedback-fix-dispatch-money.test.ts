@@ -11,6 +11,7 @@ import { feedbackFixContext, validateFeedbackApproval } from "../../packages/bro
 import { runDispatchOnce } from "../../packages/broker/src/core/task-flow/dispatch.js";
 import { costPartition } from "../../packages/broker/src/core/cost/ledger.js";
 import { createCompanyTaskSpend } from "../../packages/broker/src/core-host/company-task-spend.js";
+import { refusingTaskAccess } from "../../packages/broker/src/aws/worker-machines/dispatcher-core.js";
 
 const CAP_USD = 5;
 
@@ -125,5 +126,45 @@ describe("an approved PR-feedback fix over the real hosted spend reader", () => 
     expect(after.status).toBe("FAILED");
     expect(String(after.error)).toContain("The feedback approval no longer matches its evidence.");
     expect(String(after.error)).not.toContain("could not be verified");
+  });
+
+  // LIVE-BUG (beta 2026-12-12, ask for changes on an open pull request, INC-93F960D0 / INC-CADEE375 / INC-91950608): the fix run was accepted by the broker, then the DISPATCHER's re-check failed it at once with
+  // "no such task". The dispatcher decides nothing for a person (its task access refuses every question: `refusingTaskAccess`), and the re-check asked the owner's live standing. Who may fix was proved at the decision and at
+  // the start (both on the broker) and is proved again on the broker when the worker asks (feedback-approval callback); the dispatch only verifies the approval is still the one the run was started for.
+  it("is delivered by a dispatcher that cannot decide for a person (its access refuses every question), and fails closed when the approval changed", async () => {
+    const w = await hostedMoneyWorld();
+    const operation = await approvedAndStarted(w);
+    const broker = w.h.deps.access;
+    w.h.deps.access = refusingTaskAccess();
+    const start = vi.spyOn(w.h.machines, "start");
+    await runDispatchOnce(w.h.deps);
+    expect(start).toHaveBeenCalledOnce();
+    const after = (await workspaceOperations(w.h.deps, w.task.workspaceId)).find(op => op.id === operation.id)!;
+    expect(after.status).not.toBe("FAILED");
+    expect(String(after.error ?? "")).not.toContain("no such task");
+    // The worker's callback is answered on the broker, which still proves the owner live: a person who no longer may act is not authorized there.
+    w.h.deps.access = { ...broker, canAct: async () => false };
+    await expect(validateFeedbackApproval(w.h.deps, operation, operation.workflowFeedbackApproval!)).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+  });
+
+  // W9 (beta 2026-12-12): "Send back with instructions" on the stopped fix did nothing, because the round it started was the same fix and stopped the same way at once. It starts now, and the owner's words ride with it.
+  it("a stopped fix sent back with instructions runs again with the owner's words", async () => {
+    const w = await hostedMoneyWorld();
+    const operation = await approvedAndStarted(w);
+    const { recordOperationResult } = await import("../../packages/broker/src/core/task-flow/results.js");
+    const { createTaskActions } = await import("../../packages/broker/src/core/task-flow/task-actions.js");
+    await recordOperationResult(w.h.deps, { workspaceId: operation.workspaceId, operationId: operation.id, fence: operation.fence, status: "FAILED", error: "the step stopped" });
+    const stopped = (await readTask(w.h.deps, w.task.taskId))!;
+    expect(stopped.workflow).toMatchObject({ state: "BLOCKED", stage: "IMPLEMENT", fixSource: "feedback" });
+    await createTaskActions(w.h.deps, { roundCap: async () => ({ limitUsd: CAP_USD, spentUsd: 1 }) }).sendBack(w.h.owner, w.task.taskId,
+      { requestId: "88888888-8888-4888-8888-888888888888", expectedRevision: stopped.workflow!.revision, instructions: "Also cover the empty input." });
+    w.h.deps.access = refusingTaskAccess();
+    await runDispatchOnce(w.h.deps);
+    const runs = (await workspaceOperations(w.h.deps, w.task.workspaceId)).filter(op => op.workflowMode === "IMPLEMENT");
+    const again = runs.find(op => op.id !== operation.id)!;
+    expect(again.status).not.toBe("FAILED");
+    const prompt = JSON.stringify(again.dispatch.payload["prompt"]);
+    expect(prompt).toContain("Also cover the empty input.");
+    expect(prompt).toContain("Add a bounded retry.");
   });
 });

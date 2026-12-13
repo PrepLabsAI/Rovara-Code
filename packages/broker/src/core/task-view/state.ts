@@ -15,7 +15,7 @@ export type SystemWait = "no_machine" | "rate_limit" | "allowance" | "slack_chec
 
 /** The part of the workflow snapshot the rule reads. */
 export type StandingWorkflow = Pick<WorkflowSnapshot, "stage" | "state" | "path" | "definitionVersion" | "revision">
-  & Partial<Pick<WorkflowSnapshot, "outcome" | "blockReason" | "reviewPhase" | "fixSource" | "fixRounds" | "designReview" | "critique" | "accessCheckWaitSince" | "blockStop" | "verification" | "candidate" | "checkPolicy">>;
+  & Partial<Pick<WorkflowSnapshot, "outcome" | "blockReason" | "reviewPhase" | "fixSource" | "fixRounds" | "designReview" | "critique" | "accessCheckWaitSince" | "blockStop" | "verification" | "candidate" | "checkPolicy" | "feedbackReview">>;
 
 export interface StandingFacts {
   workflow?: StandingWorkflow | undefined;
@@ -216,6 +216,21 @@ function lostRunStatus(facts: StandingFacts, pill: PillKey | "decision", spent: 
 const waitingLineOf = (facts: StandingFacts): { reason: string; next: string; nextOthers: string } =>
   facts.failedChecks ? STATUS_LINES.pullRequestChecksFailing : facts.ciSettling === true ? STATUS_LINES.pullRequestSettling : STATUS_LINES.pullRequestChecking;
 
+/**
+ * A feedback review that waits for the owner's choice, in its own words instead of the bare "a decision is waiting" (beta 2026-12-12: the card was blank about what Rovara read and what it recommends): how many comments
+ * Rovara read (a person's ask from the web app, Slack or Linear is one of them) and how many of its findings it recommends fixing. The words of the choice are the two buttons' labels. Counts only, from the record: the
+ * comments' own text and Rovara's reasons are on the task page's feedback card.
+ */
+function feedbackDecisionLine(workflow: StandingWorkflow | undefined): { reason: string; next: string; nextOthers: string } | undefined {
+  const review = workflow?.feedbackReview;
+  const ref = review?.reviewRef;
+  if (review?.status !== "PENDING" || ref?.status !== "COMPLETE") return undefined;
+  const comments = review.bundleRefs.reduce((total, bundle) => total + bundle.comments.length, 0);
+  const recommended = ref.findingRefs.filter((finding) => finding.recommended).length;
+  const fix = recommended === 0 ? "recommends no change" : `recommends fixing ${String(recommended)} of ${String(ref.findingRefs.length)}`;
+  return { reason: `Rovara read ${String(comments)} ${comments === 1 ? "comment" : "comments"} and ${fix}`, next: recommended === 0 ? "Review it and decide." : "Fix the recommended feedback, or dismiss the comments.", nextOthers: STATUS_LINES.decisionWaiting.nextOthers };
+}
+
 /** The person-free status line, with the reason this rule adds to the K4 sentences: a fix round, a wait, a fuller plan. */
 function refinedStatus(facts: StandingFacts, base: TaskStatus, pill: PillKey | "decision", spent: boolean): TaskStatus {
   const workflow = facts.workflow;
@@ -224,7 +239,7 @@ function refinedStatus(facts: StandingFacts, base: TaskStatus, pill: PillKey | "
   if (asked !== undefined) return asked;
   if (workflow?.stage === "WAIT_FOR_MERGE" && base.state === "ready_to_merge" && pill === "in_review" && facts.pullRequestReady === false) return { state: "checking", ...waitingLineOf(facts) };
   // The status line and the pill agree: a task that waits on a person says so even where the old switch read the stage (review findings, a feedback card on the pull request).
-  if (pill === "decision" && base.state !== "needs_you") return { state: "needs_you", ...STATUS_LINES.decisionWaiting };
+  if (pill === "decision" && base.state !== "needs_you") return { state: "needs_you", ...(feedbackDecisionLine(workflow) ?? STATUS_LINES.decisionWaiting) };
   if (spent && !facts.budgetPaused && workflow !== undefined) return { state: "paused_budget", ...STATUS_LINES.spendStopped };
   if (pill === "waiting") return { ...base, reason: WAIT_REASONS[waitOf(facts)!] };
   if (pill === "fixing") return { ...base, reason: fixOf(facts)! };

@@ -158,3 +158,19 @@ it("Slack tells a used review limit in its own words, and an install with no fee
   expect(refusedNotice("review_limit")).toEqual({ outcome: "refused", notice: "review_limit" });
   expect(refusedNotice("pull_request_open")).toEqual({ outcome: "refused", notice: "pull_request_open" });
 });
+
+// Beta 2026-12-12: the card for the owner's choice said only "a decision is waiting", blank about what Rovara read and what it recommends.
+it("the owner's choice names how many comments Rovara read and how many findings it recommends fixing", async () => {
+  const { reviewedFeedbackWorld } = await import("../support/pr-feedback-world.js");
+  const { stateOf } = await import("../../packages/broker/src/core/task-view/index.js");
+  const r = await reviewedFeedbackWorld();
+  const facts = { closed: false, budgetPaused: false, failedPrepare: false, needsPerson: true, planRevisionsUsed: 0, failedChecks: false, workflow: r.task.workflow! };
+  const state = stateOf(facts);
+  expect(state.pill).toBe("decision");
+  expect(state.status).toMatchObject({ state: "needs_you", reason: "Rovara read 1 comment and recommends fixing 1 of 1", next: "Fix the recommended feedback, or dismiss the comments.", nextOthers: "Waiting for the task owner." });
+  // Nothing recommended: it says so and keeps the plain next line; a task with no feedback review keeps the old line.
+  const none = structuredClone(r.task.workflow!);
+  none.feedbackReview!.reviewRef!.findingRefs = none.feedbackReview!.reviewRef!.findingRefs.map(finding => ({ ...finding, recommended: false }));
+  expect(stateOf({ ...facts, workflow: none }).status).toMatchObject({ reason: "Rovara read 1 comment and recommends no change", next: "Review it and decide." });
+  expect(stateOf({ ...facts, workflow: { ...r.task.workflow!, feedbackReview: undefined } }).status).toMatchObject({ reason: "a decision is waiting" });
+});

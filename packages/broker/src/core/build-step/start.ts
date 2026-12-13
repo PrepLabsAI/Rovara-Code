@@ -138,12 +138,18 @@ async function personPushedMeanwhile(deps: TaskFlowDeps, task: TaskRecord, workf
   return false;
 }
 
+/** A fix the owner sent back (a stopped feedback fix, "Send back with instructions") is the same fix with their new words: the instructions are read, never dropped. */
+async function feedbackPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, prompt: string, ownerRound: boolean): Promise<string> {
+  const sentBack = ownerRound ? await lastOwnerWords(deps, task, workflow) : undefined;
+  return sentBack === undefined ? prompt : `${prompt}\n\nOwner instructions for this round: ${sentBack}`;
+}
+
 async function implementationPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, requestId: string,
   feedback: Awaited<ReturnType<typeof feedbackFixContext>> | undefined, found2: ReturnType<typeof sendBackProblems>, ownerRound: boolean) {
   let prompt: string;
   let approvedPlan: WorkflowApprovedPlan | undefined;
   if (feedback !== undefined) {
-    prompt = feedback.prompt;
+    prompt = await feedbackPrompt(deps, task, workflow, feedback.prompt, ownerRound);
   } else if (workflow.fixSource === "ci" && found2.length === 0 && !ownerRound) {
     // The first run of a fix for failing CI is told what CI said, kept when the round started; the coder has the plan in its conversation.
     const block = await readCiEvidence(deps.store, task.taskId, deps.companyId, workflow.revision);
