@@ -105,13 +105,18 @@ RUN set -eu; \
     find /opt/rovara/dotnet -name '*.resources.dll' -delete; \
     find /opt/rovara/dotnet -type d -empty -delete
 # Rust: the minimal rustup profile (compiler, cargo, standard library). rustup-init is pinned by SHA-256; rustup checks every component against the hashes of the pinned
-# release's own manifest. Only the toolchain folder is kept: its binaries are linked into /usr/local/bin below, so no rustup proxy or CARGO_HOME is needed at run time.
+# release's own manifest. The toolchain folder is kept and its binaries are linked into /usr/local/bin below, so the default Rust needs no rustup proxy or CARGO_HOME at run time. The rustup binary itself is kept too (about 20 MB)
+# at /opt/rovara/rustup/bin, with cargo, rustc and the other proxies as links to it: it is put on PATH only for a repository that pins another Rust in rust-toolchain(.toml) (packages/worker/src/runtime-select.ts), which
+# rustup then fetches from static.rust-lang.org into the workspace cache.
 RUN set -eu; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"; \
     echo "5be191e8c70a5007074254cb74d78dbfdd25cd5a61c27de7b8e5410122ec24f4  /tmp/rustup-init" | sha256sum -c -; \
     chmod +x /tmp/rustup-init; \
     RUSTUP_HOME=/opt/rovara/rust CARGO_HOME=/tmp/cargo-home /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION"; \
-    test -x "/opt/rovara/rust/toolchains/$RUST_VERSION-x86_64-unknown-linux-gnu/bin/cargo"
+    test -x "/opt/rovara/rust/toolchains/$RUST_VERSION-x86_64-unknown-linux-gnu/bin/cargo"; \
+    install -D -m 0755 /tmp/cargo-home/bin/rustup /opt/rovara/rustup/bin/rustup; \
+    for proxy in cargo rustc rustdoc rustfmt cargo-fmt cargo-clippy clippy-driver; do ln -s rustup "/opt/rovara/rustup/bin/$proxy"; done; \
+    test -x /opt/rovara/rustup/bin/rustup
 # The default Node 20 and 24, Python 3.12 and Go: unpacked from vendor archives pinned by SHA-256 in this repository, into the folders mise would use
 # (/opt/mise/installs/<tool>/<version>), so nothing here asks a network origin to vouch for itself. The versions are the ones environments/base/mise.toml names (a
 # test keeps the two in step); mise stays in the image only for the resolver of PR-5, which will also own the lock file (`mise lock`, MISE_LOCKED=1). The Python archive
@@ -162,12 +167,13 @@ COPY --from=tools /usr/local/bin/uv /usr/local/bin/uv
 COPY --from=tools /usr/local/bin/uvx /usr/local/bin/uvx
 COPY --from=tools /opt/mise /opt/mise
 COPY --from=tools /opt/rovara /opt/rovara
-# The default toolchain on the ordinary PATH. Python 3.12 is `python3.12`: `python3` stays Debian's, so a Python repository's commands do not change under it. Node 24 sits at
-# /opt/rovara/node/24 (a link into mise's install, the path packages/worker/src/node-runtime.ts puts on PATH for a repository that asks for 24) and is NOT on the default PATH:
-# /usr/local/bin/node stays Node 22, and so does the worker. The link goes with node-runtime.ts when the mise resolver (PR-5) replaces it. Java, Go, Rust and .NET find their own
+# The default toolchain on the ordinary PATH. Python 3.12 is `python3.12`: `python3` stays Debian's, so a Python repository's commands do not change under it. Node 20 and 24 sit at
+# /opt/rovara/node/20 and /opt/rovara/node/24 (links into mise's install; packages/worker/src/runtime-select.ts puts one on PATH for a repository that asks for it) and are NOT on the default PATH:
+# /usr/local/bin/node stays Node 22, and so does the worker. Java, Go, Rust and .NET find their own
 # homes from the real path of the binary, so linking the executables is enough.
 RUN set -eu; \
     install -d /opt/rovara/node; \
+    ln -s "$(ls -d /opt/mise/installs/node/20.*.*)" /opt/rovara/node/20; \
     ln -s "$(ls -d /opt/mise/installs/node/24.*.*)" /opt/rovara/node/24; \
     rust_bin="$(ls -d /opt/rovara/rust/toolchains/*)/bin"; \
     for link in \
@@ -180,6 +186,7 @@ RUN set -eu; \
       test -x "$link"; \
       ln -s "$link" "/usr/local/bin/$(basename "$link")"; \
     done; \
+    /opt/rovara/node/20/bin/node --version | grep -x 'v20\..*'; \
     /opt/rovara/node/24/bin/node --version | grep -x 'v24\..*'
 WORKDIR /opt/agentx
 COPY --from=build /opt/agentx/package-lock.json ./package-lock.json

@@ -12,10 +12,19 @@ import type { WaitClass, WaitReason } from "./pick-next.js";
 
 /** What one machine weighs against the install's vCPU room until sized launches report their own (m6i.large). */
 export const MACHINE_VCPUS = 2;
+/**
+ * What a run weighs against the install's room: its machine's vCPUs, but never more than the operator's whole cap. A machine larger than the cap (a 32 vCPU size under a 28 vCPU cap) could otherwise never be granted and would
+ * wait its whole time; weighed as the whole cap it runs alone, when the install's room is empty. With no cap, or a cap below one default machine (the operator's way to run nothing), its own vCPUs.
+ */
+export const roomWeight = (vcpu: number, installVcpu: number | undefined): number => (installVcpu === undefined || installVcpu < MACHINE_VCPUS ? vcpu : Math.min(vcpu, installVcpu));
 /** The longest a run waits in line: a person's start 6 hours, background work 24 hours (design 3.5). */
 export const MAX_WAIT_MS: Readonly<Record<WaitClass, number>> = { interactive: 6 * 3_600_000, background: 24 * 3_600_000 };
 /** The words a run ends with when it waited its whole time. */
 export const NO_MACHINE_IN_TIME = "Rovara could not get a machine for this in time. Try again.";
+/** The reason a run is ended with when its machine never became usable (the dispatch's budget of tries ran out). */
+export const DISPATCH_EXHAUSTED_ERROR = "the worker machine did not become ready in time";
+/** Whether an ended run's error says it never got a machine (it waited its whole time in the line, or the dispatch gave up on a machine that never came): the repository was never touched. */
+export const neverGotMachine = (error: string | undefined): boolean => error === NO_MACHINE_IN_TIME || error === DISPATCH_EXHAUSTED_ERROR;
 
 export const INSTALL_SLOTS_KEY: DocumentKey = { pk: "MACHINE_SLOTS", sk: "INSTALL" };
 /** The partition of the sparse index that holds the runs the install's room keeps waiting (every company's). */

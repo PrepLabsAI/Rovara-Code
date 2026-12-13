@@ -2,6 +2,9 @@
 // decision waits). Merge tracking is read from the STORE, never from the task view's optional `mergeTracking` member (the view serves it only on v2 full reads). A host adds the few facts the record does not hold (a prepare that
 // failed, the budget pause, a wait on the system, the review round it serves) through `extra`.
 import { queuePlaceOf } from "../task-flow/task-queue-read.js";
+import { linePlaceOf } from "../machine-queue/queue.js";
+import { companySlotsKey, neverGotMachine } from "../machine-queue/ledger.js";
+import { memoizedRead } from "../request-read-memo.js";
 import { DECISION_MOVES, OWNER_LEFT_PROJECT_WORDS, WORKFLOW_BLOCK_REASONS, openReviewFindings, workflowCheckResultCleared, type DocumentStore, type MergeTrackingItem, type OrgId, type WorkflowSnapshot } from "@agentx/contracts";
 import { planRevisionsUsed } from "../../developer/plan-self-check.js";
 import { NO_CI_GRACE_MS, noCiSettled, readyToMerge } from "../merge/merge-tracking.js";
@@ -61,6 +64,31 @@ async function startRowOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task:
   if (row === undefined) return { due: false };
   if (typeof row["attempts"] !== "number" || row["attempts"] < 1) return { due: true };
   return { due: true, retry: row["kind"] === "REVIEW" ? "start_reviews" : "start_step" };
+}
+
+/** The wait a task shows: what the host passed, else its run's place in the machine line (no worker machine was free: `no_machine`, with the place), else a step whose start is being tried again. Any fault reading the line reads as not in line: the view never fails for it. */
+async function waitFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord, passed: SystemWait | undefined, retry: SystemWait | undefined): Promise<{ wait?: SystemWait; machineLine?: { position: number } }> {
+  if (passed !== undefined) return { wait: passed };
+  const position = await machineLinePositionOf(deps, task);
+  if (position !== undefined) return { wait: "no_machine", machineLine: { position } };
+  return retry === undefined ? {} : { wait: retry };
+}
+
+async function machineLinePositionOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord): Promise<number | undefined> {
+  if (task.closedAt !== undefined || task.workspaceId === undefined) return undefined;
+  try {
+    // The company's own count of runs in line, read once for a request (a list): with none in line, no row's place is read. A row that is not there is never kept by the table's read memo, so it is kept here.
+    const waiting = await memoizedRead(`machine-line-waiting:${deps.companyId}`, async () => (await deps.store.get(companySlotsKey(deps.companyId)))?.["waiting"]);
+    if (typeof waiting !== "number" || waiting <= 0) return undefined;
+    const operationId = (await readWorkspace(deps, task.workspaceId))?.activeOperationId;
+    if (typeof operationId !== "string") return undefined;
+    // Only a run not yet handed on (ACCEPTED) can be in line.
+    const operation = (await workspaceOperations(deps, task.workspaceId)).find((entry) => entry.id === operationId);
+    if (operation?.status !== "ACCEPTED") return undefined;
+    return (await memoizedRead(`machine-line-place:${deps.companyId}:${operationId}`, () => linePlaceOf(deps, operationId)))?.position;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The fact a standing carries when a step is due and has not started. */
@@ -172,10 +200,16 @@ export function reviewRoundOf(workflow: WorkflowSnapshot | undefined): { round: 
   return undefined;
 }
 
-/** Whether the workspace could not be prepared (the repository would not clone): the task's own status reads Failed there (`deriveTaskStatus`), and the standing says Stopped. A preparation a person's Stop ended is that Stop, not a failure (`standingFactsOf`). */
-async function failedPrepareOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord): Promise<boolean> {
-  if (task.closedAt !== undefined) return false;
-  return (await readWorkspace(deps, task.workspaceId).catch(() => undefined))?.status === "PREPARATION_FAILED";
+/**
+ * Whether the workspace could not be prepared (the repository would not clone): the task's own status reads Failed there (`deriveTaskStatus`), and the standing says Stopped. A preparation a person's Stop ended is that Stop, not a failure (`standingFactsOf`).
+ * `noMachine`: the last preparation never got a machine in time (it waited its whole time in the line, or the dispatch gave up), so the repository is not what failed.
+ */
+async function failedPrepareOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord): Promise<{ noMachine: boolean } | undefined> {
+  if (task.closedAt !== undefined) return undefined;
+  if ((await readWorkspace(deps, task.workspaceId).catch(() => undefined))?.status !== "PREPARATION_FAILED") return undefined;
+  const operations = await workspaceOperations(deps, task.workspaceId).catch(() => []);
+  const last = operations.filter((operation) => operation.kind === "prepare").sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0))[0];
+  return { noMachine: neverGotMachine(last?.error) };
 }
 
 /**
@@ -218,11 +252,12 @@ async function startedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & 
   const [needsPerson, failedChecks, preparing, stopped, pullRequestReady, startRow, growthOwed, noCi, ciSettling] = await Promise.all([needsPersonOf(task), failedChecksOf(deps.store, deps.companyId, task, tracked), failedPrepareOf(deps, task), stoppedByPersonOf(deps, task), pullRequestReadyOf(deps.store, deps.companyId, task, tracked), startRowOf(deps, task), growthOwedFor(deps.store, deps.companyId, task, tracked), noCiOf(deps.store, deps.companyId, task, tracked), ciSettlingOf(deps.store, deps.companyId, task, tracked, nowMsOf(deps))]);
   const reviewRound = extra.reviewRound ?? reviewRoundOf(workflow);
   const reviewBlock = reviewBlockOf(workflow);
-  const wait = extra.wait ?? startRow.retry;
+  const waiting = await waitFactsOf(deps, task, extra.wait, startRow.retry);
   return {
-    workflow, closed: task.closedAt !== undefined, budgetPaused: extra.budgetPaused === true, failedPrepare: extra.failedPrepare === true || (preparing && !stopped), needsPerson: needsPerson || growthOwed?.state === "needs_you", planRevisionsUsed: planUsed, failedChecks,
+    ...waiting,
+    workflow, closed: task.closedAt !== undefined, budgetPaused: extra.budgetPaused === true, failedPrepare: extra.failedPrepare === true || (preparing !== undefined && !stopped), ...(preparing?.noMachine === true && !stopped ? { noMachine: true } : {}), needsPerson: needsPerson || growthOwed?.state === "needs_you", planRevisionsUsed: planUsed, failedChecks,
     ...(pullRequestReady === undefined ? {} : { pullRequestReady }), ...noCi, ...ciSettling, ...(growthOwed === undefined ? {} : { growthOwed }), ...(reviewBlock === undefined ? {} : { reviewBlock }),
-    ...(reviewRound === undefined ? {} : { reviewRound }), ...(wait === undefined ? {} : { wait }), ...(extra.stoppedByPerson === true || stopped ? { stoppedByPerson: true } : {}), ...(extra.runLost === true ? { runLost: true } : {}),
+    ...(reviewRound === undefined ? {} : { reviewRound }), ...(extra.stoppedByPerson === true || stopped ? { stoppedByPerson: true } : {}), ...(extra.runLost === true ? { runLost: true } : {}),
     ...stepDueFact(startRow),
     ...projectAdminAsk(workflow),
   };

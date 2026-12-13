@@ -86,6 +86,12 @@ export interface SessionWorkerMachinesDependencies {
 export const BROKER_DISPATCH_ONLY_WORDS = "only the dispatcher starts workers and signs or posts worker jobs";
 export const BROKER_LIVE_HEALTH_WORDS = "live worker health is unavailable on the broker";
 
+/** What a shortage says (fixed sentences: nothing from EC2's own text reaches the caller). */
+export const SHORTAGE_WORDS = {
+  quota: "the account's machine limit is reached; the task waits for a machine",
+  capacity: "the provider has no free machine of this size just now; the task waits for a machine",
+} as const;
+
 const defaultWorkspaceOfKey = (machineKey: string): string | undefined => (UUID.test(machineKey) ? machineKey : undefined);
 
 export function sessionMachineId(workspaceId: string): string {
@@ -200,6 +206,8 @@ export class SessionWorkerMachines implements WorkerMachines {
     } catch (error) {
       throw asMachineError(error);
     }
+    // EC2 had no machine to give a moment ago: no new generation was started. The core keeps the run in line (its own queue words) and asks again when the hold ends.
+    if (!result.ready && result.shortage !== undefined) throw new MachineError("unavailable", SHORTAGE_WORDS[result.shortage], result.shortage);
     return { machineId: sessionMachineId(workspaceId), machineKey: spec.machineKey, state: result.ready ? "ready" : machineState(result.state) };
   }
 

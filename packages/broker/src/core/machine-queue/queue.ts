@@ -5,7 +5,8 @@
 //   - otherwise the run is put in line (a wait row) and its message is acknowledged: waiting spends none of its 20 receives. The pump (`pump.ts`) grants slots in fair order and sends the run's dispatch message again
 //     through the outbox, in the grant's own transaction, so a grant and its message can never part.
 // Without `deps.capacity` (a laptop, a test that does not ask for it) none of this runs.
-import { DocumentStoreError, queryAll, change, when, type StoredDocument } from "@agentx/contracts";
+import { DocumentStoreError, MACHINE_SIZE_ROWS, queryAll, change, when, type MachineShortage, type StoredDocument } from "@agentx/contracts";
+import { decideMachine } from "../test-env/machine-size.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 import { readTask } from "../task-flow/reads.js";
 import type { OperationRecord, TaskRecord, WorkspaceRecord } from "../task-flow/records.js";
@@ -13,7 +14,7 @@ import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { iso, log } from "../task-flow/support.js";
 import { PREPARATION_TIMEOUT_MS, extendPrepareWatch } from "../task-flow/prepare-watch.js";
 import {
-  INSTALL_SLOTS_KEY, MACHINE_VCPUS, MAX_WAIT_MS, companySlotsKey, inLine, installBound, installCapOf, joinItems, leaveItems, markerOf, releaseItems, slotMarkerKey, takeItems, waitPartition, waitRowKey, waitRowOf,
+  INSTALL_SLOTS_KEY, MACHINE_VCPUS, MAX_WAIT_MS, companySlotsKey, roomWeight, inLine, installBound, installCapOf, joinItems, leaveItems, markerOf, releaseItems, slotMarkerKey, takeItems, waitPartition, waitRowKey, waitRowOf,
   type SlotMarker, type WaitRow,
 } from "./ledger.js";
 import type { WaitClass, WaitReason } from "./pick-next.js";
@@ -40,6 +41,19 @@ async function whoOf(deps: TaskFlowDeps, operation: OperationRecord, workspace: 
   return { personId, class: background ? "background" : "interactive" };
 }
 
+/**
+ * What the machine this run starts weighs against the room: the vCPUs of the size its project's pick gives (the same pick the launch asks for: the project's own choice, its measured runs, the default), so a run on a larger machine
+ * takes the room of the larger machine. Any fault reads as `MACHINE_VCPUS`: the weight is never a reason a run cannot ask for a slot.
+ */
+export async function machineVcpusOf(deps: TaskFlowDeps, workspace: Pick<WorkspaceRecord, "projectName">): Promise<number> {
+  try {
+    const picked = await decideMachine({ store: deps.store, now: () => Date.parse(iso(deps)) }, deps.companyId, workspace.projectName);
+    return MACHINE_SIZE_ROWS.find((row) => row.id === picked.rowId)?.vcpu ?? MACHINE_VCPUS;
+  } catch {
+    return MACHINE_VCPUS;
+  }
+}
+
 const conflict = (error: unknown): boolean => error instanceof DocumentStoreError && error.code === "conflict";
 
 /**
@@ -58,10 +72,11 @@ export async function requestSlot(deps: TaskFlowDeps, operation: OperationRecord
   const already = waitRowOf(await deps.store.get(waitRowKey(company, operation.id)));
   if (already !== undefined) return { kind: "queued", reason: already.reason };
   const limits = await capacity.limits();
-  const who = await whoOf(deps, operation, workspace);
+  const [who, machineVcpus] = await Promise.all([whoOf(deps, operation, workspace), machineVcpusOf(deps, workspace)]);
+  const vcpu = roomWeight(machineVcpus, limits.installVcpu);
   const [companyRow, installRow] = await Promise.all([deps.store.get(companySlotsKey(company)), deps.store.get(INSTALL_SLOTS_KEY)]);
   const install = installCapOf(limits.installVcpu, installRow, now);
-  const marker: SlotMarker = { workspaceId: workspace.id, operationId: operation.id, companyId: company, personId: who.personId, vcpu: MACHINE_VCPUS, state: "running", grantedAt: now, seenAt: now, waitedSince: options.waitedSince ?? now };
+  const marker: SlotMarker = { workspaceId: workspace.id, operationId: operation.id, companyId: company, personId: who.personId, vcpu, state: "running", grantedAt: now, seenAt: now, waitedSince: options.waitedSince ?? now };
   const taken = await deps.store.transact(takeItems({ companyId: company, marker, companyCap: limits.company, install }, { fast: true, unlimited: limits.drain === true })).catch((error: unknown) => { if (conflict(error)) return undefined; throw error; });
   if (taken?.applied === true) {
     log(deps, { event: "machine_queue.granted", via: "fast", operationId: operation.id });
@@ -69,8 +84,8 @@ export async function requestSlot(deps: TaskFlowDeps, operation: OperationRecord
   }
   // A concurrent delivery of this very run took the slot first. With the drain on nothing queues, whatever happened.
   if (limits.drain === true || markerOf(await deps.store.get(slotMarkerKey(company, workspace.id))) !== undefined) return { kind: "held" };
-  const reason = holdingReason(limits.company, companyRow, installRow, install);
-  const row: WaitRow = { workspaceId: workspace.id, operationId: operation.id, companyId: company, personId: who.personId, class: who.class, enqueuedAt: options.waitedSince ?? now, reason, vcpu: MACHINE_VCPUS, kind: operation.kind, companyCap: limits.company };
+  const reason = holdingReason(limits.company, companyRow, installRow, install, vcpu);
+  const row: WaitRow = { workspaceId: workspace.id, operationId: operation.id, companyId: company, personId: who.personId, class: who.class, enqueuedAt: options.waitedSince ?? now, reason, vcpu, kind: operation.kind, companyCap: limits.company };
   const joined = await deps.store.transact(joinItems(row)).catch((error: unknown) => { if (conflict(error)) return undefined; throw error; });
   if (joined === undefined) throw new Error("the line could not be joined just now");
   if (joined.applied) {
@@ -81,9 +96,9 @@ export async function requestSlot(deps: TaskFlowDeps, operation: OperationRecord
 }
 
 /** What holds a run that found no room: its company when the company is full, else the install's room (or EC2, while the cap is held down). A run that only queued behind others of its company reads as its company's. */
-function holdingReason(companyCap: number, companyRow: StoredDocument | undefined, installRow: StoredDocument | undefined, install: ReturnType<typeof installCapOf>): WaitReason {
+function holdingReason(companyCap: number, companyRow: StoredDocument | undefined, installRow: StoredDocument | undefined, install: ReturnType<typeof installCapOf>, vcpu: number): WaitReason {
   if (numberOf(companyRow?.["count"]) >= companyCap) return "COMPANY";
-  const installFull = install !== undefined && (numberOf(installRow?.["vcpu"]) + MACHINE_VCPUS > install.cap || numberOf(installRow?.["blocked"]) > 0);
+  const installFull = install !== undefined && (numberOf(installRow?.["vcpu"]) + vcpu > install.cap || numberOf(installRow?.["blocked"]) > 0);
   if (!installFull) return "COMPANY";
   return install.held ? "AWS_CAPACITY" : "INSTALL";
 }
@@ -126,7 +141,7 @@ export async function closeSlotItems(deps: TaskFlowDeps, workspaceId: string, ac
 }
 
 /** A machine started for a run had no capacity (the provider's or the account's): the run goes back in line at its own place, and the install's cap is held down for a few minutes so the next runs do not try at once. */
-export async function backOffForShortage(deps: TaskFlowDeps, operation: OperationRecord, workspace: WorkspaceRecord): Promise<SlotAnswer> {
+export async function backOffForShortage(deps: TaskFlowDeps, operation: OperationRecord, workspace: WorkspaceRecord, shortage?: MachineShortage): Promise<SlotAnswer> {
   const company = deps.companyId;
   const now = Date.parse(iso(deps));
   const marker = markerOf(await deps.store.get(slotMarkerKey(company, workspace.id)));
@@ -136,12 +151,13 @@ export async function backOffForShortage(deps: TaskFlowDeps, operation: Operatio
   // The cap falls to what the install runs now, less the run that was just refused (it had a slot but no machine).
   const holdCap = Math.max(0, used - (marker?.vcpu ?? 0));
   await deps.store.update({ key: INSTALL_SLOTS_KEY, ops: [change.set("holdUntil", now + holdMs), change.set("holdCap", holdCap), change.set("holdMs", holdMs), change.set("entityType", "MACHINE_SLOT_COUNT")] });
-  log(deps, { event: "machine_queue.shortage", operationId: operation.id, holdMs });
+  log(deps, { event: "machine_queue.shortage", operationId: operation.id, holdMs, ...(shortage === undefined ? {} : { kind: shortage }) });
   const waitedSince = marker?.waitedSince;
   if (marker !== undefined) await deps.store.transact(releaseItems(marker));
   const limits = await deps.capacity!.limits();
-  const who = await whoOf(deps, operation, workspace);
-  const row: WaitRow = { workspaceId: workspace.id, operationId: operation.id, companyId: company, personId: who.personId, class: who.class, enqueuedAt: waitedSince ?? now, reason: "AWS_CAPACITY", vcpu: MACHINE_VCPUS, kind: operation.kind, companyCap: limits.company };
+  const [who, machineVcpus] = await Promise.all([whoOf(deps, operation, workspace), marker === undefined ? machineVcpusOf(deps, workspace) : marker.vcpu]);
+  const vcpu = roomWeight(machineVcpus, limits.installVcpu);
+  const row: WaitRow = { workspaceId: workspace.id, operationId: operation.id, companyId: company, personId: who.personId, class: who.class, enqueuedAt: waitedSince ?? now, reason: "AWS_CAPACITY", vcpu, kind: operation.kind, companyCap: limits.company };
   if ((await deps.store.transact(joinItems(row))).applied) await keepPreparationWatching(deps, operation);
   return { kind: "queued", reason: "AWS_CAPACITY" };
 }
@@ -151,13 +167,20 @@ export interface QueuePlace { position: number; reason: WaitReason; since: strin
 
 export async function queuePlaceOf(deps: TaskFlowDeps, operationId: string): Promise<QueuePlace | undefined> {
   if (deps.capacity === undefined) return undefined;
+  const line = await linePlaceOf(deps, operationId);
+  if (line === undefined) return undefined;
+  const limits = await deps.capacity.limits();
+  const counter = await deps.store.get(companySlotsKey(deps.companyId));
+  return { ...line, running: numberOf(counter?.["count"]), maximum: limits.company };
+}
+
+/** A run's place in the machine line from the line alone (no limits read): the place (1 is next), what holds it, and since when. Undefined when the run is not in line. The task view reads this. */
+export async function linePlaceOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, operationId: string): Promise<{ position: number; reason: WaitReason; since: string } | undefined> {
   const row = waitRowOf(await deps.store.get(waitRowKey(deps.companyId, operationId)));
   if (!inLine(row)) return undefined;
   const mine = (await queryAll(deps.store, { pk: waitPartition(deps.companyId) })).map((item: StoredDocument) => waitRowOf(item)).filter((entry): entry is WaitRow => inLine(entry));
   const ahead = mine.filter((entry) => installBound(entry.reason) === installBound(row.reason) && (entry.enqueuedAt < row.enqueuedAt || (entry.enqueuedAt === row.enqueuedAt && entry.operationId < row.operationId))).length;
-  const limits = await deps.capacity.limits();
-  const counter = await deps.store.get(companySlotsKey(deps.companyId));
-  return { position: ahead + 1, reason: row.reason, since: new Date(row.enqueuedAt).toISOString(), running: numberOf(counter?.["count"]), maximum: limits.company };
+  return { position: ahead + 1, reason: row.reason, since: new Date(row.enqueuedAt).toISOString() };
 }
 
 /** The grant of a preparation's slot starts its 50 minutes: the watch's limit is what it takes to reach 50 minutes from now. */

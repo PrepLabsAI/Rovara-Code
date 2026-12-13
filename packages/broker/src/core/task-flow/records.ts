@@ -232,6 +232,10 @@ export interface OperationRecord extends Operation {
   modelKeyIds?: string[];
   /** "Test the tests": the worker this coding run went to does not list the feature, so the check was left out of what it was sent (the worker is not refused). The result then says "Not run: worker doesn't support it yet". */
   mutationUnsupported?: true;
+  /** When the wait for a machine that was still starting began (the first dispatch message of its grant): the wait is bounded from it (`dispatch-renewal.ts`). */
+  dispatchWaitSince?: string;
+  /** A preparation that never reached a machine was accepted once more with a new budget of tries before it was ended as failed (`dispatch-renewal.ts`). */
+  reAccepted?: true;
   /** The worker machine and delivery time, once the operation was handed to a machine. */
   deliveredAt?: string;
   machineId?: string;

@@ -588,11 +588,12 @@ export async function runContainerCommand(
   options: ContainerCommandOptions = {},
 ): Promise<CommandResult> {
   const cwd = contained(rootPath, command.cwd);
-  const pathPrefix = options.pathPrefixFor === undefined ? [] : await options.pathPrefixFor(cwd).catch(() => []);
+  const runtime = await runtimeOf(options, cwd);
   const session = options.session;
-  // The group's time (shell-session.ts): a line is not started once it has run out, and no line runs past it.
+  const notStarted = notStartedResult(runtime, command, session);
+  if (notStarted !== undefined) return notStarted;
+  // The group's time (shell-session.ts): no line runs past it.
   const left = remainingMs(session);
-  if (left !== undefined && left <= 0) return groupLimitResult(session);
   const lineTimeoutMs = command.timeoutSeconds * 1_000;
   const commandStartedAt = Date.now();
   const timeoutMs = left === undefined ? lineTimeoutMs : Math.min(lineTimeoutMs, left);
@@ -605,7 +606,7 @@ export async function runContainerCommand(
       cwd,
       args: plan.args,
       timeoutMs,
-      ...commandEnvironmentOptions(command, options, pathPrefix),
+      ...commandEnvironmentOptions(command, options, runtime),
       ...(signal !== undefined ? { signal } : {}),
     });
   } finally {
@@ -629,12 +630,14 @@ export async function runContainerCommand(
 }
 
 /** What a command starts with: its own variables (#54, which reach the command only, never the TERM and KILL execs), the container's defaults, what is unset, and the PATH folders. */
-function commandEnvironmentOptions(command: ProjectCommand, options: ContainerCommandOptions, pathPrefix: readonly string[]): Partial<ContainerGroupCommand> {
+function commandEnvironmentOptions(command: ProjectCommand, options: ContainerCommandOptions, runtime: CommandRuntime): Partial<ContainerGroupCommand> {
+  const chosen = Object.keys(runtime.env).length > 0;
   return {
-    ...(command.env !== undefined || options.defaultEnvironment !== undefined ? { env: { ...options.defaultEnvironment, ...command.env } } : {}),
+    // The runtime's variables sit between the container's defaults and the command's own: a project's own `JAVA_HOME` still wins.
+    ...(command.env !== undefined || options.defaultEnvironment !== undefined || chosen ? { env: { ...options.defaultEnvironment, ...runtime.env, ...command.env } } : {}),
     ...(options.unsetEnvironment === undefined ? {} : { unsetEnvironment: options.unsetEnvironment }),
     ...(options.pathSuffix === undefined ? {} : { pathSuffix: options.pathSuffix }),
-    ...(pathPrefix.length === 0 ? {} : { pathPrefix }),
+    ...(runtime.pathPrefix.length === 0 ? {} : { pathPrefix: runtime.pathPrefix }),
   };
 }
 
@@ -646,6 +649,14 @@ function shellPlan(command: ProjectCommand, session: ShellSession | undefined): 
   const line = shellLineOf(command);
   if (line === undefined && session?.stateful !== true) return { line, body: 'exec "$@"', args: [command.executable, ...command.args] };
   return { line, body: 'eval "$1"', args: [SHELL_SESSION_SCRIPT, session?.stateFile ?? "", line ?? formatCommandLine(command)] };
+}
+
+/** What a command that is not started returns: a tool version no machine here offers (the words say which), or its group's time already run out (shell-session.ts). Undefined: start it. */
+function notStartedResult(runtime: CommandRuntime, command: ProjectCommand, session: ShellSession | undefined): CommandResult | undefined {
+  const refusal = runtime.refuse?.(shellLineOf(command) ?? formatCommandLine(command));
+  if (refusal !== undefined) return { exitCode: 1, stdout: "", stderr: `${refusedWords(refusal)}\n` };
+  const left = remainingMs(session);
+  return left !== undefined && left <= 0 ? groupLimitResult(session) : undefined;
 }
 
 /** What a line that was never started returns when its group's time had already run out. */
@@ -687,10 +698,25 @@ export interface ContainerCommandOptions {
    */
   pathSuffix?: readonly string[];
   /**
-   * Folders put BEFORE the command's PATH, for a command run in `cwd` (absolute), unless the command sets its own PATH. The sandbox uses this to give a repository that needs Node 24 /opt/rovara/node/24/bin first
-   * (lane E, node-runtime.ts); a repository with no such need gets none, so its commands are unchanged. Must not throw: an answer it cannot give is no folders.
+   * The tool versions for a command run in `cwd` (absolute): folders put BEFORE the command's PATH (unless the command sets its own PATH) and environment variables under the command's own. The sandbox uses this to give
+   * a repository the Node, Java or Python its files ask for (runtime-select.ts); a repository with no such need gets nothing, so its commands are unchanged. Must not throw: an answer it cannot give is no change.
    */
-  pathPrefixFor?: (cwd: string) => Promise<readonly string[]>;
+  runtimeFor?: (cwd: string) => Promise<CommandRuntime>;
+}
+
+/** The tool versions a command's directory asks for, as the container runs them: PATH folders (image folders only) and environment variables (`JAVA_HOME`, `UV_PYTHON`). Chosen by runtime-select.ts. */
+export interface CommandRuntime {
+  pathPrefix: readonly string[];
+  env: Readonly<Record<string, string>>;
+  /** The sentence for a command line that cannot run here because a tool version it needs is not offered (the command is not started; it ends with `couldn't run: <sentence>`), or undefined. */
+  refuse?: (commandText: string) => string | undefined;
+}
+const NO_RUNTIME: CommandRuntime = { pathPrefix: [], env: {} };
+/** The words a command that was not started ends with: fixed, no repository text. */
+export const refusedWords = (sentence: string): string => `couldn't run: ${sentence}`;
+/** The runtime for a command run in `cwd`; never throws (a selector that cannot answer leaves the command as it was). */
+async function runtimeOf(options: ContainerCommandOptions, cwd: string): Promise<CommandRuntime> {
+  return options.runtimeFor === undefined ? NO_RUNTIME : await options.runtimeFor(cwd).catch(() => NO_RUNTIME);
 }
 
 /** The command's stderr, then a line for each step of the stop sequence that failed. */
@@ -739,7 +765,9 @@ export function containerBashOperations(exec: ContainerExec, options: ContainerC
       if (signal?.aborted) throw new Error("aborted");
       // Lane F: the setup AGENT's shell asks for pipefail (`pipefail: true` among the options, see `PipefailBashOptions`), so `cmd | tail` fails when `cmd` does. The text run, journaled and reported is the command as typed.
       const pipefail = (rest as PipefailBashOptions).pipefail === true;
-      const pathPrefix = options.pathPrefixFor === undefined ? [] : await options.pathPrefixFor(cwd).catch(() => []);
+      const runtime = await runtimeOf(options, cwd);
+      const refusal = runtime.refuse?.(command);
+      if (refusal !== undefined) { onData(Buffer.from(`${refusedWords(refusal)}\n`)); return { exitCode: 1 }; }
       const run = await runInContainerGroup(exec, {
         groupFilePrefix: "agentx-shell",
         // The agent's command is shell text, so this shell reads it.
@@ -747,10 +775,10 @@ export function containerBashOperations(exec: ContainerExec, options: ContainerC
         cwd,
         args: [command],
         ...(timeout !== undefined && timeout > 0 ? { timeoutMs: timeout * 1_000 } : {}),
-        env: { ...options.defaultEnvironment, ...sessionEnvironment(env) },
+        env: { ...options.defaultEnvironment, ...runtime.env, ...sessionEnvironment(env) },
         ...(options.unsetEnvironment === undefined ? {} : { unsetEnvironment: options.unsetEnvironment }),
         ...(options.pathSuffix === undefined ? {} : { pathSuffix: options.pathSuffix }),
-        ...(pathPrefix.length === 0 ? {} : { pathPrefix }),
+        ...(runtime.pathPrefix.length === 0 ? {} : { pathPrefix: runtime.pathPrefix }),
         ...(signal !== undefined ? { signal } : {}),
         onStdout: onData,
         onStderr: onData,
@@ -777,7 +805,7 @@ interface ContainerGroupCommand {
   unsetEnvironment?: readonly string[];
   /** Folders put after PATH before the command starts, unless `env` sets PATH (see ContainerCommandOptions). */
   pathSuffix?: readonly string[];
-  /** Folders put before PATH before the command starts, unless `env` sets PATH (see ContainerCommandOptions.pathPrefixFor). */
+  /** Folders put before PATH before the command starts, unless `env` sets PATH (see ContainerCommandOptions.runtimeFor). */
   pathPrefix?: readonly string[];
   signal?: AbortSignal;
   onStdout?: (data: Buffer) => void;

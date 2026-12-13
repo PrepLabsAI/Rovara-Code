@@ -1,13 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type * as LibDynamoDb from "@aws-sdk/lib-dynamodb";
 import { WORKER_SETTING_PARAMETERS, chunkParameterNames } from "../../packages/contracts/src/session.js";
 
 // M1.4 Task 4.10A, test 9: the AI navigation model is a setting the broker reads, never a worker boot variable, and the code that reads every other worker setting copes with it.
 
-const { ssmSend, kmsSend } = vi.hoisted(() => ({ ssmSend: vi.fn(), kmsSend: vi.fn() }));
+const { ssmSend, kmsSend, dynamoSend } = vi.hoisted(() => ({ ssmSend: vi.fn(), kmsSend: vi.fn(), dynamoSend: vi.fn() }));
 vi.mock("@aws-sdk/client-ssm", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), SSMClient: class { send = ssmSend; } }));
 vi.mock("@aws-sdk/client-kms", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), KMSClient: class { send = kmsSend; } }));
+// The launch reads the workspace's session (whether its volume may still be blank): no real table is ever called, and the session is not found.
+vi.mock("@aws-sdk/lib-dynamodb", async (importOriginal) => {
+  const original = await importOriginal<typeof LibDynamoDb>();
+  return { ...original, DynamoDBDocumentClient: Object.assign(Object.create(original.DynamoDBDocumentClient) as object, { from: () => ({ send: dynamoSend }) }) };
+});
 
 const PREFIX = "/agentx/test/";
 const settings: Record<string, string> = {
@@ -22,6 +28,7 @@ beforeEach(() => {
   vi.stubEnv("WORKER_LOG_GROUP_NAME", "/agentx/test/worker");
   vi.stubEnv("LAMBDA_TASK_ROOT", new URL("../../packages/worker/ec2", import.meta.url).pathname);
   vi.stubEnv("STATE_TABLE_NAME", "state");
+  dynamoSend.mockReset().mockResolvedValue({});
   kmsSend.mockReset().mockResolvedValue({ PublicKey: Buffer.from(`MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE${"A".repeat(88)}`, "base64") });
   ssmSend.mockReset();
 });

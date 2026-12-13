@@ -163,6 +163,7 @@ export * from "./e2e-portable.js";
 export * from "./e2e-safe-data.js";
 export * from "./e2e-source.js";
 export * from "./checks.js";
+export * from "./test-command.js";
 export * from "./checks-section.js";
 export * from "./checks-reply.js";
 export * from "./session-activity.js";

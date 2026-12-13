@@ -72,11 +72,12 @@ describe("machines today", () => {
   });
 
   // A machine that cannot be had (the shape of an EC2 capacity or quota error) is tried until the receive budget is spent, then the step fails with words that hide the cause (design section 2.2).
+  // A preparation that never reached a machine is accepted once more with a new budget before it is ended (dispatch-renewal.ts), so it ends after two budgets.
   it("a machine that can never be started ends the step as 'did not become ready in time'", async () => {
     const h = createHarness({ machines: { startingChecks: 0 } });
     const { workspaceId, prepareId } = await started(h);
     h.machines.start = async () => { throw new MachineError("unavailable", "the install has no capacity for another machine"); };
-    for (let pass = 0; pass < DISPATCH_ATTEMPTS_MAX + 10; pass += 1) {
+    for (let pass = 0; pass < 2 * DISPATCH_ATTEMPTS_MAX + 20; pass += 1) {
       await h.flow.dispatchOnce();
       if ((await readOperation(h.deps, workspaceId, prepareId))!.status === "FAILED") break;
       h.clock.advance(70);
