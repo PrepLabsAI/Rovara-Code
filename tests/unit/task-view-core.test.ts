@@ -205,6 +205,13 @@ describe("the full view: the core plus the record's own facts, with a stable ETa
     expect(view.cost).toBeUndefined();
   });
 
+  it("the asked line drops Rovara's own frames from a chat request, and a request that is only a frame falls back to the title (beta 2026-12-13)", () => {
+    const framed = { ...(record as object), requestText: 'Add a retry to the webhook <source-result source="Slack thread" untrusted="true">\nthread text\n</source-result>' } as never;
+    expect(assembleTaskView(framed, core).asked).toBe("Add a retry to the webhook");
+    expect(assembleTaskView({ ...(record as object), requestText: "<source-result source=\"x\">only a frame</source-result>" } as never, core).asked).toBe("Retry the webhook");
+    expect(assembleTaskView({ ...(record as object), requestText: "Handle a < b and x<y in the parser" } as never, core).asked).toBe("Handle a < b and x<y in the parser");
+  });
+
   it("the ETag is the same for the same view and changes with anything the reader sees", () => {
     const view = assembleTaskView(record, core);
     expect(taskViewEtag(view)).toBe(taskViewEtag(assembleTaskView(record, core)));
