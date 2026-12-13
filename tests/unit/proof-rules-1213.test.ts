@@ -269,4 +269,24 @@ describe("owner 12-13: the ONE caveat model: no check that couldn't run, or a fa
     expect(notRun.evidence).toMatchObject([{ state: "not_checked" }]);
     expect(notRun.notes).toEqual(["the check couldn't run: Rovara could not start Postgres"]);
   });
+  // Kills (review 12-13): a failed fake-answered check hidden behind evidence that did NOT prove the requirement. Set aside is only for a requirement a real test PROVED; otherwise the failure counts.
+  it("a failed fake beside a test that only passed (not proven) or is not yet reviewed still fails the requirement, and its note does not say it does not count", () => {
+    const fake = { checkDependencies: new Map([["proposed-2", [{ dependencyId: "stripe", trust: "made_by_rovara" as const }]]]) };
+    const passedOnly = rowById(rowsOf(plan, PASSED_ON_OLD, { reviewed: true, results: [...OTHER_PASS, { checkId: "proposed-2", status: "FAILED" }], extra: fake }), "1");
+    expect(passedOnly.result).toBe("failed");
+    expect(passedOnly.notes).toEqual(["checked against a Rovara-made fake of a service"]);
+    const unreviewed = rowById(rowsOf(plan, PROVES_CHANGE, { reviewed: false, results: [...OTHER_PASS, { checkId: "proposed-2", status: "FAILED" }], extra: fake }), "1");
+    expect(unreviewed.result).toBe("failed");
+    // A check that could not run beside a test that is not proven is not hidden either: the row reads as it always did (not proven, with the check that did not run).
+    const notRun = rowById(rowsOf(plan, PASSED_ON_OLD, { reviewed: true, results: [...OTHER_PASS, { checkId: "proposed-2", status: "UNKNOWN" }], extra: { checkCaveats: new Map([["proposed-2", [{ kind: "service_not_started" as const, detail: "Postgres" }]]]) } }), "1");
+    expect(notRun.result).not.toBe("proven");
+    expect(notRun.evidence.some((item) => item.state === "not_checked")).toBe(true);
+  });
+  it("the rule sets a page check that couldn't run aside only beside evidence that PROVES the claim", () => {
+    const cnr = { claimId: "c", result: "could_not_check" as const, reason: "candidate_not_run" as const };
+    const tests: TestRequirementInput = { claims: [{ claimId: "c", text: "Totals include tax", visual: false }], checkProves: { k: ["c"] }, checkResults: [{ checkId: "k", status: "PASS" }], proofItems: [{ checkId: "k", verdict: "does_not_prove", reason: "passed_on_old" }], weakening: [], changedTests: [{ path: "t.test.ts", source: "x" }], changedSources: [], reviews: { [testReviewKey("k")]: REVIEWED } };
+    const [verdict] = requirementProofOf({ tests, pages: [cnr] });
+    expect(verdict!.result).not.toBe("proven");
+    expect(verdict!.couldNotRun).toBeUndefined();
+  });
 });
