@@ -8,6 +8,8 @@ import { join } from "node:path";
 export const GATE_FLAGS_ON: Readonly<Record<string, string>> = {
   "agentx:autoRequalify": "enabled",
   "agentx:autoRequalifySchedule": "enabled",
+  // Not a resource gate but a different set of rights for the renewal's role (no pin write; reads the pin and launches machine images): the census checks those rights too.
+  "agentx:autoRequalifyPin": "machine-image",
   "agentx:e2eQualificationTransport": "enabled",
   agentxInstaller: "enabled",
   agentxCiRunner: "enabled",

@@ -4,6 +4,10 @@ import {
   E2ERegisteredRuntimeSchema,
   E2ERuntimeReadinessSchema,
   Ec2RuntimeBindingSchema,
+  RequalifyLastFailureSchema,
+  RequalifyLastSuccessSchema,
+  requalifyLastFailureKey,
+  requalifyLastSuccessKey,
   resolveE2ERuntimeReadiness,
   SANDBOX_EGRESS_PROBE_IDS,
   webApiRuntimeRowProvesSandbox,
@@ -162,6 +166,26 @@ export async function readExpiredE2ERuntimes(input: { runtimeCatalogId: string; 
     }
   }
   return expired;
+}
+
+/**
+ * When the automatic renewal last failed, or undefined: the renewal wrote a failure row and no success row is as new. The planner says "the automatic renewal last failed at <time>" next to the
+ * runtime-expired words, so an administrator knows the renewal tried and where to look. Only words: a row that cannot be read or does not parse is "no failure known", never a refusal.
+ */
+export async function readAutomaticRenewalFailure(input: { profileId: string; read: RuntimeRowReader }): Promise<string | undefined> {
+  const row = async (key: { pk: string; sk: string }): Promise<Record<string, unknown> | undefined> => {
+    const value = await input.read(key);
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const { pk: _pk, sk: _sk, ...fields } = value as Record<string, unknown>;
+    void _pk; void _sk;
+    return fields;
+  };
+  try {
+    const failure = RequalifyLastFailureSchema.safeParse(await row(requalifyLastFailureKey(input.profileId)));
+    if (!failure.success) return undefined;
+    const success = RequalifyLastSuccessSchema.safeParse(await row(requalifyLastSuccessKey(input.profileId)));
+    return success.success && Date.parse(success.data.at) >= Date.parse(failure.data.at) ? undefined : failure.data.at;
+  } catch { return undefined; }
 }
 
 /**

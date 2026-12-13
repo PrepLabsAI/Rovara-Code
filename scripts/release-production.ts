@@ -505,6 +505,7 @@ export async function releaseProduction(
         ? "4. Refuse to continue unless the protected VPC/EBS capacity foundation already exists."
         : "4. Create the protected VPC/EBS capacity foundation only when it does not exist.",
       "5. Refuse foundation drift on routine releases; publish the EC2 worker image and model settings to SSM.",
+      "5a. Right after the runtime deploy, invoke the automatic renewal's daily `due` check once (it renews the browser and API test machine when the images changed or a registration is near its end); a failure, or a renewal not installed yet, only warns.",
       "5b. Where AgentXApiAddress exists, refuse an empty or different PublicApiUrl, and a foundation firewall that does not allow its host.",
       "5c. Deploy AgentXMachineImage (created by the first release, the same in every environment), pin the machine image holding these images (or the one an earlier release baked) and start the bake for these images without waiting; a failure only warns.",
       "6. Update the control plane after the worker settings.",
@@ -616,6 +617,12 @@ export async function releaseProduction(
     "--outputs-file",
     "cdk.out/agentx-production-runtime-outputs.json",
   ]);
+
+  // AUTOREQUALIFY: the images the browser and API test machine was qualified on may just have changed; start the same `due` check the daily schedule runs, so this release renews at once. Never fails the release
+  // (and where the renewal is not installed yet, the control plane deploy below installs it). The literal is repeated for the catch because the import that holds the constant is itself inside the chain.
+  await import("./release-requalify.js")
+    .then(({ releaseRequalifyDueStep }) => releaseRequalifyDueStep({ runner, region: options.region, resourcePrefix: "agentx-production", log: (line) => process.stdout.write(`\n${line}\n`) }))
+    .catch((error: unknown) => process.stdout.write(`\nREQUALIFY-NOT-STARTED: ${error instanceof Error ? error.message : String(error)}\n`));
 
   // MACHINE-IMAGE (owner pick 10, PROD-CHECKLIST F3): the pipeline's own stack is part of every release, beta and production alike (never fails the release).
   deployMachineImageStack(runner, options, foundation);

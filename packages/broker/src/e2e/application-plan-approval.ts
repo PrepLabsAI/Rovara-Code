@@ -41,6 +41,8 @@ export type ApplicationPlanApprovalInput = {
   expiredRuntimes?: ReadonlyArray<{ kind: "web" | "api"; profileId: string; expiresAt: string }>;
   /** How many READY rows the project has in all, before a caller kept only the kinds a round runs (BROWSER-SKIP-HONESTY: none, and none expired, is an install with no browser runner). Absent: `registeredRuntimes` is all of them. The words need `expiredRuntimes` too: only a caller that looked for expired rows can say there is none. */
   registeredRuntimeCount?: number;
+  /** When the automatic renewal of the runtime last failed (the failure row is newer than the last success): said beside the runtime-expired words. Absent: the renewal is not automatic here, or its last run did not fail. */
+  renewalFailedAt?: string;
   runtimeCatalogId: string;
   runtimeBinding: Ec2RuntimeBinding;
   now: number;
@@ -185,8 +187,9 @@ export type ApplicationPlanApproval =
   | { ok: false; reason: string; scope?: ApplicationRefusalScope };
 
 /** The reason of a refusal because a runtime's qualification expired: opens with the code `runtime-expired`, then says which runtime, when it expired and who can fix it. */
-export function runtimeExpiredReason(kind: "web" | "api", profileId: string, expiresAt: string, consequence: string): string {
-  return `${E2E_RUNTIME_EXPIRED_CODE}: the ${kind} runtime of profile ${profileId} expired at ${expiresAt},${consequence}; an administrator must qualify the runtime again`;
+export function runtimeExpiredReason(kind: "web" | "api", profileId: string, expiresAt: string, consequence: string, renewalFailedAt?: string): string {
+  const renewal = renewalFailedAt === undefined ? "" : `; the automatic renewal last failed at ${renewalFailedAt}`;
+  return `${E2E_RUNTIME_EXPIRED_CODE}: the ${kind} runtime of profile ${profileId} expired at ${expiresAt},${consequence}${renewal}; an administrator must qualify the runtime again`;
 }
 
 /**
@@ -275,11 +278,11 @@ export function evaluateApplicationPlanApproval(input: ApplicationPlanApprovalIn
         && e2eRuntimeKindMatchesTarget({ ...target, runtimeProfileId: ref.runtimeProfileId }, item.capabilities));
       if (row === undefined) {
         const expired = input.expiredRuntimes?.find((item) => item.kind === target.kind && item.profileId === ref.runtimeProfileId);
-        if (expired !== undefined) return refuse(runtimeExpiredReason(target.kind, ref.runtimeProfileId, expired.expiresAt, ` so target ${ref.targetId} cannot run application scenarios now`), "runtime");
+        if (expired !== undefined) return refuse(runtimeExpiredReason(target.kind, ref.runtimeProfileId, expired.expiresAt, ` so target ${ref.targetId} cannot run application scenarios now`, input.renewalFailedAt), "runtime");
         return refuse(noReadyRuntimeReason(input, `no ${target.kind} runtime of profile ${ref.runtimeProfileId} is READY for this project's runtime binding, so target ${ref.targetId} cannot run application scenarios now`), "runtime");
       }
       if (row.bindingDigest !== bindingDigest) return refuse(`the ${target.kind} runtime of profile ${ref.runtimeProfileId} is bound to another runtime binding than this project's`, "runtime");
-      if (row.state === "READY" && Date.parse(row.expiresAt) <= input.now) return refuse(runtimeExpiredReason(target.kind, ref.runtimeProfileId, row.expiresAt, ` so target ${ref.targetId} cannot run application scenarios now`), "runtime");
+      if (row.state === "READY" && Date.parse(row.expiresAt) <= input.now) return refuse(runtimeExpiredReason(target.kind, ref.runtimeProfileId, row.expiresAt, ` so target ${ref.targetId} cannot run application scenarios now`, input.renewalFailedAt), "runtime");
       if (row.state !== "READY" || Date.parse(row.qualifiedAt) > input.now || Date.parse(row.expiresAt) <= input.now) {
         return refuse(`the ${target.kind} runtime of profile ${ref.runtimeProfileId} is not READY now (state ${row.state}, expires ${row.expiresAt})`, "runtime");
       }

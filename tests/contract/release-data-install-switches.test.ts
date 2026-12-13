@@ -1,8 +1,9 @@
 // The flag audit (2026-12-10): the control plane's operator switches ride the release with one value on both environments, the hosts are compared as set or not set, and the emergency stop is never written.
 import { describe, expect, it } from "vitest";
 import { INSTALL_ROWS } from "../../packages/contracts/src/settings/install-rows.js";
-import { CONTROL_PLANE_IDENTITY_PARAMETERS, CONTROL_PLANE_RELEASE_PARAMETERS, OPENROUTER_SECRET_PARAMETER, RELEASE_ENVIRONMENTS, parameterWasNowLines, runtimeParameterArguments, runtimeParameterWasNowLines } from "../../scripts/release-data/control-plane.js";
+import { CONTROL_PLANE_IDENTITY_PARAMETERS, CONTROL_PLANE_RELEASE_PARAMETERS, OPENROUTER_SECRET_PARAMETER, RELEASE_ENVIRONMENTS, imageLabel, parameterWasNowLines, runtimeApprovalLines, runtimeParameterArguments, runtimeParameterWasNowLines } from "../../scripts/release-data/control-plane.js";
 import { diffReleaseData, releaseDataFor } from "../../scripts/release-data/parity.js";
+import { oneLine, wasNowReport } from "../../scripts/release-was-now.js";
 
 const rows = INSTALL_ROWS as unknown as readonly { readonly type: { kind: string; values?: readonly string[] }; readonly install: { part?: string; parameter?: string } }[];
 const row = (name: string) => rows.find((r) => r.install.part === "control-plane" && r.install.parameter === name);
@@ -60,5 +61,55 @@ describe("install switches in release data", () => {
     const production = releaseDataFor("production");
     expect(beta["controlPlane.parameter.CoreModelGatewayHost"]).toBe("(set)");
     expect(diffReleaseData(beta, production).map((d) => d.key).filter((k) => k.startsWith("controlPlane.parameter."))).toEqual([]);
+  });
+});
+
+// The approval summary shows the runtime stack's install parameters too (owner 2026-12-13): the executor image change a release makes was invisible to the approver, who saw only the control plane.
+describe("the approval summary's runtime install parameters (scripts/release-was-now.ts)", () => {
+  const account = "123456789012";
+  const worker = (digit: string) => `${account}.dkr.ecr.us-east-1.amazonaws.com/agentx-worker-production@sha256:${digit.repeat(64)}`;
+  const executor = (digit: string) => `${account}.dkr.ecr.us-east-1.amazonaws.com/agentx-worker-production-executor@sha256:${digit.repeat(64)}`;
+  const arn = `arn:aws:secretsmanager:us-east-1:${account}:secret:agentx/openrouter-AbCdEf`;
+  const runtime = (values: Record<string, string>) => (name: string): string | undefined => values[name];
+
+  it("production's first executor: was none, now built or reused by the release", () => {
+    expect(runtimeApprovalLines("production", runtime({ WorkerImageUri: worker("a"), ExecutorImageUri: "none", OpenRouterSecretArn: "" }))).toEqual([
+      "  OpenRouterSecretArn: same (not set)",
+      "  WorkerImageUri: was agentx-worker-production@sha256:aaaaaaaaaaaa, now built or reused by this release",
+      "  ExecutorImageUri: was none, now built or reused by this release",
+    ]);
+  });
+
+  it("an executor the runtime already has is shown by repository and the first digits of its digest, never the registry host (it carries the account id)", () => {
+    const lines = runtimeApprovalLines("beta", runtime({ WorkerImageUri: worker("a"), ExecutorImageUri: executor("b"), OpenRouterSecretArn: "" }));
+    expect(lines).toContain("  ExecutorImageUri: was agentx-worker-production-executor@sha256:bbbbbbbbbbbb, now built or reused by this release");
+    expect(lines.join("\n")).not.toContain(account);
+    expect(lines.join("\n")).not.toContain(".amazonaws.com");
+    expect(imageLabel(executor("c"))).toBe("agentx-worker-production-executor@sha256:cccccccccccc");
+    expect(imageLabel("not an image uri")).toBe("(an image)");
+    expect(imageLabel(undefined)).toBe("not set");
+    expect(imageLabel("")).toBe("not set");
+  });
+
+  it("a runtime stack with no ExecutorImageUri parameter is left alone, and the OpenRouter secret is only ever set or not set", () => {
+    const lines = runtimeApprovalLines("production", runtime({ WorkerImageUri: worker("a"), OpenRouterSecretArn: arn }));
+    expect(lines).toContain("  ExecutorImageUri: same (not set)");
+    expect(lines).toContain("  OpenRouterSecretArn: was (set), now (not set)");
+    expect(lines.join("\n")).not.toContain(arn);
+    expect(lines.join("\n")).not.toContain("secretsmanager");
+  });
+
+  it("the report puts the control plane's lines and the runtime's in one summary, and says which stack could not be read", () => {
+    const live = { CoreAgentModel: "x" };
+    const full = wasNowReport("production", live, { WorkerImageUri: worker("a"), ExecutorImageUri: "none", OpenRouterSecretArn: "" });
+    expect(full.some((line) => line.includes("CoreAgentModel"))).toBe(true);
+    expect(full.some((line) => line.includes("ExecutorImageUri: was none"))).toBe(true);
+    const runtimeUnreadable = wasNowReport("production", live, undefined);
+    expect(runtimeUnreadable.join("\n")).toContain("the live runtime stack could not be read");
+    expect(runtimeUnreadable.join("\n")).toContain("CoreAgentModel");
+    const controlUnreadable = wasNowReport("production", undefined, { ExecutorImageUri: "none" });
+    expect(controlUnreadable.join("\n")).toContain("the live control plane could not be read");
+    expect(controlUnreadable.join("\n")).toContain("ExecutorImageUri: was none");
+    expect(oneLine(full)).not.toContain("\n");
   });
 });

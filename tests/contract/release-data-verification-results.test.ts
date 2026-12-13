@@ -119,10 +119,11 @@ describe("the release data the control plane deploy carries", () => {
   });
 
   it("the verification results context is on for beta and production (owner 2026-12-12), and its key is the infra's; each environment names itself", () => {
-    expect(CONTROL_PLANE_RELEASE_CONTEXT.beta).toEqual({ [RELEASE_ENVIRONMENT_CONTEXT_KEY]: "beta", [VERIFICATION_RESULTS_CONTEXT_KEY]: "1" });
-    expect(CONTROL_PLANE_RELEASE_CONTEXT.production).toEqual({ [RELEASE_ENVIRONMENT_CONTEXT_KEY]: "production", [VERIFICATION_RESULTS_CONTEXT_KEY]: "1" });
-    expect(controlPlaneContextArguments("beta")).toEqual(["-c", `${RELEASE_ENVIRONMENT_CONTEXT_KEY}=beta`, "-c", `${VERIFICATION_RESULTS_CONTEXT_KEY}=1`]);
-    expect(controlPlaneContextArguments("production")).toEqual(["-c", `${RELEASE_ENVIRONMENT_CONTEXT_KEY}=production`, "-c", `${VERIFICATION_RESULTS_CONTEXT_KEY}=1`]);
+    // The automatic renewal's four keys ride the same data (tests/contract/release-requalify.test.ts holds them); only the two this test is about are named here.
+    expect(CONTROL_PLANE_RELEASE_CONTEXT.beta).toMatchObject({ [RELEASE_ENVIRONMENT_CONTEXT_KEY]: "beta", [VERIFICATION_RESULTS_CONTEXT_KEY]: "1" });
+    expect(CONTROL_PLANE_RELEASE_CONTEXT.production).toMatchObject({ [RELEASE_ENVIRONMENT_CONTEXT_KEY]: "production", [VERIFICATION_RESULTS_CONTEXT_KEY]: "1" });
+    expect(controlPlaneContextArguments("beta")).toEqual(expect.arrayContaining(["-c", `${RELEASE_ENVIRONMENT_CONTEXT_KEY}=beta`, "-c", `${VERIFICATION_RESULTS_CONTEXT_KEY}=1`]));
+    expect(controlPlaneContextArguments("production")).toEqual(expect.arrayContaining(["-c", `${RELEASE_ENVIRONMENT_CONTEXT_KEY}=production`, "-c", `${VERIFICATION_RESULTS_CONTEXT_KEY}=1`]));
   });
 
   it("decides the environment by account, never by profile name: beta only in the beta account", () => {

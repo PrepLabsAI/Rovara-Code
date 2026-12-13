@@ -28,6 +28,8 @@ export class FakeCloud {
   instances = new Map<string, FakeInstance>();
   volumes = new Map<string, FakeVolume>();
   ssm = new Map<string, string>();
+  /** AMIs of this account (DescribeImages with Owners self): id to its tags and state. */
+  images = new Map<string, { tags: Record<string, string>; state: string }>();
   s3 = new Map<string, Buffer>();
   ddb = new Map<string, Item>();
   sns: Array<{ subject: string; message: string }> = [];
@@ -130,6 +132,10 @@ export class FakeCloud {
         if (volume === undefined) throw named("InvalidVolume.NotFound");
         if (volume.state === "creating") { volume.state = "available"; return { Volumes: [{ VolumeId: volume.id, State: "creating", Tags: this.tags(volume.tags) }] }; }
         return { Volumes: [{ VolumeId: volume.id, State: volume.state, Tags: this.tags(volume.tags) }] };
+      }
+      case "DescribeImagesCommand": {
+        const found = (input["ImageIds"] as string[]).flatMap((id) => this.images.has(id) ? [{ ImageId: id, State: this.images.get(id)!.state, Tags: this.tags(this.images.get(id)!.tags) }] : []);
+        return { Images: found };
       }
       case "DescribeLaunchTemplateVersionsCommand":
         return { LaunchTemplateVersions: [{ LaunchTemplateData: { InstanceType: "m6i.large", MetadataOptions: { HttpTokens: "required", HttpPutResponseHopLimit: 1 }, IamInstanceProfile: { Arn: "x" } } }] };
@@ -247,7 +253,7 @@ export class FakeCloud {
     }
   } };
 
-  deps(): RequalifyStepsDependencies {
+  deps(config: Partial<RequalifyStepsDependencies["config"]> = {}): RequalifyStepsDependencies {
     return {
       documentClient: this.documentClient as never, s3: this.s3Client as never, tableName: "state", artifactBucketName: "artifacts", setupCatalogId: "setup-catalog-1", featureCatalogId: CATALOG,
       now: this.now, environment: ENV, expectedBinding: BINDING,
@@ -256,7 +262,7 @@ export class FakeCloud {
         return instance === undefined ? undefined : { instanceId, state: instance.state, privateIp: instance.ip, tags: instance.tags };
       },
       config: { workerRoleArn: ROLE_ARN, workerSettingsPrefix: `/agentx/${ENV}/`, amiParameterName: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64", controlPlaneUrl: "https://cp.example", logGroupName: "/agentx/worker",
-        operatorTopicArn: "arn:aws:sns:us-east-1:111122223333:alerts", metricsNamespace: "AgentX", stateMachineArn: "arn:aws:states:us-east-1:111122223333:stateMachine:renew" },
+        operatorTopicArn: "arn:aws:sns:us-east-1:111122223333:alerts", metricsNamespace: "AgentX", stateMachineArn: "arn:aws:states:us-east-1:111122223333:stateMachine:renew", ...config },
       ec2: this.ec2 as never, ssm: this.ssmClient as never, iam: this.iam as never, sns: this.sns_ as never, cloudwatch: this.cloudwatch as never, sfn: this.sfn as never,
       drain: { activeWork: async () => { if (this.drainReadFails) throw Object.assign(new Error("User: arn:aws:sts::123456789012:assumed-role/x is not authorized to perform: dynamodb:Query"), { name: "AccessDeniedException" }); return this.activeWork; } },
       bootScript: () => "#!/bin/bash\n# boot\n",
