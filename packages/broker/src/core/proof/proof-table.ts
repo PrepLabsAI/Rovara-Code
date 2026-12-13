@@ -32,6 +32,8 @@ export interface ProofCheckResult {
   reason?: string | undefined;
   /** General fakes: a Rovara-made fake answered an outside call of this check, so it is never Proven (the table reads it as a `made_by_rovara` dependency). */
   madeByRovara?: true | undefined;
+  /** CLEAN-PROOF-2: what Rovara could not fully vouch for in this result (private packages from the task's workspace, a round not on a clean copy). Shown beside the check's evidence on every surface; it never changes the verdict. */
+  proofNote?: string | undefined;
 }
 
 /** A browser or API scenario's row (`E2EDisplayScenario`), cut to what the table reads. */
@@ -53,6 +55,8 @@ export interface ProofEvidence {
   /** Inert and cut; a scenario's label is its title. */
   label: string;
   state: ProofEvidenceState;
+  /** CLEAN-PROOF-2: the check's proof note, beside its label (the record and the pull request table put it next to the label, never cut). Only on check evidence. */
+  note?: string;
   /** Present only for a passing check excluded from Proven by its dependency provenance. */
   notProvenReason?: "made_by_rovara" | "agent_replies_unconfirmed" | "agent_replies_disagreed" | "doubted_by_plan_check";
   /**
@@ -843,6 +847,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
         state: state === "passed" && proving.has(checkId) && reason === undefined ? "proven" : state,
         ...(reason === undefined ? {} : { notProvenReason: reason }),
         ...(failedBeforeTheChange(resultOf.get(checkId)) ? { alreadyFailing: true as const } : {}),
+        ...(resultOf.get(checkId)?.proofNote === undefined ? {} : { note: inertEvidenceText(resultOf.get(checkId)!.proofNote!, 160) }),
       });
     }
     evidence.push(...scenarioEvidenceOf(scenarioProves, covered, scenarioState, titleOfScenario));

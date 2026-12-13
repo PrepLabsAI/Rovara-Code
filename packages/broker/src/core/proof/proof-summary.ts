@@ -6,7 +6,7 @@
 // element, text or behaviour the requirement NAMES, run against the candidate build (`ProofAssertionInput`). A picture is evidence beside a requirement and never proves it (owner 2026-12-10: "complete and proper verification"); a visual
 // requirement with only a picture reads "needs a check". Any failing assertion for a requirement makes it not proven. A check that only read files proves nothing about what code does (G1206-286: reading a code file's text is not proof, and Rovara does not
 // plan such checks); a pass that stands on a Rovara-made mock, a doubted check or unconfirmed scripted replies is "checked, not proven". Pure: reads nothing, writes nothing, calls no model.
-import { ALREADY_FAILING_WORDS, PICTURE_ONLY_WORDS, checkedNotProvenRowWords, PROVEN_BY, proofLevelFor, proofReasonOf, proofSummaryLineOf, shownProofStateOf, type ProofShownState, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofPictureTrace, type ProofRequirement, type ProofSummary, type ProvenBy, type SignInMark } from "@agentx/contracts";
+import { withProofNote, ALREADY_FAILING_WORDS, PICTURE_ONLY_WORDS, checkedNotProvenRowWords, PROVEN_BY, proofLevelFor, proofReasonOf, proofSummaryLineOf, shownProofStateOf, type ProofShownState, provenByOfRuleKinds, requirementIsAboutFileText, type CheckResult, type EvidenceRef, type NotCheckedItem, type ProofCandidate, type ProofCheck, type ProofPicture, type ProofPictureTrace, type ProofRequirement, type ProofSummary, type ProvenBy, type SignInMark } from "@agentx/contracts";
 import { allAlreadyFailing, type NotTestedItem, type ProofCheckResult, type ProofEvidence, type ProofRow, type ProofScenarioRow, type ProofTable } from "./proof-table.js";
 import { inertLine } from "./inert-text.js";
 
@@ -182,7 +182,8 @@ function assertionVerdict(requirementId: string, text: string, input: ProofSumma
 function evidenceOf(row: ProofRow, link: string): EvidenceRef[] {
   return row.evidence.filter((item: ProofEvidence) => item.state === "proven" || item.state === "passed").map((item) => ({
     kind: item.kind === "scenario" ? ("browser" as const) : row.basis === "file_content" ? ("file" as const) : ("check" as const),
-    label: clean(item.label, NAME_MAX), link,
+    // CLEAN-PROOF-2: a check that ran with something Rovara could not fully vouch for says so beside its label (the Proof tab shows an evidence label as it is): the label gives way, the note does not.
+    label: item.note === undefined ? clean(item.label, NAME_MAX) : withProofNote(clean(item.label, NAME_MAX), clean(item.note, NAME_MAX), NAME_MAX), link,
   }));
 }
 
@@ -292,6 +293,14 @@ function failedBefore(result: ProofCheckResult, input: ProofSummaryInput): Check
 
 /** A check's result in the record: a failure is `failing_before` when the baseline (or this task's own run on the original code) says it failed before, else `fail` with the "not told apart" reason while no baseline is stored. */
 function checkOf(result: ProofCheckResult, input: ProofSummaryInput): ProofCheck {
+  const found = resultOfCheck(result, input);
+  // CLEAN-PROOF-2: the note rides in `reason`, which the Proof tab's checks list shows beside every check, a pass included; a check that did not run shows no note (nothing ran for it).
+  if (result.proofNote === undefined || found.result === "could_not_run") return found;
+  const note = clean(result.proofNote, 300);
+  return { ...found, reason: found.reason === undefined ? note : `${found.reason}; ${note}` };
+}
+
+function resultOfCheck(result: ProofCheckResult, input: ProofSummaryInput): ProofCheck {
   const name = clean(result.label ?? result.checkId, NAME_MAX);
   const link = input.proofLink ?? "";
   if (result.status === "PASS") return { name, result: "pass", link };

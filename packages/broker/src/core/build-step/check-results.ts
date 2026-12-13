@@ -76,6 +76,8 @@ export interface RecordedCheckResult {
   /** The last lines of the output of a check that ran and failed against the change (redacted, bounded): what the coder is told when it is sent back. */
   outputTail?: string;
   madeByRovara?: true;
+  /** CLEAN-PROOF-2: the worker's proof note for this check (private packages from the task's workspace, or a round not on a clean copy), kept as the worker said it (a fixed-shape line, bounded again here). */
+  proofNote?: string;
 }
 
 type SelectedCheck = { id: string; command: Pick<ProjectCommand, "executable" | "args" | "cwd"> };
@@ -144,8 +146,10 @@ export function outputTailOf(output: string): string | undefined {
 function recordedResultOf(check: SelectedCheck, entry: CheckEntry | undefined, toProve: boolean): RecordedCheckResult {
   const status = entry === undefined || entry.after === "not_run" || entry.after === "unknown" ? "UNKNOWN" as const : entry.after === "passed" ? "PASS" as const : "FAILED" as const;
   const madeByRovara = entry?.madeByRovara === true ? { madeByRovara: true as const } : {};
-  if (status !== "FAILED" || entry === undefined) return { checkId: check.id, status, ...madeByRovara };
-  return { checkId: check.id, status, ...failedFactsOf(check, entry, toProve), ...madeByRovara };
+  // CLEAN-PROOF-2: only a check that ran to a result carries its note (a check that did not run shows nothing that could be read as a verdict).
+  const proofNote = entry?.proofNote !== undefined && (status === "PASS" || status === "FAILED") ? { proofNote: entry.proofNote } : {};
+  if (status !== "FAILED" || entry === undefined) return { checkId: check.id, status, ...madeByRovara, ...proofNote };
+  return { checkId: check.id, status, ...failedFactsOf(check, entry, toProve), ...madeByRovara, ...proofNote };
 }
 
 /** What is known about a check that failed: why it stopped short, whether it already failed, and the last lines of its output. */

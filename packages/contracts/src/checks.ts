@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { CheckKindSchema } from "./evidence.js";
 import { STANDING_INSTRUCTIONS_WORDING } from "./standing-instructions.js";
+import { ProofNoteSchema } from "./proof-note.js";
 
 /**
  * Covers AGENTX_WORKER_PROMPT and AGENTX_PREAMBLE: changing either means a new version. 1 had only the preamble; 3 added
@@ -86,6 +87,11 @@ export const CheckEntrySchema = z.object({
    * ran to a pass, a failure or a timeout; absent on every other check (an entry without it is byte-identical to before). Older workers send none.
    */
   madeByRovara: z.literal(true).optional(),
+  /**
+   * CLEAN-PROOF-2: what Rovara could not fully vouch for in this result, in one short line (`libraryNoteOf`: private packages copied from the task's workspace because they could not be fetched and checked against the lockfile;
+   * `notCleanNoteOf`: the round could not run on a clean copy). Present only on a check that ran to a result; the result still counts as it does, and every surface shows the note beside it. Older workers send none.
+   */
+  proofNote: ProofNoteSchema.optional(),
 }).strict();
 export type CheckEntry = z.infer<typeof CheckEntrySchema>;
 

@@ -11,7 +11,7 @@
 //   4. TRUSTED DEPENDENCIES: each repository's dependency data comes from the dependency store (dependency-store.ts), prefetched from the lockfile at that commit in another fresh container, and Rovara's own install line runs offline from it.
 //   5. THE PROOF ENVIRONMENT: the commands run with `sandboxCommandOptions(root, "proof")` (clean HOME and tool homes, tools from the image and the store, build and test caches off, pinned browser folders, no inherited flags).
 // A round that cannot be made says why in plain words (`couldn't run`), and no check of that side runs anywhere else. The reports a round writes stay in the side's folder, which `reportRoot()` names, as in MR1's check root.
-import { mkdir, rm, lstat, copyFile } from "node:fs/promises";
+import { mkdir, rm, lstat, copyFile, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -21,7 +21,9 @@ import { CheckNotRunError, createCheckRunners, type CheckRunners } from "./verif
 import type { OriginalCode, OriginalCodeRepository } from "./verification/original-code.js";
 import type { TaskSandbox } from "./task-sandbox.js";
 import { SANDBOX_TARGET, executionFor } from "./execution-target.js";
-import { ensureDependencies, forceRemove, placeDependencies, planDependencies, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
+import { discardDependencies, ensureDependencies, forceRemove, placeDependencies, planDependencies, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
+import { anchorOf, pointLockfileAt, privateLibraryFolderIn, stagePrivateLibraries } from "./private-libraries.js";
+import { joinProofNotes, libraryNoteOf, type CheckEntry } from "@agentx/contracts";
 
 const run = promisify(execFile);
 
@@ -45,7 +47,7 @@ export interface ProofRoundOptions {
   /** The sandbox the agent worked in, stopped before the first round. Absent: nothing of the agent's is running here. */
   agentSandbox?: Pick<TaskSandbox, "stopAllProcesses"> | undefined;
   /** A sandbox over `rootPath` (a fresh folder), started from the worker's own image on the worker's network. */
-  newSandbox(rootPath: string, purpose: "round" | "prefetch"): TaskSandbox;
+  newSandbox(rootPath: string, purpose: "round" | "prefetch" | "install"): TaskSandbox;
   /** A new private folder of the worker, outside the workspace (worker-scratch.ts `makeWorkerScratch`). */
   scratch(prefix: string): Promise<string>;
   /** Where the dependency store lives (`<this>/deps/<key>`). */
@@ -56,6 +58,8 @@ export interface ProofRoundOptions {
   git?: CandidateGit;
   /** Test seam: makes the minimal `.git` of a checkout. Default: `initProofGit`. */
   initGit?: (input: { repositoryDirectory: string; destination: string; commits: readonly string[]; head: string; signal: AbortSignal; scratch: string }) => Promise<void>;
+  /** Test seam: the trust anchor of a repository's private libraries (the base commit's lockfile as `anchorOf` reads it). Default: the base commit, written from verified objects, read once. */
+  anchorFor?: (repository: ProofRepository, lockfile: string) => Promise<ReadonlySet<string> | undefined>;
   /** Test seam: the prefetch container. Default: a fresh network-allowed sandbox over a copy of the side's clean checkout. */
   prefetchFor?: (sideRoot: string) => PrefetchRun;
   progress?: (message: string) => void;
@@ -77,6 +81,9 @@ interface Side {
   sandbox: TaskSandbox;
   runners: CheckRunners;
 }
+
+/** A lockfile pointed at staged private libraries for the install, and its committed text to put back. */
+interface PointedLockfile { path: string; original: string }
 
 const SHA = /^[a-f0-9]{40}$/u;
 const STOP_SENTENCE = "Rovara could not confirm that every process the agent left running was stopped";
@@ -119,6 +126,9 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
     materializeInto: async (...args: Parameters<CandidateGit["materializeInto"]>) => (await (options.git !== undefined ? Promise.resolve(options.git) : (processGit ??= scratchForGit().then(createProcessCandidateGit)))).materializeInto(...args),
   } satisfies CandidateGit;
   const building: Array<Promise<unknown>> = [];
+  // CLEAN-PROOF-2: the private packages that came from the agent's workspace (not hash-checked) in any side of this round; every result the round gives carries a note naming them (`markEntries`).
+  const workspaceLibraries = new Set<string>();
+  const anchors = new Map<string, Promise<ReadonlySet<string> | undefined>>();
   let agentStopped: Promise<void> | undefined;
   let candidate: Promise<Side> | undefined;
   let active: () => Promise<Side>;
@@ -137,6 +147,25 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
     }
     return root;
   })());
+
+  /** The base commit's private libraries (name, version and hash): the one witness the agent did not write, against which a cached tarball is trusted for the candidate. Read once from the base commit's own objects (every blob re-hashed). */
+  const anchorFor = (repository: ProofRepository, lockfile: string): Promise<ReadonlySet<string> | undefined> => {
+    const key = `${repository.repositoryId}\0${lockfile}`;
+    const known = anchors.get(key);
+    if (known !== undefined) return known;
+    const made = options.anchorFor !== undefined ? options.anchorFor(repository, lockfile) : (async () => {
+      if (repository.baseCommit === undefined || !SHA.test(repository.baseCommit)) return undefined;
+      const folder = await options.scratch("anchor-");
+      try {
+        const destination = join(folder, "ws");
+        await mkdir(destination, { recursive: true, mode: 0o755 });
+        await candidateGit.materializeInto(repository.directory, repository.baseCommit, destination, closing.signal);
+        return anchorOf(await readFile(join(destination, lockfile), "utf8").catch(() => undefined));
+      } catch { return undefined; } finally { await forceRemove(folder).catch(() => undefined); }
+    })();
+    anchors.set(key, made);
+    return made;
+  };
 
   const fail = (reason: string): CheckNotRunError => new CheckNotRunError(`Rovara did not run this check on a clean copy of the code: ${reason}`);
 
@@ -172,9 +201,10 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
   }));
 
   /** Makes one side: clean checkout, trusted dependencies, a fresh container, the install line. Any failure removes what was made and is thrown as one sentence. */
-  async function buildSide(label: Side["label"], commits: ReadonlyMap<string, string>, overlay: (side: { root: string }) => Promise<void>): Promise<Side> {
+  async function buildSide(label: Side["label"], commits: ReadonlyMap<string, string>, overlay: (side: { root: string }) => Promise<void>, mode: "run" | "root" = "run"): Promise<Side> {
     let scratch: string | undefined;
     let sandbox: TaskSandbox | undefined;
+    const pointed: PointedLockfile[] = [];
     try {
       await stopAgent();
       scratch = await options.scratch("proof-");
@@ -204,12 +234,37 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
         if (planned.refused !== undefined) throw new Error(planned.refused);
         plans.push(...planned.plans);
       }
+      // CLEAN-PROOF-2: a lockfile's private packages are staged from the preparation's package cache (hash-checked) or, labelled, from the workspace, and the lockfile points at them until the install is done.
       for (const plan of plans) {
-        const ensured = await ensureDependencies(options.dependencyRoot, plan, prefetchFor(root), { signal, image: options.image, ...(options.progress === undefined ? {} : { progress: options.progress }) });
-        if (!ensured.ok) throw new Error(ensured.reason);
-        await placeDependencies(options.dependencyRoot, plan, root);
+        if (plan.privateLibraries === undefined || plan.privateLibraries.length === 0 || plan.lockfile === undefined) continue;
+        const repository = options.repositories.find((entry) => entry.path === plan.repoPath)!;
+        const folder = plan.repoPath === "." ? root : join(root, plan.repoPath);
+        const lockPath = join(folder, plan.lockfile);
+        const original = await readFile(lockPath, "utf8");
+        const staged = await stagePrivateLibraries({
+          libraries: plan.privateLibraries, workspaceRoot: options.rootPath, repositoryDirectory: repository.directory, destination: join(privateLibraryFolderIn(root), plan.repoPath === "." ? "repository" : plan.repoPath.replace(/[^A-Za-z0-9._-]/gu, "_")),
+          anchor: label === "base" ? undefined : await anchorFor(repository, plan.lockfile), isBase: label === "base",
+        });
+        if (!staged.ok) throw new Error(staged.reason);
+        await writeFile(lockPath, pointLockfileAt(original, folder, staged.staged));
+        pointed.push({ path: lockPath, original });
+        for (const name of staged.fallback) workspaceLibraries.add(name);
+        if (staged.fallback.length > 0) {
+          const note = `${libraryNoteOf(staged.fallback)} (${plan.repoPath === "." ? "this repository" : plan.repoPath}: they were not in the task's package cache, so the copy the checks used is the workspace's)`;
+          if (!notes.includes(note)) notes.push(note);
+        }
       }
-      sandbox = options.newSandbox(root, "round");
+      for (const plan of plans) {
+        try {
+          const ensured = await ensureDependencies(options.dependencyRoot, plan, prefetchFor(root), { signal, image: options.image, ...(options.progress === undefined ? {} : { progress: options.progress }) });
+          if (!ensured.ok) throw new Error(ensured.reason);
+          await placeDependencies(options.dependencyRoot, plan, root);
+        } finally {
+          // The entry of a plan with private libraries holds their data: it was made for this round alone.
+          if (plan.privateLibraries !== undefined && plan.privateLibraries.length > 0) await discardDependencies(options.dependencyRoot, plan);
+        }
+      }
+      sandbox = options.newSandbox(root, mode === "run" ? "round" : "install");
       await sandbox.start();
       const runners = createCheckRunners({ rootPath: root, sandbox });
       for (const plan of plans) {
@@ -218,10 +273,15 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
           if (result.exitCode !== 0 || result.timedOut) throw new Error(`Rovara's offline install of the ${plan.words} from its dependency store ${result.timedOut ? "timed out" : `failed (exit ${String(result.exitCode)}): ${tail(result.stderr || result.stdout, root)}`}`);
         }
       }
+      // The install is done: each lockfile is written back exactly as committed.
+      for (const entry of pointed.splice(0)) await writeFile(entry.path, entry.original);
+      // A round that only needs the folder (the sealed round of a task with test services mounts it in its own check sandbox) does not keep this container: it was the one that installed.
+      if (mode === "root") { await sandbox.dispose().catch(() => undefined); }
       const side: Side = { label, scratch, root, sandbox, runners };
       sides.push(side);
       return side;
     } catch (error) {
+      for (const entry of pointed) await writeFile(entry.path, entry.original).catch(() => undefined);
       await sandbox?.dispose().catch(() => undefined);
       if (scratch !== undefined) await forceRemove(scratch).catch(() => undefined);
       throw fail(error instanceof Error ? error.message : String(error));
@@ -252,9 +312,16 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
     }
   };
 
+  const ran = (entry: CheckEntry): boolean => entry.after === "passed" || entry.after === "failed" || entry.after === "timed_out";
   const runners: CheckRunners = {
     kind: "sandbox",
     reportRoot: () => lastRoot ?? options.rootPath,
+    // CLEAN-PROOF-2: every check that ran to a result in a round that used a private package from the workspace says so (the result still counts as it does). A label too many is honest; one too few is not: the note is on every such result.
+    markEntries(entries) {
+      if (workspaceLibraries.size === 0) return [...entries];
+      const note = libraryNoteOf([...workspaceLibraries]);
+      return entries.map((entry) => (ran(entry) ? { ...entry, proofNote: joinProofNotes(entry.proofNote, note)! } : entry));
+    },
     async runProjectCommand(command, signal, session) {
       const side = await sideFor();
       return quarantined(side, () => side.runners.runProjectCommand(command, signal, session));
