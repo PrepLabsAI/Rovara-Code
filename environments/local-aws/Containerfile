@@ -15,7 +15,7 @@
 # Run contract (the fork's): with a control token the front refuses to start unless it is given its run address, the URL the code reaches it at and two signing secrets
 # (ROVARA_AWS_CONTROL_TOKEN, QUARKUS_HTTP_HOST, ROVARA_AWS_BASE_URL, ROVARA_AWS_AUTH_PRESIGN_SECRET, ROVARA_AWS_SERVICES_SQS_RECEIPT_HANDLE_SECRET); the worker writes them (service-helpers.ts). Nothing is baked in.
 
-FROM docker.io/library/golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS front
+FROM docker.io/library/golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS front
 ARG VERSION
 WORKDIR /src
 COPY --from=fork front/ /src/
@@ -26,12 +26,15 @@ RUN go vet ./... && go test -count=1 ./...
 RUN test -n "${VERSION}" && mkdir -p /out && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/rovara-aws-front . \
     && cp "$(go env GOROOT)/LICENSE" /out/GO-LICENSE
 
-FROM docker.io/library/debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS engine
+FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS engine
 ARG ENGINE_VERSION
 ARG ENGINE_DEB_SHA256
 ARG ENGINE_SIGNER_FINGERPRINT
 ARG ENGINE_BASE_URL
+# `apt-get upgrade` pulls the Debian security fixes published since the pinned snapshot of the base image. The shipped image does not carry this stage's packages (only /rootfs is copied out): the libraries it
+# ships (libssl, libc) come from the distroless base of the final stage, so bump that digest pin when the registry scan of the built image reports a fix.
 RUN apt-get update \
+    && apt-get -y upgrade \
     && apt-get install -y --no-install-recommends ca-certificates curl gnupg gpgv \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
@@ -55,7 +58,7 @@ RUN set -eu; \
     test -s /rootfs/opt/aws-emulator/THIRD_PARTY_LICENSES; \
     "/rootfs/opt/aws-emulator/bin/aws-emulator" -v | grep -q "^Version: ${ENGINE_VERSION}\$"
 
-FROM gcr.io/distroless/base-debian13:nonroot@sha256:7fe4df6a4413adf5889960d345a28b4574aea0872ea47684c7244c8d88027dca AS final
+FROM gcr.io/distroless/base-debian13:nonroot@sha256:90ec1ffea069bc956aefca8e868eaf22db7126950e25fc63913c07a5c518ec75 AS final
 ARG VERSION
 ARG REVISION=unknown
 ARG SOURCE_URL=https://github.com/rovaracli/rovara-local-aws

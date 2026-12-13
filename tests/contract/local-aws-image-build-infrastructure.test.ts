@@ -1,7 +1,9 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { describe, expect, it } from "vitest";
+import YAML from "yaml";
 import { AWS_EMULATOR_ENGINE_VERSION, HOSTED_AWS_EMULATOR_BUILD, hostedAwsEmulatorRepositoryName } from "@agentx/contracts";
 import {
   LOCAL_AWS_IMAGE_BUILDSPEC, LOCAL_AWS_IMAGE_MIRROR_ENV, LOCAL_AWS_IMAGE_REPOSITORY_ACTIONS, LOCAL_AWS_IMAGE_STAGES, LocalAwsImageBuildStack, localAwsImageBuildProblems, localAwsImageBuildPropsFromEnv, localAwsImageProjectName,
@@ -126,6 +128,39 @@ describe("the build's script", () => {
   });
 });
 
+describe("the build's scan check", () => {
+  const postBuild = LOCAL_AWS_IMAGE_BUILDSPEC.slice(LOCAL_AWS_IMAGE_BUILDSPEC.indexOf("  post_build:"));
+
+  it("reads the scan of the linux/amd64 manifest picked from the index, never of the index digest (ECR scans manifests only)", () => {
+    expect(postBuild).toContain('docker buildx imagetools inspect --builder local-aws --raw "$REPOSITORY_URI@sha256:${LOCAL_AWS_IMAGE_DIGEST}"');
+    expect(postBuild).toContain('.platform.os == $os and .platform.architecture == $arch');
+    expect(postBuild).toContain("if length == 1 then .[0].digest else empty end");
+    expect(postBuild).toContain('--image-id "imageDigest=$AMD64_DIGEST"');
+    // No scan call names the index digest.
+    expect(postBuild).not.toContain("imageDigest=sha256:${LOCAL_AWS_IMAGE_DIGEST}");
+    expect(postBuild).not.toContain("image-scan-complete");
+  });
+
+  it("waits for the scan to be COMPLETE, prints the severity counts, and fails the build on a CRITICAL finding only (HIGH and below are printed)", () => {
+    expect(postBuild).toContain("COMPLETE|FAILED|UNSUPPORTED_IMAGE");
+    expect(postBuild).toContain("imageScanFindings.findingSeverityCounts");
+    expect(postBuild).toContain("CRITICAL=");
+    expect(postBuild).toContain("HIGH=");
+    expect(postBuild).toContain("MEDIUM=");
+    expect(postBuild).toContain("CRITICAL findings: it must not be used");
+    expect(postBuild).not.toMatch(/\$high.*exit 1/iu);
+  });
+
+  it("is a parseable buildspec whose post_build commands are valid bash", () => {
+    const spec = YAML.parse(LOCAL_AWS_IMAGE_BUILDSPEC) as { phases: { post_build: { commands: string[] } } };
+    const script = spec.phases.post_build.commands.join("\n");
+    expect(script).toContain("AMD64_DIGEST=");
+    const result = spawnSync("bash", ["-n"], { input: script, encoding: "utf8" });
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+  });
+});
+
 describe("the Containerfile and its pins", () => {
   it("pins come from one place: the engine release is the table's, the package hash and commit are well formed, and the Containerfile holds no default for any of them", () => {
     expect(HOSTED_AWS_EMULATOR_BUILD.engineDebSha256).toMatch(/^[a-f0-9]{64}$/u);
@@ -149,6 +184,16 @@ describe("the Containerfile and its pins", () => {
     expect(final).toContain("USER 10001:10001");
     expect(final).toContain("EXPOSE 4566");
     expect(final).toContain('ENTRYPOINT ["/usr/local/bin/rovara-aws-front"]');
+  });
+
+  it("upgrades the engine stage's Debian packages before it installs its tools, so the Debian security fixes published since the pinned snapshot are pulled at build time", () => {
+    const engine = containerfile.slice(containerfile.indexOf("AS engine"), containerfile.indexOf("AS final"));
+    const update = engine.indexOf("apt-get update");
+    const upgrade = engine.indexOf("apt-get -y upgrade");
+    const install = engine.indexOf("apt-get install");
+    expect(update).toBeGreaterThan(-1);
+    expect(upgrade).toBeGreaterThan(update);
+    expect(install).toBeGreaterThan(upgrade);
   });
 
   it("checks the package's hash and its signature by the pinned key before it unpacks it, and never runs its install scripts", () => {
