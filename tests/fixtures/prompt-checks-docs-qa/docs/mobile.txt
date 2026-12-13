@@ -1,0 +1,3 @@
+Mobile
+
+In short: the mobile app supports iOS 16 and Android 12 or newer.

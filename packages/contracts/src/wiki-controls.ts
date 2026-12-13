@@ -5,7 +5,7 @@
 import { z } from "zod";
 import { WIKI_BUILD_WORDS, WIKI_BUILD_END_WORDS, WikiBuildLimitsSchema, WikiBuildSummarySchema } from "./wiki-build.js";
 
-/** "Give the wiki to agents": a person's choice, on or off. Off until a person turns it on. */
+/** "Give the wiki to agents": a person's choice, on or off. With no choice made it is ON once the project has a good build (owner decision 2026-12-13). */
 export const WikiAgentSwitchBodySchema = z.object({ requestId: z.string().uuid(), on: z.boolean() }).strict();
 export type WikiAgentSwitchBody = z.infer<typeof WikiAgentSwitchBodySchema>;
 /** "Refresh now": a new build run over the pages whose cited files changed, the pages people marked wrong, and planned pages that have no page yet. */

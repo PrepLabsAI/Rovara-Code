@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  AttachVolumeCommand, CreateVolumeCommand, DeleteVolumeCommand, DescribeInstancesCommand, DescribeLaunchTemplateVersionsCommand, DescribeVolumesCommand,
+  AttachVolumeCommand, CreateVolumeCommand, DeleteVolumeCommand, DescribeImagesCommand, DescribeInstancesCommand, DescribeLaunchTemplateVersionsCommand, DescribeVolumesCommand,
   RunInstancesCommand, TerminateInstancesCommand, type EC2Client,
 } from "@aws-sdk/client-ec2";
 import { GetRoleCommand, type IAMClient } from "@aws-sdk/client-iam";
@@ -13,9 +13,9 @@ import { DeleteCommand, GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import {
   E2E_QUALIFICATION_INSTANCE_ID_PATTERN, E2E_QUALIFICATION_PROFILE_ID, E2E_QUALIFICATION_ROLE_ID_PATTERN, QUALIFICATION_POLL_TIMEOUT_MS, QUALIFICATION_READY_TIMEOUT_MS,
-  QUALIFICATION_VOLUME_DEVICE, QUALIFIED_AMI_SETTING_NAME, REQUALIFY_PROFILE_ID, REQUALIFY_REFUSAL_PREFIX, REQUALIFY_STEP_REASON_CODES, REQUALIFY_TAGS, WORKER_SETTING_PARAMETERS,
+  MACHINE_IMAGE_PURPOSE_TAG, QUALIFICATION_VOLUME_DEVICE, QUALIFIED_AMI_SETTING_NAME, REQUALIFY_PROFILE_ID, REQUALIFY_REFUSAL_PREFIX, REQUALIFY_STEP_REASON_CODES, REQUALIFY_TAGS, WORKER_SETTING_PARAMETERS,
   WebApiRuntimeInstallProposalSchema, agentXError, buildRunInstancesInput, canonicalJson, chunkParameterNames, e2eQualificationPrefix, launchTemplateShapeProblem, qualificationVolumeTags,
-  renderQualificationUserData, requalifyHoldKey, requalifyRunKey, webApiRuntimeInstallProposalSha256,
+  RequalifyLastFailureSchema, renderQualificationUserData, requalifyHoldKey, requalifyLastFailureKey, requalifyRunKey, webApiRuntimeInstallProposalSha256,
   type QualificationFacts, type QualificationSettings, type RequalifyReasonCode, type RequalifyRunRecord,
 } from "@agentx/contracts";
 import { e2eModelCheckRunnerKey } from "../e2e/model-route-registry.js";
@@ -56,6 +56,11 @@ export interface RequalifyConfig {
   operatorTopicArn: string;
   metricsNamespace: string;
   stateMachineArn: string;
+  /**
+   * `machine-image` (the CDK context `agentx:autoRequalifyPin`): the renewal never writes the worker AMI pin, and launches its runner from the AMI the pin holds when that AMI is a machine image,
+   * so the runner and the workers share a kernel. The machine image step is then the pin's only writer (docs/architecture/machine-image-pin.md). Absent: the renewal pins the AMI it qualified on.
+   */
+  pin?: "machine-image";
 }
 
 /** What the drain step needs from the dispatchers (AR-3): the work that began before the hold and has not finished. `unknown` never counts as drained. */
@@ -250,7 +255,7 @@ function parseStatus(bytes: Buffer): { state: "SUCCEEDED" | "FAILED"; failure: s
 // The daily check
 // ---------------------------------------------------------------------------------------------------------------------------------------------------
 
-/** Starts a renewal when a catalog row expires within 72 hours, the deployed images differ from the last renewal's, or the operator forced one. Single-flight by execution name and by the lock. */
+/** Starts a renewal when a catalog row is missing (never qualified) or expires within 72 hours, the deployed images differ from the last renewal's, or the operator forced one. Single-flight by execution name and by the lock. */
 async function dueAction(deps: RequalifyStepsDependencies, force: boolean): Promise<{ started: boolean; reason: string }> {
   // The schedule's own run (not the operator's forced start) reports how old the last renewal is (ARGUARD); it never fails the check.
   if (!force) await dailyHeartbeat(deps);
@@ -261,7 +266,9 @@ async function dueAction(deps: RequalifyStepsDependencies, force: boolean): Prom
       const item = (await deps.documentClient.send(new GetCommand({ TableName: deps.tableName, Key: e2eRegisteredRuntimeKey(deps.featureCatalogId, REQUALIFY_PROFILE_ID, kind), ConsistentRead: true }))).Item;
       return typeof item?.["expiresAt"] === "string" ? Date.parse(item["expiresAt"]) : undefined;
     }));
-    if (expiries.some((expiry) => expiry !== undefined && (Number.isNaN(expiry) || expiry - now <= REQUALIFY_DUE_WINDOW_MS))) reason = "expiring";
+    // No row of a kind (the install was never qualified, as production before its first renewal): the first qualification is automatic too (owner 2026-12-13), not "nothing to renew".
+    if (expiries.some((expiry) => expiry === undefined)) reason = "not-qualified";
+    else if (expiries.some((expiry) => expiry !== undefined && (Number.isNaN(expiry) || expiry - now <= REQUALIFY_DUE_WINDOW_MS))) reason = "expiring";
   }
   if (reason === undefined && await imagesChangedSinceLastRenewal(deps)) reason = "images-changed";
   if (reason === undefined) return { started: false, reason: "not-due" };
@@ -330,7 +337,25 @@ async function preflight(deps: RequalifyStepsDependencies): Promise<NonNullable<
   return (await activeRunnerCount(deps)) >= 2 ? { ...base, refused: "cost-guard" } : base;
 }
 
+/** The AMI the worker pin names, when it is an available machine image of this account (tagged `rovara:purpose=machine-image`); anything else (no pin, a stock or older AMI) is not one. */
+async function pinnedMachineImage(deps: RequalifyStepsDependencies): Promise<string | undefined> {
+  let pinned: string | undefined;
+  try { pinned = (await deps.ssm.send(new GetParameterCommand({ Name: `${deps.config.workerSettingsPrefix}${QUALIFIED_AMI_SETTING_NAME}` }))).Parameter?.Value; }
+  catch (error) { if ((error as { name?: string }).name === "ParameterNotFound") return undefined; throw error; }
+  if (pinned === undefined || !AL2023_AMI.test(pinned)) return undefined;
+  // A pin naming an AMI that no longer exists (deregistered) is "not a machine image": the renewal launches from the public image instead of failing every day until the registration expires.
+  let image;
+  try { image = (await deps.ec2.send(new DescribeImagesCommand({ ImageIds: [pinned], Owners: ["self"] }))).Images?.[0]; }
+  catch (error) { if (/^InvalidAMIID\./u.test((error as { name?: string }).name ?? "")) return undefined; throw error; }
+  const tagged = image?.Tags?.some((tag) => tag.Key === MACHINE_IMAGE_PURPOSE_TAG.key && tag.Value === MACHINE_IMAGE_PURPOSE_TAG.value) === true;
+  return image?.ImageId === pinned && image.State === "available" && tagged ? pinned : undefined;
+}
+
 async function pinAmi(deps: RequalifyStepsDependencies): Promise<{ amiId: string }> {
+  if (deps.config.pin === "machine-image") {
+    const machineImage = await pinnedMachineImage(deps);
+    if (machineImage !== undefined) return { amiId: machineImage };
+  }
   const amiId = (await deps.ssm.send(new GetParameterCommand({ Name: deps.config.amiParameterName }))).Parameter?.Value;
   if (amiId === undefined || !AL2023_AMI.test(amiId)) throw new Error("the AMI parameter does not name an AMI");
   return { amiId };
@@ -494,6 +519,8 @@ async function recoverSwitch(deps: RequalifyStepsDependencies, state: RequalifyS
 }
 
 async function recordAmi(deps: RequalifyStepsDependencies, state: RequalifyState): Promise<void> {
+  // The machine image step owns the pin (agentx:autoRequalifyPin=machine-image): the machine no longer has this state, and a run that began on the old definition writes nothing.
+  if (deps.config.pin === "machine-image") return;
   await deps.ssm.send(new PutParameterCommand({ Name: `${deps.config.workerSettingsPrefix}${QUALIFIED_AMI_SETTING_NAME}`, Type: "String", Overwrite: true, Value: need(state.ami, "ami").amiId }));
 }
 
@@ -621,6 +648,14 @@ async function recordedPrevious(deps: RequalifyStepsDependencies, runId: string)
 }
 
 /** Lifts the hold, deletes the challenge, counts the failure and sends the one alert. The runner itself is ended by the next steps. */
+/** The time of the failure, for the planner's words ("the automatic renewal last failed at ..."). Best effort: the alert must go out whether or not this row could be written. */
+async function recordRenewalFailure(deps: RequalifyStepsDependencies, runId: string, reason: string): Promise<void> {
+  try {
+    const item = RequalifyLastFailureSchema.parse({ entityType: "RUNTIME_REQUALIFY_LAST_FAILURE", at: iso(nowOf(deps)), runId, reason: reason.slice(0, 64) });
+    await deps.documentClient.send(new PutCommand({ TableName: deps.tableName, Item: { ...requalifyLastFailureKey(REQUALIFY_PROFILE_ID), ...item } }));
+  } catch { console.error("requalify-last-failure-not-recorded"); }
+}
+
 async function failAlert(deps: RequalifyStepsDependencies, state: RequalifyState): Promise<void> {
   const reason = alertReason(state);
   await deleteHold(deps, state.runId);
@@ -628,6 +663,7 @@ async function failAlert(deps: RequalifyStepsDependencies, state: RequalifyState
     try { await deps.s3.send(new DeleteObjectCommand({ Bucket: deps.artifactBucketName, Key: `${e2eQualificationPrefix(state.preflight.workerRoleId, state.instance.instanceId)}challenge.json` })); } catch { /* best effort */ }
   }
   await metric(deps, "RequalifyFailed");
+  await recordRenewalFailure(deps, state.runId, reason);
   // A drain that ran out of time is the next day's to retry unless the machine is close to its 24 h error.
   if (reason === "drain-timeout") {
     const soonest = await soonestExpiry(deps);

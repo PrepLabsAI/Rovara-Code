@@ -19,12 +19,16 @@ import { locateWorkspace, workspaceKeys } from "./workspace-location.js";
 /** The line the preparation's timeline starts with. */
 export const RE_PREPARE_STARTED_EVENT = "Preparing the workspace again: its saved copy was released while the task waited for you";
 
-/** The task's own first preparation: the oldest preparation of the workspace that is neither an install phase nor a re-preparation. Undefined when it cannot be found. */
-export async function firstPreparationOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string): Promise<OperationRecord | undefined> {
-  const first = (await workspaceOperations(deps, workspaceId))
+/** The task's own first preparations, oldest first: those of the workspace that are neither an install phase nor a re-preparation (a Stop of the first one, then a Retry, makes a second). */
+async function firstPreparationsOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string): Promise<OperationRecord[]> {
+  return (await workspaceOperations(deps, workspaceId))
     .filter((operation) => operation.kind === "prepare" && !isInstallPhase(operation) && operation.rePrepare !== true && operation.dispatch.payload["readOnly"] === undefined)
-    .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))[0];
-  return first;
+    .sort((a, b) => a.fence - b.fence);
+}
+
+/** The task's own first preparation: the oldest one. Undefined when it cannot be found. */
+export async function firstPreparationOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, workspaceId: string): Promise<OperationRecord | undefined> {
+  return (await firstPreparationsOf(deps, workspaceId))[0];
 }
 
 /** One request id per state of the workspace (its fence), so a repeated start of the same preparation is the first one's duplicate. */
@@ -71,6 +75,47 @@ export async function startRePrepare(deps: TaskFlowDeps, task: Pick<TaskRecord, 
   ]);
   if (!applied.applied) return false;
   log(deps, { event: "task_flow.re_prepare_started", workspaceId: workspace.id, operationId: built.operation.id, taskId: task.taskId });
+  await deps.outbox.relay({ companyId: deps.companyId, ids: [built.operation.id] }).catch((error: unknown) => log(deps, { event: "task_flow.relay_failed", error: error instanceof Error ? error.name : "unknown" }));
+  return true;
+}
+
+/** The line the timeline starts with when a first preparation a person stopped is started again by their Retry. */
+export const FIRST_PREPARE_AGAIN_EVENT = "Starting the workspace again: you stopped the task while it was starting";
+
+/**
+ * A Stop while the task's first preparation ran leaves the workspace PREPARATION_FAILED with the task still holding its place (`stoppedFirstPreparation`), and its first step blocked. The step's Retry starts that first preparation again: the
+ * same payload as the first one (it is not pinned: the task has no base yet), one new operation under the next fence, the workspace held for it, and a watch row. The step waits for it as it did the first time and starts when it ends. The machine
+ * comes from the dispatcher, as for any preparation (the same queue, capacity and money checks). Returns whether this call started it; false for a workspace that is not one a person's Stop left (a failed preparation is never started again), or
+ * one another call just started.
+ */
+export async function startFirstPrepareAgain(deps: TaskFlowDeps, task: Pick<TaskRecord, "taskId" | "developerId" | "provider" | "closedAt" | "closeOperationId">, workspace: WorkspaceRecord): Promise<boolean> {
+  if (workspace.status !== "PREPARATION_FAILED" || workspace.volumeReleasedAt !== undefined || workspace.activeOperationId !== null || task.closedAt !== undefined || task.closeOperationId !== undefined) return false;
+  const preparations = await firstPreparationsOf(deps, workspace.id);
+  const first = preparations[0];
+  if (first === undefined || preparations.at(-1)?.status !== "CANCELLED") return false;
+  const location = await workspaceKeys(deps, workspace.id);
+  const requestId = `agentx-first-prepare-again:${workspace.id}:${workspace.fence}`;
+  if (await deps.store.get(location.operationRequestKey(workspace.ownerKey, requestId)) !== undefined) return false;
+  const now = iso(deps);
+  const built = buildOperation(deps, {
+    workspace: { pk: workspace.pk, id: workspace.id, ownerKey: workspace.ownerKey, fence: workspace.fence + 1 },
+    kind: "prepare", requestId, now, firstEvent: FIRST_PREPARE_AGAIN_EVENT,
+    dispatch: { kind: "prepare", projectRevision: first.dispatch.projectRevision, payload: JSON.parse(JSON.stringify(first.dispatch.payload)) as typeof first.dispatch.payload, ...(first.dispatch.requires === undefined ? {} : { requires: [...first.dispatch.requires] }) },
+    requester: { personId: task.developerId, provider: task.provider },
+  });
+  const applied = await deps.store.transact([
+    // The task still holds its place (the Stop kept it): a task whose place was given back (a stop from before that rule) is not started again, and its Retry says so.
+    { kind: "check", key: taskKey(task.taskId), condition: when.and(when.eq("companyId", deps.companyId), when.notExists("closedAt"), when.notExists("closeOperationId"), when.notExists("releasedAt")) },
+    {
+      kind: "update", key: location.workspaceKey,
+      ops: [change.set("status", "PREPARING"), change.set("activeOperationId", built.operation.id), change.set("fence", workspace.fence + 1), change.set("updatedAt", now)],
+      condition: when.and(when.eq("status", "PREPARATION_FAILED"), when.eq("activeOperationId", null), when.eq("fence", workspace.fence), when.notExists("volumeReleasedAt")),
+    },
+    ...built.items,
+    prepareWatchItem(deps.companyId, now, workspace.id, built.operation.id, task.taskId),
+  ]);
+  if (!applied.applied) return false;
+  log(deps, { event: "task_flow.first_prepare_again_started", workspaceId: workspace.id, operationId: built.operation.id, taskId: task.taskId });
   await deps.outbox.relay({ companyId: deps.companyId, ids: [built.operation.id] }).catch((error: unknown) => log(deps, { event: "task_flow.relay_failed", error: error instanceof Error ? error.name : "unknown" }));
   return true;
 }

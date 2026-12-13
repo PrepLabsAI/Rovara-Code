@@ -31,6 +31,10 @@ export interface UpkeepNightDeps {
   limit?(project: string): Promise<UpkeepLimitRead>;
   /** Step 3, AI: tonight's refresh (refresh.ts `startUpkeepWikiRefresh`). */
   refresh(project: string, day: string, options: { includeUnwritten: boolean }): Promise<UpkeepRefreshAnswer>;
+  /** Step 2c, no AI and no cost (owner decision 2026-12-13): the wiki's free freshness check, before the refresh picks its pages. Absent: not wired here. A failure is logged and never stops the night. */
+  wikiDrift?(project: string): Promise<unknown>;
+  /** Writes why the wiki's AI upkeep ran or did not tonight (`recordWikiUpkeepStatus`), in fixed words. Absent: not recorded. Never throws. */
+  wikiStatus?(project: string, status: { ran: boolean; reason?: string }): Promise<void>;
   /** Writes the admins' notice of a pause (`tellUpkeepPaused`, once per company, project, month and reason). Never throws. */
   paused(input: { orgId: OrgId; project: string; reason: UpkeepPauseReason }): Promise<void>;
   /** Fixed codes only: never a repository's text, a prompt, a path or a key. */
@@ -71,6 +75,8 @@ export async function runUpkeepNight(deps: UpkeepNightDeps, input: { project: st
     result.setupCheck = await freeStep(deps, project, "setup_check");
     result.mockChecks = await freeStep(deps, project, "mock_checks");
   }
+  // 2c. The wiki's free freshness check, whatever changed (it is free): the refresh below then picks up the pages it marked.
+  await nightWikiDrift(deps, project);
   // 3. The wiki refresh: AI, only with an enforced cap.
   let outcome: UpkeepNightOutcome;
   let refreshed: string | undefined;
@@ -103,8 +109,36 @@ export async function runUpkeepNight(deps: UpkeepNightDeps, input: { project: st
     deps.log?.({ event: "upkeep.night_not_recorded", error: error instanceof Error ? error.name : "unknown" });
   }
   result.outcome = outcome;
+  // Say what happened to the wiki's AI upkeep in plain words: a night that could not run is never silent (it is read by the wiki's freshness line).
+  await nightWikiStatus(deps, project, result.wiki);
   return result;
 }
+
+/** Step 2c: the free freshness check; a failure is logged and never stops the night. */
+async function nightWikiDrift(deps: UpkeepNightDeps, project: string): Promise<void> {
+  if (deps.wikiDrift === undefined) return;
+  try { await deps.wikiDrift(project); } catch (error) { deps.log?.({ event: "upkeep.wiki_drift_failed", error: error instanceof Error ? error.name : "unknown" }); }
+}
+
+/** Writes whether tonight's wiki refresh ran, and why not, in fixed words. Never throws. */
+async function nightWikiStatus(deps: UpkeepNightDeps, project: string, word: string): Promise<void> {
+  if (deps.wikiStatus === undefined) return;
+  const why = WIKI_NIGHT_REASONS[word];
+  await deps.wikiStatus(project, why === undefined ? { ran: true } : { ran: false, reason: why }).catch(() => undefined);
+}
+
+/** Why the nightly wiki refresh did not run, by the night's fixed word. A word with no entry ran (or had nothing to rewrite). */
+export const WIKI_NIGHT_REASONS: Readonly<Record<string, string>> = {
+  no_cost_cap: "No spending cap is enforced here yet, so nightly upkeep did not rewrite pages.",
+  needs_ai_key: "Connect an AI key and nightly upkeep will rewrite out-of-date pages.",
+  busy: "A wiki build was already running, so tonight's upkeep waited.",
+  paused: "Nightly upkeep is paused at its monthly limit.",
+  unavailable: "Rovara's automatic runs are not allowed for this company yet, so nightly upkeep did not run.",
+  heads_unreadable: "Rovara could not read the code host tonight, so upkeep did not run.",
+  failed: "Nightly upkeep could not run tonight.",
+  no_map: "Nightly upkeep could not read the project's files tonight.",
+  no_repositories: "This project has no repository Rovara can read.",
+};
 
 async function wikiStep(deps: UpkeepNightDeps, project: string, day: string, result: UpkeepNightResult, merged: boolean): Promise<UpkeepNightOutcome> {
   if (deps.limit !== undefined) {

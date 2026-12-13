@@ -64,7 +64,7 @@ async function offerCompanyRegistry(context: RegistryExchangeContext, company: I
   try { entries = await company.entries(context.companyId); } catch { throw agentXError("RUNTIME_UNAVAILABLE", REGISTRY_UNAVAILABLE_MESSAGE(name)); }
   const item = companyRegistryNames(entries).find((candidate) => candidate.name === name);
   if (item === undefined) return undefined;
-  return { registry: item.name, kind: "npm", host: item.host, scope: item.scope, mint: () => companyRegistryCredential(company, context.companyId, item.host, item.name) };
+  return { registry: item.name, kind: item.format, host: item.host, scope: item.scope, mint: () => companyRegistryCredential(company, context.companyId, item.host, item.name, item.format) };
 }
 
 /** The registry the worker named, if the broker itself offered it for this preparation: the project's own entry first, then the company's. */

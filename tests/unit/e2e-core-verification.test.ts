@@ -1,7 +1,7 @@
 import { workspacePartition } from "../../packages/broker/src/core/task-flow/keys.js";
 // The verification of a finished browser and API round on the document store and object storage: the evidence is read back from where the broker stored it, held to its content address,
 // recollected by the broker alone, and judged against the install's current authority. A round whose authority cannot be shown is UNKNOWN, never a pass.
-// Runs on the pinned Node (22.23.2), like every suite built on the application evidence fixture, which signs the toolchain version into the evidence: run it with `vt`, not under another patch version.
+// Runs on the pinned Node (22.24.0), like every suite built on the application evidence fixture, which signs the toolchain version into the evidence: run it with `vt`, not under another patch version.
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { canonicalJson, type DocumentStore, type E2EWorkflowAdmissionRef } from "@agentx/contracts";

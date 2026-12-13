@@ -37,7 +37,7 @@ function installSwitches(): Readonly<Record<string, string>> {
     SavedEnvironments: "0",
     TaskPeopleChangesEnabled: "true",
     TestServices: "1",
-    WorkerSandboxEgress: "bridge",
+    WorkerSandboxEgress: "gateway",
     WorkflowDependenciesEnabled: "true",
   };
 }
@@ -74,14 +74,51 @@ export const CONTROL_PLANE_RELEASE_PARAMETERS: Readonly<Record<ReleaseEnvironmen
 });
 
 /**
+ * The effective sandbox egress (owner 2026-12-13: production behaves exactly like beta, sandbox egress included). Task sandboxes and dev containers go through the egress gateway on BOTH environments.
+ * Two things set it, and the parity check compares the EFFECTIVE value, not the table row alone:
+ *  - the control plane parameter WorkerSandboxEgress (release data above: `gateway` on both);
+ *  - the live foundation's recorded open phase (infra/lib/open-phase-resolver.ts), which overrides the parameter to `gateway` whatever it holds (infra/lib/control-plane.ts workerSandboxEgressValue).
+ * The open phase itself (the open-phase resolver, with the DNS firewall it needs) is a foundation deploy the release never makes, so release data states the value each foundation must carry, the same on both,
+ * and the release refuses to run against a foundation that records something else (foundationOpenPhaseProblem), which puts the foundation deploy before the release.
+ */
+export const FOUNDATION_RELEASE_OPEN_PHASE: Readonly<Record<ReleaseEnvironment, "enabled" | undefined>> = Object.freeze({ beta: "enabled", production: "enabled" });
+
+/** The sandbox egress an environment ends up with: the foundation's open phase wins over the parameter, as the control plane stack does. */
+export function effectiveWorkerSandboxEgress(env: ReleaseEnvironment): string {
+  return FOUNDATION_RELEASE_OPEN_PHASE[env] === "enabled" ? "gateway" : (CONTROL_PLANE_RELEASE_PARAMETERS[env].WorkerSandboxEgress ?? "bridge");
+}
+
+/** Why the live foundation does not match release data (its recorded OpenPhase output is `recorded`, undefined when absent), or undefined when it does. */
+export function foundationOpenPhaseProblem(env: ReleaseEnvironment, recorded: string | undefined): string | undefined {
+  const wanted = FOUNDATION_RELEASE_OPEN_PHASE[env];
+  if (recorded === wanted) return undefined;
+  return `the ${env} foundation records OpenPhase=${recorded ?? "(none)"}, but release data says ${wanted ?? "(none)"} on both environments. Deploy the foundation first with -c agentxOpenPhase=enabled (and the -c agentxDnsFirewall and -c agentxEgressAllowDomains it already carries), then run the release again`;
+}
+
+/**
+ * The install vCPU cap each environment's release sets (PLATFORM-SAFETY, finding 7; context agentxMachineInstallVcpu, infra/lib/machine-capacity.ts). Both accounts' running-vCPU quota is 256 (beta's was raised 2026-12-13; the release reads the live quota and refuses a cap above it,
+ * scripts/release-protected-gate.ts assertVcpuQuotaCoversCap), and the cap leaves 16 vCPUs of headroom for the qualification machine, a manual launch and a replacement booting beside a stopping one: 240 on both, one number. The default per company (20 machines
+ * of 2 vCPUs = 40) fits well inside it (tests/contract/machine-capacity-release.test.ts). The operator's row `SETTINGS/MACHINE_CAPACITY.installVcpu`, when someone writes one, still overrides it; no release removes or writes it.
+ */
+export const MACHINE_INSTALL_VCPU: Readonly<Record<ReleaseEnvironment, number>> = Object.freeze({ beta: 240, production: 240 });
+/** The running-vCPU quota the release assumes in each account; the cap above must stay below it. */
+export const ASSUMED_VCPU_QUOTA = 256;
+
+/**
  * CDK context the release passes (`-c <key>=<value>`) beyond the ones scripts/release-production.ts already derives (the firewall, the open phase, the sign-in label).
  * agentxReleaseEnvironment names the environment (infra/lib/release-environment.ts): the model register acts only where a Rovara release says so, never on a self-hosted install.
  * agentxVerificationResults=1 on both: known-failing and verification results (ROVARA_VERIFICATION_RESULTS) ran on beta first (plan 6.1, M6a); production follows by the owner's go of 2026-12-12 (PROD-CHECKLIST P7),
  * on the condition that beta's known-failing matrix cell proves it before the release.
+ * AUTOREQUALIFY (owner 2026-12-13, the same on both): the machine that renews the browser and API test machine by itself (`agentx:autoRequalify`), its daily check (`agentx:autoRequalifySchedule`, 06:00 UTC) and the
+ * runner's transport (`agentx:e2eQualificationTransport`), with the worker AMI pin left to the machine image step (`agentx:autoRequalifyPin=machine-image`, docs/architecture/machine-image-pin.md). A
+ * `web/API` registration therefore no longer expires after seven days or on an image change without a renewal. Rollout: docs/architecture/automatic-requalify-rollout.md.
  */
+const AUTO_REQUALIFY_CONTEXT = Object.freeze({
+  "agentx:autoRequalify": "enabled", "agentx:autoRequalifyPin": "machine-image", "agentx:autoRequalifySchedule": "enabled", "agentx:e2eQualificationTransport": "enabled",
+});
 export const CONTROL_PLANE_RELEASE_CONTEXT: Readonly<Record<ReleaseEnvironment, Readonly<Record<string, string>>>> = Object.freeze({
-  beta: Object.freeze({ agentxReleaseEnvironment: "beta", agentxVerificationResults: "1" }),
-  production: Object.freeze({ agentxReleaseEnvironment: "production", agentxVerificationResults: "1" }),
+  beta: Object.freeze({ agentxReleaseEnvironment: "beta", agentxVerificationResults: "1", agentxMachineInstallVcpu: String(MACHINE_INSTALL_VCPU.beta), ...AUTO_REQUALIFY_CONTEXT }),
+  production: Object.freeze({ agentxReleaseEnvironment: "production", agentxVerificationResults: "1", agentxMachineInstallVcpu: String(MACHINE_INSTALL_VCPU.production), ...AUTO_REQUALIFY_CONTEXT }),
 });
 
 /**
@@ -119,6 +156,19 @@ export function parameterWasNowLines(env: ReleaseEnvironment, deployed: (name: s
   return wasNowOf(CONTROL_PLANE_RELEASE_PARAMETERS[env], deployed);
 }
 
+/**
+ * The browser executor image (the page checks, screenshots and browser evidence that run in it). `publish` on BOTH environments: the release builds it for linux/amd64, smoke-tests it and passes it as the runtime
+ * stack's ExecutorImageUri, so every worker boots with EXECUTOR_IMAGE and lists its browser features. Before this, only an install whose ExecutorImageUri was already set by hand (beta) got one; production's stayed
+ * `none`, so its workers listed no browser checks at all. The image is the same code on both; what a release cannot do is qualify the runtime row that lets a plan use it (PROD-CHECKLIST P16, P17).
+ * The value is a switch, not an image digest: the digest is chosen per release (scripts/release-production.ts, releaseExecutorImage).
+ */
+export const EXECUTOR_IMAGE_RELEASE: Readonly<Record<ReleaseEnvironment, "publish">> = Object.freeze({ beta: "publish", production: "publish" });
+
+/** Whether this environment's release builds the executor image even when the deployed runtime stack still says `none`. */
+export function releasesExecutorImage(env: ReleaseEnvironment): boolean {
+  return EXECUTOR_IMAGE_RELEASE[env] === "publish";
+}
+
 /** The runtime stack's parameters this release sets (`--parameters AgentXProductionRuntime:<name>=<value>`): the one empty OpenRouter secret, the same in both environments. */
 export function runtimeParameterArguments(stack: string): string[] {
   return Object.entries(RUNTIME_RELEASE_PARAMETERS).flatMap(([name, value]) => ["--parameters", `${stack}:${name}=${value}`]);
@@ -127,6 +177,31 @@ export function runtimeParameterArguments(stack: string): string[] {
 /** The same was/now lines for the runtime stack's parameters. */
 export function runtimeParameterWasNowLines(deployed: (name: string) => string | undefined): string[] {
   return wasNowOf(RUNTIME_RELEASE_PARAMETERS, deployed);
+}
+
+/** An image as the approval summary shows it: the repository and the first 12 digits of the digest, never the registry host (it carries the account id). `none` and an empty value say what they are. */
+export function imageLabel(uri: string | undefined): string {
+  if (uri === undefined || uri === "") return "not set";
+  if (uri === "none") return "none";
+  const match = /^[^/]+\/(?<repository>[^@]+)@sha256:(?<digest>[0-9a-f]{12})/u.exec(uri);
+  return match?.groups === undefined ? "(an image)" : `${match.groups.repository}@sha256:${match.groups.digest}`;
+}
+
+const BUILT_BY_RELEASE = "built or reused by this release";
+
+/**
+ * The runtime stack's install parameters for the approval summary, read before anything is built: the OpenRouter secret as set or not set (runtimeParameterWasNowLines), and the two images. The release builds or reuses the
+ * worker image on every run, and the browser executor image wherever the runtime has one or the release data says the environment publishes one (releasesExecutorImage), so for those the "now" is what the release will
+ * choose (its digest is not known until it builds), and the "was" is what the stack holds. `deployed` reads the live runtime stack (undefined: the stack, or the parameter, is not there).
+ */
+export function runtimeApprovalLines(env: ReleaseEnvironment, deployed: (name: string) => string | undefined): string[] {
+  const executor = deployed("ExecutorImageUri");
+  const executorMoves = executor !== undefined && ((executor !== "" && executor !== "none") || releasesExecutorImage(env));
+  return [
+    ...runtimeParameterWasNowLines(deployed),
+    `  WorkerImageUri: was ${imageLabel(deployed("WorkerImageUri"))}, now ${BUILT_BY_RELEASE}`,
+    executorMoves ? `  ExecutorImageUri: was ${imageLabel(executor)}, now ${BUILT_BY_RELEASE}` : `  ExecutorImageUri: same (${imageLabel(executor)})`,
+  ];
 }
 
 /** The `-c` arguments for the control plane deploy, in a fixed order. */

@@ -3,6 +3,7 @@ import { BROWSER_RUNNER_WORDS } from "./browser-runner-words.js";
 import { CHECK_BASE_SHA_PLACEHOLDER } from "./check-base-sha.js";
 import { E2E_DISPLAY_ASSERTION_KINDS } from "./e2e-view-node.js";
 import { PLAN_ONE_SCREEN_MAX_CHARS, planTooBigSentence } from "./plan-one-screen.js";
+import type { SignUpSetupProblem } from "./signed-in-sign-up-setup.js";
 
 /**
  * Plan quality findings: what the broker's plan self-check says is wrong, or missing, in a coding plan that parsed.
@@ -45,14 +46,25 @@ export const PLAN_QUALITY_CODES = [
   "page-check-missing",
   /** A page check looks for nothing the requirement it proves names (or only for the page's own title or a common word), so it cannot prove it. Shown on the card and never blocks; the planner revises the plan once for it. */
   "page-check-not-naming",
+  /** A file the plan changes holds a prompt (by its path), but the plan has no `promptChecks` and no `noCheck` reason for the requirements: the change cannot be proved on the AI's behaviour. Shown on the card and never blocks; the planner revises the plan once for it. */
+  "prompt-check-missing",
   /** A check runs a test file, and the plan creates every file that test could load: on the unchanged code the test cannot load, so the rule will say it needed new code and never prove the claim. Shown on the card, never revised by itself, never blocks. */
   "test-needs-new-files",
+  /** The app signs in through its own sign-up form and the plan has signed-in checks, but no `signUpSetup` says how a role's test account is made. Shown on the card; the planner revises the plan once for it. */
+  "sign-up-setup-missing",
+  /** The plan's `signUpSetup` read, but cannot tell the roles apart or has no mail settings for a confirmation it asks for. Shown on the card; the planner revises the plan once for it. */
+  "sign-up-setup-invalid",
   /** A level 1 requirement names a file path instead of what a person can see or do. Shown on the card, never blocks; the planner revises the plan once for it. */
   "claim-names-path",
   /** A requirement that says behaviour stays the same (a refactor, a move) is proved by a check the plan predicts will FAIL on the unchanged code. A test of unchanged behaviour passes there: its prediction should be "pass". Shown on the card; the planner revises the plan once for it. */
   "keep-claim-expects-fail",
   /** The plan is more than fits on one screen (about 1,500 characters): shown on the card, never blocks and is not revised by itself. */
   "plan-too-big",
+  /**
+   * Per-test proof (owner 2026-12-13): a claim a check that runs tests proves has no `provesTests` entry naming its own test, so Rovara cannot tie the claim to a test by name: the reviewer matches it instead, and the claim says so.
+   * Shown on the card, never blocks and is not revised by itself (an older worker's plan parser would refuse the member).
+   */
+  "proves-tests-missing",
 ] as const;
 export type PlanQualityCode = (typeof PLAN_QUALITY_CODES)[number];
 
@@ -100,10 +112,14 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "permission-server-claim-missing": true,
   "page-check-missing": true,
   "page-check-not-naming": true,
+  "prompt-check-missing": true,
   "test-needs-new-files": false,
+  "sign-up-setup-missing": true,
+  "sign-up-setup-invalid": true,
   "claim-names-path": true,
   "keep-claim-expects-fail": true,
   "plan-too-big": false,
+  "proves-tests-missing": false,
 };
 
 const FindingIds = z.array(z.string().min(1).max(120)).max(32).optional();
@@ -165,6 +181,20 @@ function idList(ids: readonly string[] | undefined): string {
 function claimWords(ids: readonly string[] | undefined): string {
   return idList(ids).replace(/\bnc([1-9][0-9]{0,2})\b/g, "Not changing $1");
 }
+
+/** The problems of a sign-up setup that read, as fixed words for the owner and for the planner. */
+const SIGN_UP_PROBLEM_WORDS: Readonly<Record<SignUpSetupProblem, string>> = {
+  role_missing: "a role the signed-in checks use has no setup",
+  roles_not_told_apart: "two roles sign up through the form and neither has a command that sets its role, so they would be the same person",
+  mail_missing: "a sign-up confirms by email but the plan names no mail settings",
+  mail_unused: "mail settings are named but no sign-up confirms by email",
+};
+const SIGN_UP_PROBLEM_PLANNER: Readonly<Record<SignUpSetupProblem, string>> = {
+  role_missing: "A role a signed-in check uses has no entry in `signUpSetup.roles`; add one for it.",
+  roles_not_told_apart: "Two roles sign up through the form and neither has a `setRole` command, so a fresh sign-up gives both the app's default role. Give every role but one a `setRole` command, or make its account with how \"command\".",
+  mail_missing: "A form sign-up has confirmByEmail true but `signUpSetup.mail` is missing. Name the setting or settings the app reads for its mail server (hostEnv and portEnv, or urlEnv), read from the repository.",
+  mail_unused: "`signUpSetup.mail` is given but no sign-up has confirmByEmail true. Remove it, or set confirmByEmail on the sign-up that sends a mail.",
+};
 
 const LINT_SENTENCES: Record<PlanQualityLint, { owner: string; planner: string }> = {
   "reads-code-text": {
@@ -293,6 +323,21 @@ function pageCheckMissingPlannerLine(input: PlanQualityFindingInput): string {
   return `page-check-missing: ${idList(input.claimIds)} ${about}, which needs no sign-in, and this project's app starts, but no \`pageChecks\` entry proves it. Add one: the page's path, and a positive expectation (visible or text) that names what the requirement says, taken from the repository, that fails on the code as it is today and passes after. If the requirement is only how something looks (colour, spacing, size), give it \`noCheck\` with kind "appearance" instead.`;
 }
 
+/** The sentences of the two sign-up setup findings (path b): fixed words, with the role names and the fixed problem codes the plan check gave. */
+function signUpSetupSentences(input: PlanQualityFindingInput): { owner: string; planner: string } {
+  if (input.code === "sign-up-setup-missing") {
+    return {
+      owner: `The app signs in through its own sign-up form, but the plan does not say how the test ${idList(input.kinds)} account is made, so its signed-in browser checks cannot run.`,
+      planner: `sign-up-setup-missing: this project's app signs in through its own sign-up form, and the plan has signedInChecks, but \`signUpSetup\` has no setup for the ${idList(input.kinds)} role. Add \`signUpSetup\`: one entry in \`roles\` for each role a signed-in check uses, read from the repository: how: "form" with the sign-up page's path, its extra fields, confirmByEmail, and a setRole command that gives the account its role; or how: "command" with the app's own command that makes the account. A command is a program and its arguments (one holds {{email}}, and {{password}} and {{role}} may be used), run in the app's folder, never a real email, password or secret.`,
+    };
+  }
+  const problems = (input.kinds ?? []) as SignUpSetupProblem[];
+  return {
+    owner: `The plan's sign-up setup cannot work as written: ${problems.map((kind) => SIGN_UP_PROBLEM_WORDS[kind] ?? "it is not usable").join("; ")}.`,
+    planner: `sign-up-setup-invalid: ${problems.map((kind) => SIGN_UP_PROBLEM_PLANNER[kind] ?? "the setup is not usable").join(" ")}`,
+  };
+}
+
 function sentences(input: PlanQualityFindingInput): { owner: string; planner: string } {
   switch (input.code) {
     case "mock-missing-for-target":
@@ -383,6 +428,11 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
         owner: `${claimWords(input.claimIds)} is about a page that needs no sign-in, and the app starts, but no browser check of that page is planned. Without one it is proved only if a test covers it.`,
         planner: pageCheckMissingPlannerLine(input),
       };
+    case "prompt-check-missing":
+      return {
+        owner: `${claimWords(input.claimIds)} changes a prompt, but the plan has no AI behaviour check for it, so what the AI now says is not tested.`,
+        planner: `prompt-check-missing: the plan changes a prompt file, and ${idList(input.claimIds)} is about what the app's AI does, but there is no \`promptChecks\` entry. Add up to 8 inputs (the new behaviour as \`proves\` cases that fail on the old prompt, and at least 2 \`guards\` cases for behaviour that must survive), each with pass rules, and the \`promptRunner\`. If no check can apply, give each requirement \`noCheck\` with a reason.`,
+      };
     case "page-check-not-naming":
       return {
         owner: `The browser check ${idList(input.checkIds)} looks for nothing the requirement it proves names (the page's own title or a common word does not count), so it cannot prove it.`,
@@ -398,10 +448,18 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
         owner: `${claimWords(input.claimIds)} says behaviour stays the same, but the check that proves it is planned to fail on the current code. A test of behaviour that stays the same passes there.`,
         planner: `keep-claim-expects-fail: ${idList(input.claimIds)} says behaviour stays the same (a refactor, a move), and every check that proves it has expectOnBase "fail". A test of unchanged behaviour passes on the code as it is today: write it against the current behaviour and set its expectOnBase to "pass".`,
       };
+    case "sign-up-setup-missing":
+    case "sign-up-setup-invalid":
+      return signUpSetupSentences(input);
     case "claim-names-path":
       return {
         owner: `${claimWords(input.claimIds)} names a file in the code instead of what a person can see or do.`,
         planner: `claim-names-path: ${idList(input.claimIds)} is a level 1 requirement that names a file path. Write it as what a person can see or do, with no file paths and no function names; the path belongs in a level 3 claim or in \`filesChanged\`.`,
+      };
+    case "proves-tests-missing":
+      return {
+        owner: `${claimWords(input.claimIds)} is proved by a test run, but the plan does not name which test proves it, so the reviewer will match it to a test instead of Rovara matching it by name.`,
+        planner: `proves-tests-missing: ${idList(input.claimIds)} is proved by a check that runs tests, but provesTests names no test for it. Give each of these claims its own new or changed test and name it in provesTests as file::name.`,
       };
     case "plan-too-big":
       return {

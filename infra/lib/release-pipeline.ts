@@ -21,7 +21,7 @@ import {
   RELEASE_IMAGE_REPOSITORY_ACTIONS,
 } from "./model-gateway-boundary.js";
 import { RESOURCE_PREFIX } from "./model-gateway-contracts.js";
-import { MACHINE_IMAGE_KEY_TAG, MACHINE_IMAGE_PENDING_SETTING, MACHINE_IMAGE_PIN_SETTING, MACHINE_IMAGE_PINNED_TAG, MACHINE_IMAGE_PURPOSE_TAG, testServiceMirrorRepositories } from "@agentx/contracts";
+import { MACHINE_IMAGE_KEY_TAG, MACHINE_IMAGE_PENDING_SETTING, MACHINE_IMAGE_PIN_SETTING, MACHINE_IMAGE_PINNED_TAG, MACHINE_IMAGE_PURPOSE_TAG, requalifyStepsFunctionName, testServiceMirrorRepositories } from "@agentx/contracts";
 import { legacyNaming } from "./naming.js";
 import { portGuardNamesParameter, portGuardNamesReadStatements, portGuardStepCommands, portGuardStepVariables } from "./port-guard-step.js";
 import { AGENTX_SLACK_ORCHESTRATOR_REPOSITORY } from "./slack-orchestrator.js";
@@ -64,7 +64,7 @@ export const AGENTX_BETA_CODE_PREFLIGHT_PROJECT_NAME = `${AGENTX_CODE_PREFLIGHT_
 export const AGENTX_PRODUCTION_CODE_PREFLIGHT_PROJECT_NAME = `${AGENTX_CODE_PREFLIGHT_PROJECT_PREFIX}-production`;
 /**
  * The install parameters' was / now / same, shown to the approver BEFORE the approval (scripts/release-was-now.ts). Its own project, its own role, its own action (run order 2, after the Code Preflight has closed the gate and
- * run the port guard on the head): the role holds a read of the control plane stack (DescribeStacks), logs, the read-only clone and the artifact read, and no port-guard names, no KMS and no secret.
+ * run the port guard on the head): the role holds a read of the control plane and runtime stacks (DescribeStacks, those two only), logs, the read-only clone and the artifact read, and no port-guard names, no KMS and no secret.
  */
 export const AGENTX_PRODUCTION_PARAMETER_REPORT_PROJECT_NAME = "release-agentx-parameter-report-production";
 export const AGENTX_PRODUCTION_PARAMETER_REPORT_ACTION = "ReportInstallParameters";
@@ -307,6 +307,7 @@ export class ReleasePipelineStack extends Stack {
 
     const parameterReportProject = createParameterReportProject(this, {
       logGroup, connectionArn: connectionArn.valueAsString, controlPlaneStackArn: scoped("cloudformation", `stack/${AGENTX_RELEASE_STACKS[0]}/*`),
+      runtimeStackArn: scoped("cloudformation", `stack/${AGENTX_RELEASE_STACKS[2]}/*`),
     });
 
     const betaGateway = createModelGatewayProject(this, {
@@ -548,6 +549,16 @@ export function machineImageReleaseStatements(scoped: (service: string, resource
   ];
 }
 
+/**
+ * AUTOREQUALIFY (scripts/release-requalify.ts): right after the runtime deploy the release starts the same `due` check the daily schedule runs, so a release that changed the images renews the browser
+ * and API test machine at once. The one right is to invoke the renewal Lambda, by its fixed name (requalifyStepsFunctionName): not the machine, not the schedule, not any other function.
+ */
+export function requalifyInvokeStatements(scoped: (service: string, resource: string) => string): iam.PolicyStatement[] {
+  return [new iam.PolicyStatement({
+    sid: "InvokeRequalifyDueCheck", actions: ["lambda:InvokeFunction"], resources: [scoped("lambda", `function:${requalifyStepsFunctionName(legacyNaming().resourcePrefix)}`)],
+  })];
+}
+
 function buildProductionReleasePolicies(
   stack: Stack,
   scoped: (service: string, resource: string) => string,
@@ -587,6 +598,7 @@ function buildProductionReleasePolicies(
       resources: AGENTX_RELEASE_STACKS.map((name) => scoped("cloudformation", `stack/${name}/*`)),
     }),
     ...machineImageReleaseStatements(scoped, stack.partition, stack.region),
+    ...requalifyInvokeStatements(scoped),
     // B1 (scripts/release-production.ts assertTestServiceMirror): before it switches the install to mirrored test-service images, the release reads that the five starter copies are in the registry. Read only, those five repositories.
     new iam.PolicyStatement({
       sid: "ReadTestServiceMirror",
@@ -612,6 +624,8 @@ interface ParameterReportProjectArgs {
   logGroup: logs.ILogGroup;
   connectionArn: string;
   controlPlaneStackArn: string;
+  /** The runtime stack only: its ExecutorImageUri and the other runtime install parameters go in the approval summary (scripts/release-was-now.ts). */
+  runtimeStackArn: string;
 }
 
 /**
@@ -622,7 +636,7 @@ interface ParameterReportProjectArgs {
 function createParameterReportProject(stack: Stack, args: ParameterReportProjectArgs): codebuild.PipelineProject {
   const report = new codebuild.PipelineProject(stack, "ProductionParameterReport", {
     projectName: AGENTX_PRODUCTION_PARAMETER_REPORT_PROJECT_NAME,
-    description: "Shows the install parameters' was / now / same in the production approval summary; read-only (DescribeStacks on the control plane stack)",
+    description: "Shows the install parameters' was / now / same in the production approval summary; read-only (DescribeStacks on the control plane and runtime stacks)",
     environment: { buildImage: codebuild.LinuxBuildImage.AMAZON_LINUX_2023_5, computeType: codebuild.ComputeType.MEDIUM },
     concurrentBuildLimit: 1,
     timeout: Duration.minutes(15),
@@ -630,6 +644,7 @@ function createParameterReportProject(stack: Stack, args: ParameterReportProject
     buildSpec: parameterReportBuildSpec(),
   });
   report.addToRolePolicy(new iam.PolicyStatement({ sid: "ReadControlPlaneParameters", actions: ["cloudformation:DescribeStacks"], resources: [args.controlPlaneStackArn] }));
+  report.addToRolePolicy(new iam.PolicyStatement({ sid: "ReadRuntimeParameters", actions: ["cloudformation:DescribeStacks"], resources: [args.runtimeStackArn] }));
   report.addToRolePolicy(new iam.PolicyStatement({ sid: "ReadOnlyClone", actions: ["codeconnections:UseConnection", "codestar-connections:UseConnection"], resources: [args.connectionArn] }));
   for (const statement of readOnlyConnectionDenies(args.connectionArn)) report.addToRolePolicy(statement);
   return report;

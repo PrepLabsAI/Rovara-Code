@@ -1,9 +1,11 @@
 // Spec 051: the coding agent proves its work, and AgentX checks it. The pure parts, shared by the
 // worker (which runs checks), the broker (which keeps the report and shapes the PR) and Slack.
+import { docsFakeServiceSchema } from "./outside-api-docs.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { CheckKindSchema } from "./evidence.js";
 import { STANDING_INSTRUCTIONS_WORDING } from "./standing-instructions.js";
+import { ProofNoteSchema } from "./proof-note.js";
 
 /**
  * Covers AGENTX_WORKER_PROMPT and AGENTX_PREAMBLE: changing either means a new version. 1 had only the preamble; 3 added
@@ -86,6 +88,19 @@ export const CheckEntrySchema = z.object({
    * ran to a pass, a failure or a timeout; absent on every other check (an entry without it is byte-identical to before). Older workers send none.
    */
   madeByRovara: z.literal(true).optional(),
+  /**
+   * CLEAN-PROOF-2: what Rovara could not fully vouch for in this result, in one short line (`libraryNoteOf`: private packages copied from the task's workspace because they could not be fetched and checked against the lockfile;
+   * `notCleanNoteOf`: the round could not run on a clean copy). Present only on a check that ran to a result; the result still counts as it does, and every surface shows the note beside it. Older workers send none.
+   */
+  proofNote: ProofNoteSchema.optional(),
+  /**
+   * AUTO-SERVICES: Rovara could not start the test services it derived from the project's own files for this step (the names, as the catalog words them, and the fixed reason), so the step ran without them. Set by the worker, never read
+   * from the check's output (the code under test prints what it likes), and only on a check that did not pass. The broker reads a failure that shows a service connection problem, on a check that was not passing before, as "couldn't run"
+   * with these words, not as the change's failure. Absent on every other check (an entry without it is byte-identical to before). Older workers send none.
+   */
+  servicesNotStarted: z.object({ names: z.array(z.string().min(1).max(60)).min(1).max(6), reason: z.string().min(1).max(300) }).strict().optional(),
+  /** Owner decision 12-13: the Rovara-made fake that answered was an APPROVED, digest-pinned one drafted from this service's public API docs (the service's name). It is then added evidence, labelled, and counts toward Proven under the ordinary proof rule. Only with `madeByRovara`. */
+  docsFake: docsFakeServiceSchema.optional(),
 }).strict();
 export type CheckEntry = z.infer<typeof CheckEntrySchema>;
 

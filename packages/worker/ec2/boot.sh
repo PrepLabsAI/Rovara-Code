@@ -9,7 +9,7 @@ readonly CANDIDATE_SCRATCH_ROOT=$RUNTIME_ROOT/candidates
 readonly EVIDENCE_ROOT=$RUNTIME_ROOT/evidence
 readonly CONTAINED_STATE_ROOT=$RUNTIME_ROOT/state
 readonly CONTAINED_TMP_ROOT=$RUNTIME_ROOT/tmp
-readonly CONTAINED_IMAGE=node@sha256:48e4b67d85f87bd551df43704e24d252f56cc5f8e9718841aace50f19948f0f9
+readonly CONTAINED_IMAGE=node@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 CONTAINED_RUNTIME_AVAILABLE_BOOT=false
 readonly FILESYSTEM_LABEL=agentx-workspace
 readonly WORKER_UID=1000
@@ -331,7 +331,9 @@ AGENTX_WORKSPACE_ID=$AGENTX_WORKSPACE_ID
 AGENTX_SESSION_GENERATION=$AGENTX_SESSION_GENERATION
 AGENTX_SANDBOX_IMAGE=$AGENTX_WORKER_IMAGE
 AGENTX_RUNTIME=ec2
+AGENTX_TOOL_STORE=/var/lib/rovara-tools
 EOF
+  install -d -o "$WORKER_UID" -g "$WORKER_GID" -m 0755 /var/lib/rovara-tools
   printf 'TMPDIR=/tmp\n' >>"$WORKER_ENV_FILE"
   [[ -z "${AGENTX_SAVED_ENV_BUILDER_IMAGE:-}" ]] || printf 'AGENTX_SAVED_ENV_BUILDER_IMAGE=%s\n' "$AGENTX_SAVED_ENV_BUILDER_IMAGE" >>"$WORKER_ENV_FILE"
   [[ -z "${EXECUTOR_IMAGE:-}" ]] || printf 'EXECUTOR_IMAGE=%s\n' "$EXECUTOR_IMAGE" >>"$WORKER_ENV_FILE"
@@ -398,6 +400,7 @@ t=/run/rovara-install; mountpoint -q $t || { mkdir -p $t; o=size=4m,mode=0700,ui
 ! mountpoint -q $t || args+=(--volume $t:$t)
 t=/run/agentx-test-services; ! mountpoint -q $t || args+=(--volume $t:$t --env AGENTX_TEST_SERVICES_RUN_DIR=$t)
 t=/var/lib/rovara-egress; [[ ! -d $t ]] || args+=(--volume $t:$t)
+t=/var/lib/rovara-tools; [[ ! -d $t ]] || args+=(--volume $t:$t)
 # L4-NETG2: the host resolvers a gateway-mode stage wrote (the daemon default name server is the egress gateway there, which this host-network container cannot reach). Before the image, which stays the last docker argument.
 while read -r r; do args+=(--dns "$r"); done < <(cat /etc/agentx/worker-dns 2>/dev/null)
 f=/etc/agentx/setup-isolation; [[ -f $f && ! -L $f && $(stat -c %u:%a $f) == 0:644 && $(<$f) == ready ]] && s=ready || s=unavailable
@@ -441,7 +444,7 @@ test_services_stage() {
   timeout "$(try_seconds 60)" docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint cat "$AGENTX_WORKER_IMAGE" /opt/agentx/packages/worker/ec2/test-services-stage.sh >"$f" && . "$f" && test_services_stage_main "$1"
 }
 
-# L4-NETG (DEC 254zzz77): only for AGENTX_SANDBOX_EGRESS=gateway. The stage ships in the worker image (pulled by digest); sandboxes and dev containers get an internal network whose only exit is the host's egress gateway. Unlike the stage above, ANY failure fails the boot.
+# L4-NETG: only for AGENTX_SANDBOX_EGRESS=gateway (stage in the worker image): sandboxes and dev containers get an internal network whose only exit is the host's egress gateway. ANY failure fails the boot.
 sandbox_egress_stage() {
   local f=/run/agentx-se-stage.sh
   timeout "$(try_seconds 60)" docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint cat "$AGENTX_WORKER_IMAGE" /opt/agentx/packages/worker/ec2/sandbox-egress.sh >"$f" && . "$f" && sandbox_egress_main

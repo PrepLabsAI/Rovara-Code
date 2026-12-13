@@ -4,6 +4,6 @@
 # Java, Maven, Gradle, .NET and Rust are not here: the Dockerfile installs them from vendor archives pinned by
 # SHA-256. Ruby and PHP come from Debian packages. Node 22 is the image's own base (the worker's Node, a security pin) and mise never replaces it.
 [tools]
-node = ["20.20.2", "24.22.3"]
+node = ["20.20.2", "24.24.0"]
 python = "3.12.16"
-go = "1.26.11"
+go = "1.26.12"

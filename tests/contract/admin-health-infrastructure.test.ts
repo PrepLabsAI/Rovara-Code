@@ -272,6 +272,9 @@ describe("the health route's grants (A13)", () => {
       "packages/broker/src/core/task-flow/overrides.ts",
       // NOTIFIER: what each place was last told of a task (TASK_NOTIFIED, in the task's partition), kept 400 days, then expired. Not a durable record: a place that lost it is told the task's current status again, once.
       "packages/broker/src/core/notifier/seen-store.ts",
+      // CONNECTORS J4 and J5: the Jira bell's delivery claims (SOURCE_DELIVERY#jira, by Atlassian's identifier), the comment reader's once-claims (JIRA_COMMENT#<company>, by the comment's id) and the one-refusal markers
+      // (REFUSAL_TOLD#<company>#<source>, by ticket and account), kept 14 and 30 days, then expired. Not durable records: a bell only means "look now", a comment's effect is stored on the task, and a marker only stops a repeat.
+      "packages/broker/src/aws/source-wiring.ts", "packages/broker/src/core/sources/jira-comments.ts",
     ]);
     const found = execFileSync("grep", ["-rl", "indexExpiresAt\\|INDEX_EXPIRY_ATTRIBUTE", "packages", "infra/lib", "--include=*.ts", "--exclude-dir=dist", "--exclude-dir=node_modules"], { encoding: "utf8" }).trim().split("\n").filter((file) => file !== "");
     expect(found.filter((file) => !allowed.has(file))).toEqual([]);

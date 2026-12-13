@@ -734,14 +734,14 @@ jobs:
           start=$(date +%s)
           docker build -f "$RUNNER_TEMP/worker.Dockerfile" -t agentx-worker:ci .
           echo "build_seconds=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
-      # The design's budget: linux/amd64, and at most 4.0 GB unpacked. The numbers go on the run's summary so the first measured values are on record.
+      # The design's budget: linux/amd64, and at most 6 GB unpacked (owner 2026-12-12, raised from 4.0 GB for the second Gradle, bun and poetry). The numbers go on the run's summary so the measured values are on record.
       - name: Check the image's architecture and size
         run: |
           platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' agentx-worker:ci)
           size=$(docker image inspect --format '{{.Size}}' agentx-worker:ci)
           echo "worker image: $platform, $size bytes unpacked, built in ${build_seconds}s" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$platform" = linux/amd64 ] || { echo "::error::the worker image is $platform, not linux/amd64"; exit 1; }
-          [ "$size" -le 4000000000 ] || { echo "::error::the worker image is $size bytes unpacked, over the 4.0 GB budget (the X86 design, section 3.2)"; exit 1; }
+          [ "$size" -le 6000000000 ] || { echo "::error::the worker image is $size bytes unpacked, over the 6 GB budget (the X86 design, section 3.2, as raised by the owner 2026-12-12)"; exit 1; }
       - name: Smoke-test every language
         run: node scripts/worker-toolchain-smoke.ts agentx-worker:ci
       - name: Save the candidate image

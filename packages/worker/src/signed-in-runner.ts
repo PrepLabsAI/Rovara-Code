@@ -7,10 +7,10 @@
 // One side is one callback of the original-code provider: the app starts, each role is one STEP in one executor container (`signed-in-step.ts`: sign in, read the role's two assertions by rung 2's own guards, print verdicts and the values
 // the sign-in issued), the app stops and its files are put back. The host's `runSignedInOnHost` (the guards, the register, the rule) is unchanged: this file only gives it a driver whose `startApp` runs the whole side and whose
 // `signIn`/`evaluate` read what the side kept. Path a uses the accounts Rovara seeds into the run's own folder in the sandbox; path c a cookie the sandbox's helper minted. A hosted provider (Clerk, Auth0, Supabase, Firebase) is served by Rovara's stand-in on the sandbox's own loopback (`signed-in-stand-in.ts`); path b (sign-up) is "couldn't check" here.
-import { randomBytes, randomUUID } from "node:crypto";
-import { ProjectCommandSchema, type AppCapability, type AppCapabilityEntry, type SignedInPageAssertion, type SignedInRecipe } from "@agentx/contracts";
+import { randomBytes, randomInt, randomUUID } from "node:crypto";
+import { ProjectCommandSchema, SIGN_UP_COMMAND_SECONDS, shellCommandWords, type AppCapability, type AppCapabilityEntry, type SignedInPageAssertion, type SignedInRecipe } from "@agentx/contracts";
 import {
-  SIGNED_IN_STEP_ENTRY, SIGNED_IN_STEP_OUTPUT_MAX_BYTES, SIGNED_IN_STEP_SECRET_ENV, STORAGE_STATE_MAX_CHARS, encodeSignedInStepPlan, encodeSignedInStepSecret, executorContainerArgs, parseSignedInStepOutput, runSignedInOnHost, signedInCouldntCheck,
+  SIGNED_IN_STEP_ENTRY, SIGNED_IN_STEP_OUTPUT_MAX_BYTES, SIGNED_IN_STEP_SECRET_ENV, STORAGE_STATE_MAX_CHARS, encodeSignedInStepPlan, encodeSignedInStepSecret, executorContainerArgs, parseSignedInStepOutput, runSignedInOnHost, signedInCouldntCheck, signUpCommandsOf, SIGNED_IN_INBOX_ENTRY,
   verifyExecutorSeccompProfile, type HostedDriverPart, type RepoLoginRunner, type SignedInCheckResult, type SandboxRunInput, type SandboxRunResult, type SandboxRunner, type SignedInDriver, type SignedInHooks, type SignedInRunMaterial, type SignedInSideName, type SignedInStepOutput, type SignedInUnitRunner,
 } from "@agentx/verifier";
 import { CONTAINER_NAME, EXECUTOR_LABEL, IMAGE_REFERENCE, PROBE_SCRIPT, appRepository, keepingCandidateFiles, type BrowserEvidenceWorkInput } from "./browser-evidence-run.js";
@@ -68,6 +68,18 @@ function admit(work: BrowserEvidenceWorkInput, options: SignedInRunnerOptions): 
   const originalRepositories = work.repositories.map((repository) => ({ directory: repository.directory, commit: repository.baseCommitSha ?? "" }));
   if (originalRepositories.some((repository) => !/^[a-f0-9]{40,64}$/u.test(repository.commit))) return undefined;
   return { sandboxName, executorImage, seccompPath, docker: docker as Admitted["docker"], repositoryDirectory: app.repository.directory, cwd: app.cwd, originalRepositories };
+}
+
+/** How long the fake inbox has to answer after it is started. */
+const INBOX_WAIT_MS = 10_000;
+/** The inbox ends itself after this long if the worker never removed it (a unit is at most six minutes). */
+const INBOX_LIFETIME_MS = 15 * 60_000;
+
+/** The `docker run` arguments of the fake inbox: the executor image on the task sandbox's network namespace, no capability, a read-only root, small limits, a self-expiry. Pure, so a test reads every flag. */
+export function inboxArgs(input: { image: string; sandbox: string; name: string; smtpPort: number; httpPort: number }): string[] {
+  if (!IMAGE_REFERENCE.test(input.image) || !CONTAINER_NAME.test(input.sandbox) || !CONTAINER_NAME.test(input.name) || ![input.smtpPort, input.httpPort].every((port) => Number.isInteger(port) && port >= 1_024 && port <= 65_535)) throw new Error("inbox arguments are not valid");
+  return ["run", "-d", "--rm", "--name", input.name, "--pull=never", "--label", `${EXECUTOR_LABEL}=1`, "--network", `container:${input.sandbox}`, "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--read-only", "--init",
+    "--memory", "128m", "--memory-swap", "128m", "--pids-limit", "64", "--cpus", "0.5", "-e", `ROVARA_INBOX_LIFETIME_MS=${String(INBOX_LIFETIME_MS)}`, input.image, "node", SIGNED_IN_INBOX_ENTRY, String(input.smtpPort), String(input.httpPort)];
 }
 
 /** The `docker run` arguments of one step. Pure, so a test reads every flag. The one shared thing is the sandbox's network namespace; the account rides in ONE variable named here and valued in the docker CLI's own environment. */
@@ -132,6 +144,13 @@ const appValueOf = (app: AppCapabilityEntry): AppCapability | undefined => (app.
 /** Whether the app reads Rovara's accounts file (the accounts-file seed profile): the profile's scan lists `ROVARA_ACCOUNTS_FILE` among the env the sign-in reads. Without it path a has no accounts the app knows. */
 const readsAccountsFile = (app: AppCapabilityEntry): boolean => app.auth?.env.some((entry) => entry.name === "ROVARA_ACCOUNTS_FILE") === true;
 
+/** The app's mail settings, set to the fake inbox's own address on the sandbox's loopback. The plan named only the NAMES of the settings. */
+function mailEnvOf(mail: { hostEnv?: string | undefined; portEnv?: string | undefined; urlEnv?: string | undefined } | undefined, smtpPort: number): Record<string, string> {
+  if (mail === undefined) return {};
+  if (mail.urlEnv !== undefined) return { [mail.urlEnv]: `smtp://127.0.0.1:${String(smtpPort)}` };
+  return { ...(mail.hostEnv === undefined ? {} : { [mail.hostEnv]: "127.0.0.1" }), ...(mail.portEnv === undefined ? {} : { [mail.portEnv]: String(smtpPort) }) };
+}
+
 /** The production runner. */
 export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): SignedInRunnerFor {
   const now = options.now ?? Date.now;
@@ -159,6 +178,24 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
       const repoLoginRun: RepoLoginRunner = async ({ command, env }) => {
         const done = await work.runners.runProjectCommand(ProjectCommandSchema.parse({ cwd: sandboxSide.cwd, executable: "/bin/sh", args: ["-c", command], timeoutSeconds: REPO_LOGIN_S, env: { ...env, ...appStartEnv } }), signal);
         return { exitCode: done.timedOut ? -1 : done.exitCode ?? -1 };
+      };
+      /**
+       * Path b: the approved plan's sign-up setup, as the facts the host's path b runs on. A setup that cannot serve the unit's roles is no facts: path b is then not chosen (`no_session_path`). The fake inbox's ports are picked once per unit
+       * (a sandbox has a loopback of its own; a port in use ends the side). The commands run in the sandbox, never on this host, and with NO shell: the one line the record keeps (a program and its quoted arguments) is read back
+       * into its program and arguments (`shellCommandWords`), which run directly. A line that is not exactly that shape (a `;`, a `$(...)`, a redirect) is not run.
+       */
+      const signUpPlan = signUpCommandsOf(work.signedIn?.signUp, unit.roles.map((role) => role.roleRef));
+      const needsInbox = signUpPlan !== undefined && Object.values(signUpPlan.forms).some((form) => form.confirmByEmail);
+      const inboxPorts = { smtp: randomInt(41_000, 45_000), http: randomInt(46_000, 50_000) };
+      const inboxUrl = `http://127.0.0.1:${String(inboxPorts.http)}`;
+      const mailEnv = needsInbox ? mailEnvOf(signUpPlan?.mailEnv, inboxPorts.smtp) : {};
+      const signUpRun = async (command: string): Promise<{ exitCode: number }> => {
+        const words = shellCommandWords(command);
+        if (words === undefined) return { exitCode: -1 };
+        try {
+          const done = await work.runners.runProjectCommand(ProjectCommandSchema.parse({ cwd: sandboxSide.cwd, executable: words.executable, args: words.args, timeoutSeconds: SIGN_UP_COMMAND_SECONDS, env: { ...appStartEnv } }), signal);
+          return { exitCode: done.timedOut ? -1 : done.exitCode ?? -1 };
+        } catch (error) { if (isWorkspaceUnsafe(error)) fault ??= error as Error; throw error; }
       };
       const base = work.originalCode(sandboxSide.originalRepositories);
 
@@ -205,6 +242,7 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
 
       /** One role on the side whose app is up: one container. */
       async function step(side: SignedInSideName, profileId: string, deadline: number): Promise<RoleOutcome | "app_did_not_start" | "time_limit"> {
+        if (recipe.sessionPath === "b") return signUpStep(side, profileId, deadline);
         const parts = await roleParts(side, profileId, deadline);
         if (typeof parts === "string" || "output" in parts) return parts;
         const runMs = Math.min(STEP_MS, deadline - now() - CLEANUP_RESERVE_MS - START_MARGIN_MS);
@@ -222,13 +260,68 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
         return { output: parsed };
       }
 
+      /** One container of path b: the sign-up stage or the sign-in stage of one role. Undefined when no answer could be read. */
+      async function signUpContainer(side: SignedInSideName, input: { profileId: string; stage: "sign_up" | "sign_in"; account: { email: string; password: string }; assertions: SignedInPageAssertion[]; form: { path: string; fields: ReadonlyArray<{ label: string; value: string }> }; mail: boolean; runMs: number }): Promise<SignedInStepOutput | undefined> {
+        const name = options.newName?.() ?? `rovara-si-${randomBytes(6).toString("hex")}`;
+        const plan = encodeSignedInStepPlan({ schemaVersion: "signed-in-step/v1", side, port: appSide.port, readyPath, path: "b", recipe, roleProfileId: input.profileId, assertions: input.assertions, runMs: input.runMs,
+          signUp: { stage: input.stage, paths: [input.form.path], fields: input.form.fields.map((field) => ({ label: field.label, value: field.value })), ...(input.mail ? { mail: { baseUrl: inboxUrl } } : {}) } });
+        const secret = encodeSignedInStepSecret({ account: { email: input.account.email, password: input.account.password } });
+        return runStepContainer(sandboxSide, { name, plan, secret, runMs: input.runMs, assertionIds: input.assertions.map((assertion) => assertion.id), signal });
+      }
+
+      /** One stage of path b with its own time: a container, the count of requests it was refused, and why it ended when it did not give a usable answer. */
+      type StageInput = Parameters<typeof signUpContainer>[1];
+      async function signUpStage(side: SignedInSideName, deadline: number, input: Omit<StageInput, "runMs">): Promise<{ ended: RoleOutcome | "app_did_not_start" | "time_limit" } | { output: SignedInStepOutput }> {
+        const runMs = Math.min(STEP_MS, deadline - now() - CLEANUP_RESERVE_MS - START_MARGIN_MS);
+        if (runMs < 1_000) return { ended: "time_limit" };
+        const output = await signUpContainer(side, { ...input, runMs });
+        if (output === undefined) return { ended: { output: undefined } };
+        blocked += output.blocked;
+        return output.signIn === "app_did_not_start" || output.signIn === "time_limit" ? { ended: output.signIn } : { output };
+      }
+
+      /** What path b needs of one role: its role, account and two assertions, and the sign-up parts. Undefined when any is missing or the parts cannot serve it. */
+      function signUpRoleOf(profileId: string) {
+        const check = unit.roleChecks.find((item) => item.profileId === profileId);
+        const account = material.accounts.find((item) => item.profileId === profileId);
+        const role = recipe.roles.find((item) => item.profileId === profileId);
+        const assertions = check === undefined ? [] : [check.positive, check.negative].flatMap((id) => { const found = assertionById.get(id); return found === undefined ? [] : [found]; });
+        const sign = hooks?.signUpParts;
+        if (account === undefined || role === undefined || assertions.length !== 2 || sign === undefined || signUpPlan === undefined || !sign.plan(role, account).ok) return undefined;
+        return { account, role, assertions, sign, form: signUpPlan.forms[role.roleRef] };
+      }
+
+      /**
+       * Path b, one role: the command that makes the account (when the plan says so), then the browser signs the account up through the app's form (and follows the confirmation mail of the fake inbox), then the role's command runs in the
+       * sandbox, then the account signs in through the app's form and the assertions are read. Each part runs where it belongs: the browser in a step container, the commands in the task sandbox. A part that does not work is "sign-in failed" for the role.
+       */
+      async function signUpStep(side: SignedInSideName, profileId: string, deadline: number): Promise<RoleOutcome | "app_did_not_start" | "time_limit"> {
+        const parts = signUpRoleOf(profileId);
+        if (parts === undefined) return { output: undefined, unavailable: true };
+        const { account, role, assertions, sign, form } = parts;
+        const failed = (issued: SignedInStepOutput["issued"]): RoleOutcome => ({ output: { signIn: "failed", issued, verdicts: new Map(), blocked: 0, contact: [] } });
+        // A command that makes the account runs first, in the sandbox, with the app up (a seed may need its data folder).
+        if (!(await appAnswers(Math.min(deadline, now() + APP_WAIT_MS)))) return "app_did_not_start";
+        if (!(await sign.before(role, account))) return failed([]);
+        let earlier: SignedInStepOutput["issued"] = [];
+        if (form !== undefined) {
+          const made = await signUpStage(side, deadline, { profileId, stage: "sign_up", account, assertions, form, mail: form.confirmByEmail });
+          if ("ended" in made) return made.ended;
+          earlier = made.output.issued;
+          if (made.output.signIn !== "ok") return failed(earlier);
+        }
+        if (!(await sign.after(role, account, form?.confirmByEmail === true))) return failed(earlier);
+        const entered = await signUpStage(side, deadline, { profileId, stage: "sign_in", account, assertions, form: form ?? { path: "/", fields: [] }, mail: false });
+        return "ended" in entered ? entered.ended : { output: { ...entered.output, issued: [...earlier, ...entered.output.issued] } };
+      }
+
       /** Whether anything answers on the app's port inside the sandbox: a stale app of the other side must never be read as this one. */
       async function portFree(): Promise<boolean> { return (await probePort()) === 0; }
 
       /** The probe's answer: 0 nothing listens, 1 something does, anything else (or a probe that failed) is not known. */
-      async function probePort(): Promise<number | null> {
+      async function probePort(port: number = appSide.port): Promise<number | null> {
         try {
-          const done = await work.runners.runProjectCommand(ProjectCommandSchema.parse({ cwd: sandboxSide.cwd, executable: "node", args: ["-e", PROBE_SCRIPT, String(appSide.port)], timeoutSeconds: Math.ceil(PROBE_MS / 1000) }), AbortSignal.any([signal, AbortSignal.timeout(PROBE_MS)]));
+          const done = await work.runners.runProjectCommand(ProjectCommandSchema.parse({ cwd: sandboxSide.cwd, executable: "node", args: ["-e", PROBE_SCRIPT, String(port)], timeoutSeconds: Math.ceil(PROBE_MS / 1000) }), AbortSignal.any([signal, AbortSignal.timeout(PROBE_MS)]));
           return done.timedOut ? null : done.exitCode;
         } catch (error) { if (isWorkspaceUnsafe(error)) throw error; return null; }
       }
@@ -242,6 +335,34 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
         return false;
       }
 
+      /** The fake inbox of this side when the setup needs one: false when it did not start. A setup that needs none is up. */
+      let sideInbox: string | undefined;
+      async function inboxUp(): Promise<boolean> {
+        if (!needsInbox) return true;
+        sideInbox = await startInbox();
+        return sideInbox !== undefined;
+      }
+      /** A side may start when its port is free and the inbox its setup needs is up. */
+      const sideReady = async (): Promise<boolean> => (await portFree()) && (await inboxUp());
+      const removeInbox = async (): Promise<void> => { if (sideInbox !== undefined) await sandboxSide.docker.run(["rm", "--force", sideInbox], { timeoutMs: STOP_MS }).catch(() => undefined); sideInbox = undefined; };
+
+      /** The fake inbox of one side: a container of the executor image on the sandbox's network namespace (SMTP and the read API on its loopback), ready when its read API answers. Its name, or undefined when it did not start (it is removed then). */
+      async function startInbox(): Promise<string | undefined> {
+        const name = options.newName?.() ?? `rovara-si-inbox-${randomBytes(6).toString("hex")}`;
+        if (!CONTAINER_NAME.test(name)) return undefined;
+        try {
+          const started = await sandboxSide.docker.run(inboxArgs({ image: sandboxSide.executorImage, sandbox: sandboxSide.sandboxName, name, smtpPort: inboxPorts.smtp, httpPort: inboxPorts.http }), { signal, timeoutMs: STOP_MS * 3 });
+          if (started.exitCode !== 0) throw new Error("the inbox did not start");
+          const until = now() + INBOX_WAIT_MS;
+          while (now() < until) {
+            if ((await probePort(inboxPorts.http)) === 1) return name;
+            await new Promise((done) => setTimeout(done, APP_POLL_MS));
+          }
+        } catch (error) { if (isWorkspaceUnsafe(error)) fault ??= error as Error; }
+        await sandboxSide.docker.run(["rm", "--force", name], { timeoutMs: STOP_MS }).catch(() => undefined);
+        return undefined;
+      }
+
       /** One side, inside the original-code provider's callback: the run's folder, the app, every role's step, then everything taken down again. */
       async function sideBody(side: SignedInSideName, env: Readonly<Record<string, string>>, deadline: number): Promise<"ready" | "app_did_not_start" | "time_limit"> {
         const dir = `${RUN_DIR_ROOT}/rovara-signed-in-${randomBytes(6).toString("hex")}`;
@@ -250,11 +371,12 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
         let ended = false;
         let appRun: Promise<unknown> = Promise.resolve();
         try {
-          if (!(await portFree())) return "app_did_not_start";
+          if (!(await sideReady())) return "app_did_not_start";
           // The accounts the app reads and its data folder: made by the sandbox's own user, in a folder of its own, removed below.
           await sandbox.ensureDir(`${dir}/data`);
           await sandbox.writeFile(`${dir}/accounts.json`, JSON.stringify(material.accountsFile));
-          appStartEnv = { ...env, ROVARA_ACCOUNTS_FILE: `${dir}/accounts.json`, ROVARA_DATA_DIR: `${dir}/data` };
+          // A sign-up that confirms by email: the fake inbox is started in the sandbox's own network namespace BEFORE the app, and the app is pointed at it by the settings the plan named. No inbox, no app: the side ends "app did not start".
+          appStartEnv = { ...env, ...mailEnv, ROVARA_ACCOUNTS_FILE: `${dir}/accounts.json`, ROVARA_DATA_DIR: `${dir}/data` };
           const command = ProjectCommandSchema.parse({ cwd: sandboxSide.cwd, executable: "/bin/sh", args: ["-c", appSide.start], timeoutSeconds: Math.max(1, Math.ceil((deadline - now()) / 1000) + 5), env: appStartEnv });
           // The app is one long command of the sandbox's runners, ended by aborting it (the runners stop its whole process group). It ending by itself before the steps are over is an app that did not stay up.
           appRun = work.runners.runProjectCommand(command, AbortSignal.any([signal, stopApp.signal])).then(() => { ended = true; }, (error: unknown) => { ended = true; if (isWorkspaceUnsafe(error)) throw error; });
@@ -275,6 +397,7 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
           answer = "app_did_not_start";
         } finally {
           stopApp.abort();
+          await removeInbox();
           try { await appRun; } catch (error) { if (isWorkspaceUnsafe(error)) fault ??= error as Error; }
           // The run's folder goes with the side, whatever happened (its own removal never hides an earlier result).
           // With its own signal, which only a timeout ends: the unit's signal is the one a cancel aborts, and a removal run with it would leave the seeded accounts in the sandbox.
@@ -325,6 +448,7 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
       try {
         result = await runSignedInOnHost<Session>({
           app, roles: unit.roles, assertions: unit.assertions, roleChecks: unit.roleChecks, claimText: unit.claimText, checkoutDir: sandboxSide.repositoryDirectory, startedServices: round?.services ?? [], seededAccounts: readsAccountsFile(app), repoLoginRun,
+          ...(signUpPlan === undefined ? {} : { signUp: { ...signUpPlan.commands, runCommand: signUpRun, ...(needsInbox ? { mail: { kind: "mailpit" as const, baseUrl: inboxUrl } } : {}) } }),
           runner: sandbox, baseEnv: {}, port: appSide.port, runId: randomUUID(), signal,
           makeDriver: ({ hooks, recipe, material }) => driverOf({ recipe, material, hooks }),
           ...(hostedUnit === undefined ? {} : { hosted: {

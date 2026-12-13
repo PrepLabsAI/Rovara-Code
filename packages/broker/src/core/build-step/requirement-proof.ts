@@ -11,6 +11,8 @@ import { buildProofSummary, type ProofBaseline } from "../proof/proof-summary.js
 import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import { verifiedChangedFiles } from "./changed-files.js";
 import { contentOnlyAwaitsFileList } from "../proof/content-only.js";
+import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
+import { promptCheckLineOf, promptChecksViewOf } from "@agentx/contracts";
 import { approvedCodingPlan, pageAssertionsOfTask, signedInRowsOfTask, proofContextWithBaseRuns } from "./plan-input.js";
 import { proofWithKeptTestRules } from "./test-review-run.js";
 
@@ -58,7 +60,7 @@ export async function requirementProofOf(deps: TaskFlowDeps, task: TaskRecord, w
     // No check result is recorded for this code yet (the checks are still running, or none could report): every requirement would read "not tested" beside checks that are passing, so no count is sent until the results are in.
     if (proofCheckResults(workflow).length === 0 && workflow.verification?.reviewOnly !== true) return undefined;
     const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
-    const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan), await signedInRowsOfTask(deps, task, candidate.digest, plan)));
+    const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan), await signedInRowsOfTask(deps, task, candidate.digest, plan), await promptChecksOfTask(deps, task, candidate.digest)));
     const files = await verifiedChangedFiles(deps, task.workspaceId, candidate.digest).catch(() => undefined);
     // A documents-only change whose changed files the code host has not given yet: the count would read 0 now and change once the list is in (beta 1211), so none is sent until then.
     if (contentOnlyAwaitsFileList(workflow, files)) return undefined;
@@ -83,9 +85,11 @@ function failingTestsOf(read: EvidencePackRead | undefined): Map<string, string[
  * and the description all render this record (contracts `proof-words.ts`), so they cannot disagree. `baseline` is the hook for the stored known-failing baseline (M6a: the parity lane's `ROVARA_VERIFICATION_RESULTS` store); `notChecked`
  * adds the gaps the profile and the run name (a capability that was missing). `setupFilesExcluded` is 0 until the setup base lane reports the count of setup files kept out of the change.
  */
-export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnType<typeof proofParts>, proof: ProofContext | undefined, files: ChangedFilesRead | undefined, extra: { baseline?: ProofBaseline | undefined; proofLink?: string | undefined; notChecked?: readonly NotCheckedItem[] | undefined; setupFilesExcluded?: number | undefined } = {}): ProofSummary {
+export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnType<typeof proofParts>, proof: ProofContext | undefined, files: ChangedFilesRead | undefined, extra: { project?: string | undefined; baseline?: ProofBaseline | undefined; proofLink?: string | undefined; notChecked?: readonly NotCheckedItem[] | undefined; setupFilesExcluded?: number | undefined } = {}): ProofSummary {
   const changed = files?.files ?? [];
-  return buildProofSummary({
+  // PROMPT-CHECKS (finish b): the one-line AI behaviour verdict rides on the record, so the done message in Slack and Linear says it with the proof line.
+  const aiBehaviour = promptCheckLineOf(proof?.promptChecks);
+  const summary = buildProofSummary({
     table: parts?.table ?? { rows: [], notTested: [] }, claimTexts: parts?.claimTexts, checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows, pictures: parts?.pictures, ...parts?.assertionFacts,
     baseline: extra.baseline, failingTests: failingTestsOf(proof?.evidence?.read), proofLink: extra.proofLink, notChecked: extra.notChecked,
     ...(files === undefined || workflow.candidate === undefined ? {} : {
@@ -95,6 +99,9 @@ export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnTyp
       },
     }),
   });
+  // The view contract's `proof.promptChecks`: the block without answers (every reader of the record may see it; the panel with answers is a signed-in source reader's, not served here yet).
+  const block = promptChecksViewOf(proof?.promptChecks, {}, { withAnswers: false, ...(extra.project === undefined ? {} : { project: extra.project }) });
+  return { ...summary, ...(aiBehaviour === undefined ? {} : { aiBehaviour: aiBehaviour.slice(0, 300) }), ...(block === undefined ? {} : { promptChecks: block as unknown as ProofSummary["promptChecks"] }) };
 }
 
 /** The stored baseline (the nightly's failing tests and a maintainer's marks, while the four results are on) as the record compares it: each failed check's baseline ids. Undefined when there is none: the record then says it cannot tell. */
@@ -125,10 +132,10 @@ export async function proofSummaryOfTask(deps: TaskFlowDeps, task: TaskRecord, w
     const candidate = workflow?.candidate;
     if (workflow === undefined || workflow.definitionVersion !== "1.1.0" || candidate === undefined) return undefined;
     const plan = await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined);
-    const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan), await signedInRowsOfTask(deps, task, candidate.digest, plan)));
+    const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan), await signedInRowsOfTask(deps, task, candidate.digest, plan), await promptChecksOfTask(deps, task, candidate.digest)));
     const files = await verifiedChangedFiles(deps, task.workspaceId, candidate.digest).catch(() => undefined);
     const baseline = extra.baseline ?? await storedBaselineOf(deps, task, workflow);
-    return proofSummaryOfParts(workflow, proofParts(workflow, proof, files), proof, files, { ...extra, baseline });
+    return proofSummaryOfParts(workflow, proofParts(workflow, proof, files), proof, files, { project: task.project, ...extra, baseline });
   } catch {
     return undefined;
   }

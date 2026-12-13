@@ -10,7 +10,7 @@ import type { E2EApplicationReport } from "../../packages/verifier/src/applicati
 const sha = "a".repeat(64);
 const uuidA = "11111111-1111-4111-8111-111111111111";
 const ANONYMOUS_SESSION = "rovara-anonymous-5b0f4c1e-8a52-4a8e-9a8f-2d2f3b6c7d10";
-const pinnedToolchain = { execPath: process.execPath, version: process.version as "v22.23.2",
+const pinnedToolchain = { execPath: process.execPath, version: process.version as "v22.24.0",
   platform: process.platform as "darwin" | "linux" | "win32", arch: process.arch as "arm64" | "x64" };
 const hashBytes = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
 const frame = (artifactId: string, value: unknown) => {
@@ -96,7 +96,7 @@ async function collectCase(options: { anonymous: boolean; claim: (applicationId:
   const runStart = { schemaVersion: "e2e-run-start-capture/v1", challenge: launchId, runId: upstreamRunId, seq: 1, at: startAt };
   const report: E2EApplicationReport = { schemaVersion: "report-1", run: { id: upstreamRunId, specVersion: "0.1", runner: { name: "e2e", version: "0.20.0" }, status: "passed",
     exitCode: 0, startedAt: reportStarted, finishedAt: reportFinished, project: { id: "rovara-application-e2e", configDigest: shard.expectedConfigDigest },
-    environment: { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.23.2" },
+    environment: { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.24.0" },
     targets: [{ id: tuple.targetId, index: 0, platform: "api", environment: "test", engine: { name: "none", version: "unversioned", spiVersion: 1 }, capabilities: [],
       artifactCapabilities: [], stateCapability: false }], serialGroups: [],
     results: [{ id: tuple.upstreamResultId, testId: tuple.upstreamTestId, kind: "test", declarationIndex: 0, titlePath: [tuple.title], file: ".agentx/e2e/generated-application.test.ts",
@@ -121,7 +121,7 @@ async function collectCase(options: { anonymous: boolean; claim: (applicationId:
   const observationBinding = E2EApplicationObservationBindingSchema.parse({ caseId: expected.caseId, subject: captureValue.subject, caseProducer: context.producer,
     assertionProducers: [{ assertionIndex: 0, producer: context.producer }], accountRef, sessionRef: claim.sessionRef, accountIdDigest: claim.accountIdDigest,
     identityReceiptRef: identityReceipt.ref, subjectIdentityReceiptRef: subjectIdentityReceipt.ref, selectedArtifact: applicationBinding.artifacts[0]!, connection: null });
-  const result = collectE2EApplicationRun({ actual, compiled, binding, round, environment: { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.23.2" },
+  const result = collectE2EApplicationRun({ actual, compiled, binding, round, environment: { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.24.0" },
     usage: report.run.usage as Record<string, number>, limits: report.run.limits, expectedSupervisorReceiptRefs: expectedSupervisorRefs, ownedResourceInventoryDigest: sha,
     observationBindings: [observationBinding], assertionAssets: [], governedModelReceipts: null, ownedClosedAt: processFinished });
   return { result, expected, accountRef, qualify: qualifyE2EApplicationCollection };

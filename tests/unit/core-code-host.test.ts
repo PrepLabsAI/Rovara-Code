@@ -152,6 +152,8 @@ function scopedCalls(provider: GitHubCodeHostProvider, url: string, scope: unkno
     // Wiki W0: the file map's two other listings.
     ["listDirectoryAtCommit", () => provider.listDirectoryAtCommit!(url, "", sha, s)],
     ["listCommitActivity", () => provider.listCommitActivity!(url, sha, s, { since: "2026-08-01T00:00:00Z", cap: 5 })],
+    // Batch WIKI-CODE: Ask's code_find text search.
+    ["searchCodePaths", () => provider.searchCodePaths!(url, ["refund"], s, { max: 10 })],
     ["getPullRequestFileRevisions", () => provider.getPullRequestFileRevisions!(url, 1, s)],
     ["getCommitChanges", () => provider.getCommitChanges!(url, sha, s)],
     // Lane L4-LM1b (revert detection): the newest commits of a branch.

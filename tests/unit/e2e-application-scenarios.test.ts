@@ -49,9 +49,9 @@ function qualifiedWebRuntime(profileId: string, now: number, hostOs: "linux" | "
   const binding = { deploymentMode: "ec2-ebs" as const, launchTemplateId: "lt-0123456789abcdef",
     subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef" }], volumeSizeGiB: 32, volumeType: "gp3" as const };
   const runnerEnvironment = { ci: true as const, trustNoticeShown: false as const, os: hostOs === "darwin" ? "darwin 15" : "linux 6.8.0",
-    arch: hostOs === "darwin" ? "arm64" : "x64", runtime: "node v22.23.2" };
+    arch: hostOs === "darwin" ? "arm64" : "x64", runtime: "node v22.24.0" };
   const runnerToolchain = { execPath: hostOs === "darwin" ? "/opt/darwin-node/bin/node" : "/opt/node/bin/node",
-    version: "v22.23.2" as const, platform: hostOs, arch: hostOs === "darwin" ? "arm64" : "x64" };
+    version: "v22.24.0" as const, platform: hostOs, arch: hostOs === "darwin" ? "arm64" : "x64" };
   const capabilityDigest = e2eRuntimeCapabilityDigest(capabilities);
   const probeBody = { schemaVersion: "e2e-runtime-probe-manifest/v1" as const, profileId, capabilityDigest,
     runtimeManifestDigest: capabilities.runtimeManifestDigest, suiteDigest: "c".repeat(64), fixtureRefs: [{ path: "fixtures/smoke.json", sha256: "d".repeat(64) }],
@@ -72,8 +72,8 @@ function qualifiedApiRuntime(profileId: string, now: number) {
     networkPolicyDigest: "1".repeat(64), protocols: ["http"], mocks: ["source-backed-api-fixtures/v1"] });
   const binding = { deploymentMode: "ec2-ebs" as const, launchTemplateId: "lt-0123456789abcdef",
     subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef" }], volumeSizeGiB: 32, volumeType: "gp3" as const };
-  const runnerEnvironment = { ci: true as const, trustNoticeShown: false as const, os: "linux 6.8.0", arch: "x64", runtime: "node v22.23.2" };
-  const runnerToolchain = { execPath: "/opt/node/bin/node", version: "v22.23.2" as const, platform: "linux" as const, arch: "x64" as const };
+  const runnerEnvironment = { ci: true as const, trustNoticeShown: false as const, os: "linux 6.8.0", arch: "x64", runtime: "node v22.24.0" };
+  const runnerToolchain = { execPath: "/opt/node/bin/node", version: "v22.24.0" as const, platform: "linux" as const, arch: "x64" as const };
   const capabilityDigest = e2eRuntimeCapabilityDigest(capabilities);
   const probeBody = { schemaVersion: "e2e-runtime-probe-manifest/v1" as const, profileId, capabilityDigest,
     runtimeManifestDigest: capabilities.runtimeManifestDigest, suiteDigest: "2".repeat(64), fixtureRefs: [{ path: "fixtures/api.json", sha256: "3".repeat(64) }],

@@ -155,6 +155,12 @@ function scopedBaseBranchState(client: GitHubCodeHostProvider, companyScope: (re
   return read === undefined ? {} : { getBaseBranchState: async (url, branch, scope, budget) => read(url, branch, await companyScope(url, scope), budget) };
 }
 
+/** Ask's code_find text search, behind the same company check as every other read (only where the client has it). */
+function scopedCodeSearch(client: GitHubCodeHostProvider, companyScope: (repositoryUrl: unknown, scope: HostScope) => Promise<{ orgId: OrgId }>): Pick<GitHubCodeHostProvider, "searchCodePaths"> {
+  const search = client.searchCodePaths?.bind(client);
+  return search === undefined ? {} : { searchCodePaths: async (url, words, scope, searchOptions) => search(url, words, await companyScope(url, scope), searchOptions) };
+}
+
 /**
  * The App client behind the company rules (see the top of this file). Only the methods named here exist on the result: a method the client gains later is not served until it is
  * added here with its check.
@@ -236,7 +242,7 @@ export function companyScopedGitHubProvider(client: GitHubCodeHostProvider, opti
   if (getCommitChanges !== undefined) scoped.getCommitChanges = async (url, commit, scope, beforePage) => getCommitChanges(url, commit, await companyScope(url, scope), beforePage);
   const getCompareChanges = client.getCompareChanges?.bind(client);
   if (getCompareChanges !== undefined) scoped.getCompareChanges = async (url, base, head, scope, beforePage) => getCompareChanges(url, base, head, await companyScope(url, scope), beforePage);
-  Object.assign(scoped, scopedBaseBranchState(client, companyScope));
+  Object.assign(scoped, scopedBaseBranchState(client, companyScope), scopedCodeSearch(client, companyScope));
   const listPullRequestComments = client.listPullRequestComments?.bind(client);
   if (listPullRequestComments !== undefined) scoped.listPullRequestComments = async (url, number, page, scope, budget) => listPullRequestComments(url, number, page, await companyScope(url, scope), budget);
   const postPullRequestComment = client.postPullRequestComment?.bind(client);

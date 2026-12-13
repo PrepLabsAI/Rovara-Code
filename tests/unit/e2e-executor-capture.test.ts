@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
@@ -270,9 +270,18 @@ describe.runIf(existsSync(join(import.meta.dirname, "../../packages/verifier", E
   const attest = async (request: { runId: string; groupId: string }) => ({ schemaVersion: "e2e-executor-chromium-sandbox/v1" as const, runId: request.runId, groupId: request.groupId,
     browser: { pid: 40, nsPidDepth: 1, seccompFilters: 1, uidMap: "0 0 4294967295" }, renderers: [{ pid: 41, nsPidDepth: 2, seccompFilters: 2, uidMap: "0 1000 1" }] });
 
-  async function runWeb(seed?: (out: string, password: string) => Promise<void>) {
+  // Every run starts the executor host (two node child processes that load the host module graph) and takes the machine-wide forwarder-port lock, so on a loaded CI shard each one
+  // costs many seconds, and three of them in one test passed its 60 s limit (this test failed on 5 CI runs of 5 different pull requests). The unseeded run is the same for every test that
+  // asks for it, so it is made once, lazily (a test run alone still works) and kept until this block is done; only the seeded run is made per test.
+  const sharedRoots: string[] = [];
+  let sharedCleanRun: ReturnType<typeof runWeb> | undefined;
+  const cleanRun = () => (sharedCleanRun ??= runWeb(undefined, true));
+  afterAll(async () => { await Promise.all(sharedRoots.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
+
+  async function runWeb(seed?: (out: string, password: string) => Promise<void>, shared = false) {
     const fixture = createOrdersExecutorPlan({ probe: "web-csv-positive-v1", healthTimeoutMs: 5_000 });
-    const dir = await temp(); const out = join(dir, "out");
+    const dir = shared ? await realpath(await mkdtemp(join(tmpdir(), "capture-test-shared-"))) : await temp(); const out = join(dir, "out");
+    if (shared) sharedRoots.push(dir);
     await writeFile(join(dir, "plan.json"), JSON.stringify(fixture.plan));
     if (seed) await seed(out, fixture.plan.accounts[0]!.password);
     const app = createServer((_request, response) => { response.writeHead(200, { "content-type": "application/json" }); response.end("{}"); });
@@ -294,13 +303,13 @@ describe.runIf(existsSync(join(import.meta.dirname, "../../packages/verifier", E
   });
 
   it("lists an empty artifacts.json when screenshots are approved and no case failed, and leaves the run's own result alone", async () => {
-    const { out, result } = await runWeb();
+    const { out, result } = await cleanRun();
     expect(JSON.parse(await readFile(join(out, "artifacts.json"), "utf8"))).toEqual({ schemaVersion: "e2e-executor-artifacts/v1", artifacts: [] });
     expect(JSON.parse(await readFile(join(out, "executor-result.json"), "utf8"))).toMatchObject({ exitCode: result.exitCode, reason: result.reason });
   });
 
   it("drops a stored capture that carries the run's password, records it, and does not turn that into a different result", async () => {
-    const clean = await runWeb();
+    const clean = await cleanRun();
     const dirty = await runWeb(async (out, password) => {
       await mkdir(join(out, CAPTURE_DIR), { recursive: true });
       await writeFile(join(out, CAPTURE_DIR, "case-0-screenshot.jpg"), Buffer.concat([jpeg(100), Buffer.from(password)]));
@@ -338,7 +347,7 @@ describe("what a web case captures", () => {
 
 describe("reading a finished run's captures back into the snapshot", () => {
   const result = { schemaVersion: "e2e-executor-result/v1", exitCode: 1, reason: null, startedAt: "2026-10-20T00:00:00.000Z", finishedAt: "2026-10-20T00:01:00.000Z",
-    node: { version: "v22.23.2", execPath: "/usr/local/bin/node", platform: "linux", arch: "arm64" }, runId: "r", groupId: "g", shards: [] } as never;
+    node: { version: "v22.24.0", execPath: "/usr/local/bin/node", platform: "linux", arch: "arm64" }, runId: "r", groupId: "g", shards: [] } as never;
   async function outDirWith(files: Record<string, Buffer | string>): Promise<string> {
     const out = await temp();
     await mkdir(join(out, "observations"), { recursive: true });

@@ -55,6 +55,7 @@ export const PROVEN_BY_WORDS: Readonly<Record<ProvenBy, string>> = Object.freeze
   "browser-signed-out": "Proven: browser check (signed out)",
   "test-simulated-sign-in": "Proven: test (sign-in simulated)",
   test: "Proven: test",
+  "prompt-check": "Proven: old and new prompt run on the same inputs; old failed, new passed",
   "file-read": "Proven: file contents read",
 });
 
@@ -72,9 +73,10 @@ export function provenByWordFor(method: ProvenBy, requirements: readonly Pick<Pr
  * signed in or out by the scenario's own session path; a signed-in page check is "signed-in browser check". When several kinds prove it, the WEAKEST label wins (the last of `PROVEN_BY`), never more than every kind behind it shows.
  */
 export function provenByOfRuleKinds(kinds: readonly RequirementEvidenceKind[], facts: { simulatedSignIn?: boolean | undefined; scenarioSignedIn?: boolean | undefined; signedInStandIn?: boolean | undefined } = {}): ProvenBy {
-  const labelOf = (kind: RequirementEvidenceKind): ProvenBy => kind === "test" ? (facts.simulatedSignIn === true ? "test-simulated-sign-in" : "test")
-    : kind === "scenario" ? (facts.scenarioSignedIn === true ? "browser-signed-in" : "browser-signed-out")
-      : kind === "page" ? "browser-signed-out" : (facts.signedInStandIn === true ? "browser-signed-in-standin" : "browser-signed-in");
+  const labelOf = (kind: RequirementEvidenceKind): ProvenBy => ({
+    test: facts.simulatedSignIn === true ? "test-simulated-sign-in" : "test", scenario: facts.scenarioSignedIn === true ? "browser-signed-in" : "browser-signed-out", page: "browser-signed-out", prompt: "prompt-check",
+    signed_in: facts.signedInStandIn === true ? "browser-signed-in-standin" : "browser-signed-in",
+  } as const satisfies Record<RequirementEvidenceKind, ProvenBy>)[kind];
   const labels = kinds.map(labelOf);
   return PROVEN_BY.filter((method) => labels.includes(method)).at(-1) ?? "test";
 }
@@ -170,6 +172,17 @@ function missingWords(counts: ProofCounts): string[] {
   return parts;
 }
 
+/**
+ * The notes beside verdicts that did not change them ("the page check couldn't run: the app did not start"), as one sentence for a one-line surface (Slack, Linear, the GitHub check, the merge box): the distinct notes, the first three, then a count of the rest.
+ * Undefined when no requirement carries one. A note never turns a verdict: the requirements sentence beside it still says what is proven.
+ */
+export function proofNotesSentence(proof: ProofSummary): string | undefined {
+  const notes = [...new Set([...consistentProof(proof).requirements.flatMap((requirement) => requirement.notes ?? []), ...proof.checks.flatMap((check) => check.notes ?? [])])];
+  if (notes.length === 0) return undefined;
+  const shown = notes.slice(0, 3).map((note) => note.replace(/\.$/u, ""));
+  return `Note: ${shown.join("; ")}${notes.length > 3 ? `; and ${String(notes.length - 3)} more` : ""}.`;
+}
+
 /** The one-line summary of the checks: "Checks: 4 passed, 1 already failing before this change, 1 failed, 1 couldn't run." Nothing for a record with no check. With no requirement proven, passed checks read "3 checks ran, but none of them proves a requirement." (the requirements sentence beside it says Not proven) */
 export function proofChecksSentence(proof: ProofSummary): string | undefined {
   if (proof.checks.length === 0) return undefined;
@@ -210,12 +223,13 @@ export function provedByWords(proof: ProofSummary): string | undefined {
 export function proofLineForChannels(proof: ProofSummary): string {
   const consistent = consistentProof(proof);
   const methods = checkCounts(proof).fail > 0 ? [] : consistent.requirements.flatMap((requirement) => (requirement.status === "proven" && requirement.provenBy !== undefined ? [requirement.provenBy] : []));
-  return [proofRequirementsSentence(proof), ...provenByWordsOf(methods)].join(" ");
+  // PROMPT-CHECKS (finish b): the AI behaviour checks' own one-line verdict, from the same record, last.
+  return [proofRequirementsSentence(proof), ...provenByWordsOf(methods), ...(proofNotesSentence(proof) === undefined ? [] : [proofNotesSentence(proof)!]), ...(proof.aiBehaviour === undefined ? [] : [proof.aiBehaviour])].join(" ");
 }
 
 /** The proof in one line, for a list row, a Slack or Linear message and the GitHub check: the requirements sentence, which checks proved them, then the checks sentence when there is one. */
 export function proofLine(proof: ProofSummary): string {
-  return [proofRequirementsSentence(proof), provedByWords(proof), proofChecksSentence(proof)].filter((part): part is string => part !== undefined).join(" ");
+  return [proofRequirementsSentence(proof), provedByWords(proof), proofChecksSentence(proof), proofNotesSentence(proof)].filter((part): part is string => part !== undefined).join(" ");
 }
 
 /** The requirements that are not proven, with the plain reason each carries (data: the caller makes the text inert for where it is shown). */
@@ -261,7 +275,7 @@ const noVerdictCheckWords = (check: ProofCheck): string => {
 };
 
 /**
- * What Merge asks of a proof: the requirements that "Couldn't check" and the failures (requirements that read "Failed" plus the checks that failed: the box says "Not safe to merge yet" for either, so Merge needs a reason for either).
+ * What Merge asks of a proof: the requirements that "Couldn't check", the requirements that read "Not proven" (the same tick, owner 2026-12-13) and the failures (requirements that read "Failed" plus the checks that failed: the box says "Not safe to merge yet" for either, so Merge needs a reason for either).
  * In a repo with no CI (`noCi`) Rovara's own checks are the only testing, so a check that couldn't run or was already failing, and that no requirement lists, is named too (`uncheckedChecks`, one line each) and asks the same tick.
  * The one function the task view, the action door and the merge core's own read all use, so none counts differently.
  */
@@ -269,7 +283,7 @@ export function mergeProofStandingOf(proof: ProofSummary, options: { noCi?: bool
   const counts = proofShownCounts(proof);
   const checks = checkCounts(proof).fail;
   const unchecked = options.noCi === true ? proof.checks.filter((check) => check.coversNoRequirement === true && (check.result === "could_not_run" || check.result === "failing_before")).map(noVerdictCheckWords) : [];
-  return { couldNotCheck: counts.couldNotCheck, failed: counts.failed + checks, ...(checks > 0 ? { failedChecks: checks } : {}), ...(unchecked.length > 0 ? { uncheckedChecks: unchecked } : {}) };
+  return { couldNotCheck: counts.couldNotCheck, ...(counts.notProven > 0 ? { notProvenCount: counts.notProven } : {}), failed: counts.failed + checks, ...(checks > 0 ? { failedChecks: checks } : {}), ...(unchecked.length > 0 ? { uncheckedChecks: unchecked } : {}) };
 }
 
 const lines = (count: number): string => `${String(count)} ${count === 1 ? "requirement" : "requirements"}`;
@@ -283,8 +297,9 @@ export function proofChangedSentence(proof: Pick<ProofSummary, "candidate">): st
 }
 
 /**
- * Why the change is, or is not, safe to merge, in one or two sentences built from the counts and the checks, never from a model. `safe`: every requirement proven and no check failed. `blocked`: a requirement or a check failed (Merge then
- * needs the person's reason). `check`: nothing failed, but something is not proven or could not be checked, so the person looks first (Merge then needs their yes to what could not be checked).
+ * Why the change is, or is not, safe to merge, in one or two sentences built from the counts and the checks, never from a model. `safe`: every requirement proven and every check gave a verdict that is not a failure: "Safe to merge" never
+ * stands beside a tick (Merge asks none then, except in a repo with no CI, where a check that gave no verdict asks one, and that is `check`). `blocked`: a requirement or a check failed (Merge then needs the person's reason). `check`: nothing
+ * failed, but something is not proven, could not be checked or gave no verdict, so the person looks first (Merge then needs their yes: one tick for all of it).
  */
 export function proofSafeSentence(proof: ProofSummary): { tone: ProofSummaryLine["tone"]; sentence: string } {
   const counts = proofShownCounts(proof);
@@ -294,9 +309,22 @@ export function proofSafeSentence(proof: ProofSummary): { tone: ProofSummaryLine
     return { tone: "blocked", sentence: `Not safe to merge yet: ${what}.` };
   }
   if (counts.total === 0) return { tone: "check", sentence: "Look before you merge: the plan names no requirement, so nothing was proven." };
-  if (counts.proven === counts.total) return { tone: "safe", sentence: `Safe to merge as far as Rovara can check: all ${lines(counts.total)} proven and no check failed.` };
-  const rest = [counts.couldNotCheck > 0 ? `${String(counts.couldNotCheck)} couldn't be checked` : undefined, counts.notProven > 0 ? `${String(counts.notProven)} ${counts.notProven === 1 ? "is" : "are"} not proven` : undefined].filter((part): part is string => part !== undefined).join(" and ");
-  return { tone: "check", sentence: `Look before you merge: ${String(counts.proven)} of ${lines(counts.total)} proven; ${rest}.` };
+  // A check that gave no verdict (it couldn't run, or was already failing) is no pass: never "Safe to merge" beside it, whatever a repo with CI does about it at Merge.
+  if (counts.proven === counts.total) return allProvenSentence(proof, counts.total);
+  return { tone: "check", sentence: `Look before you merge: ${String(counts.proven)} of ${lines(counts.total)} proven; ${unprovenParts(counts)}.` };
+}
+
+/** Every requirement is proven and no check failed: safe, unless a check gave no verdict (it couldn't run, or was already failing), which asks a look. */
+function allProvenSentence(proof: ProofSummary, total: number): { tone: ProofSummaryLine["tone"]; sentence: string } {
+  const counts = checkCounts(proof);
+  const noVerdict = counts.could_not_run + counts.failing_before;
+  if (noVerdict > 0) return { tone: "check", sentence: `Look before you merge: all ${lines(total)} proven, but ${String(noVerdict)} ${noVerdict === 1 ? "check" : "checks"} gave no result.` };
+  return { tone: "safe", sentence: `Safe to merge as far as Rovara can check: all ${lines(total)} proven and no check failed.` };
+}
+
+/** "2 couldn't be checked and 1 is not proven": what keeps a record from all-proven, in the counts' own words. */
+function unprovenParts(counts: ProofShownCounts): string {
+  return [counts.couldNotCheck > 0 ? `${String(counts.couldNotCheck)} couldn't be checked` : undefined, counts.notProven > 0 ? `${String(counts.notProven)} ${counts.notProven === 1 ? "is" : "are"} not proven` : undefined].filter((part): part is string => part !== undefined).join(" and ");
 }
 
 /** The summary box of a record: counts, what changed (when the record knows) and why it is or is not safe. Pure; the same record always gives the same box. */

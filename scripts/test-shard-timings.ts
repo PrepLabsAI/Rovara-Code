@@ -1,6 +1,6 @@
 // Writes tests/.timings/vitest-durations.json, the run time of each test file that CI uses to balance its test shards
 // (tests/support/duration-shards.ts). Run the whole suite once with vitest's JSON reporter, then turn the report into the file:
-//   ROVARA_FULL_SUITE=1 ~/.local/share/rovara-tools/heavy.sh <node 22.23.2> node_modules/vitest/vitest.mjs run --maxWorkers=4 --reporter=json --outputFile=<report.json>
+//   ROVARA_FULL_SUITE=1 ~/.local/share/rovara-tools/heavy.sh <node 22.24.0> node_modules/vitest/vitest.mjs run --maxWorkers=4 --reporter=json --outputFile=<report.json>
 //   node scripts/test-shard-timings.ts <report.json> [--out tests/.timings/vitest-durations.json]
 // Only the relative weights matter: a local run is faster than a 2 vCPU CI runner, but a file that is slow here is slow there. Regenerate it
 // now and then (after many test files are added or one gets much slower); a file the timings do not list gets the median weight.

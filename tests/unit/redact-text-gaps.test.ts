@@ -1,7 +1,7 @@
 // REDACT-BLOCK-REASON scope 3: the shapes redactText used to leave alone (payment webhook secrets, Notion, Vercel and DigitalOcean tokens, monitoring DSNs, signature values outside a query, Digest headers, a
 // bare password in prose, an AWS secret key in prose). Each shape has positive cases (the value is gone, and a second pass changes nothing) and negative cases (ordinary prose and code are returned as they were).
 import { describe, expect, it } from "vitest";
-import { redactText } from "../../packages/contracts/src/redaction.js";
+import { redactSecrets, redactText } from "../../packages/contracts/src/redaction.js";
 
 // Every secret-shaped value is built at run time: no key-shaped literal is in this file.
 const alnum = (length: number, seed = 0): string => Array.from({ length }, (_, i) => "AbCdEfGh1j2K3m4N5p6Q7r8S9tUvWxYz"[(i * 7 + seed) % 32]).join("");
@@ -171,5 +171,41 @@ describe("redactText: the new shapes stay linear on long input", () => {
       redactText(`${prefix}${"a".repeat(100_000)}`);
     }
     expect(Date.now() - started).toBeLessThan(5_000);
+  });
+});
+
+// Beta matrix trial 3 (2026-12-12): "Check Duration tests pass: <explanation>" in a plan check was stored as "[REDACTED]", because the word before the colon was read as the key "pass".
+describe("redactText: the word pass", () => {
+  it("keeps ordinary plan-check text that has the word pass before a colon", () => {
+    kept("Check Duration tests pass: the duration is shown as 2 min 5 s after the change.");
+    kept("All checks pass: lint, types and unit tests.");
+    kept("tests pass = the whole suite ran green");
+  });
+  it("still masks a password or secret in every spelling", () => {
+    leaks("password: hunter2horse", "hunter2horse");
+    leaks("PASSWORD=hunter2horse", "hunter2horse");
+    leaks("passwd: hunter2horse", "hunter2horse");
+    leaks("pwd=hunter2horse", "hunter2horse");
+    leaks("DB_PASSWORD=hunter2horse", "hunter2horse");
+  });
+  it("still masks an env-style PASS and a name that ends in pass", () => {
+    leaks("PASS=hunter2horse", "hunter2horse");
+    leaks("PASS: hunter2horse", "hunter2horse");
+    leaks("DB_PASS=hunter2horse", "hunter2horse");
+    leaks("db_pass=hunter2horse", "hunter2horse");
+    leaks("dbPass: hunter2horse", "hunter2horse");
+  });
+  it("still masks a lone pass with a one-word value, in any case, and every quoted or compound spelling", () => {
+    leaks("pass: hunter2horse", "hunter2horse");
+    leaks("Pass=hunter2horse", "hunter2horse");
+    leaks("smtp:\n  user: mailer\n  pass: hunter2horse", "hunter2horse");
+    leaks('{"user": "mailer", "pass": "correct horse battery"}', "correct horse battery");
+    leaks("api_pass=hunter2horse", "hunter2horse");
+    leaks("smtp-pass: hunter2horse", "hunter2horse");
+    leaks("postgres://admin:hunter2horse@db.internal:5432/app", "hunter2horse");
+  });
+  it("still masks a pass object key and a --pass flag (only prose in free text is kept)", () => {
+    expect(JSON.stringify(redactSecrets({ auth: { user: "mailer" }, smtp: { user: "mailer", pass: "hunter2horse" } }))).not.toContain("hunter2horse");
+    expect(redactSecrets(["openssl", "enc", "-pass", "hunter2horse"])).not.toContain("hunter2horse");
   });
 });

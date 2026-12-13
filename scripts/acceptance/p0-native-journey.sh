@@ -7,10 +7,10 @@ unavailable() {
 }
 
 node22=${AGENTX_NODE22:-}
-[ -n "$node22" ] || unavailable 'set AGENTX_NODE22 to the pinned Node 22.23.2 executable'
+[ -n "$node22" ] || unavailable 'set AGENTX_NODE22 to the pinned Node 22.24.0 executable'
 [ -x "$node22" ] || unavailable 'AGENTX_NODE22 is not an executable file'
 node_version=$("$node22" --version 2>/dev/null) || unavailable 'pinned Node executable could not report its version'
-[ "$node_version" = 'v22.23.2' ] || unavailable "expected Node v22.23.2, got $node_version"
+[ "$node_version" = 'v22.24.0' ] || unavailable "expected Node v22.24.0, got $node_version"
 [ "$("$node22" -p 'process.execPath')" = "$node22" ] || unavailable 'Node executable path did not remain exact'
 
 tmp=${TMPDIR:-}
@@ -82,7 +82,7 @@ case "$journey" in
       unavailable 'the full native P0 profile requires a separate P0_SETUP_EVIDENCE_DIR'
     fi
     command -v docker >/dev/null 2>&1 || unavailable 'Docker CLI is unavailable'
-    image='node@sha256:48e4b67d85f87bd551df43704e24d252f56cc5f8e9718841aace50f19948f0f9'
+    image='node@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070'
     image_info=$(docker image inspect "$image" --format '{{.RepoDigests}} {{.Os}} {{.Architecture}}' 2>/dev/null) || unavailable 'pinned Docker image is unavailable locally; this command never pulls images'
     case "$image_info" in *"$image"*' linux arm64'*) ;; *) unavailable 'local pinned Docker image identity or platform does not match' ;; esac
     ;;

@@ -6,10 +6,10 @@
 // A claim is NOT static-only when the plan self-check says so: `planQualityFindings` gives a `claim-static-only` finding for a claim proved only by checks that read files (`grep`, `cat`, `test`) and
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
-import { PROOF_RULES_VERSION, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS } from "@agentx/contracts";
+import { PROOF_NOTES_MAX, PROOF_RULES_VERSION, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
-import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
+import type { ChangedFileEntry } from "./verification-report.js";
 import { testProofPullRequestLines } from "../../developer/test-proof-lines.js";
 import { commandNamesDocument, commandReadsDocument, documentsNamedBy } from "./content-only.js";
 import { agentReplyStatuses, type AgentRepliesStatus } from "./agent-replies.js";
@@ -32,6 +32,10 @@ export interface ProofCheckResult {
   reason?: string | undefined;
   /** General fakes: a Rovara-made fake answered an outside call of this check, so it is never Proven (the table reads it as a `made_by_rovara` dependency). */
   madeByRovara?: true | undefined;
+  /** CLEAN-PROOF-2: what Rovara could not fully vouch for in this result (private packages from the task's workspace, a round not on a clean copy). Shown beside the check's evidence on every surface; it never changes the verdict. */
+  proofNote?: string | undefined;
+  /** With `madeByRovara`: an approved fake drafted from this service's public API docs answered (owner decision 12-13). */
+  docsFake?: string | undefined;
 }
 
 /** A browser or API scenario's row (`E2EDisplayScenario`), cut to what the table reads. */
@@ -49,11 +53,15 @@ export type ProofEvidenceState = "proven" | "passed" | "failed" | "not_checked";
 
 export interface ProofEvidence {
   /** `page_check`: a signed-out browser page check (rung 2), judged by `pageCheckProofOf`. */
-  kind: "check" | "scenario" | "page_check" | "signed_in";
+  kind: "check" | "scenario" | "page_check" | "signed_in" | "prompt_check";
   /** Inert and cut; a scenario's label is its title. */
   label: string;
   state: ProofEvidenceState;
+  /** CLEAN-PROOF-2: the check's proof note, beside its label (the record and the pull request table put it next to the label, never cut). Only on check evidence. */
+  note?: string;
   /** Present only for a passing check excluded from Proven by its dependency provenance. */
+  /** The service of an approved fake drafted from its public API docs that answered this check (owner decision 12-13): the check counts like any other, labelled, and is never a test against the real service. */
+  docsFake?: string;
   notProvenReason?: "made_by_rovara" | "agent_replies_unconfirmed" | "agent_replies_disagreed" | "doubted_by_plan_check";
   /**
    * A check that failed the same way on the unchanged code (`not_checked`, never `failed`): it gives no verdict on this change, so a requirement it covers is "not proven (already failing before this change)", not failed. Not part of the task page's
@@ -78,6 +86,11 @@ export interface ProofRow {
   designSections?: string[];
   /** Rung 1: what the one rule for a requirement's evidence (`requirementProofOf`: a test in the change, a browser scenario) decided for this requirement, present only when the rules ran (`ProofTableInput.testRules`) and evidence of those kinds is linked to it. The row's result is never better than it says (the weakest wins). */
   ruleVerdict?: ProofRuleVerdict;
+  /**
+   * The ONE caveat model (proof-notes.ts, PROOF-NOTES-CONTRACT-1213): fixed sentences beside the verdict that never change it: a page or signed-in check that could not run, a fake-answered check that failed, a check whose service could
+   * not start, a prompt check with no key. Shown on every surface (the PR table, the record's `notes`, the one-line proof). Absent: none.
+   */
+  notes?: string[];
 }
 
 /** The rule's verdict on a requirement, as the row keeps it: the result, the fixed reason and its words, the kinds that proved it, the independent review it rests on (kept on the proof record) and whether the test simulates the sign-in. */
@@ -157,7 +170,9 @@ export interface ProofTableInput {
   doubtedCheckIds?: readonly string[] | undefined;
   checkResults: readonly ProofCheckResult[];
   /** Dependencies actually used by these recorded check results, keyed by check id (not readiness index). Absent: legacy behaviour exactly. Dependency ids are never displayed. */
-  checkDependencies?: ReadonlyMap<string, readonly { dependencyId: string; trust: EvidenceTrustClass; replies?: ReplyProvenance }[]> | undefined;
+  checkDependencies?: ReadonlyMap<string, readonly { dependencyId: string; trust: EvidenceTrustClass; replies?: ReplyProvenance; /** The service of an APPROVED fake drafted from its public API docs (owner decision 12-13): added evidence, not a lesser one. */ docsFake?: string }[]> | undefined;
+  /** What each check carries that a person should know (a fake answered, a service could not start, the clean proof run was not used, a prompt check could not run), keyed by the plan's check id. A check that could not run, or a fake- or AI-answered check that failed, is set aside when other evidence proved the requirement; its note is shown either way. */
+  checkCaveats?: ReadonlyMap<string, readonly CheckCaveat[]> | undefined;
   realModelRun?: RealModelCheck | undefined;
   scenarioRows: readonly ProofScenarioRow[];
   /**
@@ -165,6 +180,10 @@ export interface ProofTableInput {
    * the table's own rule, weakest first: a failure fails the requirement, one that could not run leaves it partly tested, and only a verdict of `proven` proves it. Absent: no page check was planned.
    */
   pageChecks?: readonly PageCheckProofVerdict[] | undefined;
+  /** AI behaviour checks (`promptCheckInputOf`): the verdicts of the plan's old-versus-new prompt cases, one per requirement a `proves` case is linked to; evidence of kind `prompt_check`, ranked by the same weakest-wins rule. Absent: none planned. */
+  promptChecks?: readonly PromptCheckProofVerdict[] | undefined;
+  /** Notes beside the verdicts the prompt checks carry (the judge shares the app's vendor family; the answers came from a real model). They never change a verdict. */
+  promptNotes?: readonly string[] | undefined;
   /**
    * Rung 3: the verdicts of the plan's signed-in browser checks (`signedInInputOf`), one per requirement a signed-in check or a signed-in scenario is planned for. Each is evidence of kind `signed_in`, ranked by the same weakest-wins rule;
    * a signed-in check that did not run reads "Couldn't check: <reason>", never Proven and never missing. Absent: nothing signed-in was planned.
@@ -205,8 +224,9 @@ const PAGE_CHECK_REASON_WORDS: Readonly<Record<PageCheckProofReason, string>> = 
 const PAGE_CHECK_STATE: Readonly<Record<PageCheckProofResult, ProofEvidenceState>> = { proven: "proven", checked_not_proven: "passed", failed: "failed", could_not_check: "not_checked" };
 
 /** The page-check evidence of the requirements in `covered` (a requirement and the ones under it): one row per verdict, in the verdicts' order. */
-function pageCheckEvidenceFor(verdicts: readonly PageCheckProofVerdict[] | undefined, covered: ReadonlySet<string>): ProofEvidence[] {
-  return (verdicts ?? []).filter((verdict) => covered.has(verdict.claimId)).map((verdict): ProofEvidence => ({
+function pageCheckEvidenceFor(verdicts: readonly PageCheckProofVerdict[] | undefined, covered: ReadonlySet<string>, setAside: (claimId: string, kind: "page") => boolean): ProofEvidence[] {
+  // A check that could not run, beside other evidence that proved the requirement, is a note on the verdict, not evidence (the rule set it aside).
+  return (verdicts ?? []).filter((verdict) => covered.has(verdict.claimId) && !(verdict.result === "could_not_check" && setAside(verdict.claimId, "page"))).map((verdict): ProofEvidence => ({
     kind: "page_check", label: verdict.result === "proven" ? PAGE_CHECK_PROVEN_LABEL : `${PAGE_CHECK_LABEL}: ${PAGE_CHECK_REASON_WORDS[verdict.reason]}`, state: PAGE_CHECK_STATE[verdict.result],
   }));
 }
@@ -222,6 +242,39 @@ export function pageCheckInputOf(plan: Pick<PlanDocument, "claims" | "pageChecks
   return verdicts.length === 0 ? {} : { pageChecks: verdicts };
 }
 
+const PROMPT_CHECK_STATE: Readonly<Record<PromptProofResult, ProofEvidenceState>> = { proven: "proven", checked_not_proven: "passed", failed: "failed", could_not_check: "not_checked" };
+const PROMPT_CHECK_LABEL = "Old vs new prompt";
+const PROMPT_REASON_WORDS: Readonly<Partial<Record<PromptProofReason, string>>> = {
+  changed_as_required: "old failed, new passed", candidate_failed: "fails on the change", already_true_before: "the old prompt already did this", unsteady_before: "the old prompt was unsteady", unsteady_after: "passed 2 of 3 runs on the change",
+  changed_prompt_not_used: "the changed prompt was not used", guard_broke: "a behaviour that must not break did break", not_compared: "an input could not be compared", not_run: "did not run", not_the_approved_checks: "not for the approved checks",
+};
+
+/** The AI-behaviour evidence of the requirements in `covered`: one row per verdict. A run that could not happen, beside other evidence that settled the requirement, is a note on the verdict (the rule set it aside), not evidence that did not run. */
+function promptCheckEvidenceFor(verdicts: readonly PromptCheckProofVerdict[] | undefined, covered: ReadonlySet<string>, setAside: (claimId: string, kind: "prompt") => boolean): ProofEvidence[] {
+  return (verdicts ?? []).filter((verdict) => covered.has(verdict.claimId) && !(verdict.result === "could_not_check" && setAside(verdict.claimId, "prompt"))).map((verdict): ProofEvidence => ({
+    kind: "prompt_check", label: verdict.result === "proven" ? PROMPT_PROVEN_LABEL : `${PROMPT_CHECK_LABEL}: ${PROMPT_REASON_WORDS[verdict.reason] ?? PROMPT_PROOF_WORDS[verdict.reason].replace(/^Couldn't check:\s*/u, "")}`, state: PROMPT_CHECK_STATE[verdict.result],
+  }));
+}
+
+/**
+ * AI behaviour checks: the prompt-check part of `ProofTableInput` for a plan: its `proves` cases judged by `promptCheckProofOf` over the artifact the CHECKS run saved (undefined when it saved none, which reads "could not check"; one that answers
+ * other checks, by digest, reads "not for the approved checks"). Nothing for a plan with no prompt check. A pure function.
+ */
+export function promptCheckInputOf(plan: Pick<PlanDocument, "claims" | "promptChecks" | "promptRunner">, artifact: PromptChecksArtifact | undefined): { promptChecks?: readonly PromptCheckProofVerdict[]; promptNotes?: readonly string[] } {
+  const checks = plan.promptChecks ?? [];
+  if (checks.length === 0) return {};
+  const verdicts = promptCheckProofOf({ checks, claims: flatClaims(plan.claims).map((claim) => ({ claimId: claim.id })), artifact, checksDigest: promptChecksDigestOf(checks, plan.promptRunner) });
+  // Notes (never a verdict): the judge of the same vendor family as the app is said so; the answers were a real model's.
+  const notes = artifact?.outcome === "done" ? [...(artifact.judge?.sameFamily === true ? [`Judged by the same vendor family as your app's model`] : []), "This check ran against a real AI model"] : [];
+  return verdicts.length === 0 ? {} : { promptChecks: verdicts, ...(notes.length === 0 ? {} : { promptNotes: notes }) };
+}
+
+/** The notes a prompt check that ran (not one that could not) adds beside the verdict of a requirement it covers (the requirement's `notes[]`, the one caveat model); a note never changes the verdict. */
+function promptNotesOf(input: Pick<ProofTableInput, "promptChecks" | "promptNotes">, covered: ReadonlySet<string>): string[] {
+  const ran = input.promptChecks?.some((entry) => covered.has(entry.claimId) && entry.result !== "could_not_check") === true;
+  return ran ? [...(input.promptNotes ?? [])] : [];
+}
+
 /** The fixed phrase of a proven signed-in check: a stand-in sign-in says so, naming the service when the mark does. */
 const signedInProvenLabel = (signIn: SignInMark | undefined): string => (signIn?.by === "standin" ? provenByWordFor("browser-signed-in-standin", [{ signIn }]) : PROVEN_BY_WORDS["browser-signed-in"]);
 const SIGNED_IN_STATE: Readonly<Record<SignedInRequirementVerdict["result"], ProofEvidenceState>> = { proven: "proven", checked_not_proven: "passed", failed: "failed", could_not_check: "not_checked" };
@@ -232,8 +285,8 @@ const signedInEvidenceLabel = (verdict: SignedInRequirementVerdict): string => {
 };
 
 /** The signed-in evidence of the requirements in `covered`: one row per verdict. A proven one says so in the one fixed phrase; any other says what happened in the verdict's own fixed sentence ("Couldn't check: <reason>" when it did not run). A check that ran adds the network note: the app's outside traffic was limited by the gateway allow-list, not blocked (option A, owner 2026-12-12). */
-function signedInEvidenceFor(verdicts: readonly SignedInRequirementVerdict[] | undefined, covered: ReadonlySet<string>): ProofEvidence[] {
-  return (verdicts ?? []).filter((verdict) => covered.has(verdict.claimId)).map((verdict): ProofEvidence => ({
+function signedInEvidenceFor(verdicts: readonly SignedInRequirementVerdict[] | undefined, covered: ReadonlySet<string>, setAside: (claimId: string, kind: "signed_in") => boolean): ProofEvidence[] {
+  return (verdicts ?? []).filter((verdict) => covered.has(verdict.claimId) && !(verdict.result === "could_not_check" && setAside(verdict.claimId, "signed_in"))).map((verdict): ProofEvidence => ({
     kind: "signed_in", label: signedInEvidenceLabel(verdict), state: SIGNED_IN_STATE[verdict.result],
   }));
 }
@@ -344,6 +397,8 @@ export const FILE_CONTENT_PROOF_EXPLANATION = "Requirements about the text of a 
 export const TESTS_RAN_PROOF_EXPLANATION = "Requirements proven by the project's tests are proven because the tests this change added or updated pass now and could not load or run on the original code (something they use was missing there); none was shown failing there on an assertion.";
 export const MOCK_PROOF_PREFIX = "with a Rovara-made mock; not Proven: ";
 export const MOCK_PROOF_EXPLANATION = "Checks passing with a Rovara-made mock are not Proven.";
+export const DOCS_FAKE_PROOF_PREFIX = "against a Rovara-made fake built from public API docs: ";
+export const DOCS_FAKE_PROOF_EXPLANATION = "Checks run against a Rovara-made fake built from a service's public API docs are extra evidence: they count like any other test when they fail without the change and pass with it, and they are never a test against the real service.";
 export const DOUBTED_PROOF_PREFIX = "ran and passed; the plan check doubted this check: ";
 export const DOUBTED_PROOF_EXPLANATION = "Checks the plan check doubted ran and passed, but are not Proven unless a person trusted them when approving the plan.";
 export const AGENT_REPLIES_UNCONFIRMED_EXPLANATION = "Checks passing on scripted replies written in this task are not Proven until the real model agrees: check them.";
@@ -358,6 +413,7 @@ export function proofReasonLines(table: ProofTable): string[] {
     ...(table.rows.some((row) => row.basis === "file_content") ? [FILE_CONTENT_PROOF_EXPLANATION] : []),
     ...(table.rows.some((row) => row.basis === "tests_ran") ? [TESTS_RAN_PROOF_EXPLANATION] : []),
     ...(reasons.has("made_by_rovara") ? [MOCK_PROOF_EXPLANATION] : []),
+    ...(table.rows.some((row) => row.evidence.some((item) => item.docsFake !== undefined)) ? [DOCS_FAKE_PROOF_EXPLANATION] : []),
     ...(reasons.has("doubted_by_plan_check") ? [DOUBTED_PROOF_EXPLANATION] : []),
     ...(reasons.has("agent_replies_unconfirmed") ? [AGENT_REPLIES_UNCONFIRMED_EXPLANATION] : []),
     ...(reasons.has("agent_replies_disagreed") ? [AGENT_REPLIES_DISAGREED_EXPLANATION] : []),
@@ -377,6 +433,9 @@ function mappedReplyStatuses(proof: TestProof | undefined, provenance: ProofProv
   return mapped;
 }
 
+/** CLEAN-PROOF-2: the check's proof note as an evidence member, made inert (a package name's `@scope` never pings anyone). */
+const noteOfResult = (result: Pick<ProofCheckResult, "proofNote"> | undefined): { note?: string } => (result?.proofNote === undefined ? {} : { note: inertEvidenceText(result.proofNote, 160) });
+
 /** A passing check the plan check doubted that no person trusted (D3). */
 const isDoubtedPass = (state: ProofEvidenceState, doubted: ReadonlySet<string>, checkId: string): boolean => state === "passed" && doubted.has(checkId);
 
@@ -386,8 +445,16 @@ function notProvenReasonOf(madeByRovara: boolean, doubtedPass: boolean, replyRea
   return doubtedPass ? "doubted_by_plan_check" : replyReason;
 }
 
+/** Owner decision 12-13: how a passing check's Rovara-made fakes read. `docsFake` (the service) only when EVERY fake that answered it is an approved one drafted from public API docs; `madeByRovara` for any other. */
+function fakeReadingOf(dependencies: ProofTableInput["checkDependencies"] extends ReadonlyMap<string, infer Value> | undefined ? Value | undefined : never, passed: boolean): { madeByRovara: boolean; docsFake: string | undefined; field: { docsFake?: string } } {
+  const made = (dependencies ?? []).filter((dependency) => dependency.trust === "made_by_rovara");
+  const docsFake = passed && made.length > 0 && made.every((dependency) => dependency.docsFake !== undefined) ? made[0]!.docsFake : undefined;
+  return { madeByRovara: passed && made.length > 0 && docsFake === undefined, docsFake, field: docsFake === undefined ? {} : { docsFake } };
+}
+
 /** The words a check's evidence row carries: its label, with the reason it is not Proven in front when it is not. */
-function evidenceLabelOf(input: { madeByRovara: boolean; doubtedPass: boolean; replies: AgentRepliesStatus | undefined; label: string }): string {
+function evidenceLabelOf(input: { madeByRovara: boolean; docsFake?: string | undefined; doubtedPass: boolean; replies: AgentRepliesStatus | undefined; label: string }): string {
+  if (input.docsFake !== undefined && !input.doubtedPass && input.replies === undefined) return inertEvidenceText(`${docsFakeLabel(input.docsFake)}: ${input.label}`, LABEL_MAX);
   if (input.madeByRovara) return inertEvidenceText(`${MOCK_PROOF_PREFIX}${input.label}`, LABEL_MAX);
   if (input.doubtedPass) return inertEvidenceText(`${DOUBTED_PROOF_PREFIX}${input.label}`, LABEL_MAX);
   return input.replies === undefined ? oneLine(input.label, LABEL_MAX) : inertEvidenceText(`${REPLY_WORDS[input.replies]}: ${input.label}`, LABEL_MAX);
@@ -414,9 +481,14 @@ export function testProofQualifier(testProof: unknown, candidateDigest: string |
   const proof = boundTestProof(testProof, candidateDigest);
   const usesMock = proof?.items.some((item) => {
     const checkId = checkIdOfProofItem(item.checkId, provenance.recordedCheckIds);
-    return item.verdict === "proves_change" && checkId !== undefined && provenance.checkDependencies?.get(checkId)?.some((dependency) => dependency.trust === "made_by_rovara") === true;
+    return item.verdict === "proves_change" && checkId !== undefined && provenance.checkDependencies?.get(checkId)?.some((dependency) => dependency.trust === "made_by_rovara" && dependency.docsFake === undefined) === true;
   });
   if (usesMock === true) return MOCK_PROOF_PREFIX;
+  const usesDocsFake = proof?.items.some((item) => {
+    const checkId = checkIdOfProofItem(item.checkId, provenance.recordedCheckIds);
+    return item.verdict === "proves_change" && checkId !== undefined && provenance.checkDependencies?.get(checkId)?.some((dependency) => dependency.trust === "made_by_rovara" && dependency.docsFake !== undefined) === true;
+  });
+  if (usesDocsFake === true) return DOCS_FAKE_PROOF_PREFIX;
   const statuses = mappedReplyStatuses(proof, provenance);
   const replies = new Set((proof?.items ?? []).filter((item) => item.verdict === "proves_change").flatMap((item) => {
     const checkId = checkIdOfProofItem(item.checkId, provenance.recordedCheckIds);
@@ -626,7 +698,10 @@ export function keepsBehaviour(plan: PlanDocument, checkProves: Readonly<Record<
 export function keepReadingOf(plan: PlanDocument, checkProves: Readonly<Record<string, readonly string[]>>, claimId: string, passedOnOld?: ReadonlySet<string>): { keeps: boolean; predictionWrong: boolean } {
   const linked = Object.entries(checkProves).filter(([, claimIds]) => claimIds.includes(claimId)).map(([checkId]) => ({ checkId, expected: plan.checks?.expectOnBase?.[checkId] }));
   const predicted = linked.map((entry) => entry.expected);
-  if (predicted.includes("pass") && !predicted.includes("fail")) return { keeps: true, predictionWrong: false };
+  // A requirement that asks for something new (`asksForNewBehaviour`) is never one to keep, whatever the plan predicted (Fable 1213 A5): "passes today" alone is no keep reading. A Not changing entry always is one to keep.
+  const text = flatClaims(plan.claims).find((claim) => claim.id === claimId)?.text;
+  const asksNew = notChangingReference(claimId) === undefined && text !== undefined && asksForNewBehaviour(text);
+  if (predicted.includes("pass") && !predicted.includes("fail")) return { keeps: !asksNew, predictionWrong: false };
   const failing = linked.filter((entry) => entry.expected === "fail");
   const wrong = passedOnOld !== undefined && failing.length > 0 && failing.every((entry) => passedOnOld.has(entry.checkId)) && keepWordsOf(plan, claimId);
   return wrong ? { keeps: true, predictionWrong: true } : { keeps: false, predictionWrong: false };
@@ -728,7 +803,8 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
     }),
     checkProves,
     checkResults: input.checkResults.map((result) => ({ checkId: result.checkId, status: result.couldNotRun === true || failedBeforeTheChange(result) ? "UNKNOWN" as const : result.status })),
-    proofItems: (matching ? proof.items : []).flatMap((item) => { const checkId = checkIdOfProofItem(item.checkId, recorded); return checkId === undefined ? [] : [{ checkId, verdict: item.verdict, reason: item.reason }]; }),
+    proofItems: (matching ? proof.items : []).flatMap((item) => { const checkId = checkIdOfProofItem(item.checkId, recorded); return checkId === undefined ? [] : [{ checkId, verdict: item.verdict, reason: item.reason, granularity: item.granularity, ...(item.test === undefined ? {} : { test: item.test }) }]; }),
+    ...(input.plan.provesTests === undefined ? {} : { testLinks: input.plan.provesTests }),
     weakening: (matching ? proof.weakening ?? [] : []).flatMap((entry) => { const checkId = checkIdOfProofItem(entry.checkId, recorded); return checkId === undefined ? [] : [{ checkId, skippedBefore: entry.skippedBefore, skippedAfter: entry.skippedAfter, absentOnNewCount: entry.absentOnNewCount }]; }),
     changedTests: [...rules.testSources, ...(input.changedTestFiles ?? []).filter((file) => !sourced.has(file.path)).map((file) => ({ path: file.path, source: "" }))],
     changedSources: rules.changedSources,
@@ -744,8 +820,10 @@ export function ruleVerdictsOf(input: ProofTableInput, proof: TestProof | undefi
   const pages = input.pageChecks?.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason }));
   // Rung 3: the plan's signed-in checks are evidence of the `signed_in` kind of the same rule, ranked by the same weakest-wins order.
   const signedIn = input.signedIn?.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, signIn: verdict.signIn }));
-  if (tests === undefined && (pages === undefined || pages.length === 0) && (signedIn === undefined || signedIn.length === 0)) return new Map();
-  return new Map(requirementProofOf({ ...(tests === undefined ? {} : { tests }), ...(input.testRules?.scenarios === undefined ? {} : { scenarios: input.testRules.scenarios }), ...(pages === undefined || pages.length === 0 ? {} : { pages }), ...(signedIn === undefined || signedIn.length === 0 ? {} : { signedIn }) }).map((verdict) => [verdict.claimId, verdict] as const));
+  // AI behaviour checks: evidence of the `prompt` kind of the same rule.
+  const prompts = input.promptChecks?.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason }));
+  if (tests === undefined && ![pages, signedIn, prompts].some((list) => (list?.length ?? 0) > 0)) return new Map();
+  return new Map(requirementProofOf({ ...(tests === undefined ? {} : { tests }), ...(input.testRules?.scenarios === undefined ? {} : { scenarios: input.testRules.scenarios }), ...(pages === undefined || pages.length === 0 ? {} : { pages }), ...(signedIn === undefined || signedIn.length === 0 ? {} : { signedIn }), ...((prompts ?? []).length === 0 ? {} : { prompts }) }).map((verdict) => [verdict.claimId, verdict] as const));
 }
 
 /** Results from weakest to strongest: a requirement is never better than the weakest reading of it (the table's own, the rule's). */
@@ -775,6 +853,48 @@ const isPermissionClaim = (plan: Parameters<typeof permissionKindOf>[0], claim: 
 function ruleVerdictOf(ruled: RequirementProofVerdict | undefined, claimText: string, scenarioSignedIn: boolean, permissionClaim: boolean): ProofRuleVerdict | undefined {
   if (ruled === undefined) return undefined;
   return { result: ruled.result, reason: ruled.reason, kind: ruled.kind, provenBy: ruled.provenBy, words: requirementProofWords(ruled), ...(ruled.review === undefined ? {} : { review: ruled.review }), simulatedSignIn: permissionClaim && simulatesSignIn(claimText), ...(scenarioSignedIn ? { scenarioSignedIn: true } : {}), ...(ruled.signIn === undefined ? {} : { signIn: ruled.signIn }) };
+}
+
+/** The verdicts of the parts that held a requirement back, only when they did (the row then says the part's reason). */
+const partVerdictsOf = (heldBack: boolean, verdicts: ReadonlyArray<ProofRuleVerdict | undefined>): ReadonlyArray<ProofRuleVerdict | undefined> => (heldBack ? verdicts : []);
+
+/** The table's reading under the rule: never better than the rule's own reading of the requirement. */
+const underRuleOf = (older: ProofResult, ruled: RequirementProofVerdict | undefined): ProofResult => (ruled === undefined ? older : weakerOf(older, resultOfRule(ruled)));
+
+/** A requirement is never better than its weakest part (Fable 1213 A2): with a part that is not proven, "proven" reads "passed". */
+const notBetterThanPartsOf = (result: ProofResult, parts: ReadonlyArray<{ result: ProofResult }>): ProofResult => (result === "proven" && parts.some((part) => part.result !== "proven") ? "passed" : result);
+
+/**
+ * One check's caveats as notes, and whether the check may be set aside (it could not run, or a fake- or AI-answered check failed): a failed check with a `made_by_rovara` dependency is a failed fake, found here. `countedNotes` are the
+ * notes for when the check is NOT set aside after all (nothing else proved the requirement): a failed fake then counts, so its note never says "does not count".
+ */
+function caveatReadingOf(input: Pick<ProofTableInput, "checkCaveats" | "checkDependencies">, checkId: string, state: CheckState): { notes: string[]; countedNotes: string[]; setAside: boolean } {
+  const fakeFailed = state === "failed" && input.checkDependencies?.get(checkId)?.some((dependency) => dependency.trust === "made_by_rovara") === true;
+  const caveats: CheckCaveat[] = [...(input.checkCaveats?.get(checkId) ?? []), ...(fakeFailed ? [{ kind: "fake" as const, failed: true }] : [])];
+  return { notes: caveatNotes(caveats), countedNotes: caveatNotes(caveats.map((caveat) => ({ ...caveat, failed: undefined }))), setAside: state !== "passed" && caveats.some((caveat) => caveatSetsAside(caveat, state)) };
+}
+
+/** Puts the set-aside checks where they belong: kept aside (only their notes), or back as evidence with the notes of a check that counts. */
+function settleSetAside(asides: ReadonlyArray<{ evidence: ProofEvidence; notes: string[]; countedNotes: string[] }>, keptAside: boolean, into: { evidence: ProofEvidence[]; notes: string[] }): void {
+  for (const aside of asides) {
+    into.notes.push(...(keptAside ? aside.notes : aside.countedNotes));
+    if (!keptAside) into.evidence.push(aside.evidence);
+  }
+}
+
+/**
+ * Whether the evidence that was NOT set aside proves the requirement on its own: some of it proves, none of it failed, and the rule (when it judged the requirement) says Proven. Only then do checks set aside for a caveat stay aside
+ * (owner 2026-12-13: a check that could not run, or a fake-answered failure, never lowers a requirement a REAL test proved). Anything less, and they count as they always did: a failed fake fails, a check that did not run is "couldn't check".
+ */
+const provenWithoutSetAside = (evidence: readonly ProofEvidence[], ruled: RequirementProofVerdict | undefined): boolean =>
+  evidence.some((item) => item.state === "proven") && !evidence.some((item) => item.state === "failed") && (ruled === undefined || ruled.result === "proven");
+
+const notesField = (notes: string[] | undefined): { notes?: string[] } => (notes === undefined ? {} : { notes });
+
+/** The row's notes: the caveats of its checks and the page or signed-in checks the rule set aside, distinct, at most `PROOF_NOTES_MAX`; undefined when none. */
+function rowNotesOf(caveatNotesOfChecks: readonly string[], ruled: RequirementProofVerdict | undefined): string[] | undefined {
+  const all = [...new Set([...(ruled?.couldNotRun ?? []).map((entry) => entry.note), ...caveatNotesOfChecks, ...(ruled?.matchedByReviewer === true ? [proofNote("matched_by_reviewer")] : [])])].slice(0, PROOF_NOTES_MAX);
+  return all.length === 0 ? undefined : all;
 }
 
 /** The row's `designSections` member: only when some section names the requirement. */
@@ -848,6 +968,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     // `no_failing_run` is what the row says when nothing more is known, so it is not recorded.
     return why === "no_failing_run" ? undefined : why;
   };
+  // The page and signed-in checks the rule set aside for a requirement (they could not run and other evidence settled it): they are a note on its verdict, never evidence that did not run (owner 2026-12-13).
+  const setAside = (claimId: string, kind: "page" | "signed_in" | "prompt"): boolean => ruleVerdicts.get(claimId)?.couldNotRun?.some((entry) => entry.kind === kind) === true;
   // A claim's result is no better than its weakest part: computed from the leaves up, so a parent reads the results of its children. Each claim is listed in `notTested` once; its children are listed on their own.
   const evaluate = (claim: PlanClaim, ancestors: readonly string[] = []): ProofResult => {
     const childResults = (claim.children ?? []).map((child) => ({ child, result: evaluate(child, [...ancestors, claim.id]) }));
@@ -855,6 +977,9 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const covered = new Set([claim.id, ...flatClaims(claim.children ?? []).map((child) => child.id)]);
     const evidence: ProofEvidence[] = [];
     const checksUsed: string[] = [];
+    const notes: string[] = [];
+    const setAsideChecks: Array<{ evidence: ProofEvidence; notes: string[]; countedNotes: string[] }> = [];
+    const ruled = ruleVerdicts.get(claim.id);
     // A pass before and after proves a requirement to keep only where the rule has proven it by Rovara's own test, after the independent review (T6): a suite that merely passed both times, with no reviewed test, never does.
     const proving = provingChecksOf(provesChange, passedBefore, reviewedKeep(plan, ruleProves, ruleVerdicts, claim.id, passedBefore));
     // The passing runs of the project's test suite that prove this claim (`suiteProvesClaim`). A requirement about the text of a file is never one of them: reading the file is its proof, so a suite run planned for its parent does not reach it.
@@ -864,7 +989,12 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
       if (!checkCoversClaim(proves[checkId] ?? [], covered, inheritFrom(contentOnly, readers, checkId, ancestors, suiteRunCovers(suite, checkId, claim)))) continue;
       checksUsed.push(checkId);
       const state = stateOfCheck(checkId);
-      const madeByRovara = state === "passed" && input.checkDependencies?.get(checkId)?.some((dependency) => dependency.trust === "made_by_rovara") === true;
+      // The caveat model: the check's caveats are notes on this requirement; one that could not run (or a fake answered and failed) is set aside, never lowering what other evidence proved (owner 2026-12-13).
+      const caveat = caveatReadingOf(input, checkId, state);
+      if (caveat.setAside) { setAsideChecks.push({ evidence: { kind: "check", label: labelOfCheck.get(checkId) ?? checkId, state }, notes: caveat.notes, countedNotes: caveat.countedNotes }); continue; }
+      notes.push(...caveat.notes);
+      // Owner decision 12-13: when EVERY Rovara-made fake that answered the check is an approved one drafted from public API docs, it is added evidence (it can be Proven, labelled); any other keeps the old rule.
+      const { madeByRovara, docsFake, field: docsField } = fakeReadingOf(input.checkDependencies?.get(checkId), state === "passed");
       const replies = state === "passed" && provesChange.has(checkId) ? replyStatus(checkId, input, replyStatuses) : undefined;
       const replyReason = replies === "unconfirmed" ? "agent_replies_unconfirmed" : replies === "disagreed" ? "agent_replies_disagreed" : undefined;
       const doubtedPass = isDoubtedPass(state, doubted, checkId);
@@ -873,17 +1003,24 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
       if (suiteProvesClaim(suite, plan, checkId, claim, state === "passed" && reason === undefined, input, replyStatuses)) suiteProves = true;
       evidence.push({
         kind: "check",
-        label: evidenceLabelOf({ madeByRovara, doubtedPass, replies, label }),
+        label: evidenceLabelOf({ madeByRovara, docsFake, doubtedPass, replies, label }),
+        ...docsField,
         state: state === "passed" && proving.has(checkId) && reason === undefined ? "proven" : state,
         ...(reason === undefined ? {} : { notProvenReason: reason }),
         ...(failedBeforeTheChange(resultOf.get(checkId)) ? { alreadyFailing: true as const } : {}),
+        ...noteOfResult(resultOf.get(checkId)),
       });
     }
     evidence.push(...scenarioEvidenceOf(scenarioProves, covered, scenarioState, titleOfScenario));
     // Rung 2: a signed-out page check linked to this requirement or one under it.
-    evidence.push(...pageCheckEvidenceFor(input.pageChecks, covered));
+    evidence.push(...pageCheckEvidenceFor(input.pageChecks, covered, setAside));
     // Rung 3: a signed-in browser check (or a signed-in scenario that has none to run) linked to this requirement or one under it.
-    evidence.push(...signedInEvidenceFor(input.signedIn, covered));
+    evidence.push(...signedInEvidenceFor(input.signedIn, covered, setAside));
+    // AI behaviour checks: old and new prompt on the plan's inputs, linked to this requirement or one under it.
+    evidence.push(...promptCheckEvidenceFor(input.promptChecks, covered, setAside));
+    notes.push(...promptNotesOf(input, covered));
+    // Checks set aside for their caveat stay aside only when the rest of the evidence proves the requirement; otherwise they read as they always did (did not run: couldn't check; a failed fake: failed).
+    settleSetAside(setAsideChecks, provenWithoutSetAside(evidence, ruled), { evidence, notes });
     const has = (state: ProofEvidenceState) => evidence.some((item) => item.state === state);
     // A requirement about the text of a file (a comment, a docstring, a documentation line), whatever file: a passing check that reads that file proves it, like a document's text. Behaviour keeps the strict rule.
     const provenOnEvidence = evidenceProvesText(claim, { contentOnly, evidence, checksUsed, readers: readersOf(claim, ancestors), staticChecks, proposed: readingProofs, childResults });
@@ -896,21 +1033,22 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const partChildren = childResults.filter((entry) => entry.result === "not_tested" || entry.result === "partly_tested");
     const linkedDidNotRun = has("not_checked");
     const older: ProofResult = (base === "proven" || base === "passed") && (partChildren.length > 0 || linkedDidNotRun) ? "partly_tested" : base;
-    const ruled = ruleVerdicts.get(claim.id);
-    const underRule = ruled === undefined ? older : weakerOf(older, resultOfRule(ruled));
+    const underRule = underRuleOf(older, ruled);
     // A requirement with a part that the rule kept from Proven is no better than that part, and says the part's reason.
     const heldBack = childResults.filter((entry) => weakenedClaims.has(entry.child.id));
-    const result: ProofResult = underRule === "proven" && heldBack.length > 0 ? "passed" : underRule;
-    const ruleVerdict = shownRuleVerdict(ruleVerdictOf(ruled, claim.text, signedInScenarioClaimIds(input.plan).includes(claim.id), isPermissionClaim(plan, claim)), result === underRule ? [] : heldBack.map((entry) => weakenedClaims.get(entry.child.id)));
+    // A parent is never better than its weakest part (Fable 1213 A2): a part that is not proven (held back by the rule, or one a plain lint or suite pass only "passed") keeps the parent from Proven.
+    const result = notBetterThanPartsOf(underRule, childResults);
+    const ruleVerdict = shownRuleVerdict(ruleVerdictOf(ruled, claim.text, signedInScenarioClaimIds(input.plan).includes(claim.id), isPermissionClaim(plan, claim)), partVerdictsOf(result !== underRule, heldBack.map((entry) => weakenedClaims.get(entry.child.id))));
     const heldByRule = ruleVerdict !== undefined && ruleVerdict.result !== "proven";
     if (heldByRule) weakenedClaims.set(claim.id, ruleVerdict);
     const requirement = oneLine(claim.text, CLAIM_TEXT_MAX);
+    const rowNotes = rowNotesOf(notes, ruled);
     const designSections = input.designLinks?.get(claim.id);
     // A requirement counted as "checked, not proven" says why in the row (the checks of the plan that passed for it; a project check whose command the plan does not list says nothing more).
     const notProvenWhy = whyNotProvenOf(claim, ancestors, result, heldByRule, evidence, checksUsed);
     // A requirement the rule proves is proven by a test that failed on the original code: never "the tests could not load there".
     const basis = ruled?.result === "proven" ? {} : basisOf(result, provenOnEvidence, has("proven"), suiteProves);
-    rows.push({ claimId: claim.id, ...(notProvenWhy === undefined ? {} : { notProvenWhy }), ...basis, ...readOnlyField(evidence, checksUsed, staticChecks), requirement, evidence, result, ...designSectionsField(designSections), ...(ruleVerdict === undefined ? {} : { ruleVerdict }) });
+    rows.push({ claimId: claim.id, ...(notProvenWhy === undefined ? {} : { notProvenWhy }), ...basis, ...readOnlyField(evidence, checksUsed, staticChecks), requirement, evidence, result, ...designSectionsField(designSections), ...(ruleVerdict === undefined ? {} : { ruleVerdict }), ...notesField(rowNotes) });
     const gap = claimGapOf(claim.id, requirement, result, result === "not_tested" ? claimNotTestedReason(evidence, staticOnly.has(claim.id)) : partlyReason(partChildren.map((entry) => entry.child.id), linkedDidNotRun));
     if (gap !== undefined) notTested.push(gap);
     return result;

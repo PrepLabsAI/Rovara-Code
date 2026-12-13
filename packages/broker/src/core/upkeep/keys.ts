@@ -3,6 +3,9 @@
 //   SETTINGS               the switch: `enabled` and when it changed (off by default: no row, or any row that does not read, is OFF)
 //   LAST                   the last night that ran: the day, the default-branch commits it saw (so a night with nothing new is skipped), and how it ended (fixed words)
 //   NIGHT#<day>            one row per night that was decided (fixed outcome words only; the setup page lists the last seven)
+//   WIKIDRIFT              the free freshness check's state: the default-branch commits it last saw, when it first saw them, when it last ran and what it found (it is NOT part of the wiki's own rows, so it is not cleared with them)
+//   WIKISTATUS             the last time the wiki's AI upkeep (nightly refresh or automatic build) ran or did not, and the plain reason (shown on the wiki's freshness line instead of silence)
+//   WIKIAUTO               the automatic build's own state: the repositories it last built for and how that ended. It is kept when "Delete wiki" removes the wiki, so a wiki a person deleted is never rebuilt by itself
 //   NOTICE#<month>#<why>   the one admins' notice of a pause per month and reason (the dedupe marker)
 import { INDEX_EXPIRY_ATTRIBUTE, OrgIdSchema, AGENTX_NAME_PATTERN, UPKEEP_PAUSE_REASONS, UpkeepMonthSchema, companyScoped, type DocumentKey, type OrgId, type UpkeepPauseReason } from "@agentx/contracts";
 
@@ -18,6 +21,9 @@ export function upkeepPartition(scope: UpkeepScope): string {
 }
 export const upkeepSettingsKey = (scope: UpkeepScope): DocumentKey => ({ pk: upkeepPartition(scope), sk: "SETTINGS" });
 export const upkeepLastKey = (scope: UpkeepScope): DocumentKey => ({ pk: upkeepPartition(scope), sk: "LAST" });
+export const upkeepWikiDriftKey = (scope: UpkeepScope): DocumentKey => ({ pk: upkeepPartition(scope), sk: "WIKIDRIFT" });
+export const upkeepWikiStatusKey = (scope: UpkeepScope): DocumentKey => ({ pk: upkeepPartition(scope), sk: "WIKISTATUS" });
+export const upkeepWikiAutoKey = (scope: UpkeepScope): DocumentKey => ({ pk: upkeepPartition(scope), sk: "WIKIAUTO" });
 export function upkeepNightKey(scope: UpkeepScope, day: string): DocumentKey {
   if (!/^\d{4}-\d{2}-\d{2}$/u.test(day)) throw new Error("not a day");
   return { pk: upkeepPartition(scope), sk: `NIGHT#${day}` };

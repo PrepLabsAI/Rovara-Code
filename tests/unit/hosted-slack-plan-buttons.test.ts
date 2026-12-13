@@ -601,3 +601,40 @@ describe("a move made outside the core store's transaction re-reads the chat lin
     expect(guard.people(undefined)).toBeUndefined();
   });
 });
+
+// CONNECTORS J5 (owner decision 2026-12-13: approve from Linear and Jira like Slack): a ticket source's press carries its own method (`chat-jira`) and is judged by EXACTLY the chat's rules: the source's tenant is the company's, the account's link
+// names a live member who owns the task, a task's document at low or medium risk. Without the ticket seams the approval named only `chat-slack`, so every plan decision from a ticket comment was refused as `method_not_allowed`.
+describe("a press from a ticket comment is judged by the chat's own rules (J5)", () => {
+  const SITE = "acme.atlassian.net";
+  const tickets = { jira: { companyOf: async (tenant: string) => (tenant === SITE ? ORG : undefined), personOf: async (_c: OrgId, userId: string) => ({ "712020:ada": { personId: "dev-a" }, "712020:bea": { personId: "dev-b" }, "712020:gone": { personId: "dev-gone" } } as Record<string, { personId: string }>)[userId] } };
+  it("names the ticket method beside the chat's, approves the linked task owner, and refuses every other account, tenant, method mix and risk", async () => {
+    const w = await world({ kind: "medium", post: false });
+    const approvers = (withTickets: boolean) => createHostedApprovers({ store: w.fake.store, identity: w.registry.require("identity"), key: PROOF_KEY, now: () => new Date(w.fake.clock.now), chat: hostedChatApproval(w.threads, w.people, PROOF_KEY, withTickets ? tickets : undefined) });
+    const request = { companyId: ORG, requestId: "req-1.x", kind: "plan", subject: { type: "task", id: w.task.taskId }, revision: 1, artifactDigest: "a".repeat(64), risk: "medium" as const, outcome: "approve" as const, projectName: "payments", settlesClaims: true as const };
+    const proofFor = (method: string, provider: string, tenant: string, userId: string) => ({
+      proofId: randomUUID(), method, requestId: request.requestId, revision: request.revision, artifactDigest: request.artifactDigest,
+      token: chatPressToken(PROOF_KEY, { companyId: ORG, requestId: "req-1", revision: 1, artifactDigest: request.artifactDigest, outcome: "approve", tenant, userId }),
+      claimedAccount: { provider, tenant, accountId: userId },
+    });
+    const ada = proofFor("chat-jira", "jira", SITE, "712020:ada");
+    expect((await approvers(true).requirement(request as never)).methods).toEqual(expect.arrayContaining(["chat-slack", "chat-jira"]));
+    expect(await approvers(true).verify(request as never, ada as never)).toMatchObject({ approved: true, approver: { personId: "dev-a" }, method: "chat-jira" });
+    // Without the ticket seams the Jira press is not a method this install knows.
+    expect((await approvers(false).requirement(request as never)).methods).not.toContain("chat-jira");
+    expect(await approvers(false).verify(request as never, ada as never)).toMatchObject({ approved: false });
+    const refusalOf = async (proof: ReturnType<typeof proofFor>, over: object = {}) => ((await approvers(true).verify({ ...request, ...over }, proof)) as { reason?: string }).reason;
+    expect(await refusalOf(proofFor("chat-jira", "jira", SITE, "712020:bea"))).toBe("not_the_task_owner");
+    expect(await refusalOf(proofFor("chat-jira", "jira", SITE, "712020:gone"))).toBe("not_a_member");
+    expect(await refusalOf(proofFor("chat-jira", "jira", SITE, "712020:nobody"))).toBe("not_a_member");
+    expect(await refusalOf(proofFor("chat-jira", "jira", "evil.atlassian.net", "712020:ada"))).toBe("wrong_company");
+    // A Jira method with a Slack account, or a Slack method with a Jira account, is not a press of either.
+    expect(await refusalOf(proofFor("chat-jira", SLACK_CHANNEL, TEAM_A, OWNER))).toBe("account_mismatch");
+    expect(await refusalOf(proofFor("chat-slack", "jira", SITE, "712020:ada"))).toBe("account_mismatch");
+    // The step-up rule is the chat's: high risk is the page's, and a setup candidate is never a chat's.
+    expect((await approvers(true).requirement({ ...request, risk: "high" } as never)).methods).not.toContain("chat-jira");
+    expect(await refusalOf(ada, { risk: "high" })).toBe("chat_not_enough_for_this_risk");
+    expect(await refusalOf(ada, { subject: { type: "project", id: "payments" } })).toBe("no_rule_for_this_request");
+    // Slack's own press is unchanged beside it.
+    expect(await approvers(true).verify(request as never, proofFor("chat-slack", SLACK_CHANNEL, TEAM_A, OWNER) as never)).toMatchObject({ approved: true, approver: { personId: "dev-a" } });
+  });
+});

@@ -4,11 +4,11 @@
 //
 // The store is a PORT: `FixtureReadPort` is the part of `FixtureStore` (test-env/fixture-store.ts) this module reads. The adapters over S3 and DynamoDB (s3-fakes-store) make the real one; until it is wired
 // `AwsBrokerDependencies.fixtureStore` is absent and every fake is refused.
-import type { OrgId, TaskDependencyPlan, TestEnvDependency, TestEnvironmentBody } from "@agentx/contracts";
+import { outsideDocsSourceOf, testEnvDependencyIdFromName, type OrgId, type TaskDependencyPlan, type TestEnvDependency, type TestEnvDependencyCandidate, type TestEnvironmentBody } from "@agentx/contracts";
 import type { FixtureDenyFor, FixtureStore } from "./fixture-store.js";
 
 /** What this module asks of the fixture store. */
-export type FixtureReadPort = Pick<FixtureStore, "record" | "readApproved" | "deliver" | "specSlice">;
+export type FixtureReadPort = Pick<FixtureStore, "record" | "readApproved" | "deliver" | "specSlice" | "approvedOf">;
 
 /**
  * How the install hands out the store (`AwsBrokerDependencies.fixtureStore`, made by `fixtureStoreForRoutes` of fixture-store-aws.ts from the install's fixture key): a factory that takes the production deny list the CALLER knows,
@@ -20,7 +20,7 @@ export type FixtureStoreFactory = (denyFor: FixtureDenyFor) => FixtureReadPort;
 const NO_DENY_LIST: FixtureDenyFor = () => Promise.reject(new Error("a record read needs no production list"));
 
 /** The store for a read of rows (`record`) only. Undefined without a factory. */
-export const recordsOf = (factory: FixtureStoreFactory | undefined): Pick<FixtureReadPort, "record"> | undefined => factory?.(NO_DENY_LIST);
+export const recordsOf = (factory: FixtureStoreFactory | undefined): Pick<FixtureReadPort, "record" | "approvedOf"> | undefined => factory?.(NO_DENY_LIST);
 
 /** An approved fixture set, as the plan and the evidence need it. */
 export interface ApprovedFixture {
@@ -63,3 +63,29 @@ export async function approvedFixturesOf(store: Pick<FixtureReadPort, "record"> 
   }
   return found;
 }
+
+/**
+ * The approved sets of this project for the dependency ids given (a service's fake, e.g. the one drafted from its public docs), as the plan needs them. Never throws; a store that cannot be asked, or a set whose row is not
+ * approved and clean for THIS org and project, finds nothing. The newest approved set of an id comes first, and an `imported` set is `hand_written` to the chooser (the less trusted word).
+ */
+export async function approvedFixturesForDependencies(store: Pick<FixtureReadPort, "approvedOf"> | undefined, orgId: OrgId, project: string, dependencyIds: readonly string[]): Promise<ApprovedFixture[]> {
+  if (store === undefined) return [];
+  const found: ApprovedFixture[] = [];
+  for (const id of [...new Set(dependencyIds)]) {
+    try {
+      const answer = await store.approvedOf(orgId, project, id);
+      if (!answer.ok) continue;
+      for (const row of answer.records) found.push({ digest: row.digest, family: row.family, origin: row.origin === "recorded" ? "recorded" : "hand_written" });
+    } catch {
+      // A store that cannot be asked approves nothing.
+    }
+  }
+  return found;
+}
+
+/**
+ * The dependency ids a fake of these candidates would be filed under: for an outside API the service's name from the documentation table (`stripe`). The proposal's own naming, so the lookup and the proposal agree. Candidates
+ * of any other family name nothing. A host with no entry in the table is filed under its own name (the drafter files a fake of it so).
+ */
+export const fakeDependencyIdsOf = (candidates: readonly Pick<TestEnvDependencyCandidate, "family">[]): string[] =>
+  candidates.flatMap((candidate) => (candidate.family.startsWith("http:") ? [testEnvDependencyIdFromName(outsideDocsSourceOf(candidate.family.slice(5))?.name ?? candidate.family.slice(5))] : []));

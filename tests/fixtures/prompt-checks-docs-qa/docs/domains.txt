@@ -1,0 +1,3 @@
+Domains
+
+In short: a custom domain needs a CNAME record pointing at the service.

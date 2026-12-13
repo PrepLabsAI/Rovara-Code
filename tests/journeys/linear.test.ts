@@ -50,13 +50,15 @@ describe("journey 3: Linear, a person who linked their own account", () => {
     await world.runJobs(120);
     // R1+L1 6.2 (write-back independent of lessons): on a hosted install with no lessons, Rovara writes back to the Linear issue with the company's own app token: one status comment on the ticket, in the connected workspace.
     const comments = world.linear!.server.comments;
-    expect(comments, "one status comment on the issue").toHaveLength(1);
+    // JOURNEY-CODE (12-13): the plan's approval is also recorded on the ticket ("Decision recorded: ..."), beside the one status comment.
+    expect(comments, "the status comment and the recorded decision on the issue").toHaveLength(2);
+    expect(comments[1]!.body).toContain("Decision recorded: Plan approved.");
     expect(comments[0]).toMatchObject({ issueId: hook.issueId, workspace: WORKSPACE_A.id });
     expect(comments[0]!.authorization, "written with the company's own token").toMatch(/^Bearer /u);
     expect(comments[0]!.body).toContain("Fix the login ENG-1");
     expect(comments[0]!.body).toContain("State: Working");
     // The one-time status move (In Progress, In Review, Done) waits for the operator's GO row, which this company does not have: nothing but the comment was written.
-    expect(world.linear!.server.requests.filter((request) => request.body.includes("mutation")).map((request) => /mutation[^{]*\{\s*(\w+)/u.exec(request.body)?.[1]), "no status move without the operator's GO").toEqual(["commentCreate"]);
+    expect(world.linear!.server.requests.filter((request) => request.body.includes("mutation")).map((request) => /mutation[^{]*\{\s*(\w+)/u.exec(request.body)?.[1]), "no status move without the operator's GO").toEqual(["commentCreate", "commentCreate"]);
     world.proof.assertAllCore();
   }, 180_000);
 

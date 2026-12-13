@@ -11,7 +11,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { CANDIDATE_RESPONSE_SCOPE, CONTAINED_SOCKET, reconcileOwnedContainers, runContainedCandidate, validateCandidatePacket } from "../../packages/verifier/src/contained-candidate.js";
 
 const DOCKER = "/opt/homebrew/bin/docker";
-const NODE = "/Users/abhishekgarg/.local/share/charterarc/toolchains/node-v22.23.2-darwin-arm64/bin/node";
+const NODE = "/Users/abhishekgarg/.local/share/charterarc/toolchains/node-v22.24.0-darwin-arm64/bin/node";
 const FIXTURE_ENTRY = "café #?.mjs";
 const roots: string[] = [];
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -476,7 +476,7 @@ describe("actual pinned Docker candidate-process foundation", () => {
       nonce: randomBytes(24).toString("hex"),
       sourceDigest: hash(new TextEncoder().encode("synthetic owner row")),
       endpoint: CONTAINED_SOCKET,
-      image: "node@sha256:48e4b67d85f87bd551df43704e24d252f56cc5f8e9718841aace50f19948f0f9",
+      image: "node@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070",
       containerId: null,
       cidfile: join(stateRoot, `${symlinkRef}.cid`),
       workspace,

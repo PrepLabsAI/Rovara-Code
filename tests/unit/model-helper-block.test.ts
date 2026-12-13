@@ -319,7 +319,9 @@ describe("no callers yet (TE-F1b is additive: only task-sandbox.ts takes the blo
       // TE-F1c reads F1-b's evidence words (the Azure sentence and the block facts) in its ledger: exact files.
       && !["packages/worker/src/model-bridge-ledger.ts", "tests/unit/model-bridge-ledger.test.ts"].includes(file)
       // BYO Bedrock S2 (#795): its bridge test builds the sandbox env with model-sandbox-env to prove the Bedrock endpoint and dummy keys are set only when configured. A test, not a caller.
-      && file !== "tests/unit/product-bedrock-bridge.test.ts");
+      && file !== "tests/unit/product-bedrock-bridge.test.ts"
+      // CLEAN-PROOF-2 (12-13): its round test plans the model host block (planModelHostBlock) to prove the clean round reaches the same helper network. A test, not a caller.
+      && file !== "tests/unit/worker-clean-proof-2-rounds.test.ts");
     expect(importers).toEqual(["packages/worker/src/task-sandbox.ts"]);
   });
   it("the worker's entry points do not start a model helper, advertise its feature, or call the gate", () => {

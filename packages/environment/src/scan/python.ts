@@ -15,18 +15,21 @@ async function firstExisting(context: BuildContext, names: readonly string[]): P
 
 type Setup = NonNullable<Awaited<ReturnType<BuildDetector>>["setupCommands"]>;
 
+/** The tool prefix of the environment the install lines make: `uv run ` with a uv lockfile, `poetry run ` with a poetry one, else the virtual environment's own `.venv/bin/`. */
+export const pythonToolPrefix = (paths: readonly string[]): string => (paths.includes("uv.lock") ? "uv run " : paths.includes("poetry.lock") ? "poetry run " : ".venv/bin/");
+
 /** The install line(s) for what the repository has (uv, poetry, requirements, or the project itself), pushed onto `setup`; the tool prefix of the environment they make (`uv run `, `poetry run `, `.venv/bin/`). */
-function pythonInstall(paths: readonly string[], pyproject: { path: string; text: string } | undefined, command: (line: string, timeoutSeconds: number) => ReturnType<typeof parseCommandLine>, setup: Setup): string {
-  const venv = "python3 -m venv .venv";
-  if (paths.includes("uv.lock")) { setup.push({ value: command("uv sync", 900), source: { path: "uv.lock", line: 1 } }); return "uv run "; }
-  if (paths.includes("poetry.lock")) { setup.push({ value: command("poetry install", 900), source: { path: "poetry.lock", line: 1 } }); return "poetry run "; }
+function pythonInstall(paths: readonly string[], pyproject: { path: string; text: string } | undefined, command: (line: string, timeoutSeconds: number) => ReturnType<typeof parseCommandLine>, setup: Setup, interpreter: string): string {
+  const venv = `${interpreter} -m venv .venv`;
+  if (paths.includes("uv.lock")) { setup.push({ value: command("uv sync", 900), source: { path: "uv.lock", line: 1 } }); return pythonToolPrefix(paths); }
+  if (paths.includes("poetry.lock")) { setup.push({ value: command("poetry install", 900), source: { path: "poetry.lock", line: 1 } }); return pythonToolPrefix(paths); }
   if (paths.includes("requirements.txt")) {
     setup.push({ value: command(`${venv} && .venv/bin/pip install -r requirements.txt`, 900), source: { path: "requirements.txt", line: 1 } });
     if (paths.includes("requirements-dev.txt")) setup.push({ value: command(".venv/bin/pip install -r requirements-dev.txt", 900), source: { path: "requirements-dev.txt", line: 1 } });
   } else if (pyproject !== undefined && /^\[(?:project|tool\.poetry)\]/mu.test(pyproject.text)) {
     setup.push({ value: command(`${venv} && .venv/bin/pip install -e .`, 900), source: { path: "pyproject.toml", line: findLine(pyproject.text, /^\[(?:project|tool\.poetry)\]/mu) ?? 1 } });
   }
-  return ".venv/bin/";
+  return pythonToolPrefix(paths);
 }
 
 /** Whether the test files are written with `unittest` (a `unittest.TestCase` class or an import of it), read from the first few. A file that cannot be read says nothing. */
@@ -83,10 +86,26 @@ async function pythonTestCheck(context: BuildContext, input: { found: Found; pyt
   }
 }
 
+/** `requires-python` bounds that leave 3.12 out and keep 3.11 (`<3.12`, `<=3.11`, `==3.11`, `~=3.11.0`), and a `.python-version` of 3.11. */
+const NEEDS_311 = /^\s*requires-python\s*=\s*["'][^"'\n]{0,80}?(?:<\s*3\.12(?![\d.]*[1-9])|<=\s*3\.11(?!\d)|==\s*3\.11(?!\d)|~=\s*3\.11\.\d)/mu;
+/**
+ * The interpreter a virtual environment is made with: the image's own Python 3.12 (`python3` is Debian's 3.11, which a project written for 3.12 may not run on), unless the project's own files rule 3.12 out and name 3.11
+ * (Debian's `python3.11`, which the image also has).
+ */
+function venvInterpreter(pyproject: string | undefined, pythonVersion: string | undefined): string {
+  return /^\s*3\.11(?!\d)/u.test(pythonVersion ?? "") || NEEDS_311.test(pyproject ?? "") ? "python3.11" : "python3.12";
+}
+
+/** A Pipfile and nothing else that makes an environment (a uv or poetry lock, requirements.txt, a `[project]` or `[tool.poetry]` table). */
+function pipfileOnly(paths: readonly string[], pyproject: { text: string } | undefined): boolean {
+  return paths.includes("Pipfile") && !["uv.lock", "poetry.lock", "requirements.txt"].some((name) => paths.includes(name)) && !/^\[(?:project|tool\.poetry)\]/mu.test(pyproject?.text ?? "");
+}
+
+const hasPythonFiles = (paths: readonly string[]): boolean => paths.some((path) => path.endsWith(".py")) || ["pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini", "requirements.txt", "Pipfile"].some((name) => paths.includes(name));
+
 export const detectPythonBuild: BuildDetector = async (context) => {
   const { repo, cwd } = context;
-  const hasPython = repo.paths.some((path) => path.endsWith(".py")) || ["pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini", "requirements.txt"].some((name) => repo.paths.includes(name));
-  if (!hasPython) return {};
+  if (!hasPythonFiles(repo.paths)) return {};
   const found = { setupCommands: [] as NonNullable<Awaited<ReturnType<BuildDetector>>["setupCommands"]>, checks: [] as NonNullable<Awaited<ReturnType<BuildDetector>>["checks"]>, notes: [] as string[] };
   const command = (line: string, timeoutSeconds: number) => parseCommandLine(line, cwd, timeoutSeconds);
   const pyproject = await firstExisting(context, ["pyproject.toml"]);
@@ -94,7 +113,9 @@ export const detectPythonBuild: BuildDetector = async (context) => {
   const configs = [pyproject, pytestIni].filter((item) => item !== undefined);
   const requirements = await firstExisting(context, ["requirements-dev.txt", "requirements.txt"]);
 
-  const prefix = pythonInstall(repo.paths, pyproject, command, found.setupCommands);
+  // A Pipfile with nothing else to install from: pipenv is not in the image, so no install or Python command is proposed (they would run without the project's packages). Said plainly, never guessed.
+  if (pipfileOnly(repo.paths, pyproject)) return { ...found, notes: ["A Pipfile was found, and pipenv projects are not supported yet: no install or test command is proposed. Add the install and test commands by hand, or add a requirements.txt."] };
+  const prefix = pythonInstall(repo.paths, pyproject, command, found.setupCommands, venvInterpreter(pyproject?.text, (await firstExisting(context, [".python-version"]))?.text));
   const run = (tool: string, args: string[], timeoutSeconds: number) => command(`${prefix}${tool}${args.length === 0 ? "" : ` ${args.join(" ")}`}`, timeoutSeconds);
 
   // pytest

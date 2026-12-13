@@ -34,7 +34,7 @@ describe("application actual CLI and lifecycle", () => {
   // The spool check walks the assignment root up to "/" (tests/support/protected-directory.ts says where such a folder is on each kind of machine).
   const spoolBase = protectedBaseDirectory();
   it.skipIf(spoolBase === undefined)(`resolves the generated wrapper in fresh parent and fork processes without import/list model effects${spoolBase === undefined ? ` (skipped: ${NO_PROTECTED_DIRECTORY})` : ""}`, async () => {
-    expect(process.version).toBe("v22.23.2");
+    expect(process.version).toBe("v22.24.0");
     const repoRoot = process.cwd();
     const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
     // A route-pinning declaration needs the host's governed step executor and capture store with the model (Task 4.3b). The fixture host takes both from the installed package itself,
@@ -150,7 +150,7 @@ else { const parent = await resolveListAndGenerate(); const child = fork(fileURL
       const result = resultSchema.parse(rawResult);
       await new Promise<void>((resolveExit, reject) => { parent.once("exit", (code) => code === 0 ? resolveExit() : reject(new Error(`fresh parent exited ${code}`))); });
       for (const processResult of [result.parent, result.worker]) {
-        expect(processResult.version).toBe("v22.23.2"); expect(processResult.execPath).toBe(process.execPath); expect(processResult.execArgv).toEqual([]);
+        expect(processResult.version).toBe("v22.24.0"); expect(processResult.execPath).toBe(process.execPath); expect(processResult.execArgv).toEqual([]);
         expect(processResult.configDigest).toBe(shard.expectedConfigDigest);
         expect(processResult.apiBaseOrigin).toBeNull();
         expect(processResult.beforeGenerate).toEqual({ factoryCalls: 0, generationCalls: 0, runCaseCalls: 0 });

@@ -4,6 +4,9 @@ import { openRouterRouting, readProviderKey, requireKeyedModel } from "./config.
 import { ROUTE_PROVIDER, bedrockClaudeModelIds, catalogModel, catalogModelByName, proxyGeographyOfModelId } from "./catalog.js";
 import { gatewayModelCost } from "./gateway-cost.js";
 export { ROUTE_PROVIDER };
+/** PROMPT-CHECKS review 1213: the AI behaviour checks' judge prices its calls at the gateway's own stated rates and reaches the gateway's internal entrance with its certificate authority. */
+export { gatewayModelCost, type GatewayModelCost } from "./gateway-cost.js";
+export { pinnedOriginFetch } from "./pinned-origin-fetch.js";
 import { TRANSPORTS, carriesUnsignedReasoning, gatewayAnthropicCompat, requestCompat } from "./transport.js";
 import { TOOL_DECLARATIONS_MISSING_WORDS, toolBlocksWithoutTools } from "./tool-history.js";
 import { transcriptSentTo } from "./thinking-binding.js";
@@ -498,7 +501,11 @@ async function openWithRetry(
 export const CHARGED_FAULT_HEADER = "x-rovara-call-charged";
 /** The model gateway marks a 5xx that left nothing charged (model-gateway/server.ts RELEASED_FAULT_HEADER; a test pins the two names equal). Only a 5xx with this mark is sent again: one without it may come from a load balancer in front of the gateway, or be a call that was sent and charged. */
 export const RELEASED_FAULT_HEADER = "x-rovara-call-released";
-export const GATEWAY_5XX_RETRY: { readonly retriesMax: number; delaysMs: readonly number[] } = { retriesMax: 2, delaysMs: [1_000, 2_000] };
+/**
+ * PLATFORM-SAFETY (finding 8/9): a busy provider failed a step after about three seconds (two tries, no jitter), so a Bedrock throttle across many tasks failed them all together. Now five more tries with a doubling wait, each wait
+ * jittered to between half and all of its length (so tasks that were throttled together do not come back together), at most about 30 seconds in all. The caller's own signal and deadline still cut any wait short.
+ */
+export const GATEWAY_5XX_RETRY: { readonly retriesMax: number; delaysMs: readonly number[] } = { retriesMax: 5, delaysMs: [1_000, 2_000, 4_000, 8_000, 15_000] };
 /**
  * BUSY-RETRY-1209: the gateway marks its OWN overrun-busy 429 ("one overrun-capable call in flight per company", model-gateway/server.ts OVERRUN_BUSY_HEADER; a test pins the two names equal). That call was refused before any hold, key or provider
  * byte: nothing was reserved, sent or charged, so the same request is sent once more after `OVERRUN_BUSY_RETRY.delayMs`. A provider's 429 never carries the mark and keeps its own rules (PROVIDER_ERROR_HEADER). The wait is the one the caller's own
@@ -543,9 +550,14 @@ function isOverrunBusy(response: Response, trusted: boolean): boolean {
   return trusted && response.status === 429 && response.headers.get(OVERRUN_BUSY_HEADER) === "1";
 }
 
+/** A wait between half its length and all of it (equal jitter): never longer than the schedule says, so the bound stands. */
+export function jittered(delayMs: number, random: () => number = Math.random): number {
+  return Math.round(delayMs * (0.5 + 0.5 * random()));
+}
+
 /** The wait before a send again: the busy answer's own short wait, else the 5xx backoff. */
 function retryWaitMs(overrunBusy: boolean, retried: number): number {
-  return overrunBusy ? OVERRUN_BUSY_RETRY.delayMs : GATEWAY_5XX_RETRY.delaysMs[retried] ?? 0;
+  return overrunBusy ? OVERRUN_BUSY_RETRY.delayMs : jittered(GATEWAY_5XX_RETRY.delaysMs[retried] ?? 0);
 }
 
 /** Whether the overrun-busy answer is sent once more: the answer was the gateway's mark, before any output, uncharged, and the one retry is not yet used. */

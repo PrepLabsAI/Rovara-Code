@@ -1,7 +1,7 @@
 import { readingMembership } from "../core/membership-read.js";
 import { rememberUnlessFailed } from "../core/request-memo.js";
 import { hostedAutofixDayBudgetHasRoom } from "../core-host/autofix-day-budget.js";
-import type { E2ESourceSnapshot } from "@agentx/contracts";
+import type { E2ESourceSnapshot, Tracker } from "@agentx/contracts";
 import { withRequestMemo } from "./request-read-memo-client.js";
 import { hostedAuthorityStore } from "./core-e2e-authority-store.js";
 import { wireHostedApplicationE2E } from "./core-application-e2e.js";
@@ -117,6 +117,11 @@ import { createLessonsSlackSwitchApi, type LessonsSlackSwitchApi } from "../core
 import { createKnowledgeSwitchApi, type KnowledgeSwitchApi } from "../core-host/knowledge-switch-api.js";
 import { createHostedSystemRuns, effectiveSystemRunsGateOf, hostedSystemRunsFor, hostedUpkeepOn, readSystemRunsSwitch, upkeepAvailableFor } from "../core-host/system-runs.js";
 import { createHostedAutomationStop, createHostedWikiRefresh } from "../core-host/wiki-refresh.js";
+import { createWikiAlways, hostedWikiDriftDeps } from "../core-host/wiki-always.js";
+import { runWikiDrift } from "../core/wiki/drift.js";
+import { recordWikiUpkeepStatus } from "../core/wiki/freshness.js";
+import { createWikiStore } from "../core/wiki/store.js";
+import type { PluginKind } from "@agentx/contracts";
 import { createUpkeepAdministers, createUpkeepRecipients } from "../core-host/upkeep-recipients.js";
 import { tellSetupBroken } from "../core/setup-agent/broken-notice.js";
 import { webTeller } from "../core/notifier/index.js";
@@ -126,6 +131,7 @@ import { createCoreTaskRuleRoutes } from "./core-task-rule-routes.js";
 import type { DeveloperTaskRouteDependencies } from "./developer-tasks.js";
 import { recordChatThread } from "../core-host/chat-thread-record.js";
 import { taskActionChatOf } from "../core-host/task-action-routes.js";
+import { withTicketChannels, type TicketChannelSeam } from "../core-host/ticket-threads.js";
 import { webAppOriginOf } from "./slack-company-wiring.js";
 import { taskMovedOn } from "../core/channel/thread-notices.js";
 import { hostedChannelView, hostedSeenNotice, hostedThreadDocuments, hostedThreadHandler, hostedThreadNotification } from "../core-host/thread-notification.js";
@@ -175,6 +181,8 @@ import { type CoreAppEntry } from "./core-app-routes.js";
 import { auditSinkForDeployedCaller, hostedSessionCapSeconds } from "./hosted-wiring.js"; import { attentionEmailFromEnvironment, attentionEmailModule } from "./attention-email.js"; import { LambdaClient } from "@aws-sdk/client-lambda";
 import { hostedServiceCatalog } from "./hosted-test-services.js";
 import { createTaskTestEnvironment } from "../core/test-env/seam.js";
+import { hostedFixtureDrafting, hostedFixturesFor } from "./hosted-fixtures.js";
+import { repositoryServicesAtHead } from "../core/environment/unit-services.js";
 import { savedEnvEnabled } from "../core/test-env/saved-env-switch.js";
 import { fixtureObjectPortOf } from "../core/test-env/fixture-store-aws.js";
 import { hostedSavedEnvDeps } from "./hosted-saved-env.js";
@@ -237,8 +245,9 @@ import { coreAppEntryFrom } from "./core-app-routes.js";
 import { savedEnvImageModules } from "./ecr-image-registry.js";
 import { gatewayModelKeysModules } from "../core-host/gateway-model-access.js";
 import { evalReservationModules } from "../core-host/eval-authority-http.js";
+import { wireHostedPromptChecks } from "../core-host/prompt-checks-access-http.js";
 import { companyInstructionsModules } from "../core-host/company-instructions-http.js";
-import { createHostedIntake, intakeFenceKeyOf } from "./hosted-intake.js";
+import { createHostedIntake, intakeFenceKeyOf, type HostedIntakeDeps } from "./hosted-intake.js";
 import { githubReviewRequestWiring } from "./github-review-request-wiring.js";
 import type { ReviewCommentEvent, ReviewRequestResult } from "../core/sources/github-review-request.js";
 import { readWikiTaskUse } from "../core/wiki/agent-context.js";
@@ -364,6 +373,12 @@ export interface BrokerCoreRootInputs {
    * setup, the pull request, the end) are told in that thread through the company's own adapter, riding on the company's milestones like the ticket write-back. Absent: no thread is recorded and none is told.
    */
   chatThreads?: ChatThreads;
+  /** CONNECTORS J5: the ticket sources (Linear, Jira) as seams for the ONE action door, so a press from a ticket comment is judged as a chat press is (`core-host/ticket-threads.ts`). Absent: the door takes presses from chats only. */
+  ticketChannels?: Readonly<Record<string, TicketChannelSeam>> | undefined;
+  /** CONNECTORS J5: the member a ticket account of a source other than Linear is (Jira's: `core/sources/jira-identity.ts`). */
+  ticketAccountResolvers?: HostedIntakeDeps["accountResolvers"];
+  /** CONNECTORS J3: the trackers of the other ticket sources (Jira) a company's tickets are written with, over that company's own connection. */
+  ticketTrackersFor?: ((companyId: OrgId) => (system: string) => Tracker | undefined) | undefined;
 }
 
 export interface BrokerCoreRoot {
@@ -916,6 +931,16 @@ function pricedMutationCheckOf(codeSettings: BrokerCoreRootInputs["codeSettings"
   return codeSettings === undefined ? undefined : async (companyId, project) => mutationCheckOf(await codeSettings.read(companyId, project));
 }
 
+/** CONNECTORS J3: the trackers of the other ticket sources (Jira's) for one company's tickets, or none. */
+function ticketTrackersOf(inputs: BrokerCoreRootInputs, companyId: OrgId): ReturnType<NonNullable<BrokerCoreRootInputs["ticketTrackersFor"]>> | undefined {
+  return inputs.ticketTrackersFor?.(companyId);
+}
+
+/** CONNECTORS J5: the intake's readers of the other ticket sources' accounts (Jira's), when the install has them. */
+function ticketAccountResolversOf(inputs: BrokerCoreRootInputs): Pick<HostedIntakeDeps, "accountResolvers"> {
+  return inputs.ticketAccountResolvers === undefined ? {} : { accountResolvers: inputs.ticketAccountResolvers };
+}
+
 export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRoot {
   const { env, log } = inputs;
   const { settingsBlocked, hookSettings, hookProblem } = readCoreRootSettings(env, log);
@@ -961,7 +986,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   // ONE-PLAN 1210: the owner's reader of a task (the core's own `taskStanding`, asked as the task's owner), filled once the dev routes exist; every company's one notifier asks it at notice time, never before.
   const ownerStanding: { read?: (caller: { developerId: string; name: string }, taskId: string) => Promise<TaskStanding | undefined> } = {};
   const resolveApprovalProofKey = () => (inputs.callbackSigningKey === undefined ? undefined : approvalProofKeyOf(inputs.callbackSigningKey));
-  const chatApproval = hostedChatApproval(inputs.chatThreads, { membershipOf, projectGrantRole }, resolveApprovalProofKey());
+  const chatApproval = hostedChatApproval(inputs.chatThreads, { membershipOf, projectGrantRole }, resolveApprovalProofKey(), inputs.ticketChannels);
   // Web task channel C8 (option b): the attention email, OFF unless ROVARA_ATTENTION_EMAIL is `on` (attention-email.ts). One attempt per invoke: a send whose answer was lost is never sent again.
   const attention = attentionEmailFromEnvironment({ env, lambda: () => new LambdaClient({ maxAttempts: 1 }), documentClient: inputs.documentClient, signInTableName: inputs.signInTableName, callbackSigningKey: inputs.callbackSigningKey, now: () => now().getTime(), membershipOf, log });
   // L2b: read when first needed (a serving switch only); a broken setting throws in fixed words and refuses the runtime.
@@ -1220,7 +1245,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       // "Test the tests": the project's setting from the same record (absent record or install: the default, Auto).
       ...(inputs.codeSettings === undefined ? {} : { mutationCheck: async (task: { project: string }) => mutationCheckOf(await inputs.codeSettings!.read(companyId, task.project)) }),
       // DEC 254zm: a starting task pins the project's newest usable approved test environment (the company's own records), as on a laptop.
-      testEnvironment: createTaskTestEnvironment({ store: registry.require("storage"), now: () => now().getTime(), env, audit: registry.require("audit-sink"), serviceCatalog: hostedServiceCatalog(env) }, { orgId: companyId }),
+      testEnvironment: createTaskTestEnvironment({ store: registry.require("storage"), now: () => now().getTime(), env, audit: registry.require("audit-sink"), serviceCatalog: hostedServiceCatalog(env), fixtureStore: hostedFixturesFor(registry, env, now).factory }, { orgId: companyId, detectAtStart: async ({ definition }) => (await repositoryServicesAtHead({ codeHosts: registry, companyId, log }, definition)).map((entry) => ({ path: entry.path, services: entry.services })), fixtureDrafting: hostedFixtureDrafting({ registry, companyId, env, now, log, answersModel: answersModel() }) }),
         // Lead 4 W4: told when a wiki build's task ended, so the wiki's build record says how it ended.
         wikiBuildEnded: wikiBuildEndedHook({ store: registry.require("storage"), companyId, now: () => now().getTime() }) },
       access: hostedTaskAccess({ membershipOf, projectGrant, projectAdmin: async (personId, project, company) => (await projectGrantRole(personId, project, company)) === "administrator", companyId, storage: async () => registry.require("storage"), setupRunStanding, systemRunsOn: () => effectiveSystemRunsGateOf(systemRunsFlag.value, companyId, registry.require("storage")).enabled(),
@@ -1256,7 +1281,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             // L4-SRC-TK: ticket comments as a (weak) lessons source, through the company's own Linear connection and its own account links only.
             ...(inputs.linearIntake === undefined ? {} : {
               tickets: {
-                trackerFor: hostedTrackerFor(companyId, inputs.linearIntake.connections, inputs.linearIntake.fetch),
+                trackerFor: hostedTrackerFor(companyId, inputs.linearIntake.connections, inputs.linearIntake.fetch, ticketTrackersOf(inputs, companyId)),
                 resolveAccount: linearCommentAuthorResolver({ store: registry.require("storage"), connections: inputs.linearIntake.connections, principalOf: (org, personId) => registry.require("identity").getPrincipal(org, personId) }),
               },
             }),
@@ -1351,7 +1376,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
               linearActivity: linearCompanyApiAccess(inputs.linearIntake.connections, companyId, inputs.linearIntake.fetch).agentActivity,
               // The Linear sink's comment mode: the ticket a task started from, written with the company's own Linear connection only.
               tickets: {
-                trackerFor: hostedTrackerFor(companyId, inputs.linearIntake.connections, inputs.linearIntake.fetch),
+                trackerFor: hostedTrackerFor(companyId, inputs.linearIntake.connections, inputs.linearIntake.fetch, ticketTrackersOf(inputs, companyId)),
                 taskShared: hostedTaskShared({ store: registry.require("storage"), now: () => now().getTime(), companyId, members: deployedSessionMembers(companyId, { membershipOf, projectGrantRole }) }),
                 planSummaryOf: hostedPlanSummaryOf({ flow: flow.deps, registry, companyId, now }),
                 setupUrl: (project: string) => projectPageUrl(originOf(), project),
@@ -1360,6 +1385,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             // A person's notices (inbox, chat, email): the people who follow the task, the admins of a plan that waits on one, and the hint to their open pages; the notice delivery is the job service's (`notify-deliver`).
             web: {
               peopleOf: taskPeopleRecipients(registry.require("storage")), ...(companyAdminsOf === undefined ? {} : { admins: companyAdminsOf(companyId, registry.require("identity")) }),
+              // J8: the project's administrators, read now, are told when a plan of their project waits (they may decide it).
+              approvers: async (project: string): Promise<string[]> => (await listProjectMembers({ documentClient: inputs.documentClient, tableName: inputs.stateTableName, limitDefaults: { member: 1, organization: 1 }, now: () => now().getTime() }, project, companyId)).filter((member) => member.role === "administrator").map((member) => member.developerId),
               canNotify: () => canNotifyThrough(inputs.chatThreads === undefined ? registry : hostedChannelView(inputs.chatThreads, registry, companyId)),
               realtime: () => registry.get("realtime", registry.names("realtime")[0] ?? ""),
               ...(attention === undefined ? {} : { remember: async (session) => { await attention.rememberFor(flow.deps.store)({ orgId: session.orgId, sessionId: session.sessionId, session }); } }),
@@ -1388,6 +1415,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           return report;
         };
         // TIER-GROWTH-MERGE: the code and security reviews a change that grew must pass on its current head, over the gateway's agent route as the task's own paid call (the meter is the task's cap and the admission).
+        // AI behaviour checks: the project's own AI source, the plan-keyed hold and its signed claim (PLAN-APPROVAL-CLAIM), and the judge, over the same gateway and task key.
+        wireHostedPromptChecks({ env, taskTokens, flow: flow.deps, companyId, now: () => now().getTime() });
         wireHostedTierReview({ env, taskTokens, flow: flow.deps, companyId, now, ...(gatewayTaskLimit === undefined ? {} : { taskLimitSupported: gatewayTaskLimit }), booking: createUsageBooking({ store: registry.require("storage"), metering: registry.require("metering"), now }),
           taskRoomUsd: (task) => reviewerRoomUsd({ store: registry.require("storage"), metering: registry.require("metering"), companyId, settings: admissionSettings, now, projectTaskCap }, task),
           roomLimit: (task) => reviewerRoomLimit({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap }, task) });
@@ -1418,17 +1447,32 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         const modelConfigured = (): boolean => { try { return modelGateway() !== undefined; } catch { return false; } };
         // A wiki build whose pinned commit is gone from the default branch (a rewrite) is started again ONCE over a new snapshot, with no person asked (the broker has the code host; the dispatcher wires nothing).
         flow.deps.wikiBuildResnapshot = hostedWikiResnapshot({ flow: flow.deps, companyId, now: () => now().getTime(), map: wikiMapForNight, standing: setupRunStanding, modelAccessConfigured: modelConfigured });
+        const wikiRefresh = createHostedWikiRefresh({ flow: flow.deps, companyId, now: () => now().getTime(), gate: upkeep.gate, admission: flow.deps.admission, modelAccessConfigured: modelConfigured(), map: wikiMapForNight, cap: upkeepCapFor(companyId), log });
+        // The free freshness check's code host: the same company-bound registry the file map reads.
+        const wikiHostFor = (repository: { host?: { kind: PluginKind } | undefined }) => codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } });
+        const wikiDrift = hostedWikiDriftDeps({ flow: flow.deps, companyId, now: () => now().getTime(), hostFor: wikiHostFor });
+        const wikiStatus = { store: flow.deps.store, companyId, now: () => now().getTime() };
         const systemRuns = createHostedSystemRuns({
           flow, companyId, flag: systemRunsFlag.value, now: () => now().getTime(), log,
           enforcesDollars: admissionEnforcesCost(flow.deps.admission), paused: (input) => upkeep.pauses.paused(input), cap: upkeepCapFor(companyId),
-          refresh: createHostedWikiRefresh({ flow: flow.deps, companyId, now: () => now().getTime(), gate: upkeep.gate, admission: flow.deps.admission, modelAccessConfigured: modelConfigured(), map: wikiMapForNight, cap: upkeepCapFor(companyId), log }),
+          refresh: wikiRefresh, wikiDrift: (project) => runWikiDrift(wikiDrift, project), wikiStatus: (project, status) => recordWikiUpkeepStatus(wikiStatus, project, status),
+        });
+        // Owner decision 2026-12-13: the free freshness check runs for every project with a wiki, and Rovara builds the full wiki by itself when a project connects or gains a repository (with its reason written when it cannot).
+        const wikiAlways = createWikiAlways({
+          companyId, store: flow.deps.store, now: () => now().getTime(), drift: wikiDrift, log,
+          auto: {
+            ...wikiStatus, log,
+            repositories: async (project) => (await flow.deps.projects.latest(project))?.definition.repositories.map((repository) => repository.name),
+            pages: async (project) => (await createWikiStore({ store: flow.deps.store, companyId, now: () => now().getTime() }).readIndex(project)).length,
+            start: (project, input) => wikiRefresh(project, new Date(now().getTime()).toISOString().slice(0, 10), { includeUnwritten: true, auto: input }),
+          },
         });
         const afterMerge = createLocalAfterMerge({ flow: flow.deps, registry, companyId, now: () => now().getTime(), log });
         const provided = inputs.services?.(companyId, flow, registry, buildProvidedServiceWiring(milestones, lessons, upkeep)) ?? {};
         // The work of the always-wired `notify-deliver` pass, in the order it runs (aws/notify-deliver-pass.ts): the "waiting on you" index's reconcile and backfill (core-host/decisions-reconcile.ts) last, with what is left of the pass.
         const withReconcile = withNotifyDeliverWork(provided, {
           milestones, linear: inputs.linearIntake !== undefined, store: registry.require("storage"), audit: registry.require("audit-sink"), flow, companyId, now: () => now().getTime(), log,
-          reconcile: decisionsReconcileFor(registry, companyId, flow),
+          reconcile: decisionsReconcileFor(registry, companyId, flow), wikiAlways,
         });
         return {
           ...withReconcile, ...(lessons === undefined ? {} : { lessons: lessons.service }),
@@ -1456,7 +1500,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     const routes = createCoreDevRoutes({
       app, companyOf, log,
       // S1: the task action registry's chat presses (the chat seam, the install's proof key, the company's approval gate: the same one the web's cards and the chat decision use).
-      chat: taskActionChatOf(chatApproval, inputs.chatThreads, approvalProofKeyOf(inputs.callbackSigningKey), async (runtime, companyId) => hostedDecisionService({ deps: runtime.flow.deps, registry: await app.registry(), companyId, now, people: { membershipOf, projectGrantRole } }).gate),
+      chat: taskActionChatOf(chatApproval, withTicketChannels(inputs.chatThreads, inputs.ticketChannels), approvalProofKeyOf(inputs.callbackSigningKey), async (runtime, companyId) => hostedDecisionService({ deps: runtime.flow.deps, registry: await app.registry(), companyId, now, people: { membershipOf, projectGrantRole } }).gate),
       wiring: async (runtime) => {
         const companyLessons = lessonsByCompany.get(runtime.companyId);
         // Lane L11: the session levels, the decision cards and how we work, from the company's own records (membership and the broker's project grants).
@@ -1498,7 +1542,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           // L4-B3b (DEC 254zm item 4): approving that environment, with the risk-based approver rule read live (company role and project grant) and the approvers point's own proof.
           testEnvironmentApproval: createHostedTestEnvironmentApproval({
             companyId: runtime.companyId,
-            deps: { store: registry.require("storage"), now: () => now().getTime(), env, audit: registry.require("audit-sink"), serviceCatalog: hostedServiceCatalog(env) },
+            deps: { store: registry.require("storage"), now: () => now().getTime(), env, audit: registry.require("audit-sink"), serviceCatalog: hostedServiceCatalog(env), fixtureStore: hostedFixturesFor(registry, env, now).factory },
             store: registry.require("storage"), approvers: registry.require("approvers"), audit: runtime.flow.deps.audit, identity: registry.require("identity"),
             people: { membershipOf, projectGrantRole }, proofKey: approvalProofKeyOf(inputs.callbackSigningKey), now,
           }),
@@ -1525,6 +1569,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             modelAccessConfigured: () => { try { return modelGateway() !== undefined; } catch { return false; } },
             map: wikiMapWiring,
             displayName: displayNameOf,
+            driftHostFor: (repository) => codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } }),
           },
           // Lead 4 N1 + L4-P1: the nightly upkeep switch. The same live standing as the wiki controls. `available` follows the company's SystemRuns flag (default off): the system starter and the hourly `upkeep-night` job exist exactly there, so with the flag off the page hides the switch and a change is refused. (The per-project schedule is not used: one hourly job starts every due project.)
           upkeep: { standing: setupRunStanding, available: upkeepAvailableFor(systemRunsFlag.value),
@@ -1567,6 +1612,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             standing: setupRunStanding,
             projectRepositories: async (companyId, project) => (companyId !== runtime.companyId ? undefined : (await runtime.flow.deps.projects.latest(project))?.definition.repositories.map((repository) => repository.name)),
             displayName: displayNameOf,
+            // Batch WIKI-CODE: the operator's ceiling for Rovara's automatic runs, one of the locks the wiki's freshness line reports on.
+            automaticRunsAllowed: upkeepAvailableFor(systemRunsFlag.value),
             // Lead 4 L4-LP3W: "Team lessons for this area" reads this company's own lessons library, and no other company's.
             lessonsOf: (companyId) => (companyId === runtime.companyId ? lessonsByCompany.get(companyId)?.runtime.load : undefined),
             // L4-WKS: the company's "Knowledge stays in Rovara" for the MCP wiki tools (any caller but the web app). The company's own switch is read from its own store even where lessons are not on for it (no lessons runtime);
@@ -1618,7 +1665,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           },
           auditFor: (caller, sink) => auditSinkForDeployedCaller(sink, { client: caller.client }),
           ...deployedDevWiringParts({
-            runtime, registry, people: { membershipOf, projectGrantRole }, decisionProofs, codeSettings: inputs.codeSettings, log, env,
+            runtime, registry, people: { membershipOf, projectGrantRole }, decisionProofs, codeSettings: inputs.codeSettings, log, env, fixtures: hostedFixturesFor(registry, env, now).fixtureStore,
             // How we work's Check step: the free scan of each of the project's repositories through the scan memo (a repository that cannot be scanned is left out, never guessed).
             scans: async (project) => {
               const repositories = sessionRepositories({ companyId: runtime.companyId, projects: runtime.flow.deps.projects, registry });
@@ -1725,6 +1772,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const linearIntake = inputs.linearIntake;
   const intake = settingsBlocked || linearIntake === undefined ? undefined : createHostedIntake({
     connections: linearIntake.connections, fenceKey: intakeFenceKeyOf(inputs.callbackSigningKey), now: () => now().getTime(), log,
+    // CONNECTORS J5: a command in a ticket comment is a press of the same action door the web and Slack use (asked late: the entry is built after this).
+    door: () => coreTasks, ...ticketAccountResolversOf(inputs),
     companyFor: async (companyId) => {
       const runtime = await app.runtimeFor(companyId);
       const registry = await app.registry();
@@ -1838,6 +1887,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             savedEnv: () => evalSavedEnvDepsOf({ store: registry.require("storage"), registry: () => registry.require("image-registry"), envName: env["AGENTX_ENV"] ?? "", now: () => now().getTime(), env, hosted: true }),
             log: (event) => { log({ event: `core_engine.${event}` }); },
           }), env),
+          // Test services: the worker's `fixture-set` callback gets a fresh signed address of an APPROVED set its own dispatched plan names (core/test-env/fixture-callback.ts).
+          fixtures: { fixtures: hostedFixturesFor(registry, env, now).fixtureStore },
           // L4-EVH: the opt-in eval health run's own preparation asks for its plan and posts its one result here (only where a run can really happen).
           ...(evalHealthRunsAvailable({ registry, modelGatewayConfigured: wiring !== undefined }) ? { evalHealth: evalHealthRunDeps({ registry, environment: env, companyId, now: () => now().getTime(), members: deployedSessionMembers(companyId, { membershipOf, projectGrantRole }), modelGatewayConfigured: true }) } : {}),
           // Guided onboarding L2-3: a hosted setup run's callback (its journal, website asks, polls and eval report). No person types a command into a hosted run (the command route is
@@ -1847,7 +1898,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             // SAVE: a repository the run proved clean is saved as its next revision at once; anything else waits for a person's Save.
             autoSave: sessionAutoSave({ companyId, store: registry.require("storage"), now: () => now().getTime(), audit: registry.require("audit-sink"), projects: runtime.flow.deps.projects, log }),
             // ONE-PLAN 1210 M6b: what the run proved goes into the project's profile (with the run as evidence; secret names only).
-            profile: sessionProfile({ companyId, store: registry.require("storage"), now: () => now().getTime(), repositories: sessionRepositories({ companyId, projects: runtime.flow.deps.projects, registry }) }),
+            profile: sessionProfile({ companyId, store: registry.require("storage"), now: () => now().getTime(), repositories: sessionRepositories({ companyId, projects: runtime.flow.deps.projects, registry }), fixtureDrafting: hostedFixtureDrafting({ registry, companyId, env, now, log, answersModel: answersModel() }) }),
             // ONE-PLAN 1210 M6a: the run's tests become the project's test baseline (the trusted writer; see core/test-env/setup-baseline.ts). Given to this callback and nothing else.
             baseline: sessionBaseline({ companyId, store: registry.require("storage"), now: () => now().getTime(), env, projects: runtime.flow.deps.projects, repositories: sessionRepositories({ companyId, projects: runtime.flow.deps.projects, registry }) }) },
           // Lead 4 W4: a hosted wiki build's callback: the requester's live standing, the project's own code host read for the citation re-read, and THIS company's wiki store as the page sink.

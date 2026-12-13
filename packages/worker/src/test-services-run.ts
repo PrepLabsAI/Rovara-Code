@@ -32,10 +32,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants, readFileSync } from "node:fs";
 import { open, readFile, realpath, stat } from "node:fs/promises";
-import { resolve, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import {
-  CATALOG_REGISTRY_ROOT, TEST_SERVICES_LIMIT_DEFAULTS, TEST_SERVICES_OVER_LIMIT_SENTENCE, TEST_SERVICES_WORKER_MAX_CONTAINERS_VARIABLE, TEST_SERVICES_WORKER_MAX_HELPER_MEMORY_VARIABLE, catalogSigningKeysCompiledIn, OWNER_LIST_CATALOG_ENV, OWNER_LIST_REGISTRY, isGcpPackFamily, normalizeOwnerList, ownerCatalogOf, ownerImageReferences, PrepullListSchema, ServiceCatalogSchema, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, TEST_SERVICES_USAGE_LIMITS, TEST_SERVICES_USAGE_RESULT_KEY, TestServicesUsageRecordSchema, AWS_EMULATOR_ENGINE_VERSION, agentXError, awsPlanNeedsAllServices, catalogEntryById, catalogRepositoryName, checkEmulatorEngine, normaliseAwsServiceKey,
-  type CatalogEdition, type CatalogEntry, type ServiceCatalog, type TaskAwsResource, type TaskDependencyPlan, type TestEnvTaskPlan, type TestServicesStartFailure, type TestServicesUsageRecord,
+  CATALOG_REGISTRY_ROOT, TEST_SERVICES_LIMIT_DEFAULTS, TEST_SERVICES_OVER_LIMIT_SENTENCE, TEST_SERVICES_WORKER_MAX_CONTAINERS_VARIABLE, TEST_SERVICES_WORKER_MAX_HELPER_MEMORY_VARIABLE, catalogSigningKeysCompiledIn, HOSTED_AWS_EMULATOR_FAMILY, OWNER_LIST_CATALOG_ENV, OWNER_LIST_REGISTRY, isGcpPackFamily, normalizeOwnerList, ownerCatalogOf, ownerImageReferences, PrepullListSchema, ServiceCatalogSchema, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, TEST_SERVICES_AUTO_DERIVED_FEATURE, TEST_SERVICES_USAGE_LIMITS, TEST_SERVICES_USAGE_RESULT_KEY, TestServicesUsageRecordSchema, AWS_EMULATOR_ENGINE_VERSION, agentXError, awsPlanNeedsAllServices, catalogEntryById, catalogRepositoryName, checkEmulatorEngine, normaliseAwsServiceKey,
+  joinProofNotes, notCleanNoteOf, type CatalogEdition, type CatalogEntry, type CheckEntry, type ServiceCatalog, type TaskAwsResource, type TaskDependencyPlan, type TestEnvTaskPlan, type TestServicesStartFailure, type TestServicesUsageRecord,
 } from "@agentx/contracts";
 import { TASK_SANDBOX_IMAGE_ENVIRONMENT, type TaskSandbox } from "./task-sandbox.js";
 import { SANDBOX_TARGET, executionFor } from "./execution-target.js";
@@ -66,6 +66,7 @@ import { SeedFileError, loadSeedFile, readSeedFile, seedFileDigest } from "./ser
 import { seedLockHoldsInCheckout } from "./service-seed-lock.js";
 import { createFixtureDelivery, type FixtureDelivery, type FixtureSetCallback } from "./fixture-delivery.js";
 import { fakeUsagePort, type FakeUsagePort } from "./fake-usage.js";
+import { docsFakeRoundsOf, withDocsFakeMarks } from "./docs-fake-marks.js";
 import {
   createDockerServiceRunner, type SandboxAttachment, type ServiceRunner, type ServiceSession,
 } from "./service-runner.js";
@@ -77,6 +78,7 @@ import { createDockerCli, type DockerCli } from "./docker-cli.js";
 import type { CheckRunners } from "./verification/checks.js";
 import { hiddenWorkspaceDirectories } from "./workspace-state.js";
 import { assertNoInstallSecrets } from "./install-secrets.js";
+import { proofStoreRoot } from "./proof-tools.js";
 
 /** The artifact the usage record is written to after every sealed round (latest wins). s1-broker's evidence step reads it by this name. */
 export const TEST_SERVICES_USAGE_ARTIFACT = "test-services-usage.json";
@@ -654,9 +656,42 @@ function workingExec(docker: DockerCli, files: HelperFiles, sandboxName: string,
 
 // ---- the run
 
+/** CLEAN-PROOF-2: where a sealed round's code is: the workspace, or the clean checkout a proof round made for the side being checked (and the repositories' folders in it). Rejects, before anything is started, when that checkout cannot be made. */
+async function roundWhere(cleanRoots: CleanRoundRoots | undefined, root: string, repositoryPaths: readonly string[]): Promise<{ root: string; repositoryPaths: readonly string[] }> {
+  if (cleanRoots === undefined) return { root, repositoryPaths };
+  const cleanRoot = await cleanRoots.sealedRoot();
+  return { root: cleanRoot, repositoryPaths: repositoryPaths.map((path) => join(cleanRoot, relative(root, path))) };
+}
+
+/** CLEAN-PROOF-2: with a clean root the round's own labelling (private packages from the workspace); without one, a result that ran says it was not on a clean copy, with the reason. */
+function markedEntries(entries: readonly CheckEntry[], cleanRoots: CleanRoundRoots | undefined, notCleanReason: string | undefined): CheckEntry[] {
+  if (cleanRoots !== undefined) return cleanRoots.markEntries(entries);
+  if (notCleanReason === undefined) return [...entries];
+  const note = notCleanNoteOf(notCleanReason);
+  return entries.map((entry) => (entry.after === "passed" || entry.after === "failed" || entry.after === "timed_out" ? { ...entry, proofNote: joinProofNotes(entry.proofNote, note)! } : entry));
+}
+
+/**
+ * CLEAN-PROOF-2: what a clean proof round gives the sealed rounds of a task with test services (proof-round.ts, `sealed`): the folder to mount in place of the workspace (a clean checkout of the exact commit, trusted dependencies installed, for the
+ * side being checked now), where the checks' reports are, the original-code seam that makes the other side, and the labelling of the results (private packages that came from the workspace).
+ */
+export interface CleanRoundRoots {
+  sealedRoot(): Promise<string>;
+  reportRoot(): string;
+  originalCode: NonNullable<CheckRunners["originalCode"]>;
+  markEntries(entries: readonly CheckEntry[]): CheckEntry[];
+}
+
 export interface TestServicesRun {
   /** The dependency ids of the run, in the plan's order. */
   readonly ids: readonly string[];
+  /**
+   * CLEAN-PROOF-2: from now on every sealed round mounts the clean checkout `roots` makes instead of the workspace, and the original code is checked in a clean checkout of its commit too (not by swapping the workspace's files).
+   * Called once, before the first round.
+   */
+  useCleanRoots(roots: CleanRoundRoots): void;
+  /** CLEAN-PROOF-2: the rounds cannot be made on a clean copy (no proof round for this stage): every result that ran carries the not-clean note with this reason, never silently. */
+  markNotClean(reason: string): void;
   /** The runners of an official check round: sealed. `base` (the working sandbox's runners) is not used for any check. */
   checkRunners(base: CheckRunners): CheckRunners;
   /** The usage record as of now (health asked again, the name server's record read), or undefined when it cannot be built. */
@@ -745,6 +780,8 @@ interface RoundState {
   dnsStarted: boolean;
   /** TS-UX-1 item 9: loads a seed file into THIS round's helpers (for the seeds and every reseed after a reset). */
   applyFixture: SeedPorts["applyFixture"];
+  /** CLEAN-PROOF-2: where this round's code is: the workspace, or the clean checkout a proof round made for the side being checked. The seeds, their files and the checks all read from here. */
+  where: { root: string; repositoryPaths: readonly string[] };
   /** The round's dependencies as they are seeded and put back (the emulator's carry its `prepare` step, bound to THIS round's emulator and token). */
   resetDeps: readonly ResetDependency[];
   /** Slice 2: reads this round's emulator's request ledger (absent when the plan has no emulator). */
@@ -811,6 +848,9 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
   let recordLost = false;
   const lostRecord = (): TestServicesUsageRecord => ({ ...failedStartRecord(ids, new Map(ids.map((id) => [id, "not_healthy" as const]))), ...(emulatorBase === undefined ? {} : { aws: UNREADABLE_AWS_USAGE }) });
   let redactor: ServiceRedactor = createServiceRedactor([]);
+  /** CLEAN-PROOF-2: set once by the stage (`useCleanRoots`), before the first round. */
+  let cleanRoots: CleanRoundRoots | undefined;
+  let notCleanReason: string | undefined;
 
   /** One teardown step: a failure is a warning with the step's name and a redacted reason, and the next step still runs. */
   const step = async (name: string, action: () => Promise<unknown>): Promise<void> => {
@@ -852,13 +892,13 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
    * project's infrastructure code declares AS THEY ARE NOW (the candidate tree) and creates them through `POST /_rovara/seed` (TS22). Fail closed: an unreadable file, a resource that is not in its strict form or an emulator that
    * does not confirm every resource is a failed seed.
    */
-  const dependencyOf = (item: Resolved, session: ServiceSession, phaseFiles: HelperFiles, phaseRunId: string): ResetDependency => {
+  const dependencyOf = (item: Resolved, session: ServiceSession, phaseFiles: HelperFiles, phaseRunId: string, where: { root: string; repositoryPaths: readonly string[] } = { root, repositoryPaths: input.repositoryPaths }): ResetDependency => {
     const emulator = item.emulator;
     if (emulator === undefined) return item.resetDependency;
     return {
       ...item.resetDependency,
       prepare: async (signal) => {
-        const read = await Promise.all(emulator.refs.map((ref) => readAwsResourcesFromIac({ ref, services: emulator.services, rootPath: root, repositoryPaths: input.repositoryPaths }))).catch((error: unknown) => {
+        const read = await Promise.all(emulator.refs.map((ref) => readAwsResourcesFromIac({ ref, services: emulator.services, rootPath: where.root, repositoryPaths: where.repositoryPaths }))).catch((error: unknown) => {
           // The reason is a fixed note, never a name or a path; the run sees only the fixed seed sentence.
           if (error instanceof EmulatorSeedError && error.note !== undefined) log({ event: "test-services.seed.refused", note: error.note });
           throw error;
@@ -954,7 +994,8 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
   try {
     if (input.workingPhase === false) {
       // No working phase: the sandbox keeps its commands as they are, and `dispose()` still tears the rounds down.
-      input.sandbox.attachServices({ wrapExec: (inner) => inner, teardown });
+      // `restartable`: this sandbox joined no services network and holds no working-phase wiring, so a clean proof round may kill its container and start an empty one under the same name.
+      input.sandbox.attachServices({ wrapExec: (inner) => inner, teardown, restartable: true });
     } else {
       const working = materializeAll(bases, "working", await fetchFixtures(bases, input.fixtureDelivery, input.signal));
       const workingEnv = environmentFor("working", working, repoEndpointNames);
@@ -1005,10 +1046,13 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
     const check = (): void => { if (!active) throw new TestServicesError("start_failed"); };
     check();
     await closeRound(false);
+    // CLEAN-PROOF-2: the round's code is a clean checkout of the exact commit with trusted dependencies (a proof round made it: the agent stopped, no workspace file, no workspace dependency); without one it is the workspace, as before, and the
+    // results say so. A clean copy that could not be made is a check that did not run, before anything of the services is started.
+    const where = await roundWhere(cleanRoots, root, input.repositoryPaths);
     rounds += 1;
     const number = rounds;
     // The init files are read again from the candidate tree as it is NOW (the agent may have edited them), with the same checks as at the start.
-    const current = await Promise.all(bases.map(async (base) => ({ ...base, files: await initFilesOf(base.plan, root, input.repositoryPaths) })));
+    const current = await Promise.all(bases.map(async (base) => ({ ...base, files: await initFilesOf(base.plan, where.root, where.repositoryPaths) })));
     let fixtures: ReadonlyMap<string, string>;
     try {
       fixtures = await fetchFixtures(current, input.fixtureDelivery, signal);
@@ -1018,7 +1062,7 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
     }
     const resolved = materializeAll(current, "check", fixtures);
     // The names are read again for each round: the agent may have edited a `.env` or a settings file since the last one, and a round's variables must name what the code it checks reads.
-    const environment = environmentFor("check", resolved, emulatorBase === undefined ? [] : await repoAwsEndpointNames({ repositoryPaths: input.repositoryPaths }));
+    const environment = environmentFor("check", resolved, emulatorBase === undefined ? [] : await repoAwsEndpointNames({ repositoryPaths: where.repositoryPaths }));
     secrets.push(...helperSecretValues(resolved.map((item) => item.request)), ...environment.secretValues);
     redactor = createServiceRedactor(secrets);
     const roundRedactor = redactor;
@@ -1043,9 +1087,9 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
       };
       const roundHelpers = session.helpers;
       plan = checkSandboxPlan({
-        net, taskId: input.operationId, image: config.probeImage, guardImage: config.guardImage, rootPath: root, maskedPaths: await hiddenWorkspaceDirectories(root), filesDir: roundFiles.directory,
+        net, taskId: input.operationId, image: config.probeImage, guardImage: config.guardImage, rootPath: where.root, maskedPaths: await hiddenWorkspaceDirectories(where.root), filesDir: roundFiles.directory,
         helpers: roundHelpers.flatMap((helper) => helper.aliases.map((alias) => ({ alias, address: helper.address }))), sinkholeIp: runNetworkHelperIp(slot, SINKHOLE_HELPER_INDEX),
-        workingSandboxName: input.sandbox.name,
+        workingSandboxName: input.sandbox.name, toolStore: proofStoreRoot(),
       });
       await writeCheckSandboxFiles(plan);
       dnsStarted = true;
@@ -1057,7 +1101,7 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
 
       // The sealed round: the working sandbox was never on this network; the check sandbox starts inside `withSealedCheckRound`.
       // The working phase's network is where the working sandbox belongs (none when the run has no working phase).
-      const setup: SealedRoundSetup = { docker, hasDevcontainer: false, workingPhaseNetwork: workSession === undefined ? null : { name: workSession.network.name, ip: workSession.network.workingSandboxIp }, plan, rootPath: root, files: roundFiles, environment, redactor: roundRedactor, signal };
+      const setup: SealedRoundSetup = { docker, hasDevcontainer: false, workingPhaseNetwork: workSession === undefined ? null : { name: workSession.network.name, ip: workSession.network.workingSandboxIp }, plan, rootPath: where.root, files: roundFiles, environment, redactor: roundRedactor, signal };
       let release!: () => void;
       const closed = new Promise<void>((done) => { release = done; });
       let handOver!: (runners: CheckRunners) => void;
@@ -1070,26 +1114,29 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
       // A rejection before the round was handed over is the start's failure; after it, `sealedClose` reports it.
       running.then(() => undefined, (error: unknown) => failStart(error));
       closeSealed = async () => { release(); await running; };
-      const runners = await ready;
+      const sealedRunners = await ready;
 
       // The round's own emulator: its prepare step (the project's declared resources, created through the control API with THIS round's token) and its ledger port.
       const roundRunId = `${runId}-r${String(number)}`;
-      const roundDeps = resolved.map((item) => dependencyOf(item, session!, roundFiles, roundRunId));
+      const roundDeps = resolved.map((item) => dependencyOf(item, session!, roundFiles, roundRunId, where));
       const emulatorItem = resolved.find((item) => item.emulator !== undefined);
       const roundLedger = emulatorItem === undefined ? undefined : emulatorLedgerPort(controlTargetOf(emulatorItem, session, roundFiles, roundRunId));
       const countedRound = countResets(session);
       const roundFakes = resolved.flatMap((item) => (item.fake === undefined ? [] : [{ id: item.plan.id, digest: item.fake.digest }]));
-      const applyFixture = seedFileApplier({ docker, rootPath: root, repositoryPaths: input.repositoryPaths, items: resolved, helpers: session.helpers, log, onLoaded: noteSeedFile });
+      const roundFakeUsage = roundFakes.length === 0 ? undefined : fakeUsagePort(docker, session, roundFakes);
+      // Owner decision 12-13: a fake whose delivered set was drafted from public API docs earns its own mark on the checks it answered (docs-fake-marks.ts); any other fake is as it was.
+      const runners = withDocsFakeMarks(sealedRunners, { fakes: docsFakeRoundsOf(resolved, fixtures), read: roundFakeUsage });
+      const applyFixture = seedFileApplier({ docker, rootPath: where.root, repositoryPaths: where.repositoryPaths, items: resolved, helpers: session.helpers, log, onLoaded: noteSeedFile });
       const state: RoundState = {
-        applyFixture, number, session, counted: countedRound.session, resets: countedRound.resets, plan, files: roundFiles, redactor: roundRedactor, startMs, dnsStarted, runners, sealedClose: closeSealed,
+        applyFixture, where, number, session, counted: countedRound.session, resets: countedRound.resets, plan, files: roundFiles, redactor: roundRedactor, startMs, dnsStarted, runners, sealedClose: closeSealed,
         services: resolved.flatMap((item) => (item.env === undefined ? [] : [{ name: item.plan.id, host: item.env.host, env: Object.fromEntries(buildServiceEnvironment({ sandbox: "check", sinkholeUrl: SINKHOLE_URL, dependencies: [item.env] }).entries) }])),
-        resetDeps: roundDeps, ledger: roundLedger, fakes: roundFakes.length === 0 ? undefined : fakeUsagePort(docker, session, roundFakes),
+        resetDeps: roundDeps, ledger: roundLedger, fakes: roundFakeUsage,
       };
       round = state;
 
       // The seeds run INSIDE the round, in the sealed sandbox, from the candidate code: the agent's own migrations are applied, and the helpers hold nothing but what the seeds made.
       const seedSignal = AbortSignal.any([AbortSignal.timeout(SEED_LIMIT_MS), signal]);
-      const roundSeeds = seedPorts((command, seedsSignal) => runners.runProjectCommand(command, seedsSignal), applyFixture, root, input.repositoryPaths);
+      const roundSeeds = seedPorts((command, seedsSignal) => runners.runProjectCommand(command, seedsSignal), applyFixture, where.root, where.repositoryPaths);
       for (const item of resolved) {
         try {
           await seedRun(state.counted, state.resetDeps.filter((dependency) => dependency.id === item.plan.id), roundSeeds, seedSignal);
@@ -1153,9 +1200,15 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
 
   const run: TestServicesRun = {
     ids,
+    useCleanRoots(roots) { cleanRoots = roots; },
+    markNotClean(reason) { notCleanReason = reason; },
     checkRunners() {
       return {
         kind: "sealed",
+        // CLEAN-PROOF-2: with a clean root, the original code is a clean checkout of its commit (never the workspace's files swapped in place), the checks' reports are in the folder the sealed sandbox mounted, and a result that used a private
+        // package from the workspace says so. Without one, a result that ran says it was not on a clean copy.
+        ...(cleanRoots === undefined ? {} : { originalCode: cleanRoots.originalCode, reportRoot: () => cleanRoots!.reportRoot() }),
+        markEntries: (entries: readonly CheckEntry[]): CheckEntry[] => markedEntries(entries, cleanRoots, notCleanReason),
         runProjectCommand: async (command, signal, session) => {
           const result = await currentRound().runProjectCommand(command, signal, session);
           if (result.exitCode !== 0 || result.timedOut) checkFailed = true;
@@ -1175,7 +1228,7 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
           if (open === undefined || open.runners === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "the sealed check round is not open, so no check was run");
           const runners = open.runners;
           try {
-            await resetForNextCheck(open.counted, open.resetDeps, seedPorts((command, seedsSignal) => runners.runProjectCommand(command, seedsSignal), open.applyFixture, root, input.repositoryPaths), signal);
+            await resetForNextCheck(open.counted, open.resetDeps, seedPorts((command, seedsSignal) => runners.runProjectCommand(command, seedsSignal), open.applyFixture, open.where.root, open.where.repositoryPaths), signal);
           } catch (error) {
             for (const id of ids) failures.set(id, "reset_failed");
             throw error;
@@ -1269,6 +1322,22 @@ export interface StartTaskTestServicesInput {
   cancellation?: Pick<WorkerCancellationController, "register"> | undefined;
   /** Slice 3: the run's `fixture-set` callback (callback-client.ts), for a plan with a fake. */
   fixtureSet?: FixtureSetCallback | undefined;
+  /**
+   * AUTO-SERVICES: told the note when an auto-derived plan's services were skipped (the step goes on without them), and what was skipped when a check that fails for want of it may read "couldn't run" (`checksExcusedBy`);
+   * undefined when it may not (the start failed on the project's own files, or the person's own services run beside them).
+   */
+  onAutoServicesSkipped?: ((note: string, skipped: { names: string[]; reason: string } | undefined) => void) | undefined;
+}
+
+/** The start failures the project's own files can cause: the checks run on the CANDIDATE tree, so the change itself (an init file it moved, a seed it broke) may be why the services did not start. */
+const PROJECT_FILE_START_SENTENCES: ReadonlySet<string> = new Set((["init_file", "seed_failed", "seed_changed", "seed_meta_command", "seed_program", "seed_not_allowed"] as const).map((reason) => SENTENCES[reason]));
+
+/**
+ * Whether a check that fails for want of the skipped services may read "couldn't run" (the worker's `servicesNotStarted` mark): only when the start failed for a reason of Rovara's or the machine's (never one the project's files can
+ * cause, so a change that breaks its own service setup stays a failure), and only when no service of the person's runs beside them (a connection error could then be to the person's own service, which DID start).
+ */
+export function checksExcusedBy(reason: string, personsOwn: number): boolean {
+  return personsOwn === 0 && !PROJECT_FILE_START_SENTENCES.has(reason);
 }
 
 /**
@@ -1276,7 +1345,69 @@ export interface StartTaskTestServicesInput {
  * Otherwise starts the run or throws one fixed-sentence error (the task then fails before the agent runs, as a sandbox that cannot start does). A plan with dependencies on a task with no sandbox, on a dev container or
  * in a nightly run is refused.
  */
-export async function startTaskTestServices(input: StartTaskTestServicesInput): Promise<TestServicesRun | undefined> {
+export async function startTaskTestServices(given: StartTaskTestServicesInput): Promise<TestServicesRun | undefined> {
+  // NEVER-BLOCK: a dependency nobody asked for never fails the step. The plan's `autoDerived` says it of all of them (an older broker); a dependency's own `neverBlock` says it of that one (a fake or the emulator beside the person's).
+  const neverBlocks = (plan: TestEnvTaskPlan, dependency: TaskDependencyPlan): boolean => plan.autoDerived === true || dependency.neverBlock === true;
+  if (given.plan === undefined || given.plan.dependencies === undefined || !given.plan.dependencies.some((dependency) => neverBlocks(given.plan!, dependency))) return startPlannedTestServices(given);
+  // FAKES-PROD (integration issue 5), per dependency: a fake whose approved set cannot be delivered now is left out with its own note and the other services still start. Checked before the start, because a CHECKS run
+  // first asks for the set inside a sealed round, where a refusal would leave every check of the round unrun.
+  const planned = await withoutUndeliverableFakes(given.plan, given.fixtureSet);
+  if (planned.left.length > 0) {
+    given.onAutoServicesSkipped?.(autoServicesSkippedNote(planned.left, SENTENCES.fixtures), undefined);
+    (given.config?.log ?? defaultLog)({ event: "test-services.auto.fake_skipped" });
+    if ((planned.plan.dependencies ?? []).length === 0) return undefined;
+  }
+  const input: StartTaskTestServicesInput = { ...given, plan: planned.plan };
+  const dependencies = planned.plan.dependencies ?? [];
+  const optional = dependencies.filter((dependency) => neverBlocks(planned.plan, dependency));
+  if (optional.length === 0) return startPlannedTestServices(input);
+  const required = dependencies.filter((dependency) => !optional.includes(dependency));
+  const skipped = (error: unknown): void => {
+    const reason = error instanceof Error ? error.message.replace(/^RUNTIME_UNAVAILABLE: /u, "") : SENTENCES.start_failed;
+    const names = optional.map((dependency) => dependency.name);
+    const excused = checksExcusedBy(reason, required.length);
+    input.onAutoServicesSkipped?.(autoServicesSkippedNote(names, reason, excused), excused ? { names, reason } : undefined);
+    (input.config?.log ?? defaultLog)({ event: "test-services.auto.skipped" });
+  };
+  try {
+    return await startPlannedTestServices(input);
+  } catch (error) {
+    // A stop that could not be confirmed still ends the step: nothing may run after it.
+    if (error instanceof RunnerKillUnconfirmedError) throw error;
+    skipped(error);
+    if (required.length === 0) return undefined;
+    // The person's own dependencies still start (and still fail the step if they cannot), now without the ones nobody asked for.
+    return startPlannedTestServices({ ...input, plan: { ...planned.plan, dependencies: required } });
+  }
+}
+
+/** How long the check that a fake's set can be delivered may take, per fake. */
+const FAKE_PRECHECK_MS = 15_000;
+
+/** An auto-derived plan without the fakes whose approved set the run's callback cannot deliver now (no callback, a refusal, a set that does not check), and the names of those left out. Never throws. */
+export async function withoutUndeliverableFakes(plan: TestEnvTaskPlan, callback: FixtureSetCallback | undefined): Promise<{ plan: TestEnvTaskPlan; left: string[] }> {
+  const dependencies = plan.dependencies ?? [];
+  if (!dependencies.some((dependency) => dependency.backing === "fake")) return { plan, left: [] };
+  const delivery = callback === undefined ? undefined : createFixtureDelivery(callback);
+  const left = new Set<string>();
+  for (const dependency of dependencies) {
+    if (dependency.backing !== "fake") continue;
+    const digest = dependency.fake?.fixtureSetRef;
+    const ok = delivery !== undefined && digest !== undefined && await delivery(digest, AbortSignal.timeout(FAKE_PRECHECK_MS)).then(() => true, () => false);
+    if (!ok) left.add(dependency.id);
+  }
+  if (left.size === 0) return { plan, left: [] };
+  return { plan: { ...plan, dependencies: dependencies.filter((dependency) => !left.has(dependency.id)) }, left: dependencies.filter((dependency) => left.has(dependency.id)).map((dependency) => dependency.name) };
+}
+
+/** The note a step gives when the services derived from the project's files could not start: their names (catalog words), the fixed reason, and what it means for the checks. */
+export function autoServicesSkippedNote(names: readonly string[], reason: string, excused = true): string {
+  const listed = [...new Set(names)].slice(0, 6).join(", ");
+  const them = names.length === 1 ? "it" : "them";
+  return `Rovara couldn't start ${listed}: ${reason.slice(0, 300)}. This step runs without ${them}; a check that needs ${them} ${excused ? "could not run for that reason, not because of the change" : "fails, and the change may be why"}.`;
+}
+
+async function startPlannedTestServices(input: StartTaskTestServicesInput): Promise<TestServicesRun | undefined> {
   const dependencies = input.plan?.dependencies;
   if (dependencies === undefined) return undefined;
   const refuse = (reason: TestServicesFailureReason): never => { throw agentXError("RUNTIME_UNAVAILABLE", SENTENCES[reason]); };
@@ -1306,12 +1437,13 @@ export async function startTaskTestServices(input: StartTaskTestServicesInput): 
 }
 
 /** The features this worker adds to /ping for test services: the plan feature only when the worker has a test-services configuration (a worker without one would only refuse such a plan). */
-export function testServicesAdvertisedFeatures(environment: NodeJS.ProcessEnv = process.env, shipped: ShippedCatalogFiles = SHIPPED_CATALOG_FILES): Array<typeof TEST_SERVICES_PLAN_FEATURE | typeof TEST_SERVICES_AWS_PLAN_FEATURE | typeof TEST_SERVICES_AWS_ALL_SERVICES_FEATURE | typeof TEST_SERVICES_FAKE_PLAN_FEATURE | typeof TEST_SERVICES_FILE_SEED_FEATURE | typeof TEST_SERVICES_SEED_LOCK_FEATURE> {
+export function testServicesAdvertisedFeatures(environment: NodeJS.ProcessEnv = process.env, shipped: ShippedCatalogFiles = SHIPPED_CATALOG_FILES): Array<typeof TEST_SERVICES_PLAN_FEATURE | typeof TEST_SERVICES_AWS_PLAN_FEATURE | typeof TEST_SERVICES_AWS_ALL_SERVICES_FEATURE | typeof TEST_SERVICES_FAKE_PLAN_FEATURE | typeof TEST_SERVICES_FILE_SEED_FEATURE | typeof TEST_SERVICES_SEED_LOCK_FEATURE | typeof TEST_SERVICES_AUTO_DERIVED_FEATURE> {
   if (testServicesConfigFromEnvironment(environment, undefined, undefined) === undefined) return [];
   if (notPulledRepositories(environment) === "all") return [];
   // Slice 3: a worker whose image carries the catalog's fake server (a helper that runs from the worker's own image) can run a plan with a fake; it needs no image pulled.
   // TS-UX-1 item 9: every worker with test services loads a seed file (service-seed-file.ts). SEED-RISK-1: and checks a locked seed command's script before it runs it (service-seed-lock.ts).
-  const features: Array<typeof TEST_SERVICES_PLAN_FEATURE | typeof TEST_SERVICES_AWS_PLAN_FEATURE | typeof TEST_SERVICES_AWS_ALL_SERVICES_FEATURE | typeof TEST_SERVICES_FAKE_PLAN_FEATURE | typeof TEST_SERVICES_FILE_SEED_FEATURE | typeof TEST_SERVICES_SEED_LOCK_FEATURE> = [TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE];
+  // AUTO-SERVICES: every worker with test services degrades an auto-derived plan's failed start to a note (`startTaskTestServices`).
+  const features: Array<typeof TEST_SERVICES_PLAN_FEATURE | typeof TEST_SERVICES_AWS_PLAN_FEATURE | typeof TEST_SERVICES_AWS_ALL_SERVICES_FEATURE | typeof TEST_SERVICES_FAKE_PLAN_FEATURE | typeof TEST_SERVICES_FILE_SEED_FEATURE | typeof TEST_SERVICES_SEED_LOCK_FEATURE | typeof TEST_SERVICES_AUTO_DERIVED_FEATURE> = [TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, TEST_SERVICES_AUTO_DERIVED_FEATURE];
   // Only a worker whose emulator image IS the table's engine takes a plan naming any service of the table (`resolveEmulator`); the broker adds the feature to a plan that needs it (`featuresForTestPlan`).
   if (emulatorImagePrepulled(shipped, environment)) features.push(TEST_SERVICES_AWS_PLAN_FEATURE);
   if (emulatorServesAllServices(shipped, environment)) features.push(TEST_SERVICES_AWS_ALL_SERVICES_FEATURE);
@@ -1370,9 +1502,20 @@ function shippedEmulatorImage(shipped: ShippedCatalogFiles): { repository: strin
  * pulled (per image: one image failing to pre-pull takes only itself out). Read from the image's own files (cached) and the environment; never a Docker call per ping; any problem is false.
  */
 export function emulatorImagePrepulled(shipped: ShippedCatalogFiles = SHIPPED_CATALOG_FILES, environment: NodeJS.ProcessEnv = process.env): boolean {
-  const image = shippedEmulatorImage(shipped);
+  const image = shippedEmulatorImage(shipped) ?? ownerListEmulatorImage(environment);
   const missing = notPulledRepositories(environment);
   return image !== undefined && missing !== "all" && !missing.has(image.repository);
+}
+
+/**
+ * Code's AWS deployment (and a laptop): the emulator image of the OWNER LIST this worker was handed, that is, the copy of the starter image that ARRIVED at boot (test-services-stage.sh lists only the copies it pulled). There is
+ * no baked catalog on such a worker; the list is what it runs from, and its emulator entry (`ownerCatalogOf`, family `local-aws`) always names the table's engine. Absent when the list has no emulator (it did not arrive, or the install
+ * has none): the worker then offers no AWS feature, exactly as a worker with no baked emulator image.
+ */
+function ownerListEmulatorImage(environment: NodeJS.ProcessEnv): { repository: string; engineVersion: string } | undefined {
+  const list = ownerImageListFrom(environment[TEST_SERVICES_OWNER_IMAGES_ENVIRONMENT]);
+  if (list === undefined || catalogSigningKeysCompiledIn()) return undefined;
+  return normalizeOwnerList(list).some((entry) => entry.family === HOSTED_AWS_EMULATOR_FAMILY) ? { repository: `svc/${HOSTED_AWS_EMULATOR_FAMILY}`, engineVersion: AWS_EMULATOR_ENGINE_VERSION } : undefined;
 }
 
 /**
@@ -1381,7 +1524,7 @@ export function emulatorImagePrepulled(shipped: ShippedCatalogFiles = SHIPPED_CA
  * (`LOCAL_AWS_FORK_KEYS_OF`) and does not advertise `TEST_SERVICES_AWS_ALL_SERVICES_FEATURE`.
  */
 export function emulatorServesAllServices(shipped: ShippedCatalogFiles = SHIPPED_CATALOG_FILES, environment: NodeJS.ProcessEnv = process.env): boolean {
-  return emulatorImagePrepulled(shipped, environment) && shippedEmulatorImage(shipped)?.engineVersion === AWS_EMULATOR_ENGINE_VERSION;
+  return emulatorImagePrepulled(shipped, environment) && (shippedEmulatorImage(shipped) ?? ownerListEmulatorImage(environment))?.engineVersion === AWS_EMULATOR_ENGINE_VERSION;
 }
 
 // ---- the candidate check (Prove, worker side): prepare.ts

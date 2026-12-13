@@ -560,3 +560,28 @@ describe("a Vertex AI shaped call (L4-EVV)", () => {
     expect(lastSettle(await events(hold, vframe()))).toMatchObject({ class: "cap" });
   });
 });
+
+describe("the plan-approval claim (PLAN-APPROVAL-CLAIM)", () => {
+  const CLAIM = "header.payload.signature";
+  const plan: EvalSpendGrant = { ...grant, selection: `plan:${"d".repeat(64)}` };
+  const withClaim = (g: ReturnType<typeof gateway>) => createEvalGatewayAccess(GATEWAY, async () => TOKEN, { fetch: g.fetchImpl, planClaim: CLAIM });
+
+  it("sends the broker's claim, opaque, with a plan-keyed hold and nothing else added to the grant", async () => {
+    const g = gateway();
+    await withClaim(g).hold({ grant: plan, calls: 3, costMicros: 100 });
+    expect(g.holds()).toHaveLength(1);
+    const body = parsed(g.holds()[0]!.body) as { grant: Record<string, unknown>; claim?: string };
+    expect(body.claim).toBe(CLAIM);
+    expect(Object.keys(body).sort()).toEqual(["calls", "claim", "costMicros", "grant"]);
+    expect(Object.keys(body.grant).sort()).toEqual(["company", "connected", "inputsDigest", "maxCalls", "maxCostMicros", "project", "provider", "role", "selection"]);
+  });
+
+  it("never sends it with an ordinary eval grant, and a plan hold without a claim sends none", async () => {
+    const ordinary = gateway();
+    await withClaim(ordinary).hold({ grant, calls: 3, costMicros: 100 });
+    expect(parsed(ordinary.holds()[0]!.body)).not.toHaveProperty("claim");
+    const bare = gateway();
+    await access(bare).hold({ grant: plan, calls: 3, costMicros: 100 });
+    expect(parsed(bare.holds()[0]!.body)).not.toHaveProperty("claim");
+  });
+});

@@ -114,17 +114,17 @@ it("rejects success on an unmatched script and recognizes final-helper finish er
 it("renders the measured matrix deterministically without leaking child messages", async () => {
     const { renderSdkMatrix } = await import("../support/model-sdk-compat-runner.js");
     const cell = { language: "Python", library: "openai", version: "3.50.0", row: "openai", scenario: "text", mode: "normal", variant: "default", result: "PASS", observed: 1, expected: 1, note: "finish-stop:tools-na" };
-    const first = renderSdkMatrix([cell], "a".repeat(40), "3.13.17", "22.23.2");
-    expect(first).toBe(renderSdkMatrix([cell], "a".repeat(40), "3.13.17", "22.23.2"));
+    const first = renderSdkMatrix([cell], "a".repeat(40), "3.13.17", "22.24.0");
+    expect(first).toBe(renderSdkMatrix([cell], "a".repeat(40), "3.13.17", "22.24.0"));
     expect(first).toContain("PASS: 1");
     expect(first).toContain("| 1/1 | finish-stop:tools-na |");
     expect(first).not.toContain("compat-text");
-    expect(() => renderSdkMatrix([cell], "untrusted", "3.13.17", "22.23.2")).toThrow();
-    expect(() => renderSdkMatrix([cell], "a".repeat(40), "@owner", "22.23.2")).toThrow();
-    for (const bad of [{...cell,library:"unknown"},{...cell,language:"unknown"},{...cell,version:"@owner"}]) expect(() => renderSdkMatrix([bad], "a".repeat(40), "3.13.17", "22.23.2")).toThrow();
+    expect(() => renderSdkMatrix([cell], "untrusted", "3.13.17", "22.24.0")).toThrow();
+    expect(() => renderSdkMatrix([cell], "a".repeat(40), "@owner", "22.24.0")).toThrow();
+    for (const bad of [{...cell,library:"unknown"},{...cell,language:"unknown"},{...cell,version:"@owner"}]) expect(() => renderSdkMatrix([bad], "a".repeat(40), "3.13.17", "22.24.0")).toThrow();
     for (const note of ["[click](https://bad)", "![x[y]](https://bad)", "[x][ref]", "@owner", "#123", "<img>", "# heading", "> quote", "---", "```", "~~~", "hidden\u200b", "hidden\ufe0f", "x".repeat(1024 * 1024)])
-        expect(() => renderSdkMatrix([{ ...cell, note }], "a".repeat(40), "3.13.17", "22.23.2")).toThrow();
-    expect(() => renderSdkMatrix([{ ...cell, observed: Infinity }], "a".repeat(40), "3.13.17", "22.23.2")).toThrow();
+        expect(() => renderSdkMatrix([{ ...cell, note }], "a".repeat(40), "3.13.17", "22.24.0")).toThrow();
+    expect(() => renderSdkMatrix([{ ...cell, observed: Infinity }], "a".repeat(40), "3.13.17", "22.24.0")).toThrow();
 });
 it("uses operation-specific retry defaults, including transport retries and Cohere's unary-only retry loop", async () => {
     const { expectedSdkAttempts } = await import("../support/model-sdk-compat-policy.js");

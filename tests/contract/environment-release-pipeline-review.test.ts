@@ -63,7 +63,8 @@ describe("P1 review: production pipeline", () => {
     // PIPELINE-TRIGGER-ENVIRONMENT (2026-12-06; pin before it: 8589ba63dd0fd376e4232af045b8894c258d30be96bed7f7d798d5d4d5a4dcf4): the mainline push trigger's packages FilePaths include gains aws-adapters, environment and gateway-client. Nothing else changed.
     // RELEASE-DATA-WAS-NOW (2026-12-10): re-pinned from 5afe2804ed169c5ff3c8fa2a029e73f8f8fa313b772a2c8fcb169e3d289a834f; see PRODUCTION_PIPELINE_TEMPLATE_SHA256 in environment-release-pipeline.test.ts.
     // READ-TEST-SERVICE-MIRROR (2026-12-12): re-pinned from 3aab8ae653655775f639ad60fc9f5542ba0005db7cef29ab8983f72ee9f85e01; see PRODUCTION_PIPELINE_TEMPLATE_SHA256 in environment-release-pipeline.test.ts (one added release-role statement).
-    expect(digest).toBe("0bbad880afcafa90740f06c81bc1e84ace11bc162e441a47f1abd981991e6b02");
+    // REQUALIFY + PLATFORM-SAFETY (2026-12-13): re-pinned from 0bbad880afcafa90740f06c81bc1e84ace11bc162e441a47f1abd981991e6b02; see PRODUCTION_PIPELINE_TEMPLATE_SHA256 in environment-release-pipeline.test.ts (two release-role statements and a description).
+    expect(digest).toBe("13434d72fcb9bbcdf92cd98e3ab016a8a928db583f8969db573e6392c4d34d29");
   });
 });
 

@@ -23,7 +23,9 @@ import { z } from "zod";
 import type { CitationFileReader } from "../citations/citation-check.js";
 import { checkWikiPage, storeCheckCache } from "./check.js";
 import { wikiBuildNotesKey, wikiBuildPartition, wikiBuildRunKey, wikiExpiryOf, wikiPageDoneKey, type WikiRunScope } from "./keys.js";
-import { planWikiPages } from "./plan.js";
+import { WIKI_TOPIC_PLAN_ID, WikiTopicPlanDraftSchema } from "@agentx/contracts";
+import { limitsWithMeasured, namedWikiLimits, type WikiMeasured } from "./measured.js";
+import { acceptTopicPlan, planFolders, planWikiPages, topicPagePlan, type PlannedTopic } from "./plan.js";
 import { releaseWikiBuildSlot, reserveWikiBuildSlot, type WikiCompanySlot } from "./company-cap.js";
 import { cleanWikiNotes, frameWikiNotes, wikiPageInstructions } from "./prompt.js";
 
@@ -101,6 +103,12 @@ export interface WikiBuildPointer {
    * for the project instead of a person's standing (`WikiPageLoopDeps.upkeepOn`), and the store's record says `nightly` with no starter. Only `prepareUnattendedWikiRefresh` sets it.
    */
   unattended?: true;
+  /** Rovara started this build by itself (a project connected, or gained a repository): the store's record says `auto`. Only the automatic starter sets it, and it always comes with `unattended`. */
+  trigger?: "auto";
+  /** The topics the wiki's planning step chose (they keep their pages from build to build). Undefined: never planned. */
+  topics?: PlannedTopic[];
+  /** The dearest single page of this build so far, in cents (cost per page, measured). */
+  maxPageCents?: number;
   /** The task of the run this one re-started after that run's preparation found its pinned commit gone from the default branch (a rewrite): ONE automatic new snapshot per attempt, so a run that has this never starts another. */
   resnapshotOf?: string;
   /** The chips the person turned on with Build (only when the body had them): a new snapshot of a first build plans the same pages from them, never from the map's defaults. */
@@ -173,6 +181,8 @@ export interface WikiBuildReadDeps {
    * when its run ended with what it really cost. Absent: such a page is charged at its reserve.
    */
   taskSpendUsd?: ((taskId: string) => Promise<number | undefined>) | undefined;
+  /** What the project's finished builds measured (cost per page and the dearest page), or undefined: the placeholder limits stand (`limitsWithMeasured`). Throws or undefined: not measured. */
+  measured?: ((project: string) => Promise<WikiMeasured | undefined>) | undefined;
 }
 
 /** What the whole build spent: earlier runs plus this one. NaN when an earlier spend did not read. */
@@ -229,7 +239,7 @@ export async function wikiBuildState(deps: WikiBuildReadDeps, project: string): 
   const pointer = await readWikiBuildPointer(deps.store, deps.companyId, project);
   if (pointer === undefined) return { status: "none", limits: effectiveWikiBuildLimits(await deps.limitSetting?.(project), await deps.limitLock?.()), payer: "project" };
   const summary: WikiBuildSummary = {
-    pagesPlanned: pointer.plan.length, pagesWritten: pointer.pagesWritten, pagesKeptFromEarlier: pointer.keptFromEarlier.length,
+    pagesPlanned: pointer.plan.filter((page) => page.kind !== "topic_plan").length, pagesWritten: pointer.pagesWritten, pagesKeptFromEarlier: pointer.keptFromEarlier.length,
     claimsKept: pointer.claimsKept, claimsDropped: pointer.claimsDropped, spentCents: buildSpendOf(pointer),
   };
   const base = { limits: pointer.limits, taskId: pointer.taskId, startedAt: pointer.startedAt, summary, payer: "project" as const };
@@ -312,12 +322,14 @@ async function requireKey(deps: WikiBuildDeps): Promise<void> {
 async function launch(
   deps: WikiBuildDeps, personId: string, project: string, requestId: string,
   shape: {
-    pins: WikiBuildPins; plan: WikiPagePlan[]; keptFromEarlier: string[]; continuedFrom?: string; notes: string | undefined; notesBy?: string; buildKind: "first" | "refresh"; spentEarlierCents: number; unattended?: true; resnapshotOf?: string; chipsOn?: string[];
+    pins: WikiBuildPins; plan: WikiPagePlan[]; keptFromEarlier: string[]; continuedFrom?: string; notes: string | undefined; notesBy?: string; buildKind: "first" | "refresh"; spentEarlierCents: number; unattended?: true; trigger?: "auto"; topics?: PlannedTopic[]; maxPageCents?: number; resnapshotOf?: string; chipsOn?: string[];
     leftOut?: Array<{ repo: string; path: string }>; notWritten?: Array<{ pageId: string; reason: string }>; tooLarge?: string[];
   }, seenTaskId: string | undefined,
 ): Promise<string> {
   const starter = deps.starter!;
-  const limits = effectiveWikiBuildLimits(await deps.limitSetting?.(project), await deps.limitLock?.());
+  const measured = await deps.measured?.(project).catch(() => undefined);
+  const [setting, lock] = [await deps.limitSetting?.(project), await deps.limitLock?.()];
+  const limits = limitsWithMeasured(effectiveWikiBuildLimits(setting, lock), measured, shape.plan.length, namedWikiLimits(setting, lock));
   const startedAt = new Date(deps.now()).toISOString();
   const companySlot = await reserveWikiBuildSlot(deps.store, deps.companyId, project, Date.parse(startedAt), Date.parse(startedAt) + (limits.wallClockMin + STALE_GRACE_MIN) * 60_000);
   const payer = { kind: WIKI_BUILD_PAYER_KIND, project };
@@ -325,6 +337,9 @@ async function launch(
     companySlot, orgId: deps.companyId, project, taskId, requestId, requestedBy: personId, startedAt, limits, pins: shape.pins, plan: shape.plan, keptFromEarlier: shape.keptFromEarlier,
     ...(shape.continuedFrom === undefined ? {} : { continuedFrom: shape.continuedFrom }), doneIds: [], pagesWritten: 0, claimsKept: 0, claimsDropped: 0, spentCents: 0, spentEarlierCents: shape.spentEarlierCents, payer, buildKind: shape.buildKind,
     ...(shape.unattended === true ? { unattended: true as const } : {}),
+    ...(shape.trigger === undefined ? {} : { trigger: shape.trigger }),
+    ...(shape.topics === undefined ? {} : { topics: shape.topics }),
+    ...(shape.maxPageCents === undefined ? {} : { maxPageCents: shape.maxPageCents }),
     ...(shape.resnapshotOf === undefined ? {} : { resnapshotOf: shape.resnapshotOf }),
     ...(shape.chipsOn === undefined ? {} : { chipsOn: shape.chipsOn }),
     ...(shape.leftOut === undefined || shape.leftOut.length === 0 ? {} : { leftOut: shape.leftOut }),
@@ -376,12 +391,12 @@ export async function startWikiBuild(
   if (pins === undefined) throw agentXError("CONFIG_INVALID", WIKI_BUILD_WORDS.noRepositories);
   const limits = effectiveWikiBuildLimits(await deps.limitSetting?.(project), await deps.limitLock?.());
   const notes = cleanWikiNotes(parsed.data.notes);
-  const planResult = planWikiPages({ map, repositories: pins.map((pin) => pin.repo), pages: limits.pages, chipsOn: parsed.data.chipsOn, notes });
+  const planResult = planWikiPages({ map, repositories: pins.map((pin) => pin.repo), pages: limits.pages, chipsOn: parsed.data.chipsOn, notes, topics: before?.topics });
   const planned = planResult.pages;
   const refresh = options?.refresh;
   const plan = refresh === undefined ? planned : planned.filter((page) => refresh.include(page));
   if (refresh !== undefined && plan.length === 0) throw agentXError("CONFIG_INVALID", WIKI_CONTROLS_WORDS.nothingToRefresh);
-  await launch(deps, personId, project, parsed.data.requestId, { pins, plan, keptFromEarlier: [], notes, buildKind: before === undefined && refresh === undefined ? "first" : "refresh", spentEarlierCents: 0, leftOut: planResult.leftOut, ...(parsed.data.chipsOn === undefined ? {} : { chipsOn: parsed.data.chipsOn }) }, before?.taskId);
+  await launch(deps, personId, project, parsed.data.requestId, { pins, plan, keptFromEarlier: [], notes, buildKind: before === undefined && refresh === undefined ? "first" : "refresh", spentEarlierCents: 0, leftOut: planResult.leftOut, ...(before?.topics === undefined ? {} : { topics: before.topics }), ...(parsed.data.chipsOn === undefined ? {} : { chipsOn: parsed.data.chipsOn }) }, before?.taskId);
   await recordNow(deps, project);
   return { status: 202, view: await wikiBuildState(deps, project) };
 }
@@ -399,6 +414,8 @@ export type UnattendedRefreshSkip = "no_wiki" | "nothing_to_refresh" | "busy" | 
  */
 export async function prepareUnattendedWikiRefresh(
   deps: WikiBuildDeps, project: string, requestId: string, include: (page: WikiPagePlan) => boolean, owner: string,
+  /** `auto`: Rovara's own build when a project connects or gains a repository (the record says `auto`; the run goes on while the company's automatic runs are on, not only while nightly upkeep is). */
+  options?: { auto?: boolean },
 ): Promise<{ skip: UnattendedRefreshSkip } | { limits: WikiBuildLimits; launch(): Promise<{ taskId: string; duplicate: boolean }>; existing?: { taskId: string } }> {
   if (!z.string().uuid().safeParse(requestId).success) throw bodyError();
   if (deps.starter === undefined || !deps.modelAccessConfigured) return { skip: "needs_ai_key" };
@@ -406,7 +423,8 @@ export async function prepareUnattendedWikiRefresh(
   try { key = await deps.aiKey(); } catch { key = "unknown"; }
   if (key === "missing") return { skip: "needs_ai_key" };
   const before = await readWikiBuildPointer(deps.store, deps.companyId, project);
-  const limits = effectiveWikiBuildLimits(await deps.limitSetting?.(project), await deps.limitLock?.());
+  const [setting, lock] = [await deps.limitSetting?.(project), await deps.limitLock?.()];
+  const limits = effectiveWikiBuildLimits(setting, lock);
   if (before?.requestId === requestId) return { limits, launch: async () => ({ taskId: before.taskId, duplicate: true }), existing: { taskId: before.taskId } };
   try { await deps.requireNewWork?.(project); } catch { return { skip: "unavailable" }; }
   if (before !== undefined && endWordOf(before, deps.now()) === undefined) return { skip: "busy" };
@@ -414,13 +432,13 @@ export async function prepareUnattendedWikiRefresh(
   if (map === undefined) return { skip: "no_map" };
   const pins = pinsOf(await deps.defaultBranchHeads(project), map);
   if (pins === undefined) return { skip: "no_repositories" };
-  const planResult = planWikiPages({ map, repositories: pins.map((pin) => pin.repo), pages: limits.pages, chipsOn: undefined, notes: undefined });
+  const planResult = planWikiPages({ map, repositories: pins.map((pin) => pin.repo), pages: limits.pages, chipsOn: undefined, notes: undefined, topics: before?.topics });
   const plan = planResult.pages.filter((page) => include(page));
   if (plan.length === 0) return { skip: "nothing_to_refresh" };
   return {
-    limits,
+    limits: limitsWithMeasured(limits, await deps.measured?.(project).catch(() => undefined), plan.length, namedWikiLimits(setting, lock)),
     launch: async () => {
-      const taskId = await launch(deps, owner, project, requestId, { pins, plan, keptFromEarlier: [], notes: undefined, buildKind: "refresh", spentEarlierCents: 0, unattended: true, leftOut: planResult.leftOut }, before?.taskId);
+      const taskId = await launch(deps, owner, project, requestId, { pins, plan, keptFromEarlier: [], notes: undefined, buildKind: options?.auto === true && before === undefined ? "first" : "refresh", spentEarlierCents: 0, unattended: true, ...(options?.auto === true ? { trigger: "auto" as const } : {}), ...(before?.topics === undefined ? {} : { topics: before.topics }), leftOut: planResult.leftOut }, before?.taskId);
       await recordNow(deps, project);
       return { taskId, duplicate: false };
     },
@@ -466,7 +484,7 @@ async function repinned(deps: WikiBuildDeps, project: string, before: WikiBuildP
   if (pins === undefined) throw agentXError("CONFIG_INVALID", WIKI_BUILD_WORDS.noRepositories);
   const names = new Set(pins.map((pin) => pin.repo));
   const untouched = before.buildKind === "first" && before.keptFromEarlier.length === 0 && before.doneIds.length === 0;
-  const replanned = untouched ? planWikiPages({ map, repositories: [...names], pages: limits.pages, chipsOn: before.chipsOn, notes }) : undefined;
+  const replanned = untouched ? planWikiPages({ map, repositories: [...names], pages: limits.pages, chipsOn: before.chipsOn, notes, topics: before.topics }) : undefined;
   const plan = replanned?.pages ?? before.plan.filter((page) => page.repo === undefined || names.has(page.repo));
   if (plan.length === 0) throw agentXError("CONFIG_INVALID", WIKI_BUILD_WORDS.nothingToContinue);
   return { pins, plan, leftOut: replanned?.leftOut ?? before.leftOut?.filter((entry) => names.has(entry.repo)) };
@@ -495,7 +513,17 @@ async function relaunch(
     ...(before.chipsOn === undefined ? {} : { chipsOn: before.chipsOn }),
     ...(leftOut === undefined ? {} : { leftOut }), ...(before.notWritten === undefined ? {} : { notWritten: before.notWritten }),
     ...(before.tooLarge === undefined ? {} : { tooLarge: before.tooLarge }),
+    ...carriedOver(before),
   }, before.taskId);
+}
+
+/** What a continued run keeps of the run before it: the planned topics, who started it (Rovara by itself) and its dearest page so far. */
+function carriedOver(before: Pick<WikiBuildPointer, "topics" | "trigger" | "maxPageCents">): Pick<WikiBuildPointer, "topics" | "trigger" | "maxPageCents"> {
+  return {
+    ...(before.topics === undefined ? {} : { topics: before.topics }),
+    ...(before.trigger === undefined ? {} : { trigger: before.trigger }),
+    ...(before.maxPageCents === undefined ? {} : { maxPageCents: before.maxPageCents }),
+  };
 }
 
 /** The request id of the one automatic new snapshot of a run: derived from the run's task, so a repeat of the hook answers the first (and starts nothing more). */
@@ -591,7 +619,7 @@ export interface WikiPageLoopDeps {
    * Lead 4 N1: whether nightly upkeep is still ON for this company's project, read live before every page of an UNATTENDED run (its requester is the project's system owner, which has no standing as a person). Absent
    * or failing: not on, and the run ends `access_lost` (never a page without the switch).
    */
-  upkeepOn?: ((project: string) => Promise<boolean>) | undefined;
+  upkeepOn?: ((project: string, options?: { auto?: boolean }) => Promise<boolean>) | undefined;
   /** Told once when an unattended run ends because the gateway paused upkeep (its reason): the admins' notice is written there. A failure here never changes the run's end. */
   onUpkeepPaused?: ((scope: WikiRunScope, reason: UpkeepPauseReason) => Promise<void>) | undefined;
 }
@@ -626,11 +654,24 @@ function dominantDropReason(dropped: Record<string, number>): string {
   return Object.entries(dropped).sort(([, a], [, b]) => b - a)[0]?.[0] ?? "uncited";
 }
 
+/** The store's word for who started a build: Rovara by itself (`auto`), the nightly upkeep, or a person's first build or refresh. */
+function recordKindOf(pointer: Pick<WikiBuildPointer, "unattended" | "trigger" | "buildKind">): WikiBuildRecord["kind"] {
+  if (pointer.unattended === true) return pointer.trigger === "auto" ? "auto" : "nightly";
+  return pointer.buildKind === "refresh" ? "refresh" : "first";
+}
+
+/** Cost per build, measured: what the build planned (the planning step is not a page) and its dearest page. */
+function costOf(pointer: Pick<WikiBuildPointer, "plan" | "maxPageCents">): Pick<WikiBuildRecord, "pagesPlanned" | "maxPageCents"> {
+  const pagesPlanned = Math.min(1_000, pointer.plan.filter((page) => page.kind !== "topic_plan").length);
+  const max = pointer.maxPageCents;
+  return max === undefined || !Number.isSafeInteger(max) ? { pagesPlanned } : { pagesPlanned, maxPageCents: Math.min(1_000_000, max) };
+}
+
 /** The store's build record of a run, as it stands. Pure. */
 export function wikiBuildRecordOf(pointer: WikiBuildPointer): WikiBuildRecord {
   // The report's lists, from what the run kept: pages finished without a page (with the check's reason, when the store's record has a word for it) and the folders left out for the page limit. Only values the record's own schema accepts go in.
   const { dropped, skipped } = reportListsOf(pointer);
-  const kind: WikiBuildRecord["kind"] = pointer.unattended === true ? "nightly" : pointer.buildKind === "refresh" ? "refresh" : "first";
+  const kind = recordKindOf(pointer);
   const word = pointer.end?.word;
   return {
     buildId: pointer.taskId, kind, state: word === undefined ? "running" : word === "built" ? "done" : word === "stopped_by_person" || word === "budget_used" || word === "pages_used" || word === "upkeep_paused" || word === "page_too_large" ? "stopped" : "failed",
@@ -638,6 +679,8 @@ export function wikiBuildRecordOf(pointer: WikiBuildPointer): WikiBuildRecord {
     repos: pointer.pins.map((pin) => ({ repo: pin.repo, commit: pin.commit })),
     counts: { pagesWritten: pointer.pagesWritten, claimsKept: pointer.claimsKept, claimsDropped: pointer.claimsDropped, skipped: skipped.length },
     dropped, skipped, ...(Number.isSafeInteger(buildSpendOf(pointer)) ? { spentCents: buildSpendOf(pointer) } : {}),
+    // Cost per build, measured: what the build planned and its dearest page (the estimate and the caps are derived from finished builds' figures).
+    ...costOf(pointer),
     ...(word === undefined || STOP_REASON[word] === undefined ? {} : { stopReason: STOP_REASON[word] }),
   };
 }
@@ -674,7 +717,8 @@ async function jobFor(deps: WikiPageLoopDeps, pointer: WikiBuildPointer, page: W
   // that dies unreported (a Stop, a crash, a lost machine) cost at most its reserve, which is exactly what a continue charges for a page that was out: the cap cannot be slipped past by stopping and continuing (review M2).
   const capLeft = Math.max(0, pointer.limits.budgetCents - (Number.isSafeInteger(pointer.spentEarlierCents) ? pointer.spentEarlierCents : pointer.limits.budgetCents));
   const ceiling = Math.min(capLeft, Math.max(0, spentCents) + pointer.limits.pageReserveCents);
-  return { kind: "page", page, pins: pointer.pins, instructions: wikiPageInstructions(page, pointer.pins), spendCeilingCents: ceiling, ...(framed === undefined ? {} : { notes: framed }) };
+  const folders = page.kind === "topic_plan" ? pointer.plan.flatMap((entry) => (entry.kind === "module" && entry.repo !== undefined && entry.path !== undefined ? [{ repo: entry.repo, path: entry.path }] : [])) : undefined;
+  return { kind: "page", page, pins: pointer.pins, instructions: wikiPageInstructions(page, pointer.pins, folders === undefined ? {} : { folders }), spendCeilingCents: ceiling, ...(framed === undefined ? {} : { notes: framed }) };
 }
 
 async function ended(deps: WikiPageLoopDeps, scope: WikiRunScope, word: WikiBuildEndWord): Promise<WikiPageJob> {
@@ -701,7 +745,7 @@ export async function nextWikiPage(deps: WikiPageLoopDeps, scope: WikiRunScope, 
   let standing: WikiBuildStanding["access"];
   try {
     // A nightly refresh was started by no person: it goes on only while upkeep is ON for this project (read now), and never on any person's standing.
-    standing = pointer.unattended === true ? (deps.upkeepOn !== undefined && await deps.upkeepOn(pointer.project) ? "manage" : "none") : (await deps.standing(pointer.requestedBy, pointer.project)).access;
+    standing = pointer.unattended === true ? (deps.upkeepOn !== undefined && await deps.upkeepOn(pointer.project, { auto: pointer.trigger === "auto" }) ? "manage" : "none") : (await deps.standing(pointer.requestedBy, pointer.project)).access;
   } catch { standing = "none"; }
   if (standing !== "manage") return ended(deps, scope, "access_lost");
   if (pointer.stop !== undefined) return ended(deps, scope, "stopped_by_person");
@@ -712,7 +756,7 @@ export async function nextWikiPage(deps: WikiPageLoopDeps, scope: WikiRunScope, 
   }
   const next = remainingPages(pointer)[0];
   if (next === undefined) return ended(deps, scope, "built");
-  if (pointer.doneIds.length >= pointer.limits.pages) return ended(deps, scope, "pages_used");
+  if (pointer.doneIds.filter((id) => id !== WIKI_TOPIC_PLAN_ID).length >= pointer.limits.pages) return ended(deps, scope, "pages_used");
   if (!wikiPageFits(buildSpendOf({ spentCents: spent, spentEarlierCents: pointer.spentEarlierCents }), pointer.limits)) return ended(deps, scope, "budget_used");
   const grant = await deps.store.update({
     key: wikiBuildRunKey(scope), ops: [change.set("granted", { pageId: next.id, at: new Date(deps.now()).toISOString() })],
@@ -767,6 +811,44 @@ async function checkedPage(deps: WikiPageLoopDeps, scope: WikiRunScope, pointer:
   });
 }
 
+/** The pointer change that keeps the dearest page so far (cost per page, measured): what this page cost is the spend now less the spend the broker already knew. */
+function maxPageOps(pointer: Pick<WikiBuildPointer, "spentCents" | "maxPageCents">, spent: number): Array<ReturnType<typeof change.set>> {
+  const cost = Math.max(0, spent - pointer.spentCents);
+  return cost > (pointer.maxPageCents ?? 0) ? [change.set("maxPageCents", cost)] : [];
+}
+
+/**
+ * The planning step's answer: the topic pages it chose (`acceptTopicPlan`: cleaned, folders checked against the plan's own folders, capped) are appended to the plan, in one write with the step's done mark. A draft that
+ * cannot be read leaves the wiki's topics unplanned, so a later build asks again; a plan with nothing usable is a plan of no topics.
+ */
+async function submitTopicPlan(deps: WikiPageLoopDeps, scope: WikiRunScope, pointer: WikiBuildPointer, page: WikiPagePlan, rawDraft: unknown, spent: number, skipped: boolean): Promise<WikiPageReceipt> {
+  const readable = !skipped && WikiTopicPlanDraftSchema.safeParse(rawDraft).success;
+  const room = pointer.limits.pages - pointer.plan.filter((entry) => entry.kind !== "topic_plan").length;
+  const topics = readable ? acceptTopicPlan(rawDraft, { repositories: new Set(pointer.pins.map((pin) => pin.repo)), folders: planFolders(pointer.plan), room }) : [];
+  const known = new Set(pointer.plan.map((entry) => entry.id));
+  const fresh = topics.map((topic, index) => topicPagePlan(topic, index)).filter((entry) => !known.has(entry.id));
+  await deps.store.update({ key: wikiBuildRunKey(scope), ops: [change.set("spentCents", spent)], condition: when.and(when.eq("taskId", scope.taskId), when.lte("spentCents", spent)) });
+  const at = new Date(deps.now()).toISOString();
+  const marked = await deps.store.transact([
+    {
+      kind: "update", key: wikiBuildRunKey(scope),
+      ops: [
+        change.set("doneIds", [...pointer.doneIds, page.id]), change.remove("granted"), ...maxPageOps(pointer, spent),
+        ...(fresh.length === 0 ? [] : [change.set("plan", [...pointer.plan, ...fresh] as unknown as JsonValue)]),
+        ...(readable ? [change.set("topics", topics as unknown as JsonValue)] : []),
+      ],
+      condition: when.and(when.eq("taskId", scope.taskId), when.eq("granted.pageId", page.id)),
+    },
+    {
+      kind: "put",
+      item: { ...wikiPageDoneKey(scope, page.id), entityType: "WIKI_BUILD_PAGE_DONE", orgId: scope.orgId, project: scope.project, taskId: scope.taskId, pageId: page.id, written: false, claimsKept: 0, claimsDropped: 0, dropped: {}, complete: readable, at, ...wikiExpiryOf(deps.now()) },
+    },
+  ]);
+  if (!marked.applied) throw agentXError("CALLBACK_FORBIDDEN", "this page was not handed out, or the build has ended");
+  await recordBuild(deps, scope);
+  return { pageId: page.id, kept: false, claimsKept: 0, claimsDropped: 0, complete: readable };
+}
+
 export interface WikiPageReceipt { pageId: string; kept: boolean; claimsKept: number; claimsDropped: number; complete: boolean }
 
 /**
@@ -786,6 +868,7 @@ export async function submitWikiPage(deps: WikiPageLoopDeps, scope: WikiRunScope
   // A page's own ceiling: `first` ends the run (and is remembered), `repeat` (the same page again after a Continue) skips the page and the build goes on.
   const ceiling = pageCeilingHit(pointer, answer, page.id);
   if (answer.failure !== undefined && ceiling !== "repeat") return await endOnFailure(deps, scope, pointer, answer, page.id, spent, ceiling === "first");
+  if (page.kind === "topic_plan") return await submitTopicPlan(deps, scope, pointer, page, answer.draft, spent, ceiling === "repeat");
   const checked = await checkedPage(deps, scope, pointer, page, answer.draft, ceiling === "repeat");
   if (checked.page !== undefined) {
     // The check can take a while: the page is written only if this run still holds this page (no new run replaced it meanwhile).
@@ -808,7 +891,7 @@ export async function submitWikiPage(deps: WikiPageLoopDeps, scope: WikiRunScope
       kind: "update", key: wikiBuildRunKey(scope),
       ops: [
         change.set("doneIds", [...pointer.doneIds, page.id]), change.remove("granted"),
-        ...notWrittenOps(pointer, page.id, checked),
+        ...notWrittenOps(pointer, page.id, checked), ...maxPageOps(pointer, spent),
         change.add("pagesWritten", checked.page === undefined ? 0 : 1), change.add("claimsKept", checked.claimsKept), change.add("claimsDropped", checked.claimsDropped),
       ],
       condition: when.and(when.eq("taskId", scope.taskId), when.eq("granted.pageId", page.id)),

@@ -55,8 +55,8 @@ const intent: E2EFeaturePlanIntent = {
 const target = { targetId: "web-1", applicationId: "ordinary-orders", runtimeProfileId: "web-phase-unavailable", accountProfileId: "synthetic", kind: "web" as const, browser: "chromium" as const, viewport: { width: 1280, height: 720 } };
 const policy: E2EPolicy = { schemaVersion: 1, policyRevision: 1, executionMode: "trusted-scenarios", baselineScenarioIds: ["render-orders-success", "render-orders-refusal", "render-orders-invalid-data"], targets: [target], defaultSandboxProfileId: "default-sandbox", fallback: "mock-unconnected", modelRouteRevision: null, capture: { screenshots: false, traces: false, video: false, downloads: false }, limits: { runTimeoutMs: 60_000, startupTimeoutMs: 10_000, preparationTimeoutMs: 10_000, caseTimeoutMs: 10_000, maxActionsPerCase: 10, maxModelRequests: 1, maxInputTokens: 1, maxOutputTokens: 1, maxSpendUsd: null } };
 const binding = { deploymentMode: "ec2-ebs" as const, launchTemplateId: "lt-0123456789abcdef", subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef" }], volumeSizeGiB: 32, volumeType: "gp3" as const };
-const runnerEnvironment = { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.23.2" };
-const runnerToolchain = { execPath: process.execPath, version: "v22.23.2" as const, platform: process.platform, arch: process.arch };
+const runnerEnvironment = { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.24.0" };
+const runnerToolchain = { execPath: process.execPath, version: "v22.24.0" as const, platform: process.platform, arch: process.arch };
 const featureKey = e2eFeatureVerifierKey("local-catalog", "default-sandbox");
 const featureRecord = { pk: featureKey.pk, sk: featureKey.sk, schemaVersion: 1 as const, entityType: "E2E_FEATURE_VERIFIER" as const, runtimeCatalogId: "local-catalog", catalogRevision: 4,
   profileId: "default-sandbox", bindingDigest: sha(Buffer.from(canonicalJson(binding))), binding, manifestDigest: "d".repeat(64),

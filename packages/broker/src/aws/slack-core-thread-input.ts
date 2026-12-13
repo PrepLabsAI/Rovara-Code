@@ -16,6 +16,8 @@ export interface CoreThreadNoteAnswer {
   started?: { path?: "QUICK" | "FULL"; link?: string };
   /** UX lane I: with the notice `plan_note_saved`, the task's page in the app (where known). */
   link?: string;
+  /** With the notice `status_answer`: the task's status line (fixed words from its state). */
+  words?: string;
 }
 
 const refused = (notice: ThreadInputNotice): CoreThreadNoteAnswer => ({ outcome: "refused", notice, core: true });
@@ -56,5 +58,5 @@ export async function coreThreadNote(table: EngineStateTable, entry: CoreTaskEnt
     actor: { channel: SLACK_CHANNEL, tenant: input.thread.teamId, userId: input.userId },
     messageId: input.messageTs, text: input.text, mention: input.mention, smallTalk: input.smallTalk, ...(input.choiceWord === true ? { choiceWord: true } : {}),
   });
-  return { outcome: result.outcome, ...("notice" in result ? { notice: result.notice } : {}), ...("started" in result ? { started: result.started } : {}), ...("link" in result && result.link !== undefined ? { link: result.link } : {}), core: true };
+  return { outcome: result.outcome, ...("notice" in result ? { notice: result.notice } : {}), ...("started" in result ? { started: result.started } : {}), ...("link" in result && result.link !== undefined ? { link: result.link } : {}), ...("words" in result ? { words: result.words } : {}), core: true };
 }

@@ -1,0 +1,6 @@
+{"input": "How fast do refunds arrive?", "recorded_answer_contains": "5 business days"}
+{"input": "What is the API rate limit?", "recorded_answer_contains": "60 requests per minute"}
+{"input": "Where is personal data stored?", "recorded_answer_contains": "EU"}
+{"input": "How long are backups kept?", "recorded_answer_contains": "30 days"}
+{"input": "Can I cancel any time?", "recorded_answer_contains": "cancel"}
+{"input": "How many projects on a free workspace?", "recorded_answer_contains": "3 projects"}

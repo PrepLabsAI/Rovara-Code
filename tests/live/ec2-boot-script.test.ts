@@ -380,7 +380,7 @@ describe.skipIf(!ENABLED)("EC2 boot script on amd64", () => {
     const result = await boot(config(), "blank", { containedPullFailures: 99 });
     expect(result.exit, result.log).toBe(0);
     expect(result.count(`docker pull ${WORKER_IMAGE}`)).toBe(1);
-    expect(result.count("docker pull node@sha256:48e4b67d85f87bd551df43704e24d252f56cc5f8e9718841aace50f19948f0f9")).toBe(5);
+    expect(result.count("docker pull node@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070")).toBe(5);
     expect(result.log).toContain("optional verifier image unavailable; worker continues");
     expect(result.unit).toContain("ExecStart=");
     expect(result.env).toContain("TMPDIR=/tmp");

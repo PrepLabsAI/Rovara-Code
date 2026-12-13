@@ -4,7 +4,7 @@
 //     NOTHING: a worker that does not list `task.browserEvidenceCoding.v1` (a previous-release worker refuses both fields on a coding run) still runs the task; the dispatcher drops the recipe, the flag and the upload action
 //     for it (`browserEvidenceUnsupportedBy`). A project with no recipe is sent exactly what it was.
 // Either way the capability names the `browser-evidence` upload for THIS operation only (the saved sign-in only for a verification run).
-import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type PlanDocument, type WorkflowSnapshot, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_SIGNED_IN_FEATURE, SignedInDispatchSchema, type PageCheck, type SignedInDispatch } from "@agentx/contracts";
+import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type PlanDocument, type WorkflowSnapshot, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_SIGNED_IN_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, SignedInDispatchSchema, type PageCheck, type SignedInDispatch } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { approvedCodingPlan } from "./plan-input.js";
@@ -66,7 +66,8 @@ async function signedInMember(deps: Pick<TaskFlowDeps, "browserEvidence">, task:
   if (found === undefined) return {};
   const linked = new Set(checks.flatMap((check) => check.proves));
   const claims = flatClaims(plan?.claims ?? []).filter((claim) => linked.has(claim.id)).map((claim) => ({ claimId: claim.id, text: claim.text.replace(/\s+/gu, " ").trim().slice(0, 500) }));
-  const parsed = SignedInDispatchSchema.safeParse({ schemaVersion: "signed-in-dispatch/v1", checks, claims, app: found.app, auth: found.auth });
+  // Path b: the APPROVED plan's sign-up setup rides along (the plan is read from the recorded approval, so what runs is what the person approved).
+  const parsed = SignedInDispatchSchema.safeParse({ schemaVersion: "signed-in-dispatch/v1", checks, claims, app: found.app, auth: found.auth, ...(plan?.signUpSetup === undefined ? {} : { signUp: plan.signUpSetup }) });
   return parsed.success ? { browserEvidenceSignedIn: parsed.data } : {};
 }
 
@@ -108,9 +109,20 @@ export function withoutUnsupportedPageChecks(payload: Record<string, unknown>, f
 
 /** Rung 3: a verification run's signed-in checks go only to a worker that lists the feature; an older worker is sent the run without the field (its strict parse would refuse it) and the signed-in checks read "Couldn't check". The drop is logged. */
 export function withoutUnsupportedSignedInChecks(payload: Record<string, unknown>, features: readonly string[], log: (entry: { event: string }) => void): void {
-  if (payload["browserEvidenceSignedIn"] === undefined || features.includes(BROWSER_EVIDENCE_SIGNED_IN_FEATURE)) return;
-  delete payload["browserEvidenceSignedIn"];
-  log({ event: "browser_evidence_signed_in_dropped_unsupported_worker" });
+  const signedIn = payload["browserEvidenceSignedIn"];
+  if (signedIn === undefined) return;
+  if (!features.includes(BROWSER_EVIDENCE_SIGNED_IN_FEATURE)) {
+    delete payload["browserEvidenceSignedIn"];
+    log({ event: "browser_evidence_signed_in_dropped_unsupported_worker" });
+    return;
+  }
+  // Path b: a worker that runs signed-in checks but not the sign-up setup would refuse the `signUp` member (its strict parse); the checks are sent without it and path b reads "Couldn't check".
+  if (typeof signedIn === "object" && signedIn !== null && "signUp" in signedIn && !features.includes(SIGNED_IN_SIGN_UP_FEATURE)) {
+    const { signUp: _setup, ...rest } = signedIn as Record<string, unknown>;
+    void _setup;
+    payload["browserEvidenceSignedIn"] = rest;
+    log({ event: "browser_evidence_sign_up_setup_dropped_unsupported_worker" });
+  }
 }
 
 /** A coding run sent to a worker that cannot take the recipe runs as it always did: the recipe and `evidenceCapture` (which only goes with it there) are dropped, and the drop is logged. */

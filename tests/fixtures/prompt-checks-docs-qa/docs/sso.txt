@@ -1,0 +1,3 @@
+Sso
+
+In short: single sign-on is available on the Team plan and above.

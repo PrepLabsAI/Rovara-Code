@@ -9,7 +9,9 @@ const WORKER_FILE = "packages/worker/src/model-record-store-task.ts";
 // F8's named consumers: TE-F1c's cache glue (`createRecordReplay`, `createTaskRecordingStore`) and the eval's changed-prompt classifier (`planRecording`). A new consumer is a new line here.
 const F1C_CONSUMERS = ["packages/worker/src/model-record-cache.ts",
   // EVAL-WIRE-CHANGED-PROMPT-CLASSIFIER (#796): the eval's changed-prompt classifier reads F8's planRecording locally over the F4 report (no store, no recording, no network).
-  "packages/worker/src/verification/eval-changed-prompt.ts"];
+  "packages/worker/src/verification/eval-changed-prompt.ts",
+  // PROMPT-CHECKS (12-13): the AI behaviour check's answer taker reads the model request F8's `readModelRequest` parses (the app's own call at the model helper, to take the answer and judge it); no store, no recording.
+  "packages/worker/src/verification/prompt-check-answers.ts"];
 const OWN = new Set([...CONTRACT_FILES, WORKER_FILE, "packages/contracts/src/index.ts", ...F1C_CONSUMERS]);
 const MODULES = ["model-record-key", "model-record-policy", "model-recording-store", "model-record-replay", "model-record-store-task"];
 const NAMES = /\b(?:createRecordReplay|modelRecordKey|modelRecordKeyOfView|readModelRequest|modelPromptSegments|planRecording|matchChangedItems|decideRecording|createMemoryRecordingStore|createTaskRecordingStore|recordedDependencyFor|recordingPlacement|RECORDING_STORE_TASK_CACHE)\b/u;

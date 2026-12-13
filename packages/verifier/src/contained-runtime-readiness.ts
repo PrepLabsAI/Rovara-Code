@@ -1,3 +1,5 @@
+import { PINNED_NODE_VERSION } from "@agentx/contracts";
+
 export type ContainedRuntimePrerequisites = Readonly<{
   profileId: string | undefined;
   nodeVersion: string;
@@ -15,7 +17,7 @@ export function evaluateContainedRuntimePrerequisites(input: ContainedRuntimePre
   if (input.profileId !== "darwin-arm64-colima-v1" && input.profileId !== "linux-x64-docker-v1") {
     return Object.freeze({ status: "unavailable", reason: "unsupported-runtime-host" });
   }
-  if (input.nodeVersion !== "v22.23.2") return Object.freeze({ status: "unavailable", reason: "worker-node-version-mismatch" });
+  if (input.nodeVersion !== PINNED_NODE_VERSION) return Object.freeze({ status: "unavailable", reason: "worker-node-version-mismatch" });
   if (!input.privatePathsReady) return Object.freeze({ status: "unavailable", reason: "private-runtime-paths-unavailable" });
   if (!input.pinnedImageReady) return Object.freeze({ status: "unavailable", reason: "pinned-contained-image-unavailable" });
   return Object.freeze({ status: "ready", profileId: input.profileId });

@@ -10,6 +10,8 @@ import { z } from "zod";
 import type { Browser } from "playwright-core";
 import { SIGNED_IN_ASSERTION_RESULTS, SignedInPageAssertionSchema, SignedInRecipeSchema, type SignedInAssertionResult, type SignedInPageAssertion } from "@agentx/contracts";
 import { createProviderBridge } from "../hosted-auth/provider-bridge.js";
+import { createEgressGuard } from "./signed-in-egress.js";
+import { createSignUp, type MailSource } from "./signed-in-signup.js";
 import { createChromiumSignedInDriver } from "./signed-in-chromium.js";
 import { loadStorageState } from "./signed-in-repo-login.js";
 import type { SignedInIssuedValue } from "./signed-in-secrets.js";
@@ -21,8 +23,8 @@ export const SIGNED_IN_STEP_SECRET_ENV = "ROVARA_SIGNED_IN_STEP_SECRET";
 /** The most a step may print: a few lines of verdicts and the values one sign-in issued. */
 export const SIGNED_IN_STEP_OUTPUT_MAX_BYTES = 128 * 1024;
 export const SIGNED_IN_STEP_ASSERTIONS_MAX = 8;
-/** The session paths a step can run. Path b (sign-up) needs mail and role commands in the sandbox, which the production runner does not have yet: a recipe with it is "couldn't check". */
-export const SIGNED_IN_STEP_PATHS = ["a", "c"] as const;
+/** The session paths a step can run. Path b (sign-up) is two steps of one role (`signUp.stage`): the account is made in the browser, the worker runs the role's command in the sandbox between them, and the account then signs in through the app's form. */
+export const SIGNED_IN_STEP_PATHS = ["a", "b", "c"] as const;
 
 export const SignedInStepPlanSchema = z.object({
   schemaVersion: z.literal("signed-in-step/v1"),
@@ -39,6 +41,17 @@ export const SignedInStepPlanSchema = z.object({
    * An app that signs in through a hosted provider: Rovara's stand-in runs beside it on the sandbox's loopback (`target`), and the browser may load the app's origin and these named origins, which the step answers from the stand-in
    * itself (the provider bridge). Nothing else is reachable, and a real provider's host the page asks for is refused and printed as a name.
    */
+  /**
+   * Path b (the plan's sign-up setup): `sign_up` makes the role's account through the app's own sign-up form (and follows the confirmation mail of the fake inbox, when `mail` is given) and ends; `sign_in` signs the account in through
+   * the app's form and reads the assertions, as path a does. The worker runs the role's command between the two, in the sandbox. A role whose account a command makes has only the second.
+   */
+  signUp: z.object({
+    stage: z.enum(["sign_up", "sign_in"]),
+    paths: z.array(z.string().regex(/^\/[\x21-\x7e]{0,127}$/u)).min(1).max(1),
+    fields: z.array(z.object({ label: z.string().min(1).max(60), value: z.string().min(1).max(80) }).strict()).max(4),
+    /** The fake inbox's read API on the sandbox's loopback. Absent: the sign-up sends no confirmation mail. */
+    mail: z.object({ baseUrl: z.string().regex(/^http:\/\/127\.0\.0\.1:\d{4,5}$/u) }).strict().optional(),
+  }).strict().optional(),
   standIn: z.object({
     target: z.string().regex(/^http:\/\/127\.0\.0\.1:\d{4,5}$/u),
     origins: z.array(z.string().regex(/^https?:\/\/[A-Za-z0-9.-]{1,253}(?::\d{1,5})?$/u)).min(1).max(16),
@@ -46,6 +59,7 @@ export const SignedInStepPlanSchema = z.object({
 }).strict().superRefine((plan, context) => {
   if (plan.recipe.sessionPath !== plan.path) context.addIssue({ code: "custom", path: ["path"], message: "the step's path is the recipe's path" });
   if (!plan.recipe.roles.some((role) => role.profileId === plan.roleProfileId)) context.addIssue({ code: "custom", path: ["roleProfileId"], message: "a role of the recipe" });
+  if ((plan.path === "b") !== (plan.signUp !== undefined)) context.addIssue({ code: "custom", path: ["signUp"], message: "path b has a sign-up part, and no other path does" });
 });
 export type SignedInStepPlan = z.infer<typeof SignedInStepPlanSchema>;
 
@@ -142,7 +156,45 @@ function stepDriver(plan: SignedInStepPlan, secret: SignedInStepSecret, browser:
     app: { start: () => Promise.resolve("ready" as const), stop: () => Promise.resolve() },
     accounts: [{ profileId: plan.roleProfileId, ...(secret.login ?? secret.account) }],
     ...(minted === undefined ? {} : { minter: () => Promise.resolve({ name: minted.name, value: minted.value }) }),
+    // Path b, second step: the account exists already (the first step made it, and the worker set its role), so only the app's form is left.
+    ...(plan.path === "b" ? { signUp: () => Promise.resolve(true) } : {}),
   });
+}
+
+/**
+ * Path b, first step: the role's account is made through the app's own sign-up form, in a context of its own that only the app's origin can load, and the confirmation mail is followed when the plan asks for it. The step prints the
+ * state, every value the sign-up issued (the session cookies, and the confirmation link and the tokens in it: the worker tells them to its register) and the count of refused requests, and no verdict. The page's words and what was typed never
+ * leave this process.
+ */
+async function signUpStage(plan: SignedInStepPlan, secret: SignedInStepSecret, deps: SignedInStepDeps, deadline: number, now: () => number): Promise<SignedInStepLine[]> {
+  const setup = plan.signUp!;
+  const origin = `http://127.0.0.1:${String(plan.port)}`;
+  const role = plan.recipe.roles.find((item) => item.profileId === plan.roleProfileId)!;
+  const guard = createEgressGuard(origin);
+  const links: SignedInIssuedValue[] = [];
+  const mail: MailSource | undefined = setup.mail === undefined ? undefined : { kind: "mailpit", baseUrl: setup.mail.baseUrl };
+  const signUp = createSignUp({ paths: setup.paths, extraFields: setup.fields, ...(mail === undefined ? {} : { mail }), register: (values) => { links.push(...values); }, stepTimeoutMs: Math.max(1_000, Math.min(8_000, deadline - now())) });
+  const context = await deps.browser.newContext({ serviceWorkers: "block", acceptDownloads: false });
+  let ok: boolean;
+  let sessionValues: SignedInIssuedValue[] = [];
+  try {
+    await context.route("**/*", (routed) => (guard.allows(routed.request().url()) ? routed.continue() : routed.abort("blockedbyclient")));
+    const page = await context.newPage();
+    ok = (await signUp.parts.browser({ page, origin, recipe: plan.recipe, role, account: secret.account })).ok;
+    const state = await context.storageState().catch(() => undefined);
+    sessionValues = state === undefined ? [] : [
+      ...state.cookies.map((cookie): SignedInIssuedValue => ({ kind: "cookie", name: cookie.name, value: cookie.value, httpOnly: cookie.httpOnly, minted: false })),
+      ...state.origins.flatMap((item) => item.localStorage.map((entry): SignedInIssuedValue => ({ kind: "storage", name: entry.name, value: entry.value }))),
+    ];
+  } catch { ok = false; } finally { await context.close().catch(() => undefined); }
+  const issued = [...links, ...sessionValues].map(issuedLine);
+  // A value this step cannot print can never reach the worker's register: the sign-up then counts as failed, as for a sign-in.
+  const unprintable = issued.some((line) => !SignedInStepLineSchema.safeParse(line).success);
+  return [
+    ...issued.filter((line) => SignedInStepLineSchema.safeParse(line).success),
+    { t: "signin", status: ok && !unprintable ? "ok" : "failed" },
+    { t: "blocked", count: guard.blocked() },
+  ];
 }
 
 /**
@@ -156,6 +208,7 @@ export async function runSignedInStep(plan: SignedInStepPlan, secret: SignedInSt
   if (ready !== "ready") return [{ t: "signin", status: ready }];
   const hosted = hostedOf(plan, secret);
   if (plan.path === "c" && secret.minted === undefined && hosted === undefined) return [{ t: "signin", status: "unavailable" }];
+  if (plan.path === "b" && plan.signUp?.stage === "sign_up") return signUpStage(plan, secret, deps, deadline, now);
   const driver = stepDriver(plan, secret, deps.browser, hosted);
   const lines: SignedInStepLine[] = [];
   const signed = await driver.signIn({ side: plan.side, path: plan.path, recipe: plan.recipe, roleProfileId: plan.roleProfileId });

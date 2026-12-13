@@ -69,7 +69,9 @@ describe("a locked seed at run time", () => {
     const source = await readFile(new URL("../../packages/worker/src/test-services-run.ts", import.meta.url), "utf8");
     const calls = source.split("seedPorts(").slice(1, -1).map((part) => part.slice(0, part.indexOf(";")));
     expect(calls).toHaveLength(3);
-    for (const call of calls) expect(call).toMatch(/, root, input\.repositoryPaths\)/u);
+    // The working phase seeds in the workspace; the sealed round and the reseed seed where the round runs (CLEAN-PROOF-2: a clean copy's `where.root`, else the workspace), with that place's own repositories.
+    expect(calls[0]).toMatch(/, root, input\.repositoryPaths\)/u);
+    for (const call of calls.slice(1)) expect(call).toMatch(/, (?:open\.)?where\.root, (?:open\.)?where\.repositoryPaths\)/u);
     expect(source).toMatch(/lockHolds: \(command, lock\) => seedLockHoldsInCheckout\(rootPath, repositoryPaths, command, lock\)/u);
   });
 });

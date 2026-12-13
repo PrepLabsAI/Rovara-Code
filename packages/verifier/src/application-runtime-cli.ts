@@ -8,7 +8,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { E2ERoundSchema, E2ERunBindingSchema, E2EApplicationCliHostDescriptorSchema, E2EApplicationEvidenceRefSchema,
   E2ETargetSchema,
-  ProjectSetupRunnerToolchainSchema, canonicalJson, copyBoundedE2EJsonData,
+  PINNED_NODE_VERSION, ProjectSetupRunnerToolchainSchema, canonicalJson, copyBoundedE2EJsonData,
   type E2ERound, type E2ERunBinding, type ProjectSetupRunnerToolchain } from "@agentx/contracts";
 import { compareE2EApplicationPublicList, type E2EApplicationSelectionPacket } from "./application-identity.js";
 import { validateE2ECompiledApplicationAdmission, type E2ECompiledApplicationSuite } from "./application-scenarios.js";
@@ -375,7 +375,7 @@ export type E2EActualApplicationCliInput = Readonly<{ compiled: E2ECompiledAppli
 export async function runE2EApplicationActualCli(input: E2EActualApplicationCliInput): Promise<E2EActualApplicationRun> {
   const toolchain = ProjectSetupRunnerToolchainSchema.parse(input.runnerToolchain);
   if (toolchain.version !== process.version || toolchain.execPath !== process.execPath || toolchain.platform !== process.platform || toolchain.arch !== process.arch
-    || process.version !== "v22.23.2" || !isAbsolute(toolchain.execPath)) throw new Error("application runner does not match the exact ready-registry Node 22 toolchain");
+    || process.version !== PINNED_NODE_VERSION || !isAbsolute(toolchain.execPath)) throw new Error("application runner does not match the exact ready-registry Node 22 toolchain");
   const snapshot = validateE2ECompiledApplicationAdmission(input.compiled, input.snapshot);
   const binding = E2ERunBindingSchema.parse(input.binding); const round = E2ERoundSchema.parse(input.round);
   if (binding.groupId !== input.compiled.group.groupId || binding.runId !== round.groupBindings.find((item) => item.groupId === binding.groupId)?.runId

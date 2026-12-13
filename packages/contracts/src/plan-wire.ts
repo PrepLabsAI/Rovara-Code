@@ -126,6 +126,29 @@ const WirePageExpectSchema = z.object({
   equals: z.string().optional().describe("kind text only: the exact text expected"),
 }).strict();
 
+/** One pass rule of an AI behaviour check, flat: `text` goes with contains, not_contains, regex and rubric; `max` with max_chars; json_valid has neither. */
+const WirePromptRuleSchema = z.object({
+  kind: z.enum(["rubric", "contains", "not_contains", "regex", "json_valid", "max_chars"]).describe("rubric: a sentence a judge reads; the others are exact rules checked in code"),
+  text: z.string().optional().describe("the sentence, the text or the pattern"),
+  max: z.number().optional().describe("kind max_chars only: the most characters an answer may have"),
+}).strict();
+
+const WirePromptCheckSchema = z.object({
+  id: z.string().describe("ai1, ai2 and so on (at most ai8)"),
+  proves: z.array(z.string()).describe("the IDs of the requirements this input speaks to; may be empty for a guard"),
+  role: z.enum(["proves", "guards"]).describe("proves: the new behaviour a requirement asks for (it must fail on the old prompt). guards: behaviour that must not break"),
+  input: z.string().describe("one input the app's AI feature receives, as a customer would type it"),
+  source: z.enum(["drafted", "project_eval", "golden_file"]).describe("drafted by you, or taken from the project's own eval cases or golden files"),
+  sourceRef: z.string().optional().describe("the repository path of the case when it is not drafted"),
+  rules: z.array(WirePromptRuleSchema),
+}).strict();
+
+const WirePromptRunnerSchema = z.object({
+  command: z.array(z.string()).describe("the argv of the runner command (no shell), for example [\"python\", \"rovara/prompt_runner.py\"]"),
+  cwd: z.string().optional().describe("a folder of the repository to run in; leave out for the root"),
+  file: z.string().optional().describe("the runner's own file when this task adds it"),
+}).strict();
+
 const WirePageCheckSchema = z.object({
   id: z.string().describe("pc1, pc2 and so on"),
   proves: z.array(z.string()).describe("the IDs of the requirements this check proves"),
@@ -139,6 +162,30 @@ const WireSignedInCheckSchema = z.object({
   role: z.enum(["admin", "member"]).describe("the test account that looks at the page: admin or member (not an ARIA role)"),
   route: z.string().describe("the page's path on the app's own address, such as /orders"),
   expect: z.array(WirePageExpectSchema).describe("exactly one positive (visible or text) and one hidden expectation for this role"),
+}).strict();
+
+const WireSignUpCommandSchema = z.object({
+  executable: z.string().describe("a plain program name, or ./ and a path inside the repository; it runs directly with no shell"),
+  args: z.array(z.string()).describe("its arguments, one per item; one holds {{email}}, and {{password}} and {{role}} may be used (Rovara fills them per run; never write a real email, password or secret)"),
+}).strict();
+
+const WireSignUpRoleSchema = z.object({
+  role: z.enum(["admin", "member"]).describe("the test account this setup makes"),
+  how: z.enum(["form", "command"]).describe("form: the app's own sign-up page; command: a short command of the app's own (a seed script) that makes the account itself. Set only the members of that way and leave the others out"),
+  path: z.string().optional().describe("form: the sign-up page's path on the app's own address, such as /signup"),
+  fields: z.array(z.object({ label: z.string(), value: z.string() }).strict()).optional().describe("form: the extra fields the sign-up asks for besides email and password, by the label a person reads, with a plain value (a name, a company); never a password or a secret"),
+  confirmByEmail: z.boolean().optional().describe("form: true when the app mails a confirmation link that the new account must follow before it can sign in"),
+  setRole: WireSignUpCommandSchema.optional().describe("form: a command that gives the new account this role (a fresh sign-up has the app's default role)"),
+  command: WireSignUpCommandSchema.optional().describe("command: the command that makes the account with its role"),
+}).strict();
+
+const WireSignUpSetupSchema = z.object({
+  roles: z.array(WireSignUpRoleSchema).describe("one setup for each role the signed-in checks use"),
+  mail: z.object({
+    hostEnv: z.string().optional().describe("the name of the setting the app reads for its mail server's host, such as SMTP_HOST"),
+    portEnv: z.string().optional().describe("the name of the setting for its port, such as SMTP_PORT"),
+    urlEnv: z.string().optional().describe("instead of host and port: the name of the one setting that holds the mail server's URL, such as SMTP_URL"),
+  }).strict().optional().describe("only when a form sign-up has confirmByEmail"),
 }).strict();
 
 const whyEntry = z.object({ text: z.string(), author: z.string() }).strict();
@@ -164,9 +211,13 @@ const planShape = {
   checks: z.array(WireCheckSchema).optional().describe("the checks that prove the claims; leave out when none applies, and then give noChecksReason"),
   noChecksReason: z.string().optional().describe("one sentence saying why no check applies"),
   proofInWords: z.array(z.object({ claimId: z.string(), words: z.string() }).strict()).optional().describe("for each top-level claim a check proves: one plain sentence, at most 90 characters, saying what the proof does"),
+  provesTests: z.array(z.object({ claimId: z.string(), tests: z.array(z.string()) }).strict()).optional().describe("for each claim a test check proves: the test (or tests) that prove THIS claim, each as a test file, a test name, or file::name (for example tests/auth.test.ts::rejects a wrong password), so a test of another claim is never read as its proof"),
   noCheck: z.array(z.object({ claimId: z.string(), kind: z.enum(["appearance", "other", "hosted_auth"]), reason: z.string() }).strict()).optional().describe("for each top-level claim no check can prove: why (appearance when it is about how something looks)"),
   signedInChecks: z.array(WireSignedInCheckSchema).optional().describe("only when the prompt asks for signed-in checks: what a page shows to an admin and to a member, tied to the requirements it proves"),
+  signUpSetup: WireSignUpSetupSchema.optional().describe("only when the prompt asks for the sign-up setup of the signed-in checks: how each test account is made"),
   pageChecks: z.array(WirePageCheckSchema).optional().describe("only when the prompt asks for page checks: what a page of the running app must show, tied to the requirements it proves"),
+  promptChecks: z.array(WirePromptCheckSchema).optional().describe("only when the prompt asks for AI behaviour checks: inputs for the app's AI feature and the rules an answer must pass, run on the old and the new prompt"),
+  promptRunner: WirePromptRunnerSchema.optional().describe("with promptChecks: the one command that makes the app answer one input"),
 };
 
 const RequirementsWireSchema = z.object(commonShape).strict();
@@ -187,7 +238,7 @@ function present(entry: Json): Json {
 }
 
 /** The optional lists a strict provider may fill with an empty list to say "none": an empty one is the same as one left out (the reader wants at least one entry in each). */
-const OPTIONAL_LISTS: readonly string[] = ["filesChanged", "notInPlan", "expectedTestChanges", "setupChanges", "interfaces", "alternatives", "risks", "proofInWords", "noCheck", "pageChecks", "signedInChecks"];
+const OPTIONAL_LISTS: readonly string[] = ["filesChanged", "notInPlan", "expectedTestChanges", "setupChanges", "interfaces", "alternatives", "risks", "proofInWords", "provesTests", "noCheck", "pageChecks", "signedInChecks", "promptChecks"];
 /** The plan's own `risks` is required (it may hold "None"); only the design's `risks` is optional. */
 const isOptionalList = (key: string, inside: string | undefined): boolean => OPTIONAL_LISTS.includes(key) && (key !== "risks" || inside === "design");
 
@@ -240,6 +291,19 @@ function checkOf(check: WireCheck): Json {
     : present({ label: common.label, kind: check.kind, cwd: common.cwd, path: check.path, text: check.text, timeoutSeconds: common.timeoutSeconds, proves: common.proves, expectOnBase: common.expectOnBase });
 }
 
+/** An AI behaviour check as the document holds it: each rule's unused members are dropped (`text` or `max` only where its kind takes one). */
+function promptCheckOf(check: Json): Json {
+  const rules = Array.isArray(check["rules"]) ? (check["rules"] as unknown[]).filter(isRecord).map((rule) => present({ kind: rule["kind"], text: rule["text"], max: rule["max"] })) : check["rules"];
+  return present({ ...check, rules });
+}
+
+/** The AI behaviour members of the document (`promptChecks`, `promptRunner`) from the answer tool's arguments. */
+function promptMembersOf(wire: Json): Json {
+  const checks = wire["promptChecks"];
+  const runner = wire["promptRunner"];
+  return { promptChecks: Array.isArray(checks) ? (checks as unknown[]).filter(isRecord).map(promptCheckOf) : checks, promptRunner: isRecord(runner) ? present(runner) : runner };
+}
+
 function setupChangeOf(item: WireSetupChange): Json {
   const cite = item.citePath === undefined || item.citePath === null ? {} : { cite: present({ path: item.citePath, line: item.citeLine }) };
   const base = { id: item.id, kind: item.kind };
@@ -259,6 +323,12 @@ function pageCheckOf(check: Json): Json {
     return present({ kind: item["kind"], by, equals: item["equals"] });
   }) : check["expect"];
   return { ...check, expect };
+}
+
+/** The sign-up setup as the document holds it. A form sign-up that does not say whether it confirms by email does not (a form that then needs a mail ends "couldn't check", never a pass). */
+function signUpSetupOf(raw: unknown): unknown {
+  if (!isRecord(raw) || !Array.isArray(raw["roles"])) return raw;
+  return { ...raw, roles: (raw["roles"] as unknown[]).map((role) => (isRecord(role) && role["how"] === "form" && role["confirmByEmail"] === undefined ? { ...role, confirmByEmail: false } : role)) };
 }
 
 /**
@@ -287,9 +357,12 @@ export function planFromWire(args: unknown): Json {
     return keyed.size === 0 ? undefined : Object.fromEntries(keyed);
   };
   set("proofInWords", byClaim(wire["proofInWords"], (item) => item["words"]));
+  set("provesTests", byClaim(wire["provesTests"], (item) => item["tests"]));
   set("noCheck", byClaim(wire["noCheck"], (item) => present({ kind: item["kind"], reason: item["reason"] })));
   set("signedInChecks", Array.isArray(wire["signedInChecks"]) ? (wire["signedInChecks"] as unknown[]).filter(isRecord).map(pageCheckOf) : wire["signedInChecks"]);
+  set("signUpSetup", signUpSetupOf(wire["signUpSetup"]));
   set("pageChecks", Array.isArray(wire["pageChecks"]) ? (wire["pageChecks"] as unknown[]).filter(isRecord).map(pageCheckOf) : wire["pageChecks"]);
+  for (const [member, value] of Object.entries(promptMembersOf(wire))) set(member, value);
   set("setupChanges", Array.isArray(wire["setupChanges"]) ? (wire["setupChanges"] as unknown[]).filter(isRecord).map((item) => setupChangeOf(item as unknown as WireSetupChange)) : wire["setupChanges"]);
   set("workBreakdown", isRecord(wire["workBreakdown"]) ? { schemaVersion: 1, ...wire["workBreakdown"] } : wire["workBreakdown"]);
   set("noChangeNeeded", wire["noChangeNeeded"]);

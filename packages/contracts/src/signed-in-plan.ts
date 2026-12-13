@@ -17,6 +17,7 @@ import { PAGE_EXPECTATIONS_MAX, PageExpectationSchema, isPositivePageExpectation
 import { AuthFactsSchema } from "./project-profile.js";
 import type { ScenarioProofResult } from "./scenario-proof.js";
 import { SignInMarkSchema, type SignInMark } from "./sign-in-mark.js";
+import { SignUpSetupSchema } from "./signed-in-sign-up-setup.js";
 import { SIGNED_IN_ASSERTIONS_MAX, SIGNED_IN_WORDS, SignedInSideSchema, signedInProofOf, signedInRoleCheckIssues, type SignedInProofInput, type SignedInReason, type SignedInRole, type SignedInRoleCheck, SessionPathSchema } from "./signed-in-check.js";
 
 /** Most signed-in checks a plan holds, and most units (requirements) a task runs: each unit starts the app on both sides. */
@@ -94,6 +95,8 @@ export const SignedInDispatchSchema = z.object({
   app: SignedInDispatchAppSchema,
   /** The named auth fields only (`AuthFactsSchema` drops an extra key): an extra key of the profile is dropped here, not sent to the worker. */
   auth: AuthFactsSchema,
+  /** Path b: how each test account is made, from the APPROVED plan's `signUpSetup`. Sent only to a worker that lists `SIGNED_IN_SIGN_UP_FEATURE`; absent for any other plan. */
+  signUp: SignUpSetupSchema.optional(),
 }).strict();
 export type SignedInDispatch = z.infer<typeof SignedInDispatchSchema>;
 /** What the broker reads from the profile for a dispatch: the verified app and its sign-in facts. */
@@ -105,6 +108,8 @@ export const BROWSER_EVIDENCE_SIGNED_IN_FEATURE = "task.browserEvidenceSignedIn.
  * "Couldn't check", and weakest-wins then holds back a requirement a plain test would have proved). So the planner is asked for `signedInChecks` only for a worker that lists THIS feature, which a worker advertises only while a runner is set.
  */
 export const SIGNED_IN_RUNNER_FEATURE = "task.signedInRunner.v1" as const;
+/** The worker feature that says its signed-in runner also runs the plan's sign-up setup (path b): it parses `signUp` in the dispatch and the `signUpSetup` member of a plan. Without it the planner is not asked for the setup and the field is not sent. */
+export const SIGNED_IN_SIGN_UP_FEATURE = "task.signedInSignUp.v1" as const;
 
 // ---- the rows the worker keeps (verdict data only: ids and results, never a page's text)
 

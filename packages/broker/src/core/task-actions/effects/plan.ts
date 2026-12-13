@@ -19,7 +19,7 @@ const REFUSAL_REASON: Record<string, "stale" | "not_yours" | "not_offered"> = {
   // A plan above $25 is approved only by a company owner or admin: this person may not (the page and the card say why).
   needs_admin: "not_yours",
 };
-function refusalOf(reason: string): Error {
+export function refusalOf(reason: string): Error {
   const mapped = REFUSAL_REASON[reason] ?? "not_yours";
   const code = mapped === "stale" ? "TASK_ACTION_STALE" : mapped === "not_offered" ? "TASK_ACTION_NOT_OFFERED" : "FORBIDDEN";
   // A plan above $25 refused for its approver's role says so (the fixed "not allowed" sentence would tell the asker they may approve it).
@@ -52,12 +52,16 @@ export async function planApproveWhen(env: ActionEnv, task: TaskRecord, caller: 
   return planApproveBlocked(task) || planApproveNeedsAdmin(task, caller) ? undefined : planWhen(env, task, caller);
 }
 
-export async function planWhen(env: ActionEnv, task: TaskRecord, caller: ActionCaller | undefined): Promise<ActionBinding | undefined> {
+/**
+ * `factsOptional` (JOURNEY-CODE, J7): Ask for changes and Reject need nothing of the plan's card facts (no limit to accept, no part left out), so a plan whose facts cannot be read right now is still decided by them: the person is never left with a
+ * waiting plan and no button. Approve (and Approve anyway) keep needing the facts, so what they ask the person to accept is always shown.
+ */
+export async function planWhen(env: ActionEnv, task: TaskRecord, caller: ActionCaller | undefined, factsOptional = false): Promise<ActionBinding | undefined> {
   const waiting = documentWaiting(task);
   if (waiting === undefined || env.plan === undefined) return undefined;
   if (caller !== undefined) {
     const facts = await env.plan.facts(caller, task).catch(() => undefined);
-    if (facts === undefined || (facts.risk === "high" && env.plan.decidesHighRisk !== true)) return undefined;
+    if ((facts === undefined && !factsOptional) || (facts?.risk === "high" && env.plan.decidesHighRisk !== true)) return undefined;
   }
   return { revision: waiting.workflow.revision, digest: waiting.digest };
 }

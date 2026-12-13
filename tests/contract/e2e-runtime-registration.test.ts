@@ -27,8 +27,8 @@ import { fakeLinuxEnvironment, fakeProbeRunner, privateEvidenceRoot, webApiChall
 const digest = (value: unknown) => createHash("sha256").update(canonicalJson(value)).digest("hex");
 const binding = { deploymentMode: "ec2-ebs" as const, launchTemplateId: "lt-0123456789abcdef",
   subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef" }], volumeSizeGiB: 32, volumeType: "gp3" as const };
-const runnerEnvironment = { ci: true as const, trustNoticeShown: false as const, os: "linux 6.8.0", arch: "x64", runtime: "node v22.23.2" };
-const runnerToolchain = { execPath: "/opt/node/bin/node", version: "v22.23.2" as const, platform: "linux", arch: "x64" };
+const runnerEnvironment = { ci: true as const, trustNoticeShown: false as const, os: "linux 6.8.0", arch: "x64", runtime: "node v22.24.0" };
+const runnerToolchain = { execPath: "/opt/node/bin/node", version: "v22.24.0" as const, platform: "linux", arch: "x64" };
 const capabilities: E2ERuntimeCapabilityDescriptor = E2ERuntimeCapabilityDescriptorSchema.parse({
   schemaVersion: "e2e-runtime-capabilities/v1", profileId: "web-profile", kind: "web",
   host: { os: "linux", arch: "x64" }, engine: { name: "playwright", version: "1.0.0", spiVersion: 1 },
@@ -106,10 +106,10 @@ describe("authenticated E2E runtime catalog projection", () => {
     expect(E2EFeatureVerifierCatalogRecordSchema.safeParse(E2EFeatureVerifierRecordSchema.parse({
       schemaVersion: 1, entityType: "E2E_FEATURE_VERIFIER", runtimeCatalogId: "legacy", catalogRevision: 1,
       profileId: "default-sandbox", bindingDigest: digest(binding), binding, manifestDigest: "a".repeat(64),
-      runnerEnvironment: { ci: true, trustNoticeShown: false, os: "linux", arch: "x64", runtime: "node v22.23.2" },
-      runnerEnvironmentDigest: digest({ ci: true, trustNoticeShown: false, os: "linux", arch: "x64", runtime: "node v22.23.2" }),
-      runnerToolchain: { execPath: "/opt/node/bin/node", version: "v22.23.2", platform: "linux", arch: "x64" },
-      runnerToolchainDigest: digest({ execPath: "/opt/node/bin/node", version: "v22.23.2", platform: "linux", arch: "x64" }),
+      runnerEnvironment: { ci: true, trustNoticeShown: false, os: "linux", arch: "x64", runtime: "node v22.24.0" },
+      runnerEnvironmentDigest: digest({ ci: true, trustNoticeShown: false, os: "linux", arch: "x64", runtime: "node v22.24.0" }),
+      runnerToolchain: { execPath: "/opt/node/bin/node", version: "v22.24.0", platform: "linux", arch: "x64" },
+      runnerToolchainDigest: digest({ execPath: "/opt/node/bin/node", version: "v22.24.0", platform: "linux", arch: "x64" }),
       endpoint: "http://10.0.0.9:8080", generation: 1, transportCorrelationId: "22222222-2222-4222-8222-222222222222",
       supportedFeatureScopes: ["portable-process-response/v1"], state: "READY",
       qualifiedAt: "2026-10-13T12:00:00.000Z", expiresAt: "2026-10-13T13:00:00.000Z",

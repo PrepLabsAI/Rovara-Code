@@ -44,7 +44,7 @@ import { STANDING_INSTRUCTIONS_FEATURE, StandingInstructionsPayloadSchema } from
 import { EVAL_FILES_FEATURE, EvalFilesPayloadSchema } from "./eval-files.js";
 import { SETUP_RECIPES_FEATURE, SETUP_RECIPE_OFFERS_MAX, SetupRecipeOfferSchema } from "./setup-recipe.js";
 import { PrepareMetaSchema } from "./meta-project.js";
-import { PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, PrepareRegistriesSchema } from "./project-registries.js";
+import { PREPARE_COMPANY_FORMATS_FEATURE, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, PrepareRegistriesSchema } from "./project-registries.js";
 import { EGRESS_POLICY_FEATURE, EgressPolicySchema } from "./egress-policy.js";
 import { PREPARE_SAVED_ENV_FEATURE, PrepareSavedEnvSchema } from "./saved-env-image.js";
 import { PREPARE_SAVED_ENV_BUILD_FEATURE, PrepareSavedEnvBuildSchema } from "./saved-env-build.js";
@@ -57,11 +57,13 @@ import { SpecReviewInputSchema, SpecWriteBindingSchema } from "./spec-target.js"
 import { OWNER_REDIRECT_FEATURE, OwnerRedirectInvocationSchema, PEEK_FEATURE } from "./live-interaction.js";
 import { DIAGNOSIS_WORKER_FEATURE, DiagnosisInvocationSchema } from "./live-diagnosis.js";
 import { EVIDENCE_CAPTURE_FEATURE, EVAL_GATEWAY_FEATURE, EVAL_ROUND_FEATURE } from "./evidence.js";
-import { BROWSER_EVIDENCE_SIGNED_IN_FEATURE, SIGNED_IN_RUNNER_FEATURE } from "./signed-in-plan.js";
+import { BROWSER_EVIDENCE_SIGNED_IN_FEATURE, SIGNED_IN_RUNNER_FEATURE, SIGNED_IN_SIGN_UP_FEATURE } from "./signed-in-plan.js";
 import { BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, BrowserEvidencePageChecksPayloadSchema, BrowserEvidencePayloadSchema, BrowserEvidenceSignedInPayloadSchema } from "./browser-evidence-wire.js";
 import { REVIEW_BROWSER_EVIDENCE_FEATURE, ReviewBrowserEvidenceSchema } from "./browser-evidence-review.js";
-import { TASK_DEPENDENCY_PLAN_MAX, TASK_FLAKY_RERUN_FEATURE, TEST_ENV_COVERAGE_PATH_FEATURE, TEST_ENV_DETECT_FEATURE, TEST_ENV_PLAN_FEATURE, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_COMPANY_IMAGE_PLAN_FEATURE, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, TaskDependencyPlanSchema, TestEnvTaskPlanSchema } from "./test-environment-wire.js";
+import { TASK_DEPENDENCY_PLAN_MAX, TASK_FLAKY_RERUN_FEATURE, TEST_ENV_COVERAGE_PATH_FEATURE, TEST_ENV_DETECT_FEATURE, TEST_ENV_PLAN_FEATURE, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_COMPANY_IMAGE_PLAN_FEATURE, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, TEST_SERVICES_AUTO_DERIVED_FEATURE, TaskDependencyPlanSchema, TestEnvTaskPlanSchema } from "./test-environment-wire.js";
 import { PeekPayloadSchema } from "./live-peek.js";
+import { PROMPT_CHECKS_FEATURE, PROMPT_CHECK_ID, PROMPT_NOT_RUN_REASONS, PromptChecksSchema, PromptRunnerSchema } from "./prompt-checks.js";
+import { PRODUCT_ROWS } from "./product-families.js";
 import { DESIGN_REVIEW_REVIEWERS_MAX, ReviewerRoleSchema } from "./design-review.js";
 
 export const AGENTX_PROTOCOL_VERSION = 1 as const;
@@ -118,6 +120,11 @@ export const EvalGatewayOriginSchema = z.string().max(512).refine((raw) => {
 function evidenceCaptureModeOk(payload: { workflowMode?: string | undefined; evidenceCapture?: true | undefined; browserEvidence?: unknown }): boolean {
   return payload.evidenceCapture === undefined || payload.workflowMode === "CHECKS" || (payload.workflowMode === "IMPLEMENT" && payload.browserEvidence !== undefined);
 }
+/** The model gateway's address goes only with work that uses it (an eval request, or AI behaviour checks), and AI behaviour checks only in the verification (checks) mode. */
+function evalGatewayIssues(payload: { workflowMode?: string | undefined; evalGatewayUrl?: unknown; evalRequest?: unknown; promptChecks?: unknown }, context: { addIssue(issue: { code: "custom"; path: string[]; message: string }): void }): void {
+  if (payload.evalGatewayUrl !== undefined && payload.evalRequest === undefined && payload.promptChecks === undefined) context.addIssue({ code: "custom", path: ["evalGatewayUrl"], message: "the eval gateway address goes with an eval request or AI behaviour checks" });
+  if (payload.promptChecks !== undefined && payload.workflowMode !== "CHECKS") context.addIssue({ code: "custom", path: ["promptChecks"], message: "AI behaviour checks require the verification (checks) mode" });
+}
 /** TE-H1: the recipe goes with `evidenceCapture`, on a verification (CHECKS) run or a coding (IMPLEMENT) run. */
 function browserEvidenceModeOk(payload: { workflowMode?: string | undefined; evidenceCapture?: true | undefined; browserEvidence?: unknown }): boolean {
   return payload.browserEvidence === undefined || ((payload.workflowMode === "CHECKS" || payload.workflowMode === "IMPLEMENT") && payload.evidenceCapture === true);
@@ -131,8 +138,8 @@ function planChecksIssues(payload: { workflowMode?: string | undefined; browserE
   if (payload.browserEvidenceSignedIn !== undefined) context.addIssue({ code: "custom", path: ["browserEvidenceSignedIn"], message: "signed-in checks go only with the browser evidence recipe, in the verification (checks) mode, and for a recipe with no sign-in of its own" });
 }
 
-export const WORKER_INVOCATION_FEATURES = ["task.modelPolicy", "maintain.lockfileRegeneration", "model.thinkingLevel", "task.readiness", "task.workflowMode", "task.workflowReview", "task.workflowChecks", "task.workflowFeedbackReview", "task.workflowFeedbackApproval", "publish.reportChecks", "task.workflowBase", "publish.candidateTree", "publish.workflowBase", "publish.loginBypassRelease", "publish.mode", "publish.contextDigest", "task.workflowReviewChecks", "task.structuredPlans", "task.workflowReviewPlan", "task.workflowPullRequestUpdate", "task.codeAnchors", "task.workflowReviewFeedback", "task.workflowReviewNote", "task.workflowReviewContext.v1", "task.workflowSecurityTier.v1", "task.workflowReviewers", "model.chatgpt", "task.workflowDependencies", "task.workflowE2EAdmission", "task.workflowE2EApplicationPlan", "task.workflowE2EApplicationChecks", "task.workflowE2EApplicationChecks.v2", "task.workflowE2EBaselineChecks", "task.workflowE2EBaselineSource", "task.workflowE2EAgentSteps.v1", "task.workflowE2ECaptureExtras.v1", "task.workflowE2EReplayChecks.v1", "task.workflowE2EModelFreeLimits.v1", "task.workflowE2EAgentModelChoice.v1", "task.agentStep", "task.agentRun", "task.agentGrounding.v1", "model.route", "task.workflowUnderstand", "task.workflowPlanCritique", "task.workflowParallelParts", "task.workflowFix", "task.workflowFeedbackAutonomy", "maintain.workflowSync", "task.setupDraft", "task.setupProposal.v2", "publish.branchOnly", "close.trashBundle", "task.workflowReviewRisk", "task.workflowPlanDryRun.v1", "task.workflowE2EGroundingChecks.v1", "task.workflowE2EMidStepSync.v1", "task.liveSteer.v1", "task.workflowApprovedPlan.v1", SETUP_AGENT_FEATURE, ENVIRONMENT_RUN_FEATURE, ENVIRONMENT_RUN_V2_FEATURE, SETUP_CARRY_OVER_FEATURE, WIKI_BUILD_FEATURE, SETUP_RECIPES_FEATURE, "prepare.metaRepo", "task.contextSources.v1", "task.specWrite.v1", "task.workflowReviewSpec.v1", "task.learnedContext.v1", WIKI_AGENT_FEATURE, KNOWLEDGE_CONTEXT_FEATURE, OWNER_REDIRECT_FEATURE, PEEK_FEATURE, "publish.attribution", DIAGNOSIS_WORKER_FEATURE, EVIDENCE_CAPTURE_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_SIGNED_IN_FEATURE, SIGNED_IN_RUNNER_FEATURE, BROWSER_EVIDENCE_CODING_FEATURE, REVIEW_BROWSER_EVIDENCE_FEATURE, EVAL_ROUND_FEATURE, EVAL_GATEWAY_FEATURE, PREPARE_EVAL_HEALTH_FEATURE, TEST_ENV_DETECT_FEATURE, TEST_ENV_PLAN_FEATURE, TEST_ENV_COVERAGE_PATH_FEATURE, TASK_FLAKY_RERUN_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_COMPANY_IMAGE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, PREPARE_REGISTRIES_FEATURE, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, EGRESS_POLICY_FEATURE, PREPARE_SAVED_ENV_FEATURE, PREPARE_SAVED_ENV_BUILD_FEATURE, PREPARE_PINS_FEATURE, PREPARE_BEST_EFFORT_FEATURE, PREPARE_PINNED_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE, PREPARE_PROJECT_SECRETS_FEATURE, WORKER_CREDENTIAL_KINDS_FEATURE, SECOND_REVIEWER_FEATURE, DESIGN_REVIEW_WORKER_FEATURE,
-  DETECTED_CHECKS_FEATURE, NIGHTLY_RUN_FEATURE, STANDING_INSTRUCTIONS_FEATURE, EVAL_FILES_FEATURE, GENERAL_FAKES_FEATURE, USAGE_CHECKPOINTS_FEATURE, TEST_ENV_BASELINE_FEATURE, TEST_ENV_MULTI_REPO_FEATURE, EVAL_PROMPT_LOCATIONS_FEATURE, ROVARA_SKILLS_FEATURE, CANCEL_REASON_FEATURE, CHECK_REPORT_NEW_TESTS_FEATURE, MUTATION_CHECK_FEATURE] as const;
+export const WORKER_INVOCATION_FEATURES = ["task.modelPolicy", "maintain.lockfileRegeneration", "model.thinkingLevel", "task.readiness", "task.workflowMode", "task.workflowReview", "task.workflowChecks", "task.workflowFeedbackReview", "task.workflowFeedbackApproval", "publish.reportChecks", "task.workflowBase", "publish.candidateTree", "publish.workflowBase", "publish.loginBypassRelease", "publish.mode", "publish.contextDigest", "task.workflowReviewChecks", "task.structuredPlans", "task.workflowReviewPlan", "task.workflowPullRequestUpdate", "task.codeAnchors", "task.workflowReviewFeedback", "task.workflowReviewNote", "task.workflowReviewContext.v1", "task.workflowSecurityTier.v1", "task.workflowReviewers", "model.chatgpt", "task.workflowDependencies", "task.workflowE2EAdmission", "task.workflowE2EApplicationPlan", "task.workflowE2EApplicationChecks", "task.workflowE2EApplicationChecks.v2", "task.workflowE2EBaselineChecks", "task.workflowE2EBaselineSource", "task.workflowE2EAgentSteps.v1", "task.workflowE2ECaptureExtras.v1", "task.workflowE2EReplayChecks.v1", "task.workflowE2EModelFreeLimits.v1", "task.workflowE2EAgentModelChoice.v1", "task.agentStep", "task.agentRun", "task.agentGrounding.v1", "model.route", "task.workflowUnderstand", "task.workflowPlanCritique", "task.workflowParallelParts", "task.workflowFix", "task.workflowFeedbackAutonomy", "maintain.workflowSync", "task.setupDraft", "task.setupProposal.v2", "publish.branchOnly", "close.trashBundle", "task.workflowReviewRisk", "task.workflowPlanDryRun.v1", "task.workflowE2EGroundingChecks.v1", "task.workflowE2EMidStepSync.v1", "task.liveSteer.v1", "task.workflowApprovedPlan.v1", SETUP_AGENT_FEATURE, ENVIRONMENT_RUN_FEATURE, ENVIRONMENT_RUN_V2_FEATURE, SETUP_CARRY_OVER_FEATURE, WIKI_BUILD_FEATURE, SETUP_RECIPES_FEATURE, "prepare.metaRepo", "task.contextSources.v1", "task.specWrite.v1", "task.workflowReviewSpec.v1", "task.learnedContext.v1", WIKI_AGENT_FEATURE, KNOWLEDGE_CONTEXT_FEATURE, OWNER_REDIRECT_FEATURE, PEEK_FEATURE, "publish.attribution", DIAGNOSIS_WORKER_FEATURE, EVIDENCE_CAPTURE_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_SIGNED_IN_FEATURE, SIGNED_IN_RUNNER_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, BROWSER_EVIDENCE_CODING_FEATURE, REVIEW_BROWSER_EVIDENCE_FEATURE, EVAL_ROUND_FEATURE, EVAL_GATEWAY_FEATURE, PREPARE_EVAL_HEALTH_FEATURE, TEST_ENV_DETECT_FEATURE, TEST_ENV_PLAN_FEATURE, TEST_ENV_COVERAGE_PATH_FEATURE, TASK_FLAKY_RERUN_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_COMPANY_IMAGE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, TEST_SERVICES_AUTO_DERIVED_FEATURE, PREPARE_REGISTRIES_FEATURE, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_COMPANY_FORMATS_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, EGRESS_POLICY_FEATURE, PREPARE_SAVED_ENV_FEATURE, PREPARE_SAVED_ENV_BUILD_FEATURE, PREPARE_PINS_FEATURE, PREPARE_BEST_EFFORT_FEATURE, PREPARE_PINNED_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE, PREPARE_PROJECT_SECRETS_FEATURE, WORKER_CREDENTIAL_KINDS_FEATURE, SECOND_REVIEWER_FEATURE, DESIGN_REVIEW_WORKER_FEATURE,
+  DETECTED_CHECKS_FEATURE, NIGHTLY_RUN_FEATURE, STANDING_INSTRUCTIONS_FEATURE, EVAL_FILES_FEATURE, GENERAL_FAKES_FEATURE, USAGE_CHECKPOINTS_FEATURE, TEST_ENV_BASELINE_FEATURE, TEST_ENV_MULTI_REPO_FEATURE, EVAL_PROMPT_LOCATIONS_FEATURE, ROVARA_SKILLS_FEATURE, CANCEL_REASON_FEATURE, CHECK_REPORT_NEW_TESTS_FEATURE, MUTATION_CHECK_FEATURE, "task.provesTests.v1", PROMPT_CHECKS_FEATURE] as const;
 export type WorkerInvocationFeature = (typeof WORKER_INVOCATION_FEATURES)[number] | "project.setupSmoke";
 /** An agent step's payload (`agentStep`) goes only to a worker that lists this; the agent kind also needs AGENT_RUN_FEATURE. */
 export const AGENT_STEP_FEATURE = "task.agentStep" as const;
@@ -154,6 +161,8 @@ export const AGENT_WORKER_OUTDATED = "This agent needs a newer worker. Ask an ad
 /** T7a: the feature a worker lists when it can export a plan's base source and run a grounding round (see E2EWorkflowAdmissionRefSchema `purpose: "grounding"`). */
 export const GROUNDING_CHECKS_FEATURE = "task.workflowE2EGroundingChecks.v1" as const;
 export const PLAN_DRY_RUN_FEATURE = "task.workflowPlanDryRun.v1" as const;
+/** Per-test proof (owner 2026-12-13): a worker that lists this parses a coding plan's `provesTests` (the requirement-to-test links); the planner is asked for them only from such a worker (an older one's strict plan parser would refuse a plan that carried them). */
+export const PROVES_TESTS_FEATURE = "task.provesTests.v1" as const;
 /** The whole dry run, all checks together, may take this long; a check the budget cannot start is "not-run". */
 export const PLAN_DRY_RUN_TOTAL_BUDGET_MS = 120_000;
 /**
@@ -364,6 +373,41 @@ export const ModelRouteSchema = z.object({
   limits: OfferedModelLimitsSchema.optional(),
 }).strict();
 export type InvocationModelRoute = z.infer<typeof ModelRouteSchema>;
+
+/**
+ * AI behaviour checks (PROMPT-CHECKS-DESIGN-1213): what a verification (CHECKS) run is asked to do for the plan's `promptChecks`, or, for a plan with none, to look for (`mode: "detect"`: the static detector reads the real diff, and the project's own golden
+ * file of an earlier task supplies guard cases). The cases, the runner and their digest are the approved plan's (the broker computes the digest; the worker recomputes it and refuses a payload whose digest differs). `access` is what the broker
+ * learned of the project's own AI source: the product row the app's calls go to, the whole-stage hold (keyed to the plan's digest, never to a stored spend approval), and the judges offered (the task's own model routes). Absent: the run says
+ * why it cannot happen (`notRun`), never a block. Verification (checks) mode only; sent only to a worker whose /ping lists "task.promptChecks.v1" (the dispatcher drops it for an older one, and the checks then read "Couldn't check").
+ */
+export const PromptChecksPayloadSchema = z.object({
+  mode: z.enum(["run", "detect"]),
+  pass: z.union([z.literal(1), z.literal(2)]),
+  digest: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+  checks: PromptChecksSchema.optional(),
+  runner: PromptRunnerSchema.optional(),
+  /** A fix round: the cases to run again (a failed one, a broken guard); every guard runs too. */
+  only: z.array(z.string().regex(PROMPT_CHECK_ID)).max(8).optional(),
+  /** The reason the run cannot happen at all, known before it starts (no AI key connected, not connected, the task's two passes used). */
+  notRun: z.enum(PROMPT_NOT_RUN_REASONS).optional(),
+  /**
+   * Review 1213: what this task's earlier runs of the same approved checks already spent of the project's AI (micro-dollars, the gateway's own counts in their artifacts; a run whose spend is unknown counts as its whole cap). The worker
+   * holds only what is left of the cap, so the $4 is per task across both passes, never per run.
+   */
+  spentMicros: z.number().int().min(0).max(100_000_000_000).optional(),
+  access: z.object({
+    row: z.enum(PRODUCT_ROWS),
+    /** "Vertex AI" or "Anthropic": the project's AI source, for the plan card's "Runs on" line. Never a key or an address. */
+    runsOn: z.string().min(1).max(160),
+    /** `claim` (PLAN-APPROVAL-CLAIM): the broker's signed, short-lived claim that THIS task's approved plan allows this hold; the worker sends it to the gateway with the hold and reads nothing of it. Absent: the gateway refuses a `plan:` hold. */
+    hold: z.object({ company: z.string().min(1).max(100), project: z.string().min(1).max(200), selection: z.string().min(1).max(512), inputsDigest: z.string().regex(/^[a-f0-9]{64}$/u), maxCalls: z.number().int().min(1).max(100_000), maxCostMicros: z.number().int().min(1).max(100_000_000_000), claim: z.string().min(1).max(5_000).optional() }).strict(),
+    judges: z.array(z.object({ model: z.string().min(1).max(128), modelRoute: ModelRouteSchema, keySlot: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/u).optional() }).strict()).max(3),
+  }).strict().optional(),
+}).strict().superRefine((value, context) => {
+  if (value.mode === "run" && (value.checks === undefined || value.runner === undefined || value.digest === undefined)) context.addIssue({ code: "custom", path: ["checks"], message: "a run carries the plan's checks, its runner and their digest" });
+  if (value.mode === "detect" && (value.checks !== undefined || value.runner !== undefined || value.only !== undefined)) context.addIssue({ code: "custom", path: ["checks"], message: "a detect run carries no checks of its own" });
+});
+export type PromptChecksPayload = z.infer<typeof PromptChecksPayloadSchema>;
 /**
  * SR-1: the second reviewer of a REVIEW operation: the models it may try, in order (each with the proxy route the broker chose for it, so it is called the way the broker checked), at most two names
  * (`SECOND_REVIEW_CANDIDATES_MAX`; the worker makes at most 3 tries in all). The key may call only the aliases the broker chose for these models and no others, and the proxy is configured with no router fallbacks (`litellmConfig` writes none and the guard refuses fallback fields in a request; checked by a test for Rovara's own config, and a deferred check for company sources), so the model named is the model that answers.
@@ -748,6 +792,8 @@ export const WorkerInvocationSchema = z.discriminatedUnion("kind", [
          */
         browserEvidenceSignedIn: BrowserEvidenceSignedInPayloadSchema.optional(),
         evalRequest: EvalRequestSchema.optional(),
+        /** AI behaviour checks: see `PromptChecksPayloadSchema`. Verification (checks) mode only. */
+        promptChecks: PromptChecksPayloadSchema.optional(),
         /** L4-EVP: the project's confirmed prompt locations, for the eval's changed-prompt classifier. Verification mode, with `evalRequest`. Sent only to a worker whose /ping lists "task.evalPromptLocations.v1"; the dispatcher drops the field for an older worker. */
         evalPromptLocations: PromptLocationsSchema.optional(),
         /**
@@ -799,9 +845,7 @@ export const WorkerInvocationSchema = z.discriminatedUnion("kind", [
         if (payload.evalRequest !== undefined && payload.workflowMode !== "CHECKS") {
           context.addIssue({ code: "custom", path: ["evalRequest"], message: "eval requires the verification (checks) mode" });
         }
-        if (payload.evalGatewayUrl !== undefined && payload.evalRequest === undefined) {
-          context.addIssue({ code: "custom", path: ["evalGatewayUrl"], message: "the eval gateway address goes with an eval request" });
-        }
+        evalGatewayIssues(payload, context);
         if (payload.evalPromptLocations !== undefined && (payload.workflowMode !== "CHECKS" || payload.evalRequest === undefined)) {
           context.addIssue({ code: "custom", path: ["evalPromptLocations"], message: "prompt locations go only with an eval request in the verification (checks) mode" });
         }

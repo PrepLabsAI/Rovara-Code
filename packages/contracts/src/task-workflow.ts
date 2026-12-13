@@ -1,3 +1,4 @@
+import { docsFakeServiceSchema } from "./outside-api-docs.js";
 import { z } from "zod";
 import { sha256Hex } from "./web-hash.js";
 import { readerOf, type ForwardReader } from "./forward-reader.js";
@@ -8,6 +9,7 @@ import { E2E_PROJECT_CHECK_ID, E2EWorkflowProgressSchema } from "./e2e.js";
 import { WorkflowDependencyApprovalSchema, WorkItemProgressV1Schema } from "./workflow-dependencies.js";
 import { NO_CODE_CHANGED_REASON, NoChangeFindingsSchema } from "./no-change-findings.js";
 import { CheckKindSchema } from "./evidence.js";
+import { ProofNoteSchema } from "./proof-note.js";
 import { BlockStopSchema } from "./typed-stop-words.js";
 import { ReviewStartsSchema } from "./review-loop-guard.js";
 import { FLAKY_ON_RERUN_MAX } from "./test-flaky.js";
@@ -280,6 +282,10 @@ export const VerificationResultsSchema = z.object({
     outputTail: z.string().min(1).max(WORKFLOW_CHECK_OUTPUT_TAIL_MAX).optional(),
     /** General fakes (DEC 234, slice 2): a Rovara-made fake answered an outside call of this check. The check is never change proof (the proof table reads it as a `made_by_rovara` dependency). Absent on every other result. */
     madeByRovara: z.literal(true).optional(),
+    /** CLEAN-PROOF-2: the check's proof note (private packages from the task's workspace, or a round that was not on a clean copy): shown beside the result on every surface. Absent on every other result. */
+    proofNote: ProofNoteSchema.optional(),
+    /** Owner decision 12-13: the Rovara-made fake that answered was an APPROVED, digest-pinned one drafted from this service's public API docs (the service's name). It is then added evidence, labelled, and counts toward Proven under the ordinary proof rule. Only with `madeByRovara`. */
+    docsFake: docsFakeServiceSchema.optional(),
   }).strict()).max(100),
   /** No check was selected for this task: the candidate was validated and goes to review with no check results. */
   reviewOnly: z.boolean().optional(),

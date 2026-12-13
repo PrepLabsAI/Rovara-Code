@@ -106,7 +106,7 @@ describe("an OpenAI or custom-endpoint 429, as the gateway passes it on", () => 
 
 describe("the cap is honoured, and the end is plain words", () => {
   beforeAll(() => { GATEWAY_5XX_RETRY.delaysMs = [0, 0]; });
-  it("a provider that stays busy is sent to three times in all, then the step ends in PROVIDER_BUSY_WORDS", async () => {
+  it("a provider that stays busy is sent to six times in all (the first and five retries), then the step ends in PROVIDER_BUSY_WORDS", async () => {
     const { message, calls } = await call([() => answered(502, "transient")]);
     expect(calls()).toBe(1 + GATEWAY_5XX_RETRY.retriesMax);
     expect(message.stopReason).toBe("error");
@@ -115,7 +115,7 @@ describe("the cap is honoured, and the end is plain words", () => {
   });
   it("the same for a throttle that never clears (a 429 with no quota words)", async () => {
     const { message, calls } = await call([() => answered(429, "transient")]);
-    expect(calls()).toBe(3);
+    expect(calls()).toBe(1 + GATEWAY_5XX_RETRY.retriesMax);
     expect(message.errorMessage).toBe(PROVIDER_BUSY_WORDS);
   });
   it("the words carry nothing of the provider, and the worker maps them to a fixed class (provider-outage, signal ProviderBusy) the UI can read", () => {

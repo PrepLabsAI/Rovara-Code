@@ -4,6 +4,9 @@
 import { z } from "zod";
 import { TaskViewActionSchema, type TaskViewAction } from "./task-view-action.js";
 import { listOf, maybe, shortText } from "./tolerant-read.js";
+import { ProjectCommandSchema } from "./project.js";
+import type { ProjectCommand } from "./project-node.js";
+import { TEST_ENV_CANDIDATE_MAX, TestEnvDependencyCandidateSchema, type TestEnvDependencyCandidate } from "./test-environment-wire.js";
 
 export const CAPABILITY_STATES = ["verified", "missing", "not_needed"] as const;
 export type CapabilityState = (typeof CAPABILITY_STATES)[number];
@@ -106,6 +109,25 @@ const AppValue: z.ZodType<AppCapability, unknown> = z.object({
 const AppEntrySchema: z.ZodType<AppCapabilityEntry, unknown> = capabilityWith(AppValue, { auth: maybe(AuthFactsSchema) });
 const CiValue: z.ZodType<CiCapability, unknown> = z.object({ required: strings(100), statusesReadable: z.boolean(), logsReadable: z.boolean(), medianMinutes: maybe(z.number().nonnegative()) });
 
+/**
+ * AUTO-SERVICES: the databases, caches and AWS services a unit's own files say it needs, read by the same dependency detectors the setup draft uses (compose, env files, ORM configs, SDK calls, drivers, test fixtures).
+ * These are CANDIDATES, never a backing: a task's checks turn them into pinned, signed-catalog test services only at dispatch (`profile-services.ts`). `notes` are fixed words about what was found and what was not
+ * started or not understood; `migrate` is the unit's own migration command, run after the services start and before the checks, only when its files name one plainly.
+ */
+export type UnitServices = {
+  candidates: TestEnvDependencyCandidate[];
+  notes: string[];
+  migrate?: UnitMigrate | undefined;
+};
+/** The unit's migration command without a directory (it runs in the unit's own folder; the broker places it in the workspace), and the file that names the tool. */
+export type UnitMigrate = { command: Omit<ProjectCommand, "cwd">; file: string };
+const MigrateValue: z.ZodType<UnitMigrate, unknown> = z.object({ command: ProjectCommandSchema.omit({ cwd: true }), file: z.string().max(512) });
+export const UnitServicesSchema: z.ZodType<UnitServices, unknown> = z.object({
+  candidates: listOf(TestEnvDependencyCandidateSchema, TEST_ENV_CANDIDATE_MAX),
+  notes: listOf(z.string().max(400), 20),
+  migrate: maybe(MigrateValue),
+});
+
 /** A repo, or a unit of a monorepo, profiled on first touch. A capability that does not read is left out (the page then shows it as not profiled). */
 export type UnitProfile = {
   path: string;
@@ -117,6 +139,8 @@ export type UnitProfile = {
   ci?: Capability<CiCapability> | undefined;
   /** Start tasks from here. */
   snapshot?: { imageRef: string; commit: string } | undefined;
+  /** What the unit's files say it needs to run its checks (AUTO-SERVICES). Absent on a profile written before it, or when the read was not made. */
+  services?: UnitServices | undefined;
 };
 export const UnitProfileSchema: z.ZodType<UnitProfile, unknown> = z.object({
   path: z.string().max(1024),
@@ -127,6 +151,7 @@ export const UnitProfileSchema: z.ZodType<UnitProfile, unknown> = z.object({
   app: maybe(AppEntrySchema),
   ci: maybe(capabilitySchema(CiValue)),
   snapshot: maybe(z.object({ imageRef: z.string().max(1024), commit: z.string().max(64) })),
+  services: maybe(UnitServicesSchema),
 });
 
 /** A project's profile: its units, and when it was last profiled. `version` rises on every change. */

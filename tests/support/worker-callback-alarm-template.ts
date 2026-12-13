@@ -1,4 +1,5 @@
 import { expect } from "vitest";
+import { withoutPlatformSafety } from "./platform-safety-template.js";
 
 type Resource = { Type: string; Properties: Record<string, unknown> };
 
@@ -86,5 +87,5 @@ export function withoutDecisionsIndexMissAlarm<T>(input: T): T {
   expect(alarm.Type).toBe("AWS::CloudWatch::Alarm");
   expect(alarm.Properties).toMatchObject({ MetricName: "DecisionsIndexMiss", Statistic: "Sum", Period: 300, Threshold: 1, EvaluationPeriods: 1, ComparisonOperator: "GreaterThanOrEqualToThreshold", TreatMissingData: "notBreaching" });
   delete resources[alarms[0]!];
-  return input;
+  return withoutPlatformSafety(input);
 }

@@ -46,6 +46,8 @@ export type SignUpOptions = Readonly<{
   serviceHosts?: readonly string[];
   /** The role command by `roleRef`, as written by the setup agent. It holds `{{email}}`. A role with no entry keeps the app's default role. */
   roleCommands?: Readonly<Record<string, string>>;
+  /** Path b from the plan's sign-up setup: a command by `roleRef` that MAKES the account itself (a seed), so the browser does not sign it up. It holds `{{email}}`, and may hold `{{password}}`. */
+  createCommands?: Readonly<Record<string, string>>;
   runCommand?: SandboxCommandRunner;
   /** How long the confirmation mail is waited for, and how often the source is read. */
   mailTimeoutMs?: number;
@@ -60,6 +62,8 @@ const SIGN_UP_BUTTON = /sign ?up|create( an| your)? account|register|join|get st
 const CONFIRM_LINK = /confirm|verif|activat|token|validate/iu;
 const COMMAND_MAX = 1_000;
 const EMAIL_SAFE = /^[A-Za-z0-9._+-]{1,80}@[A-Za-z0-9.-]{1,80}$/u;
+/** The run's password as Rovara makes it (base64url): nothing in it a quoted argument could end on. */
+const PASSWORD_SAFE = /^[A-Za-z0-9_-]{16,256}$/u;
 const NO_CONTROL = /^[^\p{Cc}\p{Cf}]*$/u;
 const LOOPBACK_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|app)$/iu;
 const MAIL_FILES_MAX = 50;
@@ -70,14 +74,14 @@ export function signUpAllowedBy(auth: Pick<AuthFacts, "signUp" | "sessionKind"> 
   return auth !== undefined && auth.signUp && auth.sessionKind !== "hosted";
 }
 
-/** The role command with the run's email filled in. `undefined` when the template is not safe to run or to keep. */
+/** The role command with the run's email (and `{{password}}` and `{{role}}`) filled in. `undefined` when the template is not safe to run or to keep. */
 export function fillRoleCommand(template: string, account: { email: string; password: string }, roleRef: string): string | undefined {
   if (template.length === 0 || template.length > COMMAND_MAX || !NO_CONTROL.test(template.replace(/\n/gu, " "))) return undefined;
   if (!template.includes("{{email}}")) return undefined;
   // The record keeps the template: a literal email or password in it would put a value of the run in the proof record.
   if (template.includes(account.email) || template.includes(account.password)) return undefined;
-  if (!EMAIL_SAFE.test(account.email)) return undefined;
-  return template.replaceAll("{{email}}", account.email).replaceAll("{{role}}", roleRef.replace(/[^A-Za-z0-9_-]/gu, ""));
+  if (!EMAIL_SAFE.test(account.email) || (template.includes("{{password}}") && !PASSWORD_SAFE.test(account.password))) return undefined;
+  return template.replaceAll("{{email}}", account.email).replaceAll("{{password}}", account.password).replaceAll("{{role}}", roleRef.replace(/[^A-Za-z0-9_-]/gu, ""));
 }
 
 /** Quoted-printable and the HTML escapes a dev mailer's text may carry, undone, so that a link in a mail reads as a link. */
@@ -244,22 +248,75 @@ async function runRoleCommand(command: string, run: SandboxCommandRunner, accoun
   }
 }
 
-export function createSignUp(options: SignUpOptions = {}): Readonly<{ signUp: SignedInSignUp; record: SignUpRecord }> {
+type RoleAccount = Pick<SignUpPage["account"], "email" | "password">;
+/** What path b does for one role, from the options: nothing it can do (`refused`), or whether the browser signs the account up through the form and whether the mail is read. */
+export type SignUpRolePlan = Readonly<{ ok: true; form: boolean; confirm: boolean }> | Readonly<{ ok: false }>;
+
+/**
+ * The parts of path b, so that a caller whose browser and sandbox are in different places (the hosted worker: the browser is a step container, the commands run in the task sandbox) can run each where it belongs:
+ * `plan` (what the role needs and whether it can be done), `before` (a command that makes the account, when the plan says so), `browser` (the form and the mail, in the browser), `after` (the role command, and the record).
+ * `signUp` is the three in one process, in the order a person would do them.
+ */
+export type SignUpParts = Readonly<{
+  plan(role: SignUpPage["role"], account: RoleAccount): SignUpRolePlan;
+  /** Runs the command that makes the account. True when the role has none, or it exited 0 (a failure is recorded). */
+  before(role: SignUpPage["role"], account: RoleAccount): Promise<boolean>;
+  /** The form and the confirmation mail, on this page. */
+  browser(input: SignUpPage): Promise<{ ok: boolean; confirmed: boolean }>;
+  /** Runs the role command (if any) and records the role. True when the role is set. */
+  after(role: SignUpPage["role"], account: RoleAccount, confirmed: boolean): Promise<boolean>;
+}>;
+
+export function createSignUp(options: SignUpOptions = {}): Readonly<{ signUp: SignedInSignUp; record: SignUpRecord; parts: SignUpParts }> {
   const entries: SignUpRecordEntry[] = [];
+  const created = new Map<string, NonNullable<SignUpRecordEntry["roleCommand"]>>();
   const step = options.stepTimeoutMs ?? 5_000;
+  const parts: SignUpParts = {
+    plan(role, account) {
+      if (options.mail !== undefined && !mailSourceIsLocal(options.mail, options.serviceHosts)) return { ok: false };
+      const command = options.roleCommands?.[role.roleRef];
+      const make = options.createCommands?.[role.roleRef];
+      // A command is run only by the sandbox's runner, and only when its text fills (one line, holds {{email}}, no value of the run written in it).
+      if ((command !== undefined || make !== undefined) && options.runCommand === undefined) return { ok: false };
+      if ([command, make].some((text) => text !== undefined && fillRoleCommand(text, account, role.roleRef) === undefined)) return { ok: false };
+      // An account a command makes is not signed up through the form, and a role set by command is set after its sign-up: both at once is two ways to make one account.
+      if (make !== undefined && command !== undefined) return { ok: false };
+      return { ok: true, form: make === undefined, confirm: make === undefined && options.mail !== undefined };
+    },
+    async before(role, account) {
+      const make = options.createCommands?.[role.roleRef];
+      if (make === undefined) return true;
+      const done = await runRoleCommand(make, options.runCommand!, account, role.roleRef);
+      created.set(role.profileId, done);
+      if (done.exitCode !== 0) entries.push({ profileId: role.profileId, roleRef: role.roleRef, mail: "none", confirmed: false, roleCommand: done });
+      return done.exitCode === 0;
+    },
+    async browser(input) {
+      if (!(await signUpThroughPage(input, options, step))) return { ok: false, confirmed: false };
+      if (options.mail === undefined) return { ok: true, confirmed: false };
+      return { ok: await confirmByMail(input, options.mail, options, step), confirmed: true };
+    },
+    async after(role, account, confirmed) {
+      const command = options.roleCommands?.[role.roleRef];
+      const roleCommand = command === undefined ? created.get(role.profileId) : await runRoleCommand(command, options.runCommand!, account, role.roleRef);
+      // A failed `before` is already recorded.
+      if (roleCommand === undefined || command !== undefined || roleCommand.exitCode === 0) entries.push({ profileId: role.profileId, roleRef: role.roleRef, mail: options.mail?.kind ?? "none", confirmed, ...(roleCommand === undefined ? {} : { roleCommand }) });
+      return roleCommand === undefined || roleCommand.exitCode === 0;
+    },
+  };
   const signUp: SignedInSignUp = async (input) => {
     const { role, account } = input;
     try {
-      if (options.mail !== undefined && !mailSourceIsLocal(options.mail, options.serviceHosts)) return false;
-      const command = options.roleCommands?.[role.roleRef];
-      if (command !== undefined && (options.runCommand === undefined || fillRoleCommand(command, account, role.roleRef) === undefined)) return false;
-      if (!(await signUpThroughPage(input, options, step))) return false;
-      const confirmed = options.mail !== undefined;
-      if (options.mail !== undefined && !(await confirmByMail(input, options.mail, options, step))) return false;
-      const roleCommand = command === undefined ? undefined : await runRoleCommand(command, options.runCommand!, account, role.roleRef);
-      entries.push({ profileId: role.profileId, roleRef: role.roleRef, mail: options.mail?.kind ?? "none", confirmed, ...(roleCommand === undefined ? {} : { roleCommand }) });
-      return roleCommand === undefined || roleCommand.exitCode === 0;
+      const plan = parts.plan(role, account);
+      if (!plan.ok || !(await parts.before(role, account))) return false;
+      let confirmed = false;
+      if (plan.form) {
+        const done = await parts.browser(input);
+        if (!done.ok) return false;
+        confirmed = done.confirmed;
+      }
+      return await parts.after(role, account, confirmed);
     } catch { return false; }
   };
-  return Object.freeze({ signUp, record: Object.freeze({ entries: () => [...entries] }) });
+  return Object.freeze({ signUp, record: Object.freeze({ entries: () => [...entries] }), parts: Object.freeze(parts) });
 }

@@ -65,7 +65,8 @@ describe("worker-capability routes on the legacy install", () => {
       expect(legacy[id]?.Properties?.RouteKey, id).toBe(routeKey);
     }
     // DEC 254zzz488: the legacy install also has the Linear app's webhook route (tests/contract/linear-webhook-route.test.ts pins it).
-    expect(Object.keys(legacy).sort()).toStrictEqual([...Object.keys(LEGACY_ROUTES_BEFORE), ...NEW_ROUTES.map(([id]) => id), "LinearWebhookRoute"].sort());
+    // CONNECTORS (12-13): the Jira bell route (the signed doorbell Jira rings; not a worker route) is on the legacy install too, beside the Linear webhook route.
+    expect(Object.keys(legacy).sort()).toStrictEqual([...Object.keys(LEGACY_ROUTES_BEFORE), ...NEW_ROUTES.map(([id]) => id), "LinearWebhookRoute", "JiraBellRoute"].sort());
   });
 
   it("has unique route keys", () => {

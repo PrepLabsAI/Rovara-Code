@@ -10,9 +10,8 @@
 //
 // This file is pure: no store, no host, no clock (the caller passes `at`). The thresholds are named settings with these defaults; changing them is an admin action that is out of scope here.
 import { createHash } from "node:crypto";
-import { type FlowTier, type FlowTierKind, type FlowTierLevel, type PromptLocation, type WorkflowFlow, AI_MARKER, FLOW_CATCH_COUNTERS_MAX, FLOW_MAX_BYTES, FLOW_REASON_PATH_MAX, FLOW_TIER_HISTORY_MAX, FLOW_TIER_REASONS_MAX, flowRecordBytes, promptLocationsInFile, textRunsTests } from "@agentx/contracts";
+import { type FlowTier, type FlowTierKind, type FlowTierLevel, type PromptLocation, type WorkflowFlow, AI_MARKER, FLOW_CATCH_COUNTERS_MAX, FLOW_MAX_BYTES, FLOW_REASON_PATH_MAX, FLOW_TIER_HISTORY_MAX, FLOW_TIER_REASONS_MAX, flowRecordBytes, isTestPath, promptLocationsInFile, textRunsTests } from "@agentx/contracts";
 import { CHANGED_FILES_MAX } from "../proof/changed-files.js";
-import { isTestPath } from "../proof/verification-report.js";
 import {
   BIDI_CONTROL, fileTypeOf, hasConfusableLetter, hasMixedScriptWord, hasNonAsciiLetter, isApiShapePath, isCheckConfigPath, isCiFilePath, isDocsAllowlistPath, isDocsBuildConfigPath, isHookPath, isInfraPath, isInstructionPath, isPromptHintPath, isScannerIgnorePath,
   isTierSensitivePath, normalizedTierPath,

@@ -4,7 +4,7 @@ import { mkdir, open, readFile, realpath, rmdir, symlink } from "node:fs/promise
 import { spawn } from "node:child_process";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { canonicalJson, ProjectSetupRunnerToolchainSchema, type E2ESourceSnapshot, type ProjectSetupRunnerToolchain } from "@agentx/contracts";
+import { canonicalJson, PINNED_NODE_VERSION, ProjectSetupRunnerToolchainSchema, type E2ESourceSnapshot, type ProjectSetupRunnerToolchain } from "@agentx/contracts";
 import { compareE2EPublicList, type E2ESelectionPacket } from "./selection.js";
 import { createE2ERuntimeAssets, createE2ERuntimeLaunchId, parseE2EFirstPartyCapture, type E2EFirstPartyCaptureResult } from "./runtime-assets.js";
 import { validateE2ECompiledRuntimeAdmission, type E2ECompiledSuite } from "./scenarios.js";
@@ -117,7 +117,7 @@ export async function runE2EActualCliWithSessionFactory(input: E2EActualCliInput
   const runnerToolchain = ProjectSetupRunnerToolchainSchema.parse(input.runnerToolchain);
   if (runnerToolchain.version !== process.version || runnerToolchain.execPath !== process.execPath
     || runnerToolchain.platform !== process.platform || runnerToolchain.arch !== process.arch
-    || process.version !== "v22.23.2" || !isAbsolute(runnerToolchain.execPath)) throw new Error("actual E2E runner differs from its exact ready-registry Node toolchain identity");
+    || process.version !== PINNED_NODE_VERSION || !isAbsolute(runnerToolchain.execPath)) throw new Error("actual E2E runner differs from its exact ready-registry Node toolchain identity");
   const snapshot = validateE2ECompiledRuntimeAdmission(input.compiled, input.snapshot);
   if (input.hostProbeInputs !== undefined) validateInstallQualificationProbeInputs(input.compiled, snapshot, input.hostRequestIds, input.hostProbeInputs);
   const evidenceDirectory = resolve(input.evidenceDirectory);

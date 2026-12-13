@@ -10,7 +10,7 @@ import {
   AgentXError, EVAL_PLAN_DELIVERY_ACTION, GENERAL_FAKES_FEATURE, WORKFLOW_BLOCK_REASONS, outsidePlanNote, promptLocationsOf, abandonWorkflowFix, blockWorkflow, isBaseMergedRetry, sendBackProblems, workflowIsReviewOnly, workflowRequestId, workflowReviewRoles, workflowSelectedChecks, workflowVerificationPosition, workflowPublicationRetryable,
   WORKFLOW_PLAN_MAX_BYTES, ownerPlanInstructions, type GeneralFakesPayload, type JsonValue, type ProjectCommand, type ProjectDefinition, type PromptLocation, type WorkflowApprovedPlan, type WorkflowDependencyInvocation, type WorkflowReviewChecks, type WorkflowSnapshot, type TransactItem,
 } from "@agentx/contracts";
-import { evalRequestForChecks } from "../proof/eval-round-reader.js";
+import { evalRequestUnlessPromptChecks, promptChecksMember, promptChecksPart } from "./prompt-checks-part.js";
 import { readCiEvidence, ciFixPrompt, ciFixPromptWithoutOutput } from "../ci-fix/ci-fix.js";
 import { conflictFixPrompt } from "../branch-sync/branch-sync.js";
 import { withTestRule } from "../proof/verification-report.js";
@@ -34,10 +34,11 @@ import { mutationDispatchPart } from "./mutation-check.js";
 import { browserEvidencePart } from "./browser-evidence-part.js";
 import { detectedChecksPart } from "./detected-checks.js";
 import { fakesFor } from "../plan/plan-setup.js";
+import { projectTestCommands } from "../plan/context.js";
 import { reopenFailedRePrepare } from "../task-flow/re-prepare.js";
 import {
   AUTOMATIC_REVIEW_NOTE, AUTOMATIC_REVIEW_ONLY_NOTE, NO_PUBLISH_NOTE, implementPrompt, ownerConstraintsSection, promptTagId, reviewCheckCommand, reviewPrompt, selectedCheckCommands,
-  sendBackPrompt, sendBackProblemsPromptSection,
+  sendBackPrompt, sendBackProblemsPromptSection, verifiedTestsNote,
 } from "./prompts.js";
 /** The timeline line and milestone text of the setup warning (DEC 254zzz447): fixed words, never the check's failing step (repository text). */
 const SETUP_WARNING_TIMELINE = SETUP_NEEDS_REPAIR_WARNING;
@@ -89,6 +90,17 @@ function fixStartHead(workflow: WorkflowSnapshot): string | undefined {
 }
 
 /** General fakes (DEC 234): the CHECKS payload field while the task's project revision has the setting on; undefined (off) otherwise, and when the project cannot be read. */
+/**
+ * One fake system, not two (owner decision 12-13): a service whose base-address variable an APPROVED, digest-pinned fake of the step's plan already sets is answered by that fake, so the project's general fake (made on the spot
+ * from its OpenAPI file, never approved) is left out for it. A general fake that remains answers as it always did, strictly: made up, Made by Rovara, never change proof.
+ */
+export function generalFakesLeftTo(fakes: GeneralFakesPayload | undefined, plan: { dependencies?: ReadonlyArray<{ backing: string; connect: ReadonlyArray<{ name: string }> }> | undefined } | undefined): GeneralFakesPayload | undefined {
+  if (fakes === undefined) return undefined;
+  const taken = new Set((plan?.dependencies ?? []).filter((dependency) => dependency.backing === "fake").flatMap((dependency) => dependency.connect.map((entry) => entry.name)));
+  const services = fakes.services.filter((service) => !taken.has(service.variable));
+  return services.length === 0 ? undefined : { services };
+}
+
 async function generalFakesOf(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot): Promise<GeneralFakesPayload | undefined> {
   try {
     const setting = (await deps.projects.revision(task.project, task.startingRevision))?.definition.generalFakes;
@@ -145,7 +157,7 @@ async function feedbackPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: Wo
 }
 
 async function implementationPrompt(deps: TaskFlowDeps, task: TaskRecord, workflow: WorkflowSnapshot, requestId: string,
-  feedback: Awaited<ReturnType<typeof feedbackFixContext>> | undefined, found2: ReturnType<typeof sendBackProblems>, ownerRound: boolean) {
+  feedback: Awaited<ReturnType<typeof feedbackFixContext>> | undefined, found2: ReturnType<typeof sendBackProblems>, ownerRound: boolean, verifiedTests: Awaited<ReturnType<typeof projectTestCommands>> = []) {
   let prompt: string;
   let approvedPlan: WorkflowApprovedPlan | undefined;
   if (feedback !== undefined) {
@@ -167,7 +179,7 @@ async function implementationPrompt(deps: TaskFlowDeps, task: TaskRecord, workfl
     const findTests = workflowIsReviewOnly(workflow.checkPolicy);
     prompt = found2.length === 0 && !ownerRound
       ? implementPrompt(plan, approved, findTests)
-      : sendBackPrompt({ findTests, problems: sendBackProblemsPromptSection(found2, promptTagId(task, requestId)), plan, constraints: ownerConstraintsSection(workflow, plan), ownerNote: await lastOwnerWords(deps, task, workflow), approved });
+      : sendBackPrompt({ findTests, problems: sendBackProblemsPromptSection(found2, promptTagId(task, requestId), verifiedTests), plan, constraints: ownerConstraintsSection(workflow, plan), ownerNote: await lastOwnerWords(deps, task, workflow), approved });
   }
   return { prompt, approvedPlan };
 }
@@ -239,8 +251,10 @@ export async function startImplementation(deps: TaskFlowDeps, row: RowRef, manua
   // A round the owner started (a send-back or findings decision just made) always carries the owner's words, even when no check or review problem was recorded (a change ready to
   // publish, coding that stopped): the coder is never handed only the plan or a CI/conflict fix prompt while the owner's instructions sit unread.
   const ownerRound = await ownerStartedRound(deps, task.taskId, workflow);
-  const { prompt: implementation, approvedPlan } = await implementationPrompt(deps, task, workflow, requestId, feedback, found2, ownerRound);
-  const prompt = withOwnerInstructions(implementation, manual);
+  // The project's verified test commands, read from its profile (the planner's own source, `projectTestCommands`): the coder runs tests the way Get ready proved they run.
+  const verifiedTests = await projectTestCommands(deps, task);
+  const { prompt: implementation, approvedPlan } = await implementationPrompt(deps, task, workflow, requestId, feedback, found2, ownerRound, verifiedTests);
+  const prompt = `${withOwnerInstructions(implementation, manual)}${verifiedTestsNote(verifiedTests)}`;
   const startFrom = fixStartHead(workflow);
   const readiness = selectedCheckCommands(workflow).readiness;
   // Ordered work (spec 059): a plan the owner approved with a work breakdown is coded as that breakdown, never as plain coding. A fix round (CI, a conflict, feedback) carries none (the worker protocol forbids it): it
@@ -265,7 +279,7 @@ export async function startImplementation(deps: TaskFlowDeps, row: RowRef, manua
   }
   const operationId = graph === undefined ? undefined : newId(deps);
   // General fakes (slice 2): the coding run verifies with the same fakes a CHECKS round would, but only when it has checks to run.
-  const generalFakes = readiness === undefined || readiness.length === 0 ? undefined : await generalFakesOf(deps, task, workflow);
+  const generalFakes = readiness === undefined || readiness.length === 0 ? undefined : generalFakesLeftTo(await generalFakesOf(deps, task, workflow), testPlan?.plan);
   const baselineSource = await requestImplementationBaseline(deps, task);
   // "Test the tests" (mutation on the changed lines): its payload, or nothing; a worker without the feature is sent it without (mutation-check.ts).
   const mutation = await mutationDispatchPart(deps, task, workflow, readiness);
@@ -379,10 +393,12 @@ export async function startChecksRerun(deps: TaskFlowDeps, row: RowRef, retry: {
     await commitWorkflow(deps, task, { ...blockWorkflow(workflow, testPlan, receivedAt), verificationRetries: next.verificationRetries });
     return settled(deps, row, "STALE");
   }
-  const evalRequest = await evalRequestForChecks(deps, task, workflow);
+  // AI behaviour checks cover what the legacy eval request does for a plan that carries them (same sealed round, same gateway): such a task is not sent both, so nothing is paid for twice.
+  const promptChecks = await promptChecksPart(deps, task, workflow);
+  const evalRequest = await evalRequestUnlessPromptChecks(deps, task, workflow, promptChecks);
   const evalPromptLocations = evalRequest === undefined ? undefined : await promptLocationsFor(deps, task);
-  const generalFakes = await generalFakesOf(deps, task, workflow);
-  const payload = jsonOf({ ...(evalRequest === undefined ? {} : { evalRequest }), ...(evalPromptLocations === undefined ? {} : { evalPromptLocations }), ...(readiness.length === 0 ? {} : { readiness }), ...(testPlan === undefined ? {} : { testEnvironment: testPlan.plan }), ...browser.payload, ...(generalFakes === undefined ? {} : { generalFakes }), ...baseOf(task, workflow) });
+  const generalFakes = generalFakesLeftTo(await generalFakesOf(deps, task, workflow), testPlan?.plan);
+  const payload = jsonOf({ ...(evalRequest === undefined ? {} : { evalRequest }), ...promptChecksMember(promptChecks), ...(evalPromptLocations === undefined ? {} : { evalPromptLocations }), ...(readiness.length === 0 ? {} : { readiness }), ...(testPlan === undefined ? {} : { testEnvironment: testPlan.plan }), ...browser.payload, ...(generalFakes === undefined ? {} : { generalFakes }), ...baseOf(task, workflow) });
   const accepted = await acceptStep(deps, {
     ...byOf(row), task, workspace, requestId: manualRequestId(retry.manual, "agentx-checks", task.taskId, workflow.revision), prompt: withOwnerInstructions("Run the task's selected checks again on the current code. Do not edit files.", retry.manual), workflowMode: "CHECKS",
     workflow: { current: workflow, next }, extra: [resolveRowItem(deps, task.taskId, row.workflowRevision)], payload,

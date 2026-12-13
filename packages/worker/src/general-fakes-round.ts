@@ -17,10 +17,12 @@ import { join, resolve, sep } from "node:path";
 import { parse } from "yaml";
 import {
   GENERAL_FAKE_NOT_RUN_SENTENCES, GENERAL_FAKE_REASONS, GeneralFakesPayloadSchema, buildOpenApiFake, generalFakesRoundLine,
-  type GeneralFakeReason, type GeneralFakeService, type GeneralFakeServiceFake, type GeneralFakesPayload,
+  type CheckEntry, type GeneralFakeReason, type GeneralFakeService, type GeneralFakeServiceFake, type GeneralFakesPayload,
 } from "@agentx/contracts";
 import { createGeneralFakesServer } from "./general-fakes-server.js";
 import { CheckNotRunError, type CheckRunners } from "./verification/checks.js";
+
+const withoutDocsFake = (entry: CheckEntry): CheckEntry => { const { docsFake: _docsFake, ...rest } = entry; void _docsFake; return rest; };
 
 export const GENERAL_FAKES_DISCOVERY_LIMITS = { entries: 2_000, depth: 8, candidates: 16, specBytes: 2 * 1024 * 1024 } as const;
 const SPEC_NAME = /^(?:openapi|swagger)\.(?:ya?ml|json)$|\.openapi\.(?:ya?ml|json)$/iu;
@@ -57,7 +59,11 @@ export interface StartedHostedFakes {
 }
 /** Starts a helper for ONE round with the fakes built from the customer's descriptions. A rejection makes the round's commands "Not run: Rovara could not start its fakes for this round." */
 export interface HostedFakesLauncher {
-  start(input: { readonly fakes: readonly GeneralFakeServiceFake[]; readonly variables: readonly string[] }): Promise<StartedHostedFakes>;
+  start(input: {
+    readonly fakes: readonly GeneralFakeServiceFake[]; readonly variables: readonly string[];
+    /** CLEAN-PROOF-2: the container the round's commands run in, when it is not the task's working sandbox (a clean proof round runs them in a container of its own): the helper's network is joined by THAT container. Absent: the working sandbox. */
+    readonly sandboxName?: string | undefined;
+  }): Promise<StartedHostedFakes>;
 }
 export interface GeneralFakesRoundPlan {
   readonly services: readonly GeneralFakeService[];
@@ -217,9 +223,9 @@ async function startFakes(plan: GeneralFakesRoundPlan, onCall: (outcome: CallOut
 }
 
 /** The hosted helper for one round: the fakes are built here (the worker reads the customer's descriptions) and handed to the launcher as a set; the sandbox's variables point at the helper. */
-async function startHosted(plan: GeneralFakesRoundPlan, launcher: HostedFakesLauncher): Promise<StartedFakes> {
+async function startHosted(plan: GeneralFakesRoundPlan, launcher: HostedFakesLauncher, sandboxName: string | undefined): Promise<StartedFakes> {
   const fakes = await buildFakes(plan);
-  const started = await launcher.start({ fakes, variables: plan.services.map((service) => service.variable) });
+  const started = await launcher.start({ fakes, variables: plan.services.map((service) => service.variable), ...(sandboxName === undefined ? {} : { sandboxName }) });
   return { environment: started.environment, drain: () => started.drain(), stop: () => started.stop() };
 }
 
@@ -251,7 +257,8 @@ export function withGeneralFakesRound(plan: GeneralFakesRoundPlan | undefined, r
     calls.push(outcome);
   };
   const ensure = (): Promise<StartedFakes> => {
-    started ??= (plan.hosted === undefined ? startFakes(plan, onCall) : startHosted(plan, plan.hosted)).catch((): never => { throw new CheckNotRunError(GENERAL_FAKE_NOT_RUN_SENTENCES.start_failed); });
+    // The hosted helper joins the container the round's commands run in: the runners say which (a clean proof round's, made when asked), else it is the working sandbox.
+    started ??= (plan.hosted === undefined ? startFakes(plan, onCall) : Promise.resolve().then(() => runners.sandboxName?.()).then((sandboxName) => startHosted(plan, plan.hosted!, sandboxName))).catch((error: unknown): never => { throw error instanceof CheckNotRunError ? error : new CheckNotRunError(GENERAL_FAKE_NOT_RUN_SENTENCES.start_failed); });
     return started;
   };
   // Hosted: what the helper answered since the last read, folded into the same facts the local server reports call by call. A record that cannot be read marks every check of the round (fail closed).
@@ -312,7 +319,8 @@ export function withGeneralFakesRound(plan: GeneralFakesRoundPlan | undefined, r
       const marked = runners.markEntries === undefined ? [...entries] : runners.markEntries(entries);
       if (ids.size === 0) return marked;
       // Only a check that ran to a result is labelled: a check that did not run (Not run, stopped, unknown) shows nothing that could be taken for a pass.
-      return marked.map((entry) => (ids.has(entry.id) && (entry.after === "passed" || entry.after === "failed" || entry.after === "timed_out") ? { ...entry, madeByRovara: true as const } : entry));
+      // A check a general fake also answered is not an approved-docs-fake check any more (owner decision 12-13: only when EVERY fake that answered it is one): the service mark is dropped, the strict label stays.
+      return marked.map((entry) => (ids.has(entry.id) && (entry.after === "passed" || entry.after === "failed" || entry.after === "timed_out") ? { ...withoutDocsFake(entry), madeByRovara: true as const } : entry));
     },
     async endRound() {
       const current = started;

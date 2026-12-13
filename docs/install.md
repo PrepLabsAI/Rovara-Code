@@ -48,10 +48,10 @@ AWS CloudShell has Node 20, and Rovara needs Node 22. `npm install` only warns a
 CloudShell's default Bash shell:
 
 ```sh
-V=v22.23.3 A=$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/') && F=node-$V-linux-$A.tar.gz && D=$HOME/.local/node22 && rm -rf "$D.new" && mkdir -p "$D.new" && (cd "$D.new" && curl -fSL --progress-bar -O "https://nodejs.org/dist/$V/$F" && curl -fsSL "https://nodejs.org/dist/$V/SHASUMS256.txt" | grep " $F\$" | sha256sum -c - && tar -xzf "$F" --strip-components=1 && rm "$F") && rm -rf "$D" && mv "$D.new" "$D" && (grep -qs 'local/node22/bin' ~/.bashrc || echo 'export PATH="$HOME/.local/node22/bin:$PATH"' >> ~/.bashrc) && export PATH="$D/bin:$PATH" && node --version
+V=v22.24.0 A=$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/') && F=node-$V-linux-$A.tar.gz && D=$HOME/.local/node22 && rm -rf "$D.new" && mkdir -p "$D.new" && (cd "$D.new" && curl -fSL --progress-bar -O "https://nodejs.org/dist/$V/$F" && curl -fsSL "https://nodejs.org/dist/$V/SHASUMS256.txt" | grep " $F\$" | sha256sum -c - && tar -xzf "$F" --strip-components=1 && rm "$F") && rm -rf "$D" && mv "$D.new" "$D" && (grep -qs 'local/node22/bin' ~/.bashrc || echo 'export PATH="$HOME/.local/node22/bin:$PATH"' >> ~/.bashrc) && export PATH="$D/bin:$PATH" && node --version
 ```
 
-It downloads the official Node 22.23.3 for this machine (x86_64 or arm64) from nodejs.org,
+It downloads the official Node 22.24.0 for this machine (x86_64 or arm64) from nodejs.org,
 checks it against nodejs.org's published SHA-256 checksums before unpacking it, and puts it in
 `~/.local/node22` in your CloudShell home folder (about 200 MB of the 1 GB CloudShell keeps). It
 unpacks into `~/.local/node22.new` first and only then replaces `~/.local/node22`, so a failed

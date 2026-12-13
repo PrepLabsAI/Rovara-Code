@@ -31,7 +31,7 @@ export type ProofTestReview = TestReviewOutcome;
  * come from data. The order is strongest first. `browser-signed-in-standin` is a signed-in browser check that signed in through a Rovara stand-in for a hosted sign-in service (the requirement then carries `signIn`): weaker than a
  * real signed-in check, and it says so.
  */
-export const PROVEN_BY = ["browser-signed-in", "browser-signed-in-standin", "browser-signed-out", "test-simulated-sign-in", "test", "file-read"] as const;
+export const PROVEN_BY = ["browser-signed-in", "browser-signed-in-standin", "browser-signed-out", "test-simulated-sign-in", "test", "prompt-check", "file-read"] as const;
 export type ProvenBy = (typeof PROVEN_BY)[number];
 
 /**
@@ -47,9 +47,13 @@ export type ProofRequirement = {
   state?: ProofShownState | undefined;
   /** Why it is not proven, could not be checked or failed, as one plain sentence, so the row carries its own reason (the pull request table does). Absent for a proven requirement. */
   reason?: string | undefined;
+  /** Notes beside the verdict, one fixed sentence each, that do not change it: "the page check couldn't run: the app did not start" (a page or signed-in check that could not run, set aside because a test or other evidence settled the requirement). Absent: none. */
+  notes?: string[] | undefined;
 };
 /** `coversNoRequirement`: a check that gave no verdict (it couldn't run, or was already failing) and that no requirement lists as evidence: in a repo with no CI Merge asks the person's tick for it (`mergeProofStandingOf`). Set only for those two results. */
-export type ProofCheck = { name: string; command?: string | undefined; result: CheckResult; reason?: string | undefined; link: string; coversNoRequirement?: true | undefined };
+export type ProofCheck = { name: string; command?: string | undefined; result: CheckResult; reason?: string | undefined; link: string; coversNoRequirement?: true | undefined;
+  /** Notes beside the check, one fixed sentence each (`proofNote`, proof-notes.ts), at most 5. Absent: none. Same shape as `ProofRequirement.notes`. */
+  notes?: string[] | undefined };
 /**
  * What the page printed and requested during the before and the after visit, as the browser run kept it (`BrowserTracePair`: at most 8 console lines and 8 requests each side, redacted, the query never kept). Present only where the run
  * captured a trace; an older run, or a page that was not shown, has none, and the counts beside it are all there is.
@@ -72,6 +76,8 @@ export type ProofShownCounts = { total: number; proven: number; notProven: numbe
 export type ProofSummaryLine = { counts: ProofShownCounts; changed?: string | undefined; safe: string; tone: "safe" | "check" | "blocked" };
 
 /** The proof of one task (Appendix A.4's `ProofSummary`). `ProofRecord` is the same type under the name the build briefs use. */
+/** The AI behaviour checks block as the record carries it: `PromptChecksView` (prompt-checks-view.ts), named loosely here so this browser-read module reaches no Node import. */
+export type ProofPromptChecksBlock = { readonly state: "done" | "not_run" | "unplanned"; readonly withAnswers: boolean; readonly [key: string]: unknown };
 export type ProofSummary = {
   level: ProofLevel;
   requirements: ProofRequirement[];
@@ -81,14 +87,24 @@ export type ProofSummary = {
   candidate?: ProofCandidate | undefined;
   /** The summary box's counts and two sentences. Absent in a record an older Code wrote: a client then counts the requirements itself. */
   summary?: ProofSummaryLine | undefined;
+  /**
+   * PROMPT-CHECKS (review 1213, finish b): the AI behaviour checks' one-line verdict (`promptCheckLineOf`: counts and fixed words only, never an input, an answer or a reason), said by the done message in Slack and Linear beside the proof
+   * line. Absent: the task ran no AI behaviour check.
+   */
+  aiBehaviour?: string | undefined;
+  /**
+   * PROMPT-CHECKS (the view contract's `proof.promptChecks`): the "AI behaviour checks" block under the Proof table, WITHOUT answers or inputs (`withAnswers: false`: counts, fixed words, the judge's name), so every reader of the record may see
+   * it. Absent: no AI behaviour check ran or was due.
+   */
+  promptChecks?: ProofPromptChecksBlock | undefined;
 };
 export type ProofRecord = ProofSummary;
 
 const count = z.number().int().nonnegative();
 const beforeAfter = z.looseObject({ before: count, after: count });
 const TestReviewSchema: z.ZodType<ProofTestReview, unknown> = z.union([z.object({ ran: z.literal(true), verdict: TestReviewVerdictSchema }).strict(), z.object({ ran: z.literal(false), failure: z.string().min(1).max(40) }).strict()]);
-const RequirementSchema: z.ZodType<ProofRequirement, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), status: z.enum(REQUIREMENT_STATUSES), evidence: listOf(EvidenceRefSchema, 20), provenBy: maybe(z.enum(PROVEN_BY)), signIn: maybe(SignInMarkSchema), testReview: maybe(TestReviewSchema), state: maybe(z.enum(PROOF_SHOWN_STATES)), reason: maybe(shortText(300)) });
-const CheckSchema: z.ZodType<ProofCheck, unknown> = z.looseObject({ name: shortText(120), command: maybe(shortText(1000)), result: z.enum(CHECK_RESULTS), reason: maybe(shortText(300)), link: z.string().max(2048), coversNoRequirement: maybe(z.literal(true)) });
+const RequirementSchema: z.ZodType<ProofRequirement, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), status: z.enum(REQUIREMENT_STATUSES), evidence: listOf(EvidenceRefSchema, 20), provenBy: maybe(z.enum(PROVEN_BY)), signIn: maybe(SignInMarkSchema), testReview: maybe(TestReviewSchema), state: maybe(z.enum(PROOF_SHOWN_STATES)), reason: maybe(shortText(300)), notes: listOf(shortText(300), 5).transform((notes) => (notes.length === 0 ? undefined : notes)) });
+const CheckSchema: z.ZodType<ProofCheck, unknown> = z.looseObject({ name: shortText(120), command: maybe(shortText(1000)), result: z.enum(CHECK_RESULTS), reason: maybe(shortText(300)), link: z.string().max(2048), coversNoRequirement: maybe(z.literal(true)), notes: listOf(shortText(300), 5).transform((notes) => (notes.length === 0 ? undefined : notes)) });
 const PictureTraceSchema: z.ZodType<ProofPictureTrace, unknown> = z.looseObject({ before: BrowserTraceSchema, after: BrowserTraceSchema });
 const PictureSchema: z.ZodType<ProofPicture, unknown> = z.looseObject({
   page: shortText(300), before: maybe(z.string().max(2048)), after: z.string().max(2048), consoleErrors: beforeAfter, failedRequests: beforeAfter,
@@ -108,6 +124,9 @@ export const ProofSummarySchema: z.ZodType<ProofSummary, unknown> = z.looseObjec
   notChecked: listOf(NotCheckedSchema, 50),
   candidate: maybe(CandidateSchema),
   summary: maybe(SummaryLineSchema),
+  aiBehaviour: maybe(z.string().min(1).max(300)),
+  // Kept loose here (the view's own schema reaches the prompt-change detector, which is not browser-safe): a reader parses it with `PromptChecksViewSchema` (prompt-checks-view.ts).
+  promptChecks: maybe(z.custom<ProofPromptChecksBlock>((value) => typeof value === "object" && value !== null && !Array.isArray(value))),
 });
 export const ProofRecordSchema = ProofSummarySchema;
 

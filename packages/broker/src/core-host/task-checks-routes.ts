@@ -6,12 +6,13 @@
 // a colleague who may not read the task and a missing task all answer the same `TASK_NOT_FOUND`; a share (the reader the owner shared the task with) is told TASK_PART_NOT_SHOWN (the checks are not shown): both before this handler runs.
 // A script token never gets here (dev-routes answers it before the mount). The reads stay out of F2-E's reduced admin view because the rule is the only gate.
 // Whether the reader may also see code and facts about code (test names, findings, scan items, file links) is ONE decision, `decision.codeDetails` (read-rule.ts `mayReadCodeDetails`, a live project grant proved on this request), asked once here.
-import { type ArtifactRef, type ObjectStorage, type PlanDocument } from "@agentx/contracts";
+import { promptChecksViewOf, type ArtifactRef, type ObjectStorage, type PlanDocument } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../developer/plan-document-reader.js";
 import { textReaderOf } from "../core/build-step/plan-input.js";
 import { evidenceArtifactKey } from "../core/proof/evidence-artifacts.js";
 import { evidenceViewOf, type EvidenceArtifactState } from "../core/proof/evidence-pack.js";
 import { evidencePackKey, loadEvidencePack } from "../core/proof/evidence-keep.js";
+import { promptChecksOfTask } from "../core/proof/prompt-checks-reader.js";
 import { EVIDENCE_FILES_SERVED, checksViewOf, unavailableChecksView, type PlanNote } from "../core/task-view/checks.js";
 import type { TaskRecord } from "../core/task-flow/records.js";
 import type { BrokerResponse } from "../handler.js";
@@ -80,6 +81,20 @@ async function packIsUnreadable(evidence: ObjectStorage, record: TaskRecord, dig
 
 const answer = (view: unknown): BrokerResponse => ({ statusCode: 200, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify({ checks: view }) });
 
+/**
+ * AI behaviour checks, the signed-in Proof panel (PROMPT-CHECKS-VIEW-CONTRACT-1213 section 2): the block for the task's saved run on THIS code, as an optional `promptChecks` member of the checks read (the read's schema lets unknown
+ * members through). The inputs, the rules, the answers and the judge's reasons are PRIVATE: they are included (`withAnswers: true`) only for a reader whose live project grant was proved on this request (`decision.sourceCode`, the same
+ * rule as code and code details, decided before anything is built), and the plan's input and rules only then too. Every other reader of the checks gets the block WITHOUT them (counts and fixed words). The pull request, the proof record
+ * and every other public text never carry answers (`requirement-proof.ts` builds that block with `withAnswers: false`). Nothing saved for this code, or a fault: no member.
+ */
+async function promptChecksOf(deps: TaskScreenContext["flow"]["deps"], record: TaskRecord, digest: string | undefined, plan: PlanDocument | undefined, withAnswers: boolean): Promise<{ promptChecks?: NonNullable<ReturnType<typeof promptChecksViewOf>> }> {
+  try {
+    const artifact = await promptChecksOfTask(deps, record, digest);
+    const view = promptChecksViewOf(artifact, withAnswers ? { promptChecks: plan?.promptChecks } : {}, { withAnswers, project: record.project });
+    return view === undefined ? {} : { promptChecks: view };
+  } catch { return {}; }
+}
+
 export async function readTaskChecks(context: TaskScreenContext): Promise<BrokerResponse> {
   const { flow, blobs, decision } = context;
   // The mount asked the one read rule before this handler ran: the task is the decision's.
@@ -93,7 +108,8 @@ export async function readTaskChecks(context: TaskScreenContext): Promise<Broker
     const states = pack === undefined || !codeDetails ? new Map<string, EvidenceArtifactState>() : await statesOf(evidence, record, linkedRefs(pack));
     const links = pack === undefined || !codeDetails ? undefined : evidenceViewOf(pack, record.taskId, (ref) => states.get(ref.sha256) ?? "withheld");
     const packUnreadable = pack === undefined && await packIsUnreadable(evidence, record, digest);
-    return answer(checksViewOf({ taskId: record.taskId, workflow: record.workflow, plan: planned.plan, planNote: planned.note, pack, packUnreadable, links, codeDetails, evidenceLinks: EVIDENCE_FILES_SERVED }));
+    const view = checksViewOf({ taskId: record.taskId, workflow: record.workflow, plan: planned.plan, planNote: planned.note, pack, packUnreadable, links, codeDetails, evidenceLinks: EVIDENCE_FILES_SERVED });
+    return answer({ ...view, ...(await promptChecksOf(flow.deps, record, digest, planned.plan, decision.sourceCode)) });
   } catch {
     // The join could not be made: one fixed sentence instead of a failure (access was settled above, so this says nothing about who may read).
     return answer(unavailableChecksView(record.taskId));

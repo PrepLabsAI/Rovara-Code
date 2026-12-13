@@ -26,7 +26,8 @@ describe("the decisions index miss alarm", () => {
       const json = structuredClone(template.toJSON()) as { Resources: Record<string, { Type: string }> };
       const before = Object.keys(json.Resources).length;
       withoutDecisionsIndexMissAlarm(json);
-      expect(before - Object.keys(json.Resources).length).toBe(1);
+      // One: this alarm. `withoutDecisionsIndexMissAlarm` also takes out PLATFORM-SAFETY's two machine-line alarms (tests/support/platform-safety-template.ts), so three resources go.
+      expect(before - Object.keys(json.Resources).length).toBe(3);
     }
   });
 

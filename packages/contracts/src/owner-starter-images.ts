@@ -10,6 +10,8 @@
 //
 // A starter name with another digest is NOT a starter: it is a different image, so it is refused until the owner approves it, and an approval may not take a starter's place (the same family and major version).
 import { OwnerListEntrySchema, type OwnerImageFamily, type OwnerListEntry } from "./owner-image-list.js";
+import { AWS_EMULATOR_ENGINE_VERSION } from "./generated/aws-emulator-services.js";
+import { HOSTED_AWS_EMULATOR_FAMILY, HOSTED_AWS_EMULATOR_IMAGE_NAME, HOSTED_AWS_EMULATOR_SOURCE } from "./hosted-aws-emulator.js";
 import { GCP_PACK, GCP_PACK_SETTING_VARIABLE, gcpPackGroupOf, gcpPackGroupsOf, gcpPackSourceMatches, type GcpPackDistribution, type GcpPackFamily, type GcpPackGroup } from "./gcp-pack-images.js";
 
 export interface OwnerStarterImage extends OwnerListEntry {
@@ -44,6 +46,35 @@ export const isStarterReference = (reference: string): boolean => OWNER_STARTER_
 
 // A starter that does not pass the owner-list schema is a build error, not a runtime surprise.
 for (const image of OWNER_STARTER_IMAGES) OwnerListEntrySchema.parse({ reference: image.reference, family: image.family, version: image.version });
+
+// ---- Rovara local AWS, on Code's AWS deployment only (hosted-aws-emulator.ts)
+//
+// NOT part of OWNER_STARTER_IMAGES: a laptop's pre-approved list stays the five databases, and a laptop never pulls this image. The hosted starter list (`hostedStarterImages`) is those five and, once it has a digest, this one: the
+// install's registry mirror (test-service-mirror.ts), the worker's boot pull and the hosted catalog are all made from it, so the emulator is copied, pulled and planned exactly like a database.
+//
+// THE DIGEST IS NOT SET YET. The image is the Rovara front and AWS Emulator `AWS_EMULATOR_ENGINE_VERSION` in one linux/amd64 image, built by the public CI copy of the fork (image/Containerfile.engine, `platforms: linux/amd64`) and
+// published at `HOSTED_AWS_EMULATOR_SOURCE`. Until that image exists there is no digest to pin, so the list has no emulator and nothing here changes: no copy is made, no worker pulls it, and an AWS service reads "not available
+// yet". To switch it on: build and publish the image, put the index digest it printed in `HOSTED_AWS_EMULATOR_DIGEST` (64 lower-case hex characters, no `sha256:`), have the change reviewed (this file is a guard file), then copy
+// the image into each install's registry (scripts/test-services-mirror.ts --copy) before the release that carries it (the release refuses while a starter copy is missing).
+export const HOSTED_AWS_EMULATOR_DIGEST: string | undefined = undefined;
+
+/** The emulator as a starter image, or undefined while it has no digest. `digest` is for tests; the release's own is `HOSTED_AWS_EMULATOR_DIGEST`. */
+export function hostedAwsEmulatorImage(digest: string | undefined = HOSTED_AWS_EMULATOR_DIGEST): OwnerStarterImage | undefined {
+  if (digest === undefined) return undefined;
+  const image: OwnerStarterImage = {
+    requested: `${HOSTED_AWS_EMULATOR_IMAGE_NAME}:${AWS_EMULATOR_ENGINE_VERSION}`, family: HOSTED_AWS_EMULATOR_FAMILY, version: AWS_EMULATOR_ENGINE_VERSION,
+    reference: `${HOSTED_AWS_EMULATOR_SOURCE.registry}/${HOSTED_AWS_EMULATOR_SOURCE.repository}@sha256:${digest}`,
+    source: `index manifest of ${HOSTED_AWS_EMULATOR_SOURCE.registry}/${HOSTED_AWS_EMULATOR_SOURCE.repository}, the Rovara front with AWS Emulator ${AWS_EMULATOR_ENGINE_VERSION}, built by the public CI copy of the fork for linux/amd64 (the engine package's x86_64 build)`,
+  };
+  OwnerListEntrySchema.parse({ reference: image.reference, family: image.family, version: image.version });
+  return image;
+}
+
+/** What Code's AWS deployment runs: the starter databases and, when it has a digest, Rovara local AWS. Never empty. */
+export const hostedStarterImages = (digest: string | undefined = HOSTED_AWS_EMULATOR_DIGEST): readonly OwnerStarterImage[] => [...OWNER_STARTER_IMAGES, ...[hostedAwsEmulatorImage(digest)].flatMap((image) => (image === undefined ? [] : [image]))];
+
+/** The hosted starter list as list entries (what `normalizeOwnerList` and `ownerCatalogOf` take). */
+export const hostedStarterEntries = (digest: string | undefined = HOSTED_AWS_EMULATOR_DIGEST): OwnerListEntry[] => hostedStarterImages(digest).map((image) => ({ reference: image.reference, family: image.family, version: image.version }));
 
 // ---- the GCP pack (lane L4-E8; spike L4-E8S, 2026-11-18; owner decision 2026-11-18)
 //

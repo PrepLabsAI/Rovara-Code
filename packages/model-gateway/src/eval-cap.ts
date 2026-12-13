@@ -54,6 +54,8 @@ export const EVAL_CAP_TOKEN_KIND: SignedTokenKind<EvalCapClaims> = { typ: SERVIC
 /** What the cap answer needs to say whether the project's own AI key is connected (ProductEvalStages.connected). */
 export interface EvalConnectionSource {
   connected(scope: { iss: string; cid: string; pid: string }, signal: AbortSignal): Promise<boolean | undefined>;
+  /** PLAN-APPROVAL-CLAIM: the project's product row and eval budget (ProductEvalStages.access). Absent: the answer has no `access`, exactly as before. */
+  access?(scope: { iss: string; cid: string; pid: string }, signal: AbortSignal): Promise<{ row: string; budget: { calls: number; costMicros: number } } | undefined>;
 }
 export interface EvalCapHandlerOptions {
   /** createSignedTokenVerifier(..., EVAL_CAP_TOKEN_KIND) over this gateway's one install. */
@@ -64,7 +66,8 @@ export interface EvalCapHandlerOptions {
   connection?: EvalConnectionSource;
   now?: () => number;
 }
-export interface EvalCapAnswer { company: string; project: string; monthlyCapMicros: number; connected?: boolean }
+/** `access` (PLAN-APPROVAL-CLAIM, additive): the product row the project's own AI source is on and its eval budget per stage run, only with a connected source. The broker builds a plan-keyed hold from it (it never carries a key or an address). */
+export interface EvalCapAnswer { company: string; project: string; monthlyCapMicros: number; connected?: boolean; access?: { row: string; budget: { calls: number; costMicros: number } } }
 
 const ANSWERS = EVAL_AUTHORITY_ANSWERS;
 
@@ -80,6 +83,22 @@ async function readBody(body: AsyncIterable<Uint8Array>, max: number): Promise<B
     parts.push(Buffer.from(chunk));
   }
   return Buffer.concat(parts);
+}
+
+/** One connection-source read, bounded on its own: a slow read leaves its member out (unknown) instead of costing the cap its answer (Code waits 3 seconds for the whole reply). A fault is unknown too. */
+async function boundedRead<T>(signal: AbortSignal, read: (own: AbortSignal) => Promise<T> | undefined): Promise<T | undefined> {
+  const own = new AbortController(); const stop = (): void => own.abort(); signal.addEventListener("abort", stop, { once: true });
+  const timer = setTimeout(stop, EVAL_CAP_CONNECTION_MS);
+  try { return await read(own.signal); } catch { return undefined; }
+  finally { clearTimeout(timer); signal.removeEventListener("abort", stop); }
+}
+
+/** What the connection source says of the project: whether its own AI key is connected, and (PLAN-APPROVAL-CLAIM, only for a connected one) its row and eval budget. A member that cannot be read is left out (unknown). */
+async function connectionOf(source: EvalConnectionSource, scope: { iss: string; cid: string; pid: string }, signal: AbortSignal): Promise<Pick<EvalCapAnswer, "connected" | "access">> {
+  const connected = await boundedRead(signal, (own) => source.connected(scope, own));
+  if (typeof connected !== "boolean") return {};
+  const access = connected ? await boundedRead(signal, (own) => source.access?.(scope, own)) : undefined;
+  return { connected, ...(access === undefined ? {} : { access }) };
 }
 
 /** The answer to one request: status and JSON body. Exported for tests; the server writes it. */
@@ -110,15 +129,7 @@ export async function answerEvalCap(options: EvalCapHandlerOptions, request: Req
   const c = record(caps);
   if (c === undefined || !whole(c.companyMonth) || !whole(c.projectMonth)) return ANSWERS.notFound;
   const answer: EvalCapAnswer = { company: cid, project: pid, monthlyCapMicros: Math.min(c.companyMonth, c.projectMonth) };
-  if (options.connection !== undefined) {
-    let connected: boolean | undefined;
-    // Bounded on its own: a slow key read leaves `connected` out (unknown) instead of costing the cap its answer (Code waits 3 seconds for the whole reply).
-    const own = new AbortController(); const stop = (): void => own.abort(); signal.addEventListener("abort", stop, { once: true });
-    const timer = setTimeout(stop, EVAL_CAP_CONNECTION_MS);
-    try { connected = await options.connection.connected({ iss: claims.iss, cid, pid }, own.signal); } catch { connected = undefined; }
-    finally { clearTimeout(timer); signal.removeEventListener("abort", stop); }
-    if (typeof connected === "boolean") answer.connected = connected;
-  }
+  if (options.connection !== undefined) Object.assign(answer, await connectionOf(options.connection, { iss: claims.iss, cid, pid }, signal));
   return { status: 200, body: answer };
 }
 

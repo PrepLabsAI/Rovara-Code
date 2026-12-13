@@ -9,7 +9,8 @@
     "./ports/*": "./dist/ports/*.js",
     "./isolation": "./dist/isolation/index.js",
     "./channel": "./dist/channel/index.js",
-    "./fakes": "./dist/fakes/index.js"
+    "./fakes": "./dist/fakes/index.js",
+    "./sources/*": "./dist/sources/*.js"
   },
   "types": "./dist/index.d.ts",
   "engines": {
@@ -20,6 +21,6 @@
     "@agentx/contracts": "0.1.0"
   },
   "devDependencies": {
-    "vitest": "5.0.3"
+    "vitest": "5.1.2"
   }
 }

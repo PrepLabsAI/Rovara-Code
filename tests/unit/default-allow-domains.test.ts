@@ -16,6 +16,9 @@ const EXACT_LIST = [
   "repo.maven.apache.org", "repo1.maven.org",
   "rubygems.org", "*.rubygems.org",
   "npm.pkg.github.com", "pkg-npm.githubusercontent.com",
+  "services.gradle.org", "plugins.gradle.org", "static.rust-lang.org", "api.foojay.io", "api.adoptium.net",
+  "plugins-artifacts.gradle.org",
+  "maven.pkg.github.com",
   "releases.astral.sh",
   "deb.debian.org", "security.debian.org",
   "archive.ubuntu.com", "ports.ubuntu.com", "security.ubuntu.com",
@@ -60,15 +63,15 @@ describe("the default allow-list", () => {
       expect((entry.endsWith("amazonaws.com") && entry !== "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com") || entry.endsWith(".aws"), entry).toBe(false);
       // GitHub: only the git host, the image registry's blob host, the four read-only download hosts and GitHub Packages' npm host and its tarball host, each by exact name.
       if (entry.endsWith("githubusercontent.com")) expect(["pkg-containers.githubusercontent.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "pkg-npm.githubusercontent.com"]).toContain(entry);
-      if (entry.endsWith("github.com")) expect(["github.com", "codeload.github.com", "npm.pkg.github.com"]).toContain(entry);
+      if (entry.endsWith("github.com")) expect(["github.com", "codeload.github.com", "npm.pkg.github.com", "maven.pkg.github.com"]).toContain(entry);
     }
     for (const entry of DEFAULT_AGENT_ALLOW_DOMAINS.filter((name) => !name.endsWith(".internal") && !name.endsWith(".in-addr.arpa"))) expect(isAllowedDomain(entry), entry).toBe(true);
   });
 });
 
 describe("private package registries and the default allow-list", () => {
-  it("every host a company may hold a package token for (GitHub Packages and npmjs.com) is on the list by its exact name, so an install reaches it with no staff step and no other private registry is opened", () => {
-    expect(Object.keys(PRIVATE_REGISTRY_HOSTS).sort()).toEqual(["npm.pkg.github.com", "registry.npmjs.org"]);
+  it("every host a company may hold a package token for (GitHub Packages npm and Maven, and npmjs.com) is on the list by its exact name, so an install reaches it with no staff step and no other private registry is opened", () => {
+    expect(Object.keys(PRIVATE_REGISTRY_HOSTS).sort()).toEqual(["maven.pkg.github.com", "npm.pkg.github.com", "registry.npmjs.org"]);
     for (const host of Object.keys(PRIVATE_REGISTRY_HOSTS)) {
       expect(DEFAULT_AGENT_ALLOW_DOMAINS, host).toContain(host);
       expect(hostMatchesDomain(host, DEFAULT_AGENT_ALLOW_DOMAINS), host).toBe(true);

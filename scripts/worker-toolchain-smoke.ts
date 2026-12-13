@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 /**
  * The one definition of how the universal worker image's toolchains are smoke-tested (X86 design sections 3 and 8): one small program per language, built and run INSIDE
- * the image as the user a task runs as, plus the check that the worker's own Node is still the pinned v22.23.2 while a Node 24 command gets 24. It is used by the CI
+ * the image as the user a task runs as, plus the check that the worker's own Node is still the pinned v22.24.0 while a Node 24 command gets 24. It is used by the CI
  * `worker-image` job (`npx tsx scripts/worker-toolchain-smoke.ts <image>`) and by the release's worker smoke (`smokeTestWorker` in release-common.ts), so what CI builds
  * and what a release ships are proved by the same commands. Default versions are read from environments/base/mise.toml, the one place they are written.
  */
@@ -18,7 +18,7 @@ export interface ToolchainStep {
   script: string;
 }
 
-/** The exact versions mise.toml names, per tool (`node = ["20.20.2", "24.22.3"]` gives node: ["20.20.2", "24.22.3"]). */
+/** The exact versions mise.toml names, per tool (`node = ["20.20.2", "24.24.0"]` gives node: ["20.20.2", "24.24.0"]). */
 export function miseVersions(text: string): Record<string, string[]> {
   const versions: Record<string, string[]> = {};
   for (const match of text.matchAll(/^([a-z]+)\s*=\s*(\[[^\]]*\]|"[^"]*")\s*$/gm)) {
@@ -27,7 +27,7 @@ export function miseVersions(text: string): Record<string, string[]> {
   return versions;
 }
 
-export const WORKER_NODE_VERSION = "v22.23.2";
+export const WORKER_NODE_VERSION = "v22.24.0";
 
 /** The steps, for the default versions in `mise` (`miseVersions` of environments/base/mise.toml). */
 export function toolchainSteps(mise: Record<string, string[]>): ToolchainStep[] {
@@ -52,6 +52,9 @@ export function toolchainSteps(mise: Record<string, string[]>): ToolchainStep[] 
         "npm install --offline --no-audit --no-fund && test -L node_modules/.bin/smoke-cli",
         "echo \"require('node:test').test('adds', () => require('node:assert').equal(1 + 1, 2));\" > smoke.test.js",
         "npm test",
+        // The other package managers a repository's lock file or `packageManager` asks for: bun is in the image; pnpm and Yarn Berry come through Node's corepack (which needs no install here, only the network at use).
+        'test "$(bun --version)" != ""',
+        'test "$(corepack --version)" != ""',
       ].join("\n"),
     },
     {
@@ -60,6 +63,7 @@ export function toolchainSteps(mise: Record<string, string[]>): ToolchainStep[] 
         `test "$(python3.12 --version)" = "Python ${python}"`,
         "python3 --version",
         "uv --version",
+        'poetry --version | grep -q "^Poetry"',
         "python3 -m venv v && ./v/bin/python -c 'print(1)'",
         "printf 'import unittest\\nclass T(unittest.TestCase):\\n    def test_adds(self):\\n        self.assertEqual(1 + 1, 2)\\n' > test_smoke.py",
         "python3.12 -m unittest",
@@ -76,7 +80,9 @@ export function toolchainSteps(mise: Record<string, string[]>): ToolchainStep[] 
         'printf \'public class Main { public static void main(String[] a) { System.out.println("ok " + Runtime.version().feature()); } }\\n\' > Main.java',
         "javac Main.java && test \"$(java Main)\" = 'ok 21'",
         "mvn -version",
-        "gradle --version",
+        // `gradle` is 8 (older builds work) and `gradle9` is 9 (a build that needs it); a project's own wrapper beats both.
+        "gradle --version | grep -q '^Gradle 8\\.'",
+        "gradle9 --version | grep -q '^Gradle 9\\.'",
       ].join("\n"),
     },
     {

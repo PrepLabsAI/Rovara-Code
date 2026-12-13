@@ -1,4 +1,4 @@
-import { DETECTED_CHECKS_FEATURE, CHECK_REPORT_NEW_TESTS_FEATURE, EGRESS_POLICY_FEATURE, CANCEL_REASON_FEATURE, PREPARE_BEST_EFFORT_FEATURE, PREPARE_PINNED_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE, PREPARE_PROJECT_SECRETS_FEATURE, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, PREPARE_EVAL_HEALTH_FEATURE, DESIGN_REVIEW_WORKER_FEATURE, MUTATION_CHECK_FEATURE, ROVARA_SKILLS_FEATURE, EVAL_PROMPT_LOCATIONS_FEATURE, KNOWLEDGE_CONTEXT_FEATURE, WIKI_AGENT_FEATURE, EVAL_FILES_FEATURE, GENERAL_FAKES_FEATURE, TASK_FLAKY_RERUN_FEATURE, NIGHTLY_RUN_FEATURE, SECOND_REVIEWER_FEATURE, SETUP_AGENT_FEATURE, ENVIRONMENT_RUN_FEATURE, ENVIRONMENT_RUN_V2_FEATURE, SETUP_CARRY_OVER_FEATURE, SETUP_RECIPES_FEATURE, STANDING_INSTRUCTIONS_FEATURE, WIKI_BUILD_FEATURE, TEST_ENV_BASELINE_FEATURE, USAGE_CHECKPOINTS_FEATURE, TEST_ENV_MULTI_REPO_FEATURE, type WorkerInvocationFeature } from "@agentx/contracts";
+import { DETECTED_CHECKS_FEATURE, CHECK_REPORT_NEW_TESTS_FEATURE, EGRESS_POLICY_FEATURE, CANCEL_REASON_FEATURE, PREPARE_BEST_EFFORT_FEATURE, PREPARE_PINNED_BEST_EFFORT_FEATURE, PREPARE_PHASES_FEATURE, PREPARE_PROJECT_SECRETS_FEATURE, PREPARE_COMPANY_REGISTRIES_FEATURE, PREPARE_COMPANY_FORMATS_FEATURE, PREPARE_REGISTRIES_WITHHELD_FEATURE, PREPARE_EVAL_HEALTH_FEATURE, DESIGN_REVIEW_WORKER_FEATURE, MUTATION_CHECK_FEATURE, ROVARA_SKILLS_FEATURE, EVAL_PROMPT_LOCATIONS_FEATURE, KNOWLEDGE_CONTEXT_FEATURE, WIKI_AGENT_FEATURE, EVAL_FILES_FEATURE, GENERAL_FAKES_FEATURE, TASK_FLAKY_RERUN_FEATURE, NIGHTLY_RUN_FEATURE, SECOND_REVIEWER_FEATURE, SETUP_AGENT_FEATURE, ENVIRONMENT_RUN_FEATURE, ENVIRONMENT_RUN_V2_FEATURE, SETUP_CARRY_OVER_FEATURE, SETUP_RECIPES_FEATURE, STANDING_INSTRUCTIONS_FEATURE, WIKI_BUILD_FEATURE, TEST_ENV_BASELINE_FEATURE, USAGE_CHECKPOINTS_FEATURE, TEST_ENV_MULTI_REPO_FEATURE, type WorkerInvocationFeature } from "@agentx/contracts";
 
 /**
  * The optional invocation fields this worker implements, listed by hand and advertised on /ping. WORKER_INVOCATION_FEATURES
@@ -10,6 +10,8 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   "task.evalRound.v1",
   // The model gateway's address delivered with an eval request (`evalGatewayUrl`), used when the host sets no `ROVARA_EVAL_GATEWAY_URL` of its own (verification/eval-wiring.ts `evalEnvironmentWithGateway`).
   "task.evalGateway.v1",
+  // AI behaviour checks (PROMPT-CHECKS-DESIGN-1213): old vs new prompt on the plan's approved inputs, in the sealed check round (verification/prompt-check-slot.ts).
+  "task.promptChecks.v1",
   // L4-EVH: the opt-in eval health run on a read-only, pinned preparation of main (eval-health-run.ts).
   PREPARE_EVAL_HEALTH_FEATURE,
   "task.modelPolicy",
@@ -107,6 +109,8 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   "prepare.registries.v1",
   // Private packages P2a: the company's package token is used by the Rovara install container only (private-install.ts, wired in prepare.ts and main.ts); no project command or agent sees it. Listed only with that step wired (a test pins the wiring).
   PREPARE_COMPANY_REGISTRIES_FEATURE,
+  // PRIVATE-REGISTRIES: the same step also installs a company's Maven and Python registries (private-install-formats.ts). Listed only with that wired.
+  PREPARE_COMPANY_FORMATS_FEATURE,
   PREPARE_REGISTRIES_WITHHELD_FEATURE,
   // NETWORK-B slice 2: the `egressPolicy` of an invocation that runs code (phase and the project's own addresses), set for the host's egress gateway before any command and taken back after (sandbox-egress-policy.ts, wired in main.ts).
   EGRESS_POLICY_FEATURE,
@@ -129,6 +133,8 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   SECOND_REVIEWER_FEATURE,
   // DR5: the design-review form of the plan check (design-review.ts, design-review-sessions.ts).
   DESIGN_REVIEW_WORKER_FEATURE,
+  // Per-test proof: this worker's plan parser (contracts plan-wire `provesTests`) reads the requirement-to-test links, and its test proof writes per-test items for JUnit, JSON, go test and libtest reports (verification/test-proof.ts).
+  "task.provesTests.v1",
   // "Test the tests": a coding run's `mutationCheck` (the project's setting and the broker's facts); the worker decides from the diff, plants up to 8 mistakes in the changed lines and gives the builder one extra turn for survivors (verification/auto-mutation*.ts).
   MUTATION_CHECK_FEATURE,
   // NH-1: the nightly run (nightly-run.ts): the Prove sequence over the approved environment, with one rerun of failures and the coverage map, reported through the nightly action.
@@ -157,7 +163,7 @@ export const WORKER_IMPLEMENTED_FEATURES = [
 ] as const satisfies readonly WorkerInvocationFeature[];
 
 /** The worker features that depend on something this host has been given, not on this build: `task.signedInRunner.v1` is listed only while a real signed-in runner is injected (never inferred from the parser accepting the checks). */
-export const signedInRunnerFeatures = (runner: unknown): readonly "task.signedInRunner.v1"[] => (runner === undefined ? [] : ["task.signedInRunner.v1"]);
+export const signedInRunnerFeatures = (runner: unknown): readonly ("task.signedInRunner.v1" | "task.signedInSignUp.v1")[] => (runner === undefined ? [] : ["task.signedInRunner.v1", "task.signedInSignUp.v1"]);
 
 /** The task dependencies a signed-in runner adds: its runner, or nothing (the plan's signed-in rows then read "worker cannot run"). */
 export const signedInRunnerMember = <Runner,>(runner: Runner | undefined): { signedInUnitRunner?: Runner } => (runner === undefined ? {} : { signedInUnitRunner: runner });

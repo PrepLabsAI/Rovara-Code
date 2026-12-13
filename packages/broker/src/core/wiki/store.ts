@@ -17,7 +17,7 @@ import {
   WikiRepoCommitSchema, WikiRepoSchema, WikiSourceStateSchema, queryAll, redactText, when, wikiAnswerKey, wikiBodyKey, wikiBuildKey, wikiFlagKey, wikiNoteKey, wikiPageKey, wikiPartition, wikiRowKey,
   type DocumentStore, type OrgId, type StoredDocument, type TransactItem, type WikiAnswerRecord, type WikiAnswerRecordWrite, type WikiAudience, type WikiBlock, type WikiBuildRecord,
   type WikiClaim, type WikiFlag, type WikiFlagAdd, type WikiIndexEntry, type WikiNote, type WikiNoteAdd, type WikiPage, type WikiPageRead, type WikiPageSink, type WikiPageWrite,
-  type WikiPersonErasure, type WikiRepositoryDeletion, type WikiSourceState, type WikiStore,
+  type WikiPersonErasure, type WikiRepoCommit, type WikiRepositoryDeletion, type WikiSourceState, type WikiStore,
 } from "@agentx/contracts";
 import { z } from "zod";
 
@@ -71,7 +71,7 @@ const scoped = { companyId: OrgIdSchema, project: WikiProjectSchema };
 const PageRow = z.object({
   ...scoped, entityType: z.literal(WIKI_PAGE_ENTITY), pageId: WikiPageIdSchema, kind: WikiPageKindSchema, title: z.string(), summary: z.string(), parentId: WikiPageIdSchema.optional(),
   order: z.number().int(), repos: z.array(WikiRepoCommitSchema), repoNames: z.array(WikiRepoSchema), writtenAt: isoTime, buildId: WikiIdSchema, revision: z.number().int().min(1),
-  claimsFound: z.number().int().min(0), claimsChanged: z.number().int().min(0), openPageFlags: z.number().int().min(0),
+  claimsFound: z.number().int().min(0), claimsChanged: z.number().int().min(0), openPageFlags: z.number().int().min(0), checkedAt: isoTime.optional(),
 }).passthrough();
 type PageRowT = z.infer<typeof PageRow>;
 const BodyRow = z.object({ ...scoped, entityType: z.literal(WIKI_BODY_ENTITY), pageId: WikiPageIdSchema, revision: z.number().int().min(1), blocks: z.array(WikiBlockSchema), claims: z.array(WikiClaimSchema) }).passthrough();
@@ -112,7 +112,7 @@ export function createWikiStore(options: WikiStoreOptions): WikiStore {
   }
   const indexEntryOf = (row: PageRowT): WikiIndexEntry => ({
     pageId: row.pageId, kind: row.kind, title: row.title, summary: row.summary, ...(row.parentId === undefined ? {} : { parentId: row.parentId }), order: row.order, repos: row.repos,
-    writtenAt: row.writtenAt, claims: { found: row.claimsFound, changed: row.claimsChanged }, flagged: row.openPageFlags > 0,
+    writtenAt: row.writtenAt, claims: { found: row.claimsFound, changed: row.claimsChanged }, flagged: row.openPageFlags > 0, ...(row.checkedAt === undefined ? {} : { checkedAt: row.checkedAt }),
   });
   const counts = (claims: readonly WikiClaim[]) => ({ claimsFound: claims.filter((claim) => claim.source === "found").length, claimsChanged: claims.filter((claim) => claim.source === "changed").length });
 
@@ -215,6 +215,34 @@ export function createWikiStore(options: WikiStoreOptions): WikiStore {
     ]);
     if (!result.applied) throw new WikiStoreError("conflict", "The page changed while it was written. Write it again.");
     return changed;
+  }
+
+  async function repinPage(project: string, pageId: string, heads: readonly WikiRepoCommit[]): Promise<boolean> {
+    const name = projectOf(project);
+    const id = pageIdOf(pageId);
+    const to = new Map(parsed(z.array(WikiRepoCommitSchema).max(WIKI_LIMITS.reposPerPage * 5), heads).map((entry) => [entry.repo, entry.commit]));
+    const [pageItem, bodyItem] = await store.getMany([wikiPageKey(companyId, name, id), wikiBodyKey(companyId, name, id)]);
+    const row = readRow(PageRow, pageItem, name);
+    const body = readRow(BodyRow, bodyItem, name);
+    if (row === undefined || body === undefined) return false;
+    if (row.revision !== body.revision) throw unreadable();
+    const repos = row.repos.map((entry) => ({ repo: entry.repo, commit: to.get(entry.repo) ?? entry.commit }));
+    const claims = body.claims.map((claim) => ({
+      ...claim, source: claim.source === "changed" ? "found" as const : claim.source, checkedAt: iso(),
+      citations: claim.citations.map((citation) => ({ ...citation, commit: to.get(citation.repo) ?? citation.commit })),
+    }));
+    const result = await store.transact([
+      { kind: "update", key: wikiPageKey(companyId, name, id), ops: [{ op: "set", path: ["repos"], value: repos as unknown as never }, { op: "set", path: ["claimsFound"], value: counts(claims).claimsFound }, { op: "set", path: ["claimsChanged"], value: counts(claims).claimsChanged }, { op: "set", path: ["checkedAt"], value: iso() }], condition: when.eq("revision", row.revision) },
+      { kind: "update", key: wikiBodyKey(companyId, name, id), ops: [{ op: "set", path: ["claims"], value: claims as unknown as never }], condition: when.eq("revision", body.revision) },
+    ]);
+    return result.applied;
+  }
+
+  async function touchPage(project: string, pageId: string): Promise<boolean> {
+    const name = projectOf(project);
+    const id = pageIdOf(pageId);
+    const done = await store.update({ key: wikiPageKey(companyId, name, id), ops: [{ op: "set", path: ["checkedAt"], value: iso() }], condition: when.present() });
+    return done.applied;
   }
 
   async function deletePageRows(project: string, pageId: string): Promise<{ deleted: boolean; notes: number; flags: number }> {
@@ -380,6 +408,13 @@ export function createWikiStore(options: WikiStoreOptions): WikiStore {
     return builds.sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.buildId.localeCompare(a.buildId))[0];
   }
 
+  async function listBuilds(project: string, max: number): Promise<WikiBuildRecord[]> {
+    const name = projectOf(project);
+    const most = parsed(z.number().int().min(1).max(100), max);
+    const builds = (await family(name, WIKI_SK.build)).map((item) => readRow(BuildRow, item, name)!.build);
+    return builds.sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.buildId.localeCompare(a.buildId)).slice(0, most);
+  }
+
   async function writeAnswer(project: string, input: WikiAnswerRecordWrite): Promise<WikiAnswerRecord> {
     const name = projectOf(project);
     await expireAnswers(name);
@@ -521,5 +556,5 @@ export function createWikiStore(options: WikiStoreOptions): WikiStore {
     };
   }
 
-  return { companyId, pageSink, readIndex, readPageBody, readPage, writePage, markClaims, deletePage, deleteRepository, pruneRepositories, deleteWiki, addNote, approveNote, acknowledgeNote, deleteNote, addFlag, resolveFlags, openClaimFlagPages, writeBuild, readBuild, lastBuild, writeAnswer, readAnswer, expireAnswers, erasePerson, listAnswers, markAnswerNotRight };
+  return { companyId, pageSink, readIndex, readPageBody, readPage, writePage, markClaims, repinPage, touchPage, deletePage, deleteRepository, pruneRepositories, deleteWiki, addNote, approveNote, acknowledgeNote, deleteNote, addFlag, resolveFlags, openClaimFlagPages, writeBuild, readBuild, lastBuild, listBuilds, writeAnswer, readAnswer, expireAnswers, erasePerson, listAnswers, markAnswerNotRight };
 }

@@ -144,6 +144,8 @@ export interface GitHubCodeHostProvider {
   listTreeAtCommit?(repositoryUrl: string, commitSha: string, scope: GitHubTokenScope, options?: { timeoutMs?: number }): Promise<{ truncated: boolean; entries: Array<{ path: string; mode: string; type: string; sha: string }> }>;
   /** Optional (wiki W0): the direct children of one directory at a commit, names and kinds only (`complete` false when GitHub cut the 1,000-entry listing). */
   listDirectoryAtCommit?(repositoryUrl: string, path: string, commitSha: string, scope: GitHubTokenScope, options?: { timeoutMs?: number }): Promise<{ entries: Array<{ name: string; type: string }>; complete: boolean }>;
+  /** Optional (Ask `code_find`): the paths of files on the DEFAULT branch whose text contains every word, from one code search request, paths only (`complete` false when more matched). Throws when GitHub cannot answer. */
+  searchCodePaths?(repositoryUrl: string, words: readonly string[], scope: GitHubTokenScope, options: { max: number; timeoutMs?: number }): Promise<{ paths: string[]; complete: boolean }>;
   /** Optional (wiki W0): the commits of a commit's history that touched a path since a time, from one page of at most `cap`; `latestAt` is the newest one's time (else the newest that ever touched the path). */
   listCommitActivity?(repositoryUrl: string, commitSha: string, scope: GitHubTokenScope, options: { since: string; path?: string; cap: number; timeoutMs?: number }): Promise<{ count: number; capped: boolean; latestAt?: string }>;
   /** Promote only errors observed by the file-details port reads; existing client methods retain their error codes. */

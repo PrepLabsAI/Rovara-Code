@@ -19,8 +19,8 @@ const probeBase = {
   fixtureRefs: [{ path: "fixtures/smoke.json", sha256: "d".repeat(64) }], positiveProbeIds: ["browser-opens"], negativeProbeIds: ["browser-blocked-network", ...SANDBOX_EGRESS_PROBE_IDS],
 };
 const probe = { ...probeBase, manifestDigest: sha(probeBase) };
-const environment = { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.23.2" };
-const toolchain = { execPath: "/opt/node/bin/node", version: "v22.23.2", platform: "linux", arch: "x64" };
+const environment = { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.24.0" };
+const toolchain = { execPath: "/opt/node/bin/node", version: "v22.24.0", platform: "linux", arch: "x64" };
 const registration = {
   schemaVersion: 2, entityType: "E2E_FEATURE_VERIFIER", runtimeCatalogId: "runtime-catalog", catalogRevision: 3,
   profileId: "web-profile", generation: 4, binding, bindingDigest: sha(binding), endpoint: "http://10.0.0.8:8080",

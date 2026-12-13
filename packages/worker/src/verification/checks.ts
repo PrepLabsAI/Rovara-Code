@@ -57,6 +57,11 @@ export interface CheckRunners {
   beginCheck?(checkId: string): void;
   /** Worker-owned reports for the most recent round; absent means the ordinary workspace reports. */
   reportRoot?(): string;
+  /**
+   * CLEAN-PROOF-2: the name of the container the next command runs in, when it is not the task's working sandbox (a clean proof round makes its own, on first use). Whatever must be joined to that container (the general fakes' network) asks here.
+   * Absent: the working sandbox.
+   */
+  sandboxName?(): Promise<string | undefined>;
   /** Worker-owned execution scope (multi-repo): creates and releases the round's checkout. */
   scopeRound?(plan: CheckPlan, signal: AbortSignal, run: (runners: CheckRunners) => Promise<CheckRound>, remainingMs: () => number): Promise<CheckRound>;
   /** Applies old-code phases inside that execution scope, leaving the candidate directories alone. */
@@ -276,6 +281,13 @@ async function runChecksRound(
   }
 }
 
+/** Puts the round's services back as seeded. CLEAN-PROOF-2: a round that could not be made on a clean copy says why, in the sentence it was refused with (a `CheckNotRunError`); any other failure is the services', as before. */
+async function freshServicesOutcome(runners: CheckRunners, signal: AbortSignal, joinMs: number): Promise<{ ok: true } | { ok: false; refusal?: string }> {
+  let refusal: string | undefined;
+  const fresh = await untilAborted(Promise.resolve().then(() => runners.freshServices?.(signal)), signal, joinMs, runners.kind ?? "local").then(() => true, (error: unknown) => { if (error instanceof CheckNotRunError) refusal = error.message; return unlessUnconfirmed(error); });
+  return fresh ? { ok: true } : { ok: false, ...(refusal === undefined ? {} : { refusal }) };
+}
+
 async function runChecksRoundIn(
   plan: CheckPlan,
   runners: CheckRunners,
@@ -288,9 +300,9 @@ async function runChecksRoundIn(
   const startedAt = now();
   const entries: CheckEntry[] = [];
   if (runners.freshServices !== undefined && !signal.aborted) {
-    const fresh = await untilAborted(Promise.resolve().then(() => runners.freshServices?.(signal)), signal, joinMs, runners.kind ?? "local").then(() => true, unlessUnconfirmed);
-    if (!fresh) {
-      const note = signal.aborted ? "Rovara stopped before this check ran." : "Rovara did not run this check: the test services could not be put back as they were seeded.";
+    const fresh = await freshServicesOutcome(runners, signal, joinMs);
+    if (!fresh.ok) {
+      const note = signal.aborted ? "Rovara stopped before this check ran." : fresh.refusal ?? "Rovara did not run this check: the test services could not be put back as they were seeded.";
       return { entries: plannedChecks(plan, runners).map((check) => ({ id: check.id, label: check.label, source: check.source, before: check.before, after: "not_run", class: classifyCheck(check.before, "not_run"), output: note, durationMs: 0 })), stopped: signal.aborted };
     }
   }
@@ -502,10 +514,11 @@ export function createCheckRunners(options: CheckRunnerOptions): CheckRunners {
   if (Object.hasOwn(options, "sealed")) throw new Error("sealed checks are made only by a sealed check round");
   const devcontainer = options.devcontainer;
   // Ruling K: a devcontainer session's replays run in the devcontainer, never on the host.
-  const sandboxCommands = options.sandbox === undefined ? undefined : executionFor(SANDBOX_TARGET, { sandbox: options.sandbox });
-  const operations = options.bashOperations
-    ?? (devcontainer !== undefined ? devcontainerBashOperations(devcontainer.cli, devcontainer.target)
-      : sandboxCommands !== undefined ? sandboxCommands.bashOperations() : localBashOperations({ explicit: options.local === true }));
+  // TOOL-STORE: the checks are proof commands: their tools come from the image and the read-only tool store, never from the workspace cache the agent writes (proof-tools.ts).
+  const sandboxCommands = options.sandbox === undefined ? undefined : executionFor(SANDBOX_TARGET, { sandbox: options.sandbox, proof: true });
+  // With a sandbox, its proof shell wins over the session's `bashOperations` (a CHECKS, nightly or review run hands the agent's WORK shell of that same sandbox, which reads the agent's cache).
+  const operations = sandboxCommands?.bashOperations() ?? options.bashOperations
+    ?? (devcontainer !== undefined ? devcontainerBashOperations(devcontainer.cli, devcontainer.target) : localBashOperations({ explicit: options.local === true }));
   const inContainer = devcontainer !== undefined || sandboxCommands !== undefined || options.bashOperations !== undefined;
   const canonicalRoot = realpath(resolve(options.rootPath));
   canonicalRoot.catch(() => undefined);

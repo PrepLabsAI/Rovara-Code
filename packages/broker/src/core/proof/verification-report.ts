@@ -2,11 +2,8 @@
 // output: the labels of the checks a model proposed, the paths in a diff) into the four lists the person reads: what passed, what failed, what could not be checked
 // and which tests were added. Every string in it is redacted, on one line and cut to its limit, and the whole report is parsed by `VerificationReportSchema` before
 // it leaves this module. It is plain text for every reader: the task page, Slack and the PR body escape it for their own markup, and nothing here builds HTML.
-import {
-  NOT_VERIFIED_WORDS, VerificationReportSchema, redactText, workflowCheckResultBroken, workflowIsReviewOnly, workflowSelectedChecks,
-  type LoginBypassKind, type VerificationReport, type WorkflowSnapshot,
-} from "@agentx/contracts";
-import { GENERAL_FAKE_MADE_NOTE } from "@agentx/contracts";
+import { NOT_VERIFIED_WORDS, VerificationReportSchema, isTestPath, redactText, workflowCheckResultBroken, workflowIsReviewOnly, workflowSelectedChecks, type LoginBypassKind, type VerificationReport, type WorkflowSnapshot, docsFakeOf, docsFakeLabel } from "@agentx/contracts";
+import { GENERAL_FAKE_MADE_NOTE, inertEvidenceText } from "@agentx/contracts";
 
 /** The build rule of a version 2 task, exact: it ends every build prompt (the plan's text). */
 export const IMPLEMENT_TEST_RULE = "Add or update tests for every behaviour you change. If a change can't be tested, say why in your final message.";
@@ -14,18 +11,6 @@ export const IMPLEMENT_TEST_RULE = "Add or update tests for every behaviour you 
 /** A build prompt of a version 2 task ends with the test rule; a version 1 prompt is returned as it is. */
 export function withTestRule(prompt: string, workflow: Pick<WorkflowSnapshot, "definitionVersion">): string {
   return workflow.definitionVersion === "1.1.0" ? `${prompt}\n\n${IMPLEMENT_TEST_RULE}` : prompt;
-}
-
-/** The paths that count as tests: a test folder, a `.test` or `.spec` file, a Go or Python `_test` file and a Python `test_` file. Matched on whole path segments. */
-export const TEST_PATH_PATTERNS: readonly RegExp[] = [
-  /(^|\/)(__tests__|tests?|spec)\//,
-  /\.(test|spec)\.[cm]?[jt]sx?$/,
-  /_test\.(go|py)$/,
-  /(^|\/)test_[^/]+\.py$/,
-];
-
-export function isTestPath(path: string): boolean {
-  return TEST_PATH_PATTERNS.some((pattern) => pattern.test(path));
 }
 
 const LABEL_MAX = 200;
@@ -127,11 +112,16 @@ export function verificationReport(workflow: WorkflowSnapshot, changedFiles: rea
   const notChecked: VerificationReport["notChecked"] = [];
   const labelOf = (label: string) => oneLine(label, LABEL_MAX, "A check");
   // General fakes (DEC 234): a check a Rovara-made fake answered says so wherever it is listed, in fixed words.
-  const madeLabel = (label: string, result: { madeByRovara?: true | undefined }) => (result.madeByRovara === true ? `${label} (${GENERAL_FAKE_MADE_NOTE})` : label);
+  // CLEAN-PROOF-2: a result's proof note (private packages from the task's workspace, a round not on a clean copy) follows the label too.
+  const madeLabel = (label: string, result: { madeByRovara?: true | undefined; docsFake?: string | undefined; proofNote?: string | undefined }) => {
+    const docs = docsFakeOf(result);
+    const made = docs !== undefined ? `${label} (${docsFakeLabel(docs)})` : result.madeByRovara === true ? `${label} (${GENERAL_FAKE_MADE_NOTE})` : label;
+    return `${made}${result.proofNote === undefined ? "" : ` (${inertEvidenceText(result.proofNote, 160)})`}`;
+  };
   const missing = (label: string, reason: string) => notChecked.push({ label: labelOf(label), reason: oneLine(reason, REASON_MAX, "It was not checked.") });
 
   /** A failed check: the change's failure, or (when it failed the same way before the change) a check nothing was proven by, never a failure of this change. */
-  const failure = (label: string, result: Parameters<typeof failedBefore>[0] & { madeByRovara?: true | undefined }, summary: string) => {
+  const failure = (label: string, result: Parameters<typeof failedBefore>[0] & { madeByRovara?: true | undefined; docsFake?: string | undefined; proofNote?: string | undefined }, summary: string) => {
     if (failedBefore(result)) missing(label, ALREADY_FAILING_REPORT_REASON);
     else failed.push({ label: madeLabel(labelOf(label), result), summary });
   };

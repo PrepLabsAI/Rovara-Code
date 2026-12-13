@@ -30,6 +30,11 @@ import { deliverTicketPrompt, type TicketPromptInput, type TicketPromptOutcome }
 import { createSessionStartExtras } from "../core-host/app/session-start.js";
 import { isSystemPrincipal } from "../core/system-runs/access.js";
 import { linearLinkResolver } from "./linear-account-links.js";
+import type { CoreTaskEntry } from "./engine-boundary.js";
+import { accountLinkOf, linkMayDecide } from "../core/people/account-links.js";
+import { NOT_CONFIRMED_WORDS } from "../core/sources/ticket-press.js";
+import { pressFromTicketComment, type TicketCommentAnswer } from "../core/sources/ticket-press.js";
+import { sessionForSurface } from "../core/sessions/bindings.js";
 import { linearCompanyTracker } from "./linear-app-intake.js";
 import type { LinearConnections } from "./linear-connections.js";
 
@@ -51,6 +56,10 @@ export interface HostedIntakeDeps {
   /** The company's runtime pieces, or undefined when its new tasks do not start on the core. A runtime that cannot be built throws (a retry may pass). */
   companyFor(companyId: OrgId): Promise<HostedIntakeCompany | undefined>;
   connections: Pick<LinearConnections, "connection">;
+  /** CONNECTORS J5: the task action door (the core entry's `taskActions` and `taskAction`), asked late (the root is built after the intake). Absent: a comment that is a command is an ordinary message. */
+  door?: (() => Pick<CoreTaskEntry, "taskActions" | "taskAction"> | undefined) | undefined;
+  /** CONNECTORS J5: the member a ticket account of another source is (Jira's: `core/sources/jira-identity.ts`), by connector. Linear's is read here. */
+  accountResolvers?: Readonly<Record<string, (companyId: string, account: { provider: string; tenant: string; accountId: string }, principalOf: (orgId: string, personId: string) => Promise<Principal | undefined>, store: Pick<DocumentStore, "get">, options?: { actAt?: string | undefined }) => Promise<Principal | undefined>>> | undefined;
   /** `intakeFenceKeyOf(callback signing key)`. */
   fenceKey: Uint8Array;
   now: () => number;
@@ -76,6 +85,13 @@ export interface HostedIntake {
    * the caller's to say; none carries the message.
    */
   deliverPrompt(companyId: OrgId, input: TicketPromptInput): Promise<TicketPromptOutcome | undefined>;
+  /**
+   * CONNECTORS J5: a comment on a ticket, read as a command: pressed on the one action door as the member the account is linked to. `no_task`: the ticket has no running Rovara task (nothing is said). Undefined: no door or no intake for this
+   * company here (the comment is then an ordinary message).
+   */
+  pressFromComment(companyId: OrgId, input: { connector: string; tenant: string; accountId: string; ticket: { id: string; url: string; container: string }; commentId: string; text: string }): Promise<TicketCommentAnswer | undefined>;
+  /** CONNECTORS J5: whether a ticket has a running Rovara task (the comment reader reads only such tickets' comments). */
+  hasTaskForTicket(companyId: OrgId, input: { system: string; id: string; url: string }): Promise<boolean>;
   /** Whether this member, read live, may start work on the project (the engine's `mayStart`): what makes Start available to them. */
   mayStart(companyId: OrgId, project: string, personId: string): Promise<boolean>;
   /** The project's waiting tickets (the laptop's list shape; a hosted project has no polled sources). */
@@ -118,7 +134,12 @@ export function createHostedIntake(deps: HostedIntakeDeps): HostedIntake {
     const principalOf = (orgId: OrgId, personId: string) => company.identity.getPrincipal(orgId, personId);
     const linked = linearLinkResolver({ store: company.store, connections: deps.connections, principalOf });
     // An act older than the member's link is not their consent (a late link must not start a ticket that was already waiting): the resolver answers such an account as nobody for this act.
-    const resolveExternalAccount = async (orgId: string, account: Parameters<typeof linked>[1]) => (await linked(orgId, account, actAt === undefined ? {} : { actAt }))?.principal;
+    const resolveExternalAccount = async (orgId: string, account: Parameters<typeof linked>[1]) => {
+      // CONNECTORS J2: another source's accounts (Jira's) are read by that source's own resolver (its connection, its links); Linear's by Linear's.
+      const own = deps.accountResolvers?.[account.provider];
+      if (own !== undefined) return own(orgId, account, principalOf, company.store, actAt === undefined ? {} : { actAt });
+      return (await linked(orgId, account, actAt === undefined ? {} : { actAt }))?.principal;
+    };
     return intakePortsOf({
       store: company.store, companyId, now: deps.now,
       log: (event, fields) => { log({ component: "intake", event, ...fields }); },
@@ -139,8 +160,41 @@ export function createHostedIntake(deps: HostedIntakeDeps): HostedIntake {
     async deliverPrompt(companyId, input) {
       const company = await companyOf(companyId);
       if (company === undefined) return undefined;
-      const linked = linearLinkResolver({ store: company.store, connections: deps.connections, principalOf: (orgId, personId) => company.identity.getPrincipal(orgId, personId) });
-      return await deliverTicketPrompt({ flow: company.flow.deps, store: company.store, personOf: async (account) => (await linked(companyId, account))?.principal, membershipOf: company.membershipOf }, input);
+      const principalOf = (orgId: string, personId: string) => company.identity.getPrincipal(orgId, personId);
+      const linked = linearLinkResolver({ store: company.store, connections: deps.connections, principalOf });
+      // Another source's accounts (Jira's) are read by that source's own resolver; Linear's by Linear's.
+      const personOf = async (account: Parameters<typeof linked>[1]) => {
+        const own = deps.accountResolvers?.[account.provider];
+        return own !== undefined ? await own(companyId, account, principalOf, company.store) : (await linked(companyId, account))?.principal;
+      };
+      // A Jira account an admin linked and the member has not confirmed serves intake and attribution, never a message to a task: the PR-feedback round can read a plain comment as asking for changes, which is a decision (the same `linkMayDecide` gate as a press).
+      if (input.account.provider === "jira" && await unconfirmedLink(company.store, companyId, input.account)) return { outcome: "refused", words: NOT_CONFIRMED_WORDS };
+      return await deliverTicketPrompt({ flow: company.flow.deps, store: company.store, personOf, membershipOf: company.membershipOf }, input);
+    },
+    async pressFromComment(companyId, input) {
+      const company = await companyOf(companyId);
+      const door = deps.door?.();
+      if (company === undefined || door?.taskActions === undefined || door.taskAction === undefined) return undefined;
+      const session = await sessionForSurface(company.store, companyId, { kind: "tracker_item", system: input.connector, id: input.ticket.id, url: input.ticket.url });
+      if (session === undefined || session.endedAt !== undefined || session.subject.kind !== "task") return { outcome: "no_task" };
+      const principalOf = (orgId: string, personId: string) => company.identity.getPrincipal(orgId, personId);
+      const account = { provider: input.connector, tenant: input.tenant, accountId: input.accountId };
+      const resolver = deps.accountResolvers?.[input.connector];
+      const linked = linearLinkResolver({ store: company.store, connections: deps.connections, principalOf });
+      const person = resolver !== undefined ? await resolver(companyId, account, principalOf, company.store) : input.connector === "linear" ? (await linked(companyId, account))?.principal : undefined;
+      const member = person === undefined || person.companyId !== companyId ? undefined : person;
+      // A DECISION is pressed only for a link the member made or confirmed: an admin's link serves intake and attribution (the resolver above), never an approval. A link that cannot be read is not confirmed.
+      const link = member === undefined ? undefined : await accountLinkOf(company.store, companyId, account).catch(() => undefined);
+      const decides = link !== undefined && linkMayDecide(link);
+      const caller = member === undefined || !decides ? undefined : { developerId: developerIdOf(member), sessionId: `ticket-${input.connector}`, name: member.displayName.trim().slice(0, 200) || "Rovara member" };
+      const entry = door;
+      return await pressFromTicketComment({ taskActions: (c, taskId) => entry.taskActions!(c, taskId), taskAction: (c, press) => entry.taskAction!(c, press as never) }, { connector: input.connector, tenant: input.tenant, accountId: input.accountId, commentId: input.commentId, text: input.text, ticket: { key: input.ticket.id, container: input.ticket.container }, taskId: session.subject.taskId, caller, unconfirmed: member !== undefined && !decides });
+    },
+    async hasTaskForTicket(companyId, input) {
+      const company = await companyOf(companyId);
+      if (company === undefined) return false;
+      const session = await sessionForSurface(company.store, companyId, { kind: "tracker_item", system: input.system, id: input.id, url: input.url });
+      return session !== undefined && session.endedAt === undefined && session.subject.kind === "task";
     },
     async mayStart(companyId, project, personId) {
       const company = await companyOf(companyId);
@@ -202,6 +256,16 @@ export function createHostedIntake(deps: HostedIntakeDeps): HostedIntake {
   };
 }
 
+/** Whether the account has a link nobody confirmed: one an admin made that the member has not confirmed (`linkMayDecide` is false). A link that cannot be read counts as unconfirmed; no link at all is another answer (not linked). */
+export async function unconfirmedLink(store: DocumentStore, companyId: OrgId, account: { provider: string; tenant: string; accountId: string }): Promise<boolean> {
+  try {
+    const link = await accountLinkOf(store, companyId, account);
+    return link !== undefined && !linkMayDecide(link);
+  } catch {
+    return true;
+  }
+}
+
 /** What the hosted task log is made of for ONE company: what it listens to, and who is told when an answer, a decision or a question lands in it. */
 export interface HostedTaskLogInput {
   companyId: OrgId; store: DocumentStore; now: () => number; log: (entry: Record<string, unknown>) => void;
@@ -241,8 +305,8 @@ export function hostedTaskLog(input: HostedTaskLogInput): CodeMilestoneHandler[]
   return [taskLogMilestoneHandler({ store: input.store, companyId, ...(input.planSummaryOf === undefined ? {} : { planSummaryOf: input.planSummaryOf }), log: emit })];
 }
 
-/** The trackers a company's tickets are written with: Linear through the company's own connection; nothing else. */
-export function hostedTrackerFor(companyId: OrgId, connections: Pick<LinearConnections, "accessToken">, fetchImpl?: typeof fetch): (system: string) => Tracker | undefined {
+/** The trackers a company's tickets are written with: Linear through the company's own connection, and the other sources' (`others`: Jira's, over its own connection); nothing else. */
+export function hostedTrackerFor(companyId: OrgId, connections: Pick<LinearConnections, "accessToken">, fetchImpl?: typeof fetch, others?: ((system: string) => Tracker | undefined)  ): (system: string) => Tracker | undefined {
   const company = OrgIdSchema.parse(companyId);
-  return (system) => (system === "linear" ? linearCompanyTracker({ connections, companyId: company, fetch: fetchImpl }) : undefined);
+  return (system) => (system === "linear" ? linearCompanyTracker({ connections, companyId: company, fetch: fetchImpl }) : others?.(system));
 }

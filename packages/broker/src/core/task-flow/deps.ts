@@ -1,6 +1,8 @@
 import type { CloseInspectionProvider } from "./close-inspection.js";
 import type { AppNote, LockfileRegenerationEntry, DesignReviewTier, MutationCheckSetting, PreviewV2 } from "@agentx/contracts";
-import type { AgentXError, ScriptTokenPermission, WorkOrigin } from "@agentx/contracts";
+import type { AgentXError, PromptChecksPayload, ScriptTokenPermission, WorkOrigin } from "@agentx/contracts";
+/** The project's AI source as the dispatch carries it (see `promptChecksAccess`). */
+export type PromptChecksAccess = NonNullable<PromptChecksPayload["access"]>;
 // Lane L6a, task flow core: what the flow is built on. Every dependency is a W0 port or a small seam named here; nothing names DynamoDB, SQS,
 // EC2, a chat tool or a code host (decision 51).
 import type { WorkspaceCharge } from "./keys.js";
@@ -530,6 +532,12 @@ export interface TaskFlowDeps {
    * EVAL_GATEWAY_FEATURE is sent it as `evalGatewayUrl`, so the hosted worker can bind the final-check eval with no setting of its own. Absent (a laptop, no gateway): nothing is sent and the eval reads "not connected", exactly as before.
    */
   evalGatewayUrl?: string;
+  /**
+   * AI behaviour checks: what the broker learns of the project's OWN AI source for a verification run (Cloud's store of the project's keys; never a key or an address): the product row the app's calls go to, the whole-stage hold made from the
+   * approved plan's digest and the project's budget, and the judges the task's own model routes offer. `"no_key"`: the project has no AI source connected ("Couldn't check: no AI key is connected"). Absent or undefined: not connected. Never throws a refusal.
+   * `spentMicros` (review 2134): what this task's earlier runs of the same checks already spent; the hold (and its signed claim) is NET of it, never more than what is left of the task's prompt-check cap.
+   */
+  promptChecksAccess?(task: TaskRecord, input: { digest: string; spentMicros?: number }): Promise<PromptChecksAccess | "no_key" | undefined> | PromptChecksAccess | "no_key" | undefined;
   /**
    * The company's engine model check, asked once before any refusal audit, admission or task write. Hosted starts also check signed-price readiness here, before marking the company in use.
    * A thrown readiness fault writes nothing; a returned refusal uses the existing refusal audit. Undefined lets the start go on. Absent: no check, exactly as before.

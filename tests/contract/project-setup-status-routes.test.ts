@@ -727,11 +727,11 @@ describe("what did not change", () => {
 // Batch b20 (rule D): #1075 adds GET/PUT /v1/dev/company/learning-model (full). Removing exactly those two rows gives #1086's pin f116b191b61148567f889eb123e054dae473e9d80c3a61b601445af9d6e081b8.
 // L4-JA7 (rule D): re-pinned for the 4 new knowledge-switch rows (GET and PUT company/lessons/local-tools, GET and PUT projects/{project}/lessons/local-tools; all full, added, none changed, order of every earlier row kept):
 // removing exactly those 4 rows gives back the pin below.
-const EXISTING_ROUTES_DIGEST_BEFORE_JA7 = "46068d1b43380782ec5602e45b429ab9a40710c2409cd53e4b69dd4e83aa8788";
+const EXISTING_ROUTES_DIGEST_BEFORE_JA7 = "32f2bdf5d745929f8ff8b61964cd98a2cb3ce4467926ea6536e7380367787883";
 // Batch b20 (rule D): with #1095 (the 4 local-tools rows) and #1104 (GET /v1/dev/projects/{project}/lessons/weekly, full) both added: removing the 4 rows gives the BEFORE_JA7 pin, and removing the weekly row too gives a3cfc661.
 // Batch b20 (rule D): plus #1108's 2 hand-over rows; removing exactly those gives 9716249e (the pin before #1108).
 // D1-2 (DEC 254zzz519, owner): re-pinned for the deletion of the one row `POST /v1/dev/tasks/{id}/merge` (declared change; every other row is as before).
-const EXISTING_ROUTES_DIGEST = "4df8906b3f919987eb8bd5e93441f3db50940dfbdbd056bc11fde3976b1c155c";
+const EXISTING_ROUTES_DIGEST = "1c846cccf1cd0f72302577dc50f7d7e992dd73bb5cb196dadd389153965c412e";
 // (#1108) DEC 254zzz101 (rule D): plus #1100's two new rows (GET company/members/handovers, POST company/members/{personId}/handover). Added, none changed: removing exactly those 2 rows gives back
 // f116b191b61148567f889eb123e054dae473e9d80c3a61b601445af9d6e081b8.
 // L4-WK (rule D): re-pinned for the one new row GET /v1/dev/projects/{project}/lessons/tuning (full; added, none changed; removing exactly that row still gives e585a614...).

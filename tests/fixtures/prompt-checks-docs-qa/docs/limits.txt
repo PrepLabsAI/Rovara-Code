@@ -1,0 +1,3 @@
+Limits
+
+In short: a free workspace holds up to 3 projects.

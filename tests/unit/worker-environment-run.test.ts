@@ -197,6 +197,38 @@ describe("what starts the AI", () => {
     expect(w.sessionsOpened()).toBe(0);
     expect(w.rows()[0]).toMatchObject({ outcome: "ok", verified: true, checks: [{ result: { status: "slow" } }] });
   });
+  // Batch TOOLCHAINS (12-12): `gradle` is 8 and `gradle9` is 9 in the image. A line that fails for a Gradle-version reason is run once more on the other major; the line that passed is the one saved and proved.
+  describe("a Gradle line that fails because of the Gradle major runs once on the other one", () => {
+    const REMOVED = "* What went wrong:\nA problem occurred evaluating root project 'x'.\n> Could not set unknown property 'sourceCompatibility' for root project 'x' of type org.gradle.api.Project.";
+    const gradleScan = (install: string, check: string) => ({ "gr": scanOf("gr", [install], [["unit", check]]) });
+    const on9 = (command: string): boolean => command.startsWith("gradle9 ");
+    it("an install line and a check that 9 cannot build pass on 8: the saved lines are the ones that passed, a note says so, and no model session opens", async () => {
+      const w = await world({ repos: ["gr"], scans: gradleScan("gradle9 --console=plain testClasses", "gradle9 --console=plain test"), exit: ({ command }) => (on9(command) ? 1 : 0), printed: (command) => (on9(command) ? REMOVED : undefined) });
+      await runEnvironmentSession(w.input);
+      expect(w.sessionsOpened()).toBe(0);
+      expect(w.rows()[0]).toMatchObject({ outcome: "ok", verified: true, install: [{ text: "gradle --console=plain testClasses" }], checks: [{ id: "unit", text: "gradle --console=plain test", result: { status: "passed" } }] });
+      expect(w.rows()[0]!["notes"]).toEqual(expect.arrayContaining([expect.stringContaining("Gradle 9 could not build this repository")]));
+      const verify = w.order.filter((entry) => entry.startsWith(`exec:${OPERATION}-verify-gr:`));
+      expect(verify.some((entry) => entry.includes("gradle9"))).toBe(false);
+      // exactly one retry per line: 9 once, then 8 once
+      expect(w.order.filter((entry) => entry.endsWith(":gradle9 --console=plain testClasses") && !entry.includes("-verify-"))).toHaveLength(1);
+    });
+    it("a plain test failure is not swapped, and a wrapper is never swapped", async () => {
+      const w = await world({ repos: ["gr"], scans: gradleScan("gradle --console=plain testClasses", "gradle --console=plain test"), exit: ({ command }) => (command.endsWith(" test") ? 1 : 0), printed: (command) => (command.endsWith(" test") ? "2 tests completed, 1 failed" : undefined) });
+      await runEnvironmentSession(w.input);
+      expect(w.rows()[0]).toMatchObject({ checks: [{ text: "gradle --console=plain test", result: { status: "failed" } }] });
+      expect(w.order.filter((entry) => entry.includes("gradle9"))).toEqual([]);
+      const wrapper = await world({ repos: ["gr"], scans: gradleScan("./gradlew testClasses", "./gradlew test"), exit: ({ command }) => (command.startsWith("./gradlew") ? 1 : 0), printed: () => REMOVED });
+      await runEnvironmentSession(wrapper.input).catch(() => undefined);
+      expect(wrapper.order.filter((entry) => entry.includes("gradle9") || /:gradle /u.test(entry))).toEqual([]);
+    });
+    it("when the other major fails too, the first failure and the original line stand", async () => {
+      const w = await world({ repos: ["gr"], scans: gradleScan("gradle9 --console=plain testClasses", "gradle9 --console=plain test"), exit: ({ command }) => (command.startsWith("gradle") ? 1 : 0), printed: (command) => (command.startsWith("gradle") ? REMOVED : undefined) });
+      await runEnvironmentSession(w.input);
+      expect(w.rows()[0]!["install"]).toEqual([{ text: "gradle9 --console=plain testClasses" }]);
+      expect(w.rows()[0]!["verified"]).toBe(false);
+    });
+  });
   it("a failing install line starts the AI, which fixes it: the repository reads ok with the agent's lines, proved on a clean copy, and the spend is counted", async () => {
     const w = await world({
       withAi: true,

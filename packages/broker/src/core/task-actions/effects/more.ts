@@ -42,6 +42,7 @@ function proofLines(proof: MergeProofStanding | undefined): string[] {
   const requirements = (count: number): string => `${String(count)} ${count === 1 ? "requirement" : "requirements"}`;
   return [
     ...(proof === undefined || proof.couldNotCheck === 0 ? [] : [`${requirements(proof.couldNotCheck)} couldn't be checked.`]),
+    ...(proof?.notProvenCount === undefined || proof.notProvenCount === 0 ? [] : [`${requirements(proof.notProvenCount)} ${proof.notProvenCount === 1 ? "is" : "are"} not proven.`]),
     ...(proof?.uncheckedChecks ?? []),
     ...(proof === undefined || proof.failed - (proof.failedChecks ?? 0) <= 0 ? [] : [`${requirements(proof.failed - (proof.failedChecks ?? 0))} failed.`]),
     ...(proof?.failedChecks === undefined || proof.failedChecks <= 0 ? [] : [`${String(proof.failedChecks)} ${proof.failedChecks === 1 ? "check" : "checks"} failed.`]),
@@ -51,7 +52,7 @@ function proofLines(proof: MergeProofStanding | undefined): string[] {
 /** The merge's form: the inputs of `mergeProofInputsOf`, the same list the task view's `mergeApproval.fields` carries, as the registry's fields (a tick is a one-option checkbox, the reason is a text). */
 function mergeFieldsOf(proof: MergeProofStanding | undefined): InputField[] {
   return mergeProofInputsOf(proof).map((input): InputField => (input.kind === "tick"
-    ? { kind: "choice", id: input.id, label: "Couldn't be checked", required: true, checkbox: true, options: [{ value: input.value ?? "", label: input.label }] }
+    ? { kind: "choice", id: input.id, label: "Not proven or couldn't be checked", required: true, checkbox: true, options: [{ value: input.value ?? "", label: input.label }] }
     : { kind: "text", id: input.id, label: input.label, required: true, max: MERGE_FAILED_REASON_MAX, multiline: true }));
 }
 

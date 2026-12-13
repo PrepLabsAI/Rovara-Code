@@ -87,6 +87,10 @@ export const LINEAR_COMMENT_PAGES_MAX = 5;
 /** The cursors kept for the next page of a read in progress (a handful of tickets at a time). */
 const COMMENT_CURSORS_MAX = 20;
 const COMMENTS_QUERY = `query($id: String!, $first: Int!, $after: String, $filter: CommentFilter) { viewer { id } issue(id: $id) { identifier url comments(first: $first, after: $after, filter: $filter) { pageInfo { hasNextPage endCursor } nodes { id body createdAt updatedAt user { id } botActor { id } } } } }`;
+/** One comment by id, with who wrote it, its parent and the issue it is on (`Comment`, `botActor`, `parent`). */
+/** `viewer` names the app (its id, profile address and handle) so a comment that @mentions Rovara, or replies under one, is known: Linear makes that an agent session, and the session's own path answers it. */
+const COMMENT_QUERY = "query($id: String!) { viewer { id url displayName } comment(id: $id) { id body user { id } botActor { id } parent { id body } issue { id identifier url team { id } } } }";
+const ISSUE_TEAM_QUERY = "query($id: String!) { issue(id: $id) { id team { id } } }";
 const STATE_TYPES: readonly string[] = ["triage", "backlog", "unstarted", "started", "completed", "canceled"];
 const ASKED_QUERY = `query($filter: IssueFilter!, $first: Int!) { viewer { id } issues(first: $first, filter: $filter) { nodes { id identifier title description url project { id name url } parent { id identifier title url }
 creator { displayName } labels { nodes { id name } } history(first: 25) { pageInfo { hasNextPage endCursor } nodes { id createdAt actor { id } botActor { id } addedLabelIds removedLabelIds toAssigneeId fromAssigneeId } } } } }`;
@@ -113,6 +117,20 @@ const AGENT_ID = /^[A-Za-z0-9-]{1,100}$/;
 export interface LinearAgentPrompt { activityId: string; sessionId: string; stop: boolean; body: string; authorId: string; issue: { id: string; ref: string; url: string } }
 /** Reads one prompt activity with the company's token. Undefined: no such activity, or it is not a prompt of this app's own session by a person (an activity of the app itself, or of another app's session, is nobody's message). */
 export type LinearAgentPromptReader = (input: { activityId: string; signal?: AbortSignal | undefined }) => Promise<LinearAgentPrompt | undefined>;
+
+/**
+ * One comment on an issue as Linear holds it (a person's new comment is a doorbell; its author, text and place come from here, never from the delivery's body). `authorId` is the Linear account that wrote it; absent for an app
+ * or integration comment. `parentId` is the comment it replies to (a reply goes under the thread's top comment).
+ */
+export interface LinearCommentRecord {
+  commentId: string; authorId: string | undefined; ownOrBot: boolean; body: string; parentId: string | undefined; issue: { id: string; ref: string; url: string; teamId: string | undefined };
+  /** The comment, or the top comment it replies under, mentions this app (its id, its profile address or its @handle): Linear starts or prompts an agent session for it, and the session's path is the one that answers. */
+  mentionsApp: boolean;
+}
+/** Reads one comment with the company's token. Undefined: no such comment. A comment written by an app (a bot actor) or by the token's own account is read with `ownOrBot` set: nobody's message. */
+export type LinearCommentReader = (input: { commentId: string; signal?: AbortSignal | undefined }) => Promise<LinearCommentRecord | undefined>;
+/** An issue's team by the issue's id (the doorbell for an event whose body does not say). Undefined: no such issue. */
+export type LinearIssueTeamReader = (input: { issueId: string; signal?: AbortSignal | undefined }) => Promise<string | undefined>;
 
 /** Posts one activity into a Linear agent session; true when Linear took it, false when it did not (an id already used, or a refusal that is not about the token). */
 export type LinearAgentActivityPort = (input: LinearAgentActivityInput) => Promise<boolean>;
@@ -226,8 +244,19 @@ export function isForward(from: LinearWorkflowState | undefined, to: LinearWorkf
   return from.position !== undefined && to.position !== undefined && to.position > from.position;
 }
 
+/** Whether a comment's text mentions the app: its account id (a `<user id>` reference), its profile address, or its @handle as a word. An app Linear did not name is never mentioned. */
+function appMentionOf(id: string | undefined, url: string | undefined, handle: string | undefined): (text: string) => boolean {
+  const lowerUrl = url?.replace(/\/+$/u, "").toLowerCase();
+  const escaped = handle?.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const handleWord = escaped === undefined ? undefined : new RegExp(`(?:^|[^\\w@])@${escaped}(?![\\w-])`, "iu");
+  return (text) => (id !== undefined && text.includes(id)) || (lowerUrl !== undefined && lowerUrl !== "" && text.toLowerCase().includes(lowerUrl)) || (handleWord?.test(text) ?? false);
+}
+
+/** A comment is nobody's message when an app (a bot actor) wrote it, no account is named, or the token's own account wrote it. */
+const isOwnOrBot = (botActorId: string | undefined, author: string | undefined, viewer: string | undefined): boolean => botActorId !== undefined || author === undefined || (viewer !== undefined && author === viewer);
+
 /** What Rovara asks Linear, over the owner's API key: the shape `linearTracker` takes as access. */
-export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<LinearTrackerAccess, "reply" | "readIssue" | "asked" | "askedIssue" | "moveIssue" | "listComments">> & { agentActivity: LinearAgentActivityPort; agentPrompt: LinearAgentPromptReader } {
+export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<LinearTrackerAccess, "reply" | "readIssue" | "asked" | "askedIssue" | "moveIssue" | "listComments">> & { agentActivity: LinearAgentActivityPort; agentPrompt: LinearAgentPromptReader; commentRead: LinearCommentReader; issueTeam: LinearIssueTeamReader } {
   const fetchImpl = options.fetch ?? fetch;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const ownIsRovara = options.ownAccountIsRovara === true;
@@ -629,5 +658,38 @@ export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<
     return { activityId, sessionId, stop: str(found["signal"]) === "stop", body: cut(str(content["body"]) ?? "", 20_000), authorId: author, issue: { id: issueId, ref, url } };
   };
 
-  return { reply: { reply, edit }, readIssue, asked, askedIssue, moveIssue, listComments, agentActivity, agentPrompt };
+  /** One comment as Linear holds it. A missing comment is undefined; a fault that may pass is thrown. */
+  const commentRead: LinearCommentReader = async ({ commentId, signal }) => {
+    if (!AGENT_ID.test(commentId)) return undefined;
+    const answer = await call(COMMENT_QUERY, { id: commentId }, signal).catch(searchFault);
+    if ("errors" in answer) {
+      if (isNotFoundAnswer(answer.errors)) return undefined;
+      throw new TrackerSearchError(isRateLimitAnswer(answer.errors) ? "RATE_LIMITED" : isPermissionAnswer(answer.errors) ? "CONNECTION_REFUSED" : "SEARCH_FAILED");
+    }
+    const found = rec(answer.data["comment"]);
+    const issue = rec(found["issue"]);
+    const [viewer, author] = [str(rec(answer.data["viewer"])["id"]), str(rec(found["user"])["id"])];
+    const [issueId, ref, url] = [str(issue["id"]), normalizeIssueKey(str(issue["identifier"])), str(issue["url"])];
+    if (str(found["id"]) !== commentId || issueId === undefined || ref === undefined || url === undefined) return undefined;
+    const ownOrBot = isOwnOrBot(str(rec(found["botActor"])["id"]), author, viewer);
+    const app = rec(answer.data["viewer"]);
+    const mentions = appMentionOf(viewer, str(app["url"]), str(app["displayName"]));
+    const parent = rec(found["parent"]);
+    const body = str(found["body"]) ?? "";
+    return { commentId, authorId: author, ownOrBot, body: cut(body, 20_000), parentId: str(parent["id"]), issue: { id: issueId, ref, url, teamId: str(rec(issue["team"])["id"]) }, mentionsApp: mentions(body) || mentions(str(parent["body"]) ?? "") };
+  };
+
+  /** The team of one issue by id (one small read). */
+  const issueTeam: LinearIssueTeamReader = async ({ issueId, signal }) => {
+    if (!AGENT_ID.test(issueId)) return undefined;
+    const answer = await call(ISSUE_TEAM_QUERY, { id: issueId }, signal).catch(searchFault);
+    if ("errors" in answer) {
+      if (isNotFoundAnswer(answer.errors)) return undefined;
+      throw new TrackerSearchError(isRateLimitAnswer(answer.errors) ? "RATE_LIMITED" : isPermissionAnswer(answer.errors) ? "CONNECTION_REFUSED" : "SEARCH_FAILED");
+    }
+    const issue = rec(answer.data["issue"]);
+    return str(issue["id"]) === issueId ? str(rec(issue["team"])["id"]) : undefined;
+  };
+
+  return { reply: { reply, edit }, readIssue, asked, askedIssue, moveIssue, listComments, agentActivity, agentPrompt, commentRead, issueTeam };
 }

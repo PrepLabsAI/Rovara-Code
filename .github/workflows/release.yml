@@ -595,7 +595,7 @@ jobs:
     steps:
       # No checkout here, so the Node version is written out: keep it the same as .node-version (tests/contract/release-workflow.test.ts checks).
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        with: { node-version: "22.23.2", registry-url: "https://registry.npmjs.org", package-manager-cache: false }
+        with: { node-version: "22.24.0", registry-url: "https://registry.npmjs.org", package-manager-cache: false }
       # Trusted publishing (OIDC, no stored token) needs npm 11.5.1 or newer, which Node 22 does not ship. One exact version, never a range or a tag: 11.21.2 is the
       # newest 11.x that has been out for more than two weeks (11.21.3 is newer than that), and it runs on this Node (^20.17 || >=22.9).
       - run: |

@@ -81,7 +81,7 @@ import { HIDDEN_EVAL_MOUNT_PATH, agentXError } from "@agentx/contracts";
 import { MODEL_HELPER_ALIAS, RUN_NETWORK_CREATED_LABEL, RUN_NETWORK_EXPIRES_LABEL, RUN_NETWORK_LABEL, RUN_NETWORK_WORKSPACE_LABEL, runNetworkAddresses, runNetworkHelperIp, type ServicesNetwork } from "./run-network.js";
 import { SEALED_DNS_TABLE_MAX } from "./setup-dns-watch.js";
 import type { DockerCli } from "./docker-cli.js";
-import { MASK_OPTIONS, SANDBOX_FILE_OPS_NODE, SANDBOX_INIT, TASK_SANDBOX_LABEL, TASK_SANDBOX_NETWORK, TASK_SANDBOX_PIDS_LIMIT, TASK_SANDBOX_USER, TASK_SANDBOX_WORKSPACE_LABEL, taskSandboxRunArgs } from "./task-sandbox.js";
+import { MASK_OPTIONS, SANDBOX_FILE_OPS_NODE, SANDBOX_INIT, TASK_SANDBOX_LABEL, TASK_SANDBOX_NETWORK, TASK_SANDBOX_PIDS_LIMIT, TASK_SANDBOX_USER, TASK_SANDBOX_WORKSPACE_LABEL, taskSandboxRunArgs, toolStoreVolumes } from "./task-sandbox.js";
 
 /** Where the image keeps the sealed helper's program (environments/base/Dockerfile copies the worker's dist). */
 export const SEALED_DNS_HELPER_ENTRY = "/opt/agentx/packages/worker/dist/sealed-dns-helper.js";
@@ -143,6 +143,8 @@ export interface CheckSandboxInput {
   sinkholeIp: string;
   /** The working sandbox's container name (.3), which the round detaches from the services network (`detachWorkingSandbox`). Default: `<network name>-work`. */
   workingSandboxName?: string;
+  /** TOOL-STORE: the machine's tool store (tool-store.ts), mounted read-only at its own path in the sealed sandbox, as in every task sandbox: the round finds its tools there. Absent: no store. Must be outside the workspace. */
+  toolStore?: string | undefined;
   /**
    * TE-F3: where the project's hidden eval set is on the worker. When set, the sealed sandbox (and no other sandbox: only this plan reads it) gets it as a FOURTH, read-only mount at `HIDDEN_EVAL_MOUNT_PATH`. It must be a plain
    * absolute path outside the workspace (or under a masked folder), so the working sandbox cannot see it through the workspace mount. Set only for a sealed round that has a hidden set (`planEvalRound`, eval-round.ts).
@@ -272,6 +274,8 @@ const LIMIT_VALUE = /^[0-9]+(?:\.[0-9]+)?[bkmg]?$/iu;
 
 /** What the sealed sandbox's arguments are checked against: the run's files and workspace, the image, and the masked folders (each gets the task sandbox's empty tmpfs). */
 export interface CheckSandboxArgPaths {
+  /** The tool store's read-only mount, when the sandbox has one. */
+  toolStore?: string | undefined;
   resolvConfPath: string;
   hostsPath: string;
   rootPath: string;
@@ -356,8 +360,8 @@ export function checkSandboxArgProblems(args: readonly string[], net: Pick<Check
   }
   if (of("--memory").length !== of("--memory-swap").length || (of("--memory")[0] !== undefined && of("--memory")[0] !== of("--memory-swap")[0])) problems.push("does not hold memory and swap at one limit");
   const volumes = of("--volume");
-  const expected = [`${paths.rootPath}:${paths.rootPath}`, `${paths.resolvConfPath}:/etc/resolv.conf:ro`, `${paths.hostsPath}:/etc/hosts:ro`, ...(paths.hiddenEvalSetPath === undefined ? [] : [`${paths.hiddenEvalSetPath}:${HIDDEN_EVAL_MOUNT_PATH}:ro`])];
-  if (volumes.length !== expected.length || !expected.every((volume) => volumes.filter((found) => found === volume).length === 1)) problems.push("does not hold exactly the workspace, resolv.conf and hosts mounts (and the hidden eval set's read-only mount only when the plan has one)");
+  const expected = [`${paths.rootPath}:${paths.rootPath}`, ...toolStoreVolumes(paths.toolStore), `${paths.resolvConfPath}:/etc/resolv.conf:ro`, `${paths.hostsPath}:/etc/hosts:ro`, ...(paths.hiddenEvalSetPath === undefined ? [] : [`${paths.hiddenEvalSetPath}:${HIDDEN_EVAL_MOUNT_PATH}:ro`])];
+  if (volumes.length !== expected.length || !expected.every((volume) => volumes.filter((found) => found === volume).length === 1)) problems.push("does not hold exactly the workspace, resolv.conf and hosts mounts (and the tool store's and the hidden eval set's read-only mounts only when the plan has them)");
   const wantedMasks = paths.maskedPaths.map((path) => `${path}:${MASK_OPTIONS}`).sort();
   const masks = [...of("--tmpfs")].sort();
   if (masks.length !== wantedMasks.length || masks.some((mask, index) => mask !== wantedMasks[index])) problems.push("does not hold exactly the task sandbox's masked folders as its tmpfs mounts");
@@ -441,6 +445,13 @@ function assertFilesOutsideWorkspace(paths: readonly string[], rootPath: string,
   }
 }
 
+/** The tool store is read-only in the sandbox, but a store inside the workspace would be reachable through the workspace's own read-write mount. */
+function assertToolStoreOutside(toolStore: string | undefined, rootPath: string): void {
+  if (toolStore === undefined) return;
+  assertHostPath(toolStore);
+  assertFilesOutsideWorkspace([toolStore], rootPath, []);
+}
+
 /** The four run-network labels must all be there (TS-RN-3 rule 1): a container without them is invisible to the sweep. */
 function assertAllLabels(labelArgs: readonly string[]): void {
   const keys = labelArgs.flatMap((arg, index) => (labelArgs[index - 1] === "--label" ? [arg.split("=")[0]!] : []));
@@ -498,11 +509,13 @@ export function checkSandboxRunArgs(input: CheckSandboxInput, files: { resolvCon
   assertHostPath(files.hostsPath);
   if (files.resolvConfPath === files.hostsPath) throw agentXError("CONFIG_INVALID", "the run's two files have two paths");
   assertFilesOutsideWorkspace([files.resolvConfPath, files.hostsPath], input.rootPath, input.maskedPaths);
+  assertToolStoreOutside(input.toolStore, input.rootPath);
   const hiddenReal = input.hiddenEvalSetPath === undefined ? undefined : assertHiddenRound({ hiddenEvalSetPath: input.hiddenEvalSetPath, hiddenRoundWorkspace: input.hiddenRoundWorkspace, rootPath: input.rootPath, files });
   const base = taskSandboxRunArgs({
     name: `${input.net.name}-check`, taskId: input.taskId, image: input.image, rootPath: input.rootPath, maskedPaths: input.maskedPaths,
     ...(input.hostCpus === undefined ? {} : { hostCpus: input.hostCpus }), ...(input.hostMemoryBytes === undefined ? {} : { hostMemoryBytes: input.hostMemoryBytes }),
     network: { name: input.net.name, ip: input.net.checkSandboxIp },
+    toolStore: input.toolStore,
   });
   // The run's own arguments go in front of the entrypoint. The tail of a task sandbox's arguments is fixed (`--entrypoint tini <image> -- sleep infinity`); if it ever changes, this refuses instead of guessing.
   const tail = base.slice(-6);
@@ -512,7 +525,7 @@ export function checkSandboxRunArgs(input: CheckSandboxInput, files: { resolvCon
     "--volume", `${files.resolvConfPath}:/etc/resolv.conf:ro`, "--volume", `${files.hostsPath}:/etc/hosts:ro`,
     ...(hiddenReal === undefined ? [] : ["--volume", `${hiddenReal}:${HIDDEN_EVAL_MOUNT_PATH}:ro`]), ...tail,
   ];
-  const problems = checkSandboxArgProblems(args, input.net, { ...files, rootPath: input.rootPath, image: input.image, maskedPaths: input.maskedPaths, ...(hiddenReal === undefined ? {} : { hiddenEvalSetPath: hiddenReal }) });
+  const problems = checkSandboxArgProblems(args, input.net, { ...files, toolStore: input.toolStore, rootPath: input.rootPath, image: input.image, maskedPaths: input.maskedPaths, ...(hiddenReal === undefined ? {} : { hiddenEvalSetPath: hiddenReal }) });
   if (problems.length > 0) throw agentXError("CONFIG_INVALID", `the sealed check sandbox's arguments are unsound: ${problems.join("; ")}`);
   return args;
 }

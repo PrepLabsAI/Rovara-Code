@@ -11,10 +11,10 @@
 // Stack-generic: the only inputs are the diff's per-file facts the broker already reads (`ChangedFileEntry`), the test ids the evidence pack compares before and after (`absentOnNew`), the plan's list and the reviewer's words.
 // A test is a path or an id exactly as those name it; nothing here parses a language. Pure: no clock, no store, no model.
 import {
-  TEST_CHANGE_NO_PREFIX, TEST_CHANGE_SEPARATOR, TEST_CHANGE_YES_PREFIX, WORKFLOW_TEST_CHANGES_MAX, parseTestChangeLine,
+  TEST_CHANGE_NO_PREFIX, TEST_CHANGE_SEPARATOR, isTestPath, TEST_CHANGE_YES_PREFIX, WORKFLOW_TEST_CHANGES_MAX, parseTestChangeLine,
   type StatedTestChangeReason, type AcceptedTestChange, type ExpectedTestChange, type PlannedTestChange, type TestChangeKind, type UnplannedTestChange, type WorkflowTestChanges,
 } from "@agentx/contracts";
-import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
+import type { ChangedFileEntry } from "./verification-report.js";
 
 /** One change to an existing test the diff or the test report shows: the test (a path or an id) and what happened to it. */
 export interface ObservedTestChange { test: string; change: TestChangeKind }

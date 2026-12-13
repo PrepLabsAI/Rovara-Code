@@ -93,7 +93,7 @@ export const STALE_RUN_SWEEP_AGE_MS = 3_600_000;
 /** How long past the plan deadline the host waits for the executor to exit by itself before killing it, unless told otherwise. */
 export const DEFAULT_DEADLINE_GRACE_MS = 15_000;
 /** The pinned Node base image that builds a web/API candidate and runs it. */
-export const WEB_API_BUILD_IMAGE = "public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5";
+export const WEB_API_BUILD_IMAGE = "public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070";
 const ADMIN_TIMEOUT_MS = 30_000;
 /** The longest model socket path the host accepts: the smaller of the two platforms' unix socket limits, so a test on a Mac binds what a Linux worker does. */
 export const MODEL_SOCKET_PATH_MAX_BYTES = 103;

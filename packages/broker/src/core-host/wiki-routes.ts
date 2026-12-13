@@ -4,6 +4,7 @@
 //   GET /v1/app/projects/{project}/wiki/search?q=                  bounded title, summary and page-text results
 //   GET /v1/app/projects/{project}/wiki/pages/{pageId}            one page: prose, claims (never their quotes), notes (pending ones marked), how many open "Mark wrong" flags
 //   GET /v1/app/projects/{project}/wiki/pages/{pageId}/sources    the files and lines the page cites, at their commits (never their quotes)
+//   GET /v1/app/projects/{project}/wiki/tree|history|settings|answers   batch WIKI-CODE: the reader's tree, the builds, the settings drawer's data and the person's own questions (contracts/src/wiki-view.ts)
 //   GET /v1/app/projects/{project}/wiki/pages/{pageId}/lessons    lead 4 L4-LP3W: the team's approved lessons an agent is told in this page's area (the same units the agent's look-up answers), or none
 //
 // Rules:
@@ -27,6 +28,7 @@ import { WIKI_FORMER_MEMBER, createWikiStore } from "../core/wiki/store.js";
 import type { SetupRunStanding } from "./standing.js";
 import { companyProjects } from "./lessons.js";
 import { wikiAgentSwitchIsOn } from "../core/wiki/agent-context.js";
+import { answersView, historyView, indexView, pageView, settingsView, treeView } from "./wiki-view-routes.js";
 
 /** How a note's author is named when they have no name now (gone, erased, or unreadable). */
 export const WIKI_FORMER_MEMBER_NAME = "a former member";
@@ -39,6 +41,10 @@ export interface HostedWikiWiring {
   projectRepositories(companyId: OrgId, project: string): Promise<readonly string[] | undefined>;
   /** A person's display name now, for a note's author. Absent or unknown: "a former member". */
   displayName?: ((personId: string) => Promise<string | undefined>) | undefined;
+  /**
+   * Batch WIKI-CODE: whether the operator's ceiling for Rovara's automatic runs covers the company on this install (it is one of the locks the free freshness line reports on). Absent: assumed open (the other locks are read from rows).
+   */
+  automaticRunsAllowed?: ((companyId: OrgId) => boolean) | undefined;
   /**
    * Lead 4 L4-LP3W: the lessons library of THIS company (its own runtime's load dependencies), for the page's "Team lessons for this area". Absent, or undefined for the company (lessons off): that path says "route not found".
    * It is asked for the member company only, so another company's lessons are never in reach.
@@ -68,7 +74,7 @@ export interface HostedWikiInput {
   webApp?: boolean | undefined;
 }
 
-const WIKI_PATH = /^\/v1\/app\/projects\/([^/]+)\/wiki(?:\/(?:search|pages\/([^/]+)(\/sources|\/lessons)?))?$/u;
+const WIKI_PATH = /^\/v1\/app\/projects\/([^/]+)\/wiki(?:\/(?:search|tree|history|settings|answers|pages\/([^/]+)(\/sources|\/lessons)?))?$/u;
 const WIKI_SEARCH_SCAN_MAX = WIKI_LIMITS.pagesPerProject;
 const WIKI_SEARCH_BATCH_SIZE = 10;
 
@@ -112,18 +118,30 @@ export async function routeHostedWiki(input: HostedWikiInput): Promise<BrokerRes
     const store = createWikiStore({ store: input.store, companyId: input.companyId, now: input.now });
     // A repository removed from the project is not shown: its pages, and every cross-repo page naming it, are left out of what is read (nothing is deleted here).
     const current = new Set(repositories);
-    if (match[2] === undefined && input.path.endsWith("/search")) return json(200, await searchAnswer(input, store, project, current));
-    if (match[2] === undefined) return json(200, await indexAnswer(input, store, project, current));
+    const view = { store: input.store, companyId: input.companyId, now: input.now, automaticRunsAllowed: input.wiring.automaticRunsAllowed };
+    if (match[2] === undefined) return json(200, await wikiRootAnswer(input, view, store, project, current));
     let pageId: string;
     try { pageId = decodeURIComponent(match[2]); } catch { throw pageNotFound(); }
     if (!WikiPageIdSchema.safeParse(pageId).success) throw pageNotFound();
-    const answer = match[3] === undefined ? await pageAnswer(input, store, project, pageId, current)
+    const answer = match[3] === undefined ? await pageViewAnswer(input, view, store, project, pageId, current)
       : match[3] === "/sources" ? await sourcesAnswer(store, project, pageId, current) : await lessonsAnswer(input, store, project, pageId, current);
     if (answer === undefined) throw pageNotFound();
     return json(200, answer);
   } catch (error) {
     if (error instanceof AgentXError) return errorAnswer(error);
     return errorAnswer(unavailable());
+  }
+}
+
+/** The wiki-wide reads: `GET /wiki` (the index) and its `/search`, `/tree`, `/history`, `/settings` and `/answers`. */
+async function wikiRootAnswer(input: HostedWikiInput, view: Parameters<typeof indexView>[0], store: WikiStore, project: string, current: ReadonlySet<string>): Promise<unknown> {
+  switch (/\/wiki(\/[a-z]+)?$/u.exec(input.path)?.[1]) {
+    case "/search": return await searchAnswer(input, store, project, current);
+    case "/tree": return treeView(project, await guarded(async () => await visibleIndex(store, project, current)));
+    case "/history": return await guarded(async () => await historyView(store, project));
+    case "/settings": return await guarded(async () => await settingsView(view, store, project, (await input.wiring.standing(input.personId, input.companyId, project))?.access === "manage"));
+    case "/answers": return await guarded(async () => await answersView(store, project, input.personId));
+    default: return await guarded(async () => await indexView(view, await indexAnswer(input, store, project, current)));
   }
 }
 
@@ -178,6 +196,15 @@ function snippetAround(text: string, at: number, length: number): string {
   const raw = `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
   const plain = stripHiddenCharacters(redactText(raw)).text;
   return Array.from(plain).slice(0, 240).join("");
+}
+
+/** The page with contents, numbered source marks, diagrams and freshness (the Cloud reader's shape). */
+async function pageViewAnswer(input: HostedWikiInput, view: Parameters<typeof pageView>[0], store: WikiStore, project: string, pageId: string, current: ReadonlySet<string>) {
+  const read = await visiblePage(store, project, pageId, current);
+  if (read === undefined) return undefined;
+  const answer = await pageAnswer(input, store, project, pageId, current);
+  if (answer === undefined) return undefined;
+  return await guarded(async () => await pageView(view, answer, read, await visibleIndex(store, project, current)));
 }
 
 async function pageAnswer(input: HostedWikiInput, store: WikiStore, project: string, pageId: string, current: ReadonlySet<string>): Promise<WikiPageResponse | undefined> {

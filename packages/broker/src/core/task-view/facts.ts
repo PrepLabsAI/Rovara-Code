@@ -121,6 +121,17 @@ export async function failedChecksOf(store: Pick<DocumentStore, "query">, orgId:
 }
 
 /**
+ * JOURNEY-CODE (J4): whether failed checks at the merge wait have nothing working on them. The CI fix (`decideCiFix`) acts only where a failing check is NAMED on a head Rovara pushed and the rounds are not used up; when the rounds are used up the step
+ * blocks and is a stop. Everything else leaves the task waiting with no step coming, which the page used to read as "working" for ever: CI that fails without naming a check, a branch someone else pushed to, and Rovara's own failed result on the
+ * code that was published. True only while the task waits at the merge (WAITING) with a failure and none of the open pull requests is one the CI fix will take.
+ */
+export async function checksUnattendedOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord, failedChecks: boolean, tracked: TrackedReader = () => trackedOf(store, orgId, task)): Promise<boolean> {
+  const workflow = task.workflow;
+  if (!failedChecks || workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.state !== "WAITING" || task.closedAt !== undefined) return false;
+  return !(await tracked()).some((item) => item.state === "open" && item.ci === "failing" && item.failingChecks.length > 0 && item.headByRovara);
+}
+
+/**
  * Whether the pull requests that wait are ready for a person to merge, by the one reading (`readyToMerge`): every pull request is tracked and ready, and the task waits (WAITING). Undefined where there is no pull request to read: the
  * line then says "Ready to merge" as it always did for a task that waits with none recorded.
  */
@@ -244,19 +255,26 @@ const isWaitingInQueue = (task: TaskRecord): boolean => task.queued !== undefine
 
 const nowMsOf = (deps: Partial<Pick<TaskFlowDeps, "now">>): number => (deps.now?.() ?? new Date()).getTime();
 
+/** The plan revisions used so far: only while the task is at its plan. */
+function planRevisionsUsedBy(task: TaskRecord): number {
+  const workflow = task.workflow;
+  return workflow === undefined || workflow.stage !== "PLAN" ? 0 : planRevisionsUsed(task.planSelfCheck, planDocumentKindOf(workflow), workflow.artifacts.filter((entry) => entry.type === planDocumentKindOf(workflow)).length + 1);
+}
+
 async function startedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & Partial<Pick<TaskFlowDeps, "now">>, task: TaskRecord, extra: ExtraFacts): Promise<StandingFacts> {
   const workflow = task.workflow;
-  const planUsed = workflow === undefined || workflow.stage !== "PLAN" ? 0 : planRevisionsUsed(task.planSelfCheck, planDocumentKindOf(workflow), workflow.artifacts.filter((entry) => entry.type === planDocumentKindOf(workflow)).length + 1);
+  const planUsed = planRevisionsUsedBy(task);
   // The merge tracking is read once for the three facts that need it (they run together, so each used to read it again).
   const tracked = trackedOnce(deps.store, deps.companyId, task);
   const [needsPerson, failedChecks, preparing, stopped, pullRequestReady, startRow, growthOwed, noCi, ciSettling] = await Promise.all([needsPersonOf(task), failedChecksOf(deps.store, deps.companyId, task, tracked), failedPrepareOf(deps, task), stoppedByPersonOf(deps, task), pullRequestReadyOf(deps.store, deps.companyId, task, tracked), startRowOf(deps, task), growthOwedFor(deps.store, deps.companyId, task, tracked), noCiOf(deps.store, deps.companyId, task, tracked), ciSettlingOf(deps.store, deps.companyId, task, tracked, nowMsOf(deps))]);
+  const checksUnattended = await checksUnattendedOf(deps.store, deps.companyId, task, failedChecks, tracked);
   const reviewRound = extra.reviewRound ?? reviewRoundOf(workflow);
   const reviewBlock = reviewBlockOf(workflow);
   const waiting = await waitFactsOf(deps, task, extra.wait, startRow.retry);
   return {
     ...waiting,
     workflow, closed: task.closedAt !== undefined, budgetPaused: extra.budgetPaused === true, failedPrepare: extra.failedPrepare === true || (preparing !== undefined && !stopped), ...(preparing?.noMachine === true && !stopped ? { noMachine: true } : {}), needsPerson: needsPerson || growthOwed?.state === "needs_you", planRevisionsUsed: planUsed, failedChecks,
-    ...(pullRequestReady === undefined ? {} : { pullRequestReady }), ...noCi, ...ciSettling, ...(growthOwed === undefined ? {} : { growthOwed }), ...(reviewBlock === undefined ? {} : { reviewBlock }),
+    ...(pullRequestReady === undefined ? {} : { pullRequestReady }), ...(checksUnattended ? { checksUnattended: true } : {}), ...noCi, ...ciSettling, ...(growthOwed === undefined ? {} : { growthOwed }), ...(reviewBlock === undefined ? {} : { reviewBlock }),
     ...(reviewRound === undefined ? {} : { reviewRound }), ...(extra.stoppedByPerson === true || stopped ? { stoppedByPerson: true } : {}), ...(extra.runLost === true ? { runLost: true } : {}),
     ...stepDueFact(startRow),
     ...projectAdminAsk(workflow),

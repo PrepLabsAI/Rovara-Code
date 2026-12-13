@@ -9,6 +9,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { agentXError } from "@agentx/contracts";
 import { PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_FOLDERS } from "./package-cache.js";
 import { INSTALL_MOUNT_PATH, installCommand, userconfigFileOf, type InstallManager } from "./private-install-plan.js";
+import { formatInstallCommands, formatInstallEnvironment, isFormatManager } from "./private-install-formats.js";
 import { SANDBOX_INIT, TASK_SANDBOX_USER, sandboxCpuLimit, sandboxMemoryLimit } from "./task-sandbox.js";
 
 export const INSTALL_LABEL = "rovara.install";
@@ -59,6 +60,10 @@ export interface InstallContainerInput {
   manager: InstallManager;
   /** The host path of this operation's token folder (under the tmpfs root). */
   secretsDirectory: string;
+  /** Maven, uv and pip (PRIVATE-REGISTRIES): which of the install's commands this container runs (pip runs two, in order), the company's index (pip) and whether there are names for pypi.org (pip). */
+  commandIndex?: number;
+  indexUrl?: string;
+  hasPublic?: boolean;
   /** Mount the derived `.npmrc` over the repository's (npm and yarn 1, only when the repository has one: both read it, and it must be ours, not the repository's). */
   derivedNpmrc?: boolean;
   /** Mount an empty file over the repository's `.yarnrc` (yarn 1, only when the repository has one: yarn 1 reads the project's rc files, which are the repository's to set, so it sees an empty one). */
@@ -77,6 +82,7 @@ const cacheDirectory = (rootPath: string, manager: InstallManager): string => jo
 /** The fixed, non-secret environment of the container, per manager. `NODE_ENV` is emptied: the worker image sets it to `production`, which would make `npm ci` skip the dev dependencies. */
 export function installEnvironment(rootPath: string, manager: InstallManager, key: string): string[] {
   const cache = cacheDirectory(rootPath, manager);
+  if (isFormatManager(manager)) return formatInstallEnvironment({ manager, key, cache, home: INSTALL_HOME });
   return [
     `HOME=${INSTALL_HOME}`, "COREPACK_ENABLE_AUTO_PIN=0", "COREPACK_ENABLE_STRICT=0", "NODE_ENV=", "NODE_OPTIONS=", "YARN_IGNORE_PATH=1",
     `npm_config_globalconfig=${INSTALL_MOUNT_PATH}/empty`, `npm_config_userconfig=${INSTALL_MOUNT_PATH}/${userconfigFileOf(key)}`,
@@ -103,15 +109,22 @@ export function installContainerArgs(input: InstallContainerInput): string[] {
     ...(memory === undefined ? [] : ["--memory", memory, "--memory-swap", memory]),
     "--ulimit", "core=0", "--log-driver", "none",
     "--tmpfs", `${INSTALL_HOME}:${TMPFS_OPTIONS}`, "--tmpfs", `/tmp:${TMPFS_OPTIONS}`,
-    "--volume", `${input.repositoryDirectory}:${input.repositoryDirectory}:rw`,
+    // Maven, uv and pip only READ the repository (their output is the cache and a temporary folder); npm and yarn 1 write node_modules into it.
+    "--volume", `${input.repositoryDirectory}:${input.repositoryDirectory}:${isFormatManager(input.manager) ? "ro" : "rw"}`,
     "--volume", `${cache}:${cache}:rw`,
     "--volume", `${input.secretsDirectory}:${INSTALL_MOUNT_PATH}:ro`,
     ...(input.derivedNpmrc === true ? ["--volume", `${join(input.secretsDirectory, `${key}.npmrc`)}:${join(input.repositoryDirectory, ".npmrc")}:ro`] : []),
     ...(input.blankYarnrc === true ? ["--volume", `${join(input.secretsDirectory, "empty")}:${join(input.repositoryDirectory, ".yarnrc")}:ro`] : []),
     ...installEnvironment(root, input.manager, key).flatMap((entry) => ["--env", entry]),
     "--workdir", input.repositoryDirectory, "--entrypoint", SANDBOX_INIT,
-    input.image, "--", ...installCommand(input.manager, key),
+    input.image, "--", ...commandOf(input, key, cache),
   ];
+}
+
+/** The command a container runs: npm and yarn 1 have one; Maven and uv have one; pip has the company's names, then pypi.org's. */
+function commandOf(input: InstallContainerInput, key: string, cache: string): string[] {
+  if (!isFormatManager(input.manager)) return installCommand(input.manager, key);
+  return formatInstallCommands({ manager: input.manager, key, cache, indexUrl: input.indexUrl, hasPublic: input.hasPublic })[input.commandIndex ?? 0] ?? [];
 }
 
 const NAME = /^rovara-install-[0-9a-f]{12}$/u;
@@ -167,7 +180,7 @@ function mountsAreRight(seen: Seen, expected: InstallContainerInput): boolean {
   const root = resolve(expected.rootPath);
   const cache = cacheDirectory(root, expected.manager);
   const key = installRepositoryKey(expected.operationId, expected.repository);
-  const volumes = [`${expected.repositoryDirectory}:${expected.repositoryDirectory}:rw`, `${cache}:${cache}:rw`, `${expected.secretsDirectory}:${INSTALL_MOUNT_PATH}:ro`,
+  const volumes = [`${expected.repositoryDirectory}:${expected.repositoryDirectory}:${isFormatManager(expected.manager) ? "ro" : "rw"}`, `${cache}:${cache}:rw`, `${expected.secretsDirectory}:${INSTALL_MOUNT_PATH}:ro`,
     ...(expected.derivedNpmrc === true ? [`${join(expected.secretsDirectory, `${key}.npmrc`)}:${join(expected.repositoryDirectory, ".npmrc")}:ro`] : []),
     ...(expected.blankYarnrc === true ? [`${join(expected.secretsDirectory, "empty")}:${join(expected.repositoryDirectory, ".yarnrc")}:ro`] : [])];
   const label = hash("install-label", expected.operationId).slice(0, 16);
@@ -193,6 +206,6 @@ export function assertInstallContainerArgs(args: readonly string[], expected: In
   const read = isAbsolute(root) && root !== "/" && args[0] === "run" ? readFlags(args) : undefined;
   const tail = read?.rest ?? [];
   const sound = read !== undefined && tail[0] === expected.image && tail[1] === "--" && !args.some((argument) => argument.includes("docker.sock"))
-    && JSON.stringify(tail.slice(2)) === JSON.stringify(installCommand(expected.manager, installRepositoryKey(expected.operationId, expected.repository)));
+    && JSON.stringify(tail.slice(2)) === JSON.stringify(commandOf(expected, installRepositoryKey(expected.operationId, expected.repository), cacheDirectory(root, expected.manager)));
   if (!sound || !shapeIsRight(read.seen, expected) || !mountsAreRight(read.seen, expected) || !limitsAreRight(read.seen)) throw agentXError("RUNTIME_UNAVAILABLE", REFUSED);
 }

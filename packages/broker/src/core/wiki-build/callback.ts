@@ -32,7 +32,7 @@ export interface WikiBuildCallbackDeps {
   /** The wiki store's build record write (W2 `WikiStore.writeBuild`). */
   recordBuild?: ((project: string, record: WikiBuildRecord) => Promise<void>) | undefined;
   /** Lead 4 N1: whether nightly upkeep is ON for a project of this company, read live (the requester of an unattended run is a system owner, not a person). Absent: an unattended run ends `access_lost`. */
-  upkeepOn?: ((project: string) => Promise<boolean>) | undefined;
+  upkeepOn?: ((project: string, options?: { auto?: boolean }) => Promise<boolean>) | undefined;
   /** Lead 4 N1: told when an unattended run ended because the gateway paused upkeep (the admins' notice). */
   onUpkeepPaused?: ((scope: { orgId: OrgId; project: string; taskId: string }, reason: UpkeepPauseReason) => Promise<void>) | undefined;
 }

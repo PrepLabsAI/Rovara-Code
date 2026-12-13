@@ -21,11 +21,19 @@ import { ticketStopIdOf } from "../ticket-updates/stop-notice.js";
 /** A place that follows a task. `ref` is its stable name (the thread, the session, the person), the key its `Seen` is stored under. */
 export type Binding =
   | { kind: "slack"; ref: string; conversation: ConversationRef; ctx?: RenderContext | undefined }
+  /** CONNECTORS F2: a thread on ANY chat source's adapter (`conversation.channel` names it). It is worded, trimmed and sent exactly as a Slack thread is (`styleOf`); only the adapter differs. */
+  | { kind: "chat"; ref: string; connector: string; conversation: ConversationRef; ctx?: RenderContext | undefined }
   | { kind: "linear"; ref: string; sessionId: string; ctx?: RenderContext | undefined }
   /** A person following the task on the web (`web-people.ts`): their inbox, the chat they chose and their email. `personId` is the id the queue's rows and the inbox use. */
   | { kind: "web"; ref: string; personId: string; sessionId: string; role: WebRole; ctx?: RenderContext | undefined }
   /** The ticket a task started from, written to in comment mode (the Linear sink): what the project's level, tracker and settings allow was decided when the binding was made (`follow-ticket.ts`). */
   | { kind: "ticket"; ref: string; ticket: TicketRef; tracker: Tracker; orgId: OrgId; project: string; ctx?: RenderContext | undefined };
+
+/**
+ * The render style of a place: the word `decideNotices`, the words table and the sinks know it by. A chat thread of any source is the `slack` style (the style is named after the first chat tool; the words are one table, `words.ts`),
+ * so a new chat source gets Rovara's status words and layout with no change here. `linear` is the agent-session style, `ticket` the comment-on-a-ticket style (over the Tracker port, so any ticket source), `web` a person's notices.
+ */
+export const styleOf = (binding: Binding): TargetKind => (binding.kind === "chat" ? "slack" : binding.kind);
 
 export interface Sink {
   /** Sends one notice to one binding. `eventId` is stable for the same notice, so a sink that can drops a repeat. Throws when the send failed. */
@@ -95,11 +103,11 @@ interface Said { pageWords?: string | undefined; overrides: Array<{ id: string; 
 const FOLLOW_UPS = 2;
 
 /** An admin follows only the wait on their approval: for them the task "needs you" while it stands and is otherwise working. */
-const webViewOf = (view: TaskView, binding: Binding): TaskView => (binding.kind === "web" && binding.role === "admin" ? { ...view, status: view.adminWait === undefined ? "working" : "needs_you" } : view);
+const webViewOf = (view: TaskView, binding: Binding): TaskView => (binding.kind === "web" && binding.role === "admin" ? { ...view, status: view.adminWait === undefined && view.wait?.code !== "PLAN_APPROVAL" ? "working" : "needs_you" } : view);
 
 /** The notices a place is owed, with what the host must read first: a ticket's facts always, a chat place's document only for a message about a plan that is about to be sent. Undefined when the host could not be read now (the notice is then owed again). */
 async function decideWithHost(ports: NotifierPorts, view: TaskView, binding: Binding, prev: Seen | undefined, said: Said): Promise<{ notices: Notice[]; ctx: RenderContext } | undefined> {
-  let ctx: RenderContext = { ...binding.ctx, ...(binding.kind === "web" ? { notes: said.notes.filter((note) => note.role === binding.role) } : binding.kind !== "slack" ? {} : { ...(said.pageWords === undefined ? {} : { pageWords: said.pageWords }), overrides: said.overrides }) };
+  let ctx: RenderContext = { ...binding.ctx, ...(binding.kind === "web" ? { notes: said.notes.filter((note) => note.role === binding.role) } : styleOf(binding) !== "slack" ? {} : { ...(said.pageWords === undefined ? {} : { pageWords: said.pageWords }), overrides: said.overrides }) };
   const askHost = async (): Promise<boolean> => {
     if (ports.enrich === undefined) return true;
     try {
@@ -110,10 +118,10 @@ async function decideWithHost(ports: NotifierPorts, view: TaskView, binding: Bin
       return false;
     }
   };
-  const decide = (): Notice[] => decideNotices({ prev, next: view, target: binding.kind, ctx, now: ports.now(), role: binding.kind === "web" ? binding.role : undefined });
+  const decide = (): Notice[] => decideNotices({ prev, next: view, target: styleOf(binding), ctx, now: ports.now(), role: binding.kind === "web" ? binding.role : undefined });
   if (binding.kind === "ticket" && !(await askHost())) return undefined;
   let notices = decide();
-  if (binding.kind === "slack" && notices.length > 0 && view.card !== undefined) {
+  if (styleOf(binding) === "slack" && notices.length > 0 && view.card !== undefined) {
     if (!(await askHost())) return undefined;
     notices = decide();
   }
@@ -146,7 +154,7 @@ async function sendNotices(ports: NotifierPorts, view: TaskView, binding: Bindin
 
 /** Writes what a place was told: after a notice, and for a person on the web at every new version too (they are told only of a move INTO Needs you, Done or Stopped, so what they were last in is what the next move is judged against). */
 async function keepSeen(ports: NotifierPorts, view: TaskView, binding: Binding, prev: Seen | undefined, ctx: RenderContext, told: boolean): Promise<Seen> {
-  const seen = seenOf(view, ports.now(), { stop: binding.kind === "ticket" ? ticketStopIdOf(ctx.ticket?.workflow) : undefined, overrides: binding.kind === "slack" || binding.kind === "web" ? overrideIdsOf(ctx) : undefined });
+  const seen = seenOf(view, ports.now(), { stop: binding.kind === "ticket" ? ticketStopIdOf(ctx.ticket?.workflow) : undefined, overrides: styleOf(binding) === "slack" || binding.kind === "web" ? overrideIdsOf(ctx) : undefined });
   if (told || (binding.kind === "web" && prev?.version !== view.version)) await ports.seen.write(view.id, binding, seen);
   return seen;
 }
@@ -160,7 +168,7 @@ async function sendOwed(ports: NotifierPorts, task: TaskView, binding: Binding, 
   const done = await sendNotices(ports, view, binding, sink, notices);
   if (done.failed) return done;
   // A chat's Seen written before overrides were kept has none: it is rewritten once with the overrides that exist now, as told (see `overrideNotices`), even when nothing else is owed.
-  const baseline = binding.kind === "slack" && prev !== undefined && prev.overrides === undefined;
+  const baseline = styleOf(binding) === "slack" && prev !== undefined && prev.overrides === undefined;
   const seen = await keepSeen(ports, view, binding, prev, ctx, notices.length > 0 || baseline);
   return { sent: done.sent, failed: false, seen };
 }
@@ -171,7 +179,7 @@ async function sendOwed(ports: NotifierPorts, task: TaskView, binding: Binding, 
  * which puts the newest words back last. A notice repeated this way has the same stable id as the newer run's, so a sink that drops repeats drops it.
  */
 async function deliverBinding(ports: NotifierPorts, view: TaskView, binding: Binding, said: Said): Promise<Pick<NotifyResult, "sent" | "failed">> {
-  const sink = ports.sinks[binding.kind];
+  const sink = ports.sinks[styleOf(binding)];
   if (sink === undefined) return { sent: 0, failed: 0 };
   const first = await sendOwed(ports, view, binding, sink, await ports.seen.read(view.id, binding), said);
   let sent = first.sent;
@@ -284,7 +292,7 @@ export async function tellPeople(ports: Pick<NotifierPorts, "sinks" | "log">, te
 export function channelMessageSink(adapter: Pick<ChannelAdapter, "deliver">, channel: string, now: () => number): Sink {
   return {
     async send(binding, notice, meta) {
-      if (binding.kind !== "slack" || notice.target !== "slack") throw new Error("a chat sink takes only chat notices");
+      if ((binding.kind !== "slack" && binding.kind !== "chat") || notice.target !== "slack") throw new Error("a chat sink takes only chat notices");
       const id = /^evt_[A-Za-z0-9_-]{16,64}$/u.test(meta.eventId) ? meta.eventId : channelEventId();
       await sendChatEvent(adapter, {
         version: 1, id, channel, conversation: binding.conversation, createdAt: new Date(now()).toISOString(), type: "message",

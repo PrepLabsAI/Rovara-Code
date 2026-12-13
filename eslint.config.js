@@ -29,6 +29,7 @@ export default tseslint.config(
       "tests/fixtures/signed-in-signup-app/**",
       "tests/fixtures/device-evidence-app/**",
       "tests/fixtures/model-helper/scripted-run/**",
+      "tests/fixtures/prompt-checks-extractor/**",
       "eslint.config.js",
     ],
   },

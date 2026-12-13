@@ -4,7 +4,7 @@
 //   - A company's package token (`CompanyRegistryStore.token`; owner decision 254zzz434): the company's install secret for that registry's host, read now, handed on for this one preparation and kept nowhere.
 //     A personal access token has NO expiry of its own, so none is made up for it: the credential carries no `expiresAt`, and what bounds it is the preparation (the grant, the live PREPARE, the count).
 //   - A failure is one fixed sentence that names the registry. What the service said (an AWS error, a path, the credential's value) is never carried.
-import { REGISTRY_TOKEN_SECONDS, RegistryCredentialSchema, agentXError, type CompanyRegistryEntry, type PrivateRegistryHost, type ProjectRegistry, type RegistryCredential } from "@agentx/contracts";
+import { REGISTRY_TOKEN_SECONDS, RegistryCredentialSchema, agentXError, type CompanyRegistryEntry, type ProjectRegistry, type RegistryCredential, type RegistryFormat } from "@agentx/contracts";
 
 export interface CodeArtifactTokenRequest { domain: string; domainOwner: string; region: string; durationSeconds: number }
 export interface MintedToken { token: string; expiresAt: Date; username?: string }
@@ -19,7 +19,8 @@ export type CodeArtifactMinter = (request: CodeArtifactTokenRequest) => Promise<
  */
 export interface CompanyRegistryStore {
   entries(companyId: string): Promise<readonly CompanyRegistryEntry[]>;
-  token(companyId: string, host: PrivateRegistryHost): Promise<StoredRegistryCredential | undefined>;
+  /** `format` names a Maven or Python registry of a custom host (a fixed host's format is the table's). */
+  token(companyId: string, host: string, format?: RegistryFormat): Promise<StoredRegistryCredential | undefined>;
 }
 
 export const REGISTRY_UNAVAILABLE_MESSAGE = (registry: string): string => `Rovara could not get a token for the package registry "${registry}". Check the registry's settings and the install's access, then try again.`;
@@ -44,10 +45,10 @@ export async function mintCodeArtifactCredential(entry: ProjectRegistry, minter:
 }
 
 /** The company's token for a host, as a credential with no expiry. `registry` is the name the worker asked by (for the sentence only). */
-export async function companyRegistryCredential(store: Pick<CompanyRegistryStore, "token"> | undefined, companyId: string, host: PrivateRegistryHost, registry: string): Promise<RegistryCredential> {
+export async function companyRegistryCredential(store: Pick<CompanyRegistryStore, "token"> | undefined, companyId: string, host: string, registry: string, format?: RegistryFormat): Promise<RegistryCredential> {
   let held: StoredRegistryCredential | undefined;
   try {
-    held = await store?.token(companyId, host);
+    held = await store?.token(companyId, host, format);
   } catch {
     return refuse(registry);
   }

@@ -41,11 +41,12 @@ export const PROGRAM_DIRECTORY = "node_modules/.cache/lint-shards";
  * at the root) is linted by the last shard.
  */
 export const SHARD_DIRECTORIES: readonly { name: string; directories: readonly string[]; heapMb?: number }[] = [
-  { name: "tests-contract-a-d", directories: ["tests/contract/a*.ts", "tests/contract/b*.ts", "tests/contract/c*.ts", "tests/contract/d*.ts"] },
-  { name: "tests-contract-e-j", directories: ["tests/contract/e*.ts", "tests/contract/f*.ts", "tests/contract/fixtures", "tests/contract/g*.ts", "tests/contract/golden", "tests/contract/h*.ts", "tests/contract/i*.ts", "tests/contract/j*.ts"] },
+  { name: "tests-contract-a-d", directories: ["tests/contract/a*.ts", "tests/contract/b*.ts", "tests/contract/c*.ts", "tests/contract/d*.ts"], heapMb: 6144 },
+  { name: "tests-contract-e-j", directories: ["tests/contract/e*.ts", "tests/contract/f*.ts", "tests/contract/fixtures", "tests/contract/g*.ts", "tests/contract/golden", "tests/contract/h*.ts", "tests/contract/i*.ts", "tests/contract/j*.ts"], heapMb: 6144 },
   { name: "tests-contract-l-p", directories: ["tests/contract/l*.ts", "tests/contract/m*.ts", "tests/contract/n*.ts", "tests/contract/o*.ts", "tests/contract/p*.ts"] },
-  { name: "tests-contract-r-s", directories: ["tests/contract/r*.ts", "tests/contract/s*.ts"] },
-  { name: "tests-contract-t-z", directories: ["tests/contract/t*.ts", "tests/contract/u*.ts", "tests/contract/v*.ts", "tests/contract/w*.ts"] },
+  { name: "tests-contract-r-s", directories: ["tests/contract/r*.ts", "tests/contract/s*.ts"], heapMb: 6144 },
+  // 2026-12-13 (eslint 10.17, typescript-eslint 8.75): tests-contract-t-z peaked past the 4 GB default, so it gets a bigger heap like the unit shards below.
+  { name: "tests-contract-t-z", directories: ["tests/contract/t*.ts", "tests/contract/u*.ts", "tests/contract/v*.ts", "tests/contract/w*.ts"], heapMb: 6144 },
   // Batch 13: a-d-f outgrew the 4 GB heap on CI (the batch's new core-host, citation and wiki test files), so it is split in two.
   { name: "tests-unit-a-b-d-f", directories: ["tests/unit/a*.ts", "tests/unit/b*.ts", "tests/unit/d*.ts", "tests/unit/f*.ts"] },
   // Code train 6: the browser-round core-* tests took tests-unit-c past the 4 GB default; one letter stays one shard (the alphabet rule), so it gets a bigger heap.

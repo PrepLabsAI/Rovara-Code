@@ -22,6 +22,7 @@ import {
   SLACK_ORCHESTRATOR_IMAGE_INPUTS,
   SLACK_ORCHESTRATOR_REPOSITORY,
   WORKER_IMAGE_INPUTS,
+  executorImageWasNowLine,
   parseProductionReleaseArgs,
   releaseExecutorImage,
   releaseRevisionFromTags,
@@ -278,6 +279,33 @@ describe("executor image release", () => {
     }
     const { runner } = fakeRunner({ kind: "image", architecture: "amd64" });
     await expect(releaseExecutorImage(runner, options, repositoryUri, "8dfd5856e382", undefined)).resolves.toBeUndefined();
+  });
+
+  it("builds the executor for an environment whose release data says it publishes one, even while the deployed ExecutorImageUri is still none (production matches beta)", async () => {
+    for (const value of ["none", ""]) {
+      const { runner: base, calls } = fakeRunner({ kind: "image", architecture: "amd64" });
+      // The live stack says `value` too (the release reads the parameter again to decide on reuse).
+      const runner = { ...base, aws: (args: readonly string[]) => (args[0] === "cloudformation" && args.includes("--query") ? { status: 0, stdout: JSON.stringify(runtime(value)), stderr: "" } : (base as unknown as { aws: (a: readonly string[]) => unknown }).aws(args)) } as unknown as Runner;
+      await expect(releaseExecutorImage(runner, options, repositoryUri, "8dfd5856e382", runtime(value), true)).resolves.toBeUndefined();
+      // A build was asked for (the fake host stops at its first docker command), and the release went on with the deployed value, loudly.
+      expect(calls.some((call) => call[0] === "docker")).toBe(true);
+      expect(output()).toMatch(/EXECUTOR-NOT-UPDATED: .*BUILD/u);
+    }
+    // A stack with no ExecutorImageUri parameter at all is still left alone: passing an unknown parameter would fail the deploy.
+    const { runner, calls } = fakeRunner({ kind: "image", architecture: "amd64" });
+    await expect(releaseExecutorImage(runner, options, repositoryUri, "8dfd5856e382", { Parameters: [] }, true)).resolves.toBeUndefined();
+    expect(calls).toEqual([]);
+  });
+
+  it("prints the executor image's was / now before the runtime deploy, and the release passes each environment's release data to the build decision", () => {
+    const image = `${repositoryUri}@sha256:${"e".repeat(64)}`;
+    expect(executorImageWasNowLine("none", image)).toBe(`  ExecutorImageUri: was none, now ${image}`);
+    expect(executorImageWasNowLine(undefined, image)).toBe(`  ExecutorImageUri: was not set, now ${image}`);
+    expect(executorImageWasNowLine("none", undefined)).toBe("  ExecutorImageUri: same (none)");
+    expect(executorImageWasNowLine(image, image)).toBe(`  ExecutorImageUri: same (${image})`);
+    const source = readFileSync("scripts/release-production.ts", "utf8");
+    expect(source).toContain("executorImageWasNowLine(deployedSetting(\"ExecutorImageUri\"), executorImage)");
+    expect(source).toContain("loadedReleaseData().releasesExecutorImage(loadedReleaseData().releaseEnvironmentFor(identity.Account, knownBetaAccount(process.env)))");
   });
 
   it("reuses the deployed executor only when its inputs are unchanged and the registry shows one linux/amd64 image", async () => {

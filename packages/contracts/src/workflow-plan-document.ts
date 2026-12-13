@@ -17,7 +17,9 @@ import { PlanSetupChangesSchema, SETUP_CHANGE_AGENT_WORDS, SETUP_CHANGE_CARD_WOR
 import { ExpectedTestChangeSchema, EXPECTED_TEST_CHANGES_MAX, type ExpectedTestChange } from "./test-changes.js";
 import { parsePlanJson, tolerantPlanObject } from "./plan-tolerant-shape.js";
 import { PageChecksSchema, type PageCheck } from "./page-checks.js";
+import { PromptChecksSchema, PromptRunnerSchema, type PromptCheck, type PromptRunner } from "./prompt-checks.js";
 import { SignedInChecksSchema, type SignedInCheck } from "./signed-in-plan.js";
+import { SIGN_UP_SETUP_AGENT_WORDS, SIGN_UP_SETUP_CARD_WORDS, SIGN_UP_SETUP_TITLE, SignUpSetupSchema, signUpSetupLines, type SignUpSetup } from "./signed-in-sign-up-setup.js";
 import { PlanDesignSchema, designIssues, planDesignLines, type PlanDesign } from "./plan-design.js";
 
 /** The info string of the fenced block that holds a plan document. */
@@ -85,6 +87,11 @@ export interface PlanDocument {
    * (for example "shows the orders page to an admin and finds the button"). Keyed by the claim's ID. A claim with no check has an entry in `noCheck` instead; the plan check asks for one or the other.
    */
   proofInWords?: Record<string, string> | undefined;
+  /**
+   * Coding plans only (per-test proof, owner 2026-12-13). For each claim a test check proves, the test or tests that prove THAT claim: a test file, a test name or `file::name`. Keyed by the claim's ID. A claim with links is proven only by
+   * its own tests (the ones the check's per-test report names): a test of another claim, or an extra new test that passes on both sides, never decides it. A claim with none is read from the whole check, and says it was matched by the reviewer.
+   */
+  provesTests?: Record<string, string[]> | undefined;
   /** Coding plans only. For each top-level claim that no check can prove, an explicit "no check" with its reason; `appearance` says it is about how something looks (before and after pictures are for a person to judge). Keyed by the claim's ID. */
   noCheck?: Record<string, PlanNoCheck> | undefined;
   /**
@@ -94,6 +101,15 @@ export interface PlanDocument {
   pageChecks?: PageCheck[] | undefined;
   /** Rung 3: signed-in page checks, each as a role (see `signed-in-plan.ts`); run on the base code and on the change as that role, and proven only by the signed-in rule. */
   signedInChecks?: SignedInCheck[] | undefined;
+  /** Path b (SIGNEDIN-SIGNUP): how each test account of the signed-in checks is made, for an app whose sign-in is its own sign-up form (see `signed-in-sign-up-setup.ts`). Approved with the plan and frozen with its digest. Absent: the plan has none. */
+  signUpSetup?: SignUpSetup | undefined;
+  /**
+   * Coding plans only. AI behaviour checks (PROMPT-CHECKS-DESIGN-1213): a few inputs for the app's AI feature and the rules an answer must pass, each tied to the requirements it speaks to. Data, never code: Rovara runs the customer's own code on the
+   * base commit and on the change, takes the answers at the model helper and judges them. Shown on the plan card, approved with the plan and frozen with its digest (prompt-checks.ts). Absent: the plan asks for no AI behaviour check.
+   */
+  promptChecks?: PromptCheck[] | undefined;
+  /** With `promptChecks`: the one command that makes the app answer one input (prompt-checks.ts). */
+  promptRunner?: PromptRunner | undefined;
   /** Designs only (G1204-186). The design itself: the approach, the changes with their reasons, the interfaces and data that change, the alternatives, the risks with what limits them, and the requirements covered. Absent: a design written before this member (its claims are all it has). */
   design?: PlanDesign | undefined;
 }
@@ -272,9 +288,13 @@ const planBodyShape = {
   expectedTestChanges: z.array(ExpectedTestChangeSchema).min(1).max(EXPECTED_TEST_CHANGES_MAX).optional(),
   design: PlanDesignSchema.optional(),
   proofInWords: ProofInWordsSchema.optional(),
+  provesTests: z.record(z.string().min(1).max(60), z.array(z.string().trim().min(1).max(500)).min(1).max(20)).optional(),
   noCheck: NoCheckSchema.optional(),
   pageChecks: PageChecksSchema.optional(),
   signedInChecks: SignedInChecksSchema.optional(),
+  signUpSetup: SignUpSetupSchema.optional(),
+  promptChecks: PromptChecksSchema.optional(),
+  promptRunner: PromptRunnerSchema.optional(),
 };
 
 /** The document as the planner writes it: everything but `checks`, which is read separately. */
@@ -402,11 +422,27 @@ function signedInChecksIssues(plan: PlanDocument): string[] {
   return plan.signedInChecks.flatMap((check) => check.proves.filter((id) => !claimIds.has(id)).map((id) => `signedInChecks: ${shortLabel(check.id)} proves claim ${shortLabel(id)}, which the plan does not have`));
 }
 
+/** Plain-English problems in `signUpSetup`: it goes with signed-in checks, and every role it names is a role those checks use. (A missing or unusable setup is the plan check's finding, not a parse error.) */
+function signUpSetupIssues(plan: PlanDocument): string[] {
+  if (plan.signUpSetup === undefined) return [];
+  if (plan.signedInChecks === undefined || plan.signedInChecks.length === 0) return ["signUpSetup: it belongs with signedInChecks, and the plan has none"];
+  const used = new Set(plan.signedInChecks.map((check) => check.role));
+  return plan.signUpSetup.roles.filter((entry) => !used.has(entry.role)).map((entry) => `signUpSetup: the ${shortLabel(entry.role)} setup is for a role no signed-in check uses`);
+}
+
 /** Plain-English problems in `pageChecks`: every requirement a check proves must be a claim of the plan. */
 function pageChecksIssues(plan: PlanDocument): string[] {
   if (plan.pageChecks === undefined) return [];
   const claimIds = new Set(planClaimIds(plan));
   return plan.pageChecks.flatMap((check) => check.proves.filter((id) => !claimIds.has(id)).map((id) => `pageChecks: ${shortLabel(check.id)} proves claim ${shortLabel(id)}, which the plan does not have`));
+}
+
+/** Plain-English problems in `promptChecks`: every requirement a case speaks to must be a claim of the plan, and the checks need their runner. */
+function promptChecksIssues(plan: PlanDocument): string[] {
+  if (plan.promptChecks === undefined) return plan.promptRunner === undefined ? [] : ["promptRunner: a runner with no promptChecks"];
+  const claimIds = new Set(planClaimIds(plan));
+  const missing = plan.promptChecks.flatMap((check) => check.proves.filter((id) => !claimIds.has(id)).map((id) => `promptChecks: ${shortLabel(check.id)} proves claim ${shortLabel(id)}, which the plan does not have`));
+  return [...missing, ...(plan.promptRunner === undefined ? ["promptChecks: promptRunner is missing: say the one command that makes the app answer one input"] : [])];
 }
 
 /** Plain-English problems in `scenarioProves`: every key must be a scenario of the plan's E2E intent and every entry a claim or Not changing entry of the plan. */
@@ -604,6 +640,9 @@ const KIND_ONLY_MEMBERS: ReadonlyArray<{ member: string; kind: PlanDocumentKind;
   { member: "setupChanges", kind: "plan", message: "the plan: setup changes belong only in the coding plan" },
   { member: "pageChecks", kind: "plan", message: "the plan: page checks belong only in the coding plan" },
   { member: "signedInChecks", kind: "plan", message: "the plan: signed-in checks belong only in the coding plan" },
+  { member: "signUpSetup", kind: "plan", message: "the plan: the sign-up setup belongs only in the coding plan" },
+  { member: "promptChecks", kind: "plan", message: "the plan: AI behaviour checks belong only in the coding plan" },
+  { member: "promptRunner", kind: "plan", message: "the plan: the AI behaviour runner belongs only in the coding plan" },
   { member: "design", kind: "design", message: "the plan: the design member belongs only in the design" },
   { member: "proofInWords", kind: "plan", message: "the plan: proofInWords belongs only in the coding plan" },
   { member: "noCheck", kind: "plan", message: "the plan: noCheck belongs only in the coding plan" },
@@ -648,7 +687,7 @@ function readPlanJson(block: string, input: PlanReadInput): PlanParseResult {
   if (Object.hasOwn(json, "scenarioProves") && input.kind !== "plan") errors.push("the plan: scenarioProves belongs only in the coding plan");
   else errors.push(...scenarioProvesIssues(plan));
   errors.push(...proofWordsIssues(plan));
-  errors.push(...pageChecksIssues(plan), ...signedInChecksIssues(plan));
+  errors.push(...pageChecksIssues(plan), ...signedInChecksIssues(plan), ...signUpSetupIssues(plan), ...promptChecksIssues(plan));
   if (errors.length > 0) return { ok: false, errors: capErrors(errors) };
 
   if (input.kind !== "plan" || input.checks === undefined) return { ok: true, plan };
@@ -1107,7 +1146,7 @@ export function planDocumentMarkdown(plan: PlanDocument, input: {
   out.push("## Not changing", ...plan.notChanging.map((entry) => `- ${line(entry)}`));
   out.push(...expectedTestChangeLines(plan));
   out.push(...notInPlanLines(plan));
-  out.push(...pageCheckLines(plan), ...signedInCheckLines(plan));
+  out.push(...pageCheckLines(plan), ...signedInCheckLines(plan), ...signUpSetupSectionLines(plan), ...promptCheckLines(plan));
   out.push("## Risks", ...plan.risks.map((entry) => `- ${line(entry)}`));
   out.push(...ownerCommentLines(owner?.comments ?? []));
   return `${out.join("\n")}\n`;
@@ -1124,6 +1163,15 @@ export const pageCheckLines = (plan: PlanDocument): string[] => (plan.pageChecks
 /** The plan's "Signed-in browser checks" section (rung 3): each page as the role that opens it, what it must show and the requirements it proves, or nothing. Frozen with the plan's digest like the page checks. */
 export const signedInCheckLines = (plan: PlanDocument): string[] => (plan.signedInChecks === undefined || plan.signedInChecks.length === 0 ? []
   : ["## Signed-in browser checks", ...plan.signedInChecks.map((check) => `- ${line(check.id)} as ${line(check.role)} on ${line(check.route)} (proves ${check.proves.map((id) => line(id)).join(", ")}): ${check.expect.map((entry) => `${entry.kind} ${"name" in entry.by ? `${entry.by.role} named "${line(entry.by.name)}"` : `text "${line(entry.by.text)}"`}${entry.equals === undefined ? "" : ` equal to "${line(entry.equals)}"`}`).join("; ")}`)]);
+
+/** The plan's "Sign-up setup" section (path b): how each test account is made, in the setup's own fixed words, then what approving it does. Frozen with the plan's digest. Nothing when the plan has none. */
+export const signUpSetupSectionLines = (plan: PlanDocument): string[] => (plan.signUpSetup === undefined ? []
+  : [`## ${SIGN_UP_SETUP_TITLE}`, ...signUpSetupLines(plan.signUpSetup).map((entry) => `- ${entry}`), SIGN_UP_SETUP_CARD_WORDS, SIGN_UP_SETUP_AGENT_WORDS]);
+
+/** The plan's "AI behaviour checks" section: each input, whether it proves a requirement or guards behaviour, and its rules; or nothing. The coder reads it (and writes the runner and the golden file it names); it cannot change it. */
+export const promptCheckLines = (plan: PlanDocument): string[] => (plan.promptChecks === undefined || plan.promptChecks.length === 0 ? []
+  : ["## AI behaviour checks", ...(plan.promptRunner === undefined ? [] : [`Runner: ${plan.promptRunner.command.map((part) => line(part)).join(" ")}${plan.promptRunner.file === undefined ? "" : ` (file ${line(plan.promptRunner.file)})`}`]),
+    ...plan.promptChecks.map((check) => `- ${line(check.id)} ${check.role === "proves" ? `proves ${check.proves.map((id) => line(id)).join(", ")}` : "guards"} on ${JSON.stringify(line(check.input))}: ${check.rules.map((rule) => (rule.kind === "json_valid" ? "json_valid" : rule.kind === "max_chars" ? `max_chars ${String(rule.max)}` : `${rule.kind} ${JSON.stringify(line(rule.text))}`)).join("; ")}`)]);
 
 /** The plan's "Not in this plan" section, or nothing when the plan covers every ask. */
 const notInPlanLines = (plan: PlanDocument): string[] => (plan.notInPlan === undefined || plan.notInPlan.length === 0 ? [] : ["## Not in this plan", ...plan.notInPlan.map((entry) => `- ${line(entry)}`)]);

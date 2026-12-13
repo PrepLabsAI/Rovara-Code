@@ -44,7 +44,7 @@ const enumerationParser = { meta: { name: "enumeration-only" }, parseForESLint: 
 let rulesOff: Promise<Record<string, "off">> | undefined;
 /** Every rule the config turns on, set to "off": ESLint still enumerates the same files, and runs nothing on them. */
 function allRulesOff(): Promise<Record<string, "off">> {
-  rulesOff ??= new ESLint({ cwd: root }).calculateConfigForFile("tests/contract/lint-shards.test.ts").then((config: { rules?: Record<string, unknown> } | undefined) => Object.fromEntries(Object.keys(config?.rules ?? {}).map((rule) => [rule, "off" as const])));
+  rulesOff ??= new ESLint({ cwd: root }).calculateConfigForFile("tests/contract/lint-shards.test.ts").then((config: { rules?: Record<string, unknown> | undefined } | undefined) => Object.fromEntries(Object.keys(config?.rules ?? {}).map((rule) => [rule, "off" as const])));
   return rulesOff;
 }
 

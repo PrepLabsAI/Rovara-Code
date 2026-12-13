@@ -90,6 +90,14 @@ async function publishRetry(deps: TaskFlowDeps, task: TaskRecord, expectedRevisi
   started(await startPublication(deps, { taskId: task.taskId, workflowRevision: workflow.revision, by }, { ownerRetry: true }), AFTER_START.publication);
 }
 
+async function retryChecks(deps: TaskFlowDeps, options: TaskActionsOptions, caller: TaskCaller, task: TaskRecord, request: ContinueDeveloperTaskRequest, actorId: string): Promise<void> {
+  const workflow = task.workflow!;
+  if (request.expectedRevision === undefined) throw agentXError("CONFIG_INVALID", "refresh the task and include its current revision before retrying verification");
+  const selection = checkSelection(workflow, request);
+  await admitRound(deps, options, { task, caller, requestId: request.requestId });
+  started(await startChecksRerun(deps, { taskId: task.taskId, workflowRevision: workflow.revision, by: caller.principal.personId }, { requestId: request.requestId, actorId, ...selection, manual: request }), AFTER_START.checks);
+}
+
 async function retryStep(deps: TaskFlowDeps, options: TaskActionsOptions, caller: TaskCaller, task: TaskRecord, request: ContinueDeveloperTaskRequest, actorId: string): Promise<void> {
   const workflow = task.workflow!;
   // A press on a step that is already going again (the same person pressing twice, or a teammate): said as that, not as "nothing to retry".
@@ -98,14 +106,23 @@ async function retryStep(deps: TaskFlowDeps, options: TaskActionsOptions, caller
   const asked = retryActivityLine(caller.principal.displayName, workflow.stage);
   if (request.expectedRevision !== undefined && request.expectedRevision !== workflow.revision) stale("this retry is out of date; refresh the task and try again");
   if (verificationRetryOffered(workflow)) {
-    if (request.expectedRevision === undefined) throw agentXError("CONFIG_INVALID", "refresh the task and include its current revision before retrying verification");
-    const selection = checkSelection(workflow, request);
-    await admitRound(deps, options, { task, caller, requestId: request.requestId });
-    started(await startChecksRerun(deps, { taskId: task.taskId, workflowRevision: workflow.revision, by: caller.principal.personId }, { requestId: request.requestId, actorId, ...selection, manual: request }), AFTER_START.checks);
+    await retryChecks(deps, options, caller, task, request, actorId);
     return;
   }
   await admitRound(deps, options, { task, caller, requestId: request.requestId });
   const row = { taskId: task.taskId, workflowRevision: workflow.revision, by: caller.principal.personId };
+  // JOURNEY-CODE: a Stop while the task's first preparation ran leaves its workspace without a volume. Whatever step comes first (a Quick task starts at its plan, a coded one at coding), its Retry prepares the workspace again and goes on from that
+  // step (`retryBlockedStep`), as Understand's does; `retryPlanning` and coding start the step on a workspace that is ready, and would answer "not ready yet" for ever.
+  if ((workflow.stage === "PLAN" || workflow.stage === "IMPLEMENT") && (await readWorkspace(deps, task.workspaceId))?.status === "PREPARATION_FAILED") {
+    await retryBlockedStep(deps, task.taskId, request.expectedRevision, undefined, caller.principal.personId, asked);
+    return;
+  }
+  await retryFromStage(deps, caller, task, request, row, asked);
+}
+
+/** Starts the step the task is at again: coding, planning, or (any other step) the blocked step. */
+async function retryFromStage(deps: TaskFlowDeps, caller: TaskCaller, task: TaskRecord, request: ContinueDeveloperTaskRequest, row: { taskId: string; workflowRevision: number; by: string }, asked: string | undefined): Promise<void> {
+  const workflow = task.workflow!;
   if (workflow.stage === "IMPLEMENT") {
     started(await startImplementation(deps, { ...row, ...(asked === undefined ? {} : { firstEvent: asked }) }, request), AFTER_START.coding);
   } else if (workflow.stage === "PLAN") {

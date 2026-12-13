@@ -54,6 +54,23 @@ function selectionNote(): string {
   return "Rovara proposes no per-test selection for Maven or Gradle (their test filters take one pattern per flag, which the selection template cannot express safely), so every run is the whole suite.";
 }
 
+/**
+ * Gradle 9 is the image's `gradle9`; plain `gradle` is 8.14 (Gradle 9 removed `sourceCompatibility`, `archivesBaseName`, `mainClassName` and `compile`/`testCompile`, which older builds still use). 9 is chosen only when the build
+ * says it needs it: it names a Gradle 9 version, or applies the Android Gradle plugin 9 (which needs Gradle 9). A build with no such words runs on 8, and a project's own wrapper beats both.
+ */
+const GRADLE_9_NEEDED = /\bgradle(?:[ \t]{0,5}version)?[ \t-]{0,5}(?:=|:|-)?[ \t]{0,5}["']?9\.\d|\bgradleVersion[ \t]{0,5}=[ \t]{0,5}["']9\.|com\.android\.(?:application|library)["'`)]{0,3}[ \t]{1,5}version[ \t(]{1,5}["']9\.|^[ \t]*agp[ \t]*=[ \t]*["']9\./imu;
+/** A build that turns its `test` task off (`enabled = false`, `onlyIf { false }`): `gradle test` would run nothing, so it is not proposed. */
+const TEST_TASK_HEAD = String.raw`(?:\btasks\.(?:test|named(?:<[^<>\n]{0,40}>)?\([ \t]{0,5}["']test["'][ \t]{0,5}\)|getByName\([ \t]{0,5}["']test["'][ \t]{0,5}\)|withType(?:<Test>(?:\([^)\n]{0,30}\))?|\([^)\n]{0,30}\)))|^[ \t]*test)[^{\n]{0,40}\{[^}]{0,300}?`;
+const GRADLE_TEST_DISABLED = new RegExp(String.raw`${TEST_TASK_HEAD}\b(?:enabled|isEnabled)[ \t]{0,5}(?:=|\.set\()[ \t]{0,5}false\b|\btest\.(?:enabled|isEnabled)[ \t]{0,5}=[ \t]{0,5}false\b`, "mu");
+/** A build that defines its own `check` task (not `check` extended with `dependsOn`): that is its test entry point. */
+const GRADLE_OWN_CHECK = /\b(?:task|register|create)[ \t]{0,5}(?:<[^<>\n]{0,60}>)?[ \t]{0,5}\(?[ \t]{0,5}["']check["']/u;
+
+/** The Gradle wrapper can run only with all three files (the script, its properties and its jar); the Maven wrapper with the script and its properties. One test for the scan and for the app start. */
+export const gradleWrapperComplete = (paths: readonly string[]): boolean => paths.includes("gradlew") && paths.includes("gradle/wrapper/gradle-wrapper.properties") && paths.includes("gradle/wrapper/gradle-wrapper.jar");
+export const mavenWrapperComplete = (paths: readonly string[]): boolean => paths.includes("mvnw") && paths.includes(".mvn/wrapper/maven-wrapper.properties");
+/** The program a Gradle command runs: the project's wrapper when it can run, else `gradle9` for a build that names Gradle 9 in `text` (its build, settings and catalog files), else `gradle` (8.14). */
+export const gradleExecutable = (paths: readonly string[], text: string): "./gradlew" | "gradle9" | "gradle" => (gradleWrapperComplete(paths) ? "./gradlew" : GRADLE_9_NEEDED.test(text) ? "gradle9" : "gradle");
+
 /** The wrapper downloads its build tool from the URL in its properties file; a host other than the tools' own is named so a person sees where code will come from. */
 const WRAPPER_HOSTS = new Set(["services.gradle.org", "repo.maven.apache.org"]);
 async function wrapperSourceNotes(repo: BuildContext["repo"], path: string, tool: string): Promise<string[]> {
@@ -105,7 +122,7 @@ async function detectMaven(context: BuildContext, hasTests: boolean): Promise<Pa
   // A plugin counts as part of the build only outside pluginManagement and profiles (a profile needs a flag Rovara does not know); its configuration may also sit in pluginManagement.
   const active = blankBlocks(withoutProfiles, "<pluginManagement>", "</pluginManagement>");
   const notes: string[] = [];
-  const hasWrapper = repo.paths.includes("mvnw") && repo.paths.includes(".mvn/wrapper/maven-wrapper.properties");
+  const hasWrapper = mavenWrapperComplete(repo.paths);
   if (repo.paths.includes("mvnw") && !hasWrapper) notes.push("A Maven wrapper script (mvnw) was found without .mvn/wrapper/maven-wrapper.properties, so it cannot run; the commands use mvn.");
   if (hasWrapper) notes.push(...(await wrapperSourceNotes(repo, ".mvn/wrapper/maven-wrapper.properties", "Maven")));
   const executable = hasWrapper ? "./mvnw" : "mvn";
@@ -212,6 +229,20 @@ const GRADLE_LINT = [
   { id: "spotless", label: "Format check (Spotless)", plugins: ["com.diffplug.spotless", "spotless"], tasks: ["spotlessCheck"] },
 ] as const;
 
+/** The task that runs a Gradle build's tests: `test`; the build's own `check` when it defines one; none (with the reason) when it turned `test` off and has no `check` of its own. */
+function gradleTestTask(build: string): { task: "test" | "check" | undefined; notes: string[] } {
+  const ownCheck = GRADLE_OWN_CHECK.test(build);
+  if (!ownCheck && GRADLE_TEST_DISABLED.test(build)) return { task: undefined, notes: ["The build turns its test task off, so gradle test would run nothing; no test command is proposed until a maintainer names the task that runs the tests."] };
+  return { task: ownCheck ? "check" : "test", notes: ownCheck ? ["The build defines its own check task, so the test command is gradle check."] : [] };
+}
+
+/** The program Gradle commands run on (see `gradleExecutable`): the build, settings and version catalog text decide gradle or gradle9 (the catalog is where an Android Gradle plugin version is usually written). */
+async function gradleTool(repo: BuildContext["repo"], text: string, clean: (text: string) => string): Promise<{ executable: string; notes: string[] }> {
+  const catalog = repo.paths.includes("gradle/libs.versions.toml") ? clean((await repo.read("gradle/libs.versions.toml")) ?? "") : "";
+  const executable = gradleExecutable(repo.paths, `${text}\n${catalog}`);
+  return { executable, notes: executable === "gradle9" ? ["The build asks for Gradle 9, so its commands use gradle9; every other build without a wrapper uses gradle (8.14)."] : [] };
+}
+
 async function detectGradle(context: BuildContext, hasTests: boolean): Promise<Partial<BuildDetection>> {
   const { repo, cwd } = context;
   const buildName = GRADLE_BUILD_FILES.find((name) => repo.paths.includes(name));
@@ -223,10 +254,11 @@ async function detectGradle(context: BuildContext, hasTests: boolean): Promise<P
   const build = clean(buildRaw);
   const settings = clean(settingsRaw);
   const notes: string[] = [];
-  const hasWrapper = repo.paths.includes("gradlew") && repo.paths.includes("gradle/wrapper/gradle-wrapper.properties") && repo.paths.includes("gradle/wrapper/gradle-wrapper.jar");
+  const hasWrapper = gradleWrapperComplete(repo.paths);
   if (repo.paths.includes("gradlew") && !hasWrapper) notes.push("A Gradle wrapper script (gradlew) was found without gradle/wrapper/gradle-wrapper.properties and gradle/wrapper/gradle-wrapper.jar, so it cannot run; the commands use gradle.");
   if (hasWrapper) notes.push(...(await wrapperSourceNotes(repo, "gradle/wrapper/gradle-wrapper.properties", "Gradle")));
-  const executable = hasWrapper ? "./gradlew" : "gradle";
+  const { executable, notes: toolNotes } = await gradleTool(repo, `${build}\n${settings}`, clean);
+  notes.push(...toolNotes);
   const run = (tasks: string[], timeoutSeconds: number) => cmd(cwd, executable, ["--console=plain", ...tasks], timeoutSeconds);
   const buildPath = buildName ?? settingsName ?? "build.gradle";
   const topLine = findLine(build, /^[ \t]*(?:plugins\s{0,40}\{|apply\s{1,40}plugin)/mu) ?? 1;
@@ -255,6 +287,11 @@ async function detectGradle(context: BuildContext, hasTests: boolean): Promise<P
     return found;
   }
 
+  // A test task the build switches off would make `gradle test` run nothing: no unit check is proposed (the build's own `check` is, when it defines one).
+  const { task: testTask, notes: taskNotes } = gradleTestTask(build);
+  notes.push(...taskNotes);
+  if (testTask === undefined) return found;
+
   // JaCoCo: coverage only when the build enables the XML report; the report task is added to the command unless the build already runs it after the tests.
   let coverage: { path: string; source: DetectedSource; extraTask: boolean } | undefined;
   if (gradlePluginLine(build, "jacoco") !== undefined) {
@@ -268,7 +305,7 @@ async function detectGradle(context: BuildContext, hasTests: boolean): Promise<P
   const report = !multi && !ownLocation;
   found.checks.push({
     value: {
-      id: "unit", label: "Unit tests (Gradle)", kind: "test", command: run(["test", ...(coverage?.extraTask === true ? ["jacocoTestReport"] : [])], TIMEOUT.test),
+      id: "unit", label: "Unit tests (Gradle)", kind: "test", command: run([testTask, ...(coverage?.extraTask === true ? ["jacocoTestReport"] : [])], TIMEOUT.test),
       ...(report ? { reportPath: "build/test-results/test", reportSource: "detector:java" as const } : {}),
       ...(coverage === undefined ? {} : { coveragePath: coverage.path, coverageSource: coverage.source }),
     },

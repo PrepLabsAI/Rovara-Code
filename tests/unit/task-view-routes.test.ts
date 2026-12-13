@@ -209,7 +209,10 @@ describe("a typed stop shows its action, and the page and the list say the same 
         const read = (await world.read(caller))["view"] as Record<string, unknown>;
         const row = await world.row(caller);
         expect(parseTaskRowView(row["view"]), name).toBeDefined();
-        expect(row["view"]).toEqual(coreOf(read));
+        // JOURNEY-CODE (J2): a task that works or waits offers the page's Stop, which a list row never asks for (`decision-only` offers are asked only where a pill depends on them): the row is the read without that one secondary move.
+        const expected = coreOf(read) as Record<string, unknown>;
+        const secondary = (expected["secondary"] as Array<{ id: string }> | undefined)?.filter((move) => !(move.id === "task.stop" && (expected["status"] === "working" || expected["status"] === "queued")));
+        expect(row["view"]).toEqual(secondary === undefined ? expected : { ...expected, secondary });
       }
       // the owner's own read and the route are the same too
       const route = (JSON.parse((await world.viewRoute())!.body) as { view: unknown }).view;

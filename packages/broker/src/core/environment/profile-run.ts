@@ -6,7 +6,7 @@
 // status in the row's `app`; that is what makes Run-the-app verified. A row with no `app` (the start was not tried, did not answer, or the run was an older worker) leaves it missing with its fix.
 // M6a: Test is verified only when the run's baseline was STORED (core/test-env/setup-baseline.ts, the trusted writer): then its count is the real number of tests and `baselineRef` names where the baseline is kept. A test
 // check that ran with no stored baseline (no report that could be believed, a refused run) is not verified: it says so and its fix is to run Get ready again.
-import { boundedReader, detectAppStart, profileProject, type RepositoryReader, type StepProof, type UnitRun } from "@agentx/environment";
+import { boundedReader, detectAppStart, detectDependenciesGuarded, gradleMajorOf, profileProject, type Detection, type RepositoryReader, type StepProof, type UnitRun } from "@agentx/environment";
 import type { CapabilityEvidence, DocumentStore, OrgId } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { changeProjectProfile } from "./profile-store.js";
@@ -23,6 +23,8 @@ export interface ProfileRow {
   outcome: string;
   reason?: string | undefined;
   verified: boolean;
+  /** The install lines the run proved (read from the full row; absent in an older caller). */
+  install?: ReadonlyArray<{ text: string }> | undefined;
   checks: ReadonlyArray<{ id: string; text: string; kind?: string | undefined; result?: { status: "passed" | "failed" | "slow"; seconds: number } | undefined }>;
   asks: ReadonlyArray<{ kind?: string | undefined; name?: string | undefined }>;
   /** N3: the app start the run saw answer 2xx on its clean copy (only on a verified row). */
@@ -49,6 +51,16 @@ function testProofOf(test: ProfileRow["checks"][number] | undefined, evidence: C
   return step === undefined ? undefined : { ...step, tests: stored?.tests ?? 0, minutes: Math.ceil(test.result.seconds / 60), baselineRef: stored?.baselineRef ?? "" };
 }
 
+/**
+ * The Gradle major the run's lines used, when one of them runs the image's own Gradle (`gradle` is 8, `gradle9` is 9; a Get ready line is swapped to the other major when the first one's output said the version was the
+ * problem, so the saved line is the one that passed). A wrapper or Maven line says nothing here.
+ */
+export function toolchainUsedOf(row: Pick<ProfileRow, "install" | "checks">): Record<string, string> | undefined {
+  const lines = [...(row.install ?? []).map((line) => line.text), ...row.checks.map((check) => check.text)];
+  const major = lines.map(gradleMajorOf).find((found) => found !== undefined);
+  return major === undefined ? undefined : { gradle: major };
+}
+
 /** What the run proved, as the profile builder reads it. Install is proven by the run's own `ok` (the clean copy ran), a check by its own result. Fixed words for a failure, never output. */
 export function unitRunOfRow(row: ProfileRow, evidence: CapabilityEvidence, now: string, baseline?: SetupBaselineOutcome): UnitRun {
   const failedInstall = row.outcome !== "ok" && row.reason === "install_failed";
@@ -61,14 +73,15 @@ export function unitRunOfRow(row: ProfileRow, evidence: CapabilityEvidence, now:
     ...(test === undefined ? {} : { test }),
     // N3: only a verified row's start counts, and only a 2xx answer (the row schema holds both; checked again here, the profile is what a browser run later reads).
     ...(row.app === undefined || !row.verified || row.app.status < 200 || row.app.status > 299 ? {} : { app: { ok: true, evidence, start: row.app.start, port: row.app.port, health: row.app.health, pages: [row.app.health] } }),
-    ...(row.toolchain === undefined ? {} : { toolchainUsed: { ...row.toolchain } }),
+    // The Gradle the run's lines used and the versions the worker's commands used (runtime-select.ts); a tool in both says what the worker's selection says.
+    ...(toolchainUsedOf(row) === undefined && row.toolchain === undefined ? {} : { toolchainUsed: { ...toolchainUsedOf(row), ...row.toolchain } }),
     cleanCopy: row.verified,
     access: { canPush: true, evidence: { ...evidence, at: now } },
   };
 }
 
 /** The repository at the run's commit as a detector sees it: the files' paths from one tree read, and the bounded reader over its host. Undefined when the host cannot list (nothing is guessed). */
-async function readerAt(handle: ScanRepositoryHandle, commit: string) {
+export async function readerAt(handle: ScanRepositoryHandle, commit: string) {
   if (handle.host.repositoryTree === undefined) return undefined;
   const tree = await handle.host.repositoryTree(handle.repository, commit, handle.scope, { timeoutMs: HOST_TIMEOUT_MS });
   const paths = tree.entries.filter((entry) => entry.kind === "file").map((entry) => entry.path);
@@ -90,7 +103,11 @@ async function rowWithNamedApp(row: ProfileRow, reader: RepositoryReader): Promi
   return rest;
 }
 
-export interface RecordProfileDeps { store: Pick<DocumentStore, "get" | "put">; now: () => number; secretsStored: (project: string) => Promise<ReadonlySet<string>> }
+export interface RecordProfileDeps {
+  store: Pick<DocumentStore, "get" | "put">; now: () => number; secretsStored: (project: string) => Promise<ReadonlySet<string>>;
+  /** AUTO-SERVICES: the guarded dependency detectors over a unit (the default); a test gives its own. */
+  detect?: ((view: RepositoryReader) => Promise<Detection | undefined>) | undefined;
+}
 
 /**
  * The run's repository row, folded into the project's profile. Units are the repository's own; a project of several repositories keeps each unit's path under its repository's name. A run covers the repository's top, so
@@ -105,7 +122,7 @@ export async function recordRunInProfile(deps: RecordProfileDeps, input: { orgId
     const evidence: CapabilityEvidence = { runId: input.taskId, commit: input.row.commit, at, logLink: `/projects/${input.project}/setup/runs/${input.taskId}` };
     const secretsStored = await deps.secretsStored(input.project).catch(() => new Set<string>());
     const qualify = (path: string): string => (input.repositoryCount <= 1 ? path : path === "." ? input.row.repo : `${input.row.repo}/${path}`);
-    const profile = await profileProject({ projectId: input.project, reader, scan: input.scan, runs: { ".": unitRunOfRow(await rowWithNamedApp(input.row, reader), evidence, at, input.baseline) }, context: { secretsStored }, now: at, only: ["."] });
+    const profile = await profileProject({ projectId: input.project, reader, scan: input.scan, runs: { ".": unitRunOfRow(await rowWithNamedApp(input.row, reader), evidence, at, input.baseline) }, context: { secretsStored }, now: at, only: ["."], detect: deps.detect ?? ((view) => detectDependenciesGuarded(view)) });
     const mine = profile.units.map((unit) => ({ ...unit, path: qualify(unit.path) }));
     const next = await changeProjectProfile(deps.store, input.orgId, input.project, (current) => {
       const kept = (current?.units ?? []).filter((unit) => !mine.some((fresh) => fresh.path === unit.path));

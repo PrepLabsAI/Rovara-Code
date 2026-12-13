@@ -8,8 +8,10 @@
 //   partially_verified     nothing failed or was blocked, but something planned did not run;
 //   verified               every required check ran on the current candidate and passed.
 // This switch ships OFF (`vx`); the contract itself changes no behaviour.
+import { docsFakeServiceSchema } from "./outside-api-docs.js";
 import { z } from "zod";
 import { BROWSER_RUNNER_WORDS } from "./browser-runner-words.js";
+import { ProofNoteSchema } from "./proof-note.js";
 
 /** One plain line: no control or format characters, so no reader can be misled about what a label says. */
 const NO_HIDDEN = /^[^\p{Cc}\p{Cf}]*$/u;
@@ -124,6 +126,10 @@ export const TestingRowSchema = z
     passedTests: z.number().int().min(0).max(TESTING_PASSED_DETAIL_MAX).optional(),
     /** General fakes: a Rovara-made fake answered this check, so its result is said with the Made by Rovara words and is never folded into a plain count. */
     madeByRovara: z.literal(true).optional(),
+    /** CLEAN-PROOF-2: the check's proof note (private packages from the task's workspace, or a round not on a clean copy), said beside the row's result. Only on a row whose check ran to a result. */
+    proofNote: ProofNoteSchema.optional(),
+    /** Owner decision 12-13: the Rovara-made fake that answered was an APPROVED, digest-pinned one drafted from this service's public API docs (the service's name). It is then added evidence, labelled, and counts toward Proven under the ordinary proof rule. Only with `madeByRovara`. */
+    docsFake: docsFakeServiceSchema.optional(),
     /** A blocked row that could not run: why, in Rovara's own plain words ("pnpm isn't installed", "needs secret STRIPE_TEST_KEY"). */
     detail: line(160).optional(),
   })

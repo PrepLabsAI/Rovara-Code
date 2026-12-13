@@ -16,6 +16,7 @@ import type { RepositoryGrantService } from "../repository-access.js";
 import type { GitHubAppCredentialProvider } from "../github-app.js";
 import type { E2EAgentInstallation } from "../e2e/model-route-registry.js";
 import type { GithubInstallationBindings } from "./github-credentials.js";
+import type { SourceWiring } from "./source-wiring.js";
 import type { LinearWebhookWiring } from "./linear-app-webhook.js";
 import type { CodeBuildGateway } from "../codebuild.js";
 import type { ChannelAdapterConfiguration } from "./channel-adapters.js";
@@ -191,6 +192,8 @@ export interface AwsBrokerDependencies {
   githubWebhookSecret?: (options?: { refresh?: boolean }) => Promise<string>;
   /** Guided onboarding PR 7: the Linear OAuth app's webhooks (linear-app-webhook.ts). Absent: the route answers 404. */
   linearWebhook?: LinearWebhookWiring;
+  /** CONNECTORS: the source connectors' wiring (Jira's bell and the scheduled tick). Absent where the token key is not given. */
+  sources?: SourceWiring;
   /** How long a PR description update (D2) may take before it gives up without writing; 5 seconds when absent. */
   descriptionUpdateMaxMs?: number;
   /** Refuses, with CONFIG_INVALID, a repository its credential cannot reach; checked at registration. */

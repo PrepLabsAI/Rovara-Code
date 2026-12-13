@@ -22,10 +22,10 @@ const T0 = Date.parse("2026-11-17T04:30:00.000Z");
 const API_FILE = "export function startServer(port: number) {\n  return listen(port, routes);\n}\n";
 const CLAIM = { claimId: "c0001", text: "A claim", citations: [{ repo: "api", path: "src/server.ts", commit: API_SHA, line: 1, quote: "export function startServer(port: number) {" }], source: "found" as const, checkedAt: "2026-11-17T09:00:00.000Z" };
 const page = (pageId: string): WikiPageWrite => ({
-  pageId, kind: pageId === "overview" ? "overview" : pageId.startsWith("repo-") ? "repo" : "module", title: `Page ${pageId}`, summary: "Summary", order: 0, repos: [{ repo: "api", commit: API_SHA }],
+  pageId, kind: pageId === "overview" ? "overview" : pageId === "architecture" ? "architecture" : pageId.startsWith("topic-") ? "topic" : pageId.startsWith("repo-") ? "repo" : "module", title: `Page ${pageId}`, summary: "Summary", order: 0, repos: [{ repo: "api", commit: API_SHA }],
   blocks: [{ kind: "paragraph", blockId: "p0001", text: "Text", claimIds: ["c0001"] }], claims: [CLAIM], buildId: "build-0001",
 });
-const FULL = ["overview", "repo-api", "repo-web", modulePageId("api", "src"), modulePageId("web", "app"), "connections"];
+const FULL = ["overview", "repo-api", "repo-web", modulePageId("api", "src"), modulePageId("web", "app"), "connections", "architecture", "topic-x"];
 
 interface Options { store?: MemoryDocumentStore; company?: OrgId; enforces?: boolean; aiKey?: "connected" | "missing" | "unknown"; admissionRefuses?: string; limit?: UpkeepNightDeps["limit"]; heads?: UpkeepNightDeps["heads"]; recipients?: string[] }
 
@@ -276,7 +276,7 @@ describe("money: the AI step needs an enforced dollar cap, upkeep ON for the pro
 describe("an unattended run: no person's standing, upkeep ON read before every page, and the gateway's pause", () => {
   async function started(w: World) {
     await w.on();
-    await w.seed("beacon", ["overview", "repo-api", "repo-web", modulePageId("api", "src")]);
+    await w.seed("beacon", ["overview", "repo-api", "repo-web", modulePageId("api", "src"), "architecture", "topic-x"]);
     await stale(w);
     const answer = await startUpkeepWikiRefresh(w.refreshDeps, { project: "beacon", day: "2026-11-17" });
     expect(answer.outcome).toBe("started");

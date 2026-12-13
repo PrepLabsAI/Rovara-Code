@@ -5,7 +5,7 @@ import { PLAN_DRY_RUN_FEATURE, WorkerInvocationSchema, agentXError, taskGraphDig
 import { createDispatcherHandler, workerPingFeatures } from "../../packages/broker/src/aws/dispatcher.js";
 import { guardTaskDispatch as coreGuardTaskDispatch } from "../../packages/broker/src/aws/task-dispatch-access.js";
 import { machineFallbackMessage, createEc2Delivery, type Ec2Delivery, type Ec2DeliveryDependencies } from "../../packages/broker/src/aws/ec2-delivery.js";
-import { planDocumentInstructions } from "../../packages/broker/src/aws/broker-shared.js";
+import { PROVES_TESTS_GUIDANCE, planDocumentInstructions, withoutProvesTestsText } from "../../packages/broker/src/aws/broker-shared.js";
 import type { DurableOutboxRecord, Ec2OutboxRecord } from "../../packages/broker/src/aws/lambda.js";
 import { verifyInvokeAuthorization, invocationMatchesClaims, invokePublicKey } from "../../packages/worker/src/invoke-auth.js";
 import { COMPANY_A, createSessionMachinesWorld } from "../support/session-machines-world.js";
@@ -364,10 +364,25 @@ describe("ec2-ebs delivery", () => {
       log.mockRestore();
     });
 
+    it("asks a planning run for provesTests only on a worker that lists task.provesTests.v1; any other is sent the prompt without it", async () => {
+      const asking = planDocumentInstructions({ kind: "plan", path: "QUICK", planQuality: true });
+      expect(asking).toContain(PROVES_TESTS_GUIDANCE);
+      const record = taskRecord({ workflowMode: "PLAN", planFormat: "structured", prompt: `Planning phase only.\n\n${asking}\n\nRequest:\nadd it` });
+      const base = ["task.workflowMode", "task.structuredPlans", PLAN_DRY_RUN_FEATURE];
+      const older = delivery({ workerFeatures: async () => base });
+      expect(await older.deliver(record, record.invocation)).toBe("DELIVERED");
+      expect(postedPayload(older.post).prompt).toBe(`Planning phase only.\n\n${withoutProvesTestsText(asking)}\n\nRequest:\nadd it`);
+      expect(postedPayload(older.post).prompt).not.toContain("provesTests");
+      const capable = delivery({ workerFeatures: async () => [...base, "task.provesTests.v1"] });
+      expect(await capable.deliver(record, record.invocation)).toBe("DELIVERED");
+      expect(postedPayload(capable.post).prompt).toContain(PROVES_TESTS_GUIDANCE);
+    });
+
     it("asks a planning run for signed-in checks only on a worker that lists task.signedInRunner.v1; any other is sent the prompt without that guidance", async () => {
       const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
       const asking = planDocumentInstructions({ kind: "plan", path: "QUICK", planQuality: true, pageChecks: true, signedInChecks: true });
-      const without = planDocumentInstructions({ kind: "plan", path: "QUICK", planQuality: true, pageChecks: true });
+      // None of these workers lists task.provesTests.v1, so the per-test links are left out for each (their own case is below).
+      const without = withoutProvesTestsText(planDocumentInstructions({ kind: "plan", path: "QUICK", planQuality: true, pageChecks: true }));
       const record = taskRecord({ workflowMode: "PLAN", planFormat: "structured", prompt: `Planning phase only.\n\n${asking}\n\nRequest:\nadd it` });
       const base = ["task.workflowMode", "task.structuredPlans", "task.browserEvidenceSignedIn.v1", PLAN_DRY_RUN_FEATURE];
       // Parsing the checks is not running them: a worker with only the parse feature is sent no signed-in guidance.

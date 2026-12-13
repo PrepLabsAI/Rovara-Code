@@ -110,6 +110,36 @@ describe("the application CHECKS feature as /ping reports it (never waits on Doc
     } finally { vi.useRealTimers(); }
   });
 
+  it("tells the worker's log why browser checks are on or off once the first answer is known, and again only when it changes (worker.started is written before any answer)", async () => {
+    vi.useFakeTimers();
+    try {
+      const code = 0;
+      const docker = { run: vi.fn(async () => ({ code, stdout: "", stderr: "" })) };
+      const seen: string[] = [];
+      const monitor = createApplicationChecksFeatureMonitor({ environment: { EXECUTOR_IMAGE: image }, platform: "linux", arch: "x64", docker, intervalMs: 30_000,
+        onChange: (state) => seen.push(`${state.checks.status}:${"reason" in state.checks ? state.checks.reason : ""}|${state.browser.status}:${"reason" in state.browser ? state.browser.reason : ""}`) });
+      monitor.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen).toEqual(["ready:|ready:"]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(seen).toHaveLength(1);
+      monitor.stop();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("logs the reason when the executor image is not set on the worker at all (the case a hosted worker without EXECUTOR_IMAGE is in)", async () => {
+    vi.useFakeTimers();
+    try {
+      const docker = { run: vi.fn(async () => ({ code: 0, stdout: "", stderr: "" })) };
+      const seen: Array<{ checks: unknown; browser: unknown }> = [];
+      const monitor = createApplicationChecksFeatureMonitor({ environment: {}, platform: "linux", arch: "x64", docker, intervalMs: 30_000, onChange: (state) => seen.push(state) });
+      monitor.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen).toEqual([{ checks: { status: "unavailable", reason: "executor-image-not-configured" }, browser: { status: "unavailable", reason: "executor-image-not-configured" } }]);
+      monitor.stop();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("lists the baseline feature (Task 3.7b) exactly when it lists application CHECKS: both need the executor image on the host, and both are withheld together with the reason", async () => {
     const BASELINE = "task.workflowE2EBaselineChecks";
     const V2 = "task.workflowE2EApplicationChecks.v2";
@@ -190,7 +220,7 @@ describe("the application CHECKS feature as /ping reports it (never waits on Doc
 
   it("is wired in main.ts from the monitor's last value: started at boot, spread into the executor, and never asked of Docker per ping", async () => {
     const main = await readFile(new URL("../../packages/worker/src/main.ts", import.meta.url), "utf8");
-    expect(main).toContain("createApplicationChecksFeatureMonitor({ environment: process.env })");
+    expect(main).toContain("createApplicationChecksFeatureMonitor({ environment: process.env, onChange: (state) => logBrowserRunnerStatus(consoleWorkerLog, state) })");
     expect(main).toContain("applicationChecks.start()");
     expect(main).toContain("...applicationChecks.executor");
     expect(main).not.toContain("workflowE2EApplicationChecksAvailability");

@@ -6,7 +6,7 @@ import type { z } from "zod";
 import { e2eRegisteredRuntimeKey } from "../../aws/e2e-runtime-readiness.js";
 
 export {
-  admitE2ERegisteredRuntime, e2eRegisteredRuntimeKey, projectE2ERuntimeReadiness, readE2ERuntimeStatus, readExpiredE2ERuntimes, readProjectAdmittedE2ERuntimes, readProjectReadyE2ERuntimes,
+  admitE2ERegisteredRuntime, e2eRegisteredRuntimeKey, projectE2ERuntimeReadiness, readAutomaticRenewalFailure, readE2ERuntimeStatus, readExpiredE2ERuntimes, readProjectAdmittedE2ERuntimes, readProjectReadyE2ERuntimes,
   readReadyE2ERuntimeProfiles, type ReadyE2ERuntime,
 } from "../../aws/e2e-runtime-readiness.js";
 export {

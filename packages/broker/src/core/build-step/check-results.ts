@@ -1,7 +1,7 @@
 // Lane L10, the build step: reading the worker's check report. Copied from Cloud's `terminal-result.ts` (`checkCommandCouldNotRun`, `regressedCheckLabels`); nothing here names a provider.
 import { posix as posixPath } from "node:path";
-import { couldNotRunReason, missingProgramIn, missingSecretNamesIn, runnerBrokenReason } from "./couldnt-run.js";
-import { DISPUTED_CHECK_REASON_MAX, StatedCheckDisputesSchema, type WorkflowCheckPolicy, AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_CHECK_OUTPUT_TAIL_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, showsTestsRan, textRunsTests, type CheckEntry, type ProjectCommand } from "@agentx/contracts";
+import { couldNotRunReason, missingProgramIn, missingSecretNamesIn, runnerBrokenReason, servicesNotStartedReason, showsServiceUnreachable } from "./couldnt-run.js";
+import { DISPUTED_CHECK_REASON_MAX, StatedCheckDisputesSchema, type WorkflowCheckPolicy, AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_CHECK_OUTPUT_TAIL_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, showsTestsRan, textRunsTests, type CheckEntry, type ProjectCommand, madeFieldsOf } from "@agentx/contracts";
 
 /**
  * Whether a failed check's command could not run, so the code is not what failed: the shell could not find it or run it
@@ -76,6 +76,10 @@ export interface RecordedCheckResult {
   /** The last lines of the output of a check that ran and failed against the change (redacted, bounded): what the coder is told when it is sent back. */
   outputTail?: string;
   madeByRovara?: true;
+  /** CLEAN-PROOF-2: the worker's proof note for this check (private packages from the task's workspace, or a round not on a clean copy), kept as the worker said it (a fixed-shape line, bounded again here). */
+  proofNote?: string;
+  /** With `madeByRovara`: an approved fake drafted from this service's public API docs answered (owner decision 12-13). */
+  docsFake?: string;
 }
 
 type SelectedCheck = { id: string; command: Pick<ProjectCommand, "executable" | "args" | "cwd"> };
@@ -90,6 +94,20 @@ const secretsOfReason = (reason: string | undefined, output: string): string[] =
 const brokenOnUnchangedCode = (entry: CheckEntry, environmentOnly: boolean, brokenOnBase: boolean): string | undefined => (entry.class === "already_failing" && failedBefore(entry) ? runnerBrokenReason(entry.output, environmentOnly, brokenOnBase) : undefined);
 
 /**
+ * Rovara could not start the project's services for this step (the worker says so, in a typed field), and this check failed WITHOUT having passed before, with output that shows it could not reach a service: it could not run, and
+ * the words say what Rovara could not start. Not the change's failure, and not "already failing" either (nothing was measured). A check that passed on the unchanged code never gets here (the `regression` rule).
+ */
+function couldNotRunForUnstartedServices(entry: CheckEntry): ReturnType<typeof stoppedShortOfCommand> | undefined {
+  const spawnFailed = /^spawn \S+ E[A-Z]+$/u.test(entry.output.trim());
+  if (spawnFailed || entry.class === "regression" || entry.servicesNotStarted === undefined || entry.after === "passed" || !showsServiceUnreachable(entry.output)) return undefined;
+  return { programNotFound: false, neverStarted: false, reason: servicesNotStartedReason(entry.servicesNotStarted), broken: true, missingSecrets: [] };
+}
+
+/** Why a failed check could not run (the services Rovara could not start, else the command itself), or the facts of a check that ran. */
+const stoppedShortOf = (check: SelectedCheck, entry: CheckEntry, toProve: boolean, brokenOnBase: boolean): ReturnType<typeof stoppedShortOfCommand> =>
+  couldNotRunForUnstartedServices(entry) ?? stoppedShortOfCommand(check, entry, toProve, brokenOnBase);
+
+/**
  * Why a failed check did not really run, if it did not: the worker's spawn errors, a command the shell refused, a missing secret or program. Four rules keep a failure of the change from being read as "could not run":
  *   - a check that PASSED on the unchanged code (class `regression`) ran there, so what stops it now is the change (it deleted a script, a dependency, a config), whatever its output says;
  *   - a check whose before could not be measured is cleared for a command that could not run only when a plain program name (never a path inside the repository, which the change may have removed) is what was not found;
@@ -98,7 +116,7 @@ const brokenOnUnchangedCode = (entry: CheckEntry, environmentOnly: boolean, brok
  *   - a missing secret clears a check only through names that read as environment variables (see `couldnt-run.ts`), and only when the unchanged code was measured failing too (and the worker found no failure line after the
  *     change that it did not have, so the same secret was missing there): with an unknown before, the change itself may have made the secret needed (it removed a default), so the check stays a failure.
  */
-function stoppedShortOf(check: SelectedCheck, entry: CheckEntry, toProve: boolean, brokenOnBase: boolean): { programNotFound: boolean; neverStarted: boolean; reason: string | undefined; broken: boolean; missingSecrets: string[] } {
+function stoppedShortOfCommand(check: SelectedCheck, entry: CheckEntry, toProve: boolean, brokenOnBase: boolean): { programNotFound: boolean; neverStarted: boolean; reason: string | undefined; broken: boolean; missingSecrets: string[] } {
   // The worker's report of a program it could not start, which is all the check's output then holds; any other spawn error with no exit code is the same.
   const spawnMissing = entry.output.trim() === `spawn ${check.command.executable} ENOENT`;
   const neverStarted = !spawnMissing && entry.exitCode == null && /^spawn \S+ E[A-Z]+$/u.test(entry.output.trim());
@@ -144,9 +162,11 @@ export function outputTailOf(output: string): string | undefined {
 /** One selected check's recorded result from the worker's entry for it (or none: UNKNOWN). */
 function recordedResultOf(check: SelectedCheck, entry: CheckEntry | undefined, toProve: boolean, brokenOnBase: boolean): RecordedCheckResult {
   const status = entry === undefined || entry.after === "not_run" || entry.after === "unknown" ? "UNKNOWN" as const : entry.after === "passed" ? "PASS" as const : "FAILED" as const;
-  const madeByRovara = entry?.madeByRovara === true ? { madeByRovara: true as const } : {};
-  if (status !== "FAILED" || entry === undefined) return { checkId: check.id, status, ...madeByRovara };
-  return { checkId: check.id, status, ...failedFactsOf(check, entry, toProve, brokenOnBase), ...madeByRovara };
+  const madeByRovara = entry === undefined ? {} : madeFieldsOf(entry);
+  // CLEAN-PROOF-2: only a check that ran to a result carries its note (a check that did not run shows nothing that could be read as a verdict).
+  const proofNote = entry?.proofNote !== undefined && (status === "PASS" || status === "FAILED") ? { proofNote: entry.proofNote } : {};
+  if (status !== "FAILED" || entry === undefined) return { checkId: check.id, status, ...madeByRovara, ...proofNote };
+  return { checkId: check.id, status, ...failedFactsOf(check, entry, toProve, brokenOnBase), ...madeByRovara, ...proofNote };
 }
 
 /** What is known about a check that failed: why it stopped short, whether it already failed, and the last lines of its output. */

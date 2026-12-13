@@ -381,7 +381,7 @@ export async function startCoreBrowserJourney(journeyInput: JourneyInput, roots:
     const webRowKey = e2eRegisteredRuntimeKey("catalog", PROFILE, "web");
     const runner = JSON.parse(docker("run", "--rm", "--entrypoint", "node", EXECUTOR_IMAGE, "-p",
       "JSON.stringify({ os: process.platform + ' ' + require('os').release(), arch: process.arch, runtime: 'node ' + process.version, execPath: process.execPath, version: process.version, platform: process.platform })")) as
-      { os: string; arch: string; runtime: string; execPath: string; version: "v22.23.2"; platform: string };
+      { os: string; arch: string; runtime: string; execPath: string; version: "v22.24.0"; platform: string };
     const runnerEnvironment = { ci: true as const, trustNoticeShown: false as const, os: runner.os, arch: runner.arch, runtime: runner.runtime };
     const runnerToolchain = { execPath: runner.execPath, version: runner.version, platform: runner.platform, arch: runner.arch };
     harness.db.set({ ...webRowKey, ...webApiRow("web", { runnerEnvironment, runnerEnvironmentDigest: shaCanonical(runnerEnvironment), runnerToolchain, runnerToolchainDigest: shaCanonical(runnerToolchain) }),

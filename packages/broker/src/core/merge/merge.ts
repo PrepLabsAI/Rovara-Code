@@ -676,11 +676,11 @@ export type MergePressResult = { status: "MERGED"; pullRequests: Array<{ reposit
 /** DEC 254zzz104: the method the audit names for a press made by a person on the Rovara website, whose standing the caller checked (no approver proof). */
 export const WEBSITE_PRESS_METHOD = "rovara-website-press";
 
-/** What a press accepted of the proof: the "Couldn't check" count the person ticked and the reason they typed for a failed requirement. Written into the merge's audit transaction. */
-interface ProofAcceptance { couldNotCheck: number; failed: number; reason?: string | undefined; /** No-CI repo: the checks that gave no verdict, as the person saw them. */ checks?: string[] | undefined }
+/** What a press accepted of the proof: the "Couldn't check" count and the "Not proven" count the person ticked (one tick) and the reason they typed for a failed requirement. Written into the merge's audit transaction. */
+interface ProofAcceptance { couldNotCheck: number; /** The "Not proven" requirements the same tick accepted (absent: none). */ notProven?: number | undefined; failed: number; reason?: string | undefined; /** No-CI repo: the checks that gave no verdict, as the person saw them. */ checks?: string[] | undefined }
 
 /**
- * The merge rules of ONE-PLAN 1210 (owner 2026-12-11): on EVERY path to a merge, a proof with "Couldn't check" requirements needs the person's tick naming the count they saw, and one with "Failed" requirements needs a typed reason of at least
+ * The merge rules of ONE-PLAN 1210 (owner 2026-12-11): on EVERY path to a merge, a proof with "Couldn't check" or "Not proven" requirements needs the person's tick naming the count they saw (both together), and one with "Failed" requirements needs a typed reason of at least
  * `MERGE_FAILED_REASON_MIN` characters. A count that is not the count now is "it changed" (the same refusal as a changed head), a missing tick or reason is `needs_input` (nothing written). The proof is read now, fail closed: a read that
  * fails refuses. Returns what the press accepted (for the audit), or undefined when the proof asked nothing.
  */
@@ -695,7 +695,7 @@ async function proofAcceptanceOf(deps: MergeDependencies, input: { taskId: strin
   if (standing === undefined || (uncheckedCount(standing) === 0 && standing.failed === 0)) return undefined;
   // The whole text is redacted, never cut first (`mergeProofRefusal` refuses a reason over the limit): a token that straddled the cut would not be found.
   const reason = standing.failed > 0 ? redactText((input.failedReason ?? "").trim()) : undefined;
-  return { couldNotCheck: standing.couldNotCheck, failed: standing.failed, ...(reason === undefined ? {} : { reason }), ...(standing.uncheckedChecks === undefined ? {} : { checks: standing.uncheckedChecks }) };
+  return { couldNotCheck: standing.couldNotCheck, ...(standing.notProvenCount === undefined || standing.notProvenCount === 0 ? {} : { notProven: standing.notProvenCount }), failed: standing.failed, ...(reason === undefined ? {} : { reason }), ...(standing.uncheckedChecks === undefined ? {} : { checks: standing.uncheckedChecks }) };
 }
 
 /** A merge is bound to what the person saw. With no heads named it would be "whatever is offered now", so it is refused before anything is read or written. */
@@ -994,11 +994,11 @@ async function claimMerge(
     action: MERGE_APPROVAL_WAIVED_AUDIT, subject: { type: "task", id: task.taskId },
     details: { basis: SOLO_OWNER_BASIS, rule: "second_approval", repository: pr.repositoryKey, number: pr.number, requestId: audit.requestId },
   });
-  // A merge with a proof that had "Couldn't check" or "Failed" requirements records who accepted that, and the reason they gave, in the same transaction as the claim: no record, no claim, no merge.
+  // A merge with a proof that had "Couldn't check", "Not proven" or "Failed" requirements records who accepted that, and the reason they gave, in the same transaction as the claim: no record, no claim, no merge.
   const proofFact = audit.proofAccepted === undefined ? [] : deps.audit.stage({
     eventId: createHash("sha256").update(`${MERGE_PROOF_ACCEPTED_AUDIT}\n${audit.occurrence}\n${pr.repositoryId}\n${String(pr.number)}${factSalt()}`).digest("hex"), companyId: task.orgId, at, actor: { type: "person", id: by },
     action: MERGE_PROOF_ACCEPTED_AUDIT, subject: { type: "task", id: task.taskId },
-    details: { acceptedUnchecked: audit.proofAccepted.couldNotCheck, ...(audit.proofAccepted.checks === undefined ? {} : { acceptedChecks: audit.proofAccepted.checks }), failed: audit.proofAccepted.failed, ...(audit.proofAccepted.reason === undefined ? {} : { reason: audit.proofAccepted.reason }), repository: pr.repositoryKey, number: pr.number, requestId: audit.requestId },
+    details: { acceptedUnchecked: audit.proofAccepted.couldNotCheck, ...(audit.proofAccepted.notProven === undefined ? {} : { acceptedNotProven: audit.proofAccepted.notProven }), ...(audit.proofAccepted.checks === undefined ? {} : { acceptedChecks: audit.proofAccepted.checks }), failed: audit.proofAccepted.failed, ...(audit.proofAccepted.reason === undefined ? {} : { reason: audit.proofAccepted.reason }), repository: pr.repositoryKey, number: pr.number, requestId: audit.requestId },
   });
   const items: TransactItem[] = [
     {

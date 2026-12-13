@@ -9,7 +9,7 @@
 // Nothing in this file decides an approval (R66).
 import { randomUUID } from "node:crypto";
 import {
-  AGENTX_NAME_PATTERN, CLI_PACKAGE_NAME, INTENT_NOT_WAITING_MESSAGE, LEVEL_WORDS, YOUR_CALL_WORDS, NeedsConfirmationReaderSchema, SESSION_LEVELS, SessionIdSchema, sessionTaskStatus, taskStatusText, TASK_VIEW_HEADER, TASK_VIEW_VERSION, agentXError, sessionLink,
+  AGENTX_NAME_PATTERN, CLI_PACKAGE_NAME, INTENT_NOT_WAITING_MESSAGE, LEVEL_WORDS, YOUR_CALL_WORDS, NeedsConfirmationReaderSchema, SESSION_LEVELS, SessionIdSchema, sessionTaskStatus, taskStatusInViewWords, TASK_VIEW_HEADER, TASK_VIEW_VERSION, agentXError, sessionLink,
   type SessionLevel,
 } from "@agentx/contracts";
 import type { DeveloperSessionDeps } from "../developer/session.js";
@@ -58,7 +58,7 @@ const sessionPath = (id: string, rest = "") => `/v1/app/sessions/${seg(sessionId
 const linkOf = (origin: string, sessionId: string, given?: unknown): string => safeUrl(given, origin) ?? sessionLink(origin, sessionId);
 
 /** UX2 slice 2: a session's status in the one status model's words, from its summary (`display` when the server wrote one). */
-const statusWords = (status: unknown, display?: unknown): string => (typeof status === "string" ? clean(taskStatusText(sessionTaskStatus({ status, display }))) : "Status unavailable");
+const statusWords = (status: unknown, display?: unknown): string => (typeof status === "string" ? clean(taskStatusInViewWords(sessionTaskStatus({ status, display }))) : "Status unavailable");
 const levelWords = (level: unknown): string => (typeof level === "string" && level in LEVEL_WORDS ? LEVEL_WORDS[level as SessionLevel] : str(level, "unknown"));
 const money = (value: unknown): string => (typeof value === "number" && Number.isFinite(value) ? `$${value.toFixed(2)}` : "unknown");
 const nameOf = (value: unknown): string => str((value as Body | undefined)?.name, "someone");

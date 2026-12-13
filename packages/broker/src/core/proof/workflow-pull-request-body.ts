@@ -3,27 +3,8 @@
 // and the second-review module, lane L9) computes them. Selecting the approved plan, reading the proof inputs and publishing stay with the task flow.
 import { testStrengthPlainLines } from "./test-strength-lines.js";
 import { planApprovalSkipped } from "../task-flow/stage-selection.js";
-import {
-  attributionBodyLines,
-  clientNameOfRecord,
-  prVerdictForCheck,
-  workflowReviewsSawPartialDiff,
-  hideEmailAddresses,
-  redactText,
-  type RovaraCheckVerdict,
-  type WorkflowSnapshot,
-  NOT_VERIFIED_WORDS,
-  agentRerunOutcome,
-  agentRerunSentence,
-  workflowIsReviewOnly,
-  planCardPlainLines,
-  planSummaryLines,
-  workflowFindingAccepted,
-  reviewCleared,
-  reviewNoteFindings,
-  reviewGateOfReport,
-} from "@agentx/contracts";
-import { GENERAL_FAKE_MADE_NOTE, ROVARA_TITLE_PREFIX } from "@agentx/contracts";
+import { attributionBodyLines, clientNameOfRecord, prVerdictForCheck, workflowReviewsSawPartialDiff, hideEmailAddresses, redactText, type RovaraCheckVerdict, type WorkflowSnapshot, NOT_VERIFIED_WORDS, agentRerunOutcome, agentRerunSentence, workflowIsReviewOnly, planCardPlainLines, planSummaryLines, workflowFindingAccepted, reviewCleared, reviewNoteFindings, reviewGateOfReport, docsFakeOf, docsFakeLabel } from "@agentx/contracts";
+import { GENERAL_FAKE_MADE_NOTE, ROVARA_TITLE_PREFIX, inertEvidenceText, proofNotesSummaryOf } from "@agentx/contracts";
 import { PULL_REQUEST_PARTIAL_REVIEW_LINE, PULL_REQUEST_STATUS_END, PULL_REQUEST_STATUS_START, ROVARA_STATUS_END, ROVARA_STATUS_START } from "../../developer/pull-request-feedback-section.js";
 import type { LoadedDocument } from "../../developer/plan-document-reader.js";
 import { planCardOfDocument } from "../task-view/plan-card.js";
@@ -202,7 +183,7 @@ function buildWorkflowPullRequestBody(task: PullRequestBodyTask, workflow: Workf
     ...(pageUrl === undefined ? [] : [`Rovara task: ${pageUrl}`]),
     "",
     ...(reviewDidNotClear ? ["The required reviews did not finish. Nothing was sent to GitHub. See the task page for review results."]
-      : [`Opened as a draft by Rovara after the owner-approved plan${reviewOnly ? " and reviews" : ", checks and reviews"} passed${!reviewOnly && workflow.verification?.results.some((result) => result.madeByRovara === true) === true ? " (" + GENERAL_FAKE_MADE_NOTE + ")" : ""}. Merge it on GitHub.`]),
+      : [`Opened as a draft by Rovara after the owner-approved plan${reviewOnly ? " and reviews" : ", checks and reviews"} passed${!reviewOnly && workflow.verification?.results.some((result) => result.madeByRovara === true) === true ? " (" + GENERAL_FAKE_MADE_NOTE + ")" : ""}${openingNoteOf(workflow, reviewOnly)}. Merge it on GitHub.`]),
   ];
   return fitPullRequestBody(lines.join("\n"));
 }
@@ -242,7 +223,7 @@ export function workflowPullRequestStatusLines(workflow: WorkflowSnapshot, conte
   const gonePast = overrideSection(context?.overrideLines).filter((line) => line !== "");
   const passed = (workflow.verification?.results ?? []).filter((result) => result.status === "PASS")
     // A proposed check's label is model-written: one line, redacted and made inert like a plan line, as every label is.
-    .map((result) => `${inertPlanLine(redactText(checks.find((check) => check.id === result.checkId)?.label ?? result.checkId).replace(/\s+/gu, " "))} passed${result.madeByRovara === true ? ` (${GENERAL_FAKE_MADE_NOTE})` : ""}`);
+    .map((result) => `${inertPlanLine(redactText(checks.find((check) => check.id === result.checkId)?.label ?? result.checkId).replace(/\s+/gu, " "))} passed${resultNotes(result)}`);
   const reviewOnly = workflow.verification?.reviewOnly === true && workflowIsReviewOnly(workflow.checkPolicy);
   // S3: also the path the status block is rewritten by after a pushed fix, so no line reaches GitHub with an email address.
   return [
@@ -315,4 +296,17 @@ export function inertTaskTitle(title: string): string {
     .replace(/<[@#!][^>]*>/gu, "")
     .replace(/\s+/gu, " ");
   return inertPlanLine(plain);
+}
+
+/** CLEAN-PROOF-2: the proof notes of the results, beside "checks and reviews passed" (" (<notes>)"), or "" when none carries one. */
+function openingNoteOf(workflow: WorkflowSnapshot, reviewOnly: boolean): string {
+  const noted = reviewOnly ? undefined : proofNotesSummaryOf(workflow.verification?.results ?? []);
+  return noted === undefined ? "" : ` (${noted})`;
+}
+
+/** What follows "passed" on a check's status line: the Made by Rovara words, and (CLEAN-PROOF-2) the result's proof note, inert. */
+function resultNotes(result: { madeByRovara?: true | undefined; docsFake?: string | undefined; proofNote?: string | undefined }): string {
+  const docs = docsFakeOf(result);
+  const made = docs !== undefined ? `, ${docsFakeLabel(docs)}` : result.madeByRovara === true ? ` (${GENERAL_FAKE_MADE_NOTE})` : "";
+  return `${made}${result.proofNote === undefined ? "" : ` (${inertEvidenceText(result.proofNote, 160)})`}`;
 }

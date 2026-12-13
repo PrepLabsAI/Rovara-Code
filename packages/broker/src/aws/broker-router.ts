@@ -26,6 +26,7 @@ import type { DeveloperTaskActions } from "./developer-task-actions.js";
 import { readE2ERuntimeStatus } from "./e2e-runtime-readiness.js";
 import { githubBindingRefusal, type GithubInstallationBindings } from "./github-credentials.js";
 import type { AdaptedHttpRequest } from "./lambda.js";
+import { isSourcesPollEvent, JIRA_BELL_PATH } from "./source-wiring.js";
 import { handleLinearAppWebhook, LINEAR_WEBHOOK_PATH, linearWebhookResponse } from "./linear-app-webhook.js";
 import { issueRuntimeInstallChallenge, registerRuntimeInstallation, type RuntimeInstallationDependencies } from "./runtime-installation.js";
 import { SLACK_WEB_SIGNIN_NOTICE } from "./slack-action-classes.js";
@@ -325,6 +326,11 @@ export async function dispatchSlackIngressEvent(
     // #1650: ChatGPT is connected on the website in a company; Slack's own ChatGPT commands were the no-company install's.
     return json(errorBody({ code: "FORBIDDEN", message: SLACK_WEB_SIGNIN_NOTICE }), "slack-ingress", 403);
   }
+  // CONNECTORS J2: the scheduled tick (an EventBridge rule): the Jira sources and the Jira comments. It has no request context, so a request from outside can never be one.
+  if (isSourcesPollEvent(event)) {
+    const report = await dependencies.sources?.poll();
+    return json({ ok: true, ...(report === undefined ? {} : { sources: { polled: report.sources.polled, started: report.sources.started, failed: report.sources.failed }, comments: { read: report.comments.comments, pressed: report.comments.pressed, messaged: report.comments.messaged } }) }, "sources-poll");
+  }
   const slackView = dependencies;
   const slackTasks = tasks;
   const direct = await dispatchSlackDirectActions(slackView, slackTasks, event, hooks);
@@ -369,6 +375,12 @@ export async function dispatchPreAuthHttpRoute(
   if (url.pathname === LINEAR_WEBHOOK_PATH) {
     if (request.method !== "POST" || dependencies.linearWebhook === undefined) return json(errorBody(routeNotServed()), request.requestId, 404);
     return linearWebhookResponse(await handleLinearAppWebhook(dependencies.linearWebhook, { rawBody: request.body, headers: request.headers }), request.requestId);
+  }
+  // CONNECTORS J4: Jira's webhook is a bell, verified by the company's own secret and only ever meaning "look now" (core/sources/jira-bell.ts).
+  if (url.pathname === JIRA_BELL_PATH) {
+    if (request.method !== "POST" || dependencies.sources === undefined) return json(errorBody(routeNotServed()), request.requestId, 404);
+    const answer = await dependencies.sources.bell({ rawBody: request.body, headers: request.headers, query: Object.fromEntries(url.searchParams.entries()) });
+    return json(answer.body, request.requestId, answer.status);
   }
   if (url.pathname === "/v1/github/webhooks") return hooks.routeGithubWebhook(dependencies, request);
   return dispatchProjectSetupInternalRoute(dependencies, request, url, hooks);

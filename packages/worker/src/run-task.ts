@@ -2,8 +2,11 @@ import { ModelBudgetExhaustedError, type ModelProxyOptions } from "@agentx/model
 import type { SignedInUnitRunner } from "@agentx/verifier";
 import { runFinalCheckEval, type EvalFinalCheckPorts } from "./verification/eval-final-check.js";
 import { withEvalChangedPromptClassifier } from "./verification/eval-changed-prompt.js";
+import { runPromptChecksStep } from "./verification/prompt-check-step.js";
+import type { PromptCheckHost } from "./verification/prompt-check-binding.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
-import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedDisputesOf, statedReasonsOf, type StatedCheckDispute, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
+import { bindTestServicesToProof, stageProof } from "./proof-round-wiring.js";
+import { EVAL_ROUND_ARTIFACT, type PromptChecksPayload, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedDisputesOf, statedReasonsOf, type StatedCheckDispute, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -130,6 +133,7 @@ import { withMultiRepoReportLifetime, type MultiRepoChecks } from "./multi-repo-
 import { createRepositoryCheckSupplier } from "./multi-repo-supplier.js";
 import { startTaskTestServices, withTestServices, type TestServicesConfig } from "./test-services-run.js";
 import { repositoryBasesOf, withCheckBaseCommit } from "./check-base-commit.js";
+import { withServicesNotStarted, type ServicesNotStarted } from "./services-not-started.js";
 import { modelHelperPlanFor, modelHelperReplyCollector, withModelHelperRound, type ModelHelperRoundSource, type ScriptedReplyFacts } from "./model-helper-round.js";
 import type { FixtureSetCallback } from "./fixture-delivery.js";
 
@@ -188,6 +192,8 @@ export interface TaskInvocationDependencies {
   artifactSink: ArtifactSink;
   /** Trusted eval capabilities; only the worker's own wiring sets it. */
   evalFinalCheck?: EvalFinalCheckPorts;
+  /** AI behaviour checks: the host of the sealed rounds, the gateway and the judges for a task that carries `promptChecks`; only the worker's own wiring sets it. Absent: the checks read "Couldn't check: not connected". */
+  promptChecksHost?: (payload: PromptChecksPayload) => PromptCheckHost | undefined;
   feedbackBundleReader?: FeedbackBundleReader;
   workflowE2EAdmissionReader?: (reference: E2EWorkflowAdmissionRef, offset: number) => Promise<{ totalBytes: number; chunkBase64: string; sha256: string }>;
   workflowE2EEvidenceSink?: (bytes: Uint8Array, sha256: string, maxBytes: number, groupRunId?: string) => Promise<{ key: string; sha256: string }>;
@@ -470,9 +476,13 @@ async function runTask(
       localShell = true;
     }
   }
+  // AUTO-SERVICES: the note when services derived from the project's files could not start (the step goes on without them); shown with the run's first diagnostics.
+  const servicesNotes: string[] = [];
+  // ... and what it could not start, for the checks that fail for want of it (`withServicesNotStarted`): they read "couldn't run" with the reason, not "failed".
+  let servicesNotStarted: ServicesNotStarted | undefined;
   // Test services (slice 1): a plan with dependencies starts them now, for the whole task. Nothing at all happens for a plan without them. Torn down by the sandbox's dispose, on every exit path.
   const testServices = await startTaskTestServices({ plan: step?.kind === "agent" ? undefined : invocation.payload.testEnvironment, mode, sandbox, devcontainer: devcontainer !== undefined, nightly: invocation.payload.nightlyRun !== undefined, operationId: invocation.operationId, rootPath: canonicalRoot,
-    repositoryPaths: manifest.repositories.map((repository) => resolve(canonicalRoot, repository.path)), config: dependencies.testServices, artifactSink: dependencies.artifactSink, cancellation: dependencies.cancellationController, fixtureSet: dependencies.fixtureSet })
+    repositoryPaths: manifest.repositories.map((repository) => resolve(canonicalRoot, repository.path)), config: dependencies.testServices, artifactSink: dependencies.artifactSink, cancellation: dependencies.cancellationController, fixtureSet: dependencies.fixtureSet, onAutoServicesSkipped: (note, skipped) => { servicesNotes.push(note); servicesNotStarted = skipped; } })
     .catch((error: unknown) => reportFeedbackReviewStartFailure(error));
   const replyCollector = modelHelperReplyCollector();
   const repositoryBases = candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase);
@@ -484,7 +494,7 @@ async function runTask(
   // Every project command a check round runs is told the base commit of its repository (`$ROVARA_BASE_SHA`, contracts/src/check-base-sha.ts), on the run against the unchanged code and on the run against the change.
   // Outermost, so the other wrappers see the commands with it filled in. A nightly run has no task base and is left as it is.
   const checkBases = invocation.payload.nightlyRun === undefined ? repositoryBasesOf(canonicalRoot, repositoryBases) : [];
-  const scopeChecks = (runners: CheckRunners) => withCheckBaseCommit(repositoryChecks.scope(runners), checkBases);
+  const scopeChecks = (runners: CheckRunners) => withServicesNotStarted(withCheckBaseCommit(repositoryChecks.scope(runners), checkBases), () => servicesNotStarted);
   // R56: the agent's file tools run in the same container as its shell, never in the worker (sandbox-file-tools.ts), for every
   // Pi session of this task: the main ones, the feedback review and the critic and security reviews.
   const fileToolsDocker = dependencies.docker ?? (dependencies.taskShell?.kind === "sandbox" ? dependencies.taskShell.docker : undefined) ?? createDockerCli();
@@ -564,7 +574,7 @@ async function runTask(
   // the owner-selected project checks, then snapshots again so the broker can reject a changed tree.
   if (invocation.payload.workflowMode === "CHECKS") {
     return runChecksStage({
-      invocation, dependencies, manifest, canonicalRoot, candidateSweep, checkHistory, localShell, hostedFakes, scopeChecks, replyCollector, testServices,
+      invocation, dependencies, manifest, canonicalRoot, candidateSweep, checkHistory, localShell, hostedFakes, scopeChecks, replyCollector, testServices, servicesNotes,
       devcontainer, devcontainerCli, bashOperations, sandbox, repositoryChecks, fileToolsDocker,
     });
   }
@@ -625,6 +635,7 @@ async function runTask(
     onDiagnostic(`Rovara is fixing the open pull request: ${reason}.`);
   }
   if (fileToolsNote !== undefined) onDiagnostic(fileToolsNote);
+  servicesNotes.forEach(onDiagnostic);
   for (const message of modelChangeDiagnostics(registered, dependencies.model)) onDiagnostic(message);
 
   // Plan 6 Task 17: a CI or feedback fix begins on the head the pull request has, not on what an abandoned conflict round left.
@@ -1788,6 +1799,8 @@ interface ChecksStageContext {
   scopeChecks: (runners: CheckRunners) => CheckRunners;
   replyCollector: ReturnType<typeof modelHelperReplyCollector>;
   testServices: Awaited<ReturnType<typeof startTaskTestServices>>;
+  /** AUTO-SERVICES: why the services derived from the project's files did not start (the checks run without them). */
+  servicesNotes: readonly string[];
   devcontainer: ReturnType<typeof preparedDevcontainerTarget> | undefined;
   devcontainerCli: DevcontainerCli | undefined;
   bashOperations: BashOperations | undefined;
@@ -1802,7 +1815,7 @@ interface ChecksStageContext {
  */
 async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocationResult> {
   const {
-    invocation, dependencies, manifest, canonicalRoot, candidateSweep, checkHistory, localShell, hostedFakes, scopeChecks, replyCollector, testServices,
+    invocation, dependencies, manifest, canonicalRoot, candidateSweep, checkHistory, localShell, hostedFakes, scopeChecks, replyCollector, testServices, servicesNotes,
     devcontainer, devcontainerCli, bashOperations, sandbox, repositoryChecks, fileToolsDocker,
   } = stage;
   if (invocation.payload.workflowE2EAdmission !== undefined && (dependencies.workflowE2EAdmissionReader === undefined
@@ -1815,6 +1828,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
   // check; which kind it is is only known once the admission is read, which the broker allows after the operation is durably RUNNING (below).
   if (readiness.length === 0 && invocation.payload.workflowE2EAdmission === undefined) throw agentXError("CONFIG_INVALID", NO_PROJECT_CHECK);
   const events = new EventBatcher(dependencies.eventSink);
+  await Promise.all(servicesNotes.map((message) => events.append("progress", { message }).catch(() => undefined)));
   const repositories = candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep);
   // The checks' own report files stay out of the candidate here too: this stage may run in a worker that never saw the coding run.
   await hideDeclaredCheckReports(readiness, canonicalRoot, repositories, (message) => { void events.append("progress", { message }).catch(() => undefined); });
@@ -1825,6 +1839,8 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
   const plan = planChecks(testEnv?.readiness ?? readiness, recorder, checkHistory);
   const stop = new AbortController();
   let releaseTrackedReports: (() => Promise<string[]>) | undefined;
+  // CLEAN-PROOF: the stage's checks run in fresh containers over clean checkouts of the exact commits when the stage runs in a plain task sandbox (proof-round-wiring.ts); closed in the `finally` below.
+  let closeProofRound = async (): Promise<void> => undefined;
   const unregister = dependencies.cancellationController?.register(invocation.operationId, { abort: async () => stop.abort() });
   // TE-C1: when the plan carries baseline candidates (an asked-for field), the nearest one that is an ancestor of the task's base commit is found NOW, before any check runs, in the isolated git environment (it reads
   // objects only: what the agent or a check leaves in `.git` cannot change it). One repository only (the nightly is single-repository); otherwise, or with no answer, the engine keeps today's behaviour.
@@ -1859,11 +1875,21 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
       onResult: (result) => { if (candidateFakeFactsTaken) return; for (const line of result.lines) void events.append("progress", { message: line }).catch(() => undefined); },
     }));
     if (invocation.payload.generalFakes !== undefined && fakesPlan === undefined) await events.append("progress", { message: GENERAL_FAKES_LOCAL_ONLY_SENTENCE });
-    const runners = scopeChecks(withModelHelperRound(replyCollector.wrap(modelHelperPlanFor(dependencies.modelHelperRound, { rootPath: canonicalRoot })), withGeneralFakesRound(fakesPlan, withTestServices(testServices, projectCheckRunners(dependencies, { canonicalRoot, devcontainer, devcontainerCli, bashOperations, sandbox, localShell })))));
+    const proof = stageProof({
+      injectedRunners: dependencies.checkRunners, taskShell: dependencies.taskShell, sandbox, devcontainer: devcontainer !== undefined, bashOperations: bashOperations !== undefined, localShell,
+      testServices: testServices !== undefined, rootPath: canonicalRoot, operationId: invocation.operationId, repositories, candidate: candidateBefore,
+      progress: (message) => { void events.append("progress", { message }).catch(() => undefined); }, say: (message) => events.append("progress", { message }),
+      fallback: () => projectCheckRunners(dependencies, { canonicalRoot, devcontainer, devcontainerCli, bashOperations, sandbox, localShell }),
+    });
+    closeProofRound = () => proof.close();
+    // CLEAN-PROOF-2: a task with test services checks in the services' sealed rounds; they mount the clean checkout the proof round makes, or, when this stage cannot make one, their results say they were not on a clean copy.
+    bindTestServicesToProof(testServices, proof);
+    const runners = scopeChecks(withModelHelperRound(replyCollector.wrap(modelHelperPlanFor(dependencies.modelHelperRound, { rootPath: canonicalRoot })), withGeneralFakesRound(fakesPlan, withTestServices(testServices, proof.runners))));
     const roundBudgetMs = dependencies.checkBudgetMs?.() ?? testEnv?.budgetMs ?? CHECK_ROUND_BUDGET_MS;
     const roundStarted = Date.now();
     const measuredBefore = new Map<string, MeasuredBefore>();
     const ran = await runChecks(plan, runners, { budgetMs: roundBudgetMs, signal: stop.signal });
+    await proof.sayNotes();
     // The candidate round's model-reply and fake facts are taken before the original code runs (the collectors' rule): the before reruns below are about the old code, under their own check ids, so their facts and progress
     // lines are dropped, never counted as this change's.
     const ranReplyFacts = replyCollector.take();
@@ -1966,6 +1992,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
       // General fakes: the original code's run used the fakes too. A fake answer there can make a new test fail on the old code, so its facts join the candidate's (never proof either way).
       if (testProof !== undefined) await saveTestProof(dependencies.artifactSink, testProof, events, candidateReplyFacts, mergeGeneralFakeFacts(candidateFakeFacts, fakesCollector.take()));
     }
+    await proof.sayNotes();
     // AI final-check slot: eval owns its grant/hold and artifact. Later AI steps use independent capabilities here.
     if (invocation.payload.evalRequest !== undefined) {
       const remaining = roundBudgetMs - (Date.now() - roundStarted);
@@ -2013,6 +2040,8 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
         catch { await events.append("progress", { message: "Eval result could not be saved." }); }
       }
     }
+    // AI behaviour checks (PROMPT-CHECKS-DESIGN-1213): the plan's own inputs on the old and the new code, or a look at the real diff. Never a block (verification/prompt-check-step.ts).
+    candidateAfter = await runPromptChecksStep({ payload: invocation.payload.promptChecks, host: dependencies.promptChecksHost, status, repositories, candidateBefore, candidateAfter, sandboxName: sandbox?.name, remainingMs: roundBudgetMs - (Date.now() - roundStarted), signal: stop.signal, artifactSink: dependencies.artifactSink, events });
     await events.append("result", {
       status: "SUCCEEDED", conversationId: invocation.payload.conversationId, workflowMode: "CHECKS", checks: compact,
       workflowCandidateRepositories: candidateBefore,
@@ -2033,6 +2062,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     throw error;
   } finally {
     unregister?.();
+    await closeProofRound().catch(() => undefined);
     // The stage has read its reports: a tracked report goes back to its committed version, and none other is left for review, publication or a restarted worker to trip on (the hiding is in this process only).
     await releaseHeldReports(releaseTrackedReports, (message) => events.append("progress", { message }));
     await discardCheckReports(readiness, canonicalRoot, repositories).catch(() => undefined);

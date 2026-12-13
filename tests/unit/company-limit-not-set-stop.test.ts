@@ -70,9 +70,9 @@ describe("the gateway's 403 company_limit_not_set is a stop", () => {
     expect(modelNotAllowedFromMarker(SENTENCE)?.text).toBe(SENTENCE);
   });
 
-  it("a 503 is still a provider outage, sent again by the model runtime's own bounded retry (G1204-87: three sends in all), with the gateway's words dropped", async () => {
+  it("a 503 is still a provider outage, sent again by the model runtime's own bounded retry (G1204-87: six sends in all), with the gateway's words dropped", async () => {
     const outage = await runCall(() => answered(503));
-    expect(outage.calls()).toBe(3);
+    expect(outage.calls()).toBe(6);
     expect(outage.message.errorMessage).toBe("Model source request failed; upstream unavailable; check provider status before retrying");
     expect(outage.message.errorMessage).not.toBe(SENTENCE);
     // The code on the other 5xx and 4xx statuses is not the stop either.
@@ -180,7 +180,7 @@ describe("the gateway's 403 rovara_ai_not_confirmed is the same kind of stop", (
 
   it("a 503 carrying the code is still a retried outage; the own-key route does not read it", async () => {
     const outage = await runCall(() => answered(503, body));
-    expect(outage.calls()).toBe(3);
+    expect(outage.calls()).toBe(6);
     expect(outage.message.errorMessage).not.toBe(NOT_CONFIRMED);
     expect((await runCall(() => answered(403, body), { route: false })).message.errorMessage).not.toBe(NOT_CONFIRMED);
   });

@@ -55,17 +55,23 @@ export interface OfferedModelsHttpInputs {
   timeoutMs?: number;
 }
 
+/**
+ * PLAN-APPROVAL-CLAIM: a token of a kind of its own that rides the same signing (the task key, the same header shape and clock window): its header `typ`, its life, and the claims it carries beyond the company's. Absent: an ordinary service token.
+ * The extra claims never replace the base ones (iss, aud, jti, iat, nbf, exp, cid).
+ */
+export interface ServiceTokenOwn { typ: string; lifetimeSeconds: number; claims: Readonly<Record<string, string | number>> }
+
 /** A service token for one company and one gateway audience, signed with the task key. Throws (fixed words) for anything that is not exactly what the gateway accepts. Also signs the eval authority ask (DEC 253k). */
-export async function signServiceToken(input: Pick<OfferedModelsHttpInputs, "issuer" | "signer" | "now" | "sourcePin">, companyId: string, audience: string = OFFERED_MODELS_AUDIENCE): Promise<string> {
+export async function signServiceToken(input: Pick<OfferedModelsHttpInputs, "issuer" | "signer" | "now" | "sourcePin">, companyId: string, audience: string = OFFERED_MODELS_AUDIENCE, own?: ServiceTokenOwn): Promise<string> {
   if (typeof input.issuer !== "string" || input.issuer.length > SERVICE_TOKEN_ISSUER_MAX_CHARS || Buffer.byteLength(input.issuer) > TASK_TOKEN_SIGNING_INPUT_MAX_BYTES) throw failed();
   // The purpose is stamped by `taskKeySigner` (the signer is the task key's, wrapped); Cloud's pinned key ids are what decide which key is the task key.
   const key = await input.signer.publicJwk();
   if (key.rovara_purpose !== TASK_KEY_PURPOSE || key.kty !== "RSA" || key.alg !== TASK_TOKEN_ALGORITHM || key.use !== "sig" || typeof key.kid !== "string" || !/^[A-Za-z0-9_-]{16}$/u.test(key.kid)) throw failed();
   const iat = Math.floor((input.now?.() ?? Date.now()) / 1000);
-  const header = { alg: TASK_TOKEN_ALGORITHM, typ: SERVICE_TOKEN_TYP, kid: key.kid };
+  const header = { alg: TASK_TOKEN_ALGORITHM, typ: own?.typ ?? SERVICE_TOKEN_TYP, kid: key.kid };
   // SOURCE-PIN: the company's allowed sources ride on the calls that pick a source, so the gateway lists, quotes and prices only what it will admit. A pin that cannot be read fails the call (never read as "no pin").
   const pin = SOURCE_PICKING_AUDIENCES.includes(audience) ? await input.sourcePin?.(companyId) : undefined;
-  const claims = { iss: input.issuer, aud: audience, jti: randomUUID(), iat, nbf: iat - SERVICE_TOKEN_NOT_BEFORE_SKEW_SECONDS, exp: iat + SERVICE_TOKEN_LIFETIME_SECONDS, cid: companyId, ...(pin === undefined ? {} : { srcs: [...pin] }) };
+  const claims = { ...(own?.claims ?? {}), iss: input.issuer, aud: audience, jti: randomUUID(), iat, nbf: iat - SERVICE_TOKEN_NOT_BEFORE_SKEW_SECONDS, exp: iat + (own?.lifetimeSeconds ?? SERVICE_TOKEN_LIFETIME_SECONDS), cid: companyId, ...(pin === undefined ? {} : { srcs: [...pin] }) };
   const signingInput = Buffer.from(`${base64url(header)}.${base64url(claims)}`);
   if (signingInput.byteLength > TASK_TOKEN_SIGNING_INPUT_MAX_BYTES) throw failed();
   const signature = await input.signer.sign(signingInput);

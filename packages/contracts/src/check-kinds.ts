@@ -40,6 +40,8 @@ const REGISTRY_ROWS: CheckKindInfo[] = [
   { id: "smoke", words: "Smoke test", parts: [...V1_PARTS, "pairs"], countsTowardProof: false },
   { id: "benchmark", words: "Benchmark", parts: ["measures"], countsTowardProof: false },
   { id: "visual", words: "Visual check", parts: ["pairs", "measures", "traces", "assertions"], countsTowardProof: false },
+  // AI behaviour checks (PROMPT-CHECKS-DESIGN-1213, owner decision 12-13): "Old vs new prompt" run on the approved inputs. Unlike the eval and the retired side-by-side row, an approved prompt check CAN say Proven: the old prompt fails the requirement's inputs and the new one passes them every run.
+  { id: "prompt_check", words: "Old vs new prompt", parts: ["pairs", "measures"], countsTowardProof: true },
   // TE-F10: old vs new prompt answers on the same inputs, judged by an independent judge. It shows a difference; it never proves that a change works.
   { id: "prompt_side_by_side", words: "Old vs new prompt", parts: ["pairs"], countsTowardProof: false },
   { id: "other", words: "Check", parts: ALL_PARTS, countsTowardProof: false },

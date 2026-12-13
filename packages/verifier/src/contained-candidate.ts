@@ -6,6 +6,7 @@ import { performance } from "node:perf_hooks";
 import { spawn } from "node:child_process";
 import { types as utilTypes } from "node:util";
 import { CONTAINED_IMAGE, CONTAINED_RUNTIME_PROFILE, CONTAINED_SOCKET, buildCreateArgs, containedRuntimeProfileForHost, isOwnedContainer, pinnedImageMatchesProfile } from "./container-envelope.js";
+import { PINNED_NODE_VERSION } from "@agentx/contracts";
 import { evaluateContainedRuntimePrerequisites, type ContainedRuntimeReadiness } from "./contained-runtime-readiness.js";
 import { FIXED_CANDIDATE_BOOTSTRAP } from "./fixed-candidate-bootstrap.js";
 
@@ -500,7 +501,7 @@ export async function inspectContainedRuntimeReadiness(): Promise<ContainedRunti
 export async function inspectContainedRuntimeReadinessForHost(platform: string, arch: string): Promise<ContainedRuntimeReadiness> {
   const profile = containedRuntimeProfileForHost(platform, arch);
   if (!profile) return evaluateContainedRuntimePrerequisites({ profileId: undefined, nodeVersion: process.version, privatePathsReady: false, pinnedImageReady: false });
-  if (process.version !== "v22.23.2") return evaluateContainedRuntimePrerequisites({ profileId: profile.id, nodeVersion: process.version, privatePathsReady: false, pinnedImageReady: false });
+  if (process.version !== PINNED_NODE_VERSION) return evaluateContainedRuntimePrerequisites({ profileId: profile.id, nodeVersion: process.version, privatePathsReady: false, pinnedImageReady: false });
 
   try {
     if (profile.platform === "linux") {

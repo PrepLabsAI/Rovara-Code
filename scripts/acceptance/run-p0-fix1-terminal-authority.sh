@@ -21,13 +21,13 @@ fi
 TMPDIR_REAL=$(cd "$TMPDIR" && pwd -P)
 EVIDENCE_REAL=$(cd "$CONTAINED_FOUNDATION_EVIDENCE_DIR" && pwd -P)
 case "$EVIDENCE_REAL/" in "$TMPDIR_REAL/"*) echo "UNAVAILABLE: evidence must be outside TMPDIR" >&2; exit 2 ;; esac
-NODE=/Users/abhishekgarg/.local/share/charterarc/toolchains/node-v22.23.2-darwin-arm64/bin/node
-if [ ! -x "$NODE" ] || [ "$("$NODE" --version)" != "v22.23.2" ] || [ "$("$NODE" -p 'process.execPath')" != "$NODE" ]; then
-  echo "UNAVAILABLE: exact pinned Node v22.23.2 is unavailable" >&2
+NODE=/Users/abhishekgarg/.local/share/charterarc/toolchains/node-v22.24.0-darwin-arm64/bin/node
+if [ ! -x "$NODE" ] || [ "$("$NODE" --version)" != "v22.24.0" ] || [ "$("$NODE" -p 'process.execPath')" != "$NODE" ]; then
+  echo "UNAVAILABLE: exact pinned Node v22.24.0 is unavailable" >&2
   exit 2
 fi
 command -v docker >/dev/null 2>&1 || { echo "UNAVAILABLE: Docker CLI is unavailable" >&2; exit 2; }
-IMAGE='node@sha256:48e4b67d85f87bd551df43704e24d252f56cc5f8e9718841aace50f19948f0f9'
+IMAGE='node@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070'
 IMAGE_INFO=$(docker image inspect "$IMAGE" --format '{{.RepoDigests}} {{.Os}} {{.Architecture}}' 2>/dev/null) || {
   echo "UNAVAILABLE: pinned Docker image is unavailable locally; this command never pulls images" >&2
   exit 2

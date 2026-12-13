@@ -33,6 +33,7 @@
 import { createHash } from "node:crypto";
 import {
   AGENTX_NAME_PATTERN,
+  DOCS_FAKE_APPROVAL_WORDS, OPENAPI_FAKE_APPROVAL_WORDS, docsFakeFromOf,
   FIXTURE_SET_MAX_BYTES,
   FixtureSetSchema,
   OrgIdSchema,
@@ -43,6 +44,7 @@ import {
   mockSpecSliceKey,
   pinMockSpecSlice,
   type FixtureSet,
+  type FixtureSource,
   type MockSpecCatalogEntry,
   type MockSpecSlice,
   type TestEnvProdDeny,
@@ -241,6 +243,10 @@ export interface FixtureReview {
   scan: { clean: boolean };
   ignorePaths: string[];
   faults: Array<{ name: string; kind: string; status: number | null; delayMs: number }>;
+  /** The public documentation an imported set was drafted from. */
+  source?: FixtureSource;
+  /** Every call the set answers, as `METHOD path` (cut), so a person sees exactly which operations are covered. */
+  covers: string[];
 }
 
 const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
@@ -266,7 +272,19 @@ export function fixtureReviewOf(record: FixtureRecord, set: FixtureSet): Fixture
     scan: { clean: record.scanClean },
     ignorePaths: set.match.ignorePaths.map((path) => plainLine(path, 200)),
     faults: set.faults.map((fault) => ({ name: fault.name, kind: fault.kind, status: fault.status ?? null, delayMs: fault.delayMs })),
+    ...(set.source === undefined ? {} : { source: set.source }),
+    covers: [...new Set(set.entries.map((entry) => `${entry.request.method} ${cut(entry.request.path)}`))].slice(0, 20),
   };
+}
+
+/** A set drafted from public documentation must name its page and be `written` (never passed off as a recording from a test account). */
+const importedRefused = (set: FixtureSet, recordedFrom: FixtureRecordedFrom): boolean => set.origin === "imported" && (set.source === undefined || recordedFrom !== "written");
+
+/** Where a set came from, for the card: a set drafted from public documentation names the page; any other says how it was recorded or written. */
+function cameFromLines(record: FixtureRecord, review: FixtureReview): string[] {
+  const revision = `Revision ${String(review.revision)}.`;
+  if (review.source !== undefined && review.origin === "imported") return [docsFakeFromOf(review.source.url) === "openapi" ? OPENAPI_FAKE_APPROVAL_WORDS : DOCS_FAKE_APPROVAL_WORDS, `Documentation: ${review.source.url}`, `Read on ${review.source.retrievedAt}, page digest ${review.source.sha256.slice(0, 16)}.`, revision];
+  return [record.recordedFrom === "test_account" ? "Recorded with the company's test account." : record.recordedFrom === "written" ? "Written by hand." : "Recorded from synthetic inputs.", revision];
 }
 
 /** The decision card's item for a review (kind `approve_fixture_set`). `schemaSynth` is a property of how the environment uses the fake (its backing says `schema_synth`), so the caller says it. */
@@ -287,11 +305,12 @@ export function fixtureSetCardItem(input: {
     `  gets: ${String(pair.status)} ${pair.responseBody === "" ? "(no body)" : pair.responseBody}`,
   ];
   const details = [
+    ...(review.origin === "imported" ? [{ title: "Calls it answers", lines: review.covers }] : []),
     { title: "Sample answers (cut, from the recording)", lines: review.samples.flatMap((pair, index) => sample(index, pair)) },
     { title: "Schema", lines: [`Request: ${review.schema.request?.join("; ") ?? "none"}`, `Answer: ${review.schema.response?.join("; ") ?? "none"}`] },
     { title: "Ignored when matching a request", lines: review.ignorePaths.length === 0 ? ["Nothing is ignored."] : review.ignorePaths },
     { title: "Named faults", lines: review.faults.length === 0 ? ["None."] : review.faults.map((fault) => `${fault.name}: ${fault.kind}${fault.status === null ? "" : ` ${String(fault.status)}`}, after ${String(fault.delayMs)} ms`) },
-    { title: "Where it came from", lines: [record.recordedFrom === "test_account" ? "Recorded with the company's test account." : record.recordedFrom === "written" ? "Written by hand." : "Recorded from synthetic inputs.", `Revision ${String(review.revision)}.`] },
+    { title: "Where it came from", lines: cameFromLines(record, review) },
   ];
   return {
     kind: "approve_fixture_set", subjectId: record.digest.slice(0, 40), ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
@@ -312,6 +331,8 @@ export interface FixtureStore {
   reject(orgId: string, project: string, digest: string, decision: VerifiedFixtureDecision): Promise<{ ok: true; record: FixtureRecord } | { ok: false; reason: DecideRefusal }>;
   /** Takes an approved set out of delivery for good (`not_approved` for a set that is not approved; a pending one is rejected instead). */
   withdraw(orgId: string, project: string, digest: string, decision: VerifiedFixtureDecision): Promise<{ ok: true; record: FixtureRecord } | { ok: false; reason: DecideRefusal }>;
+  /** The approved, clean sets of this project for one dependency id (a service's fake), newest decision first. Rows of another org or project are never listed. */
+  approvedOf(orgId: string, project: string, dependencyId: string): Promise<{ ok: true; records: FixtureRecord[] } | { ok: false; reason: StoreRefusal }>;
   /** The 15-minute read URL for an approved set of THIS org and THIS project. */
   deliver(orgId: string, project: string, digest: string): Promise<{ ok: true; url: string; digest: string; storeId: string; expiresAt: string; bytes: number } | { ok: false; reason: DeliverRefusal }>;
   /** The same, from a store id (the task plan names one): the id's org and project must be the caller's. */
@@ -427,6 +448,8 @@ export function createFixtureStore(deps: FixtureStoreDependencies): FixtureStore
       const parsed = FixtureSetSchema.safeParse(raw);
       if (!parsed.success) return { ok: false, reason: "invalid" };
       const set = parsed.data;
+      // A set drafted from public documentation names the page it came from, and is never passed off as a recording: it is `written`, so it can never be the "first from a test account".
+      if (importedRefused(set, input.recordedFrom)) return { ok: false, reason: "invalid" };
       const canonical = canonicalJson(set);
       const bytes = new TextEncoder().encode(canonical);
       if (bytes.length > FIXTURE_SET_MAX_BYTES) return { ok: false, reason: "too_large" };
@@ -452,6 +475,14 @@ export function createFixtureStore(deps: FixtureStoreDependencies): FixtureStore
         return winner === undefined ? { ok: false, reason: "not_found" } : { ok: true, record: winner, created: false };
       }
       return { ok: true, record, created: true };
+    },
+    async approvedOf(orgId, project, dependencyId) {
+      const refused = gate(orgId, project);
+      if (refused !== undefined) return { ok: false, reason: refused };
+      const rows = await deps.index.listByDependency(orgId, project, dependencyId);
+      const records = rows.filter((row) => row.orgId === orgId && row.project === project && row.status === "approved" && row.scanClean === true && row.storeId === fixtureStoreId(orgId, project, row.digest))
+        .sort((a, b) => (b.decidedAt ?? "").localeCompare(a.decidedAt ?? ""));
+      return { ok: true, records };
     },
     async record(orgId, project, digest) {
       const refused = gate(orgId, project, digest);

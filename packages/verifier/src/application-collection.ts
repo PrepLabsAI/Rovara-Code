@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { E2ERoundSchema, E2ERunBindingSchema, ProjectSetupRunnerToolchainSchema, canonicalJson } from "@agentx/contracts";
+import { E2ERoundSchema, E2ERunBindingSchema, PINNED_NODE_VERSION, ProjectSetupRunnerToolchainSchema, canonicalJson } from "@agentx/contracts";
 import type { E2EApplicationEvidenceRef, E2ERound, E2ERunBinding, ProjectSetupRunnerToolchain } from "@agentx/contracts";
 import { collectE2EApplicationRun as collect, encodeE2EApplicationSupervisorReadback, e2eApplicationErrorReason, e2eApplicationPrivateTransferMaxBytes,
   normalizeE2EApplicationPublicList, readE2EApplicationSupervisorProof } from "./application-result-adapter.js";
@@ -56,7 +56,7 @@ export function collectE2EApplicationRun(input: { actual: E2EActualApplicationRu
     if (input.actual.protocol !== "e2e-actual-application-run/v1" || !input.actual.supervisorReadback
       || input.actual.shards.length !== input.compiled.shards.length || input.actual.selected !== selected || input.actual.filtered !== 0
       || toolchain.version !== process.version || toolchain.execPath !== process.execPath || toolchain.platform !== process.platform
-      || toolchain.arch !== process.arch || process.version !== "v22.23.2") throw new Error("application supervisor readback is incomplete, outside its exact selection, or owned cleanup is pending");
+      || toolchain.arch !== process.arch || process.version !== PINNED_NODE_VERSION) throw new Error("application supervisor readback is incomplete, outside its exact selection, or owned cleanup is pending");
     const proof = readE2EApplicationSupervisorProof({ readback: input.actual.supervisorReadback,
       expected: { bindingDigest: createHash("sha256").update(canonicalJson(binding)).digest("hex"),
         compiledInventoryDigest: input.compiled.inventory.digest, preparedEnvironmentDigest: input.compiled.preparedEnvironmentDigest,

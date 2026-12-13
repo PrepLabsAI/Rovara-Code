@@ -1,0 +1,3 @@
+Export
+
+In short: data can be exported as CSV from the settings page.

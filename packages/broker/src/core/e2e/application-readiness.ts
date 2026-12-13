@@ -10,7 +10,7 @@ import { isExactFeatureE2ESourceSnapshot } from "../../e2e/feature-plan-planning
 import { evaluateApplicationPlanApproval, type ApplicationAccountsInput, type ApplicationPlanApprovalInput } from "../../e2e/application-plan-approval.js";
 import { ApplicationDispatchRefusal, ApplicationPlanDefect, applicationAccountsRefusal, applicationRoundRefusal, applicationRuntimeRefusal, applicationSelectionStillCurrent } from "../../e2e/application-dispatch-check.js";
 import { accountRegistryFences, readAccountRegistryEntries } from "./account-registry.js";
-import { applicationRuntimeRowFences, readExpiredE2ERuntimes, readProjectAdmittedE2ERuntimes, runtimeRowReader } from "./runtime-readiness.js";
+import { applicationRuntimeRowFences, readAutomaticRenewalFailure, readExpiredE2ERuntimes, readProjectAdmittedE2ERuntimes, runtimeRowReader } from "./runtime-readiness.js";
 import { projectE2EBaselineWanted } from "./baseline.js";
 import type { ApplicationE2ESeams, ApplicationTask } from "./application-seams.js";
 import type { E2EStateStore } from "./state.js";
@@ -83,11 +83,13 @@ export function createApplicationSelectionReader(deps: ApplicationSelectionDeps)
     const runtimeInput = { runtimeCatalogId: deps.runtimeCatalogId, profileId: WEB_API_RUNTIME_PROFILE_ID, binding: runtimeBinding, now, read: runtimeRowReader(deps.state.store) };
     const rows = await readProjectAdmittedE2ERuntimes(runtimeInput);
     const expiredRuntimes = rows.length >= 2 ? [] : await readExpiredE2ERuntimes(runtimeInput);
+    // Only when an expired runtime is about to be named: the words say whether the automatic renewal tried and failed.
+    const renewalFailedAt = expiredRuntimes.length === 0 ? undefined : await readAutomaticRenewalFailure({ profileId: WEB_API_RUNTIME_PROFILE_ID, read: runtimeInput.read });
     const accountsRead = await readAccountRegistryEntries(deps.state, deps.companyId, task.project,
       intent.applicationRuntimeRefs.map((ref) => ({ applicationId: ref.applicationId, profileId: ref.accountProfileId })));
     if (accountsRead.corrupt.length > 0) throw applicationAccountsRefusal("The registered test accounts cannot be read; register the project's setup again.");
     const evaluation = evaluateApplicationPlanApproval({ intent, taskId: task.taskId, artifact, ...setup, policy, registeredRuntimes: rows,
-      runtimeCatalogId: deps.runtimeCatalogId, runtimeBinding, now, expiredRuntimes, accounts: { ...accounts, entries: accountsRead.entries } });
+      runtimeCatalogId: deps.runtimeCatalogId, runtimeBinding, now, expiredRuntimes, ...(renewalFailedAt === undefined ? {} : { renewalFailedAt }), accounts: { ...accounts, entries: accountsRead.entries } });
     if (!evaluation.ok) refuseApplicationSelection(evaluation, accounts.mode);
     const items: TransactItem[] = [
       { kind: "check", key, condition: when.and(when.eq("definition", project["definition"]!), when.eq("setupApproval", project["setupApproval"]!),

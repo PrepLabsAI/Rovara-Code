@@ -23,12 +23,13 @@ import { maintainPullRequest } from "./maintain-pull-request.js";
 import { WorkerCancellationController } from "./cancel.js";
 import { closeInvocationResult } from "./close-workspace.js";
 import { advertisedInvocationFeatures, anotherOperationActive, createWorkerServerState, startWorkerServer } from "./server.js";
-import { consoleWorkerLog, logWorkerStarted } from "./worker-log.js";
+import { consoleWorkerLog, logBrowserRunnerStatus, logWorkerStarted } from "./worker-log.js";
 import { invokeAuthenticationFromEnvironment } from "./invoke-auth.js";
 import { installBuildSystemProfiles } from "./build-systems.js";
 import { modelFallbackReporter, resolveTaskSessionModel, secondReviewerRuntimes, taskMissingKeyAuthorizer } from "./task-model.js";
 import { createDefaultPiSessionAdapter } from "./pi-session.js";
 import { evalEnvironmentWithGateway, evalFinalCheckForTask, evalHostSourcesFor } from "./verification/eval-wiring.js";
+import { promptChecksHostMember } from "./verification/prompt-check-host.js";
 import { chatGptTokenSource } from "./chatgpt-token.js";
 import { agentSkillsSource } from "./agent-step.js";
 import { brokerContextCall, contextToolsCatalogSource } from "./context-sources/bridge.js";
@@ -139,7 +140,7 @@ const projectSetupRuntime = createReadinessGatedProjectSetupRuntime(containedRun
 // (`createSignedInRunnerFor`: no host fallback). `task.signedInRunner.v1` is listed on /ping for exactly as long as it is set. A worker with none keeps every signed-in row "Couldn't check", which holds back requirements
 // a plain test would have proved. Production gets it by promoting the same release after beta's run passes, not by a setting.
 const signedInRunnerFor = signedInRunnerAvailable(process.env) ? createSignedInRunnerFor() : undefined;
-const applicationChecks = createApplicationChecksFeatureMonitor({ environment: process.env });
+const applicationChecks = createApplicationChecksFeatureMonitor({ environment: process.env, onChange: (state) => logBrowserRunnerStatus(consoleWorkerLog, state) });
 applicationChecks.start();
 const journal = new OperationJournal(rootPath);
 const cancellationController = new WorkerCancellationController();
@@ -264,6 +265,8 @@ const state = createWorkerServerState(
           model: session.model,
           meteredProxy: session.meteredProxy,
           ...(evalFinalCheck === undefined ? {} : { evalFinalCheck }),
+          // AI behaviour checks: the sealed rounds, the gateway's product route and the judges (verification/prompt-check-host.ts).
+          ...promptChecksHostMember({ payload: invocation.payload, invocation, controlPlaneUrl, environment: process.env, docker: evalDocker, workspaceKey: () => setupWorkspaceKey(rootPath) }),
           ...signedInRunnerForMember(signedInRunnerFor),
           // SR-1: the second reviewer's models, each with its own session (and proxy route).
           ...(invocation.payload.workflowSecondReviewer === undefined ? {} : { secondReviewer: { candidates: secondReviewerRuntimes(invocation.payload, proxy, process.env, (slot) => lazyModelProxy({ baseUrl: process.env.AGENTX_MODEL_PROXY_URL || controlPlaneUrl, source: modelAccessSource({ controlPlaneUrl, capability: invocation.callbackCapability, slot }) })) ?? [], ...(invocation.payload.workflowSecondReviewer.context === undefined ? {} : { context: invocation.payload.workflowSecondReviewer.context }) } }),

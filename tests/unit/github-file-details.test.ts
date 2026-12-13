@@ -32,6 +32,7 @@ async function world() {
       else if (/\/pulls\/1\/files\?/.test(path)) { answer = json(state.files); if (state.files.length === 100) answer.headers.set("link", '</next>; rel="next"'); if (state.headAfterFiles !== "") state.prHead = state.headAfterFiles; }
       else if (path.endsWith("/pulls/1")) answer = json({ head: { sha: state.prHead }, base: { sha: state.prTip, ref: state.prBaseRef } });
       else if (path.includes("/compare/")) answer = json(state.missingMergeBase ? {} : { merge_base_commit: { sha: state.staleCompare && path.includes(state.prTip) ? tip : state.mergeBase } });
+      else if (path.startsWith("/search/code?")) answer = json({ total_count: 3, incomplete_results: false, items: [{ path: "src/refund.ts" }, { path: "src/refund.ts" }, { path: "lib/pay.ts" }] });
       else if (path.includes("/git/trees/")) answer = json({ tree: path.includes(head) ? state.headEntries : state.baseEntries, truncated: state.truncated });
       else {
         const chunks: Buffer[] = [];
@@ -181,4 +182,17 @@ it("omits all types after a push during the files read and preserves pagination"
   expect(page.files.every(file => file.entry === undefined)).toBe(true);
   expect(page.nextPage).toBe(2);
   expect(w.requests.some(path => path.includes("/git/trees/"))).toBe(false);
+});
+
+it("code search (Ask's code_find by text) asks one repository with plain words, returns paths only, and refuses words that could widen it", async () => {
+  const w = await world();
+  const found = await w.host.searchCode!(repository, ["refund", "days"], scope, { max: 10 });
+  expect(found).toEqual({ paths: ["src/refund.ts", "lib/pay.ts"], complete: false });
+  const asked = w.requests.find((path) => path.startsWith("/search/code?"))!;
+  expect(new URL(`http://x${asked}`).searchParams.get("q")).toBe("refund days repo:acme/app");
+  expect(new URL(`http://x${asked}`).searchParams.get("per_page")).toBe("10");
+  await expect(w.host.searchCode!(repository, ["repo:other/secret"], scope, { max: 10 })).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+  await expect(w.host.searchCode!(repository, ["refund"], scope, { max: 31 })).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+  w.state.failurePath = "/search/code"; w.state.failureStatus = 403; w.state.rate = true;
+  await expect(w.host.searchCode!(repository, ["refund"], scope, { max: 10 })).rejects.toBeInstanceOf(HostRateLimitError);
 });

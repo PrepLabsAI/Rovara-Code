@@ -4,11 +4,12 @@ import { randomUUID } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PutObjectCommand } from "@aws-sdk/client-s3";
-import { REQUALIFY_REASON_CODES, REQUALIFY_PROFILE_ID, REQUALIFY_STEP_REASON_CODES, e2eQualificationPrefix, requalifyLastSuccessKey, requalifyRunKey } from "../../packages/contracts/src/index.js";
+import { REQUALIFY_REASON_CODES, REQUALIFY_PROFILE_ID, REQUALIFY_STEP_REASON_CODES, e2eQualificationPrefix, requalifyLastFailureKey, requalifyLastSuccessKey, requalifyRunKey } from "../../packages/contracts/src/index.js";
 import { assertRuntimeInstallationHostIdentity } from "../../packages/verifier/src/install-qualification.js";
 import { requalifyDefinition } from "../../infra/lib/runtime-requalify.js";
 import { runRequalifyAction, type RequalifyStepsDependencies } from "../../packages/broker/src/aws/runtime-requalify-steps.js";
-import { ENV, EXECUTOR_IMAGE, FakeCloud, ROLE_ID, SECRET, WORKER_IMAGE, runMachine, type MachineRun } from "../support/requalify-fake-cloud.js";
+import { e2eRegisteredRuntimeKey } from "../../packages/broker/src/aws/e2e-runtime-readiness.js";
+import { CATALOG, ENV, EXECUTOR_IMAGE, FakeCloud, ROLE_ID, SECRET, WORKER_IMAGE, runMachine, type MachineRun } from "../support/requalify-fake-cloud.js";
 
 const holder = vi.hoisted(() => ({ cloud: undefined as unknown as FakeCloud }));
 vi.mock("../../packages/broker/src/aws/runtime-requalify.js", async () => {
@@ -426,9 +427,103 @@ describe("the daily check", () => {
     expect(await due()).toEqual({ started: true, reason: "images-changed" });
   });
 
+  it("starts the first qualification by itself where the install was never qualified (no row of a kind), and that run registers both rows from nothing", async () => {
+    expect(await due()).toEqual({ started: true, reason: "not-qualified" });
+    // One kind missing is not qualified either.
+    cloud.seedRegistered({ expiresInMs: 6 * 24 * HOUR });
+    cloud.ddb.delete(cloud.key(e2eRegisteredRuntimeKey(CATALOG, REQUALIFY_PROFILE_ID, "api")));
+    expect((await due()).reason).not.toBe("not-due");
+    // The first run itself: no previous runner, nothing to retire, both rows at generation 1, no alert, and nothing else ended.
+    cloud.ddb.delete(cloud.key(e2eRegisteredRuntimeKey(CATALOG, REQUALIFY_PROFILE_ID, "web")));
+    const { run } = await renew();
+    expect(run.status).toBe("Succeeded");
+    expect(cloud.row("web")?.["generation"]).toBe(1);
+    expect(cloud.row("api")?.["generation"]).toBe(1);
+    expect(cloud.terminated).toEqual([]);
+    expect(alert()).toEqual([]);
+    expect(await due()).toEqual({ started: false, reason: "not-due" });
+  });
+
   it("starts when the operator forces it, and not for a runner the script recorded (no run record) with fresh rows", async () => {
     oldInstallation({ expiresInMs: 6 * 24 * HOUR });
     expect(await due()).toEqual({ started: false, reason: "not-due" });
     expect(await due(true)).toEqual({ started: true, reason: "requested" });
+  });
+});
+
+describe("the worker AMI pin has one writer (agentx:autoRequalifyPin=machine-image)", () => {
+  const PIN = `/agentx/${ENV}/worker-qualified-ami-x86`;
+  const PUBLIC_AMI = "ami-0abcdef1234567890";
+  const MACHINE_AMI = "ami-0123456789abcdef1";
+  const pinned = requalifyDefinition("arn:aws:lambda:us-east-1:111122223333:function:steps", { pin: "machine-image" });
+  const MACHINE_TAG = { "rovara:purpose": "machine-image" };
+  const renewPinned = async (runId = randomUUID()): Promise<MachineRun> => {
+    deps = cloud.deps({ pin: "machine-image" });
+    return runMachine(pinned, { runId }, cloud, (payload) => runRequalifyAction(deps, payload));
+  };
+
+  it("has no RecordAmi state: the switch goes straight to retiring the old runner", () => {
+    const states = (pinned as { States: Record<string, { Next?: string; Choices?: Array<{ Next: string }> }> }).States;
+    expect(Object.keys(states)).not.toContain("RecordAmi");
+    expect(states["SwitchChoice"]!.Choices![0]!.Next).toBe("RetireGrace");
+    expect(states["RecoverChoice"]!.Choices![0]!.Next).toBe("RetireGrace");
+    // The default machine still records the AMI, as before.
+    const unchanged = (definition as { States: Record<string, { Choices?: Array<{ Next: string }> }> }).States;
+    expect(unchanged["SwitchChoice"]!.Choices![0]!.Next).toBe("RecordAmi");
+    expect(Object.keys(unchanged)).toContain("RecordAmi");
+  });
+
+  it("launches the runner from the machine image the pin names, and leaves the pin as it was", async () => {
+    cloud.ssm.set(PIN, MACHINE_AMI);
+    cloud.images.set(MACHINE_AMI, { tags: MACHINE_TAG, state: "available" });
+    oldInstallation();
+    const run = await renewPinned();
+    expect(run.status).toBe("Succeeded");
+    expect(cloud.instances.get(cloud.launches[0]!)!.imageId).toBe(MACHINE_AMI);
+    expect(cloud.ssm.get(PIN)).toBe(MACHINE_AMI);
+    expect(run.trace).not.toContain("RecordAmi");
+    expect(cloud.ddb.get(cloud.key(requalifyRunKey((run.state as { runId: string }).runId)))?.["amiId"]).toBe(MACHINE_AMI);
+  });
+
+  it.each([
+    ["names an AMI that is not tagged as a machine image", () => { cloud.ssm.set(PIN, MACHINE_AMI); cloud.images.set(MACHINE_AMI, { tags: {}, state: "available" }); }],
+    ["names an AMI that is not available", () => { cloud.ssm.set(PIN, MACHINE_AMI); cloud.images.set(MACHINE_AMI, { tags: MACHINE_TAG, state: "pending" }); }],
+    ["names an AMI this account does not own", () => { cloud.ssm.set(PIN, MACHINE_AMI); }],
+    ["does not exist yet", () => undefined],
+    ["names an AMI that was deregistered", () => { cloud.ssm.set(PIN, MACHINE_AMI); cloud.deregisteredImages.add(MACHINE_AMI); }],
+  ])("launches from the public image when the pin %s, and never writes the pin", async (_name, arrange) => {
+    arrange();
+    oldInstallation();
+    const run = await renewPinned();
+    expect(run.status).toBe("Succeeded");
+    expect(cloud.instances.get(cloud.launches[0]!)!.imageId).toBe(PUBLIC_AMI);
+    expect(cloud.ssm.get(PIN)).toBe(_name === "does not exist yet" ? undefined : MACHINE_AMI);
+  });
+
+  it("a run that began on the old machine (it still sends recordAmi) writes nothing", async () => {
+    await runRequalifyAction(cloud.deps({ pin: "machine-image" }), { action: "recordAmi", state: { runId: randomUUID(), ami: { amiId: PUBLIC_AMI } } });
+    expect(cloud.ssm.has(PIN)).toBe(false);
+  });
+
+  it("without the setting the renewal pins the AMI it qualified on, as before", async () => {
+    oldInstallation();
+    expect((await renew()).run.status).toBe("Succeeded");
+    expect(cloud.ssm.get(PIN)).toBe(PUBLIC_AMI);
+  });
+});
+
+describe("the last failure is on record for the planner's words", () => {
+  const failureRow = () => cloud.ddb.get(cloud.key(requalifyLastFailureKey(REQUALIFY_PROFILE_ID)));
+
+  it("a renewal that did not finish writes the time and the fixed reason of its failure; a successful one writes none", async () => {
+    oldInstallation();
+    expect((await renew()).run.status).toBe("Succeeded");
+    expect(failureRow()).toBeUndefined();
+    cloud.runner.qualify = "never";
+    const { runId } = await renew();
+    // The row says what the alert says: the fixed reason code of the run.
+    expect(failureRow()).toMatchObject({ entityType: "RUNTIME_REQUALIFY_LAST_FAILURE", runId, reason: alert()[0]!.reason });
+    expect(String(failureRow()?.["at"])).toMatch(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/u);
+    expect(alert()).toHaveLength(1);
   });
 });

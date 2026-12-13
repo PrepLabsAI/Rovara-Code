@@ -182,6 +182,7 @@ function assertionVerdict(requirementId: string, text: string, input: ProofSumma
 function evidenceOf(row: ProofRow, link: string): EvidenceRef[] {
   return row.evidence.filter((item: ProofEvidence) => item.state === "proven" || item.state === "passed").map((item) => ({
     kind: item.kind === "scenario" ? ("browser" as const) : row.basis === "file_content" ? ("file" as const) : ("check" as const),
+    // The evidence label is the check's own; its proof note (CLEAN-PROOF-2) rides on the check (`reason` in the checks list) until the one notes[] model (PROOF-NOTES-CONTRACT-1213) carries it on the requirement too.
     label: clean(item.label, NAME_MAX), link,
   }));
 }
@@ -247,6 +248,7 @@ function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: 
   const make = (status: ProofRequirement["status"], evidence: EvidenceRef[], provenBy?: ProvenBy, signIn?: SignInMark, shown?: { state: ProofShownState; why: string }): ProofRequirement => ({
     id: row.claimId, text, status, evidence, ...(provenBy === undefined ? {} : { provenBy }), ...(signIn === undefined || provenBy !== "browser-signed-in-standin" ? {} : { signIn }), ...(testReview === undefined ? {} : { testReview }),
     // The row carries its own state (one of four) and, when it is not proven, the reason (ONE-PLAN 1210 UX), like the pull request table.
+    ...(row.notes === undefined ? {} : { notes: row.notes.map((note) => clean(note, 300)) }),
     state: shown?.state ?? "proven", ...(shown === undefined || proofReasonOf(shown.why) === undefined ? {} : { reason: clean(proofReasonOf(shown.why)!, 300) }),
   });
   const unproven = (fileReadRefused = false): { requirement: ProofRequirement; why: string } => {
@@ -292,6 +294,14 @@ function failedBefore(result: ProofCheckResult, input: ProofSummaryInput): Check
 
 /** A check's result in the record: a failure is `failing_before` when the baseline (or this task's own run on the original code) says it failed before, else `fail` with the "not told apart" reason while no baseline is stored. */
 function checkOf(result: ProofCheckResult, input: ProofSummaryInput): ProofCheck {
+  const found = resultOfCheck(result, input);
+  // CLEAN-PROOF-2: the note rides in `reason`, which the Proof tab's checks list shows beside every check, a pass included; a check that did not run shows no note (nothing ran for it).
+  if (result.proofNote === undefined || found.result === "could_not_run") return found;
+  const note = clean(result.proofNote, 300);
+  return { ...found, reason: found.reason === undefined ? note : `${found.reason}; ${note}` };
+}
+
+function resultOfCheck(result: ProofCheckResult, input: ProofSummaryInput): ProofCheck {
   const name = clean(result.label ?? result.checkId, NAME_MAX);
   const link = input.proofLink ?? "";
   if (result.status === "PASS") return { name, result: "pass", link };

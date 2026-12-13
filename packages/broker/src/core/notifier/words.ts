@@ -3,24 +3,10 @@
 //
 // There is ONE stop table, the contracts' (`STOP_TABLE`): it has a row for every code of the closed list (`STOP_CODES`), so a typed stop always has a cause and an action even when no task view exists yet (a stop raised
 // before the task started: the ack path). This file only reads it.
-import { stopOf, type StopCode, type StopFixer, type StopParams, type TaskView, type TaskViewAction, type TaskViewOutcome, type TaskViewStage, type TaskViewStatus, type TypedStop } from "@agentx/contracts";
+import { OUTCOME_LABEL, STAGE_ACTION_LABEL, STAGE_LABEL, STAGE_ORDER, STATUS_LABEL, statusWordOf, stopOf, type StopCode, type StopFixer, type StopParams, type TaskViewAction, type TypedStop } from "@agentx/contracts";
 
-/** The six status words (section 5.3), one table. */
-export const STATUS_LABEL: Readonly<Record<TaskViewStatus, string>> = {
-  queued: "Queued", working: "Working", needs_you: "Needs you", waiting: "Waiting on someone", done: "Done", stopped: "Stopped",
-};
-export const OUTCOME_LABEL: Readonly<Record<TaskViewOutcome, string>> = { merged: "Merged", answered: "Answered", closed: "Closed" };
-
-/** The status word a reader sees: "Done · Merged" for a task that ended, else the plain word. The same on every surface. */
-export function statusWordOf(view: Pick<TaskView, "status" | "outcome">): string {
-  return view.status === "done" && view.outcome !== undefined ? `${STATUS_LABEL.done} · ${OUTCOME_LABEL[view.outcome]}` : STATUS_LABEL[view.status];
-}
-
-/** The four steps a task moves through before it is done, in order. */
-export const STAGE_ORDER = ["plan", "build", "proof", "pull_request"] as const satisfies readonly TaskViewStage[];
-export const STAGE_LABEL: Readonly<Record<TaskViewStage, string>> = { plan: "Plan", build: "Build", proof: "Proof", pull_request: "Pull request", done: "Done" };
-/** What Linear's `action` activity calls the step (present tense, for the session's feed). */
-export const STAGE_ACTION_LABEL: Readonly<Record<TaskViewStage, string>> = { plan: "Planning", build: "Building", proof: "Checking", pull_request: "Opening a pull request", done: "Finishing" };
+// JOURNEY-CODE (J14): the status words, the outcome words and the step names are the contracts' ONE tables (`task-words.ts`); they are re-exported here so Slack, Linear and the web notice keep their imports.
+export { OUTCOME_LABEL, STAGE_ACTION_LABEL, STAGE_LABEL, STAGE_ORDER, STATUS_LABEL, statusWordOf };
 
 export interface StopWords { cause: string; action: { id: string; label: string }; fixer: StopFixer }
 

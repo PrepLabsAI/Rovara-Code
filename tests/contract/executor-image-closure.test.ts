@@ -21,7 +21,7 @@ function installed(name: string) {
 describe("the browser executor image", () => {
   it("pins the base by digest and the browser stack by exact version", () => {
     expect(dockerfile).toMatch(
-      /^FROM public\.ecr\.aws\/docker\/library\/node:22\.23\.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS build$/m,
+      /^FROM public\.ecr\.aws\/docker\/library\/node:22\.24\.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS build$/m,
     );
     expect(dockerfile).toContain("playwright-core@1.63.0 install --with-deps chromium");
     expect(dockerfile).not.toMatch(/curl[^\n]*\|\s*(ba)?sh/);
@@ -31,7 +31,7 @@ describe("the browser executor image", () => {
   it("starts every stage from the same pinned base", () => {
     const froms = dockerfile.match(/^FROM .*$/gm) ?? [];
     expect(froms).toHaveLength(2);
-    const base = "public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5";
+    const base = "public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070";
     for (const from of froms) expect(from).toContain(base);
   });
 

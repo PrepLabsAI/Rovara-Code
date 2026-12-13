@@ -18,7 +18,10 @@ import {
   aws_stepfunctions as sfn,
 } from "aws-cdk-lib";
 import { Construct } from "constructs";
-import { QUALIFIED_AMI_SETTING_NAME, REQUALIFY_AGE_METRIC, REQUALIFY_DRAIN_ALLOWED_ATTRIBUTES, REQUALIFY_STALE_AFTER_DAYS, REQUALIFY_TAGS, WORKER_SETTING_PARAMETERS, WORKSPACE_SESSION_STATE_INDEX } from "@agentx/contracts";
+import {
+  MACHINE_IMAGE_PURPOSE_TAG, QUALIFIED_AMI_SETTING_NAME, REQUALIFY_AGE_METRIC, REQUALIFY_DRAIN_ALLOWED_ATTRIBUTES, REQUALIFY_PIN_MACHINE_IMAGE, REQUALIFY_STALE_AFTER_DAYS, REQUALIFY_TAGS, WORKER_SETTING_PARAMETERS,
+  WORKSPACE_SESSION_STATE_INDEX, requalifyStepsFunctionName,
+} from "@agentx/contracts";
 import { packagedFunction } from "./control-plane.js";
 import { EC2_WORKER_AMI_PARAMETER } from "./ec2-workers.js";
 import type { AgentXNaming } from "./naming.js";
@@ -57,12 +60,19 @@ export interface RuntimeRequalifyProps {
   checkHourUtc?: number;
   /** The daily check is created disabled: infrastructure that exists must not start a renewal by itself. The owner enables it after the live check (test-deploy `requalify-schedule`, or this flag in CDK). */
   scheduleEnabled?: boolean;
+  /**
+   * The CDK context `agentx:autoRequalifyPin` = `machine-image`: the machine has no `recordAmi` state and the Lambda's role cannot write the worker AMI pin (the machine image step is its only writer,
+   * docs/architecture/machine-image-pin.md); the role may instead read the pin and launch from an AMI of this account tagged as a machine image, so the runner shares the workers' kernel.
+   */
+  pin?: typeof REQUALIFY_PIN_MACHINE_IMAGE | undefined;
 }
 
 type Task = { Type: "Task"; Resource: string; Parameters: object; OutputPath: string; Retry: object[]; Catch: object[]; Next: string };
 
 /** The machine. Every Task passes the whole state (identifiers, times, fixed codes only: never the challenge secret) and gets it back with its phase filled in. */
-export function requalifyDefinition(lambdaArn: string): object {
+export function requalifyDefinition(lambdaArn: string, options: { pin?: typeof REQUALIFY_PIN_MACHINE_IMAGE | undefined } = {}): object {
+  // With the pin held by the machine image step the machine does not record the AMI: the switch goes straight to retiring the old runner.
+  const afterSwitch = options.pin === REQUALIFY_PIN_MACHINE_IMAGE ? "RetireGrace" : "RecordAmi";
   const lambdaRetry = { ErrorEquals: ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"], IntervalSeconds: 2, MaxAttempts: 3, BackoffRate: 2 };
   const pollRetry = { ErrorEquals: ["States.TaskFailed"], IntervalSeconds: 15, MaxAttempts: 2, BackoffRate: 2 };
   const states: Record<string, object> = {};
@@ -108,10 +118,10 @@ export function requalifyDefinition(lambdaArn: string): object {
   // The switch may have committed even though the step failed (a timeout, a lost answer): the recovery step finds out from the audit record.
   task("Switch", "switch", "SwitchChoice", "RecoverSwitch");
   task("RecoverSwitch", "recoverSwitch", "RecoverChoice", "ReasonUnexpected");
-  states["RecoverChoice"] = { Type: "Choice", Choices: [{ Variable: "$.switch.switched", BooleanEquals: true, Next: "RecordAmi" }], Default: "ReasonUnexpected" };
-  states["SwitchChoice"] = { Type: "Choice", Choices: [{ Variable: "$.switch.switched", BooleanEquals: true, Next: "RecordAmi" }], Default: "ReasonSettingsChanged" };
+  states["RecoverChoice"] = { Type: "Choice", Choices: [{ Variable: "$.switch.switched", BooleanEquals: true, Next: afterSwitch }], Default: "ReasonUnexpected" };
+  states["SwitchChoice"] = { Type: "Choice", Choices: [{ Variable: "$.switch.switched", BooleanEquals: true, Next: afterSwitch }], Default: "ReasonSettingsChanged" };
   // From here the new runner serves. A failure alerts and cleans up the old runner; it never ends the new one (the failure steps check the switch and the pointer).
-  task("RecordAmi", "recordAmi", "RetireGrace", "ReasonRetireFailed");
+  if (afterSwitch === "RecordAmi") task("RecordAmi", "recordAmi", "RetireGrace", "ReasonRetireFailed");
   states["RetireGrace"] = { Type: "Wait", Seconds: RETIRE_GRACE_SECONDS, Next: "TerminatePrevious" };
   task("TerminatePrevious", "terminatePrevious", "AwaitTerminatedPrevious", "ReasonRetireFailed");
   poll("AwaitTerminatedPrevious", "awaitTerminatedPrevious", "$.previousTermination.status", "Complete", "ReasonRetireFailed", "ReasonRetireFailed", "ReasonRetireFailed");
@@ -141,6 +151,9 @@ export function requalifyDefinition(lambdaArn: string): object {
 
   return { Comment: "AgentX test machine renewal", StartAt: "Lock", TimeoutSeconds: REQUALIFY_MACHINE_TIMEOUT.toSeconds(), States: states };
 }
+
+/** The value of the CDK context `agentx:autoRequalifyPin`: only the exact string `machine-image` leaves the pin to the machine image step (a boolean or any other text keeps the renewal writing it). */
+export const requalifyPinFromContext = (value: unknown): typeof REQUALIFY_PIN_MACHINE_IMAGE | undefined => (value === REQUALIFY_PIN_MACHINE_IMAGE ? REQUALIFY_PIN_MACHINE_IMAGE : undefined);
 
 export class RuntimeRequalify extends Construct {
   readonly steps: lambda.Function;
@@ -183,7 +196,12 @@ export class RuntimeRequalify extends Construct {
       INVOKE_SIGNING_KEY_ARN: props.invokeSigningKey.keyArn,
       OPERATOR_TOPIC_ARN: props.operatorTopic.topicArn,
       AGENTX_METRICS_NAMESPACE: naming.metricsNamespace,
+      REQUALIFY_PIN: props.pin ?? "none",
     }, Duration.minutes(5), [[resolve(process.cwd(), "packages/worker/ec2/boot.sh"), "boot.sh"]]);
+
+    // The release's installs (the ones that set the pin) get a fixed name: the release role may invoke exactly this function (the release's `due` check, release-pipeline.ts requalifyInvokeStatements), and an IAM
+    // resource cannot name a generated one. The test environment's Lambda keeps its generated name: naming an existing function would be a replacement, which its Add-only deploy units refuse.
+    if (props.pin !== undefined) (this.steps.node.defaultChild as lambda.CfnFunction).functionName = requalifyStepsFunctionName(naming.resourcePrefix);
 
     const grant = (statement: iam.PolicyStatementProps) => this.steps.addToRolePolicy(new iam.PolicyStatement(statement));
     // Launch: only from this environment's template, only with the three tags.
@@ -210,7 +228,15 @@ export class RuntimeRequalify extends Construct {
     // GetParameters too: the launch template names its image as a public SSM parameter, which EC2 resolves with the caller's permission (as for the session provisioner).
     grant({ sid: "ReadAmiParameter", actions: ["ssm:GetParameter", "ssm:GetParameters"], resources: [`arn:${Aws.PARTITION}:ssm:${Aws.REGION}::parameter${EC2_WORKER_AMI_PARAMETER}`] });
     grant({ sid: "ReadWorkerSettings", actions: ["ssm:GetParameters"], resources: Object.values(WORKER_SETTING_PARAMETERS).map(settingsArn) });
-    grant({ sid: "WriteQualifiedAmi", actions: ["ssm:PutParameter"], resources: [settingsArn(QUALIFIED_AMI_SETTING_NAME)] });
+    if (props.pin === REQUALIFY_PIN_MACHINE_IMAGE) {
+      // The machine image step is the pin's only writer: the renewal reads the pin, and launches from it only when it names an AMI of this account tagged as a machine image.
+      grant({ sid: "ReadWorkerAmiPin", actions: ["ssm:GetParameter"], resources: [settingsArn(QUALIFIED_AMI_SETTING_NAME)] });
+      grant({ sid: "DescribeOwnImages", actions: ["ec2:DescribeImages"], resources: ["*"] });
+      grant({ sid: "LaunchMachineImages", actions: ["ec2:RunInstances"], resources: [`arn:${Aws.PARTITION}:ec2:${Aws.REGION}::image/*`],
+        conditions: { StringEquals: { "ec2:Owner": Aws.ACCOUNT_ID, [`ec2:ResourceTag/${MACHINE_IMAGE_PURPOSE_TAG.key}`]: MACHINE_IMAGE_PURPOSE_TAG.value } } });
+    } else {
+      grant({ sid: "WriteQualifiedAmi", actions: ["ssm:PutParameter"], resources: [settingsArn(QUALIFIED_AMI_SETTING_NAME)] });
+    }
     // The invoke public key goes into the runner's user data. Public key only: never kms:Sign.
     grant({ sid: "ReadInvokePublicKey", actions: ["kms:GetPublicKey"], resources: [props.invokeSigningKey.keyArn] });
     // The transport: the runner's objects, the content-addressed evidence, and a prefix-scoped listing so a missing object reads as missing.
@@ -246,7 +272,7 @@ export class RuntimeRequalify extends Construct {
     this.steps.grantInvoke(role);
     this.machine = new sfn.StateMachine(this, "Machine", {
       stateMachineName: machineName,
-      definitionBody: sfn.DefinitionBody.fromString(stack.toJsonString(requalifyDefinition(this.steps.functionArn))),
+      definitionBody: sfn.DefinitionBody.fromString(stack.toJsonString(requalifyDefinition(this.steps.functionArn, { pin: props.pin }))),
       role,
       timeout: REQUALIFY_MACHINE_TIMEOUT,
       logs: { destination: new logs.LogGroup(this, "MachineLogs", { retention: logs.RetentionDays.ONE_MONTH, removalPolicy: RemovalPolicy.DESTROY }), level: sfn.LogLevel.ERROR, includeExecutionData: false },

@@ -5,7 +5,7 @@
 # from environments/model-gateway/toolchain (versions and integrity hashes copied from the root lockfile) in the build stage only.
 # No secret is baked in: provider keys are read at run time from Secrets Manager with the task's own role.
 # Base image: ECR Public, by digest (the same pin as environments/slack/Dockerfile).
-FROM public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS build
+FROM public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS build
 
 WORKDIR /build
 COPY environments/model-gateway/toolchain/package.json environments/model-gateway/toolchain/package-lock.json ./
@@ -20,7 +20,7 @@ RUN mkdir -p node_modules/@preplabsai && ln -s ../../packages/gateway-client nod
     && test -f packages/gateway-client/dist/product-keys.js \
     && find packages/model-gateway/dist packages/gateway-client/dist \( -name "*.d.ts" -o -name "*.d.ts.map" \) -delete
 
-FROM public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
+FROM public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 
 # No package install here: Node carries its own root certificates, so the final image adds nothing to the digest-pinned base but the gateway output
 # (the shared client package output sits where Node's package lookup finds it from the gateway's files: /opt/gateway/node_modules).

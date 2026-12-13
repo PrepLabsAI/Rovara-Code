@@ -46,6 +46,7 @@ import { CompanySecrets } from "./company-secrets.js";
 import { SlackCompanyTokenReader } from "./slack-company-token-reader.js";
 import { addGithubWebhookSecret, GITHUB_WEBHOOK_ROUTE, guardGithubWebhookRoute } from "./github-webhook.js";
 import { guardLinearWebhookRoute, LINEAR_WEBHOOK_ROUTE } from "./linear-webhook.js";
+import { addSourcesPollSchedule, guardJiraBellRoute, JIRA_BELL_ROUTE } from "./sources-poll.js";
 import { SavedEnvImages } from "./saved-env-images.js";
 import { DeveloperSignIn, developerSignInParameters } from "./developer-signin.js";
 import { connectDispatcherLessonsPeople } from "./dispatcher-lessons-people.js";
@@ -56,7 +57,8 @@ import { CompanySignInGrants } from "./company-signin.js";
 import { DeveloperTaskNotifier } from "./developer-task-notifier.js";
 import { EventLog } from "./event-log.js";
 import { SessionLifecycle } from "./session-lifecycle.js";
-import { REQUALIFY_CONTEXT_KEY, REQUALIFY_DEFAULT_HOUR_UTC, RuntimeRequalify } from "./runtime-requalify.js";
+import { addMachineInstallVcpu } from "./machine-capacity.js";
+import { REQUALIFY_CONTEXT_KEY, REQUALIFY_DEFAULT_HOUR_UTC, RuntimeRequalify, requalifyPinFromContext } from "./runtime-requalify.js";
 import { COMPANY_PROJECT_REVISION_KEYS, COMPANY_SLACK_CHANNEL_BINDING_KEYS, DIRECT_EVENT_CLAIM_KEYS, SLACK_BINDING_READ_KEYS, SlackCompanyWorkspaces } from "./slack-company-workspaces.js";
 
 const MAX_DISPATCH_ATTEMPTS = 5;
@@ -89,6 +91,8 @@ export interface ControlPlaneStackProps extends StackProps {
   signInEnvLabel?: string;
   /** Known-failing and verification results on (verification-results.ts): set by app.ts from the release's context (beta and production). Absent: off, the template as it was. */
   verificationResults?: true;
+  /** The install vCPU cap the release sets (machine-capacity.ts): set by app.ts from the release's context. Absent (a self-hosted install): no variable, the template as it was. */
+  machineInstallVcpu?: number;
   /** Which Rovara environment this release is (release-environment.ts): set by app.ts from the release's context. Absent (a self-hosted install): no variable, the template as it was. */
   releaseEnvironment?: ReleaseEnvironmentName;
   /** API calls in 5 minutes above which ApiVolumeHigh alarms (api-throttle.ts). Absent: DEFAULT_API_VOLUME_ALARM_THRESHOLD, 1500, in every environment. */
@@ -198,7 +202,8 @@ export class ControlPlaneStack extends Stack {
       encryption: dynamodb.TableEncryption.AWS_MANAGED,
       stream: dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
-      // Retained: workspace and operation records must outlive a stack deletion.
+      // Retained: workspace and operation records must outlive a stack deletion. Deletion protection: a table delete or replacement by any release is refused by DynamoDB itself.
+      deletionProtection: true,
       removalPolicy: RemovalPolicy.RETAIN,
       // Spec 025 A6 (Q5, owner answer 2026-09-30): failure and usage index items expire by TTL in
       // named environments. Adding a TTL to an existing table is an in-place update. 25c note 2: the
@@ -499,6 +504,8 @@ export class ControlPlaneStack extends Stack {
       encryption: dynamodb.TableEncryption.AWS_MANAGED,
       timeToLiveAttribute: "expiresAt",
       // Retained: Slack thread state must outlive a stack deletion.
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+      deletionProtection: true,
       removalPolicy: RemovalPolicy.RETAIN,
     });
     const slackDeadLetterQueue = new sqs.Queue(this, "SlackRequestDeadLetterQueue", {
@@ -560,6 +567,8 @@ export class ControlPlaneStack extends Stack {
       encryption: dynamodb.TableEncryption.AWS_MANAGED,
       timeToLiveAttribute: "expiresAt",
       // Retained: turn records are audit data that must outlive a stack deletion.
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+      deletionProtection: true,
       removalPolicy: RemovalPolicy.RETAIN,
     });
     turnRecords.addGlobalSecondaryIndex({
@@ -662,6 +671,26 @@ export class ControlPlaneStack extends Stack {
         period: Duration.minutes(5),
         label: "Connector discovery failures and schema drift",
       }),
+      threshold: 1,
+      evaluationPeriods: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    }).addAlarmAction(notifyOperator);
+    // The machine line (PLATFORM-SAFETY, finding 7): the pump emits the oldest wait in seconds each pass (broker core-host/machine-capacity.ts), and a machine start that failed on EC2's quota or capacity is counted when it is recorded
+    // (aws/sessions.ts markFailed). Alarm when the oldest run has waited more than 30 minutes, and on any quota or capacity refusal. The user sees "Nth in line" with no reason: this tells the operator first.
+    new cloudwatch.Alarm(this, "MachineQueueWaitAlarm", {
+      alarmName: naming.alarmName("MachineQueueWait"),
+      alarmDescription: "A run has waited more than 30 minutes for a machine. Check the install vCPU cap (ROVARA_MACHINE_INSTALL_VCPU, the SETTINGS/MACHINE_CAPACITY override row), the account's EC2 vCPU quota and the MachineStartShortage alarm.",
+      metric: new cloudwatch.Metric({ namespace: naming.metricsNamespace, metricName: "MachineQueueOldestWaitSeconds", statistic: "Maximum", period: Duration.minutes(5) }),
+      threshold: 30 * 60,
+      evaluationPeriods: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    }).addAlarmAction(notifyOperator);
+    new cloudwatch.Alarm(this, "MachineStartShortageAlarm", {
+      alarmName: naming.alarmName("MachineStartShortage"),
+      alarmDescription: "A machine start failed because EC2 had no machine to give (the vCPU or instance quota, or no capacity of that size). Raise the quota or lower the install vCPU cap; runs wait in line meanwhile.",
+      metric: agentxSum("MachineStartShortage", Duration.minutes(5)),
       threshold: 1,
       evaluationPeriods: 1,
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
@@ -930,6 +959,13 @@ export class ControlPlaneStack extends Stack {
     if (naming.env !== undefined) {
       new CfnOutput(this, "LinearWebhookUrl", { value: publicApiUrl(api, "/v1/linear/webhooks") });
     }
+    // CONNECTORS J4: Jira's webhook (a bell: it only means "look now"); the broker verifies Jira's own signature under the company's secret (infra/lib/sources-poll.ts). Named environments and the legacy install alike.
+    const jiraBellRoute = new apigwv2.CfnRoute(this, "JiraBellRoute", {
+      apiId: api.ref,
+      routeKey: JIRA_BELL_ROUTE,
+      target: `integrations/${integration.ref}`,
+      authorizationType: "NONE",
+    });
     // GitHub signs webhook bodies itself; the broker verifies its HMAC and linked repository scope.
     const githubWebhookRoute = new apigwv2.CfnRoute(this, "GithubWebhookRoute", {
       apiId: api.ref,
@@ -956,6 +992,8 @@ export class ControlPlaneStack extends Stack {
     guardGithubWebhookRoute(this, naming, api.ref, defaultStage, githubWebhookRoute, notifyOperator);
     // Linear webhook guard: the Linear route's throttle and its alarm, the same as GitHub's (infra/lib/linear-webhook.ts).
     guardLinearWebhookRoute(this, naming, api.ref, defaultStage, linearWebhookRoute, notifyOperator);
+    // CONNECTORS J4: the public Jira bell route's stage throttle (infra/lib/sources-poll.ts): each bell opens the company's sealed secret, so a flood must stop at the gateway.
+    guardJiraBellRoute(defaultStage, jiraBellRoute);
     broker.addPermission("ApiInvoke", {
       principal: new iam.ServicePrincipal("apigateway.amazonaws.com"),
       sourceArn: `arn:${this.partition}:execute-api:${this.region}:${this.account}:${api.ref}/*/*/*`,
@@ -1066,6 +1104,8 @@ export class ControlPlaneStack extends Stack {
     // COLD-START (owner pick 9): a five-minute ping keeps the broker, and below the sign-in function, loaded; the same on every environment (infra/lib/warm-up.ts).
     const apiWarmUp = new ApiWarmUp(this, "ApiWarmUp", this);
     apiWarmUp.add("Broker", broker);
+    // CONNECTORS J2: the scheduled source poll tick, once a minute, in the warm-up's schedule group with its invoke role (infra/lib/sources-poll.ts).
+    addSourcesPollSchedule(this, apiWarmUp, broker);
     if (taskParameters !== undefined) {
       // The helper the dispatcher invokes to have the broker's role redo an expired model check (core-engine.ts): it runs as the broker's role, so the task key's "only the broker signs" is unchanged.
       const modelAccess = new BrokerModelAccess(this, "BrokerModelAccess", { broker, stateTableName: state.tableName, reservedConcurrency: BROKER_MODEL_ACCESS_RESERVED_CONCURRENCY });
@@ -1347,6 +1387,7 @@ export class ControlPlaneStack extends Stack {
     }
     // M6a: the verification results switch, from the release's context (verification-results.ts); no variable at all when off.
     addVerificationResults(props?.verificationResults, broker, dispatcher);
+    addMachineInstallVcpu(props?.machineInstallVcpu, broker, dispatcher);
     addReleaseEnvironment(props?.releaseEnvironment, broker, dispatcher);
     broker.addEnvironment("EC2_WORKER_SUBNETS", foundationParameter("Ec2WorkerSubnets"));
     broker.addEnvironment("EC2_WORKER_LAUNCH_TEMPLATE_ID", foundationParameter("Ec2WorkerLaunchTemplateId"));
@@ -1455,6 +1496,8 @@ export class ControlPlaneStack extends Stack {
         },
         ...(Number.isInteger(hour) && hour >= 0 && hour <= 23 ? { checkHourUtc: hour } : {}),
         scheduleEnabled: this.node.tryGetContext("agentx:autoRequalifySchedule") === "enabled",
+        // The machine image step is the worker AMI pin's only writer: the renewal neither records its AMI nor may write the pin (docs/architecture/machine-image-pin.md). Only the exact value turns it on.
+        pin: requalifyPinFromContext(this.node.tryGetContext("agentx:autoRequalifyPin")),
       });
     }
     sessions.steps.addEnvironment("CONTROL_PLANE_URL", publicApiBase(api));

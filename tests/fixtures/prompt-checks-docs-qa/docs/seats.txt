@@ -1,0 +1,3 @@
+Seats
+
+In short: extra seats are charged pro rata when added.

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "about": "Protected resources for Code's model gateway change-set gate (#1578). A change set that removes or replaces (True or Conditional) any listed resource or stateful type fails. Data-rewriting in-place property changes fail. Image-only gateway changes may touch only the five imageRows.",
+  "about": "Protected resources for Code's model gateway change-set gate (#1578). A change set that removes or replaces (True or Conditional) any listed resource or stateful type fails. Data-rewriting in-place property changes fail. Image-only gateway changes may touch only the five imageRows. The controlPlane part (State, Slack and turn-record tables, developer sign-in table and keys, secrets, buckets) is checked by the control plane release (scripts/release-protected-gate.ts) on the control plane, runtime and Slack orchestrator stacks; the stateful types apply to every part.",
   "parts": {
     "gateway": {
       "MeterFF56B2C9": "AWS::DynamoDB::GlobalTable",
@@ -32,6 +32,25 @@
     },
     "gatewayImages": {
       "Images2D38C313": "AWS::ECR::Repository"
+    },
+    "controlPlane": {
+      "CallbackSigningKeySecret28D4CB19": "AWS::SecretsManager::Secret",
+      "State1C20CC9A": "AWS::DynamoDB::Table",
+      "Artifacts82DD59A1": "AWS::S3::Bucket",
+      "GithubWebhookSecret": "AWS::SecretsManager::Secret",
+      "InvokeSigningKey2B33EC11": "AWS::KMS::Key",
+      "SlackSecretEA96F13F": "AWS::SecretsManager::Secret",
+      "SlackThreads36E14C1E": "AWS::DynamoDB::Table",
+      "SlackThreadSessions6FD21617": "AWS::S3::Bucket",
+      "TurnRecords69ECFCD9": "AWS::DynamoDB::Table",
+      "ChannelApiSlackAdapterSecret5DDDDC01": "AWS::SecretsManager::Secret",
+      "ChannelApiStateE5478A65": "AWS::DynamoDB::Table",
+      "DeveloperSignInTable26CE739E": "AWS::DynamoDB::Table",
+      "DeveloperSignInTokenKey9F4912A4": "AWS::KMS::Key",
+      "DeveloperSignInTaskTokenKey10D3ED68": "AWS::KMS::Key",
+      "DeveloperSignInPolicyHookKey1CC2C9E2": "AWS::KMS::Key",
+      "ChatGptConnectionKey03C49F9D": "AWS::KMS::Key",
+      "EventLogTable9CC67CCE": "AWS::DynamoDB::Table"
     }
   },
   "statefulTypes": [
@@ -47,6 +66,7 @@
   "dataRewrites": {
     "AWS::SecretsManager::Secret": ["GenerateSecretString", "SecretString"],
     "AWS::DynamoDB::GlobalTable": ["Replicas", "KeySchema"],
+    "AWS::DynamoDB::Table": ["KeySchema"],
     "AWS::KMS::Key": ["KeySpec", "KeyUsage", "Origin", "MultiRegion", "CustomerMasterKeySpec"]
   },
   "imageRows": [

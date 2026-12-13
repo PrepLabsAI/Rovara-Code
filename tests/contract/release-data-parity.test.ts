@@ -1,6 +1,6 @@
 // The parity check (plan 12, M5a): beta's and production's release data are equal except for the short written allow-list, and the check really fails when they are not.
 import { describe, expect, it } from "vitest";
-import { CONTROL_PLANE_RELEASE_PARAMETERS } from "../../scripts/release-data/control-plane.js";
+import { CONTROL_PLANE_RELEASE_PARAMETERS, effectiveWorkerSandboxEgress, foundationOpenPhaseProblem } from "../../scripts/release-data/control-plane.js";
 import { checkParity, diffReleaseData, loadAllowList, parityOk, releaseDataFor, renderParity, runParity, type AllowRow } from "../../scripts/release-data/parity.js";
 
 const beta = releaseDataFor("beta");
@@ -37,6 +37,12 @@ describe("today's release data", () => {
     expect(beta["controlPlane.parameter.TestServiceImages"]).toBe("mirrored");
     expect(production["controlPlane.parameter.TestServiceImages"]).toBe("mirrored");
     expect(diffReleaseData(beta, production).map((d) => d.key)).not.toContain("controlPlane.parameter.TestServiceImages");
+  });
+
+  it("the browser executor image is published on both environments and is not a difference (production matches beta)", () => {
+    expect(beta["runtime.executorImage"]).toBe("publish");
+    expect(production["runtime.executorImage"]).toBe("publish");
+    expect(diffReleaseData(beta, production).map((d) => d.key)).not.toContain("runtime.executorImage");
   });
 
   it("the install default model is the same on both and is not a difference", () => {
@@ -120,6 +126,32 @@ describe("the check fails when it should", () => {
       "controlPlane.context.agentxSigninEnvLabel",
       "slack.app.slashCommands",
     ]);
+  });
+});
+
+describe("sandbox egress is the same on both, effective value included (owner 2026-12-13)", () => {
+  it("is the gateway on beta and production, as the parameter and as the effective value", () => {
+    for (const env of ["beta", "production"] as const) {
+      expect(CONTROL_PLANE_RELEASE_PARAMETERS[env].WorkerSandboxEgress).toBe("gateway");
+      expect(effectiveWorkerSandboxEgress(env)).toBe("gateway");
+    }
+    expect(beta["effective.workerSandboxEgress"]).toBe("gateway");
+    expect(production["effective.workerSandboxEgress"]).toBe("gateway");
+    expect(beta["foundation.openPhase"]).toBe("enabled");
+    expect(production["foundation.openPhase"]).toBe("enabled");
+  });
+
+  it("fails when the effective egress or the foundation's open phase differs, even with the same parameter row", () => {
+    const bridge = { ...production, "effective.workerSandboxEgress": "bridge", "foundation.openPhase": "(not set)" };
+    const result = checkParity(beta, bridge, allow);
+    expect(parityOk(result)).toBe(false);
+    expect(result.failures.map((d) => d.key)).toEqual(["effective.workerSandboxEgress", "foundation.openPhase"]);
+  });
+
+  it("the release refuses a foundation that records no open phase, and names the hand step", () => {
+    expect(foundationOpenPhaseProblem("production", undefined)).toMatch(/Deploy the foundation first with -c agentxOpenPhase=enabled/u);
+    expect(foundationOpenPhaseProblem("beta", "enabled")).toBeUndefined();
+    expect(foundationOpenPhaseProblem("production", "enabled")).toBeUndefined();
   });
 });
 

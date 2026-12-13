@@ -5,6 +5,10 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { createJourneyWorld, MAYA, type JourneyWorld } from "./harness/hosted-core.js";
 import { buildUntilPullRequest, hostReady, planUntilCard, startTask } from "./harness/task.js";
+import { uncheckedCount, type MergeProofStanding } from "../../packages/contracts/src/index.js";
+/** The merge tick for what the merge view showed (Couldn't check and Not proven need one tick, owner 2026-12-13): the count, or nothing when it asked none. */
+const tickOf = (view: { proof?: MergeProofStanding }): { acceptUnchecked?: number } => (view.proof === undefined || uncheckedCount(view.proof) === 0 ? {} : { acceptUnchecked: uncheckedCount(view.proof) });
+
 
 let world: JourneyWorld | undefined;
 afterEach(async () => { await world?.close(); world = undefined; });
@@ -60,13 +64,13 @@ describe("journey 12: merge recovery", () => {
     const ready = await world.maya("GET", `/v1/app/tasks/${taskId}/merge`);
     expect(ready.body, JSON.stringify(ready.body)).toMatchObject({ mayMerge: true, ready: true });
     pullRequest.draft.conflicts = true;
-    const refused = await world.maya("POST", `/v1/app/tasks/${taskId}/merge`, { requestId: randomUUID(), expectedHeads: ready.body.heads, risk: ready.body.risk });
+    const refused = await world.maya("POST", `/v1/app/tasks/${taskId}/merge`, { requestId: randomUUID(), expectedHeads: ready.body.heads, risk: ready.body.risk, ...tickOf(ready.body) });
     expect({ status: refused.status, error: refused.body.error }, "the owner is told").toEqual({ status: 409, error: { code: "MERGE_NOT_READY", message: "The branch conflicts with main. I'm resolving it." } });
     expect(pullRequest.draft.state, "nothing merged").toBe("open");
     pullRequest.draft.conflicts = false;
     await world.runJobs(120);
     const again = await world.maya("GET", `/v1/app/tasks/${taskId}/merge`);
-    const merged = await world.maya("POST", `/v1/app/tasks/${taskId}/merge`, { requestId: randomUUID(), expectedHeads: again.body.heads, risk: again.body.risk });
+    const merged = await world.maya("POST", `/v1/app/tasks/${taskId}/merge`, { requestId: randomUUID(), expectedHeads: again.body.heads, risk: again.body.risk, ...tickOf(again.body) });
     expect(merged.body, JSON.stringify(merged)).toMatchObject({ status: "MERGED" });
     world.proof.assertAllCore();
   }, 180_000);
@@ -84,7 +88,7 @@ describe("journey 12: merge recovery", () => {
     let refusals = 1;
     model.merge = (...args: Parameters<typeof merge>) => (refusals-- > 0 ? { outcome: "refused", reason: "not_mergeable", hostMessage: "A branch rule needs one more review." } : merge(...args));
     const requestId = randomUUID();
-    const press = () => world!.maya("POST", `/v1/app/tasks/${taskId}/merge`, { requestId, expectedHeads: ready.body.heads, risk: ready.body.risk });
+    const press = () => world!.maya("POST", `/v1/app/tasks/${taskId}/merge`, { requestId, expectedHeads: ready.body.heads, risk: ready.body.risk, ...tickOf(ready.body) });
     const refused = await press();
     const told = refused.body.error as { code: string; message: string };
     expect({ status: refused.status, code: told.code }, JSON.stringify(refused.body)).toEqual({ status: 409, code: "MERGE_NOT_READY" });

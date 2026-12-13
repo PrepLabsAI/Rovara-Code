@@ -22,6 +22,7 @@ import { startUpkeepWikiRefresh, type UpkeepRefreshAnswer } from "../core/upkeep
 import type { FileMapRepository } from "../core/wiki/file-map.js";
 import { createWikiStore } from "../core/wiki/store.js";
 import { createUpkeepWikiStarter } from "../core/wiki-build/starter.js";
+import { measuredOf } from "../core/wiki-build/measured.js";
 import type { WikiBuildDeps } from "../core/wiki-build/run.js";
 import type { CoreService } from "./core-runtime.js";
 import { hostOf, wikiMapServiceOf, type HostedWikiMapWiring } from "./wiki-map-routes.js";
@@ -76,7 +77,7 @@ const systemCaller = (companyId: OrgId, project: string): TaskStartCaller => ({ 
  * The upkeep night's `refresh` for one company (`UpkeepNightDeps.refresh`). Always answers an outcome; a refusal the door gives for want of a cap is `no_cost_cap`, every other refusal is thrown as the door threw it
  * (the night records it `failed`).
  */
-export function createHostedWikiRefresh(inputs: HostedWikiRefreshInputs): (project: string, day: string, options: { includeUnwritten: boolean }) => Promise<UpkeepRefreshAnswer> {
+export function createHostedWikiRefresh(inputs: HostedWikiRefreshInputs): (project: string, day: string, options: { includeUnwritten: boolean; auto?: { requestKey: string; rewriteMaps: boolean } }) => Promise<UpkeepRefreshAnswer> {
   const { flow, companyId, now } = inputs;
   if (flow.companyId !== companyId) throw new Error("the refresh is not for this company's flow");
   const wiki = createWikiStore({ store: flow.store, companyId, now });
@@ -124,11 +125,12 @@ export function createHostedWikiRefresh(inputs: HostedWikiRefreshInputs): (proje
         if (found === undefined || found.archived === true) throw agentXError("PROJECT_ARCHIVED", "This project is archived. Restore it to start new work.");
       },
       recordBuild: (record) => wiki.writeBuild(project, record),
+      measured: async () => measuredOf(await wiki.listBuilds(project, 30)),
     };
     return await startUpkeepWikiRefresh({
       build, wiki,
       run: { companyId, admission: inputs.admission, audit: flow.audit, enforces, store: flow.store, tasks: hostedUnattendedTasks(flow), now, ...(inputs.log === undefined ? {} : { log: inputs.log }) },
-    }, { project, day, includeUnwritten: options.includeUnwritten });
+    }, { project, day, includeUnwritten: options.includeUnwritten, ...(options.auto === undefined ? {} : { auto: options.auto }) });
   };
 }
 

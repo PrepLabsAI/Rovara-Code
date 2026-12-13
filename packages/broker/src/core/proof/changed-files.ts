@@ -1,9 +1,9 @@
 // Rovara Code (Plan 6 Task 13): the files a task's workspace diff names, read the way the risk rules and the pull request description need them. The shared `diffStat` (the task view's list) drops a file whose
 // header Git printed in quotes, records only the new name of a rename, and counts a file it cannot count as 0 lines. A risk judged on that list could miss a sensitive file or call a big change small, so this
 // reader keeps the real names (unquoted, both names of a rename) and leaves a count out when the diff has none to give (a new unstaged file, a binary patch, a change of mode or name only): unknown is not 0.
-import { findLoginBypassNotes, findLoginBypasses, isTestPath as isSharedTestPath, redactText, unquoteGitPath, type ChangeRequestFile, type LoginBypassKind } from "@agentx/contracts";
+import { findLoginBypassNotes, findLoginBypasses, isTestPath, redactText, unquoteGitPath, type ChangeRequestFile, type LoginBypassKind } from "@agentx/contracts";
 import { documentedCommandsOfPatch, isCommandDocument } from "./documented-command-text.js";
-import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
+import type { ChangedFileEntry } from "./verification-report.js";
 import { isFixturePath, isSnapshotPath, isTestConfigPath } from "./weakening-paths.js";
 
 /** The most files read; a diff that names this many may name more. */
@@ -273,7 +273,7 @@ function headerNames(rest: string): { from: string; to: string } | undefined {
 /** N4: per path, what the diff ADDS to that file that reads as a way to skip sign-in outside the tests (contracts: one judge for this reader, the build step and the worker's push check; the shared test-path rule). */
 function loginBypassMarks(text: string): Map<string, LoginBypassKind[]> {
   const marks = new Map<string, LoginBypassKind[]>();
-  for (const found of findLoginBypasses(text, isSharedTestPath)) marks.set(found.path, [...(marks.get(found.path) ?? []), found.kind]);
+  for (const found of findLoginBypasses(text, isTestPath)) marks.set(found.path, [...(marks.get(found.path) ?? []), found.kind]);
   return marks;
 }
 const loginBypassOf = (marks: ReadonlyMap<string, LoginBypassKind[]>, path: string): { loginBypass?: LoginBypassKind[] } => (marks.has(path) ? { loginBypass: marks.get(path)! } : {});
@@ -378,7 +378,7 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
     if (!added && names.some(isFixturePath)) file.fixtureChanged = true;
   }
   const bypasses = loginBypassMarks(text);
-  const examples = new Set(findLoginBypassNotes(text, isSharedTestPath).map((note) => note.path));
+  const examples = new Set(findLoginBypassNotes(text, isTestPath).map((note) => note.path));
   const files = all.slice(0, CHANGED_FILES_MAX).map((file) => ({
     ...file, repository: redactText(file.repository), path: redactText(file.path), ...loginBypassOf(bypasses, file.path), ...(examples.has(file.path) ? { localAuthExample: true as const } : {}),
     ...(file.renamedFrom === undefined ? {} : { renamedFrom: redactText(file.renamedFrom) }),

@@ -127,7 +127,7 @@ function checkDataRewrites(row: ChangeRow, rewrites: readonly string[], where: s
   return failures;
 }
 
-export function checkProtected(list: ProtectedList, record: ChangeSetRecord, options: { imageOnly: boolean }): ProtectedResult {
+export function checkProtected(list: ProtectedList, record: Pick<ChangeSetRecord, "part" | "rows">, options: { imageOnly: boolean }): ProtectedResult {
   const failures: string[] = [];
   const notes: string[] = [];
   let checkedRows = 0;

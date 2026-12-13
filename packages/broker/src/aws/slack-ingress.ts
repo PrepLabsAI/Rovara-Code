@@ -82,6 +82,21 @@ const EVENT_RETENTION_SECONDS = 14 * 24 * 60 * 60;
  * posted, so a post that fails (a Slack outage) silences the notice for this long only, and the words said again later are told again.
  */
 const STARTED_NOTICE_RETENTION_SECONDS = 60 * 60;
+const ANSWER_HINT_RETENTION_SECONDS = 24 * 60 * 60;
+
+/** One keyed write that succeeds for the first caller until the key expires: true for that caller, false for any other (a repeat, a retry, the other copy of an event). */
+async function claimOnce(documentClient: { send(command: unknown): Promise<unknown> }, tableName: string, pk: string, nowSeconds: number, keepSeconds: number): Promise<boolean> {
+  try {
+    await documentClient.send(new PutCommand({
+      TableName: tableName, Item: { pk, sk: "META", expiresAt: nowSeconds + keepSeconds },
+      ConditionExpression: "attribute_not_exists(pk) OR expiresAt <= :now", ExpressionAttributeValues: { ":now": nowSeconds },
+    }));
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.name === "ConditionalCheckFailedException") return false;
+    throw error;
+  }
+}
 const SECRET_CACHE_MILLISECONDS = 5 * 60 * 1_000;
 
 export type SlackIngressLog = (event: string, fields: Readonly<Record<string, string | number | boolean>>) => void;
@@ -187,6 +202,8 @@ export interface SlackIngressDependencies extends SlackCompanyDependencies {
      * nothing (never more than once, so never without a claim); a claim that cannot be made throws.
      */
     claimStartedNotice?: (threadSubject: string, taskId: string, nowSeconds: number) => Promise<boolean>;
+    /** True for at most one caller per thread and task for a day: the one "mention @Rovara to answer" hint a plain reply gets while the task waits for answers. Absent: no hint (never more than once, so never without a claim). */
+    claimAnswerHint?: (threadSubject: string, taskId: string, nowSeconds: number) => Promise<boolean>;
   };
   /**
    * Captures an explicit, signed @AgentX reply only for a task the current owner can access. Used in a shared
@@ -320,7 +337,7 @@ export async function recordIntakeThroughBroker(invoke: (event: Record<string, u
 /** What the broker did with a task-thread reply; `small_talk` (decision 134): not saved, the reply is small talk. */
 export type ThreadNoteOutcome = "captured" | "duplicate" | "refused" | "small_talk";
 /** L4-U5d: for a task the core owns the broker also names the notice to say back (`notice`: a code, the words are `THREAD_INPUT_WORDS`'s) and says it is the core's (`core`). */
-export interface ThreadNoteAnswer { outcome: ThreadNoteOutcome; notice?: ThreadInputNotice; core?: true; /** SLACK-UX-1207: with the notice `already_started`, the path the task runs on and its page (each only where the broker knew it). */ started?: { path?: "QUICK" | "FULL"; link?: string }; /** UX lane I: with the notice `plan_note_saved`, the task's page. */ link?: string }
+export interface ThreadNoteAnswer { outcome: ThreadNoteOutcome; notice?: ThreadInputNotice; core?: true; /** SLACK-UX-1207: with the notice `already_started`, the path the task runs on and its page (each only where the broker knew it). */ started?: { path?: "QUICK" | "FULL"; link?: string }; /** UX lane I: with the notice `plan_note_saved`, the task's page. */ link?: string; /** With the notice `status_answer`: the task's status line. */ words?: string }
 
 export async function recordThreadNoteThroughBroker(
   invoke: (event: Record<string, unknown>) => Promise<BrokerReply>,
@@ -334,7 +351,15 @@ export async function recordThreadNoteThroughBroker(
   if (body.outcome !== "captured" && body.outcome !== "duplicate" && body.outcome !== "refused" && body.outcome !== "small_talk") throw new Error("broker thread note failed");
   // The core's answers also say which fixed words to use; anything that is not one of ours is not a notice.
   const started = body.notice === "already_started" ? startedOf(body.started) : undefined;
-  return { outcome: body.outcome, ...(body.core === true && isThreadInputNotice(body.notice) ? { notice: body.notice, core: true as const } : body.core === true ? { core: true as const } : {}), ...(started === undefined ? {} : { started }), ...(body.notice === "plan_note_saved" && typeof body.link === "string" ? { link: body.link } : {}) };
+  return { outcome: body.outcome, ...(body.core === true && isThreadInputNotice(body.notice) ? { notice: body.notice, core: true as const } : body.core === true ? { core: true as const } : {}), ...(started === undefined ? {} : { started }), ...noticeDetailsOf(body) };
+}
+
+/** The words a notice carries beyond its code: the task's page for `plan_note_saved`, the task's status line (bounded) for `status_answer`. */
+function noticeDetailsOf(body: Record<string, unknown>): { link?: string; words?: string } {
+  return {
+    ...(body.notice === "plan_note_saved" && typeof body.link === "string" ? { link: body.link } : {}),
+    ...(body.notice === "status_answer" && typeof body.words === "string" && body.words.length <= 1_000 ? { words: body.words } : {}),
+  };
 }
 
 /** What the broker said of a task that already started: only the path's own two words and a string for the link (`alreadyStartedWords` checks the link again before it is said). */
@@ -921,6 +946,8 @@ async function workflowThreadReply(
     else await ephemeral(dependencies, log, thread, mention.userId, smallTalkReply(smallTalk, "task"));
     return respond(200, { ok: true });
   }
+  // A plain reply while the task waits for answers is not an answer: told once per thread how to answer (the mention's own plain copy is the mention's, never a hint).
+  if (answer.core === true && answer.notice === "mention_to_answer") return answerHint(dependencies, log, mention, taskId);
   // Never the reply's text.
   log("thread_note.recorded", { eventId, taskId, outcome, kind: mention.kind });
   // Only a mention asked AgentX something, so only a mention is answered, and only its sender sees it. A
@@ -928,7 +955,7 @@ async function workflowThreadReply(
   if (mention.kind === "mention") {
     // L4-U5d: a task the core owns says its own fixed words, privately, and is never sent on as a question: the question reader answers from the old task records, which a core task does not have.
     if (answer.core === true) {
-      if (outcome !== "duplicate") await ephemeral(dependencies, log, thread, mention.userId, threadInputWordsOf(isThreadInputNotice(answer.notice) ? answer.notice : outcome === "captured" ? "note_saved" : "not_saved", answer.link));
+      await tellCoreAnswer(dependencies, log, mention, outcome, answer);
       return respond(200, { ok: true });
     }
     // The note is saved. A mention that could be a question is sent to the Slack service to decide; it answers or
@@ -937,6 +964,12 @@ async function workflowThreadReply(
     await ephemeral(dependencies, log, thread, mention.userId, outcome === "refused" ? THREAD_NOTE_NOT_SAVED : TASK_NOTE_SAVED_TEXT);
   }
   return respond(200, { ok: true });
+}
+
+/** What a task the core owns says back, privately, to the person who mentioned it: its status line, or the fixed words of its notice (nothing for a duplicate). */
+async function tellCoreAnswer(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, outcome: ThreadNoteOutcome, answer: ThreadNoteAnswer): Promise<void> {
+  if (answer.notice === "status_answer" && answer.words !== undefined) await ephemeral(dependencies, log, mention.thread, mention.userId, answer.words);
+  else if (outcome !== "duplicate") await ephemeral(dependencies, log, mention.thread, mention.userId, threadInputWordsOf(isThreadInputNotice(answer.notice) ? answer.notice : outcome === "captured" ? "note_saved" : "not_saved", answer.link));
 }
 
 /** Slack also delivers an @AgentX reply as a plain message: this is that plain copy (its app_mention copy is the one handled). */
@@ -954,6 +987,24 @@ function threadNoteInput(mention: SlackMention, taskId: string, text: string, sm
   const { thread, eventId, userId, messageTs } = mention;
   return { taskId, thread, userId, messageTs, eventId, text,
     ...(smallTalk ? { smallTalk: true as const } : {}), ...(mention.kind === "mention" ? { mention: true as const } : {}), ...(choiceWord ? { choiceWord: true as const } : {}) };
+}
+
+/**
+ * A plain reply (no mention) in a task's thread while the task waits for answers: it is not saved, and the thread is told once how to answer. The claim is made before anything is posted, so a second reply, a Slack retry
+ * or the mention's other copy says nothing more; a claim that cannot be made says nothing, and the event is not retried. Logs carry ids and a flag only.
+ */
+async function answerHint(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, taskId: string): Promise<HttpResponse> {
+  const { thread, eventId } = mention;
+  if (mention.kind !== "message" || isPlainMentionCopy(mention)) return ignore(log, "answer_hint_not_for_this_copy", { eventId });
+  let notify = false;
+  try {
+    notify = dependencies.sharedTask?.claimAnswerHint === undefined ? false : await dependencies.sharedTask.claimAnswerHint(slackThreadSubject(thread), taskId, Math.floor((dependencies.now ?? Date.now)() / 1_000));
+  } catch (error) {
+    log("answer_hint.claim_failed", { eventId, errorName: errorName(error) });
+  }
+  log("answer_hint.checked", { eventId, taskId, notified: notify });
+  if (notify) await post(dependencies, log, thread, threadInputWordsOf("mention_to_answer"), "answer_hint.notice_failed");
+  return respond(200, { ok: true });
 }
 
 /**
@@ -1658,18 +1709,11 @@ export function awsSlackRouterDependencies(transport: SlackRouterTransport, comp
             ...(record.workflowThread === true ? { workflowThread: true as const } : {}) };
         },
         async claimStartedNotice(threadSubject: string, taskId: string, nowSeconds: number) {
-          try {
-            await documentClient.send(new PutCommand({
-              TableName: threadsTableName,
-              Item: { pk: `STARTED_NOTICE#${threadSubject}#${taskId}`, sk: "META", expiresAt: nowSeconds + STARTED_NOTICE_RETENTION_SECONDS },
-              ConditionExpression: "attribute_not_exists(pk) OR expiresAt <= :now",
-              ExpressionAttributeValues: { ":now": nowSeconds },
-            }));
-            return true;
-          } catch (error) {
-            if (error instanceof Error && error.name === "ConditionalCheckFailedException") return false;
-            throw error;
-          }
+          return await claimOnce(documentClient, threadsTableName, `STARTED_NOTICE#${threadSubject}#${taskId}`, nowSeconds, STARTED_NOTICE_RETENTION_SECONDS);
+        },
+        // The same keyed write with its own key and a day's keeping: one hint per thread and task, not one per message.
+        async claimAnswerHint(threadSubject: string, taskId: string, nowSeconds: number) {
+          return await claimOnce(documentClient, threadsTableName, `ANSWER_HINT#${threadSubject}#${taskId}`, nowSeconds, ANSWER_HINT_RETENTION_SECONDS);
         },
         async claimNotice(threadSubject: string, nowSeconds: number, kind: "view" | "closed") {
           try {

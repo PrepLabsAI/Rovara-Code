@@ -1,5 +1,6 @@
 // The deployment's seams for the Get ready session (SESSION-1): the project's code repositories with their code hosts (the same list the answers and the scan read), the heads the run is pinned to, and the scan of one
 // repository through SCAN's memo, which the worker's `repo_result` callback uses to assign each line's source.
+import type { FixtureDrafting } from "../core/test-env/fixture-drafting.js";
 import { BROKER_SETTINGS, LEGACY_INSTALL_LAYOUT, WORKER_SETTING_PARAMETERS, codeRepositoriesOf, environmentSettingsPrefix, type AuditSink, type DocumentStore, type OrgId } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { codeHostForRecord } from "../plugins/routing.js";
@@ -95,7 +96,7 @@ export function sessionAutoSave(input: { companyId: OrgId; store: DocumentStore;
  * ONE-PLAN 1210 M6b: what a stored repository row of a Get ready run proved is folded into the project's profile (profile-run.ts), with the run as evidence. The names of the project's stored secrets are read (names and
  * states only, never a value) so an app that needs a secret nobody stored reads "needs STRIPE_KEY" and not "unknown". Best effort and never throws into the report.
  */
-export function sessionProfile(input: { companyId: OrgId; store: DocumentStore; now: () => number; repositories: SessionRepositories }): (run: RunScope, row: Record<string, unknown>, scan: ScanRepo | undefined, baseline?: SetupBaselineOutcome) => Promise<void> {
+export function sessionProfile(input: { companyId: OrgId; store: DocumentStore; now: () => number; repositories: SessionRepositories; /** Fakes of the outside APIs the repository calls are drafted at the end of Get ready (bounded, never fails the run). */ fixtureDrafting?: FixtureDrafting | undefined }): (run: RunScope, row: Record<string, unknown>, scan: ScanRepo | undefined, baseline?: SetupBaselineOutcome) => Promise<void> {
   return async (run, row, scan, baseline) => {
     const found = await input.repositories(input.companyId, run.project);
     const repo = typeof row["repo"] === "string" ? row["repo"] : "";
@@ -104,6 +105,7 @@ export function sessionProfile(input: { companyId: OrgId; store: DocumentStore; 
     const secretsStored = async (project: string): Promise<ReadonlySet<string>> =>
       new Set((await readProjectSecretRows(input.store, input.companyId, project)).filter((secret) => effectiveState(secret, input.now()) === "set").map((secret) => secret.name));
     await recordRunInProfile({ store: input.store, now: input.now, secretsStored }, { orgId: input.companyId, project: run.project, taskId: run.taskId, handle, row: row as unknown as ProfileRow, scan, repositoryCount: found.handles.length, baseline });
+    if (typeof row["commit"] === "string" && /^[a-f0-9]{40,64}$/u.test(row["commit"])) await input.fixtureDrafting?.atGetReady({ project: run.project, handle, commit: row["commit"] }).catch(() => undefined);
   };
 }
 

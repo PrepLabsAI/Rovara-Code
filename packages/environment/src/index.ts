@@ -9,4 +9,10 @@ export { javaMajorOf, readVersions } from "./scan/versions.js";
 export { MAX_WORKSPACE_DIRS, detectGoBuild, goDirectives, safeRelative, unquote } from "./scan/go.js";
 export { blankBlocks, detectJavaBuild } from "./scan/java.js";
 export * from "./scan/run.js";
+export { gradleMajorOf, otherGradle, type GradleMajor, type GradleSwap } from "./scan/gradle-swap.js";
 export * from "./profile/index.js";
+export * from "./outside-api/detect.js";
+// The dependency detectors (test services D1-D7), shared by the broker (profile, task start) and the worker. The rest of the detectors stay behind `@agentx/environment/env-detect/<file>`.
+export { runDetectors, DEPENDENCY_DETECTOR_NAMES, type DependencyCandidate, type Detection } from "./env-detect/index.js";
+export { detectDependenciesGuarded } from "./env-detect/guarded.js";
+export { listableDependencies } from "./env-detect/wire.js";

@@ -177,8 +177,8 @@ describe("every surface asks the one function, and none keeps a copy of the rule
   const read = (path: string): string => readFileSync(join(import.meta.dirname, "../..", path), "utf8");
 
   it("the three plan entries are the plan-decider rule, and no other entry is", () => {
-    // The two overrides (owner decision 2026-12-11) and "Design first" on a Quick plan (the second design review decision point) are decided by the same people, by the same function.
-    expect(TASK_ACTION_ENTRIES.filter((entry) => entry.who === "plan-decider").map((entry) => entry.id).sort()).toEqual([...PLAN_MOVES, "plan.approve-anyway", "hold.release", "design.first"].sort());
+    // The two overrides (owner decision 2026-12-11) and "Design first" on a Quick plan (the second design review decision point) are decided by the same people, by the same function; so are PROMPT-CHECKS' three plan-card moves (add, edit and delete an AI behaviour check, 12-13), which change what approving the plan approves.
+    expect(TASK_ACTION_ENTRIES.filter((entry) => entry.who === "plan-decider").map((entry) => entry.id).sort()).toEqual([...PLAN_MOVES, "plan.approve-anyway", "hold.release", "design.first", "prompt_check.add", "prompt_check.delete", "prompt_check.edit"].sort());
     // Stop keeps its own rule, and the other moves stay the owner's.
     expect(TASK_ACTION_ENTRIES.find((entry) => entry.id === "task.stop")!.who).toBe("owner-or-admin");
     expect(TASK_ACTION_ENTRIES.find((entry) => entry.id === "task.close")!.who).toBe("owner");

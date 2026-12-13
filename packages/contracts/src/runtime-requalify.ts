@@ -24,6 +24,15 @@ export const REQUALIFY_TAGS = {
   runKey: "agentx:qualification-run",
 } as const;
 
+/**
+ * The CDK context `agentx:autoRequalifyPin` (infra/lib/control-plane.ts) and its one value. `machine-image`: the renewal never writes the worker AMI pin (the machine image step is the only writer,
+ * docs/architecture/machine-image-pin.md) and launches its runner from the AMI the pin holds when that is a machine image. Absent: the renewal pins the AMI it qualified on, as before.
+ */
+export const REQUALIFY_PIN_MACHINE_IMAGE = "machine-image";
+
+/** The renewal Lambda's fixed name in an install (the release role may invoke exactly this function, so the name cannot be left to CloudFormation). */
+export const requalifyStepsFunctionName = (resourcePrefix: string): string => `${resourcePrefix}-runtime-requalify-steps`;
+
 /** Why a renewal step refused or gave up. The alert and the run record carry only these codes. */
 export const REQUALIFY_REASON_CODES = [
   "launch-failed", "not-ready", "qualification-failed", "drain-timeout", "retire-failed", "cost-guard",

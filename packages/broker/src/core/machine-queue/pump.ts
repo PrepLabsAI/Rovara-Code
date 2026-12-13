@@ -198,6 +198,7 @@ export async function runMachineQueue(deps: TaskFlowDeps): Promise<QueueReport |
   const live = (await liveRows(deps, mine, limits.company, now, report)).map((row) => ({ ...row, vcpu: roomWeight(row.vcpu, limits.installVcpu) }));
   report.waiting = live.length;
   if (live.length === 0) return report;
+  try { deps.capacity.observe?.({ waiting: live.length, oldestWaitSeconds: Math.max(0, Math.round((now - Math.min(...live.map((row) => row.enqueuedAt))) / 1000)) }); } catch { /* a metric never stops the pass */ }
   if (limits.drain === true) return drainLine(deps, live, limits.company, now, report);
   const installRow = await deps.store.get(INSTALL_SLOTS_KEY);
   const install = installCapOf(limits.installVcpu, installRow, now);

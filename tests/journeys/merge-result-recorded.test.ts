@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { wakeMergeTracking } from "../../packages/broker/src/services/merge-tracking.js";
-import { EVENTS_AUDIT_QUEUE } from "../../packages/contracts/src/index.js";
+import { EVENTS_AUDIT_QUEUE, uncheckedCount, type MergeProofStanding } from "../../packages/contracts/src/index.js";
 import type { AuditEventV2 } from "@preplabsai/rovara-code-api";
 import { createJourneyWorld, MAYA, type JourneyWorld } from "./harness/hosted-core.js";
 import { buildUntilPullRequest, hostReady, planUntilCard, startTask } from "./harness/task.js";
@@ -17,6 +17,9 @@ type Workflow = { stage: string; state: string; outcome?: string; revision: numb
 /** The audit events of one action the core staged (the relay has not taken them away in this harness). */
 const eventsSaying = (journey: JourneyWorld, action: string) => journey.harness.db.find((row) => row["entityType"] === "OUTBOX" && row["queue"] === EVENTS_AUDIT_QUEUE).map((row) => row["body"] as AuditEventV2).filter((event) => event.action === action);
 
+/** The merge tick for what the merge view showed (Couldn't check and Not proven need one tick, owner 2026-12-13): the count, or nothing when it asked none. */
+const tickOf = (view: { proof?: MergeProofStanding }): { acceptUnchecked?: number } => (view.proof === undefined || uncheckedCount(view.proof) === 0 ? {} : { acceptUnchecked: uncheckedCount(view.proof) });
+
 describe("G1205-249: the merge press records the merge at once", () => {
   it("a merge then an immediate read says merged, and a webhook's wake and the sweep after it add nothing", async () => {
     world = await createJourneyWorld();
@@ -28,7 +31,7 @@ describe("G1205-249: the merge press records the merge at once", () => {
     await hostReady(world, pullRequest);
     const view = await world.maya("GET", `/v1/app/tasks/${taskId}/merge`);
     expect(view.body, JSON.stringify(view)).toMatchObject({ mayMerge: true, ready: true });
-    const pressed = await world.maya("POST", `/v1/app/tasks/${taskId}/merge`, { requestId: randomUUID(), expectedHeads: view.body.heads, risk: view.body.risk });
+    const pressed = await world.maya("POST", `/v1/app/tasks/${taskId}/merge`, { requestId: randomUUID(), expectedHeads: view.body.heads, risk: view.body.risk, ...tickOf(view.body) });
     expect(pressed.status, JSON.stringify(pressed.body)).toBe(200);
 
     // NO job has run: the press itself recorded it.

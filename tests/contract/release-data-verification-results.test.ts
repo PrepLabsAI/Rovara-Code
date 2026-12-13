@@ -119,10 +119,14 @@ describe("the release data the control plane deploy carries", () => {
   });
 
   it("the verification results context is on for beta and production (owner 2026-12-12), and its key is the infra's; each environment names itself", () => {
-    expect(CONTROL_PLANE_RELEASE_CONTEXT.beta).toEqual({ [RELEASE_ENVIRONMENT_CONTEXT_KEY]: "beta", [VERIFICATION_RESULTS_CONTEXT_KEY]: "1" });
-    expect(CONTROL_PLANE_RELEASE_CONTEXT.production).toEqual({ [RELEASE_ENVIRONMENT_CONTEXT_KEY]: "production", [VERIFICATION_RESULTS_CONTEXT_KEY]: "1" });
-    expect(controlPlaneContextArguments("beta")).toEqual(["-c", `${RELEASE_ENVIRONMENT_CONTEXT_KEY}=beta`, "-c", `${VERIFICATION_RESULTS_CONTEXT_KEY}=1`]);
-    expect(controlPlaneContextArguments("production")).toEqual(["-c", `${RELEASE_ENVIRONMENT_CONTEXT_KEY}=production`, "-c", `${VERIFICATION_RESULTS_CONTEXT_KEY}=1`]);
+    // PLATFORM-SAFETY: agentxMachineInstallVcpu rides the same context (the install vCPU cap; tests/contract/machine-capacity-release.test.ts).
+    // The automatic renewal's four keys ride the same data (tests/contract/release-requalify.test.ts holds them); only the two this test is about are named here.
+    expect(CONTROL_PLANE_RELEASE_CONTEXT.beta).toMatchObject({ [RELEASE_ENVIRONMENT_CONTEXT_KEY]: "beta", [VERIFICATION_RESULTS_CONTEXT_KEY]: "1" });
+    expect(CONTROL_PLANE_RELEASE_CONTEXT.production).toMatchObject({ [RELEASE_ENVIRONMENT_CONTEXT_KEY]: "production", [VERIFICATION_RESULTS_CONTEXT_KEY]: "1" });
+    expect(controlPlaneContextArguments("beta")).toEqual(expect.arrayContaining(["-c", `${RELEASE_ENVIRONMENT_CONTEXT_KEY}=beta`, "-c", `${VERIFICATION_RESULTS_CONTEXT_KEY}=1`]));
+    expect(controlPlaneContextArguments("production")).toEqual(expect.arrayContaining(["-c", `${RELEASE_ENVIRONMENT_CONTEXT_KEY}=production`, "-c", `${VERIFICATION_RESULTS_CONTEXT_KEY}=1`]));
+    expect(CONTROL_PLANE_RELEASE_CONTEXT.beta).toMatchObject({ agentxMachineInstallVcpu: "240" });
+    expect(CONTROL_PLANE_RELEASE_CONTEXT.production).toMatchObject({ agentxMachineInstallVcpu: "240" });
   });
 
   it("decides the environment by account, never by profile name: beta only in the beta account", () => {
@@ -171,7 +175,8 @@ describe("the release data the control plane deploy carries", () => {
     expect(body).toContain("...data.controlPlaneContextArguments(environment),");
     expect(body).toContain("...data.controlPlaneParameterArguments(environment, CONTROL_PLANE_STACK),");
     expect(body).toContain("data.parameterWasNowLines(environment,");
-    expect(body.indexOf("data.parameterWasNowLines(")).toBeLessThan(body.indexOf('runner.run("npx"'));
+    expect(body.indexOf("data.parameterWasNowLines(")).toBeLessThan(body.indexOf("deployBehindProtectedGate("));
+    expect(body).toContain('part: "controlPlane"');
     expect(body).toContain("const environment = data.releaseEnvironmentFor(accountId, knownBetaAccount(process.env));");
     // Loaded after the build, never at the top (tests/contract/release-fresh-checkout.test.ts keeps the static closure free of packages/).
     expect(source).toContain('releaseData = await import("./release-data/control-plane.js");');

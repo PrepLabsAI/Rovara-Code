@@ -17,6 +17,8 @@ import { describeHoldRelease, holdReleaseRisk, holdReleaseWhen, performHoldRelea
 import { performRemindAdmins, remindAdminsWhen } from "./effects/remind-admins.js";
 import { performRetryReviews, retryReviewsWhen } from "./effects/retry-reviews.js";
 import { describeDesignFirst, designFirstWhen, performDesignFirst } from "./effects/design-first.js";
+import { describeKeepGoing, keepGoingRisk, keepGoingWhen, performKeepGoing } from "./effects/keep-going.js";
+import { describePromptCheck, performPromptCheck, promptCheckRisk, promptCheckWhen } from "./effects/prompt-checks.js";
 import type { TaskActionEntry } from "./types.js";
 
 const routine = (): TaskActionRisk => "routine";
@@ -29,8 +31,8 @@ const retryLabel = (task: TaskRecord): string => mergeWaitRetryLabel(task.workfl
 export const TASK_ACTION_ENTRIES: readonly TaskActionEntry[] = [
   { id: "plan.approve", who: "plan-decider", risk: planApproveRisk, dialog: () => false, label: approveLabel, when: (env, task, caller) => planApproveWhen(env, task, caller), describe: (env, caller, task) => describeApprove(env, caller, task), perform: performApprove },
   { id: "plan.approve-anyway", who: "plan-decider", risk: planApproveAnywayRisk, label: wordsOf("plan.approve-anyway"), when: (env, task, caller) => planApproveAnywayWhen(env, task, caller), describe: (env, caller, task) => describeApproveAnyway(env, caller, task), perform: performApproveAnyway },
-  { id: "plan.request-changes", who: "plan-decider", risk: routine, label: wordsOf("plan.request-changes"), when: (env, task, caller) => planWhen(env, task, caller), describe: describeRequestChanges, perform: performRequestChanges },
-  { id: "plan.reject", who: "plan-decider", risk: routine, label: wordsOf("plan.reject"), when: (env, task, caller) => planWhen(env, task, caller), describe: describeReject, perform: performReject },
+  { id: "plan.request-changes", who: "plan-decider", risk: routine, label: wordsOf("plan.request-changes"), when: (env, task, caller) => planWhen(env, task, caller, true), describe: describeRequestChanges, perform: performRequestChanges },
+  { id: "plan.reject", who: "plan-decider", risk: routine, label: wordsOf("plan.reject"), when: (env, task, caller) => planWhen(env, task, caller, true), describe: describeReject, perform: performReject },
   { id: "hold.release", who: "plan-decider", risk: holdReleaseRisk, label: wordsOf("hold.release"), when: (env, task) => holdReleaseWhen(env, task), describe: describeHoldRelease, perform: performHoldRelease },
   { id: "step.retry", who: "owner", risk: money, label: retryLabel, dialog: (task) => task.workflow !== undefined && retryKindOf(task.workflow) === "checks" && checkChoiceOf(task.workflow) !== undefined, when: (_env, task) => stepRetryWhen(task), describe: (env, _caller, task) => describeStepRetry(env, task), perform: performStepRetry },
   { id: "task.review", who: "owner", risk: money, label: () => stepRetryLabel("REVIEW"), dialog: () => false, when: (_env, task) => reviewWhen(task), describe: describeReview, perform: performReview },
@@ -52,6 +54,9 @@ export const TASK_ACTION_ENTRIES: readonly TaskActionEntry[] = [
   { id: "people.take-ownership", who: "take-over", risk: routine, label: wordsOf("people.take-ownership"), when: (env, task, caller) => takeOwnershipWhen(env, task, caller), describe: describeTakeOwnership, perform: performTakeOwnership },
   { id: "task.remind-admins", who: "owner", risk: routine, label: wordsOf("task.remind-admins"), when: (env, task, caller) => remindAdminsWhen(env, task, caller), perform: performRemindAdmins },
   { id: "design.first", who: "plan-decider", risk: money, label: wordsOf("design.first"), when: (env, task, caller) => designFirstWhen(env, task, caller), describe: (env, caller, task, binding) => describeDesignFirst(env, caller, task, binding), perform: performDesignFirst },
+  { id: "task.keep-going", who: "owner", risk: keepGoingRisk, label: wordsOf("task.keep-going"), when: (env, task) => keepGoingWhen(env, task), describe: describeKeepGoing, perform: performKeepGoing },
+  // PROMPT-CHECKS: the plan card's AI behaviour inputs (served on the `prompt_checks` group of `alsoApproving`, never as a secondary button). Each press is the plan's Ask for changes, written by Code.
+  ...(["prompt_check.edit", "prompt_check.delete", "prompt_check.add"] as const).map((id): TaskActionEntry => ({ id, who: "plan-decider", risk: promptCheckRisk, label: wordsOf(id), when: promptCheckWhen(), describe: describePromptCheck(id), perform: performPromptCheck(id) })),
   // Held for the second cut: declared, never offered (a surface lists them as excluded, with their reason).
   { id: "people.add", who: "held", risk: () => "high", label: wordsOf("people.add"), when: heldWhen, perform: performHeld },
   { id: "people.set-role", who: "held", risk: () => "high", label: wordsOf("people.set-role"), when: heldWhen, perform: performHeld },

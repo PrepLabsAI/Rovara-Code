@@ -18,7 +18,7 @@ const waitingForMerge = () => WorkflowSnapshotSchema.parse({
 const heads = [{ repositoryId: "demo", number: 7, headSha: "b".repeat(40) }];
 
 /** A merge host whose proof standing the test can move. */
-function hostWith(standing: { couldNotCheck: number; failed: number; failedChecks?: number | undefined } | undefined) {
+function hostWith(standing: { couldNotCheck: number; notProvenCount?: number | undefined; failed: number; failedChecks?: number | undefined } | undefined) {
   const state = { standing };
   const pressed = vi.fn(async () => undefined);
   const merge: MergeHost = { standing: async () => ({ may: true }), readiness: async () => ({ ready: true, risk: "low", heads, ...(state.standing === undefined ? {} : { proof: state.standing }) }), press: pressed };
@@ -47,6 +47,29 @@ describe("the merge form lists the inputs of the proof standing (the same list t
       { kind: "text", id: "failed_reason", required: true },
     ]);
     expect(described.confirm!.lines).toEqual(expect.arrayContaining(["2 requirements couldn't be checked.", "1 requirement failed."]));
+  });
+});
+
+describe("owner 12-13: a requirement that reads Not proven needs the same tick, in the same words on the form and the confirm", () => {
+  it("not-proven requirements add the tick whose value is the sum, and the confirm says both counts", async () => {
+    const world = await seed({ workflow: waitingForMerge() });
+    const { merge, pressed } = hostWith({ couldNotCheck: 1, notProvenCount: 2, failed: 0 });
+    const env = envOf(world, merge);
+    const offer = (await stateOffers(env, await taskOf(world.h))).find((entry) => entry.id === "task.merge")!;
+    const described = describeOk(await describeAction(env, ownerCaller(world), { actionId: "task.merge", taskId: TASK_ID, binding: offer.binding }));
+    expect(described.spec.fields).toMatchObject([{ kind: "choice", id: "accept_unchecked", required: true, checkbox: true, options: [{ value: "3", label: "I accept that 1 requirement couldn't be checked and 2 requirements are not proven" }] }]);
+    expect(described.confirm!.lines).toEqual(expect.arrayContaining(["1 requirement couldn't be checked.", "2 requirements are not proven."]));
+    expect((await performRegistryAction(env, ownerCaller(world), press("task.merge", offer.binding, { confirmDigest: described.confirmDigest!, values: { accept_unchecked: "3" } }))).status).toBe("done");
+    expect(pressed).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ acceptUnchecked: 3 }));
+  });
+  it("only not-proven requirements: the tick alone", async () => {
+    const world = await seed({ workflow: waitingForMerge() });
+    const { merge } = hostWith({ couldNotCheck: 0, notProvenCount: 1, failed: 0 });
+    const env = envOf(world, merge);
+    const offer = (await stateOffers(env, await taskOf(world.h))).find((entry) => entry.id === "task.merge")!;
+    const described = describeOk(await describeAction(env, ownerCaller(world), { actionId: "task.merge", taskId: TASK_ID, binding: offer.binding }));
+    expect(described.spec.fields.map((field) => field.id)).toEqual(["accept_unchecked"]);
+    expect(described.confirm!.lines).toContain("1 requirement is not proven.");
   });
 });
 
