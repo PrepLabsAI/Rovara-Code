@@ -3,9 +3,9 @@
 // directory that has a hint for a tool decides that tool (a package in a monorepo may have its own). The files are read where the command runs (the workspace, or a sealed round's copy of the recorded commit) by
 // `readVersions`, the scan's own reader (packages/environment/src/scan/versions.ts), except Node, whose range logic stays in env-detect/node-version.ts.
 // Safety, unchanged: reads are small and bounded and never follow a link; nothing here runs or downloads anything; every PATH folder and every environment value comes from a fixed table below, never from repository
-// text; no agent-writable folder is ever put on PATH. Node, Java and the image's own Rust: a file the task wrote can only choose between versions the image carries. A pinned Rust is the one exception in substance: rustup
-// (an image folder) runs the toolchain it finds in RUSTUP_HOME, which is in the workspace cache, so that toolchain has the cache's trust (home-cache.ts: agent-plantable, like CARGO_HOME's config.toml, which can already
-// replace rustc or the test runner for every Rust repository), not the image's. A trusted read-only toolchain store would lift it (design section 9).
+// text; no agent-writable folder is ever put on PATH. A file the task wrote can only choose between versions the image carries and the TOOL STORE holds (tool-store.ts: pinned, hash-checked, installed by the worker, mounted read-only).
+// Two kinds of command (`Catalogue.proof`): the agent's own shell, setup and readiness, where a pinned Rust still comes from rustup into the workspace cache (agent-plantable; home-cache.ts), and a PROOF command (the checks and
+// the sealed rounds, proof-tools.ts), which finds its tools only in the image and the store: a version in neither is refused in words, never replaced by something found in the workspace.
 import { existsSync } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -14,9 +14,11 @@ import { readVersions } from "@agentx/environment";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
 import { DEFAULT_NODE_MAJOR, detectNodeMajor } from "./env-detect/node-version.js";
 import { chooseJava, DEFAULT_JAVA_MAJOR, JAVA_PROGRAMS } from "./runtime-java.js";
-import { choosePython, isPythonProgram } from "./runtime-python.js";
+import { choosePython, IMAGE_PYTHON, isPythonProgram, OFFERED_PYTHON } from "./runtime-python.js";
 import { chooseGo } from "./runtime-go.js";
-import { chooseRust, isRustProgram, RUSTUP_BIN } from "./runtime-rust.js";
+import { chooseRust, chooseStoredRust, isRustProgram, RUSTUP_BIN } from "./runtime-rust.js";
+import { chooseStoredGo, isGoProgram } from "./runtime-go.js";
+import { createStoreView, toolStoreRoot, type StoreView } from "./tool-store.js";
 
 /** Where the image keeps the Nodes that are not the default (environments/base/Dockerfile). Node 22 is the image's own and has no folder. */
 export const NODE_24_BIN = "/opt/rovara/node/24/bin";
@@ -31,6 +33,10 @@ export interface Catalogue {
   jdks(): Readonly<Record<number, string>>;
   /** The folder with rustup and its proxies, or undefined when the image has none. */
   rustupBin(): string | undefined;
+  /** The tool store (tool-store.ts), or undefined on a machine without one. */
+  store?: StoreView | undefined;
+  /** True for a proof command (the checks, the sealed rounds): tools only from the image and the store, nothing fetched into the workspace. */
+  proof?: boolean;
 }
 
 /** The image's JDKs: Temurin 21 at /opt/rovara/java (the default; `JAVA_HOME` already names it), and 8, 11 and 17 at /opt/rovara/jdk/<major> when an image carries them (see the design: they are not baked while the image is at its size budget). */
@@ -43,7 +49,17 @@ function imageJdks(): Readonly<Record<number, string>> {
   }
   return found;
 }
-export const IMAGE_CATALOGUE: Catalogue = { nodeBin: (major) => NODE_BINS[major], jdks: imageJdks, rustupBin: () => (existsSync(`${RUSTUP_BIN}/rustup`) ? RUSTUP_BIN : undefined) };
+/** The store this machine's environment names, or undefined (none set, or not a plain path: then there is no store, and nothing is offered from it). */
+function machineStore(): StoreView | undefined {
+  try { const root = toolStoreRoot(); return root === undefined ? undefined : createStoreView(root); } catch { return undefined; }
+}
+/** The catalogue of this machine: the image's tools, and the tool store when there is one. `proof`: for a check or a sealed round. */
+export function machineCatalogue(proof = false): Catalogue {
+  return { nodeBin: (major) => NODE_BINS[major], jdks: imageJdks, rustupBin: () => (existsSync(`${RUSTUP_BIN}/rustup`) ? RUSTUP_BIN : undefined), store: machineStore(), proof };
+}
+
+/** What a proof command ends with when its tool versions cannot be worked out: it is not started, rather than started with whatever is on the machine. */
+const PROOF_UNKNOWN: { refuse: NonNullable<Decision["refuse"]> } = { refuse: { runs: () => true, sentence: "Rovara could not work out which tool versions this command needs" } };
 
 /** The runtime a command gets, and what the run records as `toolchainUsed` (a tool with no hint in the repository is not listed: the default is not a claim). */
 export interface SelectedRuntime extends CommandRuntime {
@@ -126,11 +142,22 @@ const javaChooser: Chooser = {
   files: JAVA_FILES,
   async choose(reader, catalogue) {
     const jdks = catalogue.jdks();
-    const choice = chooseJava(await readVersions({ ...reader, truncated: false }, "."), Object.keys(jdks).map(Number).sort((a, b) => a - b));
+    const store = catalogue.store;
+    // What the machine can run: the image's JDKs and the tool store's (installed or installable from the manifest).
+    const offered = [...new Set([...Object.keys(jdks).map(Number), ...(store?.offered("jdk").map(Number) ?? [])])].sort((a, b) => a - b);
+    const choice = chooseJava(await readVersions({ ...reader, truncated: false }, "."), offered);
     if (choice === undefined) return undefined;
     const used = choice.used === undefined ? {} : { used: { java: choice.used } };
     if (choice.refusal !== undefined) return { ...used, refuse: { runs: (program) => JAVA_PROGRAMS.has(program), sentence: choice.refusal } };
-    const root = choice.major === undefined || choice.major === DEFAULT_JAVA_MAJOR ? undefined : jdks[choice.major];
+    if (choice.major === undefined || choice.major === DEFAULT_JAVA_MAJOR) return used;
+    let root = jdks[choice.major];
+    if (root === undefined && store !== undefined) {
+      // A store JDK: installed before the command starts, by this worker, from the pinned manifest; one that cannot be installed is refused, never replaced by another.
+      const major = String(choice.major);
+      const got = store.root("jdk", major) !== undefined ? { root: store.root("jdk", major)! } : await store.install("jdk", major);
+      if ("failed" in got) return { used: { java: `needs ${major}` }, refuse: { runs: (program) => JAVA_PROGRAMS.has(program), sentence: `needs Java ${major}; ${got.failed}` } };
+      root = got.root;
+    }
     return { ...used, ...(root === undefined ? {} : { pathPrefix: [`${root}/bin`], env: { JAVA_HOME: root } }) };
   },
 };
@@ -140,11 +167,18 @@ const javaChooser: Chooser = {
 const pythonChooser: Chooser = {
   tool: "python",
   files: [".python-version", ".tool-versions", "mise.toml", ".mise.toml"],
-  async choose(reader) {
-    const choice = choosePython(await readVersions({ ...reader, truncated: false }, "."));
+  async choose(reader, catalogue) {
+    const store = catalogue.store;
+    // A work command: uv fetches the build it needs into the workspace cache. A proof command: the image's Pythons and the tool store's only (uv is told never to download: proof-tools.ts).
+    const offered = catalogue.proof === true ? [...new Set([...IMAGE_PYTHON, ...(store?.offered("python") ?? [])])].sort((a, b) => Number(a.split(".")[1]) - Number(b.split(".")[1])) : OFFERED_PYTHON;
+    const choice = choosePython(await readVersions({ ...reader, truncated: false }, "."), offered);
     if (choice === undefined) return undefined;
     if (choice.refusal !== undefined) return { used: { python: choice.used }, refuse: { runs: isPythonProgram, sentence: choice.refusal } };
-    return { used: { python: choice.used }, env: { UV_PYTHON: choice.minor! } };
+    if (catalogue.proof !== true || store === undefined || IMAGE_PYTHON.includes(choice.minor!)) return { used: { python: choice.used }, env: { UV_PYTHON: choice.minor! } };
+    const got = store.root("python", choice.minor!) !== undefined ? { root: store.root("python", choice.minor!)! } : await store.install("python", choice.minor!);
+    if ("failed" in got) return { used: { python: `needs ${choice.minor!}` }, refuse: { runs: isPythonProgram, sentence: `needs Python ${choice.minor!}; ${got.failed}` } };
+    // The store's folder is first on PATH, so plain `python3` is the pinned Python here (not Debian's).
+    return { used: { python: choice.minor! }, pathPrefix: [`${got.root}/bin`], env: { UV_PYTHON: choice.minor! } };
   },
 };
 
@@ -154,6 +188,7 @@ const rustChooser: Chooser = {
   tool: "rust",
   files: ["rust-toolchain.toml", "rust-toolchain"],
   async choose(reader, catalogue, workspaceRoot) {
+    if (catalogue.proof === true) return proofRust(await readVersions({ ...reader, truncated: false }, "."), catalogue);
     const rustup = catalogue.rustupBin();
     const choice = chooseRust(await readVersions({ ...reader, truncated: false }, "."), rustup !== undefined);
     if (choice === undefined) return undefined;
@@ -164,14 +199,39 @@ const rustChooser: Chooser = {
   },
 };
 
+/** A proof command's Rust: the image's, or an installed (or installable) store version whose folder is first on PATH. No rustup, no RUSTUP_HOME of the workspace. */
+async function proofRust(versions: Parameters<typeof chooseStoredRust>[0], catalogue: Catalogue): Promise<Decision | undefined> {
+  const store = catalogue.store;
+  const choice = chooseStoredRust(versions, store?.offered("rust") ?? []);
+  if (choice === undefined) return undefined;
+  const refuse = { runs: isRustProgram, sentence: choice.refusal ?? "" };
+  if (choice.refusal !== undefined) return { used: { rust: choice.used }, refuse };
+  if (choice.stored === undefined || store === undefined) return { used: { rust: choice.used } };
+  const got = store.root("rust", choice.stored) !== undefined ? { root: store.root("rust", choice.stored)! } : await store.install("rust", choice.stored);
+  if ("failed" in got) return { used: { rust: `needs ${choice.stored}` }, refuse: { ...refuse, sentence: `needs Rust ${choice.stored}; ${got.failed}` } };
+  return { used: { rust: choice.used }, pathPrefix: [`${got.root}/bin`] };
+}
+
 // ---- Go (nothing to select: the `go` command switches toolchains itself; this records which Go that is)
 
 const goChooser: Chooser = {
   tool: "go",
   files: ["go.mod"],
-  async choose(reader) {
-    const choice = chooseGo(await readVersions({ ...reader, truncated: false }, "."));
-    return choice === undefined ? undefined : { used: { go: choice.used } };
+  async choose(reader, catalogue) {
+    const versions = await readVersions({ ...reader, truncated: false }, ".");
+    if (catalogue.proof !== true) {
+      const choice = chooseGo(versions);
+      return choice === undefined ? undefined : { used: { go: choice.used } };
+    }
+    // A proof command never lets `go` switch itself (GOTOOLCHAIN=local): a Go newer than the image's is a store Go, or a refusal in words.
+    const store = catalogue.store;
+    const choice = chooseStoredGo(versions, store?.offered("go") ?? []);
+    if (choice === undefined) return undefined;
+    if (choice.refusal !== undefined) return { used: { go: choice.used }, refuse: { runs: isGoProgram, sentence: choice.refusal } };
+    if (choice.stored === undefined || store === undefined) return { used: { go: choice.used } };
+    const got = store.root("go", choice.stored) !== undefined ? { root: store.root("go", choice.stored)! } : await store.install("go", choice.stored);
+    if ("failed" in got) return { used: { go: `needs ${choice.stored}` }, refuse: { runs: isGoProgram, sentence: `needs Go ${choice.stored}; ${got.failed}` } };
+    return { used: { go: choice.used }, pathPrefix: [`${got.root}/bin`] };
   },
 };
 
@@ -189,7 +249,7 @@ async function decideIn(directory: string, undecided: readonly Chooser[], catalo
     const own = present.filter((file) => chooser.files.includes(file));
     if (own.length === 0) continue;
     const reader: DirectoryReader = { paths: own, read: (path) => (own.includes(path) ? readRegular(join(directory, path)) : Promise.resolve(undefined)) };
-    const decision = await chooser.choose(reader, catalogue, workspaceRoot).catch(() => undefined);
+    const decision = await chooser.choose(reader, catalogue, workspaceRoot).catch(() => (catalogue.proof === true ? PROOF_UNKNOWN : undefined));
     if (decision !== undefined) decided.set(chooser, decision);
   }
   return decided;
@@ -199,7 +259,7 @@ async function decideIn(directory: string, undecided: readonly Chooser[], catalo
  * The runtime for a command run in `cwd` (absolute, under `rootPath`): the PATH folders to put FIRST and the environment variables to set, for the tools whose files ask for something other than the image's default.
  * Never throws: a command is never held up by this.
  */
-export async function runtimeFor(rootPath: string, cwd: string, catalogue: Catalogue = IMAGE_CATALOGUE): Promise<SelectedRuntime> {
+export async function runtimeFor(rootPath: string, cwd: string, catalogue: Catalogue = machineCatalogue()): Promise<SelectedRuntime> {
   try {
     // Both through realpath: the sealed round hands the canonical root, the working sandbox the path as configured.
     const root = await realpath(resolve(rootPath));
@@ -228,11 +288,11 @@ export async function runtimeFor(rootPath: string, cwd: string, catalogue: Catal
       return refusals.find((refusal) => programs.some((program) => refusal.runs(program)))?.sentence;
     };
     return { pathPrefix, env, used, ...(refusals.length === 0 ? {} : { refuse }) };
-  } catch { /* a command is never held up by this */ }
-  return NOTHING;
+  } catch { /* a work command is never held up by this; a proof command that cannot be placed does not run */ }
+  return catalogue.proof === true ? { ...NOTHING, refuse: () => PROOF_UNKNOWN.refuse.sentence } : NOTHING;
 }
 
 /** The tool versions the repository's top folder asks for (what the Get ready row records as `toolchainUsed`). Reads the same files the same way the commands do. */
-export async function toolchainUsedIn(directory: string, catalogue: Catalogue = IMAGE_CATALOGUE): Promise<Record<string, string>> {
+export async function toolchainUsedIn(directory: string, catalogue: Catalogue = machineCatalogue()): Promise<Record<string, string>> {
   return { ...(await runtimeFor(directory, directory, catalogue)).used };
 }

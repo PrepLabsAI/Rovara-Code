@@ -400,6 +400,28 @@ describe("reading what the helper answered", () => {
     expect(helper.args).toContain(OPERATION);
     await started.stop();
   });
+
+  it("CLEAN-PROOF-2: when the round's commands run in a container of their own (a clean proof round), the helper's network is joined by THAT container, and the working sandbox is not touched", async () => {
+    const daemon = fakeDaemon();
+    const ROUND = "agentx-task-op-round-87654321";
+    daemon.containers.push({ id: "cround", name: ROUND, labels: {}, networks: new Map([[TASK_SANDBOX_NETWORK, "172.20.0.6"]]), args: [], running: true });
+    const environment = await offered();
+    const launcher = hostedFakesLauncherFor({ sandbox: { name: SANDBOX }, testServices: false, devcontainer: false, requested: true, docker: daemon.docker, rootPath: await scratch(), workspaceId: WORKSPACE, operationId: OPERATION, roundBudgetMs: () => 600_000, environment })!;
+    const started = await launcher.start({ fakes: FAKES, variables: ["PETS_API_URL"], sandboxName: ROUND });
+    const connects = daemon.calls.filter((call) => call[0] === "network" && call[1] === "connect");
+    expect(connects).toHaveLength(1);
+    expect(connects[0]!.at(-1)).toBe(ROUND);
+    const round = daemon.containers.find((c) => c.name === ROUND)!;
+    expect([...round.networks.keys()].some((name) => /^rovara-svc-/u.test(name))).toBe(true);
+    expect([...daemon.containers.find((c) => c.name === SANDBOX)!.networks.keys()].some((name) => /^rovara-svc-/u.test(name))).toBe(false);
+    // The round's container leaves the network again when the helper stops.
+    await started.stop();
+    expect([...round.networks.keys()].some((name) => /^rovara-svc-/u.test(name))).toBe(false);
+    // Without a name, the working sandbox is joined, as before.
+    const plain = await launcher.start({ fakes: FAKES, variables: ["PETS_API_URL"] });
+    expect(daemon.calls.filter((call) => call[0] === "network" && call[1] === "connect").at(-1)!.at(-1)).toBe(SANDBOX);
+    await plain.stop();
+  });
 });
 
 describe("the call arithmetic", () => {

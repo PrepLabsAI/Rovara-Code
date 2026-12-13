@@ -57,7 +57,11 @@ export interface StartedHostedFakes {
 }
 /** Starts a helper for ONE round with the fakes built from the customer's descriptions. A rejection makes the round's commands "Not run: Rovara could not start its fakes for this round." */
 export interface HostedFakesLauncher {
-  start(input: { readonly fakes: readonly GeneralFakeServiceFake[]; readonly variables: readonly string[] }): Promise<StartedHostedFakes>;
+  start(input: {
+    readonly fakes: readonly GeneralFakeServiceFake[]; readonly variables: readonly string[];
+    /** CLEAN-PROOF-2: the container the round's commands run in, when it is not the task's working sandbox (a clean proof round runs them in a container of its own): the helper's network is joined by THAT container. Absent: the working sandbox. */
+    readonly sandboxName?: string | undefined;
+  }): Promise<StartedHostedFakes>;
 }
 export interface GeneralFakesRoundPlan {
   readonly services: readonly GeneralFakeService[];
@@ -217,9 +221,9 @@ async function startFakes(plan: GeneralFakesRoundPlan, onCall: (outcome: CallOut
 }
 
 /** The hosted helper for one round: the fakes are built here (the worker reads the customer's descriptions) and handed to the launcher as a set; the sandbox's variables point at the helper. */
-async function startHosted(plan: GeneralFakesRoundPlan, launcher: HostedFakesLauncher): Promise<StartedFakes> {
+async function startHosted(plan: GeneralFakesRoundPlan, launcher: HostedFakesLauncher, sandboxName: string | undefined): Promise<StartedFakes> {
   const fakes = await buildFakes(plan);
-  const started = await launcher.start({ fakes, variables: plan.services.map((service) => service.variable) });
+  const started = await launcher.start({ fakes, variables: plan.services.map((service) => service.variable), ...(sandboxName === undefined ? {} : { sandboxName }) });
   return { environment: started.environment, drain: () => started.drain(), stop: () => started.stop() };
 }
 
@@ -251,7 +255,8 @@ export function withGeneralFakesRound(plan: GeneralFakesRoundPlan | undefined, r
     calls.push(outcome);
   };
   const ensure = (): Promise<StartedFakes> => {
-    started ??= (plan.hosted === undefined ? startFakes(plan, onCall) : startHosted(plan, plan.hosted)).catch((): never => { throw new CheckNotRunError(GENERAL_FAKE_NOT_RUN_SENTENCES.start_failed); });
+    // The hosted helper joins the container the round's commands run in: the runners say which (a clean proof round's, made when asked), else it is the working sandbox.
+    started ??= (plan.hosted === undefined ? startFakes(plan, onCall) : Promise.resolve().then(() => runners.sandboxName?.()).then((sandboxName) => startHosted(plan, plan.hosted!, sandboxName))).catch((error: unknown): never => { throw error instanceof CheckNotRunError ? error : new CheckNotRunError(GENERAL_FAKE_NOT_RUN_SENTENCES.start_failed); });
     return started;
   };
   // Hosted: what the helper answered since the last read, folded into the same facts the local server reports call by call. A record that cannot be read marks every check of the round (fail closed).

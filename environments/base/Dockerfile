@@ -155,8 +155,9 @@ FROM public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63
 # iptables (TS-SEAL-5): the sealed check round starts one short-lived helper container of this image, with NET_ADMIN alone, joined to the check sandbox's network namespace, to drop its traffic to Docker's embedded
 # resolver (127.0.0.11) before any command runs (packages/worker/src/check-sandbox.ts `resolverGuardRunArgs`). It is run as `iptables-nft`, which talks netlink and needs no other capability. The sandbox itself has
 # no capability, so the binary does nothing there.
+# xz-utils (TOOL-STORE): the worker unpacks the tool store's Rust archives (.tar.xz, packages/worker/src/tool-store.ts); the slim base has no xz.
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends ca-certificates curl git git-lfs iproute2 iptables openssh-client python3 python3-pip python3-venv tini=0.19.0-1+b3 \
+    && apt-get install --yes --no-install-recommends ca-certificates curl git git-lfs iproute2 iptables openssh-client python3 python3-pip python3-venv tini=0.19.0-1+b3 xz-utils \
       build-essential cmake pkg-config libssl-dev libffi-dev zlib1g-dev libsqlite3-dev libpq-dev libxml2-dev libxslt1-dev libicu72 \
       ruby ruby-dev php-cli php-curl php-mbstring php-xml php-zip composer unzip zip \
     && rm -rf /var/lib/apt/lists/*

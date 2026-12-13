@@ -12,6 +12,9 @@
 // and `build.gradle`; the rule that keeps it so is that registry configuration for Gradle or cargo stays in `.agentx-registry-*` and never in GRADLE_USER_HOME or CARGO_HOME. A cache over ~5 GiB (or a
 // volume with under ~4 GiB free) is dropped whole before a preparation's setup (home-cache-prune.ts).
 //
+// That is the AGENT's cache. A PROOF command (a check, a sealed round) never takes its tools, configuration or installed programs from here: they come from the image and the read-only tool store, with clean homes made new before each
+// command and only dependency data linked in (proof-tools.ts, tool-store.ts; design TOOL-STORE-DESIGN-1212.md).
+//
 // HOME and XDG_CONFIG_HOME are never set here: config files (`.npmrc`, `pip.conf`, `~/.m2/settings.xml`, git config) stay per container, so a planted config cannot redirect a later registry session.
 import { join, resolve } from "node:path";
 

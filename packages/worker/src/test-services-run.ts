@@ -32,10 +32,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants, readFileSync } from "node:fs";
 import { open, readFile, realpath, stat } from "node:fs/promises";
-import { resolve, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import {
   CATALOG_REGISTRY_ROOT, TEST_SERVICES_LIMIT_DEFAULTS, TEST_SERVICES_OVER_LIMIT_SENTENCE, TEST_SERVICES_WORKER_MAX_CONTAINERS_VARIABLE, TEST_SERVICES_WORKER_MAX_HELPER_MEMORY_VARIABLE, catalogSigningKeysCompiledIn, OWNER_LIST_CATALOG_ENV, OWNER_LIST_REGISTRY, isGcpPackFamily, normalizeOwnerList, ownerCatalogOf, ownerImageReferences, PrepullListSchema, ServiceCatalogSchema, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, TEST_SERVICES_USAGE_LIMITS, TEST_SERVICES_USAGE_RESULT_KEY, TestServicesUsageRecordSchema, AWS_EMULATOR_ENGINE_VERSION, agentXError, awsPlanNeedsAllServices, catalogEntryById, catalogRepositoryName, checkEmulatorEngine, normaliseAwsServiceKey,
-  type CatalogEdition, type CatalogEntry, type ServiceCatalog, type TaskAwsResource, type TaskDependencyPlan, type TestEnvTaskPlan, type TestServicesStartFailure, type TestServicesUsageRecord,
+  joinProofNotes, notCleanNoteOf, type CatalogEdition, type CatalogEntry, type CheckEntry, type ServiceCatalog, type TaskAwsResource, type TaskDependencyPlan, type TestEnvTaskPlan, type TestServicesStartFailure, type TestServicesUsageRecord,
 } from "@agentx/contracts";
 import { TASK_SANDBOX_IMAGE_ENVIRONMENT, type TaskSandbox } from "./task-sandbox.js";
 import { SANDBOX_TARGET, executionFor } from "./execution-target.js";
@@ -77,6 +77,7 @@ import { createDockerCli, type DockerCli } from "./docker-cli.js";
 import type { CheckRunners } from "./verification/checks.js";
 import { hiddenWorkspaceDirectories } from "./workspace-state.js";
 import { assertNoInstallSecrets } from "./install-secrets.js";
+import { proofStoreRoot } from "./proof-tools.js";
 
 /** The artifact the usage record is written to after every sealed round (latest wins). s1-broker's evidence step reads it by this name. */
 export const TEST_SERVICES_USAGE_ARTIFACT = "test-services-usage.json";
@@ -654,9 +655,42 @@ function workingExec(docker: DockerCli, files: HelperFiles, sandboxName: string,
 
 // ---- the run
 
+/** CLEAN-PROOF-2: where a sealed round's code is: the workspace, or the clean checkout a proof round made for the side being checked (and the repositories' folders in it). Rejects, before anything is started, when that checkout cannot be made. */
+async function roundWhere(cleanRoots: CleanRoundRoots | undefined, root: string, repositoryPaths: readonly string[]): Promise<{ root: string; repositoryPaths: readonly string[] }> {
+  if (cleanRoots === undefined) return { root, repositoryPaths };
+  const cleanRoot = await cleanRoots.sealedRoot();
+  return { root: cleanRoot, repositoryPaths: repositoryPaths.map((path) => join(cleanRoot, relative(root, path))) };
+}
+
+/** CLEAN-PROOF-2: with a clean root the round's own labelling (private packages from the workspace); without one, a result that ran says it was not on a clean copy, with the reason. */
+function markedEntries(entries: readonly CheckEntry[], cleanRoots: CleanRoundRoots | undefined, notCleanReason: string | undefined): CheckEntry[] {
+  if (cleanRoots !== undefined) return cleanRoots.markEntries(entries);
+  if (notCleanReason === undefined) return [...entries];
+  const note = notCleanNoteOf(notCleanReason);
+  return entries.map((entry) => (entry.after === "passed" || entry.after === "failed" || entry.after === "timed_out" ? { ...entry, proofNote: joinProofNotes(entry.proofNote, note)! } : entry));
+}
+
+/**
+ * CLEAN-PROOF-2: what a clean proof round gives the sealed rounds of a task with test services (proof-round.ts, `sealed`): the folder to mount in place of the workspace (a clean checkout of the exact commit, trusted dependencies installed, for the
+ * side being checked now), where the checks' reports are, the original-code seam that makes the other side, and the labelling of the results (private packages that came from the workspace).
+ */
+export interface CleanRoundRoots {
+  sealedRoot(): Promise<string>;
+  reportRoot(): string;
+  originalCode: NonNullable<CheckRunners["originalCode"]>;
+  markEntries(entries: readonly CheckEntry[]): CheckEntry[];
+}
+
 export interface TestServicesRun {
   /** The dependency ids of the run, in the plan's order. */
   readonly ids: readonly string[];
+  /**
+   * CLEAN-PROOF-2: from now on every sealed round mounts the clean checkout `roots` makes instead of the workspace, and the original code is checked in a clean checkout of its commit too (not by swapping the workspace's files).
+   * Called once, before the first round.
+   */
+  useCleanRoots(roots: CleanRoundRoots): void;
+  /** CLEAN-PROOF-2: the rounds cannot be made on a clean copy (no proof round for this stage): every result that ran carries the not-clean note with this reason, never silently. */
+  markNotClean(reason: string): void;
   /** The runners of an official check round: sealed. `base` (the working sandbox's runners) is not used for any check. */
   checkRunners(base: CheckRunners): CheckRunners;
   /** The usage record as of now (health asked again, the name server's record read), or undefined when it cannot be built. */
@@ -745,6 +779,8 @@ interface RoundState {
   dnsStarted: boolean;
   /** TS-UX-1 item 9: loads a seed file into THIS round's helpers (for the seeds and every reseed after a reset). */
   applyFixture: SeedPorts["applyFixture"];
+  /** CLEAN-PROOF-2: where this round's code is: the workspace, or the clean checkout a proof round made for the side being checked. The seeds, their files and the checks all read from here. */
+  where: { root: string; repositoryPaths: readonly string[] };
   /** The round's dependencies as they are seeded and put back (the emulator's carry its `prepare` step, bound to THIS round's emulator and token). */
   resetDeps: readonly ResetDependency[];
   /** Slice 2: reads this round's emulator's request ledger (absent when the plan has no emulator). */
@@ -811,6 +847,9 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
   let recordLost = false;
   const lostRecord = (): TestServicesUsageRecord => ({ ...failedStartRecord(ids, new Map(ids.map((id) => [id, "not_healthy" as const]))), ...(emulatorBase === undefined ? {} : { aws: UNREADABLE_AWS_USAGE }) });
   let redactor: ServiceRedactor = createServiceRedactor([]);
+  /** CLEAN-PROOF-2: set once by the stage (`useCleanRoots`), before the first round. */
+  let cleanRoots: CleanRoundRoots | undefined;
+  let notCleanReason: string | undefined;
 
   /** One teardown step: a failure is a warning with the step's name and a redacted reason, and the next step still runs. */
   const step = async (name: string, action: () => Promise<unknown>): Promise<void> => {
@@ -852,13 +891,13 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
    * project's infrastructure code declares AS THEY ARE NOW (the candidate tree) and creates them through `POST /_rovara/seed` (TS22). Fail closed: an unreadable file, a resource that is not in its strict form or an emulator that
    * does not confirm every resource is a failed seed.
    */
-  const dependencyOf = (item: Resolved, session: ServiceSession, phaseFiles: HelperFiles, phaseRunId: string): ResetDependency => {
+  const dependencyOf = (item: Resolved, session: ServiceSession, phaseFiles: HelperFiles, phaseRunId: string, where: { root: string; repositoryPaths: readonly string[] } = { root, repositoryPaths: input.repositoryPaths }): ResetDependency => {
     const emulator = item.emulator;
     if (emulator === undefined) return item.resetDependency;
     return {
       ...item.resetDependency,
       prepare: async (signal) => {
-        const read = await Promise.all(emulator.refs.map((ref) => readAwsResourcesFromIac({ ref, services: emulator.services, rootPath: root, repositoryPaths: input.repositoryPaths }))).catch((error: unknown) => {
+        const read = await Promise.all(emulator.refs.map((ref) => readAwsResourcesFromIac({ ref, services: emulator.services, rootPath: where.root, repositoryPaths: where.repositoryPaths }))).catch((error: unknown) => {
           // The reason is a fixed note, never a name or a path; the run sees only the fixed seed sentence.
           if (error instanceof EmulatorSeedError && error.note !== undefined) log({ event: "test-services.seed.refused", note: error.note });
           throw error;
@@ -954,7 +993,8 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
   try {
     if (input.workingPhase === false) {
       // No working phase: the sandbox keeps its commands as they are, and `dispose()` still tears the rounds down.
-      input.sandbox.attachServices({ wrapExec: (inner) => inner, teardown });
+      // `restartable`: this sandbox joined no services network and holds no working-phase wiring, so a clean proof round may kill its container and start an empty one under the same name.
+      input.sandbox.attachServices({ wrapExec: (inner) => inner, teardown, restartable: true });
     } else {
       const working = materializeAll(bases, "working", await fetchFixtures(bases, input.fixtureDelivery, input.signal));
       const workingEnv = environmentFor("working", working, repoEndpointNames);
@@ -1005,10 +1045,13 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
     const check = (): void => { if (!active) throw new TestServicesError("start_failed"); };
     check();
     await closeRound(false);
+    // CLEAN-PROOF-2: the round's code is a clean checkout of the exact commit with trusted dependencies (a proof round made it: the agent stopped, no workspace file, no workspace dependency); without one it is the workspace, as before, and the
+    // results say so. A clean copy that could not be made is a check that did not run, before anything of the services is started.
+    const where = await roundWhere(cleanRoots, root, input.repositoryPaths);
     rounds += 1;
     const number = rounds;
     // The init files are read again from the candidate tree as it is NOW (the agent may have edited them), with the same checks as at the start.
-    const current = await Promise.all(bases.map(async (base) => ({ ...base, files: await initFilesOf(base.plan, root, input.repositoryPaths) })));
+    const current = await Promise.all(bases.map(async (base) => ({ ...base, files: await initFilesOf(base.plan, where.root, where.repositoryPaths) })));
     let fixtures: ReadonlyMap<string, string>;
     try {
       fixtures = await fetchFixtures(current, input.fixtureDelivery, signal);
@@ -1018,7 +1061,7 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
     }
     const resolved = materializeAll(current, "check", fixtures);
     // The names are read again for each round: the agent may have edited a `.env` or a settings file since the last one, and a round's variables must name what the code it checks reads.
-    const environment = environmentFor("check", resolved, emulatorBase === undefined ? [] : await repoAwsEndpointNames({ repositoryPaths: input.repositoryPaths }));
+    const environment = environmentFor("check", resolved, emulatorBase === undefined ? [] : await repoAwsEndpointNames({ repositoryPaths: where.repositoryPaths }));
     secrets.push(...helperSecretValues(resolved.map((item) => item.request)), ...environment.secretValues);
     redactor = createServiceRedactor(secrets);
     const roundRedactor = redactor;
@@ -1043,9 +1086,9 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
       };
       const roundHelpers = session.helpers;
       plan = checkSandboxPlan({
-        net, taskId: input.operationId, image: config.probeImage, guardImage: config.guardImage, rootPath: root, maskedPaths: await hiddenWorkspaceDirectories(root), filesDir: roundFiles.directory,
+        net, taskId: input.operationId, image: config.probeImage, guardImage: config.guardImage, rootPath: where.root, maskedPaths: await hiddenWorkspaceDirectories(where.root), filesDir: roundFiles.directory,
         helpers: roundHelpers.flatMap((helper) => helper.aliases.map((alias) => ({ alias, address: helper.address }))), sinkholeIp: runNetworkHelperIp(slot, SINKHOLE_HELPER_INDEX),
-        workingSandboxName: input.sandbox.name,
+        workingSandboxName: input.sandbox.name, toolStore: proofStoreRoot(),
       });
       await writeCheckSandboxFiles(plan);
       dnsStarted = true;
@@ -1057,7 +1100,7 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
 
       // The sealed round: the working sandbox was never on this network; the check sandbox starts inside `withSealedCheckRound`.
       // The working phase's network is where the working sandbox belongs (none when the run has no working phase).
-      const setup: SealedRoundSetup = { docker, hasDevcontainer: false, workingPhaseNetwork: workSession === undefined ? null : { name: workSession.network.name, ip: workSession.network.workingSandboxIp }, plan, rootPath: root, files: roundFiles, environment, redactor: roundRedactor, signal };
+      const setup: SealedRoundSetup = { docker, hasDevcontainer: false, workingPhaseNetwork: workSession === undefined ? null : { name: workSession.network.name, ip: workSession.network.workingSandboxIp }, plan, rootPath: where.root, files: roundFiles, environment, redactor: roundRedactor, signal };
       let release!: () => void;
       const closed = new Promise<void>((done) => { release = done; });
       let handOver!: (runners: CheckRunners) => void;
@@ -1074,14 +1117,14 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
 
       // The round's own emulator: its prepare step (the project's declared resources, created through the control API with THIS round's token) and its ledger port.
       const roundRunId = `${runId}-r${String(number)}`;
-      const roundDeps = resolved.map((item) => dependencyOf(item, session!, roundFiles, roundRunId));
+      const roundDeps = resolved.map((item) => dependencyOf(item, session!, roundFiles, roundRunId, where));
       const emulatorItem = resolved.find((item) => item.emulator !== undefined);
       const roundLedger = emulatorItem === undefined ? undefined : emulatorLedgerPort(controlTargetOf(emulatorItem, session, roundFiles, roundRunId));
       const countedRound = countResets(session);
       const roundFakes = resolved.flatMap((item) => (item.fake === undefined ? [] : [{ id: item.plan.id, digest: item.fake.digest }]));
-      const applyFixture = seedFileApplier({ docker, rootPath: root, repositoryPaths: input.repositoryPaths, items: resolved, helpers: session.helpers, log, onLoaded: noteSeedFile });
+      const applyFixture = seedFileApplier({ docker, rootPath: where.root, repositoryPaths: where.repositoryPaths, items: resolved, helpers: session.helpers, log, onLoaded: noteSeedFile });
       const state: RoundState = {
-        applyFixture, number, session, counted: countedRound.session, resets: countedRound.resets, plan, files: roundFiles, redactor: roundRedactor, startMs, dnsStarted, runners, sealedClose: closeSealed,
+        applyFixture, where, number, session, counted: countedRound.session, resets: countedRound.resets, plan, files: roundFiles, redactor: roundRedactor, startMs, dnsStarted, runners, sealedClose: closeSealed,
         services: resolved.flatMap((item) => (item.env === undefined ? [] : [{ name: item.plan.id, host: item.env.host, env: Object.fromEntries(buildServiceEnvironment({ sandbox: "check", sinkholeUrl: SINKHOLE_URL, dependencies: [item.env] }).entries) }])),
         resetDeps: roundDeps, ledger: roundLedger, fakes: roundFakes.length === 0 ? undefined : fakeUsagePort(docker, session, roundFakes),
       };
@@ -1089,7 +1132,7 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
 
       // The seeds run INSIDE the round, in the sealed sandbox, from the candidate code: the agent's own migrations are applied, and the helpers hold nothing but what the seeds made.
       const seedSignal = AbortSignal.any([AbortSignal.timeout(SEED_LIMIT_MS), signal]);
-      const roundSeeds = seedPorts((command, seedsSignal) => runners.runProjectCommand(command, seedsSignal), applyFixture, root, input.repositoryPaths);
+      const roundSeeds = seedPorts((command, seedsSignal) => runners.runProjectCommand(command, seedsSignal), applyFixture, where.root, where.repositoryPaths);
       for (const item of resolved) {
         try {
           await seedRun(state.counted, state.resetDeps.filter((dependency) => dependency.id === item.plan.id), roundSeeds, seedSignal);
@@ -1153,9 +1196,15 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
 
   const run: TestServicesRun = {
     ids,
+    useCleanRoots(roots) { cleanRoots = roots; },
+    markNotClean(reason) { notCleanReason = reason; },
     checkRunners() {
       return {
         kind: "sealed",
+        // CLEAN-PROOF-2: with a clean root, the original code is a clean checkout of its commit (never the workspace's files swapped in place), the checks' reports are in the folder the sealed sandbox mounted, and a result that used a private
+        // package from the workspace says so. Without one, a result that ran says it was not on a clean copy.
+        ...(cleanRoots === undefined ? {} : { originalCode: cleanRoots.originalCode, reportRoot: () => cleanRoots!.reportRoot() }),
+        markEntries: (entries: readonly CheckEntry[]): CheckEntry[] => markedEntries(entries, cleanRoots, notCleanReason),
         runProjectCommand: async (command, signal, session) => {
           const result = await currentRound().runProjectCommand(command, signal, session);
           if (result.exitCode !== 0 || result.timedOut) checkFailed = true;
@@ -1175,7 +1224,7 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
           if (open === undefined || open.runners === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "the sealed check round is not open, so no check was run");
           const runners = open.runners;
           try {
-            await resetForNextCheck(open.counted, open.resetDeps, seedPorts((command, seedsSignal) => runners.runProjectCommand(command, seedsSignal), open.applyFixture, root, input.repositoryPaths), signal);
+            await resetForNextCheck(open.counted, open.resetDeps, seedPorts((command, seedsSignal) => runners.runProjectCommand(command, seedsSignal), open.applyFixture, open.where.root, open.where.repositoryPaths), signal);
           } catch (error) {
             for (const id of ids) failures.set(id, "reset_failed");
             throw error;

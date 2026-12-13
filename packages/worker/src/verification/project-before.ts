@@ -209,7 +209,7 @@ async function measureOnOriginal(input: Parameters<typeof measureProjectBefore>[
         const round = await runChecks({ source: "project", readiness: [command], projectBefore: ["unknown"] }, input.runners, { budgetMs: Math.max(0, allowed - (began - started)), signal: input.signal });
         const entry = round.entries[0];
         if (entry === undefined || entry.after === "not_run" || entry.after === "unknown") continue;
-        input.measured.set(projectCheckKey(command), { outcome: entry.after, couldNotRun: couldNotRunBy(entry), failing: FAILED(entry.after) ? await failingTestsOf(root, command, began) : undefined, signature: failureSignatureOf(entry.output), otherLines: otherFailureLinesOf(entry.output), outputRead: readFailingTestIds(entry.output) });
+        input.measured.set(projectCheckKey(command), { outcome: entry.after, couldNotRun: couldNotRunBy(entry), failing: FAILED(entry.after) ? await failingTestsOf(input.runners.reportRoot?.() ?? root, command, began) : undefined, signature: failureSignatureOf(entry.output), otherLines: otherFailureLinesOf(entry.output), outputRead: readFailingTestIds(entry.output) });
       }
     });
   } catch (error) {

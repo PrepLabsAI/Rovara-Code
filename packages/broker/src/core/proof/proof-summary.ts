@@ -182,6 +182,7 @@ function assertionVerdict(requirementId: string, text: string, input: ProofSumma
 function evidenceOf(row: ProofRow, link: string): EvidenceRef[] {
   return row.evidence.filter((item: ProofEvidence) => item.state === "proven" || item.state === "passed").map((item) => ({
     kind: item.kind === "scenario" ? ("browser" as const) : row.basis === "file_content" ? ("file" as const) : ("check" as const),
+    // The evidence label is the check's own; its proof note (CLEAN-PROOF-2) rides on the check (`reason` in the checks list) until the one notes[] model (PROOF-NOTES-CONTRACT-1213) carries it on the requirement too.
     label: clean(item.label, NAME_MAX), link,
   }));
 }
@@ -293,6 +294,14 @@ function failedBefore(result: ProofCheckResult, input: ProofSummaryInput): Check
 
 /** A check's result in the record: a failure is `failing_before` when the baseline (or this task's own run on the original code) says it failed before, else `fail` with the "not told apart" reason while no baseline is stored. */
 function checkOf(result: ProofCheckResult, input: ProofSummaryInput): ProofCheck {
+  const found = resultOfCheck(result, input);
+  // CLEAN-PROOF-2: the note rides in `reason`, which the Proof tab's checks list shows beside every check, a pass included; a check that did not run shows no note (nothing ran for it).
+  if (result.proofNote === undefined || found.result === "could_not_run") return found;
+  const note = clean(result.proofNote, 300);
+  return { ...found, reason: found.reason === undefined ? note : `${found.reason}; ${note}` };
+}
+
+function resultOfCheck(result: ProofCheckResult, input: ProofSummaryInput): ProofCheck {
   const name = clean(result.label ?? result.checkId, NAME_MAX);
   const link = input.proofLink ?? "";
   if (result.status === "PASS") return { name, result: "pass", link };

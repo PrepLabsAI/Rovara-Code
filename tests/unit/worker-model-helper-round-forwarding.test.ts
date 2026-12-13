@@ -29,6 +29,7 @@ function populatedFake(): Required<CheckRunners> {
     resetBetweenChecks: method(),
     endRound: method(),
     markEntries: method(),
+    sandboxName: method(),
   };
 }
 

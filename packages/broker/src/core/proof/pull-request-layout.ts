@@ -80,9 +80,11 @@ export function checkRowsOf(workflow: WorkflowSnapshot): TestingRow[] {
     const cmd = commandFieldsOf(check.command);
     const result = results.get(check.id);
     if (result === undefined || result.status === "UNKNOWN") return { label, ...cmd, status: "not_run", reason: "check_not_run" };
-    if (result.status === "PASS") return { label, ...cmd, status: "passed", ...(result.madeByRovara === true ? { madeByRovara: true as const } : {}) };
+    // CLEAN-PROOF-2: a result that ran carries its proof note into the row (the table says it beside the result).
+    const note = result.proofNote === undefined ? {} : { proofNote: result.proofNote };
+    if (result.status === "PASS") return { label, ...cmd, status: "passed", ...(result.madeByRovara === true ? { madeByRovara: true as const } : {}), ...note };
     if (result.couldNotRun === true) return { label, ...cmd, status: "blocked", reason: "check_command_broken", ...(result.reason === undefined ? {} : { detail: plainText(result.reason, 160) }) };
-    return result.alreadyFailing === true ? { label, ...cmd, status: "known_failing", reason: "known_failing_only" } : { label, ...cmd, status: "failed", reason: "check_failed" };
+    return result.alreadyFailing === true ? { label, ...cmd, status: "known_failing", reason: "known_failing_only", ...note } : { label, ...cmd, status: "failed", reason: "check_failed", ...note };
   });
 }
 

@@ -47,6 +47,8 @@ export interface TargetCommands {
 /** What a target needs to be reached. Only the sandbox exists today. */
 export interface ExecutionBindings {
   sandbox?: TaskSandbox | undefined;
+  /** TOOL-STORE: the commands are proof commands (the project's checks and sealed rounds): tools from the image and the read-only tool store only, clean tool homes (proof-tools.ts). */
+  proof?: boolean;
 }
 
 /**
@@ -59,8 +61,8 @@ export function executionFor(target: ExecutionTarget, bindings: ExecutionBinding
       const sandbox = bindings.sandbox;
       if (sandbox === undefined) throw agentXError("RUNTIME_UNAVAILABLE", "Rovara has no task sandbox to run this command in");
       return {
-        bashOperations: () => sandbox.bashOperations(),
-        runCommand: (...args) => sandbox.runCommand(...args),
+        bashOperations: () => (bindings.proof === true ? sandbox.bashOperations("proof") : sandbox.bashOperations()),
+        runCommand: (command, signal, session) => (bindings.proof === true ? sandbox.runCommand(command, signal, session, "proof") : sandbox.runCommand(command, signal, session)),
       };
     }
     case "runner":
