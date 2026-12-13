@@ -184,6 +184,7 @@ export class SessionManager {
     const now = this.now();
     const moved = await this.conditional(this.update(workspaceId, {
       set: { state: "READY", readyAt: now, lastActivityAt: now },
+      setOnce: { firstReadyAt: now },
       when: { state: "PROVISIONING", generation },
       require: ["instanceId", "privateIp", "volumeId"],
     }));
@@ -627,6 +628,8 @@ export class SessionManager {
 
   private update(workspaceId: string, change: {
     set?: Partial<Record<keyof WorkspaceSession, unknown>>;
+    /** Set only when the attribute is not there yet (`if_not_exists`): a value that is kept from the first time. */
+    setOnce?: Partial<Record<keyof WorkspaceSession, unknown>>;
     remove?: Array<keyof WorkspaceSession>;
     addWaiting?: string;
     addPingFailure?: boolean;
@@ -641,6 +644,7 @@ export class SessionManager {
       values[`:${field}`] = value;
       sets.push(`#${field} = :${field}`);
     }
+    sets.push(...onceClauses(change.setOnce, names, values));
     // The index attribute follows the state, so the reaper and reconciler can query by it.
     if (change.set?.state !== undefined) {
       names["#index"] = WORKSPACE_SESSION_STATE_INDEX.partitionKey;
@@ -841,6 +845,15 @@ const releasedFields = (state: string): readonly ["volumeId", "resumable"] | rea
 const deletingRefusal = (session: WorkspaceSession) => (session.resumable === true
   ? agentXError("WORKSPACE_BUSY", "workspace compute is being released; try again")
   : agentXError("WORKSPACE_NOT_READY", "workspace compute has been deleted"));
+
+/** The `SET` clauses of attributes written only when they are not there yet (`if_not_exists`); adds their names and values. */
+function onceClauses(setOnce: Partial<Record<string, unknown>> = {}, names: Record<string, string>, values: Record<string, unknown>): string[] {
+  return Object.entries(setOnce).map(([field, value]) => {
+    names[`#${field}`] = field;
+    values[`:${field}`] = value;
+    return `#${field} = if_not_exists(#${field}, :${field})`;
+  });
+}
 
 function unhandledState(state: never): never {
   throw agentXError("CONFIG_INVALID", `unsupported session state ${String(state)}`);

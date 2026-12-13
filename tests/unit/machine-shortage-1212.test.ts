@@ -1,8 +1,10 @@
 // Batch CAPACITY (beta 12-12): what the install does when EC2 has no machine to give. A quota or capacity refusal is a shortage, never a failed try: no new generation is started for a while, the run goes back in line at its
 // own place, and the task says it waits for a machine.
 import { randomUUID } from "node:crypto";
+import { gunzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { MachineError, machineLineWords, machineShortageOf, type Ec2RuntimeBinding } from "@agentx/contracts";
+import { createSessionStepsHandler } from "../../packages/broker/src/aws/session-steps.js";
 import { SHORTAGE_HOLD_MS, SessionManager } from "../../packages/broker/src/aws/sessions.js";
 import { SHORTAGE_WORDS } from "../../packages/broker/src/aws/worker-machines/session-worker-machines.js";
 import { standingFactsOf, stateOf } from "../../packages/broker/src/core/task-view/index.js";
@@ -82,6 +84,52 @@ describe("an EC2 refusal is a shortage", () => {
   });
 });
 
+describe("a blank volume of a machine that never booted", () => {
+  const settings = async () => ({ workerImage: `111122223333.dkr.ecr.us-east-1.amazonaws.com/agentx-worker-production@sha256:${"a".repeat(64)}`, modelProvider: "amazon-bedrock", modelId: "m", promptCacheRetention: "long" as const });
+  const launch = async (sessions: SessionManager, workspaceId: string, generation: number, expectNewVolume: boolean): Promise<string> => {
+    const handler = createSessionStepsHandler({
+      sessions, workerSettings: settings, invokePublicKey: async () => `MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE${"A".repeat(88)}`, bootScript: () => "#!/bin/bash\n",
+      controlPlaneUrl: "https://control.example.invalid", logGroupName: "/test/worker", ping: async () => ({ status: "Healthy" }),
+    });
+    const result = await handler({ action: "launchConfiguration", workspaceId, generation, volumeId: "vol-0123456789abcdef0", expectNewVolume }) as { userData: string };
+    return gunzipSync(Buffer.from(result.userData, "base64")).toString("utf8");
+  };
+
+  it("may be formatted by the next generation of a session that never reached READY (generation 1 made the volume, RunInstances was refused)", async () => {
+    const { sessions, workspaceId } = sessionWorld();
+    await sessions.ensureSession({ workspaceId, binding });
+    await sessions.markVolume(workspaceId, 1, "vol-0123456789abcdef0");
+    await sessions.markFailed(workspaceId, 1, VCPU_REFUSAL);
+    expect((await sessions.get(workspaceId))?.firstReadyAt).toBeUndefined();
+    // The state machine's own flag is false for a generation that did not create the volume; the session says it never held a workspace.
+    expect(await launch(sessions, workspaceId, 2, false)).toContain("export AGENTX_EXPECT_NEW_VOLUME='true'");
+  });
+
+  it("is still refused (never formatted) once the session was READY, whatever generation comes next, and the first READY time is kept", async () => {
+    const { sessions, workspaceId, clock } = sessionWorld();
+    await sessions.ensureSession({ workspaceId, binding });
+    await sessions.markVolume(workspaceId, 1, "vol-0123456789abcdef0");
+    await sessions.markInstance(workspaceId, 1, "i-0123456789abcdef0", "10.42.128.10");
+    await sessions.markReady(workspaceId, 1);
+    const first = (await sessions.get(workspaceId))?.firstReadyAt;
+    expect(first).toBe("2026-12-12T10:00:00.000Z");
+    expect(await launch(sessions, workspaceId, 2, false)).toContain("export AGENTX_EXPECT_NEW_VOLUME='false'");
+    // The instance is lost, a second generation starts and becomes READY: the first READY time stays, the current one moves.
+    clock.now += 3_600_000;
+    expect(await sessions.markLost({ workspaceId, generation: 1, instanceId: "i-0123456789abcdef0" })).toBe(true);
+    await sessions.ensureSession({ workspaceId, binding });
+    await sessions.markInstance(workspaceId, 2, "i-0fedcba9876543210", "10.42.128.11");
+    await sessions.markReady(workspaceId, 2);
+    expect(await sessions.get(workspaceId)).toMatchObject({ firstReadyAt: first, readyAt: "2026-12-12T11:00:00.000Z" });
+  });
+
+  it("keeps the state machine's own flag when it created the volume (generation 1)", async () => {
+    const { sessions, workspaceId } = sessionWorld();
+    await sessions.ensureSession({ workspaceId, binding });
+    expect(await launch(sessions, workspaceId, 1, true)).toContain("export AGENTX_EXPECT_NEW_VOLUME='true'");
+  });
+});
+
 describe("the machine adapter and the core", () => {
   it("answers a held shortage as the port's shortage, in fixed words", async () => {
     const world = createSessionMachinesWorld();
@@ -116,9 +164,13 @@ describe("a task whose machine EC2 could not give", () => {
     const { h, lines } = lineWorld();
     await h.registerProject();
     const first = await begin(h, "first");
+    h.clock.advance(5);
     const second = await begin(h, "second");
     h.machines.start = async () => { throw new MachineError("unavailable", SHORTAGE_WORDS.quota, "quota"); };
-    expect(await h.flow.dispatchOnce({ maxMessages: 2 })).toMatchObject({ queued: 2, failed: 0, retried: 0 });
+    // One at a time, a few seconds apart, as the dispatch really sees them (a tie in the line is broken by operation id).
+    expect(await h.flow.dispatchOnce({ maxMessages: 1 })).toMatchObject({ queued: 1, failed: 0, retried: 0 });
+    h.clock.advance(5);
+    expect(await h.flow.dispatchOnce({ maxMessages: 1 })).toMatchObject({ queued: 1, failed: 0, retried: 0 });
     expect(await h.store.get(waitRowKey(h.deps.companyId, first.prepareId))).toMatchObject({ reason: "AWS_CAPACITY" });
     expect(lines.filter((line) => line["event"] === "machine_queue.shortage")).toMatchObject([{ kind: "quota" }]);
     const stateOfTask = async (taskId: string) => stateOf(await standingFactsOf(h.deps, (await readTask(h.deps, taskId))!));

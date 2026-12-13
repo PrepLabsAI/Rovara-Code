@@ -86,6 +86,8 @@ export const WorkspaceSessionSchema = z
     privateIp: z.ipv4().optional(),
     launchedAt: z.string().datetime().optional(),
     readyAt: z.string().datetime().optional(),
+    /** The first time any generation of this session became READY; kept for good. A volume of a session that never reached READY may still be blank (the machine never booted), so its next boot may format it; one that was READY once is never formatted. */
+    firstReadyAt: z.string().datetime().optional(),
     lastActivityAt: z.string().datetime().optional(),
     executionArn: z.string().startsWith("arn:aws:states:").optional(),
     /**
