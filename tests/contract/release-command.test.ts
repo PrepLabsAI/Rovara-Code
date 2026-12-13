@@ -280,6 +280,22 @@ describe("executor image release", () => {
     await expect(releaseExecutorImage(runner, options, repositoryUri, "8dfd5856e382", undefined)).resolves.toBeUndefined();
   });
 
+  it("builds the executor for an environment whose release data says it publishes one, even while the deployed ExecutorImageUri is still none (production matches beta)", async () => {
+    for (const value of ["none", ""]) {
+      const { runner: base, calls } = fakeRunner({ kind: "image", architecture: "amd64" });
+      // The live stack says `value` too (the release reads the parameter again to decide on reuse).
+      const runner = { ...base, aws: (args: readonly string[]) => (args[0] === "cloudformation" && args.includes("--query") ? { status: 0, stdout: JSON.stringify(runtime(value)), stderr: "" } : (base as unknown as { aws: (a: readonly string[]) => unknown }).aws(args)) } as unknown as Runner;
+      await expect(releaseExecutorImage(runner, options, repositoryUri, "8dfd5856e382", runtime(value), true)).resolves.toBeUndefined();
+      // A build was asked for (the fake host stops at its first docker command), and the release went on with the deployed value, loudly.
+      expect(calls.some((call) => call[0] === "docker")).toBe(true);
+      expect(output()).toMatch(/EXECUTOR-NOT-UPDATED: .*BUILD/u);
+    }
+    // A stack with no ExecutorImageUri parameter at all is still left alone: passing an unknown parameter would fail the deploy.
+    const { runner, calls } = fakeRunner({ kind: "image", architecture: "amd64" });
+    await expect(releaseExecutorImage(runner, options, repositoryUri, "8dfd5856e382", { Parameters: [] }, true)).resolves.toBeUndefined();
+    expect(calls).toEqual([]);
+  });
+
   it("reuses the deployed executor only when its inputs are unchanged and the registry shows one linux/amd64 image", async () => {
     const { runner, calls } = fakeRunner({ kind: "image", architecture: "amd64" });
     const verified = { ...runner, aws: (args: readonly string[]) => (args[1] === "describe-images" && args.includes("imageDetails[0].imageDigest") ? { status: 0, stdout: `sha256:${"d".repeat(64)}`, stderr: "" } : (runner as unknown as { aws: (a: readonly string[]) => unknown }).aws(args)) } as unknown as Runner;

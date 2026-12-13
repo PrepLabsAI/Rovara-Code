@@ -23,7 +23,7 @@ import { maintainPullRequest } from "./maintain-pull-request.js";
 import { WorkerCancellationController } from "./cancel.js";
 import { closeInvocationResult } from "./close-workspace.js";
 import { advertisedInvocationFeatures, anotherOperationActive, createWorkerServerState, startWorkerServer } from "./server.js";
-import { consoleWorkerLog, logWorkerStarted } from "./worker-log.js";
+import { consoleWorkerLog, logBrowserRunnerStatus, logWorkerStarted } from "./worker-log.js";
 import { invokeAuthenticationFromEnvironment } from "./invoke-auth.js";
 import { installBuildSystemProfiles } from "./build-systems.js";
 import { modelFallbackReporter, resolveTaskSessionModel, secondReviewerRuntimes, taskMissingKeyAuthorizer } from "./task-model.js";
@@ -139,7 +139,7 @@ const projectSetupRuntime = createReadinessGatedProjectSetupRuntime(containedRun
 // (`createSignedInRunnerFor`: no host fallback). `task.signedInRunner.v1` is listed on /ping for exactly as long as it is set. A worker with none keeps every signed-in row "Couldn't check", which holds back requirements
 // a plain test would have proved. Production gets it by promoting the same release after beta's run passes, not by a setting.
 const signedInRunnerFor = signedInRunnerAvailable(process.env) ? createSignedInRunnerFor() : undefined;
-const applicationChecks = createApplicationChecksFeatureMonitor({ environment: process.env });
+const applicationChecks = createApplicationChecksFeatureMonitor({ environment: process.env, onChange: (state) => logBrowserRunnerStatus(consoleWorkerLog, state) });
 applicationChecks.start();
 const journal = new OperationJournal(rootPath);
 const cancellationController = new WorkerCancellationController();

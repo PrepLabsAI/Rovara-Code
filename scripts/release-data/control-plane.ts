@@ -119,6 +119,19 @@ export function parameterWasNowLines(env: ReleaseEnvironment, deployed: (name: s
   return wasNowOf(CONTROL_PLANE_RELEASE_PARAMETERS[env], deployed);
 }
 
+/**
+ * The browser executor image (the page checks, screenshots and browser evidence that run in it). `publish` on BOTH environments: the release builds it for linux/amd64, smoke-tests it and passes it as the runtime
+ * stack's ExecutorImageUri, so every worker boots with EXECUTOR_IMAGE and lists its browser features. Before this, only an install whose ExecutorImageUri was already set by hand (beta) got one; production's stayed
+ * `none`, so its workers listed no browser checks at all. The image is the same code on both; what a release cannot do is qualify the runtime row that lets a plan use it (PROD-CHECKLIST P16, P17).
+ * The value is a switch, not an image digest: the digest is chosen per release (scripts/release-production.ts, releaseExecutorImage).
+ */
+export const EXECUTOR_IMAGE_RELEASE: Readonly<Record<ReleaseEnvironment, "publish">> = Object.freeze({ beta: "publish", production: "publish" });
+
+/** Whether this environment's release builds the executor image even when the deployed runtime stack still says `none`. */
+export function releasesExecutorImage(env: ReleaseEnvironment): boolean {
+  return EXECUTOR_IMAGE_RELEASE[env] === "publish";
+}
+
 /** The runtime stack's parameters this release sets (`--parameters AgentXProductionRuntime:<name>=<value>`): the one empty OpenRouter secret, the same in both environments. */
 export function runtimeParameterArguments(stack: string): string[] {
   return Object.entries(RUNTIME_RELEASE_PARAMETERS).flatMap(([name, value]) => ["--parameters", `${stack}:${name}=${value}`]);

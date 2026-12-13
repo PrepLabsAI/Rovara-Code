@@ -213,9 +213,11 @@ place; this records what it is, so a change to any piece can be made deliberatel
 - **The release pipeline builds the executor for the install that has one.** `npm run release:prod` (the hosted CodeBuild
   release, `releaseExecutorImage` in `scripts/release-production.ts`) builds `environments/e2e-executor/Dockerfile` for
   linux/amd64 through the same path as the worker (native x86 host required, platform asserted before the smoke test
-  and the push, immutable tag, digest-pinned) whenever the runtime's `ExecutorImageUri` is not `none`, or reuses the
+  and the push, immutable tag, digest-pinned) whenever the runtime's `ExecutorImageUri` is not `none` or the release data says the
+  environment publishes the executor (`EXECUTOR_IMAGE_RELEASE` in `scripts/release-data/control-plane.ts`: `publish` on beta AND production, so production
+  matches beta and its workers boot with `EXECUTOR_IMAGE`), or reuses the
   deployed one when its inputs are unchanged and the registry shows one linux/amd64 image (an arm64-only index is never
-  reused). Production (`none`) builds and passes nothing. The release host's kernel (CodeBuild, Linux before 5.9) does not
+  reused). A stack that has no `ExecutorImageUri` parameter at all builds and passes nothing. The image alone does not turn browser checks on: a project's plan uses them only while its `linux-x64-web-api-v1` runtime rows are READY (qualified by `scripts/test-qualify-runtime.ts`, good for seven days and not after the executor or worker image changes; see `docs/e2e-onboarding.md`). The release host's kernel (CodeBuild, Linux before 5.9) does not
   report `Seccomp_filters` in `/proc/<pid>/status`, so the release, and only the release, runs the smoke with
   `--allow-kernel-without-seccomp-filter-count`: Chromium still starts with its own sandbox under the pinned profile, and
   every renderer must be in its own PID namespace and user namespace, distinct from the browser; no seccomp fact is
