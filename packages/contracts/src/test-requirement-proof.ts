@@ -152,7 +152,10 @@ export function isRefusalRequirement(text: string, proofSentence?: string): bool
 // ("Tests pass and the endpoint returns 404", "Test tokens passed to the API are rejected", "The server runs without tests") is a requirement about behaviour, and a run proves it only as it proves any other.
 const TEST_WORDS = String.raw`(?:[\w-]+(?:'s)?\s+){0,4}(?:tests?|test\s+suites?|specs?)`;
 const SUITE_PASS_REQUIREMENT = new RegExp(String.raw`^(?:${TEST_WORDS}\s+(?:(?:all|still|now|also)\s+)*(?:pass(?:es)?|succeed(?:s|ed)?|(?:is|are)\s+green)|(?:run|runs|running)\s+${TEST_WORDS}|(?:run|runs|running)\s+[\w:./ -]{1,40}\s+and\s+(?:it\s+|they\s+)?(?:pass(?:es)?|succeed(?:s|ed)?))(?:\s+(?:with|using|via|in|on|for)\s+[^.;,]{1,60})?[.!]?$`, "iu");
-/** A requirement that says only that the project's tests pass ("Tests pass with pnpm test", "Core package tests pass"): the passing run of the suite is the whole proof. */
+/**
+ * A requirement that says only that the project's tests pass ("Tests pass with pnpm test", "Core package tests pass", "Existing tests still pass"). Fable 1213B P0-1: it is judged by the run record alone, like a suite-run requirement
+ * (`isWholeSuiteRequirement`): only the project's own verified whole-suite run, unchanged and showing tests passed, with no test removed or skipped by the change, can show it. A check the plan proposed never proves it.
+ */
 export const isSuitePassRequirement = (text: string): boolean => text.trim().length <= 100 && SUITE_PASS_REQUIREMENT.test(text.trim());
 
 // ---- a requirement that asks for a PROCESS, not for behaviour (FALSE PROVEN 1213, trial 4 cell W7)
@@ -165,8 +168,9 @@ export const isSuitePassRequirement = (text: string): boolean => text.trim().len
  *  2. a check, test or build is the whole subject and is run, in the passive: "the test suite is run", "all tests are run and reported" ("tests are run in parallel" is how CI behaves, not a process);
  *  3. a run and its report in one claim, with no subject or the agent as subject: "the agent runs the tests and reports the result" ("the scheduler runs the tests and reports..." is a product's behaviour).
  * A line that sends the report or message to a person or system of the product ("Report the error to Sentry", "Explain why it failed in the error message") is behaviour, never a process.
- * A line that only says the tests pass ("Tests pass with pnpm test", `isSuitePassRequirement`) is the suite-pass requirement, proved by the run passing as before, and is never a process requirement. Pure text. A false match moves a requirement from "proven by a test" to
- * Couldn't check or Not proven; only `isSuiteRunRequirement` (narrower still) can read "shown by the run", and only from the project's own whole-suite run.
+ * A line that only says the tests pass ("Tests pass with pnpm test", `isSuitePassRequirement`) is the suite-pass requirement, not a process requirement (the plan check's process lint and its note are not for it), but it is judged by the same
+ * run-record rule (`isRunRecordRequirement`). Pure text. A false match moves a requirement from "proven by a test" to Couldn't check or Not proven; only `isWholeSuiteRequirement` (narrower still) can read "shown by the run", and only from the
+ * project's own whole-suite run.
  */
 const RUN_OBJECT = String.raw`(?:test\s+suites?|tests?|specs?|suites?|linters?|lint|type-?checks?|type\s+checker|builds?|ci|pipeline|checks?)`;
 /** The run objects that are the project's TEST SUITE: only a process about running these can be shown by the run of the suite (`isSuiteRunRequirement`). */
@@ -197,6 +201,11 @@ export function isSuiteRunRequirement(text: string): boolean {
   const line = text.trim();
   return isProcessRequirement(line) && !ASK_ONLY.test(line) && SUITE_RUN_SHAPES.some((shape) => shape.test(line));
 }
+
+/** ONE rule for "the suite passed / ran" (Fable 1213B P0-1): a suite-pass or a suite-run requirement. Only the project's own verified whole-suite run in the run record can show it (`run-record-proof.ts`). */
+export const isWholeSuiteRequirement = (text: string): boolean => isSuitePassRequirement(text) || isSuiteRunRequirement(text);
+/** A requirement the run record alone judges: a process (`isProcessRequirement`) or a suite-pass line. A test of the code, or any check the plan proposed, is never its evidence. */
+export const isRunRecordRequirement = (text: string): boolean => isProcessRequirement(text) || isSuitePassRequirement(text);
 
 /** A requirement about what a person sees or does not see on a screen. A refusal requirement is not one. */
 export function isVisualRequirement(text: string, proofSentence?: string): boolean {

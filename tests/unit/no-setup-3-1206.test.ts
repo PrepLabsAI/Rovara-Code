@@ -598,7 +598,9 @@ describe("5. A: a check that could not run is said once", () => {
     expect(body).not.toContain("Check: Unit tests pass for core package (it could not run)");
     // The check is still listed where its result belongs: the first things-to-check item, and the Checks table.
     expect(body.split("\n").filter((line) => line.includes("- Unit tests pass for core package")).length).toBeGreaterThanOrEqual(1);
-    expect(body).toContain("Couldn't check: 2 requirements, their checks couldn't run.");
+    // Fable 1213B P0-1: "All core package tests pass" is the run record's (only the project's own whole-suite run shows it), so only requirement 1 is "its check couldn't run".
+    expect(body).toContain("Couldn't check: its check couldn't run.");
+    expect(body).toContain("Requirement 2: All core package tests pass with pnpm (only the project's own run of its whole test suite can show it, and none is in the run record)");
   });
 
   it("a check whose recorded result gave no answer (unknown) is no row of 'Couldn't run', so it is still listed as not tested", () => {

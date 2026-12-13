@@ -6,7 +6,7 @@
 // A claim is NOT static-only when the plan self-check says so: `planQualityFindings` gives a `claim-static-only` finding for a claim proved only by checks that read files (`grep`, `cat`, `test`) and
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
-import { type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, PROOF_RULES_VERSION, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isProcessRequirement, isSuiteRunRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel } from "@agentx/contracts";
+import { type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, PROOF_RULES_VERSION, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRunRecordRequirement, isWholeSuiteRequirement, isSuitePassRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type RunRecordClaim, type RunRecordState, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import type { ChangedFileEntry } from "./verification-report.js";
@@ -203,7 +203,8 @@ export interface ProofTableInput {
   recordedCheckIds?: readonly string[] | undefined;
   /**
    * The test files the change added tests to or updated, in the package of the code it changed (`changedTestFilesOf`, from the host's changed-file list). A passing run of the project's test suite, in a folder that holds one of them, proves
-   * the requirements it is planned for (`basis: "tests_ran"`) only when the test proof MEASURED that those tests did not pass on the original code (`suiteProvesClaim`). Absent or none: a suite run proves only a requirement that says the tests pass.
+   * the requirements it is planned for (`basis: "tests_ran"`) only when the test proof MEASURED that those tests did not pass on the original code (`suiteProvesClaim`). Absent or none: a suite run proves no requirement by itself (a requirement
+   * that says the tests pass is the run record's, Fable 1213B P0-1).
    */
   changedTestFiles?: readonly ChangedTestFile[] | undefined;
   /** Design review (DR12): claim id to the existing `§3.N` subsections of the approved design that name it (`designLinksByClaim`). Absent: rows are exactly as before. */
@@ -217,6 +218,11 @@ export interface ProofTableInput {
   changeFileList?: readonly { repository: string; path: string }[] | undefined;
   /** FALSE PROVEN 1213: the tests each check's per-test report shows PASSED (the evidence pack for this very code), keyed by the plan's check id. A whole-suite run with none here is never "shown by the run" (a script that only exits 0). */
   suiteTestsPassed?: ReadonlyMap<string, number> | undefined;
+  /**
+   * Fable 1213B P1-1: the test files the change WEAKENS (repository and path, either name of a rename): it deletes one, moves one out of the test paths, or adds a line that skips, xfails or focuses (`.only`) a test
+   * (`testsWeakenedOf`). A whole-suite run in a folder that holds one never shows the suite passing: "the change removed or skipped tests". Absent or empty: none known.
+   */
+  weakenedTestFiles?: readonly { repository: string; path: string }[] | undefined;
 }
 
 /** The label of a page check's evidence. A proven one says so in the one fixed phrase; any other says what it showed in a fixed short phrase (never a page's or a check's own words). */
@@ -349,6 +355,7 @@ const proofMatchesRecorded = (proof: TestProof, recordedCheckIds: readonly strin
 
 export const NOT_TESTED_REASONS = {
   claimNothingLinked: "no check or scenario names it",
+  claimNoProjectSuiteRun: "only the project's own run of its whole test suite can show it, and none is in the run record",
   claimPartLinkedDidNotRun: "a linked check or scenario did not run",
   claimStaticOnly: "its checks only read files; nothing ran the code",
   claimDidNotRun: "its checks or scenarios did not run",
@@ -372,8 +379,9 @@ function checkStateOfResult(result: ProofCheckResult | undefined): CheckState {
 }
 
 /** Why a requirement with no verdict was not tested, from what is linked to it. */
-function claimNotTestedReason(evidence: readonly ProofEvidence[], staticOnly: boolean): string {
-  if (evidence.length === 0) return NOT_TESTED_REASONS.claimNothingLinked;
+function claimNotTestedReason(evidence: readonly ProofEvidence[], staticOnly: boolean, wholeSuite = false): string {
+  // Fable 1213B P0-1: "the tests pass" / "the suite is run" with no project run of the whole suite: the plan may have named a check of its own, which never shows it.
+  if (evidence.length === 0) return wholeSuite ? NOT_TESTED_REASONS.claimNoProjectSuiteRun : NOT_TESTED_REASONS.claimNothingLinked;
   if (staticOnly) return NOT_TESTED_REASONS.claimStaticOnly;
   return allAlreadyFailing(evidence) ? NOT_TESTED_REASONS.claimAlreadyFailing : NOT_TESTED_REASONS.claimDidNotRun;
 }
@@ -658,7 +666,16 @@ export function changedTestFilesOf(files: readonly ChangedFileEntry[] | undefine
   return all.filter((file) => brought(file) && sameCode(file)).map((file) => ({ repository: file.repository, path: file.path, sole }));
 }
 
-// A requirement that is ONLY "the tests pass" is `isSuitePassRequirement` (contracts, test-requirement-proof.ts): the passing run of the suite is its whole proof. Re-exported here for the callers that always read it from the table.
+/**
+ * Fable 1213B P1-1: the test files a change WEAKENS, under either name of a rename: it deletes one or moves it out of the test paths (`testFileDeleted`), takes a test definition out (`testNamesRemoved`), or adds a line that skips, xfails or focuses
+ * a test (`testsSkipped`: `.skip`, `xit`, `pytest.mark.xfail`, `.only`...). Read from the host's diff; the input of `ProofTableInput.weakenedTestFiles`.
+ */
+export function testsWeakenedOf(files: readonly ChangedFileEntry[] | undefined): { repository: string; path: string }[] {
+  const weakens = (file: ChangedFileEntry): boolean => file.testFileDeleted === true || file.testsSkipped === true || (file.testNamesRemoved ?? []).length > 0;
+  return (files ?? []).filter(weakens).flatMap((file) => [file.path, ...(file.renamedFrom === undefined ? [] : [file.renamedFrom])].map((path) => ({ repository: file.repository, path })));
+}
+
+// A requirement that is ONLY "the tests pass" is `isSuitePassRequirement` (contracts, test-requirement-proof.ts): the run record judges it, like "the suite is run" (`isWholeSuiteRequirement`). Re-exported for the callers that read it here.
 export { isSuitePassRequirement };
 
 const normalFolder = (path: string): string => path.replace(/^(?:\.\/)+/u, "").replace(/\/+$/u, "").replace(/^\.$/u, "");
@@ -784,48 +801,65 @@ function editsSuiteSetup(cwd: string, changed: readonly { repository: string; pa
     return underFolder(path, folder) || underFolder(folder, dir);
   });
 }
-/** What the run record says of one whole-suite run (`RunRecordState`): a failure that was already there is said as such, never "could not run". */
-function runStateOf(check: { id: string; command: { cwd: string } }, result: ProofCheckResult | undefined, input: Pick<ProofTableInput, "changeFileList" | "suiteTestsPassed">): RunRecordState {
+/** The change weakens the suite a check in `cwd` runs: a test file in the check's repository and folder that it deletes, moves out of the test paths, or adds a skip, xfail or focus to (`weakenedTestFiles`). */
+function weakensSuiteFiles(cwd: string, weakened: readonly { repository: string; path: string }[]): boolean {
+  const folder = insideRepository(cwd);
+  const repositoryName = /^repo\/([^/]+)/u.exec(normalFolder(cwd))?.[1];
+  return weakened.some((file) => (repositoryName === undefined || file.repository.split("/").pop() === repositoryName) && underFolder(normalFolder(file.path), folder));
+}
+/** The test proof's run on the original code shows this very check lost tests it ran there, or skips more of the tests the change did not touch (TE-B3 `weakening`): fewer tests run now than on the unchanged code. */
+const proofShowsWeakened = (checkId: string, proof: TestProof | undefined, recorded: readonly string[] | undefined): boolean =>
+  proof !== undefined && proofMatchesRecorded(proof, recorded) && (proof.weakening ?? []).some((entry) => checkIdOfProofItem(entry.checkId, recorded) === checkId && (entry.absentOnNewCount > 0 || entry.skippedAfter > entry.skippedBefore));
+type RunRecordFacts = Pick<ProofTableInput, "changeFileList" | "suiteTestsPassed" | "weakenedTestFiles" | "recordedCheckIds">;
+/**
+ * What the run record says of one whole-suite run (`RunRecordState`): a failure that was already there is said as such, never "could not run". A pass after the change WEAKENED the suite (Fable 1213B P1-1: a test file deleted, a skip added,
+ * fewer tests than on the original code) is `weakened`, whatever else is known, so a suite made green by taking its failing tests out never reads Proven.
+ */
+function runStateOf(check: { id: string; command: { cwd: string } }, result: ProofCheckResult | undefined, input: RunRecordFacts, proof: TestProof | undefined): RunRecordState {
   if (result === undefined || result.couldNotRun === true) return "not_run";
   if (failedBeforeTheChange(result)) return "failed_before";
   if (result.status === "FAILED") return "failed";
   if (result.status !== "PASS") return "not_run";
+  if (weakensSuiteFiles(check.command.cwd, input.weakenedTestFiles ?? []) || proofShowsWeakened(check.id, proof, input.recordedCheckIds)) return "weakened";
   if (input.changeFileList === undefined) return "setup_unknown";
   if (editsSuiteSetup(check.command.cwd, input.changeFileList)) return "setup_changed";
   // The per-test report when there is one (its 0 is never outvoted by a summary line, which a test can print); the runner's own summary line only when there is no report.
   const reported = input.suiteTestsPassed?.get(check.id);
   return (reported ?? result.testsRan ?? 0) > 0 ? "passed" : "no_tests_shown";
 }
-/** The process requirements of the plan with the runs of the project's whole suite the task's record holds: the input of the run-record rule. Empty when the plan has none. */
-function runRecordClaimsOf(input: Pick<ProofTableInput, "plan" | "checkResults" | "changeFileList" | "suiteTestsPassed">): RunRecordClaim[] {
-  const claims = flatClaims(input.plan.claims).filter((claim) => isProcessRequirement(claim.text));
+/** The requirements the run record judges (a process, or "the tests pass") with the runs of the project's whole suite the task's record holds: the input of the run-record rule. Empty when the plan has none. */
+function runRecordClaimsOf(input: Pick<ProofTableInput, "plan" | "checkResults"> & RunRecordFacts, proof: TestProof | undefined): RunRecordClaim[] {
+  const claims = flatClaims(input.plan.claims).filter((claim) => isRunRecordRequirement(claim.text));
   if (claims.length === 0) return [];
   const results = new Map(input.checkResults.map((result) => [result.checkId, result]));
   const whole = wholeSuiteRunsOf(input.plan);
-  const runs = [...(input.plan.checks?.proposed ?? []), ...(input.plan.checks?.alsoRun ?? [])].filter((check) => whole.has(check.id)).map((check) => runStateOf(check, results.get(check.id), input));
-  return claims.map((claim) => ({ claimId: claim.id, suiteRun: isSuiteRunRequirement(claim.text), runs }));
+  const runs = [...(input.plan.checks?.proposed ?? []), ...(input.plan.checks?.alsoRun ?? [])].filter((check) => whole.has(check.id)).map((check) => runStateOf(check, results.get(check.id), input, proof));
+  return claims.map((claim) => ({ claimId: claim.id, suiteRun: isWholeSuiteRequirement(claim.text), ...(isSuitePassRequirement(claim.text) ? { suitePass: true } : {}), runs }));
 }
 
 /** A process requirement leaves out a test planned for it when some check linked to it (or a part of it) is not one of the plan's whole-suite runs. */
 function testPlannedForProcess(processClaim: boolean, checkOrder: readonly string[], wholeSuiteRuns: ReadonlySet<string>, proves: Readonly<Record<string, readonly string[]>>, covered: ReadonlySet<string>): boolean {
   return processClaim && checkOrder.some((checkId) => !wholeSuiteRuns.has(checkId) && (proves[checkId] ?? []).some((id) => covered.has(id)));
 }
-/** The checks that can be evidence of a requirement: all of the plan's, but for a process requirement only the runs of the whole suite (a test of the code planned for it is no evidence of it). */
-const checksOfClaim = (processClaim: boolean, checkOrder: readonly string[], wholeSuiteRuns: ReadonlySet<string>): readonly string[] => processClaim ? checkOrder.filter((checkId) => wholeSuiteRuns.has(checkId)) : checkOrder;
+/**
+ * The checks that can be evidence of a requirement: all of the plan's, but for a run-record requirement only the runs of the whole suite (a test of the code, or a check the plan proposed, is no evidence of it) and any other linked check
+ * that FAILED: its pass proves nothing, but a failure is never hidden (Fable 1213B: a planner's `npm test` that failed keeps "All tests pass" failed, never "not tested").
+ */
+const checksOfClaim = (processClaim: boolean, checkOrder: readonly string[], wholeSuiteRuns: ReadonlySet<string>, failed: (checkId: string) => boolean): readonly string[] => processClaim ? checkOrder.filter((checkId) => wholeSuiteRuns.has(checkId) || failed(checkId)) : checkOrder;
 /** What a process requirement's row is (undefined for any other requirement), before its parts: proven only by the run record's rule, otherwise passed when a run passed. */
 const processBaseOf = (processClaim: boolean, ruled: RequirementProofVerdict | undefined, passed: boolean): ProofResult | undefined => !processClaim ? undefined : ruled?.kind === "run" && ruled.result === "proven" ? "proven" : passed ? "passed" : "not_tested";
 /** The runs of the whole suite are a process requirement's evidence even when the plan did not name them for it (they are the process it asks for): added to `checksUsed`, `evidence` and `notes` in place. */
 function addProcessEvidence(part: { processClaim: boolean; claim: PlanClaim; wholeSuiteRuns: ReadonlySet<string>; checksUsed: string[]; evidence: ProofEvidence[]; notes: string[]; leftOutTest: boolean; labelOf: (checkId: string) => string; stateOf: (checkId: string) => ProofEvidenceState }): void {
   const { processClaim, claim, wholeSuiteRuns, checksUsed, evidence, notes, leftOutTest, labelOf, stateOf } = part;
   if (!processClaim) return;
-  for (const checkId of isSuiteRunRequirement(claim.text) ? wholeSuiteRuns : []) {
+  for (const checkId of isWholeSuiteRequirement(claim.text) ? wholeSuiteRuns : []) {
     if (checksUsed.includes(checkId)) continue;
     checksUsed.push(checkId);
     evidence.push({ kind: "check", label: labelOf(checkId), state: stateOf(checkId) });
   }
   // A run of the suite shows the process; it is not "a test that fails without the change".
   for (const item of evidence) if (item.state === "proven") item.state = "passed";
-  if (leftOutTest) notes.push(proofNote("process_not_by_test"));
+  if (leftOutTest) notes.push(proofNote(isSuitePassRequirement(claim.text) ? "suite_pass_not_by_check" : "process_not_by_test"));
 }
 
 function suiteFactsOf(input: ProofTableInput, proof: TestProof | undefined): SuiteFacts {
@@ -833,7 +867,8 @@ function suiteFactsOf(input: ProofTableInput, proof: TestProof | undefined): Sui
   return { checks: suiteRunsOf(input.plan), changedTests: input.changedTestFiles ?? [], neededNewCode: checksWith(items, input.recordedCheckIds, "could_not_run_on_old", NEEDED_NEW_CODE_REASONS) };
 }
 /**
- * Whether a passing run of the test suite proves the claim. A requirement that says only that the tests pass is proven by the run passing. Any other needs the change's own tests behind the run (a changed test in the package and repository
+ * Whether a passing run of the test suite proves the claim. A requirement that says only that the tests pass is never read here: the run record judges it (Fable 1213B P0-1; such a claim reaches this only with the plan's whole-suite runs, and its
+ * row is the run record's). Any other needs the change's own tests behind the run (a changed test in the package and repository
  * the run covers, `testsRunBy`) AND the test proof's measurement that they did not pass on the original code (`neededNewCode`); a proof that shows them passing there too (`does_not_prove`), or none, proves nothing: the row reads "checked, not proven".
  * (A check the proof shows failing on an assertion on the original code is already proven by it, not here.) `passedClean`: the run passed, was not already failing, and stands on no Rovara-made mock or unconfirmed scripted reply.
  */
@@ -842,7 +877,7 @@ function suiteProvesClaim(facts: SuiteFacts, plan: PlanDocument, checkId: string
   // A run on scripted replies the task wrote and the real model did not confirm proves nothing (the reply status is read for every suite run, not only one the test proof shows failing on the old code).
   const replies = replyStatus(checkId, provenance, statuses);
   if (!passedClean || cwd === undefined || !suiteRunCovers(facts, checkId, claim) || replies === "unconfirmed" || replies === "disagreed") return false;
-  return isSuitePassRequirement(claim.text) || (facts.neededNewCode.has(checkId) && testsRunBy(plan, cwd, facts.changedTests).length > 0);
+  return facts.neededNewCode.has(checkId) && testsRunBy(plan, cwd, facts.changedTests).length > 0;
 }
 /** Whether a run of the test suite is evidence for the claim at all: a requirement about the text of a file is not run by any test (reading the file is its proof), so a suite planned for its parent does not reach it. */
 const suiteRunCovers = (facts: SuiteFacts, checkId: string, claim: PlanClaim): boolean => facts.checks.has(checkId) && textFilesOf(claim) === undefined;
@@ -898,7 +933,7 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
   return {
     claims: flatClaims(input.plan.claims).map((claim) => {
       const sentence = input.plan.proofInWords?.[claim.id];
-      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), ...(judgedOnlyFromPictures(input.plan, claim.id) ? { judgedFromPictures: true } : {}), refusal: isRefusalRequirement(claim.text, sentence), process: isProcessRequirement(claim.text), ...keepFieldsOf(keepReadingOf(input.plan, checkProves, claim.id, passedOnOld)) };
+      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), ...(judgedOnlyFromPictures(input.plan, claim.id) ? { judgedFromPictures: true } : {}), refusal: isRefusalRequirement(claim.text, sentence), process: isRunRecordRequirement(claim.text), ...keepFieldsOf(keepReadingOf(input.plan, checkProves, claim.id, passedOnOld)) };
     }),
     checkProves,
     checkResults: input.checkResults.map((result) => ({ checkId: result.checkId, status: result.couldNotRun === true || failedBeforeTheChange(result) ? "UNKNOWN" as const : result.status })),
@@ -922,8 +957,8 @@ export function ruleVerdictsOf(input: ProofTableInput, proof: TestProof | undefi
   const signedIn = input.signedIn?.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, signIn: verdict.signIn }));
   // AI behaviour checks: evidence of the `prompt` kind of the same rule.
   const prompts = input.promptChecks?.map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason }));
-  // A requirement that asks for a process is judged by the run record alone (`runRecordProofOf`): the rule's one kind that can show it.
-  const runs = runRecordClaimsOf(input);
+  // A requirement that asks for a process, or says only that the tests pass, is judged by the run record alone (`runRecordProofOf`): the rule's one kind that can show it.
+  const runs = runRecordClaimsOf(input, proof);
   if (tests === undefined && runs.length === 0 && ![pages, signedIn, prompts].some((list) => (list?.length ?? 0) > 0)) return new Map();
   return new Map(requirementProofOf({ ...(tests === undefined ? {} : { tests }), ...(runs.length === 0 ? {} : { runs }), ...(input.testRules?.scenarios === undefined ? {} : { scenarios: input.testRules.scenarios }), ...(pages === undefined || pages.length === 0 ? {} : { pages }), ...(signedIn === undefined || signedIn.length === 0 ? {} : { signedIn }), ...((prompts ?? []).length === 0 ? {} : { prompts }) }).map((verdict) => [verdict.claimId, verdict] as const));
 }
@@ -1098,10 +1133,11 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const proving = provingChecksOf(provesChange, passedBefore, reviewedKeep(plan, ruleProves, ruleVerdicts, claim.id, passedBefore));
     // The passing runs of the project's test suite that prove this claim (`suiteProvesClaim`). A requirement about the text of a file is never one of them: reading the file is its proof, so a suite run planned for its parent does not reach it.
     let suiteProves = false;
-    // A requirement that asks for a process (run and report the suite): a test of the code planned for it is no evidence of it, only the plan's runs of the whole suite are (the run record, `runRecordProofOf`). A linked test is left out and says so.
-    const processClaim = isProcessRequirement(claim.text);
+    // A requirement that asks for a process (run and report the suite) or says only that the tests pass: a test of the code, or any check the plan proposed, is no evidence of it; only the project's runs of the whole suite are (the run
+    // record, `runRecordProofOf`). A linked check is left out and says so.
+    const processClaim = isRunRecordRequirement(claim.text);
     const leftOutTest = testPlannedForProcess(processClaim, checkOrder, wholeSuiteRuns, proves, covered);
-    for (const checkId of checksOfClaim(processClaim, checkOrder, wholeSuiteRuns)) {
+    for (const checkId of checksOfClaim(processClaim, checkOrder, wholeSuiteRuns, (id) => stateOfCheck(id) === "failed")) {
       // A check planned for a requirement covers the criteria under it, but only in a change with no runtime behaviour and only a check that reads a changed document: a criterion about behaviour never borrows its parent's pass.
       if (!checkCoversClaim(proves[checkId] ?? [], covered, inheritFrom(contentOnly, readers, checkId, ancestors, suiteRunCovers(suite, checkId, claim)))) continue;
       checksUsed.push(checkId);
@@ -1168,7 +1204,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     // A requirement the rule proves is proven by a test that failed on the original code: never "the tests could not load there".
     const basis = ruled?.result === "proven" ? {} : basisOf(result, provenOnEvidence, has("proven"), suiteProves);
     rows.push({ claimId: claim.id, ...(notProvenWhy === undefined ? {} : { notProvenWhy }), ...basis, ...readOnlyField(evidence, checksUsed, staticChecks), requirement, evidence, result, ...designSectionsField(designSections), ...(ruleVerdict === undefined ? {} : { ruleVerdict }), ...notesField(rowNotes) });
-    const gap = claimGapOf(claim.id, requirement, result, result === "not_tested" ? claimNotTestedReason(evidence, staticOnly.has(claim.id)) : partlyReason(partChildren.map((entry) => entry.child.id), linkedDidNotRun));
+    const gap = claimGapOf(claim.id, requirement, result, result === "not_tested" ? claimNotTestedReason(evidence, staticOnly.has(claim.id), isWholeSuiteRequirement(claim.text)) : partlyReason(partChildren.map((entry) => entry.child.id), linkedDidNotRun));
     if (gap !== undefined) notTested.push(gap);
     return result;
   };
