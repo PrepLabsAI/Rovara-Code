@@ -16,6 +16,10 @@ export const MACHINE_VCPUS = 2;
 export const MAX_WAIT_MS: Readonly<Record<WaitClass, number>> = { interactive: 6 * 3_600_000, background: 24 * 3_600_000 };
 /** The words a run ends with when it waited its whole time. */
 export const NO_MACHINE_IN_TIME = "Rovara could not get a machine for this in time. Try again.";
+/** The reason a run is ended with when its machine never became usable (the dispatch's budget of tries ran out). */
+export const DISPATCH_EXHAUSTED_ERROR = "the worker machine did not become ready in time";
+/** Whether an ended run's error says it never got a machine (it waited its whole time in the line, or the dispatch gave up on a machine that never came): the repository was never touched. */
+export const neverGotMachine = (error: string | undefined): boolean => error === NO_MACHINE_IN_TIME || error === DISPATCH_EXHAUSTED_ERROR;
 
 export const INSTALL_SLOTS_KEY: DocumentKey = { pk: "MACHINE_SLOTS", sk: "INSTALL" };
 /** The partition of the sparse index that holds the runs the install's room keeps waiting (every company's). */

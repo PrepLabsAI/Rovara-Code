@@ -3,6 +3,7 @@
 // failed, the budget pause, a wait on the system, the review round it serves) through `extra`.
 import { queuePlaceOf } from "../task-flow/task-queue-read.js";
 import { linePlaceOf } from "../machine-queue/queue.js";
+import { neverGotMachine } from "../machine-queue/ledger.js";
 import { DECISION_MOVES, OWNER_LEFT_PROJECT_WORDS, WORKFLOW_BLOCK_REASONS, openReviewFindings, workflowCheckResultCleared, type DocumentStore, type MergeTrackingItem, type OrgId, type WorkflowSnapshot } from "@agentx/contracts";
 import { planRevisionsUsed } from "../../developer/plan-self-check.js";
 import { NO_CI_GRACE_MS, noCiSettled, readyToMerge } from "../merge/merge-tracking.js";
@@ -191,10 +192,16 @@ export function reviewRoundOf(workflow: WorkflowSnapshot | undefined): { round: 
   return undefined;
 }
 
-/** Whether the workspace could not be prepared (the repository would not clone): the task's own status reads Failed there (`deriveTaskStatus`), and the standing says Stopped. A preparation a person's Stop ended is that Stop, not a failure (`standingFactsOf`). */
-async function failedPrepareOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord): Promise<boolean> {
-  if (task.closedAt !== undefined) return false;
-  return (await readWorkspace(deps, task.workspaceId).catch(() => undefined))?.status === "PREPARATION_FAILED";
+/**
+ * Whether the workspace could not be prepared (the repository would not clone): the task's own status reads Failed there (`deriveTaskStatus`), and the standing says Stopped. A preparation a person's Stop ended is that Stop, not a failure (`standingFactsOf`).
+ * `noMachine`: the last preparation never got a machine in time (it waited its whole time in the line, or the dispatch gave up), so the repository is not what failed.
+ */
+async function failedPrepareOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord): Promise<{ noMachine: boolean } | undefined> {
+  if (task.closedAt !== undefined) return undefined;
+  if ((await readWorkspace(deps, task.workspaceId).catch(() => undefined))?.status !== "PREPARATION_FAILED") return undefined;
+  const operations = await workspaceOperations(deps, task.workspaceId).catch(() => []);
+  const last = operations.filter((operation) => operation.kind === "prepare").sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0))[0];
+  return { noMachine: neverGotMachine(last?.error) };
 }
 
 /**
@@ -240,7 +247,7 @@ async function startedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & 
   const waiting = await waitFactsOf(deps, task, extra.wait, startRow.retry);
   return {
     ...waiting,
-    workflow, closed: task.closedAt !== undefined, budgetPaused: extra.budgetPaused === true, failedPrepare: extra.failedPrepare === true || (preparing && !stopped), needsPerson: needsPerson || growthOwed?.state === "needs_you", planRevisionsUsed: planUsed, failedChecks,
+    workflow, closed: task.closedAt !== undefined, budgetPaused: extra.budgetPaused === true, failedPrepare: extra.failedPrepare === true || (preparing !== undefined && !stopped), ...(preparing?.noMachine === true && !stopped ? { noMachine: true } : {}), needsPerson: needsPerson || growthOwed?.state === "needs_you", planRevisionsUsed: planUsed, failedChecks,
     ...(pullRequestReady === undefined ? {} : { pullRequestReady }), ...noCi, ...ciSettling, ...(growthOwed === undefined ? {} : { growthOwed }), ...(reviewBlock === undefined ? {} : { reviewBlock }),
     ...(reviewRound === undefined ? {} : { reviewRound }), ...(extra.stoppedByPerson === true || stopped ? { stoppedByPerson: true } : {}), ...(extra.runLost === true ? { runLost: true } : {}),
     ...stepDueFact(startRow),

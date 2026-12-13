@@ -106,6 +106,8 @@ export const STATUS_LINES = {
   merged: { next: "Nothing; this task is complete." },
   answered: { reason: "Answered: no code change was needed", next: "Nothing; no code change was needed." },
   prepareFailed: { reason: "the repository could not be prepared for the task", next: "Close the task and start it again." },
+  // The preparation never got a machine in time (the line, the account's limits, or a start that did not finish): the repository was never touched, so it is not blamed.
+  prepareNoMachine: { reason: "Rovara could not get a machine for the task in time", next: "Close the task and start it again." },
   endedFailed: { next: "Start a new task." },
   endedClosed: { next: "Nothing; this task is closed." },
   spendStopped: { reason: "it reached its spending limit", next: "The work goes on once the limit is raised or the allowance changes." },

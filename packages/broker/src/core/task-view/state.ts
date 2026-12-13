@@ -24,6 +24,8 @@ export interface StandingFacts {
   /** The task waits for money (the budget pause). */
   budgetPaused: boolean;
   failedPrepare: boolean;
+  /** The failed preparation never got a machine in time (the dispatch gave up, or it waited its whole time in the machine line): the status says so and does not blame the repository. */
+  noMachine?: boolean | undefined;
   /** A decision waits: a plan to approve, questions to answer, findings, a feedback card, a stopped step a person may retry. Read from the stored task (`needsPersonOf`). */
   needsPerson: boolean;
   /** Who the decision waits on when the reader is not that person. Absent: the task owner. */
@@ -262,7 +264,7 @@ export function stateOf(facts: StandingFacts): TaskState {
   if (facts.queued !== undefined) return { status: { state: "queued", reason: queuedStatusReason(facts.queued.position, facts.queued.reason), next: queuedNext(facts.queued.reason), nextOthers: STATUS_LINES.queued.nextOthers }, pill: "waiting", role: "task_owner" };
   const workflow = facts.workflow;
   const spent = blockedOnSpend(workflow);
-  const base = statusOfTask({ workflow, ...(facts.failedPrepare ? { failedPrepare: {} } : {}), budgetPaused: facts.budgetPaused }, "running", { ended: isClosed(facts) });
+  const base = statusOfTask({ workflow, ...(facts.failedPrepare ? { failedPrepare: facts.noMachine === true ? { noMachine: true as const } : {} } : {}), budgetPaused: facts.budgetPaused }, "running", { ended: isClosed(facts) });
   const pill = pillOfFacts(facts, base, spent);
   const status = refinedStatus(facts, base, pill, spent);
   const role = facts.askedRole ?? "task_owner";

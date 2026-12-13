@@ -3,14 +3,16 @@
 import { randomUUID } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
-import { MachineError, machineLineWords, machineShortageOf, type Ec2RuntimeBinding } from "@agentx/contracts";
+import { MachineError, STATUS_LINES, machineLineWords, machineShortageOf, type Ec2RuntimeBinding } from "@agentx/contracts";
 import { createSessionStepsHandler } from "../../packages/broker/src/aws/session-steps.js";
 import { SHORTAGE_HOLD_MS, SessionManager } from "../../packages/broker/src/aws/sessions.js";
 import { SHORTAGE_WORDS } from "../../packages/broker/src/aws/worker-machines/session-worker-machines.js";
 import { setMachineChoice } from "../../packages/broker/src/core/test-env/machine-size.js";
 import { standingFactsOf, stateOf } from "../../packages/broker/src/core/task-view/index.js";
 import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
-import { INSTALL_SLOTS_KEY, companySlotsKey, slotMarkerKey, waitRowKey } from "../../packages/broker/src/core/machine-queue/ledger.js";
+import { DISPATCH_ATTEMPTS_MAX, DISPATCH_EXHAUSTED_ERROR } from "../../packages/broker/src/core/task-flow/dispatch.js";
+import { readOperation } from "../../packages/broker/src/core/task-flow/results.js";
+import { INSTALL_SLOTS_KEY, NO_MACHINE_IN_TIME, companySlotsKey, neverGotMachine, slotMarkerKey, waitRowKey } from "../../packages/broker/src/core/machine-queue/ledger.js";
 import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
 import { standardPicker } from "../support/machine-pick.js";
 import { FakeDynamoDb } from "../support/fake-dynamodb.js";
@@ -215,5 +217,73 @@ describe("what a machine weighs against the install's vCPU room", () => {
     const waiting = await begin(big.h, "b");
     expect(await big.h.flow.dispatchOnce({ maxMessages: 2 })).toMatchObject({ delivered: 1, queued: 1 });
     expect(await big.h.store.get(waitRowKey(big.h.deps.companyId, waiting.prepareId))).toMatchObject({ reason: "INSTALL", vcpu: 8 });
+  });
+});
+
+describe("the receive budget of a dispatch", () => {
+  const rounds = async (h: Harness, count: number): Promise<void> => {
+    for (let round = 0; round < count; round += 1) {
+      await h.flow.dispatchOnce({ maxMessages: 10 });
+      h.clock.advance(16);
+    }
+  };
+  const prepareOf = async (h: Harness, task: { workspaceId: string; prepareId: string }) => (await readOperation(h.deps, task.workspaceId, task.prepareId))!;
+
+  it("is not spent while the machine is still being made: the message is renewed near the end of its receives, and the run is not ended", async () => {
+    const lines: Array<Record<string, unknown>> = [];
+    const h = createHarness({ machines: { startingChecks: 100_000 }, limits: { member: 50, organization: 100 }, extra: () => ({ log: (line: Record<string, unknown>) => { lines.push(line); } }) });
+    await h.registerProject();
+    const task = await begin(h, "a cold boot");
+    await rounds(h, DISPATCH_ATTEMPTS_MAX + 40);
+    const operation = await prepareOf(h, task);
+    expect(operation.status).not.toBe("FAILED");
+    expect(operation.dispatchWaitSince).toBeDefined();
+    expect(lines.filter((line) => line["event"] === "task_flow.dispatch_renewed" && line["why"] === "starting").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("is still bounded: a machine that is never made ends the run, after the boot wait and one more budget", async () => {
+    const h = createHarness({ machines: { startingChecks: 100_000 }, limits: { member: 50, organization: 100 } });
+    await h.registerProject();
+    const task = await begin(h, "a machine that never comes");
+    await rounds(h, 600);
+    expect(await prepareOf(h, task)).toMatchObject({ status: "FAILED", error: DISPATCH_EXHAUSTED_ERROR });
+  });
+
+  it("re-accepts a preparation that never reached a machine once, with a new budget, then ends it", async () => {
+    const lines: Array<Record<string, unknown>> = [];
+    const h = createHarness({ machines: { startingChecks: 0 }, limits: { member: 50, organization: 100 }, extra: () => ({ log: (line: Record<string, unknown>) => { lines.push(line); } }) });
+    h.machines.start = async () => { throw new MachineError("unavailable", "the start did not go through"); };
+    await h.registerProject();
+    const task = await begin(h, "no machine");
+    await rounds(h, DISPATCH_ATTEMPTS_MAX + 10);
+    // Past the first budget: not ended, accepted again.
+    const accepted = await prepareOf(h, task);
+    expect(accepted.status).not.toBe("FAILED");
+    expect(accepted.reAccepted).toBe(true);
+    expect(lines.filter((line) => line["event"] === "task_flow.dispatch_renewed" && line["why"] === "re-accepted")).toHaveLength(1);
+    await rounds(h, DISPATCH_ATTEMPTS_MAX + 10);
+    expect(await prepareOf(h, task)).toMatchObject({ status: "FAILED", error: DISPATCH_EXHAUSTED_ERROR });
+    expect(lines.filter((line) => line["event"] === "task_flow.dispatch_renewed" && line["why"] === "re-accepted")).toHaveLength(1);
+  });
+});
+
+describe("the words of a preparation that never got a machine", () => {
+  it("says Rovara could not get a machine, and does not blame the repository", async () => {
+    const h = createHarness({ machines: { startingChecks: 0 }, limits: { member: 50, organization: 100 } });
+    h.machines.start = async () => { throw new MachineError("unavailable", "the start did not go through"); };
+    await h.registerProject();
+    const task = await begin(h, "no machine");
+    for (let round = 0; round < 2 * DISPATCH_ATTEMPTS_MAX + 20; round += 1) { await h.flow.dispatchOnce({ maxMessages: 10 }); h.clock.advance(16); }
+    const state = stateOf(await standingFactsOf(h.deps, (await readTask(h.deps, task.taskId))!));
+    expect(state.status).toMatchObject({ state: "failed", reason: STATUS_LINES.prepareNoMachine.reason });
+    expect(STATUS_LINES.prepareNoMachine.reason).not.toMatch(/repository/iu);
+    expect(neverGotMachine(NO_MACHINE_IN_TIME)).toBe(true);
+    expect(neverGotMachine(DISPATCH_EXHAUSTED_ERROR)).toBe(true);
+    expect(neverGotMachine("git clone failed")).toBe(false);
+  });
+
+  it("still says the repository for a preparation that failed for another reason", () => {
+    const state = stateOf({ workflow: undefined, closed: false, budgetPaused: false, failedPrepare: true, needsPerson: false, planRevisionsUsed: 0, failedChecks: false });
+    expect(state.status).toMatchObject({ reason: STATUS_LINES.prepareFailed.reason });
   });
 });

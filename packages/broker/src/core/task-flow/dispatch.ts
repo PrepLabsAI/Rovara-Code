@@ -72,7 +72,9 @@ import type { PlaybookMode } from "../playbook/service.js";
 import { invocationTooBigForWiki, wikiContextForStep } from "./wiki-step.js";
 import { chooseStepModel, heldStepModel, type OperationModelChoice, type StepModelOutcome } from "./step-model.js";
 import { backOffForShortage, releaseSlot, requestSlot } from "../machine-queue/queue.js";
+import { DISPATCH_EXHAUSTED_ERROR } from "../machine-queue/ledger.js";
 import { placeForResume } from "./resume-line.js";
+import { reAcceptPrepare, renewWhileStarting } from "./dispatch-renewal.js";
 
 /** How long a capability the worker is given lives: nine hours, as Cloud's. */
 const CAPABILITY_SECONDS = 32_400;
@@ -88,7 +90,7 @@ export const DISPATCH_ATTEMPTS_MAX = 67;
 /** The longest a message waits between two tries: a machine that became ready is found within this, not up to a minute later. */
 export const DISPATCH_RETRY_DELAY_CAP_SECONDS = 15;
 /** The reason a run is ended with when its machine never became usable (merge of "the start was tried until its budget ran out"). */
-export const DISPATCH_EXHAUSTED_ERROR = "the worker machine did not become ready in time";
+export { DISPATCH_EXHAUSTED_ERROR };
 const claimTimeField = (operation: OperationRecord): "deliveredAt" | "updatedAt" => operation.deliveredAt === undefined ? "updatedAt" : "deliveredAt";
 const staleDispatch = (deps: TaskFlowDeps, operation: OperationRecord): boolean =>
   Date.parse(operation[claimTimeField(operation)]!) < Date.parse(iso(deps)) - CORE_DISPATCH_CLAIM_STALE_MS;
@@ -313,7 +315,8 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
   const rules = await beforeMachine(deps, operation, workspace, receiveCount < DISPATCH_ATTEMPTS_MAX, () => dispatchStanding(deps, operation, workspace, receiveCount));
   if (rules.error !== undefined) return rules.retry ? retryLater() : endAndAck("FAILED", rules.error);
   const standing = rules.standing;
-  if (receiveCount > DISPATCH_ATTEMPTS_MAX) return endAndAck("FAILED", DISPATCH_EXHAUSTED_ERROR);
+  // A preparation that never reached a machine is accepted once more with a new budget before it is ended (dispatch-renewal.ts).
+  if (receiveCount > DISPATCH_ATTEMPTS_MAX) return (await reAcceptPrepare(deps, queue, message, operation)) ? "retried" : endAndAck("FAILED", DISPATCH_EXHAUSTED_ERROR);
 
   // The model of this step (the install's per-step rule), before any machine is started for it: a step no model can serve ends here, with the reason in words, and costs nothing.
   const stepModel = await chooseStepModel(deps, operation);
@@ -361,13 +364,12 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
       await forgetMachine(deps, workspace.id, handle.machineId, workspace.machineReservationId ?? reservationId);
       return retryLater(0);
     }
+    // A machine that is still being made is no failed try: near the end of the budget the message is renewed, so a cold boot is never ended by it (dispatch-renewal.ts).
+    if (health.state === "starting" && await renewWhileStarting(deps, queue, message, operation, DISPATCH_ATTEMPTS_MAX)) return "retried";
     if (health.state !== "ready" && health.state !== "busy") return retryLater(); // starting, stopping, stopped (the start above wakes it) or unhealthy
     // A step whose tool boundary the worker cannot enforce is refused, never sent without it: a read-only step must stay read-only.
     // A model route is never dropped: a worker that cannot take one is refused the step rather than sent it without.
-    const routed = operation.dispatch.kind === "task" && (stepModel?.ok === true || (await deps.modelAccess?.route()) !== undefined);
-    // With the per-run stop, a model run goes only to a worker that reports its usage while it runs (never dropped: the stop would not see the run's spend until it ended).
-    const checkpoints = deps.moneyStop !== undefined && operation.dispatch.kind === "task";
-    const missing = [...(operation.dispatch.requires ?? []), ...(routed ? ["model.route"] : []), ...(checkpoints ? [USAGE_CHECKPOINTS_FEATURE] : [])].filter((feature) => !health.features.includes(feature));
+    const missing = await missingFeatures(deps, operation, stepModel, health.features);
     // DEC 254zm: a worker that lacks only test-services features could not start them here (its boot stage or pulls failed): the fixed "not available here" words, not "too old".
     // BROWSER-SKIP-HONESTY: a worker that knows the application checks but lists none withholds them (no executor image ready on its host): it is not old, and the step says the browser checks were not run.
     if (missing.length > 0) return endAndAck("FAILED", testServicesMissingWords(missing) ?? browserRunnerMissingWords(missing, health.features) ?? "this worker is too old to run this step; upgrade it");
@@ -457,6 +459,17 @@ async function runStartGate(
     }
   }
   return undefined;
+}
+
+/**
+ * The features this run needs that its worker does not list. A model route is never dropped: a worker that cannot take one is refused the step. With the per-run stop, a model run goes only to a worker that reports its usage while it runs
+ * (never dropped: the stop would not see the run's spend until it ended).
+ */
+async function missingFeatures(deps: TaskFlowDeps, operation: OperationRecord, stepModel: StepModelOutcome | undefined, listed: readonly string[]): Promise<string[]> {
+  const task = operation.dispatch.kind === "task";
+  const routed = task && (stepModel?.ok === true || (await deps.modelAccess?.route()) !== undefined);
+  const checkpoints = deps.moneyStop !== undefined && task;
+  return [...(operation.dispatch.requires ?? []), ...(routed ? ["model.route"] : []), ...(checkpoints ? [USAGE_CHECKPOINTS_FEATURE] : [])].filter((feature) => !listed.includes(feature));
 }
 
 /** The slot a run needs before its machine is started: undefined when it has one (go on); when it must wait, it is in line and its message is acknowledged. */
