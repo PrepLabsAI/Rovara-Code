@@ -13,7 +13,7 @@ import { recordRunInProfile, type ProfileRow } from "../../packages/broker/src/c
 import { readProjectProfile } from "../../packages/broker/src/core/environment/profile-store.js";
 import type { ScanRepositoryHandle } from "../../packages/broker/src/core/environment/scan.js";
 import { appPagesOf, pageCheckRoutesOf, planNeedsAPage, recipePagesOf } from "../../packages/broker/src/core/proof/browser-evidence-derived.js";
-import { pageCheckInputOf } from "../../packages/broker/src/core/proof/proof-table.js";
+import { judgedOnlyFromPictures, pageCheckInputOf } from "../../packages/broker/src/core/proof/proof-table.js";
 import { createDocumentObjectStorage } from "../../packages/broker/src/core/proof/evidence-blob-store.js";
 import { hostedBrowserEvidence } from "../../packages/broker/src/core-host/hosted-browser-evidence.js";
 import { browserEvidencePart, browserNotRunOf } from "../../packages/broker/src/core/build-step/browser-evidence-part.js";
@@ -80,19 +80,27 @@ describe("the recipe's pages come from the plan's page checks, then the claims, 
     expect(recipePagesOf({ ...many, pageChecks: [pc1] }, undefined)[0]).toBe("/");
   });
 
-  it("the proven pages are a fallback only for a plan that needs a page: page checks, a visual requirement, or one judged from pictures", async () => {
+  it("the proven pages are a fallback only for a plan that asks for a page: page checks, or one judged from pictures; never a word match", async () => {
     const { seam, store } = await world();
     const profile = (await readProjectProfile(store, org, "p1"))!;
-    const visual = claimsOnly("Each order shows a SHIPPED badge");
     const pictures = planDocument({ claims: [{ id: "1", text: "Spacing is tidy" }], noCheck: { "1": { kind: "appearance", reason: "a person judges it" } }, decisions: [] });
-    expect(recipePagesOf(visual, profile)).toEqual(["/"]);
+    const nestedPictures = planDocument({ claims: [{ id: "1", text: "Orders", children: [{ id: "1.1", text: "Spacing is tidy" }] }], noCheck: { "1.1": { kind: "appearance", reason: "a person judges it" } }, decisions: [] });
     expect(recipePagesOf(pictures, profile)).toEqual(["/"]);
+    expect(recipePagesOf(w6Plan(), profile)).toEqual(["/"]);
     expect(recipePagesOf(claimsOnly("Retry failed payments after a timeout"), profile)).toEqual([]);
     expect(await seam.recipe(taskOf(), { plan: claimsOnly("Retry failed payments after a timeout") })).toBeUndefined();
     expect(planNeedsAPage(claimsOnly("Retry failed payments after a timeout"))).toBe(false);
-    expect(planNeedsAPage(visual) && planNeedsAPage(pictures) && planNeedsAPage(w6Plan())).toBe(true);
+    expect(planNeedsAPage(pictures) && planNeedsAPage(nestedPictures) && planNeedsAPage(w6Plan())).toBe(true);
+    // A claim whose words merely match the visual list ("column", "text", "shows") is not a plan that asks for a page: no browser run is started for it.
+    for (const text of ["Each order shows a SHIPPED badge", "Add a status column to the orders table", "The CLI prints the error text"]) {
+      expect(planNeedsAPage(claimsOnly(text))).toBe(false);
+      expect(recipePagesOf(claimsOnly(text), profile)).toEqual([]);
+      expect(await seam.recipe(taskOf(), { plan: claimsOnly(text) })).toBeUndefined();
+    }
+    // A noCheck entry for a claim the plan does not hold asks for nothing.
+    expect(planNeedsAPage(planDocument({ claims: [{ id: "1", text: "Retry" }], noCheck: { "9": { kind: "appearance", reason: "stale" } }, decisions: [] }))).toBe(false);
     // Never the proven pages of an app that was not proven.
-    expect(recipePagesOf(visual, undefined)).toEqual([]);
+    expect(recipePagesOf(pictures, undefined)).toEqual([]);
   });
 });
 
@@ -101,13 +109,14 @@ describe("a plan that needs a page and has none to open says so, never silently"
     const { seam } = await world({ profile: false });
     expect(await seam.recipe(taskOf(), { plan: w6Plan() })).toBeUndefined();
     expect(await seam.couldntCheck!(taskOf(), { plan: w6Plan() })).toBe("no_page_to_open");
-    expect(await seam.couldntCheck!(taskOf(), { plan: claimsOnly("Each order shows a SHIPPED badge") })).toBe("no_page_to_open");
+    // A backend task whose words only match the visual list, in a project with no app: nothing is said (no false "no page to open").
+    expect(await seam.couldntCheck!(taskOf(), { plan: claimsOnly("Add a status column to the orders table") })).toBeUndefined();
   });
 
   it("an app never proved to start is still said as that; a plan that needs no page says nothing", async () => {
     const { seam } = await world({ verified: false });
     expect(await seam.couldntCheck!(taskOf(), { plan: w6Plan() })).toBe("app_not_started");
-    expect(await seam.couldntCheck!(taskOf(), { plan: claimsOnly("Each order shows a SHIPPED badge") })).toBe("app_not_started");
+    expect(await seam.couldntCheck!(taskOf(), { plan: claimsOnly("Each order shows a SHIPPED badge") })).toBeUndefined();
     expect(await seam.couldntCheck!(taskOf(), { plan: claimsOnly("Retry failed payments after a timeout") })).toBeUndefined();
     const none = await world({ profile: false });
     expect(await none.seam.couldntCheck!(taskOf(), { plan: claimsOnly("Retry failed payments after a timeout") })).toBeUndefined();
@@ -149,6 +158,20 @@ describe("a requirement judged from pictures with no pictures is 'couldn't check
     expect(testRequirementProofOf(input({ noPictures: true }))[0]).toMatchObject({ result: "could_not_check", reason: "no_pictures_to_judge" });
     expect(testRequirementProofOf(input())[0]).toMatchObject({ result: "checked_not_proven", reason: "test_does_not_name_requirement" });
     expect(testRequirementProofOf(input({ noPictures: true, claims: [{ ...CLAIM, judgedFromPictures: false }] }))[0]).toMatchObject({ result: "checked_not_proven", reason: "test_does_not_name_requirement" });
+  });
+
+  it("only a requirement whose ONLY intended evidence is pictures is judged from them: a check or test the plan pointed at it keeps the test's own reading", () => {
+    const base = w6Plan();
+    // Page check pc1 proves claim 1; no check names it: pictures are all the plan intends.
+    expect(judgedOnlyFromPictures(base, "1")).toBe(true);
+    expect(judgedOnlyFromPictures(planDocument({ claims: [{ id: "1", text: "Spacing is tidy" }], noCheck: { "1": { kind: "appearance", reason: "a person judges it" } }, decisions: [] }), "1")).toBe(true);
+    // No page check and no noCheck appearance: not judged from pictures.
+    expect(judgedOnlyFromPictures(base, "2")).toBe(false);
+    // A check of the plan names claim 1 directly, or a test is linked to it: the test is intended evidence, and "does not name" is never hidden.
+    expect(judgedOnlyFromPictures({ ...base, checks: { proposed: [], proves: { k1: ["1"] } } }, "1")).toBe(false);
+    expect(judgedOnlyFromPictures({ ...base, provesTests: { "1": ["test/badge.test.js::shows the badge"] } }, "1")).toBe(false);
+    // A check that names only another claim leaves it judged from pictures.
+    expect(judgedOnlyFromPictures({ ...base, checks: { proposed: [], proves: { k1: ["3"] } } }, "1")).toBe(true);
   });
 
   it("a test that names the requirement is never turned into 'no pictures' (it is read as before)", () => {

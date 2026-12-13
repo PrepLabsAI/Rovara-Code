@@ -790,6 +790,18 @@ export const planRuleCheckProves = (plan: PlanDocument): Record<string, string[]
 /** The rule's two keep fields from the reading; `predictionWrong` only when it holds. */
 const keepFieldsOf = (reading: { keeps: boolean; predictionWrong: boolean }): { keepsBehaviour: boolean; predictionWrong?: true } => ({ keepsBehaviour: reading.keeps, ...(reading.predictionWrong ? { predictionWrong: true as const } : {}) });
 
+/**
+ * Whether pictures are the ONLY evidence the plan intends for a requirement: it says a person judges it from pictures (`noCheck` kind `appearance`) or a page check of its own proves it, AND no check of the plan names it directly
+ * (`checks.proves`) and no test is linked to it (`provesTests`). A test the plan itself pointed at the requirement is intended evidence, so its own reading ("the test does not name what the requirement names") is never hidden
+ * behind "no pictures"; a test that only inherits the requirement from a parent is not.
+ */
+export function judgedOnlyFromPictures(plan: Pick<PlanDocument, "noCheck" | "pageChecks" | "checks" | "provesTests">, claimId: string): boolean {
+  const pictures = plan.noCheck?.[claimId]?.kind === "appearance" || (plan.pageChecks ?? []).some((check) => check.proves.includes(claimId));
+  if (!pictures) return false;
+  const namedByACheck = Object.values(plan.checks?.proves ?? {}).some((claimIds) => claimIds.includes(claimId));
+  return !namedByACheck && (plan.provesTests?.[claimId] ?? []).length === 0;
+}
+
 export function testRequirementInputOf(input: ProofTableInput, proof: TestProof | undefined): TestRequirementInput | undefined {
   // FAIL CLOSED: a proof written under the rules (stamped) with no kept review (not asked yet, or it could not be kept) has the rules live with nothing reviewed: a requirement a Rovara-written test carries reads "review pending",
   // never Proven. Only a proof with no stamp (verified before the rules) keeps the old reading.
@@ -804,7 +816,7 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
   return {
     claims: flatClaims(input.plan.claims).map((claim) => {
       const sentence = input.plan.proofInWords?.[claim.id];
-      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), ...(input.plan.noCheck?.[claim.id]?.kind === "appearance" || (input.plan.pageChecks ?? []).some((check) => check.proves.includes(claim.id)) ? { judgedFromPictures: true } : {}), refusal: isRefusalRequirement(claim.text, sentence), ...keepFieldsOf(keepReadingOf(input.plan, checkProves, claim.id, passedOnOld)) };
+      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), ...(judgedOnlyFromPictures(input.plan, claim.id) ? { judgedFromPictures: true } : {}), refusal: isRefusalRequirement(claim.text, sentence), ...keepFieldsOf(keepReadingOf(input.plan, checkProves, claim.id, passedOnOld)) };
     }),
     checkProves,
     checkResults: input.checkResults.map((result) => ({ checkId: result.checkId, status: result.couldNotRun === true || failedBeforeTheChange(result) ? "UNKNOWN" as const : result.status })),

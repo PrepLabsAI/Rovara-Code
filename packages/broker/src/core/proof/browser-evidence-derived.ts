@@ -9,7 +9,7 @@
 // Pure: the caller reads the profile and the plan.
 import {
   BROWSER_EVIDENCE_RECIPE_ROUTES_MAX, BrowserEvidenceRecipeSchema, isBrowserEvidenceRoute,
-  isVisualRequirement, type BrowserEvidenceRecipe, type PlanClaim, type PlanDocument, type ProjectProfile, type UnitProfile,
+  type BrowserEvidenceRecipe, type PlanClaim, type PlanDocument, type ProjectProfile, type UnitProfile,
 } from "@agentx/contracts";
 
 /** The first path segments that are never a page of the app: an API, and the folders a plan names files by. */
@@ -56,15 +56,16 @@ export function pageCheckRoutesOf(plan: Pick<PlanDocument, "pageChecks"> | undef
 }
 
 /**
- * Whether the plan needs a page opened: it has page checks, a requirement that is about what a person SEES, or one it says is judged from pictures (`noCheck` kind `appearance`). A plan that is none of these is a task with no page
- * to check, and nothing is run or said for it.
+ * Whether the plan itself asks for a page to be opened: it has page checks, or a requirement it says is judged from pictures (`noCheck` kind `appearance`). Only the plan's explicit intent counts, never a word match on the claims
+ * (`isVisualRequirement` matches "text", "column", "link", "page" and the like, so a backend task in a project with no web app would otherwise start a browser run or read "Couldn't check: no page to open"). A plan that is
+ * neither is a task with no page to check, and nothing is run or said for it.
  */
-export function planNeedsAPage(plan: Pick<PlanDocument, "claims" | "pageChecks" | "noCheck" | "proofInWords"> | undefined): boolean {
+export function planNeedsAPage(plan: Pick<PlanDocument, "claims" | "pageChecks" | "noCheck"> | undefined): boolean {
   if (plan === undefined) return false;
   if ((plan.pageChecks ?? []).length > 0) return true;
   const stack = [...plan.claims];
   for (let claim = stack.pop(); claim !== undefined; claim = stack.pop()) {
-    if (plan.noCheck?.[claim.id]?.kind === "appearance" || isVisualRequirement(claim.text, plan.proofInWords?.[claim.id])) return true;
+    if (plan.noCheck?.[claim.id]?.kind === "appearance") return true;
     stack.push(...(claim.children ?? []));
   }
   return false;
@@ -74,7 +75,7 @@ export function planNeedsAPage(plan: Pick<PlanDocument, "claims" | "pageChecks" 
  * The pages the browser run opens, in the order of trust: the routes of the plan's page checks, then the pages its requirements name (`planPages`), then, only when the plan needs a page (`planNeedsAPage`) and named none, the pages
  * Get ready proved in the app (`appPagesOf`; none without a proven app). Each once, at most the recipe's own cap. Safety is unchanged: only a path on the app's own origin (`isBrowserEvidenceRoute`), never an API path.
  */
-export function recipePagesOf(plan: Pick<PlanDocument, "claims" | "pageChecks" | "noCheck" | "proofInWords"> | undefined, profile: ProjectProfile | undefined): string[] {
+export function recipePagesOf(plan: Pick<PlanDocument, "claims" | "pageChecks" | "noCheck"> | undefined, profile: ProjectProfile | undefined): string[] {
   if (plan === undefined) return [];
   const named = [...new Set([...pageCheckRoutesOf(plan), ...planPages(plan)])].slice(0, BROWSER_EVIDENCE_RECIPE_ROUTES_MAX);
   return named.length > 0 || !planNeedsAPage(plan) ? named : appPagesOf(profile);

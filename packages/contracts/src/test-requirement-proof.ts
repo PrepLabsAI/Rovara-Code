@@ -96,7 +96,7 @@ export interface TestRequirementClaim {
   keepsBehaviour?: boolean | undefined;
   /** `keepsBehaviour` holds although the plan predicted a linked check would FAIL on the unchanged code: the requirement says behaviour stays the same, and that check was measured passing there (the plan's prediction was wrong, not the test). Said on the verdict. */
   predictionWrong?: boolean | undefined;
-  /** The plan says no check can prove the requirement and a person judges it from before and after pictures (`noCheck` kind `appearance`), or only a page check of its own can prove it. With no pictures, a visual test that does not name it reads "couldn't check: no pictures", not a fault of the test. */
+  /** The plan says no check can prove the requirement and a person judges it from before and after pictures (`noCheck` kind `appearance`), or only a page check of its own can prove it, and no check or test of the plan names it directly (`judgedOnlyFromPictures`, proof-table.ts). With no pictures, a visual test that does not name it reads "couldn't check: no pictures", not a fault of the test. */
   judgedFromPictures?: boolean | undefined;
 }
 
