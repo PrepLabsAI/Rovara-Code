@@ -177,7 +177,8 @@ const pythonChooser: Chooser = {
     if (catalogue.proof !== true || store === undefined || IMAGE_PYTHON.includes(choice.minor!)) return { used: { python: choice.used }, env: { UV_PYTHON: choice.minor! } };
     const got = store.root("python", choice.minor!) !== undefined ? { root: store.root("python", choice.minor!)! } : await store.install("python", choice.minor!);
     if ("failed" in got) return { used: { python: `needs ${choice.minor!}` }, refuse: { runs: isPythonProgram, sentence: `needs Python ${choice.minor!}; ${got.failed}` } };
-    return { used: { python: choice.used }, pathPrefix: [`${got.root}/bin`], env: { UV_PYTHON: choice.minor! } };
+    // The store's folder is first on PATH, so plain `python3` is the pinned Python here (not Debian's).
+    return { used: { python: choice.minor! }, pathPrefix: [`${got.root}/bin`], env: { UV_PYTHON: choice.minor! } };
   },
 };
 

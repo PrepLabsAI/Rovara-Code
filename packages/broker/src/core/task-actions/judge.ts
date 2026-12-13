@@ -5,6 +5,7 @@ import { readTask } from "../task-flow/reads.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { entryOf } from "./entries.js";
 import { PLAN_BLOCKED_WORDS, planApproveBlocked, planApproveNeedsAdmin } from "./effects/plan.js";
+import { retryReviewsRefusedWords } from "./effects/retry-reviews.js";
 import { mayDecidePlan, satisfies, standingOf } from "./standing.js";
 import type { ActionCaller, ActionEnv, Standing, TaskActionEntry } from "./types.js";
 
@@ -56,6 +57,19 @@ async function mayAct(env: ActionEnv, caller: ActionCaller, entry: TaskActionEnt
   return standing?.kind === "reader" ? refusal("FORBIDDEN", "not_yours") : refusal("TASK_NOT_FOUND", "not_found");
 }
 
+/** An action that is not offered now. Approve and the reviews' Retry say why (a locked plan, a plan for an admin; a limit, a version that used its calls, problems to fix: what will work instead); every other one is the plain refusal. */
+async function notOffered(env: ActionEnv, entry: TaskActionEntry, task: TaskRecord, caller: ActionCaller): Promise<Refusal> {
+  const plain = refusal("TASK_ACTION_NOT_OFFERED", "not_offered");
+  if (entry.id === "task.retry-reviews") {
+    const said = await retryReviewsRefusedWords(env, task);
+    return said === undefined ? plain : { ...plain, said };
+  }
+  if (entry.id !== "plan.approve") return plain;
+  if (planApproveBlocked(task)) return { ...plain, said: PLAN_BLOCKED_WORDS };
+  // A plan above $25 is approved only by a company owner or admin: said as that, not as "not offered".
+  return planApproveNeedsAdmin(task, caller) ? { ...plain, said: PLAN_NEEDS_ADMIN_WORDS } : plain;
+}
+
 /**
  * Step 2 of a press and the offer of step 3: the task from the person's own company, who they are to it, and what the task offers now. `between` (the web door's version fence) runs after the person is known to act on the task and before the
  * state is asked, so a view that moved on is told so rather than "not offered", and only to a person who may act at all. The binding returned is what is offered NOW; `judge` compares it with what the press named.
@@ -72,13 +86,7 @@ export async function judgeNow(env: ActionEnv, caller: ActionCaller, press: { ac
   if (fenced !== undefined) return fenced;
   if (task.closedAt !== undefined && entry.id !== "people.view") return refusal("TASK_ACTION_NOT_OFFERED", "closed");
   const offered = await Promise.resolve(entry.when(env, task, caller)).catch(() => undefined);
-  if (offered === undefined) {
-    if (entry.id !== "plan.approve") return refusal("TASK_ACTION_NOT_OFFERED", "not_offered");
-    if (planApproveBlocked(task)) return { ...refusal("TASK_ACTION_NOT_OFFERED", "not_offered"), said: PLAN_BLOCKED_WORDS };
-    // A plan above $25 is approved only by a company owner or admin: said as that, not as "not offered".
-    if (planApproveNeedsAdmin(task, caller)) return { ...refusal("TASK_ACTION_NOT_OFFERED", "not_offered"), said: PLAN_NEEDS_ADMIN_WORDS };
-    return refusal("TASK_ACTION_NOT_OFFERED", "not_offered");
-  }
+  if (offered === undefined) return notOffered(env, entry, task, caller);
   return { entry, task, standing, binding: offered };
 }
 

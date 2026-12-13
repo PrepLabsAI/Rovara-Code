@@ -508,9 +508,9 @@ export function createCheckRunners(options: CheckRunnerOptions): CheckRunners {
   // Ruling K: a devcontainer session's replays run in the devcontainer, never on the host.
   // TOOL-STORE: the checks are proof commands: their tools come from the image and the read-only tool store, never from the workspace cache the agent writes (proof-tools.ts).
   const sandboxCommands = options.sandbox === undefined ? undefined : executionFor(SANDBOX_TARGET, { sandbox: options.sandbox, proof: true });
-  const operations = options.bashOperations
-    ?? (devcontainer !== undefined ? devcontainerBashOperations(devcontainer.cli, devcontainer.target)
-      : sandboxCommands !== undefined ? sandboxCommands.bashOperations() : localBashOperations({ explicit: options.local === true }));
+  // With a sandbox, its proof shell wins over the session's `bashOperations` (a CHECKS, nightly or review run hands the agent's WORK shell of that same sandbox, which reads the agent's cache).
+  const operations = sandboxCommands?.bashOperations() ?? options.bashOperations
+    ?? (devcontainer !== undefined ? devcontainerBashOperations(devcontainer.cli, devcontainer.target) : localBashOperations({ explicit: options.local === true }));
   const inContainer = devcontainer !== undefined || sandboxCommands !== undefined || options.bashOperations !== undefined;
   const canonicalRoot = realpath(resolve(options.rootPath));
   canonicalRoot.catch(() => undefined);

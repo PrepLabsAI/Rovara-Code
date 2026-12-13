@@ -10,11 +10,12 @@
 // What stays workspace-trusted, by decision, is listed in the design (the libraries a lockfile names: node_modules, .venv, Maven's local repository, Go's module cache, uv's wheel cache, NuGet packages): the same trust a proof run
 // already gives `node_modules`. This file never starts a process and downloads nothing.
 import { existsSync } from "node:fs";
-import { lstat, mkdir, rm, symlink, writeFile } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { lstat, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { CommandRuntime } from "./devcontainer.js";
 import { SANDBOX_CACHE_DIRECTORY, homeCacheEnvironment } from "./home-cache.js";
-import { machineCatalogue, runtimeFor, type Catalogue } from "./runtime-select.js";
+import { machineCatalogue, programsOf, runtimeFor, type Catalogue } from "./runtime-select.js";
+import { provideWrappers, refusal as wrapperRefusal, type WrapperRefusal } from "./proof-wrappers.js";
 import { toolStoreRoot } from "./tool-store.js";
 
 /** The clean homes of proof commands: `<workspace>/.agentx-cache/proof-home`. Inside the sandbox's own cache folder so it is ignored, never committed, token-scanned and pruned like it (home-cache.ts). */
@@ -94,9 +95,12 @@ export function proofEnvironment(rootPath: string, store: string | undefined, ex
 export async function prepareProofHome(rootPath: string): Promise<void> {
   const cache = join(resolve(rootPath), SANDBOX_CACHE_DIRECTORY);
   const home = proofHome(rootPath);
+  // The cache must be the workspace's own folder: a link the task put at `.agentx-cache` (to `/tmp`, say) would be followed by the worker here and by the sandbox there, to different folders, and the sandbox's is the task's.
+  await mkdir(cache, { recursive: true });
+  const found = await lstat(cache);
+  if (found.isSymbolicLink() || !found.isDirectory() || await realpath(cache) !== join(await realpath(resolve(rootPath)), SANDBOX_CACHE_DIRECTORY)) throw new Error("the cache folder is not the workspace's own");
   // A link at the name is removed as a link (rm never follows it); the folder is then made new, so a name someone raced into place makes `mkdir` fail instead of being used.
   await rm(home, { recursive: true, force: true });
-  await mkdir(cache, { recursive: true });
   await mkdir(home);
   for (const folder of CLEAN_FOLDERS) await mkdir(join(home, folder));
   // The one file in Gradle's home is Rovara's own: tasks always run (never UP-TO-DATE or FROM-CACHE from earlier output) and the build cache is off, whatever the project's gradle.properties says.
@@ -116,38 +120,48 @@ export const GRADLE_INIT_SCRIPT = "gradle.startParameter.setRerunTasks(true)\ngr
 
 const NO_HOME_SENTENCE = "Rovara could not make this round's clean tool folders";
 
-/** The repository folder holding `cwd`: the nearest folder from `cwd` up to `rootPath` that has a `.git`, or `cwd` itself when none does. */
-function repositoryTop(rootPath: string, cwd: string): string {
-  const root = resolve(rootPath);
-  for (let folder = resolve(cwd); ; folder = dirname(folder)) {
-    if (existsSync(join(folder, ".git"))) return folder;
-    if (folder === root || dirname(folder) === folder || !folder.startsWith(root + sep)) return resolve(cwd);
-  }
-}
+/**
+ * Files a build or test tool looks for in EVERY folder above where it runs (not only in the repository): cargo's config, go.work, pytest's ini files and conftest.py, Maven's `.mvn` (jvm.config, extensions), a Gradle settings
+ * file, Yarn's rc file, a `node_modules`. One in a folder above the repository is outside the repository's change but can still swap the compiler, the test runner or what runs at all.
+ */
+const ABOVE_REPOSITORY_CONFIG: readonly string[] = [join(".cargo", "config.toml"), join(".cargo", "config"), "go.work", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg", "conftest.py", ".mvn", "settings.gradle", "settings.gradle.kts", ".yarnrc.yml", "node_modules"];
 
 /**
- * R4: cargo reads a `.cargo/config.toml` (or `config`) in EVERY folder above the one it runs in, whatever CARGO_HOME is. A repository's own `.cargo/config.toml` is part of its commit and is allowed (it shows in the diff); one in a folder
- * ABOVE the repository, inside the workspace the agent writes, is not. Returns those files (paths relative to the workspace root). Empty when the repository is the workspace, or the round runs on a fresh checkout.
+ * The first of ABOVE_REPOSITORY_CONFIG found in a folder above the repository of `cwd` (the nearest folder with `.git`), up to and including the workspace root, or undefined. The repository's own files are in its diff and
+ * stay. A name from the fixed table, never text of the workspace. Throws when it cannot look.
  */
-export function cargoConfigsAboveRepository(rootPath: string, cwd: string): string[] {
-  const root = resolve(rootPath);
-  const found: string[] = [];
-  for (let folder = dirname(repositoryTop(rootPath, cwd)); folder === root || folder.startsWith(root + sep); folder = dirname(folder)) {
-    for (const name of ["config.toml", "config"]) if (existsSync(join(folder, ".cargo", name))) found.push(relative(root, join(folder, ".cargo", name)));
-    if (folder === root) break;
+export async function configAboveRepository(rootPath: string, cwd: string): Promise<string | undefined> {
+  const root = await realpath(resolve(rootPath));
+  let directory = await realpath(resolve(cwd));
+  const from = relative(root, directory);
+  if (isAbsolute(from) || from === ".." || from.startsWith("../")) return undefined;
+  const chain: string[] = [directory];
+  while (directory !== root) { directory = dirname(directory); chain.push(directory); }
+  const exists = async (path: string): Promise<boolean> => (await lstat(path).catch((error: unknown) => { if ((error as { code?: unknown }).code === "ENOENT" || (error as { code?: unknown }).code === "ENOTDIR") return undefined; throw error; })) !== undefined;
+  let repository = -1;
+  for (let at = 0; at < chain.length && repository === -1; at += 1) if (await exists(join(chain[at]!, ".git"))) repository = at;
+  for (const folder of repository === -1 ? [] : chain.slice(repository + 1)) {
+    for (const name of ABOVE_REPOSITORY_CONFIG) if (await exists(join(folder, name))) return name;
   }
-  return found;
+  return undefined;
 }
 
-const CARGO_LINE = /(^|[\s;&|(])(cargo|rustc|rustdoc|cargo-[a-z-]+)(\s|$)/u;
-
-/** The runtime of a proof command in `cwd`: the clean homes made new, then the selector with the proof catalogue (image and store only). A home that cannot be made refuses the command; it never runs on the old one. A cargo command with a config above its repository in the workspace is refused too (R4). */
+/** The runtime of a proof command in `cwd`: the clean homes made new, then the selector with the proof catalogue (image and store only). A home that cannot be made refuses the command; it never runs on the old one. */
 export async function proofRuntimeFor(rootPath: string, cwd: string, catalogue: Catalogue = machineCatalogue(true)): Promise<CommandRuntime> {
   try { await prepareProofHome(rootPath); } catch { return { pathPrefix: [], env: {}, refuse: () => NO_HOME_SENTENCE }; }
+  // Every command, not only the tool's own: a `make test` runs cargo or pytest too.
+  let above: string | undefined;
+  try { above = await configAboveRepository(rootPath, cwd); } catch { return { pathPrefix: [], env: {}, refuse: () => NO_HOME_SENTENCE }; }
+  if (above !== undefined) { const sentence = `Rovara found ${above} above the repository, outside its change, and does not prove with it`; return { pathPrefix: [], env: {}, refuse: () => sentence }; }
   const runtime = await runtimeFor(rootPath, cwd, catalogue);
-  const stray = cargoConfigsAboveRepository(rootPath, cwd);
-  if (stray.length === 0) return runtime;
-  return { ...runtime, refuse: (line) => runtime.refuse?.(line) ?? (CARGO_LINE.test(line) ? `Rovara would not run cargo here: ${stray[0]!} sits above the repository and cargo would read it` : undefined) };
+  // The Gradle and Maven wrappers: their distribution placed in the clean homes, or their commands refused in words (proof-wrappers.ts).
+  let wrappers: WrapperRefusal[];
+  try {
+    const env = proofEnvironment(rootPath, undefined);
+    wrappers = await provideWrappers(await realpath(resolve(rootPath)), await realpath(resolve(cwd)), catalogue.store, { gradle: env.GRADLE_USER_HOME!, maven: env.MAVEN_USER_HOME! });
+  } catch { wrappers = [wrapperRefusal({ tool: "gradle" }), wrapperRefusal({ tool: "maven" })]; }
+  if (wrappers.length === 0) return runtime;
+  return { ...runtime, refuse: (text) => runtime.refuse?.(text) ?? wrappers.find((wrapper) => programsOf(text).some((program) => wrapper.runs(program)))?.sentence };
 }
 
 /** The tool store of this machine's environment for a proof command, or undefined (none set, or not a plain path). */

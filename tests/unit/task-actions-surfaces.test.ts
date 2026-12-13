@@ -57,8 +57,8 @@ describe("the registry's ids, words and Slack classes", () => {
     await add(await seedPlain());
     await add(await seed({ workflow: WorkflowSnapshotSchema.parse({ ...blockedReview({}, [report("CRITIC", "PASS", []), report("SECURITY", "PASS", [])]), stage: "WAIT_FOR_MERGE", state: "WAITING", blockReason: undefined, pullRequests: [{ repositoryId: "demo", number: 7, url: "https://example.com/pull/7", required: true, state: "OPEN", candidateDigest: code.digest, headSha: "b".repeat(40) }] }) }), { merge: true });
     await add(await seed({ workflow: WorkflowSnapshotSchema.parse({ ...blockedReview(), stage: "IMPLEMENT", state: "BLOCKED", blockReason: "the step stopped" }) }));
-    // Offered elsewhere, each with its own test: the plan decision (a host's card facts), the PR feedback choices (the hosted feedback world), the questions (Understand), taking over (a person's own eligibility), the held two.
-    const elsewhere = new Set(["plan.approve", "plan.approve-anyway", "hold.release", "plan.request-changes", "plan.reject", "feedback.fix", "feedback.dismiss", "feedback.answer", "feedback.retry-review", "pull-request.keep", "task.answer", "people.take-ownership", "design.first", "people.add", "people.set-role", "task.remind-admins"]);
+    // Offered elsewhere, each with its own test: the plan decision (a host's card facts), the PR feedback choices (the hosted feedback world), the questions (Understand), taking over (a person's own eligibility), the held two, the reviews' Retry (tests/unit/tier-retry-1212.test.ts: a grown change's reviews stopped at a state a retry can help).
+    const elsewhere = new Set(["plan.approve", "plan.approve-anyway", "hold.release", "plan.request-changes", "plan.reject", "feedback.fix", "feedback.dismiss", "feedback.answer", "feedback.retry-review", "pull-request.keep", "task.answer", "people.take-ownership", "design.first", "people.add", "people.set-role", "task.remind-admins", "task.retry-reviews"]);
     expect(TASK_ACTION_IDS.filter((id) => !elsewhere.has(id) && !seen.has(id))).toEqual([]);
   });
 });

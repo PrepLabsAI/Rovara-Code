@@ -251,26 +251,12 @@ function simpleTest(parsed: readonly ShellWord[]): boolean {
   return isTestCommandHead(tail);
 }
 
-/** Whether `words` (an executable and its arguments) start like a known test runner command (npm test, pytest, vitest, go test, ...). */
+/**
+ * Whether `words` (an executable and its arguments) start EXACTLY like a known test runner command (npm test, pytest, vitest, go test, ...). This is the narrow reading, on purpose: the replay validator and the auto-mutation
+ * wiring run or rewrite a command, so they accept only these written heads. To decide which checks to measure or report as tests, use the broad `isTestRunnerCommand` (test-command.ts).
+ */
 export function isTestCommandHead(words: readonly string[]): boolean {
   return TEST_HEADS.some((head) => head.every((word, position) => words[position] === word));
-}
-
-/** Heads that only read as a test run in a PROOF check (never a replay or a mutation run, which keep TEST_HEADS): the standard library's runner. */
-const UNITTEST_HEADS: readonly (readonly string[])[] = [["python", "-m", "unittest"], ["python3", "-m", "unittest"]];
-
-/**
- * Whether a check's words run a test runner as the project wrote it, for deciding which checks the proof runs on the original code (never for a replay: that stays `isTestCommandHead`). Leading `env`, `NAME=value` words and
- * `timeout <n>` are ignored; the program is matched by its file name (`./.venv/bin/pytest`, `/usr/bin/python3.11`), so a virtual environment or an interpreter's version never hides a runner. `python -m unittest` counts here too.
- */
-export function isTestRunnerCommand(words: readonly string[]): boolean {
-  let index = 0;
-  while (index < words.length && (words[index] === "env" || ASSIGNMENT.test(words[index]!))) index += 1;
-  if (words[index] === "timeout" && /^\d+[smh]?$/.test(words[index + 1] ?? "")) index += 2;
-  const [program, ...rest] = words.slice(index);
-  if (program === undefined) return false;
-  const name = program.slice(program.lastIndexOf("/") + 1).replace(/^(python\d?)(?:\.\d+)+$/, "$1");
-  return [program, name].some((head) => isTestCommandHead([head, ...rest]) || UNITTEST_HEADS.some((known) => known.every((word, position) => [head, ...rest][position] === word)));
 }
 
 /**

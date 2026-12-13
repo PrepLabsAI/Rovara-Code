@@ -5,7 +5,8 @@ import { redactText, showsTestsRan } from "@agentx/contracts";
 import { missingSecretsIn } from "../task-view/blocked-why.js";
 
 const PROGRAM = /^[A-Za-z0-9_.@+-][A-Za-z0-9_.@+/-]{0,59}$/u;
-const NOT_FOUND = /(?:^|\n)(?:[^\n:]{0,40}: )?(?:line \d+: )?([A-Za-z0-9_.@+/-]{1,60}): (?:command )?not found\b/u;
+// dash's `sh: 1: X: not found` (`/bin/sh: 1: ...`): the bare line number is read only after a shell's name, so `AssertionError: 404: user: not found` never names a program.
+const NOT_FOUND = /(?:^|\n)(?:[^\n:]{0,40}sh: \d+: |(?:[^\n:]{0,40}: )?(?:line \d+: )?)([A-Za-z0-9_.@+/-]{1,60}): (?:command )?not found\b/u;
 const SPAWN_MISSING = /^spawn (\S{1,60}) ENOENT$/u;
 /** A secret named in output counts only when it reads as an environment variable (capitals with an underscore): a bare uppercase word, or a token that is a value, never does. */
 const ENV_NAME = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/u;
@@ -50,26 +51,29 @@ export function couldNotRunReason(input: { exitCode: number | null | undefined; 
 /**
  * Output of a test runner or build that never got to run a test. The interpreter cannot start the RUNNER (`python3: No module named pytest`, only in the launcher's own unquoted form and only for a runner's module: a quoted
  * `ModuleNotFoundError` is code the check imports, and `python3 -m tests.test_new` naming a test module the change was meant to write is the change's own failure), or the project's build file cannot be read (Gradle's evaluation
- * failures, a missing npm script). Closed patterns, linear in the text.
+ * failures, a missing npm script). Closed patterns, linear in the text. BUILD_BROKEN also holds a toolchain that does not fit the project (an unsupported JDK for Gradle or Maven, a Rust toolchain that is not installed or lacks a
+ * feature, no Python interpreter for uv): the entry carries no output of the run on the unchanged code, so "failed before" never shows it failed THIS way there, and the change itself may be what asks for the newer toolchain (it
+ * raised `maven.compiler.release`, the Cargo edition, `rust-toolchain.toml`, `requires-python`). So, like a broken build file, it never excuses a check meant to prove the change.
  */
 const RUNNER_MISSING = /(?:^|\n)\S{0,80}python[\d.]{0,5}: No module named (?:pytest|nose2?|coverage|tox|nox)(?:\n|$)/u;
-const BUILD_BROKEN = /A problem occurred (?:evaluating|configuring) (?:root |settings |script )?(?:project|settings|script)\b|Could not set unknown property '[^'\n]{1,60}'|Plugin \[id: '[^'\n]{1,80}'\] was not found|Missing script: "?[\w:.-]{1,40}"?/u;
+const TOOLCHAIN_MISMATCH = /Could not determine java version from '[^'\n]{1,40}'|Unsupported class file major version \d{1,3}\b|\brelease version \d{1,3} not supported\b|\berror: (?:the )?toolchain '[^'\n]{1,100}' is not installed|\bfeature `edition\d{4}` is required\b|\bNo interpreter found for Python\b/u;
+const BUILD_BROKEN = /A problem occurred (?:evaluating|configuring) (?:root |settings |script )?(?:project|settings|script)\b|Could not set unknown property '[^'\n]{1,60}'|Plugin \[id: '[^'\n]{1,80}'[^\]\n]{0,120}\] was not found|Missing script: "?[\w:.-]{1,40}"?/u;
 /**
  * A runner's summary of a run in which tests ran and some failed (`showsTestsRan` reads only passing runs): pytest `2 failed in 0.1s`, jest and vitest `Tests: 1 failed`, mocha `1 failing`, node:test `# fail 1`, go `--- FAIL:`,
- * unittest `FAILED (failures=1)`, cargo `test result: FAILED.`, Gradle `5 tests completed, 1 failed`, Maven `Tests run: 3, Failures: 1`, rspec `3 examples, 1 failure`, bun `1 fail`. Such a failure is the code's, whatever else the output
+ * unittest `FAILED (failures=1)`, cargo `test result: FAILED.`, Gradle `5 tests completed, 1 failed`, Maven `Tests run: 3, Failures: 1`, rspec `3 examples, 1 failure`, bun `1 fail`, dotnet `Failed!  - Failed: 1, Passed: 2`, phpunit `Tests: 3, Assertions: 4, Failures: 1.`. Such a failure is the code's, whatever else the output
  * prints (a test's own captured output may well say "Missing script" or "No module named").
  */
-const TESTS_FAILED = /^\s*(?:=+ )?[1-9]\d* (?:failed|errors?)\b.*\bin [\d.]+s\b|^\s*Tests:?\s+[^\n]*?\b[1-9]\d* failed\b|^\s*[1-9]\d* failing\b|^\s*(?:# |ℹ )fail [1-9]|^\s*--- FAIL: |^FAILED \((?:failures|errors)=[1-9]|^test result: FAILED\.|\b\d+ tests? completed, [1-9]\d* failed\b|\bTests run: [1-9]\d*, Failures: \d+|^[1-9]\d* examples?, [1-9]\d* failures?\b|^\s*[1-9]\d* fail\b/mu;
+const TESTS_FAILED = /^\s*(?:=+ )?[1-9]\d* (?:failed|errors?)\b.*\bin [\d.]+s\b|^\s*Tests:?\s+[^\n]*?\b[1-9]\d* failed\b|^\s*[1-9]\d* failing\b|^\s*(?:# |ℹ )fail [1-9]|^\s*--- FAIL: |^FAILED \((?:failures|errors)=[1-9]|^test result: FAILED\.|\b\d+ tests? completed, [1-9]\d* failed\b|\bTests run: [1-9]\d*, Failures: \d+|^[1-9]\d* examples?, [1-9]\d* failures?\b|^\s*[1-9]\d* fail\b|^\s*Failed!\s+-\s+Failed:\s+[1-9]\d*\b|^\s*Tests: \d+, Assertions: \d+,[^\n]*\b(?:Failures|Errors): [1-9]/mu;
 export const RUNNER_BROKEN_REASON = "its test runner or build fails on the unchanged code too";
 
 /**
  * Why a check that failed the same way before and after the change did not really run, or undefined when it did: its output shows no test ran (no passing or failing summary) and says the runner itself could not start
- * (RUNNER_MISSING), a program is not installed (`missingProgramIn`), or, unless `environmentOnly`, the project's build itself could not start (BUILD_BROKEN). `environmentOnly` is for a check the plan proposed to prove the new
+ * (RUNNER_MISSING), a program is not installed (`missingProgramIn`), or, unless `environmentOnly`, the project's build itself could not start (BUILD_BROKEN) or its toolchain does not fit (TOOLCHAIN_MISMATCH). `environmentOnly` is for a check the plan proposed to prove the new
  * behaviour: a missing npm script or a broken build file there is the change's to fix, so it stays the change's failure. An assertion failure, or any output that shows a test ran, never counts: that failure is the code's.
  */
 export function runnerBrokenReason(output: string, environmentOnly = false): string | undefined {
   if (showsTestsRan(output) || TESTS_FAILED.test(output)) return undefined;
   const program = missingProgramIn(output);
   if (program !== undefined) return redactText(`${program} isn't installed`).slice(0, 160);
-  return RUNNER_MISSING.test(output) || (!environmentOnly && BUILD_BROKEN.test(output)) ? RUNNER_BROKEN_REASON : undefined;
+  return RUNNER_MISSING.test(output) || (!environmentOnly && (BUILD_BROKEN.test(output) || TOOLCHAIN_MISMATCH.test(output))) ? RUNNER_BROKEN_REASON : undefined;
 }

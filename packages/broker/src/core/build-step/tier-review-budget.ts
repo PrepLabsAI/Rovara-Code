@@ -9,7 +9,7 @@
 import { change, companyScoped, when, type OrgId } from "@agentx/contracts";
 import { stageAudit } from "../task-flow/admission.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
-import type { GrownReviewResult } from "./tier-review-calls.js";
+import type { GrownReviewResult, GrownReviewRole, RoleKeep } from "./tier-review-calls.js";
 
 /**
  * The most calls one head of a pull request is reviewed with. A head needs the floor's questions (1) or the grown tier's two reviews (2); a reviewer that is down is asked again at most `REVIEW_RUNS_MAX` (3) times, each
@@ -92,6 +92,15 @@ export async function keepReviewResult(deps: Pick<TaskFlowDeps, "store" | "compa
     }]);
   } catch { /* already kept (the first answer stands) or not writable */ }
 }
+
+/**
+ * Each review's own answer, kept the moment it returns (its row is this head's and level's with the role added: `standard#code_review`). A call may run for `REVIEW_TIMEOUT_MS` and the function that asked for it for less: when the
+ * function ends between the two reviews, the first one's answer is already kept, and the next pass asks only the one that is missing.
+ */
+export const roleReviewKeep = (deps: Pick<TaskFlowDeps, "store" | "companyId" | "now">, input: { taskId: string; head: string; level: string }): RoleKeep => {
+  const levelOf = (role: GrownReviewRole): string => `${input.level}#${role}`;
+  return { get: (role) => keptReviewResult(deps, { ...input, level: levelOf(role) }), put: (role, result) => keepReviewResult(deps, { ...input, level: levelOf(role), result }) };
+};
 
 /**
  * The reviews of this head and level: the kept answer when they already ran, else `run` (and its answer is kept at once, when it ran, before the caller writes it anywhere). The one place the tier pass pays for the grown

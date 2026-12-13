@@ -469,6 +469,49 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     w.proof.assertAllCore();
   }, 600_000);
 
+  it("TIER-RETRY (beta 12-12): the pass ends right after the code review: the code answer is kept, the next pass pays for security only, and the two reviews are paid for exactly twice", async () => {
+    world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
+    const w = world;
+    const reviewer = installReviewer(w);
+    // The code review answers 25 s into its pass and the function ends there (the deployed pass has 20 s): the security review is not started, and none of the pass's own writes land.
+    let late = true;
+    reviewer.onCall = (purpose) => { if (late && purpose === "code_review") { late = false; w.harness.world.clock.advance(25); } };
+    const { taskId, pullRequest } = await build(w, FILES(4));
+    expect(late, "the late code answer happened").toBe(false);
+    expect(reviewer.calls.map((call) => call.purpose), "the second review was not started with no time to see it through").toEqual(["code_review"]);
+    for (let pass = 0; pass < 6 && tierReviews(await flowOf(w, taskId)).length === 0; pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
+    expect(tierReviews(await flowOf(w, taskId)).map((check) => check.detail), "recorded for this head").toEqual([`tier_review level=standard head=${pullRequest.commit}`]);
+    expect(reviewer.calls.map((call) => call.purpose), "the code review was reused, never bought again").toEqual(["code_review", "security_review"]);
+    expect(w.harness.db.find((row) => String(row.sk).startsWith("ENTRY#tier-review:")), "two paid calls are on the ledger").toHaveLength(2);
+    w.proof.assertAllCore();
+  }, 600_000);
+
+  it("TIER-RETRY: when the reviews could not run, the page offers Retry the reviews; a press runs them again within the caps, and the change then merges", async () => {
+    world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
+    const w = world;
+    const reviewer = installReviewer(w);
+    reviewer.mode = "old";
+    const { taskId, pullRequest } = await build(w, FILES(4));
+    for (let pass = 0; pass < 3 && (await viewOf(w, taskId)).message !== GROWTH_WORDS.couldNotRun("standard", WHY_DOWN); pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
+    expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(GROWTH_WORDS.short.couldNotRun("standard"), GROWTH_WORDS.nextRetry));
+    const viewed = async () => ((await w.maya("GET", `/v1/dev/tasks/${taskId}`)).body.task as { view: { action?: { id: string }; secondary: Array<{ id: string }> } }).view;
+    expect([(await viewed()).action?.id, ...(await viewed()).secondary.map((entry) => entry.id)], "Retry is the primary move, Close the secondary").toEqual(["task.retry-reviews", "task.close"]);
+    // The reviewer is back; the person presses Retry on the page's own door.
+    reviewer.mode = "ok";
+    reviewer.calls.length = 0;
+    const retry = async () => {
+      const revision = ((await w.maya("GET", `/v1/dev/tasks/${taskId}`)).body.task as { workflow: { revision: number } }).workflow.revision;
+      return w.harness.core.coreTasks!.route({ method: "POST", path: `/v1/dev/tasks/${taskId}/actions/task.retry-reviews`, headers: {}, body: JSON.stringify({ requestId: randomUUID(), version: revision }) }, { developerId: MAYA.developerId, sessionId: "core", name: MAYA.name });
+    };
+    expect(await retry().then((reply) => reply?.statusCode)).toBe(200);
+    for (let pass = 0; pass < 6 && tierReviews(await flowOf(w, taskId)).length === 0; pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
+    expect(reviewer.calls.map((call) => call.purpose), "the reviews ran again, once each").toEqual(["code_review", "security_review"]);
+    expect(tierReviews(await flowOf(w, taskId))).toHaveLength(1);
+    expect(((await w.maya("GET", `/v1/dev/tasks/${taskId}`)).body.task as { view: { action?: { id: string } } }).view.action?.id, "nothing is left to retry").not.toBe("task.retry-reviews");
+    expect({ status: (await press(w, taskId)).status, state: pullRequest.draft.state }).toEqual({ status: 200, state: "merged" });
+    w.proof.assertAllCore();
+  }, 600_000);
+
   it("BETA 2026-12-01: a description update that failed on the pass's request allowance is asked again by a later pass (it used to be logged once and never retried)", async () => {
     world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
     const w = world;

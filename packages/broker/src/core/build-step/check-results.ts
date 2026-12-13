@@ -1,7 +1,7 @@
 // Lane L10, the build step: reading the worker's check report. Copied from Cloud's `terminal-result.ts` (`checkCommandCouldNotRun`, `regressedCheckLabels`); nothing here names a provider.
 import { posix as posixPath } from "node:path";
 import { couldNotRunReason, missingProgramIn, missingSecretNamesIn, runnerBrokenReason } from "./couldnt-run.js";
-import { DISPUTED_CHECK_REASON_MAX, StatedCheckDisputesSchema, type WorkflowCheckPolicy, AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_CHECK_OUTPUT_TAIL_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, showsTestsRan, type CheckEntry, type ProjectCommand } from "@agentx/contracts";
+import { DISPUTED_CHECK_REASON_MAX, StatedCheckDisputesSchema, type WorkflowCheckPolicy, AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_CHECK_OUTPUT_TAIL_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, showsTestsRan, textRunsTests, type CheckEntry, type ProjectCommand } from "@agentx/contracts";
 
 /**
  * Whether a failed check's command could not run, so the code is not what failed: the shell could not find it or run it
@@ -161,12 +161,9 @@ function failedFactsOf(check: SelectedCheck, entry: CheckEntry, toProve: boolean
   return { ...(alreadyFailing ? { alreadyFailing: true as const } : {}), ...(reason === undefined ? {} : { reason }), ...(missingSecrets.length === 0 ? {} : { missingSecrets }), ...(tail === undefined ? {} : { outputTail: tail }), ...(programNotFound ? { programNotFound: true as const } : {}), ...(broken ? { broken: true as const } : {}), ...(neverStarted ? { neverStarted: true as const } : {}) };
 }
 
-/** Words that make a command a run of a project's test suite (a package manager's test script, a runner by name). Read from the program and its arguments as written; a shell wrapper's script text counts. */
-const TEST_SUITE_COMMAND = /(?:^|[\s;&|(])(?:(?:npm|yarn|bun)\s+(?:run\s+)?test|pnpm\s+(?:\S+\s+)*?(?:run\s+)?test|(?:uv|poetry|pipenv)\s+run\s+(?:python\s+-m\s+)?(?:pytest|unittest)|python3?\s+-m\s+(?:pytest|unittest)|node\s+--test|go\s+test|cargo\s+(?:test|nextest)|make\s+(?:test|check)|dotnet\s+test|(?:mvn|gradlew?)\s+(?:\S+\s+)*test|vitest|jest|mocha|pytest|py\.test|tox|nox|rspec|phpunit|ctest)(?=\s|$|[;&|)])/iu;
-
-/** A check that runs the project's test suite (its kind says `test`, or its command reads as one). */
+/** A check that runs the project's test suite (its kind says `test`, or its command reads as one: the shared recogniser, a shell wrapper's script text counts). */
 export function isTestSuiteRun(check: { kind?: string | undefined; command: Pick<ProjectCommand, "executable" | "args"> }): boolean {
-  return check.kind === "test" || TEST_SUITE_COMMAND.test([check.command.executable, ...check.command.args].join(" "));
+  return check.kind === "test" || textRunsTests([check.command.executable, ...check.command.args].join(" "));
 }
 
 /**

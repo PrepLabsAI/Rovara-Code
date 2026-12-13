@@ -310,8 +310,7 @@ function looksLikeTestCheck(command: ProjectCommand, entry: CheckEntry, changedT
   // A shell line (`FOO=1 pytest`, stored as `bash -c`) is read as the line it runs.
   const line = shellLineOf(command);
   const words = line === undefined ? [command.executable, ...command.args] : line.split(/\s+/u);
-  if (isTestRunnerCommand(words)) return true;
-  if (/^(?:npm|pnpm|yarn|bun)$/.test(command.executable) && /^test(?::[\w:.-]*)?$/.test(words[1] === "run" ? words[2] ?? "" : words[1] ?? "")) return true;
+  if (isTestRunnerCommand(words, { testScripts: true })) return true;
   // An interpreter run on a changed test file (`python3 tests/test_mathx.py -v`, `node test/index.test.js`, `python3 -m coverage run -m tests.test_mathx`) is a test run (beta 1212: such a check was never compared with the original code, so its requirements could not be proven).
   if (INTERPRETERS.test(command.executable) && command.args.some((arg) => !arg.startsWith("-") && namesChangedTest(arg, changedTestPaths))) return true;
   // The full relative path: a bare file name in a linter's output proves nothing.
