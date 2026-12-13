@@ -36,7 +36,7 @@ async function installed(entry: ToolEntry, files: string[]): Promise<string> {
 }
 const proofCatalogue = (over: Partial<Catalogue> = {}): Catalogue => ({ nodeBin: () => undefined, jdks: () => ({}), rustupBin: () => "/img/rustup/bin", store: createStoreView(store, MANIFEST, OFFLINE), proof: true, ...over });
 const workCatalogue = (): Catalogue => ({ ...proofCatalogue(), proof: false });
-const SAYS = (runtime: Awaited<ReturnType<typeof runtimeFor>>, line: string): string | undefined => runtime.refuse?.(line);
+const SAYS = (runtime: { refuse?: (text: string) => string | undefined }, line: string): string | undefined => runtime.refuse?.(line);
 
 describe("a planted cargo config in the workspace cache is not read by a proof command", () => {
   it("CARGO_HOME is a clean folder under the proof home: no config.toml, no installed programs, the registry linked by name only", async () => {
