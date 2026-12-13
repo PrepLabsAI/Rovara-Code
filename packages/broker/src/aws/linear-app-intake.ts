@@ -6,7 +6,7 @@
 //     set at creation or added later; the issue's team, as Linear says, is the project's STORED pick.
 //   - Standing: the act's author is the history entry's actor (a Linear account id; Rovara's own writes are Rovara's and start nothing). A linked member (a link made BEFORE the act) starts; anyone else waits.
 //   - Freshness: an act older than the project's team pick is skipped (connecting a team does not fill the waiting list); an act older than the member's link is not their consent and waits (a late link starts nothing).
-//   - Once: the history entry is the change (`eventId` `linear:<issue id>:<entry id>`): claimed once per company, and a NEW entry after the task ended starts the next generation. Comment events do not ring it.
+//   - Once: the history entry is the change (`eventId` `linear:<issue id>:<entry id>`): claimed once per company, and a NEW entry after the task ended starts the next generation. Comment events do not ring it: they are messages to a task that exists (below).
 //   - Bounded: a person's tracker starts are capped per hour (`TRACKER_STARTS_PER_PERSON_HOUR`); the rest wait, saying why.
 // Linear agent sessions (AgentSessionEvent): `created` (someone delegated an issue to Rovara or @mentioned it) rings the same doorbell for the session's issue (the session in the body is only a name; the issue is read, never
 // believed), and Rovara says so in the session within Linear's 10 second window (a `thought`), then what came of it (started, or why it waits), with the task's link or the page to link a Linear account. An @mention
@@ -18,6 +18,10 @@
 // redirect address and fixed paths only, never from a delivery.
 // The issue is read, and replies are written, with the COMPANY's own OAuth access token (actor=app, `linearCompanyApiAccess`), never an API key, never another company's token. A company whose connection is not
 // `connected` starts nothing and is logged with its status (the notice is Cloud's, PR 13).
+// Comments (Comment events, action `create`): a person's new comment on a ticket that has a Rovara task is a message to that task, as a `prompted` follow-up is. The body is only a doorbell: the comment (its author's Linear
+// account, its text, its parent) is read back from Linear with the company token; a comment written by an app or by Rovara's own account is nobody's message; a ticket with no task is left alone (no reply: most comments are
+// not for Rovara). The outcome (saved, not linked, not yours, refused) is told with ONE comment under the comment, in the same plain words as a session's, its id made from the comment's id so a redelivery posts nothing twice
+// and saves nothing twice. A ticket whose team NO project picked is told once (`deliverUnrouted`): an agent session in the session, a `rovara` label as one comment on the ticket, saying no project is connected to the team.
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AgentXError, INTAKE_WAIT_REASON_WORDS, OrgIdSchema, TrackerSearchError, TrackerWriteRefusedError, agentXError, type IntakeWaitReason, type OrgId, type Tracker } from "@agentx/contracts";
@@ -27,11 +31,11 @@ import type { TicketPromptInput, TicketPromptOutcome } from "../core-host/ticket
 import { CHANGES_SENT_WORDS, planNoteSavedWords } from "../core/notifier/plan-note-words.js";
 import { TASK_MESSAGE_WORDS } from "../core-host/app/task-message.js";
 import { STOP_NOT_YOURS } from "../core/task-flow/stop-request.js";
-import { createLinearApiAccess, workspaceOfIssueUrl } from "../plugins/tracker/linear/api.js";
+import { createLinearApiAccess, workspaceOfIssueUrl, type LinearCommentRecord } from "../plugins/tracker/linear/api.js";
 import { linearTracker, type LinearTrackerAccess } from "../plugins/tracker/linear/index.js";
 import type { LinearAgentActivityInput } from "../plugins/tracker/linear/api.js";
 import { renderLinearStop, typedStopOf } from "../core/notifier/index.js";
-import type { LinearProjectEvent } from "./linear-app-webhook.js";
+import type { LinearProjectEvent, LinearUnroutedEvent } from "./linear-app-webhook.js";
 import type { LinearAppSettings, LinearConnections } from "./linear-connections.js";
 import { sendLinearActivity } from "../core/notifier/sender.js";
 import { rememberLinearSession } from "../core/notifier/follow.js";
@@ -249,18 +253,21 @@ export const AGENT_PROMPT_NOT_LINKED = "Rovara did not read this message: your L
 export const AGENT_PROMPT_NO_TASK = "Rovara has no running task for this issue, so it did not read this message. Start one from the issue first.";
 export const AGENT_PROMPT_STOPPED = "Stopped. Rovara has stopped this task and will not continue until you retry it in Rovara.";
 export const AGENT_PROMPT_NOTHING_RUNNING = "Nothing was running for this task, so there is nothing to stop. It is not working now.";
+/** A Linear team no project picked: said once on the ticket (or in the session) when it clearly asks Rovara. */
+export const AGENT_NO_PROJECT_FOR_TEAM = "Rovara did not start work: no Rovara project is connected to this Linear team. Connect the team to a project in Rovara, then ask again.";
+export const AGENT_CONNECT_TEAM = "Connect it here:";
 export const AGENT_LINK_ACCOUNT = "Link your Linear account in Rovara:";
 export const AGENT_OPEN_TASK = "Open the task:";
 const AGENT_WAITING = "Rovara has not started work yet. ";
 const AGENT_WAITING_DUPLICATE = "Rovara has not started work yet. A member of your company can press Start on this ticket in Rovara.";
 
 /** The pages a session is pointed to, made from the web origin of the app's configured redirect address (the same web app Linear sends people back to) and fixed paths; never from a delivery. Absent when the address cannot be read. */
-export interface AgentLinks { account: string; task(sessionId: string): string | undefined }
+export interface AgentLinks { account: string; /** The projects page, where a Linear team is connected to a project. */ connect: string; task(sessionId: string): string | undefined }
 export function agentLinksOf(app: Pick<LinearAppSettings, "redirectUri"> | undefined): AgentLinks | undefined {
   let origin: string;
   try { origin = new URL(app?.redirectUri ?? "").origin; } catch { return undefined; }
   if (!origin.startsWith("https://") && !origin.startsWith("http://localhost")) return undefined;
-  return { account: `${origin}/app/account`, task: (sessionId) => (/^[A-Za-z0-9_-]{1,100}$/.test(sessionId) ? `${origin}/s/${sessionId}` : undefined) };
+  return { account: `${origin}/app/account`, connect: `${origin}/app/projects`, task: (sessionId) => (/^[A-Za-z0-9_-]{1,100}$/.test(sessionId) ? `${origin}/s/${sessionId}` : undefined) };
 }
 const withLink = (words: string, label: string, url: string | undefined): string => (url === undefined ? words : `${words} ${label} ${url}`);
 
@@ -415,7 +422,8 @@ export function linearAppIntakeDeliver(wiring: LinearAppIntakeWiring): (event: L
     const ids: Ids = { companyId, project: event.project, type: event.type, action: event.action };
     const issueEvent = event.type === "Issue" && (event.action === "create" || event.action === "update");
     const sessionEvent = event.type === "AgentSessionEvent" && (event.action === "created" || event.action === "prompted");
-    if (!issueEvent && !sessionEvent) return;
+    const commentEvent = event.type === "Comment" && event.action === "create";
+    if (!issueEvent && !sessionEvent && !commentEvent) return;
     const heard = await heardBy(wiring, ids, event.organizationId);
     if ("skipped" in heard) {
       // A project with no team picked still has a working connection, so a person who delegated is told why nothing started; any other refusal (no connection, another workspace) has no token to say it with.
@@ -423,9 +431,124 @@ export function linearAppIntakeDeliver(wiring: LinearAppIntakeWiring): (event: L
       return;
     }
     if (sessionEvent) { await deliverSession(wiring, ids, event, heard); return; }
+    if (commentEvent) { await deliverComment(wiring, ids, event, heard); return; }
     const named = IssueRef.safeParse(event.body);
     if (!named.success) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "no_issue", paths: issuePathsOf(named.error) }); return; }
     await ring(wiring, ids, heard, named.data.data.id);
+  };
+}
+
+const CommentRef = z.object({ data: z.object({ id: Named }).passthrough() }).passthrough();
+
+/** One comment as Linear holds it, read with the company's token: a permanent refusal is logged and read as nothing, a fault that may pass is thrown so Linear retries the delivery. */
+async function readComment(wiring: LinearAppIntakeWiring, ids: Ids, commentId: string): Promise<LinearCommentRecord | undefined> {
+  try {
+    return await linearCompanyApiAccess(wiring.connections, ids.companyId, wiring.fetch).commentRead({ commentId, signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
+  } catch (error) {
+    const permanent = error instanceof TrackerSearchError && (error.code === "CONNECTION_MISSING" || error.code === "CONNECTION_REFUSED");
+    wiring.log({ event: "linear.intake_failed", ...ids, code: error instanceof TrackerSearchError ? error.code : error instanceof AgentXError ? error.code : "unknown", retry: !permanent });
+    if (permanent) return undefined;
+    throw error;
+  }
+}
+
+/**
+ * A person's new comment on a ticket (Comment event, action `create`): delivered to the ticket's Rovara task as a message, as a `prompted` follow-up is (`wiring.deliverPrompt`, the same store, delivery and permission rule). The
+ * comment (author account, text, parent, issue and its team) is read back from Linear, never believed from the body; Rovara's own comments and any app's are nobody's message; a ticket with no task is left alone. The outcome is
+ * told with ONE comment under the comment (its id is made from the comment's id, so a redelivery posts nothing twice, and the message's key is the comment's id, so it saves nothing twice).
+ */
+async function deliverComment(wiring: LinearAppIntakeWiring, ids: Ids, event: LinearProjectEvent, heard: { pick: TeamPick; connectedWorkspace: string }): Promise<void> {
+  const named = CommentRef.safeParse(event.body);
+  if (!named.success) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "no_comment", paths: issuePathsOf(named.error) }); return; }
+  if (wiring.deliverPrompt === undefined) { wiring.log({ event: "linear.intake_not_wired", ...ids }); return; }
+  const comment = await readComment(wiring, ids, named.data.data.id);
+  if (comment === undefined) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "comment_unproven" }); return; }
+  if (comment.ownOrBot || comment.authorId === undefined) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "own_comment" }); return; }
+  // The team is Linear's word, not the delivery's.
+  if (comment.issue.teamId === undefined || comment.issue.teamId.toLowerCase() !== heard.pick.teamId.toLowerCase()) { wiring.log({ event: "linear.intake_skipped", ...ids, reason: "other_team" }); return; }
+  const outcome = await wiring.deliverPrompt(ids.companyId, {
+    account: { provider: "linear", tenant: heard.connectedWorkspace, accountId: comment.authorId }, ticket: { id: comment.issue.ref, url: comment.issue.url }, activityId: comment.commentId, text: comment.body, stop: false,
+  });
+  if (outcome === undefined) {
+    if (wiring.rootBuilt?.() === false) throw agentXError("RUNTIME_UNAVAILABLE", "the core is not built yet");
+    wiring.log({ event: "linear.intake_not_wired", ...ids });
+    return;
+  }
+  wiring.log({ event: "linear.comment_delivered", ...ids, outcome: outcome.outcome });
+  // A ticket with no Rovara task is not Rovara's conversation: nothing is said there.
+  if (outcome.outcome === "no_task") return;
+  const words = promptWords(outcome, agentLinksOf(await wiring.app().catch(() => undefined)), false);
+  if (words === undefined) return;
+  try {
+    // One reply, under the thread's top comment, with an id made from the comment: the same delivery again is the same reply.
+    await linearCompanyApiAccess(wiring.connections, ids.companyId, wiring.fetch).reply!.reply({
+      orgId: ids.companyId, issueKey: comment.issue.ref, text: words, commentKey: `comment-outcome:${comment.commentId}`, parentId: comment.parentId ?? comment.commentId,
+    });
+  } catch (error) {
+    // A refusal that will never pass is logged; anything else may pass, so the delivery is given back and Linear tells it again (the message is saved once, the reply made once).
+    const permanent = error instanceof TrackerWriteRefusedError || (error instanceof AgentXError && PERMANENT_CODES.has(error.code));
+    wiring.log({ event: "linear.comment_reply_failed", ...ids, code: error instanceof AgentXError ? error.code : error instanceof TrackerWriteRefusedError ? "TRACKER_WRITE_REFUSED" : "unknown", retry: !permanent });
+    if (!permanent) throw error;
+  }
+}
+
+/**
+ * The webhook's `issueTeam`: the team of an issue by id, read with the company's token (for a Comment event whose body does not name the team). A permanent refusal reads as nothing; a fault that may pass is thrown so Linear retries.
+ */
+export function linearAppIssueTeam(wiring: Pick<LinearAppIntakeWiring, "connections" | "fetch" | "log">): (companyId: string, issueId: string) => Promise<string | undefined> {
+  return async (companyId, issueId) => {
+    try {
+      return await linearCompanyApiAccess(wiring.connections, OrgIdSchema.parse(companyId), wiring.fetch).issueTeam({ issueId, signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
+    } catch (error) {
+      const permanent = error instanceof TrackerSearchError && (error.code === "CONNECTION_MISSING" || error.code === "CONNECTION_REFUSED");
+      wiring.log({ event: "linear.intake_failed", companyId, type: "Comment", code: error instanceof TrackerSearchError ? error.code : error instanceof AgentXError ? error.code : "unknown", retry: !permanent });
+      if (permanent) return undefined;
+      throw error;
+    }
+  };
+}
+
+/** What an Issue event's body says about an ask, as a reason to look (never as proof: Linear's own answer decides): the `rovara` label, or a change to the labels, assignee or delegate. */
+const IssueAskHint = z.object({
+  data: z.object({ id: Named, labels: z.array(z.object({ name: z.string().max(200).nullish() }).passthrough()).nullish(), assigneeId: Named.nullish(), delegateId: Named.nullish() }).passthrough(),
+  updatedFrom: z.record(z.string(), z.unknown()).nullish(),
+}).passthrough();
+const mayAsk = (event: LinearUnroutedEvent, hint: z.infer<typeof IssueAskHint>): boolean => {
+  if (hint.data.labels?.some((label) => label.name?.toLowerCase() === ROVARA_TRIGGER_LABEL) === true) return true;
+  if (event.action === "create") return hint.data.assigneeId != null || hint.data.delegateId != null;
+  const changed = hint.updatedFrom ?? {};
+  return "labelIds" in changed || "assigneeId" in changed || "delegateId" in changed;
+};
+
+/**
+ * The webhook's `deliverUnrouted`: an Issue or AgentSessionEvent whose team no project of the company picked. An agent session is told in the session (an activity whose id is made from the session); an issue that carries the
+ * `rovara` label (read from Linear, after the body's hint that it may) gets ONE comment (its id is made from the issue), both saying that no Rovara project is connected to the team and where to connect it. Never throws.
+ */
+export function linearAppIntakeUnrouted(wiring: LinearAppIntakeWiring): (event: LinearUnroutedEvent) => Promise<void> {
+  return async (event) => {
+    try {
+      const companyId = OrgIdSchema.parse(event.companyId);
+      const ids: Ids = { companyId, project: "", type: event.type, action: event.action };
+      const links = agentLinksOf(await wiring.app().catch(() => undefined));
+      const words = withLink(AGENT_NO_PROJECT_FOR_TEAM, AGENT_CONNECT_TEAM, links?.connect);
+      if (event.type === "AgentSessionEvent") {
+        const named = SessionRef.safeParse(event.body);
+        if (!named.success) return;
+        const sessionId = named.data.agentSession.id;
+        await say(wiring, ids, { sessionId, id: agentActivityIdOf(sessionId, "outcome", "unrouted"), type: "response", body: words });
+        return;
+      }
+      const hint = IssueAskHint.safeParse(event.body);
+      if (!hint.success || !mayAsk(event, hint.data)) return;
+      const access = linearCompanyApiAccess(wiring.connections, companyId, wiring.fetch);
+      const asked = await access.askedIssue!({ issueId: hint.data.data.id, label: ROVARA_TRIGGER_LABEL, workspace: event.organizationId, signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
+      // Linear's word decides: the team is the one nobody picked, and the ask is the label (a delegation starts an agent session, which is told in the session above).
+      if (asked === undefined || asked.item === undefined || asked.teamId.toLowerCase() !== event.teamId.toLowerCase() || asked.item.change?.act.kind !== "label") return;
+      await access.reply!.reply({ orgId: companyId, issueKey: asked.item.ref.id, text: words, commentKey: `unrouted:${hint.data.data.id}` });
+      wiring.log({ event: "linear.unrouted_told", ...ids });
+    } catch (error) {
+      wiring.log({ event: "linear.unrouted_failed", companyId: event.companyId, type: event.type, code: error instanceof AgentXError ? error.code : error instanceof TrackerWriteRefusedError ? "TRACKER_WRITE_REFUSED" : error instanceof TrackerSearchError ? error.code : "unknown" });
+    }
   };
 }
 

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   PLAN_CARD_WORDS, PlanCardViewSchema, planCardNoCheckWords, planCardProofLabel, parsePlanDocument, planCardPlainText, planFromWire, readCanonicalPlan, canonicalPlanJson, type PlanDocument, type RunEstimate, type TaskViewCore,
 } from "@agentx/contracts";
+import { approvalFieldAsInputField } from "../../packages/contracts/src/plan-one-screen.js";
 import { createWorkflowSnapshot, WorkflowSnapshotSchema } from "../../packages/contracts/src/task-workflow-node.js";
 import { planQualityFindings, isPermissionClaim, isServerRefusalClaim } from "../../packages/broker/src/developer/plan-quality.js";
 import { planOneScreen } from "../../packages/broker/src/developer/plan-one-screen.js";
@@ -396,7 +397,7 @@ describe("the fields the approve door will require, listed on the card", () => {
       { id: "limit_ack", kind: "tick", label: "Accept a run limit of $20.00", required: true, value: "20" },
     ]);
     const view = planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "High" }), core, inputs);
-    expect(view?.approval).toEqual({ state: "needs_you", fields: inputs, canApprove: DECIDERS });
+    expect(view?.approval).toEqual({ state: "needs_you", fields: inputs, form: inputs.map(approvalFieldAsInputField), canApprove: DECIDERS });
     expect(PlanCardViewSchema.safeParse(view).success).toBe(true);
     // A reader who only waits on someone else is told no fields; a plan that needs nothing lists none.
     expect(planCardViewOf(planOneScreen(exportPlan(), { kind: "plan", risk: "High" }), { ...(core as object), status: "waiting", action: undefined } as never, inputs)?.approval.fields).toBeUndefined();

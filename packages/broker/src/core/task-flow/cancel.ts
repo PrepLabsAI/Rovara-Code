@@ -13,7 +13,7 @@ import { resolveRowItem } from "./dispatch-rows.js";
 export const STOPPED_STEP_REASON = "You stopped this step. Retry to run it again.";
 export const STOPPED_CHECKS_REASON = "You stopped the checks. Retry to run them again.";
 
-async function stopQueuedChecks(deps: TaskFlowDeps, task: NonNullable<Awaited<ReturnType<typeof readTask>>>, workspace: WorkspaceRecord, location: Awaited<ReturnType<typeof workspaceKeys>>) {
+async function stopQueuedChecks(deps: TaskFlowDeps, task: NonNullable<Awaited<ReturnType<typeof readTask>>>, workspace: WorkspaceRecord, location: Awaited<ReturnType<typeof workspaceKeys>>): Promise<{ nothingRunning: boolean; raced?: boolean }> {
   // A managed round may still be due, before the dispatcher has acquired a worker. Stop invalidates that
   // revision atomically with its due row, so recovery and an admission already being prepared cannot revive it.
   const workflow = task.workflow;
@@ -23,11 +23,30 @@ async function stopQueuedChecks(deps: TaskFlowDeps, task: NonNullable<Awaited<Re
       { kind: "check", key: location.workspaceKey, condition: when.and(when.eq("activeOperationId", null), when.eq("fence", workspace.fence)) }]);
     return { nothingRunning: !applied };
   }
+  // A step that is due but has no run yet (the dispatcher has not got it a machine: the task is "starting"): the stop blocks it and takes its due row away, in one write, so it is not started later. Retry runs it again.
+  if (workflow !== undefined && stepIsDueNotStarted(workflow)) {
+    const stopped = blockWorkflow(workflow, STOPPED_STEP_REASON, iso(deps));
+    const applied = await commitWorkflow(deps, task, stopped, [resolveRowItem(deps, task.taskId, workflow.revision),
+      { kind: "check", key: location.workspaceKey, condition: when.and(when.eq("activeOperationId", null), when.eq("fence", workspace.fence)) }]);
+    return applied ? { nothingRunning: false } : { nothingRunning: true, raced: true };
+  }
   return { nothingRunning: true };
 }
 
+/** The steps whose run is started by the dispatcher from a due row (`dispatchRowItem`) and that a person's Retry runs again: understanding, planning, the plan check and coding. READY is their "due, not started" state. */
+export const stepIsDueNotStarted = (workflow: { stage: string; state: string }): boolean =>
+  workflow.state === "READY" && (workflow.stage === "UNDERSTAND" || workflow.stage === "PLAN" || workflow.stage === "PLAN_CRITIQUE" || workflow.stage === "IMPLEMENT");
+
 /** Cancels the active operation. The host must authorize the caller before invoking this task-level action. */
 export async function cancelTask(deps: TaskFlowDeps, taskId: string, expectedOperationId?: string): Promise<{ nothingRunning: boolean; message?: string }> {
+  const answer = await cancelOnce(deps, taskId, expectedOperationId);
+  // A due step the dispatcher started in the same moment (its start won the write): the stop is made once more, now against the run that holds the workspace, so a Stop never lets a step it saw due run on.
+  if (answer.raced !== true) return { nothingRunning: answer.nothingRunning };
+  const again = await cancelOnce(deps, taskId, expectedOperationId);
+  return { nothingRunning: again.nothingRunning };
+}
+
+async function cancelOnce(deps: TaskFlowDeps, taskId: string, expectedOperationId?: string): Promise<{ nothingRunning: boolean; raced?: boolean }> {
   const task = await readTask(deps, taskId);
   if (task === undefined || task.closedAt !== undefined || task.closeOperationId !== undefined) return { nothingRunning: true };
   const location = await workspaceKeys({ store: deps.store, companyId: task.companyId }, task.workspaceId);

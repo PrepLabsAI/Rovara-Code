@@ -15,7 +15,7 @@ export type SystemWait = "no_machine" | "rate_limit" | "allowance" | "slack_chec
 
 /** The part of the workflow snapshot the rule reads. */
 export type StandingWorkflow = Pick<WorkflowSnapshot, "stage" | "state" | "path" | "definitionVersion" | "revision">
-  & Partial<Pick<WorkflowSnapshot, "outcome" | "blockReason" | "reviewPhase" | "fixSource" | "fixRounds" | "designReview" | "critique" | "accessCheckWaitSince" | "blockStop" | "verification" | "candidate" | "checkPolicy" | "feedbackReview">>;
+  & Partial<Pick<WorkflowSnapshot, "outcome" | "blockReason" | "reviewPhase" | "fixSource" | "fixRounds" | "designReview" | "critique" | "accessCheckWaitSince" | "blockStop" | "verification" | "candidate" | "checkPolicy" | "feedbackReview" | "stop">>;
 
 export interface StandingFacts {
   workflow?: StandingWorkflow | undefined;
@@ -44,6 +44,8 @@ export interface StandingFacts {
   reviewBlock?: "findings" | "unfinished" | "not_started" | undefined;
   /** A check failed: an open pull request whose checks fail (merge tracking, read from the store) or a failing result on the current candidate. */
   failedChecks: boolean;
+  /** JOURNEY-CODE (J4): the pull request waits with failed checks that nothing is fixing: Rovara's CI fix acts only on a failing check it can name on a head Rovara pushed, and Rovara's own failed result starts no fix, so no step is coming. A person decides (the message box, or close). */
+  checksUnattended?: boolean | undefined;
   /** TIER-GROWTH-MERGE: the change grew after its plan and the higher level's code and security reviews are not on the record for its current head. Reviewing: the pill stays "In review" and the reason says so; needs_you: a decision waits. */
   growthOwed?: GrowthOwed | undefined;
   /** A wait the host knows of beyond the workflow's own note. */

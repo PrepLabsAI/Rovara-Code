@@ -23,6 +23,8 @@ const TERM_WORDS = new Set([
   "cookie", "cookies", "authorization", "auth", "bearer", "apikey", "accesskey", "privatekey", "secretkey", "accountkey",
   "sharedaccesskey", "sessionid", "sessiontoken", "sessionkey",
 ]);
+// "pass" alone is also an ordinary word in prose ("Check Duration tests pass: the run ended"). It stays a credential key everywhere (an object key, a --pass flag, PASS=, db_pass=, pass: hunter2); only in free text, a lone
+// "pass" that is not in capitals and is followed by a sentence (words with spaces between) is read as prose (`redactKeyValues`).
 // A word that ends with one of these (PGPASSWORD, csrftoken, xapikey) is a term too.
 const GLUED_SUFFIX = /(?:password|passwd|passphrase|token|secret|apikey|accesskey|accountkey)$/;
 // "<word> key" pairs (api key, access key, AccountKey, SharedAccessKey).
@@ -289,6 +291,19 @@ function redactUrlUserInfo(text: string): string {
 const KEY_VALUE = /(?<![A-Za-z0-9_.$-])([A-Za-z_$][A-Za-z0-9_.$-]{0,255})[ \t]{0,64}(?:\\{0,8}["'`][ \t]{0,64})?(=>|:=|[:=|])/g;
 const AUTH_SCHEME = /^(?:bearer|basic|token|digest|negotiate)[ \t]{1,8}(?=\S)/i;
 
+/**
+ * "tests pass: the duration is shown" is prose, not a key: a lone, unquoted, lowercase "pass" whose value is words with spaces between them (read over a bounded window of the line, so the scan stays linear). A one-word value
+ * (pass: hunter2), a quoted key or value, and any other spelling (PASS=, db_pass=) are still masked.
+ */
+function isProsePass(text: string, match: RegExpExecArray, key: string): boolean {
+  if (!/^pass$/iu.test(key) || !/[a-z]/u.test(key) || /["'`]/u.test(text[match.index - 1] ?? "") || /["'`]/u.test(match[0])) return false;
+  const end = match.index + match[0].length;
+  return /^[ \t]*[^\s"'`\\]+[ \t]+[^\s]/u.test(text.slice(end, end + 128).split("\n", 1)[0] ?? "");
+}
+
+/** Whether the key of this key/value match names a credential where it stands (prose such as "tests pass: ..." does not). */
+const namesCredentialHere = (text: string, match: RegExpExecArray, key: string): boolean => isCredentialKey(key) && !isProsePass(text, match, key);
+
 function redactKeyValues(text: string): string {
   // Newline lookups are cached and move forward only, so a line with many candidates is still
   // scanned once.
@@ -307,7 +322,7 @@ function redactKeyValues(text: string): string {
   return scan(text, KEY_VALUE, (match) => {
     const key = match[1] ?? "";
     const separator = match[2] ?? "";
-    if (!isCredentialKey(key)) return null;
+    if (!namesCredentialHere(text, match, key)) return null;
     const keyStart = match.index;
     const before = text[keyStart - 1] ?? "";
     let lineStart = lineStartOf(keyStart);
