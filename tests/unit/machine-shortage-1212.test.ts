@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { MachineError, STATUS_LINES, machineLineWords, machineShortageOf, type Ec2RuntimeBinding } from "@agentx/contracts";
+import { hostedMachineCapacity } from "../../packages/broker/src/core-host/machine-capacity.js";
 import { createSessionStepsHandler } from "../../packages/broker/src/aws/session-steps.js";
 import { SHORTAGE_HOLD_MS, SessionManager } from "../../packages/broker/src/aws/sessions.js";
 import { SHORTAGE_WORDS } from "../../packages/broker/src/aws/worker-machines/session-worker-machines.js";
@@ -285,5 +286,20 @@ describe("the words of a preparation that never got a machine", () => {
   it("still says the repository for a preparation that failed for another reason", () => {
     const state = stateOf({ workflow: undefined, closed: false, budgetPaused: false, failedPrepare: true, needsPerson: false, planRevisionsUsed: 0, failedChecks: false });
     expect(state.status).toMatchObject({ reason: STATUS_LINES.prepareFailed.reason });
+  });
+});
+
+describe("a company's own machine cap", () => {
+  it("is the operator's row for that company, beside the install's row; another company and a company with no row keep the default", async () => {
+    const rows = new Map<string, Record<string, unknown>>();
+    const store = { get: async (key: { pk: string; sk: string }): Promise<never> => rows.get(`${key.pk}/${key.sk}`) as never };
+    const A = "org_aaaaaaaaaaaaaaaaaaaa", B = "org_bbbbbbbbbbbbbbbbbbbb";
+    expect(await hostedMachineCapacity(store, A).limits()).toEqual({ company: 20 });
+    rows.set(`SETTINGS/MACHINE_CAPACITY#${A}`, { machines: 6 });
+    rows.set("SETTINGS/MACHINE_CAPACITY", { installVcpu: 24 });
+    expect(await hostedMachineCapacity(store, A).limits()).toEqual({ company: 6, installVcpu: 24 });
+    expect(await hostedMachineCapacity(store, B).limits()).toEqual({ company: 20, installVcpu: 24 });
+    rows.set(`SETTINGS/MACHINE_CAPACITY#${A}`, { machines: 0 });
+    await expect(hostedMachineCapacity(store, A).limits()).rejects.toMatchObject({ code: "CONFIG_INVALID" });
   });
 });
