@@ -5,6 +5,7 @@
 //   - the helper is gone after the run, the test folder is as it was, the helper's text holds no value of the run, and nothing was left in the checkout;
 //   - a failure reads "couldn't check", with no message from the helper.
 import { execFileSync } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -316,7 +317,15 @@ describe.skipIf(!havePython)("django-session", () => {
     expect((error as Error).message).toBe("couldn't check: the sign-in helper could not make a session");
   });
 });
-const createHashHmac = (key: string, text: string) => execFileSync(process.execPath, ["-e", "process.stdout.write(require('node:crypto').createHmac('sha256', process.argv[1]).update(process.argv[2]).digest('hex'))", key, text]).toString();
+// In process, never a `node -e ... <key>` child: a generated key that starts with "-" would be read as a node flag.
+const createHashHmac = (key: string, text: string) => createHmac("sha256", key).update(text).digest("hex");
+
+describe("the test's own HMAC helper", () => {
+  it("takes a key that starts with a dash, as a random signing secret sometimes does (it was once passed to `node -e` and read as a node flag)", () => {
+    expect(createHashHmac("-e", "text")).toMatch(/^[0-9a-f]{64}$/);
+    expect(createHashHmac("--inspect=1", "text")).toBe(createHmac("sha256", "--inspect=1").update("text").digest("hex"));
+  });
+});
 
 /** Real Django (6.x here), a project with the auth, contenttypes and sessions apps and a SQLite file: the helper's session must be accepted by Django's own `get_user`. */
 describe.skipIf(!haveDjango)("django-session, with the real Django", () => {
