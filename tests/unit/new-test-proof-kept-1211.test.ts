@@ -39,7 +39,10 @@ const PLAN: PlanDocument = {
   notChanging: ["The /items routes stay as they are.", "The app keeps its lifespan."], risks: [], decisions: [], filesChanged: [`${cwd}/app/main.py`, `${cwd}/tests/test_health.py`],
   checks: { proposed: PROPOSED, expectOnBase: { "proposed-1": "fail", "proposed-2": "pass", "proposed-3": "pass" }, proves: { "proposed-1": ["1", "2"], "proposed-2": ["nc1"], "proposed-3": ["nc2"] } },
 };
-const TEST_PATCH = ["@@ -0,0 +1,10 @@", "+from fastapi.testclient import TestClient", "+from app.main import app", "+client = TestClient(app)", "+def test_health():", '+    r = client.get("/health")', "+    assert r.status_code == 200", '+    assert r.json() == {"status": "ok"}'].join("\n");
+// Review 1213: the 1211 fixture built TestClient outside `with` (the app's lifespan never ran) and still read Proven for "does not depend on the database being reachable": the FALSE PROVEN pattern of 1213. The test now creates
+// the condition (an address that cannot answer, the app started), and the reviewer quotes the line that does.
+const UNREACHABLE = 'monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@127.0.0.1:1/none")';
+const TEST_PATCH = ["@@ -0,0 +1,10 @@", "+from fastapi.testclient import TestClient", "+from app.main import app", "+def test_health(monkeypatch):", `+    ${UNREACHABLE}`, "+    with TestClient(app) as client:", '+        r = client.get("/health")', "+    assert r.status_code == 200", '+    assert r.json() == {"status": "ok"}'].join("\n");
 const FILES = { files: [{ repository: REPO, path: "app/main.py", added: 5, removed: 0 }, { repository: REPO, path: "tests/test_health.py", added: 11, removed: 0 }], complete: true };
 const PATCHED = [{ path: "app/main.py", status: "modified", patch: '@@ -27,0 +28,4 @@\n+@app.get("/health")\n+def health() -> dict:\n+    return {"status": "ok"}' }, { path: "tests/test_health.py", status: "added", patch: TEST_PATCH }];
 // What the worker measured in Build: the new test failed on the original code (an assertion: 404, not 200) and passes now.
@@ -69,7 +72,7 @@ const PROOF: ProofContext = { plan: PLAN, planOnly: true };
 async function world(saved: Array<{ operationId: string; content: unknown; createdAt: string; objectKey?: string }>) {
   const store = new MemoryDocumentStore();
   const objects = new Map<string, Uint8Array>();
-  const reply = JSON.stringify({ checks: { pass: true, reason: "calls /health and checks the body" }, failsForRightReason: { pass: true, reason: "404 on the old app" }, real: { pass: true, reason: "the real app through TestClient" } });
+  const reply = JSON.stringify({ checks: { pass: true, reason: "calls /health and checks the body" }, failsForRightReason: { pass: true, reason: "404 on the old app" }, real: { pass: true, reason: "the real app through TestClient" }, conditions: [{ condition: "the database is unreachable", line: UNREACHABLE }, { condition: "the app has started", line: "with TestClient(app) as client:" }] });
   const prompts: string[] = [];
   const deps = {
     store, companyId: ORG, now: () => new Date(now), log: () => undefined,
