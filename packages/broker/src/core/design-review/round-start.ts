@@ -22,6 +22,7 @@ import {
 } from "@agentx/contracts";
 import { createHash } from "node:crypto";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
+import { answersBlock } from "../../rovara-code/understand.js";
 import { textReaderOf } from "../build-step/plan-input.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { resolveRowItem } from "../task-flow/dispatch-rows.js";
@@ -152,7 +153,7 @@ export async function prepareDesignReviewRound(input: RoundInputs, resolved: Des
     try {
       built = await Promise.all(roles.map((role) => buildReviewerPacket({
         role, tier: review.tier, design: { ref: input.design.ref, revision: input.design.revision, text: input.design.text }, requirements: { ref: input.requirements.ref, revision: input.requirements.revision, text: input.requirements.text },
-        ...(task.requestText === undefined ? {} : { requestText: task.requestText }), baseCommits, ...(task.knowledgeCommit === undefined ? {} : { knowledgeCommit: task.knowledgeCommit }),
+        ...(task.requestText === undefined ? {} : { requestText: [task.requestText, answersBlock(workflow.intent)].filter((part) => part !== "").join("\n\n") }), baseCommits, ...(task.knowledgeCommit === undefined ? {} : { knowledgeCommit: task.knowledgeCommit }),
         sources, ...(origin.length === 0 ? {} : { origin: [...origin] }),
       }, shared)));
     } catch (error) {

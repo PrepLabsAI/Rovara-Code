@@ -75,8 +75,10 @@ function sourceOfClient(registry: SourceRegistry, record: SourceFacts): TaskSour
 export function sourceOfRecord(record: SourceFacts, registry: SourceRegistry = SOURCE_REGISTRY): TaskSourceRef {
   const known = (record.ticket === undefined ? undefined : refOf(registry, record.ticket.system)) ?? sourceOfOrigin(registry, record.origin) ?? sourceOfClient(registry, record);
   if (known !== undefined) return known;
+  // The linked Slack account is set only by the host's own sign-in (never a body field), and ANY surface a person with a linked Slack account starts from carries it (the web app, the CLI): so it names Slack only for a record with no origin (an old
+  // Slack task) or whose client says Slack. Slack's company start reaches the core as origin `cli` with client "Slack" and the account (beta 2026-12-13); a web or CLI start by a person who linked Slack stays Web or API.
+  if (record.slackUserId !== undefined && (record.origin === undefined || registry.byLabel(record.client)?.manifest.id === "slack")) return refOf(registry, "slack") ?? closedRef("slack");
   if (record.origin === "app") return closedRef("web");
   if (record.origin !== undefined) return closedRef("api");
-  if (record.slackUserId !== undefined) return refOf(registry, "slack") ?? closedRef("slack");
   return /^(the )?(web app|app)$/iu.test(record.client ?? "") ? closedRef("web") : closedRef("api");
 }

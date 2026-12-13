@@ -163,13 +163,26 @@ describe("review findings", () => {
 });
 
 describe("close", () => {
+  it("says an open pull request stays on GitHub only when the task has one", async () => {
+    const withPr = WorkflowSnapshotSchema.parse({
+      ...blockedReview({}, [report("CRITIC", "PASS", []), report("SECURITY", "PASS", [])]), stage: "WAIT_FOR_MERGE", state: "WAITING", blockReason: undefined,
+      pullRequests: [{ repositoryId: "demo", number: 7, url: "https://example.com/pull/7", required: true, state: "OPEN", candidateDigest: code.digest, headSha: "b".repeat(40) }],
+    });
+    const world = await seed({ workflow: withPr });
+    const described = describeOk(await describeAction(envOf(world), ownerCaller(world), { actionId: "task.close", taskId: TASK_ID, binding: { revision: 6 } }));
+    expect(described.confirm!.lines).toContain("The open pull request stays on GitHub.");
+    const merged = await seed({ workflow: WorkflowSnapshotSchema.parse({ ...withPr, pullRequests: [{ ...withPr.pullRequests![0]!, state: "MERGED" }] }) });
+    const after = describeOk(await describeAction(envOf(merged), ownerCaller(merged), { actionId: "task.close", taskId: TASK_ID, binding: { revision: 6 } }));
+    expect(after.confirm!.lines.join("\n")).not.toContain("pull request");
+  });
   // The seeded task has built code that no pull request holds, and this world keeps no live inspection of a workspace: the close asks for the discard choice (beta 12-13), and a close without it writes nothing.
   it("always asks for the confirm (danger) with the discard choice for unpublished built code, and a close without its digest or without the choice writes nothing", async () => {
     const world = await seed();
     const binding = { revision: 6 };
     const described = describeOk(await describeAction(envOf(world), ownerCaller(world), { actionId: "task.close", taskId: TASK_ID, binding }));
     expect(described.confirm).toMatchObject({ danger: true, button: "Close task" });
-    expect(described.confirm!.lines.join("\n")).toContain("pull request stays on GitHub");
+    // No pull request exists on this task, so the confirm does not say one stays on GitHub (beta 12-13).
+    expect(described.confirm!.lines.join("\n")).not.toContain("pull request");
     expect(described.confirm!.lines.join("\n")).toContain("evidence");
     expect(described.confirm!.lines.join("\n")).toContain("Choose to discard the unpublished work to close.");
     expect(described.spec.fields).toEqual([expect.objectContaining({ kind: "choice", id: "discard", required: true, options: [{ value: "discard", label: "Discard it and close" }] })]);

@@ -14,6 +14,7 @@ import {
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { loadPlanSelfCheck } from "../../developer/plan-self-check.js";
 import { PLAN_REVISION_REQUEST, critiqueModelOf, planCriticBlock, planCritiquePrompt } from "../../rovara-code/critic.js";
+import { answersBlock, understandingBlock } from "../../rovara-code/understand.js";
 import { recordCatch } from "../decisions/change-tier.js";
 import { closeEndedCheck, closeUnstartedCheck } from "../design-review/check-ends.js";
 import { textReaderOf } from "../build-step/plan-input.js";
@@ -80,7 +81,7 @@ export async function startPlanCritique(deps: TaskFlowDeps, row: RowRef): Promis
   const request = task.requestText === undefined ? undefined : Array.from(redactText(task.requestText)).slice(0, PLAN_CHECK_REQUEST_MAX_CHARS).join("");
   const base = baseOf(task, workflow);
   const accepted = await acceptStep(deps, {
-    task, workspace, requestId: workflowRequestId("agentx-plan-critique", task.taskId, workflow.revision), prompt: planCritiquePrompt({ plan: loaded.markdown, request, checks: workflow.checkPolicy?.proposed ?? [] }),
+    task, workspace, requestId: workflowRequestId("agentx-plan-critique", task.taskId, workflow.revision), prompt: planCritiquePrompt({ plan: loaded.markdown, request, answers: answersBlock(workflow.intent), understood: understandingBlock(workflow.intent), checks: workflow.checkPolicy?.proposed ?? [] }),
     workflowMode: "PLAN_CRITIQUE", programStepId: step.id, conversationId, workflow: { current: workflow, next },
     // The check's conversation is its own record, written with the step.
     extra: [{ kind: "put", item: { ...(await workspaceKeys(deps, workspace.id)).conversationKey(conversationId), entityType: "CONVERSATION", id: conversationId, workspaceId: workspace.id, createdAt: now, updatedAt: now }, condition: when.absent() }],

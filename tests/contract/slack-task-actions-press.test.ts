@@ -202,7 +202,7 @@ describe("close: irreversible, so the confirm is shown and the discard is the pe
     const { world, dispatcher } = await setup(findingsCode);
     await pressButton(world, dispatcher, OWNER, "task.close");
     const form = lastView(dispatcher).view;
-    expect(textsOf(form.blocks)).toContain("The open pull request stays on GitHub");
+    expect(textsOf(form.blocks)).not.toContain("The open pull request stays on GitHub");
     expect(textsOf(form.blocks)).toContain("Choose to discard the unpublished work to close.");
     expect(textsOf(form.blocks)).toContain("Discard it and close");
     expect(form.submit?.text).toBe("Close task");

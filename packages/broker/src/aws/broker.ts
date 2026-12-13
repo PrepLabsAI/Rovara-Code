@@ -4920,7 +4920,7 @@ async function startSlackWorkflow(dependencies: AwsBrokerDependencies, event: Sl
   if ((existingWorkflowThread !== undefined && !isOwnSlackStart(existingWorkflowThread, { companyId: company, requestId })) || (typeof existingThreadTask?.workspaceId === "string" && existingThreadTask.closedAt === undefined)) throw agentXError("WORKSPACE_BUSY", "this Slack thread already has a task; start the workflow in a new thread");
   // L4-U5b: a company the core serves starts the task on the core (no channel share: the core has none) and remembers this Slack thread, so the task's pause at Build, its pull request and its end are told here too.
   // Only where Slack runs in company mode (the thread can then be remembered and told); the single-workspace install keeps the start it always had.
-  const onCore = await startSlackWorkflowOnCore(dependencies.developer.coreTasks, { caller, companyId: company, thread, userId, requestId, project: binding.projectName, instructions, workflowPath: event.workflowPath, webAppOrigin: dependencies.developer.webAppOrigin },
+  const onCore = await startSlackWorkflowOnCore(dependencies.developer.coreTasks, { caller: { ...caller, slackUserId: userId }, companyId: company, thread, userId, requestId, project: binding.projectName, instructions, workflowPath: event.workflowPath, webAppOrigin: dependencies.developer.webAppOrigin },
     brokerLogLine);
   if (onCore !== undefined) return coreStartReply(onCore);
   // The single-workspace install (no company mode) keeps the start it always had: the developer start route, which starts on the core where this install has one and otherwise refuses with the route's fixed words (the spec 056 workflow no longer starts tasks, #1275).
