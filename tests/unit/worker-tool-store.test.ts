@@ -153,5 +153,7 @@ describe("the machine provides the store", () => {
   it("the worker image can unpack the store's archives: xz-utils is installed in the final stage (the Rust archives are .tar.xz)", () => {
     const finalStage = dockerfile.slice(dockerfile.lastIndexOf("\nFROM "));
     expect(finalStage).toContain("tini=0.19.0-1+b3 xz-utils");
+    // unzip: the Maven distribution's zip is unpacked by the worker (tool-store.ts installDistribution).
+    expect(finalStage).toMatch(/ unzip zip /u);
   });
 });

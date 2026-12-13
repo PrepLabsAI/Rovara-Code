@@ -13,7 +13,8 @@ import { lstat, mkdir, realpath, rm, symlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { CommandRuntime } from "./devcontainer.js";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
-import { machineCatalogue, runtimeFor, type Catalogue } from "./runtime-select.js";
+import { machineCatalogue, programsOf, runtimeFor, type Catalogue } from "./runtime-select.js";
+import { provideWrappers, refusal as wrapperRefusal, type WrapperRefusal } from "./proof-wrappers.js";
 import { toolStoreRoot } from "./tool-store.js";
 
 /** The clean homes of proof commands: `<workspace>/.agentx-cache/proof-home`. Inside the sandbox's own cache folder so it is ignored, never committed, token-scanned and pruned like it (home-cache.ts). */
@@ -108,7 +109,15 @@ export async function proofRuntimeFor(rootPath: string, cwd: string, catalogue: 
   let above: string | undefined;
   try { above = await configAboveRepository(rootPath, cwd); } catch { return { pathPrefix: [], env: {}, refuse: () => NO_HOME_SENTENCE }; }
   if (above !== undefined) { const sentence = `Rovara found ${above} above the repository, outside its change, and does not prove with it`; return { pathPrefix: [], env: {}, refuse: () => sentence }; }
-  return runtimeFor(rootPath, cwd, catalogue);
+  const runtime = await runtimeFor(rootPath, cwd, catalogue);
+  // The Gradle and Maven wrappers: their distribution placed in the clean homes, or their commands refused in words (proof-wrappers.ts).
+  let wrappers: WrapperRefusal[];
+  try {
+    const env = proofEnvironment(rootPath, undefined);
+    wrappers = await provideWrappers(await realpath(resolve(rootPath)), await realpath(resolve(cwd)), catalogue.store, { gradle: env.GRADLE_USER_HOME!, maven: env.MAVEN_USER_HOME! });
+  } catch { wrappers = [wrapperRefusal({ tool: "gradle" }), wrapperRefusal({ tool: "maven" })]; }
+  if (wrappers.length === 0) return runtime;
+  return { ...runtime, refuse: (text) => runtime.refuse?.(text) ?? wrappers.find((wrapper) => programsOf(text).some((program) => wrapper.runs(program)))?.sentence };
 }
 
 /** The tool store of this machine's environment for a proof command, or undefined (none set, or not a plain path). */
