@@ -175,6 +175,7 @@ import { type CoreAppEntry } from "./core-app-routes.js";
 import { auditSinkForDeployedCaller, hostedSessionCapSeconds } from "./hosted-wiring.js"; import { attentionEmailFromEnvironment, attentionEmailModule } from "./attention-email.js"; import { LambdaClient } from "@aws-sdk/client-lambda";
 import { hostedServiceCatalog } from "./hosted-test-services.js";
 import { createTaskTestEnvironment } from "../core/test-env/seam.js";
+import { repositoryServicesAtHead } from "../core/environment/unit-services.js";
 import { savedEnvEnabled } from "../core/test-env/saved-env-switch.js";
 import { fixtureObjectPortOf } from "../core/test-env/fixture-store-aws.js";
 import { hostedSavedEnvDeps } from "./hosted-saved-env.js";
@@ -1220,7 +1221,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       // "Test the tests": the project's setting from the same record (absent record or install: the default, Auto).
       ...(inputs.codeSettings === undefined ? {} : { mutationCheck: async (task: { project: string }) => mutationCheckOf(await inputs.codeSettings!.read(companyId, task.project)) }),
       // DEC 254zm: a starting task pins the project's newest usable approved test environment (the company's own records), as on a laptop.
-      testEnvironment: createTaskTestEnvironment({ store: registry.require("storage"), now: () => now().getTime(), env, audit: registry.require("audit-sink"), serviceCatalog: hostedServiceCatalog(env) }, { orgId: companyId }),
+      testEnvironment: createTaskTestEnvironment({ store: registry.require("storage"), now: () => now().getTime(), env, audit: registry.require("audit-sink"), serviceCatalog: hostedServiceCatalog(env) }, { orgId: companyId, detectAtStart: async ({ definition }) => (await repositoryServicesAtHead({ codeHosts: registry, companyId, log }, definition)).map((entry) => ({ path: entry.path, services: entry.services })) }),
         // Lead 4 W4: told when a wiki build's task ended, so the wiki's build record says how it ended.
         wikiBuildEnded: wikiBuildEndedHook({ store: registry.require("storage"), companyId, now: () => now().getTime() }) },
       access: hostedTaskAccess({ membershipOf, projectGrant, projectAdmin: async (personId, project, company) => (await projectGrantRole(personId, project, company)) === "administrator", companyId, storage: async () => registry.require("storage"), setupRunStanding, systemRunsOn: () => effectiveSystemRunsGateOf(systemRunsFlag.value, companyId, registry.require("storage")).enabled(),

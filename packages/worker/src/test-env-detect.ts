@@ -14,12 +14,13 @@
 import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { join, sep } from "node:path";
-import { TEST_ENV_CANDIDATE_MAX, TEST_ENV_DRAFT_MAX_BYTES, TEST_ENV_DRAFT_NONE_KEY, type TestEnvDraftNoneReason, TEST_ENV_SEED_COMMANDS_MAX, TestEnvDependencyCandidateSchema, TestEnvDraftSchema, type SetupDraft, type SetupProposal, type TestEnvDependencyCandidate, type TestEnvDraft, type TestEnvironmentBody } from "@agentx/contracts";
+import { TEST_ENV_DRAFT_MAX_BYTES, TEST_ENV_DRAFT_NONE_KEY, type TestEnvDraftNoneReason, TEST_ENV_SEED_COMMANDS_MAX, TestEnvDraftSchema, type SetupDraft, type SetupProposal, type TestEnvDraft, type TestEnvironmentBody } from "@agentx/contracts";
 import { ENV_DETECT_MAX_FILE_BYTES, ENV_DETECT_MAX_PATHS, boundedReader, buildEnvironmentDraft, proposalFromDraft } from "./env-detect/index.js";
 import { runDetectorsGuarded } from "./env-detect/guarded.js";
 import type { WorkerLogSink } from "./worker-log.js";
 import { applyRecipe, type RecipeOffer } from "./env-detect/recipes.js";
-import { joinInside, mergeCandidates } from "./env-detect/dependency-candidates.js";
+import { joinInside } from "./env-detect/dependency-candidates.js";
+import { listableDependencies } from "@agentx/environment/env-detect/wire";
 import type { DependencyCandidate } from "./env-detect/types.js";
 
 export interface DetectRepository { name: string; path: string; defaultBranch: string; checkedOut?: unknown }
@@ -210,31 +211,6 @@ function inWorkspace(candidates: unknown, repositoryPath: string): { candidates:
     kept.push({ ...item, evidence, hints });
   }
   return { candidates: kept, dropped };
-}
-
-/**
- * A candidate as the wire carries it: its resources are a kind, a name and a table's key schema. What the worker reads again at run time (a topic's queues, a parameter's literal default, a rule's pattern) stays out of
- * the draft: the broker has no use for it, and a parameter's value is the repository's text.
- */
-function forWire(item: DependencyCandidate): DependencyCandidate {
-  const resources = item.hints?.resources;
-  if (!Array.isArray(resources)) return item;
-  return { ...item, hints: { ...item.hints, resources: resources.map(({ kind, name, keySchema }) => ({ kind, name, ...(keySchema === undefined ? {} : { keySchema }) })) } };
-}
-
-/** The merged candidates the contract accepts, at most TEST_ENV_CANDIDATE_MAX, and a fixed sentence when some were left out. */
-function listableDependencies(candidates: readonly DependencyCandidate[], notPlaced: number): { dependencies: TestEnvDependencyCandidate[]; note?: string } {
-  if (candidates.length === 0 && notPlaced === 0) return { dependencies: [] };
-  const merged = mergeCandidates(candidates);
-  const dependencies: TestEnvDependencyCandidate[] = [];
-  let refused = 0;
-  for (const item of merged) {
-    const parsed = TestEnvDependencyCandidateSchema.safeParse(forWire(item));
-    if (parsed.success && dependencies.length < TEST_ENV_CANDIDATE_MAX) dependencies.push(parsed.data);
-    else refused += 1;
-  }
-  const lost = refused + notPlaced;
-  return lost === 0 ? { dependencies } : { dependencies, note: `${String(lost)} ${lost === 1 ? "dependency" : "dependencies"} the detectors found could not be listed.` };
 }
 
 /** Whether a draft weighs no more than the broker keeps. */

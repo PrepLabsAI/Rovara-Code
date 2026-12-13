@@ -2,7 +2,7 @@
 // RUNNING (the Get ready run's install, build and test, the app probe, the services, the CI read), each proof with its evidence. A capability is `verified` only when a run says so, `missing` with one gap and one fix when
 // it could not be, and `not_needed` when the repository does not call for it (a library has no app, a docs site may have no tests). A missing capability LOWERS PROOF and is listed as "Not checked"; it never blocks a task (P7).
 // Pure: no clock, no store, no network. `now` and every proof come in as arguments.
-import type { AppCapability, AppCapabilityEntry, AuthFacts, BuildCapability, Capability, CapabilityEvidence, CapabilitySource, CiCapability, ReadCapability, TaskViewAction, TestCapability, UnitProfile } from "@agentx/contracts";
+import type { AppCapability, AppCapabilityEntry, AuthFacts, BuildCapability, Capability, CapabilityEvidence, CapabilitySource, CiCapability, ReadCapability, TaskViewAction, TestCapability, UnitProfile, UnitServices } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { missingSecretNames, type AppEnvName } from "./app-env.js";
 import type { AppStartCandidate } from "./app-start.js";
@@ -63,6 +63,8 @@ export type UnitReading = {
   /** A compose file or a CI service names a database or queue the unit's tests or app need (family names, e.g. postgres). */
   servicesNeeded: string[];
   hasCiConfig: boolean;
+  /** What the unit's files say its checks need (AUTO-SERVICES), from the dependency detectors; absent when they were not run or could not finish. */
+  services?: UnitServices | undefined;
 };
 
 export type ProfileContext = { secretsStored: ReadonlySet<string> };
@@ -195,6 +197,8 @@ export function buildUnitProfile(reading: UnitReading, run: UnitRun, context: Pr
     test: testCapability(reading, run),
     app: appCapability(reading, run, context),
     ci: ciCapability(reading, run),
+    // A read that was not made keeps what the last one said, so a run whose detectors could not finish never erases a unit's services.
+    ...(reading.services !== undefined ? { services: reading.services } : previous?.services === undefined ? {} : { services: previous.services }),
     ...(previous?.snapshot === undefined ? {} : { snapshot: previous.snapshot }),
   };
 }
