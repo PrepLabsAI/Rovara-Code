@@ -105,7 +105,7 @@ export const REASON_WORDS = {
  * check is set aside only when Rovara can show it failed the same way on the code before the change (its own run on the unchanged code, with the failing tests named, all in the stored baseline). Where it cannot, the owner decides, and says so.
  */
 export const checkFailedUnexplainedWords = (name: string | undefined): string =>
-  `${name === undefined || name === "" ? "A check" : `The check "${name}"`} failed, and Rovara can't show it failed the same way before this change, so it can't set the failure aside.`;
+  `${name === undefined || name === "" ? "A check" : `The check "${name}"`} failed, and Rovara could not tell whether it was already failing before this change.`;
 
 /** The reason and next lines of the person-free status (the old K4 sentences, moved here: one place). `nextOthers` is what anyone who is not the one needed reads. */
 export const STATUS_LINES = {
