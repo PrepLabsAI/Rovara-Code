@@ -8,8 +8,9 @@ import { parseChangeRows } from "./model-gateway-release/change-rows.js";
 import { checkProtected, parseProtected, PROTECTED_PATH } from "./model-gateway-release/protected.js";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { CDK_BOOTSTRAP_QUALIFIER } from "./model-gateway-release/context.js";
 import { stackExists, type Runner } from "./release-common.js";
+/** The CDK default bootstrap qualifier (the same value as `model-gateway-release/context.ts`; not imported from there, because that file reaches `infra/` and `packages/`, which the release script must not load on a fresh checkout). */
+const CDK_BOOTSTRAP_QUALIFIER = "hnb659fds";
 
 type AwsResult = { status: number; stdout: string; stderr: string };
 /** An `aws` call with the change set rights: the release roles hold only cloudformation:DescribeStacks, so the change set is read and deleted as the CDK deploy role (the role cdk itself deploys with). */
@@ -20,7 +21,7 @@ type Spawn = (command: string, args: string[], options: { env: NodeJS.ProcessEnv
  * The CDK deploy role of this account and region, assumed with the release's own credentials (the release roles may assume cdk-<qualifier>-*, like the model gateway release does: model-gateway-release/ports.ts).
  * Its calls carry the role's keys in the environment and no --profile, so the profile the release runs with cannot win over them.
  */
-export function deployRoleAws(runner: Pick<Runner, "aws">, region: string, spawn: Spawn = spawnSync as unknown as Spawn): ChangeSetAws {
+export function deployRoleAws(runner: Pick<Runner, "aws">, region: string, spawn: Spawn = spawnSync): ChangeSetAws {
   const account = runner.aws(["sts", "get-caller-identity", "--query", "Account", "--output", "text"]).stdout.trim();
   const role = `arn:aws:iam::${account}:role/cdk-${CDK_BOOTSTRAP_QUALIFIER}-deploy-role-${account}-${region}`;
   const answer = JSON.parse(runner.aws(["sts", "assume-role", "--role-arn", role, "--role-session-name", "rovara-protected-gate", "--output", "json"]).stdout) as {
