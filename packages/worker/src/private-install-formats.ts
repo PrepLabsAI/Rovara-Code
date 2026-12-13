@@ -10,7 +10,7 @@
 //   - pip: `requirements.txt` only when every line is `name==version`, the scoped ones with hashes. The scoped names are downloaded from the company's index ALONE and every other name from pypi.org ALONE, as two commands, so a name is never
 //     searched on both (dependency confusion needs both). Wheels only. The project's own later `pip install -r requirements.txt` finds the private wheels in the cache (`PIP_FIND_LINKS`) and, as the scoped lines carry hashes, takes no file that does not match.
 // Nothing here is written into a repository. The files below are written to the tmpfs token folder by private-install.ts and removed with it.
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { mavenGroupServes, normalizePypiName, type PrepareRegistry } from "@agentx/contracts";
@@ -84,7 +84,8 @@ async function pomFiles(directory: string): Promise<string[] | undefined> {
 
 /** Files that make Maven load code or options of the repository's before it reads a pom (extensions, JVM options, command-line options). A token is never in the same JVM as these. */
 const MAVEN_CODE_FILES = ["extensions.xml", "jvm.config", "maven.config"] as const;
-const POM_EXTENSIONS = /<extensions>\s*true\s*<\/extensions>/iu;
+/** A build extension in any form Maven loads: a `<build><extensions><extension>` entry, or a plugin's `<extensions>` that is not literally `false` (`true`, or a `${property}` Maven interpolates to true). */
+const POM_EXTENSIONS = /<extension[\s>]|<extensions\s*>(?!\s*false\s*<\/extensions\s*>)/iu;
 const POM_GROUP = /<groupId>\s*([A-Za-z0-9_.-]+)\s*<\/groupId>/gu;
 
 export type MavenInspection = { kind: "none" } | { kind: "refused"; detail: string } | { kind: "job"; groupsNamed: string[] };
@@ -115,15 +116,18 @@ async function scanPoms(poms: readonly string[], holding: FormatHolding): Promis
   for (const path of poms) {
     const pom = await readText(path);
     if (pom.kind !== "file") return { detail: "(a pom.xml could not be read)" };
-    if (POM_EXTENSIONS.test(pom.text)) return { detail: "(a pom.xml sets <extensions>true</extensions>)" };
+    if (POM_EXTENSIONS.test(pom.text)) return { detail: "(a pom.xml declares a build extension)" };
     if (pom.text.includes(holding.host)) named = true;
     for (const match of pom.text.matchAll(POM_GROUP)) if (mavenGroupServes(holding.scopes, match[1]!)) { named = true; groups.add(match[1]!); }
   }
   return { named, groups };
 }
 
-/** Rovara's own repository id for a registry: it can equal no id a pom names, so the token is sent to this address and no other. */
-export const mavenRepositoryId = (holding: FormatHolding): string => `rovara-${createHash("sha256").update(holding.url).digest("hex").slice(0, 10)}`;
+/**
+ * Rovara's own repository id for a registry. Maven sends a server's credentials to ANY repository of the same id, whatever its address, and a pom (the repository's, or a dependency's) may declare repositories: so the id is keyed with the
+ * token (an HMAC of the address), which no one without the token can name. It is stable while the token is, so the cache's records stay valid; a new token makes a new id and the cache check drops the old records.
+ */
+export const mavenRepositoryId = (access: Pick<FormatAccess, "holding" | "token">): string => `rovara-${createHmac("sha256", access.token).update(access.holding.url).digest("hex").slice(0, 16)}`;
 
 const xml = (value: string): string => value.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;").replace(/"/gu, "&quot;").replace(/'/gu, "&apos;");
 
@@ -132,7 +136,7 @@ const xml = (value: string): string => value.replace(/&/gu, "&amp;").replace(/</
  * No mirror, no proxy, no other server; the local repository is the cache folder (`-Dmaven.repo.local`, set in the container's environment).
  */
 export function renderMavenSettings(access: FormatAccess): string {
-  const id = mavenRepositoryId(access.holding);
+  const id = mavenRepositoryId(access);
   const auth = access.username === undefined
     ? `<configuration><httpHeaders><property><name>Authorization</name><value>Bearer ${xml(access.token)}</value></property></httpHeaders></configuration>`
     : `<username>${xml(access.username)}</username><password>${xml(access.token)}</password>`;
@@ -143,20 +147,26 @@ export function renderMavenSettings(access: FormatAccess): string {
 /** The pinned plugin the install runs (resolves the project's dependencies and plugins into the local repository; runs nothing of the repository's). */
 export const MAVEN_DEPENDENCY_PLUGIN = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:go-offline";
 
+/** One Maven registry as the cache check sees it: the groupId prefixes it serves and its repository id this run (undefined when its token is not in this run: then nothing it serves may have come from any remote repository). */
+export interface MavenCacheRegistry { scopes: readonly string[]; id: string | undefined }
+
 /**
- * After the run: for every artifact folder of the local repository, its `_remote.repositories` says which repository id each file came from. A folder under a group the registry serves must name Rovara's id and no other; a folder outside every
- * scope must not name it. Returns the first mismatch's group path (never a token), or undefined when the cache is as the scopes say.
+ * Before and after a run: for every artifact folder of the local repository, its `_remote.repositories` says which repository id each file came from. A folder under a group a registry serves must name that registry's id and no other; a folder
+ * outside every scope must not name any registry's id. EVERY Maven registry of the company is checked, not only the job's, so a scoped group pulled from Maven Central by another job's run (a transitive dependency) is caught too.
+ * Returns the first mismatch's group path (never a token), or undefined when the cache is as the scopes say.
  */
-export async function mavenCacheMismatch(cacheDirectory: string, holding: FormatHolding): Promise<string | undefined> {
-  const id = mavenRepositoryId(holding);
-  const paths = holding.scopes.map((scope) => scope.replace(/\./gu, "/"));
-  const serves = (relative: string): boolean => paths.some((prefix) => relative === prefix || relative.startsWith(`${prefix}/`));
+export async function mavenCacheMismatch(cacheDirectory: string, registries: readonly MavenCacheRegistry[]): Promise<string | undefined> {
+  const prefixes = registries.map((registry) => ({ id: registry.id, paths: registry.scopes.map((scope) => scope.replace(/\./gu, "/")) }));
+  const ours = new Set(registries.flatMap((registry) => (registry.id === undefined ? [] : [registry.id])));
+  const serving = (relative: string) => prefixes.filter((entry) => entry.paths.some((prefix) => relative === prefix || relative.startsWith(`${prefix}/`)));
   /** Whether this folder's own record names a repository it should not (a served group from another, or a group nobody scoped from ours). */
   const recordMismatch = async (folder: string, relative: string): Promise<boolean> => {
     const record = await readText(join(folder, "_remote.repositories"));
     if (record.kind === "absent") return false;
     const ids = record.kind === "file" ? [...record.text.matchAll(/^[^#\n]+?>([^=\n]*)=/gmu)].map((match) => match[1]!) : ["(unreadable)"];
-    return serves(relative) ? ids.some((from) => from !== id && from !== "") : ids.some((from) => from === id);
+    const servedBy = serving(relative);
+    if (servedBy.length === 0) return ids.some((from) => ours.has(from));
+    return ids.some((from) => from !== "" && !servedBy.some((entry) => entry.id === from));
   };
   const walk = async (folder: string, relative: string): Promise<string | undefined> => {
     if (await recordMismatch(folder, relative)) return relative;

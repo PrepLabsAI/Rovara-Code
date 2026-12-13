@@ -3,7 +3,7 @@
 // What these cases prove: the config the tools read is written in the token folder for the length of the run and removed (and never written into the repository or the workspace); the token goes to the registry's host alone; a name the registry
 // serves is never looked up on a public index (and the reverse): the lock file or requirement lines are checked before any token is fetched, pip downloads the two sets with two commands, and Maven's own record of where each artifact came from is checked after.
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -136,8 +136,11 @@ describe("Maven: the settings file, the repository's own files and the cache che
   it("the settings.xml holds ONE server and Rovara's own repository id (never one a pom names), escaped; a registry with no user name gets the token as a bearer header", () => {
     const token = canary();
     const basic = renderMavenSettings({ holding: MAVEN, token, username: "svc&<rovara>" });
-    const id = mavenRepositoryId(MAVEN);
-    expect(id).toMatch(/^rovara-[0-9a-f]{10}$/u);
+    const id = mavenRepositoryId({ holding: MAVEN, token });
+    expect(id).toMatch(/^rovara-[0-9a-f]{16}$/u);
+    // Keyed with the token: a pom that knows the address alone cannot name it (Maven sends a server's credentials to any repository of that id).
+    expect(mavenRepositoryId({ holding: MAVEN, token: canary() })).not.toBe(id);
+    expect(id).not.toBe(`rovara-${createHash("sha256").update(MAVEN.url).digest("hex").slice(0, 16)}`);
     expect(basic.match(/<server>/gu)).toHaveLength(1);
     expect(basic).toContain(`<username>svc&amp;&lt;rovara&gt;</username>`);
     expect(basic).toContain(`<password>${token}</password>`);
@@ -156,31 +159,42 @@ describe("Maven: the settings file, the repository's own files and the cache che
     expect((await inspectMaven(await tree({ "pom.xml": `<project><repositories><repository><url>${NEXUS}</url></repository></repositories></project>` }), MAVEN)).kind).toBe("job");
     expect((await inspectMaven(await tree({ "app/pom.xml": POM(), "pom.xml": "<project></project>" }), MAVEN)).kind).toBe("job");
     expect((await inspectMaven(await tree({}), MAVEN)).kind).toBe("none");
+    expect((await inspectMaven(await tree({ "pom.xml": POM("<build><plugins><plugin><extensions>false</extensions></plugin></plugins></build>") }), MAVEN)).kind).toBe("job");
     for (const [label, files] of [
       ["a build extension", { "pom.xml": POM("<build><extensions>true</extensions></build>") }],
       [".mvn/extensions.xml", { "pom.xml": POM(), ".mvn/extensions.xml": "<extensions/>" }],
       [".mvn/jvm.config", { "pom.xml": POM(), ".mvn/jvm.config": "-javaagent:/tmp/x.jar" }],
       [".mvn/maven.config", { "pom.xml": POM(), ".mvn/maven.config": "-s /tmp/evil.xml" }],
       ["a build extension in a module", { "pom.xml": POM(), "mod/pom.xml": "<project><build><plugin><extensions>true</extensions></plugin></build></project>" }],
+      ["a <build><extensions><extension> entry", { "pom.xml": POM("<build><extensions><extension><groupId>x</groupId><artifactId>y</artifactId><version>1</version></extension></extensions></build>") }],
+      ["a plugin's extensions set by a property", { "pom.xml": POM("<properties><e>true</e></properties><build><plugins><plugin><extensions>${e}</extensions></plugin></plugins></build>") }],
     ] as const) {
       expect((await inspectMaven(await tree({ ...files }), MAVEN)).kind, label).toBe("refused");
     }
   });
 
   it("the cache check: a scoped group that came from another repository (Maven Central), or one outside every scope that came from the company's, is a mismatch; a cache as the scopes say is not", async () => {
-    const id = mavenRepositoryId(MAVEN);
+    const id = mavenRepositoryId({ holding: MAVEN, token: canary() });
+    const registries = [{ scopes: MAVEN.scopes, id }];
     const cache = async (artifacts: Array<[string, string]>): Promise<string> => {
       const root = await mkdtemp(join(tmpdir(), "rovara-m2-"));
       for (const [path, repo] of artifacts) { await mkdir(join(root, path), { recursive: true }); await writeFile(join(root, path, "_remote.repositories"), `#NOTE: internal\n#Sat Dec 12 00:00:00 UTC 2026\nx-1.0.jar>${repo}=\nx-1.0.pom>${repo}=\n`); }
       return root;
     };
-    expect(await mavenCacheMismatch(await cache([["com/acme/libs/core/1.2.3", id], ["org/slf4j/slf4j-api/2.0", "central"]]), MAVEN)).toBeUndefined();
-    expect(await mavenCacheMismatch(await cache([["com/acme/libs/core/1.2.3", "central"]]), MAVEN)).toBe("com/acme/libs/core/1.2.3");
-    expect(await mavenCacheMismatch(await cache([["com/acme/libs/core/1.2.3", id], ["com/acme/libs/core/1.2.3/x", "central"]]), MAVEN)).toBe("com/acme/libs/core/1.2.3/x");
-    expect(await mavenCacheMismatch(await cache([["org/slf4j/slf4j-api/2.0", id]]), MAVEN)).toBe("org/slf4j/slf4j-api/2.0");
+    expect(await mavenCacheMismatch(await cache([["com/acme/libs/core/1.2.3", id], ["org/slf4j/slf4j-api/2.0", "central"]]), registries)).toBeUndefined();
+    expect(await mavenCacheMismatch(await cache([["com/acme/libs/core/1.2.3", "central"]]), registries)).toBe("com/acme/libs/core/1.2.3");
+    expect(await mavenCacheMismatch(await cache([["com/acme/libs/core/1.2.3", id], ["com/acme/libs/core/1.2.3/x", "central"]]), registries)).toBe("com/acme/libs/core/1.2.3/x");
+    expect(await mavenCacheMismatch(await cache([["org/slf4j/slf4j-api/2.0", id]]), registries)).toBe("org/slf4j/slf4j-api/2.0");
     // com/acmecorp is not under com.acme.
-    expect(await mavenCacheMismatch(await cache([["com/acmecorp/y/1.0", "central"]]), MAVEN)).toBeUndefined();
-    expect(await mavenCacheMismatch(await cache([]), MAVEN)).toBeUndefined();
+    expect(await mavenCacheMismatch(await cache([["com/acmecorp/y/1.0", "central"]]), registries)).toBeUndefined();
+    expect(await mavenCacheMismatch(await cache([]), registries)).toBeUndefined();
+    // Every company registry is checked, not only the job's: another registry's group pulled from Maven Central by this run (a transitive dependency) is a mismatch, also when that registry's token is not in this run.
+    const other = { scopes: ["org.other"], id: mavenRepositoryId({ holding: { ...MAVEN, url: "https://nexus.other.dev/r" }, token: canary() }) };
+    expect(await mavenCacheMismatch(await cache([["org/other/lib/1.0", "central"]]), [...registries, other])).toBe("org/other/lib/1.0");
+    expect(await mavenCacheMismatch(await cache([["org/other/lib/1.0", "central"]]), [...registries, { ...other, id: undefined }])).toBe("org/other/lib/1.0");
+    expect(await mavenCacheMismatch(await cache([["org/other/lib/1.0", other.id]]), [...registries, other])).toBeUndefined();
+    // A record from a replaced token's id is not this run's: dropped.
+    expect(await mavenCacheMismatch(await cache([["com/acme/libs/core/1.2.3", mavenRepositoryId({ holding: MAVEN, token: canary() })]]), registries)).toBe("com/acme/libs/core/1.2.3");
   });
 });
 
@@ -312,7 +326,7 @@ describe("the step, end to end with a fake Docker", () => {
   it("Maven: the settings file is in the token folder only while the container runs, then the folder is gone; the repository mount is read-only; nothing of the token is in the workspace, the entry, the log or a diagnostic", async () => {
     const { root, repo } = await workspace({ "pom.xml": POM() });
     const token = canary();
-    const h = await harness(root, { credential: { token, username: "svc-rovara" }, async onRun() { await mkdir(join(root, PACKAGE_CACHE_DIRECTORY, "maven", "com/acme/libs/core/1.2.3"), { recursive: true }); await writeFile(join(root, PACKAGE_CACHE_DIRECTORY, "maven", "com/acme/libs/core/1.2.3/_remote.repositories"), `core-1.2.3.jar>${mavenRepositoryId(MAVEN)}=\n`); return ok; } });
+    const h = await harness(root, { credential: { token, username: "svc-rovara" }, async onRun() { await mkdir(join(root, PACKAGE_CACHE_DIRECTORY, "maven", "com/acme/libs/core/1.2.3"), { recursive: true }); await writeFile(join(root, PACKAGE_CACHE_DIRECTORY, "maven", "com/acme/libs/core/1.2.3/_remote.repositories"), `core-1.2.3.jar>${mavenRepositoryId({ holding: MAVEN, token })}=\n`); return ok; } });
     const result = await h.run();
     expect(result.privateInstall).toEqual([{ repo: "api", host: NEXUS_HOST, manager: "maven", outcome: "installed" }]);
     expect(h.asked).toEqual([mavenRegistries()[0]!.name]);
@@ -336,6 +350,19 @@ describe("the step, end to end with a fake Docker", () => {
     expect(result.privateInstall?.[0]?.outcome).toBe("refused_index_mismatch");
     await expect(stat(join(root, PACKAGE_CACHE_DIRECTORY, "maven"))).rejects.toThrow();
     expect(h.diagnostics[0]).toContain("another registry");
+  });
+
+  it("Maven: a cache an earlier token left (its records name another id) is dropped BEFORE the run, so Maven never takes a scoped artifact from it", async () => {
+    const { root } = await workspace({ "pom.xml": POM() });
+    const token = canary();
+    const stale = join(root, PACKAGE_CACHE_DIRECTORY, "maven", "com/acme/libs/old/1.0");
+    await mkdir(stale, { recursive: true });
+    await writeFile(join(stale, "_remote.repositories"), `old-1.0.jar>${mavenRepositoryId({ holding: MAVEN, token: canary() })}=\n`);
+    let seenAtRun: boolean | undefined;
+    const h = await harness(root, { credential: { token }, async onRun() { seenAtRun = await stat(stale).then(() => true, () => false); return ok; } });
+    const result = await h.run();
+    expect(seenAtRun).toBe(false);
+    expect(result.privateInstall?.[0]?.outcome).toBe("installed");
   });
 
   it("Maven: a repository with a build extension is refused before any token is fetched or any container started", async () => {

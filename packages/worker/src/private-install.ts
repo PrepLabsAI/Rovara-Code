@@ -22,8 +22,8 @@ import {
   type HeldScopes, type HostAccess, type InstallManager, type InstallRunResult, type LockfileKind, type PrivateInstallOutcome, type RepositoryInspection, type RoutedScopes,
 } from "./private-install-plan.js";
 import {
-  FORMAT_FILES, classifyFormatOutput, formatHoldingsOf, inspectMaven, inspectPython, mavenCacheMismatch, pipRequirementFiles, renderMavenSettings, renderNetrc,
-  type FormatAccess, type FormatHolding, type FormatManager, type PythonLock,
+  FORMAT_FILES, classifyFormatOutput, formatHoldingsOf, inspectMaven, inspectPython, mavenCacheMismatch, mavenRepositoryId, pipRequirementFiles, renderMavenSettings, renderNetrc,
+  type FormatAccess, type FormatHolding, type FormatManager, type MavenCacheRegistry, type PythonLock,
 } from "./private-install-formats.js";
 import {
   INSTALL_LABEL, INSTALL_WORKSPACE_LABEL, assertInstallContainerArgs, installContainerArgs, installContainerName, installNetworkAddresses, installNetworkCreateArgs, installNetworkName, installNetworkSlot, installNameServers, installRepositoryKey,
@@ -363,21 +363,28 @@ async function runCommand(state: RunState, job: InstallJob, directory: InstallDi
   return outcome;
 }
 
-/** After a Maven install: a scoped group that came from another repository, or one the company's repository should not have served, drops the cache (none of it is kept). */
-async function mavenCacheRefused(root: string, holding: FormatHolding): Promise<boolean> {
+/** Every Maven registry of the company as the cache check sees it: its scopes, and its repository id when its token is in this run. */
+const mavenCacheRegistries = (ctx: Context, formatAccess: ReadonlyMap<string, FormatAccess>): MavenCacheRegistry[] =>
+  ctx.formatHoldings.filter((holding) => holding.format === "maven").map((holding) => { const access = formatAccess.get(holding.id); return { scopes: holding.scopes, id: access === undefined ? undefined : mavenRepositoryId(access) }; });
+
+/** Before and after a Maven install: a scoped group that came from another repository, or one a company repository should not have served, drops the cache (none of it is kept). */
+async function mavenCacheRefused(root: string, registries: readonly MavenCacheRegistry[]): Promise<boolean> {
   const cache = join(root, PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_FOLDERS.maven);
-  if (await mavenCacheMismatch(cache, holding) === undefined) return false;
+  if (await mavenCacheMismatch(cache, registries) === undefined) return false;
   await rm(cache, { recursive: true, force: true });
   return true;
 }
 
-async function runJob(state: RunState, job: InstallJob, directory: InstallDirectory, access: readonly HostAccess[]): Promise<PrivateInstallOutcome> {
+async function runJob(state: RunState, job: InstallJob, directory: InstallDirectory, access: readonly HostAccess[], formatAccess: ReadonlyMap<string, FormatAccess>): Promise<PrivateInstallOutcome> {
+  const maven = job.format?.holding.format === "maven" ? mavenCacheRegistries(state.ctx, formatAccess) : undefined;
+  // A cache an earlier run left that this run's ids do not account for (a token replaced since, a folder written by anything else) is dropped first, so Maven never takes a scoped artifact from it.
+  if (maven !== undefined && await mavenCacheRefused(state.ctx.root, maven)) await mkdir(join(state.ctx.root, PACKAGE_CACHE_DIRECTORY, PACKAGE_CACHE_FOLDERS.maven), { recursive: true });
   let outcome: PrivateInstallOutcome = "failed_unknown";
   for (let command = 0; command < commandCountOf(job); command += 1) {
     outcome = await runCommand(state, job, directory, access, command);
     if (outcome !== "installed") return outcome;
   }
-  return job.format?.holding.format === "maven" && await mavenCacheRefused(state.ctx.root, job.format.holding) ? "refused_index_mismatch" : outcome;
+  return maven !== undefined && await mavenCacheRefused(state.ctx.root, maven) ? "refused_index_mismatch" : outcome;
 }
 
 /**
@@ -435,7 +442,7 @@ async function executeJobs(state: RunState, jobs: readonly InstallJob[], access:
     directory = await openInstallDirectory(secretsRoot, ctx.options.operationId);
     await writeTokenFiles(directory, jobs, access, formatAccess, ctx.options.operationId);
     network = await createNetwork(docker, ctx.options.operationId, state.workspace);
-    for (const job of jobs) results.push({ ...job.entry, outcome: await runJob(state, job, directory, accessOf(access, job)) });
+    for (const job of jobs) results.push({ ...job.entry, outcome: await runJob(state, job, directory, accessOf(access, job), formatAccess) });
   } catch (error) {
     failure = error;
   }
