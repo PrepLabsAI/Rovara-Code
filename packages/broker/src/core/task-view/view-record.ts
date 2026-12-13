@@ -3,7 +3,7 @@
 //
 // `version` is the workflow's own revision: it rises when the engine moves the task. A change the revision does not see (CI turns green, the queue moves) still changes the view, so a poller trusts the ETag, never the number.
 import { createHash } from "node:crypto";
-import { EMPTY_PROOF, proofLevelFor, taskMoneyValue, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewApproval, type TaskViewCore, type TaskViewCost, type TaskViewStage, type TaskViewMergeApproval, type TaskViewOverride, type TaskViewNeeds, type TaskViewStep, type TaskViewPullRequest, type TaskViewSpendSource, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
+import { EMPTY_PROOF, TASK_VIEW_ANSWER_SOURCES_MAX, TASK_VIEW_ANSWER_TEXT_MAX, plainAnswerText, proofLevelFor, taskMoneyValue, workflowAnswer, type TaskViewAnswer, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewApproval, type TaskViewCore, type TaskViewCost, type TaskViewStage, type TaskViewMergeApproval, type TaskViewOverride, type TaskViewNeeds, type TaskViewStep, type TaskViewPullRequest, type TaskViewSpendSource, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskRecord } from "../task-flow/records.js";
 import { sourceOfRecord } from "../sources/registry.js";
 import { clip, stageOf } from "./view.js";
@@ -130,6 +130,14 @@ export function stageReachedOf(workflow: Pick<WorkflowSnapshot, "stage" | "outco
   return reached;
 }
 
+/** E-5: what a question-only task answered, for every surface: the words (plain text, bounded) and where they came from. Only a task that ended ANSWERED has one. */
+export function answerOfWorkflow(workflow: TaskRecord["workflow"]): TaskViewAnswer | undefined {
+  const answer = workflow === undefined ? undefined : workflowAnswer(workflow);
+  if (answer === undefined) return undefined;
+  const text = Array.from(plainAnswerText(answer.answer)).slice(0, TASK_VIEW_ANSWER_TEXT_MAX).join("");
+  return text === "" ? undefined : { text, sources: answer.sources.slice(0, TASK_VIEW_ANSWER_SOURCES_MAX).map((source) => ({ repository: source.repository, path: source.path, ...(source.line === undefined ? {} : { line: source.line }) })) };
+}
+
 /** The full task view for one reader: the core the standing computed, and the record's own facts. No read; the caller passes the money it already holds. */
 /** The members of a record that have a value; an undefined one is left out of the view, so a reader never sees a key it cannot use. */
 const presentOnly = <T extends Record<string, unknown>>(members: T): Partial<T> => Object.fromEntries(Object.entries(members).filter(([, value]) => value !== undefined)) as Partial<T>;
@@ -143,7 +151,7 @@ export function assembleTaskView(record: TaskRecord, core: TaskViewCore, extras:
     project: { id: record.project, name: record.project },
     source: { ...sourceOfRecord(record), requestedBy: { id: record.developerId, name: record.developerName } },
     asked: (record.requestText === undefined ? "" : askedWords(record.requestText)) || record.title, title: clip(record.title, 80),
-    ...core, ...(core.stage === "done" ? { reached: stageReachedOf(record.workflow) } : {}), ...(questions === undefined || core.wait === undefined ? {} : { wait: { ...core.wait, questions } }),
+    ...core, ...(core.stage === "done" ? { reached: stageReachedOf(record.workflow) } : {}), ...(core.outcome === "answered" ? presentOnly({ answer: answerOfWorkflow(record.workflow) }) : {}), ...(questions === undefined || core.wait === undefined ? {} : { wait: { ...core.wait, questions } }),
     proof,
     ...(cost === undefined ? {} : { cost }),
     prs: pullRequestsOf(record.workflow, extras.prChecks ?? "none"),

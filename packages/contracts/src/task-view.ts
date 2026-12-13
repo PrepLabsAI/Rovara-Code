@@ -72,6 +72,15 @@ export type TaskViewOverride = { kind: "plan_check" | "login_bypass"; by: string
 /** One step of the task and the model it ran on, as the pull request words it ("Build", "Claude Sonnet 5.5"): from the newest recorded model choice of each job. */
 export type TaskViewStep = { job: string; label: string; model: string };
 
+/**
+ * Beta 12-13 (E-5): the answer of a question-only task (outcome `answered`), the words Rovara gave and the files they came from. Without it "Answered. No code change was needed." had no answer to show: the text was only in the raw details.
+ * Every surface draws THIS (the task page, the Slack reply, the Linear response, a ticket's comment): plain text, never markup. Only with the outcome `answered`.
+ */
+export type TaskViewAnswer = { text: string; sources: Array<{ repository: string; path: string; line?: number | undefined }> };
+/** The most characters of the answer the view carries (the workflow's own limit, `INTENT_ANSWER_TEXT_MAX`) and the most sources. */
+export const TASK_VIEW_ANSWER_TEXT_MAX = 4000;
+export const TASK_VIEW_ANSWER_SOURCES_MAX = 10;
+
 export type TaskView = {
   id: string;
   /** Rises on every change; the ETag is this number. */
@@ -88,6 +97,8 @@ export type TaskView = {
   status: TaskViewStatus;
   /** Only with `done`. */
   outcome?: TaskViewOutcome | undefined;
+  /** Beta 12-13 (E-5): only with the outcome `answered`: what Rovara answered, and where from. Cloud draws it on the task page; the chat and ticket notices carry it. */
+  answer?: TaskViewAnswer | undefined;
   /** JOURNEY-CODE: only with `done`: the last stage the task really reached (a task closed at its plan reached `plan`; a merged one `pull_request`). A surface ticks only the stages up to it, never all four for a task that built nothing. */
   reached?: TaskViewStage | undefined;
   /** One sentence from the words table, at most 140 characters. */
@@ -157,6 +168,11 @@ export type TaskViewMergeApproval = {
   notProven?: TaskViewMergeUnproven[] | undefined;
 };
 
+const AnswerSchema: z.ZodType<TaskViewAnswer, unknown> = z.looseObject({
+  text: shortText(TASK_VIEW_ANSWER_TEXT_MAX),
+  sources: listOf(z.looseObject({ repository: shortText(200), path: shortText(500), line: maybe(z.number().int().positive().max(10_000_000)) }), TASK_VIEW_ANSWER_SOURCES_MAX),
+});
+
 const usd = z.number().finite().nonnegative();
 const PullRequestSchema: z.ZodType<TaskViewPullRequest, unknown> = z.looseObject({
   repo: z.string().min(1).max(256), url: z.string().max(2048), number: z.number().int().positive(), state: z.enum(TASK_PR_STATES), checks: z.enum(TASK_PR_CHECKS).catch("none"),
@@ -201,6 +217,7 @@ export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   status: z.enum(TASK_VIEW_STATUSES),
   outcome: maybe(z.enum(TASK_VIEW_OUTCOMES)),
   reached: maybe(z.enum(TASK_VIEW_STAGES)),
+  answer: maybe(AnswerSchema),
   headline: shortText(TASK_VIEW_HEADLINE_MAX),
   move: z.looseObject({ who: z.enum(TASK_MOVE_WHO), person: maybe(PersonRefSchema), role: maybe(shortText(80)) }),
   action: maybe(TaskViewActionSchema),

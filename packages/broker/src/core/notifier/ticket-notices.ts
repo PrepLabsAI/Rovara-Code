@@ -10,11 +10,11 @@ import { createHash } from "node:crypto";
 import type { TaskLogEntry, TaskView, TicketUpdateMoment } from "@agentx/contracts";
 import { QUEUED_WORDS_OF, isTicketQueuedWords, queueStoppedSharedWords, queueTicketText } from "../ticket-updates/queue-words.js";
 import { ticketStopIdOf, ticketStopOf, ticketStopText } from "../ticket-updates/stop-notice.js";
-import { plainHttpsLink } from "../ticket-updates/text.js";
+import { inertTicketLine, inertTicketTitle, plainHttpsLink } from "../ticket-updates/text.js";
 import { renderReplies, renderRoot, visibleEntries } from "../ticket-updates/thread-render.js";
 import type { MomentWords, Notice, Seen } from "./decide.js";
 import type { TicketFacts } from "./ticket-facts.js";
-import { proofLine } from "./render.js";
+import { answerLines, proofLine } from "./render.js";
 import { RESUMED_SENTENCE, statusWordOf } from "./words.js";
 
 type TicketNotice = Extract<Notice, { target: "ticket" }>;
@@ -108,6 +108,18 @@ function threadNotices(draft: Draft): TicketNotice[] {
   return [...statusMoves(draft), root, ...replies.map((draft2): TicketNotice => ({ target: "ticket", mode: "reply", why: draft.why, key: draft2.key, text: draft2.text, reserved: draft2.reserved }))];
 }
 
+/**
+ * E-5: a question-only task's answer on the ticket: one comment of its own, whatever the level (a thread's state line alone says "Done" and the answer is the point). Once per task (the key). A session that follows the task
+ * (`quiet`) gets it as the response activity (`renderLinearActivity`), not here.
+ */
+function answerNotices(draft: Draft): TicketNotice[] {
+  const { next, facts, page } = draft;
+  const lines = next.outcome === "answered" ? answerLines(next, { cut: 0 }, 3_800) : undefined;
+  if (lines === undefined) return [];
+  const link = page === undefined ? [] : [`Full detail: ${page}`];
+  return [own(draft, "answered", [`Rovara answered "${inertTicketTitle(facts.title)}":`, ...lines.flatMap((block) => block.split("\n").map((line) => inertTicketLine(line, 2_000))), ...link].join("\n"))];
+}
+
 /** A stop, and going on again: one comment each per stop, whatever the level; and the setup warning. */
 function stopNotices(draft: Draft): TicketNotice[] {
   const { prev, next, facts, page } = draft;
@@ -130,5 +142,5 @@ export function ticketNotices(input: { prev: Seen | undefined; next: TaskView; c
   };
   // Off, or a session already tells the words: only the status move.
   if (!facts.comments || facts.quiet) return statusMoves(draft);
-  return [...queueNotices(draft), ...(facts.level === "status_only" ? momentNotices(draft) : threadNotices(draft)), ...stopNotices(draft)];
+  return [...queueNotices(draft), ...answerNotices(draft), ...(facts.level === "status_only" ? momentNotices(draft) : threadNotices(draft)), ...stopNotices(draft)];
 }

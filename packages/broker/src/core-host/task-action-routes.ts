@@ -317,6 +317,12 @@ function versionFence(press: TaskDoorPress): { between: (task: TaskRecord) => Re
   };
 }
 
+/** Whether the press already carries a (non-empty) value for the form field with this id. */
+function answeredByPress(values: TaskDoorPress["values"], id: string): boolean {
+  const value = values?.[id];
+  return Array.isArray(value) ? value.length > 0 : typeof value === "string" && value.trim() !== "";
+}
+
 /**
  * A move with a confirm is made only on the confirm the person said yes to: they send back its digest (what the heads, the risk and the limit shown were), and Code refuses a yes to any other (the registry checks it again before the write).
  * Either the press goes on (with the digest it carries, if the move has a confirm) or the answer is here: a refusal of the describe, the confirm to show, or the new confirm of a yes that is no longer to the one shown.
@@ -328,7 +334,9 @@ async function confirmStep(env: ActionEnv, caller: ActionCaller, press: TaskDoor
   if (described.status === "refused") return { answer: { kind: "result", result: { status: "refused", ...refusal(described.code, described.reason) } } };
   if (described.confirm === undefined) return {};
   const digest = described.confirmDigest ?? "";
-  const fields = described.spec.fields.length === 0 ? {} : { fields: described.spec.fields };
+  // The merge's inputs (the tick for what could not be checked, the reason for a failed requirement) are asked ONCE, on the card, and the press carries them: the confirm asks only for what the press did not already answer.
+  const asked = judged.entry.id === "task.merge" ? described.spec.fields.filter((field) => !answeredByPress(press.values, field.id)) : described.spec.fields;
+  const fields = asked.length === 0 ? {} : { fields: asked };
   if (press.confirmed !== true || press.confirmDigest === undefined) return { answer: { kind: "confirm", words: confirmWordsOf(described.confirm), digest, lines: described.confirm, ...fields } };
   if (press.confirmDigest !== digest) return { answer: { kind: "confirm_changed", words: confirmWordsOf(described.confirm), digest, lines: described.confirm, ...fields } };
   return { confirmDigest: press.confirmDigest };

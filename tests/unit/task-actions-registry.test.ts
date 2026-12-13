@@ -175,18 +175,28 @@ describe("close", () => {
     const after = describeOk(await describeAction(envOf(merged), ownerCaller(merged), { actionId: "task.close", taskId: TASK_ID, binding: { revision: 6 } }));
     expect(after.confirm!.lines.join("\n")).not.toContain("pull request");
   });
-  it("always asks for the confirm (danger), and a close without its digest writes nothing", async () => {
+  // The seeded task has built code that no pull request holds, and this world keeps no live inspection of a workspace: the close asks for the discard choice (beta 12-13), and a close without it writes nothing.
+  it("always asks for the confirm (danger) with the discard choice for unpublished built code, and a close without its digest or without the choice writes nothing", async () => {
     const world = await seed();
     const binding = { revision: 6 };
     const described = describeOk(await describeAction(envOf(world), ownerCaller(world), { actionId: "task.close", taskId: TASK_ID, binding }));
     expect(described.confirm).toMatchObject({ danger: true, button: "Close task" });
     // No pull request exists on this task, so the confirm does not say one stays on GitHub (beta 12-13).
-    expect(described.confirm!.lines.join("\n")).not.toContain("pull request");
+    expect(described.confirm!.lines.join("\n")).not.toContain("stays on GitHub");
     expect(described.confirm!.lines.join("\n")).toContain("evidence");
+    expect(described.confirm!.lines.join("\n")).toContain("Choose to discard the unpublished work to close.");
+    expect(described.spec.fields).toEqual([expect.objectContaining({ kind: "choice", id: "discard", required: true, options: [{ value: "discard", label: "Discard it and close" }] })]);
     const before = await stateOf(world.h);
     expect(refused(await performRegistryAction(envOf(world), ownerCaller(world), press("task.close", binding)))).toMatchObject({ reason: "needs_input", writes: "none" });
+    // A yes on the confirm that asked for the choice, without the choice: still nothing written.
+    expect(refused(await performRegistryAction(envOf(world), ownerCaller(world), press("task.close", binding, { confirmDigest: described.confirmDigest! })))).toMatchObject({ reason: "needs_input", writes: "none" });
     expect(await stateOf(world.h)).toEqual(before);
-    const result = await performRegistryAction(envOf(world), ownerCaller(world), press("task.close", binding, { confirmDigest: described.confirmDigest! }));
+    // The choice made: its confirm says the work will be discarded, and its digest closes the task.
+    const discard: ActionValues = { discard: "discard" };
+    const chosen = describeOk(await describeAction(envOf(world), ownerCaller(world), { actionId: "task.close", taskId: TASK_ID, binding, values: discard }));
+    expect(chosen.confirm!.lines).toContain("The unpublished work will be discarded.");
+    expect(chosen.confirmDigest).not.toBe(described.confirmDigest);
+    const result = await performRegistryAction(envOf(world), ownerCaller(world), press("task.close", binding, { values: discard, confirmDigest: chosen.confirmDigest! }));
     expect(["done", "started"]).toContain(result.status);
     expect((await taskOf(world.h)).closedAt).toBeDefined();
   });

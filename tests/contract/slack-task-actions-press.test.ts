@@ -192,16 +192,34 @@ describe("findings: the confirm comes before an accept is written, and a securit
 });
 
 describe("close: irreversible, so the confirm is shown and the discard is the person's choice", () => {
-  it("opens the confirm with the fixed lines, writes nothing on a cancel, and closes on the submit that carries its digest", async () => {
+  const closeSubmit = (form: { callback_id?: string; private_metadata?: string }, values: Record<string, Record<string, unknown>>, id: string) => ({
+    type: "view_submission", user: { id: OWNER, team_id: "T0BSHLLUGBD" }, view: { id, callback_id: form.callback_id, private_metadata: form.private_metadata, state: { values } },
+  });
+  const discard = { "f:discard": { v: { type: "static_select", selected_option: { value: "discard" } } } };
+
+  // The fixture's built code is on no pull request (and a hosted install keeps no live inspection of a workspace), so the close asks for the discard choice: no choice, no close.
+  it("opens the confirm with the fixed lines and the discard choice, writes nothing on a cancel or a submit without the choice, and closes once the choice is made and confirmed", async () => {
     const { world, dispatcher } = await setup(findingsCode);
     await pressButton(world, dispatcher, OWNER, "task.close");
     const form = lastView(dispatcher).view;
     expect(textsOf(form.blocks)).not.toContain("The open pull request stays on GitHub");
+    expect(textsOf(form.blocks)).toContain("Choose to discard the unpublished work to close.");
+    expect(textsOf(form.blocks)).toContain("Discard it and close");
     expect(form.submit?.text).toBe("Close task");
-    expect((await world.world.store.get(taskKey(world.task.taskId)))!["closedAt"]).toBeUndefined();
-    const closed = await dispatcher.submit({ type: "view_submission", user: { id: OWNER, team_id: "T0BSHLLUGBD" }, view: { id: "V7", callback_id: form.callback_id, private_metadata: form.private_metadata, state: { values: {} } } });
-    expect(closed).toEqual({ response_action: "clear" });
-    expect((await world.world.store.get(taskKey(world.task.taskId)))!["closedAt"]).toBeDefined();
+    const closedAt = async () => (await world.world.store.get(taskKey(world.task.taskId)))!["closedAt"];
+    expect(await closedAt()).toBeUndefined();
+    // A submit without the choice: the modal stays open and says what to do; nothing is written.
+    const asked = await dispatcher.submit(closeSubmit(form, {}, "V7")) as { response_action: string };
+    expect(asked.response_action).not.toBe("clear");
+    expect(await closedAt()).toBeUndefined();
+    // The choice is made: the modal shows the confirm that says the work will be discarded; still nothing written.
+    const confirm = await dispatcher.submit(closeSubmit(form, discard, "V8")) as { response_action: string; view: { blocks: Array<Record<string, unknown>>; private_metadata: string } };
+    expect(confirm.response_action).toBe("update");
+    expect(textsOf(confirm.view.blocks)).toContain("The unpublished work will be discarded.");
+    expect(await closedAt()).toBeUndefined();
+    // The submit that carries the confirm's digest closes the task.
+    expect(await dispatcher.submit(closeSubmit({ ...form, private_metadata: confirm.view.private_metadata }, discard, "V9"))).toEqual({ response_action: "clear" });
+    expect(await closedAt()).toBeDefined();
   });
 
   it("refuses a close that carries no digest, whatever the renderer did (the core's own half of the confirm)", async () => {
