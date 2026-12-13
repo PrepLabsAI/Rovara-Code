@@ -63,7 +63,8 @@ export function localAwsImageBuildPropsFromEnv(env: Readonly<Record<string, stri
 /**
  * The build's script. Every pinned value arrives as an environment variable of the project (below), from the same constants the Containerfile's tests read. Steps: check the fork out at EXACTLY the pinned commit;
  * build the amd64 image and push it under a unique build tag; read the index digest the registry holds; add the mirror's label tag (`<release>-<first 12 of the digest>`, what scripts/test-services-mirror.ts --verify
- * expects); run the pushed image as the worker does (non-root, read-only root, tmpfs /tmp, no capability) and check it answers its health path and refuses an unauthenticated control call; print the scan summary.
+ * expects); run the pushed image as the worker does (non-root, read-only root, tmpfs /tmp, no capability) and check it answers its health path and refuses an unauthenticated control call; then read the registry scan of the linux/amd64 manifest
+ * (ECR scans manifests, not the index), print its severity counts and fail on any CRITICAL finding.
  * The digest is the build's output (LOCAL_AWS_IMAGE_DIGEST, 64 hex characters).
  */
 export const LOCAL_AWS_IMAGE_BUILDSPEC = [
@@ -123,8 +124,21 @@ export const LOCAL_AWS_IMAGE_BUILDSPEC = [
   "      - echo \"LOCAL_AWS_IMAGE_DIGEST=${LOCAL_AWS_IMAGE_DIGEST}\"",
   "  post_build:",
   "    commands:",
-  "      - 'aws ecr wait image-scan-complete --repository-name \"$MIRROR_REPOSITORY\" --image-id \"imageDigest=sha256:${LOCAL_AWS_IMAGE_DIGEST}\" || echo \"the scan did not finish in time: read it later\"'",
-  "      - 'aws ecr describe-image-scan-findings --repository-name \"$MIRROR_REPOSITORY\" --image-id \"imageDigest=sha256:${LOCAL_AWS_IMAGE_DIGEST}\" --query imageScanFindings.findingSeverityCounts --output json || true'",
+  "      - set -euo pipefail",
+  // ECR scans an image's MANIFESTS, never the index that names them (a scan asked for on the index digest is a ScanNotFoundException): the scan to read is the linux/amd64 manifest's. The index also lists the
+  // provenance attestation (platform unknown/unknown), so the manifest is picked by its platform and there must be exactly one.
+  "      - |",
+  "        AMD64_DIGEST=\"$(docker buildx imagetools inspect --builder local-aws --raw \"$REPOSITORY_URI@sha256:${LOCAL_AWS_IMAGE_DIGEST}\" | jq -r --arg os \"${PLATFORM%/*}\" --arg arch \"${PLATFORM#*/}\" '[.manifests[]? | select(.platform.os == $os and .platform.architecture == $arch)] | if length == 1 then .[0].digest else empty end')\"",
+  "        echo \"$AMD64_DIGEST\" | grep -Eq '^sha256:[a-f0-9]{64}$' || { echo \"the index holds no single $PLATFORM manifest to read the scan of\" >&2; exit 1; }",
+  "        echo \"LOCAL_AWS_IMAGE_AMD64_MANIFEST=${AMD64_DIGEST}\"",
+  // The scan starts a moment after the push and the CLI's own waiter gives up on a scan that is not there yet, so the build polls (up to 10 minutes) and only reads what is COMPLETE.
+  "        scan=NONE; for _ in $(seq 1 60); do scan=\"$(aws ecr describe-image-scan-findings --repository-name \"$MIRROR_REPOSITORY\" --image-id \"imageDigest=$AMD64_DIGEST\" --query imageScanStatus.status --output text 2>/dev/null || echo NONE)\"; case \"$scan\" in COMPLETE|FAILED|UNSUPPORTED_IMAGE) break ;; esac; sleep 10; done",
+  "        if [ \"$scan\" != COMPLETE ]; then echo \"the scan of $AMD64_DIGEST did not finish (status $scan): read it later\"; exit 0; fi",
+  "        counts=\"$(aws ecr describe-image-scan-findings --repository-name \"$MIRROR_REPOSITORY\" --image-id \"imageDigest=$AMD64_DIGEST\" --query imageScanFindings.findingSeverityCounts --output json)\"",
+  "        echo \"scan of the $PLATFORM manifest $AMD64_DIGEST: $(echo \"$counts\" | jq -r '\"CRITICAL=\\(.CRITICAL // 0) HIGH=\\(.HIGH // 0) MEDIUM=\\(.MEDIUM // 0) LOW=\\(.LOW // 0)\"')\"",
+  // HIGH and below are printed, not failed on (the base image's Debian security fixes land on their own schedule); a CRITICAL finding fails the build.
+  "        critical=\"$(echo \"$counts\" | jq -r '.CRITICAL // 0')\"",
+  "        [ \"$critical\" = 0 ] || { echo \"the $PLATFORM image has $critical CRITICAL findings: it must not be used\" >&2; exit 1; }",
 ].join("\n");
 
 export class LocalAwsImageBuildStack extends Stack {
