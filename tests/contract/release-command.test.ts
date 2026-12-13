@@ -22,6 +22,7 @@ import {
   SLACK_ORCHESTRATOR_IMAGE_INPUTS,
   SLACK_ORCHESTRATOR_REPOSITORY,
   WORKER_IMAGE_INPUTS,
+  executorImageWasNowLine,
   parseProductionReleaseArgs,
   releaseExecutorImage,
   releaseRevisionFromTags,
@@ -294,6 +295,17 @@ describe("executor image release", () => {
     const { runner, calls } = fakeRunner({ kind: "image", architecture: "amd64" });
     await expect(releaseExecutorImage(runner, options, repositoryUri, "8dfd5856e382", { Parameters: [] }, true)).resolves.toBeUndefined();
     expect(calls).toEqual([]);
+  });
+
+  it("prints the executor image's was / now before the runtime deploy, and the release passes each environment's release data to the build decision", () => {
+    const image = `${repositoryUri}@sha256:${"e".repeat(64)}`;
+    expect(executorImageWasNowLine("none", image)).toBe(`  ExecutorImageUri: was none, now ${image}`);
+    expect(executorImageWasNowLine(undefined, image)).toBe(`  ExecutorImageUri: was not set, now ${image}`);
+    expect(executorImageWasNowLine("none", undefined)).toBe("  ExecutorImageUri: same (none)");
+    expect(executorImageWasNowLine(image, image)).toBe(`  ExecutorImageUri: same (${image})`);
+    const source = readFileSync("scripts/release-production.ts", "utf8");
+    expect(source).toContain("executorImageWasNowLine(deployedSetting(\"ExecutorImageUri\"), executorImage)");
+    expect(source).toContain("loadedReleaseData().releasesExecutorImage(loadedReleaseData().releaseEnvironmentFor(identity.Account, knownBetaAccount(process.env)))");
   });
 
   it("reuses the deployed executor only when its inputs are unchanged and the registry shows one linux/amd64 image", async () => {

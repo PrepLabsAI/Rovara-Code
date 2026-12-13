@@ -474,7 +474,17 @@ async function buildOrReuseExecutorImage(runner: Runner, options: ReleaseOptions
   return image;
 }
 
-/** The runtime deploy's executor parameter: only when this release built or reused one (absent, `cdk deploy` keeps the deployed value, `none` in production). */
+/**
+ * The was / now line for the runtime's browser executor image, printed with the runtime's other install parameters before its deploy (production's first release with EXECUTOR_IMAGE_RELEASE moves it from `none`
+ * to the image this release built). The image URIs are the ones the release log already prints when it builds or reuses an image.
+ */
+export function executorImageWasNowLine(deployed: string | undefined, released: string | undefined): string {
+  const was = deployed === undefined || deployed === "" ? "not set" : deployed;
+  if (released === undefined || released === deployed) return `  ExecutorImageUri: same (${was})`;
+  return `  ExecutorImageUri: was ${was}, now ${released}`;
+}
+
+/** The runtime deploy's executor parameter: only when this release built or reused one (absent, `cdk deploy` keeps the deployed value). */
 function executorImageArguments(executorImage: string | undefined): string[] {
   return executorImage === undefined ? [] : ["--parameters", `${RUNTIME_STACK}:ExecutorImageUri=${executorImage}`];
 }
@@ -578,7 +588,8 @@ export async function releaseProduction(
 
   // F4 (owner 2026-12-12): the install-wide OpenRouter secret is cleared on the runtime stack too; was/now printed before the deploy, like the control plane's.
   const runtimeData = loadedReleaseData();
-  process.stdout.write(`\nInstall parameters this release sets on ${RUNTIME_STACK}:\n${runtimeData.runtimeParameterWasNowLines((name) => (existingSettings === undefined ? undefined : stackParameter(existingSettings, name))).join("\n")}\n`);
+  const deployedSetting = (name: string): string | undefined => (existingSettings === undefined ? undefined : stackParameter(existingSettings, name));
+  process.stdout.write(`\nInstall parameters this release sets on ${RUNTIME_STACK}:\n${[...runtimeData.runtimeParameterWasNowLines(deployedSetting), executorImageWasNowLine(deployedSetting("ExecutorImageUri"), executorImage)].join("\n")}\n`);
   runner.run("npx", [
     "cdk",
     "deploy",
