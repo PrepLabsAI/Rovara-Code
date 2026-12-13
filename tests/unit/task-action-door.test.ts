@@ -692,6 +692,20 @@ describe("the merge through the door", () => {
     expect(mergeCore.pressed.map((press) => press.expectedHeads)).toEqual([heads("c")]);
   });
 
+  it("JOURNEY-CODE (J16): a merge through the door from a client that is not the website's own is refused before anything is read, and merges nothing", async () => {
+    const world = await mergeWorld();
+    const cli: DeployedCaller = { ...world.own, client: "cli" };
+    delete (cli as { webApp?: true }).webApp;
+    const refused = await world.door("task.merge", { version: 8 }, cli);
+    expect([refused.status, refused.body.error?.code, refused.body.error?.reason]).toEqual([403, "FORBIDDEN", "needs_web"]);
+    expect(refused.body.error?.message).toContain("Rovara website");
+    const confirmedToo = await world.door("task.merge", { version: 8, confirmed: true, confirmDigest: "a".repeat(64) }, cli);
+    expect(confirmedToo.status).toBe(403);
+    expect(mergeCore.pressed).toHaveLength(0);
+    // The website's own client is served as before.
+    expect((await world.door("task.merge", { version: 8 })).status).toBe(200);
+  });
+
   it("refuses a risk that changed under the same heads, and a digest that was never shown", async () => {
     const world = await mergeWorld();
     const seen = (await world.door("task.merge", { version: 8 })).body;

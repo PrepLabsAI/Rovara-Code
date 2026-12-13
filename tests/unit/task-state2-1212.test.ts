@@ -60,9 +60,9 @@ describe("a task whose machine is still starting", () => {
     expect(view.starting).toBe(true);
     expect(view.secondary.map((action) => action.id)).toEqual(["task.stop"]);
   });
-  it("offers nothing the reader does not hold, and no Stop once the first step runs", () => {
+  it("offers nothing the reader does not hold, and Stop for as long as the task works (J2: not only until the first step began)", () => {
     expect(starting({}, []).secondary).toEqual([]);
-    expect(starting({ stepDue: false }, [offer("task.stop")]).secondary).toEqual([]);
+    expect(starting({ stepDue: false }, [offer("task.stop")]).secondary.map((action) => action.id)).toEqual(["task.stop"]);
   });
 });
 

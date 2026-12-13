@@ -865,7 +865,9 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     const result = await toolDecisions.gate.decide({ companyId, kind: WORKFLOW_DOCUMENT_KIND, subjectId: taskId, requestId, outcome, seen: { revision: expectedRevision, artifactDigest: artifactDigest! }, credentials: [credential], reason, details, card });
     if (result.status !== "refused") return;
     if (["stale", "not_waiting", "request_id_reused", "proof_already_used"].includes(result.reason)) throw agentXError("IDEMPOTENCY_CONFLICT", "this decision is out of date; refresh the task and try again");
-    throw agentXError("CONFIG_INVALID", result.detail);
+    // The gate's refusal says its own words (a fixed sentence, never a token): they are logged and shown, not folded into the one line "That isn't available" (beta 2026-12-12: an approval refused for its reason read as unavailable).
+    log({ event: "core_engine.workflow_decision_refused", companyId, reason: result.reason, detail: result.detail });
+    throw agentXError("CONFIG_INVALID", result.detail, { said: result.detail });
   };
 
   /** One act: the person's live authority again, then the point's proof, then the gate (through the workflow decision). Anything that does not hold is refused; nothing is decided. */

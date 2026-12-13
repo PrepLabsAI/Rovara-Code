@@ -8,7 +8,7 @@
 import { GetSecretValueCommand, type SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { DecryptCommand, EncryptCommand, type KMSClient } from "@aws-sdk/client-kms";
 import { stateStoreFromEnvironment, type GithubLinkClients } from "./github-link-wiring.js";
-import { linearAppIntakeDeliver, type LinearAppIntakeWiring } from "./linear-app-intake.js";
+import { linearAppIntakeDeliver, linearAppIntakeUnrouted, linearAppIssueTeam, type LinearAppIntakeWiring } from "./linear-app-intake.js";
 import { LinearAppSettingsSchema, LinearConnections, linearAppSecretName, type LinearAppSettings, type LinearSealer } from "./linear-connections.js";
 import type { LinearConnectWiring } from "./linear-connect-routes.js";
 import type { LinearLinkWiring } from "./linear-account-link-routes.js";
@@ -72,11 +72,14 @@ export function linearCompanyWiring(input: {
   const app = linearAppSettingsReader(input.secrets, linearAppSecretName(input.connectorSecretPrefix));
   const connections = new LinearConnections({ documentClient: input.documentClient, tableName: input.tableName, sealer: kmsLinearSealer(input.kms, keyArn), fetch: fetchImpl, now: Date.now, app, log: input.log });
   const links = input.dynamo === undefined ? undefined : stateStoreFromEnvironment({ ...input.env, STATE_TABLE_NAME: input.tableName }, input.dynamo);
+  const intake: LinearAppIntakeWiring = { connections, app, fetch: fetchImpl, log: input.log, ...(input.intakeFor === undefined ? {} : { intakeFor: input.intakeFor }), ...(input.deliverPrompt === undefined ? {} : { deliverPrompt: input.deliverPrompt }), ...(input.rootBuilt === undefined ? {} : { rootBuilt: input.rootBuilt }) };
   return {
     connections,
     connect: { connections, app, fetch: fetchImpl, log: input.log, ...(links === undefined ? {} : { links }) },
     ...(links === undefined ? {} : { link: { connections, links, app, fetch: fetchImpl, log: input.log } }),
-    webhook: { connections, app, now: Date.now, log: input.log, deliver: linearAppIntakeDeliver({ connections, app, fetch: fetchImpl, log: input.log, ...(input.intakeFor === undefined ? {} : { intakeFor: input.intakeFor }), ...(input.deliverPrompt === undefined ? {} : { deliverPrompt: input.deliverPrompt }), ...(input.rootBuilt === undefined ? {} : { rootBuilt: input.rootBuilt }) }) },
+    webhook: {
+      connections, app, now: Date.now, log: input.log, deliver: linearAppIntakeDeliver(intake), issueTeam: linearAppIssueTeam(intake), deliverUnrouted: linearAppIntakeUnrouted(intake),
+    },
   };
 }
 

@@ -50,6 +50,8 @@ export const TASK_MESSAGE_WORDS = {
   pullRequestOpen: "The pull request is open and nothing is running, so Rovara has no next step to read a message. To ask for changes, comment on the pull request on GitHub: Rovara reads the comments and asks you which to fix.",
   /** The PR feedback round starts at most this many reviews on its own (`WORKFLOW_FEEDBACK_AUTO_REVIEW_ROUNDS_MAX`): the same limit a comment on the pull request meets, said in words instead of dropping the message. */
   reviewLimit: REVIEW_LIMIT_WORDS,
+  /** JOURNEY-CODE (J11): a message sent while the plan waits for a decision changes nothing in the plan: no step runs to read it until the plan is decided. Said at once, with the move that does change the plan, never a bare "Sent". */
+  planWaits: "Saved for the build step. It does not change the plan: nothing reads it until the plan is decided. To change the plan, use Ask for changes.",
   /** What a message that asks for changes on the open pull request is told: the round that a comment on the pull request starts is now collecting it. */
   changesAsked: CHANGES_ASKED_WORDS,
   rateLimited: MESSAGE_RATE_LIMITED,
@@ -236,7 +238,7 @@ async function trySave(flow: TaskFlowDeps, input: PostTaskMessageInput, messageI
   if (built.outcome === "refused") return refused(built.reason);
   const plan: readonly TransactItem[] = [token, ...built.items, ...input.fence];
   const written = await flow.store.transact([...plan]);
-  if (written.applied) return await afterSaved(flow, input, messageId, text, built.receivedAt, waiting === "ask");
+  if (written.applied) return await afterSaved(flow, input, messageId, text, built.receivedAt, waiting === "ask", task?.workflow?.stage === "PLAN_REVIEW" && task.workflow.state === "WAITING");
   // The same message committed first (a race of two copies): it is the one saved.
   const raced = await savedMessage(flow, input.taskId, messageId);
   if (raced !== undefined) return raced;
@@ -272,7 +274,7 @@ const DELIVERED: ReadonlySet<string> = new Set(["steered", "held"]);
  * that read it meanwhile fails on), so a step's prompt and a live delivery never both get it. Taken live (`steered`, or `held` for its next AI prompt), it is seen now; not taken (no step, `full`, a fault), the claim is given back and
  * the next step reads it. Never throws: a message that cannot go live is read by the next step.
  */
-async function afterSaved(flow: TaskFlowDeps, input: PostTaskMessageInput, messageId: string, text: string, receivedAt: string, asksChanges: boolean): Promise<PostTaskMessageResult> {
+async function afterSaved(flow: TaskFlowDeps, input: PostTaskMessageInput, messageId: string, text: string, receivedAt: string, asksChanges: boolean, planWaits = false): Promise<PostTaskMessageResult> {
   // An ask for changes has no running step to take it live: the round reads it from the note.
   const seenAt = asksChanges ? undefined : await deliverLive(flow, input, messageId, text, receivedAt);
   if (asksChanges) await startFeedbackRound(flow, input.taskId);
@@ -280,7 +282,7 @@ async function afterSaved(flow: TaskFlowDeps, input: PostTaskMessageInput, messa
   if (seenAt !== undefined) await flow.onNotesSeen?.(input.taskId, [{ messageId, channel: input.channel, ...(input.replyRef === undefined ? {} : { replyRef: input.replyRef }) }]).catch(() => undefined);
   const message: TaskMessageView = {
     messageId, source: input.channel === "github" ? "web" : input.channel, author: { developerId: input.person.developerId, name: plainName(input.person.name) ?? "A teammate" }, text: redactText(text), at: receivedAt,
-    state: seenAt === undefined ? "sent" : "seen", ...(seenAt === undefined ? {} : { seenAt }), ...(asksChanges ? { detail: TASK_MESSAGE_WORDS.changesAsked } : {}),
+    state: seenAt === undefined ? "sent" : "seen", ...(seenAt === undefined ? {} : { seenAt }), ...(asksChanges ? { detail: TASK_MESSAGE_WORDS.changesAsked } : planWaits && seenAt === undefined ? { detail: TASK_MESSAGE_WORDS.planWaits } : {}),
   };
   return { outcome: "saved", message, repeated: false, live: seenAt !== undefined, ...(asksChanges ? { asksChanges: true as const } : {}) };
 }

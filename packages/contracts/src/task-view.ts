@@ -4,6 +4,7 @@
 import { z } from "zod";
 import { openEnum, type UNKNOWN } from "./forward-reader.js";
 import { EMPTY_PROOF, ProofSummarySchema, SummaryLineSchema, PROOF_SHOWN_STATES, type ProofShownState, type ProofSummary, type ProofSummaryLine } from "./proof-record.js";
+import { InputFieldSchema, type InputField } from "./task-actions.js";
 import { PlanCardApprovalFieldSchema, PlanCardViewSchema, type PlanCardApprovalField, type PlanCardView } from "./plan-one-screen.js";
 import { PersonRefSchema, TaskViewActionIdSchema, TaskViewActionSchema, type PersonRef, type TaskViewAction } from "./task-view-action.js";
 import { maybe, listOf, shortText } from "./tolerant-read.js";
@@ -25,8 +26,8 @@ export const TASK_PR_CHECKS = ["pass", "fail", "pending", "none"] as const;
 
 export const TASK_VIEW_TITLE_MAX = 80;
 export const TASK_VIEW_HEADLINE_MAX = 140;
-/** At most this many secondary actions (e.g. Request changes, Design first, Reject). Three, so Reject stays on a plan card that also offers Design first (Code API 1.47, still unreleased). */
-export const TASK_VIEW_SECONDARY_MAX = 3;
+/** At most this many secondary actions (e.g. Request changes, Design first, Reject, and the Close every open task carries). Four (JOURNEY-CODE), so Close joins a plan card that offers Design first and Reject without taking either's place. */
+export const TASK_VIEW_SECONDARY_MAX = 4;
 
 export type TaskViewPullRequest = { repo: string; url: string; number: number; state: (typeof TASK_PR_STATES)[number]; checks: (typeof TASK_PR_CHECKS)[number] };
 /** What a task spent through ONE AI source, in dollars: the source's id (`rovara`, `anthropic_key`, `bedrock_byo`, ...) and the amount. A source that was not used has no row. */
@@ -82,6 +83,8 @@ export type TaskView = {
   status: TaskViewStatus;
   /** Only with `done`. */
   outcome?: TaskViewOutcome | undefined;
+  /** JOURNEY-CODE: only with `done`: the last stage the task really reached (a task closed at its plan reached `plan`; a merged one `pull_request`). A surface ticks only the stages up to it, never all four for a task that built nothing. */
+  reached?: TaskViewStage | undefined;
   /** One sentence from the words table, at most 140 characters. */
   headline: string;
   move: { who: TaskMoveWho; person?: PersonRef | undefined; role?: string | undefined };
@@ -139,7 +142,7 @@ export type TaskViewMergeUnproven = { id: string; text: string; state: ProofShow
 /** The most not-proven requirements the merge move carries; the rest are counted in the summary's counts. */
 export const MERGE_UNPROVEN_LISTED_MAX = 20;
 export type TaskViewMergeApproval = {
-  couldNotCheck: number; failed: number; fields: PlanCardApprovalField[]; /** "Ask Rovara to fix" is offered beside Merge while a requirement failed. */ askToFix?: TaskViewAction | undefined;
+  couldNotCheck: number; failed: number; fields: PlanCardApprovalField[]; /** JOURNEY-CODE: the same inputs in the registry's one form dialect (`InputField`); `fields` stays for older readers. */ form?: InputField[] | undefined; /** "Ask Rovara to fix" is offered beside Merge while a requirement failed. */ askToFix?: TaskViewAction | undefined;
   /**
    * Beta 1211: the proof summary ON the merge move, so the merge card draws it beside "Ready to merge" (the four counts, what changed, and why it is or is not safe: `proofSummaryLineOf`), never "Everything required is in" alone beside
    * requirements that are not proven. From the same record the Check tab reads. It informs and gates nothing: only "Couldn't check" and "Failed" ask for input (`fields`).
@@ -165,7 +168,7 @@ export const TaskViewNeedsSchema: z.ZodType<TaskViewNeeds, unknown> = z.looseObj
 });
 const MergeUnprovenSchema: z.ZodType<TaskViewMergeUnproven, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), state: z.enum(PROOF_SHOWN_STATES), reason: maybe(shortText(300)) });
 export const TaskViewMergeApprovalSchema: z.ZodType<TaskViewMergeApproval, unknown> = z.looseObject({
-  couldNotCheck: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), fields: listOf(PlanCardApprovalFieldSchema, 5), askToFix: maybe(TaskViewActionSchema),
+  couldNotCheck: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), fields: listOf(PlanCardApprovalFieldSchema, 5), form: listOf(InputFieldSchema, 5).transform((rows) => (rows.length === 0 ? undefined : rows)), askToFix: maybe(TaskViewActionSchema),
   summary: maybe(SummaryLineSchema), notProven: listOf(MergeUnprovenSchema, MERGE_UNPROVEN_LISTED_MAX).transform((rows) => (rows.length === 0 ? undefined : rows)),
 });
 
@@ -192,6 +195,7 @@ export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   stage: z.enum(TASK_VIEW_STAGES),
   status: z.enum(TASK_VIEW_STATUSES),
   outcome: maybe(z.enum(TASK_VIEW_OUTCOMES)),
+  reached: maybe(z.enum(TASK_VIEW_STAGES)),
   headline: shortText(TASK_VIEW_HEADLINE_MAX),
   move: z.looseObject({ who: z.enum(TASK_MOVE_WHO), person: maybe(PersonRefSchema), role: maybe(shortText(80)) }),
   action: maybe(TaskViewActionSchema),
