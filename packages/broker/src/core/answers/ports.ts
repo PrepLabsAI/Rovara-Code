@@ -71,6 +71,11 @@ export interface AnswerCodeSource {
    * cannot list a tree. Throws when the host cannot answer; `undefined` for a repository that is not the project's.
    */
   tree?: ((repository: string, commit: string, options: { timeoutMs: number; max: number }) => Promise<{ paths: readonly string[]; complete: boolean } | undefined>) | undefined;
+  /**
+   * `code_find` by TEXT: the paths of files whose text contains every word, from the code host's own search of the repository's default branch (one request), paths only, at most `max`. Absent where the host has no search.
+   * Throws when the host cannot answer; `undefined` for a repository that is not the project's.
+   */
+  search?: ((repository: string, words: readonly string[], options: { timeoutMs: number; max: number }) => Promise<{ paths: readonly string[]; complete: boolean } | undefined>) | undefined;
 }
 
 // ---- Who -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------

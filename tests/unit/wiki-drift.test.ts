@@ -1,10 +1,12 @@
 // Batch WIKI-CODE: the free freshness check's edge cases (the fixture end to end is in wiki-code-e2e.test.ts): no wiki, an unreadable head, an unreadable file, a compare that cannot say, a quote that moved, a page already
 // marked, other pages and other companies untouched, and what the store keeps on a re-pin.
 import { describe, expect, it } from "vitest";
-import { type OrgId, type WikiPageWrite } from "@agentx/contracts";
+import { orgProjectCatalogKey, type OrgId, type WikiPageWrite } from "@agentx/contracts";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { createWikiStore } from "../../packages/broker/src/core/wiki/store.js";
-import { runWikiDrift, type WikiDriftDeps } from "../../packages/broker/src/core/wiki/drift.js";
+import { readWikiDriftState, runWikiDrift, type WikiDriftDeps } from "../../packages/broker/src/core/wiki/drift.js";
+import { wikiFreshnessOf } from "../../packages/broker/src/core/wiki/freshness.js";
+import { WIKI_DRIFT_EVERY_MS, createWikiAlways } from "../../packages/broker/src/core-host/wiki-always.js";
 import { COMPANY_A, COMPANY_B } from "../support/wiki-build-fixtures.js";
 
 const OLD = "1".repeat(40);
@@ -93,6 +95,38 @@ describe("the free freshness check", () => {
     await s.wiki.writePage("beacon", { ...page("other", "src/a.ts"), repos: [{ repo: "gone", commit: OLD }], claims: [{ ...page("other", "src/a.ts").claims[0]!, citations: [{ repo: "gone", path: "src/a.ts", commit: OLD, line: 3, quote: QUOTE }] }] });
     expect(await runWikiDrift(s.deps, "beacon")).toMatchObject({ pagesSkipped: 1, pagesUnreadable: 1, pagesRepinned: 0, pagesChanged: 0 });
     expect(s.reads).toEqual([]);
+  });
+
+  it("a run stops starting pages at its deadline and writes its state; the next run picks up only the pages not reached", async () => {
+    const s = setup();
+    await s.wiki.writePage("beacon", page("a", "src/a.ts"));
+    await s.wiki.writePage("beacon", page("b", "src/b.ts"));
+    s.state.changed = new Set(["src/a.ts", "src/b.ts"]);
+    expect(await runWikiDrift(s.deps, "beacon", { deadline: s.clock.now })).toMatchObject({ pagesChecked: 0, pagesSkipped: 2 });
+    expect(s.reads).toEqual([]);
+    expect(await readWikiDriftState(s.deps, "beacon")).toMatchObject({ outcome: "checked", heads: [{ repo: "web", commit: HEAD }] });
+    expect(await runWikiDrift(s.deps, "beacon", { deadline: s.clock.now + 1 })).toMatchObject({ pagesChecked: 2, pagesRepinned: 2 });
+  });
+
+  it("a code host that cannot name the head is asked again only after an hour by the always-on pass, and the wiki is never called current", async () => {
+    const s = setup();
+    await s.wiki.writePage("beacon", page("a", "src/a.ts"));
+    await s.store.put({ item: { ...orgProjectCatalogKey(COMPANY_A, "beacon"), entityType: "PROJECT_CATALOG" } });
+    let asked = 0;
+    s.state.heads = [];
+    const deps: WikiDriftDeps = { ...s.deps, heads: async () => { asked += 1; throw new Error("host down"); } };
+    const always = createWikiAlways({ companyId: COMPANY_A, store: s.store, now: () => s.clock.now, drift: deps, log: () => undefined });
+    await always.pass({ budgetMs: 10_000 });
+    expect(asked).toBe(1);
+    const state = await readWikiDriftState(s.deps, "beacon");
+    expect(state).toMatchObject({ outcome: "heads_unreadable", heads: [] });
+    expect(wikiFreshnessOf({ index: await s.wiki.readIndex("beacon"), drift: state, status: undefined }).state).toBe("unknown");
+    s.clock.now += 5 * 60_000;
+    await always.pass({ budgetMs: 10_000 });
+    expect(asked).toBe(1);
+    s.clock.now += WIKI_DRIFT_EVERY_MS;
+    await always.pass({ budgetMs: 10_000 });
+    expect(asked).toBe(2);
   });
 
   it("another company's wiki of the same project name is never touched", async () => {

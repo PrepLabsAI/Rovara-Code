@@ -14,7 +14,7 @@ export interface AnswerRepositoryHandle {
   name: string;
   defaultBranch: string;
   repository: RepositoryRef;
-  host: Pick<CodeHost, "baseBranchHead" | "fileAtRevision"> & Partial<Pick<CodeHost, "repositoryTree" | "directoryEntries">>;
+  host: Pick<CodeHost, "baseBranchHead" | "fileAtRevision"> & Partial<Pick<CodeHost, "repositoryTree" | "directoryEntries" | "searchCode">>;
   scope: HostScope;
 }
 
@@ -40,6 +40,11 @@ export function createAnswerCodeSource(handles: readonly AnswerRepositoryHandle[
     const files = listed.entries.filter((entry) => entry.kind === "file").map((entry) => entry.path);
     return { paths: files.slice(0, options.max), complete: listed.complete && files.length <= options.max };
   };
+  const search: NonNullable<AnswerCodeSource["search"]> = async (repository, words, options) => {
+    const handle = byName.get(repository);
+    if (handle === undefined || handle.host.searchCode === undefined) return undefined;
+    return await handle.host.searchCode(handle.repository, words, handle.scope, { max: options.max, timeoutMs: options.timeoutMs });
+  };
   return {
     repositories: handles.map((handle) => handle.name),
     projectRepositories,
@@ -59,5 +64,6 @@ export function createAnswerCodeSource(handles: readonly AnswerRepositoryHandle[
     read,
     ...(handles.some((handle) => handle.host.directoryEntries !== undefined) ? { list } : {}),
     ...(handles.some((handle) => handle.host.repositoryTree !== undefined) ? { tree } : {}),
+    ...(handles.some((handle) => handle.host.searchCode !== undefined) ? { search } : {}),
   };
 }

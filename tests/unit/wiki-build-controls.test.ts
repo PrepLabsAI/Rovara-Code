@@ -15,6 +15,7 @@ import {
 import { change, when } from "@agentx/contracts";
 import { wikiBuildRunKey } from "../../packages/broker/src/core/wiki-build/keys.js";
 import { deleteWikiBuildRows } from "../../packages/broker/src/core/wiki-build/controls.js";
+import { readWikiAutoState } from "../../packages/broker/src/core/wiki/freshness.js";
 import { API_SHA, COMPANY_A, COMPANY_B, FakeSink, FakeStarter, WEB_SHA, area, fileMap, reader, repoEntry } from "../support/wiki-build-fixtures.js";
 
 const ADMIN = "person-admin";
@@ -239,6 +240,9 @@ describe("Delete wiki: W2's deleteWiki AND A1's deleteWikiUse AND the build's ow
     expect(await sizes(a, COMPANY_A, "other")).toEqual(before.other);
     expect(await sizes(a, COMPANY_B, "beacon")).toEqual(before.b);
     expect(a.audited.map((entry) => entry.action)).toEqual(["delete_requested"]);
+    // The automatic build is told a person deleted it (it never rebuilds it by itself); the other company's is untouched.
+    expect(await readWikiAutoState({ store, companyId: COMPANY_A }, "beacon")).toMatchObject({ state: "deleted" });
+    expect(await readWikiAutoState({ store, companyId: COMPANY_B }, "beacon")).toBeUndefined();
   });
 
   it("a viewer, a person with no role and a manager of another project delete nothing; a running build must be stopped first", async () => {

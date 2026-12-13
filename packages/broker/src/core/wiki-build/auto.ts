@@ -5,11 +5,11 @@
 //
 // What decides whether to build, from rows only:
 //   - the project's repository names now (a hash of them is the "repository set" key);
-//   - the automatic build's own state (kept when "Delete wiki" removes the wiki, so a wiki a person deleted is not rebuilt by itself);
+//   - the automatic build's own state ("Delete wiki" writes `deleted` into it, so a wiki a person deleted is never rebuilt by itself, not even when a repository is added);
 //   - whether the wiki has pages. A project that already has a wiki and was never seen here is only noted (the key is recorded) and not rebuilt: only a CHANGE of the repository set after that builds again.
 import { createHash } from "node:crypto";
 import type { UpkeepRefreshAnswer } from "../upkeep/refresh.js";
-import { readWikiAutoState, recordWikiUpkeepStatus, writeWikiAutoState, type WikiStatusDeps } from "../wiki/freshness.js";
+import { readWikiAutoState, recordWikiUpkeepStatus, writeWikiAutoState, type WikiAutoState, type WikiStatusDeps } from "../wiki/freshness.js";
 
 /** A refused start is tried again after this long. */
 export const WIKI_AUTO_RETRY_MS = 60 * 60_000;
@@ -45,21 +45,18 @@ export async function runWikiAuto(deps: WikiAutoDeps, project: string): Promise<
   if (names === undefined || names.length === 0) return { outcome: "not_applicable" };
   const key = reposKeyOf(names);
   const state = await readWikiAutoState(deps, project);
-  if (state?.reposKey === key && (state.state === "started" || state.state === "not_applicable")) return { outcome: "nothing" };
-  if (state?.reposKey === key && state.state === "waiting" && state.triedAt !== undefined && deps.now() - Date.parse(state.triedAt) < WIKI_AUTO_RETRY_MS) return { outcome: "nothing", ...(state.reason === undefined ? {} : { reason: state.reason }) };
+  // A person deleted the wiki: never rebuilt by itself (not for a new repository either). When a person builds it again, it is noted as theirs, and only a later change of the repository set builds again.
+  if (state?.state === "deleted") return (await deps.pages(project)) === 0 ? { outcome: "nothing" } : await noteAsTheirs(deps, project, key);
+  const resting = restingAnswer(deps, state, key);
+  if (resting !== undefined) return resting;
   const pages = await deps.pages(project);
   // A wiki that existed before the project was ever seen here (a person built it) is not rebuilt: it is noted, and only a later change of the repository set builds again.
-  if (state === undefined && pages > 0) {
-    await writeWikiAutoState(deps, project, { reposKey: key, state: "not_applicable" });
-    return { outcome: "not_applicable" };
-  }
-  let answer: UpkeepRefreshAnswer;
-  try {
-    answer = await deps.start(project, { requestKey: key, rewriteMaps: state !== undefined && pages > 0 });
-  } catch (error) {
+  // The same holds for a wiki a person built while the automatic build was still waiting for the same repositories: it is theirs, and it is not written again.
+  if (pages > 0 && (state === undefined || state.reposKey === key)) return await noteAsTheirs(deps, project, key);
+  const answer = await deps.start(project, { requestKey: key, rewriteMaps: state !== undefined && pages > 0 }).catch((error: unknown): UpkeepRefreshAnswer => {
     deps.log?.({ event: "wiki.auto_failed", error: error instanceof Error ? error.name : "unknown" });
-    answer = { outcome: "unavailable" };
-  }
+    return { outcome: "unavailable" };
+  });
   if (answer.outcome === "started" || answer.outcome === "nothing_to_refresh" || answer.outcome === "no_wiki") {
     await writeWikiAutoState(deps, project, { reposKey: key, state: "started" });
     return { outcome: "started" };
@@ -68,4 +65,18 @@ export async function runWikiAuto(deps: WikiAutoDeps, project: string): Promise<
   await writeWikiAutoState(deps, project, { reposKey: key, state: "waiting", reason, triedAt: new Date(deps.now()).toISOString() });
   await recordWikiUpkeepStatus(deps, project, { ran: false, reason });
   return { outcome: "waiting", reason };
+}
+
+/** The wiki is a person's: noted with the repositories it has now, never written by the automatic build. */
+async function noteAsTheirs(deps: WikiAutoDeps, project: string, key: string): Promise<{ outcome: WikiAutoOutcome }> {
+  await writeWikiAutoState(deps, project, { reposKey: key, state: "not_applicable" });
+  return { outcome: "not_applicable" };
+}
+
+/** Nothing to do for the same repositories: already started or noted, or refused less than an hour ago. Undefined: decide. */
+function restingAnswer(deps: Pick<WikiAutoDeps, "now">, state: WikiAutoState | undefined, key: string): { outcome: WikiAutoOutcome; reason?: string } | undefined {
+  if (state?.reposKey !== key) return undefined;
+  if (state.state === "started" || state.state === "not_applicable") return { outcome: "nothing" };
+  const recent = state.state === "waiting" && state.triedAt !== undefined && deps.now() - Date.parse(state.triedAt) < WIKI_AUTO_RETRY_MS;
+  return recent ? { outcome: "nothing", ...(state.reason === undefined ? {} : { reason: state.reason }) } : undefined;
 }

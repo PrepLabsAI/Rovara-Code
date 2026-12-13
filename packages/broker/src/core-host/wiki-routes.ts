@@ -118,13 +118,8 @@ export async function routeHostedWiki(input: HostedWikiInput): Promise<BrokerRes
     const store = createWikiStore({ store: input.store, companyId: input.companyId, now: input.now });
     // A repository removed from the project is not shown: its pages, and every cross-repo page naming it, are left out of what is read (nothing is deleted here).
     const current = new Set(repositories);
-    if (match[2] === undefined && input.path.endsWith("/search")) return json(200, await searchAnswer(input, store, project, current));
     const view = { store: input.store, companyId: input.companyId, now: input.now, automaticRunsAllowed: input.wiring.automaticRunsAllowed };
-    if (match[2] === undefined && input.path.endsWith("/tree")) return json(200, treeView(project, await guarded(async () => await visibleIndex(store, project, current))));
-    if (match[2] === undefined && input.path.endsWith("/history")) return json(200, await guarded(async () => await historyView(store, project)));
-    if (match[2] === undefined && input.path.endsWith("/settings")) return json(200, await guarded(async () => await settingsView(view, store, project, (await input.wiring.standing(input.personId, input.companyId, project))?.access === "manage")));
-    if (match[2] === undefined && input.path.endsWith("/answers")) return json(200, await guarded(async () => await answersView(store, project, input.personId)));
-    if (match[2] === undefined) return json(200, await guarded(async () => await indexView(view, await indexAnswer(input, store, project, current))));
+    if (match[2] === undefined) return json(200, await wikiRootAnswer(input, view, store, project, current));
     let pageId: string;
     try { pageId = decodeURIComponent(match[2]); } catch { throw pageNotFound(); }
     if (!WikiPageIdSchema.safeParse(pageId).success) throw pageNotFound();
@@ -135,6 +130,18 @@ export async function routeHostedWiki(input: HostedWikiInput): Promise<BrokerRes
   } catch (error) {
     if (error instanceof AgentXError) return errorAnswer(error);
     return errorAnswer(unavailable());
+  }
+}
+
+/** The wiki-wide reads: `GET /wiki` (the index) and its `/search`, `/tree`, `/history`, `/settings` and `/answers`. */
+async function wikiRootAnswer(input: HostedWikiInput, view: Parameters<typeof indexView>[0], store: WikiStore, project: string, current: ReadonlySet<string>): Promise<unknown> {
+  switch (/\/wiki(\/[a-z]+)?$/u.exec(input.path)?.[1]) {
+    case "/search": return await searchAnswer(input, store, project, current);
+    case "/tree": return treeView(project, await guarded(async () => await visibleIndex(store, project, current)));
+    case "/history": return await guarded(async () => await historyView(store, project));
+    case "/settings": return await guarded(async () => await settingsView(view, store, project, (await input.wiring.standing(input.personId, input.companyId, project))?.access === "manage"));
+    case "/answers": return await guarded(async () => await answersView(store, project, input.personId));
+    default: return await guarded(async () => await indexView(view, await indexAnswer(input, store, project, current)));
   }
 }
 

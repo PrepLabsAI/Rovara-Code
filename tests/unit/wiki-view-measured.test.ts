@@ -4,9 +4,9 @@ import {
   WIKI_BUILD_LIMITS_DEFAULT, WikiPageViewResponseSchema, WikiTreeResponseSchema, buildWikiTree, effectiveWikiBuildLimits, pageFreshnessLine, wikiFreshnessLine, wikiPageViewParts,
   type WikiBuildRecord, type WikiIndexEntry, type WikiPage, type WikiPageRead,
 } from "@agentx/contracts";
-import { WIKI_COST_HEADROOM, WIKI_MEASURED_CAP_FLOOR_CENTS, limitsWithMeasured, measuredOf, wikiEstimateOf } from "../../packages/broker/src/core/wiki-build/measured.js";
+import { WIKI_COST_HEADROOM, WIKI_MEASURED_CAP_FLOOR_CENTS, limitsWithMeasured, measuredOf, namedWikiLimits, wikiEstimateOf } from "../../packages/broker/src/core/wiki-build/measured.js";
 import { WIKI_AUTO_RETRY_MS, WIKI_AUTO_WORDS, reposKeyOf, runWikiAuto, type WikiAutoDeps } from "../../packages/broker/src/core/wiki-build/auto.js";
-import { pageFreshnessOf, wikiFreshnessOf } from "../../packages/broker/src/core/wiki/freshness.js";
+import { markWikiAutoDeleted, pageFreshnessOf, readWikiAutoState, wikiFreshnessOf } from "../../packages/broker/src/core/wiki/freshness.js";
 import { MemoryDocumentStore } from "../../packages/broker/src/ports/memory-document-store.js";
 import { COMPANY_A } from "../support/wiki-build-fixtures.js";
 
@@ -118,6 +118,15 @@ describe("cost per build, measured", () => {
     expect(limitsWithMeasured({ ...base, budgetCents: 700, pageReserveCents: 50 }, { builds: 1, perPageCents: 90, maxPageCents: 500 }, 40)).toMatchObject({ budgetCents: 700, pageReserveCents: 50 });
     expect(wikiEstimateOf({ measured, pages: 40, limits: base })).toMatchObject({ basis: "measured", perPageCents: 30, estimateCents: 1_200, capCents: 1_800, line: "About 40 pages, about $12 (measured on 2 earlier builds). Capped at $18." });
   });
+
+  it("a cap or reserve the project's setting or the company's lock names stays, even when it equals the placeholder", () => {
+    const lock = { budgetCents: WIKI_BUILD_LIMITS_DEFAULT.budgetCents };
+    const base = effectiveWikiBuildLimits(undefined, lock);
+    const measured = { builds: 3, perPageCents: 200, maxPageCents: 400 };
+    expect(namedWikiLimits(undefined, lock)).toEqual({ budgetCents: true, pageReserveCents: false });
+    expect(limitsWithMeasured(base, measured, 100, namedWikiLimits(undefined, lock)).budgetCents).toBe(WIKI_BUILD_LIMITS_DEFAULT.budgetCents);
+    expect(limitsWithMeasured(base, measured, 100, namedWikiLimits({ pageReserveCents: WIKI_BUILD_LIMITS_DEFAULT.pageReserveCents }, undefined)).pageReserveCents).toBe(WIKI_BUILD_LIMITS_DEFAULT.pageReserveCents);
+  });
 });
 
 describe("the automatic build", () => {
@@ -162,6 +171,32 @@ describe("the automatic build", () => {
     a.clock.now += 2;
     expect(await runWikiAuto(a.deps, "beacon")).toEqual({ outcome: "started" });
     expect(await runWikiAuto(a.deps, "beacon")).toEqual({ outcome: "nothing" });
+  });
+
+  it("a wiki a person deleted is never rebuilt by itself, not even for a new repository; once a person builds it again it is theirs", async () => {
+    let pages = 0;
+    const a = auto({ pages: async () => pages });
+    expect(await runWikiAuto(a.deps, "beacon")).toEqual({ outcome: "started" });
+    await markWikiAutoDeleted(a.deps, "beacon");
+    expect(await runWikiAuto(a.deps, "beacon")).toEqual({ outcome: "nothing" });
+    const more = { ...a.deps, repositories: async () => ["api", "web"] };
+    a.clock.now += 10 * WIKI_AUTO_RETRY_MS;
+    expect(await runWikiAuto(more, "beacon")).toEqual({ outcome: "nothing" });
+    expect(a.started).toHaveLength(1);
+    expect(await readWikiAutoState(a.deps, "beacon")).toMatchObject({ state: "deleted" });
+    pages = 9;
+    expect(await runWikiAuto(more, "beacon")).toEqual({ outcome: "not_applicable" });
+    expect(await runWikiAuto(more, "beacon")).toEqual({ outcome: "nothing" });
+    expect(a.started).toHaveLength(1);
+  });
+
+  it("a wiki a person built while the automatic build waited is not written again by it", async () => {
+    let pages = 0;
+    const a = auto({ pages: async () => pages, start: async () => ({ outcome: "no_cost_cap" }) });
+    expect(await runWikiAuto(a.deps, "beacon")).toMatchObject({ outcome: "waiting" });
+    pages = 5;
+    a.clock.now += WIKI_AUTO_RETRY_MS + 1;
+    expect(await runWikiAuto({ ...a.deps, start: async () => { throw new Error("must not start"); } }, "beacon")).toEqual({ outcome: "not_applicable" });
   });
 
   it("a start that throws is a waiting build with a plain reason, never an exception", async () => {

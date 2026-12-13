@@ -28,17 +28,25 @@ export function measuredOf(records: readonly WikiBuildRecord[]): WikiMeasured | 
   return { builds: perPage.length, perPageCents: Math.max(1, Math.ceil(median)), ...(maxes.length === 0 ? {} : { maxPageCents: Math.max(...maxes) }) };
 }
 
+/** Which of the two measured limits a person (the project's setting) or the company (its lock) named. A named limit is never replaced by a measured one, even when it equals the placeholder. */
+export type WikiNamedLimits = { budgetCents: boolean; pageReserveCents: boolean };
+export function namedWikiLimits(...sources: unknown[]): WikiNamedLimits {
+  const named = (field: string): boolean => sources.some((source) => typeof source === "object" && source !== null && !Array.isArray(source) && (source as Record<string, unknown>)[field] !== undefined);
+  return { budgetCents: named("budgetCents"), pageReserveCents: named("pageReserveCents") };
+}
+
 /**
- * The limits a build starts with: the effective limits, with the placeholder budget and page reserve replaced by measured ones. Only when the limits are still the placeholders (a lower value somebody set stays).
+ * The limits a build starts with: the effective limits, with the placeholder budget and page reserve replaced by measured ones. Only when the limits are still the placeholders and nobody named them (`named`: a value the
+ * project's setting or the company's lock gives stays, even one equal to the placeholder).
  */
-export function limitsWithMeasured(base: WikiBuildLimits, measured: WikiMeasured | undefined, plannedPages: number): WikiBuildLimits {
+export function limitsWithMeasured(base: WikiBuildLimits, measured: WikiMeasured | undefined, plannedPages: number, named: WikiNamedLimits = { budgetCents: false, pageReserveCents: false }): WikiBuildLimits {
   if (measured === undefined) return base;
   const budget = Math.min(WIKI_BUILD_LIMITS_MAX.budgetCents, Math.max(WIKI_MEASURED_CAP_FLOOR_CENTS, Math.ceil(measured.perPageCents * Math.max(1, plannedPages) * WIKI_COST_HEADROOM)));
   const reserve = measured.maxPageCents === undefined ? base.pageReserveCents : Math.min(WIKI_BUILD_LIMITS_MAX.pageReserveCents, Math.max(WIKI_PAGE_RESERVE_MIN_CENTS, Math.ceil(measured.maxPageCents * WIKI_COST_HEADROOM)));
   return {
     ...base,
-    budgetCents: base.budgetCents === WIKI_BUILD_LIMITS_DEFAULT.budgetCents ? budget : base.budgetCents,
-    pageReserveCents: base.pageReserveCents === WIKI_BUILD_LIMITS_DEFAULT.pageReserveCents ? reserve : base.pageReserveCents,
+    budgetCents: !named.budgetCents && base.budgetCents === WIKI_BUILD_LIMITS_DEFAULT.budgetCents ? budget : base.budgetCents,
+    pageReserveCents: !named.pageReserveCents && base.pageReserveCents === WIKI_BUILD_LIMITS_DEFAULT.pageReserveCents ? reserve : base.pageReserveCents,
   };
 }
 

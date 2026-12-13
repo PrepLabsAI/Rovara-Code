@@ -76,7 +76,7 @@ export async function runUpkeepNight(deps: UpkeepNightDeps, input: { project: st
     result.mockChecks = await freeStep(deps, project, "mock_checks");
   }
   // 2c. The wiki's free freshness check, whatever changed (it is free): the refresh below then picks up the pages it marked.
-  if (deps.wikiDrift !== undefined) { try { await deps.wikiDrift(project); } catch (error) { deps.log?.({ event: "upkeep.wiki_drift_failed", error: error instanceof Error ? error.name : "unknown" }); } }
+  await nightWikiDrift(deps, project);
   // 3. The wiki refresh: AI, only with an enforced cap.
   let outcome: UpkeepNightOutcome;
   let refreshed: string | undefined;
@@ -110,11 +110,21 @@ export async function runUpkeepNight(deps: UpkeepNightDeps, input: { project: st
   }
   result.outcome = outcome;
   // Say what happened to the wiki's AI upkeep in plain words: a night that could not run is never silent (it is read by the wiki's freshness line).
-  if (deps.wikiStatus !== undefined) {
-    const why = WIKI_NIGHT_REASONS[result.wiki];
-    await deps.wikiStatus(project, why === undefined ? { ran: true } : { ran: false, reason: why }).catch(() => undefined);
-  }
+  await nightWikiStatus(deps, project, result.wiki);
   return result;
+}
+
+/** Step 2c: the free freshness check; a failure is logged and never stops the night. */
+async function nightWikiDrift(deps: UpkeepNightDeps, project: string): Promise<void> {
+  if (deps.wikiDrift === undefined) return;
+  try { await deps.wikiDrift(project); } catch (error) { deps.log?.({ event: "upkeep.wiki_drift_failed", error: error instanceof Error ? error.name : "unknown" }); }
+}
+
+/** Writes whether tonight's wiki refresh ran, and why not, in fixed words. Never throws. */
+async function nightWikiStatus(deps: UpkeepNightDeps, project: string, word: string): Promise<void> {
+  if (deps.wikiStatus === undefined) return;
+  const why = WIKI_NIGHT_REASONS[word];
+  await deps.wikiStatus(project, why === undefined ? { ran: true } : { ran: false, reason: why }).catch(() => undefined);
 }
 
 /** Why the nightly wiki refresh did not run, by the night's fixed word. A word with no entry ran (or had nothing to rewrite). */

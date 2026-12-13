@@ -67,18 +67,24 @@ export function acceptTopicPlan(raw: unknown, input: { repositories: ReadonlySet
     const title = wikiStoredText(topic.title, WIKI_TOPIC_TITLE_MAX);
     const purpose = wikiStoredText(topic.purpose, WIKI_TOPIC_PURPOSE_MAX);
     if (title === "" || purpose === "" || seen.has(title.toLowerCase())) continue;
-    const folders: PlannedTopic["folders"] = [];
-    for (const folder of topic.folders) {
-      if (folders.length >= WIKI_TOPIC_FOLDERS_MAX) break;
-      if (!input.repositories.has(folder.repo)) continue;
-      if (folder.path === undefined || folder.path === "" || folder.path === ".") { if (!folders.some((entry) => entry.repo === folder.repo && entry.path === undefined)) folders.push({ repo: folder.repo }); continue; }
-      if (input.folders.get(folder.repo)?.has(folder.path) === true && !folders.some((entry) => entry.repo === folder.repo && entry.path === folder.path)) folders.push({ repo: folder.repo, path: folder.path });
-    }
+    const folders = acceptTopicFolders(topic.folders, input);
     if (folders.length === 0) continue;
     seen.add(title.toLowerCase());
     topics.push({ title, purpose, folders });
   }
   return topics;
+}
+
+/** A topic's folders the broker keeps: a repository of the build (the whole repository), or a folder the plan has a module page for; each once, at most `WIKI_TOPIC_FOLDERS_MAX`. */
+function acceptTopicFolders(raw: ReadonlyArray<{ repo: string; path?: string | undefined }>, input: { repositories: ReadonlySet<string>; folders: ReadonlyMap<string, ReadonlySet<string>> }): PlannedTopic["folders"] {
+  const folders: PlannedTopic["folders"] = [];
+  for (const folder of raw) {
+    if (folders.length >= WIKI_TOPIC_FOLDERS_MAX) break;
+    const path = folder.path === undefined || folder.path === "" || folder.path === "." ? undefined : folder.path;
+    const known = input.repositories.has(folder.repo) && (path === undefined || input.folders.get(folder.repo)?.has(path) === true);
+    if (known && !folders.some((entry) => entry.repo === folder.repo && entry.path === path)) folders.push(path === undefined ? { repo: folder.repo } : { repo: folder.repo, path });
+  }
+  return folders;
 }
 
 /** The folders a topic planning step may name: the plan's own module pages, per repository. */
@@ -134,6 +140,23 @@ const isWholeToken = (text: string, token: string): boolean => {
 
 const underFolder = (path: string, folder: string): boolean => path === folder || path.startsWith(`${folder}/`);
 
+/** The pages every plan has before its module pages: the planning step (once per wiki), the overview, one page per repository, how the repos connect, the architecture page and the known topics. */
+function fixedPagesOf(input: Pick<WikiPlanInput, "pages" | "topics">, repos: readonly string[]) {
+  const topicCap = Math.min(WIKI_TOPICS_MAX, Math.floor(Math.max(0, input.pages) / 10));
+  const planStep: WikiPagePlan[] = input.topics === undefined && repos.length > 0 && topicCap > 0 ? [{ id: WIKI_TOPIC_PLAN_ID, kind: "topic_plan", stage: 1, position: 0, order: "fixed" }] : [];
+  const stage1: WikiPagePlan[] = [
+    ...planStep,
+    { id: "overview", kind: "overview", stage: 1, position: 0, order: "fixed" },
+    ...repos.map((repo, index): WikiPagePlan => ({ id: repoPageId(repo), kind: "repo", stage: 1, repo, position: index + 1, order: "fixed" })),
+  ];
+  const connections: WikiPagePlan[] = repos.length >= 2 ? [{ id: "connections", kind: "connections", stage: 3, position: repos.length + 1, order: "fixed" }] : [];
+  // Stage 4, written last: ONE architecture page, then the topics (known ones now; the planning step's are added when it answers).
+  const architecture: WikiPagePlan[] = repos.length > 0 ? [{ id: ARCHITECTURE_PAGE_ID, kind: "architecture", stage: 4, position: 0, order: "fixed" }] : [];
+  // Topics may take a tenth of the page limit at most (never more than `WIKI_TOPICS_MAX`), so a small limit still gets its module pages.
+  const knownTopics = (input.topics ?? []).slice(0, topicCap).map((topic, index) => topicPagePlan(topic, index));
+  return { planStep, stage1, connections, architecture, knownTopics, topicRoom: input.topics === undefined ? topicCap : knownTopics.length };
+}
+
 /** The plan. Never throws; a map area whose name cannot be a page id is left out. */
 export function planWikiPages(input: WikiPlanInput): WikiPlan {
   const pinned = new Set(input.repositories);
@@ -144,19 +167,7 @@ export function planWikiPages(input: WikiPlanInput): WikiPlan {
   const firsts = activeChips.filter((chip) => chip.kind === "write_first");
   const notes = (input.notes ?? "").normalize("NFKC");
 
-  const topicCap = Math.min(WIKI_TOPICS_MAX, Math.floor(Math.max(0, input.pages) / 10));
-  const planStep: WikiPagePlan[] = input.topics === undefined && repos.length > 0 && topicCap > 0 ? [{ id: WIKI_TOPIC_PLAN_ID, kind: "topic_plan", stage: 1, position: 0, order: "fixed" }] : [];
-  const stage1: WikiPagePlan[] = [
-    ...planStep,
-    { id: "overview", kind: "overview", stage: 1, position: 0, order: "fixed" },
-    ...repos.map((repo, index): WikiPagePlan => ({ id: repoPageId(repo.name), kind: "repo", stage: 1, repo: repo.name, position: index + 1, order: "fixed" })),
-  ];
-  const connections: WikiPagePlan[] = repos.length >= 2 ? [{ id: "connections", kind: "connections", stage: 3, position: repos.length + 1, order: "fixed" }] : [];
-  // Stage 4, written last: ONE architecture page, then the topics (known ones now; the planning step's are added when it answers).
-  const architecture: WikiPagePlan[] = repos.length > 0 ? [{ id: ARCHITECTURE_PAGE_ID, kind: "architecture", stage: 4, position: 0, order: "fixed" }] : [];
-  // Topics may take a tenth of the page limit at most (never more than `WIKI_TOPICS_MAX`), so a small limit still gets its module pages.
-  const knownTopics = (input.topics ?? []).slice(0, topicCap).map((topic, index) => topicPagePlan(topic, index));
-  const topicRoom = input.topics === undefined ? topicCap : knownTopics.length;
+  const { planStep, stage1, connections, architecture, knownTopics, topicRoom } = fixedPagesOf(input, repos.map((repo) => repo.name));
 
   type Candidate = { page: WikiPagePlan; first: number; rank: number; files: number; commits: number };
   const candidates: Candidate[] = [];

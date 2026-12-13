@@ -182,14 +182,17 @@ export function renderDiagram(edges: ReadonlyArray<{ from: string; to: string; l
   return lines.length === 0 ? undefined : ["flowchart LR", ...names, ...lines].join("\n");
 }
 
+/** The diagram's edges a draft offers (none when it has no diagram). */
+const draftEdges = (draft: WikiPageCheckInput["draft"]): NonNullable<WikiPageCheckInput["draft"]["diagram"]>["edges"] => draft.diagram?.edges ?? [];
+
 /** Checks one page. Never throws for a reader or cache fault: those make citations unreadable (cache faults are misses). */
 export async function checkWikiPage(input: WikiPageCheckInput): Promise<WikiPageCheck> {
   const { draft, pins } = input;
   const all: CitationRef[] = [];
   for (const section of draft.sections) for (const claim of section.claims) all.push(...claim.citations);
   for (const link of draft.links) all.push(link.from, link.to);
-  const edgesIn = draft.diagram?.edges ?? [];
-  for (const edge of edgesIn) all.push(edge.citation);
+  const edgesIn = draftEdges(draft);
+  all.push(...edgesIn.map((edge) => edge.citation));
 
   // The version of each file: only for a citation whose commit is the pinned one (anything else is "not bound" and never cached).
   const versionOf = new Map<string, string>();
@@ -307,34 +310,37 @@ export async function checkWikiPage(input: WikiPageCheckInput): Promise<WikiPage
   kept += claims.length - beforeLinks;
 
   // The diagram: an edge is kept only when its ONE source is found (the sentence rule on `from -> to: label`), both ends have usable names, and the page has room. The Mermaid text is made here, from kept edges only.
-  const keptEdges: Array<{ from: string; to: string; label: string; citation: WikiDraftCitation }> = [];
-  for (const edge of edgesIn) {
-    if (keptEdges.length >= WIKI_LIMITS.claimsPerBlock) { at += 1; drop("page_full"); droppedCount += 1; continue; }
+  const keepEdge = (edge: (typeof edgesIn)[number], keptSoFar: number): { from: string; to: string; label: string; citation: WikiDraftCitation } | undefined => {
     const mine = verdicts.slice(at, at + 1);
     at += 1;
+    if (keptSoFar >= WIKI_LIMITS.claimsPerBlock) { drop("page_full"); droppedCount += 1; return undefined; }
     const from = diagramName(edge.from, 40);
     const to = diagramName(edge.to, 40);
     const label = diagramName(edge.label, 60);
-    const reason = from === "" || to === "" || label === "" || from.toLowerCase() === to.toLowerCase() ? "diagram_name" : claimDrop(`${from} -> ${to}: ${label}`, [edge.citation.quote], mine);
-    if (reason !== undefined) { drop(reason === "diagram_name" ? reason : `edge_${reason}`); droppedCount += 1; continue; }
-    keptEdges.push({ from, to, label, citation: edge.citation });
-  }
-  const mermaid = renderDiagram(keptEdges);
-  if (mermaid !== undefined && fits(["Diagram", mermaid, ...keptEdges.map((edge) => `${edge.from} -> ${edge.to}: ${edge.label}`)]) && claims.length + keptEdges.length <= WIKI_LIMITS.claimsPerPage && blocks.length + 2 <= WIKI_LIMITS.blocksPerPage) {
-    const ids: string[] = [];
-    for (const edge of keptEdges) {
+    const named = from !== "" && to !== "" && label !== "" && from.toLowerCase() !== to.toLowerCase();
+    const reason = named ? claimDrop(`${from} -> ${to}: ${label}`, [edge.citation.quote], mine) : "diagram_name";
+    if (reason !== undefined) { drop(reason === "diagram_name" ? reason : `edge_${reason}`); droppedCount += 1; return undefined; }
+    return { from, to, label, citation: edge.citation };
+  };
+  const keptEdges = edgesIn.reduce<Array<{ from: string; to: string; label: string; citation: WikiDraftCitation }>>((list, edge) => { const found = keepEdge(edge, list.length); return found === undefined ? list : [...list, found]; }, []);
+  const addDiagram = (): void => {
+    if (keptEdges.length === 0) return;
+    const mermaid = renderDiagram(keptEdges);
+    const texts = keptEdges.map((edge) => `${edge.from} -> ${edge.to}: ${edge.label}`);
+    const room = mermaid !== undefined && fits(["Diagram", mermaid, ...texts]) && claims.length + keptEdges.length <= WIKI_LIMITS.claimsPerPage && blocks.length + 2 <= WIKI_LIMITS.blocksPerPage;
+    if (!room) { for (let n = 0; n < keptEdges.length; n += 1) drop("page_full"); droppedCount += keptEdges.length; return; }
+    const ids = keptEdges.map((edge, n) => {
       const claimId = `c${String(claims.length + 1).padStart(3, "0")}`;
-      claims.push({ claimId, text: `${edge.from} -> ${edge.to}: ${edge.label}`, citations: [storedCitation(edge.citation)], source: "found", checkedAt });
+      claims.push({ claimId, text: texts[n]!, citations: [storedCitation(edge.citation)], source: "found", checkedAt });
       repos.set(edge.citation.repo, edge.citation.commit);
-      ids.push(claimId);
-    }
-    blockN += 1;
-    blocks.push({ kind: "heading", blockId: `b${String(blockN).padStart(3, "0")}`, level: 2, text: "Diagram" });
-    blockN += 1;
-    blocks.push({ kind: "diagram", blockId: `b${String(blockN).padStart(3, "0")}`, mermaid, claimIds: ids });
-    bytes += Buffer.byteLength("Diagram", "utf8") + Buffer.byteLength(mermaid, "utf8") + keptEdges.reduce((sum, edge) => sum + Buffer.byteLength(`${edge.from} -> ${edge.to}: ${edge.label}`, "utf8"), 0);
+      return claimId;
+    });
+    blocks.push({ kind: "heading", blockId: `b${String(blockN + 1).padStart(3, "0")}`, level: 2, text: "Diagram" }, { kind: "diagram", blockId: `b${String(blockN + 2).padStart(3, "0")}`, mermaid: mermaid!, claimIds: ids });
+    blockN += 2;
+    bytes += Buffer.byteLength("Diagram", "utf8") + Buffer.byteLength(mermaid!, "utf8") + texts.reduce((sum, text) => sum + Buffer.byteLength(text, "utf8"), 0);
     kept += keptEdges.length;
-  } else if (keptEdges.length > 0) { for (let n = 0; n < keptEdges.length; n += 1) drop("page_full"); droppedCount += keptEdges.length; }
+  };
+  addDiagram();
 
   const complete = verdicts.every((verdict) => verdict.outcome !== "unreadable");
   if (claims.length === 0 || repos.size > WIKI_LIMITS.reposPerPage) {

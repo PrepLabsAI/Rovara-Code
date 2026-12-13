@@ -89,6 +89,9 @@ export const WikiTreeResponseSchema = z.object({
 }).strict();
 export type WikiTreeResponse = z.infer<typeof WikiTreeResponseSchema>;
 
+/** The tree group of each page kind (repository and module pages go under "repositories"). */
+const TREE_GROUP_OF_KIND: Readonly<Record<WikiIndexEntry["kind"], (typeof WIKI_TREE_GROUPS)[number]>> = { overview: "overview", architecture: "architecture", topic: "topics", connections: "connections", repo: "repositories", module: "repositories" };
+
 /** The tree of a project's pages: groups in a fixed order, repository pages with their module pages under them. A page whose parent is not in the index is a top-level node of its group. Pure. */
 export function buildWikiTree(project: string, pages: ReadonlyArray<WikiIndexEntry>): WikiTreeResponse {
   const byId = new Map(pages.map((entry) => [entry.pageId, entry]));
@@ -103,8 +106,7 @@ export function buildWikiTree(project: string, pages: ReadonlyArray<WikiIndexEnt
     const node = nodes.get(entry.pageId)!;
     const parent = entry.parentId === undefined ? undefined : nodes.get(entry.parentId);
     if (parent !== undefined && byId.has(entry.parentId!)) { parent.children.push(node); continue; }
-    const group = entry.kind === "overview" ? "overview" : entry.kind === "architecture" ? "architecture" : entry.kind === "topic" ? "topics" : entry.kind === "connections" ? "connections" : "repositories";
-    top[group].push(node);
+    top[TREE_GROUP_OF_KIND[entry.kind]].push(node);
   }
   return { project, state: pages.length === 0 ? "empty" : "ready", groups: WIKI_TREE_GROUPS.filter((group) => top[group].length > 0).map((group) => ({ group, title: WIKI_TREE_GROUP_TITLES[group], nodes: top[group] })), pageCount: pages.length };
 }
@@ -202,7 +204,8 @@ export type WikiHistoryResponse = z.infer<typeof WikiHistoryResponseSchema>;
 
 // ---- Settings drawer --------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-export const WIKI_AUTO_STATES = ["not_started", "started", "waiting", "not_applicable"] as const;
+/** `deleted`: a person deleted the wiki; Rovara does not build it again by itself. */
+export const WIKI_AUTO_STATES = ["not_started", "started", "waiting", "not_applicable", "deleted"] as const;
 export const WikiEstimateSchema = z.object({
   /** `measured`: the per-page figure is the median of this project's finished builds. `not_measured`: nothing measured yet, so no dollar estimate is given (only the cap). */
   basis: z.enum(["measured", "not_measured"]),

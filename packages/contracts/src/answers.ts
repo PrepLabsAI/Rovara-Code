@@ -24,6 +24,8 @@ export const ANSWER_LIMITS = {
   codeFinds: 3,
   findHits: 20,
   findScanEntries: 20_000,
+  /** The files a `code_find` lists by TEXT (the code host's own search, one request per repository). */
+  findTextHits: 10,
   /** A code line longer than this is cut. */
   lineChars: 400,
   /** One tool result, in UTF-8 bytes, after framing is applied to the text. */

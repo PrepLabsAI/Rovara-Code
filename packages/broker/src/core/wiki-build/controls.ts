@@ -15,6 +15,7 @@ import {
 } from "@agentx/contracts";
 import { deleteWikiUse, setWikiAgentSwitch, wikiAgentSwitchIsOn, type WikiAgentOptions } from "../wiki/agent-context.js";
 import { createWikiStore } from "../wiki/store.js";
+import { markWikiAutoDeleted } from "../wiki/freshness.js";
 import { wikiBuildPartition, wikiBuildRowKey } from "./keys.js";
 import { continueWikiBuild, readWikiBuildPointer, startWikiBuild, stopWikiBuild, wikiBuildState, type WikiBuildDeps, type WikiBuildView } from "./run.js";
 
@@ -217,6 +218,8 @@ export async function deleteWikiControl(deps: WikiControlsDeps, personId: string
   const last = await deps.wiki.lastBuild(project).catch(() => undefined);
   await recorded(deps, "delete_requested", project, { requestId: body.requestId, token: `${last?.buildId ?? "none"}:${String((await indexOf(deps, project)).length)}@${String(deps.build.now())}` });
   let deleted: ProjectWikiDeletion;
+  // First the automatic build's mark (owner decision 2026-12-13: a wiki a person deleted is never rebuilt by itself); a mark that cannot be written deletes nothing.
+  try { await markWikiAutoDeleted({ store: options.store, companyId: deps.build.companyId, now: options.now }, project); } catch { throw agentXError("RUNTIME_UNAVAILABLE", WIKI_CONTROLS_WORDS.unreadable); }
   try { deleted = await deleteProjectWiki({ store: options.store, companyId: deps.build.companyId, now: options.now }, project); } catch { throw agentXError("RUNTIME_UNAVAILABLE", WIKI_CONTROLS_WORDS.unreadable); }
   return { status: 200, deleted, message: WIKI_CONTROLS_WORDS.deleted, view: await wikiControlsView(deps, personId, project) };
 }

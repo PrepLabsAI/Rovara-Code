@@ -175,6 +175,12 @@ function transcriptOf(input: { question: string; context: string | undefined; ta
   return parts.join("\n\n");
 }
 
+/** The person's context with the "ask about this page" line after it; undefined when there is neither. */
+function withPageHint(context: string | undefined, hint: string | undefined): string | undefined {
+  const parts = [context, hint].filter((part): part is string => part !== undefined);
+  return parts.length === 0 ? undefined : parts.join("\n");
+}
+
 export function createAnswerService(deps: AnswerServiceDeps) {
   const log = (entry: Record<string, unknown>): void => deps.log?.({ component: "answers", ...entry });
   const failed = (cause: "access_unavailable" | "repository_unavailable" | "answer_store_unavailable" | "rate_limit_unavailable" | "model_unavailable" | "thread_unavailable" | "briefing_unavailable" | "code_lookup_unavailable" | "wiki_search_unavailable" | "wiki_read_unavailable" | "citation_read_unavailable" | "model_output_invalid", detail?: Record<string, string | number | boolean>): void => {
@@ -375,7 +381,7 @@ export function createAnswerService(deps: AnswerServiceDeps) {
       let unusable = false; // set only when the loop breaks on the last bad reply, so `final` is still undefined then
       for (let turn = 0; ; turn += 1) {
         if (session === undefined || !hasQuestionRoom(budget, ceilingCents, deps.now())) { ranOut = true; break; }
-        const transcript = transcriptOf({ question: request.question, context: [request.context, pageHint].filter((part): part is string => part !== undefined).join("\n") || undefined, taskFrame, briefing, overview: overview.text, thread, exchanges, exhausted: toolbox.exhausted });
+        const transcript = transcriptOf({ question: request.question, context: withPageHint(request.context, pageHint), taskFrame, briefing, overview: overview.text, thread, exchanges, exhausted: toolbox.exhausted });
         let reply;
         try {
           budget.turns += 1;

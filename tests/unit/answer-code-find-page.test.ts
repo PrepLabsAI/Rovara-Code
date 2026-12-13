@@ -60,6 +60,35 @@ describe("code_find", () => {
   });
 });
 
+describe("code_find by text", () => {
+  it("adds the host's text search (paths only, plain words, bounded, never a secret-shaped path, no repeat of a path match); a search that fails is skipped", async () => {
+    const w = ready();
+    const asked: Array<{ repo: string; words: readonly string[]; max: number }> = [];
+    const code = {
+      ...withTree(),
+      async search(repo: string, words: readonly string[], options: { max: number }) {
+        asked.push({ repo, words, max: options.max });
+        return { paths: ["src/refund.ts", "src/pay/charge.ts", "deploy/.env", ...Array.from({ length: 30 }, (_value, n) => `lib/l${String(n)}.ts`)], complete: false };
+      },
+    };
+    const model = scriptedModel([tool({ tool: "code_find", query: "refund" }), tool({ tool: "code_find", query: "refund: repo:other/secret" }), answer([])]);
+    await w.service({ model, code: () => code }).ask({ personId: ADA, project: "alpha", body: body() });
+    // Plain words only: a qualifier the model writes is split into words, so the search never leaves the repository.
+    expect(asked).toEqual([{ repo: "web", words: ["refund"], max: ANSWER_LIMITS.findTextHits }, { repo: "web", words: ["refund", "repo", "other", "secret"], max: ANSWER_LIMITS.findTextHits }]);
+    const seen = model.turns[1]!.transcript.split("Reply now with ONE JSON object")[0]!;
+    expect(seen.split(TOOL_WORDS.findByText)[0]).toContain("src/refund.ts");
+    expect(seen).toContain(TOOL_WORDS.findByText);
+    expect(seen.split(TOOL_WORDS.findByText)[1]).toContain("src/pay/charge.ts");
+    expect(seen.split(TOOL_WORDS.findByText)[1]).not.toContain("src/refund.ts");
+    expect(seen).not.toContain(".env");
+    expect(seen.match(/lib\/l\d+\.ts/gu)?.length).toBe(ANSWER_LIMITS.findTextHits - 1);
+    const failing = { ...codeSource({ "web/src/refund.ts": REFUND_TS }), async search() { throw new Error("rate limited"); } };
+    const none = scriptedModel([tool({ tool: "code_find", query: "refund" }), answer([])]);
+    await w.service({ model: none, code: () => failing }).ask({ personId: ADA, project: "alpha", body: body() });
+    expect(transcripts(none)).toContain(TOOL_WORDS.unavailable);
+  });
+});
+
 describe("ask about this page, and the asker's own history", () => {
   it("a page id tells the model where to start; a page that is not there changes nothing and is no error", async () => {
     const w = ready();

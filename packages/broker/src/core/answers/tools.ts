@@ -19,7 +19,8 @@ export const TOOL_WORDS = {
   noPage: "There is no such wiki page.",
   noFile: "That file is not available.",
   noRepo: "That is not a repository of this project.",
-  findNone: "No file path matches those words.",
+  findNone: "No file path or file text matches those words.",
+  findByText: "Files whose text contains those words (the default branch's search; open one with code_read before you cite it):",
   findUnavailable: "File search is not available for this project.",
   findUsed: `You have used all ${String(ANSWER_LIMITS.codeFinds)} file searches. Open files with code_read or give your final answer.`,
   tooManyFiles: `You have already opened ${String(ANSWER_LIMITS.codeFiles)} different files. Give your final answer from what you have read.`,
@@ -63,6 +64,27 @@ export interface ToolboxOptions {
 
 const words = (query: string): string[] => [...new Set(query.toLowerCase().normalize("NFKC").split(/[^\p{L}\p{N}_]+/u).filter((word) => word.length >= 2))].slice(0, 8);
 const countHits = (haystack: string, terms: readonly string[]): number => { const lower = haystack.toLowerCase(); return terms.reduce((sum, term) => sum + (lower.includes(term) ? 1 : 0), 0); };
+
+/**
+ * `code_find`'s one loop: asks each repository (a throw or `undefined` is skipped), and keeps up to `max` listable paths that `matches` and were not shown already (`repo\0path` keys, added to `shown`). `answered`: some
+ * repository answered at all.
+ */
+async function collectPaths(
+  repos: readonly string[], max: number, shown: Set<string>,
+  ask: (repo: string) => Promise<{ paths: readonly string[] } | undefined>, matches: (path: string) => boolean,
+): Promise<{ answered: boolean; keys: string[] }> {
+  const keys: string[] = [];
+  let answered = false;
+  for (const repo of repos) {
+    if (keys.length >= max) break;
+    const listed = await ask(repo).catch(() => undefined);
+    if (listed === undefined) continue;
+    answered = true;
+    const fresh = listed.paths.filter((path) => !secretShapedPath(path) && isSafeCitedPath(path) && !shown.has(`${repo}\0${path}`) && matches(path)).slice(0, max - keys.length);
+    for (const path of fresh) { shown.add(`${repo}\0${path}`); keys.push(`${repo}\0${path}`); }
+  }
+  return { answered, keys };
+}
 
 export function createToolbox(options: ToolboxOptions): Toolbox {
   const { project, wiki, code, heads } = options;
@@ -147,33 +169,33 @@ export function createToolbox(options: ToolboxOptions): Toolbox {
     return frame("the project wiki", page.pageId, lines.join("\n"));
   }
 
-  /** `code_find`: file paths whose path or name matches the words (every word must appear), paths only. Secret-shaped paths are never listed. Bounded by the tree read, the number of searches and the hits shown. */
+  /**
+   * `code_find`: file paths whose path or name matches the words (every word must appear), then, where the code host can search, files whose TEXT contains every word (one host search per repository, default branch, paths only).
+   * Paths only, never code: the model opens a file with `code_read` (at the answer's commit) before it cites it. Secret-shaped paths are never listed. Bounded by the tree read, the number of searches and the hits shown.
+   */
   async function findCode(call: Extract<ToolCall, { tool: "code_find" }>): Promise<string> {
-    if (code.tree === undefined) return frame("the project's code", "find", TOOL_WORDS.findUnavailable);
-    if (finds >= ANSWER_LIMITS.codeFinds) return frame("the project's code", "find", TOOL_WORDS.findUsed);
+    const answer = (text: string): string => frame("the project's code", "find", text);
+    if (code.tree === undefined && code.search === undefined) return answer(TOOL_WORDS.findUnavailable);
+    if (finds >= ANSWER_LIMITS.codeFinds) return answer(TOOL_WORDS.findUsed);
     finds += 1;
     const terms = words(call.query);
-    if (terms.length === 0) return frame("the project's code", "find", TOOL_WORDS.findNone);
-    const repos = call.repo === undefined ? code.repositories : code.repositories.filter((name) => name === call.repo);
-    if (repos.length === 0) return frame("the project's code", "find", TOOL_WORDS.noRepo);
-    const lines: string[] = [];
-    let anyAnswered = false;
-    for (const repo of repos) {
-      const commit = heads.get(repo);
-      if (commit === undefined) continue;
-      let listed: Awaited<ReturnType<NonNullable<AnswerCodeSource["tree"]>>>;
-      try { listed = await code.tree(repo, commit, { timeoutMs, max: ANSWER_LIMITS.findScanEntries }); } catch { continue; }
-      if (listed === undefined) continue;
-      anyAnswered = true;
-      for (const path of listed.paths) {
-        if (lines.length >= ANSWER_LIMITS.findHits) break;
-        if (secretShapedPath(path) || !isSafeCitedPath(path)) continue;
-        const lower = path.toLowerCase();
-        if (terms.every((term) => lower.includes(term))) lines.push(repos.length > 1 || heads.size > 1 ? `${repo}/${path}` : path);
-      }
-    }
-    if (!anyAnswered) return frame("the project's code", "find", TOOL_WORDS.unavailable);
-    return frame("the project's code", "find", lines.length === 0 ? TOOL_WORDS.findNone : lines.join("\n"));
+    if (terms.length === 0) return answer(TOOL_WORDS.findNone);
+    const wanted = call.repo === undefined ? code.repositories : code.repositories.filter((name) => name === call.repo);
+    if (wanted.length === 0) return answer(TOOL_WORDS.noRepo);
+    const repos = wanted.filter((repo) => heads.has(repo));
+    const shown = new Set<string>();
+    const tree = code.tree;
+    const byPath = tree === undefined ? { answered: false, keys: [] } : await collectPaths(repos, ANSWER_LIMITS.findHits, shown,
+      (repo) => tree(repo, heads.get(repo)!, { timeoutMs, max: ANSWER_LIMITS.findScanEntries }), (path) => terms.every((term) => path.toLowerCase().includes(term)));
+    // By text: the host's own search (it reads only words of letters, digits and `_`, so nothing in the query can widen it past the repository).
+    const textTerms = terms.filter((term) => term.length <= 64).slice(0, 6);
+    const search = code.search;
+    const byText = search === undefined ? { answered: false, keys: [] } : await collectPaths(repos, ANSWER_LIMITS.findTextHits, shown,
+      (repo) => search(repo, textTerms, { timeoutMs, max: ANSWER_LIMITS.findTextHits }), () => true);
+    if (!byPath.answered && !byText.answered) return answer(TOOL_WORDS.unavailable);
+    const named = (key: string): string => { const [repo, path] = key.split("\0") as [string, string]; return wanted.length > 1 || heads.size > 1 ? `${repo}/${path}` : path; };
+    if (byPath.keys.length === 0 && byText.keys.length === 0) return answer(TOOL_WORDS.findNone);
+    return answer([...byPath.keys.map(named), ...(byText.keys.length === 0 ? [] : [TOOL_WORDS.findByText, ...byText.keys.map(named)])].join("\n"));
   }
 
   async function readCode(call: Extract<ToolCall, { tool: "code_read" }>): Promise<string> {

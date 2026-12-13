@@ -24,7 +24,7 @@ import type { CitationFileReader } from "../citations/citation-check.js";
 import { checkWikiPage, storeCheckCache } from "./check.js";
 import { wikiBuildNotesKey, wikiBuildPartition, wikiBuildRunKey, wikiExpiryOf, wikiPageDoneKey, type WikiRunScope } from "./keys.js";
 import { WIKI_TOPIC_PLAN_ID, WikiTopicPlanDraftSchema } from "@agentx/contracts";
-import { limitsWithMeasured, type WikiMeasured } from "./measured.js";
+import { limitsWithMeasured, namedWikiLimits, type WikiMeasured } from "./measured.js";
 import { acceptTopicPlan, planFolders, planWikiPages, topicPagePlan, type PlannedTopic } from "./plan.js";
 import { releaseWikiBuildSlot, reserveWikiBuildSlot, type WikiCompanySlot } from "./company-cap.js";
 import { cleanWikiNotes, frameWikiNotes, wikiPageInstructions } from "./prompt.js";
@@ -328,7 +328,8 @@ async function launch(
 ): Promise<string> {
   const starter = deps.starter!;
   const measured = await deps.measured?.(project).catch(() => undefined);
-  const limits = limitsWithMeasured(effectiveWikiBuildLimits(await deps.limitSetting?.(project), await deps.limitLock?.()), measured, shape.plan.length);
+  const [setting, lock] = [await deps.limitSetting?.(project), await deps.limitLock?.()];
+  const limits = limitsWithMeasured(effectiveWikiBuildLimits(setting, lock), measured, shape.plan.length, namedWikiLimits(setting, lock));
   const startedAt = new Date(deps.now()).toISOString();
   const companySlot = await reserveWikiBuildSlot(deps.store, deps.companyId, project, Date.parse(startedAt), Date.parse(startedAt) + (limits.wallClockMin + STALE_GRACE_MIN) * 60_000);
   const payer = { kind: WIKI_BUILD_PAYER_KIND, project };
@@ -422,7 +423,8 @@ export async function prepareUnattendedWikiRefresh(
   try { key = await deps.aiKey(); } catch { key = "unknown"; }
   if (key === "missing") return { skip: "needs_ai_key" };
   const before = await readWikiBuildPointer(deps.store, deps.companyId, project);
-  const limits = effectiveWikiBuildLimits(await deps.limitSetting?.(project), await deps.limitLock?.());
+  const [setting, lock] = [await deps.limitSetting?.(project), await deps.limitLock?.()];
+  const limits = effectiveWikiBuildLimits(setting, lock);
   if (before?.requestId === requestId) return { limits, launch: async () => ({ taskId: before.taskId, duplicate: true }), existing: { taskId: before.taskId } };
   try { await deps.requireNewWork?.(project); } catch { return { skip: "unavailable" }; }
   if (before !== undefined && endWordOf(before, deps.now()) === undefined) return { skip: "busy" };
@@ -434,7 +436,7 @@ export async function prepareUnattendedWikiRefresh(
   const plan = planResult.pages.filter((page) => include(page));
   if (plan.length === 0) return { skip: "nothing_to_refresh" };
   return {
-    limits: limitsWithMeasured(limits, await deps.measured?.(project).catch(() => undefined), plan.length),
+    limits: limitsWithMeasured(limits, await deps.measured?.(project).catch(() => undefined), plan.length, namedWikiLimits(setting, lock)),
     launch: async () => {
       const taskId = await launch(deps, owner, project, requestId, { pins, plan, keptFromEarlier: [], notes: undefined, buildKind: options?.auto === true && before === undefined ? "first" : "refresh", spentEarlierCents: 0, unattended: true, ...(options?.auto === true ? { trigger: "auto" as const } : {}), ...(before?.topics === undefined ? {} : { topics: before.topics }), leftOut: planResult.leftOut }, before?.taskId);
       await recordNow(deps, project);
@@ -511,10 +513,17 @@ async function relaunch(
     ...(before.chipsOn === undefined ? {} : { chipsOn: before.chipsOn }),
     ...(leftOut === undefined ? {} : { leftOut }), ...(before.notWritten === undefined ? {} : { notWritten: before.notWritten }),
     ...(before.tooLarge === undefined ? {} : { tooLarge: before.tooLarge }),
+    ...carriedOver(before),
+  }, before.taskId);
+}
+
+/** What a continued run keeps of the run before it: the planned topics, who started it (Rovara by itself) and its dearest page so far. */
+function carriedOver(before: Pick<WikiBuildPointer, "topics" | "trigger" | "maxPageCents">): Pick<WikiBuildPointer, "topics" | "trigger" | "maxPageCents"> {
+  return {
     ...(before.topics === undefined ? {} : { topics: before.topics }),
     ...(before.trigger === undefined ? {} : { trigger: before.trigger }),
     ...(before.maxPageCents === undefined ? {} : { maxPageCents: before.maxPageCents }),
-  }, before.taskId);
+  };
 }
 
 /** The request id of the one automatic new snapshot of a run: derived from the run's task, so a repeat of the hook answers the first (and starts nothing more). */
@@ -645,11 +654,24 @@ function dominantDropReason(dropped: Record<string, number>): string {
   return Object.entries(dropped).sort(([, a], [, b]) => b - a)[0]?.[0] ?? "uncited";
 }
 
+/** The store's word for who started a build: Rovara by itself (`auto`), the nightly upkeep, or a person's first build or refresh. */
+function recordKindOf(pointer: Pick<WikiBuildPointer, "unattended" | "trigger" | "buildKind">): WikiBuildRecord["kind"] {
+  if (pointer.unattended === true) return pointer.trigger === "auto" ? "auto" : "nightly";
+  return pointer.buildKind === "refresh" ? "refresh" : "first";
+}
+
+/** Cost per build, measured: what the build planned (the planning step is not a page) and its dearest page. */
+function costOf(pointer: Pick<WikiBuildPointer, "plan" | "maxPageCents">): Pick<WikiBuildRecord, "pagesPlanned" | "maxPageCents"> {
+  const pagesPlanned = Math.min(1_000, pointer.plan.filter((page) => page.kind !== "topic_plan").length);
+  const max = pointer.maxPageCents;
+  return max === undefined || !Number.isSafeInteger(max) ? { pagesPlanned } : { pagesPlanned, maxPageCents: Math.min(1_000_000, max) };
+}
+
 /** The store's build record of a run, as it stands. Pure. */
 export function wikiBuildRecordOf(pointer: WikiBuildPointer): WikiBuildRecord {
   // The report's lists, from what the run kept: pages finished without a page (with the check's reason, when the store's record has a word for it) and the folders left out for the page limit. Only values the record's own schema accepts go in.
   const { dropped, skipped } = reportListsOf(pointer);
-  const kind: WikiBuildRecord["kind"] = pointer.unattended === true ? (pointer.trigger === "auto" ? "auto" : "nightly") : pointer.buildKind === "refresh" ? "refresh" : "first";
+  const kind = recordKindOf(pointer);
   const word = pointer.end?.word;
   return {
     buildId: pointer.taskId, kind, state: word === undefined ? "running" : word === "built" ? "done" : word === "stopped_by_person" || word === "budget_used" || word === "pages_used" || word === "upkeep_paused" || word === "page_too_large" ? "stopped" : "failed",
@@ -658,7 +680,7 @@ export function wikiBuildRecordOf(pointer: WikiBuildPointer): WikiBuildRecord {
     counts: { pagesWritten: pointer.pagesWritten, claimsKept: pointer.claimsKept, claimsDropped: pointer.claimsDropped, skipped: skipped.length },
     dropped, skipped, ...(Number.isSafeInteger(buildSpendOf(pointer)) ? { spentCents: buildSpendOf(pointer) } : {}),
     // Cost per build, measured: what the build planned and its dearest page (the estimate and the caps are derived from finished builds' figures).
-    pagesPlanned: Math.min(1_000, pointer.plan.filter((page) => page.kind !== "topic_plan").length), ...(pointer.maxPageCents === undefined || !Number.isSafeInteger(pointer.maxPageCents) ? {} : { maxPageCents: Math.min(1_000_000, pointer.maxPageCents) }),
+    ...costOf(pointer),
     ...(word === undefined || STOP_REASON[word] === undefined ? {} : { stopReason: STOP_REASON[word] }),
   };
 }

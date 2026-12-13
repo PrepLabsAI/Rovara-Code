@@ -2132,6 +2132,26 @@ export class GitHubAppCredentialProvider {
   }
 
   /**
+   * Ask's `code_find` text search (batch WIKI-CODE): the paths of files on the repository's DEFAULT branch whose text contains every word (`GET /search/code?q=<words> repo:<owner>/<name>&per_page=<max>`), ONE request, paths
+   * only, never content. The words are plain letters, digits and `_` (2 to 64 characters, at most 6), so no search qualifier (`repo:`, `org:`, `user:`) can widen the search past this one repository. GitHub's code search
+   * indexes only the default branch, may lag behind it and has its own small rate limit: it throws when GitHub cannot answer (a caller reads that as "not available"). `complete` is false when GitHub says more matched or
+   * its results are incomplete.
+   */
+  async searchCodePaths(repositoryUrl: string, words: readonly string[], scope: GitHubTokenScope, options: { max: number; timeoutMs?: number }): Promise<{ paths: string[]; complete: boolean }> {
+    checkCodeSearch(words, options.max);
+    const repository = await this.installed(parseGitHubRepository(repositoryUrl), scope);
+    const token = await this.readTokenFor(repository, scope);
+    const query = `${words.join(" ")} repo:${repository.owner}/${repository.name}`;
+    const response = await this.fetchImplementation(
+      `https://api.github.com/search/code?q=${encodeURIComponent(query)}&per_page=${String(options.max)}`,
+      { headers: githubHeaders(token), signal: AbortSignal.timeout(options.timeoutMs ?? FILE_AT_COMMIT_TIMEOUT_MS), redirect: "error" },
+    );
+    if (!response.ok) return this.unavailableFileRead(response, `GitHub code search failed with HTTP ${response.status}`);
+    if (Number(response.headers.get("content-length")) > PATH_KIND_MAX_BYTES) { await response.body?.cancel(); throw agentXError("RUNTIME_UNAVAILABLE", "GitHub's code search answer is too large to read"); }
+    return codeSearchPathsOf(await response.json(), options.max);
+  }
+
+  /**
    * Wiki W0 (DEC 254zh): how many commits in the history of `commitSha` touched `path` (the whole repository when absent) since a time: ONE page (`GET /commits?sha=<sha>&since=<iso>&path=<p>&per_page=<cap>`), `capped` when GitHub
    * says more follow. The newest commit's time is `latestAt`; when the window holds none, one more request (`per_page=1`, no `since`) finds the newest commit that ever touched the path. At most two requests. Throws when GitHub cannot answer.
    */
@@ -3447,6 +3467,23 @@ function parsePullRequestDetails(
     title: candidate.title,
     body: candidate.body ?? "",
   };
+}
+
+/** The code search's own limits: 1 to 30 results, and 1 to 6 plain words (letters, digits, `_`), so no qualifier (`repo:`, `org:`) can ride in. */
+function checkCodeSearch(words: readonly string[], max: number): void {
+  if (!Number.isInteger(max) || max < 1 || max > 30) throw agentXError("CONFIG_INVALID", "the search result limit is invalid");
+  if (words.length === 0 || words.length > 6 || words.some((word) => !/^[\p{L}\p{N}_]{2,64}$/u.test(word))) throw agentXError("CONFIG_INVALID", "the search words are invalid");
+}
+
+/** The paths of a code search answer (each once, at most `max`); `complete` only when GitHub says nothing more matched. Throws for an answer that is not GitHub's shape. */
+function codeSearchPathsOf(body: unknown, max: number): { paths: string[]; complete: boolean } {
+  const found = typeof body === "object" && body !== null ? body as { total_count?: unknown; incomplete_results?: unknown; items?: unknown } : {};
+  if (!Array.isArray(found.items)) throw agentXError("RUNTIME_UNAVAILABLE", "GitHub returned an invalid code search answer");
+  const paths = (found.items as unknown[]).slice(0, max).map((raw) => (typeof raw === "object" && raw !== null ? (raw as { path?: unknown }).path : undefined));
+  if (paths.some((path) => typeof path !== "string" || path === "" || path.length > 512)) throw agentXError("RUNTIME_UNAVAILABLE", "GitHub returned an invalid code search entry");
+  const unique = [...new Set(paths as string[])];
+  const total = typeof found.total_count === "number" ? found.total_count : Number.POSITIVE_INFINITY;
+  return { paths: unique, complete: found.incomplete_results !== true && total <= unique.length };
 }
 
 export function createGitHubAppJwt(appId: string, privateKey: string, nowMilliseconds: number): string {

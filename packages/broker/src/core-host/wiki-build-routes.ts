@@ -119,6 +119,11 @@ function mapReader(input: HostedWikiBuildInput, repositories: ReadonlyArray<{ na
 }
 
 /** One request on a hosted wiki build path (`isWikiBuildPath`), after the dev routes checked the company from membership. Always answers. */
+/** "Refresh now" runs the free freshness check first, where the code host is wired (`driftHostFor`); otherwise nothing. */
+function refreshDriftOf(hostFor: HostedWikiBuildWiring["driftHostFor"], base: Omit<Parameters<typeof hostedWikiDriftDeps>[0], "hostFor">): { drift?: (project: string) => Promise<unknown> } {
+  return hostFor === undefined ? {} : { drift: (name: string) => runWikiDrift(hostedWikiDriftDeps({ ...base, hostFor }), name) };
+}
+
 export async function routeHostedWikiBuild(input: HostedWikiBuildInput): Promise<BrokerResponse> {
   try {
     const match = WIKI_BUILD_PATH.exec(input.path);
@@ -182,7 +187,7 @@ export async function routeHostedWikiBuild(input: HostedWikiBuildInput): Promise
         // Cost per build, measured: the project's finished builds set the next cap and the settings estimate.
         measured: async () => measuredOf(await wiki.listBuilds(project, 30)),
       },
-      ...(wiring.driftHostFor === undefined ? {} : { drift: (name: string) => runWikiDrift(hostedWikiDriftDeps({ flow, companyId, now: input.now, hostFor: wiring.driftHostFor! }), name) }),
+      ...refreshDriftOf(wiring.driftHostFor, { flow, companyId, now: input.now }),
       wiki,
       agents: { store: flow.store, companyId, now: input.now },
       record: async (action: WikiControlAction, name, details) => {

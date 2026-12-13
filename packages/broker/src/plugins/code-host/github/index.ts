@@ -68,6 +68,17 @@ function baseBranchStateOf(provider: GitHubCodeHostProvider): Pick<CodeHost, "ba
   return { async baseBranchState(repository: RepositoryRef, branch: string, scope: HostScope, budget?: ReadBudget): Promise<BaseBranchState> { return read(repository.url, branch, checkedScope(scope), budget); } };
 }
 
+/** Ask's code_find text search (paths only), only where the provider has it; a rate limit keeps its retry time like the other file-details reads. */
+function codeSearchOf(provider: GitHubCodeHostProvider): Pick<CodeHost, "searchCode"> {
+  const search = typeof provider.searchCodePaths === "function" ? provider.searchCodePaths.bind(provider) : undefined;
+  if (search === undefined) return {};
+  return {
+    async searchCode(repository: RepositoryRef, words: readonly string[], scope: HostScope, searchOptions: { max: number; timeoutMs?: number }): Promise<{ paths: string[]; complete: boolean }> {
+      try { return await search(repository.url, words, checkedScope(scope), searchOptions); } catch (error) { throw provider.fileDetailsError?.(error) ?? error; }
+    },
+  };
+}
+
 export function githubCodeHost(provider: GitHubCodeHostProvider, options: GitHubCodeHostOptions): CodeHost {
   async function fileDetailsRead<T>(read: () => Promise<T>): Promise<T> {
     try { return await read(); }
@@ -157,6 +168,7 @@ export function githubCodeHost(provider: GitHubCodeHostProvider, options: GitHub
     },
 
     ...baseBranchStateOf(provider),
+    ...codeSearchOf(provider),
 
     async commitParents(repository: RepositoryRef, revision: string, scope: HostScope): Promise<string[]> {
       return provider.getCommitParents(repository.url, revision, checkedScope(scope));

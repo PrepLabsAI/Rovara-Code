@@ -59,6 +59,15 @@ export interface WikiAlwaysInputs {
   log: (entry: Record<string, unknown>) => void;
 }
 
+/** The free check for one project, at most hourly (from its last try, whatever it found), with no page started after `deadline`. */
+async function driftIfDue(inputs: WikiAlwaysInputs, project: string, deadline: number, report: { drifted: number; repinned: number; changed: number }): Promise<void> {
+  const state = await readWikiDriftState(inputs.drift, project);
+  if (state !== undefined && inputs.now() - Date.parse(state.triedAt ?? state.checkedAt) < WIKI_DRIFT_EVERY_MS) return;
+  const drifted = await runWikiDrift(inputs.drift, project, { deadline });
+  if (drifted.outcome !== "checked") return;
+  report.drifted += 1; report.repinned += drifted.pagesRepinned; report.changed += drifted.pagesChanged;
+}
+
 /** One pass over the company's projects, within `budgetMs`. Returns a small report for the log. */
 export function createWikiAlways(inputs: WikiAlwaysInputs): CoreService {
   return {
@@ -70,10 +79,7 @@ export function createWikiAlways(inputs: WikiAlwaysInputs): CoreService {
         report.projects += 1;
         try {
           if (inputs.auto !== undefined && (await runWikiAuto(inputs.auto, project)).outcome === "started") report.auto += 1;
-          const state = await readWikiDriftState(inputs.drift, project);
-          if (state !== undefined && inputs.now() - Date.parse(state.checkedAt) < WIKI_DRIFT_EVERY_MS) continue;
-          const drifted = await runWikiDrift(inputs.drift, project);
-          if (drifted.outcome === "checked") { report.drifted += 1; report.repinned += drifted.pagesRepinned; report.changed += drifted.pagesChanged; }
+          await driftIfDue(inputs, project, until - 1_500, report);
         } catch (error) {
           inputs.log({ event: "wiki.always_failed", companyId: inputs.companyId, error: error instanceof Error ? error.name : "unknown" });
         }
