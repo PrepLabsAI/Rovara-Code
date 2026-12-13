@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { EMPTY_PROOF, proofLevelFor, taskMoneyValue, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewApproval, type TaskViewCore, type TaskViewCost, type TaskViewMergeApproval, type TaskViewOverride, type TaskViewNeeds, type TaskViewStep, type TaskViewPullRequest, type TaskViewSpendSource, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskRecord } from "../task-flow/records.js";
+import { sourceOfRecord } from "../sources/registry.js";
 import { clip } from "./view.js";
 
 /** What a caller adds that the record does not hold: the reader's share of the task's money (left out for a reader who may not see it). */
@@ -32,16 +33,9 @@ export interface TaskViewExtras {
   steps?: TaskViewStep[] | undefined;
 }
 
-/** Where the task was asked from, in the view's five words: the origin the server wrote, else the client the task started under. */
-export function sourceKindOf(record: Pick<TaskRecord, "origin" | "client" | "slackUserId">): TaskSourceKind {
-  switch (record.origin) {
-    case "app": return "web";
-    case "slack": return "slack";
-    case "linear": return "linear";
-    case "github_issue": return "github";
-    case undefined: return record.slackUserId !== undefined || record.client === "slack" ? "slack" : record.client === "app" ? "web" : "api";
-    default: return "api";
-  }
+/** Where the task was asked from, in the view's five words (the registry's reading, `sourceOfRecord`). */
+export function sourceKindOf(record: Pick<TaskRecord, "origin" | "client" | "slackUserId" | "ticket">): TaskSourceKind {
+  return sourceOfRecord(record).kind as TaskSourceKind;
 }
 
 type Verification = NonNullable<WorkflowSnapshot["verification"]>["results"][number];
@@ -130,7 +124,7 @@ export function assembleTaskView(record: TaskRecord, core: TaskViewCore, extras:
   return {
     id: record.taskId, version: record.workflow?.revision ?? 0,
     project: { id: record.project, name: record.project },
-    source: { kind: sourceKindOf(record), requestedBy: { id: record.developerId, name: record.developerName } },
+    source: { ...sourceOfRecord(record), requestedBy: { id: record.developerId, name: record.developerName } },
     asked: record.requestText ?? record.title, title: clip(record.title, 80),
     ...core, ...(questions === undefined || core.wait === undefined ? {} : { wait: { ...core.wait, questions } }),
     proof,
