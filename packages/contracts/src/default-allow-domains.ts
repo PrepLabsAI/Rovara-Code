@@ -42,6 +42,8 @@ const BASE_AGENT_ALLOW_DOMAINS: readonly string[] = [
   // Build tools' own download hosts (owner decision 2026-12-12): Gradle's distributions and plugin portal (a project with no wrapper, or a wrapper that fetches its Gradle, and every plugin), rustup's toolchain archives
   // (a repository's rust-toolchain file), and the two JDK finders Gradle's toolchain resolver and mise call (Foojay's disco API, Adoptium's API). Download and lookup hosts, exact names, no wildcard.
   "services.gradle.org", "plugins.gradle.org", "static.rust-lang.org", "api.foojay.io", "api.adoptium.net",
+  // The plugin portal answers a plugin jar with a redirect to its artifact host (owner decision 2026-12-12): download only, exact name.
+  "plugins-artifacts.gradle.org",
   // uv's Python toolchain downloads (`uv sync` fetches the interpreter builds from here when the image has none that fits); download only.
   "releases.astral.sh",
   // OS package mirrors: Debian, Ubuntu, Alpine

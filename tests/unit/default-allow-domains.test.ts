@@ -17,6 +17,7 @@ const EXACT_LIST = [
   "rubygems.org", "*.rubygems.org",
   "npm.pkg.github.com", "pkg-npm.githubusercontent.com",
   "services.gradle.org", "plugins.gradle.org", "static.rust-lang.org", "api.foojay.io", "api.adoptium.net",
+  "plugins-artifacts.gradle.org",
   "releases.astral.sh",
   "deb.debian.org", "security.debian.org",
   "archive.ubuntu.com", "ports.ubuntu.com", "security.ubuntu.com",

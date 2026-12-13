@@ -113,6 +113,8 @@ describe("the worker image", () => {
     expect(toolsStage).toMatch(/uv pip install [^\n]*--require-hashes --only-binary :all: -r \/tmp\/poetry-requirements\.txt/);
     expect(toolsStage).toMatch(/uv venv --python "\/opt\/mise\/installs\/python\/\$PYTHON_VERSION\/bin\/python3\.12" \/opt\/rovara\/poetry/);
     expect(toolsStage).toMatch(/UV_PYTHON_DOWNLOADS=never uv pip install/);
+    // The budget CI enforces on the built image: 6 GB unpacked (owner 2026-12-12), in decimal bytes.
+    expect(readFileSync(".github/workflows/ci.yml", "utf8")).toContain('[ "$size" -le 6000000000 ]');
     // Review 2100: a declared Yarn Berry or pnpm comes through corepack from the npm registry on the allow-list, never repo.yarnpkg.com (not on it).
     expect(finalStage).toContain("COREPACK_NPM_REGISTRY=https://registry.npmjs.org \\\n");
   });
@@ -239,7 +241,7 @@ describe("the worker image", () => {
     expect(() => webApiProbeRunnerConfig({}, "linux", "arm64")).toThrow(/EXECUTOR_IMAGE/);
     expect(() => webApiProbeRunnerConfig({ EXECUTOR_IMAGE: "" }, "linux", "arm64")).toThrow(/EXECUTOR_IMAGE/);
   });
-  // The size budget (X86 design 3.2, 4.0 GB unpacked): the CDK libraries are the infra workspace's, so the image drops them; that is only safe while no runtime package imports them.
+  // The size budget (X86 design 3.2, 6 GB unpacked since the owner raised it from 4.0 GB on 2026-12-12): the CDK libraries are the infra workspace's, so the image drops them; that is only safe while no runtime package imports them.
   it("drops the CDK libraries from the shipped node_modules, which no package under packages/ imports", () => {
     expect(dockerfile).toContain("rm -rf node_modules/aws-cdk-lib node_modules/@aws-cdk node_modules/constructs");
     const importers = spawnSync("git", ["grep", "-lE", "(aws-cdk-lib|@aws-cdk/|\"constructs\")", "--", "packages/*/src"], { encoding: "utf8" });
