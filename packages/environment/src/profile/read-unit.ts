@@ -10,6 +10,8 @@ import { readAuth, withAuthEnv } from "./auth-scan.js";
 import { detectAppStart, type AppStartCandidate } from "./app-start.js";
 import type { UnitReading } from "./build-profile.js";
 import { readRepoRules, type RepoRules } from "./repo-rules.js";
+import { readUnitServices } from "./services.js";
+import type { Detection } from "../env-detect/types.js";
 import { underFolder, type RepoUnit } from "./units.js";
 
 type Scan = Pick<ScanRepo, "ecosystems" | "install" | "checks" | "versions">;
@@ -91,6 +93,8 @@ export type ReadUnitInput = {
   scan: Scan;
   /** Service families a caller already found (the worker's detectors read compose, CI and the code); compose files are read here too. */
   servicesNeeded?: readonly string[];
+  /** AUTO-SERVICES: runs the dependency detectors over the unit's view (guarded); undefined when they could not finish. Absent: the unit's services are not read. */
+  detect?: ((view: RepositoryReader) => Promise<Detection | undefined>) | undefined;
 };
 
 /** A unit's rules: the repository's own (they apply to every unit) and the unit's, the unit's files named from the repository's top. The unit's commands come first. */
@@ -111,12 +115,13 @@ export async function readUnit(input: ReadUnitInput): Promise<UnitReading> {
   const exampleEnv = await readAppEnv(view, { madeBy: serviceMadeNames(servicesNeeded) });
   const auth = await readAuth(view, exampleEnv);
   const env = withAuthEnv(exampleEnv, auth);
+  const services = input.detect === undefined ? undefined : readUnitServices(view, await input.detect(view).catch(() => undefined));
   const rules = rootRules === undefined ? ownRules : mergedRules(rootRules, ownRules, unit.path);
   return {
     path: unit.path,
     language: [...unit.language],
     scan: scanOfUnit(input.scan, unit.path),
-    rules, appStart, env, servicesNeeded, ...(auth === undefined ? {} : { auth }),
+    rules, appStart, env, servicesNeeded, ...(auth === undefined ? {} : { auth }), ...(services === undefined ? {} : { services }),
     kind: await classifyUnit(view, appStart),
     hasCiConfig: reader.paths.some((path) => setupWatchClassOf(path) === "ci"),
   };

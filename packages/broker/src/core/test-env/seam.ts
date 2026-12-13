@@ -10,6 +10,7 @@ import {
 import type { TestEnvDeps } from "./deps.js";
 import { fixtureDigestsOfPlan } from "./fixture-lookup.js";
 import { testEnvImplementPlanFor, testEnvPlanFor } from "./task-plan.js";
+import { autoServicesItem, withAutoServices, type DetectAtStart } from "./auto-services.js";
 import { testEnvironmentForStart } from "./usable.js";
 import { TEST_SERVICES_UNAVAILABLE_WORDS } from "./test-services-switch.js";
 
@@ -55,23 +56,26 @@ export interface StepTestPlan {
 
 export interface TaskTestEnvironment {
   /** `pin` joins the start's transaction; `environment` is the approved body the task uses, which the task's check policy is built from (its checks come first). */
-  forStart(input: { project: string; taskId: string }): Promise<{ pin?: TransactItem; environment?: TestEnvironmentBody }>;
+  forStart(input: { project: string; taskId: string; /** The project's stored definition: where its repositories sit, for the services the task's checks need (AUTO-SERVICES). */ definition?: { repositories: readonly unknown[] } }): Promise<{ pin?: TransactItem; environment?: TestEnvironmentBody; /** More items for the start's transaction: the services the task's checks start. */ extra?: TransactItem[] }>;
   /** `CHECKS` runs get the full plan (their first commands must be the environment's checks); `IMPLEMENT` gets only the dependency plan, and only when the environment has dependencies. A plan that cannot be built throws a fixed sentence (the caller blocks the step with it). */
   stepPlan(input: { project: string; taskId: string; mode: "IMPLEMENT" | "CHECKS"; readiness?: readonly ProjectCommand[] }): Promise<StepTestPlan | undefined>;
 }
 
-export function createTaskTestEnvironment(deps: TestEnvDeps, options: { orgId: OrgId }): TaskTestEnvironment {
+export function createTaskTestEnvironment(deps: TestEnvDeps, options: { orgId: OrgId; /** Reads the repositories' services at the start when the project's profile has none (a task that starts without setup). Only the broker holds a code host. */ detectAtStart?: DetectAtStart | undefined }): TaskTestEnvironment {
   const env = deps.env ?? process.env;
   return {
     async forStart(input) {
       const { pin, used } = await testEnvironmentForStart(deps, { orgId: options.orgId, project: input.project, taskId: input.taskId }, env);
-      return { ...(pin === undefined ? {} : { pin }), ...(used === undefined ? {} : { environment: used.environment }) };
+      // AUTO-SERVICES: what the task's checks need (from the profile, or read now when it has none). The approved environment, when it starts services of its own, still wins at each step.
+      const auto = await autoServicesItem(deps, options, { orgId: options.orgId, project: input.project, taskId: input.taskId, definition: input.definition }, env);
+      return { ...(pin === undefined ? {} : { pin }), ...(used === undefined ? {} : { environment: used.environment }), ...(auto === undefined ? {} : { extra: [auto] }) };
     },
     async stepPlan(input) {
       const scope = { orgId: options.orgId, project: input.project, taskId: input.taskId };
-      const plan = input.mode === "CHECKS"
+      const environmentPlan = input.mode === "CHECKS"
         ? input.readiness === undefined ? undefined : await testEnvPlanFor(deps, { ...scope, readiness: input.readiness }, env)
         : await testEnvImplementPlanFor(deps, { ...scope, ...(input.readiness === undefined ? {} : { readiness: input.readiness }) }, env);
+      const plan = await withAutoServices(deps, { ...scope, ...(input.readiness === undefined ? {} : { readiness: input.readiness }) }, env, environmentPlan);
       return plan === undefined ? undefined : { plan, fixtureDigests: fixtureDigestsOfPlan(plan), requires: featuresForTestPlan(undefined, plan) };
     },
   };

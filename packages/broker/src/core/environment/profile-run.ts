@@ -6,7 +6,7 @@
 // status in the row's `app`; that is what makes Run-the-app verified. A row with no `app` (the start was not tried, did not answer, or the run was an older worker) leaves it missing with its fix.
 // M6a: Test is verified only when the run's baseline was STORED (core/test-env/setup-baseline.ts, the trusted writer): then its count is the real number of tests and `baselineRef` names where the baseline is kept. A test
 // check that ran with no stored baseline (no report that could be believed, a refused run) is not verified: it says so and its fix is to run Get ready again.
-import { boundedReader, detectAppStart, profileProject, type RepositoryReader, type StepProof, type UnitRun } from "@agentx/environment";
+import { boundedReader, detectAppStart, detectDependenciesGuarded, profileProject, type Detection, type RepositoryReader, type StepProof, type UnitRun } from "@agentx/environment";
 import type { CapabilityEvidence, DocumentStore, OrgId } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { changeProjectProfile } from "./profile-store.js";
@@ -68,7 +68,7 @@ export function unitRunOfRow(row: ProfileRow, evidence: CapabilityEvidence, now:
 }
 
 /** The repository at the run's commit as a detector sees it: the files' paths from one tree read, and the bounded reader over its host. Undefined when the host cannot list (nothing is guessed). */
-async function readerAt(handle: ScanRepositoryHandle, commit: string) {
+export async function readerAt(handle: ScanRepositoryHandle, commit: string) {
   if (handle.host.repositoryTree === undefined) return undefined;
   const tree = await handle.host.repositoryTree(handle.repository, commit, handle.scope, { timeoutMs: HOST_TIMEOUT_MS });
   const paths = tree.entries.filter((entry) => entry.kind === "file").map((entry) => entry.path);
@@ -90,7 +90,11 @@ async function rowWithNamedApp(row: ProfileRow, reader: RepositoryReader): Promi
   return rest;
 }
 
-export interface RecordProfileDeps { store: Pick<DocumentStore, "get" | "put">; now: () => number; secretsStored: (project: string) => Promise<ReadonlySet<string>> }
+export interface RecordProfileDeps {
+  store: Pick<DocumentStore, "get" | "put">; now: () => number; secretsStored: (project: string) => Promise<ReadonlySet<string>>;
+  /** AUTO-SERVICES: the guarded dependency detectors over a unit (the default); a test gives its own. */
+  detect?: ((view: RepositoryReader) => Promise<Detection | undefined>) | undefined;
+}
 
 /**
  * The run's repository row, folded into the project's profile. Units are the repository's own; a project of several repositories keeps each unit's path under its repository's name. A run covers the repository's top, so
@@ -105,7 +109,7 @@ export async function recordRunInProfile(deps: RecordProfileDeps, input: { orgId
     const evidence: CapabilityEvidence = { runId: input.taskId, commit: input.row.commit, at, logLink: `/projects/${input.project}/setup/runs/${input.taskId}` };
     const secretsStored = await deps.secretsStored(input.project).catch(() => new Set<string>());
     const qualify = (path: string): string => (input.repositoryCount <= 1 ? path : path === "." ? input.row.repo : `${input.row.repo}/${path}`);
-    const profile = await profileProject({ projectId: input.project, reader, scan: input.scan, runs: { ".": unitRunOfRow(await rowWithNamedApp(input.row, reader), evidence, at, input.baseline) }, context: { secretsStored }, now: at, only: ["."] });
+    const profile = await profileProject({ projectId: input.project, reader, scan: input.scan, runs: { ".": unitRunOfRow(await rowWithNamedApp(input.row, reader), evidence, at, input.baseline) }, context: { secretsStored }, now: at, only: ["."], detect: deps.detect ?? ((view) => detectDependenciesGuarded(view)) });
     const mine = profile.units.map((unit) => ({ ...unit, path: qualify(unit.path) }));
     const next = await changeProjectProfile(deps.store, input.orgId, input.project, (current) => {
       const kept = (current?.units ?? []).filter((unit) => !mine.some((fresh) => fresh.path === unit.path));
