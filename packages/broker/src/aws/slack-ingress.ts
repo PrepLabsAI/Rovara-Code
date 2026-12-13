@@ -357,7 +357,7 @@ export async function recordThreadNoteThroughBroker(
 /** The words a notice carries beyond its code: the task's page for `plan_note_saved`, the task's status line (bounded) for `status_answer`. */
 function noticeDetailsOf(body: Record<string, unknown>): { link?: string; words?: string } {
   return {
-    ...(body.notice === "plan_note_saved" && typeof body.link === "string" ? { link: body.link } : {}),
+    ...((body.notice === "plan_note_saved" || body.notice === "decision_typed") && typeof body.link === "string" ? { link: body.link } : {}),
     ...(body.notice === "status_answer" && typeof body.words === "string" && body.words.length <= 1_000 ? { words: body.words } : {}),
   };
 }
@@ -950,6 +950,12 @@ async function workflowThreadReply(
   if (answer.core === true && answer.notice === "mention_to_answer") return answerHint(dependencies, log, mention, taskId);
   // Never the reply's text.
   log("thread_note.recorded", { eventId, taskId, outcome, kind: mention.kind });
+  // BETA FIX 1: "approve" or "reject" typed in a plan's thread decides nothing in a chat (the core saved nothing): the person is told, privately, where the decision is made. Slack delivers an @mention twice (a plain copy and the
+  // mention): the mention's copy is the one that says it.
+  if (answer.core === true && answer.notice === "decision_typed") {
+    if (!isPlainMentionCopy(mention)) await ephemeral(dependencies, log, thread, mention.userId, threadInputWordsOf("decision_typed", answer.link));
+    return respond(200, { ok: true });
+  }
   // Only a mention asked AgentX something, so only a mention is answered, and only its sender sees it. A
   // duplicate here is the plain-message copy of this same mention, saved first.
   if (mention.kind === "mention") {

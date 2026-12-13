@@ -24,6 +24,7 @@ import {
   type ActorRef, type ConversationRef, type IntentAnswer, type IntentQuestion, type OrgId, type TransactItem,
 } from "@agentx/contracts";
 import { tenantIsCompanys } from "../core/channel/company.js";
+import { isDecisionWord } from "../core/notifier/plan-note-words.js";
 import { sessionPageUrl } from "../core/decisions/open-path.js";
 import { readTaskThread } from "../core/channel/threads.js";
 import { developerIdOf, taskSessionId } from "../core/sessions/create.js";
@@ -61,6 +62,8 @@ export type ChatThreadInputResult =
   | { outcome: "captured"; notice: "answers_saved" | "note_saved" | "changes_asked" }
   /** UX lane I: a note saved while the plan waits says it does not change the plan; `link` is the task's page in the web app (absent where its address is not known). */
   | { outcome: "captured"; notice: "plan_note_saved"; link?: string }
+  /** BETA FIX 1: "approve" or "reject" typed while the plan waits decides nothing in a chat and is not saved: the person is told where the decision is made. `link` is the task's page in the app (absent where its address is not known). */
+  | { outcome: "refused"; notice: "decision_typed"; link?: string }
   | { outcome: "duplicate" }
   | { outcome: "small_talk" }
   | { outcome: "refused"; notice: "not_allowed" | "answers_unclear" | "rate_limited" | "review_limit" | "not_saved" | "pull_request_open" | "mention_to_answer" | "task_closed" }
@@ -226,6 +229,11 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   // ---- Not waiting for answers: small talk is not input, and a message reaches Rovara only when it is MEANT for Rovara.
   // Small talk ("thanks", "ok") is never input and writes nothing, so it is told apart before anything is asked of who the person is.
   if (input.smallTalk) return { outcome: "small_talk" };
+  // BETA FIX 1: a typed decision word while the plan waits (a mention or not) is never a note and never silent: the task's owner is told the decision is made with the plan message's buttons or on the page.
+  if (workflow.stage === "PLAN_REVIEW" && workflow.state === "WAITING" && isDecisionWord(text) && (await acting(flow, deployed, task)) !== undefined) {
+    const page = sessionPageUrl(deps.origin?.(), typeof task.sessionId === "string" ? task.sessionId : taskSessionId(task.taskId));
+    return { outcome: "refused", notice: "decision_typed", ...(page === undefined ? {} : { link: page }) };
+  }
   // In a channel thread a reply reaches Rovara only when it mentions Rovara (teammates talking to each other are not instructions); in a direct message with Rovara every reply does (Cursor's model).
   if (!input.mention && !isDirectMessage(input.conversation)) return { outcome: "small_talk" };
   const standing = await acting(flow, deployed, task);

@@ -811,6 +811,11 @@ export interface CoreDevRoutes {
   taskStanding: ReturnType<typeof createTaskActionRoutes>["taskStanding"];
   /** The queue block of one task that waits for a place (its place in line, why, who holds the person's places), for its owner's list row; `undefined` for anything else. */
   taskQueue: ReturnType<typeof createTaskActionRoutes>["taskQueue"];
+  /**
+   * BETA FIX 1: the plan card of a task that waits for its plan's approval, in process, for the one notifier (the owner's own read, the standing already served). A chat message decides whether Approve is a button from this card (a high risk plan, a plan that
+   * leaves parts out or one with a required box is decided on the page): a message built without it never carried the button. `undefined` for any other task, a reader with no company, or a card that cannot be read now.
+   */
+  planCardFor(caller: DeployedCaller, taskId: string, served: TaskStanding): Promise<PlanCardView | undefined>;
   /** S1: a chat press of a task action, or the describe of one, judged again by the registry as the person the chat account is linked to. */
   taskAction: ReturnType<typeof createTaskActionRoutes>["taskAction"];
 }
@@ -1653,6 +1658,22 @@ export function createCoreDevRoutes(options: CoreDevRoutesOptions): CoreDevRoute
         const spent = cap.spentUsd;
         const money = await moneyOf(target, record, cap);
         return { money, runLimitUsd: shownLimitUsd(record, cap.limitUsd), ...(typeof spent === "number" && Number.isFinite(spent) && spent >= 0 ? { costUsd: spent } : {}) };
+      } catch (error) {
+        rethrowMembershipReadFailure(error);
+        return undefined;
+      }
+    },
+    async planCardFor(caller, taskId, served) {
+      if (!TASK_ID.test(taskId) || served.view.wait?.code !== "PLAN_APPROVAL") return undefined;
+      try {
+        const membership = await options.companyOf(caller);
+        if (membership === undefined || membership === null || typeof membership.companyId !== "string" || !ORG_ID.test(membership.companyId) || caller.scriptToken !== undefined) return undefined;
+        const target = await mount(membership.companyId);
+        const record = await loadOwnedTask(target.runtime.flow.deps, taskCallerOf(caller), taskId);
+        // The card's limit line is read only for a reader who may see the task's spend (the same rule as the page); a chat message never says a figure, the card's inputs are what it needs.
+        const money = await maySeeTaskSpend(target, record, caller, membership) ? await moneyOf(target, record).catch(() => undefined) : undefined;
+        // No file names for a chat: `paths` stays off (a channel is read by everyone in it).
+        return (await taskPlanCard(target, record, served, money, false, { membership, caller })).card;
       } catch (error) {
         rethrowMembershipReadFailure(error);
         return undefined;

@@ -22,3 +22,12 @@ export const CHANGES_ASKED_WORDS = "Rovara will read it and ask you to confirm t
 export const CHANGES_SENT_WORDS = `Sent. ${CHANGES_ASKED_WORDS}`;
 /** The same, when the review limit of the PR feedback round is used (`WORKFLOW_FEEDBACK_AUTO_REVIEW_ROUNDS_MAX`): the ask is refused in words, never dropped. */
 export const REVIEW_LIMIT_WORDS = "Rovara has already reviewed changes on this pull request as many times as it starts on its own. Change it on GitHub, or merge it as it is.";
+
+/** A typed "approve" or "reject" in a plan's thread: a typed reply decides nothing in a chat, so it is told where the decision is made (the buttons of the plan message, or the Rovara page). */
+export function decisionTypedWords(url?: string): string {
+  const link = pageOf(url);
+  return `A typed reply does not approve or reject a plan. Use the buttons on the plan message in this thread${link === undefined ? "." : `, or decide on the Rovara page: ${link}`}`;
+}
+
+/** Whether a reply is only a decision word ("approve", "approved", "reject", with at most "it", "this" or "please" after it). */
+export const isDecisionWord = (text: string): boolean => /^\s*(?:approved?|reject(?:ed)?)(?:\s+(?:it|this|the plan|please))?\s*[.!]*\s*$/iu.test(text);

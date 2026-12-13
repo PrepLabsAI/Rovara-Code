@@ -30,6 +30,14 @@ async function stopQueuedChecks(deps: TaskFlowDeps, task: NonNullable<Awaited<Re
       { kind: "check", key: location.workspaceKey, condition: when.and(when.eq("activeOperationId", null), when.eq("fence", workspace.fence)) }]);
     return applied ? { nothingRunning: false } : { nothingRunning: true, raced: true };
   }
+  // BETA FIX 1: a step that is RUNNING while no run holds the workspace (its run ended and its own move has not landed yet, or the run was lost). The person's Stop still owns it: the step is blocked as a running one is, in one write
+  // fenced on the workflow's revision (a move that lands first wins and the stop is made once more against it), so the view lists Retry the moment the stop answers and never "Waiting for the task owner" with only Close.
+  if (workflow !== undefined && workflow.state === "RUNNING") {
+    const stopped = blockWorkflow(workflow, workflow.stage === "VERIFY" ? STOPPED_CHECKS_REASON : STOPPED_STEP_REASON, iso(deps));
+    const applied = await commitWorkflow(deps, task, stopped, [resolveRowItem(deps, task.taskId, workflow.revision),
+      { kind: "check", key: location.workspaceKey, condition: when.and(when.eq("activeOperationId", null), when.eq("fence", workspace.fence)) }]);
+    return applied ? { nothingRunning: false } : { nothingRunning: true, raced: true };
+  }
   return { nothingRunning: true };
 }
 

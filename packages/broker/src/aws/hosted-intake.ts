@@ -186,7 +186,8 @@ export function createHostedIntake(deps: HostedIntakeDeps): HostedIntake {
       // A DECISION is pressed only for a link the member made or confirmed: an admin's link serves intake and attribution (the resolver above), never an approval. A link that cannot be read is not confirmed.
       const link = member === undefined ? undefined : await accountLinkOf(company.store, companyId, account).catch(() => undefined);
       const decides = link !== undefined && linkMayDecide(link);
-      const caller = member === undefined || !decides ? undefined : { developerId: developerIdOf(member), sessionId: `ticket-${input.connector}`, name: member.displayName.trim().slice(0, 200) || "Rovara member" };
+      // The door resolves the caller by the person's own id (the live membership is keyed by it, as Slack's `companySlackCaller` gives it); `developerIdOf` is the session's hashed name for a person and names nobody to the membership read.
+      const caller = member === undefined || !decides ? undefined : { developerId: member.personId, sessionId: `ticket-${input.connector}`, name: member.displayName.trim().slice(0, 200) || "Rovara member" };
       const entry = door;
       return await pressFromTicketComment({ taskActions: (c, taskId) => entry.taskActions!(c, taskId), taskAction: (c, press) => entry.taskAction!(c, press as never) }, { connector: input.connector, tenant: input.tenant, accountId: input.accountId, commentId: input.commentId, text: input.text, ticket: { key: input.ticket.id, container: input.ticket.container }, taskId: session.subject.taskId, caller, unconfirmed: member !== undefined && !decides });
     },
