@@ -614,6 +614,17 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     return { nextAttemptAt: Math.max(result.retryAt, at + Math.min(pollMs * attempts, TRACKING_FAILURE_MAX_MS)), attempts, updatedAt: new Date(at).toISOString(), lastAttemptAt: at };
   };
 
+  /**
+   * Notes on the row, before its read, that this attempt happened and has not finished: one more failed attempt, the wait a failure gets, and `pass_allowance` as the reason (so a row left like this is read alone next time, as
+   * a row that timed out is). A finished read writes its own answer over it (`settle`). Best effort: a store that refuses the write (the pass is spent) leaves the row as it was.
+   */
+  const claimRow = async (row: DueRow, at: number): Promise<void> => {
+    const attempts = row.attempts + 1;
+    try {
+      await store.update({ key: recoveryRowKey(row.taskId), ops: [change.set("lastAttemptAt", at), change.set("attempts", attempts), change.set("nextAttemptAt", at + Math.min(pollMs * attempts, TRACKING_FAILURE_MAX_MS)), change.set("lastFailure", "pass_allowance")], condition: when.present() });
+    } catch { /* the pass is spent or the store refused: the row is read as it was */ }
+  };
+
   const settle = async (row: DueRow, result: MergeRecoveryResult, changed: boolean, readState?: ReadState, timing?: { ms: number; sliceMs: number }): Promise<void> => {
     const key = recoveryRowKey(row.taskId);
     if (result.kind === "TERMINAL" || result.kind === "MISSING") {
@@ -802,7 +813,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     // Only as many rows as the reads window gives their minimum time to (at least one): the rest are due again at the next pass, in the same fairness order.
     // A row whose last pass timed out is the best of those due only when no healthy row is due (the order puts failing rows behind them): it is read alone with the whole window. Shared with a second row it had half of it, and a row that
     // needs more than half (about thirty requests of 250 ms each on beta 2026-12-09) timed out at its slice's end again and again. Rows that fail at once (no pull request, a refusal) keep the shared window: they cost no time.
-    const batch = rows.slice(0, rows[0]!.lastFailure === "timeout" ? 1 : Math.max(1, Math.floor(left / rowMinMs)));
+    const batch = rows.slice(0, rows[0]!.lastFailure === "timeout" || rows[0]!.lastFailure === "pass_allowance" ? 1 : Math.max(1, Math.floor(left / rowMinMs)));
     if (batch.length < rows.length) scan.complete = false;
     let attempted = 0;
     let reached = 0;
@@ -820,7 +831,16 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
         const requests = Math.floor((SWEEP_MAX_REQUESTS - (batch[0]?.verifyOwed === true ? VERIFY_OWED_REQUESTS : 0)) / batch.length);
         const startedAt = now();
         const rowEnd = startedAt + Math.floor((readsEnd - startedAt) / (batch.length - reached + 1));
+        // Moved back BEFORE it is read (beta 2026-12-13): a row whose read alone costs more than the pass's whole allowance makes the pass's store refuse every write after it, so its settle never landed, it stayed
+        // first in the order (never attempted, no failures) and every later pass spent itself on it again: ten new pull requests waited 30 minutes unread. The claim is a failed attempt that a finished read replaces.
+        await claimRow(row, startedAt);
         const outcome = await attemptRow(row, rowBudget(budget, requests + (owedFirst ? VERIFY_OWED_REQUESTS : 0)), requests, rowEnd, owedFirst);
+        // The pass's own allowance is spent: nothing more can be read or written in it (the claim above is what keeps this row from being first again). Say so once and leave the rest to the next pass.
+        if (outcome.result.kind === "RETRY" && outcome.result.reason === "pass_allowance") {
+          log({ component: "merge_tracking", event: "sweep.allowance_spent", taskId: row.taskId, attempts: row.attempts + 1, ms: now() - startedAt, sliceMs: rowEnd - startedAt });
+          scan.complete = false;
+          break;
+        }
         // Did the pass change anything? Its tracking item's version moves whenever it wrote.
         await settle(row, outcome.result, await trackingVersions(row.taskId) !== versionBefore, outcome.readState, { ms: now() - startedAt, sliceMs: rowEnd - startedAt });
         if (outcome.result.kind === "RETRY" && outcome.result.scope === "github-global") break;
