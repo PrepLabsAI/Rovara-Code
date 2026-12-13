@@ -233,10 +233,13 @@ describe("a planted Python in the workspace uv folder is not found by a proof co
     const proof = await runtimeFor(root, root, proofCatalogue());
     expect(proof.pathPrefix).toEqual([`${folder}/bin`]);
     expect(proof.env).toEqual({ UV_PYTHON: "3.10" });
+    // The store's `python3` is first on PATH, so the record is the pin itself, not "via uv; python3 is 3.11".
+    expect(proof.used).toEqual({ python: "3.10" });
     await put(".python-version", "3.12\n");
     const image = await runtimeFor(root, root, proofCatalogue());
     expect(image.pathPrefix).toEqual([]);
     expect(image.env).toEqual({ UV_PYTHON: "3.12" });
+    expect(image.used).toEqual({ python: "3.12 via uv; python3 is 3.11" });
   });
 
   it("a work command still lets uv fetch the build into the workspace (the agent's shell)", async () => {

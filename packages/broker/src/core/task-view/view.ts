@@ -96,8 +96,8 @@ const GATE_MOVES: Readonly<Record<string, Moves>> = {
   PLAN_APPROVAL: { primary: ["plan.approve", "plan.request-changes"], secondary: ["plan.request-changes", "design.first", "plan.approve-anyway", "plan.reject"] },
   QUESTION: { primary: ["task.answer", "feedback.answer"], secondary: ["task.close"] },
   REVIEW_FINDINGS: { primary: ["findings.resolve", "feedback.fix", "work.send-back", "feedback.answer"], secondary: ["work.send-back", "feedback.dismiss", "pull-request.keep"] },
-  /** A grown change whose higher-level reviews need a person (they found problems, or cannot run): Close is the move the page can always press; asking for changes is the message box under it (a new version gets new reviews). */
-  GROWTH_REVIEWS: { primary: ["task.close"], secondary: [] },
+  /** A grown change whose higher-level reviews need a person (they found problems, or cannot run): Retry the reviews where a retry can help (`GrowthOwed.retry`), then Close, which the page can always press; asking for changes is the message box under it (a new version gets new reviews). */
+  GROWTH_REVIEWS: { primary: ["task.retry-reviews", "task.close"], secondary: ["task.close"] },
   TASK_LIMIT_REACHED: { primary: ["task.continue"], secondary: ["task.close"] },
   READY_TO_MERGE: { primary: ["task.merge"], secondary: ["task.close"] },
   STOPPED_BY_PERSON: { primary: ["step.retry"], secondary: ["task.close"] },
