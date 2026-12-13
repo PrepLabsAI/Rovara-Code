@@ -25,7 +25,7 @@ export const COMPILED_MISSING_NAME: readonly RegExp[] = [
 /** A line of a compiler that says some OTHER compile error happened (a name is not what is wrong): beside a missing name it makes the failure not the change's missing code. */
 export const COMPILED_UNRELATED = new RegExp([
   String.raw`^e: `, // kotlinc: every `e:` line that is not an unresolved reference (those name their reference and are never asked here)
-  String.raw`\.java:\d+: error: (?:'[^']*' expected|illegal start of|not a statement|reached end of file|class, interface, enum, or record expected|package [\w.]+ does not exist)`,
+  String.raw`\.java:(?:\d+: error:|\[\d+,\d+\]) (?:'[^']*' expected|illegal start of|not a statement|reached end of file|class, interface, enum, or record expected|package [\w.]+ does not exist)`,
   String.raw`\.swift:\d+:\d+: error: `,
   String.raw`\.cs\(\d+,\d+\): error CS\d+`,
   String.raw`\[error\][^\n]*\.scala:\d+|\.scala:\d+(?::\d+)?: error: `,

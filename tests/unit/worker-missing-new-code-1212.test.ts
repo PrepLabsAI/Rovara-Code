@@ -233,6 +233,8 @@ error: fatalError`;
     ["javac: a name nobody added", javac.replaceAll("isPalindrome", "ghost")],
     ["javac: a missing name beside a file that does not parse", `${javac}\n/w/src/main/java/example/Other.java:3: error: ';' expected`],
     ["javac: a package that does not exist beside the new name", `${javac}\n/w/src/test/java/example/StringsTest.java:2: error: package org.junit.jupiter.nope does not exist`],
+    ["javac through Maven: a package that does not exist beside the new name", `${maven}\n[ERROR] /w/src/test/java/example/StringsTest.java:[2,30] package org.junit.jupiter.nope does not exist`],
+    ["javac through Maven: a missing name beside a file that does not parse", `${maven}\n[ERROR] /w/src/main/java/example/Other.java:[3,10] ';' expected`],
     ["kotlinc: another compile error beside the new name", `${kotlin1}\ne: /w/src/test/kotlin/AnagramTest.kt: (14, 5): Type mismatch: inferred type is String but Int was expected`],
     ["kotlinc 2.x: a name nobody added", kotlin2.replace("isAnagram", "ghost")],
     ["C#: another compile error beside the new name", `${csharp}\n/w/StringsTests/StringsTests.cs(14,5): error CS0029: Cannot implicitly convert type 'int' to 'string'`],
