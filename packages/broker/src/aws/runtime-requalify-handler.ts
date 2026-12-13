@@ -10,7 +10,7 @@ import { SFNClient } from "@aws-sdk/client-sfn";
 import { SNSClient } from "@aws-sdk/client-sns";
 import { SSMClient } from "@aws-sdk/client-ssm";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
-import type { Ec2RuntimeBinding } from "@agentx/contracts";
+import { REQUALIFY_PIN_MACHINE_IMAGE, type Ec2RuntimeBinding } from "@agentx/contracts";
 import { foundationWorkerBinding } from "./worker-binding.js";
 import { requiredEnvironment } from "./lambda.js";
 import { requalifyDrainCount } from "../e2e/requalify-hold.js";
@@ -59,6 +59,8 @@ export function createRequalifyDependencies(): Promise<RequalifyStepsDependencie
         workerRoleArn: requiredEnvironment("EC2_WORKER_ROLE_ARN"), workerSettingsPrefix: requiredEnvironment("WORKER_SETTINGS_PREFIX"), amiParameterName: requiredEnvironment("AMI_PARAMETER_NAME"),
         controlPlaneUrl: requiredEnvironment("CONTROL_PLANE_URL"), logGroupName: requiredEnvironment("WORKER_LOG_GROUP_NAME"), operatorTopicArn: requiredEnvironment("OPERATOR_TOPIC_ARN"),
         metricsNamespace: requiredEnvironment("AGENTX_METRICS_NAMESPACE"), stateMachineArn: requiredEnvironment("REQUALIFY_STATE_MACHINE_ARN"),
+        // "none" or REQUALIFY_PIN_MACHINE_IMAGE: the stack always sets it (the CDK context agentx:autoRequalifyPin).
+        ...(requiredEnvironment("REQUALIFY_PIN") === REQUALIFY_PIN_MACHINE_IMAGE ? { pin: REQUALIFY_PIN_MACHINE_IMAGE } : {}),
       },
       ec2, ssm: new SSMClient(region), iam: new IAMClient(region), sns: new SNSClient(region), cloudwatch: new CloudWatchClient(region), sfn: new SFNClient(region),
       drain: drainPort({ documentClient, tableName }),

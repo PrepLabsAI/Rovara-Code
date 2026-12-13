@@ -18957,7 +18957,7 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
           "Type": "NO_CACHE",
         },
         "ConcurrentBuildLimit": 1,
-        "Description": "Shows the install parameters' was / now / same in the production approval summary; read-only (DescribeStacks on the control plane stack)",
+        "Description": "Shows the install parameters' was / now / same in the production approval summary; read-only (DescribeStacks on the control plane and runtime stacks)",
         "EncryptionKey": "alias/aws/s3",
         "Environment": {
           "ComputeType": "BUILD_GENERAL1_MEDIUM",
@@ -19161,6 +19161,27 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
                 ],
               },
               "Sid": "ReadControlPlaneParameters",
+            },
+            {
+              "Action": "cloudformation:DescribeStacks",
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::Join": [
+                  "",
+                  [
+                    "arn:",
+                    {
+                      "Ref": "AWS::Partition",
+                    },
+                    ":cloudformation:us-east-1:",
+                    {
+                      "Ref": "AWS::AccountId",
+                    },
+                    ":stack/AgentXProductionRuntime/*",
+                  ],
+                ],
+              },
+              "Sid": "ReadRuntimeParameters",
             },
             {
               "Action": [
@@ -19815,6 +19836,27 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
                 },
               ],
               "Sid": "PinMachineImage",
+            },
+            {
+              "Action": "lambda:InvokeFunction",
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::Join": [
+                  "",
+                  [
+                    "arn:",
+                    {
+                      "Ref": "AWS::Partition",
+                    },
+                    ":lambda:us-east-1:",
+                    {
+                      "Ref": "AWS::AccountId",
+                    },
+                    ":function:agentx-production-runtime-requalify-steps",
+                  ],
+                ],
+              },
+              "Sid": "InvokeRequalifyDueCheck",
             },
             {
               "Action": [

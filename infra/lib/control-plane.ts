@@ -56,7 +56,7 @@ import { CompanySignInGrants } from "./company-signin.js";
 import { DeveloperTaskNotifier } from "./developer-task-notifier.js";
 import { EventLog } from "./event-log.js";
 import { SessionLifecycle } from "./session-lifecycle.js";
-import { REQUALIFY_CONTEXT_KEY, REQUALIFY_DEFAULT_HOUR_UTC, RuntimeRequalify } from "./runtime-requalify.js";
+import { REQUALIFY_CONTEXT_KEY, REQUALIFY_DEFAULT_HOUR_UTC, RuntimeRequalify, requalifyPinFromContext } from "./runtime-requalify.js";
 import { COMPANY_PROJECT_REVISION_KEYS, COMPANY_SLACK_CHANNEL_BINDING_KEYS, DIRECT_EVENT_CLAIM_KEYS, SLACK_BINDING_READ_KEYS, SlackCompanyWorkspaces } from "./slack-company-workspaces.js";
 
 const MAX_DISPATCH_ATTEMPTS = 5;
@@ -1455,6 +1455,8 @@ export class ControlPlaneStack extends Stack {
         },
         ...(Number.isInteger(hour) && hour >= 0 && hour <= 23 ? { checkHourUtc: hour } : {}),
         scheduleEnabled: this.node.tryGetContext("agentx:autoRequalifySchedule") === "enabled",
+        // The machine image step is the worker AMI pin's only writer: the renewal neither records its AMI nor may write the pin (docs/architecture/machine-image-pin.md). Only the exact value turns it on.
+        pin: requalifyPinFromContext(this.node.tryGetContext("agentx:autoRequalifyPin")),
       });
     }
     sessions.steps.addEnvironment("CONTROL_PLANE_URL", publicApiBase(api));

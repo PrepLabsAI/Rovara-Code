@@ -78,10 +78,16 @@ export const CONTROL_PLANE_RELEASE_PARAMETERS: Readonly<Record<ReleaseEnvironmen
  * agentxReleaseEnvironment names the environment (infra/lib/release-environment.ts): the model register acts only where a Rovara release says so, never on a self-hosted install.
  * agentxVerificationResults=1 on both: known-failing and verification results (ROVARA_VERIFICATION_RESULTS) ran on beta first (plan 6.1, M6a); production follows by the owner's go of 2026-12-12 (PROD-CHECKLIST P7),
  * on the condition that beta's known-failing matrix cell proves it before the release.
+ * AUTOREQUALIFY (owner 2026-12-13, the same on both): the machine that renews the browser and API test machine by itself (`agentx:autoRequalify`), its daily check (`agentx:autoRequalifySchedule`, 06:00 UTC) and the
+ * runner's transport (`agentx:e2eQualificationTransport`), with the worker AMI pin left to the machine image step (`agentx:autoRequalifyPin=machine-image`, docs/architecture/machine-image-pin.md). A
+ * `web/API` registration therefore no longer expires after seven days or on an image change without a renewal. Rollout: docs/architecture/automatic-requalify-rollout.md.
  */
+const AUTO_REQUALIFY_CONTEXT = Object.freeze({
+  "agentx:autoRequalify": "enabled", "agentx:autoRequalifyPin": "machine-image", "agentx:autoRequalifySchedule": "enabled", "agentx:e2eQualificationTransport": "enabled",
+});
 export const CONTROL_PLANE_RELEASE_CONTEXT: Readonly<Record<ReleaseEnvironment, Readonly<Record<string, string>>>> = Object.freeze({
-  beta: Object.freeze({ agentxReleaseEnvironment: "beta", agentxVerificationResults: "1" }),
-  production: Object.freeze({ agentxReleaseEnvironment: "production", agentxVerificationResults: "1" }),
+  beta: Object.freeze({ agentxReleaseEnvironment: "beta", agentxVerificationResults: "1", ...AUTO_REQUALIFY_CONTEXT }),
+  production: Object.freeze({ agentxReleaseEnvironment: "production", agentxVerificationResults: "1", ...AUTO_REQUALIFY_CONTEXT }),
 });
 
 /**
@@ -140,6 +146,31 @@ export function runtimeParameterArguments(stack: string): string[] {
 /** The same was/now lines for the runtime stack's parameters. */
 export function runtimeParameterWasNowLines(deployed: (name: string) => string | undefined): string[] {
   return wasNowOf(RUNTIME_RELEASE_PARAMETERS, deployed);
+}
+
+/** An image as the approval summary shows it: the repository and the first 12 digits of the digest, never the registry host (it carries the account id). `none` and an empty value say what they are. */
+export function imageLabel(uri: string | undefined): string {
+  if (uri === undefined || uri === "") return "not set";
+  if (uri === "none") return "none";
+  const match = /^[^/]+\/(?<repository>[^@]+)@sha256:(?<digest>[0-9a-f]{12})/u.exec(uri);
+  return match?.groups === undefined ? "(an image)" : `${match.groups.repository}@sha256:${match.groups.digest}`;
+}
+
+const BUILT_BY_RELEASE = "built or reused by this release";
+
+/**
+ * The runtime stack's install parameters for the approval summary, read before anything is built: the OpenRouter secret as set or not set (runtimeParameterWasNowLines), and the two images. The release builds or reuses the
+ * worker image on every run, and the browser executor image wherever the runtime has one or the release data says the environment publishes one (releasesExecutorImage), so for those the "now" is what the release will
+ * choose (its digest is not known until it builds), and the "was" is what the stack holds. `deployed` reads the live runtime stack (undefined: the stack, or the parameter, is not there).
+ */
+export function runtimeApprovalLines(env: ReleaseEnvironment, deployed: (name: string) => string | undefined): string[] {
+  const executor = deployed("ExecutorImageUri");
+  const executorMoves = executor !== undefined && ((executor !== "" && executor !== "none") || releasesExecutorImage(env));
+  return [
+    ...runtimeParameterWasNowLines(deployed),
+    `  WorkerImageUri: was ${imageLabel(deployed("WorkerImageUri"))}, now ${BUILT_BY_RELEASE}`,
+    executorMoves ? `  ExecutorImageUri: was ${imageLabel(executor)}, now ${BUILT_BY_RELEASE}` : `  ExecutorImageUri: same (${imageLabel(executor)})`,
+  ];
 }
 
 /** The `-c` arguments for the control plane deploy, in a fixed order. */

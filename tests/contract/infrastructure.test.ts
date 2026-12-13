@@ -917,6 +917,7 @@ describe("beta release access (#1242, #1578)", () => {
       "DescribeMachineImages",
       "TagMachineImages",
       "PinMachineImage",
+      "InvokeRequalifyDueCheck",
       "BetaModelGatewayRepository",
       "BetaModelGatewayServiceReads",
       "BetaModelGatewayTaskDefinitionRead",
