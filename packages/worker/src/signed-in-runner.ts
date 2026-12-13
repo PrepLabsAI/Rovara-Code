@@ -10,8 +10,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { ProjectCommandSchema, type AppCapability, type AppCapabilityEntry, type SignedInPageAssertion, type SignedInRecipe } from "@agentx/contracts";
 import {
-  SIGNED_IN_STEP_ENTRY, SIGNED_IN_STEP_OUTPUT_MAX_BYTES, SIGNED_IN_STEP_SECRET_ENV, encodeSignedInStepPlan, encodeSignedInStepSecret, executorContainerArgs, parseSignedInStepOutput, runSignedInOnHost, signedInCouldntCheck,
-  verifyExecutorSeccompProfile, type HostedDriverPart, type SignedInCheckResult, type SandboxRunInput, type SandboxRunResult, type SandboxRunner, type SignedInDriver, type SignedInHooks, type SignedInRunMaterial, type SignedInSideName, type SignedInStepOutput, type SignedInUnitRunner,
+  SIGNED_IN_STEP_ENTRY, SIGNED_IN_STEP_OUTPUT_MAX_BYTES, SIGNED_IN_STEP_SECRET_ENV, STORAGE_STATE_MAX_CHARS, encodeSignedInStepPlan, encodeSignedInStepSecret, executorContainerArgs, parseSignedInStepOutput, runSignedInOnHost, signedInCouldntCheck,
+  verifyExecutorSeccompProfile, type HostedDriverPart, type RepoLoginRunner, type SignedInCheckResult, type SandboxRunInput, type SandboxRunResult, type SandboxRunner, type SignedInDriver, type SignedInHooks, type SignedInRunMaterial, type SignedInSideName, type SignedInStepOutput, type SignedInUnitRunner,
 } from "@agentx/verifier";
 import { CONTAINER_NAME, EXECUTOR_LABEL, IMAGE_REFERENCE, PROBE_SCRIPT, appRepository, keepingCandidateFiles, type BrowserEvidenceWorkInput } from "./browser-evidence-run.js";
 import { isWorkspaceUnsafe } from "./verification/original-code.js";
@@ -31,6 +31,11 @@ const START_MARGIN_MS = 10_000;
 const CLEANUP_RESERVE_MS = 20_000;
 const FILE_OP_S = 20;
 const PROBE_MS = 5_000;
+/** The most the repo's own login command (its seed or its Playwright setup) may take. */
+const REPO_LOGIN_S = 120;
+/** How often an app that is still starting is asked, before the repo's own login command is run. */
+const APP_POLL_MS = 500;
+const APP_WAIT_MS = 30_000;
 const STOP_MS = 10_000;
 /** The removal of a side's folder has this much time of its own, whatever happened to the unit's signal (a cancel must not leave the seeded accounts behind). */
 const FOLDER_REMOVAL_MS = FILE_OP_S * 1000 + 5_000;
@@ -149,6 +154,12 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
       let fault: Error | undefined;
       const outcomes = new Map<SignedInSideName, Map<string, RoleOutcome>>();
       let blocked = 0;
+      /** The env the app of the side that is up was started with: the repo's own login command runs with it (its accounts file and data folder are this side's). */
+      let appStartEnv: Readonly<Record<string, string>> = {};
+      const repoLoginRun: RepoLoginRunner = async ({ command, env }) => {
+        const done = await work.runners.runProjectCommand(ProjectCommandSchema.parse({ cwd: sandboxSide.cwd, executable: "/bin/sh", args: ["-c", command], timeoutSeconds: REPO_LOGIN_S, env: { ...env, ...appStartEnv } }), signal);
+        return { exitCode: done.timedOut ? -1 : done.exitCode ?? -1 };
+      };
       const base = work.originalCode(sandboxSide.originalRepositories);
 
       /** The browser side of one run, from the hooks of the chosen path (the run's own paths) or from the started stand-in (a hosted provider). */
@@ -164,7 +175,7 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
       }
 
       /** What one role's step is made of, or the outcome that ends it before a container is started (a role, an account or two assertions it lacks; no session path here; a session that cannot be made). */
-      async function roleParts(profileId: string) {
+      async function roleParts(side: SignedInSideName, profileId: string, deadline: number) {
         const check = unit.roleChecks.find((item) => item.profileId === profileId);
         const account = material.accounts.find((item) => item.profileId === profileId);
         const role = recipe.roles.find((item) => item.profileId === profileId);
@@ -177,18 +188,31 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
         const minted = recipe.sessionPath === "c" && hosted === undefined ? await mintCookie(role, account) : undefined;
         if (minted === "unavailable") return unavailable;
         if (minted === "failed") return { output: undefined } satisfies RoleOutcome;
-        return { account, assertions, path: recipe.sessionPath, minted, standInSession };
+        const repo = await repoLoginParts(side, role.roleRef, deadline);
+        if (typeof repo === "string" || "output" in repo) return repo;
+        return { account, assertions, path: recipe.sessionPath, minted, standInSession, ...repo };
+      }
+
+      /** Path a through the repo's own login: its command runs in the sandbox (once per side, while the app is up), and the browser gets what it left: a seed's credential to type, or the saved browser state to load. Nothing for any other path. */
+      async function repoLoginParts(side: SignedInSideName, roleRef: string, deadline: number): Promise<RoleOutcome | "app_did_not_start" | { login?: { email: string; password: string }; storageState?: string }> {
+        if (recipe.sessionPath !== "a" || hooks?.repoLoginMaterial === undefined) return {};
+        if (!(await appAnswers(Math.min(deadline, now() + APP_WAIT_MS)))) return "app_did_not_start";
+        const got = await hooks.repoLoginMaterial({ side, origin: `http://127.0.0.1:${String(appSide.port)}`, role: { roleRef } });
+        if (got.status !== "ok") return got.status === "refused" ? { output: undefined, unavailable: true } : { output: undefined };
+        if (got.login.kind === "form") return { login: { email: got.login.credential.email, password: got.login.credential.password } };
+        return got.login.text.length > STORAGE_STATE_MAX_CHARS ? { output: undefined } : { storageState: got.login.text };
       }
 
       /** One role on the side whose app is up: one container. */
       async function step(side: SignedInSideName, profileId: string, deadline: number): Promise<RoleOutcome | "app_did_not_start" | "time_limit"> {
-        const parts = await roleParts(profileId);
-        if ("output" in parts) return parts;
+        const parts = await roleParts(side, profileId, deadline);
+        if (typeof parts === "string" || "output" in parts) return parts;
         const runMs = Math.min(STEP_MS, deadline - now() - CLEANUP_RESERVE_MS - START_MARGIN_MS);
         if (runMs < 1_000) return "time_limit";
         const name = options.newName?.() ?? `rovara-si-${randomBytes(6).toString("hex")}`;
         const plan = encodeSignedInStepPlan({ schemaVersion: "signed-in-step/v1", side, port: appSide.port, readyPath, path: parts.path, recipe, roleProfileId: profileId, assertions: parts.assertions, runMs, ...standInPlanPart(hosted?.standIn) });
-        const secret = encodeSignedInStepSecret({ account: { email: parts.account.email, password: parts.account.password }, ...(parts.minted === undefined ? {} : { minted: parts.minted }), ...standInSecretPart(parts.standInSession) });
+        const secret = encodeSignedInStepSecret({ account: { email: parts.account.email, password: parts.account.password }, ...(parts.minted === undefined ? {} : { minted: parts.minted }), ...standInSecretPart(parts.standInSession),
+          ...(parts.login === undefined ? {} : { login: parts.login }), ...(parts.storageState === undefined ? {} : { storageState: parts.storageState }) });
         const parsed = await runStepContainer(sandboxSide, { name, plan, secret, runMs, assertionIds: parts.assertions.map((assertion) => assertion.id), signal });
         if (parsed === undefined) return { output: undefined };
         blocked += parsed.blocked;
@@ -199,11 +223,23 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
       }
 
       /** Whether anything answers on the app's port inside the sandbox: a stale app of the other side must never be read as this one. */
-      async function portFree(): Promise<boolean> {
+      async function portFree(): Promise<boolean> { return (await probePort()) === 0; }
+
+      /** The probe's answer: 0 nothing listens, 1 something does, anything else (or a probe that failed) is not known. */
+      async function probePort(): Promise<number | null> {
         try {
           const done = await work.runners.runProjectCommand(ProjectCommandSchema.parse({ cwd: sandboxSide.cwd, executable: "node", args: ["-e", PROBE_SCRIPT, String(appSide.port)], timeoutSeconds: Math.ceil(PROBE_MS / 1000) }), AbortSignal.any([signal, AbortSignal.timeout(PROBE_MS)]));
-          return done.exitCode === 0 && !done.timedOut;
-        } catch (error) { if (isWorkspaceUnsafe(error)) throw error; return false; }
+          return done.timedOut ? null : done.exitCode;
+        } catch (error) { if (isWorkspaceUnsafe(error)) throw error; return null; }
+      }
+
+      /** Whether the app of this side answers on its port within `deadline`: the repo's login command (a Playwright setup signs in through the app) runs only against an app that is up. */
+      async function appAnswers(deadline: number): Promise<boolean> {
+        while (now() < deadline) {
+          if ((await probePort()) === 1) return true;
+          await new Promise((done) => setTimeout(done, APP_POLL_MS));
+        }
+        return false;
       }
 
       /** One side, inside the original-code provider's callback: the run's folder, the app, every role's step, then everything taken down again. */
@@ -218,10 +254,8 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
           // The accounts the app reads and its data folder: made by the sandbox's own user, in a folder of its own, removed below.
           await sandbox.ensureDir(`${dir}/data`);
           await sandbox.writeFile(`${dir}/accounts.json`, JSON.stringify(material.accountsFile));
-          const command = ProjectCommandSchema.parse({
-            cwd: sandboxSide.cwd, executable: "/bin/sh", args: ["-c", appSide.start], timeoutSeconds: Math.max(1, Math.ceil((deadline - now()) / 1000) + 5),
-            env: { ...env, ROVARA_ACCOUNTS_FILE: `${dir}/accounts.json`, ROVARA_DATA_DIR: `${dir}/data` },
-          });
+          appStartEnv = { ...env, ROVARA_ACCOUNTS_FILE: `${dir}/accounts.json`, ROVARA_DATA_DIR: `${dir}/data` };
+          const command = ProjectCommandSchema.parse({ cwd: sandboxSide.cwd, executable: "/bin/sh", args: ["-c", appSide.start], timeoutSeconds: Math.max(1, Math.ceil((deadline - now()) / 1000) + 5), env: appStartEnv });
           // The app is one long command of the sandbox's runners, ended by aborting it (the runners stop its whole process group). It ending by itself before the steps are over is an app that did not stay up.
           appRun = work.runners.runProjectCommand(command, AbortSignal.any([signal, stopApp.signal])).then(() => { ended = true; }, (error: unknown) => { ended = true; if (isWorkspaceUnsafe(error)) throw error; });
           appRun.catch(() => undefined);
@@ -290,7 +324,7 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
       let result: Awaited<ReturnType<typeof runSignedInOnHost<Session>>>;
       try {
         result = await runSignedInOnHost<Session>({
-          app, roles: unit.roles, assertions: unit.assertions, roleChecks: unit.roleChecks, claimText: unit.claimText, checkoutDir: sandboxSide.repositoryDirectory, startedServices: round?.services ?? [], seededAccounts: readsAccountsFile(app),
+          app, roles: unit.roles, assertions: unit.assertions, roleChecks: unit.roleChecks, claimText: unit.claimText, checkoutDir: sandboxSide.repositoryDirectory, startedServices: round?.services ?? [], seededAccounts: readsAccountsFile(app), repoLoginRun,
           runner: sandbox, baseEnv: {}, port: appSide.port, runId: randomUUID(), signal,
           makeDriver: ({ hooks, recipe, material }) => driverOf({ recipe, material, hooks }),
           ...(hostedUnit === undefined ? {} : { hosted: {

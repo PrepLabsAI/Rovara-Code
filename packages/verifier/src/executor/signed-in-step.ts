@@ -11,6 +11,7 @@ import type { Browser } from "playwright-core";
 import { SIGNED_IN_ASSERTION_RESULTS, SignedInPageAssertionSchema, SignedInRecipeSchema, type SignedInAssertionResult, type SignedInPageAssertion } from "@agentx/contracts";
 import { createProviderBridge } from "../hosted-auth/provider-bridge.js";
 import { createChromiumSignedInDriver } from "./signed-in-chromium.js";
+import { loadStorageState } from "./signed-in-repo-login.js";
 import type { SignedInIssuedValue } from "./signed-in-secrets.js";
 
 /** Where the executor image keeps the program (the image copies `packages/verifier/dist`, as for the capture program). */
@@ -48,10 +49,17 @@ export const SignedInStepPlanSchema = z.object({
 });
 export type SignedInStepPlan = z.infer<typeof SignedInStepPlanSchema>;
 
+/** The most a saved browser state may hold to ride in the step's one variable (the whole secret is read back from at most 32 KB of base64url). A larger one is a login that did not work. */
+export const STORAGE_STATE_MAX_CHARS = 16_000;
+
 export const SignedInStepSecretSchema = z.object({
   account: z.object({ email: z.string().min(3).max(256).regex(/^[^\s@]+@[^\s@]+$/u), password: z.string().min(16).max(256) }).strict(),
   /** Path c: the cookie Rovara minted in the sandbox for this role (the program sets it; it makes none). */
   minted: z.object({ name: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/u), value: z.string().min(8).max(8_192) }).strict().optional(),
+  /** Path a through the repo's own login: the credential its seed holds, typed into the app's form instead of the run's account (the worker told it to the register first). */
+  login: z.object({ email: z.string().min(3).max(256).regex(/^[^\s@]+@[^\s@]+$/u), password: z.string().min(1).max(256) }).strict().optional(),
+  /** Path a through the repo's own login: the browser state its Playwright setup saved, loaded into the role's context (the worker read it from the checkout and told its values to the register first). */
+  storageState: z.string().min(2).max(STORAGE_STATE_MAX_CHARS).optional(),
   /** Path c of a hosted provider: the session the stand-in made for this role (the program sets it; it makes none). */
   standInSession: z.object({
     cookies: z.array(z.object({ name: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/u), value: z.string().min(1).max(8_192), path: z.literal("/"), httpOnly: z.boolean(), secure: z.literal(false), sameSite: z.literal("Lax") }).strict()).max(16),
@@ -122,6 +130,21 @@ async function verdictLines(driver: ReturnType<typeof createChromiumSignedInDriv
   return lines;
 }
 
+/** The browser side of one step: the role's account (the repo's seed credential when the login gave one), the cookie a helper minted, the repo's saved browser state, or the stand-in's bridge and session. */
+function stepDriver(plan: SignedInStepPlan, secret: SignedInStepSecret, browser: Browser, hosted: ReturnType<typeof hostedOf>): ReturnType<typeof createChromiumSignedInDriver> {
+  const minted = secret.minted;
+  const saved = secret.storageState;
+  const origin = `http://127.0.0.1:${String(plan.port)}`;
+  return createChromiumSignedInDriver({
+    browser, origin, ...(hosted === undefined ? {} : { hosted: hosted.driver }),
+    // The repo's own saved browser state, loaded into the role's context (its values are issued values the worker already told to the register).
+    ...(saved === undefined ? {} : { repoLogin: async ({ context, page }) => ({ status: (await loadStorageState(context, page, origin, saved)) ? "ok" as const : "failed" as const }) }),
+    app: { start: () => Promise.resolve("ready" as const), stop: () => Promise.resolve() },
+    accounts: [{ profileId: plan.roleProfileId, ...(secret.login ?? secret.account) }],
+    ...(minted === undefined ? {} : { minter: () => Promise.resolve({ name: minted.name, value: minted.value }) }),
+  });
+}
+
 /**
  * The lines of one step. The browser is the executor's own (the caller opens it, over a pipe, never a debugging port); the app is already started by the worker in the sandbox. A step that cannot sign in prints the state and
  * no verdict: the worker reads every assertion of that role as "could not check".
@@ -133,13 +156,7 @@ export async function runSignedInStep(plan: SignedInStepPlan, secret: SignedInSt
   if (ready !== "ready") return [{ t: "signin", status: ready }];
   const hosted = hostedOf(plan, secret);
   if (plan.path === "c" && secret.minted === undefined && hosted === undefined) return [{ t: "signin", status: "unavailable" }];
-  const minted = secret.minted;
-  const driver = createChromiumSignedInDriver({
-    browser: deps.browser, origin: `http://127.0.0.1:${String(plan.port)}`, ...(hosted === undefined ? {} : { hosted: hosted.driver }),
-    app: { start: () => Promise.resolve("ready" as const), stop: () => Promise.resolve() },
-    accounts: [{ profileId: plan.roleProfileId, email: secret.account.email, password: secret.account.password }],
-    ...(minted === undefined ? {} : { minter: () => Promise.resolve({ name: minted.name, value: minted.value }) }),
-  });
+  const driver = stepDriver(plan, secret, deps.browser, hosted);
   const lines: SignedInStepLine[] = [];
   const signed = await driver.signIn({ side: plan.side, path: plan.path, recipe: plan.recipe, roleProfileId: plan.roleProfileId });
   const issued = (signed.issued ?? []).map(issuedLine);

@@ -97,11 +97,12 @@ export type { HostedDriverPart } from "./host/signed-in-hosted-auth.js";
 export type { StandInSlotInput } from "./hosted-auth/standin-slot.js";
 export type { PreparedStandIn } from "./hosted-auth/standin-contract.js";
 export type { SignedInHooks } from "./host/signed-in-host-hooks.js";
+export type { RepoLoginRunner } from "./executor/signed-in-repo-login.js";
 export type { SignedInRunMaterial } from "./executor/signed-in-secrets.js";
 export { signedInCouldntCheck } from "./executor/signed-in-check.js";
 export type { SignedInCheckResult, SignedInDriver, SignedInSideName } from "./executor/signed-in-check.js";
 export type { SandboxRunInput, SandboxRunResult, SandboxRunner } from "./executor/signed-in-minters.js";
 export {
-  SIGNED_IN_STEP_ASSERTIONS_MAX, SIGNED_IN_STEP_ENTRY, SIGNED_IN_STEP_OUTPUT_MAX_BYTES, SIGNED_IN_STEP_PATHS, SIGNED_IN_STEP_SECRET_ENV, encodeSignedInStepPlan, encodeSignedInStepSecret, parseSignedInStepOutput, runSignedInStep,
+  SIGNED_IN_STEP_ASSERTIONS_MAX, SIGNED_IN_STEP_ENTRY, SIGNED_IN_STEP_OUTPUT_MAX_BYTES, SIGNED_IN_STEP_PATHS, SIGNED_IN_STEP_SECRET_ENV, STORAGE_STATE_MAX_CHARS, encodeSignedInStepPlan, encodeSignedInStepSecret, parseSignedInStepOutput, runSignedInStep,
 } from "./executor/signed-in-step.js";
 export type { SignedInStepOutput, SignedInStepPlan, SignedInStepSecret } from "./executor/signed-in-step.js";

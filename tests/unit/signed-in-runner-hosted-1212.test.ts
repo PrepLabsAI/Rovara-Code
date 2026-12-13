@@ -12,14 +12,14 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { SIGNED_IN_NETWORK_NOTE, SignedInDispatchSchema, decodeBrowserEvidenceUpload, signedInRequirementProofOf, type PlanDocument, type SignedInCheck, type SignedInUnitRow } from "@agentx/contracts";
 import { defaultWaitReady } from "../../packages/verifier/src/executor/browser-evidence-entry.js";
 import { SIGNED_IN_STEP_SECRET_ENV, decodeSignedInStepPlan, decodeSignedInStepSecret, runSignedInStep } from "../../packages/verifier/src/executor/signed-in-step.js";
-import { parseStandInServerConfig, startStandInServer, type RunningStandIn } from "../../packages/verifier/src/hosted-auth/standin-server.js";
+import { parseStandInServerConfig, type RunningStandIn } from "../../packages/verifier/src/hosted-auth/standin-server.js";
 import { buildProofTable, signedInInputOf } from "../../packages/broker/src/core/proof/proof-table.js";
 import { saveBrowserEvidence, type BrowserEvidenceWorkInput } from "../../packages/worker/src/browser-evidence-run.js";
 import { createSignedInRunnerFor } from "../../packages/worker/src/signed-in-runner.js";
 import type { OriginalCode } from "../../packages/worker/src/verification/original-code.js";
 import { chromiumMustBeInstalledOnCi, skipWithoutChromium } from "../support/chromium-required.js";
 import { planDocument } from "../support/plan-documents.js";
-import { freePort, localRunners } from "../support/signed-in-world.js";
+import { freePort, localRunners, startStandInWhenFree } from "../support/signed-in-world.js";
 
 chromiumMustBeInstalledOnCi();
 const FIXTURE = join(process.cwd(), "tests/fixtures/signed-in-app");
@@ -50,20 +50,12 @@ afterEach(async () => {
 
 type Calls = { standIn: string[][]; steps: Array<{ args: readonly string[]; env: Readonly<Record<string, string>> | undefined }>; appEnvs: Array<Readonly<Record<string, string>>>; spawned: string[] };
 
-/** The stand-in's container, as the executor image runs it: the server of `standin-main.js` from the mounted config, writing its issued-credentials file and `.ready` last. Another test file may hold the provider's fixed port for a moment: retried. */
+/** The stand-in's container, as the executor image runs it: the server of `standin-main.js` from the mounted config, writing its issued-credentials file and `.ready` last. */
 async function startContainer(args: readonly string[]): Promise<void> {
   const mount = (suffix: string): string => args.find((value) => value.endsWith(suffix))!.slice(0, -suffix.length);
   const config = parseStandInServerConfig(readFileSync(mount(":/standin/config.json:ro"), "utf8"));
   const out = mount(":/out/standin");
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      servers.push(await startStandInServer(config, { host: "127.0.0.1", record: (line) => appendFileSync(join(out, `${config.provider}.jsonl`), `${JSON.stringify(line)}\n`), issued: (value) => appendFileSync(join(out, `${config.provider}.issued`), `${JSON.stringify(value)}\n`) }));
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE" || attempt >= 150) throw error;
-      await new Promise((done) => setTimeout(done, 200));
-    }
-  }
+  servers.push(await startStandInWhenFree(config, { host: "127.0.0.1", record: (line) => appendFileSync(join(out, `${config.provider}.jsonl`), `${JSON.stringify(line)}\n`), issued: (value) => appendFileSync(join(out, `${config.provider}.issued`), `${JSON.stringify(value)}\n`) }));
   writeFileSync(join(out, `${config.provider}.ready`), "ready\n");
 }
 

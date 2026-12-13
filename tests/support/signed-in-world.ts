@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
+import { startStandInServer, type RunningStandIn } from "../../packages/verifier/src/hosted-auth/standin-server.js";
 import type { BrowserEvidenceWorkInput } from "../../packages/worker/src/browser-evidence-run.js";
 
 export const freePort = () => new Promise<number>((resolvePort, reject) => {
@@ -31,4 +32,17 @@ export function localRunners(root: string, spawned: string[]): BrowserEvidenceWo
       child.once("close", (code) => { clearTimeout(timer); signal.removeEventListener("abort", onAbort); if (signal.aborted) reject(new Error("aborted")); else resolveRun({ exitCode: code, timedOut, stdout, stderr }); });
     }),
   };
+}
+
+/**
+ * Starts a stand-in on the port its plan names (the app's env carries that port, so a test cannot pick another). Two test files that run at once on one machine would hold the same fixed port for a moment, so a port in use is waited for
+ * (a sandbox has a loopback of its own, so this never happens on the worker).
+ */
+export async function startStandInWhenFree(...[config, options]: Parameters<typeof startStandInServer>): Promise<RunningStandIn> {
+  for (let attempt = 0; ; attempt += 1) {
+    try { return await startStandInServer(config, options); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE" || attempt >= 150) throw error;
+      await new Promise((done) => setTimeout(done, 200));
+    }
+  }
 }
