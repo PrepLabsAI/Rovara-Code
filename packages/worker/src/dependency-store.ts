@@ -16,6 +16,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { ProjectCommand } from "@agentx/contracts";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
+import { inspectRepository } from "./private-install-plan.js";
 
 const run = promisify(execFile);
 
@@ -42,6 +43,11 @@ interface Recipe {
   /** The folders of `.agentx-cache` the store keeps and the round gets back. */
   data: readonly string[];
   words: string;
+  /**
+   * Agent-written files besides the lockfile and manifests that steer what the prefetch fetches or RUNS (an rc file, a build backend, a Maven extension, a cargo config). They are in the key, so two commits share an entry only
+   * when the prefetch would have done the same thing for both: code the candidate's prefetch ran can never fill the entry the original code's side reads.
+   */
+  steering?: readonly string[];
   prefetch(pinned: boolean): ReadonlyArray<{ executable: string; args: readonly string[] }>;
   /** The install line of a round, offline from the data. Empty when the project's own commands read the data directly (Go, cargo, Maven). */
   install(pinned: boolean): ReadonlyArray<{ executable: string; args: readonly string[] }>;
@@ -50,23 +56,23 @@ interface Recipe {
 const cacheFolder = (name: string): string => join(SANDBOX_CACHE_DIRECTORY, name);
 
 const RECIPES: readonly Recipe[] = [
-  { ecosystem: "npm", lockfiles: ["package-lock.json", "npm-shrinkwrap.json"], manifests: ["package.json"], data: ["npm"], words: "npm packages",
+  { ecosystem: "npm", lockfiles: ["package-lock.json", "npm-shrinkwrap.json"], manifests: ["package.json"], data: ["npm"], words: "npm packages", steering: [".npmrc"],
     prefetch: (pinned) => [{ executable: "npm", args: [pinned ? "ci" : "install", "--ignore-scripts", "--no-audit", "--no-fund"] }],
     install: () => [{ executable: "npm", args: ["ci", "--offline", "--no-audit", "--no-fund"] }] },
-  { ecosystem: "yarn1", lockfiles: ["yarn.lock"], manifests: ["package.json"], data: ["yarn1"], words: "yarn packages",
+  { ecosystem: "yarn1", lockfiles: ["yarn.lock"], manifests: ["package.json"], data: ["yarn1"], words: "yarn packages", steering: [".npmrc", ".yarnrc"],
     prefetch: () => [{ executable: "yarn", args: ["install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive", "--cache-folder", cacheFolder("yarn1")] }],
     install: () => [{ executable: "yarn", args: ["install", "--frozen-lockfile", "--offline", "--non-interactive", "--cache-folder", cacheFolder("yarn1")] }] },
-  { ecosystem: "pnpm", lockfiles: ["pnpm-lock.yaml"], manifests: ["package.json"], data: ["pnpm-store"], words: "pnpm packages",
+  { ecosystem: "pnpm", lockfiles: ["pnpm-lock.yaml"], manifests: ["package.json"], data: ["pnpm-store"], words: "pnpm packages", steering: [".npmrc", ".pnpmfile.cjs", "pnpm-workspace.yaml"],
     prefetch: () => [{ executable: "pnpm", args: ["fetch", "--store-dir", cacheFolder("pnpm-store")] }],
     install: () => [{ executable: "pnpm", args: ["install", "--offline", "--frozen-lockfile", "--store-dir", cacheFolder("pnpm-store")] }] },
-  { ecosystem: "pip", lockfiles: ["requirements.txt"], manifests: ["requirements.txt"], data: ["wheels"], words: "Python packages",
+  { ecosystem: "pip", lockfiles: ["requirements.txt"], manifests: ["requirements.txt"], data: ["wheels"], words: "Python packages", steering: ["setup.py", "setup.cfg", "pyproject.toml"],
     prefetch: () => [{ executable: "python3", args: ["-m", "pip", "download", "--disable-pip-version-check", "-r", "requirements.txt", "-d", cacheFolder("wheels")] }],
     install: () => [{ executable: "python3", args: ["-m", "venv", ".venv"] }, { executable: ".venv/bin/pip", args: ["install", "--disable-pip-version-check", "--no-index", "--find-links", cacheFolder("wheels"), "-r", "requirements.txt"] }] },
   { ecosystem: "go", lockfiles: ["go.sum"], manifests: ["go.mod"], data: [join("go", "pkg", "mod")], words: "Go modules",
     prefetch: () => [{ executable: "go", args: ["mod", "download"] }], install: () => [] },
-  { ecosystem: "cargo", lockfiles: ["Cargo.lock"], manifests: ["Cargo.toml"], data: [join("cargo", "registry", "index"), join("cargo", "registry", "cache"), join("cargo", "git", "db")], words: "Rust crates",
+  { ecosystem: "cargo", lockfiles: ["Cargo.lock"], manifests: ["Cargo.toml"], data: [join("cargo", "registry", "index"), join("cargo", "registry", "cache"), join("cargo", "git", "db")], words: "Rust crates", steering: [join(".cargo", "config.toml"), join(".cargo", "config")],
     prefetch: (pinned) => [{ executable: "cargo", args: pinned ? ["fetch", "--locked"] : ["fetch"] }], install: () => [] },
-  { ecosystem: "maven", lockfiles: [], manifests: ["pom.xml"], data: [join("m2", "repository")], words: "Maven artifacts",
+  { ecosystem: "maven", lockfiles: [], manifests: ["pom.xml"], data: [join("m2", "repository")], words: "Maven artifacts", steering: [join(".mvn", "extensions.xml"), join(".mvn", "maven.config"), join(".mvn", "jvm.config"), join(".mvn", "wrapper", "maven-wrapper.properties")],
     prefetch: () => [{ executable: "mvn", args: ["-B", "-q", "dependency:go-offline"] }], install: () => [] },
 ];
 
@@ -90,6 +96,32 @@ export interface DependencyPlanResult {
   plans: DependencyPlan[];
   /** Plain words about what was and was not prefetched (shown with the round's notes). */
   notes: string[];
+  /** Set when the repository's dependencies cannot be fetched in a clean container at all (a private registry Rovara holds no token for here): the side is not made, and this is the reason. */
+  refused?: string;
+}
+
+/** A proof round's prefetch holds no company package token (the broker's exchange serves a preparation only), so a repository that installs from a private registry cannot get a clean copy of its dependencies. */
+export const PRIVATE_REGISTRY_REFUSAL = "needs a private registry Rovara has no token for in a clean proof round";
+
+/** A requirements line that is not a plain index requirement: a local folder or file, an editable, a URL or VCS address, or another requirements or constraints file. Its content is not in the key, so the entry is this commit's own. */
+const PIP_LOCAL_LINE = /^\s*(?:-e\b|--editable\b|-r\b|--requirement\b|-c\b|--constraint\b|-f\b|--find-links\b|\.|\/|~|file:|[a-z][a-z0-9+.-]*:\/\/|[a-z0-9+.-]+\+[a-z]+:)/iu;
+const POM_WALK_MAX_FOLDERS = 5_000;
+
+/** Every `pom.xml` below `folder` (a multi-module build's modules can add build extensions), relative paths in a fixed order. Never follows a link; skips `.git`. */
+async function modulePoms(folder: string): Promise<string[]> {
+  const found: string[] = [];
+  const stack = [""];
+  let seen = 0;
+  while (stack.length > 0) {
+    const at = stack.pop()!;
+    if ((seen += 1) > POM_WALK_MAX_FOLDERS) throw new Error("the repository has too many folders to key its Maven modules");
+    for (const entry of await readdir(join(folder, at), { withFileTypes: true }).catch(() => [])) {
+      const path = at === "" ? entry.name : join(at, entry.name);
+      if (entry.isDirectory() && entry.name !== ".git") stack.push(path);
+      else if (entry.isFile() && entry.name === "pom.xml" && at !== "") found.push(path);
+    }
+  }
+  return found.sort();
 }
 
 async function readKeyFile(path: string): Promise<Buffer | undefined> {
@@ -107,7 +139,7 @@ const commandOf = (repoPath: string, step: { executable: string; args: readonly 
  * What to prefetch and install for the repository checked out at `<checkoutRoot>/<repoPath>`: one plan per ecosystem the repository's files name. Reads the checkout only (the fresh one), never the workspace.
  * An ecosystem with a manifest but no recipe here is listed in `notes` and gets no plan: nothing is installed for it, and the notes say so.
  */
-export async function planDependencies(input: { checkoutRoot: string; repoPath: string; image: string }): Promise<DependencyPlanResult> {
+export async function planDependencies(input: { checkoutRoot: string; repoPath: string; image: string; commit?: string }): Promise<DependencyPlanResult> {
   const folder = join(input.checkoutRoot, input.repoPath);
   const plans: DependencyPlan[] = [];
   const notes: string[] = [];
@@ -131,6 +163,11 @@ export async function planDependencies(input: { checkoutRoot: string; repoPath: 
   const where = input.repoPath === "." ? "this repository" : input.repoPath;
   if (nodeLocks.length > 1) notes.push(`${where} has more than one Node lockfile (${nodeLocks.map((entry) => entry.lock.name).join(", ")}); Rovara installed from ${nodeLocks[0]!.lock.name} only`);
   const chosenNode = nodeLocks[0]?.recipe.ecosystem ?? (await readKeyFile(join(folder, "package.json")) !== undefined ? "npm" : undefined);
+  // The same look the company install step takes (private-install-plan.ts): a lockfile or rc file that names a private registry host. No token reaches a proof round, so it is refused with the reason, never fetched without one.
+  if (chosenNode !== undefined) {
+    const inspected = await inspectRepository(folder).catch(() => undefined);
+    if (inspected === undefined || inspected.namesHost) return { plans: [], notes, refused: `${where} ${PRIVATE_REGISTRY_REFUSAL}${inspected === undefined ? "" : ` (${inspected.hosts.join(", ")})`}` };
+  }
   for (const recipe of RECIPES) {
     if (NODE.has(recipe.ecosystem) && recipe.ecosystem !== chosenNode) continue;
     const lock = await lockOf(recipe);
@@ -140,13 +177,23 @@ export async function planDependencies(input: { checkoutRoot: string; repoPath: 
       if (bytes !== undefined) manifests.push({ path: name, bytes });
     }
     if (lock === undefined && manifests.length === 0) continue;
+    for (const name of recipe.steering ?? []) {
+      const bytes = await readKeyFile(join(folder, name));
+      if (bytes !== undefined) manifests.push({ path: name, bytes });
+    }
+    if (recipe.ecosystem === "maven") for (const name of await modulePoms(folder)) {
+      const bytes = await readKeyFile(join(folder, name));
+      if (bytes !== undefined) manifests.push({ path: name, bytes });
+    }
+    // A requirements line that points at the repository's own files (or a URL) can run that code in the prefetch: the entry is then this commit's alone.
+    const scope = recipe.ecosystem === "pip" && lock !== undefined && lock.bytes.toString("utf8").split("\n").some((line) => PIP_LOCAL_LINE.test(line.replace(/#.*$/u, ""))) ? input.commit ?? randomUUID() : undefined;
     // Pinned only by a lockfile (pip's `requirements.txt` counts: it is the one file pip reads). Maven has none: what the pom does not pin (plugins, ranges) floats, and the notes say so.
     const pinned = lock !== undefined;
     const files = [...(lock === undefined ? [] : [lock]).map((file) => ({ path: file.name, bytes: file.bytes })), ...manifests, ...pins.map((pin) => ({ path: pin.path, bytes: pin.bytes }))]
       .filter((file, index, all) => all.findIndex((other) => other.path === file.path) === index)
       .map((file) => ({ path: file.path, sha256: createHash("sha256").update(file.bytes).digest("hex") }))
       .sort((a, b) => a.path.localeCompare(b.path));
-    const key = createHash("sha256").update(JSON.stringify({ v: 1, image: input.image, ecosystem: recipe.ecosystem, pinned, files })).digest("hex").slice(0, 32);
+    const key = createHash("sha256").update(JSON.stringify({ v: 1, image: input.image, ecosystem: recipe.ecosystem, pinned, files, ...(scope === undefined ? {} : { scope }) })).digest("hex").slice(0, 32);
     plans.push({
       ecosystem: recipe.ecosystem, repoPath: input.repoPath, key, pinned, files,
       prefetch: recipe.prefetch(pinned).map((step) => commandOf(input.repoPath, step, PREFETCH_SECONDS)),
@@ -243,8 +290,9 @@ export function ensureDependencies(root: string, plan: DependencyPlan, prefetch:
       let any = false;
       for (const relative of plan.data) {
         const from = join(prefetched.root, SANDBOX_CACHE_DIRECTORY, relative);
-        const info = await stat(from).catch(() => undefined);
-        if (info === undefined || !info.isDirectory()) continue;
+        // lstat: a link the prefetch left in place of a data folder is never followed into the worker's files.
+        const info = await lstat(from).catch(() => undefined);
+        if (info === undefined || info.isSymbolicLink() || !info.isDirectory()) continue;
         bytes += await treeBytes(from);
         await copyTree(from, join(work, "data", relative));
         any = true;
@@ -277,7 +325,7 @@ export async function placeDependencies(root: string, plan: DependencyPlan, roun
   if (entry === undefined) throw new Error("the dependency data is not in the store");
   for (const relative of plan.data) {
     const from = join(entry, "data", relative);
-    if (!(await stat(from).then((info) => info.isDirectory(), () => false))) continue;
+    if (!(await lstat(from).then((info) => info.isDirectory() && !info.isSymbolicLink(), () => false))) continue;
     await copyTree(from, join(roundRoot, SANDBOX_CACHE_DIRECTORY, relative));
   }
 }

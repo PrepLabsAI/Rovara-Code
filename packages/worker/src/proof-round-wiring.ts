@@ -16,6 +16,7 @@ export interface ProofRoundWiring {
   /** The stage's task sandbox: the one the agent's operation used (stopped before the first round). */
   sandbox: TaskSandbox | undefined;
   devcontainer: boolean;
+  /** Informational only: with a task sandbox the stage's bash operations ARE the sandbox's (run-task.ts), so they never decide; without one, `devcontainer` or `localShell` already does. */
   bashOperations: boolean;
   localShell: boolean;
   testServices: boolean;
@@ -28,7 +29,7 @@ export interface ProofRoundWiring {
 
 /** The proof round of this stage, or undefined when the stage's checks do not run in a plain task sandbox (they then run as before). */
 export function proofRoundFor(input: ProofRoundWiring): ProofRound | undefined {
-  if (input.injectedRunners !== undefined || input.sandbox === undefined || input.devcontainer || input.bashOperations || input.localShell || input.testServices) return undefined;
+  if (input.injectedRunners !== undefined || input.sandbox === undefined || input.devcontainer || input.localShell || input.testServices) return undefined;
   const shell = input.taskShell ?? taskShellSelection();
   if (shell.kind !== "sandbox") return undefined;
   const environment = shell.environment ?? process.env;

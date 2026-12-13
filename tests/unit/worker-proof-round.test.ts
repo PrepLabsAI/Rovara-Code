@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DockerCli } from "../../packages/worker/src/docker-cli.js";
 import { ensureDependencies, planDependencies, type PrefetchRun } from "../../packages/worker/src/dependency-store.js";
+import { proofRoundFor } from "../../packages/worker/src/proof-round-wiring.js";
 import { createProofRound, translateReplay, type ProofRepository, type ProofRound, type ProofRoundOptions } from "../../packages/worker/src/proof-round.js";
 import { TaskSandbox } from "../../packages/worker/src/task-sandbox.js";
 import { CheckNotRunError } from "../../packages/worker/src/verification/checks.js";
@@ -323,5 +324,54 @@ describe("the original code is a second fresh side", () => {
     await built.round.close();
     for (const folder of built.scratches) await expect(stat(folder)).rejects.toThrow();
     expect([...built.fake.containers.keys()].filter((name) => name.includes("-round-"))).toEqual([]);
+  });
+});
+
+describe("review fixes", () => {
+  it("the stage's production shape (a task sandbox, whose bash operations the stage also holds) gets a clean round, not the workspace", async () => {
+    const fake = fakeDocker();
+    const environment = { AGENTX_SANDBOX_IMAGE: IMAGE, AGENTX_TOOL_STORE: toolStore, AGENTX_WORKER_PROCESS_SCOPE: "container" } as NodeJS.ProcessEnv;
+    const sandbox = new TaskSandbox({ rootPath: workspace, taskId: "op", docker: fake.docker, image: IMAGE, environment, log: () => undefined });
+    const round = proofRoundFor({
+      injectedRunners: undefined, taskShell: { kind: "sandbox", docker: fake.docker, image: IMAGE, environment }, sandbox, devcontainer: false, bashOperations: true, localShell: false, testServices: false,
+      rootPath: workspace, operationId: "op", repositories: [{ repositoryId: "app", directory: workspace, baseCommitSha: commits.base }],
+      candidate: [{ repositoryId: "app", commitSha: commits.candidate, treeSha: commits.candidateTree, baseCommitSha: commits.base }], progress: () => undefined,
+    });
+    expect(round).toBeDefined();
+    await round?.close();
+  });
+
+  it("the original code's overlay is the candidate's COMMITTED test file, not what the candidate's checks left in its folder; a folder is never laid over", async () => {
+    const built = await build();
+    await built.round.runners.runProjectCommand(command("npm", ["test"]), SIGNAL);
+    const candidateRoot = built.made.find((entry) => entry.purpose === "round")!.root;
+    // The candidate's own checks (the agent's code) rewrite the new test so it fails on any code, and leave an extra file in a test folder.
+    await writeFile(join(candidateRoot, "tests", "new.test.ts"), "throw new Error('always fails')\n");
+    await put("tests/extra/helper.ts", "export const patched = true;\n", candidateRoot);
+    await built.round.runners.originalCode!([{ directory: workspace, commit: commits.base, overlay: ["tests/new.test.ts"] }]).run(async () => {
+      await built.round.runners.runProjectCommand(command("npm", ["test"]), SIGNAL);
+    });
+    const baseRoot = built.made.filter((entry) => entry.purpose === "round")[1]!.root;
+    expect(await readFile(join(baseRoot, "tests", "new.test.ts"), "utf8")).toBe("new test\n");
+    await expect(stat(join(baseRoot, "tests", "extra"))).rejects.toThrow();
+    // A folder named as a test path is refused: the side is not made.
+    const refusal = built.round.runners.originalCode!([{ directory: workspace, commit: commits.base, overlay: ["tests"] }]).run(async () => built.round.runners.runProjectCommand(command("npm", ["test"]), SIGNAL));
+    await expect(refusal).rejects.toThrow("a test path of the change is not a file");
+    await built.round.close();
+  });
+
+  it("a private registry in the lockfile is a check that did not run, with the reason; nothing is prefetched", async () => {
+    await put("package-lock.json", '{"lockfileVersion":3,"packages":{"node_modules/@acme/lib":{"resolved":"https://npm.pkg.github.com/download/@acme/lib/1.0.0/abc.tgz"}}}');
+    await run(workspace, "add", "-A");
+    await run(workspace, "commit", "-q", "-m", "private");
+    const head = await run(workspace, "rev-parse", "HEAD");
+    const built = await build({
+      repositories: [{ repositoryId: "app", directory: workspace, path: ".", baseCommit: commits.base, candidateCommit: head, candidateTree: await run(workspace, "rev-parse", "HEAD^{tree}") }],
+      prefetchFor: () => ({ run: async () => { throw new Error("must not prefetch"); } }),
+    });
+    const refusal = built.round.runners.runProjectCommand(command("npm", ["test"]), SIGNAL);
+    await expect(refusal).rejects.toBeInstanceOf(CheckNotRunError);
+    await expect(refusal).rejects.toThrow("this repository needs a private registry Rovara has no token for in a clean proof round (npm.pkg.github.com)");
+    await built.round.close();
   });
 });

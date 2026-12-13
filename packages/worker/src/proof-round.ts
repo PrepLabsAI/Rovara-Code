@@ -124,6 +124,19 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
   let active: () => Promise<Side>;
   let lastRoot: string | undefined;
   let baseSide: Side | undefined;
+  // The candidate's committed files, written once from the verified objects and never given to a container: TESTPROOF's overlay is copied from here, not from the candidate side's folder, which the candidate's own checks
+  // (the agent's code) have run in and could have changed.
+  let pristine: Promise<string> | undefined;
+  const pristineCandidate = (): Promise<string> => (pristine ??= (async () => {
+    const folder = await options.scratch("pristine-");
+    const root = join(folder, "ws");
+    for (const repository of options.repositories) {
+      const destination = repository.path === "." ? root : join(root, repository.path);
+      await mkdir(destination, { recursive: true, mode: 0o755 });
+      await candidateGit.materializeInto(repository.directory, repository.candidateCommit, destination, closing.signal);
+    }
+    return root;
+  })());
 
   const fail = (reason: string): CheckNotRunError => new CheckNotRunError(`Rovara did not run this check on a clean copy of the code: ${reason}`);
 
@@ -186,8 +199,9 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
       // Trusted dependencies: one plan per repository, prefetched on a miss, placed into the side's own fresh cache folder.
       const plans: DependencyPlan[] = [];
       for (const repository of options.repositories) {
-        const planned = await planDependencies({ checkoutRoot: root, repoPath: repository.path, image: options.image });
+        const planned = await planDependencies({ checkoutRoot: root, repoPath: repository.path, image: options.image, commit: commits.get(repository.repositoryId)! });
         for (const note of planned.notes) if (!notes.includes(note)) notes.push(note);
+        if (planned.refused !== undefined) throw new Error(planned.refused);
         plans.push(...planned.plans);
       }
       for (const plan of plans) {
@@ -259,7 +273,7 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
           return [repository.repositoryId, named?.commit ?? repository.baseCommit ?? repository.candidateCommit] as const;
         }));
         const baseBuild = buildSide("base", commits, async (made) => {
-          const from = (await candidateSide()).root;
+          const from = await pristineCandidate();
           for (const repository of options.repositories) {
             const named = repositories.find((entry) => resolve(entry.directory) === resolve(repository.directory));
             for (const path of named?.overlay ?? []) await layOver(from, made.root, repository.path, path);
@@ -289,6 +303,7 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
       for (const side of all) await side.sandbox.dispose().catch(() => undefined);
       for (const side of all) await forceRemove(side.scratch).catch(() => undefined);
       if (gitScratch !== undefined) await forceRemove(await gitScratch.catch(() => "/nonexistent-rovara")).catch(() => undefined);
+      if (pristine !== undefined) await forceRemove(dirname(await pristine.catch(() => "/nonexistent-rovara/ws"))).catch(() => undefined);
     },
   };
 }
@@ -305,8 +320,9 @@ async function layOver(candidateRoot: string, baseRoot: string, repositoryPath: 
   const found = await lstat(from).catch(() => undefined);
   if (found === undefined) { await rm(to, { recursive: true, force: true }); return; }
   if (found.isSymbolicLink()) return;
+  // Only a file: the overlay names the test files of the change, as the in-place swap it replaces did (original-code.ts `overlayTree`); a folder would carry whatever else is in it.
+  if (!found.isFile()) throw new Error("a test path of the change is not a file");
   await mkdir(dirname(to), { recursive: true });
-  if (found.isDirectory()) { await rm(to, { recursive: true, force: true }); await run("cp", ["-RP", from, to], { maxBuffer: 1 << 20 }); return; }
   await rm(to, { recursive: true, force: true });
   await copyFile(from, to);
 }

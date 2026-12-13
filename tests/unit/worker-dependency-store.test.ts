@@ -97,6 +97,49 @@ describe("the dependency plan and its cache key", () => {
     expect(all.every((plan) => plan.install.every((command) => command.cwd === plan.repoPath))).toBe(true);
   });
 
+  it("the files that steer or run the prefetch are in the key: an rc file, a build backend, a Maven extension or module pom, a cargo config; a pip line naming the repository's own files makes the entry the commit's own", async () => {
+    const keyOf = async (commit?: string): Promise<string> => (await planDependencies({ checkoutRoot: checkout, repoPath: ".", image: IMAGE, ...(commit === undefined ? {} : { commit }) })).plans[0]!.key;
+    await put("package.json", '{"name":"x"}');
+    await put("package-lock.json", '{"lockfileVersion":3}');
+    const npm = await keyOf();
+    await put(".npmrc", "registry=https://registry.example.test/\n");
+    expect(await keyOf()).not.toBe(npm);
+    await rm(checkout, { recursive: true, force: true }); await mkdir(checkout);
+    await put("pom.xml", "<project/>");
+    const maven = await keyOf();
+    await put(".mvn/extensions.xml", "<extensions><extension>evil</extension></extensions>");
+    const extension = await keyOf();
+    await put("module/pom.xml", "<project><build><extensions/></build></project>");
+    const module = await keyOf();
+    expect(new Set([maven, extension, module]).size).toBe(3);
+    await rm(checkout, { recursive: true, force: true }); await mkdir(checkout);
+    await put("Cargo.toml", "[package]"); await put("Cargo.lock", "# lock");
+    const cargo = await keyOf();
+    await put(".cargo/config.toml", "[source.crates-io]\nreplace-with = 'x'\n");
+    expect(await keyOf()).not.toBe(cargo);
+    await rm(checkout, { recursive: true, force: true }); await mkdir(checkout);
+    await put("requirements.txt", "pytest==8.3.0\n");
+    const pip = await keyOf("a".repeat(40));
+    expect(await keyOf("b".repeat(40))).toBe(pip);
+    await put("setup.py", "import os\n");
+    expect(await keyOf("b".repeat(40))).not.toBe(pip);
+    // `-e .` runs the repository's own build in the prefetch: another commit never shares the entry.
+    await put("requirements.txt", "-e .\npytest==8.3.0\n");
+    expect(await keyOf("a".repeat(40))).not.toBe(await keyOf("b".repeat(40)));
+    expect(await keyOf("a".repeat(40))).toBe(await keyOf("a".repeat(40)));
+  });
+
+  it("a Node repository that installs from a private registry is refused with the reason: no company token reaches a proof round's prefetch", async () => {
+    await put("package.json", '{"name":"x","dependencies":{"@acme/lib":"1.0.0"}}');
+    await put("package-lock.json", '{"lockfileVersion":3,"packages":{"node_modules/@acme/lib":{"resolved":"https://npm.pkg.github.com/download/@acme/lib/1.0.0/abc.tgz"}}}');
+    const result = await plans();
+    expect(result.plans).toEqual([]);
+    expect(result.refused).toBe("this repository needs a private registry Rovara has no token for in a clean proof round (npm.pkg.github.com)");
+    // A public lockfile is not refused.
+    await put("package-lock.json", '{"lockfileVersion":3,"packages":{"node_modules/left-pad":{"resolved":"https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"}}}');
+    expect((await plans()).refused).toBeUndefined();
+  });
+
   it("a lockfile that is a link is not read", async () => {
     await put("package.json", "{}");
     await put("real-lock.json", "{}");
@@ -155,6 +198,22 @@ describe("the store: a miss prefetches once, a hit does not, and nothing but the
     const refused = await ensureDependencies(store, plan, linking, options());
     expect(refused).toMatchObject({ ok: false });
     expect((refused as { reason: string }).reason).toContain("holds a symbolic link");
+    expect(await storedDependencies(store, plan)).toBeUndefined();
+  });
+
+  it("a data folder the prefetch replaced with a link is never followed into the worker's files", async () => {
+    await put("package.json", '{"name":"x"}');
+    await put("package-lock.json", '{"lockfileVersion":3}');
+    const plan = (await plans()).plans[0]!;
+    const outside = join(base, "worker-secret");
+    await put("token.txt", "SECRET", outside);
+    const linked: PrefetchRun = { async run() {
+      const root = await mkdtemp(join(base, "prefetch-"));
+      await mkdir(join(root, ".agentx-cache"), { recursive: true });
+      await symlink(outside, join(root, ".agentx-cache", "npm"));
+      return { ok: true, root, cleanup: async () => { await rm(root, { recursive: true, force: true }); } };
+    } };
+    expect(await ensureDependencies(store, plan, linked, options())).toEqual({ ok: false, reason: "the npm packages install left no data to keep" });
     expect(await storedDependencies(store, plan)).toBeUndefined();
   });
 
