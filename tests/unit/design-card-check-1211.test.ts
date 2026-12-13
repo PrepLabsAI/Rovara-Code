@@ -32,7 +32,7 @@ describe("the design card's check lines", () => {
     const w = await world({ holdAnswerable: true });
     await toRound(w);
     const closed = closeUnstartedCheck((await taskOf(w)).workflow, "2026-12-11T12:00:00.000Z", "no_model_source");
-    expect(planCheckOf(closed)).toEqual({ lines: [{ text: "Design review did not run: no model was available for it.", blocking: false }] });
+    expect(planCheckOf(closed)).toEqual({ lines: [{ text: "Design review did not run: no model was available for it.", blocking: false }], verdict: "The design check did not run." });
   });
 
   it("a review still running shows nothing, and a task with no design review keeps the plan check's own lines (none here)", async () => {

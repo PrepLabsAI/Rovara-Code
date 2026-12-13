@@ -7,7 +7,7 @@
 //  - Source code is the read rule's (`paths`): a reader who may not read source sees how many files change, never their names (and no path in a risk reason).
 //  - Money is the reader's (`money`): a reader who may not see the task's figures gets no cost, limit or minutes.
 import {
-  planCardWaitingOn, PlanCardViewSchema, type PlanCardApprovalField, redactText, type DecisionRisk, type PlanCardKind, type PlanCardView, type PlanDocument, type PlanOneScreen, type PlanRiskWord, type RunEstimate, type TaskViewCore, type WorkflowArtifact, type WorkflowSnapshot,
+  planCardWaitingOn, PlanCardViewSchema, approvalFieldAsInputField, type PlanCardApprovalField, type PlanSetupChangeItem, redactText, type DecisionRisk, type PlanCardKind, type PlanCardView, type PlanDocument, type PlanOneScreen, type PlanRiskWord, type RunEstimate, type TaskViewCore, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { plainPointOf } from "../decisions/plain-point.js";
 import { critiqueIsOfEarlierVersion } from "../../rovara-code/critique-lines.js";
@@ -18,6 +18,7 @@ import { designCardFactsOf } from "../design-review/card-source.js";
 import { gradeApprovalRisk } from "../design-review/decision.js";
 import { designNotRunLine } from "../design-review/not-run.js";
 import { planChangeFilesOf, planFactsOf } from "../decisions/plan-risk.js";
+import { alsoApprovingOf } from "./also-approving.js";
 import { riskTierOf } from "../decisions/risk-tier.js";
 import { currentDocumentType, planBlockingProblems } from "../decisions/workflow-subject.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -119,7 +120,9 @@ export function planCardResultOfDocument(loaded: LoadedDocument, workflow: Workf
     const reason = risk.reason === undefined ? undefined : redactText(input.paths ? risk.reason : withoutPathsIn(risk.reason));
     const problems = kind === "plan" ? planBlockingProblems(workflow).map((problem) => redactText(input.paths ? problem : withoutPathsIn(problem))) : [];
     const kept = planOneScreenSalvaging(plan, { kind, risk: risk.word, riskReason: reason, estimate: input.estimate, limitUsd: input.limitUsd, paths: input.paths, ...(problems.length === 0 ? {} : { problems }) });
-    return { card: kept.card, ...(kept.dropped.length === 0 ? {} : { dropped: kept.dropped }) };
+    // What approving the plan also approves (its Setup change section, and each lane's group): one builder, shown on the card.
+    const also = alsoApprovingOf({ plan: plan as { setupChanges?: readonly PlanSetupChangeItem[] }, workflow });
+    return { card: also.length === 0 ? kept.card : { ...kept.card, alsoApproving: also }, ...(kept.dropped.length === 0 ? {} : { dropped: kept.dropped }) };
   } catch (error) {
     // The schema refuses a card that does not read (a model's text can break one rule): no card, never a broken one, and the reason is said.
     const rules = error instanceof PlanCardRulesError ? error.rules : ["card:threw"];
@@ -222,7 +225,7 @@ export function planCardViewResultOf(card: PlanOneScreen | undefined, core: Pick
   const planCheck = planCheckOf(more?.workflow);
   // Who may decide is said on both states (a reader who may not decide reads who can); Approve is not offered while a blocking plan-check problem stands (the door refuses it too), and "Ask for changes" is.
   const blocked = planBlockingProblems(more?.workflow).length > 0;
-  const approval = { ...(mayDecide ? { state: "needs_you", ...(fields === undefined || fields.length === 0 ? {} : { fields }) } : { state: "waiting_on", waitingOn: waitingOnSentence(core.wait) }), canApprove: redactText(decidersSentence(more?.askedBy)), ...(blocked ? { approveOffered: false } : {}) };
+  const approval = { ...(mayDecide ? { state: "needs_you", ...(fields === undefined || fields.length === 0 ? {} : { fields, form: fields.map(approvalFieldAsInputField) }) } : { state: "waiting_on", waitingOn: waitingOnSentence(core.wait) }), canApprove: redactText(decidersSentence(more?.askedBy)), ...(blocked ? { approveOffered: false } : {}) };
   const parsed = PlanCardViewSchema.safeParse({ ...card, ...(planCheck === undefined ? {} : { planCheck }), approval });
   return parsed.success ? { card: parsed.data } : { unavailable: { ...CARD_UNAVAILABLE.view, rules: parsed.error.issues.map(ruleCodeOf) } };
 }

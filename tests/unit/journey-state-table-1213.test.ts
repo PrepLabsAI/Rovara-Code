@@ -5,7 +5,7 @@
 //   3. in every open state at least one kind of person holds a move, and the task's owner always holds one (Close, at least);
 //   4. nobody who may not read the task is given a view at all.
 import { describe, expect, it } from "vitest";
-import { WorkflowSnapshotSchema, createWorkflowSnapshot, stopWords, type ActionOffer, type TaskViewAction } from "@agentx/contracts";
+import { InputFieldSchema, PlanCardApprovalFieldSchema, approvalFieldAsInputField, AlsoApprovingGroupSchema, OUTCOME_LABEL, STAGE_LABEL, STATUS_LABEL, TASK_STATUS_STATES, WorkflowSnapshotSchema, createWorkflowSnapshot, stepNameOfStage, stopWords, taskStatusInViewWords, type ActionOffer, type TaskViewAction } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { actionsFor, type ActionCaller, type ActionEnv, type MergeHost, type PlanHost } from "../../packages/broker/src/core/task-actions/index.js";
 import { projectTaskViewCore, stateOf, taskStandingFor, type StandingFacts, type StandingWorkflow } from "../../packages/broker/src/core/task-view/index.js";
@@ -104,7 +104,7 @@ describe("every task state, for every kind of person: someone holds a move the d
         expect(served, `${reader.kind} reads the task`).toBeDefined();
         const view = served!.view;
         const offers: ActionOffer[] = await actionsFor(env, caller, task);
-        const offered = new Set(offers.map((offer) => offer.id));
+        const offered = new Set<string>(offers.map((offer) => offer.id));
         const buttons = idsOf(view);
         // 2. every button that can be pressed is a move the door accepts for this reader.
         for (const button of buttons.filter(pressable)) expect(offered.has(button.id), `${reader.kind}: ${button.id} is not among the reader's own offers`).toBe(true);
@@ -192,5 +192,64 @@ describe("the moves the review found missing are in the view", () => {
       expect(view.status).toBe("needs_you");
       expect(view.action?.id).toBe("feedback.retry-review");
     });
+  });
+});
+
+describe("J14: one status vocabulary and one step-name set", () => {
+  it("the notifier's tables are the contracts' own (Slack, Linear and the pull request cannot say another word)", async () => {
+    const words = await import("../../packages/broker/src/core/notifier/words.js");
+    expect(words.STATUS_LABEL).toBe(STATUS_LABEL);
+    expect(words.OUTCOME_LABEL).toBe(OUTCOME_LABEL);
+    expect(words.STAGE_LABEL).toBe(STAGE_LABEL);
+  });
+  it("the older status line (DM, email, inbox) starts with one of the six status words in every state", () => {
+    const six = Object.values(STATUS_LABEL);
+    for (const state of TASK_STATUS_STATES) {
+      const line = taskStatusInViewWords({ state });
+      expect(six.some((word) => line.startsWith(word)), `${state}: ${line}`).toBe(true);
+    }
+    expect(taskStatusInViewWords({ state: "ready_to_merge" })).toBe("Needs you: ready to merge");
+    expect(taskStatusInViewWords({ state: "planning" })).toBe("Working: planning");
+  });
+  it("every workflow stage has one step name, from the same four", () => {
+    const names = new Set(["Plan", "Build", "Proof", "Pull request"]);
+    for (const stage of ["UNDERSTAND", "PLAN", "PLAN_CRITIQUE", "PLAN_REVIEW", "IMPLEMENT", "VERIFY", "REVIEW", "PULL_REQUEST", "WAIT_FOR_MERGE"]) expect(names.has(stepNameOfStage(stage)), stage).toBe(true);
+  });
+});
+
+describe("integration check 1213: what approving also approves, and one form dialect", () => {
+  it("the plan's Setup change section is the `setup_change` group, one line per item, and a plan with none has no group", async () => {
+    const { alsoApprovingOf } = await import("../../packages/broker/src/core/task-view/also-approving.js");
+    expect(alsoApprovingOf({ plan: {} })).toEqual([]);
+    const groups = alsoApprovingOf({ plan: { setupChanges: [
+      { id: "s1", kind: "command", area: "test", repo: "api", line: "npm run db:migrate", reason: "the tests need the table" },
+      { id: "s2", kind: "variable", name: "STRIPE_WEBHOOK_SECRET", reason: "the webhook reads it" },
+      { id: "s3", kind: "dependency", service: "Postgres", reason: "the new query" },
+    ] as never } });
+    expect(groups).toHaveLength(1);
+    expect(AlsoApprovingGroupSchema.safeParse(groups[0]).success).toBe(true);
+    expect(groups[0]).toMatchObject({ kind: "setup_change", title: "Setup changes in this plan" });
+    expect(groups[0]!.lines).toEqual(expect.arrayContaining([expect.stringContaining("npm run db:migrate"), expect.stringContaining("STRIPE_WEBHOOK_SECRET"), expect.stringContaining("Postgres")]));
+  });
+
+  it("every plan-card and merge input reads as a registry InputField (one dialect), tick boxes keep their value", () => {
+    const fields = [
+      PlanCardApprovalFieldSchema.parse({ id: "reason", kind: "text", label: "A line on why", required: true }),
+      PlanCardApprovalFieldSchema.parse({ id: "left_out_ack", kind: "tick", label: "I accept that these parts are left out", required: true, value: "yes", lines: ["Refunds"] }),
+      PlanCardApprovalFieldSchema.parse({ id: "checks", kind: "pick_many", label: "Optional checks", required: false, max: 2, options: [{ value: "a", label: "A", selected: true }, { value: "b", label: "B", selected: false }] }),
+      PlanCardApprovalFieldSchema.parse({ id: "accept_unchecked", kind: "tick", label: "2 requirements could not be checked", required: true, value: "2" }),
+    ];
+    const converted = fields.map(approvalFieldAsInputField);
+    for (const field of converted) expect(InputFieldSchema.safeParse(field).success, JSON.stringify(field)).toBe(true);
+    expect(converted[1]).toMatchObject({ kind: "choice", checkbox: true, options: [{ value: "yes" }], lines: ["Refunds"] });
+    expect(converted[3]).toMatchObject({ options: [{ value: "2" }] });
+    expect(converted[2]).toMatchObject({ kind: "pick-many", max: 2 });
+  });
+
+  it("the plan check's verdict never says no problems above a listed problem", async () => {
+    const { planCheckVerdictOf } = await import("../../packages/broker/src/core/task-view/plan-card.js");
+    expect(planCheckVerdictOf([{ blocking: true }, { blocking: false }])).toBe("1 blocking problem found, and 1 note.");
+    expect(planCheckVerdictOf([{ blocking: false }])).toBe("No blocking problems, 1 note.");
+    expect(planCheckVerdictOf([])).toBe("No problems found.");
   });
 });

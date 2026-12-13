@@ -4,6 +4,7 @@
 // block) and the person is told to ask for it in smaller pieces. Browser-safe: nothing here imports a Node module.
 import { z } from "zod";
 import { estimateWords } from "./money-words.js";
+import { InputFieldSchema, type InputField } from "./task-actions.js";
 import { NO_CHECK_KINDS } from "./plan-no-check-kinds.js";
 
 /** The most characters the card's text holds. */
@@ -77,6 +78,12 @@ export const PlanCardRowsSchema = z.object({
   cost: oneLine(200).optional(),
 }).strict();
 
+/** What a plan's approval also covers, by kind (fixed list: a lane that needs another kind adds it here, with the view contract). */
+export const ALSO_APPROVING_KINDS = ["setup_change", "sign_up_setup", "fakes", "test_services", "prompt_checks"] as const;
+export type AlsoApprovingKind = (typeof ALSO_APPROVING_KINDS)[number];
+export const AlsoApprovingGroupSchema = z.object({ kind: z.enum(ALSO_APPROVING_KINDS), title: oneLine(80), lines: z.array(oneLine(240)).min(1).max(8), after: oneLine(200).optional() }).strict();
+export type AlsoApprovingGroup = z.infer<typeof AlsoApprovingGroupSchema>;
+
 const planOneScreenShape = {
   kind: z.enum(PLAN_CARD_KINDS),
   /** The card's label: "Plan to approve", "Design to approve" or "Requirements to approve". */
@@ -110,6 +117,11 @@ const planOneScreenShape = {
   /** The plan check's whole result as lines (the latest check of this version of the plan): each point with `blocking`, and when the check ran. Absent when nobody checked this plan. `problems` above is its blocking lines, cut for the card. */
   /** `verdict` (JOURNEY-CODE): the check's one-line result, counted by Code from the very lines beside it ("2 blocking problems found.", "No problems found."), so the header can never say "no problems" above listed problems. A surface prints it; it never counts the lines itself. */
   planCheck: z.object({ lines: z.array(z.object({ text: oneLine(200), blocking: z.boolean() }).strict()).min(1).max(PLAN_ONE_SCREEN_PLAN_CHECK_MAX), ranAt: z.string().min(1).max(64).optional(), verdict: oneLine(120).optional() }).strict().optional(),
+  /**
+   * JOURNEY-CODE (integration check 1213, issue 2): what approving this plan ALSO approves, one group per kind, so the person never approves commands, fakes or services they were not shown. One group per kind, in a fixed order; each lane adds its own
+   * group through `core/task-view/also-approving.ts`, never a member of its own. `after` is the one line that says what happens next ("Rovara starts these for the checks. Nothing to approve." for an informational group).
+   */
+  alsoApproving: z.array(AlsoApprovingGroupSchema).min(1).max(ALSO_APPROVING_KINDS.length).optional(),
   /** What happens when the person approves ("After you approve, Rovara writes the code and opens a pull request. Nothing merges without you."). */
   nextStep: oneLine(200),
   /** The characters the text below takes on screen (always at most the cap). */
@@ -153,12 +165,29 @@ export const PlanCardApprovalFieldSchema = z.object({ id: z.enum(PLAN_CARD_APPRO
 export type PlanCardApprovalField = z.infer<typeof PlanCardApprovalFieldSchema>;
 export const PlanCardApprovalSchema = z.object({
   state: z.enum(PLAN_CARD_APPROVAL_STATES), waitingOn: oneLine(200).optional(), fields: z.array(PlanCardApprovalFieldSchema).max(9).optional(),
+  /** JOURNEY-CODE: the same inputs as `fields`, in the registry's ONE form dialect (`InputField`, as `TaskViewAction.fields` carries them). A surface draws this list with its one form; `fields` stays for older readers. */
+  form: z.array(InputFieldSchema).max(9).optional(),
   /** Who may decide this card, as ONE finished sentence naming the asker and the two roles ("Dana (who asked), a project maintainer or a company admin"). Present on both states, so a reader who may not decide reads who can. */
   canApprove: oneLine(240).optional(),
   /** False while a blocking plan-check line stands: no approve action is sent and the page offers "Ask for changes" first. Absent: Approve is offered to a reader who may decide. */
   approveOffered: z.boolean().optional(),
 }).strict();
 export type PlanCardApproval = z.infer<typeof PlanCardApprovalSchema>;
+
+/**
+ * An approval or merge input in the registry's one form dialect (JOURNEY-CODE: no lane adds another form shape). A text is a text box; a tick is a one-option checkbox choice that sends its `value` (heading and lines above it); a pick_many is a pick-many.
+ */
+export function approvalFieldAsInputField(field: PlanCardApprovalField): InputField {
+  if (field.kind === "text") return { kind: "text", id: field.id, label: field.label.slice(0, 120), required: field.required, max: 3_000, multiline: true, ...(field.min === undefined ? {} : { min: field.min }) };
+  if (field.kind === "pick_many") {
+    const options = (field.options ?? []).slice(0, 100).map((option) => ({ value: option.value.slice(0, 200), label: option.label.slice(0, 120), selected: option.selected }));
+    return { kind: "pick-many", id: field.id, label: field.label.slice(0, 120), min: 0, max: Math.max(1, Math.min(100, field.max ?? options.length)), options: options.length === 0 ? [{ value: "none", label: "None" }] : options };
+  }
+  return {
+    kind: "choice", id: field.id, label: field.label.slice(0, 120), required: field.required, checkbox: true, options: [{ value: (field.value ?? "yes").slice(0, 200), label: field.label.slice(0, 120) }],
+    ...(field.lines === undefined ? {} : { lines: field.lines.slice(0, 5).map((line) => line.slice(0, 300)) }),
+  };
+}
 
 /** The card as the task view serves it: the card and where this reader stands. */
 export const PlanCardViewSchema = z.object({ ...planOneScreenShape, approval: PlanCardApprovalSchema }).strict()

@@ -2,7 +2,7 @@
 // nothing; the route resolves the facts (the proof, the reader's relation to the task, the merge risk) and passes them in. Every sentence is fixed words and the task's own names; nothing is model text. A member whose fact is not there is
 // left out, never made up.
 import {
-  MERGE_PROOF_WORDS, MERGE_UNPROVEN_LISTED_MAX, consistentProof, mergeProofInputsOf, mergeProofStandingOf, proofSummaryLineOf, requirementShownState, type TaskViewMergeUnproven, pickJobWords, pickModelName, redactText, overrideNameOf, type ActionOffer, type ModelPick, type ProofSummary, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewOverride, type TaskViewStep,
+  MERGE_PROOF_WORDS, MERGE_UNPROVEN_LISTED_MAX, approvalFieldAsInputField, consistentProof, mergeProofInputsOf, mergeProofStandingOf, proofSummaryLineOf, requirementShownState, type TaskViewMergeUnproven, pickJobWords, pickModelName, redactText, overrideNameOf, type ActionOffer, type ModelPick, type ProofSummary, type TaskViewApproval, type TaskViewCore, type TaskViewMergeApproval, type TaskViewNeeds, type TaskViewOverride, type TaskViewStep,
 } from "@agentx/contracts";
 import { taskOwnerKey } from "../../developer/task-records.js";
 import type { OverrideRow } from "../task-flow/overrides.js";
@@ -37,7 +37,8 @@ export function mergeApprovalOf(core: Pick<TaskViewCore, "action">, proof: Proof
   // The merge's own count (`mergeProofStandingOf`): a failed check needs a reason like a failed requirement.
   const standing = mergeProofStandingOf(proof, { noCi: options.noCi });
   const fix = standing.failed > 0 ? offers.find((offer) => offer.id === "work.send-back") : undefined;
-  const inputs = { ...standing, fields: mergeProofInputsOf(standing), ...(fix === undefined ? {} : { askToFix: { id: fix.id, label: MERGE_PROOF_WORDS.askToFix, allowed: true } }) };
+  const merged = mergeProofInputsOf(standing);
+  const inputs = { ...standing, fields: merged, ...(merged.length === 0 ? {} : { form: merged.map(approvalFieldAsInputField) }), ...(fix === undefined ? {} : { askToFix: { id: fix.id, label: MERGE_PROOF_WORDS.askToFix, allowed: true } }) };
   if (options.countHeld === true) return inputs;
   const notProven = mergeUnprovenOf(proof);
   // Beta 1211: the proof summary rides on the merge move, so "Ready to merge" is never drawn alone beside requirements that are not proven. It asks nothing: the inputs above stay the only gate.
