@@ -57,6 +57,11 @@ export interface CheckRunners {
   beginCheck?(checkId: string): void;
   /** Worker-owned reports for the most recent round; absent means the ordinary workspace reports. */
   reportRoot?(): string;
+  /**
+   * CLEAN-PROOF-2: the name of the container the next command runs in, when it is not the task's working sandbox (a clean proof round makes its own, on first use). Whatever must be joined to that container (the general fakes' network) asks here.
+   * Absent: the working sandbox.
+   */
+  sandboxName?(): Promise<string | undefined>;
   /** Worker-owned execution scope (multi-repo): creates and releases the round's checkout. */
   scopeRound?(plan: CheckPlan, signal: AbortSignal, run: (runners: CheckRunners) => Promise<CheckRound>, remainingMs: () => number): Promise<CheckRound>;
   /** Applies old-code phases inside that execution scope, leaving the candidate directories alone. */
@@ -276,6 +281,13 @@ async function runChecksRound(
   }
 }
 
+/** Puts the round's services back as seeded. CLEAN-PROOF-2: a round that could not be made on a clean copy says why, in the sentence it was refused with (a `CheckNotRunError`); any other failure is the services', as before. */
+async function freshServicesOutcome(runners: CheckRunners, signal: AbortSignal, joinMs: number): Promise<{ ok: true } | { ok: false; refusal?: string }> {
+  let refusal: string | undefined;
+  const fresh = await untilAborted(Promise.resolve().then(() => runners.freshServices?.(signal)), signal, joinMs, runners.kind ?? "local").then(() => true, (error: unknown) => { if (error instanceof CheckNotRunError) refusal = error.message; return unlessUnconfirmed(error); });
+  return fresh ? { ok: true } : { ok: false, ...(refusal === undefined ? {} : { refusal }) };
+}
+
 async function runChecksRoundIn(
   plan: CheckPlan,
   runners: CheckRunners,
@@ -288,9 +300,9 @@ async function runChecksRoundIn(
   const startedAt = now();
   const entries: CheckEntry[] = [];
   if (runners.freshServices !== undefined && !signal.aborted) {
-    const fresh = await untilAborted(Promise.resolve().then(() => runners.freshServices?.(signal)), signal, joinMs, runners.kind ?? "local").then(() => true, unlessUnconfirmed);
-    if (!fresh) {
-      const note = signal.aborted ? "Rovara stopped before this check ran." : "Rovara did not run this check: the test services could not be put back as they were seeded.";
+    const fresh = await freshServicesOutcome(runners, signal, joinMs);
+    if (!fresh.ok) {
+      const note = signal.aborted ? "Rovara stopped before this check ran." : fresh.refusal ?? "Rovara did not run this check: the test services could not be put back as they were seeded.";
       return { entries: plannedChecks(plan, runners).map((check) => ({ id: check.id, label: check.label, source: check.source, before: check.before, after: "not_run", class: classifyCheck(check.before, "not_run"), output: note, durationMs: 0 })), stopped: signal.aborted };
     }
   }

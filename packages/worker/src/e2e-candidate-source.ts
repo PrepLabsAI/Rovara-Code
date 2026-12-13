@@ -68,7 +68,7 @@ const NOT_A_SHA = "candidate commit is not a full lowercase hex object id";
 const tailOf = (text: string): string => (text.length <= STDERR_TAIL_BYTES ? text : text.slice(text.length - STDERR_TAIL_BYTES)).trim();
 
 /** Runs `git` with the hardened environment and no shell; kills it on abort or when its output passes `maxBytes`. */
-function runGit(args: readonly string[], options: { cwd: string; signal: AbortSignal; maxBytes: number; input?: Buffer }): Promise<Buffer> {
+export function runGit(args: readonly string[], options: { cwd: string; signal: AbortSignal; maxBytes: number; input?: Buffer }): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
     if (options.signal.aborted) { reject(options.signal.reason instanceof Error ? options.signal.reason : new Error("candidate git was cancelled")); return; }
     const child = spawn("git", [...GIT_FLAGS, ...args], { cwd: options.cwd, env: candidateGitEnvironment(), stdio: ["pipe", "pipe", "pipe"] });
@@ -106,7 +106,7 @@ async function plainDirectory(path: string): Promise<void> {
  * defaults, and `objects/info/alternates` naming only the candidate's object directory. Nothing of the candidate repository except its objects is readable
  * by git here, and the throwaway is removed on every path.
  */
-async function withBorrowedObjects<T>(scratchRoot: string, repositoryRoot: string, signal: AbortSignal, use: (gitDir: string) => Promise<T>): Promise<T> {
+export async function withBorrowedObjects<T>(scratchRoot: string, repositoryRoot: string, signal: AbortSignal, use: (gitDir: string) => Promise<T>): Promise<T> {
   const realRepository = await realpath(repositoryRoot).catch(() => { throw new Error(NOT_PLAIN); });
   const gitDirectory = join(realRepository, ".git");
   const objects = join(gitDirectory, "objects");

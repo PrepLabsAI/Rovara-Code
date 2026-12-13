@@ -2,6 +2,8 @@
 import { EVIDENCE_TRUST_CLASS_WORDS } from "./check-kinds.js";
 import { TEST_RESULT_WORDS, checkResultNote } from "./check-result-notes.js";
 import type { CheckReport } from "./checks.js";
+import { inertEvidenceText } from "./evidence-inert.js";
+import { joinProofNotes } from "./proof-note.js";
 
 export const AGENT_ACCOUNT_LABEL = "*Agent's account:*";
 /** Ruling Z: the line a turn adds when the pull request it opened is a draft, whatever the turn's own reports said. */
@@ -63,6 +65,9 @@ function reportLines(report: CheckReport): string[] {
   for (const label of labels(report, "already_failing")) lines.push(`Already failing before this change: ${label}.`);
   for (const label of labels(report, "failing_no_before")) lines.push(`Fails now, with no earlier result: ${label}.`);
   lines.push(...testResultLines(report));
+  // CLEAN-PROOF-2: a check that ran with something Rovara could not fully vouch for (private packages from the task's workspace, a round not on a clean copy) is said in the reply too, never only on the Proof tab.
+  const notes = [...new Set(report.checks.flatMap((check) => (check.proofNote !== undefined && (check.after === "passed" || check.after === "failed" || check.after === "timed_out") ? [check.proofNote] : [])))];
+  if (notes.length > 0) lines.push(`Proof note: ${inertEvidenceText(notes.reduce<string | undefined>((joined, note) => joinProofNotes(joined, note), undefined)!, 160)}.`);
   return lines;
 }
 

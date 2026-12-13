@@ -8,7 +8,7 @@ import {
 } from "@agentx/contracts";
 import { PLAN_UNREADABLE_NEXT, budgetExhaustedWords, legacyWorkflowStopOf, planUnreadableWords, splitTextAtLines, typedStopOf, workflowStopOf, type PlanUnreadableCategory } from "@agentx/contracts";
 import { stopSentence } from "../core/notifier/words.js";
-import { DECISION_LABELS, GENERAL_FAKE_MADE_NOTE, browserRunnerSentenceOf, isCandidateCaptureBlockReason } from "@agentx/contracts";
+import { DECISION_LABELS, GENERAL_FAKE_MADE_NOTE, browserRunnerSentenceOf, isCandidateCaptureBlockReason, proofNotesSummaryOf } from "@agentx/contracts";
 import { E2E_OWNER_SENTENCES } from "../e2e/owner-sentences.js";
 import { WORKFLOW_ACTION_IDS } from "./workflow-actions.js";
 import { reviewOnlyMessages } from "../core/proof/agent-rerun.js";
@@ -319,9 +319,12 @@ function currentReviews(workflow: WorkflowSnapshot) {
   return (workflow.reviews ?? []).filter((review) => current === undefined || review.candidateDigest === current);
 }
 
-/** General fakes (DEC 234): the words that follow any "checks passed" line when a Rovara-made fake answered one of the checks; "" otherwise. */
+/** General fakes (DEC 234): the words that follow any "checks passed" line when a Rovara-made fake answered one of the checks, and any proof note (CLEAN-PROOF-2); "" otherwise. */
 function madeChecksNote(workflow: WorkflowSnapshot): string {
-  return workflow.verification?.results.some((result) => result.madeByRovara === true) === true ? ` (${GENERAL_FAKE_MADE_NOTE}: a check was answered by a Rovara-made fake)` : "";
+  const made = workflow.verification?.results.some((result) => result.madeByRovara === true) === true ? ` (${GENERAL_FAKE_MADE_NOTE}: a check was answered by a Rovara-made fake)` : "";
+  // CLEAN-PROOF-2: a result's proof note (private packages from the task's workspace, a round not on a clean copy) follows the same line, so the message never reads cleaner than the record.
+  const noted = proofNotesSummaryOf(workflow.verification?.results ?? []);
+  return `${made}${noted === undefined ? "" : ` (${noted})`}`;
 }
 
 function checkedAndPassing(workflow: WorkflowSnapshot): boolean {
@@ -849,7 +852,7 @@ function stageCopyOf(context: WorkflowMessageContext): { text: string; buttons: 
   // General fakes (DEC 234): a check a Rovara-made fake answered is never said to have passed on its own word.
   const madeNote = reviewOnly ? "" : madeChecksNote(workflow);
   // Never quietly unverified: nothing ran says "Not verified"; a rerun of the builder's own tests says what it showed.
-  const allPassed = reviewOnly ? reviewOnlyMessages(workflow).allPassed : `${passed === undefined ? "The checks passed." : passed === 1 ? "The check passed." : `All ${passed} checks passed.`}${madeNote}`;
+  const allPassed = reviewOnly ? reviewOnlyMessages(workflow).allPassed : `${passed === undefined ? "The checks passed" : passed === 1 ? "The check passed" : `All ${passed} checks passed`}${madeNote}.`;
   const checksAndReviewsPassed = reviewOnly ? reviewOnlyMessages(workflow).reviewed : `Checks and reviews passed.${madeNote}`;
   if (context.publishFailure !== undefined && workflow.stage === "PULL_REQUEST") return publishFailed(context, exits, context.publishFailure);
   switch (`${workflow.stage}/${workflow.state}`) {

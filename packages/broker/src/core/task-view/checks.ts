@@ -165,12 +165,14 @@ function stateOfResult(result: VerificationResult, verified: Verified, running: 
   return result.alreadyFailing === true ? "known_failing" : failedState(packed);
 }
 
-/** The words of a row that did not give a verdict on the change: why it could not run, or that it failed before the change too. Nothing for any other row. */
+/** The words of a row that did not give a verdict on the change (why it could not run, or that it failed before the change too), and the proof note of a check that ran (CLEAN-PROOF-2). Nothing for any other row. */
 export function reasonOf(workflow: WorkflowSnapshot, verified: Verified, checkId: string, state: CheckState): string | undefined {
   if (verified.kind !== "current") return undefined;
-  if (state === "known_failing") return CHECKS_WORDS.alreadyFailing;
-  if (state !== "unverified") return undefined;
   const result = workflow.verification?.results.find((entry) => entry.checkId === checkId);
+  // CLEAN-PROOF-2: a check that ran to a result with something Rovara could not fully vouch for says so on its row, a pass included.
+  const note = result?.proofNote === undefined || (result.status !== "PASS" && result.status !== "FAILED") ? undefined : words(result.proofNote, 160);
+  if (state === "known_failing") return note === undefined ? CHECKS_WORDS.alreadyFailing : `${CHECKS_WORDS.alreadyFailing}; ${note}`;
+  if (state !== "unverified") return note;
   return result === undefined ? undefined : `${CHECKS_WORDS.couldNotRun}: ${result.reason === undefined ? (result.status === "UNKNOWN" ? "it did not run" : "its command couldn't run") : words(result.reason, 160)}`;
 }
 
