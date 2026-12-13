@@ -2,13 +2,13 @@
 //
 // Every entry is one official release archive, named by URL, exact size and SHA-256. The store installs an archive only when the bytes it downloaded hash to `sha256`; there is no other way a tool gets in, and nothing in this file
 // is read from a repository, a task or a person's message. Adding a tool is a reviewed change to this file: copy the checksum from the vendor's own page (Adoptium's API, `static.rust-lang.org/dist/<file>.sha256`, the
-// python-build-standalone release's SHA256SUMS), and check it against a download once. The image's own tools (Temurin 21, Rust 1.100, Python 3.12, Go 1.26, Node) are baked and pinned in environments/base/Dockerfile and are
+// python-build-standalone release's SHA256SUMS), and check it against a download once. The image's own tools (Temurin 21, Rust 1.100, Python 3.12, Go 1.26.12, Node) are baked and pinned in environments/base/Dockerfile and are
 // not repeated here.
 //
 // Linux x86-64 only (the universal x86 image decision): a host of another architecture finds no entry and the tool reads as not offered.
 
-/** The tools the store holds. The key of an entry is a JDK major (`17`), a Python minor (`3.10`), or a full Rust or Go version (`1.85.1`). */
-export type StoreTool = "jdk" | "python" | "rust" | "go";
+/** The tools the store holds as manifest lines. The key of an entry is a JDK major (`17`), a Python minor (`3.10`), or a full Rust version (`1.85.1`). Gradle, Maven and Go releases are installed by version (tool-store.ts, tool-store-go.ts). */
+export type StoreTool = "jdk" | "python" | "rust";
 
 export interface ToolEntry {
   tool: StoreTool;
@@ -45,8 +45,7 @@ export const TOOL_MANIFEST: readonly ToolEntry[] = [
   // Rust: the standalone installers (rustc, cargo and the x86-64 standard library only). 1.100.0 is the image's own. The pin file of a repository names a version; rustup is never involved in a round.
   { tool: "rust", version: "1.75.0", release: "rust-1.75.0", url: `${RUST}/rust-1.75.0-x86_64-unknown-linux-gnu.tar.xz`, bytes: 156_249_584, sha256: "6bf166ddcad545aa26aa2d12a186454d7697133b52b7fbbd271ce3ee1ecfedc6", strip: 1, install: "rust-install-sh" },
   { tool: "rust", version: "1.85.1", release: "rust-1.85.1", url: `${RUST}/rust-1.85.1-x86_64-unknown-linux-gnu.tar.xz`, bytes: 182_566_732, sha256: "912c76f602f5f630138fca2388b2688c2c1aabcf823d71890b2b9155f743792e", strip: 1, install: "rust-install-sh" },
-  // Go: none today. The image carries Go 1.26.11, the newest release, and a go.mod can only ask for something newer by naming a release that does not exist yet; an older one is satisfied by the image's. The store
-  // takes Go archives (`https://go.dev/dl/go<version>.linux-amd64.tar.gz`, strip 1) the day one is needed, by adding a line here.
+  // Go is not a line here: a go.mod can name any release newer than the image's (1.26.12), so the store installs the exact release a go.mod names from go.dev's own release list, with the SHA-256 it publishes (tool-store-go.ts).
 ];
 
 /** The entries of one tool, in manifest order. */

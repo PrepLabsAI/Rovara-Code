@@ -15,10 +15,10 @@ import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
 import { DEFAULT_NODE_MAJOR, detectNodeMajor } from "./env-detect/node-version.js";
 import { chooseJava, DEFAULT_JAVA_MAJOR, JAVA_PROGRAMS } from "./runtime-java.js";
 import { choosePython, IMAGE_PYTHON, isPythonProgram, OFFERED_PYTHON } from "./runtime-python.js";
-import { chooseGo } from "./runtime-go.js";
+import { chooseGo, DEFAULT_GO, isGoProgram } from "./runtime-go.js";
 import { chooseRust, chooseStoredRust, isRustProgram, RUSTUP_BIN } from "./runtime-rust.js";
-import { chooseStoredGo, isGoProgram } from "./runtime-go.js";
 import { createStoreView, toolStoreRoot, type StoreView } from "./tool-store.js";
+import { goStoreView } from "./tool-store-go.js";
 
 /** Where the image keeps the Nodes that are not the default (environments/base/Dockerfile). Node 22 is the image's own and has no folder. */
 export const NODE_24_BIN = "/opt/rovara/node/24/bin";
@@ -51,7 +51,7 @@ function imageJdks(): Readonly<Record<number, string>> {
 }
 /** The store this machine's environment names, or undefined (none set, or not a plain path: then there is no store, and nothing is offered from it). */
 function machineStore(): StoreView | undefined {
-  try { const root = toolStoreRoot(); return root === undefined ? undefined : createStoreView(root); } catch { return undefined; }
+  try { const root = toolStoreRoot(); return root === undefined ? undefined : { ...createStoreView(root), ...goStoreView(root) }; } catch { return undefined; }
 }
 /** The catalogue of this machine: the image's tools, and the tool store when there is one. `proof`: for a check or a sealed round. */
 export function machineCatalogue(proof = false): Catalogue {
@@ -214,26 +214,24 @@ async function proofRust(versions: Parameters<typeof chooseStoredRust>[0], catal
   return { used: { rust: choice.used }, pathPrefix: [`${got.root}/bin`] };
 }
 
-// ---- Go (nothing to select: the `go` command switches toolchains itself; this records which Go that is)
+// ---- Go
 
 const goChooser: Chooser = {
   tool: "go",
   files: ["go.mod"],
   async choose(reader, catalogue) {
-    const versions = await readVersions({ ...reader, truncated: false }, ".");
-    if (catalogue.proof !== true) {
-      const choice = chooseGo(versions);
-      return choice === undefined ? undefined : { used: { go: choice.used } };
-    }
-    // A proof command never lets `go` switch itself (GOTOOLCHAIN=local): a Go newer than the image's is a store Go, or a refusal in words.
-    const store = catalogue.store;
-    const choice = chooseStoredGo(versions, store?.offered("go") ?? []);
-    if (choice === undefined) return undefined;
-    if (choice.refusal !== undefined) return { used: { go: choice.used }, refuse: { runs: isGoProgram, sentence: choice.refusal } };
-    if (choice.stored === undefined || store === undefined) return { used: { go: choice.used } };
-    const got = store.root("go", choice.stored) !== undefined ? { root: store.root("go", choice.stored)! } : await store.install("go", choice.stored);
-    if ("failed" in got) return { used: { go: `needs ${choice.stored}` }, refuse: { runs: isGoProgram, sentence: `needs Go ${choice.stored}; ${got.failed}` } };
-    return { used: { go: choice.used }, pathPrefix: [`${got.root}/bin`] };
+    const asked = chooseGo(await readVersions({ ...reader, truncated: false }, "."));
+    if (asked === undefined) return undefined;
+    const proof = catalogue.proof === true;
+    // The image's Go satisfies go.mod (the `go` command is never asked to switch, so GOTOOLCHAIN is not touched).
+    if (asked.used === DEFAULT_GO) return { used: { go: DEFAULT_GO } };
+    // A Go newer than the image's. A proof command never lets `go` switch itself (GOTOOLCHAIN=local, proof-tools.ts): it gets the store's Go or a refusal in words. A work command (the agent's shell, setup, Get ready) on a machine without a
+    // store, or whose install failed, is left as before: the `go` command fetches the toolchain itself when the command has the network, and the run records which Go that is.
+    const got = await catalogue.store?.goToolchain?.(asked.used);
+    if (got !== undefined && !("failed" in got)) return { used: { go: got.version }, pathPrefix: [`${got.root}/bin`], env: { GOTOOLCHAIN: "local" } };
+    if (!proof) return { used: { go: asked.used } };
+    const why = got === undefined ? `Rovara offers Go ${DEFAULT_GO}` : got.failed;
+    return { used: { go: got === undefined ? asked.used : `needs ${asked.used}` }, refuse: { runs: isGoProgram, sentence: `needs Go ${asked.used}; ${why}` } };
   },
 };
 
@@ -301,8 +299,9 @@ export async function toolchainUsedIn(directory: string, catalogue: Catalogue = 
 
 /**
  * What a PROOF command could not be given for this folder, in words (`needs Go 1.27.5; Rovara offers Go 1.26.12`): the same decision a check makes (the image's tools and the tool store only; GOTOOLCHAIN is `local`), asked of the folder without
- * starting anything. Get ready reads it so a repository whose checks could never run offline is never "ready" (beta trial 4: go.mod asked for Go 1.27.5, the image has 1.26.12, Get ready said READY and the proof round could not run a test). A tool the
- * store offers (and could install) is not a refusal: nothing is installed here.
+ * starting anything. Get ready reads it so a repository whose checks could never run offline is never "ready" (beta trial 4: go.mod asked for Go 1.27.5, the image has 1.26.12, Get ready said READY and the proof round could not run a test). A JDK, Python or
+ * Rust the store offers (and could install) is not a refusal and is not installed here; a Go release IS provided here (installed into the store, as a check would have it), so a Go that cannot be had reads with the real reason
+ * (`needs Go 1.27.5; the download from go.dev was blocked`) and one that can be had reads as nothing to say.
  */
 export async function toolchainRefusalsIn(directory: string, catalogue: Catalogue = machineCatalogue(true)): Promise<string[]> {
   const store = catalogue.store;
