@@ -27,7 +27,7 @@ import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS } from "../decisions/tier-rev
 import { checkingModelOf, tierReviewTask, type CheckingModel, type TierMeterAnswer } from "./tier-review-calls.js";
 import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, reserveReviewerCall } from "./tier-review-budget.js";
 import { reviewRovaraTest, SENT_UNANSWERED, STARTUP_UNCLEAR, type TestReviewResults } from "./test-review.js";
-import { sourceHasStartupHook } from "./startup-coverage.js";
+import { PROSE_PATH, sourceHasStartupHook } from "./startup-coverage.js";
 
 /** Where the reviews of a candidate are kept. */
 export const testReviewsKey = (workspace: DocumentKey, candidateDigest: string): DocumentKey => ({ ...workspace, sk: `TEST_REVIEWS#${candidateDigest}` });
@@ -302,7 +302,7 @@ async function askOwedReviews(deps: TaskFlowDeps, task: TaskRecord, input: TestR
   const checking = await checkingModelOf(deps, task.workspaceId).catch(() => undefined);
   const call = deps.tierReviewCall;
   const testDiff = input.files.filter((file) => isTestPath(file.path) && file.status !== "removed" && (file.patch ?? "") !== "").map((file) => `--- ${file.path}\n${file.patch}`).join("\n").slice(0, REVIEW_PATCH_MAX_CHARS + 1);
-  const ask: OneReviewInput = { proof, workflow, digest, workspace: location.workspaceKey, checking, call, testDiff, testSources: testSourcesOf(input.files), codeHasStartup: sourceHasStartupHook(input.files.filter((file) => !isTestPath(file.path) && file.status !== "removed").map((file) => file.patch ?? "")) };
+  const ask: OneReviewInput = { proof, workflow, digest, workspace: location.workspaceKey, checking, call, testDiff, testSources: testSourcesOf(input.files), codeHasStartup: sourceHasStartupHook(input.files.filter((file) => !isTestPath(file.path) && !PROSE_PATH.test(file.path) && file.status !== "removed").map((file) => file.patch ?? "")) };
   for (const [key, owedReview] of owed) {
     const result = await askOneReview(deps, task, ask, key, owedReview);
     if (result === "lost") done.lost += 1;

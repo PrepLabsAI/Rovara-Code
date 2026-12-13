@@ -3,7 +3,7 @@
 // Each case names the mutant it kills.
 import { describe, expect, it } from "vitest";
 import { testReviewFailureWords } from "@agentx/contracts";
-import { isStartLine, sourceHasStartupHook, startupCoverageOf } from "../../packages/broker/src/core/build-step/startup-coverage.js";
+import { PROSE_PATH, isStartLine, sourceHasStartupHook, startupCoverageOf } from "../../packages/broker/src/core/build-step/startup-coverage.js";
 import { conditionsAnswerOf, outcomeOfReply } from "../../packages/broker/src/core/build-step/test-review.js";
 
 const DEPENDENCY = "- The answer does not depend on the database being reachable or configured.";
@@ -52,12 +52,20 @@ describe("the startup hooks of the changed source", () => {
     "+    app.before_first_request(init)",
     "+  @PostConstruct\n+  void load() {}",
     "+public class Seeder implements ApplicationRunner {",
-    "+class CatalogConfig(AppConfig):",
-    "+    def ready(self):",
     "+export async function bootstrap() {",
     "+public class Worker : BackgroundService",
-    "+func init() {",
   ])("%s", (patch) => { expect(sourceHasStartupHook([patch])).toBe(true); });
+  // Kills: a hook that every test run of its framework runs anyway (Go init, Django ready, Rails initializers) holding honest unit tests to a start line they never write ("couldn't check").
+  it.each([
+    "@@ -1,3 +1,9 @@\n func init() {\n \tregister()\n }\n+func Health(db DB) string { return \"ok\" }",
+    "+class CatalogConfig(AppConfig):\n+    def ready(self):",
+    "+Rails.application.config.after_initialize do",
+  ])("not a hook, the test run always runs it: %s", (patch) => { expect(sourceHasStartupHook([patch])).toBe(false); });
+  // Kills: a README or config file that names the lifespan reading as code that runs at startup.
+  it("prose and data files are not source", () => {
+    expect(["README.md", "docs/startup.rst", "config/app.yaml", "pyproject.toml"].every((path) => PROSE_PATH.test(path))).toBe(true);
+    expect(["app/main.py", "src/server.ts", "cmd/api/main.go"].some((path) => PROSE_PATH.test(path))).toBe(false);
+  });
   it("a patch with no startup code has none", () => { expect(sourceHasStartupHook(["@@ -1,3 +1,4 @@\n+def add(a, b):\n+    return a + b"])).toBe(false); });
 });
 
@@ -79,11 +87,37 @@ describe("what the test shows, for the requirement", () => {
     expect(cover({ lines: lines("monkeypatch.delenv(\"DATABASE_URL\", raising=False)", "response = client.get(\"/health\")") })).toBe("unclear");
   });
   // Kills: a test file with both a dodge test and a started test passing on the started one without the reviewer saying which it judged.
-  it("both a built client and a started one: unclear until the reviewer quotes the start line", () => {
-    const both = lines("client = TestClient(app)", "def test_two():", "with TestClient(app) as started:");
+  it("both a built client and a started one: unclear until the reviewer quotes the start line in the test that sets the condition", () => {
+    const both = lines("client = TestClient(app)", "def test_two(monkeypatch):", "monkeypatch.delenv(\"DATABASE_URL\")", "with TestClient(app) as started:");
     expect(cover({ lines: both })).toBe("unclear");
-    expect(cover({ lines: both, quoted: ["with TestClient(app) as started:"] })).toBe("started");
+    expect(cover({ lines: both, quoted: ["monkeypatch.delenv(\"DATABASE_URL\")", "with TestClient(app) as started:"] })).toBe("started");
     expect(cover({ lines: both, quoted: ["client = TestClient(app)"] })).toBe("unclear");
+    // A requirement about startup alone (no dependency stated) needs only the quoted start.
+    expect(cover({ requirement: STARTUP, dependencyStated: false, lines: both, quoted: ["with TestClient(app) as started:"] })).toBe("started");
+  });
+  // Kills: a start quoted from ANOTHER test in the file covering the test that set the condition and never started its client.
+  it("a start quoted from another test does not cover the test that set the condition", () => {
+    const twoTests = lines("def test_a():", "with TestClient(app) as c:", "assert c.get('/x').status_code == 200", "def test_b(monkeypatch):", "monkeypatch.delenv(\"DATABASE_URL\")", "client = TestClient(app)", "assert client.get('/health').status_code == 200");
+    expect(cover({ lines: twoTests, quoted: ["monkeypatch.delenv(\"DATABASE_URL\")", "with TestClient(app) as c:"] })).toBe("unclear");
+    // A start in a shared fixture covers the tests after it, unless the test that set the condition built its own client and never entered it.
+    const fixture = lines("@pytest.fixture", "def started():", "with TestClient(app) as c:", "yield c", "def test_b(monkeypatch, started):", "monkeypatch.delenv(\"DATABASE_URL\")", "assert started.get('/health').status_code == 200", "def test_c():", "plain = TestClient(app)");
+    expect(cover({ lines: fixture, quoted: ["monkeypatch.delenv(\"DATABASE_URL\")", "with TestClient(app) as c:"] })).toBe("started");
+    const fixtureDodge = lines("@pytest.fixture", "def started():", "with TestClient(app) as c:", "yield c", "def test_b(monkeypatch):", "monkeypatch.delenv(\"DATABASE_URL\")", "client = TestClient(app)");
+    expect(cover({ lines: fixtureDodge, quoted: ["monkeypatch.delenv(\"DATABASE_URL\")", "with TestClient(app) as c:"] })).toBe("unclear");
+  });
+  // Kills: a name reused by a second test (`client`) for a client it never enters reading as entered because the FIRST test entered its own `client`.
+  it("a client entered in one test does not make another test's client of the same name started", () => {
+    const reused = lines("def test_a():", "client = TestClient(app)", "with client:", "assert client.get('/x').status_code == 200", "def test_b(monkeypatch):", "monkeypatch.delenv(\"DATABASE_URL\")", "client = TestClient(app)", "assert client.get('/health').status_code == 200");
+    expect(cover({ lines: reused, quoted: ["monkeypatch.delenv(\"DATABASE_URL\")"] })).toBe("unclear");
+    const reversed = lines("def test_b(monkeypatch):", "monkeypatch.delenv(\"DATABASE_URL\")", "client = TestClient(app)", "def test_a():", "client = TestClient(app)", "with client:");
+    expect(cover({ lines: reversed, quoted: ["monkeypatch.delenv(\"DATABASE_URL\")"] })).toBe("unclear");
+  });
+  // Kills: an app factory read as a start beside an ASGI client that is never entered (FastAPI runs the lifespan only when the client is entered).
+  it("an app factory beside a client never entered is not a start", () => {
+    const factory = lines("monkeypatch.delenv(\"DATABASE_URL\")", "app = create_app()", "client = TestClient(app)");
+    expect(cover({ lines: factory, quoted: ["monkeypatch.delenv(\"DATABASE_URL\")", "app = create_app()"] })).toBe("unclear");
+    expect(cover({ lines: lines("monkeypatch.delenv(\"DATABASE_URL\")", "app = create_app()", "with TestClient(app) as client:") })).toBe("started");
+    expect(cover({ lines: lines("app = create_app({\"TESTING\": True})", "client = app.test_client()") })).toBe("started");
   });
   // Kills: startup being demanded of every test (a UI or pure-function requirement has no startup).
   it("a requirement that is not about startup or a dependency asks nothing", () => {
