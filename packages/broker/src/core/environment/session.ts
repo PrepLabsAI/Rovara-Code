@@ -355,6 +355,10 @@ export const REPORTED_APP_START = z.object({
 }).strict();
 /** PR-5: the tool versions the run's commands used, by tool (`{ node: "24", java: "17" }`). Short words and numbers only: a value is the worker's fixed table, never repository text, and is checked again here. */
 export const REPORTED_TOOLCHAIN = z.record(z.string().regex(/^[a-z][a-z0-9-]{0,19}$/u), z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._;,<>= -]{0,63}$/u)).refine((used) => Object.keys(used).length <= 8, "at most 8 tools");
+/** What the run saw, kept on the row: N3, an app start only on a row that is itself verified (the clean copy proved the install and the checks first); PR-5, the versions the run's commands used (the profile's `toolchainUsed`). */
+function reportedFacts(body: Pick<RepoResultBody, "app" | "verified" | "toolchain">, refused: boolean): { app?: RepoResultBody["app"]; toolchain?: RepoResultBody["toolchain"] } {
+  return { ...(body.app === undefined || !body.verified || refused ? {} : { app: body.app }), ...(body.toolchain === undefined ? {} : { toolchain: body.toolchain }) };
+}
 /** The body of the worker's `repo_result` callback. Strict: nothing else is read. */
 export const RepoResultBodySchema = z.object({
   kind: z.literal("repo_result"), repo: z.string().min(1).max(200), commit: z.string().regex(/^[a-f0-9]{40,64}$/u), startedFrom: z.enum(["record", "draft", "scan", "none"]),
@@ -473,10 +477,7 @@ async function rowOf(deps: RepoResultDeps, run: RunScope, body: RepoResultBody, 
     install, checks, ...(body.noAutomatedTests === undefined ? {} : { noAutomatedTests: { at, looked: body.noAutomatedTests.looked } }),
     // A line the scan reported is plain by construction; the worker's own lines are checked again here, and a row never says verified for lines other than the ones that ran.
     verified: body.verified && !refused, asks: body.asks.map(askOf), aiCents: body.aiCents, notes, at,
-    // N3: an app start is kept only on a row that is itself verified (the clean copy proved the install and the checks first).
-    ...(body.app === undefined || !body.verified || refused ? {} : { app: body.app }),
-    // PR-5: the versions the run's commands used, kept as the profile's `toolchainUsed`.
-    ...(body.toolchain === undefined ? {} : { toolchain: body.toolchain }),
+    ...reportedFacts(body, refused),
     ...(pinned.base === undefined ? {} : { baseRevision: pinned.base.revision }), ...(change === undefined ? {} : { change }), ...(review === undefined ? {} : { review }), ...(image === undefined ? {} : { image }),
   };
 }

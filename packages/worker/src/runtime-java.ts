@@ -33,35 +33,41 @@ export interface JavaChoice {
 
 const listed = (majors: readonly number[]): string => (majors.length <= 1 ? majors.join("") : `${majors.slice(0, -1).join(", ")} and ${String(majors[majors.length - 1])}`);
 
+/** What the folder's Java entries ask for: the highest pin and level, the Gradle wrapper's version, and the newest JDK that wrapper can run on. */
+function askOf(versions: readonly Pick<ScanVersion, "tool" | "spec">[]) {
+  const entries = versions.filter((entry) => entry.tool === "java");
+  const majors = (levels: boolean): number[] => entries.filter((entry) => entry.spec.startsWith(">=") === levels).map((entry) => javaMajorOf(entry.spec)).filter((major): major is number => major !== undefined);
+  const [pins, levels] = [majors(false), majors(true)];
+  const wrapper = versions.find((entry) => entry.tool === "gradle")?.spec;
+  return {
+    named: entries.length > 0, wrapper,
+    pin: pins.length === 0 ? undefined : Math.max(...pins),
+    level: levels.length === 0 ? 0 : Math.max(...levels),
+    ceiling: wrapper === undefined ? 99 : gradleCeiling(wrapper),
+  };
+}
+
+/** What cannot run: the Java it asks for (a pin or a level), or the range a Gradle wrapper's ceiling leaves. */
+function refusalFor(ask: ReturnType<typeof askOf>, offered: readonly number[]): JavaChoice {
+  const wanted = ask.pin ?? (ask.level > 0 ? ask.level : undefined);
+  const range = ask.ceiling < 99 && !offered.some((major) => major <= ask.ceiling) ? `${String(Math.max(wanted ?? 8, 8))} to ${String(ask.ceiling)}` : undefined;
+  const why = range === undefined ? `Java ${String(wanted ?? ask.ceiling)}` : `Java ${range} (Gradle ${ask.wrapper ?? ""})`;
+  return { refusal: `needs ${why}; Rovara offers Java ${listed(offered)}`, used: `needs ${range ?? String(wanted ?? ask.ceiling)}` };
+}
+
 /** The JDK for the Java entries of one folder. `offered` is the majors the machine carries, ascending; undefined when the folder names no Java. */
 export function chooseJava(versions: readonly Pick<ScanVersion, "tool" | "spec">[], offered: readonly number[]): JavaChoice | undefined {
-  const entries = versions.filter((entry) => entry.tool === "java");
-  const wrapper = versions.find((entry) => entry.tool === "gradle");
-  if (entries.length === 0 && wrapper === undefined) return undefined;
-  const pins = entries.filter((entry) => !entry.spec.startsWith(">=")).map((entry) => javaMajorOf(entry.spec)).filter((major): major is number => major !== undefined);
-  const levels = entries.filter((entry) => entry.spec.startsWith(">=")).map((entry) => javaMajorOf(entry.spec)).filter((major): major is number => major !== undefined);
-  const pin = pins.length === 0 ? undefined : Math.max(...pins);
-  const level = levels.length === 0 ? 0 : Math.max(...levels);
-  const ceiling = wrapper === undefined ? 99 : gradleCeiling(wrapper.spec);
-  const named = pin !== undefined || levels.length > 0;
-  const have = `Rovara offers Java ${listed(offered)}`;
+  const ask = askOf(versions);
+  if (!ask.named && ask.wrapper === undefined) return undefined;
+  const { pin, level, ceiling } = ask;
   const fits = (major: number): boolean => major >= level && major <= ceiling;
-  // What cannot run: the Java it asks for (a pin or a level), or the range a Gradle wrapper's ceiling leaves.
-  const refuse = (): JavaChoice => {
-    const ask = pin ?? (level > 0 ? level : undefined);
-    const capped = ceiling < 99 && !offered.some((major) => major <= ceiling);
-    const range = capped ? `${String(Math.max(ask ?? 8, 8))} to ${String(ceiling)}` : undefined;
-    const why = range !== undefined ? `Java ${range} (Gradle ${wrapper?.spec ?? ""})` : `Java ${String(ask ?? ceiling)}`;
-    return { refusal: `needs ${why}; ${have}`, used: `needs ${range ?? String(ask ?? ceiling)}` };
-  };
-
   if (pin !== undefined) {
     if (pin >= 8 && offered.includes(pin) && pin <= ceiling) return { major: pin, used: String(pin) };
     const above = pin < 8 ? undefined : offered.find((major) => major > pin && fits(major));
-    return above === undefined ? refuse() : { major: above, used: `${String(above)} instead of ${String(pin)}` };
+    return above === undefined ? refusalFor(ask, offered) : { major: above, used: `${String(above)} instead of ${String(pin)}` };
   }
   const fitting = offered.filter(fits);
   const major = fitting.includes(DEFAULT_JAVA_MAJOR) ? DEFAULT_JAVA_MAJOR : fitting[fitting.length - 1];
-  if (major === undefined) return refuse();
-  return named ? { major, used: String(major) } : { major };
+  if (major === undefined) return refusalFor(ask, offered);
+  return ask.named ? { major, used: String(major) } : { major };
 }

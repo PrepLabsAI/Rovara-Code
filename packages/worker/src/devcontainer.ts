@@ -589,12 +589,11 @@ export async function runContainerCommand(
 ): Promise<CommandResult> {
   const cwd = contained(rootPath, command.cwd);
   const runtime = await runtimeOf(options, cwd);
-  const refusal = runtime.refuse?.(shellLineOf(command) ?? formatCommandLine(command));
-  if (refusal !== undefined) return { exitCode: 1, stdout: "", stderr: `${refusedWords(refusal)}\n` };
   const session = options.session;
-  // The group's time (shell-session.ts): a line is not started once it has run out, and no line runs past it.
+  const notStarted = notStartedResult(runtime, command, session);
+  if (notStarted !== undefined) return notStarted;
+  // The group's time (shell-session.ts): no line runs past it.
   const left = remainingMs(session);
-  if (left !== undefined && left <= 0) return groupLimitResult(session);
   const lineTimeoutMs = command.timeoutSeconds * 1_000;
   const commandStartedAt = Date.now();
   const timeoutMs = left === undefined ? lineTimeoutMs : Math.min(lineTimeoutMs, left);
@@ -650,6 +649,14 @@ function shellPlan(command: ProjectCommand, session: ShellSession | undefined): 
   const line = shellLineOf(command);
   if (line === undefined && session?.stateful !== true) return { line, body: 'exec "$@"', args: [command.executable, ...command.args] };
   return { line, body: 'eval "$1"', args: [SHELL_SESSION_SCRIPT, session?.stateFile ?? "", line ?? formatCommandLine(command)] };
+}
+
+/** What a command that is not started returns: a tool version no machine here offers (the words say which), or its group's time already run out (shell-session.ts). Undefined: start it. */
+function notStartedResult(runtime: CommandRuntime, command: ProjectCommand, session: ShellSession | undefined): CommandResult | undefined {
+  const refusal = runtime.refuse?.(shellLineOf(command) ?? formatCommandLine(command));
+  if (refusal !== undefined) return { exitCode: 1, stdout: "", stderr: `${refusedWords(refusal)}\n` };
+  const left = remainingMs(session);
+  return left !== undefined && left <= 0 ? groupLimitResult(session) : undefined;
 }
 
 /** What a line that was never started returns when its group's time had already run out. */
