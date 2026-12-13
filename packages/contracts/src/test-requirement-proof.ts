@@ -76,7 +76,8 @@ export const TEST_REQUIREMENT_WORDS: Readonly<Record<TestRequirementReason, stri
   test_not_among_new: "Not proven: the test linked to this requirement was not added or changed, so it was not shown failing before the change",
   // The plan says a person judges the requirement from before and after pictures, and the browser run took none: said as that, never as a fault of the test.
   no_pictures_to_judge: "Couldn't check: there are no pictures to judge this from",
-  review_not_asked: "Couldn't check: nobody has reviewed Rovara's test yet",
+  // Not a failure and not a gap: the review is on its way and this reading is replaced when it lands (beta 1213 X9: the page first said "Couldn't check: nobody has reviewed", then the verdict). Said as what is happening.
+  review_not_asked: "Rovara's test is being reviewed",
   review_not_checked: "Couldn't check: Rovara's test could not be reviewed",
   review_not_set_up: "Couldn't check: Rovara's test review isn't set up for this project",
   /** The start of the sentence; `testRequirementSentence` adds the reviewer's one line. */
