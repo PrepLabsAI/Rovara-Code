@@ -34,7 +34,7 @@ import { constants as fsConstants, readFileSync } from "node:fs";
 import { open, readFile, realpath, stat } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import {
-  CATALOG_REGISTRY_ROOT, TEST_SERVICES_LIMIT_DEFAULTS, TEST_SERVICES_OVER_LIMIT_SENTENCE, TEST_SERVICES_WORKER_MAX_CONTAINERS_VARIABLE, TEST_SERVICES_WORKER_MAX_HELPER_MEMORY_VARIABLE, catalogSigningKeysCompiledIn, OWNER_LIST_CATALOG_ENV, OWNER_LIST_REGISTRY, isGcpPackFamily, normalizeOwnerList, ownerCatalogOf, ownerImageReferences, PrepullListSchema, ServiceCatalogSchema, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, TEST_SERVICES_AUTO_DERIVED_FEATURE, TEST_SERVICES_USAGE_LIMITS, TEST_SERVICES_USAGE_RESULT_KEY, TestServicesUsageRecordSchema, AWS_EMULATOR_ENGINE_VERSION, agentXError, awsPlanNeedsAllServices, catalogEntryById, catalogRepositoryName, checkEmulatorEngine, normaliseAwsServiceKey,
+  CATALOG_REGISTRY_ROOT, TEST_SERVICES_LIMIT_DEFAULTS, TEST_SERVICES_OVER_LIMIT_SENTENCE, TEST_SERVICES_WORKER_MAX_CONTAINERS_VARIABLE, TEST_SERVICES_WORKER_MAX_HELPER_MEMORY_VARIABLE, catalogSigningKeysCompiledIn, HOSTED_AWS_EMULATOR_FAMILY, OWNER_LIST_CATALOG_ENV, OWNER_LIST_REGISTRY, isGcpPackFamily, normalizeOwnerList, ownerCatalogOf, ownerImageReferences, PrepullListSchema, ServiceCatalogSchema, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, TEST_SERVICES_AUTO_DERIVED_FEATURE, TEST_SERVICES_USAGE_LIMITS, TEST_SERVICES_USAGE_RESULT_KEY, TestServicesUsageRecordSchema, AWS_EMULATOR_ENGINE_VERSION, agentXError, awsPlanNeedsAllServices, catalogEntryById, catalogRepositoryName, checkEmulatorEngine, normaliseAwsServiceKey,
   joinProofNotes, notCleanNoteOf, type CatalogEdition, type CatalogEntry, type CheckEntry, type ServiceCatalog, type TaskAwsResource, type TaskDependencyPlan, type TestEnvTaskPlan, type TestServicesStartFailure, type TestServicesUsageRecord,
 } from "@agentx/contracts";
 import { TASK_SANDBOX_IMAGE_ENVIRONMENT, type TaskSandbox } from "./task-sandbox.js";
@@ -1318,8 +1318,22 @@ export interface StartTaskTestServicesInput {
   cancellation?: Pick<WorkerCancellationController, "register"> | undefined;
   /** Slice 3: the run's `fixture-set` callback (callback-client.ts), for a plan with a fake. */
   fixtureSet?: FixtureSetCallback | undefined;
-  /** AUTO-SERVICES: told the note when an auto-derived plan's services were skipped (the step goes on without them). */
-  onAutoServicesSkipped?: ((note: string) => void) | undefined;
+  /**
+   * AUTO-SERVICES: told the note when an auto-derived plan's services were skipped (the step goes on without them), and what was skipped when a check that fails for want of it may read "couldn't run" (`checksExcusedBy`);
+   * undefined when it may not (the start failed on the project's own files, or the person's own services run beside them).
+   */
+  onAutoServicesSkipped?: ((note: string, skipped: { names: string[]; reason: string } | undefined) => void) | undefined;
+}
+
+/** The start failures the project's own files can cause: the checks run on the CANDIDATE tree, so the change itself (an init file it moved, a seed it broke) may be why the services did not start. */
+const PROJECT_FILE_START_SENTENCES: ReadonlySet<string> = new Set((["init_file", "seed_failed", "seed_changed", "seed_meta_command", "seed_program", "seed_not_allowed"] as const).map((reason) => SENTENCES[reason]));
+
+/**
+ * Whether a check that fails for want of the skipped services may read "couldn't run" (the worker's `servicesNotStarted` mark): only when the start failed for a reason of Rovara's or the machine's (never one the project's files can
+ * cause, so a change that breaks its own service setup stays a failure), and only when no service of the person's runs beside them (a connection error could then be to the person's own service, which DID start).
+ */
+export function checksExcusedBy(reason: string, personsOwn: number): boolean {
+  return personsOwn === 0 && !PROJECT_FILE_START_SENTENCES.has(reason);
 }
 
 /**
@@ -1328,24 +1342,35 @@ export interface StartTaskTestServicesInput {
  * in a nightly run is refused.
  */
 export async function startTaskTestServices(input: StartTaskTestServicesInput): Promise<TestServicesRun | undefined> {
-  if (input.plan?.autoDerived !== true || input.plan.dependencies === undefined) return startPlannedTestServices(input);
-  // AUTO-SERVICES: services no person asked for (derived from the project's own files) never fail the step. A start that fails, or is refused, becomes one note and the step runs without them, as it did before them.
+  const dependencies = input.plan?.dependencies;
+  // NEVER-BLOCK: a dependency nobody asked for never fails the step. The plan's `autoDerived` says it of all of them (an older broker); a dependency's own `neverBlock` says it of that one (a fake or the emulator beside the person's).
+  const optional = dependencies?.filter((dependency) => input.plan?.autoDerived === true || dependency.neverBlock === true) ?? [];
+  if (input.plan === undefined || dependencies === undefined || optional.length === 0) return startPlannedTestServices(input);
+  const required = dependencies.filter((dependency) => !optional.includes(dependency));
+  const skipped = (error: unknown): void => {
+    const reason = error instanceof Error ? error.message.replace(/^RUNTIME_UNAVAILABLE: /u, "") : SENTENCES.start_failed;
+    const names = optional.map((dependency) => dependency.name);
+    const excused = checksExcusedBy(reason, required.length);
+    input.onAutoServicesSkipped?.(autoServicesSkippedNote(names, reason, excused), excused ? { names, reason } : undefined);
+    (input.config?.log ?? defaultLog)({ event: "test-services.auto.skipped" });
+  };
   // A stop that could not be confirmed still ends the step: nothing may run after it.
   try {
     return await startPlannedTestServices(input);
   } catch (error) {
     if (error instanceof RunnerKillUnconfirmedError) throw error;
-    const reason = error instanceof Error ? error.message.replace(/^RUNTIME_UNAVAILABLE: /u, "") : SENTENCES.start_failed;
-    input.onAutoServicesSkipped?.(autoServicesSkippedNote(input.plan.dependencies.map((dependency) => dependency.name), reason));
-    (input.config?.log ?? defaultLog)({ event: "test-services.auto.skipped" });
-    return undefined;
+    skipped(error);
+    if (required.length === 0) return undefined;
+    // The person's own dependencies still start (and still fail the step if they cannot), now without the ones nobody asked for.
+    return startPlannedTestServices({ ...input, plan: { ...input.plan, dependencies: required } });
   }
 }
 
 /** The note a step gives when the services derived from the project's files could not start: their names (catalog words), the fixed reason, and what it means for the checks. */
-export function autoServicesSkippedNote(names: readonly string[], reason: string): string {
+export function autoServicesSkippedNote(names: readonly string[], reason: string, excused = true): string {
   const listed = [...new Set(names)].slice(0, 6).join(", ");
-  return `Rovara couldn't start ${listed}: ${reason.slice(0, 300)}. This step runs without ${names.length === 1 ? "it" : "them"}; a check that needs ${names.length === 1 ? "it" : "them"} could not run for that reason, not because of the change.`;
+  const them = names.length === 1 ? "it" : "them";
+  return `Rovara couldn't start ${listed}: ${reason.slice(0, 300)}. This step runs without ${them}; a check that needs ${them} ${excused ? "could not run for that reason, not because of the change" : "fails, and the change may be why"}.`;
 }
 
 async function startPlannedTestServices(input: StartTaskTestServicesInput): Promise<TestServicesRun | undefined> {
@@ -1443,9 +1468,20 @@ function shippedEmulatorImage(shipped: ShippedCatalogFiles): { repository: strin
  * pulled (per image: one image failing to pre-pull takes only itself out). Read from the image's own files (cached) and the environment; never a Docker call per ping; any problem is false.
  */
 export function emulatorImagePrepulled(shipped: ShippedCatalogFiles = SHIPPED_CATALOG_FILES, environment: NodeJS.ProcessEnv = process.env): boolean {
-  const image = shippedEmulatorImage(shipped);
+  const image = shippedEmulatorImage(shipped) ?? ownerListEmulatorImage(environment);
   const missing = notPulledRepositories(environment);
   return image !== undefined && missing !== "all" && !missing.has(image.repository);
+}
+
+/**
+ * Code's AWS deployment (and a laptop): the emulator image of the OWNER LIST this worker was handed, that is, the copy of the starter image that ARRIVED at boot (test-services-stage.sh lists only the copies it pulled). There is
+ * no baked catalog on such a worker; the list is what it runs from, and its emulator entry (`ownerCatalogOf`, family `local-aws`) always names the table's engine. Absent when the list has no emulator (it did not arrive, or the install
+ * has none): the worker then offers no AWS feature, exactly as a worker with no baked emulator image.
+ */
+function ownerListEmulatorImage(environment: NodeJS.ProcessEnv): { repository: string; engineVersion: string } | undefined {
+  const list = ownerImageListFrom(environment[TEST_SERVICES_OWNER_IMAGES_ENVIRONMENT]);
+  if (list === undefined || catalogSigningKeysCompiledIn()) return undefined;
+  return normalizeOwnerList(list).some((entry) => entry.family === HOSTED_AWS_EMULATOR_FAMILY) ? { repository: `svc/${HOSTED_AWS_EMULATOR_FAMILY}`, engineVersion: AWS_EMULATOR_ENGINE_VERSION } : undefined;
 }
 
 /**
@@ -1454,7 +1490,7 @@ export function emulatorImagePrepulled(shipped: ShippedCatalogFiles = SHIPPED_CA
  * (`LOCAL_AWS_FORK_KEYS_OF`) and does not advertise `TEST_SERVICES_AWS_ALL_SERVICES_FEATURE`.
  */
 export function emulatorServesAllServices(shipped: ShippedCatalogFiles = SHIPPED_CATALOG_FILES, environment: NodeJS.ProcessEnv = process.env): boolean {
-  return emulatorImagePrepulled(shipped, environment) && shippedEmulatorImage(shipped)?.engineVersion === AWS_EMULATOR_ENGINE_VERSION;
+  return emulatorImagePrepulled(shipped, environment) && (shippedEmulatorImage(shipped) ?? ownerListEmulatorImage(environment))?.engineVersion === AWS_EMULATOR_ENGINE_VERSION;
 }
 
 // ---- the candidate check (Prove, worker side): prepare.ts

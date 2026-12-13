@@ -31,7 +31,7 @@ export function featuresForTestPlan(dependencies: readonly TaskDependencyPlan[] 
   if (planned.some((dependency) => dependency.backing === "fake")) features.add(TEST_SERVICES_FAKE_PLAN_FEATURE);
   if (planned.some((dependency) => dependency.seeds.some((seed) => "fixturePath" in seed))) features.add(TEST_SERVICES_FILE_SEED_FEATURE);
   if (planned.some((dependency) => dependency.seeds.some((seed) => "command" in seed && seed.lock !== undefined))) features.add(TEST_SERVICES_SEED_LOCK_FEATURE);
-  if (plan?.autoDerived === true) features.add(TEST_SERVICES_AUTO_DERIVED_FEATURE);
+  if (plan?.autoDerived === true || planned.some((dependency) => dependency.neverBlock === true)) features.add(TEST_SERVICES_AUTO_DERIVED_FEATURE);
   return [...features];
 }
 
@@ -41,7 +41,11 @@ export function featuresForTestPlan(dependencies: readonly TaskDependencyPlan[] 
  */
 export function requiredFeaturesForTestPlan(plan: TestEnvTaskPlan): string[] {
   const features = featuresForTestPlan(undefined, plan);
-  return plan.autoDerived === true ? features.filter((feature) => !feature.startsWith(TEST_SERVICES_FEATURE_PREFIX)) : features;
+  if (plan.autoDerived === true) return features.filter((feature) => !feature.startsWith(TEST_SERVICES_FEATURE_PREFIX));
+  // NEVER-BLOCK per dependency: the plan a person approved still requires what ITS dependencies need; a dependency marked `neverBlock` (a fake or the emulator added beside them) requires nothing of the worker.
+  if (!plan.dependencies?.some((dependency) => dependency.neverBlock === true)) return features;
+  const needed = new Set(featuresForTestPlan(undefined, { ...plan, dependencies: plan.dependencies.filter((dependency) => dependency.neverBlock !== true) }));
+  return features.filter((feature) => !feature.startsWith(TEST_SERVICES_FEATURE_PREFIX) || needed.has(feature));
 }
 
 /**
@@ -50,11 +54,21 @@ export function requiredFeaturesForTestPlan(plan: TestEnvTaskPlan): string[] {
  */
 export function withoutUnsupportedAutoServices(kind: string, payload: Record<string, unknown>, listed: readonly string[], log: (entry: { event: string }) => void): void {
   const plan = payload["testEnvironment"] as TestEnvTaskPlan | undefined;
-  if (kind !== "task" || plan === undefined || plan.autoDerived !== true) return;
+  if (kind !== "task" || plan === undefined) return;
+  const optional = plan.dependencies?.some((dependency) => dependency.neverBlock === true) === true;
+  if (plan.autoDerived !== true && !optional) return;
   if (featuresForTestPlan(undefined, plan).filter((feature) => feature.startsWith(TEST_SERVICES_FEATURE_PREFIX)).every((feature) => listed.includes(feature))) return;
-  const { dependencies: _dependencies, autoDerived: _auto, ...rest } = plan;
-  void _dependencies; void _auto;
-  payload["testEnvironment"] = rest;
+  if (plan.autoDerived === true) {
+    const { dependencies: _dependencies, autoDerived: _auto, ...rest } = plan;
+    void _dependencies; void _auto;
+    payload["testEnvironment"] = rest;
+  } else {
+    // A plan a person approved keeps its own dependencies (the worker lists what they need: `requiredFeaturesForTestPlan`); only the ones nobody asked for are taken out.
+    const kept = plan.dependencies!.filter((dependency) => dependency.neverBlock !== true);
+    const { dependencies: _dependencies, ...rest } = plan;
+    void _dependencies;
+    payload["testEnvironment"] = kept.length === 0 ? rest : { ...rest, dependencies: kept };
+  }
   log({ event: "test_services.auto_dropped_unsupported_worker" });
 }
 
