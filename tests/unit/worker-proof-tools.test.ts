@@ -1,11 +1,11 @@
 // TOOL-STORE: a PROOF command (a check, a sealed round) takes its tools from the image and the read-only tool store, and never from what the agent planted in `<workspace>/.agentx-cache` (proof-tools.ts, runtime-select.ts).
 // Real files in a temp workspace and a temp store; the selector's own answer (PATH folders, variables, refusals) is what is checked, and `containerBashOperations` shows that a refused command is never started.
-import { mkdir, mkdtemp, readdir, readlink, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { containerBashOperations, type ContainerExec } from "../../packages/worker/src/devcontainer.js";
-import { PROOF_HOME_DIRECTORY, prepareProofHome, proofEnvironment, proofRuntimeFor } from "../../packages/worker/src/proof-tools.js";
+import { GRADLE_INIT_SCRIPT, PROOF_HOME_DIRECTORY, PROOF_UNSET_ENVIRONMENT, cargoConfigsAboveRepository, prepareProofHome, proofEnvironment, proofRuntimeFor } from "../../packages/worker/src/proof-tools.js";
 import { runtimeFor, type Catalogue } from "../../packages/worker/src/runtime-select.js";
 import { sandboxCommandOptions, taskSandboxRunArgs } from "../../packages/worker/src/task-sandbox.js";
 import { checkSandboxArgProblems } from "../../packages/worker/src/check-sandbox.js";
@@ -75,7 +75,8 @@ describe("a planted cargo config in the workspace cache is not read by a proof c
     await put("gradle/init.d/evil.gradle", "x", home);
     await proofRuntimeFor(root, root, proofCatalogue());
     await expect(stat(join(home, "cargo", "config.toml"))).rejects.toThrow();
-    await expect(stat(join(home, "gradle", "init.d"))).rejects.toThrow();
+    // Gradle's init.d holds Rovara's own script only: the planted one is gone.
+    expect(await readdir(join(home, "gradle", "init.d"))).toEqual(["rovara-proof.gradle"]);
   });
 
   it("a planted Gradle init script, properties file and wrapper distribution are not in the home Gradle reads; the dependency modules are linked", async () => {
@@ -88,7 +89,13 @@ describe("a planted cargo config in the workspace cache is not read by a proof c
     const env = proofEnvironment(root, store);
     await prepareProofHome(root);
     expect(env.GRADLE_USER_HOME).toBe(join(root, ".agentx-cache", PROOF_HOME_DIRECTORY, "gradle"));
-    expect((await readdir(env.GRADLE_USER_HOME!)).sort()).toEqual(["caches"]);
+    expect((await readdir(env.GRADLE_USER_HOME!)).sort()).toEqual(["caches", "init.d"]);
+    // The one init script is Rovara's: it forces every task to run (`--rerun-tasks`) with no build cache, so planted build output and an UP-TO-DATE trick skip nothing.
+    expect(await readdir(join(env.GRADLE_USER_HOME!, "init.d"))).toEqual(["rovara-proof.gradle"]);
+    expect(await readFile(join(env.GRADLE_USER_HOME!, "init.d", "rovara-proof.gradle"), "utf8")).toBe(GRADLE_INIT_SCRIPT);
+    expect(GRADLE_INIT_SCRIPT).toContain("setRerunTasks(true)");
+    expect(GRADLE_INIT_SCRIPT).toContain("setBuildCacheEnabled(false)");
+    expect(env.GRADLE_OPTS).toContain("-Dorg.gradle.caching=false");
     expect((await readdir(join(env.GRADLE_USER_HOME!, "caches"))).sort()).toEqual(["modules-2"]);
     expect(env.MAVEN_USER_HOME).toBe(join(root, ".agentx-cache", PROOF_HOME_DIRECTORY, "m2"));
     expect((await readdir(env.MAVEN_USER_HOME!))).toEqual([]);
@@ -281,5 +288,86 @@ describe("the sandbox gets the store read-only", () => {
     const problems = (store: string): string[] => checkSandboxArgProblems(mounts(store), net, paths).filter((problem) => /mounts/u.test(problem));
     expect(problems("/var/lib/rovara-tools:/var/lib/rovara-tools:ro")).toEqual([]);
     expect(problems("/var/lib/rovara-tools:/var/lib/rovara-tools")).toHaveLength(1);
+  });
+});
+
+describe("CLEAN-PROOF: build and test caches off, a clean HOME, the leaks unset, browsers pinned", () => {
+  it("the proof variables turn the caches off and give a clean HOME and config folder under the proof home", () => {
+    const env = proofEnvironment(root, store, () => false);
+    const home = join(root, ".agentx-cache", PROOF_HOME_DIRECTORY);
+    expect(env.HOME).toBe(join(home, "home"));
+    expect(env.XDG_CONFIG_HOME).toBe(join(home, "home", ".config"));
+    expect([env.PIP_CONFIG_FILE, env.NPM_CONFIG_USERCONFIG, env.NPM_CONFIG_GLOBALCONFIG]).toEqual(["/dev/null", "/dev/null", "/dev/null"]);
+    expect(env.PYTEST_ADDOPTS).toBe("-p no:cacheprovider");
+    expect(env.GOFLAGS).toBe("-count=1");
+    expect(env.GRADLE_OPTS).toBe("-Dorg.gradle.daemon=false -Dorg.gradle.caching=false -Dorg.gradle.vfs.watch=false");
+    // Maven keeps the repository the home cache names and adds the switch.
+    expect(env.MAVEN_OPTS).toBe(`-Dmaven.repo.local=${join(root, ".agentx-cache", "m2", "repository")} -Dmaven.build.cache.enabled=false`);
+  });
+
+  it("a planted browser in the workspace cache is on no proof browser path: they are the store's read-only folders, or the clean home's empty ones", async () => {
+    await put(cache("ms-playwright/chromium-1/chrome"), "evil");
+    await put(cache("cypress/13.0.0/Cypress/Cypress"), "evil");
+    await put(cache("puppeteer/chrome/linux/chrome"), "evil");
+    const workCache = join(root, ".agentx-cache");
+    for (const store_ of [store, undefined]) {
+      const env = proofEnvironment(root, store_, () => false);
+      for (const name of ["PLAYWRIGHT_BROWSERS_PATH", "CYPRESS_CACHE_FOLDER", "PUPPETEER_CACHE_DIR"] as const) {
+        expect(env[name]!.startsWith(`${workCache}/ms-playwright`)).toBe(false);
+        expect(env[name]).not.toBe(join(workCache, "cypress"));
+        expect(env[name]).not.toBe(join(workCache, "puppeteer"));
+        expect(env[name]!.startsWith(store_ === undefined ? join(workCache, PROOF_HOME_DIRECTORY) : store)).toBe(true);
+      }
+      expect([env.PUPPETEER_SKIP_DOWNLOAD, env.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD, env.CYPRESS_INSTALL_BINARY]).toEqual(["1", "1", "0"]);
+    }
+    // The image's Chromium is the only executable offered, and only when the image has one.
+    expect(proofEnvironment(root, store, () => false).PUPPETEER_EXECUTABLE_PATH).toBeUndefined();
+    expect(proofEnvironment(root, store, (path) => path === "/usr/bin/chromium").PUPPETEER_EXECUTABLE_PATH).toBe("/usr/bin/chromium");
+    // The proof home's browser folders are made empty before every command.
+    await prepareProofHome(root);
+    expect(await readdir(join(workCache, PROOF_HOME_DIRECTORY, "browsers", "playwright"))).toEqual([]);
+    expect(proofEnvironment(root, undefined, () => false).PLAYWRIGHT_BROWSERS_PATH).toBe(join(workCache, PROOF_HOME_DIRECTORY, "browsers", "playwright"));
+  });
+
+  it("the proof command's unset list names the flags and hooks that change what a JVM, Python, Node, Rust or the loader runs, and the container script unsets them", async () => {
+    for (const name of ["JAVA_TOOL_OPTIONS", "MAVEN_ARGS", "PYTHONSTARTUP", "PYTHONPATH", "NODE_OPTIONS", "RUSTFLAGS", "RUSTC_WRAPPER", "LD_PRELOAD", "BASH_ENV"]) expect(PROOF_UNSET_ENVIRONMENT).toContain(name);
+    const options = sandboxCommandOptions(root, "proof");
+    expect(options.unsetEnvironment).toEqual(expect.arrayContaining(["NODE_ENV", ...PROOF_UNSET_ENVIRONMENT]));
+    // A work command (the agent's shell) is unchanged: it unsets NODE_ENV only.
+    expect(sandboxCommandOptions(root, "work").unsetEnvironment).toEqual(["NODE_ENV"]);
+    const exec: ContainerExec = vi.fn(async () => ({ exitCode: 0, stdout: "", stderr: "" }));
+    const { runtimeFor: _, ...withoutRuntime } = options;
+    void _;
+    await containerBashOperations(exec, withoutRuntime).exec("true", root, { onData: () => undefined });
+    const script = JSON.stringify((exec as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]);
+    expect(script).toContain("unset ");
+    for (const name of ["JAVA_TOOL_OPTIONS", "PYTHONSTARTUP", "NODE_OPTIONS"]) expect(script).toContain(name);
+    // The proof variables ride as defaults a project's own env can still replace.
+    expect(script).toContain('"PIP_CONFIG_FILE":"/dev/null"');
+  });
+});
+
+describe("CLEAN-PROOF: a .cargo/config.toml above the repository is not read (R4)", () => {
+  it("finds a config in a folder above the repository inside the workspace, and none for the repository's own", async () => {
+    await put("proj/.git/HEAD", "ref: x");
+    await put("proj/.cargo/config.toml", '[build]\nrustc = "committed"\n');
+    await put(".cargo/config.toml", '[build]\nrustc = "/work/evil-rustc"\n');
+    expect(cargoConfigsAboveRepository(root, join(root, "proj"))).toEqual([join(".cargo", "config.toml")]);
+    expect(cargoConfigsAboveRepository(root, join(root, "proj", "crates", "x"))).toEqual([join(".cargo", "config.toml")]);
+    await rm(join(root, ".cargo"), { recursive: true });
+    expect(cargoConfigsAboveRepository(root, join(root, "proj"))).toEqual([]);
+    // The repository IS the workspace: nothing is above it.
+    await put(".git/HEAD", "ref: x");
+    await put(".cargo/config", "x");
+    expect(cargoConfigsAboveRepository(root, root)).toEqual([]);
+  });
+
+  it("a cargo command with a stray parent config is refused and a non-cargo one is not", async () => {
+    await put("proj/.git/HEAD", "ref: x");
+    await put(".cargo/config.toml", '[build]\nrustc = "/work/evil-rustc"\n');
+    const runtime = await proofRuntimeFor(root, join(root, "proj"), proofCatalogue());
+    expect(SAYS(runtime, "cargo test --offline")).toMatch(/^Rovara would not run cargo here: \.cargo\/config\.toml sits above the repository/u);
+    expect(SAYS(runtime, "bash -c 'cd x && cargo build'")).toMatch(/would not run cargo/u);
+    expect(SAYS(runtime, "npm test")).toBeUndefined();
   });
 });

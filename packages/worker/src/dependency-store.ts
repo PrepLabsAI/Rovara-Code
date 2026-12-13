@@ -1,0 +1,306 @@
+// CLEAN-PROOF: the trusted dependency store. Design: briefs one-plan-1210/CLEAN-PROOF-RUN-DESIGN-1212.md.
+//
+// A proof round must not install or run anything from dependencies the agent could have changed (`node_modules`, a virtualenv, `~/.m2`, Gradle's `modules-2`, Go's module cache, cargo's registry). So the dependencies come from here:
+//   - PREFETCH: for the lockfile at the exact commit, Rovara installs the project's dependencies in a fresh, network-allowed container whose only files are a clean checkout of that commit (never the workspace), and keeps the DOWNLOADED
+//     PACKAGE DATA (npm's cache, pip wheels, the Go module cache, cargo's registry, Maven's local repository, pnpm's and yarn's stores) in `<store>/deps/<key>`. The installed tree (node_modules, a virtualenv) is never stored: it carries absolute
+//     paths and is rebuilt in every round from the data, offline, by Rovara's own install line (below). A package's own integrity hash in the lockfile is checked again by the package manager at that install.
+//   - KEY: SHA-256 of the sandbox image, the ecosystem, the bytes of the lockfile, the manifests and the version-pin files at that commit (`.nvmrc`, `.python-version`, `rust-toolchain`, `.tool-versions`, `go.mod`...). The same lockfile with another
+//     manifest, another pinned tool version or another image is another entry.
+//   - USE: the data is COPIED into the round's fresh `.agentx-cache` (where homeCacheEnvironment already points every tool), and the round runs the install line OFFLINE from it before any check. Nothing is read from the workspace cache.
+//   - HONESTY: an entry says whether a lockfile pinned it (`pinned: false` = installed from the manifest, named so in the round's notes); an ecosystem Rovara does not prefetch yet is named in the notes and nothing is installed for it.
+// This file starts a command only through the `PrefetchRun` seam (a sandbox container in production); it downloads nothing itself.
+import { createHash, randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { lstat, mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
+import type { ProjectCommand } from "@agentx/contracts";
+import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
+
+const run = promisify(execFile);
+
+export const DEPENDENCY_STORE_DIRECTORY = "deps";
+export const DEPENDENCY_MARKER = ".rovara-deps.json";
+/** An entry not used for this long is the first to go when the store is over its size cap. */
+export const DEPENDENCY_STORE_CAP_BYTES = 20 * 1024 ** 3;
+const PREFETCH_SECONDS = 15 * 60;
+const INSTALL_SECONDS = 15 * 60;
+const KEY_FILE_MAX_BYTES = 8 * 1024 * 1024;
+const WALK_MAX_ENTRIES = 2_000_000;
+
+export type Ecosystem = "npm" | "yarn1" | "pnpm" | "pip" | "go" | "cargo" | "maven";
+
+/** Files that name a tool version for a repository (the selector reads them: runtime-select.ts). They are part of the key: another pin is another entry. */
+const PIN_FILES: readonly string[] = [".nvmrc", ".node-version", ".python-version", ".tool-versions", "rust-toolchain", "rust-toolchain.toml", ".sdkmanrc", ".java-version", "runtime.txt"];
+
+interface Recipe {
+  ecosystem: Ecosystem;
+  /** Lockfiles: the first one found pins the entry. */
+  lockfiles: readonly string[];
+  /** The manifest the install falls back to when there is no lockfile (`pinned: false`), and which is hashed into the key either way. */
+  manifests: readonly string[];
+  /** The folders of `.agentx-cache` the store keeps and the round gets back. */
+  data: readonly string[];
+  words: string;
+  prefetch(pinned: boolean): ReadonlyArray<{ executable: string; args: readonly string[] }>;
+  /** The install line of a round, offline from the data. Empty when the project's own commands read the data directly (Go, cargo, Maven). */
+  install(pinned: boolean): ReadonlyArray<{ executable: string; args: readonly string[] }>;
+}
+
+const cacheFolder = (name: string): string => join(SANDBOX_CACHE_DIRECTORY, name);
+
+const RECIPES: readonly Recipe[] = [
+  { ecosystem: "npm", lockfiles: ["package-lock.json", "npm-shrinkwrap.json"], manifests: ["package.json"], data: ["npm"], words: "npm packages",
+    prefetch: (pinned) => [{ executable: "npm", args: [pinned ? "ci" : "install", "--ignore-scripts", "--no-audit", "--no-fund"] }],
+    install: () => [{ executable: "npm", args: ["ci", "--offline", "--no-audit", "--no-fund"] }] },
+  { ecosystem: "yarn1", lockfiles: ["yarn.lock"], manifests: ["package.json"], data: ["yarn1"], words: "yarn packages",
+    prefetch: () => [{ executable: "yarn", args: ["install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive", "--cache-folder", cacheFolder("yarn1")] }],
+    install: () => [{ executable: "yarn", args: ["install", "--frozen-lockfile", "--offline", "--non-interactive", "--cache-folder", cacheFolder("yarn1")] }] },
+  { ecosystem: "pnpm", lockfiles: ["pnpm-lock.yaml"], manifests: ["package.json"], data: ["pnpm-store"], words: "pnpm packages",
+    prefetch: () => [{ executable: "pnpm", args: ["fetch", "--store-dir", cacheFolder("pnpm-store")] }],
+    install: () => [{ executable: "pnpm", args: ["install", "--offline", "--frozen-lockfile", "--store-dir", cacheFolder("pnpm-store")] }] },
+  { ecosystem: "pip", lockfiles: ["requirements.txt"], manifests: ["requirements.txt"], data: ["wheels"], words: "Python packages",
+    prefetch: () => [{ executable: "python3", args: ["-m", "pip", "download", "--disable-pip-version-check", "-r", "requirements.txt", "-d", cacheFolder("wheels")] }],
+    install: () => [{ executable: "python3", args: ["-m", "venv", ".venv"] }, { executable: ".venv/bin/pip", args: ["install", "--disable-pip-version-check", "--no-index", "--find-links", cacheFolder("wheels"), "-r", "requirements.txt"] }] },
+  { ecosystem: "go", lockfiles: ["go.sum"], manifests: ["go.mod"], data: [join("go", "pkg", "mod")], words: "Go modules",
+    prefetch: () => [{ executable: "go", args: ["mod", "download"] }], install: () => [] },
+  { ecosystem: "cargo", lockfiles: ["Cargo.lock"], manifests: ["Cargo.toml"], data: [join("cargo", "registry", "index"), join("cargo", "registry", "cache"), join("cargo", "git", "db")], words: "Rust crates",
+    prefetch: (pinned) => [{ executable: "cargo", args: pinned ? ["fetch", "--locked"] : ["fetch"] }], install: () => [] },
+  { ecosystem: "maven", lockfiles: [], manifests: ["pom.xml"], data: [join("m2", "repository")], words: "Maven artifacts",
+    prefetch: () => [{ executable: "mvn", args: ["-B", "-q", "dependency:go-offline"] }], install: () => [] },
+];
+
+/** One repository's dependency plan: what to prefetch, what the key is, and what a round installs from it. */
+export interface DependencyPlan {
+  ecosystem: Ecosystem;
+  /** The repository's folder in the workspace (`.` when it is the workspace). */
+  repoPath: string;
+  key: string;
+  /** False: no lockfile, so the install came from the manifest and nothing pinned it. */
+  pinned: boolean;
+  /** Every file hashed into the key, with its digest (recorded in the entry). */
+  files: ReadonlyArray<{ path: string; sha256: string }>;
+  prefetch: ProjectCommand[];
+  install: ProjectCommand[];
+  data: readonly string[];
+  words: string;
+}
+
+export interface DependencyPlanResult {
+  plans: DependencyPlan[];
+  /** Plain words about what was and was not prefetched (shown with the round's notes). */
+  notes: string[];
+}
+
+async function readKeyFile(path: string): Promise<Buffer | undefined> {
+  const found = await lstat(path).catch(() => undefined);
+  // A link or a file that is not a regular one is not read: the checkout is Rovara's, but the rule is the same as everywhere a file's bytes name something.
+  if (found === undefined || !found.isFile() || found.size > KEY_FILE_MAX_BYTES) return undefined;
+  return readFile(path).catch(() => undefined);
+}
+
+const commandOf = (repoPath: string, step: { executable: string; args: readonly string[] }, seconds: number, env?: Record<string, string>): ProjectCommand => ({
+  cwd: repoPath, executable: step.executable, args: [...step.args], timeoutSeconds: seconds, ...(env === undefined ? {} : { env }),
+});
+
+/**
+ * What to prefetch and install for the repository checked out at `<checkoutRoot>/<repoPath>`: one plan per ecosystem the repository's files name. Reads the checkout only (the fresh one), never the workspace.
+ * An ecosystem with a manifest but no recipe here is listed in `notes` and gets no plan: nothing is installed for it, and the notes say so.
+ */
+export async function planDependencies(input: { checkoutRoot: string; repoPath: string; image: string }): Promise<DependencyPlanResult> {
+  const folder = join(input.checkoutRoot, input.repoPath);
+  const plans: DependencyPlan[] = [];
+  const notes: string[] = [];
+  const pins: Array<{ path: string; sha256: string; bytes: Buffer }> = [];
+  for (const name of PIN_FILES) {
+    const bytes = await readKeyFile(join(folder, name));
+    if (bytes !== undefined) pins.push({ path: name, sha256: createHash("sha256").update(bytes).digest("hex"), bytes });
+  }
+  const NODE: ReadonlySet<Ecosystem> = new Set<Ecosystem>(["npm", "yarn1", "pnpm"]);
+  const lockOf = async (recipe: Recipe): Promise<{ name: string; bytes: Buffer } | undefined> => {
+    for (const name of recipe.lockfiles) {
+      const bytes = await readKeyFile(join(folder, name));
+      if (bytes !== undefined) return { name, bytes };
+    }
+    return undefined;
+  };
+  // One Node package manager per repository: the first lockfile in the table's order decides, the others are named; with none, package.json alone is installed with npm, unpinned.
+  const nodeRecipes = RECIPES.filter((recipe) => NODE.has(recipe.ecosystem));
+  const nodeLocks: Array<{ recipe: Recipe; lock: { name: string; bytes: Buffer } }> = [];
+  for (const recipe of nodeRecipes) { const lock = await lockOf(recipe); if (lock !== undefined) nodeLocks.push({ recipe, lock }); }
+  const where = input.repoPath === "." ? "this repository" : input.repoPath;
+  if (nodeLocks.length > 1) notes.push(`${where} has more than one Node lockfile (${nodeLocks.map((entry) => entry.lock.name).join(", ")}); Rovara installed from ${nodeLocks[0]!.lock.name} only`);
+  const chosenNode = nodeLocks[0]?.recipe.ecosystem ?? (await readKeyFile(join(folder, "package.json")) !== undefined ? "npm" : undefined);
+  for (const recipe of RECIPES) {
+    if (NODE.has(recipe.ecosystem) && recipe.ecosystem !== chosenNode) continue;
+    const lock = await lockOf(recipe);
+    const manifests: Array<{ path: string; bytes: Buffer }> = [];
+    for (const name of recipe.manifests) {
+      const bytes = await readKeyFile(join(folder, name));
+      if (bytes !== undefined) manifests.push({ path: name, bytes });
+    }
+    if (lock === undefined && manifests.length === 0) continue;
+    // Pinned only by a lockfile (pip's `requirements.txt` counts: it is the one file pip reads). Maven has none: what the pom does not pin (plugins, ranges) floats, and the notes say so.
+    const pinned = lock !== undefined;
+    const files = [...(lock === undefined ? [] : [lock]).map((file) => ({ path: file.name, bytes: file.bytes })), ...manifests, ...pins.map((pin) => ({ path: pin.path, bytes: pin.bytes }))]
+      .filter((file, index, all) => all.findIndex((other) => other.path === file.path) === index)
+      .map((file) => ({ path: file.path, sha256: createHash("sha256").update(file.bytes).digest("hex") }))
+      .sort((a, b) => a.path.localeCompare(b.path));
+    const key = createHash("sha256").update(JSON.stringify({ v: 1, image: input.image, ecosystem: recipe.ecosystem, pinned, files })).digest("hex").slice(0, 32);
+    plans.push({
+      ecosystem: recipe.ecosystem, repoPath: input.repoPath, key, pinned, files,
+      prefetch: recipe.prefetch(pinned).map((step) => commandOf(input.repoPath, step, PREFETCH_SECONDS)),
+      install: recipe.install(pinned).map((step) => commandOf(input.repoPath, step, INSTALL_SECONDS)),
+      data: recipe.data, words: recipe.words,
+    });
+    if (!pinned) notes.push(`the ${recipe.words} for ${where} came from its manifest, not a lockfile, so nothing pins their versions`);
+  }
+  for (const unsupported of ["build.gradle", "build.gradle.kts", "uv.lock", "poetry.lock", "Pipfile.lock", "composer.lock", "Gemfile.lock"]) {
+    if (await lstat(join(folder, unsupported)).then(() => true, () => false)) notes.push(`Rovara does not prefetch dependencies for ${unsupported} yet, so none were installed for it`);
+  }
+  return { plans, notes };
+}
+
+/** The store's folder for dependencies. */
+export const dependencyStoreFolder = (root: string, key: string): string => join(root, DEPENDENCY_STORE_DIRECTORY, key);
+
+interface DependencyMarker { key: string; ecosystem: Ecosystem; pinned: boolean; files: ReadonlyArray<{ path: string; sha256: string }>; image: string; createdAt: string; bytes: number }
+
+/** The entry's folder when `plan` is in the store (a real directory whose marker holds this key), else undefined. */
+export async function storedDependencies(root: string, plan: Pick<DependencyPlan, "key">): Promise<string | undefined> {
+  const folder = dependencyStoreFolder(root, plan.key);
+  try {
+    if (!(await lstat(folder)).isDirectory()) return undefined;
+    const marker = JSON.parse(await readFile(join(folder, DEPENDENCY_MARKER), "utf8")) as Partial<DependencyMarker>;
+    return marker.key === plan.key ? folder : undefined;
+  } catch { return undefined; }
+}
+
+/** Walks `folder` (not following links) and returns the bytes of its files; throws on a symbolic link or past the entry limit: package data holds neither. */
+async function treeBytes(folder: string): Promise<number> {
+  let bytes = 0;
+  let seen = 0;
+  const stack = [folder];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      seen += 1;
+      if (seen > WALK_MAX_ENTRIES) throw new Error("the dependency data has too many files");
+      if (entry.isSymbolicLink()) throw new Error("the dependency data holds a symbolic link");
+      const path = join(current, entry.name);
+      if (entry.isDirectory()) stack.push(path);
+      else if (entry.isFile()) bytes += (await lstat(path)).size;
+    }
+  }
+  return bytes;
+}
+
+/** Deletes a folder that may hold read-only files and folders (Go's module cache is written read-only). Never follows a link. */
+export async function forceRemove(path: string): Promise<void> {
+  await run("chmod", ["-R", "u+w", path], { maxBuffer: 1 << 20 }).catch(() => undefined);
+  await rm(path, { recursive: true, force: true });
+}
+
+/** Copies `from` to `to` exactly (no link followed), the new folder writable by its owner. A copy of a store entry is the round's own. */
+async function copyTree(from: string, to: string): Promise<void> {
+  await mkdir(dirname(to), { recursive: true });
+  await run("cp", ["-RP", from, to], { maxBuffer: 1 << 20 });
+  await run("chmod", ["-R", "u+w", to], { maxBuffer: 1 << 20 });
+}
+
+/** What a prefetch needs from outside: a way to run the commands in a fresh container with a network, over a root that holds a clean checkout. */
+export interface PrefetchRun {
+  /**
+   * Makes a root holding a clean checkout of the repository (the caller gives it the checkout it already made), starts a container over it, runs the commands in order and returns `ok` only when every one exited 0.
+   * `root` holds the data under `.agentx-cache` afterwards; the caller copies it out and calls `cleanup`.
+   */
+  run(plan: DependencyPlan, signal: AbortSignal): Promise<{ ok: true; root: string; cleanup(): Promise<void> } | { ok: false; reason: string }>;
+}
+
+const INFLIGHT = new Map<string, Promise<{ ok: true } | { ok: false; reason: string }>>();
+
+/**
+ * Makes sure `plan` is in the store: a hit is touched (so it is the last to be pruned) and returned; a miss is prefetched through `prefetch`, its data checked (no link in it), written into `<store>/deps/<key>` whole with a marker
+ * (rename, read-only to group and others), and the store pruned to its size cap. One prefetch of a key at a time in this process. `progress` says in words that a first-time install is under way.
+ */
+export function ensureDependencies(root: string, plan: DependencyPlan, prefetch: PrefetchRun, options: { signal: AbortSignal; image: string; progress?: ((message: string) => void) | undefined; now?: () => Date; capBytes?: number }): Promise<{ ok: true; hit: boolean } | { ok: false; reason: string }> {
+  const running = INFLIGHT.get(plan.key);
+  if (running !== undefined) return running.then((result) => (result.ok ? { ok: true as const, hit: false } : result));
+  const job = (async (): Promise<{ ok: true; hit: boolean } | { ok: false; reason: string }> => {
+    const found = await storedDependencies(root, plan);
+    if (found !== undefined) {
+      const now = new Date();
+      await utimes(join(found, DEPENDENCY_MARKER), now, now).catch(() => undefined);
+      return { ok: true, hit: true };
+    }
+    options.progress?.(`Rovara has not installed these ${plan.words} for ${plan.repoPath === "." ? "this project" : plan.repoPath} before, so it is installing them now from ${plan.pinned ? plan.files.find((file) => file.path !== "package.json")?.path ?? "the lockfile" : "the manifest"} in a clean container. A first install can take several minutes; later rounds reuse it.`);
+    const prefetched = await prefetch.run(plan, options.signal);
+    if (!prefetched.ok) return prefetched;
+    const work = join(root, DEPENDENCY_STORE_DIRECTORY, ".tmp", randomUUID());
+    try {
+      await mkdir(join(work, "data"), { recursive: true, mode: 0o755 });
+      let bytes = 0;
+      let any = false;
+      for (const relative of plan.data) {
+        const from = join(prefetched.root, SANDBOX_CACHE_DIRECTORY, relative);
+        const info = await stat(from).catch(() => undefined);
+        if (info === undefined || !info.isDirectory()) continue;
+        bytes += await treeBytes(from);
+        await copyTree(from, join(work, "data", relative));
+        any = true;
+      }
+      // A project with nothing to download (no dependencies) is a finished entry too, but a prefetch that left no data and installs through Rovara's own line is not an install: say so.
+      if (!any && plan.install.length > 0) return { ok: false, reason: `the ${plan.words} install left no data to keep` };
+      const marker: DependencyMarker = { key: plan.key, ecosystem: plan.ecosystem, pinned: plan.pinned, files: plan.files, image: options.image, createdAt: (options.now?.() ?? new Date()).toISOString(), bytes };
+      await writeFile(join(work, DEPENDENCY_MARKER), `${JSON.stringify(marker)}\n`);
+      await run("chmod", ["-R", "go-w", work], { maxBuffer: 1 << 20 });
+      const final = dependencyStoreFolder(root, plan.key);
+      await mkdir(dirname(final), { recursive: true });
+      await forceRemove(final);
+      await rename(work, final);
+      await pruneDependencyStore(root, options.capBytes ?? DEPENDENCY_STORE_CAP_BYTES, plan.key).catch(() => undefined);
+      return { ok: true, hit: false };
+    } catch (error) {
+      return { ok: false, reason: `Rovara could not keep the ${plan.words} it installed (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"})` };
+    } finally {
+      await forceRemove(work).catch(() => undefined);
+      await prefetched.cleanup().catch(() => undefined);
+    }
+  })();
+  INFLIGHT.set(plan.key, job);
+  return job.finally(() => INFLIGHT.delete(plan.key));
+}
+
+/** Copies the entry's data into the round's fresh `.agentx-cache` (the paths homeCacheEnvironment already names), writable by the round. Throws when the entry is not there. */
+export async function placeDependencies(root: string, plan: DependencyPlan, roundRoot: string): Promise<void> {
+  const entry = await storedDependencies(root, plan);
+  if (entry === undefined) throw new Error("the dependency data is not in the store");
+  for (const relative of plan.data) {
+    const from = join(entry, "data", relative);
+    if (!(await stat(from).then((info) => info.isDirectory(), () => false))) continue;
+    await copyTree(from, join(roundRoot, SANDBOX_CACHE_DIRECTORY, relative));
+  }
+}
+
+/** Removes the entries least recently used (marker time) until the store is under `capBytes`; `keep` is never removed. */
+export async function pruneDependencyStore(root: string, capBytes: number, keep?: string): Promise<string[]> {
+  const base = join(root, DEPENDENCY_STORE_DIRECTORY);
+  const entries: Array<{ key: string; bytes: number; used: number }> = [];
+  for (const name of await readdir(base).catch(() => [] as string[])) {
+    if (name.startsWith(".")) continue;
+    try {
+      const marker = JSON.parse(await readFile(join(base, name, DEPENDENCY_MARKER), "utf8")) as Partial<DependencyMarker>;
+      entries.push({ key: name, bytes: typeof marker.bytes === "number" ? marker.bytes : 0, used: (await stat(join(base, name, DEPENDENCY_MARKER))).mtimeMs });
+    } catch { /* a folder without a marker is not an entry: it is not counted and not removed here */ }
+  }
+  let total = entries.reduce((sum, entry) => sum + entry.bytes, 0);
+  const removed: string[] = [];
+  for (const entry of entries.sort((a, b) => a.used - b.used)) {
+    if (total <= capBytes) break;
+    if (entry.key === keep) continue;
+    await forceRemove(join(base, entry.key));
+    total -= entry.bytes;
+    removed.push(entry.key);
+  }
+  return removed;
+}

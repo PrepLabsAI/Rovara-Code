@@ -1,0 +1,203 @@
+// CLEAN-PROOF: the trusted dependency store (dependency-store.ts). Real files in temp folders; the prefetch container is a seam that writes the data a package manager would.
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DEPENDENCY_MARKER, ensureDependencies, placeDependencies, planDependencies, pruneDependencyStore, storedDependencies, type PrefetchRun } from "../../packages/worker/src/dependency-store.js";
+
+let base: string;
+let checkout: string;
+let store: string;
+beforeEach(async () => {
+  base = await realpath(await mkdtemp(join(tmpdir(), "agentx-deps-")));
+  checkout = join(base, "checkout");
+  store = join(base, "store");
+  await mkdir(checkout, { recursive: true });
+  await mkdir(store, { recursive: true });
+});
+afterEach(async () => { await rm(base, { recursive: true, force: true }); });
+const put = async (path: string, text: string, root = checkout): Promise<void> => { await mkdir(join(root, path, ".."), { recursive: true }); await writeFile(join(root, path), text); };
+const IMAGE = "registry.example.test/agentx/worker@sha256:" + "a".repeat(64);
+const plans = (repoPath = ".", image = IMAGE) => planDependencies({ checkoutRoot: checkout, repoPath, image });
+
+/** A prefetch that leaves the data a package manager would: the files named under `.agentx-cache`. */
+function prefetch(data: Record<string, string>, outcome: { ok: true } | { ok: false; reason: string } = { ok: true }): PrefetchRun & { runs: number } {
+  const made = { runs: 0 } as PrefetchRun & { runs: number };
+  made.run = async () => {
+    made.runs += 1;
+    if (!outcome.ok) return outcome;
+    const root = await mkdtemp(join(base, "prefetch-"));
+    for (const [path, text] of Object.entries(data)) await put(join(".agentx-cache", path), text, root);
+    return { ok: true, root, cleanup: async () => { await rm(root, { recursive: true, force: true }); } };
+  };
+  return made;
+}
+const options = (progress?: (message: string) => void) => ({ signal: new AbortController().signal, image: IMAGE, ...(progress === undefined ? {} : { progress }) });
+
+describe("the dependency plan and its cache key", () => {
+  it("an npm repository with a lockfile is pinned, keyed by the lockfile, the manifest, the pins and the image", async () => {
+    await put("package.json", '{"name":"x"}');
+    await put("package-lock.json", '{"lockfileVersion":3}');
+    await put(".nvmrc", "22\n");
+    const first = (await plans()).plans;
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({ ecosystem: "npm", pinned: true, repoPath: ".", data: ["npm"] });
+    expect(first[0]!.files.map((file) => file.path)).toEqual([".nvmrc", "package-lock.json", "package.json"]);
+    expect(first[0]!.prefetch.map((command) => [command.executable, ...command.args])).toEqual([["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]]);
+    // The round installs OFFLINE from the store's data.
+    expect(first[0]!.install.map((command) => [command.executable, ...command.args])).toEqual([["npm", "ci", "--offline", "--no-audit", "--no-fund"]]);
+    const key = first[0]!.key;
+    // Each input changes the key: the lockfile, the manifest, a tool pin, the image.
+    await put("package-lock.json", '{"lockfileVersion":3,"x":1}');
+    const lock = (await plans()).plans[0]!.key;
+    await put("package.json", '{"name":"y"}');
+    const manifest = (await plans()).plans[0]!.key;
+    await put(".nvmrc", "20\n");
+    const pin = (await plans()).plans[0]!.key;
+    const image = (await plans(".", IMAGE.replace("a", "b"))).plans[0]!.key;
+    expect(new Set([key, lock, manifest, pin, image]).size).toBe(5);
+    // And the same inputs give the same key.
+    expect((await plans()).plans[0]!.key).toBe(pin);
+  });
+
+  it("with no lockfile the install comes from the manifest, is marked unpinned, and the notes say so", async () => {
+    await put("package.json", '{"name":"x"}');
+    const planned = await plans();
+    expect(planned.plans[0]).toMatchObject({ ecosystem: "npm", pinned: false });
+    expect(planned.plans[0]!.prefetch[0]!.args).toEqual(["install", "--ignore-scripts", "--no-audit", "--no-fund"]);
+    expect(planned.notes).toEqual(["the npm packages for this repository came from its manifest, not a lockfile, so nothing pins their versions"]);
+  });
+
+  it("one Node package manager per repository, the others named; ecosystems Rovara does not prefetch are named and get no plan", async () => {
+    await put("package.json", "{}");
+    await put("package-lock.json", "{}");
+    await put("yarn.lock", "# yarn");
+    await put("build.gradle", "plugins {}");
+    await put("uv.lock", "x");
+    const planned = await plans();
+    expect(planned.plans.map((plan) => plan.ecosystem)).toEqual(["npm"]);
+    expect(planned.notes).toEqual(expect.arrayContaining([
+      "this repository has more than one Node lockfile (package-lock.json, yarn.lock); Rovara installed from package-lock.json only",
+      "Rovara does not prefetch dependencies for build.gradle yet, so none were installed for it",
+      "Rovara does not prefetch dependencies for uv.lock yet, so none were installed for it",
+    ]));
+  });
+
+  it("Go, cargo, Maven and pip repositories are planned by what they hold, in their own folder of a multi-repository workspace", async () => {
+    await put("api/go.mod", "module x\n");
+    await put("api/go.sum", "x v1 h1:y\n");
+    await put("core/Cargo.toml", "[package]\n");
+    await put("core/Cargo.lock", "# lock\n");
+    await put("java/pom.xml", "<project/>");
+    await put("py/requirements.txt", "pytest==8.0.0\n");
+    const all = [...(await plans("api")).plans, ...(await plans("core")).plans, ...(await plans("java")).plans, ...(await plans("py")).plans];
+    expect(all.map((plan) => [plan.ecosystem, plan.pinned, plan.repoPath])).toEqual([["go", true, "api"], ["cargo", true, "core"], ["maven", false, "java"], ["pip", true, "py"]]);
+    expect(all[1]!.prefetch[0]!.args).toEqual(["fetch", "--locked"]);
+    expect(all[3]!.install.map((command) => [command.executable, ...command.args])).toEqual([["python3", "-m", "venv", ".venv"], [".venv/bin/pip", "install", "--disable-pip-version-check", "--no-index", "--find-links", ".agentx-cache/wheels", "-r", "requirements.txt"]]);
+    expect(all.every((plan) => plan.install.every((command) => command.cwd === plan.repoPath))).toBe(true);
+  });
+
+  it("a lockfile that is a link is not read", async () => {
+    await put("package.json", "{}");
+    await put("real-lock.json", "{}");
+    await symlink(join(checkout, "real-lock.json"), join(checkout, "package-lock.json"));
+    expect((await plans()).plans[0]).toMatchObject({ ecosystem: "npm", pinned: false });
+  });
+});
+
+describe("the store: a miss prefetches once, a hit does not, and nothing but the data is kept", () => {
+  const DATA = { "npm/_cacache/index-v5/aa": "entry", "npm/_cacache/content-v2/sha512/bb": "tarball" };
+
+  it("a miss says in words that it is installing, prefetches, keeps the data with a marker, and the second round is a hit", async () => {
+    await put("package.json", "{}");
+    await put("package-lock.json", "{}");
+    const plan = (await plans()).plans[0]!;
+    const said: string[] = [];
+    const run = prefetch(DATA);
+    expect(await ensureDependencies(store, plan, run, options((message) => said.push(message)))).toEqual({ ok: true, hit: false });
+    expect(said).toEqual(["Rovara has not installed these npm packages for this project before, so it is installing them now from package-lock.json in a clean container. A first install can take several minutes; later rounds reuse it."]);
+    expect(run.runs).toBe(1);
+    const entry = (await storedDependencies(store, plan))!;
+    expect(entry).toBe(join(store, "deps", plan.key));
+    const marker = JSON.parse(await readFile(join(entry, DEPENDENCY_MARKER), "utf8")) as { key: string; pinned: boolean; files: Array<{ path: string }>; bytes: number; image: string };
+    expect(marker).toMatchObject({ key: plan.key, pinned: true, image: IMAGE, bytes: "entry".length + "tarball".length });
+    expect(marker.files.map((file) => file.path)).toEqual(["package-lock.json", "package.json"]);
+    expect(await readFile(join(entry, "data", "npm", "_cacache", "content-v2", "sha512", "bb"), "utf8")).toBe("tarball");
+    // No scratch is left in the store.
+    expect(await readdir(join(store, "deps", ".tmp"))).toEqual([]);
+    const again = prefetch(DATA);
+    const quiet: string[] = [];
+    expect(await ensureDependencies(store, plan, again, options((message) => quiet.push(message)))).toEqual({ ok: true, hit: true });
+    expect(again.runs).toBe(0);
+    expect(quiet).toEqual([]);
+  });
+
+  it("a failed prefetch keeps nothing and says why, so the round does not run on anything else", async () => {
+    await put("package.json", "{}");
+    await put("package-lock.json", "{}");
+    const plan = (await plans()).plans[0]!;
+    const reason = "installing the npm packages in a clean container failed (exit 1): E401 unauthorized";
+    expect(await ensureDependencies(store, plan, prefetch(DATA, { ok: false, reason }), options())).toEqual({ ok: false, reason });
+    expect(await storedDependencies(store, plan)).toBeUndefined();
+  });
+
+  it("an npm prefetch that left no data is not an install; one that left a symbolic link is refused", async () => {
+    await put("package.json", "{}");
+    await put("package-lock.json", "{}");
+    const plan = (await plans()).plans[0]!;
+    expect(await ensureDependencies(store, plan, prefetch({ "other/x": "y" }), options())).toEqual({ ok: false, reason: "the npm packages install left no data to keep" });
+    const linking: PrefetchRun = { async run() {
+      const root = await mkdtemp(join(base, "prefetch-"));
+      await put(".agentx-cache/npm/_cacache/ok", "x", root);
+      await symlink("/etc/passwd", join(root, ".agentx-cache", "npm", "evil"));
+      return { ok: true, root, cleanup: async () => { await rm(root, { recursive: true, force: true }); } };
+    } };
+    const refused = await ensureDependencies(store, plan, linking, options());
+    expect(refused).toMatchObject({ ok: false });
+    expect((refused as { reason: string }).reason).toContain("holds a symbolic link");
+    expect(await storedDependencies(store, plan)).toBeUndefined();
+  });
+
+  it("two rounds that need the same missing entry share one prefetch", async () => {
+    await put("package.json", "{}");
+    await put("package-lock.json", "{}");
+    const plan = (await plans()).plans[0]!;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const slow = prefetch(DATA);
+    const inner = slow.run.bind(slow);
+    slow.run = async (...args) => { await gate; return inner(...args); };
+    const first = ensureDependencies(store, plan, slow, options());
+    const second = ensureDependencies(store, plan, slow, options());
+    release();
+    expect((await first).ok).toBe(true);
+    expect((await second).ok).toBe(true);
+    expect(slow.runs).toBe(1);
+  });
+
+  it("the data is copied into the round's own cache, writable, and a planted file in the workspace's cache is never in it", async () => {
+    await put("package.json", "{}");
+    await put("package-lock.json", "{}");
+    const plan = (await plans()).plans[0]!;
+    await ensureDependencies(store, plan, prefetch(DATA), options());
+    const round = join(base, "round");
+    // The workspace's own cache holds a tampered package; the round never looks there.
+    const workspace = join(base, "workspace");
+    await put(".agentx-cache/npm/_cacache/content-v2/sha512/bb", "TAMPERED", workspace);
+    await placeDependencies(store, plan, round);
+    expect(await readFile(join(round, ".agentx-cache", "npm", "_cacache", "content-v2", "sha512", "bb"), "utf8")).toBe("tarball");
+    await writeFile(join(round, ".agentx-cache", "npm", "_cacache", "new"), "writable");
+    // The store's copy is untouched by what the round wrote.
+    expect(await stat(join(store, "deps", plan.key, "data", "npm", "_cacache", "new")).then(() => true, () => false)).toBe(false);
+    await expect(placeDependencies(store, { ...plan, key: "0".repeat(32) }, join(base, "other"))).rejects.toThrow("not in the store");
+  });
+
+  it("the least recently used entries go first when the store is over its cap, and the one just made stays", async () => {
+    for (const [name, size, age] of [["old", 600, 3], ["mid", 600, 2], ["new", 600, 1]] as const) {
+      await put(join("deps", name, DEPENDENCY_MARKER), JSON.stringify({ key: name, bytes: size }), store);
+      await utimes(join(store, "deps", name, DEPENDENCY_MARKER), new Date(Date.now() - age * 86_400_000), new Date(Date.now() - age * 86_400_000));
+    }
+    expect(await pruneDependencyStore(store, 1_000, "new")).toEqual(["old", "mid"]);
+    expect((await readdir(join(store, "deps"))).sort()).toEqual(["new"]);
+  });
+});

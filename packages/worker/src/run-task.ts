@@ -3,6 +3,7 @@ import type { SignedInUnitRunner } from "@agentx/verifier";
 import { runFinalCheckEval, type EvalFinalCheckPorts } from "./verification/eval-final-check.js";
 import { withEvalChangedPromptClassifier } from "./verification/eval-changed-prompt.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
+import { stageProof } from "./proof-round-wiring.js";
 import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedDisputesOf, statedReasonsOf, type StatedCheckDispute, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
@@ -1825,6 +1826,8 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
   const plan = planChecks(testEnv?.readiness ?? readiness, recorder, checkHistory);
   const stop = new AbortController();
   let releaseTrackedReports: (() => Promise<string[]>) | undefined;
+  // CLEAN-PROOF: the stage's checks run in fresh containers over clean checkouts of the exact commits when the stage runs in a plain task sandbox (proof-round-wiring.ts); closed in the `finally` below.
+  let closeProofRound = async (): Promise<void> => undefined;
   const unregister = dependencies.cancellationController?.register(invocation.operationId, { abort: async () => stop.abort() });
   // TE-C1: when the plan carries baseline candidates (an asked-for field), the nearest one that is an ancestor of the task's base commit is found NOW, before any check runs, in the isolated git environment (it reads
   // objects only: what the agent or a check leaves in `.git` cannot change it). One repository only (the nightly is single-repository); otherwise, or with no answer, the engine keeps today's behaviour.
@@ -1859,11 +1862,19 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
       onResult: (result) => { if (candidateFakeFactsTaken) return; for (const line of result.lines) void events.append("progress", { message: line }).catch(() => undefined); },
     }));
     if (invocation.payload.generalFakes !== undefined && fakesPlan === undefined) await events.append("progress", { message: GENERAL_FAKES_LOCAL_ONLY_SENTENCE });
-    const runners = scopeChecks(withModelHelperRound(replyCollector.wrap(modelHelperPlanFor(dependencies.modelHelperRound, { rootPath: canonicalRoot })), withGeneralFakesRound(fakesPlan, withTestServices(testServices, projectCheckRunners(dependencies, { canonicalRoot, devcontainer, devcontainerCli, bashOperations, sandbox, localShell })))));
+    const proof = stageProof({
+      injectedRunners: dependencies.checkRunners, taskShell: dependencies.taskShell, sandbox, devcontainer: devcontainer !== undefined, bashOperations: bashOperations !== undefined, localShell,
+      testServices: testServices !== undefined, rootPath: canonicalRoot, operationId: invocation.operationId, repositories, candidate: candidateBefore,
+      progress: (message) => { void events.append("progress", { message }).catch(() => undefined); }, say: (message) => events.append("progress", { message }),
+      fallback: () => projectCheckRunners(dependencies, { canonicalRoot, devcontainer, devcontainerCli, bashOperations, sandbox, localShell }),
+    });
+    closeProofRound = () => proof.close();
+    const runners = scopeChecks(withModelHelperRound(replyCollector.wrap(modelHelperPlanFor(dependencies.modelHelperRound, { rootPath: canonicalRoot })), withGeneralFakesRound(fakesPlan, withTestServices(testServices, proof.runners))));
     const roundBudgetMs = dependencies.checkBudgetMs?.() ?? testEnv?.budgetMs ?? CHECK_ROUND_BUDGET_MS;
     const roundStarted = Date.now();
     const measuredBefore = new Map<string, MeasuredBefore>();
     const ran = await runChecks(plan, runners, { budgetMs: roundBudgetMs, signal: stop.signal });
+    await proof.sayNotes();
     // The candidate round's model-reply and fake facts are taken before the original code runs (the collectors' rule): the before reruns below are about the old code, under their own check ids, so their facts and progress
     // lines are dropped, never counted as this change's.
     const ranReplyFacts = replyCollector.take();
@@ -1966,6 +1977,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
       // General fakes: the original code's run used the fakes too. A fake answer there can make a new test fail on the old code, so its facts join the candidate's (never proof either way).
       if (testProof !== undefined) await saveTestProof(dependencies.artifactSink, testProof, events, candidateReplyFacts, mergeGeneralFakeFacts(candidateFakeFacts, fakesCollector.take()));
     }
+    await proof.sayNotes();
     // AI final-check slot: eval owns its grant/hold and artifact. Later AI steps use independent capabilities here.
     if (invocation.payload.evalRequest !== undefined) {
       const remaining = roundBudgetMs - (Date.now() - roundStarted);
@@ -2033,6 +2045,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     throw error;
   } finally {
     unregister?.();
+    await closeProofRound().catch(() => undefined);
     // The stage has read its reports: a tracked report goes back to its committed version, and none other is left for review, publication or a restarted worker to trip on (the hiding is in this process only).
     await releaseHeldReports(releaseTrackedReports, (message) => events.append("progress", { message }));
     await discardCheckReports(readiness, canonicalRoot, repositories).catch(() => undefined);
