@@ -432,3 +432,21 @@ describe("SF-A follow-ups: a claimed row counts as already expired, and a lost r
     expect(JSON.stringify(lost)).not.toMatch(/token|secret|password/i);
   });
 });
+
+describe("PLATFORM-SAFETY: the pump tells the host how long the line is", () => {
+  it("reports the waiting count and the oldest wait in seconds once per pass, and a fault in the report never stops the pass", async () => {
+    const samples: Array<{ waiting: number; oldestWaitSeconds: number }> = [];
+    let broken = false;
+    const h = createHarness({ machines: { startingChecks: 0 }, limits: { member: 50, organization: 100 }, extra: () => ({ capacity: { limits: async () => ({ company: 1 }), observe: (sample: { waiting: number; oldestWaitSeconds: number }) => { if (broken) throw new Error("metric sink down"); samples.push(sample); } } }) });
+    await h.registerProject();
+    await start(h, "one");
+    await start(h, "two");
+    await h.flow.dispatchOnce({ maxMessages: 2 });
+    h.clock.advance(3_000);
+    await h.flow.machineQueueOnce();
+    expect(samples.at(-1)?.waiting).toBe(1);
+    expect(samples.at(-1)!.oldestWaitSeconds).toBeGreaterThanOrEqual(3);
+    broken = true;
+    await expect(h.flow.machineQueueOnce()).resolves.toMatchObject({ waiting: 1 });
+  });
+});

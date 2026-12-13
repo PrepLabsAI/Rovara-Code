@@ -49,17 +49,28 @@ export function releaseRequalifyDueStep(inputs: RequalifyDueInputs): RequalifyDu
     }
     const [statusCode, functionError] = JSON.parse(invoked.stdout) as [number | null, string | null];
     if (statusCode !== 200 || (functionError !== null && functionError !== undefined)) return notStarted(inputs, `the due check failed (${functionError ?? `status ${String(statusCode)}`}); see the renewal Lambda's log`);
-    const answer = JSON.parse(readFileSync(out, "utf8")) as { started?: unknown; reason?: unknown } | null;
-    if (answer === null || typeof answer !== "object" || typeof answer.started !== "boolean") throw new Error("the due check's answer was not understood");
-    const reason = typeof answer.reason === "string" ? answer.reason.slice(0, 40) : "unknown";
-    const status = answer.started === true ? "started" : reason === "already-started" ? "already-started" : "not-due";
-    inputs.log(`REQUALIFY-DUE: ${status === "started" ? `a renewal of the browser and API test machine was started (${reason})` : status === "already-started" ? "today's renewal was already started" : "no renewal is due"}.`);
-    return { status, reason };
+    const result = dueAnswer(readFileSync(out, "utf8"));
+    inputs.log(`REQUALIFY-DUE: ${DUE_LINES[result.status](result.reason)}.`);
+    return result;
   } catch (error) {
     return notStarted(inputs, error instanceof Error ? error.message : String(error));
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+}
+
+const DUE_LINES: Readonly<Record<"started" | "not-due" | "already-started", (reason: string) => string>> = {
+  started: (reason) => `a renewal of the browser and API test machine was started (${reason})`,
+  "already-started": () => "today's renewal was already started",
+  "not-due": () => "no renewal is due",
+};
+
+/** The due check's answer file: `{ started, reason }`; throws when it is not that shape. */
+function dueAnswer(text: string): { status: "started" | "not-due" | "already-started"; reason: string } {
+  const answer = JSON.parse(text) as { started?: unknown; reason?: unknown } | null;
+  if (answer === null || typeof answer !== "object" || typeof answer.started !== "boolean") throw new Error("the due check's answer was not understood");
+  const reason = typeof answer.reason === "string" ? answer.reason.slice(0, 40) : "unknown";
+  return { status: answer.started ? "started" : reason === "already-started" ? "already-started" : "not-due", reason };
 }
 
 function notStarted(inputs: RequalifyDueInputs, reason: string): RequalifyDueResult {

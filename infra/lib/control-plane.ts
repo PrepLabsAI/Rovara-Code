@@ -56,6 +56,7 @@ import { CompanySignInGrants } from "./company-signin.js";
 import { DeveloperTaskNotifier } from "./developer-task-notifier.js";
 import { EventLog } from "./event-log.js";
 import { SessionLifecycle } from "./session-lifecycle.js";
+import { addMachineInstallVcpu } from "./machine-capacity.js";
 import { REQUALIFY_CONTEXT_KEY, REQUALIFY_DEFAULT_HOUR_UTC, RuntimeRequalify, requalifyPinFromContext } from "./runtime-requalify.js";
 import { COMPANY_PROJECT_REVISION_KEYS, COMPANY_SLACK_CHANNEL_BINDING_KEYS, DIRECT_EVENT_CLAIM_KEYS, SLACK_BINDING_READ_KEYS, SlackCompanyWorkspaces } from "./slack-company-workspaces.js";
 
@@ -89,6 +90,8 @@ export interface ControlPlaneStackProps extends StackProps {
   signInEnvLabel?: string;
   /** Known-failing and verification results on (verification-results.ts): set by app.ts from the release's context (beta and production). Absent: off, the template as it was. */
   verificationResults?: true;
+  /** The install vCPU cap the release sets (machine-capacity.ts): set by app.ts from the release's context. Absent (a self-hosted install): no variable, the template as it was. */
+  machineInstallVcpu?: number;
   /** Which Rovara environment this release is (release-environment.ts): set by app.ts from the release's context. Absent (a self-hosted install): no variable, the template as it was. */
   releaseEnvironment?: ReleaseEnvironmentName;
   /** API calls in 5 minutes above which ApiVolumeHigh alarms (api-throttle.ts). Absent: DEFAULT_API_VOLUME_ALARM_THRESHOLD, 1500, in every environment. */
@@ -198,7 +201,8 @@ export class ControlPlaneStack extends Stack {
       encryption: dynamodb.TableEncryption.AWS_MANAGED,
       stream: dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
-      // Retained: workspace and operation records must outlive a stack deletion.
+      // Retained: workspace and operation records must outlive a stack deletion. Deletion protection: a table delete or replacement by any release is refused by DynamoDB itself.
+      deletionProtection: true,
       removalPolicy: RemovalPolicy.RETAIN,
       // Spec 025 A6 (Q5, owner answer 2026-09-30): failure and usage index items expire by TTL in
       // named environments. Adding a TTL to an existing table is an in-place update. 25c note 2: the
@@ -499,6 +503,8 @@ export class ControlPlaneStack extends Stack {
       encryption: dynamodb.TableEncryption.AWS_MANAGED,
       timeToLiveAttribute: "expiresAt",
       // Retained: Slack thread state must outlive a stack deletion.
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+      deletionProtection: true,
       removalPolicy: RemovalPolicy.RETAIN,
     });
     const slackDeadLetterQueue = new sqs.Queue(this, "SlackRequestDeadLetterQueue", {
@@ -560,6 +566,8 @@ export class ControlPlaneStack extends Stack {
       encryption: dynamodb.TableEncryption.AWS_MANAGED,
       timeToLiveAttribute: "expiresAt",
       // Retained: turn records are audit data that must outlive a stack deletion.
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+      deletionProtection: true,
       removalPolicy: RemovalPolicy.RETAIN,
     });
     turnRecords.addGlobalSecondaryIndex({
@@ -662,6 +670,26 @@ export class ControlPlaneStack extends Stack {
         period: Duration.minutes(5),
         label: "Connector discovery failures and schema drift",
       }),
+      threshold: 1,
+      evaluationPeriods: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    }).addAlarmAction(notifyOperator);
+    // The machine line (PLATFORM-SAFETY, finding 7): the pump emits the oldest wait in seconds each pass (broker core-host/machine-capacity.ts), and a machine start that failed on EC2's quota or capacity is counted when it is recorded
+    // (aws/sessions.ts markFailed). Alarm when the oldest run has waited more than 30 minutes, and on any quota or capacity refusal. The user sees "Nth in line" with no reason: this tells the operator first.
+    new cloudwatch.Alarm(this, "MachineQueueWaitAlarm", {
+      alarmName: naming.alarmName("MachineQueueWait"),
+      alarmDescription: "A run has waited more than 30 minutes for a machine. Check the install vCPU cap (ROVARA_MACHINE_INSTALL_VCPU, the SETTINGS/MACHINE_CAPACITY override row), the account's EC2 vCPU quota and the MachineStartShortage alarm.",
+      metric: new cloudwatch.Metric({ namespace: naming.metricsNamespace, metricName: "MachineQueueOldestWaitSeconds", statistic: "Maximum", period: Duration.minutes(5) }),
+      threshold: 30 * 60,
+      evaluationPeriods: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    }).addAlarmAction(notifyOperator);
+    new cloudwatch.Alarm(this, "MachineStartShortageAlarm", {
+      alarmName: naming.alarmName("MachineStartShortage"),
+      alarmDescription: "A machine start failed because EC2 had no machine to give (the vCPU or instance quota, or no capacity of that size). Raise the quota or lower the install vCPU cap; runs wait in line meanwhile.",
+      metric: agentxSum("MachineStartShortage", Duration.minutes(5)),
       threshold: 1,
       evaluationPeriods: 1,
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
@@ -1347,6 +1375,7 @@ export class ControlPlaneStack extends Stack {
     }
     // M6a: the verification results switch, from the release's context (verification-results.ts); no variable at all when off.
     addVerificationResults(props?.verificationResults, broker, dispatcher);
+    addMachineInstallVcpu(props?.machineInstallVcpu, broker, dispatcher);
     addReleaseEnvironment(props?.releaseEnvironment, broker, dispatcher);
     broker.addEnvironment("EC2_WORKER_SUBNETS", foundationParameter("Ec2WorkerSubnets"));
     broker.addEnvironment("EC2_WORKER_LAUNCH_TEMPLATE_ID", foundationParameter("Ec2WorkerLaunchTemplateId"));

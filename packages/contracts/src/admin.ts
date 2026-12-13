@@ -218,7 +218,7 @@ export const HEALTH_ALARM_SUFFIXES = [
   "AdminChangeEventSkipped", "ApiThrottled", "ApiVolumeHigh", "BedrockThrottling", "CanarySessionInvocations", "CanarySessionMints", "CanarySessionRefused", "ChannelRequestDeadLetters", "ChannelEventDeadLetters", "CheckerFailures", "ClassifierThrottling", "ConnectorBroken", "ConnectorNotConnected", "CoreDispatchDeadLetters",
   "DecisionsIndexMiss", "DeveloperNoticeDeadLetters", "DeveloperNoticeStreamFailures", "DispatchDeadLetters", "DispatchStaleAddress", "EmptyResponses", "EventsAuditDeadLetters", "EventsAuditDelayed", "EventsRelayFailed", "EventsUsageDeadLetters", "EventsUsageDelayed",
   "GatewayHealthyTasks", "GatewaySettleFailures", "GatewayTarget5xx", "GithubWebhookRejected", "LinearWebhookRejected",
-  "ReconcilerLostInstances", "ReconcilerQualifiedAmiReadFailures", "ReconcilerQuarantinedVolumes", "ReconcilerStuckProvisioning", "RecordingFailures",
+  "MachineQueueWait", "MachineStartShortage", "ReconcilerLostInstances", "ReconcilerQualifiedAmiReadFailures", "ReconcilerQuarantinedVolumes", "ReconcilerStuckProvisioning", "RecordingFailures",
   "RuntimeRequalifyAgeUnreadable", "RuntimeRequalifyMachineFailures", "RuntimeRequalifyStale", "RuntimeRequalifyStepErrors",
   "SessionDeleterFailures", "SessionProvisionerFailures", "SessionReaperErrors", "SessionReconcilerErrors", "SessionStuckStopping", "SetupMachineUnverified", "SignInAuditFailed",
   "SlackDeadLetters", "SlackDeliveryFailed", "SlackHandOffFailures", "SlowTurns", "StuckCancels", "TestAlarm", "TurnErrors", "UnwaitedTaskFailures", "WorkerTerminalCallbackFailed",

@@ -6,7 +6,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { CDK_BOOTSTRAP_QUALIFIER } from "./context.js";
 import { canonicalSha256, sha256Hex } from "./hash.js";
 import { StageError } from "./types.js";
-import type { ChangeRow, ExecOptions, ExecResult, Ports } from "./types.js";
+import { parseChangeRows } from "./change-rows.js";
+import type { ExecOptions, ExecResult, Ports } from "./types.js";
 
 export class AwsError extends Error {
   readonly stderr: string;
@@ -36,7 +37,6 @@ function run(cmd: string, args: readonly string[], opts: ExecOptions = {}): Prom
   });
 }
 
-const str = (value: unknown): string => (typeof value === "string" ? value : "");
 const notThere = (error: unknown, pattern: RegExp): boolean => error instanceof AwsError && pattern.test(error.stderr);
 
 function stringMap(list: unknown, key: string, value: string): Record<string, string> {
@@ -46,27 +46,6 @@ function stringMap(list: unknown, key: string, value: string): Record<string, st
     if (typeof item[key] === "string" && typeof item[value] === "string") out[item[key]] = item[value];
   }
   return out;
-}
-
-function parseChangeRows(changes: unknown): ChangeRow[] {
-  const rows: ChangeRow[] = [];
-  for (const change of (changes as Array<{ ResourceChange?: Record<string, unknown> }> | undefined) ?? []) {
-    const rc = change.ResourceChange ?? {};
-    const replacement = rc.Replacement === "True" || rc.Replacement === "False" || rc.Replacement === "Conditional" ? rc.Replacement : null;
-    const details = Array.isArray(rc.Details) ? (rc.Details as Array<{ Target?: { Attribute?: unknown; Name?: unknown } }>) : null;
-    const changedProperties = details === null
-      ? undefined
-      : [...new Set(details.map((d) => (typeof d.Target?.Attribute === "string" ? (typeof d.Target.Name === "string" ? `${d.Target.Attribute}:${d.Target.Name}` : d.Target.Attribute) : "")).filter((n) => n !== ""))];
-    rows.push({
-      action: str(rc.Action),
-      logicalId: str(rc.LogicalResourceId),
-      physicalId: typeof rc.PhysicalResourceId === "string" ? rc.PhysicalResourceId : null,
-      resourceType: str(rc.ResourceType),
-      replacement,
-      ...(changedProperties === undefined ? {} : { changedProperties }),
-    });
-  }
-  return rows;
 }
 
 function hashTemplate(template: unknown): string {

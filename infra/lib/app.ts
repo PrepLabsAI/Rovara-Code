@@ -23,6 +23,7 @@ import { machineImageStack } from "./machine-image.js";
 import { SIGNIN_ENV_LABEL_CONTEXT_KEY, signInEnvLabelProps } from "./signin-env-label.js";
 import { RELEASE_ENVIRONMENT_CONTEXT_KEY, releaseEnvironmentProps } from "./release-environment.js";
 import { VERIFICATION_RESULTS_CONTEXT_KEY, verificationResultsProps } from "./verification-results.js";
+import { MACHINE_INSTALL_VCPU_CONTEXT_KEY, machineInstallVcpuProps } from "./machine-capacity.js";
 import { OPEN_PHASE_CONTEXT_KEY, controlPlaneOpenPhaseProps, foundationOpenPhaseProps, openPhaseFromContext } from "./open-phase-resolver.js";
 import { WorkerSettingsStack } from "./worker-settings.js";
 import { maybeModelGateway } from "./model-gateway-app.js";
@@ -140,6 +141,8 @@ export function buildAgentXApp(context: Record<string, unknown> = {}): App {
     ...signInEnvLabelProps(naming.env, mergedContext[SIGNIN_ENV_LABEL_CONTEXT_KEY]),
     // The verification results switch (verification-results.ts), from the same merged context: the beta release passes it, production's passes none.
     ...verificationResultsProps(mergedContext[VERIFICATION_RESULTS_CONTEXT_KEY]),
+    // The install vCPU cap the release sets (machine-capacity.ts): beta and production pass it from release data, a self-hosted deploy none.
+    ...machineInstallVcpuProps(mergedContext[MACHINE_INSTALL_VCPU_CONTEXT_KEY]),
     // Which Rovara environment this release is (release-environment.ts): the model register acts only there.
     ...releaseEnvironmentProps(mergedContext[RELEASE_ENVIRONMENT_CONTEXT_KEY]),
     ...(naming.env === undefined ? {} : { stackName: naming.stackName("control-plane") }),

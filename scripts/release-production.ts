@@ -24,6 +24,7 @@ import {
   type ReleaseOptions,
   type StackDescription,
 } from "./release-common.js";
+import { assertVcpuQuotaCoversCap, deployBehindProtectedGate } from "./release-protected-gate.js";
 
 // Set by releaseProduction once the build has run (see the comment at the top of this file); deployControlPlane runs only after that.
 let CONTROL_PLANE_FOUNDATION_PARAMETERS: readonly string[] = [];
@@ -45,6 +46,8 @@ interface ReleaseDataApi {
   controlPlaneParameterArguments(env: "beta" | "production", stack: string): string[];
   parameterWasNowLines(env: "beta" | "production", deployed: (name: string) => string | undefined): string[];
   CONTROL_PLANE_RELEASE_PARAMETERS: Readonly<Record<"beta" | "production", Readonly<Record<string, string>>>>;
+  MACHINE_INSTALL_VCPU: Readonly<Record<"beta" | "production", number>>;
+  foundationOpenPhaseProblem(env: "beta" | "production", recorded: string | undefined): string | undefined;
   runtimeParameterArguments(stack: string): string[];
   releasesExecutorImage(env: "beta" | "production"): boolean;
   runtimeParameterWasNowLines(deployed: (name: string) => string | undefined): string[];
@@ -587,12 +590,13 @@ export async function releaseProduction(
     assertFoundationHasNoPendingChanges(runner, options, firewallContext);
   }
   const foundation = describeStack(runner, options.region, FOUNDATION_STACK);
+  assertReleaseMatchesFoundationAndQuota(runner, options, identity.Account, foundation);
 
   // F4 (owner 2026-12-12): the install-wide OpenRouter secret is cleared on the runtime stack too; was/now printed before the deploy, like the control plane's.
   const runtimeData = loadedReleaseData();
   const deployedSetting = (name: string): string | undefined => (existingSettings === undefined ? undefined : stackParameter(existingSettings, name));
   process.stdout.write(`\nInstall parameters this release sets on ${RUNTIME_STACK}:\n${[...runtimeData.runtimeParameterWasNowLines(deployedSetting), executorImageWasNowLine(deployedSetting("ExecutorImageUri"), executorImage)].join("\n")}\n`);
-  runner.run("npx", [
+  deployBehindProtectedGate({ runner, region: options.region, stack: RUNTIME_STACK, part: "runtime", outputsFile: "cdk.out/agentx-production-runtime-outputs.json", deployArguments: [
     "cdk",
     "deploy",
     RUNTIME_STACK,
@@ -615,9 +619,7 @@ export async function releaseProduction(
     `${RUNTIME_STACK}:ModelProvider=${modelProvider}`,
     "--parameters",
     `${RUNTIME_STACK}:ModelId=${modelId}`,
-    "--outputs-file",
-    "cdk.out/agentx-production-runtime-outputs.json",
-  ]);
+  ] });
 
   // MACHINE-IMAGE (owner pick 10, PROD-CHECKLIST F3): the pipeline's own stack is part of every release, beta and production alike (never fails the release).
   deployMachineImageStack(runner, options, foundation);
@@ -712,7 +714,7 @@ async function releaseSlackOrchestrator(
 
   const controlPlane = describeStack(runner, options.region, CONTROL_PLANE_STACK);
   const parameter = (name: string, value: string) => ["--parameters", `${SLACK_ORCHESTRATOR_STACK}:${name}=${value}`];
-  runner.run("npx", [
+  deployBehindProtectedGate({ runner, region: options.region, stack: SLACK_ORCHESTRATOR_STACK, part: "slackOrchestrator", outputsFile: "cdk.out/agentx-slack-orchestrator-outputs.json", deployArguments: [
     "cdk",
     "deploy",
     SLACK_ORCHESTRATOR_STACK,
@@ -747,9 +749,7 @@ async function releaseSlackOrchestrator(
     ...parameter("VpcId", stackOutput(foundation, "VpcId")),
     ...parameter("PrivateSubnetIds", stackOutput(foundation, "PrivateSubnetIds")),
     ...settings.orchestratorArguments,
-    "--outputs-file",
-    "cdk.out/agentx-slack-orchestrator-outputs.json",
-  ]);
+  ] });
   return image;
 }
 
@@ -871,6 +871,18 @@ export function planReleaseSettings(runner: Runner, options: ProductionReleaseOp
   return plan;
 }
 
+/**
+ * Owner 2026-12-13: sandbox egress is the same on beta and production (the gateway). The open phase is the foundation's, which this release never deploys, so a foundation that does not record it refuses the release
+ * (release data names the value; the message says which hand deploy comes first). And the install vCPU cap the release sets must fit the account's EC2 quota (read-only).
+ */
+function assertReleaseMatchesFoundationAndQuota(runner: Runner, options: ReleaseOptions, accountId: string, foundation: StackDescription): void {
+  const data = loadedReleaseData();
+  const environment = data.releaseEnvironmentFor(accountId, knownBetaAccount(process.env));
+  const problem = data.foundationOpenPhaseProblem(environment, foundation.Outputs?.find((entry) => entry.OutputKey === OPEN_PHASE_OUTPUT)?.OutputValue);
+  if (problem !== undefined) throw new Error(problem);
+  assertVcpuQuotaCoversCap(runner, options.region, data.MACHINE_INSTALL_VCPU[environment]);
+}
+
 function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation: StackDescription, firewallContext: readonly string[], publicApiUrl: string | undefined, accountId: string, settings: SettingsPlanApi): void {
   // The release data (scripts/release-data/control-plane.ts): the parameters and context this environment's release carries, TestServiceImages=mirrored on both.
   const data = loadedReleaseData();
@@ -879,7 +891,7 @@ function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation:
   const deployed = describeIfExists(runner, options.region, CONTROL_PLANE_STACK);
   const lines = data.parameterWasNowLines(environment, (name) => (deployed === undefined ? undefined : stackParameter(deployed, name)));
   process.stdout.write(`\nInstall parameters this release sets on ${CONTROL_PLANE_STACK} (${environment}):\n${lines.join("\n")}\n`);
-  runner.run("npx", [
+  deployBehindProtectedGate({ runner, region: options.region, stack: CONTROL_PLANE_STACK, part: "controlPlane", outputsFile: "cdk.out/agentx-control-plane-outputs.json", deployArguments: [
     "cdk",
     "deploy",
     CONTROL_PLANE_STACK,
@@ -901,9 +913,7 @@ function deployControlPlane(runner: Runner, options: ReleaseOptions, foundation:
     ...settings.controlPlaneArguments,
     ...publicApiUrlArguments(publicApiUrl),
     ...CONTROL_PLANE_FOUNDATION_PARAMETERS.flatMap((name) => ["--parameters", `${CONTROL_PLANE_STACK}:${name}=${stackOutput(foundation, name)}`]),
-    "--outputs-file",
-    "cdk.out/agentx-control-plane-outputs.json",
-  ]);
+  ] });
 }
 
 const MACHINE_IMAGE_STACK_NAME = "AgentXMachineImage";

@@ -25,6 +25,10 @@ import {
   MODEL_GATEWAY_METER_INDEXES,
   MODEL_GATEWAY_LOG_EVENTS,
   MODEL_GATEWAY_MARKERS_TTL_ATTRIBUTE,
+  MODEL_GATEWAY_MAX_TASKS,
+  MODEL_GATEWAY_MIN_TASKS,
+  MODEL_GATEWAY_TARGET_CPU_PERCENT,
+  MODEL_GATEWAY_TARGET_REQUESTS_PER_TASK_MINUTE,
   MODEL_GATEWAY_PORT,
   MODEL_GATEWAY_PRICE_FETCH_SCHEDULE,
   VALIDATE_KEY_ACCESS_VERSION,
@@ -78,8 +82,16 @@ describe("model gateway infrastructure (plan v3.2 7.4, 7.5)", () => {
   });
 
   it("serves two copies at all times behind HTTPS only, and a release cuts no call", () => {
+    // No DesiredCount in the template: the autoscaling owns the count (a release never resets a busy service to two), and it never goes below two.
+    expect(ofType("AWS::ECS::Service")[0]![1].Properties).not.toHaveProperty("DesiredCount");
+    template.hasResourceProperties("AWS::ApplicationAutoScaling::ScalableTarget", { MinCapacity: MODEL_GATEWAY_MIN_TASKS, MaxCapacity: MODEL_GATEWAY_MAX_TASKS, ScalableDimension: "ecs:service:DesiredCount", ServiceNamespace: "ecs" });
+    const policies = ofType("AWS::ApplicationAutoScaling::ScalingPolicy").map(([, each]) => each.Properties as { PolicyType: string; TargetTrackingScalingPolicyConfiguration: { TargetValue: number; PredefinedMetricSpecification: { PredefinedMetricType: string } } });
+    expect(policies.map((p) => [p.PolicyType, p.TargetTrackingScalingPolicyConfiguration.PredefinedMetricSpecification.PredefinedMetricType, p.TargetTrackingScalingPolicyConfiguration.TargetValue]).sort()).toEqual([
+      ["TargetTrackingScaling", "ALBRequestCountPerTarget", MODEL_GATEWAY_TARGET_REQUESTS_PER_TASK_MINUTE],
+      ["TargetTrackingScaling", "ECSServiceAverageCPUUtilization", MODEL_GATEWAY_TARGET_CPU_PERCENT],
+    ]);
     template.hasResourceProperties("AWS::ECS::Service", {
-      DesiredCount: 2, LaunchType: "FARGATE", EnableExecuteCommand: false,
+      LaunchType: "FARGATE", EnableExecuteCommand: false,
       DeploymentConfiguration: { MinimumHealthyPercent: 100, MaximumPercent: 200, DeploymentCircuitBreaker: { Enable: true, Rollback: true } },
     });
     const service = ofType("AWS::ECS::Service")[0]![1].Properties as { NetworkConfiguration: { AwsvpcConfiguration: { Subnets: unknown[] } } };

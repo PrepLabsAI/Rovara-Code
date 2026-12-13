@@ -4,7 +4,7 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Context } from "@earendil-works/pi-ai";
 import { readFileSync } from "node:fs";
-import { CHARGED_FAULT_HEADER, GATEWAY_5XX_RETRY, RELEASED_FAULT_HEADER, createConfiguredModelRuntime } from "../../packages/model-runtime/src/index.js";
+import { CHARGED_FAULT_HEADER, GATEWAY_5XX_RETRY, RELEASED_FAULT_HEADER, createConfiguredModelRuntime, jittered } from "../../packages/model-runtime/src/index.js";
 
 const MODEL = "claude-sonnet-5";
 const context: Context = { messages: [{ role: "user", content: "hello", timestamp: 1 }] };
@@ -41,12 +41,19 @@ async function call(replies: Array<() => Response>, source: "company_key" | "rov
   return { message, calls: () => calls, mints: () => mints };
 }
 
-describe("a gateway 5xx is sent again, at most twice", () => {
+describe("a gateway 5xx is sent again, at most five times", () => {
   beforeAll(() => { GATEWAY_5XX_RETRY.delaysMs = [0, 0]; });
 
-  it("the shipped rule: two retries, a short wait before each (the tests shorten the waits, so the source is read)", () => {
-    expect(GATEWAY_5XX_RETRY.retriesMax).toBe(2);
-    expect(readFileSync("packages/model-runtime/src/index.ts", "utf8")).toContain("{ retriesMax: 2, delaysMs: [1_000, 2_000] }");
+  it("the shipped rule: five retries, a doubling wait before each, jittered and bounded (the tests shorten the waits, so the source is read)", () => {
+    expect(GATEWAY_5XX_RETRY.retriesMax).toBe(5);
+    expect(readFileSync("packages/model-runtime/src/index.ts", "utf8")).toContain("{ retriesMax: 5, delaysMs: [1_000, 2_000, 4_000, 8_000, 15_000] }");
+  });
+
+  it("a wait is jittered between half its length and all of it, never longer", () => {
+    expect(jittered(8_000, () => 0)).toBe(4_000);
+    expect(jittered(8_000, () => 1)).toBe(8_000);
+    expect(jittered(8_000, () => 0.5)).toBe(6_000);
+    for (let i = 0; i < 50; i += 1) { const wait = jittered(15_000); expect(wait).toBeGreaterThanOrEqual(7_500); expect(wait).toBeLessThanOrEqual(15_000); }
   });
 
   it.each([502, 500, 503, 504])("a %s then an answer: the step gets the answer, after two sends", async (status) => {
@@ -61,9 +68,9 @@ describe("a gateway 5xx is sent again, at most twice", () => {
     expect(calls()).toBe(3);
   });
 
-  it("a gateway that keeps failing is sent to three times in all (the cap), then the step fails with the ordinary outage words", async () => {
+  it("a gateway that keeps failing is sent to six times in all (the cap), then the step fails with the ordinary outage words", async () => {
     const { message, calls } = await call([() => refused(502)]);
-    expect(calls()).toBe(3);
+    expect(calls()).toBe(6);
     expect(message.stopReason).toBe("error");
     expect(message.errorMessage).toBe("Model source request failed; upstream unavailable; check provider status before retrying");
   });
@@ -213,7 +220,7 @@ describe("the retry rule is the same for every source", () => {
   const TABLE: Array<[string, Array<() => Response>, number, string]> = [
     ["a 502 then an answer", [() => refused(502), ok], 2, "stop"],
     ["a 503 then a 500 then an answer", [() => refused(503), () => refused(500), ok], 3, "stop"],
-    ["a 504 that never clears", [() => refused(504)], 3, "error"],
+    ["a 504 that never clears", [() => refused(504)], 6, "error"],
     ["a 429", [() => refused(429), ok], 1, "error"],
     ["a 422 (a spend limit or a refused request)", [() => refused(422), ok], 1, "error"],
     ["a 403 (a refused key)", [() => refused(403), ok], 1, "error"],

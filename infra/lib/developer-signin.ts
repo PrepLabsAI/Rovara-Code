@@ -146,6 +146,7 @@ export class DeveloperSignIn extends Construct {
       encryption: dynamodb.TableEncryption.AWS_MANAGED,
       timeToLiveAttribute: "expiresAt",
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+      deletionProtection: true,
       // Retained: developer records and session history must outlive a stack deletion.
       removalPolicy: RemovalPolicy.RETAIN,
     });
