@@ -63,6 +63,8 @@ export interface StoreIo {
   download(url: string, to: string, limit: number): Promise<{ bytes: number; sha256: string; sha512?: string }>;
   /** The text of a vendor's published checksum file (a few hundred bytes at most). Only the distributions (Gradle, Maven) use it. */
   checksum?(url: string): Promise<string>;
+  /** The text of a vendor's published list (at most `limit` bytes; more is an error). Only the Go release list (go.dev/dl) uses it. */
+  text?(url: string, limit: number): Promise<string>;
   /** Unpacks a zip into the new folder `into`. Only the Maven distribution uses it. */
   unzip?(archive: string, into: string): Promise<void>;
   /** Unpacks an archive (tar, gzip or xz) into the new folder `into`, dropping `strip` leading path parts. */
@@ -149,6 +151,18 @@ export const REAL_IO: StoreIo = {
   async checksum(url) {
     const response = await fetchFollowing(url, 60_000);
     return (await response.text()).slice(0, 4_096);
+  },
+  async text(url, limit) {
+    const response = await fetchFollowing(url, 120_000);
+    const decoder = new TextDecoder();
+    let text = "";
+    let bytes = 0;
+    for await (const chunk of Readable.fromWeb(response.body as never) as AsyncIterable<Uint8Array>) {
+      bytes += chunk.length;
+      if (bytes > limit) throw new Error("the list is larger than expected");
+      text += decoder.decode(chunk, { stream: true });
+    }
+    return text + decoder.decode();
   },
   async unzip(archive, into) {
     await mkdir(into, { recursive: true });
@@ -316,12 +330,17 @@ export interface StoreView {
    * ("the download from downloads.gradle.org was blocked"), set when the worker knows it (a download that did not arrive, a checksum that did not match); absent for any other failure, which reads the fixed sentence.
    */
   distribution?(tool: DistributionTool, key: string): Promise<InstalledDistribution | { failed: string; detail?: string }>;
+  /**
+   * The Go release a go.mod names (tool-store-go.ts): installed on first need, outside every sandbox, from go.dev's own release list with its SHA-256, or why it could not be had (the words that follow `needs Go 1.27.5; `).
+   * `version` is the exact release that was installed (`go 1.27` is release 1.27.0). Optional: a view without it offers no Go beyond the image's.
+   */
+  goToolchain?(spec: string): Promise<{ root: string; version: string } | { failed: string }>;
 }
 
 /** Where an install that failed is said, for the worker's log: one JSON line a person can read in CloudWatch. `reason` is the worker's own words; `error` the first line of what was thrown (never a response body). */
 export type InstallLog = (event: { event: "tool-store.install_failed"; tool: string; version: string; reason: string; error: string }) => void;
-const consoleInstallLog: InstallLog = (event) => { console.log(JSON.stringify({ component: "worker", ...event })); };
-const firstLine = (error: unknown): string => (error instanceof Error ? error.message : String(error)).split("\n")[0]!.slice(0, 200);
+export const consoleInstallLog: InstallLog = (event) => { console.log(JSON.stringify({ component: "worker", ...event })); };
+export const firstLine = (error: unknown): string => (error instanceof Error ? error.message : String(error)).split("\n")[0]!.slice(0, 200);
 
 export function createStoreView(root: string, manifest: readonly ToolEntry[] = TOOL_MANIFEST, io: StoreIo = REAL_IO, log: InstallLog = consoleInstallLog): StoreView {
   const find = (tool: StoreTool, version: string): ToolEntry | undefined => entriesOf(tool, manifest).find((entry) => entry.version === version);

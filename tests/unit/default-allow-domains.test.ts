@@ -19,6 +19,7 @@ const EXACT_LIST = [
   "services.gradle.org", "plugins.gradle.org", "static.rust-lang.org", "api.foojay.io", "api.adoptium.net",
   "plugins-artifacts.gradle.org",
   "downloads.gradle.org",
+  "go.dev", "dl.google.com",
   "maven.pkg.github.com",
   "releases.astral.sh",
   "deb.debian.org", "security.debian.org",

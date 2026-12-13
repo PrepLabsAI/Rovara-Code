@@ -47,6 +47,9 @@ const BASE_AGENT_ALLOW_DOMAINS: readonly string[] = [
   // services.gradle.org answers every distribution (and its .sha256) with a 301 to downloads.gradle.org, so a wrapper's Gradle, and the tool store's, cannot be installed without it (beta trial 4, 2026-12-13: every Gradle check read
   // "needs Gradle 8.14.9; Rovara could not provide it" while this name answered NXDOMAIN). Download only, exact name. Maven's distribution host (repo.maven.apache.org) does not redirect and is already above.
   "downloads.gradle.org",
+  // Go toolchains for a go.mod that asks for a Go newer than the image's (beta trial 4: go 1.27.5 against the image's 1.26.12): the tool store lists releases and their SHA-256 at go.dev/dl (`?mode=json&include=all`), and go.dev
+  // answers every archive download with a 302 to dl.google.com (checked with `curl -I`, 2026-12-13), which serves it with a 200 and no further redirect. Download and lookup only, exact names, no wildcard.
+  "go.dev", "dl.google.com",
   // Private Maven packages (PRIVATE-REGISTRIES, owner 2026-12-12): GitHub Packages' Maven registry, read access only, exact name. GitHub may redirect a download to a storage host that is not named in its documentation; if an install
   // from it reports a name that does not resolve, that host is the one to add here (a beta check), by its exact name.
   "maven.pkg.github.com",

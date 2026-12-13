@@ -4,7 +4,10 @@
 import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { COMPANY_LIMIT_NOT_SET_MESSAGE, SETUP_AGENT_LIMITS_DEFAULT, SetupJournalEntrySchema, agentXError, privateInstallSkipNote, redactText } from "@agentx/contracts";
 import { repoReadiness } from "@preplabsai/rovara-code-api";
 import { RepoResultBodySchema } from "../../packages/broker/src/core/environment/session.js";
@@ -23,7 +26,7 @@ import type { PiSessionHandle } from "../../packages/worker/src/pi-session.js";
 const use = (tools: ReturnType<typeof createEnvironmentTools>["tools"], name: string, params: unknown): Promise<unknown> => (tools.find((tool) => tool.name === name) as unknown as { execute: (...args: unknown[]) => Promise<unknown> }).execute("1", params);
 const OPERATION = "11111111-1111-4111-8111-111111111111";
 const roots: string[] = [];
-afterEach(async () => { await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
+afterEach(async () => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 const commitOf = (name: string): string => (name === "web" ? "a" : "b").repeat(40);
 
 const scanOf = (repo: string, install: string[], checks: Array<[string, string]> = [["unit", "npm test"]], state = "read") => ({
@@ -326,6 +329,41 @@ describe("a toolchain Rovara cannot provide for its proof checks (beta trial 4: 
     await runEnvironmentSession(w.input);
     expect(w.rows()[0]).toMatchObject({ repo: "web", outcome: "limits", reason: "needs_version" });
     expect((w.rows()[0]!["notes"] as string[]).join(" ")).toContain("needs Go 1.27.5; Rovara offers Go 1.26.12");
+  });
+  /** A machine with a tool store whose network is go.dev: the release list, and an archive that is a 302 to dl.google.com (the real download code runs; only fetch is fake). */
+  const goDevMachine = async (blocked: boolean): Promise<void> => {
+    const store = await mkdtemp(join(tmpdir(), "go-store-"));
+    roots.push(store);
+    await mkdir(join(store, "src", "go", "bin"), { recursive: true });
+    await writeFile(join(store, "src", "go", "bin", "go"), "#!/bin/sh\necho go1.27.5\n", { mode: 0o755 });
+    await promisify(execFile)("tar", ["-czf", join(store, "go.tar.gz"), "-C", join(store, "src"), "go"]);
+    const archive = await readFile(join(store, "go.tar.gz"));
+    const list = JSON.stringify([{ version: "go1.27.5", stable: true, files: [{ filename: "go1.27.5.linux-amd64.tar.gz", os: "linux", arch: "amd64", kind: "archive", sha256: createHash("sha256").update(archive).digest("hex"), size: archive.length }] }]);
+    vi.stubEnv("AGENTX_TOOL_STORE", join(store, "tools"));
+    vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (blocked) throw new TypeError("fetch failed");
+      if (url.hostname === "go.dev" && url.pathname === "/dl/") return new Response(list);
+      if (url.hostname === "go.dev") return new Response(null, { status: 302, headers: { location: `https://dl.google.com/go${url.pathname.slice(3)}` } });
+      return new Response(archive);
+    });
+  };
+  it("go.mod asks for Go 1.27.5 and the store provides it from go.dev: the repository is ready, not `works with limits`, and the row records the exact Go", async () => {
+    await goDevMachine(false);
+    const w = await world();
+    await mkdir(join(w.rootPath, "repo", "web"), { recursive: true });
+    await writeFile(join(w.rootPath, "repo", "web", "go.mod"), "module example.com/x\n\ngo 1.27.5\n");
+    await runEnvironmentSession(w.input);
+    expect(w.rows()[0]).toMatchObject({ repo: "web", outcome: "ok", verified: true, toolchain: { go: "1.27.5" } });
+  });
+  it("when go.dev cannot be reached it reads `works with limits` and says the real reason: which host", async () => {
+    await goDevMachine(true);
+    const w = await world();
+    await mkdir(join(w.rootPath, "repo", "web"), { recursive: true });
+    await writeFile(join(w.rootPath, "repo", "web", "go.mod"), "module example.com/x\n\ngo 1.27.5\n");
+    await runEnvironmentSession(w.input);
+    expect(w.rows()[0]).toMatchObject({ repo: "web", outcome: "limits", reason: "needs_version" });
+    expect((w.rows()[0]!["notes"] as string[]).join(" ")).toContain("needs Go 1.27.5; the download from go.dev was blocked");
   });
   it("a go.mod the image's Go meets is ready as before", async () => {
     const w = await world();
