@@ -7,10 +7,13 @@
 //   3. the same body is taken once (a replay inside the window is a no-op);
 //   4. `organizationId` is routed to the company it is bound to (LINEAR_WORKSPACE#<id>); an unknown workspace is a 200 no-op with the SAME answer as a delivered one (no oracle);
 //   5. "OAuthApp revoked": the company's connection is marked disconnected and its tokens dropped;
-//   6. Issue events (created and updated; R1 + L1 6.2b: Comment events are not routed, they cost a connection read each and started nothing) and AgentSessionEvent events (Linear agents: `created` when someone delegates an
-//      issue to Rovara or @mentions it, `prompted` for a follow-up in the session): only then routed to the company's projects whose picked team is the event's team, each handed to `deliver` (company, project, team,
-//      type, action, the parsed body). Nothing in the body names a company or a project; only the binding and the company's own picks do. The body is only a doorbell: `deliver` (linear-app-intake.ts) reads the one issue
-//      it names from Linear and decides from that answer. A company that is not connected gets a log line and nothing else. Every other type is logged by name (type and action only, never a body) and is a 200.
+//   6. Issue events (created and updated), AgentSessionEvent events (Linear agents: `created` when someone delegates an issue to Rovara or @mentions it, `prompted` for a follow-up in the session) and Comment events
+//      (action `create` only: a person's new comment on a ticket reaches the ticket's Rovara task as a message, the way a `prompted` follow-up does): only then routed to the company's projects whose picked team is the
+//      event's team, each handed to `deliver` (company, project, team, type, action, the parsed body). A Comment payload names its issue (and usually the issue's team) under `data`; when the body does not say the team, the
+//      issue's team is read from Linear (`issueTeam`), and only when the company has picked some team at all, so a comment on a team nobody picked costs nothing beyond the pick lookup. Nothing in the body names a company
+//      or a project; only the binding and the company's own picks do. The body is only a doorbell: `deliver` (linear-app-intake.ts) reads the one issue (or comment) it names from Linear and decides from that answer.
+//      An Issue or AgentSessionEvent whose team NO project picked is not dropped silently: it is handed once to `deliverUnrouted`, which says on the ticket (or in the session) that no Rovara project is connected to the team
+//      when the event clearly asks Rovara. A company that is not connected gets a log line and nothing else. Every other type is logged by name (type and action only, never a body) and is a 200.
 // The per-project hook secret path (an API-key project's own Linear webhook, `linearTracker({ hook })`) is untouched: it verifies with the same function and its own secret.
 import { z } from "zod";
 import { verifyLinearSignature } from "../plugins/tracker/linear/webhook.js";
@@ -27,12 +30,15 @@ export interface LinearProjectEvent {
   companyId: string;
   project: string;
   teamId: string;
-  type: "Issue" | "AgentSessionEvent";
+  type: "Issue" | "AgentSessionEvent" | "Comment";
   action: string;
   body: unknown;
   /** The Linear workspace the delivery is from (the company's bound one). */
   organizationId: string;
 }
+
+/** An Issue or agent session event whose team no project of the company picked (a Comment on such a team is not answered: it is not an ask). */
+export interface LinearUnroutedEvent { companyId: string; teamId: string; type: "Issue" | "AgentSessionEvent"; action: string; body: unknown; organizationId: string }
 
 export interface LinearWebhookWiring {
   connections: Pick<LinearConnections, "companyOfWorkspace" | "connection" | "teamPicks" | "markRevoked" | "takeDelivery" | "releaseDelivery">;
@@ -40,6 +46,10 @@ export interface LinearWebhookWiring {
   now: () => number;
   /** Hands one event to the project's tracker work. Absent: the routing is logged (event names and ids only) and nothing else happens. */
   deliver?: (event: LinearProjectEvent) => Promise<void>;
+  /** The team of an issue by id, read from Linear with the company's token (for a Comment event whose body does not name the team). Absent: such a comment is dropped with a log line. */
+  issueTeam?: (companyId: string, issueId: string) => Promise<string | undefined>;
+  /** An Issue or AgentSessionEvent whose team no project picked: says so once on the ticket when it clearly asks Rovara. Must not throw; a throw here is logged and changes nothing. Absent: logged only. */
+  deliverUnrouted?: (event: LinearUnroutedEvent) => Promise<void>;
   log: (entry: Record<string, unknown>) => void;
 }
 
@@ -60,17 +70,30 @@ const SessionTeam = z.object({ agentSession: z.object({ issue: z.object({ teamId
 const SessionClient = z.object({ oauthClientId: z.string().max(128).nullish() }).passthrough();
 const Revoked = z.object({ oauthClientId: z.string().max(128).nullish() }).passthrough();
 
-/** An issue created or updated, or an agent session started or prompted: the only events that ring the doorbell. */
+/** A Comment payload names its issue under `data` (`issueId`, and usually `issue` with its team). */
+const CommentIssue = z.object({ data: z.object({ issueId: Id.nullish(), issue: z.object({ id: Id.nullish(), teamId: Id.nullish(), team: z.object({ id: Id.nullish() }).passthrough().nullish() }).passthrough().nullish() }).passthrough() }).passthrough();
+
+/** An issue created or updated, an agent session started or prompted, or a comment created: the only events that ring the doorbell. */
 const isBell = (type: string, action: string): type is LinearProjectEvent["type"] =>
-  (type === "Issue" && (action === "create" || action === "update")) || (type === "AgentSessionEvent" && (action === "created" || action === "prompted"));
+  (type === "Issue" && (action === "create" || action === "update")) || (type === "AgentSessionEvent" && (action === "created" || action === "prompted")) || (type === "Comment" && action === "create");
 
 function teamOf(body: unknown, type: LinearProjectEvent["type"]): string | undefined {
   if (type === "AgentSessionEvent") {
     const session = SessionTeam.safeParse(body);
     return session.success ? session.data.agentSession.issue?.teamId ?? session.data.agentSession.issue?.team?.id ?? undefined : undefined;
   }
+  if (type === "Comment") {
+    const comment = CommentIssue.safeParse(body);
+    return comment.success ? comment.data.data.issue?.teamId ?? comment.data.data.issue?.team?.id ?? undefined : undefined;
+  }
   const parsed = IssueTeam.safeParse(body);
   return parsed.success ? parsed.data.data.teamId ?? parsed.data.data.team?.id ?? undefined : undefined;
+}
+
+/** The issue a Comment event names (an id, as the body says; only used to ask Linear which team it is in). */
+function commentIssueOf(body: unknown): string | undefined {
+  const comment = CommentIssue.safeParse(body);
+  return comment.success ? comment.data.data.issueId ?? comment.data.data.issue?.id ?? undefined : undefined;
 }
 
 /** A webhook type or action is logged only when it has the shape of a name (the body is signed, but nothing else from it should reach a log). */
@@ -151,12 +174,26 @@ export async function handleLinearAppWebhook(wiring: LinearWebhookWiring, input:
       wiring.log({ companyId, event: "linear.webhook_not_connected", reason: connection === undefined ? "not_connected" : connection.status !== "connected" ? connection.status : "other_workspace", type: ringing, action });
       return OK;
     }
-    const teamId = teamOf(parsedBody, ringing);
+    const picks = await wiring.connections.teamPicks(companyId);
+    let teamId = teamOf(parsedBody, ringing);
+    // A comment whose body does not say its issue's team: the team is read from Linear, but only when some team is picked at all (nothing is spent for a company that listens to no team).
+    if (teamId === undefined && ringing === "Comment" && picks.length > 0 && wiring.issueTeam !== undefined) {
+      const issueId = commentIssueOf(parsedBody);
+      if (issueId !== undefined) teamId = await wiring.issueTeam(companyId, issueId);
+    }
     if (teamId === undefined) {
       wiring.log({ companyId, event: "linear.webhook_ignored", type: ringing, action: named(action), reason: "no_team" });
       return OK;
     }
-    const projects = (await wiring.connections.teamPicks(companyId)).filter((pick) => pick.teamId.toLowerCase() === teamId.toLowerCase()).map((pick) => pick.project);
+    const team = teamId;
+    const projects = picks.filter((pick) => pick.teamId.toLowerCase() === team.toLowerCase()).map((pick) => pick.project);
+    if (projects.length === 0 && ringing !== "Comment") {
+      // A ticket (or session) in a team nobody picked is not dropped without a word: the intake says once that no project is connected, when the event clearly asks Rovara.
+      wiring.log({ companyId, event: "linear.webhook_unrouted", type: ringing, action: named(action) });
+      if (wiring.deliverUnrouted !== undefined) {
+        try { await wiring.deliverUnrouted({ companyId, teamId: team, type: ringing, action, body: parsedBody, organizationId: envelope.data.organizationId }); } catch { wiring.log({ companyId, event: "linear.unrouted_failed", type: ringing }); }
+      }
+    }
     for (const project of projects) {
       if (wiring.deliver === undefined) wiring.log({ companyId, event: "linear.webhook_routed", project, type: ringing, action });
       else await wiring.deliver({ companyId, project, teamId, type: ringing, action, body: parsedBody, organizationId: envelope.data.organizationId });

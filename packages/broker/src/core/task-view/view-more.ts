@@ -62,6 +62,7 @@ const NEEDS_WORDS: Readonly<Record<string, string>> = {
   TASK_LIMIT_REACHED: "The task reached its limit and needs your go to continue.",
   READY_TO_MERGE: "The pull request is ready for you to merge.",
   TEAMMATE_REVIEW: "A teammate's review is waiting for you.",
+  CHECKS_FAILING: "The pull request's checks are failing and nothing is fixing them.",
 };
 
 /** The facts `needsOf` reads beyond the core. */

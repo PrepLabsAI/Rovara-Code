@@ -128,6 +128,15 @@ export async function planCardResultOf(read: PlanCardRead, task: TaskRecord, inp
     estimate: input.money === undefined ? undefined : runEstimate, limitUsd: input.money?.limitUsd }));
 }
 
+/** The check's one-line result from the lines it shows (JOURNEY-CODE): the blocking ones are problems, every other line is a note; a check with only notes has "No blocking problems". The one sentence every surface prints. */
+export function planCheckVerdictOf(lines: ReadonlyArray<{ blocking: boolean }>): string {
+  const blocking = lines.filter((line) => line.blocking).length;
+  const notes = lines.length - blocking;
+  const count = (n: number, one: string, many: string): string => `${String(n)} ${n === 1 ? one : many}`;
+  if (blocking > 0) return `${count(blocking, "blocking problem", "blocking problems")} found${notes === 0 ? "" : `, and ${count(notes, "note", "notes")}`}.`;
+  return notes === 0 ? "No problems found." : `No blocking problems, ${count(notes, "note", "notes")}.`;
+}
+
 /**
  * The plan check's result for this version of the plan, as lines: each point (the critic's own text, redacted and on one line) with whether it blocks the build. Nothing when nobody checked the plan, or when the check was of an earlier version
  * (its points are about a plan that was revised since). The check records no time, so `ranAt` is never given.
@@ -137,7 +146,7 @@ export function planCheckOf(workflow: WorkflowSnapshot | undefined): PlanCardVie
   const critique = workflow?.critique;
   if (workflow === undefined || critique === undefined || critiqueIsOfEarlierVersion(critique) || currentDocumentType(workflow) !== "plan") return undefined;
   const lines = (critique.critiques.at(-1)?.points ?? []).slice(0, 8).map((point) => ({ text: redactText(plainPointOf(point.text, 200).text), blocking: point.severity === "blocking" })).filter((line) => line.text !== "");
-  return lines.length === 0 ? undefined : { lines };
+  return lines.length === 0 ? undefined : { lines, verdict: planCheckVerdictOf(lines) };
 }
 
 /**
@@ -150,7 +159,7 @@ export function designCheckOf(workflow: WorkflowSnapshot): PlanCardView["planChe
   if (review === undefined || workflow.reviewPhase !== "DESIGN") return undefined;
   const line = (text: string, blocking: boolean) => ({ text: redactText(plainPointOf(text, 200).text), blocking });
   const notRun = designNotRunLine(review);
-  if (notRun !== undefined) return { lines: [line(notRun, false)] };
+  if (notRun !== undefined) return { lines: [line(notRun, false)], verdict: "The design check did not run." };
   if (review.status !== "done" && review.status !== "stopped_at_cap") return undefined;
   const facts = designCardFactsOf(review, []);
   const lines = [
@@ -160,8 +169,8 @@ export function designCheckOf(workflow: WorkflowSnapshot): PlanCardView["planChe
     ...(review.status === "stopped_at_cap" ? [line("The review stopped at its cost limit.", false)] : []),
     ...(facts.reviewers.verified < facts.reviewers.planned ? [line(`${String(facts.reviewers.verified)} of ${String(facts.reviewers.planned)} reviewers could be checked, so the review ran only in part.`, false)] : []),
   ].filter((entry) => entry.text !== "").slice(0, 8);
-  if (lines.length > 0) return { lines };
-  return facts.reviewers.verified > 0 ? { lines: [line(`${String(facts.reviewers.verified)} fresh ${facts.reviewers.verified === 1 ? "reviewer" : "reviewers"} read the design and found no open problems.`, false)] } : undefined;
+  if (lines.length > 0) return { lines, verdict: planCheckVerdictOf(lines) };
+  return facts.reviewers.verified > 0 ? { lines: [line(`${String(facts.reviewers.verified)} fresh ${facts.reviewers.verified === 1 ? "reviewer" : "reviewers"} read the design and found no open problems.`, false)], verdict: "No problems found." } : undefined;
 }
 
 /** What the view layer adds to a card beyond the reader's own state: the plan check's lines, who may decide, and whether Approve is offered while blocking problems stand. */

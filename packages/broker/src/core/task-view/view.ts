@@ -7,11 +7,12 @@
 // a block the engine has not typed yet is `PLATFORM_ERROR`, its cause the block's own sentence, until the typed-stop lane raises it at the source. The old pill (`standing.pill`) stays for older readers and is NOT derived from the status: a
 // blocked step the owner may retry is a "Needs you" pill there and Stopped here (an intended difference, see the tests).
 import {
-  ROLE_WORDS, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, taskStatusFor,
+  ROLE_WORDS, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, stageOfWorkflowStage, taskStatusFor,
   type ActionOffer, type PersonRef, type RoleKey, type StopCode, type StopFixer, type TaskStatus, type TaskViewAction, type TaskViewCore, type TaskViewOutcome, type TaskViewStage, type TaskViewStatus,
   CI_FIX_STOP_PREFIX, isLoginBypassHold, stopOf as stopWordsOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { typedBlockStopOf } from "./blocked-why.js";
+import { pausedAtLimit } from "../task-flow/keep-going.js";
 import { stopRefOf } from "./stop-ref.js";
 import type { StandingFacts, TaskState } from "./state.js";
 
@@ -36,6 +37,8 @@ export interface ViewInput {
   incidentSeed?: string | undefined;
   /** The task's project: the page a stop that is fixed elsewhere sends the reader to (project settings, setup). Absent: no link is given and the stop says where to go. */
   project?: string | undefined;
+  /** JOURNEY-CODE (J7): the plan waits and its details could not be read now, so Approve is off; the reader who may decide keeps Ask for changes, Reject and Close, and the headline says why. */
+  planUnreadable?: boolean | undefined;
 }
 
 /** What a task's pull requests' checks say, in the view's four words, from the standing's facts: failing, ready (passing), still pending, or nothing read. */
@@ -72,17 +75,8 @@ function outcomeOf({ facts, state }: ViewInput): TaskViewOutcome | undefined {
   return undefined;
 }
 
-const PLAN_STAGES: readonly string[] = ["UNDERSTAND", "PLAN", "PLAN_CRITIQUE", "PLAN_REVIEW"];
-const PROOF_STAGES: readonly string[] = ["VERIFY", "REVIEW"];
-const PR_STAGES: readonly string[] = ["PULL_REQUEST", "WAIT_FOR_MERGE"];
-/** The stage a task is at in the five words of the view; a task with no workflow yet has not left the plan. */
-export function stageOf(stage: WorkflowSnapshot["stage"] | undefined, over: boolean): TaskViewStage {
-  if (over || stage === "MERGED" || stage === "CLOSED") return "done";
-  if (stage === undefined || PLAN_STAGES.includes(stage)) return "plan";
-  if (stage === "IMPLEMENT") return "build";
-  if (PROOF_STAGES.includes(stage)) return "proof";
-  return PR_STAGES.includes(stage) ? "pull_request" : "build";
-}
+/** The stage a task is at in the five words of the view; a task with no workflow yet has not left the plan. One mapping, the contracts' (`stageOfWorkflowStage`). */
+export const stageOf = stageOfWorkflowStage;
 
 // ---- the offers: one primary, at most two secondary
 
@@ -95,10 +89,14 @@ const GATE_MOVES: Readonly<Record<string, Moves>> = {
   // While the plan check's blocking problems lock Approve (`planApproveWhen`) the reader holds no Approve, so Ask for changes is the primary move (it is how the problems get fixed) and "Approve anyway" (a typed reason, on the record) is beside it: the page must not draw "Waiting on ..." with no button for the person who may decide.
   PLAN_APPROVAL: { primary: ["plan.approve", "plan.request-changes"], secondary: ["plan.request-changes", "design.first", "plan.approve-anyway", "plan.reject"] },
   QUESTION: { primary: ["task.answer", "feedback.answer"], secondary: ["task.close"] },
-  REVIEW_FINDINGS: { primary: ["findings.resolve", "feedback.fix", "work.send-back", "feedback.answer"], secondary: ["work.send-back", "feedback.dismiss", "pull-request.keep"] },
+  /** `feedback.retry-review` (JOURNEY-CODE, J5): a feedback review that could not finish waits for a person too, and Retry is the move that lifts it (the others need a finished review). */
+  REVIEW_FINDINGS: { primary: ["findings.resolve", "feedback.fix", "work.send-back", "feedback.answer", "feedback.retry-review"], secondary: ["work.send-back", "feedback.dismiss", "pull-request.keep"] },
   /** A grown change whose higher-level reviews need a person (they found problems, or cannot run): Retry the reviews where a retry can help (`GrowthOwed.retry`), then Close, which the page can always press; asking for changes is the message box under it (a new version gets new reviews). */
   GROWTH_REVIEWS: { primary: ["task.retry-reviews", "task.close"], secondary: ["task.close"] },
-  TASK_LIMIT_REACHED: { primary: ["task.continue"], secondary: ["task.close"] },
+  /** `task.keep-going` (JOURNEY-CODE, J3): the workflow task's own move at its spending limit (`task.continue` is a task with no workflow's). */
+  TASK_LIMIT_REACHED: { primary: ["task.keep-going", "task.continue", "task.close"], secondary: ["task.close"] },
+  /** JOURNEY-CODE (J4): failed checks on an open pull request that nothing is fixing. Asking Rovara to fix them is the message box (an ask for changes on the open pull request); the button is the close. */
+  CHECKS_FAILING: { primary: ["task.close"], secondary: [] },
   READY_TO_MERGE: { primary: ["task.merge"], secondary: ["task.close"] },
   STOPPED_BY_PERSON: { primary: ["step.retry"], secondary: ["task.close"] },
   STOP: { primary: ["step.retry", "feedback.retry-review", "task.review", "work.send-back"], secondary: ["work.send-back", "task.close"] },
@@ -120,8 +118,12 @@ function actionsFor(moves: Moves, offers: readonly ActionOffer[]): { action?: Ta
 
 interface Gate { moves: keyof typeof GATE_MOVES; code?: WaitCode; canAct: boolean; role: RoleKey | "ci"; /** The reader holds the moves (`canAct`) without being the person the gate waits on. */ alsoDecides?: true }
 
-const spendGate = ({ state, actions }: ViewInput): Gate => ({ moves: "TASK_LIMIT_REACHED", code: "TASK_LIMIT_REACHED", canAct: offerOf(actions, GATE_MOVES["TASK_LIMIT_REACHED"]!.primary) !== undefined, role: state.role });
+/** The owner's gate is theirs while they hold any of its moves: Raise the limit, and the Close that is the way on when the company's maximum leaves no room to raise it (J3: it was "Waiting for the task owner" with no button for the owner). */
+const spendGate = ({ state, actions }: ViewInput): Gate => ({ moves: "TASK_LIMIT_REACHED", code: "TASK_LIMIT_REACHED", canAct: offerOf(actions, [...GATE_MOVES["TASK_LIMIT_REACHED"]!.primary, ...GATE_MOVES["TASK_LIMIT_REACHED"]!.secondary]) !== undefined, role: state.role });
 const personStopGate = ({ state, actions }: ViewInput): Gate => ({ moves: "STOPPED_BY_PERSON", canAct: offerOf(actions, GATE_MOVES["STOPPED_BY_PERSON"]!.primary) !== undefined, role: state.role });
+
+/** The task is held at its own spending limit (the stop the "Keep going?" question answers): paused, not failed. */
+const atOwnLimit = (facts: StandingFacts): boolean => facts.workflow !== undefined && pausedAtLimit(facts.workflow);
 
 /** Which planned gate a decision is, by where the workflow waits, then by the moves the reader holds. */
 function decisionCode({ facts, actions }: ViewInput): WaitCode {
@@ -138,6 +140,8 @@ const decisionGate = (input: ViewInput): Gate => {
   const growth = input.facts.growthOwed?.state === "needs_you" && code === "REVIEW_FINDINGS" && offerOf(input.actions, GATE_MOVES["REVIEW_FINDINGS"]!.primary) === undefined;
   return { moves: growth ? "GROWTH_REVIEWS" : code, code, canAct: input.needed || also, role: input.state.role, ...(also ? { alsoDecides: true as const } : {}) };
 };
+/** What the headline adds when the plan's details cannot be read now (J7): why Approve is not offered, and what the reader can still do. */
+const PLAN_UNREADABLE_WORDS = "Approve is off because Rovara could not read this plan's details just now. You can still ask for changes, reject it or close the task.";
 /** What the headline adds for a reader who may decide a plan that waits on someone else. */
 const ALSO_DECIDES_WORDS = "You can also decide.";
 /** What the headline says of a pull request in a repository with no CI at all: Rovara's own checks and reviews are what there is, and nothing runs for anyone to wait on. */
@@ -150,6 +154,8 @@ const NO_CI_WORDS = "No CI in this repo · Rovara's checks only";
  */
 function mergeGate(input: ViewInput): Gate | undefined {
   if (input.facts.growthOwed !== undefined) return undefined;
+  // J4: failed checks that no step is coming for are the task owner's to decide, never "Working" for ever (see `checksUnattendedOf` for what Rovara does take).
+  if (input.facts.checksUnattended === true && input.facts.failedChecks) return { moves: "CHECKS_FAILING", code: "CHECKS_FAILING", canAct: offerOf(input.actions, GATE_MOVES["CHECKS_FAILING"]!.primary) !== undefined, role: input.state.role };
   if (input.facts.pullRequestReady === false && (input.facts.failedChecks || input.facts.noCi === true || input.facts.ciSettling === true)) return undefined;
   if (input.facts.pullRequestReady === false) return { moves: "READY_TO_MERGE", code: "CI_RUNNING", canAct: false, role: "ci" };
   return { moves: "READY_TO_MERGE", code: "READY_TO_MERGE", canAct: offerOf(input.actions, GATE_MOVES["READY_TO_MERGE"]!.primary) !== undefined, role: input.state.role };
@@ -159,7 +165,8 @@ function gateOf(input: ViewInput): Gate | undefined {
   const { facts, state } = input;
   // A task that waits for a place or a machine is Queued: its QUEUED_CAPACITY wait is carried on the view, but it is never an open gate (PLAN 5.3: Queued carries the capacity wait).
   if (!started(input)) return undefined;
-  if (state.status.state === "paused_budget") return spendGate(input);
+  // J3: a workflow task that stopped at its own limit ("Keep going?") is the spending gate too: the question is the owner's, with Raise the limit in hand, not a stop with a Retry that cannot work.
+  if (state.status.state === "paused_budget" || atOwnLimit(facts)) return spendGate(input);
   if (facts.stoppedByPerson === true || state.status.state === "finished_run") {
     // A person's Stop is the reader's to lift when they are offered the retry; a reader who holds a decision move instead (the plan waits for them) has that decision, never a gate they cannot act on.
     const stop = personStopGate(input);
@@ -190,7 +197,7 @@ function blockedCodeOf(facts: StandingFacts): StopCode {
 const causeOf = (status: TaskStatus, blockReason: string | undefined): string => clip(sentence(blockReason === undefined ? status.reason : redactBlockReason(rovaraWords(blockReason), VIEW_STOP_CAUSE_MAX)), VIEW_STOP_CAUSE_MAX);
 
 /** The planned gates a blocked step can be: the reviewers' findings, and a grown change's reviews that found problems. Everything else blocked is a stop. */
-const blockedIsGate = (facts: StandingFacts): boolean => facts.reviewBlock === "findings" || facts.growthOwed?.state === "needs_you";
+const blockedIsGate = (facts: StandingFacts): boolean => facts.reviewBlock === "findings" || facts.growthOwed?.state === "needs_you" || atOwnLimit(facts);
 
 function stopOf({ facts, state }: ViewInput): StopDraft | undefined {
   if (state.pill === "merged" || state.pill === "closed" || facts.queued !== undefined) return undefined;
@@ -292,6 +299,7 @@ const DECISION_LINES: Readonly<Partial<Record<WaitCode, { reason: string; next: 
   PLAN_APPROVAL: STATUS_LINES.planWaiting, QUESTION: STATUS_LINES.questionsWaiting, REVIEW_FINDINGS: STATUS_LINES.decisionWaiting,
 };
 function lineOf(input: ViewInput, gate: Gate | undefined): { reason?: string | undefined; next?: string | undefined; nextOthers?: string | undefined } {
+  if (gate?.code === "CHECKS_FAILING") return STATUS_LINES.checksNotFixing;
   const own = gate?.code === undefined || gate.moves === "STOPPED_BY_PERSON" || input.facts.stoppedByPerson !== true ? undefined : DECISION_LINES[gate.code];
   return own ?? input.state.status;
 }
@@ -305,7 +313,7 @@ function headlineWordsOf(status: TaskViewStatus, input: ViewInput, stop: StopDra
   const line = lineOf(input, gate);
   switch (status) {
     case "stopped": return join(VIEW_WORDS.stoppedPrefix, stop?.cause);
-    case "needs_you": return join(sentence(line.reason), sentence(line.next));
+    case "needs_you": return join(sentence(line.reason), sentence(line.next), gate?.code === "PLAN_APPROVAL" && input.planUnreadable === true ? PLAN_UNREADABLE_WORDS : undefined);
     case "waiting": return join(sentence(line.reason), sentence(line.nextOthers ?? STATUS_LINES.decisionWaiting.nextOthers), gate?.alsoDecides === true ? ALSO_DECIDES_WORDS : undefined);
     case "queued": return join("Queued.", sentence(line.reason));
     default: {
@@ -356,16 +364,29 @@ export function projectTaskViewCore(input: ViewInput): TaskViewCore {
   const firstStepStarted = firstStepStartedOf(input);
   return {
     stage, status, headline: clip(headlineOf(status, input, draft, gate), TASK_VIEW_HEADLINE_MAX), move: moveOf(status, input, holder, stop?.stop.action.allowed === true),
-    ...(action === undefined ? {} : { action }), secondary: [...(stop === undefined ? own.secondary : stop.secondary), ...startingStopOf(input, status, firstStepStarted, stop === undefined && gate === undefined)].slice(0, TASK_VIEW_SECONDARY_MAX),
+    ...(action === undefined ? {} : { action }), secondary: endMovesOf([...(stop === undefined ? own.secondary : stop.secondary), ...stopWhileWorkingOf(input, status, stop === undefined && gate === undefined)], action, input, status),
     ...(stop === undefined ? {} : { stop: stop.stop }), ...(wait === undefined ? {} : { wait }), firstStepStarted,
     ...queueMembersOf(input, status, firstStepStarted),
   };
 }
 
-/** A task whose machine is still starting offers the existing Stop (`task.stop`, when the reader holds it): a task started in the wrong project could not be cancelled until its first step began. Only where nothing else is asked of the reader. */
-function startingStopOf(input: ViewInput, status: TaskViewStatus, firstStepStarted: boolean, nothingElse: boolean): TaskViewAction[] {
-  if (!nothingElse || firstStepStarted || input.facts.queued !== undefined || (status !== "working" && status !== "queued")) return [];
+/**
+ * JOURNEY-CODE (J2): a task that works or waits in line offers the existing Stop (`task.stop`, when the reader holds it), whatever step runs: a task started in the wrong project, or going wrong, could be stopped only until its first step began,
+ * and the page said "use Stop" with no Stop. Only where nothing else is asked of the reader.
+ */
+function stopWhileWorkingOf(input: ViewInput, status: TaskViewStatus, nothingElse: boolean): TaskViewAction[] {
+  if (!nothingElse || (status !== "working" && status !== "queued")) return [];
   return actionsFor({ primary: [], secondary: ["task.stop"] }, input.actions).secondary;
+}
+
+/**
+ * JOURNEY-CODE (J2): every open task carries its Close for the person who holds it, beside whatever else the state asks: a person always has a way to end a task that went the wrong way. Closing is always the task owner's, so a reader who does not hold
+ * it sees nothing added. It is kept when the list is full (the last of the others gives way to it, never a gate's own first moves).
+ */
+function endMovesOf(secondary: readonly TaskViewAction[], action: TaskViewAction | undefined, input: ViewInput, status: TaskViewStatus): TaskViewAction[] {
+  const close = status === "done" || action?.id === "task.close" || secondary.some((entry) => entry.id === "task.close") ? undefined : input.actions.find((offer) => offer.id === "task.close");
+  const kept = secondary.slice(0, close === undefined ? TASK_VIEW_SECONDARY_MAX : TASK_VIEW_SECONDARY_MAX - 1);
+  return close === undefined ? kept : [...kept, asAction(close)];
 }
 
 /**

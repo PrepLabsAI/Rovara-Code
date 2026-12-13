@@ -108,7 +108,8 @@ const planOneScreenShape = {
   /** The problems the plan check found that would stop the build (at most three, one line each); absent when it found none. While any shows, Approve is off and "Ask for changes" is the way on. */
   problems: z.array(oneLine(200)).min(1).max(PLAN_ONE_SCREEN_PROBLEMS_MAX).optional(),
   /** The plan check's whole result as lines (the latest check of this version of the plan): each point with `blocking`, and when the check ran. Absent when nobody checked this plan. `problems` above is its blocking lines, cut for the card. */
-  planCheck: z.object({ lines: z.array(z.object({ text: oneLine(200), blocking: z.boolean() }).strict()).min(1).max(PLAN_ONE_SCREEN_PLAN_CHECK_MAX), ranAt: z.string().min(1).max(64).optional() }).strict().optional(),
+  /** `verdict` (JOURNEY-CODE): the check's one-line result, counted by Code from the very lines beside it ("2 blocking problems found.", "No problems found."), so the header can never say "no problems" above listed problems. A surface prints it; it never counts the lines itself. */
+  planCheck: z.object({ lines: z.array(z.object({ text: oneLine(200), blocking: z.boolean() }).strict()).min(1).max(PLAN_ONE_SCREEN_PLAN_CHECK_MAX), ranAt: z.string().min(1).max(64).optional(), verdict: oneLine(120).optional() }).strict().optional(),
   /** What happens when the person approves ("After you approve, Rovara writes the code and opens a pull request. Nothing merges without you."). */
   nextStep: oneLine(200),
   /** The characters the text below takes on screen (always at most the cap). */

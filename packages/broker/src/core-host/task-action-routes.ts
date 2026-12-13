@@ -5,7 +5,7 @@
 // What this file adds to the registry, and nothing else: the host's capabilities (the plan's card facts and its decision through the approval gate with the chat's method, the merge core's own press, the People moves) and the chat account
 // checks. Every right is still the registry's `who` rule and the engine's own.
 import {
-  AgentXError, WorkflowDecisionRequestSchema, companyLog, type ActionDescription, type ActionOffer, type ActionResult, type ActionValues, type ActorRef, type ConversationRef, type OrgId, type OrgRole, type ConfirmLines,
+  AgentXError, ON_THE_WEBSITE_MESSAGE, WorkflowDecisionRequestSchema, companyLog, type ActionDescription, type ActionOffer, type ActionResult, type ActionValues, type ActorRef, type ConversationRef, type InputField, type OrgId, type OrgRole, type ConfirmLines,
 } from "@agentx/contracts";
 import { channelLinkFence } from "../core/channel/links.js";
 import { tenantIsCompanys } from "../core/channel/company.js";
@@ -66,7 +66,7 @@ export interface TaskDoorPress {
  * What the door answers, in the registry's terms. `refused`/`done` are the registry's own result. `moved`: the task is no longer at the version the person saw (nothing was done), with the version it is at. `confirm`: the move waits for the
  * person's yes (nothing was done), with the words to show and the digest of what they say (`confirm_changed`: the person said yes to another confirm than the one shown now, so nothing was done and the new one is here). `not_served`: this deployment does not serve the owner's moves for this person's company.
  */
-export type TaskDoorAnswer = { kind: "result"; result: ActionResult } | { kind: "moved"; version: number } | { kind: "confirm" | "confirm_changed"; words: string; digest: string; /** The confirm as lines (title, one line each, the button), whole: nothing cut. */ lines: ConfirmLines } | { kind: "not_served" };
+export type TaskDoorAnswer = { kind: "result"; result: ActionResult } | { kind: "moved"; version: number } | { kind: "confirm" | "confirm_changed"; words: string; digest: string; /** The confirm as lines (title, one line each, the button), whole: nothing cut. */ lines: ConfirmLines; /** JOURNEY-CODE: the form the move needs, with the confirm (Close with unpublished work asks for its `discard` choice here). */ fields?: InputField[] | undefined } | { kind: "not_served" };
 
 /** How long a finished press is remembered, and how many are kept: a double press (a double click, a retry after a lost answer) is the same press for this long. */
 const PRESS_MEMORY_MS = 10 * 60_000;
@@ -294,6 +294,15 @@ export function confirmWordsOf(confirm: ConfirmLines): string {
  */
 const VERSION_REQUIRED: ReadonlySet<string> = new Set(["plan.approve", "plan.request-changes", "plan.reject", "task.merge"]);
 
+/**
+ * JOURNEY-CODE (J16): a merge is pressed only from the Rovara website's own sign-in client (`webApp`: DEC 254zzz91, `hosted-merge-routes.ts` `routeOf`). The door builds the merge's input itself and calls its press directly, which does not run that
+ * route's rule, so a token of another client with the person's rights could merge through the door. Asked after the person is known to act on the task (a stranger still hears "no such task") and before anything is read or done. A chat press
+ * (Slack's confirm dialog, DEC 254zzz477) is not the door and is unchanged.
+ */
+function websiteOnly(actionId: string, deployed: DeployedCaller): ReturnType<typeof refusal> | undefined {
+  return actionId === "task.merge" && deployed.webApp !== true ? { ...refusal("FORBIDDEN", "needs_web"), said: ON_THE_WEBSITE_MESSAGE } : undefined;
+}
+
 /** The door's fence on the view the person saw: a task whose version is not the one sent is stale (nothing is done), and `moved` says what version it is at. */
 function versionFence(press: TaskDoorPress): { between: (task: TaskRecord) => ReturnType<typeof refusal> | undefined; moved: () => number | undefined } {
   let moved: number | undefined;
@@ -320,8 +329,9 @@ async function confirmStep(env: ActionEnv, caller: ActionCaller, press: TaskDoor
   if (described.status === "refused") return { answer: { kind: "result", result: { status: "refused", ...refusal(described.code, described.reason) } } };
   if (described.confirm === undefined) return {};
   const digest = described.confirmDigest ?? "";
-  if (press.confirmed !== true || press.confirmDigest === undefined) return { answer: { kind: "confirm", words: confirmWordsOf(described.confirm), digest, lines: described.confirm } };
-  if (press.confirmDigest !== digest) return { answer: { kind: "confirm_changed", words: confirmWordsOf(described.confirm), digest, lines: described.confirm } };
+  const fields = described.spec.fields.length === 0 ? {} : { fields: described.spec.fields };
+  if (press.confirmed !== true || press.confirmDigest === undefined) return { answer: { kind: "confirm", words: confirmWordsOf(described.confirm), digest, lines: described.confirm, ...fields } };
+  if (press.confirmDigest !== digest) return { answer: { kind: "confirm_changed", words: confirmWordsOf(described.confirm), digest, lines: described.confirm, ...fields } };
   return { confirmDigest: press.confirmDigest };
 }
 
@@ -484,7 +494,7 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
         const fence = versionFence(press);
         const timing = pressTimer(options.log, press.actionId);
         const answer = await (async (): Promise<TaskDoorAnswer> => {
-          const judged = await timing.step("judge", () => judgeNow(env, caller, press, fence.between));
+          const judged = await timing.step("judge", () => judgeNow(env, caller, press, (task) => fence.between(task) ?? websiteOnly(press.actionId, deployed)));
           if (isRefusal(judged)) {
             const moved = fence.moved();
             return moved === undefined ? refused(judged) : { kind: "moved", version: moved };
@@ -502,7 +512,7 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
           // A yes that the move itself found stale (the heads moved between the digest check and the move) is answered as every changed confirm is: with the confirm as it is now, and nothing done.
           if (result.status === "refused" && result.reason === "stale" && confirmDigest !== undefined) {
             const again = await confirmStep(env, caller, { ...press, confirmed: undefined }, judged, false);
-            if ("answer" in again && again.answer.kind === "confirm") return { kind: "confirm_changed", words: again.answer.words, digest: again.answer.digest, lines: again.answer.lines };
+            if ("answer" in again && again.answer.kind === "confirm") return { kind: "confirm_changed", words: again.answer.words, digest: again.answer.digest, lines: again.answer.lines, ...(again.answer.fields === undefined ? {} : { fields: again.answer.fields }) };
           }
           return { kind: "result", result };
         })().catch((error: unknown) => { timing.done("error"); throw error; });

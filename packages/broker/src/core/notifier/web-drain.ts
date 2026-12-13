@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { applicationNoticeText } from "../e2e/application-notices.js";
 import {
   NOTICE_WORDS, OrgIdSchema, adminReminderWords, DOCUMENT_STORE_LIMITS, companyScoped, EmailError, INDEX_EXPIRY_ATTRIBUTE, NOTIFY_BATCH_MINUTES, NOTIFY_ITEMS_MAX, UPKEEP_NOTICE_WORDS, change, defaultNotifyChannel, effectiveNotify, hideEmailAddresses, isPlainEmailAddress,
-  sessionTaskStatus, taskStatusText, upkeepSubjectOf, when,
+  sessionTaskStatus, taskStatusInViewWords, upkeepSubjectOf, when,
   type AgentSessionRecord, type ChannelAdapter, type ChannelEvent, type DocumentStore, type EmailSender, type OrgId, type RegistryView,
   type SessionSummary, type SortKeyRange, type StoredDocument,
 } from "@agentx/contracts";
@@ -548,7 +548,7 @@ async function resolveTaskRow(
   allowedSessions.set(row.sessionId, session);
   const link = deps.link?.(session);
   const title = oneLine(access.owner ? session.title : hideEmailAddresses(session.title), TITLE_MAX) || "A task";
-  const base = oneLine(taskStatusText(sessionTaskStatus(session.summary)), 200);
+  const base = oneLine(taskStatusInViewWords(sessionTaskStatus(session.summary)), 200);
   return { state: "current", line: { title, status: row.staleWait === undefined ? base : oneLine(staleWaitStatus(row.staleWait, base, STALE_WAIT_CLOSE_AFTER_DAYS), 300), link, kind } };
 }
 
