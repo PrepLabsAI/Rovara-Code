@@ -6,7 +6,7 @@
 //   - The site is typed by the admin and held to `<name>.atlassian.net` (`jiraSiteOf`); nothing else is fetched. No redirect, 10 seconds, a capped answer.
 //   - The connect is checked live (`/myself`) BEFORE anything is saved, so a wrong token or a token without the scopes is said at the form and nothing is stored. The token is sealed in the connection row and never logged, echoed or returned.
 //   - What people see of a failure is a fixed sentence below; nothing in them comes from Atlassian or the admin.
-import { OrgIdSchema, TrackerWriteRefusedError, agentXError, type HostScope, type Tracker } from "@agentx/contracts";
+import { OrgIdSchema, TrackerWriteRefusedError, agentXError, type HostScope } from "@agentx/contracts";
 import { jiraGatewayBase, jiraSiteOf, jiraTracker, type JiraTracker } from "../../plugins/tracker/jira/index.js";
 import type { ConnectOutcome, SourceConnections } from "./connections.js";
 

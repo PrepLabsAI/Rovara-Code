@@ -54,9 +54,9 @@ describe("the one route table", () => {
     // ONE-PLAN 1210 (action door): one more developer row, POST /v1/dev/tasks/{taskId}/actions/{actionId} (the task view's one action door; tasks:act, with a request and a response schema), 236 became 237; Code API 1.46.
     // Row 141 (Code API 1.47, unreleased): one developer row, GET /v1/dev/projects/{project}/profile (the project's saved profile), after the Environment read row (237 became 238). Only its scope: no schema, no version bump.
     // OP-LATER-DELETE (12-11): the app row GET /v1/app/tasks/{taskId}/feature-choices is deleted (nothing calls it since the plan card lost its feature line), 117 became 116. A plain `full` row: no schema, the 1.47 digest is untouched.
-    // CONNECTORS: nine /v1/dev/company/sources rows (the cards, the Jira connect, disconnect, a project's Jira source, the Jira people) and three /v1/app/company/connections rows (the Connections card): plain `full` rows with no schema, so no digest line (238 became 247, 119 became 122).
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([247, 122]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("60dbcf377642a4b9d142ba757741c932fc33fd9b07051612dd833d05ebd7f02c");
+    // CONNECTORS: eleven /v1/dev/company/sources rows (the cards, the Jira connect, disconnect, a project's Jira source, the Jira people, the member's own link and its confirm) and three /v1/app/company/connections rows (the Connections card): plain `full` rows with no schema, so no digest line (238 became 249, 119 became 122).
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([249, 122]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("aae7fdb685f4914810ad5ff0dcd34297051456ec9060a9d554f1df36828b057e");
     expect(digest(APP_ROUTES.map(keyOf))).toBe("48e6ef4b544ed4165f2248e0ca3f1e58288fcb59284ff61cdfb4d81560660430");
   });
 

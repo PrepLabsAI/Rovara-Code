@@ -41,7 +41,7 @@ export interface JiraCommentsDeps {
 
 export interface JiraCommentsReport { companies: number; issues: number; comments: number; pressed: number; messaged: number; skipped: number }
 
-const REFUSALS: ReadonlySet<string> = new Set(["not_linked", "not_yours", "not_found"]);
+const REFUSALS: ReadonlySet<string> = new Set(["not_linked", "not_confirmed", "not_yours", "not_found"]);
 
 /**
  * The Jira project keys each company reads, company by company. The tick is bounded, so past its budget the rest wait for the next minute: the order turns each minute, so a slow company never keeps the same others waiting for ever.

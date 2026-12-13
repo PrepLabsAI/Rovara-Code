@@ -60,12 +60,16 @@ export type ConnectionCard = z.infer<typeof ConnectionCardSchema>;
 /** The roles that may connect (owner, admin), disconnect (owner) and map a source to a project (owner, admin, project admin): the rules both tools use today. */
 export interface ConnectionReader { role: "owner" | "admin" | "member"; projectAdmin?: boolean }
 
+/** How a source is connected, as the card shows it: a form (an API token), an install, or a redirect. */
+function connectOf(auth: SourceManifest["auth"]): ConnectionCard["connect"] {
+  if (auth.kind === "api_token") return { kind: "form", fields: auth.fields, ...(auth.scopes === undefined ? {} : { scopes: auth.scopes }) };
+  return { kind: auth.kind === "app_install" ? "install" : "redirect", host: auth.authorizeHost };
+}
+
 /** One card: the manifest's facts, the live status, and what this reader may do. Pure. */
 export function connectionCardOf(manifest: SourceManifest, status: ConnectionStatus | undefined, reader: ConnectionReader): ConnectionCard {
   const state = status?.state ?? "disconnected";
-  const auth = manifest.auth;
-  const connect: ConnectionCard["connect"] = auth.kind === "api_token" ? { kind: "form", fields: auth.fields, ...(auth.scopes === undefined ? {} : { scopes: auth.scopes }) }
-    : auth.kind === "app_install" ? { kind: "install", host: auth.authorizeHost } : { kind: "redirect", host: auth.authorizeHost };
+  const connect = connectOf(manifest.auth);
   const admin = reader.role === "owner" || reader.role === "admin";
   return {
     connector: manifest.id, label: manifest.label, shape: manifest.shape, nouns: manifest.nouns, state,

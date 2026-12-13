@@ -23,7 +23,7 @@ function wiringFor(options: { taken?: boolean; connected?: "connected" | "needs_
       companyOfWorkspace: async (id: string) => { trace.calls.push(`companyOfWorkspace:${id}`); if (options.throwOn === "companyOfWorkspace") throw new Error("down"); return options.knownWorkspace === false ? undefined : COMPANY; },
       connection: async () => { trace.calls.push("connection"); return connected === "none" ? undefined : ({ status: connected, organizationId: ORG } as never); },
       teamPicks: async () => { trace.calls.push("teamPicks"); return (options.picks ?? [{ project: "payments", teamId: "team-1" }]).map((pick) => ({ ...pick })) as never; },
-      markRevoked: async (id: string) => { trace.calls.push(`markRevoked:${id}`); return undefined as never; },
+      markRevoked: async (id: string) => { trace.calls.push(`markRevoked:${id}`); return undefined; },
     },
     app: async () => { if (options.throwOn === "app") throw new Error("down"); return options.noApp === true ? undefined : { clientId: CLIENT, clientSecret: "cs", webhookSecret: SECRET, redirectUri: "https://example.invalid/cb" }; },
     now: () => NOW,

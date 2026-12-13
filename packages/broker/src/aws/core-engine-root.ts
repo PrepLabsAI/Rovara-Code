@@ -923,6 +923,16 @@ function pricedMutationCheckOf(codeSettings: BrokerCoreRootInputs["codeSettings"
   return codeSettings === undefined ? undefined : async (companyId, project) => mutationCheckOf(await codeSettings.read(companyId, project));
 }
 
+/** CONNECTORS J3: the trackers of the other ticket sources (Jira's) for one company's tickets, or none. */
+function ticketTrackersOf(inputs: BrokerCoreRootInputs, companyId: OrgId): ReturnType<NonNullable<BrokerCoreRootInputs["ticketTrackersFor"]>> | undefined {
+  return inputs.ticketTrackersFor?.(companyId);
+}
+
+/** CONNECTORS J5: the intake's readers of the other ticket sources' accounts (Jira's), when the install has them. */
+function ticketAccountResolversOf(inputs: BrokerCoreRootInputs): Pick<HostedIntakeDeps, "accountResolvers"> {
+  return inputs.ticketAccountResolvers === undefined ? {} : { accountResolvers: inputs.ticketAccountResolvers };
+}
+
 export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRoot {
   const { env, log } = inputs;
   const { settingsBlocked, hookSettings, hookProblem } = readCoreRootSettings(env, log);
@@ -1263,7 +1273,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             // L4-SRC-TK: ticket comments as a (weak) lessons source, through the company's own Linear connection and its own account links only.
             ...(inputs.linearIntake === undefined ? {} : {
               tickets: {
-                trackerFor: hostedTrackerFor(companyId, inputs.linearIntake.connections, inputs.linearIntake.fetch, inputs.ticketTrackersFor?.(companyId)),
+                trackerFor: hostedTrackerFor(companyId, inputs.linearIntake.connections, inputs.linearIntake.fetch, ticketTrackersOf(inputs, companyId)),
                 resolveAccount: linearCommentAuthorResolver({ store: registry.require("storage"), connections: inputs.linearIntake.connections, principalOf: (org, personId) => registry.require("identity").getPrincipal(org, personId) }),
               },
             }),
@@ -1358,7 +1368,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
               linearActivity: linearCompanyApiAccess(inputs.linearIntake.connections, companyId, inputs.linearIntake.fetch).agentActivity,
               // The Linear sink's comment mode: the ticket a task started from, written with the company's own Linear connection only.
               tickets: {
-                trackerFor: hostedTrackerFor(companyId, inputs.linearIntake.connections, inputs.linearIntake.fetch, inputs.ticketTrackersFor?.(companyId)),
+                trackerFor: hostedTrackerFor(companyId, inputs.linearIntake.connections, inputs.linearIntake.fetch, ticketTrackersOf(inputs, companyId)),
                 taskShared: hostedTaskShared({ store: registry.require("storage"), now: () => now().getTime(), companyId, members: deployedSessionMembers(companyId, { membershipOf, projectGrantRole }) }),
                 planSummaryOf: hostedPlanSummaryOf({ flow: flow.deps, registry, companyId, now }),
                 setupUrl: (project: string) => projectPageUrl(originOf(), project),
@@ -1735,7 +1745,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const intake = settingsBlocked || linearIntake === undefined ? undefined : createHostedIntake({
     connections: linearIntake.connections, fenceKey: intakeFenceKeyOf(inputs.callbackSigningKey), now: () => now().getTime(), log,
     // CONNECTORS J5: a command in a ticket comment is a press of the same action door the web and Slack use (asked late: the entry is built after this).
-    door: () => coreTasks, ...(inputs.ticketAccountResolvers === undefined ? {} : { accountResolvers: inputs.ticketAccountResolvers }),
+    door: () => coreTasks, ...ticketAccountResolversOf(inputs),
     companyFor: async (companyId) => {
       const runtime = await app.runtimeFor(companyId);
       const registry = await app.registry();

@@ -31,6 +31,7 @@ import { createSessionStartExtras } from "../core-host/app/session-start.js";
 import { isSystemPrincipal } from "../core/system-runs/access.js";
 import { linearLinkResolver } from "./linear-account-links.js";
 import type { CoreTaskEntry } from "./engine-boundary.js";
+import { accountLinkOf, linkMayDecide } from "../core/people/account-links.js";
 import { pressFromTicketComment, type TicketCommentAnswer } from "../core/sources/ticket-press.js";
 import { sessionForSurface } from "../core/sessions/bindings.js";
 import { linearCompanyTracker } from "./linear-app-intake.js";
@@ -158,7 +159,7 @@ export function createHostedIntake(deps: HostedIntakeDeps): HostedIntake {
     async deliverPrompt(companyId, input) {
       const company = await companyOf(companyId);
       if (company === undefined) return undefined;
-      const principalOf = (orgId: string, personId: string) => company.identity.getPrincipal(orgId as OrgId, personId);
+      const principalOf = (orgId: string, personId: string) => company.identity.getPrincipal(orgId, personId);
       const linked = linearLinkResolver({ store: company.store, connections: deps.connections, principalOf });
       // Another source's accounts (Jira's) are read by that source's own resolver; Linear's by Linear's.
       const personOf = async (account: Parameters<typeof linked>[1]) => {
@@ -173,14 +174,18 @@ export function createHostedIntake(deps: HostedIntakeDeps): HostedIntake {
       if (company === undefined || door?.taskActions === undefined || door.taskAction === undefined) return undefined;
       const session = await sessionForSurface(company.store, companyId, { kind: "tracker_item", system: input.connector, id: input.ticket.id, url: input.ticket.url });
       if (session === undefined || session.endedAt !== undefined || session.subject.kind !== "task") return { outcome: "no_task" };
-      const principalOf = (orgId: string, personId: string) => company.identity.getPrincipal(orgId as OrgId, personId);
+      const principalOf = (orgId: string, personId: string) => company.identity.getPrincipal(orgId, personId);
       const account = { provider: input.connector, tenant: input.tenant, accountId: input.accountId };
       const resolver = deps.accountResolvers?.[input.connector];
       const linked = linearLinkResolver({ store: company.store, connections: deps.connections, principalOf });
       const person = resolver !== undefined ? await resolver(companyId, account, principalOf, company.store) : input.connector === "linear" ? (await linked(companyId, account))?.principal : undefined;
-      const caller = person === undefined || person.companyId !== companyId ? undefined : { developerId: developerIdOf(person), sessionId: `ticket-${input.connector}`, name: person.displayName.trim().slice(0, 200) || "Rovara member" };
+      const member = person === undefined || person.companyId !== companyId ? undefined : person;
+      // A DECISION is pressed only for a link the member made or confirmed: an admin's link serves intake and attribution (the resolver above), never an approval. A link that cannot be read is not confirmed.
+      const link = member === undefined ? undefined : await accountLinkOf(company.store, companyId, account).catch(() => undefined);
+      const decides = link !== undefined && linkMayDecide(link);
+      const caller = member === undefined || !decides ? undefined : { developerId: developerIdOf(member), sessionId: `ticket-${input.connector}`, name: member.displayName.trim().slice(0, 200) || "Rovara member" };
       const entry = door;
-      return await pressFromTicketComment({ taskActions: (c, taskId) => entry.taskActions!(c, taskId), taskAction: (c, press) => entry.taskAction!(c, press as never) }, { connector: input.connector, tenant: input.tenant, accountId: input.accountId, commentId: input.commentId, text: input.text, ticket: { key: input.ticket.id, container: input.ticket.container }, taskId: session.subject.taskId, caller });
+      return await pressFromTicketComment({ taskActions: (c, taskId) => entry.taskActions!(c, taskId), taskAction: (c, press) => entry.taskAction!(c, press as never) }, { connector: input.connector, tenant: input.tenant, accountId: input.accountId, commentId: input.commentId, text: input.text, ticket: { key: input.ticket.id, container: input.ticket.container }, taskId: session.subject.taskId, caller, unconfirmed: member !== undefined && !decides });
     },
     async hasTaskForTicket(companyId, input) {
       const company = await companyOf(companyId);
@@ -288,7 +293,7 @@ export function hostedTaskLog(input: HostedTaskLogInput): CodeMilestoneHandler[]
 }
 
 /** The trackers a company's tickets are written with: Linear through the company's own connection, and the other sources' (`others`: Jira's, over its own connection); nothing else. */
-export function hostedTrackerFor(companyId: OrgId, connections: Pick<LinearConnections, "accessToken">, fetchImpl?: typeof fetch, others?: ((system: string) => Tracker | undefined) | undefined): (system: string) => Tracker | undefined {
+export function hostedTrackerFor(companyId: OrgId, connections: Pick<LinearConnections, "accessToken">, fetchImpl?: typeof fetch, others?: ((system: string) => Tracker | undefined)  ): (system: string) => Tracker | undefined {
   const company = OrgIdSchema.parse(companyId);
   return (system) => (system === "linear" ? linearCompanyTracker({ connections, companyId: company, fetch: fetchImpl }) : others?.(system));
 }

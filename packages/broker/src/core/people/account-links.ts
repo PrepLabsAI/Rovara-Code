@@ -41,8 +41,14 @@ export function cleanDisplay(value: unknown): string {
 
 /** An outside account: the provider, its workspace or site, and its own id for the person. */
 export interface LinkedAccountRef { provider: string; tenant: string; accountId: string }
-/** One link as stored. `via: "self"`: the person proved the account with the provider's own sign-in. `via: "admin"`: a company owner or admin matched the account to the member (a source with no sign-in for the member, Jira first); it is audited and only a company admin can make it. */
-export interface AccountLink extends LinkedAccountRef { personId: string; display: string; via: "self" | "admin"; linkedAt: string }
+/**
+ * One link as stored. `via: "self"`: the person proved the account with the provider's own sign-in. `via: "admin"`: a company owner or admin matched the account to the member (a source with no sign-in for the member, Jira first); it is audited and
+ * only a company admin can make it. `confirmedAt`: the member themselves confirmed an admin's link (see `confirmAccountLink`). An admin's link serves intake and attribution; only a link the member made or confirmed may DECIDE (`linkMayDecide`).
+ */
+export interface AccountLink extends LinkedAccountRef { personId: string; display: string; via: "self" | "admin"; linkedAt: string; confirmedAt?: string }
+
+/** Whether this link may stand for the member in a DECISION (approve, reject, ask for changes, answer, merge, stop): the member made it, or confirmed it. An admin's unconfirmed link is for intake and attribution only. */
+export const linkMayDecide = (link: AccountLink): boolean => link.via === "self" || link.confirmedAt !== undefined;
 
 export const accountLinksPk = (companyId: string): string => orgScoped(OrgIdSchema.parse(companyId), ACCOUNT_LINK);
 export const accountOfPk = (companyId: string): string => orgScoped(OrgIdSchema.parse(companyId), ACCOUNT_OF);
@@ -58,7 +64,7 @@ export function accountOfKey(companyId: string, personId: string, provider: stri
 
 /** Who did it and how, for the audit record of a link or an unlink: the actor's person id (never the outside account). `by: admin` is a company owner or admin removing someone else's link. */
 export interface AccountLinkAudit { at: string; actor: string; by: "self" | "admin" }
-function auditItem(companyId: string, action: "tracker.account_linked" | "tracker.account_unlinked", provider: string, personId: string, audit: AccountLinkAudit): ReturnType<typeof companyEventStage> {
+function auditItem(companyId: string, action: "tracker.account_linked" | "tracker.account_unlinked" | "tracker.account_confirmed", provider: string, personId: string, audit: AccountLinkAudit): ReturnType<typeof companyEventStage> {
   // The audit event of the link or unlink (an outbox row in the transaction of the change). Person ids and the provider only: never the outside account's id or its display text.
   return companyEventStage({ action, id: `company_${createHash("sha256").update(`${action}\0${companyId}\0${personId}\0${provider}\0${audit.at}`).digest("hex").slice(0, 40)}`, company: companyId, at: audit.at, actor: audit.actor, people: [personId], changes: [...change("provider", provider), ...change("by", audit.by)] });
 }
@@ -68,7 +74,8 @@ function linkOfRow(companyId: string, row: StoredDocument | undefined, entityTyp
   if (row === undefined || row["entityType"] !== entityType || row["companyId"] !== companyId) return undefined;
   const { provider, tenant, accountId, personId, display, linkedAt } = row;
   if (!isLinkProvider(provider) || !isLinkKeyPart(tenant) || !isLinkKeyPart(accountId) || !isPersonId(personId) || (row["via"] !== "self" && row["via"] !== "admin") || typeof linkedAt !== "string") return undefined;
-  const link: AccountLink = { provider, tenant, accountId, personId, display: cleanDisplay(display), via: row["via"], linkedAt };
+  const confirmedAt = row["confirmedAt"];
+  const link: AccountLink = { provider, tenant, accountId, personId, display: cleanDisplay(display), via: row["via"], linkedAt, ...(typeof confirmedAt === "string" && confirmedAt !== "" ? { confirmedAt } : {}) };
   const key = keyOf(link);
   return row["pk"] === key.pk && row["sk"] === key.sk ? link : undefined;
 }
@@ -91,7 +98,8 @@ export async function personAccountLink(store: Pick<DocumentStore, "get">, compa
   if (link === undefined || link.personId !== personId || link.provider !== provider) return undefined;
   // The account's own row must name this person and say the same (a person row alone, left over or copied, is nobody).
   const held = await accountLinkOf(store, company, link);
-  return held !== undefined && held.personId === personId && held.linkedAt === link.linkedAt ? held : undefined;
+  // Both rows must agree on whether the member confirmed it (a confirm is written to both in one transaction; a lone confirmed row, copied or left over, decides nothing).
+  return held !== undefined && held.personId === personId && held.linkedAt === link.linkedAt && held.confirmedAt === link.confirmedAt ? held : undefined;
 }
 
 export type AccountLinkOutcome = "linked" | "same" | "taken" | "person_has_another";
@@ -101,12 +109,12 @@ export type AccountLinkOutcome = "linked" | "same" | "taken" | "person_has_anoth
  * `companyId`, and that `tenant` is the workspace the company is connected to. `linked`: written now. `same`: this person already holds exactly this account. `taken`: another person of the company
  * holds the account (nothing changed). `person_has_another`: this person holds a different account for the provider (nothing changed; unlink first).
  */
-export async function linkAccount(store: Pick<DocumentStore, "get" | "transact">, input: LinkedAccountRef & { companyId: string; personId: string; display: string; linkedAt: string; audit?: AccountLinkAudit; /** `admin`: an owner or admin matched it (default `self`). */ via?: "self" | "admin" }): Promise<AccountLinkOutcome> {
+export async function linkAccount(store: Pick<DocumentStore, "get" | "transact">, input: LinkedAccountRef & { companyId: string; personId: string; display: string; linkedAt: string; audit?: AccountLinkAudit; /** `admin`: an owner or admin matched it (default `self`). */ via?: "self" | "admin"; /** Set when the member made the link themselves under `via: "admin"` (an admin matching their own account): it needs no confirm. */ confirmedAt?: string }): Promise<AccountLinkOutcome> {
   const companyId = OrgIdSchema.parse(input.companyId);
   if (!isPersonId(input.personId)) throw new Error("the account link is not valid");
   const accountKey = accountLinkKey(companyId, input);
   const personKey = accountOfKey(companyId, input.personId, input.provider);
-  const fields = { companyId, provider: input.provider, tenant: input.tenant, accountId: input.accountId, personId: input.personId, display: cleanDisplay(input.display), via: input.via ?? "self", linkedAt: input.linkedAt };
+  const fields = { companyId, provider: input.provider, tenant: input.tenant, accountId: input.accountId, personId: input.personId, display: cleanDisplay(input.display), via: input.via ?? "self", linkedAt: input.linkedAt, ...(input.confirmedAt === undefined ? {} : { confirmedAt: input.confirmedAt }) };
   const written = await store.transact([
     { kind: "put", item: { ...accountKey, entityType: ACCOUNT_LINK, ...fields }, condition: when.absent() },
     { kind: "put", item: { ...personKey, entityType: ACCOUNT_OF, ...fields }, condition: when.absent() },
@@ -119,6 +127,29 @@ export async function linkAccount(store: Pick<DocumentStore, "get" | "transact">
   if (held !== undefined) return held.tenant === input.tenant && held.accountId === input.accountId ? "same" : "person_has_another";
   // A half-written pair cannot come from this writer (one transaction); anything else is a fault for the caller to report, never a guess.
   throw new Error("the account link could not be written");
+}
+
+export type AccountConfirmOutcome = "confirmed" | "already" | "none";
+
+/**
+ * The member confirms THEIR OWN link (the caller is the member, signed in as themselves). Only an admin's link needs it: a link the member made is already theirs (`already`). `none`: the person holds no link for the provider. Both rows
+ * are set in ONE transaction, each only while it still names this person and account, so a link removed or replaced meanwhile is never confirmed by a stale press.
+ */
+export async function confirmAccountLink(store: Pick<DocumentStore, "get" | "transact">, companyId: string, personId: string, provider: string, audit: { at: string; actor: string }): Promise<AccountConfirmOutcome> {
+  const company = OrgIdSchema.parse(companyId);
+  const link = await personAccountLink(store, company, personId, provider);
+  if (link === undefined) return "none";
+  if (linkMayDecide(link)) return "already";
+  const unchanged = when.and(when.eq("personId", personId), when.eq("accountId", link.accountId), when.eq("linkedAt", link.linkedAt), when.notExists("confirmedAt"));
+  const ops = [{ op: "set" as const, path: ["confirmedAt"] as const, value: audit.at }];
+  const written = await store.transact([
+    { kind: "update", key: accountLinkKey(company, link), ops, condition: unchanged },
+    { kind: "update", key: accountOfKey(company, personId, provider), ops, condition: unchanged },
+    auditItem(company, "tracker.account_confirmed", provider, personId, { at: audit.at, actor: audit.actor, by: "self" }),
+  ]);
+  if (written.applied) return "confirmed";
+  const after = await personAccountLink(store, company, personId, provider);
+  return after !== undefined && linkMayDecide(after) ? "already" : "none";
 }
 
 /**

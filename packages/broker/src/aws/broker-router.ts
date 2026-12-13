@@ -380,7 +380,7 @@ export async function dispatchPreAuthHttpRoute(
   if (url.pathname === JIRA_BELL_PATH) {
     if (request.method !== "POST" || dependencies.sources === undefined) return json(errorBody(routeNotServed()), request.requestId, 404);
     const answer = await dependencies.sources.bell({ rawBody: request.body, headers: request.headers, query: Object.fromEntries(url.searchParams.entries()) });
-    return json(answer.body as never, request.requestId, answer.status);
+    return json(answer.body, request.requestId, answer.status);
   }
   if (url.pathname === "/v1/github/webhooks") return hooks.routeGithubWebhook(dependencies, request);
   return dispatchProjectSetupInternalRoute(dependencies, request, url, hooks);

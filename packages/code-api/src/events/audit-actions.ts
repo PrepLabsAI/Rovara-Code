@@ -268,6 +268,7 @@ export const CODE_AUDIT_ACTIONS = [
   "task.stop_requested",
   "ticket_updates.changed",
   "ticket_updates.status_default_on",
+  "tracker.account_confirmed",
   "tracker.account_linked",
   "tracker.account_unlinked",
   "upkeep.upkeep_switched",

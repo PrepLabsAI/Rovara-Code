@@ -3166,6 +3166,12 @@ function routePersonLinkPath(deps: DeveloperRouteDependencies, request: AdaptedH
   return isCompanyJoinPath(url.pathname) ? companyJoinRoute(deps, request, url) : undefined;
 }
 
+/** The company's tracker and source connections: Linear's own connect routes, and the Connections routes of every other source connector. */
+function routeTrackerConnectPath(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
+  if (isLinearConnectPath(url.pathname)) return linearConnectRoute(deps, request, url);
+  return isSourceConnectionsPath(url.pathname) ? sourceConnectionsRoute(deps, request, url) : undefined;
+}
+
 function routePreAuthDeveloperPath(deps: DeveloperRouteDependencies, request: AdaptedHttpRequest, url: URL): Promise<unknown> | undefined {
   if (isServerReadRequest(request.method, url.pathname)) return routeServerRead(deps, request, url);
   if (isCompanyMemberPath(url.pathname)) return companyAdminRoute(deps, request, url);
@@ -3177,8 +3183,8 @@ function routePreAuthDeveloperPath(deps: DeveloperRouteDependencies, request: Ad
   if (isSlackProjectBindingPath(url.pathname)) return slackProjectBindingRoute(deps, request, url);
   if (isSlackChannelLinkPath(url.pathname)) return slackChannelLinkRoute(deps, request, url);
   if (isSlackInstallPath(url.pathname)) return slackInstallRoute(deps, request, url);
-  if (isLinearConnectPath(url.pathname)) return linearConnectRoute(deps, request, url);
-  if (isSourceConnectionsPath(url.pathname)) return sourceConnectionsRoute(deps, request, url);
+  const tracker = routeTrackerConnectPath(deps, request, url);
+  if (tracker !== undefined) return tracker;
   const companyOwn = routeCompanyOwnPath(deps, request, url);
   if (companyOwn !== undefined) return companyOwn;
   if (url.pathname === "/v1/dev/company/preapprovals" || url.pathname.startsWith("/v1/dev/company/preapprovals/")) return companyPreapprovalRoute(deps, request, url);
@@ -3444,7 +3450,7 @@ export async function routeAppRequest(deps: DeveloperRouteDependencies, request:
       projectInCompany: async (project, company) => (await projectsWithPolicy(deps, [project], company)).has(project),
       projectRole: async (project, personId, company) => (await projectGrant(memberActions(deps), project, personId, company))?.role,
     }, caller, companyId, request, url);
-    return { statusCode: 200, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) } as BrokerResponse;
+    return { statusCode: 200, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(value) };
   }
   // The core gets the request without its credentials: the caller is already the verified one.
   const { authorization: _credential, ...headers } = request.headers;

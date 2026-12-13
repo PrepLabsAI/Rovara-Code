@@ -8,7 +8,7 @@ import { routeSourceConnections, routeSourceConnectionsApp, SOURCE_WORDS, type S
 import { SourceConnections, type ConnectionSealer } from "../../packages/broker/src/core/sources/connections.js";
 import { JIRA_WORDS } from "../../packages/broker/src/core/sources/jira-source.js";
 import { listIntakeSources } from "../../packages/broker/src/core/intake/sources.js";
-import { accountLinkOf } from "../../packages/broker/src/core/people/account-links.js";
+import { accountLinkOf, linkMayDecide } from "../../packages/broker/src/core/people/account-links.js";
 import { FAKE_EMAIL, FAKE_SITE_HOST, FAKE_TOKEN, fakeJiraCloud } from "../support/fake-jira-cloud.js";
 
 const A = "org_aaaaaaaaaaaaaaaaaaaa" as OrgId;
@@ -146,6 +146,38 @@ describe("matching a Jira account to a member (an admin's act)", () => {
     await w.call(ADMIN, "PUT", `${BASE}/jira/people/${MEMBER}`, { accountId: "712020:maya" });
     expect(await w.call(ADMIN, "DELETE", `${BASE}/jira/people/${MEMBER}`)).toEqual({ personId: MEMBER, removed: true });
     expect(await accountLinkOf(w.store, A, { provider: "jira", tenant: FAKE_SITE_HOST, accountId: "712020:maya" })).toBeUndefined();
+  });
+});
+
+describe("confirming a link an admin made (the member's own act)", () => {
+  const ACCT = { provider: "jira", tenant: FAKE_SITE_HOST, accountId: "712020:maya" };
+  it("a link an admin made may not decide until the member confirms it; the member sees their own link and confirms it; the list says so", async () => {
+    const w = world(ROLES);
+    await w.call(OWNER, "POST", `${BASE}/jira/connect`, CONNECT);
+    expect(await w.call(MEMBER, "GET", `${BASE}/jira/link`)).toEqual({ linked: false });
+    await w.call(ADMIN, "PUT", `${BASE}/jira/people/${MEMBER}`, { accountId: "712020:maya" });
+    expect(linkMayDecide((await accountLinkOf(w.store, A, ACCT))!)).toBe(false);
+    expect(await w.call(MEMBER, "GET", `${BASE}/jira/link`)).toMatchObject({ linked: true, accountId: "712020:maya", via: "admin", confirmed: false });
+    expect(((await w.call(ADMIN, "GET", `${BASE}/jira/people`)) as { people: Array<{ confirmed: boolean }> }).people.map((p) => p.confirmed)).toEqual([false]);
+    expect(await w.call(MEMBER, "POST", `${BASE}/jira/link/confirm`)).toEqual({ confirmed: true, already: false });
+    expect(linkMayDecide((await accountLinkOf(w.store, A, ACCT))!)).toBe(true);
+    expect(await w.call(MEMBER, "GET", `${BASE}/jira/link`)).toMatchObject({ via: "admin", confirmed: true });
+    expect(await w.call(MEMBER, "POST", `${BASE}/jira/link/confirm`)).toEqual({ confirmed: true, already: true });
+  });
+
+  it("an admin cannot confirm for a member: the route reads only the caller's own link; a member with no link is told so", async () => {
+    const w = world(ROLES);
+    await w.call(OWNER, "POST", `${BASE}/jira/connect`, CONNECT);
+    await w.call(ADMIN, "PUT", `${BASE}/jira/people/${MEMBER}`, { accountId: "712020:maya" });
+    await expect(w.call(ADMIN, "POST", `${BASE}/jira/link/confirm`)).rejects.toThrow(SOURCE_WORDS.noLink);
+    expect(linkMayDecide((await accountLinkOf(w.store, A, ACCT))!)).toBe(false);
+  });
+
+  it("an admin who links their OWN account made it themselves: it may decide at once", async () => {
+    const w = world(ROLES);
+    await w.call(OWNER, "POST", `${BASE}/jira/connect`, CONNECT);
+    await w.call(ADMIN, "PUT", `${BASE}/jira/people/${ADMIN}`, { accountId: "712020:root" });
+    expect(await w.call(ADMIN, "GET", `${BASE}/jira/link`)).toMatchObject({ via: "admin", confirmed: true });
   });
 });
 

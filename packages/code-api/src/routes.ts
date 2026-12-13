@@ -364,6 +364,8 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: "/v1/dev/company/sources/jira/people", requires: "full" },
   { method: "PUT", path: "/v1/dev/company/sources/jira/people/{personId}", requires: "full" },
   { method: "DELETE", path: "/v1/dev/company/sources/jira/people/{personId}", requires: "full" },
+  { method: "GET", path: "/v1/dev/company/sources/jira/link", requires: "full" },
+  { method: "POST", path: "/v1/dev/company/sources/jira/link/confirm", requires: "full" },
   // R1 + L1: a member links their own Linear account to themselves (the web app only; Code checks the live membership and Linear's own sign-in itself), and the company's owner/admin list who linked and remove a link.
   { method: "GET", path: "/v1/dev/me/tracker-accounts/linear", requires: "full" },
   { method: "DELETE", path: "/v1/dev/me/tracker-accounts/linear", requires: "full" },

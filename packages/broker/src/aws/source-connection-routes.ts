@@ -6,6 +6,9 @@
 //   GET|PUT|DELETE /v1/dev/company/sources/jira/projects/{project}   owner, admin or the project's admin: which Jira project (a key) and which trigger (a label, or assignment to Rovara) start work in a Rovara project
 //   GET    /v1/dev/company/sources/jira/people                   owner or admin: the Jira accounts linked to members
 //   PUT|DELETE /v1/dev/company/sources/jira/people/{personId}    owner or admin: link a Jira account to a member (matched by an admin), or remove the link
+//   GET    /v1/dev/company/sources/jira/link                     any member: their OWN Jira link (is there one, who made it, whether it may decide)
+//   POST   /v1/dev/company/sources/jira/link/confirm             any member: confirm their OWN link that an admin made. An admin's link serves intake and attribution; approve, reject, ask for changes, answer, merge and stop from a
+//                                                                ticket comment need a link the member made or confirmed (the member says it is theirs: nobody else can).
 // Every answer is built by Code; a secret is never in one (the webhook secret is the one exception, once, on the connect that made it).
 import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
@@ -16,7 +19,7 @@ import { JIRA_CONNECTOR, JIRA_WORDS, connectJira } from "../core/sources/jira-so
 import { JIRA_PROJECT_KEY } from "../plugins/tracker/jira/index.js";
 import { SOURCE_REGISTRY } from "../core/sources/registry.js";
 import { listAllIntakeSources, listIntakeSources, replaceIntakeSources } from "../core/intake/sources.js";
-import { linkAccount, listAccountLinks, unlinkAccount, unlinkProviderForCompany } from "../core/people/account-links.js";
+import { confirmAccountLink, linkAccount, linkMayDecide, listAccountLinks, personAccountLink, unlinkAccount, unlinkProviderForCompany } from "../core/people/account-links.js";
 import { roleMay } from "../developer/role-may.js";
 import { Membership, membershipKey } from "./company-check.js";
 import type { DeveloperCaller } from "./developer-routes.js";
@@ -25,7 +28,8 @@ import type { AdaptedHttpRequest } from "./lambda.js";
 export const SOURCES_PATH = "/v1/dev/company/sources";
 const PROJECT_PATH = /^\/v1\/dev\/company\/sources\/jira\/projects\/([^/]+)$/;
 const PERSON_PATH = /^\/v1\/dev\/company\/sources\/jira\/people\/([^/]+)$/;
-export const isSourceConnectionsPath = (path: string): boolean => path === SOURCES_PATH || path === `${SOURCES_PATH}/jira` || path === `${SOURCES_PATH}/jira/connect` || path === `${SOURCES_PATH}/jira/people` || PROJECT_PATH.test(path) || PERSON_PATH.test(path);
+const OWN_LINK_PATH = "/v1/dev/company/sources/jira/link";
+export const isSourceConnectionsPath = (path: string): boolean => path === SOURCES_PATH || path === `${SOURCES_PATH}/jira` || path === `${SOURCES_PATH}/jira/connect` || path === `${SOURCES_PATH}/jira/people` || path === OWN_LINK_PATH || path === `${OWN_LINK_PATH}/confirm` || PROJECT_PATH.test(path) || PERSON_PATH.test(path);
 
 export const SOURCE_WORDS = {
   adminOnly: "Only a company owner or admin can do that.",
@@ -36,6 +40,7 @@ export const SOURCE_WORDS = {
   personNotFound: "That person is not a member of this company.",
   accountTaken: "That Jira account is already linked to another member.",
   personHasAnother: "That member is already linked to another Jira account. Remove it first.",
+  noLink: "No Jira account is linked to you here. Ask a company owner or admin to link it.",
 } as const;
 
 export interface SourceRoutesWiring {
@@ -146,9 +151,16 @@ export async function routeSourceConnections(ctx: SourceRoutesContext, caller: D
   }
   const project = PROJECT_PATH.exec(path);
   if (project !== null) return await projectRoute(ctx, member, caller.developerId, project[1]!, request);
-  if (path === `${SOURCES_PATH}/jira/people` && request.method === "GET") return await peopleList(ctx, company, admin);
+  return await peopleRoutes(ctx, { company, admin, personId: caller.developerId }, request, path);
+}
+
+/** The Jira account links: the admin's list and matching, and the member's own link and its confirm. */
+async function peopleRoutes(ctx: SourceRoutesContext, who: { company: OrgId; admin: boolean; personId: string }, request: AdaptedHttpRequest, path: string): Promise<unknown> {
+  if (path === `${SOURCES_PATH}/jira/people` && request.method === "GET") return await peopleList(ctx, who.company, who.admin);
+  if (path === OWN_LINK_PATH && request.method === "GET") return await ownLink(ctx, who.company, who.personId);
+  if (path === `${OWN_LINK_PATH}/confirm` && request.method === "POST") return await confirmOwnLink(ctx, who.company, who.personId);
   const person = PERSON_PATH.exec(path);
-  if (person !== null) return await personRoute(ctx, company, admin, decodeURIComponent(person[1]!), caller.developerId, request);
+  if (person !== null) return await personRoute(ctx, who.company, who.admin, decodeURIComponent(person[1]!), who.personId, request);
   throw routeNotServed("not found");
 }
 
@@ -163,11 +175,25 @@ async function connectRoute(ctx: SourceRoutesContext, personId: string, company:
 async function peopleList(ctx: SourceRoutesContext, company: OrgId, admin: boolean): Promise<unknown> {
   if (!admin) throw agentXError("FORBIDDEN", SOURCE_WORDS.adminOnly);
   const links = await listAccountLinks(ctx.wiring.store, company, JIRA_CONNECTOR).catch(() => { throw agentXError("RUNTIME_UNAVAILABLE", SOURCE_WORDS.unavailable); });
-  return { people: links.map((link) => ({ personId: link.personId, accountId: link.accountId, display: link.display, via: link.via, linkedAt: link.linkedAt })) };
+  return { people: links.map((link) => ({ personId: link.personId, accountId: link.accountId, display: link.display, via: link.via, confirmed: linkMayDecide(link), linkedAt: link.linkedAt })) };
+}
+
+/** The member's own Jira link, as they may see it: whether there is one, who made it, and whether it may decide (`confirmed`: they made it or confirmed it). */
+async function ownLink(ctx: SourceRoutesContext, company: OrgId, personId: string): Promise<unknown> {
+  const link = await personAccountLink(ctx.wiring.store, company, personId, JIRA_CONNECTOR).catch(() => { throw agentXError("RUNTIME_UNAVAILABLE", SOURCE_WORDS.unavailable); });
+  return link === undefined ? { linked: false } : { linked: true, accountId: link.accountId, display: link.display, via: link.via, confirmed: linkMayDecide(link), linkedAt: link.linkedAt };
+}
+
+/** The member confirms their OWN link (the caller's person id is the only one read: no body, no other member's). */
+async function confirmOwnLink(ctx: SourceRoutesContext, company: OrgId, personId: string): Promise<unknown> {
+  const at = new Date(ctx.wiring.now()).toISOString();
+  const outcome = await confirmAccountLink(ctx.wiring.store, company, personId, JIRA_CONNECTOR, { at, actor: personId }).catch(() => { throw agentXError("RUNTIME_UNAVAILABLE", SOURCE_WORDS.unavailable); });
+  if (outcome === "none") throw agentXError("NOT_FOUND", SOURCE_WORDS.noLink);
+  return { confirmed: true, already: outcome === "already" };
 }
 
 async function cardsOf(ctx: SourceRoutesContext, company: OrgId, role: string, host: string | undefined) {
-  const reader = { role: (role === "owner" || role === "admin" ? role : "member") as "owner" | "admin" | "member" };
+  const reader = { role: (role === "owner" || role === "admin" ? role : "member") } as const;
   const statusOf = { ...ctx.wiring.statusOf, jira: async (companyId: string) => {
     const status = await ctx.wiring.connections.status(companyId, JIRA_CONNECTOR);
     return status === undefined ? undefined : { ...status, webhook: { address: ctx.wiring.webhookAddress(companyId, host) } };
@@ -196,12 +222,12 @@ async function mappableProject(ctx: SourceRoutesContext, member: { companyId: st
   try { project = decodeURIComponent(rawProject); } catch { throw agentXError("NOT_FOUND", SOURCE_WORDS.projectNotFound); }
   if (!AgentXNameSchema.safeParse(project).success) throw agentXError("NOT_FOUND", SOURCE_WORDS.projectNotFound);
   const company = OrgIdSchema.parse(member.companyId);
-  const companyMay = roleMay(member.role as never, "project.linear_team");
+  const companyMay = roleMay(member.role, "project.linear_team");
   let inCompany: boolean; let role: "administrator" | "developer" | undefined;
   try { [inCompany, role] = await Promise.all([ctx.projectInCompany(project, company), companyMay ? Promise.resolve(undefined) : ctx.projectRole(project, personId, company)]); }
   catch { throw agentXError("RUNTIME_UNAVAILABLE", SOURCE_WORDS.unavailable); }
   if (!inCompany || (!companyMay && role === undefined)) throw agentXError("NOT_FOUND", SOURCE_WORDS.projectNotFound);
-  if (!companyMay && !roleMay(member.role as never, "project.linear_team", { name: project, role: role! })) throw agentXError("FORBIDDEN", SOURCE_WORDS.adminOnly);
+  if (!companyMay && !roleMay(member.role, "project.linear_team", { name: project, role: role! })) throw agentXError("FORBIDDEN", SOURCE_WORDS.adminOnly);
   return project;
 }
 
@@ -244,7 +270,7 @@ async function personRoute(ctx: SourceRoutesContext, company: OrgId, admin: bool
   const connection = await connections.connection(company, JIRA_CONNECTOR);
   if (connection === undefined || connection.state !== "working") throw agentXError("CONFIG_INVALID", SOURCE_WORDS.notConnected);
   if (!await isLiveMember(ctx, company, personId)) throw agentXError("NOT_FOUND", SOURCE_WORDS.personNotFound);
-  const outcome = await linkAccount(store, { companyId: company, provider: JIRA_CONNECTOR, tenant: connection.tenantId, accountId: parsed.data.accountId, personId, display: parsed.data.display ?? "", linkedAt: new Date(ctx.wiring.now()).toISOString(), via: "admin", audit: { at: new Date(ctx.wiring.now()).toISOString(), actor, by: "admin" } })
+  const outcome = await linkAccount(store, { companyId: company, provider: JIRA_CONNECTOR, tenant: connection.tenantId, accountId: parsed.data.accountId, personId, display: parsed.data.display ?? "", linkedAt: new Date(ctx.wiring.now()).toISOString(), via: "admin", ...(actor === personId ? { confirmedAt: new Date(ctx.wiring.now()).toISOString() } : {}), audit: { at: new Date(ctx.wiring.now()).toISOString(), actor, by: "admin" } })
     .catch(() => { throw agentXError("RUNTIME_UNAVAILABLE", SOURCE_WORDS.unavailable); });
   if (outcome === "taken") throw agentXError("CONFIG_INVALID", SOURCE_WORDS.accountTaken);
   if (outcome === "person_has_another") throw agentXError("CONFIG_INVALID", SOURCE_WORDS.personHasAnother);

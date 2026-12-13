@@ -42,7 +42,7 @@ export interface SourceWiring {
   poll(): Promise<{ sources: PollTickReport; comments: JiraCommentsReport } | undefined>;
   ticketChannels: Readonly<Record<string, TicketChannelSeam>>;
   ticketAccountResolvers: NonNullable<HostedIntakeDeps["accountResolvers"]>;
-  ticketTrackersFor(companyId: OrgId): (system: string) => Tracker | undefined;
+  ticketTrackersFor: (companyId: OrgId) => (system: string) => Tracker | undefined;
 }
 
 export function sourceWiring(input: {

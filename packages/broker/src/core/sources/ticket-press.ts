@@ -62,8 +62,10 @@ export interface TicketPressInput {
   /** The tool's own id of the comment: one comment is one press, whatever copy of the delivery arrives. */
   commentId: string;
   text: string;
-  /** The person this account is in this company, read live, or undefined (nobody linked). */
+  /** The person this account is in this company, read live, or undefined (nobody linked, or a link the member has not confirmed: then `unconfirmed`). A DECISION is pressed only for a caller whose link the member made or confirmed. */
   caller: PressCaller | undefined;
+  /** The account is linked to a member, but by an admin and not yet confirmed by that member: no decision is pressed (intake and attribution still work), and the refusal says so. */
+  unconfirmed?: boolean | undefined;
   /** The task's own page, for a move that is made there. */
   taskUrl?: string | undefined;
 }
@@ -73,7 +75,7 @@ export type TicketPressOutcome =
   | { outcome: "done" | "started" | "replayed"; said: string }
   | { outcome: "needs_confirm"; said: string }
   | { outcome: "needs_text"; said: string }
-  | { outcome: "refused"; said: string; reason: TaskActionRefusalReason | "not_linked" };
+  | { outcome: "refused"; said: string; reason: TaskActionRefusalReason | "not_linked" | "not_confirmed" };
 
 /** What a host answers for a comment: the press, or that the ticket has no task (the comment is then nobody's command). */
 export type TicketCommentAnswer = TicketPressOutcome | { outcome: "no_task" };
@@ -83,10 +85,12 @@ const NEEDS_TEXT = (id: TaskActionId): string => `Say what you want after the wo
 const confirmWords = (lines: readonly string[], word: string): string => `${lines.join(" ")} To go ahead, reply "${word} confirm".`.trim();
 
 const NOT_LINKED_WORDS = "Your account in this tool is not linked to a Rovara member, so Rovara did not act on this. An admin can link it in Rovara.";
+/** An admin matched this account to a member, but the member has not confirmed it: it may start and attribute work, never decide it. Fixed words. */
+export const NOT_CONFIRMED_WORDS = "An admin linked your account in this tool to you, but you have not confirmed it in Rovara, so Rovara did not act on this. Confirm the link in Rovara, then comment again.";
 
 /** A refusal as an outcome, in the door's words (or the tool's own for an account that is not linked). */
-function refusedOutcome(reason: TaskActionRefusalReason | "not_linked", writes: TaskActionWrites = "none", actionId?: TaskActionId, said?: string): TicketPressOutcome {
-  return { outcome: "refused", reason, said: said ?? (reason === "not_linked" ? NOT_LINKED_WORDS : taskActionRefusalWords(reason, writes, actionId)) };
+function refusedOutcome(reason: TaskActionRefusalReason | "not_linked" | "not_confirmed", writes: TaskActionWrites = "none", actionId?: TaskActionId, said?: string): TicketPressOutcome {
+  return { outcome: "refused", reason, said: said ?? (reason === "not_linked" ? NOT_LINKED_WORDS : reason === "not_confirmed" ? NOT_CONFIRMED_WORDS : taskActionRefusalWords(reason, writes, actionId)) };
 }
 
 /** The form's values from the comment: the one text field takes its note; a choice takes its initial value; anything that cannot be answered from a comment is done on the task page (Slack's chat press has the same limit). */
@@ -120,7 +124,7 @@ function outcomeOf(result: ActionResult, actionId: TaskActionId): TicketPressOut
 export async function pressFromTicketComment(door: TicketPressDoor, input: TicketPressInput): Promise<TicketPressOutcome> {
   const command = parseTicketCommand(input.text);
   if (command === undefined) return { outcome: "not_a_command" };
-  if (input.caller === undefined) return refusedOutcome("not_linked");
+  if (input.caller === undefined) return refusedOutcome(input.unconfirmed === true ? "not_confirmed" : "not_linked");
   const place = { conversation: { channel: input.connector, tenant: input.tenant, space: input.ticket.container, thread: input.ticket.key }, actor: { channel: input.connector, tenant: input.tenant, userId: input.accountId } };
   const offers = await door.taskActions(input.caller, input.taskId);
   if (offers === undefined) return refusedOutcome("not_found");
