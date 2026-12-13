@@ -31,6 +31,8 @@ export interface UpkeepNightDeps {
   limit?(project: string): Promise<UpkeepLimitRead>;
   /** Step 3, AI: tonight's refresh (refresh.ts `startUpkeepWikiRefresh`). */
   refresh(project: string, day: string, options: { includeUnwritten: boolean }): Promise<UpkeepRefreshAnswer>;
+  /** Batch WIKI-AUTO-SWITCH: whether the project's "build and keep the wiki up to date automatically" switch is ON now (`readWikiAutoSwitch`). Present and OFF: the night rewrites no page (no AI spend); the free checks still run. Absent: not asked. */
+  wikiAuto?(project: string): Promise<boolean>;
   /** Step 2c, no AI and no cost (owner decision 2026-12-13): the wiki's free freshness check, before the refresh picks its pages. Absent: not wired here. A failure is logged and never stops the night. */
   wikiDrift?(project: string): Promise<unknown>;
   /** Writes why the wiki's AI upkeep ran or did not tonight (`recordWikiUpkeepStatus`), in fixed words. Absent: not recorded. Never throws. */
@@ -80,7 +82,11 @@ export async function runUpkeepNight(deps: UpkeepNightDeps, input: { project: st
   // 3. The wiki refresh: AI, only with an enforced cap.
   let outcome: UpkeepNightOutcome;
   let refreshed: string | undefined;
-  if (!deps.enforces.dollars) {
+  if (deps.wikiAuto !== undefined && !(await deps.wikiAuto(project).catch(() => false))) {
+    // The project's own switch is OFF: no AI is started, and the wiki's freshness line says why.
+    result.wiki = "wiki_auto_off";
+    outcome = "nothing_changed";
+  } else if (!deps.enforces.dollars) {
     result.wiki = "no_cost_cap";
     outcome = "no_cost_cap";
   } else {
@@ -129,6 +135,7 @@ async function nightWikiStatus(deps: UpkeepNightDeps, project: string, word: str
 
 /** Why the nightly wiki refresh did not run, by the night's fixed word. A word with no entry ran (or had nothing to rewrite). */
 export const WIKI_NIGHT_REASONS: Readonly<Record<string, string>> = {
+  wiki_auto_off: "Automatic wiki upkeep is off for this project, so nightly upkeep did not rewrite pages. An admin can turn it on in the wiki's settings.",
   no_cost_cap: "No spending cap is enforced here yet, so nightly upkeep did not rewrite pages.",
   needs_ai_key: "Connect an AI key and nightly upkeep will rewrite out-of-date pages.",
   busy: "A wiki build was already running, so tonight's upkeep waited.",

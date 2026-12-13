@@ -14,6 +14,7 @@ import { systemRunRequestId } from "../core/system-runs/starter.js";
 import { commitsOf, readCurrentSetupFiles } from "../core/environment/snapshot.js";
 import { adoptNightlyBreak, advanceCurrentRecheck } from "../core/setup-agent/recheck.js";
 import { upkeepIsOn } from "../core/upkeep/settings.js";
+import { readWikiAutoSwitch } from "../core/wiki/auto-switch.js";
 import { runUpkeepNight, type UpkeepNightDeps } from "../core/upkeep/night.js";
 import { readUpkeepCap, type UpkeepCapReader } from "../core/upkeep/cap.js";
 import type { TaskFlow } from "../core/task-flow/flow.js";
@@ -70,8 +71,9 @@ export function hostedUpkeepOn(inputs: { gate: { enabled(): boolean | Promise<bo
   return async (project, options) => {
     try {
       if ((await inputs.gate.enabled()) !== true) return false;
-      // An AUTOMATIC build (a project connected or gained a repository) goes on while the company's automatic runs are on; it is not nightly upkeep, so the project's upkeep switch does not stop it.
-      if (options?.auto === true) return true;
+      // An AUTOMATIC build goes on while the company's automatic runs are on AND the project's own "build and keep the wiki up to date automatically" switch is ON (turning it off stops the build at its next page, batch
+      // WIKI-AUTO-SWITCH); it is not nightly upkeep, so the project's upkeep switch does not stop it.
+      if (options?.auto === true) return await readWikiAutoSwitch({ store: inputs.store as DocumentStore, companyId: inputs.companyId }, project);
       return await upkeepIsOn({ store: inputs.store as DocumentStore, companyId: inputs.companyId }, project);
     } catch {
       return false;
@@ -147,6 +149,8 @@ export function createHostedSystemRuns(options: HostedSystemRunsOptions): Hosted
         if (answer.outcome === "refused") throw new Error(`system_run_${answer.reason}`);
       },
       refresh: options.refresh ?? (async () => ({ outcome: "no_cost_cap" as const })),
+      // Batch WIKI-AUTO-SWITCH: the night rewrites a wiki's pages only where the project's own automatic-upkeep switch is ON.
+      wikiAuto: (name) => readWikiAutoSwitch({ store, companyId }, name),
       ...(options.wikiDrift === undefined ? {} : { wikiDrift: options.wikiDrift }), ...(options.wikiStatus === undefined ? {} : { wikiStatus: options.wikiStatus }),
       paused: options.paused ?? (async () => undefined),
       log,

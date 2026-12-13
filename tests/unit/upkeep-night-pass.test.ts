@@ -10,6 +10,7 @@ import { upkeepPartition } from "../../packages/broker/src/core/upkeep/keys.js";
 import type { UpkeepNightResult } from "../../packages/broker/src/core/upkeep/night.js";
 import { createHostedSystemRuns, effectiveSystemRunsGateOf, hostedUpkeepOn, readSystemRunsSwitch, systemRunsGateOf, upkeepAvailableFor } from "../../packages/broker/src/core-host/system-runs.js";
 import { CORE_JOBS } from "../../packages/broker/src/core-host/jobs.js";
+import { writeWikiAutoSwitch } from "../../packages/broker/src/core/wiki/auto-switch.js";
 import { parseCoreSwitch } from "../../packages/broker/src/core-host/flags.js";
 import { createAdapterRegistry } from "../../packages/broker/src/ports/adapter-registry.js";
 import { FakeCodeHost } from "../../packages/broker/src/plugins/fake/code-host.js";
@@ -196,6 +197,8 @@ describe("the hosted wiring, end to end on the task flow's fakes", () => {
 
   it("a night: starts the nightly check as the project's system owner, audited and attributed, with no AI and no model key", async () => {
     const w = await hosted({ mode: "on" });
+    // The wiki's automatic upkeep is the project's own choice (batch WIKI-AUTO-SWITCH): with it on, the night reaches the cap check.
+    await writeWikiAutoSwitch({ store: w.h.store, companyId: w.company, now: () => 1 }, w.name, true);
     const report = await w.runs!.service.pass({ budgetMs: 10_000 });
     expect(report).toMatchObject({ started: 1, due: 1 });
     const mark = (await w.h.store.get(projectMetaKey(w.company, w.name)))?.["setupCheck"] as { startedBy: string };

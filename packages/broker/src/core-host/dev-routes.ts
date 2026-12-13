@@ -133,6 +133,7 @@ import { isAgentGuardrailsPath, routeHostedAgentGuardrails } from "./agent-guard
 import { isIdentityLinkingSettingPath, routeHostedIdentityLinkingSetting } from "./identity-linking-setting-routes.js";
 import { isDesignReviewCompanyPath, routeHostedDesignReviewCompany } from "./design-review-company-routes.js";
 import { isSystemRunsPath, routeHostedSystemRuns } from "./system-runs-routes.js";
+import { isWikiAutoDefaultPath, routeHostedWikiAutoDefault } from "./wiki-auto-default-routes.js";
 import { isCompanyRecordsPath, routeCompanyRecords } from "./company-records-routes.js";
 import type { CompanyRecordsGateway } from "./company-records-gateway.js";
 import { isPackageRegistriesPath, routeHostedPackageRegistries, type HostedPackageRegistriesWiring } from "./package-registries-routes.js";
@@ -391,7 +392,7 @@ const POST_ONLY_PATHS: readonly RegExp[] = [START_ESTIMATES, TASK_ANSWERS, TEST_
 const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boolean> = [
   isHostedMergePath, isHostDecidePath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
-  isEnvironmentScanPath, isEnvironmentBuildsPath, isEnvironmentSessionPath, isEvalCheckPath, isAgentDirectoryPath, isAgentGuardrailsPath, isIdentityLinkingSettingPath, isDesignReviewCompanyPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
+  isEnvironmentScanPath, isEnvironmentBuildsPath, isEnvironmentSessionPath, isEvalCheckPath, isAgentDirectoryPath, isAgentGuardrailsPath, isIdentityLinkingSettingPath, isDesignReviewCompanyPath, isSystemRunsPath, isWikiAutoDefaultPath, isPackageRegistriesPath, isCompanyRecordsPath,
   isTicketUpdatesPath, isFixtureDocsPath, isProjectSecretsPath, isIntakePath, isPrFeedbackPath, isProjectRulesPath, isProjectBrowserEvidencePath,
 ];
 
@@ -1387,6 +1388,13 @@ async function handleCompanyAndToolsRoute(ctx: RouteContext): Promise<RouteOutco
   if (isAgentGuardrailsPath(ctx.path, ctx.request.method)) {
     // What Rovara may do on its own: the company's own store; the live role from membership (read for this request) decides inside: any member reads, an owner or admin changes; the audit entry commits with the change.
     return await routeHostedAgentGuardrails({
+      request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, role: ctx.membership.role, store: ctx.target.runtime.flow.deps.store,
+      audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
+    });
+  }
+  if (isWikiAutoDefaultPath(ctx.path, ctx.request.method)) {
+    // Batch WIKI-AUTO-SWITCH: the company's default for new projects' automatic wiki build. The company's own store; the live role from membership (read for this request) decides inside; the audit event is written before the row.
+    return await routeHostedWikiAutoDefault({
       request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, role: ctx.membership.role, store: ctx.target.runtime.flow.deps.store,
       audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
     });

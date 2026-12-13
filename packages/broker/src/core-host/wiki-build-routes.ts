@@ -6,6 +6,7 @@
 //   POST /v1/app/projects/{project}/wiki-build/stop       stop the running build ({ requestId })
 //   POST /v1/app/projects/{project}/wiki-build/refresh    Refresh now ({ requestId }): a new build run over the changed, the marked wrong and the not yet written pages
 //   POST /v1/app/projects/{project}/wiki-build/agents     "Give the wiki to agents" ({ requestId, on })
+//   POST /v1/app/projects/{project}/wiki-build/auto       "Build and keep this project's wiki up to date automatically" ({ requestId, on }); ON asks for the first build now
 //   POST /v1/app/projects/{project}/wiki-build/delete     Delete wiki ({ requestId }): pages, notes, flags, build records, answers, the agents switch and the build's own rows
 //
 // Rules (the setup run's and the file map's, reused: `standing` is the one live read of a person's standing):
@@ -28,7 +29,7 @@ import { createWikiStore } from "../core/wiki/store.js";
 import type { FileMapRepository } from "../core/wiki/file-map.js";
 import { repositoryKeyOf } from "../core/wiki/map-service.js";
 import {
-  agentsSwitchControl, continueWikiControl, deleteWikiControl, refreshWikiControl, startWikiControl, stopWikiControl, wikiControlsView, type WikiControlAction, type WikiControlsDeps,
+  agentsSwitchControl, autoSwitchControl, continueWikiControl, deleteWikiControl, refreshWikiControl, startWikiControl, stopWikiControl, wikiControlsView, type WikiControlAction, type WikiControlsDeps,
 } from "../core/wiki-build/controls.js";
 import type { WikiBuildStarter } from "../core/wiki-build/run.js";
 import type { WikiBuildStarterInput } from "../core/wiki-build/starter.js";
@@ -62,6 +63,8 @@ export interface HostedWikiBuildWiring {
   limitLock?: (() => Promise<unknown>) | undefined;
   /** A person's display name, for "stopped by". Absent or unknown: "Unknown". */
   displayName?: ((personId: string) => Promise<string | undefined>) | undefined;
+  /** Batch WIKI-AUTO-SWITCH: asks the company's unattended door for the project's first automatic build now (`runWikiAuto` with `force`). Absent: the always-on pass starts it within minutes. */
+  autoStart?: ((companyId: OrgId, project: string) => Promise<unknown>) | undefined;
   /** The company's code host for a repository record, with file reads and compare (the free freshness check that "Refresh now" runs first). Absent: Refresh now skips that check. */
   driftHostFor?: Parameters<typeof hostedWikiDriftDeps>[0]["hostFor"] | undefined;
 }
@@ -81,7 +84,7 @@ export interface HostedWikiBuildInput {
   log?: ((entry: Record<string, unknown>) => void) | undefined;
 }
 
-const WIKI_BUILD_PATH = /^\/v1\/app\/projects\/([^/]+)\/wiki-build(?:\/(continue|stop|refresh|agents|delete))?$/u;
+const WIKI_BUILD_PATH = /^\/v1\/app\/projects\/([^/]+)\/wiki-build(?:\/(continue|stop|refresh|agents|auto|delete))?$/u;
 const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u;
 
 /** Whether this method and path is one of the wiki build controls. */
@@ -190,6 +193,7 @@ export async function routeHostedWikiBuild(input: HostedWikiBuildInput): Promise
       ...refreshDriftOf(wiring.driftHostFor, { flow, companyId, now: input.now }),
       wiki,
       agents: { store: flow.store, companyId, now: input.now },
+      ...(wiring.autoStart === undefined ? {} : { autoStart: (name: string) => wiring.autoStart!(companyId, name) }),
       record: async (action: WikiControlAction, name, details) => {
         const basis: SetupRunBasis | undefined = isManage(standing) ? standing.basis : undefined;
         const event: AuditEvent = {
@@ -212,6 +216,7 @@ export async function routeHostedWikiBuild(input: HostedWikiBuildInput): Promise
     if (tail === "stop") { const done = await stopWikiControl(controls, personId, project, raw); return json(done.status, done.view); }
     if (tail === "refresh") { const done = await refreshWikiControl(controls, personId, project, raw); return json(done.status, done.view); }
     if (tail === "agents") { const done = await agentsSwitchControl(controls, personId, project, raw); return json(done.status, done.view); }
+    if (tail === "auto") { const done = await autoSwitchControl(controls, personId, project, raw); return json(done.status, done.view); }
     const done = await deleteWikiControl(controls, personId, project, raw, { store: flow.store, now: input.now });
     return json(done.status, { deleted: true, message: done.message, view: done.view });
   } catch (error) {

@@ -48,7 +48,7 @@ import { isCompanyMemberPath, routeCompanyMembers, type CompanyMemberActions, ty
 import { isSlackInstallPath, routeSlackInstall, type SlackInstallWiring } from "./slack-company-install.js";
 import { isSlackChannelLinkPath, isSlackProjectBindingPath, routeSlackChannelLink, routeSlackProjectBinding, type SlackChannelWiring } from "./slack-channel-link.js";
 import { isCompanyEngineModelPath, routeCompanyEngineModel, type CompanyEngineModelWiring } from "./company-engine-model-routes.js"; import { isCompanyTestModelPath, routeCompanyTestModel, type CompanyTestModelWiring } from "./company-test-model-routes.js"; import { isCompanyLearningModelPath, routeCompanyLearningModel, type CompanyLearningModelWiring } from "./company-learning-model-routes.js"; import { isCompanyEgressPath, routeCompanyEgress, type CompanyEgressWiring } from "./company-egress-routes.js"; import { companyRecordName, isCompanyDetailsPath, routeCompanyDetails, type CompanyRename } from "./company-details-routes.js";
-import { AgentXNameSchema, AgentXError, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, type OrgRole, scopesOf, AGENTX_CLI_CLIENT_ID, PEOPLE_CHANGE_CLIENTS_MESSAGE, CreateClientProjectRequestSchema, CreateClientProjectsRequestSchema, BulkCreateClientProjectsRequestSchema, RepositoryChoicesQuerySchema, type CreateClientProjectsRequest, type BulkCreateClientProjectsRequest, type BulkCreateClientProjectsResponse, type ClientRepositoryChoicesResponse, type CreateClientProjectRequest, type ClientRepositoriesResponse, type ClientProjectMemberChangeResponse, type ClientProjectMembersResponse, type ClientProjectResponse, type ClientScope, CHANNEL_MEMBERS_MAX_CHANNELS, DEVELOPER_TOKEN_AUDIENCE, DEVELOPER_WORKSPACES_PER_PROJECT, WORKSPACE_PROJECT_INDEX, WorkspaceInstanceSchema, agentXError, developerTaskPolicy, workspaceProjectIndexValue, workspaceRecordFields, type OrgId, type ChannelByNameRequest, type ChannelByNameResponse, type ChannelInfoRequest, type ChannelInfoResponse, type ChannelMembersRequest, type ChannelMembersResponse, type DeveloperProjectsResponse, type DeveloperSignInMethod, type DeveloperTaskPolicy, type DeveloperWorkspace, type DeveloperWorkspacesResponse, type EndDeveloperSessionsRequest, type EndDeveloperSessionsResponse, SetMyNameBodySchema, type SetDisplayNameRequest, type SetDisplayNameResponse, type SetMyNameResponse, type SlackAuthCheckResponse, type SlackChannelBinding, type SlackUserByEmailRequest, type SlackUserByEmailResponse, type TaskPersonProofRequest, type TaskPersonProofResponse, type TaskChannelPeopleRequest, type TaskChannelPeopleResponse, type TaskPeopleDisplayReadRequest, type TaskPeopleDisplayReadResponse, SLACK_CHANNEL, channelBindingSortPrefix, ActorRefSchema, COMPANY_AUDIT_RECORDS_PATH, COMPANY_EVENTS_PATH, AccessCheckRequestSchema, AccessCheckResponseSchema, SignInClientIdSchema, SignInClientRecordSchema, signInClientKey, type AccessCheckResponse, type SignInClientRecord } from "@agentx/contracts";
+import { AgentXNameSchema, AgentXError, WIKI_AUTO_SWITCH_AUDIT, IMPLICIT_COMPANY_ID, OrgIdSchema, OrgRoleSchema, type OrgRole, scopesOf, AGENTX_CLI_CLIENT_ID, PEOPLE_CHANGE_CLIENTS_MESSAGE, CreateClientProjectRequestSchema, CreateClientProjectsRequestSchema, BulkCreateClientProjectsRequestSchema, RepositoryChoicesQuerySchema, type CreateClientProjectsRequest, type BulkCreateClientProjectsRequest, type BulkCreateClientProjectsResponse, type ClientRepositoryChoicesResponse, type CreateClientProjectRequest, type ClientRepositoriesResponse, type ClientProjectMemberChangeResponse, type ClientProjectMembersResponse, type ClientProjectResponse, type ClientScope, CHANNEL_MEMBERS_MAX_CHANNELS, DEVELOPER_TOKEN_AUDIENCE, DEVELOPER_WORKSPACES_PER_PROJECT, WORKSPACE_PROJECT_INDEX, WorkspaceInstanceSchema, agentXError, developerTaskPolicy, workspaceProjectIndexValue, workspaceRecordFields, type OrgId, type ChannelByNameRequest, type ChannelByNameResponse, type ChannelInfoRequest, type ChannelInfoResponse, type ChannelMembersRequest, type ChannelMembersResponse, type DeveloperProjectsResponse, type DeveloperSignInMethod, type DeveloperTaskPolicy, type DeveloperWorkspace, type DeveloperWorkspacesResponse, type EndDeveloperSessionsRequest, type EndDeveloperSessionsResponse, SetMyNameBodySchema, type SetDisplayNameRequest, type SetDisplayNameResponse, type SetMyNameResponse, type SlackAuthCheckResponse, type SlackChannelBinding, type SlackUserByEmailRequest, type SlackUserByEmailResponse, type TaskPersonProofRequest, type TaskPersonProofResponse, type TaskChannelPeopleRequest, type TaskChannelPeopleResponse, type TaskPeopleDisplayReadRequest, type TaskPeopleDisplayReadResponse, SLACK_CHANNEL, channelBindingSortPrefix, ActorRefSchema, COMPANY_AUDIT_RECORDS_PATH, COMPANY_EVENTS_PATH, AccessCheckRequestSchema, AccessCheckResponseSchema, SignInClientIdSchema, SignInClientRecordSchema, signInClientKey, type AccessCheckResponse, type SignInClientRecord } from "@agentx/contracts";
 import { CHANNEL_LINK_PAGE, createChannelLinkWeb } from "./channel-link-web.js";
 import { safeResponse, type WebResponse } from "./web-session.js";
 import { listDeveloperLinks, previewLinkCode, redeemLinkCode, removeLink, type ChannelLinkDependencies } from "./channel-links.js";
@@ -74,6 +74,7 @@ import { machineReasonWords } from "@agentx/contracts";
 import { CHOOSABLE_MACHINE_ROWS, machineSizeView, setMachineChoice, type MachineSizeView } from "../core/test-env/machine-size.js";
 import { DynamoDocumentStore } from "@rovara/aws-adapters";
 import { DocumentAuditSink } from "../plugins/audit-sink/document/sink.js";
+import { takeWikiAutoAtConnect } from "../core/wiki/auto-switch.js";
 import { GET_READY_AUTO_START_AT_ONCE, GET_READY_AUTO_START_BULK_MAX, environmentRoute, profileRoute, startGetReadyBestEffort } from "./environment-routes.js";
 import { addressesRoute } from "./addresses-routes.js";
 import { environmentRepositoriesOf } from "../core/environment/store.js";
@@ -1758,6 +1759,7 @@ async function routeClientProjectsBulk(
     ...(creator.companyId === undefined ? {} : { companyId: creator.companyId }), asked: parsed.data.repositories.length,
     created: created.length, getReadyStarted: started.length,
   });
+  await wikiAutoAfterClientCreate(deps, creator, creator.companyId, created, parsed.data.wikiAuto);
   await getReadyAfterClientCreate(deps, creator, started);
   return answer;
 }
@@ -1793,6 +1795,7 @@ async function createClientMultiRepoProject(
     event: "client.project_created", clientId: creator.client.clientId, by: creator.developerId, project: created.name, repositories: many.data.repositories.length,
     ...(creator.companyId === undefined ? {} : { companyId: creator.companyId }),
   });
+  await wikiAutoAfterClientCreate(deps, creator, created.companyId ?? creator.companyId, [created.name], many.data.wikiAuto);
   await getReadyAfterClientCreate(deps, creator, [created.name]);
   return readClientProject(deps, creator.developerId, created.name, namedCompany(created.companyId) ?? creator.companyId);
 }
@@ -1812,6 +1815,7 @@ async function routeClientCreateProjectBody(
   if (!parsed.success) throw agentXError("CONFIG_INVALID", `invalid project: ${parsed.error.issues[0]?.path.join(".") || "request"}: ${parsed.error.issues[0]?.message ?? "invalid"}`);
   const created = await deps.createClientProject(creator.developerId, parsed.data, ...naming);
   console.log(JSON.stringify({ component: "broker", event: "client.project_created", clientId: creator.client.clientId, by: creator.developerId, project: created.name }));
+  await wikiAutoAfterClientCreate(deps, creator, created.companyId ?? creator.companyId, [created.name], parsed.data.wikiAuto);
   await getReadyAfterClientCreate(deps, creator, [created.name]);
   return readClientProject(deps, creator.developerId, created.name, namedCompany(created.companyId) ?? creator.companyId);
 }
@@ -2980,6 +2984,30 @@ async function getReadyAfterCreate(deps: DeveloperRouteDependencies, caller: Dev
 }
 
 /** The same, for a create made as a sign-in client acting as its person: the person is read here, and a person that cannot be read starts nothing. */
+/**
+ * Batch WIKI-AUTO-SWITCH (owner 2026-12-13): a project just connected takes the person's choice ("Build the wiki automatically?") or, with none, the company's default, as its OWN explicit row, audited before it is written.
+ * Best effort and never a reason to fail the create: a row that could not be written leaves the project OFF (nothing builds by itself until an admin asks), and the failure is logged in fixed words.
+ */
+async function wikiAutoAfterClientCreate(deps: DeveloperRouteDependencies, creator: Awaited<ReturnType<typeof authenticateClientToken>>, companyId: string | undefined, projects: readonly string[], choice: boolean | undefined): Promise<void> {
+  const orgId = namedCompany(companyId);
+  if (orgId === undefined || projects.length === 0) return;
+  try {
+    const store = new DynamoDocumentStore({ client: deps.documentClient, tableName: deps.tableName });
+    const audit = new DocumentAuditSink({ store: () => store });
+    for (const project of new Set(projects)) {
+      const taken = await takeWikiAutoAtConnect({ store, companyId: orgId, now: deps.now }, project, choice, async (details) => {
+        await audit.record({
+          eventId: `${WIKI_AUTO_SWITCH_AUDIT}:${orgId}:${project}:connect:${String(deps.now())}`, companyId: orgId, at: new Date(deps.now()).toISOString(), actor: { type: "person", id: creator.developerId },
+          action: WIKI_AUTO_SWITCH_AUDIT, subject: { type: "project", id: project }, details: { project, basis: "project-created", on: details.on, fromCompanyDefault: details.fromDefault },
+        });
+      });
+      if (!taken.written) logDeveloperEvent({ event: "project.wiki_auto_not_written", reason: "error" });
+    }
+  } catch {
+    logDeveloperEvent({ event: "project.wiki_auto_not_written", reason: "error" });
+  }
+}
+
 async function getReadyAfterClientCreate(deps: DeveloperRouteDependencies, creator: Awaited<ReturnType<typeof authenticateClientToken>>, projects: readonly string[]): Promise<void> {
   if (projects.length === 0) return;
   try {
