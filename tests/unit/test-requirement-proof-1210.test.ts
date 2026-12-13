@@ -300,8 +300,8 @@ describe("T6: the independent review", () => {
 
 describe("proof that is not a test Rovara wrote is unchanged", () => {
   // Kills: the rule reaching a claim only the project's existing suite, a linter, CI or a check with no TESTPROOF item carries (the proof table's own reading stays).
-  it("a claim linked only to a check with no changed test behind it has no verdict here", () => {
-    expect(testRequirementProofOf(input({ changedTests: [] }))).toEqual([]);
+  it("a claim linked only to a check with no TESTPROOF item behind it has no verdict here", () => {
+    // (The broker's own list of changed tests no longer decides this, Fable 1213 A1: the worker's measurement does. See proof-rules-1213.test.ts.)
     expect(testRequirementProofOf(input({ proofItems: [item("not_applicable", "not_a_test_check")] }))).toEqual([]);
     expect(testRequirementProofOf(input({ proofItems: [] }))).toEqual([]);
   });
@@ -314,7 +314,7 @@ describe("proof that is not a test Rovara wrote is unchanged", () => {
 
   // Kills: the combiner inventing a verdict for a claim no test or scenario evidence reaches.
   it("with no test evidence of Rovara's the combined rule says nothing of the claim", () => {
-    expect(requirementProofOf({ tests: input({ changedTests: [] }) })).toEqual([]);
+    expect(requirementProofOf({ tests: input({ proofItems: [] }) })).toEqual([]);
   });
 });
 

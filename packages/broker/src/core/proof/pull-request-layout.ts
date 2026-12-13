@@ -8,7 +8,7 @@
 // "Listed in the Rovara Check and on the task page"; 5 the list keeps its first 10 items. The quote, the heading, the six lines, the first 10 items, the markers and the closing line never shrink away.
 // Free text never reaches a `<summary>`: summaries are the verdict's (fixed words and counts).
 import {
-  EVAL_NOT_RUN_SENTENCES, TESTING_REASON_TEXT, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestProof, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview,
+  EVAL_NOT_RUN_SENTENCES, TESTING_REASON_TEXT, isTestPath, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestProof, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview,
   type WorkflowSnapshot, workflowIsReviewOnly, workflowReviewsSawPartialDiff,
 } from "@agentx/contracts";
 import { isStaticReaderCommand } from "../../developer/plan-quality.js";
@@ -25,7 +25,7 @@ import { allAlreadyFailing, type ProofRow } from "./proof-table.js";
 import { commandFieldsOf, plainText, testingTableLines } from "./testing-section.js";
 import { skippedFactsOf } from "./test-result-items.js";
 import { notComparedLines, weakeningFactsOf } from "./weakening-flags.js";
-import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
+import type { ChangedFileEntry } from "./verification-report.js";
 import type { LessonsUsedSection, PullRequestBodyContext } from "./pull-request-body.js";
 
 /** The last shrink level of the block. */

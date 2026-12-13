@@ -298,11 +298,12 @@ type Verdict = Omit<TestRequirementVerdict, "claimId" | "checkIds">;
 const verdictOf = (result: TestRequirementResult, reason: TestRequirementReason): Verdict => ({ result, reason });
 
 /**
- * The checks linked to the claim that carry Rovara's own tests: the change added or changed a test file, and TESTPROOF has an item for the check that is not "not a test runner". A linter, a type check, the
- * project's existing suite with no new test behind it and CI are not here, so a claim only they prove keeps the proof it has today.
+ * The checks linked to the claim that carry Rovara's own tests: TESTPROOF (the worker, which saw the change's own test files) has an item for the check that is not "not a test runner". A linter, a type check, the
+ * project's existing suite with no new test behind it and CI have no such item, so a claim only they prove keeps the proof it has today.
+ * FAIL CLOSED (Fable 1213 A1): the worker's measurement is what puts a check under the rule, NOT the broker's own list of changed test files. When the code host's list is empty or misses the test (an `e2e/` file, a colocated
+ * `*_test.rb`, a list that came back empty), the claim is still judged here, and with no test to read it needs the independent review (T6) and never reads Proven without it.
  */
 function backedChecksOf(claimId: string, input: TestRequirementInput): string[] {
-  if (input.changedTests.length === 0) return [];
   return Object.entries(input.checkProves)
     .filter(([checkId, claimIds]) => claimIds.includes(claimId) && input.proofItems.some((item) => item.checkId === checkId && item.verdict !== "not_applicable"))
     .map(([checkId]) => checkId);
@@ -414,7 +415,8 @@ export function testRequirementProofOf(input: TestRequirementInput): TestRequire
   for (const claim of input.claims) {
     const checkIds = backedChecksOf(claim.claimId, input);
     if (checkIds.length === 0) continue;
-    const keeps = claim.keepsBehaviour === true;
+    // The same guard as the plan reading, kept here so no caller can lift it: a requirement that asks for something new is never one to keep, whatever the prediction.
+    const keeps = claim.keepsBehaviour === true && !asksForNewBehaviour(claim.text);
     const early = measuredVerdict(checkIds, input, keeps) ?? kindVerdict(claim, input);
     // A requirement to keep reads "behaviour unchanged" when a linked test passed on the original code; one a linked test failed on there reads as any other.
     const unchanged = keeps && input.proofItems.some((item) => checkIds.includes(item.checkId) && item.verdict === "does_not_prove");

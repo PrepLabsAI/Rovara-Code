@@ -47,6 +47,8 @@ export type ProofRequirement = {
   state?: ProofShownState | undefined;
   /** Why it is not proven, could not be checked or failed, as one plain sentence, so the row carries its own reason (the pull request table does). Absent for a proven requirement. */
   reason?: string | undefined;
+  /** Notes beside the verdict, one fixed sentence each, that do not change it: "the page check couldn't run: the app did not start" (a page or signed-in check that could not run, set aside because a test or other evidence settled the requirement). Absent: none. */
+  notes?: string[] | undefined;
 };
 /** `coversNoRequirement`: a check that gave no verdict (it couldn't run, or was already failing) and that no requirement lists as evidence: in a repo with no CI Merge asks the person's tick for it (`mergeProofStandingOf`). Set only for those two results. */
 export type ProofCheck = { name: string; command?: string | undefined; result: CheckResult; reason?: string | undefined; link: string; coversNoRequirement?: true | undefined };
@@ -87,7 +89,7 @@ export type ProofRecord = ProofSummary;
 const count = z.number().int().nonnegative();
 const beforeAfter = z.looseObject({ before: count, after: count });
 const TestReviewSchema: z.ZodType<ProofTestReview, unknown> = z.union([z.object({ ran: z.literal(true), verdict: TestReviewVerdictSchema }).strict(), z.object({ ran: z.literal(false), failure: z.string().min(1).max(40) }).strict()]);
-const RequirementSchema: z.ZodType<ProofRequirement, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), status: z.enum(REQUIREMENT_STATUSES), evidence: listOf(EvidenceRefSchema, 20), provenBy: maybe(z.enum(PROVEN_BY)), signIn: maybe(SignInMarkSchema), testReview: maybe(TestReviewSchema), state: maybe(z.enum(PROOF_SHOWN_STATES)), reason: maybe(shortText(300)) });
+const RequirementSchema: z.ZodType<ProofRequirement, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), status: z.enum(REQUIREMENT_STATUSES), evidence: listOf(EvidenceRefSchema, 20), provenBy: maybe(z.enum(PROVEN_BY)), signIn: maybe(SignInMarkSchema), testReview: maybe(TestReviewSchema), state: maybe(z.enum(PROOF_SHOWN_STATES)), reason: maybe(shortText(300)), notes: listOf(shortText(300), 5).transform((notes) => (notes.length === 0 ? undefined : notes)) });
 const CheckSchema: z.ZodType<ProofCheck, unknown> = z.looseObject({ name: shortText(120), command: maybe(shortText(1000)), result: z.enum(CHECK_RESULTS), reason: maybe(shortText(300)), link: z.string().max(2048), coversNoRequirement: maybe(z.literal(true)) });
 const PictureTraceSchema: z.ZodType<ProofPictureTrace, unknown> = z.looseObject({ before: BrowserTraceSchema, after: BrowserTraceSchema });
 const PictureSchema: z.ZodType<ProofPicture, unknown> = z.looseObject({

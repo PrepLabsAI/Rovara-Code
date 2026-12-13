@@ -156,7 +156,7 @@ describe("the reason is refused over its limit, never cut", () => {
 });
 
 /** The merge world with a proof standing read by the core's own seam. */
-async function withProof(standing: { couldNotCheck: number; failed: number; failedChecks?: number | undefined; uncheckedChecks?: string[] | undefined } | "throws") {
+async function withProof(standing: { couldNotCheck: number; notProvenCount?: number | undefined; failed: number; failedChecks?: number | undefined; uncheckedChecks?: string[] | undefined } | "throws") {
   const world = await mergeWorld();
   await world.seedTracking();
   const reads = { count: 0 };
@@ -219,5 +219,46 @@ describe("the merge core applies the rules on the one path every surface takes",
     await world.seedTracking();
     const prepared = await prepareMerge(world.deps, { taskId: TASK_ID, requestId: world.requestId() });
     expect((await pressAsOwner(world.deps, prepared)).status).toBe("MERGED");
+  });
+});
+
+// ---- owner 12-13: "Not proven" asks the same tick as "Couldn't check"
+describe("a requirement that reads Not proven needs the acknowledgement tick (one tick for both)", () => {
+  const notProvenRequirement = (id: string) => ({ id, text: `Requirement ${id}`, status: "not_proven" as const, evidence: [], state: "not_proven" as const });
+  const unproven: ProofSummary = { ...EMPTY_PROOF, level: "not_proven", requirements: [notProvenRequirement("1"), notProvenRequirement("2")] };
+
+  // Kills: the standing counting only "Couldn't check" and "Failed" (the 12-12 rule), so a Not proven row merged with nothing.
+  it("the standing counts them, and the one tick's value is the sum with what couldn't be checked", () => {
+    expect(mergeProofStandingOf(unproven)).toEqual({ couldNotCheck: 0, notProvenCount: 2, failed: 0 });
+    expect(mergeProofInputsOf(mergeProofStandingOf(unproven))).toEqual([{ id: "accept_unchecked", kind: "tick", label: "I accept that these 2 requirements are not proven", required: true, value: "2" }]);
+    expect(mergeProofInputsOf({ couldNotCheck: 1, notProvenCount: 1, failed: 0 })).toEqual([{ id: "accept_unchecked", kind: "tick", label: "I accept that 1 requirement couldn't be checked and 1 requirement is not proven", required: true, value: "2" }]);
+    expect(mergeProofInputsOf({ couldNotCheck: 0, notProvenCount: 1, failed: 0, uncheckedChecks: ["The test suite couldn't run."] })[0]).toMatchObject({ label: "I accept that 1 requirement is not proven, and merging without 1 check", value: "2" });
+  });
+  it("the task view's merge approval carries the count and the same field", () => {
+    const approval = mergeApprovalOf({ action: { id: "task.merge", label: "Merge", allowed: true } }, unproven, []);
+    expect(approval).toMatchObject({ couldNotCheck: 0, notProvenCount: 2, failed: 0 });
+    expect(approval?.fields).toEqual([expect.objectContaining({ id: "accept_unchecked", value: "2" })]);
+  });
+  it("the refusal words name them, and a different count is 'it changed'", () => {
+    const standing = { couldNotCheck: 1, notProvenCount: 2, failed: 0 };
+    expect(mergeProofRefusal(standing, {})).toEqual({ kind: "needs_input", words: "Tick the box to accept that 1 requirement couldn't be checked and 2 requirements are not proven, then merge." });
+    expect(mergeProofRefusal(standing, { acceptUnchecked: 1 })).toEqual({ kind: "changed", words: MERGE_PROOF_WORDS.changed });
+    expect(mergeProofRefusal(standing, { acceptUnchecked: 3 })).toBeUndefined();
+  });
+  it("the merge core refuses without the tick, merges with it, and the audit fact records how many were not proven", async () => {
+    const t = await withProof({ couldNotCheck: 0, notProvenCount: 2, failed: 0 });
+    expect(await rejects(() => pressAsOwner(t.deps, t.prepared))).toEqual({ code: "TASK_ACTION_NEEDS_INPUT", message: "Tick the box to accept that 2 requirements are not proven, then merge." });
+    expect(t.open()).toBe("open");
+    expect(await rejects(() => pressAsOwner(t.deps, t.prepared, { acceptUnchecked: 1 }))).toEqual({ code: "MERGE_NOT_READY", message: MERGE_PROOF_WORDS.changed });
+    expect((await pressAsOwner(t.deps, t.prepared, { acceptUnchecked: 2 })).status).toBe("MERGED");
+    const rows = await t.accepted();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ actor: { type: "person", id: OWNER_PERSON_ID }, details: { acceptedUnchecked: 0, acceptedNotProven: 2, failed: 0 } });
+  });
+  it("a clean standing still merges with no tick, and an older standing with no not-proven count asks what it did before", async () => {
+    const clean = await withProof({ couldNotCheck: 0, failed: 0 });
+    expect((await pressAsOwner(clean.deps, clean.prepared)).status).toBe("MERGED");
+    expect(await clean.accepted()).toHaveLength(0);
+    expect(mergeProofRefusal({ couldNotCheck: 2, failed: 0 }, {})).toEqual({ kind: "needs_input", words: MERGE_PROOF_WORDS.needsAccept(2) });
   });
 });

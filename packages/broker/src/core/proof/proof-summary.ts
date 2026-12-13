@@ -247,6 +247,7 @@ function requirementOf(row: ProofRow, input: ProofSummaryInput): { requirement: 
   const make = (status: ProofRequirement["status"], evidence: EvidenceRef[], provenBy?: ProvenBy, signIn?: SignInMark, shown?: { state: ProofShownState; why: string }): ProofRequirement => ({
     id: row.claimId, text, status, evidence, ...(provenBy === undefined ? {} : { provenBy }), ...(signIn === undefined || provenBy !== "browser-signed-in-standin" ? {} : { signIn }), ...(testReview === undefined ? {} : { testReview }),
     // The row carries its own state (one of four) and, when it is not proven, the reason (ONE-PLAN 1210 UX), like the pull request table.
+    ...(row.ruleVerdict?.notes === undefined ? {} : { notes: row.ruleVerdict.notes.map((note) => clean(note, 300)) }),
     state: shown?.state ?? "proven", ...(shown === undefined || proofReasonOf(shown.why) === undefined ? {} : { reason: clean(proofReasonOf(shown.why)!, 300) }),
   });
   const unproven = (fileReadRefused = false): { requirement: ProofRequirement; why: string } => {

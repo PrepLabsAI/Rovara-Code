@@ -6,10 +6,10 @@
 // A claim is NOT static-only when the plan self-check says so: `planQualityFindings` gives a `claim-static-only` finding for a claim proved only by checks that read files (`grep`, `cat`, `test`) and
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
-import { PROOF_RULES_VERSION, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, isTestPath, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
-import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
+import type { ChangedFileEntry } from "./verification-report.js";
 import { testProofPullRequestLines } from "../../developer/test-proof-lines.js";
 import { commandNamesDocument, commandReadsDocument, documentsNamedBy } from "./content-only.js";
 import { agentReplyStatuses, type AgentRepliesStatus } from "./agent-replies.js";
@@ -86,6 +86,8 @@ export interface ProofRuleVerdict {
   reason: RequirementProofReason;
   kind: RequirementEvidenceKind;
   provenBy: RequirementEvidenceKind[];
+  /** Page or signed-in checks that could not run and did not change the verdict (other evidence settled it), as fixed sentences: "the page check couldn't run: the app did not start". Shown beside the verdict on every surface. Absent: none. */
+  notes?: string[];
   /** The fixed sentence of the verdict (`requirementProofWords`): plain words, no test, claim or file text in it except the reviewer's own one line, cut. */
   words: string;
   review?: TestReviewOutcome | undefined;
@@ -205,8 +207,9 @@ const PAGE_CHECK_REASON_WORDS: Readonly<Record<PageCheckProofReason, string>> = 
 const PAGE_CHECK_STATE: Readonly<Record<PageCheckProofResult, ProofEvidenceState>> = { proven: "proven", checked_not_proven: "passed", failed: "failed", could_not_check: "not_checked" };
 
 /** The page-check evidence of the requirements in `covered` (a requirement and the ones under it): one row per verdict, in the verdicts' order. */
-function pageCheckEvidenceFor(verdicts: readonly PageCheckProofVerdict[] | undefined, covered: ReadonlySet<string>): ProofEvidence[] {
-  return (verdicts ?? []).filter((verdict) => covered.has(verdict.claimId)).map((verdict): ProofEvidence => ({
+function pageCheckEvidenceFor(verdicts: readonly PageCheckProofVerdict[] | undefined, covered: ReadonlySet<string>, setAside: (claimId: string, kind: "page") => boolean): ProofEvidence[] {
+  // A check that could not run, beside other evidence that settled the requirement, is a note on the verdict, not evidence (the rule set it aside).
+  return (verdicts ?? []).filter((verdict) => covered.has(verdict.claimId) && !(verdict.result === "could_not_check" && setAside(verdict.claimId, "page"))).map((verdict): ProofEvidence => ({
     kind: "page_check", label: verdict.result === "proven" ? PAGE_CHECK_PROVEN_LABEL : `${PAGE_CHECK_LABEL}: ${PAGE_CHECK_REASON_WORDS[verdict.reason]}`, state: PAGE_CHECK_STATE[verdict.result],
   }));
 }
@@ -232,8 +235,8 @@ const signedInEvidenceLabel = (verdict: SignedInRequirementVerdict): string => {
 };
 
 /** The signed-in evidence of the requirements in `covered`: one row per verdict. A proven one says so in the one fixed phrase; any other says what happened in the verdict's own fixed sentence ("Couldn't check: <reason>" when it did not run). A check that ran adds the network note: the app's outside traffic was limited by the gateway allow-list, not blocked (option A, owner 2026-12-12). */
-function signedInEvidenceFor(verdicts: readonly SignedInRequirementVerdict[] | undefined, covered: ReadonlySet<string>): ProofEvidence[] {
-  return (verdicts ?? []).filter((verdict) => covered.has(verdict.claimId)).map((verdict): ProofEvidence => ({
+function signedInEvidenceFor(verdicts: readonly SignedInRequirementVerdict[] | undefined, covered: ReadonlySet<string>, setAside: (claimId: string, kind: "signed_in") => boolean): ProofEvidence[] {
+  return (verdicts ?? []).filter((verdict) => covered.has(verdict.claimId) && !(verdict.result === "could_not_check" && setAside(verdict.claimId, "signed_in"))).map((verdict): ProofEvidence => ({
     kind: "signed_in", label: signedInEvidenceLabel(verdict), state: SIGNED_IN_STATE[verdict.result],
   }));
 }
@@ -626,7 +629,10 @@ export function keepsBehaviour(plan: PlanDocument, checkProves: Readonly<Record<
 export function keepReadingOf(plan: PlanDocument, checkProves: Readonly<Record<string, readonly string[]>>, claimId: string, passedOnOld?: ReadonlySet<string>): { keeps: boolean; predictionWrong: boolean } {
   const linked = Object.entries(checkProves).filter(([, claimIds]) => claimIds.includes(claimId)).map(([checkId]) => ({ checkId, expected: plan.checks?.expectOnBase?.[checkId] }));
   const predicted = linked.map((entry) => entry.expected);
-  if (predicted.includes("pass") && !predicted.includes("fail")) return { keeps: true, predictionWrong: false };
+  // A requirement that asks for something new (`asksForNewBehaviour`) is never one to keep, whatever the plan predicted (Fable 1213 A5): "passes today" alone is no keep reading. A Not changing entry always is one to keep.
+  const text = flatClaims(plan.claims).find((claim) => claim.id === claimId)?.text;
+  const asksNew = notChangingReference(claimId) === undefined && text !== undefined && asksForNewBehaviour(text);
+  if (predicted.includes("pass") && !predicted.includes("fail")) return { keeps: !asksNew, predictionWrong: false };
   const failing = linked.filter((entry) => entry.expected === "fail");
   const wrong = passedOnOld !== undefined && failing.length > 0 && failing.every((entry) => passedOnOld.has(entry.checkId)) && keepWordsOf(plan, claimId);
   return wrong ? { keeps: true, predictionWrong: true } : { keeps: false, predictionWrong: false };
@@ -774,7 +780,7 @@ const isPermissionClaim = (plan: Parameters<typeof permissionKindOf>[0], claim: 
 
 function ruleVerdictOf(ruled: RequirementProofVerdict | undefined, claimText: string, scenarioSignedIn: boolean, permissionClaim: boolean): ProofRuleVerdict | undefined {
   if (ruled === undefined) return undefined;
-  return { result: ruled.result, reason: ruled.reason, kind: ruled.kind, provenBy: ruled.provenBy, words: requirementProofWords(ruled), ...(ruled.review === undefined ? {} : { review: ruled.review }), simulatedSignIn: permissionClaim && simulatesSignIn(claimText), ...(scenarioSignedIn ? { scenarioSignedIn: true } : {}), ...(ruled.signIn === undefined ? {} : { signIn: ruled.signIn }) };
+  return { result: ruled.result, reason: ruled.reason, kind: ruled.kind, provenBy: ruled.provenBy, ...(ruled.couldNotRun === undefined || ruled.couldNotRun.length === 0 ? {} : { notes: ruled.couldNotRun.map((entry) => entry.note) }), words: requirementProofWords(ruled), ...(ruled.review === undefined ? {} : { review: ruled.review }), simulatedSignIn: permissionClaim && simulatesSignIn(claimText), ...(scenarioSignedIn ? { scenarioSignedIn: true } : {}), ...(ruled.signIn === undefined ? {} : { signIn: ruled.signIn }) };
 }
 
 /** The row's `designSections` member: only when some section names the requirement. */
@@ -848,6 +854,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     // `no_failing_run` is what the row says when nothing more is known, so it is not recorded.
     return why === "no_failing_run" ? undefined : why;
   };
+  // The page and signed-in checks the rule set aside for a requirement (they could not run and other evidence settled it): they are a note on its verdict, never evidence that did not run (owner 2026-12-13).
+  const setAside = (claimId: string, kind: "page" | "signed_in"): boolean => ruleVerdicts.get(claimId)?.couldNotRun?.some((entry) => entry.kind === kind) === true;
   // A claim's result is no better than its weakest part: computed from the leaves up, so a parent reads the results of its children. Each claim is listed in `notTested` once; its children are listed on their own.
   const evaluate = (claim: PlanClaim, ancestors: readonly string[] = []): ProofResult => {
     const childResults = (claim.children ?? []).map((child) => ({ child, result: evaluate(child, [...ancestors, claim.id]) }));
@@ -881,9 +889,9 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     }
     evidence.push(...scenarioEvidenceOf(scenarioProves, covered, scenarioState, titleOfScenario));
     // Rung 2: a signed-out page check linked to this requirement or one under it.
-    evidence.push(...pageCheckEvidenceFor(input.pageChecks, covered));
+    evidence.push(...pageCheckEvidenceFor(input.pageChecks, covered, setAside));
     // Rung 3: a signed-in browser check (or a signed-in scenario that has none to run) linked to this requirement or one under it.
-    evidence.push(...signedInEvidenceFor(input.signedIn, covered));
+    evidence.push(...signedInEvidenceFor(input.signedIn, covered, setAside));
     const has = (state: ProofEvidenceState) => evidence.some((item) => item.state === state);
     // A requirement about the text of a file (a comment, a docstring, a documentation line), whatever file: a passing check that reads that file proves it, like a document's text. Behaviour keeps the strict rule.
     const provenOnEvidence = evidenceProvesText(claim, { contentOnly, evidence, checksUsed, readers: readersOf(claim, ancestors), staticChecks, proposed: readingProofs, childResults });
@@ -900,7 +908,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const underRule = ruled === undefined ? older : weakerOf(older, resultOfRule(ruled));
     // A requirement with a part that the rule kept from Proven is no better than that part, and says the part's reason.
     const heldBack = childResults.filter((entry) => weakenedClaims.has(entry.child.id));
-    const result: ProofResult = underRule === "proven" && heldBack.length > 0 ? "passed" : underRule;
+    // A parent is never better than its weakest part (Fable 1213 A2): a part that is not proven (held back by the rule, or one a plain lint or suite pass only "passed") keeps the parent from Proven.
+    const result: ProofResult = underRule === "proven" && childResults.some((entry) => entry.result !== "proven") ? "passed" : underRule;
     const ruleVerdict = shownRuleVerdict(ruleVerdictOf(ruled, claim.text, signedInScenarioClaimIds(input.plan).includes(claim.id), isPermissionClaim(plan, claim)), result === underRule ? [] : heldBack.map((entry) => weakenedClaims.get(entry.child.id)));
     const heldByRule = ruleVerdict !== undefined && ruleVerdict.result !== "proven";
     if (heldByRule) weakenedClaims.set(claim.id, ruleVerdict);

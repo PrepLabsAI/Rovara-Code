@@ -14,7 +14,7 @@
 //            row was written, a row that does not read) is read by the table with the rules live and nothing reviewed: "review pending", never Proven (`proof-table.ts` `testRequirementInputOf`). Only a proof with no stamp (verified
 //            before the rules) keeps the old reading.
 import { randomUUID } from "node:crypto";
-import { change, PROOF_RULES_VERSION, readTestReviewVerdict, testReviewKey, TestProofSchema, when, type ChangedTestSource, type DocumentKey, type StoredDocument, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
+import { change, isTestPath, PROOF_RULES_VERSION, readTestReviewVerdict, testReviewKey, TestProofSchema, when, type ChangedTestSource, type DocumentKey, type StoredDocument, type TestReviewOutcome, type WorkflowSnapshot } from "@agentx/contracts";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -23,7 +23,6 @@ import { checkIdOfProofItem, keepReadingOf, planRuleCheckProves } from "../proof
 import { proofParts, recordedCheckIdsOf, type ProofContext } from "../proof/proof-section.js";
 import { withKeptTestProof } from "../proof/kept-test-proof.js";
 import type { ChangedFilesRead } from "../proof/pull-request-body.js";
-import { isTestPath } from "../proof/verification-report.js";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS } from "../decisions/tier-reviewer.js";
 import { checkingModelOf, tierReviewTask, type CheckingModel, type TierMeterAnswer } from "./tier-review-calls.js";
 import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, reserveReviewerCall } from "./tier-review-budget.js";

@@ -3,7 +3,7 @@
 // and which tests were added. Every string in it is redacted, on one line and cut to its limit, and the whole report is parsed by `VerificationReportSchema` before
 // it leaves this module. It is plain text for every reader: the task page, Slack and the PR body escape it for their own markup, and nothing here builds HTML.
 import {
-  NOT_VERIFIED_WORDS, VerificationReportSchema, redactText, workflowCheckResultBroken, workflowIsReviewOnly, workflowSelectedChecks,
+  NOT_VERIFIED_WORDS, VerificationReportSchema, isTestPath, redactText, workflowCheckResultBroken, workflowIsReviewOnly, workflowSelectedChecks,
   type LoginBypassKind, type VerificationReport, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { GENERAL_FAKE_MADE_NOTE } from "@agentx/contracts";
@@ -14,18 +14,6 @@ export const IMPLEMENT_TEST_RULE = "Add or update tests for every behaviour you 
 /** A build prompt of a version 2 task ends with the test rule; a version 1 prompt is returned as it is. */
 export function withTestRule(prompt: string, workflow: Pick<WorkflowSnapshot, "definitionVersion">): string {
   return workflow.definitionVersion === "1.1.0" ? `${prompt}\n\n${IMPLEMENT_TEST_RULE}` : prompt;
-}
-
-/** The paths that count as tests: a test folder, a `.test` or `.spec` file, a Go or Python `_test` file and a Python `test_` file. Matched on whole path segments. */
-export const TEST_PATH_PATTERNS: readonly RegExp[] = [
-  /(^|\/)(__tests__|tests?|spec)\//,
-  /\.(test|spec)\.[cm]?[jt]sx?$/,
-  /_test\.(go|py)$/,
-  /(^|\/)test_[^/]+\.py$/,
-];
-
-export function isTestPath(path: string): boolean {
-  return TEST_PATH_PATTERNS.some((pattern) => pattern.test(path));
 }
 
 const LABEL_MAX = 200;
