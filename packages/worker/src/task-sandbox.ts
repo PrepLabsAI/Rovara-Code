@@ -21,7 +21,7 @@ import { modelHostAddHostArgs, type ModelHostBlock } from "./model-helper-block.
 import { assertNoInstallSecrets } from "./install-secrets.js";
 import { packageCacheEnvironment } from "./package-cache.js";
 import { SANDBOX_CACHE_DIRECTORY, homeCacheEnvironment } from "./home-cache.js";
-import { proofEnvironment, proofRuntimeFor, proofStoreRoot } from "./proof-tools.js";
+import { PROOF_UNSET_ENVIRONMENT, proofEnvironment, proofRuntimeFor, proofStoreRoot } from "./proof-tools.js";
 import { toolStoreRoot } from "./tool-store.js";
 
 /**
@@ -108,7 +108,7 @@ export function sandboxCommandOptions(rootPath: string, kind: SandboxCommandKind
   // TOOL-STORE: a "proof" command (a check, a sealed round) gets its tools from the image and the read-only tool store only, and clean homes for the tools whose home holds config or binaries (proof-tools.ts). The agent's shell, setup and
   // readiness are "work" commands and keep the writable cache, for speed.
   if (kind === "proof") {
-    return { target: "sandbox", unsetEnvironment: SANDBOX_UNSET_ENVIRONMENT, defaultEnvironment: { ...homeCacheEnvironment(rootPath), ...proofEnvironment(rootPath, proofStoreRoot()), PYTHONUSERBASE: base, ...packageCacheEnvironment(rootPath) }, pathSuffix: [join(base, "bin")], runtimeFor: (cwd) => proofRuntimeFor(rootPath, cwd) };
+    return { target: "sandbox", unsetEnvironment: [...SANDBOX_UNSET_ENVIRONMENT, ...PROOF_UNSET_ENVIRONMENT], defaultEnvironment: { ...homeCacheEnvironment(rootPath), ...proofEnvironment(rootPath, proofStoreRoot()), PYTHONUSERBASE: base, ...packageCacheEnvironment(rootPath) }, pathSuffix: [join(base, "bin")], runtimeFor: (cwd) => proofRuntimeFor(rootPath, cwd) };
   }
   // PR-5: a repository whose own files ask for another Node, Java or Python than the image's default gets it (runtime-select.ts); every other command is unchanged.
   // Private packages P2a: and the package caches' environment (package-cache.ts). HOME-CACHES: and every other tool's download cache under `.agentx-cache` (home-cache.ts); a project's own `env` wins over all of them.
@@ -502,6 +502,25 @@ export class TaskSandbox {
     await this.docker.run(["kill", this.name], { timeoutMs: DOCKER_CALL_TIMEOUT_MS }).catch(() => undefined);
     await this.remove();
     return { name: this.name, verified: await containerGone(this.docker, this.name) };
+  }
+
+  /**
+   * CLEAN-PROOF: ends every process in this sandbox before a proof round, by container (`docker kill` of the container, then `docker rm --force`: the whole PID namespace, a daemonised or `setsid` process included; never by pattern or
+   * process name) and checks the container is gone. Then the sandbox is ready to start a new empty container under the same name when something next runs in it, so the rest of the operation goes on. A sandbox with test services
+   * or a model block attached is not restartable here (their network wiring is made once): it is refused, and the caller does not run the round on it. Nothing is returned for a sandbox that never started.
+   * True only when the container is verified gone.
+   */
+  async stopAllProcesses(): Promise<boolean> {
+    if (this.disposed) return true;
+    if (this.starting === undefined) return true;
+    if (this.services !== undefined || this.options.modelBlock !== undefined) return false;
+    await this.starting.catch(() => undefined);
+    await this.docker.run(["kill", this.name], { timeoutMs: DOCKER_CALL_TIMEOUT_MS }).catch(() => undefined);
+    const removed = await this.remove();
+    const gone = removed && await containerGone(this.docker, this.name);
+    // A new container starts on the next command; one that could not be verified gone stays as it is, and the round is refused.
+    if (gone) this.starting = undefined;
+    return gone;
   }
 
   /** Whether the last `dispose` found the container gone (true also when nothing was started); false when `docker rm` failed, so processes in it may still run (S4-L2). */

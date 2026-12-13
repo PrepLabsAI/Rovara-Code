@@ -1,0 +1,329 @@
+// CLEAN-PROOF: a proof round that starts from a state Rovara controls. Design: briefs one-plan-1210/CLEAN-PROOF-RUN-DESIGN-1212.md.
+//
+// The official check round of a verification retry (the CHECKS stage) decides "Proven": the project's checks on the candidate, then on the original code (TESTPROOF, the measured befores, the baseline scans). Run in the agent's workspace,
+// anything the agent left there could shape them: a process it left running, a `target/` or `build/` folder of earlier output, a changed `node_modules` package or Maven plugin, a browser in a cache, a config in a folder above the repository.
+// This module makes each side of that comparison (the candidate and the original code) start from nothing of the agent's:
+//   1. NO AGENT PROCESS: before the first round the agent's sandbox is stopped as a CONTAINER (`TaskSandbox.stopAllProcesses`: docker kill and rm by container name, verified gone; never by pattern). A sandbox that cannot be
+//      verified stopped refuses the round.
+//   2. A FRESH CONTAINER: every side runs in a new container (its own PID namespace, the read-only tool store, no `--volumes-from`, no `--pid`) whose ONLY writable mount is the side's own fresh folder. The agent's workspace is not mounted.
+//   3. A CLEAN CHECKOUT: that folder holds the exact commit (the candidate's, or the original code's), written from git objects whose ids are re-hashed (e2e-candidate-source.ts `materializeInto`), with no untracked or ignored file of the
+//      workspace, and a minimal `.git` made new from those verified objects (the candidate's `.git/config`, hooks and refs are never read). The candidate's tree must equal the tree the broker is binding the verdict to.
+//   4. TRUSTED DEPENDENCIES: each repository's dependency data comes from the dependency store (dependency-store.ts), prefetched from the lockfile at that commit in another fresh container, and Rovara's own install line runs offline from it.
+//   5. THE PROOF ENVIRONMENT: the commands run with `sandboxCommandOptions(root, "proof")` (clean HOME and tool homes, tools from the image and the store, build and test caches off, pinned browser folders, no inherited flags).
+// A round that cannot be made says why in plain words (`couldn't run`), and no check of that side runs anywhere else. The reports a round writes stay in the side's folder, which `reportRoot()` names, as in MR1's check root.
+import { mkdir, rm, lstat, copyFile } from "node:fs/promises";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { RunnerKillUnconfirmedError } from "./collected-process.js";
+import { runGit, withBorrowedObjects, createProcessCandidateGit, type CandidateGit } from "./e2e-candidate-source.js";
+import { CheckNotRunError, createCheckRunners, type CheckRunners } from "./verification/checks.js";
+import type { OriginalCode, OriginalCodeRepository } from "./verification/original-code.js";
+import type { TaskSandbox } from "./task-sandbox.js";
+import { SANDBOX_TARGET, executionFor } from "./execution-target.js";
+import { ensureDependencies, forceRemove, placeDependencies, planDependencies, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
+
+const run = promisify(execFile);
+
+/** One repository of the round: where it is in the workspace, the commit the broker bound the candidate to (and its tree), and the commit the task started from. */
+export interface ProofRepository {
+  repositoryId: string;
+  /** The repository's folder on the worker (the workspace's, read only for its git objects). */
+  directory: string;
+  /** The folder relative to the workspace root; `.` when the repository is the workspace. */
+  path: string;
+  baseCommit: string | undefined;
+  candidateCommit: string;
+  /** The candidate tree the verdict is bound to (`CandidateRepositoryIdentity.treeSha`). The committed code must be exactly it. */
+  candidateTree: string;
+}
+
+export interface ProofRoundOptions {
+  /** The canonical workspace root. */
+  rootPath: string;
+  repositories: readonly ProofRepository[];
+  /** The sandbox the agent worked in, stopped before the first round. Absent: nothing of the agent's is running here. */
+  agentSandbox?: Pick<TaskSandbox, "stopAllProcesses"> | undefined;
+  /** A sandbox over `rootPath` (a fresh folder), started from the worker's own image on the worker's network. */
+  newSandbox(rootPath: string, purpose: "round" | "prefetch"): TaskSandbox;
+  /** A new private folder of the worker, outside the workspace (worker-scratch.ts `makeWorkerScratch`). */
+  scratch(prefix: string): Promise<string>;
+  /** Where the dependency store lives (`<this>/deps/<key>`). */
+  dependencyRoot: string;
+  /** The sandbox image the tools come from: part of every dependency key. */
+  image: string;
+  /** Test seam; default: the worker's candidate git (never git inside the workspace's own repository). */
+  git?: CandidateGit;
+  /** Test seam: makes the minimal `.git` of a checkout. Default: `initProofGit`. */
+  initGit?: (input: { repositoryDirectory: string; destination: string; commits: readonly string[]; head: string; signal: AbortSignal; scratch: string }) => Promise<void>;
+  /** Test seam: the prefetch container. Default: a fresh network-allowed sandbox over a copy of the side's clean checkout. */
+  prefetchFor?: (sideRoot: string) => PrefetchRun;
+  progress?: (message: string) => void;
+}
+
+export interface ProofRound {
+  /** The runners of the round: commands go to the candidate's fresh container, and to the original code's inside `originalCode(...).run`. `reportRoot()` is the folder of the side that ran last. */
+  runners: CheckRunners;
+  /** Plain-words facts about how the round was made (what was prefetched from a manifest, what was not prefetched, what a checkout left out). */
+  notes(): string[];
+  /** Stops every container of the round and deletes its folders. Safe to call again. */
+  close(): Promise<void>;
+}
+
+interface Side {
+  label: "candidate" | "base";
+  scratch: string;
+  root: string;
+  sandbox: TaskSandbox;
+  runners: CheckRunners;
+}
+
+const SHA = /^[a-f0-9]{40}$/u;
+const STOP_SENTENCE = "Rovara could not confirm that every process the agent left running was stopped";
+
+/** `cd <workspace path> && cmd` (an agent's recorded replay) names the workspace: the same folder in the round's checkout is meant. */
+export function translateReplay(replay: string, from: string, to: string): string {
+  const match = /^cd (\S+) && (.+)$/su.exec(replay);
+  if (match === null) return replay;
+  const directory = match[1]!;
+  const mapped = directory === from || directory.startsWith(`${from}/`) ? `${to}${directory.slice(from.length)}` : directory;
+  return `cd ${mapped} && ${match[2]!}`;
+}
+
+/** Makes the minimal git repository of a clean checkout from the verified objects of the candidate's repository: its own config, hooks and refs are never read, and HEAD is the commit the files are. */
+export async function initProofGit(input: { repositoryDirectory: string; destination: string; commits: readonly string[]; head: string; signal: AbortSignal; scratch: string }): Promise<void> {
+  const options = { cwd: input.destination, signal: input.signal, maxBytes: 1 << 20 };
+  await withBorrowedObjects(input.scratch, input.repositoryDirectory, input.signal, async (borrowed) => {
+    for (const sha of input.commits) if (!SHA.test(sha)) throw new Error("not a full commit id");
+    await runGit(["init", "-q", "--template=", input.destination], options);
+    for (const sha of input.commits) await runGit([`--git-dir=${borrowed}`, "update-ref", `refs/rovara/${sha}`, sha], options);
+    await runGit(["-C", input.destination, "fetch", "-q", "--no-tags", borrowed, "refs/rovara/*:refs/rovara/*"], options);
+    await runGit(["-C", input.destination, "update-ref", "--no-deref", "HEAD", input.head], options);
+    await runGit(["-C", input.destination, "read-tree", "HEAD"], options);
+    await runGit(["-C", input.destination, "update-index", "-q", "--refresh"], options).catch(() => undefined);
+  });
+}
+
+const tail = (text: string, root: string): string => text.split(root).join("<workspace>").trim().split("\n").slice(-3).join(" ").slice(-240);
+
+export function createProofRound(options: ProofRoundOptions): ProofRound {
+  const closing = new AbortController();
+  const notes: string[] = [];
+  const sides: Side[] = [];
+  // One scratch folder of the worker for git's throwaway repositories (never a folder of the workspace), made when first needed and removed with the round.
+  let gitScratch: Promise<string> | undefined;
+  const scratchForGit = (): Promise<string> => (gitScratch ??= options.scratch("git-"));
+  let processGit: Promise<CandidateGit> | undefined;
+  const candidateGit = {
+    treeOf: async (...args: Parameters<CandidateGit["treeOf"]>) => (await (options.git !== undefined ? Promise.resolve(options.git) : (processGit ??= scratchForGit().then(createProcessCandidateGit)))).treeOf(...args),
+    materializeInto: async (...args: Parameters<CandidateGit["materializeInto"]>) => (await (options.git !== undefined ? Promise.resolve(options.git) : (processGit ??= scratchForGit().then(createProcessCandidateGit)))).materializeInto(...args),
+  } satisfies CandidateGit;
+  const building: Array<Promise<unknown>> = [];
+  let agentStopped: Promise<void> | undefined;
+  let candidate: Promise<Side> | undefined;
+  let active: () => Promise<Side>;
+  let lastRoot: string | undefined;
+  let baseSide: Side | undefined;
+  // The candidate's committed files, written once from the verified objects and never given to a container: TESTPROOF's overlay is copied from here, not from the candidate side's folder, which the candidate's own checks
+  // (the agent's code) have run in and could have changed.
+  let pristine: Promise<string> | undefined;
+  const pristineCandidate = (): Promise<string> => (pristine ??= (async () => {
+    const folder = await options.scratch("pristine-");
+    const root = join(folder, "ws");
+    for (const repository of options.repositories) {
+      const destination = repository.path === "." ? root : join(root, repository.path);
+      await mkdir(destination, { recursive: true, mode: 0o755 });
+      await candidateGit.materializeInto(repository.directory, repository.candidateCommit, destination, closing.signal);
+    }
+    return root;
+  })());
+
+  const fail = (reason: string): CheckNotRunError => new CheckNotRunError(`Rovara did not run this check on a clean copy of the code: ${reason}`);
+
+  /** Stops the agent's container, once, before any round starts. */
+  const stopAgent = (): Promise<void> => (agentStopped ??= (async () => {
+    if (options.agentSandbox === undefined) return;
+    if (!(await options.agentSandbox.stopAllProcesses())) throw new Error(STOP_SENTENCE);
+  })());
+
+  const prefetchFor = options.prefetchFor ?? ((sideRoot: string): PrefetchRun => ({
+    async run(plan, signal) {
+      const scratch = await options.scratch("prefetch-");
+      const root = join(scratch, "ws");
+      const sandbox = options.newSandbox(root, "prefetch");
+      const cleanup = async (): Promise<void> => { await sandbox.dispose().catch(() => undefined); await forceRemove(scratch).catch(() => undefined); };
+      try {
+        // A copy of the side's CLEAN checkout (source only: nothing is installed in it yet), so a workspace-style monorepo installs as it would for a person; its `.git` is not needed to install.
+        await run("cp", ["-RP", sideRoot, root], { maxBuffer: 1 << 20 });
+        await rm(join(root, ".git"), { recursive: true, force: true });
+        for (const command of plan.prefetch) {
+          const result = await executionFor(SANDBOX_TARGET, { sandbox }).runCommand(command, signal);
+          if (result.exitCode !== 0 || result.timedOut === true) {
+            await cleanup();
+            return { ok: false, reason: `installing the ${plan.words} in a clean container ${result.timedOut === true ? "timed out" : `failed (exit ${String(result.exitCode)}): ${tail(result.stderr || result.stdout, root)}`}` };
+          }
+        }
+        return { ok: true, root, cleanup };
+      } catch (error) {
+        await cleanup();
+        return { ok: false, reason: `installing the ${plan.words} in a clean container did not run (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"})` };
+      }
+    },
+  }));
+
+  /** Makes one side: clean checkout, trusted dependencies, a fresh container, the install line. Any failure removes what was made and is thrown as one sentence. */
+  async function buildSide(label: Side["label"], commits: ReadonlyMap<string, string>, overlay: (side: { root: string }) => Promise<void>): Promise<Side> {
+    let scratch: string | undefined;
+    let sandbox: TaskSandbox | undefined;
+    try {
+      await stopAgent();
+      scratch = await options.scratch("proof-");
+      const root = join(scratch, "ws");
+      await mkdir(root, { recursive: true, mode: 0o755 });
+      const signal = closing.signal;
+      for (const repository of options.repositories) {
+        const sha = commits.get(repository.repositoryId);
+        if (sha === undefined || !SHA.test(sha)) throw new Error(`the ${label === "base" ? "original" : "candidate"} commit of ${repository.path} is not known`);
+        const destination = repository.path === "." ? root : join(root, repository.path);
+        await mkdir(destination, { recursive: true, mode: 0o755 });
+        if (label === "candidate") {
+          const tree = await candidateGit.treeOf(repository.directory, sha, signal);
+          if (tree !== repository.candidateTree) throw new Error(`the code under check in ${repository.path} is not the committed candidate (its files differ from commit ${sha.slice(0, 10)}), so a clean copy of the commit would not be the code the verdict is about`);
+        }
+        const skipped = await candidateGit.materializeInto(repository.directory, sha, destination, signal);
+        if (skipped.length > 0) notes.push(`${String(skipped.length)} symbolic link${skipped.length === 1 ? "" : "s"} or submodule${skipped.length === 1 ? "" : "s"} in ${repository.path === "." ? "the repository" : repository.path} ${skipped.length === 1 ? "was" : "were"} left out of the clean copy`);
+        const heads = [...new Set([sha, ...(repository.baseCommit === undefined ? [] : [repository.baseCommit]), repository.candidateCommit])];
+        await (options.initGit ?? initProofGit)({ repositoryDirectory: repository.directory, destination, commits: heads, head: sha, signal, scratch: await scratchForGit() });
+      }
+      await overlay({ root });
+      // Trusted dependencies: one plan per repository, prefetched on a miss, placed into the side's own fresh cache folder.
+      const plans: DependencyPlan[] = [];
+      for (const repository of options.repositories) {
+        const planned = await planDependencies({ checkoutRoot: root, repoPath: repository.path, image: options.image, commit: commits.get(repository.repositoryId)! });
+        for (const note of planned.notes) if (!notes.includes(note)) notes.push(note);
+        if (planned.refused !== undefined) throw new Error(planned.refused);
+        plans.push(...planned.plans);
+      }
+      for (const plan of plans) {
+        const ensured = await ensureDependencies(options.dependencyRoot, plan, prefetchFor(root), { signal, image: options.image, ...(options.progress === undefined ? {} : { progress: options.progress }) });
+        if (!ensured.ok) throw new Error(ensured.reason);
+        await placeDependencies(options.dependencyRoot, plan, root);
+      }
+      sandbox = options.newSandbox(root, "round");
+      await sandbox.start();
+      const runners = createCheckRunners({ rootPath: root, sandbox });
+      for (const plan of plans) {
+        for (const command of plan.install) {
+          const result = await runners.runProjectCommand(command, signal);
+          if (result.exitCode !== 0 || result.timedOut) throw new Error(`Rovara's offline install of the ${plan.words} from its dependency store ${result.timedOut ? "timed out" : `failed (exit ${String(result.exitCode)}): ${tail(result.stderr || result.stdout, root)}`}`);
+        }
+      }
+      const side: Side = { label, scratch, root, sandbox, runners };
+      sides.push(side);
+      return side;
+    } catch (error) {
+      await sandbox?.dispose().catch(() => undefined);
+      if (scratch !== undefined) await forceRemove(scratch).catch(() => undefined);
+      throw fail(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  const candidateSide = (): Promise<Side> => {
+    if (candidate === undefined) {
+      candidate = buildSide("candidate", new Map(options.repositories.map((repository) => [repository.repositoryId, repository.candidateCommit])), async () => undefined);
+      building.push(candidate.catch(() => undefined));
+    }
+    return candidate;
+  };
+  active = candidateSide;
+
+  const sideFor = async (): Promise<Side> => {
+    const side = await active();
+    lastRoot = side.root;
+    return side;
+  };
+
+  /** A failed or unconfirmed stop in a round's container: it is removed (it mounts only the round's folder, so the workspace is safe), and the caller sees the same error. */
+  const quarantined = async <T>(side: Side, work: () => Promise<T>): Promise<T> => {
+    try { return await work(); }
+    catch (error) {
+      if (error instanceof RunnerKillUnconfirmedError) await side.sandbox.quarantine().catch(() => undefined);
+      throw error;
+    }
+  };
+
+  const runners: CheckRunners = {
+    kind: "sandbox",
+    reportRoot: () => lastRoot ?? options.rootPath,
+    async runProjectCommand(command, signal, session) {
+      const side = await sideFor();
+      return quarantined(side, () => side.runners.runProjectCommand(command, signal, session));
+    },
+    async runAgentCommand(replay, timeoutMs, signal) {
+      const side = await sideFor();
+      return quarantined(side, () => side.runners.runAgentCommand(translateReplay(replay, options.rootPath, side.root), timeoutMs, signal));
+    },
+    /** The original code, for the length of `work`: a second fresh container over a clean checkout of the original commit, with the agent's new tests laid over it when the caller names them (TESTPROOF's overlay). */
+    originalCode: (repositories: readonly OriginalCodeRepository[]): OriginalCode => ({
+      async run<T>(work: () => Promise<T>): Promise<T> {
+        // The previous original-code side stays until now so its reports can be read; its container ended with its work.
+        if (baseSide !== undefined) { const old = baseSide; baseSide = undefined; sides.splice(sides.indexOf(old), 1); await forceRemove(old.scratch).catch(() => undefined); }
+        const commits = new Map(options.repositories.map((repository) => {
+          const named = repositories.find((entry) => resolve(entry.directory) === resolve(repository.directory));
+          return [repository.repositoryId, named?.commit ?? repository.baseCommit ?? repository.candidateCommit] as const;
+        }));
+        const baseBuild = buildSide("base", commits, async (made) => {
+          const from = await pristineCandidate();
+          for (const repository of options.repositories) {
+            const named = repositories.find((entry) => resolve(entry.directory) === resolve(repository.directory));
+            for (const path of named?.overlay ?? []) await layOver(from, made.root, repository.path, path);
+          }
+        });
+        building.push(baseBuild.catch(() => undefined));
+        const before = active;
+        active = () => baseBuild;
+        try {
+          return await work();
+        } finally {
+          active = before;
+          baseSide = await baseBuild.catch(() => undefined);
+          if (baseSide !== undefined) await baseSide.sandbox.dispose().catch(() => undefined);
+        }
+      },
+    }),
+  };
+
+  return {
+    runners,
+    notes: () => [...notes],
+    async close() {
+      closing.abort();
+      await Promise.allSettled(building);
+      const all = sides.splice(0);
+      for (const side of all) await side.sandbox.dispose().catch(() => undefined);
+      for (const side of all) await forceRemove(side.scratch).catch(() => undefined);
+      if (gitScratch !== undefined) await forceRemove(await gitScratch.catch(() => "/nonexistent-rovara")).catch(() => undefined);
+      if (pristine !== undefined) await forceRemove(dirname(await pristine.catch(() => "/nonexistent-rovara/ws"))).catch(() => undefined);
+    },
+  };
+}
+
+/** TESTPROOF's overlay: the agent's version of one path (a file it added or changed) is copied from the candidate's clean checkout over the original code's; a path the agent deleted is deleted. Paths stay inside the repository. */
+async function layOver(candidateRoot: string, baseRoot: string, repositoryPath: string, path: string): Promise<void> {
+  const clean = path.replace(/\\/gu, "/");
+  if (clean === "" || clean.startsWith("/") || clean.split("/").some((part) => part === ".." || part === "")) throw new Error("a test path of the change is not inside its repository");
+  const repo = (root: string): string => (repositoryPath === "." ? root : join(root, repositoryPath));
+  const from = join(repo(candidateRoot), clean);
+  const to = join(repo(baseRoot), clean);
+  const inside = (root: string, target: string): boolean => relative(root, target).split(sep)[0] !== ".." && relative(root, target) !== "";
+  if (!inside(repo(candidateRoot), from) || !inside(repo(baseRoot), to)) throw new Error("a test path of the change is not inside its repository");
+  const found = await lstat(from).catch(() => undefined);
+  if (found === undefined) { await rm(to, { recursive: true, force: true }); return; }
+  if (found.isSymbolicLink()) return;
+  // Only a file: the overlay names the test files of the change, as the in-place swap it replaces did (original-code.ts `overlayTree`); a folder would carry whatever else is in it.
+  if (!found.isFile()) throw new Error("a test path of the change is not a file");
+  await mkdir(dirname(to), { recursive: true });
+  await rm(to, { recursive: true, force: true });
+  await copyFile(from, to);
+}
+
