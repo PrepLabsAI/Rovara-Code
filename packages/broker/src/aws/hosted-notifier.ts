@@ -42,7 +42,7 @@ export interface HostedNotifierInputs {
   /** What the plan's Slack Canvas is made with (the company's artifact reader, its Canvas maker). Absent: a plan message has no document line. */
   documents?: ThreadDocumentDeps | undefined;
   /** The web followers' seams (a person's inbox, chat and email): the task's co-owners and commenters, the company's live admins (for a plan at the spending rule), `canNotify`, the realtime hint and the owner's sign-in index. */
-  web?: { peopleOf?: PeopleOf | undefined; admins?: (() => Promise<readonly CompanyAdmin[]>) | undefined; canNotify: () => boolean; realtime?: (() => Pick<RealtimePublisher, "publish"> | undefined) | undefined; remember?: ((session: AgentSessionRecord) => Promise<void>) | undefined } | undefined;
+  web?: { peopleOf?: PeopleOf | undefined; admins?: (() => Promise<readonly CompanyAdmin[]>) | undefined; /** The ids of the people who hold the project's administrator grant now: told when a plan of the project waits (they may decide it). */ approvers?: ((project: string) => Promise<readonly string[]>) | undefined; canNotify: () => boolean; realtime?: (() => Pick<RealtimePublisher, "publish"> | undefined) | undefined; remember?: ((session: AgentSessionRecord) => Promise<void>) | undefined } | undefined;
   /** The web app's address, for the task's page link. */
   origin: () => string | undefined;
   /** The company's Linear agent-activity client, when it has a Linear connection. */
@@ -95,7 +95,7 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
       return notes;
     },
     bindings: followersOf({
-      people: webPeopleOf({ store, orgId: companyId, peopleOf: inputs.web?.peopleOf, admins: inputs.web?.admins }),
+      people: webPeopleOf({ store, orgId: companyId, peopleOf: inputs.web?.peopleOf, admins: inputs.web?.admins, approvers: inputs.web?.approvers }),
       ...(inputs.tickets === undefined ? {} : { tickets: ticketDeps }),
       store, orgId: companyId, ...(threads === undefined ? { adapterFor: () => undefined } : { adapterFor: (channel: string) => threads.adapterFor(companyId, channel), companyOf: threads.companyOf }),
       isMember: inputs.isMember, pageOf, log: inputs.log,

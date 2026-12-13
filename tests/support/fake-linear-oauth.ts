@@ -40,7 +40,7 @@ export function fakeLinear(now: () => number) {
   interface FakeHistoryEntry { id: string; createdAt: string; actorId?: string; botId?: string; addedLabelIds?: string[]; removedLabelIds?: string[]; toAssigneeId?: string; fromAssigneeId?: string; toDelegateId?: string; fromDelegateId?: string }
   const issues = new Map<string, { id: string; identifier: string; title: string; description: string; labels: string[]; teamId?: string; assigneeId?: string; delegateId?: string; creatorId?: string; history?: FakeHistoryEntry[]; historyMore?: boolean }>();
   const askedReads: string[] = [];
-  const comments: Array<{ workspace: string; authorization: string; id: string; issueId: string; body: string }> = [];
+  const comments: Array<{ workspace: string; authorization: string; id: string; issueId: string; body: string; parentId?: string }> = [];
   /** Linear agent sessions: every `agentActivityCreate` as sent (a repeat of an activity id is refused, as Linear does), and what the next ones answer. */
   const agentActivities: Array<{ workspace: string; authorization: string; id: string; sessionId: string; type: string; body: string; content?: Record<string, unknown> }> = [];
   /** ONE-PLAN 1210: `down` makes the doorbell's read of an issue fail as Linear being unavailable (a fault that may pass), to see what a session is told after its acknowledgement. */
@@ -50,6 +50,8 @@ export function fakeLinear(now: () => number) {
   const agentSessions = new Map<string, { appUserId: string; issueId: string; creatorId?: string; createdAt: string }>();
   /** Linear's own record of each prompt activity (the `agentActivity(id)` read): the session, whose app, who wrote it, its text and signal, and the issue by identifier. */
   const agentPrompts = new Map<string, { sessionId: string; appUserId?: string; authorId: string; body: string; signal?: string; issueId: string; identifier: string }>();
+  /** Linear's own record of each comment (the `comment(id)` read): a person's (`addComment`) and the app's own (`commentCreate` writes one with the token's account as its user). */
+  const commentRecords = new Map<string, { id: string; workspace: string; issueId: string; identifier: string; authorId?: string; botId?: string; body: string; parentId?: string }>();
   let refreshGate: Promise<void> | undefined;
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const issue = (grant: Grant) => {
@@ -149,11 +151,25 @@ export function fakeLinear(now: () => number) {
         const found = issues.get(`${workspace.id}:${String(variables["id"])}`);
         if (found === undefined) return json({ errors: [{ message: "Entity not found: Issue", extensions: { code: "NOT_FOUND" } }] });
         return json({ data: { issue: { id: found.id, identifier: found.identifier, title: found.title, description: found.description, url: `https://linear.app/${workspace.urlKey}/issue/${found.identifier}/x`,
-          updatedAt: "2026-11-17T10:00:00.000Z", state: { type: "unstarted", name: "Todo" }, labels: { nodes: found.labels.map((name) => ({ name })) }, team: { states: { nodes: [] } } } } });
+          updatedAt: "2026-11-17T10:00:00.000Z", state: { type: "unstarted", name: "Todo" }, labels: { nodes: found.labels.map((name) => ({ name })) }, team: { id: found.teamId ?? "team-a-eng", states: { nodes: [] } } } } });
+      }
+      // A comment by id: who wrote it, its parent and the issue it is on (a comment of another workspace is not found).
+      if (query.includes("comment(id: $id)")) {
+        const found = commentRecords.get(String(variables["id"]));
+        if (found === undefined || found.workspace !== workspace.id) return json({ errors: [{ message: "Entity not found: Comment", extensions: { code: "NOT_FOUND" } }] });
+        const issueRecord = issues.get(`${workspace.id}:${found.issueId}`);
+        const parent = found.parentId === undefined ? undefined : commentRecords.get(found.parentId);
+        // The viewer is the token's account; for the app its handle is `rovara` and its profile address is Linear's profile page.
+        return json({ data: { viewer: { id: grant?.user.id ?? "api-key-user", displayName: "rovara", url: `https://linear.app/${workspace.urlKey}/profiles/rovara` }, comment: { id: found.id, body: found.body, user: found.authorId === undefined ? null : { id: found.authorId }, botActor: found.botId === undefined ? null : { id: found.botId }, parent: found.parentId === undefined ? null : { id: found.parentId, body: parent?.body ?? "" },
+          issue: { id: found.issueId, identifier: found.identifier, url: `https://linear.app/${workspace.urlKey}/issue/${found.identifier}/x`, team: { id: issueRecord?.teamId ?? "team-a-eng" } } } } });
       }
       if (query.includes("commentCreate")) {
-        const input = variables["input"] as { id: string; issueId: string; body: string };
+        const input = variables["input"] as { id: string; issueId: string; body: string; parentId?: string };
+        // Linear refuses a comment whose id is already used (the same post again is the same comment).
+        if (commentRecords.has(input.id)) return json({ errors: [{ message: "Invalid input" }] });
         comments.push({ workspace: workspace.id, authorization, ...input });
+        const issueRecord = issues.get(`${workspace.id}:${input.issueId}`);
+        if (issueRecord !== undefined) commentRecords.set(input.id, { id: input.id, workspace: workspace.id, issueId: issueRecord.id, identifier: issueRecord.identifier, authorId: grant?.user.id ?? "api-key-user", body: input.body, ...(input.parentId === undefined ? {} : { parentId: input.parentId }) });
         return json({ data: { commentCreate: { success: true } } });
       }
       if (keyWorkspace !== undefined) return json({ errors: [{ message: "unknown query" }] });
@@ -176,6 +192,11 @@ export function fakeLinear(now: () => number) {
     addIssue(workspace: FakeWorkspace, issue: { id: string; identifier: string; title: string; description?: string; labels?: string[]; teamId?: string; assigneeId?: string; delegateId?: string; creatorId?: string; history?: FakeHistoryEntry[]; historyMore?: boolean }) {
       const full = { description: "", labels: [], ...issue };
       issues.set(`${workspace.id}:${issue.identifier}`, full); issues.set(`${workspace.id}:${issue.id}`, full);
+    },
+    /** A comment on an issue as Linear holds it, written by a person (`authorId`) or by an app (`botId`); `parentId` makes it a reply. */
+    addComment(workspace: FakeWorkspace, comment: { id: string; issueId: string; authorId?: string; botId?: string; body: string; parentId?: string }) {
+      const record = issues.get(`${workspace.id}:${comment.issueId}`);
+      commentRecords.set(comment.id, { workspace: workspace.id, identifier: record?.identifier ?? comment.issueId, ...comment });
     },
     /** The person approves on Linear's consent page for `workspace`: the code Linear would send back, bound to the authorize address's PKCE challenge. */
     approve(authorizeUrl: string, workspace: FakeWorkspace, user: FakeLinearUser = { id: "00000000-0000-4000-8000-000000000000", name: "Linear Person" }): string {

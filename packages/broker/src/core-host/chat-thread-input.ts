@@ -20,7 +20,7 @@
 // Each reply is added once: its id is made from the chat message's own id (the same for the two copies Slack sends of a mention and for a retry), so a repeat is a `duplicate`, never a second note or a second answer.
 import { createHash } from "node:crypto";
 import {
-  AgentXError, INTENT_ANSWER_MAX_CHARS, SESSION_MESSAGE_MAX_CHARS, SLACK_CHANNEL, redactText,
+  AgentXError, INTENT_ANSWER_MAX_CHARS, SESSION_MESSAGE_MAX_CHARS, SLACK_CHANNEL, redactText, taskStatusInViewWords, taskStatusNext,
   type ActorRef, type ConversationRef, type IntentAnswer, type IntentQuestion, type OrgId, type TransactItem,
 } from "@agentx/contracts";
 import { tenantIsCompanys } from "../core/channel/company.js";
@@ -33,6 +33,7 @@ import { waitingForAnswers } from "../core/sessions/steer.js";
 import { answerRequestTaken, answerTaskOnRequest } from "../core/task-flow/answer-request.js";
 import type { TaskCaller, TaskFlowDeps } from "../core/task-flow/deps.js";
 import { readTask } from "../core/task-flow/reads.js";
+import { statusOfTask } from "../core/task-view/status.js";
 import { postTaskMessage, type TaskMessageRefusal } from "./app/task-message.js";
 import type { ChatThreads } from "./chat-threads.js";
 import type { DeployedCaller } from "./dev-routes.js";
@@ -62,7 +63,9 @@ export type ChatThreadInputResult =
   | { outcome: "captured"; notice: "plan_note_saved"; link?: string }
   | { outcome: "duplicate" }
   | { outcome: "small_talk" }
-  | { outcome: "refused"; notice: "not_allowed" | "answers_unclear" | "rate_limited" | "review_limit" | "not_saved" | "pull_request_open" }
+  | { outcome: "refused"; notice: "not_allowed" | "answers_unclear" | "rate_limited" | "review_limit" | "not_saved" | "pull_request_open" | "mention_to_answer" | "task_closed" }
+  /** A mention that asks how the task is going is answered with its status line (`words`: fixed words made from the task's state, never its content); nothing is saved. */
+  | { outcome: "refused"; notice: "status_answer"; words: string }
   /** SLACK-UX-1207: a choice word after the choice was taken. `path` is the path the task runs on; `link` its page in the web app (absent where the app's address is not known: no link, never the API's). */
   | { outcome: "refused"; notice: "already_started"; started: { path?: "QUICK" | "FULL"; link?: string } };
 
@@ -76,10 +79,13 @@ export interface ChatThreadInputDeps {
 
 const NOT_ALLOWED: ChatThreadInputResult = { outcome: "refused", notice: "not_allowed" };
 const NOT_SAVED: ChatThreadInputResult = { outcome: "refused", notice: "not_saved" };
+const TASK_CLOSED: ChatThreadInputResult = { outcome: "refused", notice: "task_closed" };
+/** A plain reply (no mention) while the task waits for answers: not saved, and told how to answer (the adapter says it once per thread). */
+const MENTION_TO_ANSWER: ChatThreadInputResult = { outcome: "refused", notice: "mention_to_answer" };
 
 /** The notice of a reply `postTaskMessage` refused: its own words where Slack has them (an open pull request without a feedback round says to comment on it; a used review limit says so), else "not saved". */
 export const refusedNotice = (reason: TaskMessageRefusal): ChatThreadInputResult =>
-  reason === "rate_limited" || reason === "pull_request_open" || reason === "review_limit" ? { outcome: "refused", notice: reason } : NOT_SAVED;
+  reason === "rate_limited" || reason === "pull_request_open" || reason === "review_limit" ? { outcome: "refused", notice: reason } : reason === "closed" ? TASK_CLOSED : NOT_SAVED;
 
 const sha = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 
@@ -173,9 +179,9 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   const caller: TaskCaller = { principal: deployed.principal, ...(deployed.client === undefined ? {} : { client: deployed.client }) };
 
   if (task.closedAt !== undefined || workflow === undefined) {
-    // Closed tasks and tasks with no workflow take no notes; who asked is not told which.
+    // Closed tasks and tasks with no workflow take no notes; who asked is not told which (a person who may not add to the task is told nothing about it). The task's owner is told a closed task is closed.
     if ((await acting(flow, deployed, task)) === undefined) return input.smallTalk ? { outcome: "small_talk" } : NOT_ALLOWED;
-    return NOT_SAVED;
+    return task.closedAt !== undefined ? TASK_CLOSED : NOT_SAVED;
   }
 
   // This very reply already answered the task's questions (a Slack retry, or the plain copy of the mention that answered): the task has moved on and is not waiting now, so it must not become a note as well.
@@ -187,7 +193,9 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
     if ((await acting(flow, deployed, task)) === undefined) return input.smallTalk ? { outcome: "small_talk" } : NOT_ALLOWED;
     // This very reply was saved as a note while the task was still working (its plain copy, or a delivery that failed and is retried): it is not also an answer.
     if ((await flow.store.get(noteKey(task.taskId, noteMessageIdOf(digest)))) !== undefined) return { outcome: "duplicate" };
-    if (!input.mention || text === "") return NOT_SAVED;
+    if (text === "") return NOT_SAVED;
+    // A plain reply never answers (a person talking in the thread must not answer for the task by accident): the way to answer is said, once per thread, by the adapter (a direct message has no thread to mention in).
+    if (!input.mention) return isDirectMessage(input.conversation) ? NOT_SAVED : MENTION_TO_ANSWER;
     const asked = workflow.intent?.assessment;
     if (asked?.kind !== "questions" || workflow.intent === undefined) return NOT_SAVED;
     const answers = answersFromReply(text, asked.questions);
@@ -219,6 +227,8 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   const standing = await acting(flow, deployed, task);
   if (standing === undefined) return NOT_ALLOWED;
   if (text === "") return NOT_SAVED;
+  // "@Rovara what's the status?" is a question about the task, not a note for its next step: answered with the status line (nothing is saved).
+  if (input.mention && isStatusQuestion(text)) return { outcome: "refused", notice: "status_answer", words: statusWords(task) };
   // The one store and delivery path of the website, Slack and Linear (`postTaskMessage`): the same rule, hourly limit, note cap and refusal of an ended task; a running step takes it live and marks it seen.
   const author = { developerId: developerIdOf(deployed.principal), name: deployed.principal.displayName.trim().slice(0, 200) || "Rovara member" };
   const planReview = workflow.stage === "PLAN_REVIEW" && workflow.state === "WAITING";
@@ -231,6 +241,18 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   if (posted.repeated) return { outcome: "duplicate" };
   return noteSavedResult(deps, task, planReview, posted.asksChanges === true);
 }
+
+/** A clear question about how the task is going ("what's the status?", "any update?"), mentions removed. Anything longer or more specific is a message for the task, as before. */
+const STATUS_QUESTION = /^(?:(?:hey|hi|hello)[ ,]+)?(?:(?:what(?:'s|s| is)|how(?:'s|s| is)|any|give me|show me|share)(?: the| an| a)?\s+)?(?:current\s+)?(?:status|progress|update)(?:\s+(?:of|on|for)\s+(?:this|the|my)\s+(?:task|work|request|thing))?(?:\s+(?:so far|now|here|please))?$|^(?:how(?:'s|s| is) it going|where are we(?: at)?)$/u;
+export const isStatusQuestion = (text: string): boolean => STATUS_QUESTION.test(text.replace(/@\S+/gu, " ").replace(/\s+/gu, " ").replace(/[?!.\s]+$/u, "").trim().toLowerCase());
+
+/** The task's status as one sentence, from the one status model and its one line (fixed words only: never the task's content). */
+function statusWords(task: { workflow?: Parameters<typeof statusOfTask>[0]["workflow"]; closedAt?: unknown }): string {
+  const status = statusOfTask({ workflow: task.workflow }, "running", { ended: task.closedAt !== undefined });
+  const next = taskStatusNext(status, true);
+  return `${taskStatusInViewWords(status)}.${next === undefined ? "" : ` ${noStop(next)}.`}`;
+}
+const noStop = (value: string): string => value.replace(/[.\s]+$/u, "");
 
 /** A Slack direct message with Rovara: its conversation id starts with `D` (a channel is `C`, a private channel `G`). */
 export const isDirectMessage = (conversation: ConversationRef): boolean => conversation.channel === SLACK_CHANNEL && /^D[A-Z0-9]{2,}$/u.test(conversation.space);

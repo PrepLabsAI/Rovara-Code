@@ -694,7 +694,8 @@ async function messageMembers(target: Mounted, record: TaskRecord, caller: Deplo
  */
 async function standingRead(target: Mounted, record: TaskRecord, caller: DeployedCaller, membership: CompanyMembership): Promise<TaskStanding | undefined> {
   try {
-    return await target.standing?.(membership, caller, record);
+    // The page's own read: each action of the view carries its form (JOURNEY-CODE, `TaskViewAction.fields`).
+    return await target.standing?.(membership, caller, record, { forms: true });
   } catch {
     return undefined;
   }
@@ -997,7 +998,7 @@ async function handleTaskView(ctx: RouteContext, taskId: string): Promise<Broker
 async function viewOfTask(ctx: RouteContext, taskId: string): Promise<TaskView> {
   const { target } = ctx;
   const { task: record, sourceCode } = await decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId, deciders: true });
-  const served = await target.standing?.(ctx.membership, ctx.caller, record);
+  const served = await target.standing?.(ctx.membership, ctx.caller, record, { forms: true });
   if (served === undefined) throw routeNotServed(NOT_ON_THE_CORE_YET);
   const money = await maySeeTaskSpend(target, record, ctx.caller, ctx.membership) ? await moneyOf(target, record).catch(() => undefined) : undefined;
   const card = await taskPlanCard(target, record, served, money, sourceCode, { membership: ctx.membership, caller: ctx.caller });

@@ -4,7 +4,7 @@
 // still exists and is a task, it still stands in the state the row was written for, and the person may still READ it (`access`, the session level read live). A person who lost access, a task that moved on, or a
 // session that went reads as nothing: no title, no count, no hint that a row exists. What is shown is what a message would hold: the task's title, its status sentence (fixed words) and its link. No task
 // content beyond that. The read marks only the caller's own rows (the key is built from the caller's company and person, never from the request).
-import { SessionIdSchema, agentSessionKey, agentXError, change, hideEmailAddresses, sessionTaskStatus, taskStatusText, when, type AgentSessionRecord, type DocumentKey, type DocumentStore, type StoredDocument } from "@agentx/contracts";
+import { SessionIdSchema, agentSessionKey, agentXError, change, hideEmailAddresses, sessionTaskStatus, taskStatusInViewWords, when, type AgentSessionRecord, type DocumentKey, type DocumentStore, type StoredDocument } from "@agentx/contracts";
 import { SessionStore } from "../sessions/store.js";
 import { peopleListKey } from "../task-flow/decision-index.js";
 import { taskKey } from "../task-flow/keys.js";
@@ -144,7 +144,7 @@ async function checked(deps: InboxDeps, sessions: SessionStore, who: InboxPerson
   return {
     id: inboxIdOf(row), sessionId: row.sessionId, kind, at: row.at, read: row.read, link: deps.link(row.sessionId), allowed: { ...hideOptionsOf(kind) },
     title: oneLine(access.owner ? session.title : hideEmailAddresses(session.title), TITLE_MAX) || "A task",
-    status: oneLine(taskStatusText(sessionTaskStatus(session.summary)), 200),
+    status: oneLine(taskStatusInViewWords(sessionTaskStatus(session.summary)), 200),
   };
 }
 

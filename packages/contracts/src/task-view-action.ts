@@ -1,7 +1,8 @@
 // ONE-PLAN 1210 (PLAN.md Appendix A.1): the action and the person reference every task view, stop, wait, proof gap and capability gap carries. Display contracts: read TOLERANTLY (P4),
 // unknown fields ignored. Pure zod, browser-safe.
 import { z } from "zod";
-import { maybe, shortText } from "./tolerant-read.js";
+import { maybe, listOf, shortText } from "./tolerant-read.js";
+import { InputFieldSchema, type InputField } from "./task-actions.js";
 
 /**
  * The id a press sends back through the one action door (`POST /tasks/{id}/actions/{actionId}`). The known task actions are `TASK_ACTION_IDS` (task-actions.ts); stops and gaps add their own
@@ -17,6 +18,13 @@ export type TaskViewAction = {
   binding?: { revision: number; digest?: string | undefined } | undefined;
   /** The press opens a form or a confirm first (layout only; the door judges the press again). */
   needsDialog?: boolean | undefined;
+  /**
+   * JOURNEY-CODE: the form this press needs, in the registry's own field shapes (the same list the door validates `values` with). A surface draws any form from this one list; it never keeps a table of forms by action id. Absent: the form,
+   * if any, is only known at the press (Close, Merge): the door's confirm answer then carries `fields`.
+   */
+  fields?: InputField[] | undefined;
+  /** The dialog's own title when it is not the label (a question put to the person). */
+  title?: string | undefined;
 };
 export const TaskViewActionSchema: z.ZodType<TaskViewAction, unknown> = z.looseObject({
   id: TaskViewActionIdSchema,
@@ -27,6 +35,8 @@ export const TaskViewActionSchema: z.ZodType<TaskViewAction, unknown> = z.looseO
   href: maybe(z.string().max(2048)),
   binding: maybe(z.looseObject({ revision: z.number().int().min(0), digest: maybe(z.string().regex(/^[a-f0-9]{16,64}$/u)) })),
   needsDialog: maybe(z.boolean()),
+  fields: z.array(z.unknown()).optional().catch(undefined).transform((values) => { const kept = listOf(InputFieldSchema, 8).parse(values); return kept.length === 0 ? undefined : kept; }),
+  title: maybe(shortText(120)),
 });
 
 /** A person as a view names them: a stable id and the name to show. */
