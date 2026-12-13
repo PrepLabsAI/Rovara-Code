@@ -3,7 +3,6 @@
 set -euo pipefail
 
 readonly MOUNT_PATH=/mnt/workspace
-readonly TOOL_STORE_PATH=/var/lib/rovara-tools
 readonly RUNTIME_SOURCE=$MOUNT_PATH/.agentx-runtime
 readonly RUNTIME_ROOT=/mnt/agentx-runtime
 readonly CANDIDATE_SCRATCH_ROOT=$RUNTIME_ROOT/candidates
@@ -332,10 +331,9 @@ AGENTX_WORKSPACE_ID=$AGENTX_WORKSPACE_ID
 AGENTX_SESSION_GENERATION=$AGENTX_SESSION_GENERATION
 AGENTX_SANDBOX_IMAGE=$AGENTX_WORKER_IMAGE
 AGENTX_RUNTIME=ec2
-AGENTX_TOOL_STORE=$TOOL_STORE_PATH
+AGENTX_TOOL_STORE=/var/lib/rovara-tools
 EOF
-  # TOOL-STORE: the machine's trusted toolchain store (packages/worker/src/tool-store.ts), outside every workspace. The worker writes it; every sandbox mounts it read-only.
-  install -d -o "$WORKER_UID" -g "$WORKER_GID" -m 0755 "$TOOL_STORE_PATH"
+  install -d -o "$WORKER_UID" -g "$WORKER_GID" -m 0755 /var/lib/rovara-tools
   printf 'TMPDIR=/tmp\n' >>"$WORKER_ENV_FILE"
   [[ -z "${AGENTX_SAVED_ENV_BUILDER_IMAGE:-}" ]] || printf 'AGENTX_SAVED_ENV_BUILDER_IMAGE=%s\n' "$AGENTX_SAVED_ENV_BUILDER_IMAGE" >>"$WORKER_ENV_FILE"
   [[ -z "${EXECUTOR_IMAGE:-}" ]] || printf 'EXECUTOR_IMAGE=%s\n' "$EXECUTOR_IMAGE" >>"$WORKER_ENV_FILE"
@@ -446,7 +444,7 @@ test_services_stage() {
   timeout "$(try_seconds 60)" docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint cat "$AGENTX_WORKER_IMAGE" /opt/agentx/packages/worker/ec2/test-services-stage.sh >"$f" && . "$f" && test_services_stage_main "$1"
 }
 
-# L4-NETG (DEC 254zzz77): only for AGENTX_SANDBOX_EGRESS=gateway. The stage ships in the worker image (pulled by digest); sandboxes and dev containers get an internal network whose only exit is the host's egress gateway. Unlike the stage above, ANY failure fails the boot.
+# L4-NETG: only for AGENTX_SANDBOX_EGRESS=gateway (stage in the worker image): sandboxes and dev containers get an internal network whose only exit is the host's egress gateway. ANY failure fails the boot.
 sandbox_egress_stage() {
   local f=/run/agentx-se-stage.sh
   timeout "$(try_seconds 60)" docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint cat "$AGENTX_WORKER_IMAGE" /opt/agentx/packages/worker/ec2/sandbox-egress.sh >"$f" && . "$f" && sandbox_egress_main

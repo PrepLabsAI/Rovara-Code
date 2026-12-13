@@ -143,9 +143,8 @@ describe("the machine provides the store", () => {
   const dockerfile = readFileSync(join(__dirname, "../../environments/base/Dockerfile"), "utf8");
 
   it("boot.sh makes the folder (outside the workspace volume) for the worker, names it in the worker's environment, and mounts it into the worker's container", () => {
-    expect(boot).toContain("readonly TOOL_STORE_PATH=/var/lib/rovara-tools");
-    expect(boot).toContain("AGENTX_TOOL_STORE=$TOOL_STORE_PATH");
-    expect(boot).toContain('install -d -o "$WORKER_UID" -g "$WORKER_GID" -m 0755 "$TOOL_STORE_PATH"');
+    expect(boot).toContain("AGENTX_TOOL_STORE=/var/lib/rovara-tools");
+    expect(boot).toContain('install -d -o "$WORKER_UID" -g "$WORKER_GID" -m 0755 /var/lib/rovara-tools');
     expect(boot).toContain("t=/var/lib/rovara-tools; [[ ! -d $t ]] || args+=(--volume $t:$t)");
     expect(boot.match(/MOUNT_PATH=\/mnt\/workspace/gu)?.length).toBeGreaterThan(0);
     expect("/var/lib/rovara-tools".startsWith("/mnt/workspace")).toBe(false);
