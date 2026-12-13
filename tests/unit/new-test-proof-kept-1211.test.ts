@@ -3,7 +3,7 @@
 // Cause: the measurement never reached the proof table. The worker saved its full comparison (`test-proof.json`) only in a CHECKS retry, never in Build, and the broker's reader that put a kept test proof into the proof
 // context was deleted with the spec write-back (train 31), so every read of the proof had no test proof: no test could prove a requirement, and the independent review of Rovara's own test (rung 1) was never asked.
 // Now Build saves the comparison beside its check report, and every read of the proof (the description, the counts, the record) reads it back for exactly this code. The rule is unchanged: a requirement a Rovara-written test
-// carries is Proven only when the test failed on the original code, passes now AND passed its review; until the review is in it reads "Couldn't check: nobody has reviewed Rovara's test yet", never "can't prove it".
+// carries is Proven only when the test failed on the original code, passes now AND passed its review; until the review is in it reads "Rovara's test is being reviewed", never "can't prove it".
 // Also: a planner-written check with an invisible character (a zero-width joiner, a direction mark) is refused when the plan is read.
 import { describe, expect, it } from "vitest";
 import { PROOF_RULES_VERSION, TEST_PROOF_ARTIFACT, WorkflowBuiltinCheckInputSchema, hasHiddenCharacter, proposedCheckProblem, proposedCheckTextIssues, type PlanDocument } from "../../packages/contracts/src/index.js";
@@ -107,14 +107,14 @@ describe("beta 1211: a new test that fails on the original code and passes now",
     expect(await keptTestProofOf(elsewhere.deps, elsewhere.location.workspaceKey, WORKSPACE, CODE.digest)).toBeUndefined();
   });
 
-  it("until Rovara's test is reviewed, its requirements read 'Couldn't check: nobody has reviewed Rovara's test yet', never a bare 'passed'", async () => {
+  it("until Rovara's test is reviewed, its requirements read 'Rovara's test is being reviewed', never a bare 'passed'", async () => {
     const { deps, task } = await world([{ operationId: BUILD_OP, content: MEASURED, createdAt: "2026-12-12T02:10:50.000Z" }]);
     const proof = await proofWithKeptTestRules(deps, task, workflowOf(), PROOF);
     expect(proof?.testProof).toBeDefined();
     const rows = proofParts(workflowOf(), proof, FILES)!.table.rows;
     for (const id of ["1", "2"]) expect(rows.find((row) => row.claimId === id)!.ruleVerdict).toMatchObject({ result: "could_not_check", reason: "review_not_asked" });
     const results = requirementSummaryOf(proofParts(workflowOf(), proof, FILES))!.results;
-    expect(results.find((result) => result.id === "1")).toMatchObject({ result: "passed", reason: "Couldn't check: nobody has reviewed Rovara's test yet" });
+    expect(results.find((result) => result.id === "1")).toMatchObject({ result: "passed", reason: "Rovara's test is being reviewed" });
   });
 
   it("once the review passed, the requirements the test carries are proven: the review is asked because the proof is now read", async () => {

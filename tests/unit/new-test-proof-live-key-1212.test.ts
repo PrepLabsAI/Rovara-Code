@@ -86,14 +86,14 @@ describe("beta 1212: the worker's test-proof.json under the callback's own key i
     expect(refusals).toEqual([]);
   });
 
-  it("the rows the new test carries read 'Couldn't check: nobody has reviewed Rovara's test yet', not 'nothing shows it would fail'", async () => {
+  it("the rows the new test carries read 'Rovara's test is being reviewed', not 'nothing shows it would fail'", async () => {
     const { deps, task } = await world(LIVE_KEY);
     const proof = await proofWithKeptTestRules(deps, task, workflowOf(), PROOF);
     expect(proof?.testProof).toBeDefined();
     const rows = proofParts(workflowOf(), proof, FILES)!.table.rows;
     for (const id of ["1", "2"]) expect(rows.find((row) => row.claimId === id)!.ruleVerdict).toMatchObject({ result: "could_not_check", reason: "review_not_asked" });
     const results = requirementSummaryOf(proofParts(workflowOf(), proof, FILES))!.results;
-    expect(results.find((result) => result.id === "1")).toMatchObject({ reason: "Couldn't check: nobody has reviewed Rovara's test yet" });
+    expect(results.find((result) => result.id === "1")).toMatchObject({ reason: "Rovara's test is being reviewed" });
   });
 
   it("still never read: another workspace's callback key, another run's file name, or a key with extra folders", async () => {

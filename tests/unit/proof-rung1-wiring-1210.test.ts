@@ -208,7 +208,7 @@ describe("the proof table reads the rules (the wiring is live)", () => {
       const row = rowOf(stamped, id);
       expect(row.result).toBe("passed");
       expect(row.ruleVerdict).toMatchObject({ result: "could_not_check", reason: "review_not_asked", kind: "test" });
-      expect(row.ruleVerdict!.words).toBe("Couldn't check: nobody has reviewed Rovara's test yet");
+      expect(row.ruleVerdict!.words).toBe("Rovara's test is being reviewed");
     }
     const parts = proofParts(workflowOf(), stamped, files)!;
     expect(proofSummaryOfParts(workflowOf(), parts, stamped, files).requirements.map((entry) => entry.status)).toEqual(["not_proven", "not_proven"]);

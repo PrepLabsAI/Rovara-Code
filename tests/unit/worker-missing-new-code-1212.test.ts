@@ -157,3 +157,138 @@ describe("a real node --test run on the original code", () => {
     expect(proof.items).toEqual([expect.objectContaining({ verdict: "could_not_run_on_old", reason: "load_failure_on_old" })]);
   });
 });
+
+// Beta 1213 round 2: Java and Kotlin tasks that add a method and test it read 0 proven, because the compilers' "cannot find symbol" / "Unresolved reference" were read as a load failure. Real compiler output, one sample per compiler.
+describe("compiled languages: a compile error that names only code the change added proves the change", () => {
+  const ADDED_COMPILED = { words: new Set(["isPalindrome", "isAnagram", "reverseWords", "wordCount", "Reverse", "shout", "slugify", "titleCase", "Slugger"]), files: new Set<string>() };
+  const javac = `> Task :compileTestJava FAILED
+/w/src/test/java/example/StringsTest.java:11: error: cannot find symbol
+        assertTrue(Strings.isPalindrome("abba"));
+                          ^
+  symbol:   method isPalindrome(String)
+  location: class Strings
+1 error
+
+FAILURE: Build failed with an exception.
+* What went wrong:
+Execution failed for task ':compileTestJava'.
+> Compilation failed; see the compiler error output for details.`;
+  const maven = `[ERROR] COMPILATION ERROR :
+[ERROR] /w/src/test/java/example/StringsTest.java:[11,27] cannot find symbol
+[ERROR]   symbol:   method isPalindrome(java.lang.String)
+[ERROR]   location: class example.Strings
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.11.0:testCompile (default-testCompile) on project demo: Compilation failure`;
+  const kotlin1 = `> Task :compileTestKotlin FAILED
+e: /w/src/test/kotlin/AnagramTest.kt: (12, 20): Unresolved reference: isAnagram
+
+FAILURE: Build failed with an exception.
+Execution failed for task ':compileTestKotlin'.
+> Compilation error. See log for more details`;
+  const kotlin2 = `> Task :compileTestKotlin FAILED
+e: file:///w/src/test/kotlin/AnagramTest.kt:12:20 Unresolved reference 'isAnagram'.
+
+FAILURE: Build failed with an exception.
+> Compilation error. See log for more details`;
+  const csharp = `/w/StringsTests/StringsTests.cs(12,20): error CS0103: The name 'Reverse' does not exist in the current context [/w/StringsTests/StringsTests.csproj]
+Build FAILED.`;
+  const csharpMember = "/w/StringsTests/StringsTests.cs(12,27): error CS1061: 'string' does not contain a definition for 'shout' and no accessible extension method 'shout' accepting a first argument of type 'string' could be found (are you missing a using directive or an assembly reference?) [/w/StringsTests/StringsTests.csproj]";
+  const csharpType = "/w/StringsTests/StringsTests.cs(12,27): error CS0117: 'Strings' does not contain a definition for 'slugify' [/w/StringsTests/StringsTests.csproj]";
+  const rustFunction = `error[E0425]: cannot find function \`wordCount\` in this scope
+ --> src/lib.rs:20:20
+  |
+20 |         assert_eq!(wordCount("a b"), 2);
+  |                    ^^^^^^^^^ not found in this scope
+
+error: could not compile \`demo\` (lib test) due to 1 previous error`;
+  const rustMethod = `error[E0599]: no method named \`titleCase\` found for reference \`&str\` in the current scope
+  --> tests/words.rs:5:24
+
+error: could not compile \`demo\` (test "words") due to 1 previous error`;
+  const swift = `/w/Tests/StringsTests/StringsTests.swift:9:16: error: cannot find 'reverseWords' in scope
+        XCTAssertEqual(reverseWords("a b"), "b a")
+                       ^~~~~~~~~~~~
+error: fatalError`;
+  const swiftMember = "/w/Tests/StringsTests/StringsTests.swift:9:30: error: value of type 'String' has no member 'isPalindrome'";
+  const scala2 = `[error] /w/src/test/scala/StringsSpec.scala:10:12: not found: value slugify
+[error]     slugify("Hi") shouldBe "hi"
+[error]     ^
+[error] one error found`;
+  const scalaMember = "[error] /w/src/test/scala/StringsSpec.scala:10:12: value titleCase is not a member of String";
+
+  it.each([
+    ["javac through Gradle", javac], ["javac through Maven", maven], ["kotlinc 1.x", kotlin1], ["kotlinc 2.x", kotlin2],
+    ["C# CS0103", csharp], ["C# CS1061", csharpMember], ["C# CS0117", csharpType],
+    ["Rust E0425", rustFunction], ["Rust E0599", rustMethod], ["Swift: cannot find in scope", swift], ["Swift: no member", swiftMember],
+    ["Scala: not found", scala2], ["Scala: not a member", scalaMember],
+  ])("%s", (_name, output) => {
+    expect(namesOnlyNewCode(output, ADDED_COMPILED)).toBe(true);
+    expect(failureVerdict(output, ADDED_COMPILED)).toEqual({ verdict: "proves_change", reason: "new_code_missing_on_old" });
+  });
+
+  it("the older reading stands without knowing what the change added: a load failure that proves nothing", () => {
+    expect(failureVerdict(javac)).toEqual({ verdict: "could_not_run_on_old", reason: "load_failure_on_old" });
+  });
+
+  it.each([
+    ["javac: a name nobody added", javac.replaceAll("isPalindrome", "ghost")],
+    ["javac: a missing name beside a file that does not parse", `${javac}\n/w/src/main/java/example/Other.java:3: error: ';' expected`],
+    ["javac: a package that does not exist beside the new name", `${javac}\n/w/src/test/java/example/StringsTest.java:2: error: package org.junit.jupiter.nope does not exist`],
+    ["kotlinc: another compile error beside the new name", `${kotlin1}\ne: /w/src/test/kotlin/AnagramTest.kt: (14, 5): Type mismatch: inferred type is String but Int was expected`],
+    ["kotlinc 2.x: a name nobody added", kotlin2.replace("isAnagram", "ghost")],
+    ["C#: another compile error beside the new name", `${csharp}\n/w/StringsTests/StringsTests.cs(14,5): error CS0029: Cannot implicitly convert type 'int' to 'string'`],
+    ["Rust: a name nobody added", rustFunction.replace("wordCount", "ghost")],
+    ["Swift: another compile error beside the new name", `${swift}\n/w/Tests/StringsTests/StringsTests.swift:12:5: error: cannot convert value of type 'Int' to expected argument type 'String'`],
+    ["Scala: another compile error beside the new name", `${scala2}\n[error] /w/src/test/scala/StringsSpec.scala:12:5: type mismatch;`],
+  ])("%s proves nothing", (_name, output) => {
+    expect(namesOnlyNewCode(output, ADDED_COMPILED)).toBe(false);
+    expect(failureVerdict(output, ADDED_COMPILED).reason).not.toBe("new_code_missing_on_old");
+  });
+
+  it("test files of these languages are not code the change wrote, so the word a new test uses never makes the failure the change's", () => {
+    const added = addedCodeOf([
+      diff("src/test/java/example/StringsTest.java", ["assertTrue(Strings.isPalindrome(\"abba\"));"]),
+      diff("StringsTests/StringsTests.cs", ["Assert.Equal(\"a\", Strings.Reverse(\"a\"));"]),
+      diff("Tests/StringsTests/StringsTests.swift", ["XCTAssertEqual(reverseWords(\"a b\"), \"b a\")"]),
+      diff("src/test/kotlin/AnagramTest.kt", ["assertTrue(isAnagram(\"a\", \"a\"))"]),
+      diff("src/main/java/example/Strings.java", ["static String trim(String s) { return s.strip(); }"]),
+    ].join("\n"));
+    expect(added.words).toContain("trim");
+    for (const word of ["isPalindrome", "Reverse", "reverseWords", "isAnagram"]) expect(added.words).not.toContain(word);
+  });
+});
+
+describe("compiled languages on a real repository: a missing name that exists in the original code is not new code", () => {
+  const cleanup: string[] = [];
+  afterEach(async () => { await Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
+  const KOTLIN_UNRESOLVED = (name: string) => `> Task :compileTestKotlin FAILED\ne: file:///w/src/test/kotlin/AnagramTest.kt:12:20 Unresolved reference '${name}'.\n> Compilation error. See log for more details\n`;
+  const JAVAC_SYMBOL = (name: string) => `/w/src/test/java/StringsTest.java:11: error: cannot find symbol\n  symbol:   method ${name}(String)\n  location: class Strings\n`;
+
+  async function narrowed(base: Record<string, string>, candidate: Record<string, string>, output: string) {
+    const made = await repositoryWithCandidate(base, candidate);
+    cleanup.push(made.directory);
+    const repository = { directory: made.directory, startCommit: made.startCommit, candidateTreeSha: made.candidateTreeSha };
+    const added = addedCodeOf(git(made.directory, "diff-tree", "-r", "-p", "-U0", "--no-renames", `${made.startCommit}^{tree}`, made.candidateTreeSha));
+    return absentOnBase(added, [output], [repository]);
+  }
+
+  it("Kotlin: a function the change adds is missing new code, so the failure proves the change", async () => {
+    const output = KOTLIN_UNRESOLVED("isAnagram");
+    const added = await narrowed({ "src/main/kotlin/Words.kt": "fun upper(s: String) = s.uppercase()\n" }, { "src/main/kotlin/Words.kt": "fun upper(s: String) = s.uppercase()\nfun isAnagram(a: String, b: String) = a.toList().sorted() == b.toList().sorted()\n", "src/test/kotlin/AnagramTest.kt": "class AnagramTest { fun t() = isAnagram(\"a\", \"a\") }\n" }, output);
+    expect(failureVerdict(output, added)).toEqual({ verdict: "proves_change", reason: "new_code_missing_on_old" });
+  });
+
+  it("Kotlin: a name the original code already had (and the change only mentions) is missing for another reason", async () => {
+    const output = KOTLIN_UNRESOLVED("upper");
+    const added = await narrowed({ "src/main/kotlin/Words.kt": "fun upper(s: String) = s.uppercase()\n" }, { "src/main/kotlin/Words.kt": "fun upper(s: String) = s.uppercase()\nfun loud(s: String) = upper(s) + \"!\"\n", "src/test/kotlin/WordsTest.kt": "class WordsTest { fun t() = upper(\"a\") }\n" }, output);
+    expect(failureVerdict(output, added)).toEqual({ verdict: "could_not_run_on_old", reason: "load_failure_on_old" });
+  });
+
+  it("Java: a method the change adds proves the change; one the original code already had does not", async () => {
+    const base = { "src/main/java/Strings.java": "class Strings { static String trim(String s) { return s.strip(); } }\n" };
+    const candidate = { "src/main/java/Strings.java": "class Strings { static String trim(String s) { return s.strip(); }\n static boolean isPalindrome(String s) { return trim(s).equals(trim(s)); } }\n", "src/test/java/StringsTest.java": "class StringsTest { void t() { Strings.isPalindrome(\"a\"); Strings.trim(\"a\"); } }\n" };
+    const fresh = JAVAC_SYMBOL("isPalindrome");
+    expect(failureVerdict(fresh, await narrowed(base, candidate, fresh))).toEqual({ verdict: "proves_change", reason: "new_code_missing_on_old" });
+    const old = JAVAC_SYMBOL("trim");
+    expect(failureVerdict(old, await narrowed(base, candidate, old))).toEqual({ verdict: "could_not_run_on_old", reason: "load_failure_on_old" });
+  });
+});

@@ -10,10 +10,11 @@
 import { basename, dirname } from "node:path";
 import { isTestPath } from "./test-paths.js";
 import { git } from "./original-code.js";
+import { COMPILED_MISSING_NAME, COMPILED_TEST_PATH, COMPILED_UNRELATED } from "./missing-compiled-names.js";
 
 /** A file whose added lines say nothing about code: data, documents and lock files. Their words (a dependency's name) must never stand for code the change wrote. */
 const NOT_CODE = /\.(?:json|lock|md|mdx|txt|ya?ml|toml|ini|cfg|csv|svg|snap|map)$|(?:^|\/)go\.sum$/iu;
-const isCodePath = (path: string): boolean => !isTestPath(path) && !NOT_CODE.test(path);
+const isCodePath = (path: string): boolean => !isTestPath(path) && !COMPILED_TEST_PATH.test(path) && !NOT_CODE.test(path);
 const WORD = /[A-Za-z_$][\w$]*/gu;
 const WORDS_MAX = 200_000;
 const LINE_MAX = 2_000;
@@ -98,7 +99,7 @@ export async function absentOnBase(added: AddedCode, outputs: readonly string[],
   }
 }
 
-// The messages that say a name or a module is missing, one capture each. JavaScript and TypeScript (Node, Vitest, Jest, tsc), Python (unittest, pytest) and Go; other languages are not read here and keep the older reading.
+// The messages that say a name or a module is missing, one capture each. JavaScript and TypeScript (Node, Vitest, Jest, tsc), Python (unittest, pytest), Go, and the compilers of Java, Kotlin, C#, Rust, Swift and Scala (`COMPILED_MISSING_NAME`); other languages are not read here and keep the older reading.
 const MISSING_NAME: readonly RegExp[] = [
   /([A-Za-z_$][\w$]*)\)? is not a (?:function|constructor)\b/gu,
   /(?<![\w$'])([A-Za-z_$][\w$]*) is not defined\b/gu,
@@ -108,6 +109,7 @@ const MISSING_NAME: readonly RegExp[] = [
   /has no attribute '([^']+)'/gu,
   /name '([^']+)' is not defined/gu,
   /\bundefined: ([A-Za-z_]\w*)/gu,
+  ...COMPILED_MISSING_NAME,
 ];
 const MISSING_MODULE: readonly RegExp[] = [
   /Cannot find (?:module|package) '([^']+)'/gu,
@@ -132,7 +134,7 @@ function missingOf(output: string): { names: string[]; modules: string[]; unrela
     const line = rawLine.slice(0, LINE_MAX);
     const names = MISSING_NAME.flatMap((pattern) => [...line.matchAll(pattern)].map((match) => match[1]!));
     const modules = MISSING_MODULE.flatMap((pattern) => [...line.matchAll(pattern)].map((match) => moduleStemOf(match[1]!)));
-    if (MISSING_VALUE.test(line) || (names.length + modules.length === 0 && UNRELATED.test(line))) found.unrelated = true;
+    if (MISSING_VALUE.test(line) || (names.length + modules.length === 0 && (UNRELATED.test(line) || COMPILED_UNRELATED.test(line)))) found.unrelated = true;
     found.names.push(...names);
     found.modules.push(...modules);
   }

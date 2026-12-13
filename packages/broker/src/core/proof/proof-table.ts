@@ -1073,6 +1073,17 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   };
   // The page and signed-in checks the rule set aside for a requirement (they could not run and other evidence settled it): they are a note on its verdict, never evidence that did not run (owner 2026-12-13).
   const setAside = (claimId: string, kind: "page" | "signed_in" | "prompt"): boolean => ruleVerdicts.get(claimId)?.couldNotRun?.some((entry) => entry.kind === kind) === true;
+  // A requirement with parts and no test of its own among the new ones (an umbrella: "not added or changed") reads from its parts, never from those words: Proven when every part is, else the weakest part (beta 1213 X7).
+  const verdictFromParts = (claim: PlanClaim): RequirementProofVerdict | undefined => {
+    const own = ruleVerdicts.get(claim.id);
+    const children = claim.children ?? [];
+    if (children.length === 0 || own?.reason !== "test_not_among_new") return own;
+    const parts = children.map(verdictFromParts);
+    const judged = parts.flatMap((part) => (part === undefined ? [] : [part]));
+    const weakest = WEAKEST_RULE_FIRST.flatMap((result) => judged.filter((part) => part.result === result))[0];
+    const read = weakest ?? (judged.length === parts.length ? judged[0] : undefined);
+    return read === undefined ? undefined : { ...read, claimId: claim.id };
+  };
   // A claim's result is no better than its weakest part: computed from the leaves up, so a parent reads the results of its children. Each claim is listed in `notTested` once; its children are listed on their own.
   const evaluate = (claim: PlanClaim, ancestors: readonly string[] = []): ProofResult => {
     const childResults = (claim.children ?? []).map((child) => ({ child, result: evaluate(child, [...ancestors, claim.id]) }));
@@ -1082,7 +1093,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const checksUsed: string[] = [];
     const notes: string[] = [];
     const setAsideChecks: Array<{ evidence: ProofEvidence; notes: string[]; countedNotes: string[] }> = [];
-    const ruled = ruleVerdicts.get(claim.id);
+    const ruled = verdictFromParts(claim);
     // A pass before and after proves a requirement to keep only where the rule has proven it by Rovara's own test, after the independent review (T6): a suite that merely passed both times, with no reviewed test, never does.
     const proving = provingChecksOf(provesChange, passedBefore, reviewedKeep(plan, ruleProves, ruleVerdicts, claim.id, passedBefore));
     // The passing runs of the project's test suite that prove this claim (`suiteProvesClaim`). A requirement about the text of a file is never one of them: reading the file is its proof, so a suite run planned for its parent does not reach it.
