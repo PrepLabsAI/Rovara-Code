@@ -5,10 +5,10 @@ import type { ScenarioProofResult } from "./scenario-proof.js";
  *
  * A test of the code never proves such a requirement: it does not run the process the requirement names. The run record can: it says whether the project's test suite was run for this task and what came of it.
  *  R1. The requirement asks for the project's TEST SUITE to be run (`isSuiteRunRequirement`), a run of the project's own whole suite is in the record (its verified check from Get ready, never a check the plan proposed, never a filtered
- *      run), every such run PASSED, its per-test report shows tests ran, and the change edits no file that sets up how the suite runs: shown by the run ("Proven: shown by the run").
+ *      run), every such run PASSED, its per-test report shows tests ran (or, with no such report, the test runner's own summary line the broker read from the run's output: `testsRan`), and the change edits no file that sets up how the suite runs: shown by the run ("Proven: shown by the run").
  *  R2. A run is in the record and one FAILED: not proven. A run that failed the same way before the change is not proven too, and says so ("ran and failed, as it already did"), never "could not run".
  *  R3. A run is in the record but could not run (a missing secret, a service that did not start, a command that was not found): couldn't check.
- *  R4. A run passed but Rovara cannot confirm it was the whole suite, unchanged: the change edits a file that sets up how the suite runs (package.json, a test config), the change's files are not known, or its report shows no test
+ *  R4. A run passed but Rovara cannot confirm it was the whole suite, unchanged: the change edits a file that sets up how the suite runs (package.json, a test config), the change's files are not known, or neither its report nor the runner's summary line shows a test
  *      ran (a script that only exits 0): couldn't check.
  *  R5. No run of the suite is in the record: couldn't check. Nothing shows the process happened.
  *  R6. The requirement is a process the run of the suite does not show ("investigate why the build is slow", "tell me which tests fail", "run the linter and report"): couldn't check, whatever ran.

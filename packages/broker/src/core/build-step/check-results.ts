@@ -1,7 +1,7 @@
 // Lane L10, the build step: reading the worker's check report. Copied from Cloud's `terminal-result.ts` (`checkCommandCouldNotRun`, `regressedCheckLabels`); nothing here names a provider.
 import { posix as posixPath } from "node:path";
 import { couldNotRunReason, gradleDaemonBrokenReason, isGradleProgram, missingProgramIn, proofRefusalReason, missingSecretNamesIn, runnerBrokenReason, servicesNotStartedReason, showsServiceUnreachable, toolStartupBrokenReason } from "./couldnt-run.js";
-import { DISPUTED_CHECK_REASON_MAX, StatedCheckDisputesSchema, type WorkflowCheckPolicy, AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_CHECK_OUTPUT_TAIL_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, showsTestsRan, textRunsTests, type CheckEntry, type ProjectCommand, madeFieldsOf } from "@agentx/contracts";
+import { DISPUTED_CHECK_REASON_MAX, StatedCheckDisputesSchema, type WorkflowCheckPolicy, AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_CHECK_OUTPUT_TAIL_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, showsTestsRan, testsRanCountOf, textRunsTests, type CheckEntry, type ProjectCommand, madeFieldsOf } from "@agentx/contracts";
 
 /**
  * Whether a failed check's command could not run, so the code is not what failed: the shell could not find it or run it
@@ -80,6 +80,8 @@ export interface RecordedCheckResult {
   proofNote?: string;
   /** With `madeByRovara`: an approved fake drafted from this service's public API docs answered (owner decision 12-13). */
   docsFake?: string;
+  /** A PASS only: at least how many tests the runner's own summary line says passed, read from the output of the check Rovara's worker ran (`testsRanCountOf`); absent when the line is unknown or ambiguous. */
+  testsRan?: number;
 }
 
 type SelectedCheck = { id: string; command: Pick<ProjectCommand, "executable" | "args" | "cwd"> };
@@ -207,7 +209,9 @@ function recordedResultOf(check: SelectedCheck, entry: CheckEntry | undefined, t
   const madeByRovara = entry === undefined ? {} : madeFieldsOf(entry);
   // CLEAN-PROOF-2: only a check that ran to a result carries its note (a check that did not run shows nothing that could be read as a verdict).
   const proofNote = entry?.proofNote !== undefined && (status === "PASS" || status === "FAILED") ? { proofNote: entry.proofNote } : {};
-  if (status !== "FAILED" || entry === undefined) return { checkId: check.id, status, ...madeByRovara, ...proofNote };
+  // Tests ran (second source after the per-test report): only a PASS of a check Rovara's worker ran (`byId` holds `project` entries alone), read from the runner's own summary at the end of its output; none when that line is unknown or ambiguous.
+  const testsRan = status === "PASS" && entry !== undefined ? testsRanCountOf(entry.output) : undefined;
+  if (status !== "FAILED" || entry === undefined) return { checkId: check.id, status, ...madeByRovara, ...proofNote, ...(testsRan === undefined ? {} : { testsRan }) };
   return { checkId: check.id, status, ...failedFactsOf(check, entry, toProve, brokenOnBase), ...madeByRovara, ...proofNote };
 }
 

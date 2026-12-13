@@ -188,6 +188,7 @@ function recordedCheckResults(workflow: WorkflowSnapshot, recorded: NonNullable<
     ...(result.alreadyFailing === true ? { alreadyFailing: true } : {}), ...(result.reason === undefined ? {} : { reason: result.reason }),
     ...madeFieldsOf(result),
     ...(result.proofNote === undefined ? {} : { proofNote: result.proofNote }),
+    ...(result.testsRan === undefined ? {} : { testsRan: result.testsRan }),
   }));
 }
 

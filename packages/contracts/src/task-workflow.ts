@@ -10,6 +10,7 @@ import { WorkflowDependencyApprovalSchema, WorkItemProgressV1Schema } from "./wo
 import { NO_CODE_CHANGED_REASON, NoChangeFindingsSchema } from "./no-change-findings.js";
 import { CheckKindSchema } from "./evidence.js";
 import { ProofNoteSchema } from "./proof-note.js";
+import { TESTS_RAN_MAX } from "./tests-ran.js";
 import { BlockStopSchema } from "./typed-stop-words.js";
 import { ReviewStartsSchema } from "./review-loop-guard.js";
 import { FLAKY_ON_RERUN_MAX } from "./test-flaky.js";
@@ -286,6 +287,11 @@ export const VerificationResultsSchema = z.object({
     proofNote: ProofNoteSchema.optional(),
     /** Owner decision 12-13: the Rovara-made fake that answered was an APPROVED, digest-pinned one drafted from this service's public API docs (the service's name). It is then added evidence, labelled, and counts toward Proven under the ordinary proof rule. Only with `madeByRovara`. */
     docsFake: docsFakeServiceSchema.optional(),
+    /**
+     * FALSE PROVEN 1213 (tests ran): at least how many tests the test runner's OWN summary line says passed (`testsRanCountOf`), read by the broker from the output of the check Rovara's own worker ran, never from an agent's command or words. Only on a
+     * PASS result whose output ends in a summary line of a runner Rovara knows; absent for an unknown or ambiguous line (never a guess), and on every other result. It is the second source, after the per-test report, for "the suite ran and tests passed".
+     */
+    testsRan: z.number().int().min(1).max(TESTS_RAN_MAX).optional(),
   }).strict()).max(100),
   /** No check was selected for this task: the candidate was validated and goes to review with no check results. */
   reviewOnly: z.boolean().optional(),
