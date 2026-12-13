@@ -1,5 +1,6 @@
 // Spec 051: the coding agent proves its work, and AgentX checks it. The pure parts, shared by the
 // worker (which runs checks), the broker (which keeps the report and shapes the PR) and Slack.
+import { docsFakeServiceSchema } from "./outside-api-docs.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { CheckKindSchema } from "./evidence.js";
@@ -86,6 +87,8 @@ export const CheckEntrySchema = z.object({
    * ran to a pass, a failure or a timeout; absent on every other check (an entry without it is byte-identical to before). Older workers send none.
    */
   madeByRovara: z.literal(true).optional(),
+  /** Owner decision 12-13: the Rovara-made fake that answered was an APPROVED, digest-pinned one drafted from this service's public API docs (the service's name). It is then added evidence, labelled, and counts toward Proven under the ordinary proof rule. Only with `madeByRovara`. */
+  docsFake: docsFakeServiceSchema.optional(),
 }).strict();
 export type CheckEntry = z.infer<typeof CheckEntrySchema>;
 

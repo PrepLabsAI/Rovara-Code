@@ -1,7 +1,7 @@
 // Lane L10, the build step: reading the worker's check report. Copied from Cloud's `terminal-result.ts` (`checkCommandCouldNotRun`, `regressedCheckLabels`); nothing here names a provider.
 import { posix as posixPath } from "node:path";
 import { couldNotRunReason, missingProgramIn, missingSecretNamesIn, runnerBrokenReason } from "./couldnt-run.js";
-import { DISPUTED_CHECK_REASON_MAX, StatedCheckDisputesSchema, type WorkflowCheckPolicy, AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_CHECK_OUTPUT_TAIL_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, showsTestsRan, textRunsTests, type CheckEntry, type ProjectCommand } from "@agentx/contracts";
+import { DISPUTED_CHECK_REASON_MAX, StatedCheckDisputesSchema, type WorkflowCheckPolicy, AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_CHECK_OUTPUT_TAIL_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, showsTestsRan, textRunsTests, type CheckEntry, type ProjectCommand, madeFieldsOf } from "@agentx/contracts";
 
 /**
  * Whether a failed check's command could not run, so the code is not what failed: the shell could not find it or run it
@@ -76,6 +76,8 @@ export interface RecordedCheckResult {
   /** The last lines of the output of a check that ran and failed against the change (redacted, bounded): what the coder is told when it is sent back. */
   outputTail?: string;
   madeByRovara?: true;
+  /** With `madeByRovara`: an approved fake drafted from this service's public API docs answered (owner decision 12-13). */
+  docsFake?: string;
 }
 
 type SelectedCheck = { id: string; command: Pick<ProjectCommand, "executable" | "args" | "cwd"> };
@@ -143,7 +145,7 @@ export function outputTailOf(output: string): string | undefined {
 /** One selected check's recorded result from the worker's entry for it (or none: UNKNOWN). */
 function recordedResultOf(check: SelectedCheck, entry: CheckEntry | undefined, toProve: boolean): RecordedCheckResult {
   const status = entry === undefined || entry.after === "not_run" || entry.after === "unknown" ? "UNKNOWN" as const : entry.after === "passed" ? "PASS" as const : "FAILED" as const;
-  const madeByRovara = entry?.madeByRovara === true ? { madeByRovara: true as const } : {};
+  const madeByRovara = entry === undefined ? {} : madeFieldsOf(entry);
   if (status !== "FAILED" || entry === undefined) return { checkId: check.id, status, ...madeByRovara };
   return { checkId: check.id, status, ...failedFactsOf(check, entry, toProve), ...madeByRovara };
 }

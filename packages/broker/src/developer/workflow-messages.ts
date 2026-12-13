@@ -1,5 +1,5 @@
 // Gaps 5, 12 and 10g: the one place a workflow task's thread post is worded. Each (stage, state) has one brief,
-import { OVERRIDE_WORDS, isLoginBypassHold, workflowCheckResultCleared, PULL_REQUEST_STARTS_AS_DRAFT_WORDS, PULL_REQUEST_READY_LATER_WORDS } from "@agentx/contracts";
+import { OVERRIDE_WORDS, isLoginBypassHold, workflowCheckResultCleared, PULL_REQUEST_STARTS_AS_DRAFT_WORDS, PULL_REQUEST_READY_LATER_WORDS, docsFakeOf, docsFakeSupportWords } from "@agentx/contracts";
 // plain message (at most 1,200 visible characters), and every blocked step carries its ways out as buttons. Every
 // value from a record, the model or a reviewer is redacted where it is free text, cut short and escaped here.
 import {
@@ -321,7 +321,11 @@ function currentReviews(workflow: WorkflowSnapshot) {
 
 /** General fakes (DEC 234): the words that follow any "checks passed" line when a Rovara-made fake answered one of the checks; "" otherwise. */
 function madeChecksNote(workflow: WorkflowSnapshot): string {
-  return workflow.verification?.results.some((result) => result.madeByRovara === true) === true ? ` (${GENERAL_FAKE_MADE_NOTE}: a check was answered by a Rovara-made fake)` : "";
+  const results = workflow.verification?.results ?? [];
+  // Owner decision 12-13: approved fakes drafted from public API docs are added evidence, said in their own words; any other Rovara-made fake keeps the old ones.
+  const docs = results.flatMap((result) => { const service = docsFakeOf(result); return service === undefined ? [] : [service]; });
+  const other = results.some((result) => result.madeByRovara === true && docsFakeOf(result) === undefined);
+  return `${docs.length === 0 ? "" : ` (${docsFakeSupportWords(docs)})`}${other ? ` (${GENERAL_FAKE_MADE_NOTE}: a check was answered by a Rovara-made fake)` : ""}`;
 }
 
 function checkedAndPassing(workflow: WorkflowSnapshot): boolean {

@@ -5,7 +5,7 @@
 // This reads it back, for the current code only: the newest `test-proof.json` the broker recorded for the task's workspace (an artifact row the broker's own callback wrote, under the workspace's own object prefix) that parses and
 // is bound to the candidate digest. The labels that keep a check out of Proven travel with it (scripted replies the real model did not confirm, a Rovara-made fake that answered a check); a fact that names no recorded check drops
 // the whole proof (fail closed). A recorded result a Rovara-made fake answered is never Proven, with or without a proof. Any fault gives no proof: the proof context is then exactly what it was.
-import { TEST_PROOF_ARTIFACT, TestProofSchema, queryAll, type DocumentKey, type DocumentStore, type TestProof, type WorkflowSnapshot } from "@agentx/contracts";
+import { TEST_PROOF_ARTIFACT, TestProofSchema, docsFakeOf, queryAll, type DocumentKey, type DocumentStore, type TestProof, type WorkflowSnapshot } from "@agentx/contracts";
 import type { ArtifactReader } from "../task-flow/deps.js";
 import { checkIdOfProofItem } from "./proof-table.js";
 import { recordedCheckIdsOf, type ProofContext } from "./proof-section.js";
@@ -69,7 +69,12 @@ function mergedDependencies(proof: ProofContext, fromProof: ReadonlyMap<string, 
   const dependencies = new Map<string, Dependency[]>([...(proof.checkDependencies ?? new Map<string, readonly Dependency[]>())].map(([checkId, list]) => [checkId, [...list]]));
   for (const [checkId, list] of fromProof) for (const dependency of list) addTo(dependencies, checkId, dependency);
   for (const result of workflow.verification?.results ?? []) {
-    if (result.madeByRovara !== true || dependencies.get(result.checkId)?.some((dependency) => dependency.trust === "made_by_rovara") === true) continue;
+    if (result.madeByRovara !== true) continue;
+    // Owner decision 12-13: a result an approved fake drafted from public API docs answered carries the service, so the table reads it as added evidence. A check some OTHER Rovara-made fake also answered keeps its strict label
+    // (a kept-proof fact for it is already on the map, and the table needs every Rovara-made fake of a check to be a docs fake).
+    const docsFake = docsFakeOf(result);
+    if (docsFake !== undefined && !(dependencies.get(result.checkId) ?? []).some((dependency) => dependency.trust === "made_by_rovara")) { addTo(dependencies, result.checkId, { dependencyId: "docs_fake", trust: "made_by_rovara", docsFake }); continue; }
+    if (dependencies.get(result.checkId)?.some((dependency) => dependency.trust === "made_by_rovara") === true) continue;
     addTo(dependencies, result.checkId, { dependencyId: "general_fake", trust: "made_by_rovara" });
   }
   return dependencies;

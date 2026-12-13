@@ -6,7 +6,7 @@
 // A claim is NOT static-only when the plan self-check says so: `planQualityFindings` gives a `claim-static-only` finding for a claim proved only by checks that read files (`grep`, `cat`, `test`) and
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
-import { PROOF_RULES_VERSION, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, isRefusalRequirement, isVisualRequirement, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, isRefusalRequirement, isVisualRequirement, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
@@ -32,6 +32,8 @@ export interface ProofCheckResult {
   reason?: string | undefined;
   /** General fakes: a Rovara-made fake answered an outside call of this check, so it is never Proven (the table reads it as a `made_by_rovara` dependency). */
   madeByRovara?: true | undefined;
+  /** With `madeByRovara`: an approved fake drafted from this service's public API docs answered (owner decision 12-13). */
+  docsFake?: string | undefined;
 }
 
 /** A browser or API scenario's row (`E2EDisplayScenario`), cut to what the table reads. */
@@ -54,6 +56,8 @@ export interface ProofEvidence {
   label: string;
   state: ProofEvidenceState;
   /** Present only for a passing check excluded from Proven by its dependency provenance. */
+  /** The service of an approved fake drafted from its public API docs that answered this check (owner decision 12-13): the check counts like any other, labelled, and is never a test against the real service. */
+  docsFake?: string;
   notProvenReason?: "made_by_rovara" | "agent_replies_unconfirmed" | "agent_replies_disagreed" | "doubted_by_plan_check";
   /**
    * A check that failed the same way on the unchanged code (`not_checked`, never `failed`): it gives no verdict on this change, so a requirement it covers is "not proven (already failing before this change)", not failed. Not part of the task page's
@@ -157,7 +161,7 @@ export interface ProofTableInput {
   doubtedCheckIds?: readonly string[] | undefined;
   checkResults: readonly ProofCheckResult[];
   /** Dependencies actually used by these recorded check results, keyed by check id (not readiness index). Absent: legacy behaviour exactly. Dependency ids are never displayed. */
-  checkDependencies?: ReadonlyMap<string, readonly { dependencyId: string; trust: EvidenceTrustClass; replies?: ReplyProvenance }[]> | undefined;
+  checkDependencies?: ReadonlyMap<string, readonly { dependencyId: string; trust: EvidenceTrustClass; replies?: ReplyProvenance; /** The service of an APPROVED fake drafted from its public API docs (owner decision 12-13): added evidence, not a lesser one. */ docsFake?: string }[]> | undefined;
   realModelRun?: RealModelCheck | undefined;
   scenarioRows: readonly ProofScenarioRow[];
   /**
@@ -344,6 +348,8 @@ export const FILE_CONTENT_PROOF_EXPLANATION = "Requirements about the text of a 
 export const TESTS_RAN_PROOF_EXPLANATION = "Requirements proven by the project's tests are proven because the tests this change added or updated pass now and could not load or run on the original code (something they use was missing there); none was shown failing there on an assertion.";
 export const MOCK_PROOF_PREFIX = "with a Rovara-made mock; not Proven: ";
 export const MOCK_PROOF_EXPLANATION = "Checks passing with a Rovara-made mock are not Proven.";
+export const DOCS_FAKE_PROOF_PREFIX = "against a Rovara-made fake built from public API docs: ";
+export const DOCS_FAKE_PROOF_EXPLANATION = "Checks run against a Rovara-made fake built from a service's public API docs are extra evidence: they count like any other test when they fail without the change and pass with it, and they are never a test against the real service.";
 export const DOUBTED_PROOF_PREFIX = "ran and passed; the plan check doubted this check: ";
 export const DOUBTED_PROOF_EXPLANATION = "Checks the plan check doubted ran and passed, but are not Proven unless a person trusted them when approving the plan.";
 export const AGENT_REPLIES_UNCONFIRMED_EXPLANATION = "Checks passing on scripted replies written in this task are not Proven until the real model agrees: check them.";
@@ -358,6 +364,7 @@ export function proofReasonLines(table: ProofTable): string[] {
     ...(table.rows.some((row) => row.basis === "file_content") ? [FILE_CONTENT_PROOF_EXPLANATION] : []),
     ...(table.rows.some((row) => row.basis === "tests_ran") ? [TESTS_RAN_PROOF_EXPLANATION] : []),
     ...(reasons.has("made_by_rovara") ? [MOCK_PROOF_EXPLANATION] : []),
+    ...(table.rows.some((row) => row.evidence.some((item) => item.docsFake !== undefined)) ? [DOCS_FAKE_PROOF_EXPLANATION] : []),
     ...(reasons.has("doubted_by_plan_check") ? [DOUBTED_PROOF_EXPLANATION] : []),
     ...(reasons.has("agent_replies_unconfirmed") ? [AGENT_REPLIES_UNCONFIRMED_EXPLANATION] : []),
     ...(reasons.has("agent_replies_disagreed") ? [AGENT_REPLIES_DISAGREED_EXPLANATION] : []),
@@ -386,8 +393,16 @@ function notProvenReasonOf(madeByRovara: boolean, doubtedPass: boolean, replyRea
   return doubtedPass ? "doubted_by_plan_check" : replyReason;
 }
 
+/** Owner decision 12-13: how a passing check's Rovara-made fakes read. `docsFake` (the service) only when EVERY fake that answered it is an approved one drafted from public API docs; `madeByRovara` for any other. */
+function fakeReadingOf(dependencies: ProofTableInput["checkDependencies"] extends ReadonlyMap<string, infer Value> | undefined ? Value | undefined : never, passed: boolean): { madeByRovara: boolean; docsFake: string | undefined; field: { docsFake?: string } } {
+  const made = (dependencies ?? []).filter((dependency) => dependency.trust === "made_by_rovara");
+  const docsFake = passed && made.length > 0 && made.every((dependency) => dependency.docsFake !== undefined) ? made[0]!.docsFake : undefined;
+  return { madeByRovara: passed && made.length > 0 && docsFake === undefined, docsFake, field: docsFake === undefined ? {} : { docsFake } };
+}
+
 /** The words a check's evidence row carries: its label, with the reason it is not Proven in front when it is not. */
-function evidenceLabelOf(input: { madeByRovara: boolean; doubtedPass: boolean; replies: AgentRepliesStatus | undefined; label: string }): string {
+function evidenceLabelOf(input: { madeByRovara: boolean; docsFake?: string | undefined; doubtedPass: boolean; replies: AgentRepliesStatus | undefined; label: string }): string {
+  if (input.docsFake !== undefined && !input.doubtedPass && input.replies === undefined) return inertEvidenceText(`${docsFakeLabel(input.docsFake)}: ${input.label}`, LABEL_MAX);
   if (input.madeByRovara) return inertEvidenceText(`${MOCK_PROOF_PREFIX}${input.label}`, LABEL_MAX);
   if (input.doubtedPass) return inertEvidenceText(`${DOUBTED_PROOF_PREFIX}${input.label}`, LABEL_MAX);
   return input.replies === undefined ? oneLine(input.label, LABEL_MAX) : inertEvidenceText(`${REPLY_WORDS[input.replies]}: ${input.label}`, LABEL_MAX);
@@ -414,9 +429,14 @@ export function testProofQualifier(testProof: unknown, candidateDigest: string |
   const proof = boundTestProof(testProof, candidateDigest);
   const usesMock = proof?.items.some((item) => {
     const checkId = checkIdOfProofItem(item.checkId, provenance.recordedCheckIds);
-    return item.verdict === "proves_change" && checkId !== undefined && provenance.checkDependencies?.get(checkId)?.some((dependency) => dependency.trust === "made_by_rovara") === true;
+    return item.verdict === "proves_change" && checkId !== undefined && provenance.checkDependencies?.get(checkId)?.some((dependency) => dependency.trust === "made_by_rovara" && dependency.docsFake === undefined) === true;
   });
   if (usesMock === true) return MOCK_PROOF_PREFIX;
+  const usesDocsFake = proof?.items.some((item) => {
+    const checkId = checkIdOfProofItem(item.checkId, provenance.recordedCheckIds);
+    return item.verdict === "proves_change" && checkId !== undefined && provenance.checkDependencies?.get(checkId)?.some((dependency) => dependency.trust === "made_by_rovara" && dependency.docsFake !== undefined) === true;
+  });
+  if (usesDocsFake === true) return DOCS_FAKE_PROOF_PREFIX;
   const statuses = mappedReplyStatuses(proof, provenance);
   const replies = new Set((proof?.items ?? []).filter((item) => item.verdict === "proves_change").flatMap((item) => {
     const checkId = checkIdOfProofItem(item.checkId, provenance.recordedCheckIds);
@@ -830,7 +850,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
       if (!checkCoversClaim(proves[checkId] ?? [], covered, inheritFrom(contentOnly, readers, checkId, ancestors, suiteRunCovers(suite, checkId, claim)))) continue;
       checksUsed.push(checkId);
       const state = stateOfCheck(checkId);
-      const madeByRovara = state === "passed" && input.checkDependencies?.get(checkId)?.some((dependency) => dependency.trust === "made_by_rovara") === true;
+      // Owner decision 12-13: when EVERY Rovara-made fake that answered the check is an approved one drafted from public API docs, it is added evidence (it can be Proven, labelled); any other keeps the old rule.
+      const { madeByRovara, docsFake, field: docsField } = fakeReadingOf(input.checkDependencies?.get(checkId), state === "passed");
       const replies = state === "passed" && provesChange.has(checkId) ? replyStatus(checkId, input, replyStatuses) : undefined;
       const replyReason = replies === "unconfirmed" ? "agent_replies_unconfirmed" : replies === "disagreed" ? "agent_replies_disagreed" : undefined;
       const doubtedPass = isDoubtedPass(state, doubted, checkId);
@@ -839,7 +860,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
       if (suiteProvesClaim(suite, plan, checkId, claim, state === "passed" && reason === undefined, input, replyStatuses)) suiteProves = true;
       evidence.push({
         kind: "check",
-        label: evidenceLabelOf({ madeByRovara, doubtedPass, replies, label }),
+        label: evidenceLabelOf({ madeByRovara, docsFake, doubtedPass, replies, label }),
+        ...docsField,
         state: state === "passed" && proving.has(checkId) && reason === undefined ? "proven" : state,
         ...(reason === undefined ? {} : { notProvenReason: reason }),
         ...(failedBeforeTheChange(resultOf.get(checkId)) ? { alreadyFailing: true as const } : {}),

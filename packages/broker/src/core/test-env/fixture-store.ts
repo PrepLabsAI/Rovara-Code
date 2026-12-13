@@ -277,6 +277,16 @@ export function fixtureReviewOf(record: FixtureRecord, set: FixtureSet): Fixture
   };
 }
 
+/** A set drafted from public documentation must name its page and be `written` (never passed off as a recording from a test account). */
+const importedRefused = (set: FixtureSet, recordedFrom: FixtureRecordedFrom): boolean => set.origin === "imported" && (set.source === undefined || recordedFrom !== "written");
+
+/** Where a set came from, for the card: a set drafted from public documentation names the page; any other says how it was recorded or written. */
+function cameFromLines(record: FixtureRecord, review: FixtureReview): string[] {
+  const revision = `Revision ${String(review.revision)}.`;
+  if (review.source !== undefined && review.origin === "imported") return [DOCS_FAKE_APPROVAL_WORDS, `Documentation: ${review.source.url}`, `Read on ${review.source.retrievedAt}, page digest ${review.source.sha256.slice(0, 16)}.`, revision];
+  return [record.recordedFrom === "test_account" ? "Recorded with the company's test account." : record.recordedFrom === "written" ? "Written by hand." : "Recorded from synthetic inputs.", revision];
+}
+
 /** The decision card's item for a review (kind `approve_fixture_set`). `schemaSynth` is a property of how the environment uses the fake (its backing says `schema_synth`), so the caller says it. */
 export function fixtureSetCardItem(input: {
   record: FixtureRecord;
@@ -300,9 +310,7 @@ export function fixtureSetCardItem(input: {
     { title: "Schema", lines: [`Request: ${review.schema.request?.join("; ") ?? "none"}`, `Answer: ${review.schema.response?.join("; ") ?? "none"}`] },
     { title: "Ignored when matching a request", lines: review.ignorePaths.length === 0 ? ["Nothing is ignored."] : review.ignorePaths },
     { title: "Named faults", lines: review.faults.length === 0 ? ["None."] : review.faults.map((fault) => `${fault.name}: ${fault.kind}${fault.status === null ? "" : ` ${String(fault.status)}`}, after ${String(fault.delayMs)} ms`) },
-    { title: "Where it came from", lines: review.source !== undefined && review.origin === "imported"
-      ? [DOCS_FAKE_APPROVAL_WORDS, `Documentation: ${review.source.url}`, `Read on ${review.source.retrievedAt}, page digest ${review.source.sha256.slice(0, 16)}.`, `Revision ${String(review.revision)}.`]
-      : [record.recordedFrom === "test_account" ? "Recorded with the company's test account." : record.recordedFrom === "written" ? "Written by hand." : "Recorded from synthetic inputs.", `Revision ${String(review.revision)}.`] },
+    { title: "Where it came from", lines: cameFromLines(record, review) },
   ];
   return {
     kind: "approve_fixture_set", subjectId: record.digest.slice(0, 40), ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
@@ -441,7 +449,7 @@ export function createFixtureStore(deps: FixtureStoreDependencies): FixtureStore
       if (!parsed.success) return { ok: false, reason: "invalid" };
       const set = parsed.data;
       // A set drafted from public documentation names the page it came from, and is never passed off as a recording: it is `written`, so it can never be the "first from a test account".
-      if (set.origin === "imported" && (set.source === undefined || input.recordedFrom !== "written")) return { ok: false, reason: "invalid" };
+      if (importedRefused(set, input.recordedFrom)) return { ok: false, reason: "invalid" };
       const canonical = canonicalJson(set);
       const bytes = new TextEncoder().encode(canonical);
       if (bytes.length > FIXTURE_SET_MAX_BYTES) return { ok: false, reason: "too_large" };
@@ -473,7 +481,7 @@ export function createFixtureStore(deps: FixtureStoreDependencies): FixtureStore
       if (refused !== undefined) return { ok: false, reason: refused };
       const rows = await deps.index.listByDependency(orgId, project, dependencyId);
       const records = rows.filter((row) => row.orgId === orgId && row.project === project && row.status === "approved" && row.scanClean === true && row.storeId === fixtureStoreId(orgId, project, row.digest))
-        .sort((a, b) => ((b.decidedAt ?? "") < (a.decidedAt ?? "") ? -1 : (b.decidedAt ?? "") > (a.decidedAt ?? "") ? 1 : 0));
+        .sort((a, b) => (b.decidedAt ?? "").localeCompare(a.decidedAt ?? ""));
       return { ok: true, records };
     },
     async record(orgId, project, digest) {

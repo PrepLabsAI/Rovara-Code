@@ -83,7 +83,25 @@ export const FIXTURE_DRAFT_REFUSAL_WORDS: Readonly<Record<FixtureDraftRefusal, s
   too_large: "The draft was larger than a fake may be.",
 });
 
-/** The words a card and the evidence use for a set drafted from public documentation. Fixed; the service name is the table's, never a page's. */
+/**
+ * The words a card and the evidence use for a set drafted from public documentation. Fixed; the service name is the table's, never a page's.
+ *
+ * Owner decision 12-13: a check answered by an APPROVED, digest-pinned fake of this kind is ADDED evidence, never a lesser one. A pass is shown as supporting evidence and never lowers a verdict or holds a pull request;
+ * when the check also failed on the original code and passes on the change (the ordinary proof rule) it counts toward Proven, labelled with `docsFakeLabel`. It is never hidden and never counted as a test against the real service
+ * (its trust class stays "Made by Rovara" in the evidence of every dependency).
+ */
 export const DOCS_FAKE_APPROVAL_WORDS = "Drafted by Rovara from the service's public API documentation. Nothing uses it until a person approves it; a request it has no answer for fails.";
+const DocsFakeServiceSchema = plain(60);
+export const docsFakeServiceSchema = DocsFakeServiceSchema;
 export const docsFakeLabel = (service: string): string => `against a Rovara-made fake of ${service} (from its public API docs)`;
-export const docsFakeAlsoTestedLine = (service: string): string => `Rovara also tested this against a fake of ${service} built from its public API docs`;
+/** "Rovara also tested this against a fake of Stripe built from its public API docs: passed". */
+export const docsFakeAlsoTestedLine = (service: string, passed = true): string => `Rovara also tested this against a fake of ${service} built from its public API docs: ${passed ? "passed" : "did not pass"}`;
+const joinNames = (names: readonly string[]): string => { const unique = [...new Set(names)]; return unique.length <= 2 ? unique.join(" and ") : `${unique.slice(0, -1).join(", ")} and ${unique.at(-1)!}`; };
+/** For a count line: "also tested against a Rovara-made fake of Stripe built from its public API docs". */
+export const docsFakeSupportWords = (services: readonly string[]): string => `also tested against a Rovara-made fake of ${joinNames(services)} built from its public API docs`;
+
+/** The service of an approved docs fake that answered a result, or undefined. Only a result that says a Rovara-made fake answered it AND names the service counts; a mark alone keeps every old reading. */
+export const docsFakeOf = (result: { madeByRovara?: true | undefined; docsFake?: string | undefined }): string | undefined => (result.madeByRovara === true ? result.docsFake : undefined);
+/** The fields a result carries forward when a fake answered it: `madeByRovara` always, and the service when it is an approved docs fake. */
+export const madeFieldsOf = (result: { madeByRovara?: true | undefined; docsFake?: string | undefined }): { madeByRovara?: true; docsFake?: string } =>
+  result.madeByRovara === true ? { madeByRovara: true as const, ...(result.docsFake === undefined ? {} : { docsFake: result.docsFake }) } : {};

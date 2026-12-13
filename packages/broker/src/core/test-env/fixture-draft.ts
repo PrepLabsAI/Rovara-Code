@@ -39,7 +39,7 @@ export async function readDocsPage(source: OutsideDocsSource, address: string, p
 
 export interface DraftPrompt { system: string; user: string }
 /** The model step. It gets the prompt and answers with JSON (any value); this module checks it. */
-export interface DraftModelPort { draft(prompt: DraftPrompt): Promise<unknown | undefined> }
+export interface DraftModelPort { draft(prompt: DraftPrompt): Promise<unknown> }
 
 const SYSTEM = [
   "You draft FAKE answers of a third-party HTTP API for a software project's tests, from the service's public documentation.",
@@ -102,6 +102,35 @@ export interface FixtureDraft {
   preview: string[];
 }
 
+type Answer = z.infer<typeof AnswerSchema>;
+
+/** Every answer must name a detected operation and a path that fits it, stay within its bounds, and hold nothing shaped like a secret. The refusal, or the count of answers per operation. */
+function checkAnswers(answers: readonly Answer[], byKey: ReadonlyMap<string, OutsideOperation>): FixtureDraftRefusal | Map<string, number> {
+  const perOperation = new Map<string, number>();
+  let total = 0;
+  for (const answer of answers) {
+    const operation = byKey.get(answer.operation);
+    // A call the project does not make is never faked.
+    if (operation === undefined || !pathFitsTemplate(operation.path, answer.path)) return "operation_not_used";
+    perOperation.set(answer.operation, (perOperation.get(answer.operation) ?? 0) + 1);
+    if ((perOperation.get(answer.operation) ?? 0) > DRAFT_ANSWERS_PER_OPERATION_MAX) return "too_large";
+    const bodies = [textOf(answer.responseBody), answer.requestBody === undefined ? "" : textOf(answer.requestBody)];
+    if (bodies.some((body) => bytesOf(body) > DRAFT_BODY_MAX_BYTES)) return "too_large";
+    total += bodies.reduce((sum, body) => sum + bytesOf(body), 0);
+    if (stringsIn([answer.requestBody, answer.responseBody]).some((text) => looksLikeSecretValue(text))) return "secret_in_draft";
+  }
+  return total > DRAFT_TOTAL_MAX_BYTES ? "too_large" : perOperation;
+}
+
+/** The set's entries: each answer as a request and its recorded answer, hashed here. */
+function entriesOf(answers: readonly Answer[], byKey: ReadonlyMap<string, OutsideOperation>, shell: Pick<FixtureSet, "dependency" | "match">): FixtureEntry[] {
+  return answers.map((answer) => {
+    const body = answer.requestBody === undefined ? "" : textOf(answer.requestBody);
+    const request = { method: byKey.get(answer.operation)!.method, path: answer.path, contentType: body === "" ? "" : (answer.requestContentType ?? "application/json"), body };
+    return fixtureEntry(shell, request, { status: answer.status, headers: [], contentType: "application/json", body: textOf(answer.responseBody), latencyMs: 0 });
+  });
+}
+
 /**
  * The set for the model's answer, or the fixed reason it is refused. Pure. Every answer must name a detected operation and a concrete path that fits it; a duplicate request, a body past its bound, a draft past its total, a
  * secret-shaped string, or a set the contract's own schema or the data guard refuses, refuses the whole draft: a half-checked draft is never offered.
@@ -112,30 +141,13 @@ export function buildFixtureSet(input: { service: OutsideDocsSource; operations:
   const parsed = DraftAnswerSchema.safeParse(input.answer);
   if (!parsed.success) return { ok: false, reason: "answer_invalid" };
   const byKey = new Map(operations.map((operation) => [outsideOperationKey(operation), operation]));
-  const perOperation = new Map<string, number>();
-  let total = 0;
-  for (const answer of parsed.data.answers) {
-    const operation = byKey.get(answer.operation);
-    // A call the project does not make is never faked.
-    if (operation === undefined || !pathFitsTemplate(operation.path, answer.path)) return { ok: false, reason: "operation_not_used" };
-    perOperation.set(answer.operation, (perOperation.get(answer.operation) ?? 0) + 1);
-    if ((perOperation.get(answer.operation) ?? 0) > DRAFT_ANSWERS_PER_OPERATION_MAX) return { ok: false, reason: "too_large" };
-    const bodies = [textOf(answer.responseBody), answer.requestBody === undefined ? "" : textOf(answer.requestBody)];
-    if (bodies.some((body) => bytesOf(body) > DRAFT_BODY_MAX_BYTES)) return { ok: false, reason: "too_large" };
-    total += bodies.reduce((sum, body) => sum + bytesOf(body), 0);
-    if (stringsIn([answer.requestBody, answer.responseBody]).some((text) => looksLikeSecretValue(text))) return { ok: false, reason: "secret_in_draft" };
-  }
-  if (total > DRAFT_TOTAL_MAX_BYTES) return { ok: false, reason: "too_large" };
+  const checked = checkAnswers(parsed.data.answers, byKey);
+  if (typeof checked === "string") return { ok: false, reason: checked };
+  const perOperation = checked;
   const ignorePaths = [...new Set(parsed.data.answers.flatMap((answer) => answer.ignorePaths ?? []))].slice(0, 20);
   const dependency = { id: testEnvDependencyIdFromName(input.service.name), family: `http:${input.service.host}`, protocol: "http_json" as const, target: input.service.host };
   const shell = { dependency, match: { ignorePaths } };
-  const entries: FixtureEntry[] = [];
-  for (const answer of parsed.data.answers) {
-    const method = byKey.get(answer.operation)!.method;
-    const body = answer.requestBody === undefined ? "" : textOf(answer.requestBody);
-    const request = { method, path: answer.path, contentType: body === "" ? "" : (answer.requestContentType ?? "application/json"), body };
-    entries.push(fixtureEntry(shell, request, { status: answer.status, headers: [], contentType: "application/json", body: textOf(answer.responseBody), latencyMs: 0 }));
-  }
+  const entries = entriesOf(parsed.data.answers, byKey, shell);
   const built = {
     schemaVersion: 2, dependency, origin: "imported", revision: 1, syntheticOnly: true,
     source: { url: input.page.url, sha256: input.page.sha256, retrievedAt: input.today },

@@ -1,5 +1,6 @@
 // Fakes drafted from a service's public API documentation (owner decision 12-13): detection of the outside operations, the draft (only those operations, its source recorded), the person's approval through the fixture
 // store, and what the plan does with an approved or an unapproved set.
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   DOCS_FAKE_APPROVAL_WORDS, FixtureSetSchema, OUTSIDE_DOCS_SOURCES, TestEnvironmentBodySchema, fixtureSetDigest, outsideDocsSourceOf, outsideDocsUrlAllowed, type FixtureSet, type OrgId, type OutsideOperation, type TestEnvProdDeny,
@@ -96,7 +97,7 @@ describe("where the documentation may be read from", () => {
   it("hashes the exact bytes read, and says too large or unreadable in fixed words", async () => {
     const bytes = new TextEncoder().encode("charges create docs");
     const ok = await readDocsPage(STRIPE, DOCS_URL, { fetch: () => Promise.resolve({ ok: true, finalUrl: DOCS_URL, bytes }) });
-    expect(ok).toMatchObject({ ok: true, page: { url: DOCS_URL, text: "charges create docs", sha256: expect.stringMatching(/^[a-f0-9]{64}$/u) } });
+    expect(ok).toMatchObject({ ok: true, page: { url: DOCS_URL, text: "charges create docs", sha256: createHash("sha256").update(bytes).digest("hex") } });
     expect(await readDocsPage(STRIPE, DOCS_URL, { fetch: () => Promise.resolve({ ok: false, reason: "too_large" }) })).toEqual({ ok: false, reason: "docs_too_large" });
     expect(await readDocsPage(STRIPE, DOCS_URL, { fetch: () => Promise.reject(new Error("net")) })).toEqual({ ok: false, reason: "docs_unreadable" });
   });
@@ -290,7 +291,7 @@ describe("approval is what makes a drafted set usable", () => {
     if (!submitted.ok) throw new Error(submitted.reason);
     await store.approve(ORG, "other", submitted.record.digest, verifiedFixtureDecision({ orgId: ORG, project: "other", actor: "maya", role: "maintainer", action: "approve", digest: submitted.record.digest, signedInAt: undefined, schemaSynth: false })!);
     expect(await approvedFixturesForDependencies(store, ORG, PROJ, ["stripe"])).toEqual([]);
-    expect(await approvedFixturesForDependencies(store, "org_bbbbbbbbbbbbbbbbbbbb" as OrgId, "other", ["stripe"])).toEqual([]);
+    expect(await approvedFixturesForDependencies(store, "org_bbbbbbbbbbbbbbbbbbbb", "other", ["stripe"])).toEqual([]);
     expect(await approvedFixturesForDependencies(store, ORG, "other", ["stripe"])).toHaveLength(1);
   });
 });

@@ -122,6 +122,20 @@ function baseAddressNames(text: string): string[] {
   return [...names];
 }
 
+function groupByHost(found: readonly Found[]): Map<string, Map<string, OutsideOperation>> {
+  const byHost = new Map<string, Map<string, OutsideOperation>>();
+  for (const item of found) {
+    const operations = byHost.get(item.host) ?? new Map<string, OutsideOperation>();
+    const key = outsideOperationKey(item);
+    const known = operations.get(key);
+    const seen = { file: item.file, line: item.line, inTest: item.inTest };
+    if (known !== undefined) { if (known.seen.length < 8) known.seen.push(seen); }
+    else if (operations.size < OUTSIDE_OPERATIONS_MAX) operations.set(key, { host: item.host, name: item.name.slice(0, 80), method: item.method, path: item.path, seen: [seen] });
+    byHost.set(item.host, operations);
+  }
+  return byHost;
+}
+
 /** The outside operations of a repository's code and tests, grouped by service. Bounded: 400 files, 8 services, 16 operations each, 8 places each. */
 export async function detectOutsideOperations(repo: RepositoryReader): Promise<OutsideDetection> {
   const paths = repo.paths.filter((path) => CODE_FILE.test(path) && !SKIP_DIRS.test(path));
@@ -137,16 +151,7 @@ export async function detectOutsideOperations(repo: RepositoryReader): Promise<O
     const names = baseAddressNames(text);
     for (const host of new Set(here.map((item) => item.host))) envByHost.set(host, new Set([...(envByHost.get(host) ?? []), ...names]));
   }
-  const byHost = new Map<string, Map<string, OutsideOperation>>();
-  for (const item of found) {
-    const operations = byHost.get(item.host) ?? new Map<string, OutsideOperation>();
-    const key = outsideOperationKey(item);
-    const known = operations.get(key);
-    const seen = { file: item.file, line: item.line, inTest: item.inTest };
-    if (known !== undefined) { if (known.seen.length < 8) known.seen.push(seen); }
-    else if (operations.size < OUTSIDE_OPERATIONS_MAX) operations.set(key, { host: item.host, name: item.name.slice(0, 80), method: item.method, path: item.path, seen: [seen] });
-    byHost.set(item.host, operations);
-  }
+  const byHost = groupByHost(found);
   const services = [...byHost.entries()].sort(([left], [right]) => (left < right ? -1 : 1)).slice(0, OUTSIDE_SERVICES_MAX).map(([host, operations]) => {
     const source = outsideDocsSourceOf(host);
     return { host, name: source?.name ?? host, hasDocsSource: source !== undefined, operations: [...operations.values()], envNames: [...(envByHost.get(host) ?? [])].sort().slice(0, 4) };

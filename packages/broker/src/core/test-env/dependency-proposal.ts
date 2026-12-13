@@ -51,7 +51,7 @@ export function proposeDependencies(candidates: readonly TestEnvDependencyCandid
   let leftOut = 0;
   for (const candidate of candidates) {
     try {
-      const one = proposeOne(candidate, catalog, context);
+      const one = proposeCandidate(candidate, catalog, context);
       if (one === undefined) leftOut += 1;
       else proposed.push(one);
     } catch {
@@ -99,8 +99,9 @@ function proposeFake(candidate: TestEnvDependencyCandidate, catalog: VerifiedCat
   return parsed.success ? parsed.data : undefined;
 }
 
+const proposeCandidate = (candidate: TestEnvDependencyCandidate, catalog: VerifiedCatalog, context: DependencyProposalContext): TestEnvDependency | undefined => (candidate.family.startsWith("http:") ? proposeFake(candidate, catalog, context) : proposeOne(candidate, catalog, context));
+
 function proposeOne(candidate: TestEnvDependencyCandidate, catalog: VerifiedCatalog, context: DependencyProposalContext): TestEnvDependency | undefined {
-  if (candidate.family.startsWith("http:")) return proposeFake(candidate, catalog, context);
   const id = idOfFamily(candidate.family);
   if (id === undefined) return undefined;
   // Tests that fake it themselves, and anything the chooser would back with something else, are not proposed: only real software from the catalog, and Rovara local AWS for the services the catalog entry puts in a chooser tier.

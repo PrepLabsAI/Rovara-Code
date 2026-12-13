@@ -259,7 +259,6 @@ export const FixtureSetSchema = z
     const problem = (path: (string | number)[], message: string) => context.addIssue({ code: "custom", path, message });
     if ((set.origin === "recorded") !== (set.recordedAt !== undefined)) problem(["recordedAt"], "a recorded set says when, and no other set does");
     if (set.writtenBy !== undefined && set.origin !== "written") problem(["writtenBy"], "only a written set says who wrote it");
-    if (set.source !== undefined && set.origin !== "imported") problem(["source"], "only an imported set names the documentation it came from");
     if (new Set(set.match.ignorePaths).size !== set.match.ignorePaths.length) problem(["match", "ignorePaths"], "a path is listed once");
     if (new Set(set.match.query ?? []).size !== (set.match.query ?? []).length) problem(["match", "query"], "a parameter is listed once");
     if (set.match.ignorePaths.length > 0 && set.dependency.protocol === "aws_query") problem(["match", "ignorePaths"], "a form-encoded body has no JSON pointers");
@@ -289,6 +288,9 @@ export const FixtureSetSchema = z
       if (entry.requestHash !== fixtureRequestHash(set, entry.request)) problem(["entries", index, "requestHash"], "an entry's hash is the hash of its own request");
     });
     if (new TextEncoder().encode(JSON.stringify(set)).length > FIXTURE_SET_MAX_BYTES) problem([], "a fixture set is at most 4 MiB");
+  })
+  .superRefine((set, context) => {
+    if (set.source !== undefined && set.origin !== "imported") context.addIssue({ code: "custom", path: ["source"], message: "only an imported set names the documentation it came from" });
   });
 export type FixtureSet = z.infer<typeof FixtureSetSchema>;
 

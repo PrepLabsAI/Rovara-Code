@@ -7,14 +7,11 @@
 // (the page reads a missing member as "Unknown"). Every text that came from a repository, a worker or a model goes through `words` (control and direction characters removed, then redacted, one line, made inert, cut); the words the page
 // shows for a state, a scenario, a review and a missing part are fixed here (`CHECKS_WORDS`). Counts and lists are bounded. Anything that is source code or about source code (failing test names and causes, review findings' files and text,
 // the security scan's items, the output and screenshot links) is shown only when `codeDetails` says the reader may read code.
-import {
-  FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, NOT_VERIFIED_WORDS, agentRerunSentence, blockingFindings, failureCauseWords, findingAccepted, testStrengthLines, reviewFindingBlocks, reviewNoteFindings, reviewGateLine, reviewGateOfReport, securityScopeSentence, notChangingReference, repositoriesNeedingPullRequest, workflowSelectedChecks,
-  type EvidencePack, type EvidenceView, type PlanDocument, type WorkflowReviewReport, type WorkflowSnapshot,
-} from "@agentx/contracts";
+import { FAILURE_CAUSES_LISTED_MAX, FailureCausesSchema, NOT_VERIFIED_WORDS, agentRerunSentence, blockingFindings, failureCauseWords, findingAccepted, testStrengthLines, reviewFindingBlocks, reviewNoteFindings, reviewGateLine, reviewGateOfReport, securityScopeSentence, notChangingReference, repositoriesNeedingPullRequest, workflowSelectedChecks, type EvidencePack, type EvidenceView, type PlanDocument, type WorkflowReviewReport, type WorkflowSnapshot, docsFakeOf, docsFakeLabel } from "@agentx/contracts";
 import { proofWords, reviewDidNotFinish } from "../../core-host/app/proof-report.js";
 import { securityRecordFor } from "../decisions/security-tier.js";
 
-/** `faked`: a Rovara-made fake answered an outside call of the check, so it is never change proof (DEC 234); it is not shown as Passed. */
+/** `faked`: a Rovara-made fake (not an approved one drafted from public API docs) answered an outside call of the check, so it is never change proof (DEC 234); it is not shown as Passed. A check an approved docs fake answered is `passed`, with `fake` on its row (owner decision 12-13). */
 export const CHECK_STATES = ["not_run", "running", "passed", "flaky", "failed", "unverified", "out_of_date", "known_failing", "faked"] as const;
 export type CheckState = (typeof CHECK_STATES)[number];
 /** `partial`: the reviewer saw only part of the diff. `findings_accepted`: every blocking finding was accepted by the owner. */
@@ -52,6 +49,8 @@ export interface CheckRowView {
   ranOn?: { commit?: string; at?: string };
   /** Why a check gave no verdict on the change ("couldn't run: pnpm isn't installed", "couldn't run: needs secret NAME") or that it "already failing before this change". */
   reason?: string;
+  /** Added evidence (owner decision 12-13): the check passed or failed against an approved, digest-pinned Rovara-made fake built from the service's public API docs ("against a Rovara-made fake of Stripe (from its public API docs)"). Additive. */
+  fake?: string;
   failures?: Array<{ test: string; cause?: string }>; failuresNotListed?: number;
   output?: CheckLinkView; screenshots?: CheckLinkView[]; retention?: "kept" | "expired" | "withheld";
 }
@@ -155,7 +154,8 @@ const couldNotRun = (result: VerificationResult): boolean => result.status === "
 /** A recorded PASS: the kept check must not say it failed (two facts that disagree are "Couldn't verify"), and a Rovara-made fake never makes a pass. */
 function passedResult(result: VerificationResult, packed: PackCheck | undefined): CheckState {
   if (packed !== undefined && FAILED_AFTER.has(packed.after)) return "unverified";
-  return result.madeByRovara === true ? "faked" : passedState(packed);
+  // Owner decision 12-13: an approved fake drafted from public API docs is added evidence, so the check reads as passed (and the row says what answered it); any other Rovara-made fake stays "faked".
+  return result.madeByRovara === true && docsFakeOf(result) === undefined ? "faked" : passedState(packed);
 }
 
 function stateOfResult(result: VerificationResult, verified: Verified, running: boolean, packed: PackCheck | undefined): CheckState {
@@ -166,6 +166,12 @@ function stateOfResult(result: VerificationResult, verified: Verified, running: 
 }
 
 /** The words of a row that did not give a verdict on the change: why it could not run, or that it failed before the change too. Nothing for any other row. */
+/** The words for a check an approved docs fake answered (a fixed sentence with the service's name), or undefined. */
+export function docsFakeNoteOf(workflow: WorkflowSnapshot, checkId: string): string | undefined {
+  const service = docsFakeOf(workflow.verification?.results.find((entry) => entry.checkId === checkId) ?? {});
+  return service === undefined ? undefined : docsFakeLabel(service);
+}
+
 export function reasonOf(workflow: WorkflowSnapshot, verified: Verified, checkId: string, state: CheckState): string | undefined {
   if (verified.kind !== "current") return undefined;
   if (state === "known_failing") return CHECKS_WORDS.alreadyFailing;
@@ -378,7 +384,7 @@ function rowOf(context: RowContext, id: string, label: string, kind: string | un
   const ran = state === "not_run" || state === "running" ? undefined : ranOnOf(context.verified);
   return {
     id: words(id, 120), label: words(label, 200), kind: kind === undefined ? "other" : words(kind, 40), state, proves: claims.map((claim) => words(claim, 60)),
-    ...opt("what", options.what), ...opt("reason", own ? reasonOf(context.workflow, context.verified, resultId, state) : undefined), ...opt("before", own ? outcomeOf(pack?.before) : undefined), ...opt("after", own ? outcomeOf(pack?.after) : undefined), ...opt("ranOn", ran),
+    ...opt("what", options.what), ...opt("reason", own ? reasonOf(context.workflow, context.verified, resultId, state) : undefined), ...opt("fake", own ? docsFakeNoteOf(context.workflow, resultId) : undefined), ...opt("before", own ? outcomeOf(pack?.before) : undefined), ...opt("after", own ? outcomeOf(pack?.after) : undefined), ...opt("ranOn", ran),
     ...failuresPart(own && context.codeDetails ? failuresOf(pack, context.budget) : undefined), ...linksOfRow(context, resultId, options.scenarioId),
   };
 }
