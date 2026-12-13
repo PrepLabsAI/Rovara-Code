@@ -7,7 +7,7 @@ import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-m
 import { recoveryRowKey } from "../../packages/broker/src/core/merge/store.js";
 import { taskKey } from "../../packages/broker/src/core/task-flow/keys.js";
 import { fixedCodeSettings } from "../../packages/broker/src/core/merge/defaults.js";
-import { createMergeTrackingService, createMilestoneService, wakeMergeTracking, DUE_CANDIDATES_MAX, OVERDUE_FIRST_MS, SWEEP_MAX_ROWS, VERIFY_OWED_FIRST_MAX, VERIFY_OWED_REQUESTS } from "../../packages/broker/src/services/merge-tracking.js";
+import { createMergeTrackingService, createMilestoneService, wakeMergeTracking, DUE_SCAN_MAX, FRESH_FIRST_MAX, OVERDUE_FIRST_MS, SWEEP_MAX_ROWS, VERIFY_OWED_FIRST_MAX, VERIFY_OWED_REQUESTS } from "../../packages/broker/src/services/merge-tracking.js";
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
 import type * as FeedbackServiceModule from "../../packages/broker/src/core/pr-feedback/service.js";
 import type * as MergeTrackingModule from "../../packages/broker/src/core/merge/merge-tracking.js";
@@ -61,10 +61,11 @@ async function world(options: { pollMs?: number; drift?: boolean } = {}) {
     requestScope: withGithubRequestContext, log: (entry) => entries.push(entry), rowMinMs: 0, ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
   });
   const taskIds: string[] = [TASK_ID];
-  const addTasks = async (count: number): Promise<string[]> => {
+  // `from`: where the ids of this call start, so a later call adds tasks of its own.
+  const addTasks = async (count: number, from = 0): Promise<string[]> => {
     const meta = (await w.h.store.get(taskKey(TASK_ID)))!;
     const added: string[] = [];
-    for (let n = 0; n < count; n += 1) {
+    for (let n = from; n < from + count; n += 1) {
       const id = `${String(n + 10).padStart(2, "0")}000000-0000-4000-8000-000000000000`;
       const workflow = JSON.parse(JSON.stringify(meta["workflow"])) as { taskId: string };
       await w.h.store.put({ item: { ...meta, ...taskKey(id), taskId: id, workflow: { ...workflow, taskId: id } } });
@@ -255,18 +256,24 @@ describe("a row whose changed files were not read is read again first (beta 2026
     hooks.current.verify = async (taskId) => { order.push(taskId); return "verified"; };
     await w.tracking.sweep({ budgetMs: 3_000 });
     expect(VERIFY_OWED_FIRST_MAX).toBe(1);
-    // The plain row (no failure) is read second; the other owed rows come after it, by the fairness order.
-    expect(order).toEqual([others[0], TASK_ID, ...others.slice(1)]);
+    // The overdue slot is second (all rows are due since 0: the first of the others in fairness order, an owed row); then the plain row (no failure, never read: fresh); the other owed rows come after it, by the fairness order.
+    expect(order).toEqual([others[0], others[1], TASK_ID, ...others.slice(2)]);
   });
 });
 
-it("reads at most DUE_CANDIDATES_MAX owned due rows before it picks, and still tracks only SWEEP_MAX_ROWS", async () => {
+it("reads every row of the index up to DUE_SCAN_MAX before it picks, so the best due row is picked wherever its key sorts, and still tracks only SWEEP_MAX_ROWS", async () => {
   const w = await world();
-  await w.addTasks(DUE_CANDIDATES_MAX + 5);
+  const others = await w.addTasks(120);
+  const now = w.clock.ms;
+  // Every row read before and quiet, except the one whose key sorts last (on the second page of the index): it is new.
+  const last = [...others].sort().at(-1)!;
+  for (const id of [TASK_ID, ...others]) if (id !== last) await w.h.store.update({ key: recoveryRowKey(id), ops: [change.set("lastAttemptAt", now - 600_000), change.set("quiet", 20), change.set("nextAttemptAt", now - 300_000)] });
   const order: string[] = [];
   hooks.current.reconcile = async (taskId) => { order.push(taskId); return { kind: "OBSERVED" }; };
   expect(await w.tracking.sweep({ budgetMs: 3_000 })).toEqual({ attempted: SWEEP_MAX_ROWS });
   expect(order).toHaveLength(SWEEP_MAX_ROWS);
+  expect(order[0]).toBe(last);
+  expect(DUE_SCAN_MAX).toBeGreaterThanOrEqual(150);
 });
 
 // D1-2 (ruling g): a task of the retired old workflow (same company, an open pull request, a WORKFLOW_MERGE_RECOVERY row, no core mark) is left exactly as it is: the sweep neither reads GitHub
@@ -470,7 +477,8 @@ describe("a row that failed once is not starved by healthy rows that are due aga
     const w = await world();
     const others = await w.addTasks(3);
     const now = w.clock.ms;
-    await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("nextAttemptAt", now - 1_000)] });
+    // Read before (not fresh: a fresh row goes before the overdue one, tested below).
+    await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("nextAttemptAt", now - 1_000), change.set("lastAttemptAt", now - 61_000)] });
     for (const [index, id] of others.entries()) await w.h.store.update({ key: recoveryRowKey(id), ops: [change.set("attempts", 3), change.set("lastAttemptAt", now - 600_000 + index), change.set("nextAttemptAt", now - OVERDUE_FIRST_MS - 10_000 * (3 - index))] });
     const order: string[] = [];
     hooks.current.reconcile = async (taskId) => { order.push(taskId); return { kind: "OBSERVED" }; };
@@ -568,14 +576,171 @@ describe("a row whose read alone spends the pass's whole allowance (beta 2026-12
     expect(done["lastFailure"]).toBeUndefined();
   });
 
-  it("a row left claimed is read alone, with the whole pass", async () => {
+  it("a row left claimed twice in a row is read alone, with the whole pass (once can be the rows before it in the same pass: it shares)", async () => {
     const w = await world();
     const [other] = await w.addTasks(1) as [string];
-    await w.h.store.update({ key: recoveryRowKey(other), ops: [change.set("lastFailure", "pass_allowance")], condition: when.present() });
-    await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("attempts", 1)], condition: when.present() });
+    await w.h.store.update({ key: recoveryRowKey(other), ops: [change.set("lastFailure", "pass_allowance"), change.set("attempts", 2)], condition: when.present() });
+    await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("attempts", 3)], condition: when.present() });
     const read: string[] = [];
     hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED" }; };
     await w.tracking.sweep({ budgetMs: 1_000 });
     expect(read).toEqual([other]);
+  });
+});
+
+// Beta 2026-12-13: 126 open sessions, 94 tracking rows, 89 of them due at once; a pass read one or two rows, and each new pull request was read once, cut off by the pass's allowance (claimed: one failed attempt,
+// `pass_allowance`), then sorted behind 38 old quiet rows and not read again for 30 to 75 minutes. These model 150 open pull requests with two rows read a pass, as on prod (rowMinMs 6 s, a 20 s sweep), and the old rows
+// always due (more rows want a read than a pass can give).
+describe("150 open pull requests, two rows read a pass", () => {
+  const prodLike = (w: Awaited<ReturnType<typeof world>>) => createMergeTrackingService({
+    flow: w.h.deps, registry: w.registry, companyId: ORG, milestones: createMilestoneService({ store: w.h.store, now: () => w.clock.ms }), people: w.people,
+    settings: fixedCodeSettings({ allowSelfApproval: true, mergeMethod: "squash", codeReviewers: [], revision: 1 }), now: () => w.clock.ms, requestScope: withGithubRequestContext, rowMinMs: 6_000, log: (entry) => w.entries.push(entry),
+  });
+  const set = (w: Awaited<ReturnType<typeof world>>, id: string, fields: Record<string, number | string>) => w.h.store.update({ key: recoveryRowKey(id), ops: Object.entries(fields).map(([name, value]) => change.set(name, value)) });
+  /** 150 rows read before, quiet for passes, due for minutes: pull requests that wait for a person. */
+  const crowd = async (w: Awaited<ReturnType<typeof world>>): Promise<string[]> => {
+    const old = [TASK_ID, ...await w.addTasks(149)];
+    for (const [index, id] of old.entries()) await set(w, id, { attempts: 0, quiet: 20 + (index % 7), lastAttemptAt: w.clock.ms - 600_000 - index, nextAttemptAt: w.clock.ms - 300_000 - index, lastHintAt: w.clock.ms - 900_000 });
+    return old;
+  };
+  /** After a pass: every old row is due again (on beta the due rows outnumbered what passes read, all day). */
+  const keepDue = async (w: Awaited<ReturnType<typeof world>>, old: readonly string[]) => {
+    for (const id of old) await set(w, id, { nextAttemptAt: w.clock.ms - 300_000 });
+  };
+
+  it("a new pull request is read in the first pass, ahead of 150 rows that are due", async () => {
+    const w = await world();
+    const tracking = prodLike(w);
+    await crowd(w);
+    const [fresh] = await w.addTasks(1, 500) as [string];
+    const read: string[] = [];
+    hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED" }; };
+    expect(await tracking.sweep({ budgetMs: 20_000 })).toEqual({ attempted: 2 });
+    expect(read[0]).toBe(fresh);
+    expect(w.entries.find((entry) => entry["event"] === "sweep.pass")).toMatchObject({ candidates: SWEEP_MAX_ROWS, fresh: 1, slots: 2, attempted: 2 });
+  });
+
+  it("a no-CI pull request is read again within a pass each time it comes due, and settles about a pass after its wait ends, not after a round of 150 rows", async () => {
+    const w = await world();
+    const tracking = prodLike(w);
+    const old = await crowd(w);
+    const pushedAt = w.clock.ms;
+    const settleEnds = pushedAt + 5 * 60_000;
+    const [fresh] = await w.addTasks(1, 500) as [string];
+    const reads: number[] = [];
+    let settledAt: number | undefined;
+    // What `readCi` answers for a head with nothing reported: "look again when the wait ends" until it has ended, then the answer (no CI).
+    hooks.current.reconcile = async (taskId) => {
+      if (taskId !== fresh) return { kind: "OBSERVED" };
+      reads.push(w.clock.ms);
+      if (w.clock.ms < settleEnds) return { kind: "OBSERVED", nextAt: settleEnds };
+      settledAt ??= w.clock.ms;
+      return { kind: "OBSERVED" };
+    };
+    for (let pass = 0; pass < 15 && settledAt === undefined; pass += 1) {
+      await tracking.sweep({ budgetMs: 20_000 });
+      await keepDue(w, old);
+      w.clock.ms += 60_000;
+    }
+    expect(reads[0]).toBe(pushedAt);
+    expect(settledAt).toBeDefined();
+    // Read in the first pass at which it was due again after the wait: within a minute (one pass) of it.
+    expect(settledAt! - settleEnds).toBeLessThanOrEqual(60_000);
+  });
+
+  it("new pull requests that a pass's allowance cut off (claimed, one attempt, pass_allowance) are read before the old quiet rows", async () => {
+    const w = await world();
+    const tracking = prodLike(w);
+    const old = await crowd(w);
+    const cut = await w.addTasks(5, 500);
+    for (const [index, id] of cut.entries()) await set(w, id, { attempts: 1, lastFailure: "pass_allowance", quiet: 0, lastAttemptAt: w.clock.ms - 120_000 - index, nextAttemptAt: w.clock.ms - 60_000, lastHintAt: w.clock.ms - 900_000 });
+    const read: string[] = [];
+    hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED" }; };
+    for (let pass = 0; pass < 5; pass += 1) {
+      await tracking.sweep({ budgetMs: 20_000 });
+      await keepDue(w, old);
+      w.clock.ms += 60_000;
+    }
+    // Five rows, two a pass with one of them the overdue slot (an old row): all five within five passes. Before, they waited behind every old row with no failure: 30 to 75 minutes on beta.
+    expect(cut.every((id) => read.includes(id))).toBe(true);
+    for (const id of cut) expect(await w.row(id)).toMatchObject({ attempts: 0 });
+  });
+
+  it("CI that finished (a webhook's wake) on an old quiet pull request is read in the next pass", async () => {
+    const w = await world();
+    const tracking = prodLike(w);
+    const old = await crowd(w);
+    const woken = old[77]!;
+    // Read a minute ago and not due for minutes: the wake makes it due now (no failures, so nothing holds it back).
+    await set(w, woken, { lastAttemptAt: w.clock.ms - 60_000, nextAttemptAt: w.clock.ms + 240_000 });
+    await wakeMergeTracking(w.h.store, woken, w.clock.ms);
+    const read: string[] = [];
+    hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED" }; };
+    await tracking.sweep({ budgetMs: 20_000 });
+    expect(read[0]).toBe(woken);
+  });
+
+  it("beta's CI-gated pull request: read once and cut off by the allowance (claimed), then its CI finished: the webhook's wake makes it due once its one-minute failure wait ends, and that pass reads it first", async () => {
+    const w = await world();
+    const tracking = prodLike(w);
+    await crowd(w);
+    const [gated] = await w.addTasks(1, 500) as [string];
+    await set(w, gated, { attempts: 1, lastFailure: "pass_allowance", quiet: 0, lastAttemptAt: w.clock.ms - 30_000, nextAttemptAt: w.clock.ms + 30_000, lastHintAt: w.clock.ms - 900_000 });
+    await wakeMergeTracking(w.h.store, gated, w.clock.ms);
+    const read: string[] = [];
+    hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED" }; };
+    w.clock.ms += 30_000;
+    await tracking.sweep({ budgetMs: 20_000 });
+    expect(read[0]).toBe(gated);
+    expect(await w.row(gated)).toMatchObject({ attempts: 0 });
+  });
+
+  it("fresh rows cannot take every pass: at most FRESH_FIRST_MAX go first, the rest follow, and a pass still reads the longest-overdue row when it has a slot for it", async () => {
+    const w = await world();
+    await crowd(w);
+    const fresh = await w.addTasks(4, 500);
+    // Opened a moment ago (due since then, not overdue).
+    for (const id of fresh) await set(w, id, { nextAttemptAt: w.clock.ms - 1_000 });
+    const order: string[] = [];
+    hooks.current.reconcile = async (taskId) => { order.push(taskId); return { kind: "OBSERVED" }; };
+    await w.tracking.sweep({ budgetMs: 3_000 });
+    expect(FRESH_FIRST_MAX).toBe(2);
+    // The second read is the longest-overdue old row (the aged slot), before the other fresh rows.
+    expect(fresh.includes(order[0]!)).toBe(true);
+    expect(fresh.includes(order[1]!)).toBe(false);
+    expect(order.slice(2, 2 + FRESH_FIRST_MAX - 1).every((id) => fresh.includes(id))).toBe(true);
+  });
+
+  it("REVIEW: a webhook-heavy repository (rows woken after every read) and new no-CI pull requests cannot take both slots of every pass: the longest-overdue row is still read (prod 2026-12-10)", async () => {
+    const w = await world();
+    const tracking = prodLike(w);
+    const old = await crowd(w);
+    // Due three hours ago and never read since: the row the overdue slot exists for.
+    const stale = old[100]!;
+    await set(w, stale, { nextAttemptAt: w.clock.ms - 3 * 3_600_000 });
+    const crowdRest = old.filter((id) => id !== stale);
+    // Three busy pull requests: CI events wake each of them after every read.
+    const busy = old.slice(0, 3);
+    for (const id of busy) await wakeMergeTracking(w.h.store, id, w.clock.ms);
+    const read: string[] = [];
+    const newReadFirstPass: boolean[] = [];
+    hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED", nextAt: w.clock.ms + 5 * 60_000 }; };
+    let passes = 0;
+    while (!read.includes(stale) && passes < 10) {
+      passes += 1;
+      // A new pull request with no CI every pass.
+      const [opened] = await w.addTasks(1, 500 + passes) as [string];
+      const before = read.length;
+      await tracking.sweep({ budgetMs: 20_000 });
+      newReadFirstPass.push(read.slice(before).includes(opened));
+      await keepDue(w, crowdRest.filter((id) => !busy.includes(id)));
+      w.clock.ms += 60_000;
+      for (const id of busy) await wakeMergeTracking(w.h.store, id, w.clock.ms);
+    }
+    // Read in the first pass: the overdue slot is the second of every pass, after one fresh row.
+    expect(read).toContain(stale);
+    expect(passes).toBe(1);
+    // And every new pull request is still read in the pass it first appears in.
+    expect(newReadFirstPass.every(Boolean)).toBe(true);
   });
 });

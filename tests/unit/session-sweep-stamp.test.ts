@@ -493,9 +493,9 @@ describe("the deployed job", () => {
     expect(CORE_JOBS.find((job) => job.name === "session-sweep")?.trigger).toEqual({ kind: "schedule", rate: "rate(1 minute)" });
   });
 
-  it("the company session pass looks at 300 sessions, not 100: 350 sessions with a current stamp are skipped, 300 of them in one pass, and nothing is read of them", async () => {
+  it("the company session pass looks at SESSION_PASS_SCAN_MAX sessions (its window moves on each minute): 350 sessions with a current stamp are skipped, that many of them in one pass, and nothing is read of them", async () => {
     const { host, ORG: HOST_ORG } = await import("../support/service-host.js");
-    const { createBrokerCoreServices } = await import("../../packages/broker/src/aws/core-job-services.js");
+    const { createBrokerCoreServices, SESSION_PASS_SCAN_MAX } = await import("../../packages/broker/src/aws/core-job-services.js");
     const w = await host();
     const at = new Date(w.clock.ms).toISOString();
     for (let n = 0; n < 350; n++) await w.h.store.put({ item: { pk: "OPEN_AGENT_SESSIONS", sk: `${HOST_ORG}#bulk-${String(n).padStart(3, "0")}`, orgId: HOST_ORG, sessionId: `ses_${String(n).padStart(20, "0")}`, taskId: taskOf(n), stamp: TASK_STAMP_ABSENT, fullAt: at } });
@@ -504,8 +504,8 @@ describe("the deployed job", () => {
     const facts: TaskFactsSource = { read: async (orgId, taskId) => { reads.push(taskId); return real.read(orgId, taskId); }, stamps: real.stamps!.bind(real) };
     const services = createBrokerCoreServices({ companyId: HOST_ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, people: w.people, summary: { facts, cost: w.sessions.deps.cost }, now: () => new Date(w.clock.ms) });
     const result = await services["session-sweep"].pass({ budgetMs: 10_000 }) as Pass;
-    expect(result.skipped).toBeGreaterThanOrEqual(299);
-    expect(result.skipped).toBeLessThanOrEqual(300);
+    expect(result.skipped).toBeGreaterThanOrEqual(SESSION_PASS_SCAN_MAX - 1);
+    expect(result.skipped).toBeLessThanOrEqual(SESSION_PASS_SCAN_MAX);
     expect(result.visited).toBeLessThanOrEqual(1);
     expect(reads.length).toBeLessThanOrEqual(1);
     // The pass went on at the one left of the list (the session of the world, with no stamp yet) and refreshed it; after that a pass has nothing to refresh.
@@ -513,5 +513,20 @@ describe("the deployed job", () => {
     expect(result.visited + second.visited).toBe(1);
     const third = await services["session-sweep"].pass({ budgetMs: 10_000 }) as Pass;
     expect(third.visited).toBe(0);
+  });
+});
+
+describe("the deployed probe window leaves the pass room to refresh (beta 2026-12-13: 127 open sessions, one or two refreshed a minute, about 70 minutes between refreshes)", () => {
+  it("with 127 sessions whose task records are beta's size (about 40 KB) and all due, a pass at SESSION_PASS_SCAN_MAX refreshes several; at the old 300 it refreshed one or two", async () => {
+    const { SESSION_PASS_SCAN_MAX } = await import("../../packages/broker/src/aws/core-job-services.js");
+    const w = await world(127);
+    for (let n = 0; n < 127; n++) await w.store.update({ key: taskKey(taskOf(n)), ops: [change.set(["padding"], "x".repeat(40_000))] });
+    await w.settle({ maxItems: 400 });
+    // Every session's last full refresh is older than the age limit: all are due.
+    w.clock.ms += SESSION_FULL_REFRESH_MS + 1_000;
+    const old = await w.pass({ maxItems: 300 });
+    expect(old.visited).toBeLessThanOrEqual(2);
+    const now = await w.pass({ maxItems: SESSION_PASS_SCAN_MAX });
+    expect(now.visited).toBeGreaterThanOrEqual(5);
   });
 });
