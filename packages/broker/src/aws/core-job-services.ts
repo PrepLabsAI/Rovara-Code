@@ -28,6 +28,7 @@ import { threadFollows } from "../core/channel/thread-notices.js";
 import { ticketMomentsOnChange } from "../core/ticket-updates/moments.js";
 import type { WebDrainDeps } from "../core/notifier/index.js";
 import { boundedCorePass } from "./core-job-pass.js";
+import { coreTaskMarkKey } from "../core-host/core-task-mark.js";
 import { evalCheckEvidencePort } from "../core/ci-evidence/eval-check-setting.js";
 import { createTaskRepositoryEdgesSeam } from "../core/merge/repository-edges.js";
 import { hostedEvidenceBlobs } from "../core-host/hosted-evidence.js";
@@ -44,6 +45,30 @@ const recoveryPass = new AsyncLocalStorage<{
 export function withSharedMergeRecovery<T>(work: () => Promise<T>): Promise<T> {
   return recoveryPass.run({ pages: new Map(), owners: new Map() }, work);
 }
+/**
+ * The company of each task of a page of the shared recovery index, from the core's mark on the task (`coreTaskMarkItem`: a small item that names the company), in ONE batch read per hundred tasks. Never the task's own record:
+ * on beta (2026-12-13) a task record is 30 to 50 KB, and one read per row of the page spent most of the merge pass's 4 MiB allowance before any pull request was read (the pass read one row a minute, often running out inside
+ * it). A task with no mark is the retired workflow's: no company here (the merge service never touches it). A mark that names no company (no release writes one) is decided by the task record.
+ */
+function readOwners(target: DocumentStore, owners: Map<string, Promise<string | undefined>>, taskIds: readonly string[]): void {
+  const unknown = [...new Set(taskIds)].filter((taskId) => !owners.has(taskId));
+  for (let at = 0; at < unknown.length; at += 100) {
+    const ids = unknown.slice(at, at + 100);
+    const marks = target.getMany(ids.map(coreTaskMarkKey));
+    ids.forEach((taskId, index) => {
+      const owner = marks.then(async (found) => {
+        const mark = found[index];
+        if (mark === undefined) return undefined;
+        if (typeof mark["orgId"] === "string") return mark["orgId"];
+        const task = await target.get({ pk: `DEVTASK#${taskId}`, sk: "META" });
+        return typeof task?.["companyId"] === "string" ? task["companyId"] : undefined;
+      });
+      // A read that failed (the pass that made it ran out, the store refused) fails the query that awaits it, and is not kept: the next pass, or another company's, reads it again. Never an unhandled rejection.
+      owner.catch(() => { if (owners.get(taskId) === owner) owners.delete(taskId); });
+      owners.set(taskId, owner);
+    });
+  }
+}
 function recoveryStore(store: DocumentStore, companyId: string): DocumentStore {
   return new Proxy(store, { get(target, property) {
     if (property === "query") return async (query: Parameters<DocumentStore["query"]>[0]) => {
@@ -53,16 +78,10 @@ function recoveryStore(store: DocumentStore, companyId: string): DocumentStore {
       let pending = pass.pages.get(key);
       if (pending === undefined) { pending = target.query(query); pass.pages.set(key, pending); }
       const page = await pending;
+      readOwners(target, pass.owners, page.items.flatMap((row) => typeof row["taskId"] === "string" ? [row["taskId"]] : []));
+      const rows = page.items.map((row) => ({ row, owner: typeof row["taskId"] === "string" ? pass.owners.get(row["taskId"]) : undefined }));
       const items: StoredDocument[] = [];
-      for (const row of page.items) {
-        if (typeof row["taskId"] !== "string") continue;
-        let owner = pass.owners.get(row["taskId"]);
-        if (owner === undefined) {
-          owner = target.get({ pk: `DEVTASK#${row["taskId"]}`, sk: "META" }).then((task) => typeof task?.["companyId"] === "string" ? task["companyId"] : undefined);
-          pass.owners.set(row["taskId"], owner);
-        }
-        if (await owner === companyId) items.push(row);
-      }
+      for (const { row, owner } of rows) if (owner !== undefined && await owner === companyId) items.push(row);
       return { ...page, items };
     };
     const value = Reflect.get(target, property, target) as unknown;
@@ -193,13 +212,17 @@ export function createHostedBrokerCoreServices(options: Omit<BrokerCoreServicesO
 
 /** The sweep's events that count as a failed pass. */
 const SWEEP_FAILURE_EVENTS: ReadonlySet<string> = new Set(["sweep.read_failed", "sweep.row_failed", "sweep.settle_failed", "sweep.pass_failed"]);
-/** The most open sessions one session pass looks at. A session that did not change costs about two items of the pass's 1000 (its list row and its task record), so this leaves the pass room to refresh the ones that did. */
-const SESSION_PASS_SCAN_MAX = 300;
+/**
+ * The most open sessions one session pass looks at (the sweep's probe window moves on each minute, so every session is still looked at within ceil(open / this) minutes; a task's own change is refreshed at once by the
+ * `session-refresh` pass). A session that did not change costs two items of the pass's 1000, but its task record is 30 to 50 KB of the pass's 4 MiB: at 300, the probe of 127 open sessions read about 3.5 MB on beta (2026-12-13), so
+ * the pass had room to refresh one or two sessions a minute and a session went about 70 minutes between refreshes. At 40 the probe reads about 1.5 MB and leaves room for the refreshes.
+ */
+export const SESSION_PASS_SCAN_MAX = 40;
 /** MARK-READY: why a draft was not taken out of draft (autonomy, a head that is not Rovara's, GitHub refusing a step): fixed words, the pull request number and an error code only (merge-tracking.ts `refusalDetailOf`: never GitHub's own text). */
 const MARK_READY_LOG_EVENTS = ["merge_tracking.ready_held_autonomy", "merge_tracking.ready_held_head", "merge_tracking.step_refused", "merge_tracking.autonomy_unreadable"] as const;
 /** The sweep lines a deployed job logs, and the only fields of them it keeps (fixed words, numbers and class names: never a message, an id of GitHub's, a path or a token). */
-const SWEEP_LOG_EVENTS: ReadonlySet<string> = new Set([...SWEEP_FAILURE_EVENTS, "sweep.feedback_failed", "sweep.rows_deferred", "sweep.rate_reserve", "github.request", ...MARK_READY_LOG_EVENTS]);
-const SWEEP_LOG_FIELDS = ["component", "event", "taskId", "error", "method", "pathTemplate", "status", "ms", "page", "remaining", "limit", "resetAt", "outcome", "deferred", "number", "reason", "step", "code", "detail", "autonomy", "scope", "attempts", "readState", "sliceMs"] as const;
+const SWEEP_LOG_EVENTS: ReadonlySet<string> = new Set([...SWEEP_FAILURE_EVENTS, "sweep.feedback_failed", "sweep.rows_deferred", "sweep.rate_reserve", "sweep.allowance_spent", "sweep.claim_failed", "sweep.pass", "github.request", ...MARK_READY_LOG_EVENTS]);
+const SWEEP_LOG_FIELDS = ["component", "event", "taskId", "error", "method", "pathTemplate", "status", "ms", "page", "remaining", "limit", "resetAt", "outcome", "deferred", "number", "reason", "step", "code", "detail", "autonomy", "scope", "attempts", "readState", "sliceMs", "candidates", "fresh", "slots", "attempted"] as const;
 export function sweepLogEntryOf(entry: Record<string, unknown>): Record<string, unknown> | undefined {
   if (!SWEEP_LOG_EVENTS.has(String(entry["event"]))) return undefined;
   const kept: Record<string, unknown> = {};
