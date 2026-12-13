@@ -832,6 +832,8 @@ export async function startCheckSandbox(docker: DockerCli, plan: CheckSandboxPla
     throw agentXError("RUNTIME_UNAVAILABLE", "the check sandbox does not start before the working sandbox is detached from the services network");
   }
   // The plan is plain data, so its arguments are checked once more here, against the plan's own network, workspace and image: a hand-built or edited plan is refused.
+  // Its tool store too: the plan names the store the second look expects, so the store's own rule (a plain path outside the workspace) is asserted again from the plan's data, as the hidden eval set's is below.
+  assertToolStoreOutside(plan.toolStore, plan.rootPath);
   const problems = checkSandboxArgProblems(plan.sandboxRunArgs, { name: plan.network.name, checkSandboxIp: plan.network.ip }, {
     resolvConfPath: plan.resolvConfPath, hostsPath: plan.hostsPath, rootPath: plan.rootPath, image: plan.image, maskedPaths: plan.maskedPaths, ...toolStoreMember(plan.toolStore), ...(plan.hiddenEvalSetPath === undefined ? {} : { hiddenEvalSetPath: plan.hiddenEvalSetPath }),
   });

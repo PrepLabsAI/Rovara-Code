@@ -1235,8 +1235,8 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
             await opening;
           } catch (error) {
             // NEVER-BLOCK: a round Rovara or the machine could not open leaves every check of it unrun; the checks say what could not start (a typed mark, never read from output), so the step reads "couldn't run" per check, not a whole-step stop.
-            // A start the project's own files can cause (a seed, an init file) keeps its old reading: the change itself may be why.
-            if (!signal.aborted && error instanceof TestServicesError && !PROJECT_FILE_START_SENTENCES.has(error.message)) roundNotOpened = { names: input.dependencies.map((dependency) => dependency.name), reason: error.message };
+            // A start the project's own files can cause (a seed, an init file, a helper with init SQL that did not become healthy) keeps its old reading: the change itself may be why.
+            if (!signal.aborted && error instanceof TestServicesError && !projectFilesMayHaveStopped(error, input.dependencies)) roundNotOpened = { names: input.dependencies.map((dependency) => dependency.name), reason: error.message };
             throw error;
           }
         },
@@ -1348,6 +1348,15 @@ export interface StartTaskTestServicesInput {
 
 /** The start failures the project's own files can cause: the checks run on the CANDIDATE tree, so the change itself (an init file it moved, a seed it broke) may be why the services did not start. */
 const PROJECT_FILE_START_SENTENCES: ReadonlySet<string> = new Set((["init_file", "seed_failed", "seed_changed", "seed_meta_command", "seed_program", "seed_not_allowed"] as const).map((reason) => SENTENCES[reason]));
+
+/**
+ * Whether the project's own files may be why a sealed round did not open, so its checks keep the old reading (a stop) instead of "couldn't run": a seed or init file refused, or a helper that did not become healthy while it holds
+ * init SQL from the candidate tree (the image runs that SQL as it starts and exits on an error in it, which reads `not_healthy`; the change may have broken it).
+ */
+function projectFilesMayHaveStopped(error: TestServicesError, dependencies: readonly TaskDependencyPlan[]): boolean {
+  if (PROJECT_FILE_START_SENTENCES.has(error.message)) return true;
+  return error.reason === "not_healthy" && dependencies.some((dependency) => (dependency.config.initFiles?.length ?? 0) > 0);
+}
 
 /**
  * Whether a check that fails for want of the skipped services may read "couldn't run" (the worker's `servicesNotStarted` mark): only when the start failed for a reason of Rovara's or the machine's (never one the project's files can

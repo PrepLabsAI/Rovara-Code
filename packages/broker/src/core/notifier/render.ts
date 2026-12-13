@@ -6,6 +6,7 @@
 // the reader may not take is said in words with its reason (it is not a dead button); an action a chat cannot press (adding a secret, reconnecting GitHub) is a link to the task page, and with no page address the words say
 // where to go. Every shortening of a text is counted in `shortened`, so a surface can report a drop (it does not hide one).
 import { proofLineForChannels as proofWordsOf, TASK_ACTION_IDS, taskActionButtonId, type MessageAction, type MessagePart, type TaskActionId, type TaskView, type TaskViewAction } from "@agentx/contracts";
+import { inertTicketLine } from "../ticket-updates/text.js";
 import { approveOnPageWords } from "./plan-note-words.js";
 import type { TicketFacts } from "./ticket-facts.js";
 import type { WebNote } from "./web-people.js";
@@ -158,13 +159,20 @@ const ANSWER_SECTION_MAX = 2_700;
  * E-5: what a question-only task answered, as plain lines (the answer, then its sources as `repository/path:line`), for a chat message, a Linear response and a ticket's comment. Undefined unless the view is an answered one.
  * The text is the view's own (Code worded it); a surface never words an answer of its own.
  */
-export function answerLines(view: Pick<TaskView, "answer">, counter: { cut: number }, max = ANSWER_SECTION_MAX): string[] | undefined {
+export function answerLines(view: Pick<TaskView, "answer">, counter: { cut: number }, max = ANSWER_SECTION_MAX, inert: (text: string) => string = (text) => text): string[] | undefined {
   const { answer } = view;
   if (answer === undefined) return undefined;
-  const sources = answer.sources.slice(0, 10).map((source) => `- ${source.repository}/${source.path}${source.line === undefined ? "" : `:${String(source.line)}`}`);
-  const text = fit([answer.text, ...(sources.length === 0 ? [] : ["", "Sources:", ...sources])].join("\n"), counter, max);
+  const sources = answer.sources.slice(0, 10).map((source) => `- ${inert(`${source.repository}/${source.path}${source.line === undefined ? "" : `:${String(source.line)}`}`)}`);
+  const text = fit([inert(answer.text), ...(sources.length === 0 ? [] : ["", "Sources:", ...sources])].join("\n"), counter, max);
   return [text];
 }
+
+/**
+ * The answer is the model's words (read from the repository's files, which anyone who can push may have written), so a surface that reads markup gets it inert. Slack (a section is mrkdwn, and so is the message's text): its
+ * three control characters escaped, so no `<!channel>`, `<@U…>` or `<https://…|disguised link>` is formed. Linear (markdown): each line by the ticket's own rule (`inertTicketLine`: no mention, link, image or markup).
+ */
+const slackInert = (text: string): string => text.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;");
+const linearInert = (text: string): string => text.split("\n").map((line) => inertTicketLine(line, 2_000)).join("\n");
 
 /** The message for a task view, for a chat thread. */
 export function renderMessage(view: TaskView, ctx: RenderContext = {}): RenderedMessage {
@@ -175,7 +183,7 @@ export function renderMessage(view: TaskView, ctx: RenderContext = {}): Rendered
   const detail = stopDetail(view);
   if (detail !== undefined) parts.push({ type: "section", text: fit(detail, counter) });
   // A question-only task's answer is the message: said in full (up to a section), never only "Answered".
-  const answered = answerLines(view, counter)?.[0];
+  const answered = answerLines(view, counter, ANSWER_SECTION_MAX, slackInert)?.[0];
   if (answered !== undefined) parts.push({ type: "section", text: answered });
   // A plan that waits on a company admin names them (one line, no money): who to ask, beside the "Remind the admins" button the view's action carries.
   const adminsLine = view.adminWait?.adminsLine === "" ? undefined : view.adminWait?.adminsLine;
@@ -202,7 +210,7 @@ export type LinearActivity =
 const linkLine = (label: string, url: string | undefined): string => (url === undefined ? "" : `\n${label}: ${url}`);
 const mdLinks = (view: TaskView): string => view.prs.map((pr) => `[#${String(pr.number)}](${pr.url})`).join(", ");
 const doneBody = (view: TaskView, counter: Counter): string => {
-  const lines = [fit(view.headline, counter), ...(answerLines(view, counter, 4_500) ?? []), view.prs.length === 0 ? undefined : `Pull request: ${mdLinks(view)}`, proofLine(view)];
+  const lines = [fit(view.headline, counter), ...(answerLines(view, counter, 4_500, linearInert) ?? []), view.prs.length === 0 ? undefined : `Pull request: ${mdLinks(view)}`, proofLine(view)];
   return lines.filter((l): l is string => l !== undefined).join("\n");
 };
 

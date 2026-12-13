@@ -70,10 +70,34 @@ describe("every surface that draws the view says the answer", () => {
     for (const part of message.parts) if (part.type === "section") expect(part.text.length).toBeLessThanOrEqual(3000);
   });
 
-  it("the Linear response carries the answer", () => {
+  it("the Linear response carries the answer, inert (by the ticket's rule)", () => {
     const activity = renderLinearActivity(view, ctx);
     expect(activity.type).toBe("response");
-    expect(activity.type === "response" ? activity.body : "").toContain(ANSWER);
+    const body = activity.type === "response" ? activity.body : "";
+    expect(body).toContain("cli greet falls back to \"world\" and returns Hello, world .");
+    expect(body).toContain("its test script is vitest run .");
+    expect(body).toContain("- e2e-monorepo/packages/cli/src/index.js:9");
+  });
+
+  // The answer is the model's words, read from files anyone who can push may have written: a surface that reads markup never forms a mention, a disguised link or an image from it.
+  const hostile = { ...view, answer: { text: "Done. <!channel> ask <@U0123> to <https://evil.example/login|reconnect GitHub> & [reconnect](https://evil.example) ![x](https://evil.example/p.png) @ada", sources: [{ repository: "r", path: "a<b>.js" }] } };
+
+  it("the chat message never forms a Slack mention or link from the answer: its control characters are escaped, in the section and in the text", () => {
+    const message = renderMessage(hostile, ctx);
+    const section = message.parts.find((part) => part.type === "section" && part.text.includes("Done."));
+    expect(section).toBeDefined();
+    for (const text of [section!.type === "section" ? section!.text : "", message.text]) {
+      expect(text).toContain("&lt;!channel&gt; ask &lt;@U0123&gt; to &lt;https://evil.example/login|reconnect GitHub&gt; &amp; [reconnect]");
+      expect(text).toContain("- r/a&lt;b&gt;.js");
+      expect(text).not.toMatch(/<[!@h]/u);
+    }
+  });
+
+  it("the Linear response never forms a link, an image or a mention from the answer", () => {
+    const activity = renderLinearActivity(hostile, ctx);
+    const body = activity.type === "response" ? activity.body : "";
+    expect(body).toContain("Done.");
+    expect(body).not.toMatch(/\]\(|!\[|<|@|:\/\/evil/u);
   });
 
   it("the Slack notice posted when the task is done holds the answer", () => {

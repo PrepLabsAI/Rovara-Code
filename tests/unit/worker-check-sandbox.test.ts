@@ -744,6 +744,12 @@ describe("startCheckSandbox checks the plan's arguments again (review low 2)", (
     const refused = await startWith(unnamed);
     expect(refused.result).toEqual(expect.objectContaining({ message: expect.stringMatching(/does not hold exactly the workspace/u) as unknown }));
     expect(refused.calls.map(kind)).toEqual([]);
+    // An edited plan that names (and mounts) a store inside the workspace, where the read-write workspace mount reaches it, is refused before anything runs, though its arguments and its name agree.
+    const inside = `${ROOT}/tool-store`;
+    const moved = { ...withStore, toolStore: inside, sandboxRunArgs: withStore.sandboxRunArgs.map((arg) => (arg === "/opt/rovara/tool-store:/opt/rovara/tool-store:ro" ? `${inside}:${inside}:ro` : arg)) };
+    const insideRefused = await startWith(moved);
+    expect(insideRefused.result).toEqual(config("CONFIG_INVALID"));
+    expect(insideRefused.calls.map(kind)).toEqual([]);
   });
 
   it("refuses a hand-built plan with --privileged, a published port, another network, another image or another workspace, and runs nothing", async () => {
