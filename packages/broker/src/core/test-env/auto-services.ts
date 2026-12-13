@@ -10,12 +10,15 @@
 //
 // WHY NO APPROVAL STEP. The approval of a test environment guards what reaches OUTSIDE the sandbox or what a person must vouch for: pre-prod and shared targets, test accounts, recordings, fakes (approved fixtures), command seeds
 // from a repository, the production deny list. What is derived here can reach none of those: the sandbox tier, a catalog image or the local emulator on the run's own sealed network, no outside address, no account, no fake,
-// and one migration command that is a known tool's plain form run in the sealed round (it refuses what `seedCommandProblem` refuses). Anything beyond that (a fake, an account, a preview, a company image) still needs the
+// and one migration command that is a known tool's plain form run in the sealed round (it refuses what `seedCommandProblem` refuses).
+// OWNER DECISION 2026-12-13: the derived migration command runs WITHOUT a plan-card approval. It runs ONLY inside a sealed check round (a coding step's plan carries no command seed, so the working sandbox never runs it),
+// against the round's throwaway database, with no outside network and no secret but the round's generated credentials; the same command runs in the base and the candidate rounds. It is kept, as plain words, in the
+// task's record (`migrate`), so what ran before the checks is visible. Anything beyond that (a fake, an account, a preview, a company image) still needs the
 // approved environment, which still wins: when a task pinned one with its own dependencies, nothing here is added.
 //
 // DEGRADES, never blocks by itself: a task whose services cannot be derived or pinned (no catalog, a dev container, a service Rovara cannot start) runs its checks as it always did, and the record says what was left out.
 import {
-  TestEnvDependenciesSchema, TestEnvironmentBodySchema, projectPk, testEnvDigest,
+  TestEnvDependenciesSchema, TestEnvironmentBodySchema, formatCommandLine, projectPk, testEnvDigest,
   type DocumentKey, type OrgId, type ProjectCommand, type ProjectProfile, type TestEnvDependency, type TestEnvDependencyCandidate, type TestEnvTaskPlan, type TestEnvironmentBody, type TransactItem, type UnitServices, type VerifiedCatalog,
 } from "@agentx/contracts";
 import { STARTS_ON_ITS_OWN } from "@agentx/environment";
@@ -48,10 +51,15 @@ export interface PlacedServices { cwd: string; services: UnitServices }
 /** The facts a task starts with: what the profile read, or what the detectors read at the start (`checkout`). */
 export type AutoSource = "profile" | "checkout";
 
+/** The migration command a task carries, as it is recorded: the folder it runs in, its line as shown, and the file that named the tool. */
+const AutoMigrateSchema = z.object({ cwd: z.string().max(1024), line: z.string().max(2_000), file: z.string().max(512) }).strict();
+export type AutoMigrate = z.infer<typeof AutoMigrateSchema>;
+
 const AutoRecordSchema = z.object({
   source: z.enum(["profile", "checkout"]),
   dependencies: TestEnvDependenciesSchema,
   notes: z.array(z.string().max(400)).max(40),
+  migrate: AutoMigrateSchema.optional(),
 }).strict();
 export type AutoRecord = z.infer<typeof AutoRecordSchema>;
 
@@ -93,13 +101,14 @@ function candidatesOf(placed: readonly PlacedServices[]): TestEnvDependencyCandi
 const migrationTarget = (dependencies: readonly TestEnvDependency[]): number => dependencies.findIndex((dependency) => dependency.kind === "database" && dependency.backing.kind === "local");
 
 /** The dependencies a task starts, and the fixed notes about what was left out, from the units' services. Pure apart from the catalog. */
-export function autoDependenciesOf(placed: readonly PlacedServices[], context: { catalog: VerifiedCatalog | undefined; projectId: string }): { dependencies: TestEnvDependency[]; notes: string[] } {
+export function autoDependenciesOf(placed: readonly PlacedServices[], context: { catalog: VerifiedCatalog | undefined; projectId: string }): { dependencies: TestEnvDependency[]; notes: string[]; migrate?: AutoMigrate } {
   const notes: string[] = placed.flatMap((unit) => unit.services.notes);
   const candidates = candidatesOf(placed);
   if (candidates.length === 0) return { dependencies: [], notes };
   const proposal = proposeDependencies(candidates, { catalog: context.catalog, edition: "public", projectId: context.projectId, prodDeny: { accountIds: [], hosts: [], arnPrefixes: [] } });
   notes.push(...proposal.notes);
   let dependencies = proposal.dependencies;
+  let carried: AutoMigrate | undefined;
   const migrations = placed.flatMap((unit) => (unit.services.migrate === undefined ? [] : [{ cwd: unit.cwd, ...unit.services.migrate }]));
   const migrate = migrations[0];
   if (migrations.length > 1) notes.push(AUTO_NOTES.oneMigrate);
@@ -111,11 +120,11 @@ export function autoDependenciesOf(placed: readonly PlacedServices[], context: {
     else if (command.cwd === "." || command.cwd === "" || seedCommandProblem(command) !== undefined) notes.push(AUTO_NOTES.migrateRefused);
     else {
       const seeded = dependencies.map((dependency, index) => (index === target ? { ...dependency, seeds: [{ command }] } : dependency));
-      if (TestEnvDependenciesSchema.safeParse(seeded).success) dependencies = seeded;
+      if (TestEnvDependenciesSchema.safeParse(seeded).success) { dependencies = seeded; carried = { cwd: command.cwd, line: formatCommandLine(command).slice(0, 2_000), file: joinPath(migrate.cwd, migrate.file).slice(0, 512) }; }
       else notes.push(AUTO_NOTES.migrateRefused);
     }
   }
-  return { dependencies, notes };
+  return { dependencies, notes, ...(carried === undefined ? {} : { migrate: carried }) };
 }
 
 /** The approved-environment body a derived plan is pinned through: the safest one (sandbox, nothing outside) that holds only these dependencies. */
@@ -150,7 +159,7 @@ export async function autoServicesItem(deps: TestEnvPlanDeps, options: { detectA
     const derived = autoDependenciesOf(placed, { catalog, projectId: input.project });
     if (derived.dependencies.length === 0 && derived.notes.length === 0) return undefined;
     const notes = catalog === undefined && derived.dependencies.length === 0 && candidatesOf(placed).length > 0 ? [...derived.notes, AUTO_NOTES.noCatalog] : derived.notes;
-    return { kind: "put", item: documentOf({ ...autoKey(input.orgId, input.project, input.taskId), entityType: "TEST_ENV_AUTO", orgId: input.orgId, project: input.project, taskId: input.taskId, source, dependencies: derived.dependencies, notes: [...new Set(notes)].map((note) => note.slice(0, 400)).slice(0, 40), ...expiryOf(deps.now() + AUTO_TTL_SECONDS * 1000) }) };
+    return { kind: "put", item: documentOf({ ...autoKey(input.orgId, input.project, input.taskId), entityType: "TEST_ENV_AUTO", orgId: input.orgId, project: input.project, taskId: input.taskId, source, dependencies: derived.dependencies, ...(derived.migrate === undefined ? {} : { migrate: derived.migrate }), notes: [...new Set(notes)].map((note) => note.slice(0, 400)).slice(0, 40), ...expiryOf(deps.now() + AUTO_TTL_SECONDS * 1000) }) };
   } catch {
     return undefined;
   }
@@ -161,7 +170,7 @@ export async function readAutoServices(deps: Pick<TestEnvDeps, "store">, orgId: 
   try {
     const stored = (await deps.store.get(autoKey(orgId, project, taskId))) as Record<string, unknown> | undefined;
     if (stored === undefined || stored["orgId"] !== orgId || stored["project"] !== project || stored["taskId"] !== taskId) return undefined;
-    const parsed = AutoRecordSchema.safeParse({ source: stored["source"], dependencies: stored["dependencies"], notes: stored["notes"] });
+    const parsed = AutoRecordSchema.safeParse({ source: stored["source"], dependencies: stored["dependencies"], notes: stored["notes"], ...(stored["migrate"] === undefined ? {} : { migrate: stored["migrate"] }) });
     return parsed.success ? parsed.data : undefined;
   } catch {
     return undefined;
@@ -172,15 +181,18 @@ export async function readAutoServices(deps: Pick<TestEnvDeps, "store">, orgId: 
  * The plan of a step with the task's derived services in it. `plan` is what the approved environment made (or undefined: the task has none). An environment plan that already starts dependencies is the person's, and stands.
  * Otherwise the derived dependencies are pinned from the signed catalog exactly as an approved environment's are (`taskDependencyPlansOf`); if they cannot be pinned, or a dev container is in use, the step goes out as it
  * would have without them. With no environment plan the derived plan carries the run's own commands as its checks and runs them in full (selection `full`, no narrowing, nothing for the evidence to say about it).
+ * A CODING step (`IMPLEMENT`) gets the services WITHOUT the migration command: the working sandbox is the agent's, with its network, and the owner's decision lets the derived command run only in a sealed round. The
+ * CHECKS step's sealed rounds (base and candidate) run it.
  */
-export async function withAutoServices(deps: TestEnvPlanDeps, input: { orgId: OrgId; project: string; taskId: string; readiness?: readonly ProjectCommand[] }, env: NodeJS.ProcessEnv, plan: TestEnvTaskPlan | undefined): Promise<TestEnvTaskPlan | undefined> {
+export async function withAutoServices(deps: TestEnvPlanDeps, input: { orgId: OrgId; project: string; taskId: string; mode: "IMPLEMENT" | "CHECKS"; readiness?: readonly ProjectCommand[] }, env: NodeJS.ProcessEnv, plan: TestEnvTaskPlan | undefined): Promise<TestEnvTaskPlan | undefined> {
   if (plan?.dependencies !== undefined || !testEnvironmentEnabled(env) || !testServicesEnabled(env)) return plan;
   const kept = await readAutoServices(deps, input.orgId, input.project, input.taskId);
   if (kept === undefined || kept.dependencies.length === 0) return plan;
   try {
     if (await projectUsesDevcontainer(deps, input.orgId, input.project)) return plan;
     const catalog = await Promise.resolve(deps.serviceCatalog?.()).catch(() => undefined);
-    const body = derivedBodyOf(kept.dependencies);
+    const dependencies = input.mode === "CHECKS" ? kept.dependencies : kept.dependencies.map((dependency) => ({ ...dependency, seeds: dependency.seeds.filter((seed) => !("command" in seed)) }));
+    const body = derivedBodyOf(dependencies);
     const planned = taskDependencyPlansOf({ body, catalog, edition: "public", projectId: input.project });
     if (!planned.ok) return plan;
     if (plan !== undefined) return { ...plan, dependencies: planned.dependencies };

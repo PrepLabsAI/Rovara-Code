@@ -75,7 +75,7 @@ export function createTaskTestEnvironment(deps: TestEnvDeps, options: { orgId: O
       const environmentPlan = input.mode === "CHECKS"
         ? input.readiness === undefined ? undefined : await testEnvPlanFor(deps, { ...scope, readiness: input.readiness }, env)
         : await testEnvImplementPlanFor(deps, { ...scope, ...(input.readiness === undefined ? {} : { readiness: input.readiness }) }, env);
-      const plan = await withAutoServices(deps, { ...scope, ...(input.readiness === undefined ? {} : { readiness: input.readiness }) }, env, environmentPlan);
+      const plan = await withAutoServices(deps, { ...scope, mode: input.mode, ...(input.readiness === undefined ? {} : { readiness: input.readiness }) }, env, environmentPlan);
       return plan === undefined ? undefined : { plan, fixtureDigests: fixtureDigestsOfPlan(plan), requires: featuresForTestPlan(undefined, plan) };
     },
   };

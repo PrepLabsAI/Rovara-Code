@@ -60,12 +60,16 @@ describe("a compose-with-postgres project", () => {
   it("the migration command runs as the database's seed, after the service starts and before the checks, in the unit's own folder", async () => {
     const w = await world({ profile: await servicesOf(DB_FILES) });
     const postgres = (await w.plan())!.dependencies!.find((dependency) => dependency.family === "postgres")!;
-    expect(postgres.seeds).toEqual([{ command: { cwd: "service", executable: ".venv/bin/alembic", args: ["upgrade", "head"], timeoutSeconds: 600 } }]);
+    expect(postgres.seeds).toEqual([{ command: { cwd: "service", executable: ".venv/bin/alembic", args: ["upgrade", "head"], timeoutSeconds: 600 } }]);    // Owner decision 2026-12-13: no approval for it, but it is recorded with the task so what ran before the checks is visible.
+    expect((await readAutoServices(w.h.deps, ORG, PROJECT, "t1"))?.migrate).toEqual({ cwd: "service", line: ".venv/bin/alembic upgrade head", file: "service/alembic.ini" });
   });
 
-  it("a coding step gets the same services, so the agent can run the tests while it works", async () => {
+  it("a coding step gets the same services, so the agent can run the tests while it works, but not the migration command", async () => {
     const w = await world({ profile: await servicesOf(DB_FILES) });
-    expect((await w.plan("IMPLEMENT"))?.dependencies?.map((dependency) => dependency.family)).toEqual(["postgres"]);
+    const dependencies = (await w.plan("IMPLEMENT"))?.dependencies;
+    expect(dependencies?.map((dependency) => dependency.family)).toEqual(["postgres"]);
+    // The derived migration runs only in a sealed round: the coding step's working sandbox (the agent's, with its network) never runs it.
+    expect(dependencies?.flatMap((dependency) => dependency.seeds)).toEqual([]);
   });
 });
 
