@@ -66,6 +66,7 @@ import { SeedFileError, loadSeedFile, readSeedFile, seedFileDigest } from "./ser
 import { seedLockHoldsInCheckout } from "./service-seed-lock.js";
 import { createFixtureDelivery, type FixtureDelivery, type FixtureSetCallback } from "./fixture-delivery.js";
 import { fakeUsagePort, type FakeUsagePort } from "./fake-usage.js";
+import { docsFakeRoundsOf, withDocsFakeMarks } from "./docs-fake-marks.js";
 import {
   createDockerServiceRunner, type SandboxAttachment, type ServiceRunner, type ServiceSession,
 } from "./service-runner.js";
@@ -1070,7 +1071,7 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
       // A rejection before the round was handed over is the start's failure; after it, `sealedClose` reports it.
       running.then(() => undefined, (error: unknown) => failStart(error));
       closeSealed = async () => { release(); await running; };
-      const runners = await ready;
+      const sealedRunners = await ready;
 
       // The round's own emulator: its prepare step (the project's declared resources, created through the control API with THIS round's token) and its ledger port.
       const roundRunId = `${runId}-r${String(number)}`;
@@ -1079,11 +1080,14 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
       const roundLedger = emulatorItem === undefined ? undefined : emulatorLedgerPort(controlTargetOf(emulatorItem, session, roundFiles, roundRunId));
       const countedRound = countResets(session);
       const roundFakes = resolved.flatMap((item) => (item.fake === undefined ? [] : [{ id: item.plan.id, digest: item.fake.digest }]));
+      const roundFakeUsage = roundFakes.length === 0 ? undefined : fakeUsagePort(docker, session, roundFakes);
+      // Owner decision 12-13: a fake whose delivered set was drafted from public API docs earns its own mark on the checks it answered (docs-fake-marks.ts); any other fake is as it was.
+      const runners = withDocsFakeMarks(sealedRunners, { fakes: docsFakeRoundsOf(resolved, fixtures), read: roundFakeUsage });
       const applyFixture = seedFileApplier({ docker, rootPath: root, repositoryPaths: input.repositoryPaths, items: resolved, helpers: session.helpers, log, onLoaded: noteSeedFile });
       const state: RoundState = {
         applyFixture, number, session, counted: countedRound.session, resets: countedRound.resets, plan, files: roundFiles, redactor: roundRedactor, startMs, dnsStarted, runners, sealedClose: closeSealed,
         services: resolved.flatMap((item) => (item.env === undefined ? [] : [{ name: item.plan.id, host: item.env.host, env: Object.fromEntries(buildServiceEnvironment({ sandbox: "check", sinkholeUrl: SINKHOLE_URL, dependencies: [item.env] }).entries) }])),
-        resetDeps: roundDeps, ledger: roundLedger, fakes: roundFakes.length === 0 ? undefined : fakeUsagePort(docker, session, roundFakes),
+        resetDeps: roundDeps, ledger: roundLedger, fakes: roundFakeUsage,
       };
       round = state;
 

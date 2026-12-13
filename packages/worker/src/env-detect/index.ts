@@ -2,6 +2,7 @@
 import type { ProjectCommand } from "@agentx/contracts";
 import { detectIacResources } from "./iac-resources.js";
 import { detectTestFakes } from "./test-fakes.js";
+import { detectOutsideApi } from "./outside-api.js";
 import { detectEnvConfig } from "./env-config.js";
 import { detectCiServices } from "./ci-services.js";
 import { detectCompose } from "./compose.js";
@@ -29,12 +30,13 @@ export const DETECTORS: ReadonlyArray<{ name: string; run: Detector }> = [
   { name: "sdk", run: detectSdkCalls },
   { name: "sagemaker", run: detectSageMaker },
   { name: "test-fakes", run: detectTestFakes },
+  { name: "outside-api", run: detectOutsideApi },
   { name: "iac-resources", run: detectIacResources },
   { name: "seed-files", run: detectSeedFiles },
 ];
 
 /** The detectors that only report dependency candidates (test services D1-D7). The language detectors also report their manifests' drivers, which `legacyOnly` drops. */
-export const DEPENDENCY_DETECTOR_NAMES: ReadonlySet<string> = new Set(["compose", "ci", "env", "sdk", "sagemaker", "test-fakes", "iac-resources", "seed-files"]);
+export const DEPENDENCY_DETECTOR_NAMES: ReadonlySet<string> = new Set(["compose", "ci", "env", "sdk", "sagemaker", "test-fakes", "outside-api", "iac-resources", "seed-files"]);
 
 /** The names of the built-in detectors: a build-system plug-in's detector may not use one. */
 export const BUILT_IN_DETECTOR_NAMES: ReadonlySet<string> = new Set(DETECTORS.map((detector) => detector.name));

@@ -17,10 +17,12 @@ import { join, resolve, sep } from "node:path";
 import { parse } from "yaml";
 import {
   GENERAL_FAKE_NOT_RUN_SENTENCES, GENERAL_FAKE_REASONS, GeneralFakesPayloadSchema, buildOpenApiFake, generalFakesRoundLine,
-  type GeneralFakeReason, type GeneralFakeService, type GeneralFakeServiceFake, type GeneralFakesPayload,
+  type CheckEntry, type GeneralFakeReason, type GeneralFakeService, type GeneralFakeServiceFake, type GeneralFakesPayload,
 } from "@agentx/contracts";
 import { createGeneralFakesServer } from "./general-fakes-server.js";
 import { CheckNotRunError, type CheckRunners } from "./verification/checks.js";
+
+const withoutDocsFake = (entry: CheckEntry): CheckEntry => { const { docsFake: _docsFake, ...rest } = entry; void _docsFake; return rest; };
 
 export const GENERAL_FAKES_DISCOVERY_LIMITS = { entries: 2_000, depth: 8, candidates: 16, specBytes: 2 * 1024 * 1024 } as const;
 const SPEC_NAME = /^(?:openapi|swagger)\.(?:ya?ml|json)$|\.openapi\.(?:ya?ml|json)$/iu;
@@ -312,7 +314,8 @@ export function withGeneralFakesRound(plan: GeneralFakesRoundPlan | undefined, r
       const marked = runners.markEntries === undefined ? [...entries] : runners.markEntries(entries);
       if (ids.size === 0) return marked;
       // Only a check that ran to a result is labelled: a check that did not run (Not run, stopped, unknown) shows nothing that could be taken for a pass.
-      return marked.map((entry) => (ids.has(entry.id) && (entry.after === "passed" || entry.after === "failed" || entry.after === "timed_out") ? { ...entry, madeByRovara: true as const } : entry));
+      // A check a general fake also answered is not an approved-docs-fake check any more (owner decision 12-13: only when EVERY fake that answered it is one): the service mark is dropped, the strict label stays.
+      return marked.map((entry) => (ids.has(entry.id) && (entry.after === "passed" || entry.after === "failed" || entry.after === "timed_out") ? { ...withoutDocsFake(entry), madeByRovara: true as const } : entry));
     },
     async endRound() {
       const current = started;

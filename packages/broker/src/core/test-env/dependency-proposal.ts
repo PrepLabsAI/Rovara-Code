@@ -52,8 +52,9 @@ export function proposeDependencies(candidates: readonly TestEnvDependencyCandid
   for (const candidate of candidates) {
     try {
       const one = proposeCandidate(candidate, catalog, context);
-      if (one === undefined) leftOut += 1;
-      else proposed.push(one);
+      // An outside API only the outside-API detector saw, with no approved fake for it, is not something Rovara "cannot start": it is a service to draft a fake for, so it adds no note.
+      if (one !== undefined) proposed.push(one);
+      else if (!onlyOutsideApi(candidate)) leftOut += 1;
     } catch {
       leftOut += 1;
     }
@@ -99,6 +100,7 @@ function proposeFake(candidate: TestEnvDependencyCandidate, catalog: VerifiedCat
   return parsed.success ? parsed.data : undefined;
 }
 
+const onlyOutsideApi = (candidate: TestEnvDependencyCandidate): boolean => candidate.family.startsWith("http:") && candidate.hints.seenBy?.length === 1 && candidate.hints.seenBy[0] === "outside-api";
 const proposeCandidate = (candidate: TestEnvDependencyCandidate, catalog: VerifiedCatalog, context: DependencyProposalContext): TestEnvDependency | undefined => (candidate.family.startsWith("http:") ? proposeFake(candidate, catalog, context) : proposeOne(candidate, catalog, context));
 
 function proposeOne(candidate: TestEnvDependencyCandidate, catalog: VerifiedCatalog, context: DependencyProposalContext): TestEnvDependency | undefined {

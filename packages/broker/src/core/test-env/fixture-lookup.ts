@@ -4,7 +4,7 @@
 //
 // The store is a PORT: `FixtureReadPort` is the part of `FixtureStore` (test-env/fixture-store.ts) this module reads. The adapters over S3 and DynamoDB (s3-fakes-store) make the real one; until it is wired
 // `AwsBrokerDependencies.fixtureStore` is absent and every fake is refused.
-import type { OrgId, TaskDependencyPlan, TestEnvDependency, TestEnvironmentBody } from "@agentx/contracts";
+import { outsideDocsSourceOf, testEnvDependencyIdFromName, type OrgId, type TaskDependencyPlan, type TestEnvDependency, type TestEnvDependencyCandidate, type TestEnvironmentBody } from "@agentx/contracts";
 import type { FixtureDenyFor, FixtureStore } from "./fixture-store.js";
 
 /** What this module asks of the fixture store. */
@@ -82,3 +82,10 @@ export async function approvedFixturesForDependencies(store: Pick<FixtureReadPor
   }
   return found;
 }
+
+/**
+ * The dependency ids a fake of these candidates would be filed under: for an outside API the service's name from the documentation table (`stripe`). The proposal's own naming, so the lookup and the proposal agree. Candidates
+ * of any other family name nothing.
+ */
+export const fakeDependencyIdsOf = (candidates: readonly Pick<TestEnvDependencyCandidate, "family">[]): string[] =>
+  candidates.flatMap((candidate) => { const source = candidate.family.startsWith("http:") ? outsideDocsSourceOf(candidate.family.slice(5)) : undefined; return source === undefined ? [] : [testEnvDependencyIdFromName(source.name)]; });
