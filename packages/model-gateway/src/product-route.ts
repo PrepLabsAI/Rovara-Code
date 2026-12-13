@@ -203,6 +203,7 @@ export function createProductRoutes(options: ProductRouteOptions): ProductRouteR
     caps: { capsFor: async (scope, signal) => (separateCap(options.meter) ? productCaps.capsFor(scope, signal) : UNAVAILABLE_CAPS) },
     // A project with any served source counts: its own key or role (the store resolves only the project's own source; an old link record reads as not set up, PRODUCT-AI S4).
     connected: async (claims) => { for (const provider of served) if ((await options.keys.resolve(claims.iss, claims.cid, claims.pid, provider)) !== undefined) return true; return false; },
+    rowOf: async (claims) => { for (const provider of served) if ((await options.keys.resolve(claims.iss, claims.cid, claims.pid, provider)) !== undefined) return provider; return undefined; },
     blocked: (claims) => options.overrun.isBlocked(claims.iss, claims.cid, claims.tid),
     block: (claims) => options.overrun.block(claims.iss, claims.cid, claims.tid),
   });

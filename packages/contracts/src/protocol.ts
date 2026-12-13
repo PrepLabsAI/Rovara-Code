@@ -397,7 +397,8 @@ export const PromptChecksPayloadSchema = z.object({
     row: z.enum(PRODUCT_ROWS),
     /** "Vertex AI" or "Anthropic": the project's AI source, for the plan card's "Runs on" line. Never a key or an address. */
     runsOn: z.string().min(1).max(160),
-    hold: z.object({ company: z.string().min(1).max(100), project: z.string().min(1).max(200), selection: z.string().min(1).max(512), inputsDigest: z.string().regex(/^[a-f0-9]{64}$/u), maxCalls: z.number().int().min(1).max(100_000), maxCostMicros: z.number().int().min(1).max(100_000_000_000) }).strict(),
+    /** `claim` (PLAN-APPROVAL-CLAIM): the broker's signed, short-lived claim that THIS task's approved plan allows this hold; the worker sends it to the gateway with the hold and reads nothing of it. Absent: the gateway refuses a `plan:` hold. */
+    hold: z.object({ company: z.string().min(1).max(100), project: z.string().min(1).max(200), selection: z.string().min(1).max(512), inputsDigest: z.string().regex(/^[a-f0-9]{64}$/u), maxCalls: z.number().int().min(1).max(100_000), maxCostMicros: z.number().int().min(1).max(100_000_000_000), claim: z.string().min(1).max(5_000).optional() }).strict(),
     judges: z.array(z.object({ model: z.string().min(1).max(128), modelRoute: ModelRouteSchema, keySlot: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/u).optional() }).strict()).max(3),
   }).strict().optional(),
 }).strict().superRefine((value, context) => {

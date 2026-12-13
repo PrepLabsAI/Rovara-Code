@@ -85,7 +85,7 @@ function failingTestsOf(read: EvidencePackRead | undefined): Map<string, string[
  * and the description all render this record (contracts `proof-words.ts`), so they cannot disagree. `baseline` is the hook for the stored known-failing baseline (M6a: the parity lane's `ROVARA_VERIFICATION_RESULTS` store); `notChecked`
  * adds the gaps the profile and the run name (a capability that was missing). `setupFilesExcluded` is 0 until the setup base lane reports the count of setup files kept out of the change.
  */
-export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnType<typeof proofParts>, proof: ProofContext | undefined, files: ChangedFilesRead | undefined, extra: { baseline?: ProofBaseline | undefined; proofLink?: string | undefined; notChecked?: readonly NotCheckedItem[] | undefined; setupFilesExcluded?: number | undefined } = {}): ProofSummary {
+export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnType<typeof proofParts>, proof: ProofContext | undefined, files: ChangedFilesRead | undefined, extra: { project?: string | undefined; baseline?: ProofBaseline | undefined; proofLink?: string | undefined; notChecked?: readonly NotCheckedItem[] | undefined; setupFilesExcluded?: number | undefined } = {}): ProofSummary {
   const changed = files?.files ?? [];
   // PROMPT-CHECKS (finish b): the one-line AI behaviour verdict rides on the record, so the done message in Slack and Linear says it with the proof line.
   const aiBehaviour = promptCheckLineOf(proof?.promptChecks);
@@ -100,7 +100,7 @@ export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnTyp
     }),
   });
   // The view contract's `proof.promptChecks`: the block without answers (every reader of the record may see it; the panel with answers is a signed-in source reader's, not served here yet).
-  const block = promptChecksViewOf(proof?.promptChecks, {}, { withAnswers: false });
+  const block = promptChecksViewOf(proof?.promptChecks, {}, { withAnswers: false, ...(extra.project === undefined ? {} : { project: extra.project }) });
   return { ...summary, ...(aiBehaviour === undefined ? {} : { aiBehaviour: aiBehaviour.slice(0, 300) }), ...(block === undefined ? {} : { promptChecks: block as unknown as ProofSummary["promptChecks"] }) };
 }
 
@@ -135,7 +135,7 @@ export async function proofSummaryOfTask(deps: TaskFlowDeps, task: TaskRecord, w
     const proof = await proofWithKeptTestRules(deps, task, workflow, await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan), await signedInRowsOfTask(deps, task, candidate.digest, plan), await promptChecksOfTask(deps, task, candidate.digest)));
     const files = await verifiedChangedFiles(deps, task.workspaceId, candidate.digest).catch(() => undefined);
     const baseline = extra.baseline ?? await storedBaselineOf(deps, task, workflow);
-    return proofSummaryOfParts(workflow, proofParts(workflow, proof, files), proof, files, { ...extra, baseline });
+    return proofSummaryOfParts(workflow, proofParts(workflow, proof, files), proof, files, { project: task.project, ...extra, baseline });
   } catch {
     return undefined;
   }
