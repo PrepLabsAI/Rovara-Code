@@ -51,7 +51,7 @@ async function kitOf(options: { stored?: Stored; budget?: { calls: number; costM
     ...(options.stored === undefined ? {} : { approval: { selection: options.stored.selection, inputsDigest: DIGEST, maxCalls: 400, maxCostMicros: 4_000_000, approver: options.stored.approver ?? { personId: "p1", provider: "rovara-code" }, role: "maintainer" as const, approvedAt: clock.at }, approvalState: "current" as const }),
   }) };
   const verify = createSignedTokenVerifier({ registry: new StaticInstallRegistry([{ issuer: claims.iss, jwksUrl: `${claims.iss}/.well-known/jwks.json`, taskKids: [kid] }]), readJwks: async () => [jwk], now: () => clock.at }, PLAN_APPROVAL_TOKEN_KIND);
-  const stages = new ProductEvalStages({ approvals: storedEvalApprovals(store as never, () => clock.at, { verify }), budget: storedEvalBudget(store as never), now: () => clock.at });
+  const stages = new ProductEvalStages({ approvals: storedEvalApprovals(store, () => clock.at, { verify }), budget: storedEvalBudget(store), now: () => clock.at });
   const g = await productGateway({ evalStages: stages, companyCaps: new FixedCapsSource({ task: 1_000_000_000, projectMonth: 1_000_000_000, companyMonth: 1_000_000_000 }) });
   return { g, stages };
 }
@@ -196,7 +196,7 @@ describe("a plan-keyed hold is approved by the broker's signed claim", () => {
   });
 
   it("with no verifier wired (a gateway older than the claim), every plan hold is refused as it was", async () => {
-    const stages = new ProductEvalStages({ approvals: storedEvalApprovals({ evalFor: async () => ({}) } as never, () => now), now: () => now });
+    const stages = new ProductEvalStages({ approvals: storedEvalApprovals({ evalFor: async () => ({}) }, () => now), now: () => now });
     const g = await productGateway({ evalStages: stages, companyCaps: new FixedCapsSource({ task: 1_000_000_000, projectMonth: 1_000_000_000, companyMonth: 1_000_000_000 }) });
     expect((await planHold({ g }, await claimOf())).status).toBe(422);
   });
@@ -225,7 +225,7 @@ describe("what the cap answer says of the project's AI source", () => {
     expect(defaults).toEqual({ row: "gemini", budget: { calls: 400, costMicros: 4_000_000 } });
   });
   it("is nothing for a project with no connected source", async () => {
-    const stages = new ProductEvalStages({ approvals: storedEvalApprovals({ evalFor: async () => ({}) } as never, () => now), now: () => now });
+    const stages = new ProductEvalStages({ approvals: storedEvalApprovals({ evalFor: async () => ({}) }, () => now), now: () => now });
     await productGateway({ evalStages: stages, connect: false, companyCaps: new FixedCapsSource({ task: 1_000_000_000, projectMonth: 1_000_000_000, companyMonth: 1_000_000_000 }) });
     expect(await stages.access({ iss: claims.iss, cid, pid }, new AbortController().signal)).toBeUndefined();
   });

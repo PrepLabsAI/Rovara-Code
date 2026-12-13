@@ -83,10 +83,10 @@ export const PLAN_SELECTION_PREFIX = "plan:";
 export interface EvalApprovalWant {
   readonly taskId: string; readonly selection: string; readonly inputsDigest: string;
   /** The signed plan-approval claim the broker gave the worker for this task (plan-approval-claim.ts); the source verifies it. Absent: the hold carried none. */
-  readonly claim?: string;
+  readonly claim?: string | undefined;
 }
 /** What a hold asks the approval source about its plan, or nothing for an ordinary eval grant. */
-const planWantOf = (taskId: string, grant: Pick<EvalGrant, "selection" | "inputsDigest">, claim: string | undefined): EvalApprovalWant | undefined => (grant.selection.startsWith(PLAN_SELECTION_PREFIX) ? { taskId, selection: grant.selection, inputsDigest: grant.inputsDigest, ...(claim === undefined ? {} : { claim }) } : undefined);
+const planWantOf = (taskId: string, grant: Pick<EvalGrant, "selection" | "inputsDigest">, claim: string | undefined): EvalApprovalWant | undefined => (grant.selection.startsWith(PLAN_SELECTION_PREFIX) ? { taskId, selection: grant.selection, inputsDigest: grant.inputsDigest, claim } : undefined);
 /** The claim a plan hold carries is one token: bounded before anything reads it. */
 export const PLAN_CLAIM_MAX_CHARS = 5_000;
 export interface EvalApprovalSource {
@@ -236,6 +236,19 @@ function raced<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 const exactKeys = (r: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(r).length === keys.length && keys.every((k) => Object.hasOwn(r, k));
 
+/**
+ * The body of a hold: exactly grant, calls and costMicros, and (PLAN-APPROVAL-CLAIM) one optional `claim`, the broker's signed plan-approval claim the worker sends with a plan-keyed grant. Any other member, or a claim that is not a
+ * bounded, non-empty string, is no ask (the one refusal).
+ */
+function holdAskOf(input: Record<string, unknown> | undefined): { calls: number; costMicros: number; claim: string | undefined } | undefined {
+  if (input === undefined) return undefined;
+  const claimed = Object.hasOwn(input, "claim");
+  if (!exactKeys(input, claimed ? ["grant", "calls", "costMicros", "claim"] : ["grant", "calls", "costMicros"]) || !positive(input.calls) || !positive(input.costMicros)) return undefined;
+  const claim = input.claim;
+  if (claimed && (typeof claim !== "string" || claim.length === 0 || claim.length > PLAN_CLAIM_MAX_CHARS)) return undefined;
+  return { calls: input.calls, costMicros: input.costMicros, claim: claimed ? claim as string : undefined };
+}
+
 /** Runtime check of Code's grant: every field, no other key. */
 export function readGrant(value: unknown): EvalGrant | undefined {
   const g = record(value);
@@ -245,10 +258,14 @@ export function readGrant(value: unknown): EvalGrant | undefined {
   if (g.provider !== "customer" || g.connected !== true || !positive(g.maxCalls) || !positive(g.maxCostMicros)) return undefined;
   return g as unknown as EvalGrant;
 }
+/** An approval from a plan claim whose time is up holds nothing; its stage ends no later than the claim does (PLAN-APPROVAL-CLAIM). */
+const lapsed = (approval: Pick<EvalApproval, "expiresAt">, now: number): boolean => approval.expiresAt !== undefined && !(approval.expiresAt > now);
+const stageEnd = (now: number, stageMs: number, approval: Pick<EvalApproval, "expiresAt">): number => Math.min(now + stageMs, approval.expiresAt ?? Number.POSITIVE_INFINITY);
+const finiteOrAbsent = (value: unknown): boolean => value === undefined || (typeof value === "number" && Number.isFinite(value));
 function validApproval(a: unknown): a is EvalApproval {
   const r = record(a); const approver = record(r?.approver);
   return r !== undefined && approver !== undefined && typeof r.selection === "string" && typeof r.inputsDigest === "string" && positive(r.maxCalls) && positive(r.maxCostMicros)
-    && (r.model === undefined || typeof r.model === "string") && (r.expiresAt === undefined || (typeof r.expiresAt === "number" && Number.isFinite(r.expiresAt))) && typeof approver.personId === "string" && typeof approver.provider === "string";
+    && (r.model === undefined || typeof r.model === "string") && finiteOrAbsent(r.expiresAt) && typeof approver.personId === "string" && typeof approver.provider === "string";
 }
 
 /**
@@ -389,12 +406,9 @@ export class ProductEvalStages {
   }
   async #hold(context: ProductEvalContext, claims: TaskClaims, body: unknown, signal: AbortSignal): Promise<{ status: number; body: Record<string, unknown> }> {
     const input = record(body);
-    // `claim` (PLAN-APPROVAL-CLAIM) is the one optional member: the broker's signed plan-approval claim, sent by the worker with a plan-keyed grant. Any other member, or a claim that is not a bounded string, is the same refusal.
-    const claimed = input !== undefined && Object.hasOwn(input, "claim");
-    if (input === undefined || !exactKeys(input, claimed ? ["grant", "calls", "costMicros", "claim"] : ["grant", "calls", "costMicros"]) || !positive(input.calls) || !positive(input.costMicros)) return HOLD_REFUSED;
-    if (claimed && (typeof input.claim !== "string" || input.claim.length === 0 || input.claim.length > PLAN_CLAIM_MAX_CHARS)) return HOLD_REFUSED;
-    const claim = claimed ? input.claim as string : undefined;
-    const calls = input.calls; const costMicros = input.costMicros;
+    const asked = holdAskOf(input);
+    if (input === undefined || asked === undefined) return HOLD_REFUSED;
+    const { calls, costMicros, claim } = asked;
     const grant = readGrant(input.grant);
     // The grant must be this token's company and project.
     if (grant === undefined || grant.company !== claims.cid || grant.project !== claims.pid) return HOLD_REFUSED;
@@ -408,7 +422,7 @@ export class ProductEvalStages {
       if (approval === EVAL_APPROVAL_STALE) return APPROVAL_STALE;
       if (!validApproval(approval)) return UNAVAILABLE;
       // The grant must be exactly the approved spend: selection, inputs, and the confirmed ceilings.
-      if (approval.selection !== grant.selection || approval.inputsDigest !== grant.inputsDigest || approval.maxCalls !== grant.maxCalls || approval.maxCostMicros !== grant.maxCostMicros) return HOLD_REFUSED;
+      if (approval.selection !== grant.selection || approval.inputsDigest !== grant.inputsDigest || approval.maxCalls !== grant.maxCalls || approval.maxCostMicros !== grant.maxCostMicros || lapsed(approval, this.#now())) return HOLD_REFUSED;
       // The approver's role from the approval source on every hold, not the role in Code's grant (deployed: eval-approvals.ts, the
       // role Cloud checked with Code when the approval was recorded, counted for 15 minutes unless withdrawn: PRODUCT-EVAL-APPROVER-REREAD).
       role = await raced(this.#options.approvals.roleOf(claims.iss, claims.cid, claims.pid, { personId: approval.approver.personId, provider: approval.approver.provider }, signal), signal);
@@ -428,8 +442,7 @@ export class ProductEvalStages {
     if (!validCaps(caps)) return UNAVAILABLE;
     const id = randomUUID();
     // A hold made from a plan claim lives no longer than the claim (its expiry is the claim's, verified by the source): a claim already out of time holds nothing.
-    const now = this.#now(); const deadline = Math.min(now + this.#stageMs, approval.expiresAt ?? Number.POSITIVE_INFINITY);
-    if (!(deadline > now)) return HOLD_REFUSED;
+    const now = this.#now(); const deadline = stageEnd(now, this.#stageMs, approval);
     // The company's open-stage limit: a slot is taken (one conditional write, shared by every task) before any money moves, and
     // given back when the parent hold is settled (or when its time is up).
     let slotted: boolean;

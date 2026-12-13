@@ -1,8 +1,8 @@
 // AI behaviour checks on a hosted install (PROMPT-CHECKS-HOSTED-1213): the broker's `promptChecksAccess` over the model gateway, the signed plan-approval claim it builds the hold's approval from, the hosted wiring, and the signed-in answers panel.
 // The gateway half here is the gateway's OWN cap handler and claim verifier (real code, in-process), so what the broker sends and reads is what the gateway sends and reads.
-import { generateKeyPairSync, sign } from "node:crypto";
+import { sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { PROMPT_CHECKS_ARTIFACT, TASK_KEY_PURPOSE, promptChecksDigestOf, promptChecksViewOf, type PlanDocument, type PromptCheck, type PromptChecksArtifact, type PromptRunner } from "@agentx/contracts";
+import { TASK_KEY_PURPOSE, promptChecksDigestOf, promptChecksViewOf, type PlanDocument, type PromptCheck, type PromptChecksArtifact, type PromptRunner } from "@agentx/contracts";
 import { promptChecksPart } from "../../packages/broker/src/core/build-step/prompt-checks-part.js";
 import { CORE_AGENT_MODEL_VARIABLE, CORE_MODEL_GATEWAY_URL_VARIABLE } from "../../packages/broker/src/core-host/gateway-model-access.js";
 import { PLAN_CLAIM_SECONDS, promptChecksAccessOver, wireHostedPromptChecks } from "../../packages/broker/src/core-host/prompt-checks-access-http.js";
@@ -80,8 +80,8 @@ describe("promptChecksAccess over the gateway", () => {
   });
 
   it("no key connected reads \"no_key\"; a gateway that cannot say reads not connected; neither throws and neither signs a claim", async () => {
-    const signed = vi.fn(signer.sign);
-    const counted: TokenSigner = { publicJwk: signer.publicJwk, sign: signed };
+    const signed = vi.fn(async (input: Buffer) => signer.sign(input));
+    const counted: TokenSigner = { publicJwk: async () => signer.publicJwk(), sign: signed };
     expect(await accessWith(gateway({ connected: false, access: undefined }).fetchImpl, { signer: counted })(task, { digest: DIGEST })).toBe("no_key");
     // Signed once for the ask (the cap route's token); no claim.
     expect(signed).toHaveBeenCalledTimes(1);
@@ -102,11 +102,11 @@ describe("promptChecksAccess over the gateway", () => {
 
   it("a malformed ask is refused before anything is signed or sent, and a gateway that never answers is not connected", async () => {
     const g = gateway();
-    const signed = vi.fn(signer.sign);
-    const access = accessWith(g.fetchImpl, { signer: { publicJwk: signer.publicJwk, sign: signed } });
+    const signed = vi.fn(async (input: Buffer) => signer.sign(input));
+    const access = accessWith(g.fetchImpl, { signer: { publicJwk: async () => signer.publicJwk(), sign: signed } });
     for (const digest of ["", "xyz", "D".repeat(64), "d".repeat(63), 5 as never]) expect(await access(task, { digest })).toBeUndefined();
     for (const bad of [{ ...(task as object), project: "../x" }, { ...(task as object), project: "" }, { ...(task as object), taskId: "" }]) expect(await access(bad as never, { digest: DIGEST })).toBeUndefined();
-    expect(await accessWith(g.fetchImpl, { companyId: "org_x", signer: { publicJwk: signer.publicJwk, sign: signed } })(task, { digest: DIGEST })).toBeUndefined();
+    expect(await accessWith(g.fetchImpl, { companyId: "org_x", signer: { publicJwk: async () => signer.publicJwk(), sign: signed } })(task, { digest: DIGEST })).toBeUndefined();
     expect(g.seen).toEqual([]);
     expect(signed).not.toHaveBeenCalled();
     const hang = (async (_url: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => { init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))); })) as unknown as typeof fetch;
@@ -114,7 +114,7 @@ describe("promptChecksAccess over the gateway", () => {
   });
 
   it("a signer that is not the install's task key signs nothing: not connected", async () => {
-    const other: TokenSigner = { publicJwk: async () => ({ ...(await signer.publicJwk()), rovara_purpose: "sign-in" }) as never, sign: signer.sign };
+    const other: TokenSigner = { publicJwk: async () => ({ ...(await signer.publicJwk()), rovara_purpose: "sign-in" }) as never, sign: async (input) => signer.sign(input) };
     expect(await accessWith(gateway().fetchImpl, { signer: other })(task, { digest: DIGEST })).toBeUndefined();
   });
 
@@ -200,7 +200,7 @@ describe("the signed-in Proof panel carries answers only for a permitted reader"
 
 // The checks read itself: the one place the panel with answers is served. Its reader is the read rule's own decision (`sourceCode`: the live project grant proved on this request).
 vi.mock("../../packages/broker/src/core/proof/prompt-checks-reader.js", async (original) => ({ ...(await original<object>()), promptChecksOfTask: async () => savedArtifact.value }));
-const savedArtifact = vi.hoisted(() => ({ value: undefined as unknown }));
+const savedArtifact = vi.hoisted(() => ({ value: undefined }));
 describe("the checks read", () => {
   const CANDIDATE = "c".repeat(64);
   const checksDigest = promptChecksDigestOf(CHECKS, RUNNER);
@@ -211,7 +211,7 @@ describe("the checks read", () => {
     flow: { deps: { store: { query: async () => ({ items: [] }), get: async () => undefined }, companyId: COMPANY } },
     blobs: { get: async () => undefined, put: async () => undefined, stat: async () => undefined }, decision: { task: { ...(record as object), workflow: { artifacts: [], candidate: { digest: CANDIDATE, repositories: [] }, revision: 1, stage: "REVIEW", state: "WAITING", decisions: [] } }, sourceCode, codeDetails: sourceCode },
   }) as never;
-  const body = async (sourceCode: boolean) => (JSON.parse((await readTaskChecks(context(sourceCode))).body as string) as { checks: Record<string, unknown> }).checks;
+  const body = async (sourceCode: boolean) => (JSON.parse((await readTaskChecks(context(sourceCode))).body) as { checks: Record<string, unknown> }).checks;
 
   it("a reader whose project grant was proved gets the panel WITH answers; every other reader gets the counts and fixed words only", async () => {
     savedArtifact.value = artifact;

@@ -13,7 +13,8 @@
 // and the stage then lives no longer than the claim (`EvalApproval.expiresAt`). Every other answer is "no approval": the hold is refused with the one fixed refusal (nothing says why).
 import { COMPANY, PROJECT, record, whole } from "./model-gateway-token.js";
 import { PLAN_SELECTION_PREFIX, type EvalApproval, type EvalApprovalWant } from "./product-eval.js";
-import type { SignedTokenKind } from "./token.js";
+import { createJwksReader, StaticInstallRegistry } from "./installs.js";
+import { createSignedTokenVerifier, type SignedTokenKind } from "./token.js";
 
 export const PLAN_APPROVAL_TOKEN_TYPE = "rovara-plan-approval+jwt";
 export const PLAN_APPROVAL_AUDIENCE = "rovara-model-gateway-plan-approval";
@@ -59,4 +60,9 @@ export async function verifiedPlanApproval(verify: PlanApprovalVerifier, iss: st
     selection: want.selection, inputsDigest: claims.dig, maxCalls: claims.calls, maxCostMicros: claims.cost, expiresAt: claims.exp * 1000,
     approver: { personId: `task:${claims.tid}`, provider: PLAN_APPROVER_PROVIDER },
   };
+}
+
+/** The verifier over this gateway's one install (the install's task key, pinned like every service token). */
+export function createPlanApprovalVerifier(install: ConstructorParameters<typeof StaticInstallRegistry>[0][number], fetchFn: typeof fetch | undefined, now: () => number): PlanApprovalVerifier {
+  return createSignedTokenVerifier({ registry: new StaticInstallRegistry([install]), readJwks: createJwksReader(fetchFn ?? fetch), now }, PLAN_APPROVAL_TOKEN_KIND);
 }
