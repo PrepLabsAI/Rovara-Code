@@ -99,7 +99,13 @@ export interface TestRequirementClaim {
  * the proof of an unchanged behaviour, still behind the independent review of the test.
  */
 const KEEP_BEHAVIOUR_TEXT = /\b(?:unchanged|unaltered|identical|preserv\w*|as before|(?:no|without any) (?:changes?|difference|differences) (?:in|to|of) (?:the )?(?:behaviou?r|output|results?|responses?|logic)|(?:same|identical) (?:behaviou?r|outputs?|results?|responses?|answers?|values?|logic)|(?:keeps?|continues? to|still) (?:work|behave|return|produce|pass|answer|respond)\w*|(?:stays?|remains?) (?:the same|unchanged|as (?:it|they) (?:is|are|was|were))|behaviou?r\b[^.\n]{0,30}\b(?:stays?|remains?|is kept|kept)\b)/iu;
-export const isKeepBehaviourRequirement = (text: string): boolean => KEEP_BEHAVIOUR_TEXT.test(text);
+/**
+ * Words that ask for something new ("adds", "now", "also", "instead", "no longer", "fixes"). A requirement that says some behaviour stays AND asks for something new ("the API is unchanged but adds a `total` field") is not a requirement
+ * to keep: a test of it that passes on the unchanged code does not exercise the new part, so it never reads as the keep case (it stays "the test also passes without the change").
+ */
+const ASKS_FOR_NEW_TEXT = /\b(?:adds?|added|adding|new|newly|now|also|additionally|introduc\w*|instead|no longer|fix(?:es|ed)?)\b/iu;
+export const asksForNewBehaviour = (text: string): boolean => ASKS_FOR_NEW_TEXT.test(text);
+export const isKeepBehaviourRequirement = (text: string): boolean => KEEP_BEHAVIOUR_TEXT.test(text) && !asksForNewBehaviour(text);
 
 /** What a requirement is about, from its own words and, for the plan card's sentence ("calls <action> as a member and expects a refusal"), the planner's proof sentence. Pure text; never a model. */
 const REFUSAL_SENTENCE = /\bexpects? a refusal\b/iu;

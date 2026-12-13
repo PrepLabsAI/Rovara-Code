@@ -81,6 +81,7 @@ describe("the reviewer call", () => {
     expect(rules).toContain("new_code_missing_on_old");
     expect(rules).toMatch(/Fail a test that only imports or calls the new thing/u);
     expect(rules).toMatch(/passed_on_old with keepsBehaviour true/u);
+    expect(rules).toMatch(/plannedToFailOnOld also true[^\n]*asks for no new or different behaviour at all/u);
     expect(rules).toMatch(/Fail a test that would also pass if the behaviour changed/u);
     expect(rules).toMatch(/a load error, a missing package, another error on the old code, passing on the old code without keepsBehaviour, no result\): fail/u);
   });

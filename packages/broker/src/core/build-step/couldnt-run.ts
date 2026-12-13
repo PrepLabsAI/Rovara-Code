@@ -10,7 +10,7 @@ const NOT_FOUND = /(?:^|\n)(?:[^\n:]{0,40}sh: \d+: |(?:[^\n:]{0,40}: )?(?:line \
 const SPAWN_MISSING = /^spawn (\S{1,60}) ENOENT$/u;
 // A bash or sh line naming a runner that lives in the project's own environment folder and is not there (`bash: line 1: ./.venv/bin/pytest: No such file or directory`, exit 127): the folder is untracked setup output, so the change cannot have removed it.
 // Only an environment folder counts (a virtualenv's `bin`, `node_modules/.bin`): any other path may be a tracked script the change deleted. Bounded, linear in a line.
-const ENV_RUNNER_MISSING = /(?:^|\n)[^\n]{0,200}?((?:\.?venv|virtualenv|env)\/bin\/[A-Za-z0-9_.+-]{1,40}|node_modules\/\.bin\/[A-Za-z0-9_.@+-]{1,40}): No such file or directory\b/u;
+const ENV_RUNNER_MISSING = /(?:^|\n)[^\n]{0,200}?(?<![A-Za-z0-9_.-])((?:\.?venv|virtualenv|env)\/bin\/[A-Za-z0-9_.+-]{1,40}|node_modules\/\.bin\/[A-Za-z0-9_.@+-]{1,40}): No such file or directory\b/u;
 // uv: "error: Failed to spawn: `pytest`" then "Caused by: No such file or directory (os error 2)": the tool is not installed in the project's environment.
 const UV_SPAWN_MISSING = /Failed to spawn: `([A-Za-z0-9_.@+-]{1,40})`\s*\n\s*Caused by: No such file or directory/u;
 /** A secret named in output counts only when it reads as an environment variable (capitals with an underscore): a bare uppercase word, or a token that is a value, never does. */

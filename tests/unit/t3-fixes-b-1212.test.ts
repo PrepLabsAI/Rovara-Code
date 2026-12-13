@@ -32,6 +32,8 @@ describe("a runner or binary missing before and after reads couldn't run", () =>
     expect(missingProgramIn("bash: ./scripts/run-tests.sh: No such file or directory")).toBeUndefined();
     expect(missingProgramIn("FileNotFoundError: [Errno 2] No such file or directory: 'data/in.csv'")).toBeUndefined();
     expect(missingProgramIn("cat: config/app.yaml: No such file or directory")).toBeUndefined();
+    // A folder whose name only ends in "env" (a tracked `tools/myenv/bin/run`) is not an environment folder.
+    expect(missingProgramIn("bash: ./tools/myenv/bin/run: No such file or directory")).toBeUndefined();
     expect(asProposed({ exitCode: 1, output: "bash: ./scripts/run-tests.sh: No such file or directory" }).broken).toBeUndefined();
   });
 
@@ -82,6 +84,8 @@ describe("a requirement that says behaviour stays the same", () => {
   it("is told by its words", () => {
     for (const text of ["Behaviour of the parser is unchanged", "The same output as before for every input", "Existing callers keep working", "The public API is preserved", "Order of results stays the same"]) expect(isKeepBehaviourRequirement(text), text).toBe(true);
     for (const text of ["Admins see an Export CSV button", "DELETE /items/{id} answers 204", "The parser accepts hex literals"]) expect(isKeepBehaviourRequirement(text), text).toBe(false);
+    // Kills: a requirement that keeps some behaviour AND asks for something new reading as one to keep (a weak test of the new part, passing on the old code, would then be Proven).
+    for (const text of ["The API response stays the same but adds a total field", "Login still returns 401 for a wrong password and now locks the account after 5 tries", "Existing callers keep working; also supports hex literals", "The export preserves column order and introduces a header row"]) expect(isKeepBehaviourRequirement(text), text).toBe(false);
   });
 
   const plan = (text: string, expectOnBase: "pass" | "fail"): PlanDocument => ({
@@ -103,6 +107,9 @@ describe("a requirement that says behaviour stays the same", () => {
     expect(keepReadingOf(plan("Behaviour is unchanged", "fail"), proves, "1")).toEqual({ keeps: false, predictionWrong: false });
     // a requirement that asks for something new: an ordinary "fail" prediction that passed on the old code is never the keep case
     expect(keepReadingOf(plan("The parser accepts hex literals", "fail"), { c1: ["1"] }, "1", measured)).toEqual({ keeps: false, predictionWrong: false });
+    // Kills: a sub-requirement that asks for something new inheriting the keep reading from its parent.
+    const mixedChild = { ...plan("Behaviour is unchanged", "fail"), claims: [{ id: "1", text: "Behaviour is unchanged", children: [{ id: "1.1", text: "Adds a size limit to the cache" }] }] } as unknown as PlanDocument;
+    expect(keepReadingOf(mixedChild, proves, "1.1", measured)).toEqual({ keeps: false, predictionWrong: false });
   });
 });
 
@@ -161,9 +168,12 @@ describe("Get ready's Python test command", () => {
   // Kills: R2 (trial 3): `tests/test_*.py` files made Get ready propose `.venv/bin/pytest`, which setup never installed (the project uses unittest), so the test command could not be verified.
   it("proposes Python's own runner for unittest tests when pytest is not declared", async () => {
     const result = await scan({ "pyproject.toml": "[project]\nname='x'\n", "tests/test_cache.py": UNITTEST });
-    expect(result.checks.map((check) => check.text)).toEqual([".venv/bin/python -m unittest discover"]);
+    expect(result.checks.map((check) => check.text)).toEqual([".venv/bin/python -m unittest discover -s tests"]);
     expect(result.checks[0]!.selectArgs).toBeUndefined();
-    expect((await scan({ "setup.py": "x", "tests/test_cache.py": UNITTEST })).checks.map((check) => check.text)).toEqual(["python3 -m unittest discover"]);
+    expect((await scan({ "setup.py": "x", "test_cache.py": UNITTEST })).checks.map((check) => check.text)).toEqual(["python3 -m unittest discover"]);
+    // Kills: tests in a plain (non-package) folder, which discovery from the root never finds ("Ran 0 tests").
+    expect((await scan({ "setup.py": "x", "tests/test_cache.py": UNITTEST })).checks.map((check) => check.text)).toEqual(["python3 -m unittest discover -s tests"]);
+    expect((await scan({ "setup.py": "x", "tests/__init__.py": "", "tests/test_cache.py": UNITTEST })).checks.map((check) => check.text)).toEqual(["python3 -m unittest discover"]);
   });
 
   it("keeps pytest where it is declared, and says so honestly where it is not", async () => {

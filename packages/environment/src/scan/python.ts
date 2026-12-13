@@ -38,6 +38,16 @@ async function usesUnittest(context: BuildContext, testFiles: readonly string[])
   return false;
 }
 
+/**
+ * `unittest discover` from the project root only walks into folders that are packages (`__init__.py`): tests in a plain `tests/` folder are never found ("Ran 0 tests", exit 5 on Python 3.12). When every test file sits under one
+ * top folder that is not a package, discovery starts there (` -s tests`; the project root stays importable, since `python -m` puts the working folder on the path). Otherwise nothing is added.
+ */
+function unittestStartOf(paths: readonly string[], testFiles: readonly string[]): string {
+  const tops = new Set(testFiles.map((path) => (path.includes("/") ? path.slice(0, path.indexOf("/")) : "")));
+  const [top] = [...tops];
+  return tops.size === 1 && top !== undefined && top !== "" && /^[A-Za-z0-9_.-]+$/u.test(top) && !paths.includes(`${top}/__init__.py`) ? ` -s ${top}` : "";
+}
+
 type Found = { setupCommands: Setup; checks: NonNullable<Awaited<ReturnType<BuildDetector>>["checks"]>; notes: string[] };
 type CommandOf = (line: string, timeoutSeconds: number) => ReturnType<typeof parseCommandLine>;
 
@@ -53,7 +63,7 @@ async function pythonTestCheck(context: BuildContext, input: { found: Found; pyt
   if (looksTested && unittestStyle) {
     // Python's own runner, which every environment has. Proposed with the environment's own interpreter (or `python3` when no environment is made), so no package has to be installed to run it.
     found.checks.push({
-      value: { id: "unit", label: "Unit tests (unittest)", kind: "test", command: command(`${found.setupCommands.length === 0 ? "python3" : `${prefix}python`} -m unittest discover`, 1_800) },
+      value: { id: "unit", label: "Unit tests (unittest)", kind: "test", command: command(`${found.setupCommands.length === 0 ? "python3" : `${prefix}python`} -m unittest discover${unittestStartOf(repo.paths, testFiles)}`, 1_800) },
       source: "detector:python",
     });
     found.notes.push("The tests are written with unittest and pytest is not declared, so the proposed command is `python -m unittest discover` (it prints no JUnit report, so test names and counts are read from its summary).");

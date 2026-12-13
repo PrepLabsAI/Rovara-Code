@@ -502,6 +502,22 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     expect(plain.prompts.every((prompt) => !prompt.includes('"keepsBehaviour"'))).toBe(true);
   });
 
+  // Kills: a requirement read to keep only because the plan's "fail" prediction was measured wrong reaching the reviewer as an ordinary keep (the reviewer is never told the test was planned as a test of something new).
+  it("a keep reading from a wrong fail prediction: the reviewer is told the plan expected a failure", async () => {
+    const wrongPlan: PlanDocument = { ...PLAN, claims: [{ id: "1", text: 'The "Export CSV" button on the orders page is unchanged' }, PLAN.claims[1]!], checks: { ...PLAN.checks!, expectOnBase: { ui: "fail", api: "fail" } } };
+    const proof: ProofContext = { ...baseProof, plan: wrongPlan, testProof: withItems("does_not_prove", "passed_on_old") };
+    const { deps, task, prompts } = world({ call: async (prompt) => ruleReviewer(prompt) });
+    await runTestReviews(deps, task, { workflow: workflowOf(), proof, read: files, files: patched });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain('"keepsBehaviour":true,"plannedToFailOnOld":true');
+    // A keep the plan itself marked ("pass") is not flagged.
+    const keepPlan: PlanDocument = { ...PLAN, checks: { ...PLAN.checks!, expectOnBase: { ui: "pass", api: "fail" } } };
+    const marked = world({ call: async (prompt) => ruleReviewer(prompt) });
+    await runTestReviews(marked.deps, marked.task, { workflow: workflowOf(), proof: { ...baseProof, plan: keepPlan, testProof: withItems("does_not_prove", "passed_on_old") }, read: files, files: patched });
+    expect(marked.prompts.length).toBeGreaterThan(0);
+    expect(marked.prompts.every((prompt) => !prompt.includes('"plannedToFailOnOld":true'))).toBe(true);
+  });
+
   // Kills: a missing meter counting as "room": the review made unmetered (the lighter flow's reviewers do that; a test review never does).
   it("an install with no meter makes no call: 'the review isn't set up', never Proven", async () => {
     const { deps, task, prompts } = world();
