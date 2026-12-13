@@ -52,6 +52,11 @@ export const SANDBOX_REGISTRY_DENY_ROWS: readonly SandboxDenyRow[] = [
   { name: "*.dkr.ecr.*.amazonaws.com", why: "Amazon ECR registry endpoints (<account>.dkr.ecr.<region>)" },
   { name: "api.ecr.*.amazonaws.com", why: "Amazon ECR API" },
   { name: "ecr.*.amazonaws.com", why: "Amazon ECR API (alternate host)" },
+  // Go toolchain downloads (TOOL-STORE Go, 2026-12-13): on the install's list only so the WORKER can fill its tool store (tool-store-go.ts reads go.dev's release list and downloads the archive, which go.dev redirects to
+  // dl.google.com). A sandbox needs neither (without a store, `go` fetches a toolchain from proxy.golang.org), and go.dev also serves the Go playground, whose share endpoint stores any text a client posts and serves it back to
+  // anyone: an upload exit, like a registry. Not image registries, but the same rule: the host keeps them, the sandbox side does not.
+  { name: "go.dev", why: "Go website and playground share (the worker's tool store only)" },
+  { name: "dl.google.com", why: "Google download host (the worker's tool store only)" },
 ];
 
 /** The names, in the order of the rows, for the gateway's `sandboxDenied` setting. */

@@ -53,13 +53,19 @@ export function goReleaseIn(listText: string, version: string): GoRelease | unde
   for (const release of list as Array<Record<string, unknown>>) {
     if (release?.["version"] !== `go${version}` || release["stable"] !== true || !Array.isArray(release["files"])) continue;
     for (const file of release["files"] as Array<Record<string, unknown>>) {
-      if (file?.["os"] !== "linux" || file["arch"] !== "amd64" || file["kind"] !== "archive" || file["filename"] !== goArchiveName(version)) continue;
-      const { sha256, size } = file;
-      if (typeof sha256 !== "string" || !HEX64.test(sha256) || typeof size !== "number" || !Number.isInteger(size) || size < 1 || size > ARCHIVE_LIMIT) continue;
-      return { version, sha256, bytes: size };
+      const found = publishedArchive(file, version);
+      if (found !== undefined) return found;
     }
   }
   return undefined;
+}
+
+/** One file of a release: the linux-amd64 archive of `version` with a full SHA-256 and a plausible size, or undefined. */
+function publishedArchive(file: Record<string, unknown> | undefined, version: string): GoRelease | undefined {
+  if (file?.["os"] !== "linux" || file["arch"] !== "amd64" || file["kind"] !== "archive" || file["filename"] !== goArchiveName(version)) return undefined;
+  const { sha256, size } = file;
+  if (typeof sha256 !== "string" || !HEX64.test(sha256) || typeof size !== "number" || !Number.isInteger(size) || size < 1 || size > ARCHIVE_LIMIT) return undefined;
+  return { version, sha256, bytes: size };
 }
 
 /** `<store>/go/<version>`. */

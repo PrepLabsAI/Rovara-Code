@@ -30,6 +30,7 @@ describe("the sandbox registry deny list (owner decision 4, DEC 254zzz77)", () =
       "gcr.io", "*.gcr.io", "us-docker.pkg.dev", "*.pkg.dev",
       "quay.io", "*.quay.io",
       "public.ecr.aws", "*.public.ecr.aws", "api.ecr-public.*.amazonaws.com", "*.dkr.ecr.*.amazonaws.com", "api.ecr.*.amazonaws.com", "ecr.*.amazonaws.com",
+      "go.dev", "dl.google.com",
     ]);
   });
 
@@ -58,6 +59,17 @@ describe("the sandbox registry deny list (owner decision 4, DEC 254zzz77)", () =
     // The worker role of the laptop gateway (not exempt in host mode: there is no worker network there, so a missing role is a sandbox) and an explicit `worker` role differ only for the laptop layout.
     expect(g.hostAllowed("ghcr.io", "worker")).toBe(true);
     expect(g.hostAllowed("ghcr.io", "sandbox")).toBe(false);
+  });
+
+  it("keeps the Go tool store's download hosts for the worker only (TOOL-STORE Go: go.dev hosts the playground's share endpoint, an upload exit)", async () => {
+    const g = await gateway();
+    for (const host of ["go.dev", "dl.google.com"]) {
+      expect(DEFAULT_AGENT_ALLOW_DOMAINS, host).toContain(host);
+      expect(g.hostAllowed(host, "sandbox"), host).toBe(false);
+      expect(g.hostAllowed(host, "worker"), host).toBe(true);
+    }
+    // Exact names only: Go's module hosts, which a sandbox's `go` uses, stay reachable.
+    for (const host of ["proxy.golang.org", "sum.golang.org", "pkg.go.dev"]) expect(g.hostAllowed(host, "sandbox"), host).toBe(true);
   });
 });
 
