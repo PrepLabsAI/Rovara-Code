@@ -741,7 +741,7 @@ describe("startCheckSandbox checks the plan's arguments again (review low 2)", (
     // A plan whose arguments mount a store the plan does not name is still refused.
     const { toolStore: _store, ...unnamed } = withStore;
     void _store;
-    const refused = await startWith(unnamed as typeof withStore);
+    const refused = await startWith(unnamed);
     expect(refused.result).toEqual(expect.objectContaining({ message: expect.stringMatching(/does not hold exactly the workspace/u) as unknown }));
     expect(refused.calls.map(kind)).toEqual([]);
   });
