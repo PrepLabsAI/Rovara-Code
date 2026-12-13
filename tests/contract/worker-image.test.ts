@@ -112,6 +112,8 @@ describe("the worker image", () => {
     expect(toolsStage).toMatch(/uv pip install [^\n]*--require-hashes --only-binary :all: -r \/tmp\/poetry-requirements\.txt/);
     expect(toolsStage).toMatch(/uv venv --python "\/opt\/mise\/installs\/python\/\$PYTHON_VERSION\/bin\/python3\.12" \/opt\/rovara\/poetry/);
     expect(toolsStage).toMatch(/UV_PYTHON_DOWNLOADS=never uv pip install/);
+    // Review 2100: a declared Yarn Berry or pnpm comes through corepack from the npm registry on the allow-list, never repo.yarnpkg.com (not on it).
+    expect(finalStage).toContain("COREPACK_NPM_REGISTRY=https://registry.npmjs.org \\\n");
   });
 
   it("pins uv, Docker, Compose and buildx by version and SHA-256", () => {

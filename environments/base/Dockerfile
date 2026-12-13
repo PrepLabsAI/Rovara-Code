@@ -227,7 +227,9 @@ RUN set -eu; \
 # AGENTX_WORKER_PROCESS_SCOPE: this container is the worker's own process namespace, so before a push every other
 # process of the worker's user in it is stopped (packages/worker/src/workspace-processes.ts).
 # JAVA_HOME and DOTNET_ROOT name the preinstalled SDKs for the tools that read them; neither adds anything to PATH.
+# COREPACK_NPM_REGISTRY: corepack fetches a declared pnpm or Yarn (Berry too, as @yarnpkg/cli-dist, signature-checked) from the npm registry the allow-list already has; without it Yarn 2+ comes from repo.yarnpkg.com, which it does not.
 ENV AGENTX_WORKSPACE_ROOT=/mnt/workspace \
+    COREPACK_NPM_REGISTRY=https://registry.npmjs.org \
     AGENTX_WORKER_PROCESS_SCOPE=container \
     NODE_ENV=production \
     PORT=8080 \
