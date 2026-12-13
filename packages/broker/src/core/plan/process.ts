@@ -100,17 +100,17 @@ function planDocsOnly(workflow: NonNullable<TaskRecord["workflow"]>, plan: PlanD
 }
 
 /** The page facts the plan self-check rules need: whether the app starts, and the pages a page requirement is checked on when its own words name none (the app's pages from the profile, and the paths the request names). */
-interface AppFacts { appStarts: boolean; appPages: string[] }
-type PlanNeeds = { docsOnly: boolean; appStarts?: boolean; appPages?: string[] };
+interface AppFacts { appStarts: boolean; appPages: string[]; signUp?: boolean }
+type PlanNeeds = { docsOnly: boolean; appStarts?: boolean; appPages?: string[]; signUp?: boolean };
 
 /** What the plan self-check rules need of the task: whether the change is documents only, and (rung 2) whether the project's app starts, which makes a page requirement with no page check worth a warning. */
-const needsOf = (docsOnly: boolean, app: AppFacts): PlanNeeds => (app.appStarts ? { docsOnly, appStarts: true, ...(app.appPages.length > 0 ? { appPages: app.appPages } : {}) } : { docsOnly });
+const needsOf = (docsOnly: boolean, app: AppFacts): PlanNeeds => (app.appStarts ? { docsOnly, appStarts: true, ...(app.appPages.length > 0 ? { appPages: app.appPages } : {}), ...(app.signUp === true ? { signUp: true } : {}) } : { docsOnly });
 
 /** Whether the app is known to start and which pages it has, asked only for a coding plan that is being checked. */
 async function appFactsToCheck(deps: TaskFlowDeps, task: TaskRecord, run: { kind: string; selfCheckOn: boolean }): Promise<AppFacts> {
   if (!run.selfCheckOn || run.kind !== "plan") return { appStarts: false, appPages: [] };
   const facts = await projectBrowserFacts(deps, task);
-  return { appStarts: facts.appStarts, appPages: [...new Set([...facts.appPages, ...pagePathsIn([task.requestText ?? ""])])] };
+  return { appStarts: facts.appStarts, signUp: facts.signUp, appPages: [...new Set([...facts.appPages, ...pagePathsIn([task.requestText ?? ""])])] };
 }
 
 function afterDrops(state: PlanState, needs: PlanNeeds): PlanState {

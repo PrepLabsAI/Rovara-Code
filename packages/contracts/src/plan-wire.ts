@@ -141,6 +141,30 @@ const WireSignedInCheckSchema = z.object({
   expect: z.array(WirePageExpectSchema).describe("exactly one positive (visible or text) and one hidden expectation for this role"),
 }).strict();
 
+const WireSignUpCommandSchema = z.object({
+  executable: z.string().describe("a plain program name, or ./ and a path inside the repository; it runs directly with no shell"),
+  args: z.array(z.string()).describe("its arguments, one per item; one holds {{email}}, and {{password}} and {{role}} may be used (Rovara fills them per run; never write a real email, password or secret)"),
+}).strict();
+
+const WireSignUpRoleSchema = z.object({
+  role: z.enum(["admin", "member"]).describe("the test account this setup makes"),
+  how: z.enum(["form", "command"]).describe("form: the app's own sign-up page; command: a short command of the app's own (a seed script) that makes the account itself. Set only the members of that way and leave the others out"),
+  path: z.string().optional().describe("form: the sign-up page's path on the app's own address, such as /signup"),
+  fields: z.array(z.object({ label: z.string(), value: z.string() }).strict()).optional().describe("form: the extra fields the sign-up asks for besides email and password, by the label a person reads, with a plain value (a name, a company); never a password or a secret"),
+  confirmByEmail: z.boolean().optional().describe("form: true when the app mails a confirmation link that the new account must follow before it can sign in"),
+  setRole: WireSignUpCommandSchema.optional().describe("form: a command that gives the new account this role (a fresh sign-up has the app's default role)"),
+  command: WireSignUpCommandSchema.optional().describe("command: the command that makes the account with its role"),
+}).strict();
+
+const WireSignUpSetupSchema = z.object({
+  roles: z.array(WireSignUpRoleSchema).describe("one setup for each role the signed-in checks use"),
+  mail: z.object({
+    hostEnv: z.string().optional().describe("the name of the setting the app reads for its mail server's host, such as SMTP_HOST"),
+    portEnv: z.string().optional().describe("the name of the setting for its port, such as SMTP_PORT"),
+    urlEnv: z.string().optional().describe("instead of host and port: the name of the one setting that holds the mail server's URL, such as SMTP_URL"),
+  }).strict().optional().describe("only when a form sign-up has confirmByEmail"),
+}).strict();
+
 const whyEntry = z.object({ text: z.string(), author: z.string() }).strict();
 
 /** The members every kind of document has. */
@@ -166,6 +190,7 @@ const planShape = {
   proofInWords: z.array(z.object({ claimId: z.string(), words: z.string() }).strict()).optional().describe("for each top-level claim a check proves: one plain sentence, at most 90 characters, saying what the proof does"),
   noCheck: z.array(z.object({ claimId: z.string(), kind: z.enum(["appearance", "other", "hosted_auth"]), reason: z.string() }).strict()).optional().describe("for each top-level claim no check can prove: why (appearance when it is about how something looks)"),
   signedInChecks: z.array(WireSignedInCheckSchema).optional().describe("only when the prompt asks for signed-in checks: what a page shows to an admin and to a member, tied to the requirements it proves"),
+  signUpSetup: WireSignUpSetupSchema.optional().describe("only when the prompt asks for the sign-up setup of the signed-in checks: how each test account is made"),
   pageChecks: z.array(WirePageCheckSchema).optional().describe("only when the prompt asks for page checks: what a page of the running app must show, tied to the requirements it proves"),
 };
 
@@ -261,6 +286,12 @@ function pageCheckOf(check: Json): Json {
   return { ...check, expect };
 }
 
+/** The sign-up setup as the document holds it. A form sign-up that does not say whether it confirms by email does not (a form that then needs a mail ends "couldn't check", never a pass). */
+function signUpSetupOf(raw: unknown): unknown {
+  if (!isRecord(raw) || !Array.isArray(raw["roles"])) return raw;
+  return { ...raw, roles: (raw["roles"] as unknown[]).map((role) => (isRecord(role) && role["how"] === "form" && role["confirmByEmail"] === undefined ? { ...role, confirmByEmail: false } : role)) };
+}
+
 /**
  * The document a planner would have written, from the answer tool's arguments (already checked against `planWireSchema`; a value of the wrong shape is passed on as it is, for the reader to name). A member the
  * wire form leaves out is left out here. The result is JSON for `parsePlanDocument`, not a stored plan.
@@ -289,6 +320,7 @@ export function planFromWire(args: unknown): Json {
   set("proofInWords", byClaim(wire["proofInWords"], (item) => item["words"]));
   set("noCheck", byClaim(wire["noCheck"], (item) => present({ kind: item["kind"], reason: item["reason"] })));
   set("signedInChecks", Array.isArray(wire["signedInChecks"]) ? (wire["signedInChecks"] as unknown[]).filter(isRecord).map(pageCheckOf) : wire["signedInChecks"]);
+  set("signUpSetup", signUpSetupOf(wire["signUpSetup"]));
   set("pageChecks", Array.isArray(wire["pageChecks"]) ? (wire["pageChecks"] as unknown[]).filter(isRecord).map(pageCheckOf) : wire["pageChecks"]);
   set("setupChanges", Array.isArray(wire["setupChanges"]) ? (wire["setupChanges"] as unknown[]).filter(isRecord).map((item) => setupChangeOf(item as unknown as WireSetupChange)) : wire["setupChanges"]);
   set("workBreakdown", isRecord(wire["workBreakdown"]) ? { schemaVersion: 1, ...wire["workBreakdown"] } : wire["workBreakdown"]);

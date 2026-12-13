@@ -599,3 +599,4 @@ export * from "./sign-in-mark.js";
 export * from "./signed-in-check-reconcile.js";
 export * from "./signed-in-check.js";
 export * from "./signed-in-plan.js";
+export * from "./signed-in-sign-up-setup.js";

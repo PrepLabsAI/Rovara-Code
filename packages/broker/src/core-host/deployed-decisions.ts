@@ -21,7 +21,7 @@ import {
   type WorkflowDecisionRequest,
   type AdapterRegistry, type OrgId, type OrgRole, type Principal, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
-import { SETUP_CHANGE_CARD_WORDS, WorkflowSnapshotSchema, companyLog, when } from "@agentx/contracts";
+import { WorkflowSnapshotSchema, companyLog, when } from "@agentx/contracts";
 import { WAITING_ROWS_SCAN_MAX, dropAdminWaitingRow, dropWaitingRow, listAdminWaitingRows, listWaitingRows, nominatesDecision, renewWaitingRow, repairAdminWaitingRow, waitingIndexBackfilled, waitingRowKey, waitingRowOf, waitingRowPut, waitsOnAdminRule } from "../core/decisions/waiting-index.js";
 import { createDecisionService, type DecisionService, type DecisionServiceOptions } from "../services/decisions.js";
 import { auditViaCaller } from "../core/audit-read/index.js";
@@ -32,7 +32,7 @@ import { CARD_REFUSAL_OF_GATE } from "../core/decisions/performer.js";
 import type { Credential, DecisionOutcome } from "../core/decisions/approval-gate.js";
 import { WORKFLOW_DOCUMENT_CARD_KINDS, createDecisionPerformer, workflowDocumentHandler, type KindHandler, type ProvingCaller } from "../core/decisions/performer.js";
 import type { DecisionItem } from "../core/decisions/project.js";
-import { planChangeFilesOf, planFactsOf, planOpensAccess } from "../core/decisions/plan-risk.js";
+import { planChangeFilesOf, planFactsOf, planOpensAccess, planSetupCardMembers } from "../core/decisions/plan-risk.js";
 import type { DecisionPerformer, DecisionRouteDependencies, DecisionSources, PerformInput, PerformOutcome } from "../core/decisions/routes.js";
 import { documentDecisionStore } from "../core/decisions/store.js";
 import { WORKFLOW_DOCUMENT_KIND, currentDocumentType } from "../core/decisions/workflow-subject.js";
@@ -65,7 +65,7 @@ import type { CoreRuntime } from "./core-runtime.js";
 import type { CoreDevWiring, DeployedDecisionCaller } from "./dev-routes.js";
 import { APPROVAL_PROOF_METHOD, issueApprovalProof, issueKnownFailingApprovalProof, type HostedChatApproval, type ApprovalProofInput } from "./hosted-approvers.js";
 import type { ChatThreads } from "./chat-threads.js";
-import { setupChangeLines, type PlanCheckPoint } from "@agentx/contracts";
+import { type PlanCheckPoint } from "@agentx/contracts";
 
 /** The company's own records of its people, as the broker keeps them. A read that fails throws (the caller refuses); `undefined` is "none". */
 export interface DeployedPeople {
@@ -475,7 +475,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
         ...base, kind: "approve_plan", path: workflow.path === "FULL" ? "full" : "quick", files: facts.files, changeFiles: planChangeFilesOf(loaded), claims, untestedClaims: facts.untestedClaims,
         // D5: the card's label is the approval gate's (`gradePlanRisk` reads the same texts), so a plan that opens a door is never shown as Medium and then refused as High.
         ...(planOpensAccess({ loaded, workflow, requestText: typeof task["requestText"] === "string" ? task["requestText"] : undefined }) ? { accessChange: true } : {}),
-        ...(facts.unread ? { unread: true } : {}), ...(facts.setupChange === true && loaded?.format === "structured" && loaded.plan.setupChanges !== undefined ? { setupChange: true, details: [{ title: `Setup change (${String(loaded.plan.setupChanges.length)})`, lines: [...setupChangeLines(loaded.plan.setupChanges), SETUP_CHANGE_CARD_WORDS] }] } : {}), ...(typeof estimate === "number" && Number.isFinite(estimate) && estimate >= 0 ? { cost: planCostOf(runEstimate, estimate, (task as { runEstimateFromPlan?: unknown }).runEstimateFromPlan === true) } : {}),
+        ...(facts.unread ? { unread: true } : {}), ...planSetupCardMembers(loaded), ...(typeof estimate === "number" && Number.isFinite(estimate) && estimate >= 0 ? { cost: planCostOf(runEstimate, estimate, (task as { runEstimateFromPlan?: unknown }).runEstimateFromPlan === true) } : {}),
         ...notInPlanOf(loaded),
       };
     }

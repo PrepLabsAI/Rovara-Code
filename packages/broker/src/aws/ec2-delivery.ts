@@ -1,5 +1,5 @@
-import { GROUNDING_CHECKS_FEATURE, machineLabelOfInstanceType, PLAN_DRY_RUN_FEATURE, SETUP_CARRY_OVER_FEATURE, SIGNED_IN_RUNNER_FEATURE, WORKER_INVOKE_AUTHORIZATION_SCHEME, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, AgentXError, errorStatus, modelSelectionFor, redactText, workerInvokeToken, workerInvokeTokenPayload, workflowPublicationContext, workflowPublicationContextDigest, type AgentXErrorCode, type Ec2RuntimeBinding, type WorkerInvocation, type MachineFallback } from "@agentx/contracts";
-import { asksForApplicationPlan, asksForCodeAnchors, asksForPlanQuality, asksForSignedInChecks, withoutApplicationPlanText, withoutCodeAnchorText, withoutPlanQualityText, withoutSignedInChecksText } from "./broker-shared.js";
+import { GROUNDING_CHECKS_FEATURE, machineLabelOfInstanceType, PLAN_DRY_RUN_FEATURE, SETUP_CARRY_OVER_FEATURE, SIGNED_IN_RUNNER_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, WORKER_INVOKE_AUTHORIZATION_SCHEME, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, AgentXError, errorStatus, modelSelectionFor, redactText, workerInvokeToken, workerInvokeTokenPayload, workflowPublicationContext, workflowPublicationContextDigest, type AgentXErrorCode, type Ec2RuntimeBinding, type WorkerInvocation, type MachineFallback } from "@agentx/contracts";
+import { asksForApplicationPlan, asksForCodeAnchors, asksForPlanQuality, asksForSignedInChecks, asksForSignUpSetup, withoutApplicationPlanText, withoutCodeAnchorText, withoutPlanQualityText, withoutSignedInChecksText, withoutSignUpSetupText } from "./broker-shared.js";
 import type { Ec2OutboxRecord } from "./lambda.js";
 import { withoutReviewBrowserEvidence, withoutReviewPicturesWhenLarge } from "./ec2-review-browser-evidence.js";
 import { MACHINE_GONE_WORDS, type MachineToCheck, type MachineVerifier } from "./machine-check.js";
@@ -474,7 +474,7 @@ async function forWorkerFeatures(
     }));
   }
   // Rung 3: the signed-in checks guidance goes only to a worker that has a real signed-in runner (`task.signedInRunner.v1`); any other would keep every signed-in row "Couldn't check".
-  const unsigned = withoutSignedInChecks(planned, features);
+  const unsigned = withoutSignUpSetup(withoutSignedInChecks(planned, features), features);
   const qualified = withoutPlanQuality(unsigned, features);
   if (qualified !== unsigned) {
     console.log(JSON.stringify({
@@ -546,6 +546,13 @@ function withoutSignedInChecks(invocation: WorkerInvocation, features: readonly 
   if (invocation.kind !== "task" || !asksForSignedInChecks(invocation.payload.prompt) || features.includes(SIGNED_IN_RUNNER_FEATURE)) return invocation;
   console.log(JSON.stringify({ component: "dispatcher", event: "dispatch.signed_in_checks_omitted", operationId: invocation.operationId, workspaceId: invocation.workspaceId }));
   return { ...invocation, payload: { ...invocation.payload, prompt: withoutSignedInChecksText(invocation.payload.prompt) } };
+}
+
+/** A planning prompt without the sign-up setup guidance, for a worker whose signed-in runner does not list `task.signedInSignUp.v1`: its strict parser would refuse a plan that carried `signUpSetup`. */
+function withoutSignUpSetup(invocation: WorkerInvocation, features: readonly string[]): WorkerInvocation {
+  if (invocation.kind !== "task" || !asksForSignUpSetup(invocation.payload.prompt) || features.includes(SIGNED_IN_SIGN_UP_FEATURE)) return invocation;
+  console.log(JSON.stringify({ component: "dispatcher", event: "dispatch.sign_up_setup_omitted", operationId: invocation.operationId, workspaceId: invocation.workspaceId }));
+  return { ...invocation, payload: { ...invocation.payload, prompt: withoutSignUpSetupText(invocation.payload.prompt) } };
 }
 
 /** A planning prompt without the plan quality guidance, for a worker that does not list the plan-quality feature: it would reject a plan that carried the members the guidance names. */
