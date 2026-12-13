@@ -46,6 +46,28 @@ const SERVICE_CONNECTION_NAME = /^(?:DATABASE_URL|(?:POSTGRES(?:QL)?|MYSQL|MARIA
 export const NEEDS_DATABASE_WORDS = "needs a test database, and none was started for this project";
 
 /**
+ * Output that says a program could not reach a database, a cache or an AWS endpoint, or has no AWS credentials to send to one: a refused or unresolvable connection to a service address, a driver's own words for it, the AWS SDKs'
+ * "no endpoint reachable" and "no credentials" errors. Closed patterns, linear in a line, none matching a test's own assertion text. Used ONLY beside the worker's own statement that it could not start the project's services
+ * (`servicesNotStarted`): by itself such a line could be anything the code printed, and it excuses nothing.
+ */
+const SERVICE_UNREACHABLE = new RegExp([
+  String.raw`\bECONNREFUSED\b`, String.raw`\bConnection refused\b`, String.raw`\bconnection refused\b`, String.raw`\bcould not connect to server\b`, String.raw`\bCan't connect to (?:local )?MySQL server\b`,
+  String.raw`\bConnection to [\w.:-]{1,80} refused\b`, String.raw`\bMongoServerSelectionError\b`, String.raw`\bServerSelectionTimeoutError\b`, String.raw`\bRedis(?:Connection|Client)?Error\b[^\n]{0,80}\b(?:ECONNREFUSED|Connection)\b`, String.raw`\bredis\.exceptions\.ConnectionError\b`,
+  String.raw`\bEndpointConnectionError\b`, String.raw`\bCould not connect to the endpoint URL\b`, String.raw`\bNoCredentialsError\b`, String.raw`\bUnable to locate credentials\b`, String.raw`\bCredentialsProviderError\b`, String.raw`\bCould not load credentials\b`,
+  String.raw`\bUnrecognizedClientException\b`, String.raw`\bInvalidAccessKeyId\b`, String.raw`\bgetaddrinfo (?:ENOTFOUND|EAI_AGAIN)\b`, String.raw`\bName or service not known\b`, String.raw`\bTemporary failure in name resolution\b`,
+  String.raw`\bdial tcp [\w.:\[\]-]{1,80}: connect: connection refused\b`, String.raw`\bNpgsql\.NpgsqlException\b[^\n]{0,80}\bfailed\b`, String.raw`\bPSQLException: Connection\b`, String.raw`\bCommunicationsException\b`,
+].join("|"), "u");
+
+/** Whether a failed check's output shows it could not reach a service (see `SERVICE_UNREACHABLE`: only meaningful beside `servicesNotStarted`). */
+export const showsServiceUnreachable = (output: string): boolean => SERVICE_UNREACHABLE.test(output) || missingSecretNamesIn(output).some((name) => SERVICE_CONNECTION_NAME.test(name));
+
+/** The plain reason for a check that failed for want of a service Rovara could not start: the services (catalog words), and the fixed reason the start gave. Bounded; never a line of the check's own output. */
+export function servicesNotStartedReason(skipped: { names: readonly string[]; reason: string }): string {
+  const names = [...new Set(skipped.names)].slice(0, 6).join(", ");
+  return redactText(`needs ${names}, which Rovara couldn't start: ${skipped.reason.replace(/\s+/gu, " ").trim().replace(/\.$/u, "")}`).slice(0, 160);
+}
+
+/**
  * The plain reason a check could not run, or undefined when the check ran and failed (it is then a failure to look at). `couldNotRun`: the command was found broken (exit 126 or 127, a program that would not start).
  * A missing secret counts even when the check exited 1: the check needs something Rovara was not given, so its result says nothing about the change.
  */

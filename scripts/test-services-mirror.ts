@@ -1,15 +1,16 @@
-// DEC 254zm: copy the five test-service starter images into this install's own ECR repositories BY DIGEST, and check the copies. The controller runs it; it makes no AWS call itself.
+// DEC 254zm: copy the hosted test-service starter images (the five databases and, once its digest is pinned, Rovara local AWS) into this install's own ECR repositories BY DIGEST, and check the copies. The controller runs it; it makes no AWS call itself.
 //
 //   1. Log crane in to the registry with the staging guard (the password goes through a pipe, never a file or the log):
 //        ~/.local/share/rovara-tools/staging-aws.sh ecr get-login-password | crane auth login <account>.dkr.ecr.<region>.amazonaws.com -u AWS --password-stdin
 //   2. See what will be copied (no network):   npx tsx scripts/test-services-mirror.ts --registry <registry> --env <environment>
 //   3. Copy:                                     npx tsx scripts/test-services-mirror.ts --registry <registry> --env <environment> --copy
-//      Each copy is `crane copy docker.io/library/<image>@sha256:<pinned> <registry>/<repository>:<major>-<first 12 of the digest>`: crane copies the multi-platform index and every platform image
+//      Each copy is `crane copy <source>@sha256:<pinned> <registry>/<repository>:<version>-<first 12 of the digest>` (the source is docker.io/library/<image> for a database and ghcr.io/rovaracli/rovara-local-aws for Rovara local AWS): crane copies the multi-platform index and every platform image
 //      byte for byte, so the copy's index digest IS the pinned digest. The tag is a label (immutable, unique per digest); the digest is the identity.
 //   4. Check (the gate before `agentx config set testServices.images mirrored`):
 //        npx tsx scripts/test-services-mirror.ts --registry <registry> --env <environment> --verify
 //      For every starter: the copy answers by the pinned digest, its tag points at that same digest, and its index lists linux/amd64 (every Rovara machine is x86), which answers by its own digest in
-//      the copy. Exit 0 only when all five pass. Run --copy once per environment (the tags are immutable); if a copy stopped midway, --verify names what is missing.
+//      the copy. Exit 0 only when every starter passes. Run --copy once per environment (the tags are immutable); if a copy stopped midway, --verify names what is missing.
+//   4b. A starter added after the others were copied (Rovara local AWS): add `--only rovara-local-aws` to steps 2, 3 and 4 to copy and check just that one. Its repository is made by the stack, so deploy first.
 //   5. Log out: crane auth logout <registry>
 //
 // The repositories, names, tags and digests come from @agentx/contracts (test-service-mirror.ts over owner-starter-images.ts), the same functions the infrastructure and the worker's boot stage use.
@@ -93,13 +94,13 @@ export function ecrMirrorRegistry(aws: (args: readonly string[]) => string): Mir
   };
 }
 
-/** Throws, naming every missing copy, unless all five starter copies of `env` are in `registry`: a release that switches an install to `mirrored` must never leave test services failing at boot. */
+/** Throws, naming every missing copy, unless every starter copy of `env` are in `registry`: a release that switches an install to `mirrored` must never leave test services failing at boot. */
 export function assertMirrorPresent(registry: string, env: string, mirror: MirrorRegistry): void {
   const result = verifyMirror(mirrorPlan(registry, env), mirror);
   if (!result.ok) throw new Error(`TestServiceImages would switch to mirrored, but the starter image copies are not all in this account's registry, so nothing was deployed:\n${result.lines.join("\n")}\nCopy them once (scripts/test-services-mirror.ts --copy, then --verify), then run the release again. FAIL lines can also mean the release role may not read the five repositories (ecr:DescribeImages, ecr:BatchGetImage).`);
 }
 
-function argsOf(argv: readonly string[]): { registry: string; env: string; mode: "plan" | "copy" | "verify" } {
+function argsOf(argv: readonly string[]): { registry: string; env: string; mode: "plan" | "copy" | "verify"; only?: string } {
   const value = (name: string): string => {
     const at = argv.indexOf(name);
     const found = at < 0 ? undefined : argv[at + 1];
@@ -109,7 +110,9 @@ function argsOf(argv: readonly string[]): { registry: string; env: string; mode:
   const copy = argv.includes("--copy");
   const verify = argv.includes("--verify");
   if (copy && verify) throw new Error("--copy and --verify are separate runs");
-  return { registry: value("--registry"), env: value("--env"), mode: copy ? "copy" : verify ? "verify" : "plan" };
+  // `--only <image>`: the starters whose name starts with it (`rovara-local-aws`, `postgres`), for an image added after the others were copied.
+  const only = argv.includes("--only") ? value("--only") : undefined;
+  return { registry: value("--registry"), env: value("--env"), mode: copy ? "copy" : verify ? "verify" : "plan", ...(only === undefined ? {} : { only }) };
 }
 
 export function main(argv: readonly string[]): number {
@@ -117,7 +120,9 @@ export function main(argv: readonly string[]): number {
   let steps: MirrorStep[];
   try {
     args = argsOf(argv);
-    steps = mirrorPlan(args.registry, args.env);
+    const only = args.only;
+    steps = mirrorPlan(args.registry, args.env).filter((step) => only === undefined || step.requested.startsWith(only));
+    if (steps.length === 0) throw new Error("--only names no starter image");
   } catch (error) {
     console.error(`test-services-mirror: ${error instanceof Error ? error.message : "bad arguments"}`);
     return 2;
@@ -138,7 +143,7 @@ export function main(argv: readonly string[]): number {
   }
   const result = verifyMirror(steps, { digest: (reference) => run("digest", reference), manifest: (reference) => run("manifest", reference) });
   for (const line of result.lines) console.log(line);
-  console.log(result.ok ? "VERIFIED: all five copies answer by their pinned digests" : "NOT VERIFIED: do not set testServices.images to mirrored");
+  console.log(result.ok ? "VERIFIED: every copy answers by its pinned digest" : "NOT VERIFIED: do not set testServices.images to mirrored");
   return result.ok ? 0 : 1;
 }
 
