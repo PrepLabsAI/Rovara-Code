@@ -134,7 +134,14 @@ function deterministicRunner(ctx: RunContext, repository: SetupAgentRepository, 
       const started = ctx.now();
       const startedMs = Date.now();
       seen.record = undefined;
-      const exitCode = await shell.operations.exec(text, repository.directory, { onData: () => undefined, timeout: seconds }).then((result) => result.exitCode, () => null);
+      const unavailable = { error: undefined as AgentXError | undefined };
+      const exitCode = await shell.operations.exec(text, repository.directory, { onData: () => undefined, timeout: seconds }).then((result) => result.exitCode, (error: unknown) => {
+        if (error instanceof AgentXError && error.code === "RUNTIME_UNAVAILABLE") unavailable.error = error;
+        return null;
+      });
+      // The sandbox could not start (or refused the command): the line never ran, so nothing is wrong with the repository's install. The run ends here as one that could not run, and no row is written for the repository: a row of
+      // "install failed" would be saved into the project's profile over an earlier good result (profile-run.ts) for a failure that was Rovara's.
+      if (unavailable.error !== undefined) throw unavailable.error;
       const record = seen.record as SetupCommandRecord | undefined;
       return { exitCode, seconds: Math.round((ctx.now() - started) / 1000), tail: record?.tail ?? "", timedOut: record?.timedOut === true, startedMs };
     },

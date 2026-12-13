@@ -83,6 +83,32 @@ export function couldNotRunReason(input: { exitCode: number | null | undefined; 
 }
 
 /**
+ * A tool that stopped while it was still reading ITS OWN configuration, before it looked at the project: npm's `Exit prior to config file resolving` (with `double-loading config "<file>" as "global", previously loaded as "user"`
+ * when two of its config names point at one file). No test, script or package.json was read, so nothing the change did can be the cause: the check could not run, whatever the unchanged code did.
+ * The output is the project's to print (a test can print these words), so the reading is closed: the check's own program is npm or npx by plain name (never a path), and the WHOLE output is npm's startup error, first line first, every line one of npm's
+ * own lines of that error (`npm error ` prefix or none). Output with anything else in it (a test runner's line, npm's `> pkg@1.0.0 test` header of a script that started) is not this. Linear in a line.
+ */
+const NPM_PROGRAMS = new Set(["npm", "npx"]);
+const NPM_LINE_PREFIX = /^npm (?:error|ERR!) ?/u;
+const NPM_STARTUP_FIRST = "Exit prior to config file resolving";
+const NPM_STARTUP_LINES: readonly RegExp[] = [
+  /^Exit prior to config file resolving$/u,
+  /^cause$/u,
+  /^double-loading config "[^"\n]{1,200}" as "(?:user|global|project|builtin)", previously loaded as "(?:user|global|project|builtin)"$/u,
+  /^A complete log of this run can be found in: \S{1,300}$/u,
+];
+export const TOOL_STARTUP_BROKEN_REASON = "npm couldn't start (its own configuration stopped it before it read the project)";
+
+/** The reason a check's output says its tool (npm, the check's own program) stopped before it started on the project, or undefined. */
+export function toolStartupBrokenReason(executable: string, output: string): string | undefined {
+  // A plain program name only: `./bin/npm` or any other path may be a file of the repository that prints what it likes.
+  if (!NPM_PROGRAMS.has(executable)) return undefined;
+  const lines = output.replace(/\r\n?/gu, "\n").split("\n").map((line) => line.trim().replace(NPM_LINE_PREFIX, "")).filter((line) => line !== "");
+  if (lines[0] !== NPM_STARTUP_FIRST || showsTestsRan(output)) return undefined;
+  return lines.every((line) => NPM_STARTUP_LINES.some((pattern) => pattern.test(line))) ? TOOL_STARTUP_BROKEN_REASON : undefined;
+}
+
+/**
  * Output of a test runner or build that never got to run a test. The interpreter cannot start the RUNNER (`python3: No module named pytest`, only in the launcher's own unquoted form and only for a runner's module: a quoted
  * `ModuleNotFoundError` is code the check imports, and `python3 -m tests.test_new` naming a test module the change was meant to write is the change's own failure), or the project's build file cannot be read (Gradle's evaluation
  * failures, a missing npm script). Closed patterns, linear in the text. BUILD_FILE_BROKEN and TOOLCHAIN_MISMATCH also hold a toolchain that does not fit the project (an unsupported JDK for Gradle or Maven, a Rust toolchain that is not installed or lacks a
