@@ -172,6 +172,28 @@ describe("Stop while the workspace's first preparation runs and the first step w
     expect(await w.workspaceOf()).toMatchObject({ status: "PREPARING" });
   });
 
+  it.each([["with no workflow", {}], ["that starts at its plan (Quick, no Understand)", { workflow: true, workflowPath: "QUICK" as const }]])("a task %s, whose Retry does not prepare again, still gives its place back when stopped while starting", async (_name, shape) => {
+    const h = createHarness();
+    await h.registerProject();
+    const started = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "Add a health endpoint", ...shape });
+    for (let round = 0; round < 6 && (await h.flow.dispatchOnce({ maxMessages: 10 })).received > 0; round += 1) h.clock.advance(70);
+    const location = await workspaceKeys(h.deps, started.task.workspaceId);
+    expect(((await h.store.get(location.workspaceKey)) as unknown as WorkspaceRecord).status).toBe("PREPARING");
+    expect(await cancelTask(h.deps, started.task.taskId)).toMatchObject({ nothingRunning: false });
+    const task = (await readTask(h.deps, started.task.taskId)) as unknown as { releasedAt?: string; workflow?: unknown; charge: Parameters<typeof chargeMarkerKey>[0] };
+    expect(task.releasedAt, "nothing prepares it again: its place goes back").toBeDefined();
+    expect(await h.store.get(chargeMarkerKey(task.charge, started.task.taskId))).toBeUndefined();
+  });
+
+  it("a task stopped before this rule (its place was given back) is not started again: Retry says the task never started", async () => {
+    const w = await stoppedFirstPreparation();
+    await w.h.store.update({ key: taskKey(w.taskId), ops: [change.set("releasedAt", new Date(w.h.clock.now).toISOString())] });
+    await expect(w.retry()).rejects.toThrow(NEVER_STARTED_TASK);
+    expect((await readTask(w.h.deps, w.taskId))!.workflow).toEqual(w.stopped);
+    expect(await w.workspaceOf()).toMatchObject({ status: "PREPARATION_FAILED", activeOperationId: null });
+    expect(await w.preparations()).toHaveLength(1);
+  });
+
   it("a preparation that failed on its own is not started again: Retry says the task never started, and the task gave its place back", async () => {
     const w = await stoppedFirstPreparation();
     const [operation] = await w.preparations();

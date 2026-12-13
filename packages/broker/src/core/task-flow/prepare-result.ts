@@ -19,8 +19,8 @@ export async function preparationResultItems(deps: TaskFlowDeps, operation: Oper
   const pointer = await deps.store.get(location.taskPointerKey());
   if (typeof pointer?.["taskId"] !== "string") return items;
   items.push({ kind: "update", key: location.taskPointerKey(), ops: [change.remove("pendingPrompt"), change.remove("pendingWorkflowMode")], condition: when.eq("taskId", pointer["taskId"]) });
-  if (stoppedFirstPreparation(operation, status)) return items;
   const task = await readTask(deps, pointer["taskId"]);
+  if (stoppedFirstPreparation(operation, status, task)) return items;
   if (task !== undefined && await deps.store.get(chargeMarkerKey(task.charge, task.taskId)) !== undefined) {
     items.push(...releaseItems(task.charge, task.taskId));
     items.push({ kind: "update", key: taskKey(task.taskId), ops: [change.set("releasedAt", iso(deps))], condition: when.eq("workspaceId", operation.workspaceId) });
@@ -30,11 +30,11 @@ export async function preparationResultItems(deps: TaskFlowDeps, operation: Oper
 
 /** Failed setup never used its task-start allowance; give it back through the same seam as close. */
 export async function releasePreparationAdmission(deps: TaskFlowDeps, operation: OperationRecord): Promise<void> {
-  if (operation.kind !== "prepare" || operation.status === "SUCCEEDED" || installStopKeepsTask(operation, operation.status) || stoppedFirstPreparation(operation, operation.status)) return;
+  if (operation.kind !== "prepare" || operation.status === "SUCCEEDED" || installStopKeepsTask(operation, operation.status)) return;
   const pointer = await deps.store.get((await workspaceKeys(deps, operation.workspaceId)).taskPointerKey());
   if (typeof pointer?.["taskId"] !== "string") return;
   const task = await readTask(deps, pointer["taskId"]);
-  if (task?.companyId !== deps.companyId || task.workspaceId !== operation.workspaceId) return;
+  if (task?.companyId !== deps.companyId || task.workspaceId !== operation.workspaceId || stoppedFirstPreparation(operation, operation.status, task)) return;
   await releaseAdmission(deps, task.admissionReservationId);
   // The failed preparation gave the task's place back in its result's transaction: the oldest task the person has waiting may take it.
   await deps.afterPlaceFreed?.(task.charge);

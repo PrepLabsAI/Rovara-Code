@@ -61,8 +61,10 @@ export const installStopKeepsTask = (operation: Pick<OperationRecord, "kind" | "
  * A person's Stop of the task's first preparation (while it was starting) keeps the task's place and its admission too, as the install's does: the step's Retry starts the preparation again (`startFirstPrepareAgain`) and the task goes on from its
  * first step, so nothing is given back to be asked for again. The pending prompt is still removed (the first step is the flow's own). A preparation that failed on its own gives the place back, as it always did.
  */
-export const stoppedFirstPreparation = (operation: Pick<OperationRecord, "kind" | "dispatch"> & Partial<Pick<OperationRecord, "rePrepare">>, status: string): boolean =>
-  operation.kind === "prepare" && status === "CANCELLED" && !isInstallPhase(operation) && operation.rePrepare !== true;
+export const stoppedFirstPreparation = (operation: Pick<OperationRecord, "kind" | "dispatch"> & Partial<Pick<OperationRecord, "rePrepare">>, status: string, task: { workflow?: { stage: string } } | undefined): boolean =>
+  // Only a task whose first step is Understand keeps it: that step's Retry is the one that prepares again (`retryBlockedStep`). A task with no workflow, a Get ready session or a wiki build has no Retry and is never parked, and a
+  // task that starts at its plan is retried by `retryPlanning`, which does not prepare again: each would hold its place or its allowance until closed.
+  operation.kind === "prepare" && status === "CANCELLED" && !isInstallPhase(operation) && operation.rePrepare !== true && operation.dispatch.payload["readOnly"] === undefined && task?.workflow?.stage === "UNDERSTAND";
 
 /** One request id per state of the workspace (its fence), so a repeated start of the same install is the first one's duplicate. */
 const installRequestId = (workspace: Pick<WorkspaceRecord, "id" | "fence">): string => `agentx-install:${workspace.id}:${workspace.fence}`;
