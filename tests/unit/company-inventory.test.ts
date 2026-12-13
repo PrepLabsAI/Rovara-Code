@@ -162,6 +162,7 @@ it("pins S3 migration text and every catalog constructor caller, including all w
     "packages/broker/src/aws/project-lifecycle-routes.ts": [0, 2], // DEC 254zzz80 (R2-F1 lane 1): a named company's archive/restore fences on its own catalog pointer (ConditionCheck) and reads it (review L2: a pointer naming another revision is not found); no write
     "packages/broker/src/aws/project-settings.ts": [0, 2], // v2 existence/start-key reads (#1650: the v1 shared catalog read is gone)
     "packages/broker/src/core-host/dev-routes.ts": [0, 1], // L4-B3c: owner/admin existence read of the project's catalog row in the membership's own company (the test environment state read)
+    "packages/broker/src/core-host/fixture-card-items.ts": [0, 1], // FAKES-PROD 12-13: one company-scoped read of the company's project list for the fakes card (orgProjectCatalogKey); no catalog write.
     "packages/broker/src/core-host/lessons.ts": [0, 1],
     "packages/broker/src/core-host/setup-ask-items.ts": [0, 1], // ASK: one bounded read of the caller's own company catalog partition (the open setup-ask cards); no catalog write.
     "packages/broker/src/core/e2e/hosted-authority.ts": [0, 1], // hosted round authority reads the company-scoped catalog and returns an atomic condition; no catalog write.

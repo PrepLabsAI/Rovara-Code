@@ -105,6 +105,12 @@ function riskOf(kind: PlanCardKind, loaded: LoadedDocument, workflow: WorkflowSn
   return { word, reason: RISK_WORD[tier.risk] === word ? tier.reasons[0] : undefined };
 }
 
+/** What approving the plan also approves: each lane's group (the Setup change section, the fakes a plan would use, the derived test services), with no folder or file name for a reader who may not read source code. */
+function alsoGroupsOf(plan: PlanDocument, workflow: WorkflowSnapshot, kind: PlanCardKind, input: { paths: boolean; fakes?: readonly PlanFakeLine[] | undefined; autoServices?: AutoRecord | undefined }): AlsoApprovingGroup[] {
+  const groups = alsoApprovingOf({ plan, workflow, autoServices: input.autoServices, ...(kind === "plan" && input.fakes !== undefined ? { fakes: input.fakes } : {}) });
+  return input.paths ? groups : groupWithoutPaths(groups);
+}
+
 /** The card for a loaded structured document, with no read and no clock: the same card whoever asks (the task view, a chat, a ticket, the pull request). `paths`: file names may be shown. `estimate` and `limitUsd`: the dollar figures, left out for a reader who may not see money. `costHighUsd`: the task's high estimate as the approval gate reads it, given to EVERY reader (it grades the risk word, which is the same for all; only the figures are hidden). Undefined when the document is Markdown or its card does not read. */
 export function planCardOfDocument(loaded: LoadedDocument, workflow: WorkflowSnapshot, input: { kind?: PlanCardKind; requestText?: string | undefined; paths: boolean; estimate?: RunEstimate | undefined; limitUsd?: number | undefined; costHighUsd?: number | undefined; designBase?: PlanDocument | undefined; autoServices?: AutoRecord | undefined }): PlanOneScreen | undefined {
   return planCardResultOfDocument(loaded, workflow, input).card;
@@ -125,7 +131,7 @@ export function planCardResultOfDocument(loaded: LoadedDocument, workflow: Workf
     const problems = kind === "plan" ? planBlockingProblems(workflow).map((problem) => redactText(input.paths ? problem : withoutPathsIn(problem))) : [];
     const kept = planOneScreenSalvaging(plan, { kind, risk: risk.word, riskReason: reason, estimate: input.estimate, limitUsd: input.limitUsd, paths: input.paths, ...(problems.length === 0 ? {} : { problems }) });
     // What approving the plan also approves (its Setup change section, and each lane's group): one builder, shown on the card.
-    const also = (input.paths ? (groups: AlsoApprovingGroup[]) => groups : groupWithoutPaths)(alsoApprovingOf({ plan, workflow, autoServices: input.autoServices, ...(kind === "plan" && input.fakes !== undefined ? { fakes: input.fakes } : {}) }));
+    const also = alsoGroupsOf(plan, workflow, kind, input);
     return { card: also.length === 0 ? kept.card : { ...kept.card, alsoApproving: also }, ...(kept.dropped.length === 0 ? {} : { dropped: kept.dropped }) };
   } catch (error) {
     // The schema refuses a card that does not read (a model's text can break one rule): no card, never a broken one, and the reason is said.
