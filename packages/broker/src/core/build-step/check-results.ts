@@ -159,8 +159,15 @@ export function outputTailOf(output: string): string | undefined {
   return characters.length <= WORKFLOW_CHECK_OUTPUT_TAIL_MAX ? clean : `…${characters.slice(-(WORKFLOW_CHECK_OUTPUT_TAIL_MAX - 1)).join("")}`;
 }
 
+/** Whether the worker ran nothing because it could not open the round (every entry unrun and marked `servicesNotStarted`): a report that reads "couldn't run" per check, not a runner that failed. */
+export function reportsOnlyUnstartedServices(entries: readonly CheckEntry[]): boolean {
+  return entries.length > 0 && entries.every((entry) => entry.after === "not_run" && entry.servicesNotStarted !== undefined);
+}
+
 /** One selected check's recorded result from the worker's entry for it (or none: UNKNOWN). */
 function recordedResultOf(check: SelectedCheck, entry: CheckEntry | undefined, toProve: boolean, brokenOnBase: boolean): RecordedCheckResult {
+  // NEVER-BLOCK: the worker could not open the round this check was to run in (the services or the sealed sandbox could not start, never the project's files) and says so in the typed mark: the check could not run, with the reason.
+  if (entry !== undefined && entry.after === "not_run" && entry.servicesNotStarted !== undefined) return { checkId: check.id, status: "FAILED", broken: true, reason: servicesNotStartedReason(entry.servicesNotStarted) };
   const status = entry === undefined || entry.after === "not_run" || entry.after === "unknown" ? "UNKNOWN" as const : entry.after === "passed" ? "PASS" as const : "FAILED" as const;
   const madeByRovara = entry === undefined ? {} : madeFieldsOf(entry);
   // CLEAN-PROOF-2: only a check that ran to a result carries its note (a check that did not run shows nothing that could be read as a verdict).

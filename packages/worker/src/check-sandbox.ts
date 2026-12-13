@@ -205,6 +205,8 @@ export interface CheckSandboxPlan {
   rootPath: string;
   image: string;
   maskedPaths: readonly string[];
+  /** The tool store the arguments mount read-only (`CheckSandboxInput.toolStore`): the second look must expect the same mount, or a machine WITH a store refuses its own plan ("does not hold exactly the workspace, resolv.conf and hosts mounts"). */
+  toolStore?: string | undefined;
   /** True always: the working sandbox is a relay out (it is also on the internet-facing network), so it must be off the services network before the check sandbox starts (`startCheckSandbox` enforces it). */
   mustDetachWorking: true;
 }
@@ -663,7 +665,7 @@ export function checkSandboxPlan(input: CheckSandboxInput): CheckSandboxPlan {
     dnsHelperRunArgs: sealedDnsHelperRunArgs({ net: input.net, image: input.image, helpers: input.helpers, sinkholeIp: input.sinkholeIp }),
     guardImage: input.guardImage,
     resolverGuardArgs: { insert: resolverGuardRunArgs({ net: input.net, guardImage: input.guardImage, step: "insert" }), verify: resolverGuardRunArgs({ net: input.net, guardImage: input.guardImage, step: "verify" }) },
-    rootPath: input.rootPath, image: input.image, maskedPaths: [...input.maskedPaths],
+    rootPath: input.rootPath, image: input.image, maskedPaths: [...input.maskedPaths], ...(input.toolStore === undefined ? {} : { toolStore: input.toolStore }),
     workingSandboxName, workingSandboxIp: input.net.workingSandboxIp, mustDetachWorking: true,
   };
 }
@@ -828,7 +830,7 @@ export async function startCheckSandbox(docker: DockerCli, plan: CheckSandboxPla
   }
   // The plan is plain data, so its arguments are checked once more here, against the plan's own network, workspace and image: a hand-built or edited plan is refused.
   const problems = checkSandboxArgProblems(plan.sandboxRunArgs, { name: plan.network.name, checkSandboxIp: plan.network.ip }, {
-    resolvConfPath: plan.resolvConfPath, hostsPath: plan.hostsPath, rootPath: plan.rootPath, image: plan.image, maskedPaths: plan.maskedPaths, ...(plan.hiddenEvalSetPath === undefined ? {} : { hiddenEvalSetPath: plan.hiddenEvalSetPath }),
+    resolvConfPath: plan.resolvConfPath, hostsPath: plan.hostsPath, rootPath: plan.rootPath, image: plan.image, maskedPaths: plan.maskedPaths, ...(plan.toolStore === undefined ? {} : { toolStore: plan.toolStore }), ...(plan.hiddenEvalSetPath === undefined ? {} : { hiddenEvalSetPath: plan.hiddenEvalSetPath }),
   });
   if (problems.length > 0) throw agentXError("CONFIG_INVALID", `the sealed check sandbox's arguments are unsound: ${problems.join("; ")}`);
   if (plan.hiddenEvalSetPath !== undefined) {
