@@ -1079,7 +1079,6 @@
     "scripts/model-gateway-image.ts": 6,
     "scripts/port-guard.ts": 156,
     "scripts/release-production.ts": 12,
-    "scripts/release-requalify.ts": 4,
     "scripts/release/build.ts": 4,
     "scripts/release/verify.ts": 5,
     "scripts/test-coverage-map.ts": 77,
