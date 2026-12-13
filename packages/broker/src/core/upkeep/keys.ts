@@ -5,6 +5,7 @@
 //   NIGHT#<day>            one row per night that was decided (fixed outcome words only; the setup page lists the last seven)
 //   WIKIDRIFT              the free freshness check's state: the default-branch commits it last saw, when it first saw them, when it last ran and what it found (it is NOT part of the wiki's own rows, so it is not cleared with them)
 //   WIKISTATUS             the last time the wiki's AI upkeep (nightly refresh or automatic build) ran or did not, and the plain reason (shown on the wiki's freshness line instead of silence)
+//   WIKIAUTOSWITCH         the project's switch for the automatic build and upkeep (batch WIKI-AUTO-SWITCH): `on` and when it changed; no row, a damaged row or an unreadable store: OFF
 //   WIKIAUTO               the automatic build's own state: the repositories it last built for and how that ended. It is kept when "Delete wiki" removes the wiki, so a wiki a person deleted is never rebuilt by itself
 //   NOTICE#<month>#<why>   the one admins' notice of a pause per month and reason (the dedupe marker)
 import { INDEX_EXPIRY_ATTRIBUTE, OrgIdSchema, AGENTX_NAME_PATTERN, UPKEEP_PAUSE_REASONS, UpkeepMonthSchema, companyScoped, type DocumentKey, type OrgId, type UpkeepPauseReason } from "@agentx/contracts";
@@ -24,6 +25,10 @@ export const upkeepLastKey = (scope: UpkeepScope): DocumentKey => ({ pk: upkeepP
 export const upkeepWikiDriftKey = (scope: UpkeepScope): DocumentKey => ({ pk: upkeepPartition(scope), sk: "WIKIDRIFT" });
 export const upkeepWikiStatusKey = (scope: UpkeepScope): DocumentKey => ({ pk: upkeepPartition(scope), sk: "WIKISTATUS" });
 export const upkeepWikiAutoKey = (scope: UpkeepScope): DocumentKey => ({ pk: upkeepPartition(scope), sk: "WIKIAUTO" });
+/** The project's "Build and keep this project's wiki up to date automatically" switch (batch WIKI-AUTO-SWITCH). No row: OFF. */
+export const upkeepWikiAutoSwitchKey = (scope: UpkeepScope): DocumentKey => ({ pk: upkeepPartition(scope), sk: "WIKIAUTOSWITCH" });
+/** The company's default for new projects (batch WIKI-AUTO-SWITCH): one row per company. No row: ON. */
+export const wikiAutoDefaultKey = (orgId: OrgId): DocumentKey => ({ pk: companyScoped(OrgIdSchema.parse(orgId), "WIKIAUTODEFAULT"), sk: "DEFAULT" });
 export function upkeepNightKey(scope: UpkeepScope, day: string): DocumentKey {
   if (!/^\d{4}-\d{2}-\d{2}$/u.test(day)) throw new Error("not a day");
   return { pk: upkeepPartition(scope), sk: `NIGHT#${day}` };

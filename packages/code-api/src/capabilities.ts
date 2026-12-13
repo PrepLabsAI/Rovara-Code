@@ -105,6 +105,8 @@ const ROWS = {
   "company.report": { company: OWNER_ADMIN, words: "Read the company report and manage its features" },
   "company.knowledge": { company: OWNER_ADMIN, words: "Open or close the company's knowledge to tools" },
   "company.system_runs": { company: OWNER_ADMIN, words: "Allow or withdraw automatic system runs" },
+  // Batch WIKI-AUTO-SWITCH: whether new projects build their wiki automatically (the company's default; each project's own switch is `project.manage`).
+  "company.wiki_auto": { company: OWNER_ADMIN, words: "See and change whether new projects build their wiki automatically" },
   "company.second_review": { company: OWNER_ADMIN, words: "Change the company's second review settings" },
   "company.lessons_numbers": { company: OWNER_ADMIN, words: "Read the company's lesson repeat numbers" },
   "project.linear_team": { company: OWNER_ADMIN, project: ["project_admin"], words: "Choose a project's Linear team" },

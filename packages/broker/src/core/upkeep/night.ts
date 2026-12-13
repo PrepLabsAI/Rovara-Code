@@ -31,6 +31,8 @@ export interface UpkeepNightDeps {
   limit?(project: string): Promise<UpkeepLimitRead>;
   /** Step 3, AI: tonight's refresh (refresh.ts `startUpkeepWikiRefresh`). */
   refresh(project: string, day: string, options: { includeUnwritten: boolean }): Promise<UpkeepRefreshAnswer>;
+  /** Batch WIKI-AUTO-SWITCH: whether the project's "build and keep the wiki up to date automatically" switch is ON now (`readWikiAutoSwitch`). Present and OFF: the night rewrites no page (no AI spend); the free checks still run. Absent: not asked. */
+  wikiAuto?(project: string): Promise<boolean>;
   /** Step 2c, no AI and no cost (owner decision 2026-12-13): the wiki's free freshness check, before the refresh picks its pages. Absent: not wired here. A failure is logged and never stops the night. */
   wikiDrift?(project: string): Promise<unknown>;
   /** Writes why the wiki's AI upkeep ran or did not tonight (`recordWikiUpkeepStatus`), in fixed words. Absent: not recorded. Never throws. */
@@ -78,28 +80,7 @@ export async function runUpkeepNight(deps: UpkeepNightDeps, input: { project: st
   // 2c. The wiki's free freshness check, whatever changed (it is free): the refresh below then picks up the pages it marked.
   await nightWikiDrift(deps, project);
   // 3. The wiki refresh: AI, only with an enforced cap.
-  let outcome: UpkeepNightOutcome;
-  let refreshed: string | undefined;
-  if (!deps.enforces.dollars) {
-    result.wiki = "no_cost_cap";
-    outcome = "no_cost_cap";
-  } else {
-    // A refresh already started at exactly these commits is not paid for again: nothing merged since, so the same pages would be written (or dropped) the same way. A person's "Refresh now" or the next merge goes on from here.
-    const refreshedHash = last?.["orgId"] === deps.companyId && last["project"] === project && typeof last["refreshedHash"] === "string" ? last["refreshedHash"] : undefined;
-    if (hash === undefined) {
-      // The commits could not be read (the code host is down): nothing is spent on a night that cannot tell what it would refresh, and the same words are logged.
-      result.wiki = "heads_unreadable";
-      outcome = "failed";
-      deps.log?.({ event: "upkeep.heads_unreadable" });
-    } else if (refreshedHash === hash) {
-      result.wiki = "already_refreshed";
-      outcome = "nothing_changed";
-      refreshed = hash;
-    } else {
-      outcome = await wikiStep(deps, project, day, result, merged);
-      if (result.wiki === "started") refreshed = hash;
-    }
-  }
+  const { outcome, refreshed } = await nightWikiRefresh(deps, { project, day, result, merged, hash, last });
   // 4. Recorded in fixed words; the commits are remembered so tomorrow can tell whether anything merged.
   const at = new Date(deps.now()).toISOString();
   try {
@@ -112,6 +93,37 @@ export async function runUpkeepNight(deps: UpkeepNightDeps, input: { project: st
   // Say what happened to the wiki's AI upkeep in plain words: a night that could not run is never silent (it is read by the wiki's freshness line).
   await nightWikiStatus(deps, project, result.wiki);
   return result;
+}
+
+/** Step 3: whether tonight's refresh starts, and why not, in the night's fixed words (`result.wiki`). Returns the night's outcome and the commits a started refresh covers. */
+async function nightWikiRefresh(
+  deps: UpkeepNightDeps,
+  input: { project: string; day: string; result: UpkeepNightResult; merged: boolean; hash: string | undefined; last: Record<string, unknown> | undefined },
+): Promise<{ outcome: UpkeepNightOutcome; refreshed: string | undefined }> {
+  const { project, day, result, merged, hash, last } = input;
+  if (deps.wikiAuto !== undefined && !(await deps.wikiAuto(project).catch(() => false))) {
+    // The project's own switch is OFF: no AI is started, and the wiki's freshness line says why.
+    result.wiki = "wiki_auto_off";
+    return { outcome: "nothing_changed", refreshed: undefined };
+  }
+  if (!deps.enforces.dollars) {
+    result.wiki = "no_cost_cap";
+    return { outcome: "no_cost_cap", refreshed: undefined };
+  }
+  // A refresh already started at exactly these commits is not paid for again: nothing merged since, so the same pages would be written (or dropped) the same way. A person's "Refresh now" or the next merge goes on from here.
+  const refreshedHash = last?.["orgId"] === deps.companyId && last["project"] === project && typeof last["refreshedHash"] === "string" ? last["refreshedHash"] : undefined;
+  if (hash === undefined) {
+    // The commits could not be read (the code host is down): nothing is spent on a night that cannot tell what it would refresh, and the same words are logged.
+    result.wiki = "heads_unreadable";
+    deps.log?.({ event: "upkeep.heads_unreadable" });
+    return { outcome: "failed", refreshed: undefined };
+  }
+  if (refreshedHash === hash) {
+    result.wiki = "already_refreshed";
+    return { outcome: "nothing_changed", refreshed: hash };
+  }
+  const outcome = await wikiStep(deps, project, day, result, merged);
+  return { outcome, refreshed: result.wiki === "started" ? hash : undefined };
 }
 
 /** Step 2c: the free freshness check; a failure is logged and never stops the night. */
@@ -129,6 +141,7 @@ async function nightWikiStatus(deps: UpkeepNightDeps, project: string, word: str
 
 /** Why the nightly wiki refresh did not run, by the night's fixed word. A word with no entry ran (or had nothing to rewrite). */
 export const WIKI_NIGHT_REASONS: Readonly<Record<string, string>> = {
+  wiki_auto_off: "Automatic wiki upkeep is off for this project, so nightly upkeep did not rewrite pages. An admin can turn it on in the wiki's settings.",
   no_cost_cap: "No spending cap is enforced here yet, so nightly upkeep did not rewrite pages.",
   needs_ai_key: "Connect an AI key and nightly upkeep will rewrite out-of-date pages.",
   busy: "A wiki build was already running, so tonight's upkeep waited.",

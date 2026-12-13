@@ -49,6 +49,7 @@ describe("the one route table", () => {
     // IDENTITY-LINK (AUTH-IDENTITY #21): four more developer rows, GET /v1/dev/me/identity-link and POST .../start, .../finish and .../decline, full access only (231 became 235). No schema, no version bump.
     // DESIGN-REVIEW-COMPANY (owner 2026-12-11): two app rows for the company's design review setting, GET and POST /v1/app/org/design-review, after the identity-linking rows (117 became 119). Only their scope: no schema, no version bump.
     // TE-H1 BROWSER-EVIDENCE (Code API 1.43): three app rows, GET, PUT and DELETE /v1/app/projects/{project}/browser-evidence (a project's browser-evidence recipe; company owner or admin only), after the per-repo rules rows (114 became 117). The PUT and DELETE rows carry schemas, so the version moves (1.42 became 1.43).
+    // Batch WIKI-AUTO-SWITCH (12-13): three more app rows, POST /v1/app/projects/{project}/wiki-build/auto (a project's automatic build switch) and GET and PUT /v1/app/company/wiki-auto (the company's default for new projects), 126 became 129. Only their scope: no schema change beyond the new bodies.
     // ONE-PLAN 1210 (M3): one more developer row, GET /v1/dev/tasks/{taskId}/view (the task view alone, with an ETag), 235 became 236; Code API 1.44.
     // SPEND-SPLIT (Code API 1.47): one more app row, GET /v1/app/org/report/spend (the month by AI source and by step, and the tasks started per project; company owner or admin only), 117 became 118.
     // ONE-PLAN 1210 (action door): one more developer row, POST /v1/dev/tasks/{taskId}/actions/{actionId} (the task view's one action door; tasks:act, with a request and a response schema), 236 became 237; Code API 1.46.
@@ -56,9 +57,9 @@ describe("the one route table", () => {
     // OP-LATER-DELETE (12-11): the app row GET /v1/app/tasks/{taskId}/feature-choices is deleted (nothing calls it since the plan card lost its feature line), 117 became 116. A plain `full` row: no schema, the 1.47 digest is untouched.
     // Batch WIKI-CODE (12-13, Code API 1.48) adds four app rows (/wiki/tree, /wiki/history, /wiki/settings, /wiki/answers) to CONNECTORS' three (119 + 4 + 3 = 126).
     // CONNECTORS: eleven /v1/dev/company/sources rows (the cards, the Jira connect, disconnect, a project's Jira source, the Jira people, the member's own link and its confirm) and three /v1/app/company/connections rows (the Connections card): plain `full` rows with no schema, so no digest line (238 became 249, 119 became 122).
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([249, 126]);
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([249, 129]);
     expect(digest(DEV_ROUTES.map(keyOf))).toBe("aae7fdb685f4914810ad5ff0dcd34297051456ec9060a9d554f1df36828b057e");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("f2eb52af909ba02d17a2915007480db4b3184eeb944265e622a51f8582340012");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("b9b6a017a14cae0651566549f2e9aca0ad9057cedd9d69267d23bf8ec8993ec0");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {

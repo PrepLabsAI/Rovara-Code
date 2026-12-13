@@ -121,6 +121,8 @@ import { createWikiAlways, hostedWikiDriftDeps } from "../core-host/wiki-always.
 import { runWikiDrift } from "../core/wiki/drift.js";
 import { recordWikiUpkeepStatus } from "../core/wiki/freshness.js";
 import { createWikiStore } from "../core/wiki/store.js";
+import { readWikiAutoSwitch } from "../core/wiki/auto-switch.js";
+import { runWikiAuto, type WikiAutoDeps } from "../core/wiki-build/auto.js";
 import type { PluginKind } from "@agentx/contracts";
 import { createUpkeepAdministers, createUpkeepRecipients } from "../core-host/upkeep-recipients.js";
 import { tellSetupBroken } from "../core/setup-agent/broken-notice.js";
@@ -1113,6 +1115,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   // L4-SR1: the gateway's cap read for one company (an injected reader wins; else the environment's, only where the gateway's origin and the task-token signer exist). One reader per company: it never reads another's.
   const upkeepCapFor = (companyId: OrgId): UpkeepCapReader | undefined => inputs.upkeepCap !== undefined ? inputs.upkeepCap(companyId) : upkeepCapReaderFromEnvironment(env, taskTokens, companyId);
   const lessonsByCompany = new Map<string, CoreLessons>();
+  // Batch WIKI-AUTO-SWITCH: each company's automatic wiki build, so turning a project's switch ON asks that company's unattended door for the first build now (the always-on pass is the fallback).
+  const wikiAutoByCompany = new Map<string, (project: string) => Promise<unknown>>();
   // R1 + L1 6.2: each company's milestones host, built outside lessons (`aws/milestone-home.ts`).
   const milestonesByCompany = new Map<string, DocumentMilestones>();
   // ONE-PLAN 1211: each company's one notifier, made with the company's services; a hook that fires before it exists says nothing (the notifier reads the task when it is told).
@@ -1457,14 +1461,18 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           refresh: wikiRefresh, wikiDrift: (project) => runWikiDrift(wikiDrift, project), wikiStatus: (project, status) => recordWikiUpkeepStatus(wikiStatus, project, status),
         });
         // Owner decision 2026-12-13: the free freshness check runs for every project with a wiki, and Rovara builds the full wiki by itself when a project connects or gains a repository (with its reason written when it cannot).
+        // Batch WIKI-AUTO-SWITCH (owner 2026-12-13): the automatic build is per project, on the admin's ask: a project whose own switch is OFF (no row on an existing project) is never built or refreshed by itself.
+        const wikiAutoDeps: WikiAutoDeps = {
+          ...wikiStatus, log,
+          enabled: (project) => readWikiAutoSwitch(wikiStatus, project),
+          repositories: async (project) => (await flow.deps.projects.latest(project))?.definition.repositories.map((repository) => repository.name),
+          pages: async (project) => (await createWikiStore({ store: flow.deps.store, companyId, now: () => now().getTime() }).readIndex(project)).length,
+          start: (project, input) => wikiRefresh(project, new Date(now().getTime()).toISOString().slice(0, 10), { includeUnwritten: true, auto: input }),
+        };
+        wikiAutoByCompany.set(companyId, (project) => runWikiAuto(wikiAutoDeps, project, { force: true }));
         const wikiAlways = createWikiAlways({
           companyId, store: flow.deps.store, now: () => now().getTime(), drift: wikiDrift, log,
-          auto: {
-            ...wikiStatus, log,
-            repositories: async (project) => (await flow.deps.projects.latest(project))?.definition.repositories.map((repository) => repository.name),
-            pages: async (project) => (await createWikiStore({ store: flow.deps.store, companyId, now: () => now().getTime() }).readIndex(project)).length,
-            start: (project, input) => wikiRefresh(project, new Date(now().getTime()).toISOString().slice(0, 10), { includeUnwritten: true, auto: input }),
-          },
+          auto: wikiAutoDeps,
         });
         const afterMerge = createLocalAfterMerge({ flow: flow.deps, registry, companyId, now: () => now().getTime(), log });
         const provided = inputs.services?.(companyId, flow, registry, buildProvidedServiceWiring(milestones, lessons, upkeep)) ?? {};
@@ -1568,6 +1576,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             modelAccessConfigured: () => { try { return modelGateway() !== undefined; } catch { return false; } },
             map: wikiMapWiring,
             displayName: displayNameOf,
+            autoStart: async (company, project) => await wikiAutoByCompany.get(company)?.(project),
             driftHostFor: (repository) => codeHostForRecord(registry, repository.host === undefined ? {} : { host: { kind: repository.host.kind } }),
           },
           // Lead 4 N1 + L4-P1: the nightly upkeep switch. The same live standing as the wiki controls. `available` follows the company's SystemRuns flag (default off): the system starter and the hourly `upkeep-night` job exist exactly there, so with the flag off the page hides the switch and a change is refused. (The per-project schedule is not used: one hourly job starts every due project.)

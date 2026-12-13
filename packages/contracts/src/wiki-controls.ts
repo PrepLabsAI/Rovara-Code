@@ -4,6 +4,7 @@
 // told is fixed here (never a model's, a worker's or a repository's words). The answers are built from the build run's own view (`WikiBuildView`) plus what the setup page also shows.
 import { z } from "zod";
 import { WIKI_BUILD_WORDS, WIKI_BUILD_END_WORDS, WikiBuildLimitsSchema, WikiBuildSummarySchema } from "./wiki-build.js";
+import { WikiAutoSwitchViewSchema } from "./wiki-auto.js";
 
 /** "Give the wiki to agents": a person's choice, on or off. With no choice made it is ON once the project has a good build (owner decision 2026-12-13). */
 export const WikiAgentSwitchBodySchema = z.object({ requestId: z.string().uuid(), on: z.boolean() }).strict();
@@ -39,6 +40,8 @@ export const WikiControlsExtraSchema = z.object({
   /** The fixed sentence shown with Build when no AI key is connected. */
   connectKey: z.string().optional(),
   agents: z.object({ on: z.boolean() }).strict(),
+  /** Batch WIKI-AUTO-SWITCH: "Build and keep this project's wiki up to date automatically" (no row: off). */
+  auto: WikiAutoSwitchViewSchema,
   wiki: z.object({ pages: z.number().int().min(0).max(10_000), refreshPages: z.number().int().min(0).max(10_000) }).strict(),
 }).strict();
 export type WikiControlsExtra = z.infer<typeof WikiControlsExtraSchema>;
@@ -53,6 +56,7 @@ export const WIKI_BUILD_ROUTES = {
   stop: { method: "POST", path: "/v1/app/projects/{project}/wiki-build/stop" },
   refresh: { method: "POST", path: "/v1/app/projects/{project}/wiki-build/refresh" },
   agents: { method: "POST", path: "/v1/app/projects/{project}/wiki-build/agents" },
+  auto: { method: "POST", path: "/v1/app/projects/{project}/wiki-build/auto" },
   delete: { method: "POST", path: "/v1/app/projects/{project}/wiki-build/delete" },
 } as const;
 

@@ -1,4 +1,4 @@
-542 record kinds: 170 company-scoped, 28 install-wide, 344 needs-company. 290 routes: 132 company-scoped, 12 install-wide, 146 needs-company.
+544 record kinds: 170 company-scoped, 28 install-wide, 346 needs-company. 290 routes: 132 company-scoped, 12 install-wide, 146 needs-company.
 
 # Company inventory (R4, public Code / code/next)
 
@@ -966,9 +966,9 @@ A hit means a query does not itself prove per-row company isolation. It is not a
 | forwarding | packages/broker/src/aws/capacity-metrics.ts:15:7:computed | [metric] | Runtime property name forwarding; family-bearing pk/entityType constructors are inventoried separately. | caller records consumed by packages/broker/src/aws/capacity-metrics.ts (emitCapacityMetric) |
 | forwarding | packages/broker/src/aws/credentials.ts:287:94:pk | token.pk | Generic runtime pk forwarding; preserves caller/loaded record identity rather than assigning a new record family. | tokenPartition and credential registry constructors in credentials.ts |
 | forwarding | packages/broker/src/aws/credentials.ts:287:108:sk | token.sk | Runtime sort component forwarded within the feeding partition; not an independent record family. | tokenPartition and credential registry constructors in credentials.ts |
-| forwarding | packages/broker/src/aws/developer-routes.ts:473:118:pk | pk | INVITE-RESEND: line pin moved two lines with the new route request schema; still generic runtime pk forwarding, preserving caller/loaded record identity. | SESSION / DEVELOPER sign-in constructors in developer/store.ts |
-| forwarding | packages/broker/src/aws/developer-routes.ts:552:47:pk | z.literal(key.pk) | INVITE-RESEND: line pin moved two lines with the new route request schema; company-scoped runtime validation of the live membership-selected issuer partition. | companyIssuerKey |
-| forwarding | packages/broker/src/aws/developer-routes.ts:2218:146:sk | sk | D1-2 review S1: the People confirmation page reads a person's task-local name; the sort component is forwarded within the task partition (`DEVTASK#<task>`), passed only the immutable PERSON# and PERSON_SUBJECT# sort keys by its two reads; not an independent record family. | task-person constructors in developer/task-people.ts and developer/task-person-identity.ts |
+| forwarding | packages/broker/src/aws/developer-routes.ts:474:118:pk | pk | INVITE-RESEND: line pin moved two lines with the new route request schema; still generic runtime pk forwarding, preserving caller/loaded record identity. | SESSION / DEVELOPER sign-in constructors in developer/store.ts |
+| forwarding | packages/broker/src/aws/developer-routes.ts:553:47:pk | z.literal(key.pk) | INVITE-RESEND: line pin moved two lines with the new route request schema; company-scoped runtime validation of the live membership-selected issuer partition. | companyIssuerKey |
+| forwarding | packages/broker/src/aws/developer-routes.ts:2222:146:sk | sk | D1-2 review S1: the People confirmation page reads a person's task-local name; the sort component is forwarded within the task partition (`DEVTASK#<task>`), passed only the immutable PERSON# and PERSON_SUBJECT# sort keys by its two reads; not an independent record family. | task-person constructors in developer/task-people.ts and developer/task-person-identity.ts |
 | forwarding | packages/broker/src/aws/install-company.ts:30:132:sk | PersonId.parse(personId) | DEC 254: the install's ban list sort key is the person id itself, validated as 64 hex; the partition is ORG#<company>#BAN from the caller's resolved company. Read only. | pk:ORG |
 | forwarding | packages/broker/src/aws/developer-tasks.ts:522:67:sk | sk | Runtime sort component forwarded within the feeding partition; not an independent record family. | taskIndexKey and taskKey in developer/task-records.ts |
 | forwarding | packages/broker/src/aws/developer-tasks.ts:847:92:sk | after | Runtime sort component forwarded within the feeding partition; not an independent record family. | taskIndexKey and taskKey in developer/task-records.ts |
@@ -1387,6 +1387,8 @@ Retained gaps: second-company Slack binding and directory (T4); operator/company
 | record | entity:SOURCE_DELIVERY | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:SOURCE_REFUSAL_TOLD | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:SOURCE_TENANT_BINDING | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
+| record | entity:WIKI_AUTO_DEFAULT | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
+| record | entity:WIKI_AUTO_SWITCH | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:WIKI_AUTO | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:WIKI_DRIFT | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:WIKI_UPKEEP_STATUS | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
