@@ -80,32 +80,7 @@ export async function runUpkeepNight(deps: UpkeepNightDeps, input: { project: st
   // 2c. The wiki's free freshness check, whatever changed (it is free): the refresh below then picks up the pages it marked.
   await nightWikiDrift(deps, project);
   // 3. The wiki refresh: AI, only with an enforced cap.
-  let outcome: UpkeepNightOutcome;
-  let refreshed: string | undefined;
-  if (deps.wikiAuto !== undefined && !(await deps.wikiAuto(project).catch(() => false))) {
-    // The project's own switch is OFF: no AI is started, and the wiki's freshness line says why.
-    result.wiki = "wiki_auto_off";
-    outcome = "nothing_changed";
-  } else if (!deps.enforces.dollars) {
-    result.wiki = "no_cost_cap";
-    outcome = "no_cost_cap";
-  } else {
-    // A refresh already started at exactly these commits is not paid for again: nothing merged since, so the same pages would be written (or dropped) the same way. A person's "Refresh now" or the next merge goes on from here.
-    const refreshedHash = last?.["orgId"] === deps.companyId && last["project"] === project && typeof last["refreshedHash"] === "string" ? last["refreshedHash"] : undefined;
-    if (hash === undefined) {
-      // The commits could not be read (the code host is down): nothing is spent on a night that cannot tell what it would refresh, and the same words are logged.
-      result.wiki = "heads_unreadable";
-      outcome = "failed";
-      deps.log?.({ event: "upkeep.heads_unreadable" });
-    } else if (refreshedHash === hash) {
-      result.wiki = "already_refreshed";
-      outcome = "nothing_changed";
-      refreshed = hash;
-    } else {
-      outcome = await wikiStep(deps, project, day, result, merged);
-      if (result.wiki === "started") refreshed = hash;
-    }
-  }
+  const { outcome, refreshed } = await nightWikiRefresh(deps, { project, day, result, merged, hash, last });
   // 4. Recorded in fixed words; the commits are remembered so tomorrow can tell whether anything merged.
   const at = new Date(deps.now()).toISOString();
   try {
@@ -118,6 +93,37 @@ export async function runUpkeepNight(deps: UpkeepNightDeps, input: { project: st
   // Say what happened to the wiki's AI upkeep in plain words: a night that could not run is never silent (it is read by the wiki's freshness line).
   await nightWikiStatus(deps, project, result.wiki);
   return result;
+}
+
+/** Step 3: whether tonight's refresh starts, and why not, in the night's fixed words (`result.wiki`). Returns the night's outcome and the commits a started refresh covers. */
+async function nightWikiRefresh(
+  deps: UpkeepNightDeps,
+  input: { project: string; day: string; result: UpkeepNightResult; merged: boolean; hash: string | undefined; last: Record<string, unknown> | undefined },
+): Promise<{ outcome: UpkeepNightOutcome; refreshed: string | undefined }> {
+  const { project, day, result, merged, hash, last } = input;
+  if (deps.wikiAuto !== undefined && !(await deps.wikiAuto(project).catch(() => false))) {
+    // The project's own switch is OFF: no AI is started, and the wiki's freshness line says why.
+    result.wiki = "wiki_auto_off";
+    return { outcome: "nothing_changed", refreshed: undefined };
+  }
+  if (!deps.enforces.dollars) {
+    result.wiki = "no_cost_cap";
+    return { outcome: "no_cost_cap", refreshed: undefined };
+  }
+  // A refresh already started at exactly these commits is not paid for again: nothing merged since, so the same pages would be written (or dropped) the same way. A person's "Refresh now" or the next merge goes on from here.
+  const refreshedHash = last?.["orgId"] === deps.companyId && last["project"] === project && typeof last["refreshedHash"] === "string" ? last["refreshedHash"] : undefined;
+  if (hash === undefined) {
+    // The commits could not be read (the code host is down): nothing is spent on a night that cannot tell what it would refresh, and the same words are logged.
+    result.wiki = "heads_unreadable";
+    deps.log?.({ event: "upkeep.heads_unreadable" });
+    return { outcome: "failed", refreshed: undefined };
+  }
+  if (refreshedHash === hash) {
+    result.wiki = "already_refreshed";
+    return { outcome: "nothing_changed", refreshed: hash };
+  }
+  const outcome = await wikiStep(deps, project, day, result, merged);
+  return { outcome, refreshed: result.wiki === "started" ? hash : undefined };
 }
 
 /** Step 2c: the free freshness check; a failure is logged and never stops the night. */

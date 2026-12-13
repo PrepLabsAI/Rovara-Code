@@ -54,6 +54,23 @@ export function wikiAutoDefaultViewOf(input: { on: boolean; changedAt?: string |
   });
 }
 
+type WikiAutoDefaultDeps = Parameters<typeof writeWikiAutoDefault>[0];
+
+/** The PUT: the audit record BEFORE the row, and the same choice again records nothing. */
+async function changeWikiAutoDefault(input: HostedWikiAutoDefaultInput, deps: WikiAutoDefaultDeps): Promise<void> {
+  const body = WikiAutoDefaultBodySchema.safeParse(bodyOf(input.request));
+  if (!body.success) throw agentXError("CONFIG_INVALID", "the request is not valid");
+  const before = await readWikiAutoDefault(deps);
+  if (before.on === body.data.on && before.changedAt !== undefined) return;
+  const event: AuditEvent = {
+    eventId: `company.wiki_auto_default_set:${input.companyId}:${input.principal.personId}:${body.data.requestId}:${body.data.on ? "on" : "off"}:${before.changedAt ?? "none"}`, companyId: input.companyId, at: new Date(input.now()).toISOString(),
+    actor: { type: "person", id: input.principal.personId }, action: "company.wiki_auto_default_set", subject: { type: "company", id: input.companyId },
+    details: { basis: input.role === "owner" ? "company-owner" : "company-admin", requestId: body.data.requestId, on: body.data.on, previous: before.changedAt ?? "none" },
+  };
+  try { await input.audit.record(event); } catch { throw agentXError("AUDIT_UNAVAILABLE", WIKI_AUTO_WORDS.auditUnavailable); }
+  try { await writeWikiAutoDefault(deps, body.data.on); } catch { throw agentXError("RUNTIME_UNAVAILABLE", WIKI_AUTO_WORDS.unreadable); }
+}
+
 /** One request on the company's default path (`isWikiAutoDefaultPath`), after the dev routes checked the company from membership. Always answers. */
 export async function routeHostedWikiAutoDefault(input: HostedWikiAutoDefaultInput): Promise<BrokerResponse> {
   try {
@@ -65,18 +82,7 @@ export async function routeHostedWikiAutoDefault(input: HostedWikiAutoDefaultInp
       const row = await readWikiAutoDefault(deps);
       return json(200, wikiAutoDefaultViewOf({ ...row, canManage: true }));
     }
-    const body = WikiAutoDefaultBodySchema.safeParse(bodyOf(input.request));
-    if (!body.success) throw agentXError("CONFIG_INVALID", "the request is not valid");
-    const before = await readWikiAutoDefault(deps);
-    if (before.on !== body.data.on || before.changedAt === undefined) {
-      const event: AuditEvent = {
-        eventId: `company.wiki_auto_default_set:${input.companyId}:${input.principal.personId}:${body.data.requestId}:${body.data.on ? "on" : "off"}:${before.changedAt ?? "none"}`, companyId: input.companyId, at: new Date(input.now()).toISOString(),
-        actor: { type: "person", id: input.principal.personId }, action: "company.wiki_auto_default_set", subject: { type: "company", id: input.companyId },
-        details: { basis: input.role === "owner" ? "company-owner" : "company-admin", requestId: body.data.requestId, on: body.data.on, previous: before.changedAt ?? "none" },
-      };
-      try { await input.audit.record(event); } catch { throw agentXError("AUDIT_UNAVAILABLE", WIKI_AUTO_WORDS.auditUnavailable); }
-      try { await writeWikiAutoDefault(deps, body.data.on); } catch { throw agentXError("RUNTIME_UNAVAILABLE", WIKI_AUTO_WORDS.unreadable); }
-    }
+    await changeWikiAutoDefault(input, deps);
     return json(200, wikiAutoDefaultViewOf({ ...(await readWikiAutoDefault(deps)), canManage: true }));
   } catch (error) {
     if (error instanceof AgentXError) return errorAnswer(error);
