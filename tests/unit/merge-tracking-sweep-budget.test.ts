@@ -483,7 +483,7 @@ describe("a row whose read alone spends the pass's whole allowance (beta 2026-12
   /** What the bounded pass does once it is spent: every store write after it is refused. */
   const spendPassOn = (w: Awaited<ReturnType<typeof world>>, spent: { value: boolean }): void => {
     const update = w.h.store.update.bind(w.h.store);
-    w.h.store.update = (async (...args: Parameters<typeof update>) => { if (spent.value) throw new PassBudgetExhausted(); return update(...args); }) as typeof w.h.store.update;
+    w.h.store.update = (async (...args: Parameters<typeof update>) => { if (spent.value) throw new PassBudgetExhausted(); return update(...args); });
   };
 
   it("is moved back before it is read, so the settle that cannot land does not leave it first for ever: the other rows are read in the next pass", async () => {
