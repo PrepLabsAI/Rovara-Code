@@ -57,6 +57,13 @@ export function workspaceAfterPrepare(operation: Pick<OperationRecord, "kind" | 
 /** A person's Stop of the install keeps the task (the install stays pending and starts again with the next step that needs it): its slot, prompt and admission are not given back. */
 export const installStopKeepsTask = (operation: Pick<OperationRecord, "kind" | "dispatch">, status: string): boolean => isInstallPhase(operation) && status === "CANCELLED";
 
+/**
+ * A person's Stop of the task's first preparation (while it was starting) keeps the task's place and its admission too, as the install's does: the step's Retry starts the preparation again (`startFirstPrepareAgain`) and the task goes on from its
+ * first step, so nothing is given back to be asked for again. The pending prompt is still removed (the first step is the flow's own). A preparation that failed on its own gives the place back, as it always did.
+ */
+export const stoppedFirstPreparation = (operation: Pick<OperationRecord, "kind" | "dispatch"> & Partial<Pick<OperationRecord, "rePrepare">>, status: string): boolean =>
+  operation.kind === "prepare" && status === "CANCELLED" && !isInstallPhase(operation) && operation.rePrepare !== true;
+
 /** One request id per state of the workspace (its fence), so a repeated start of the same install is the first one's duplicate. */
 const installRequestId = (workspace: Pick<WorkspaceRecord, "id" | "fence">): string => `agentx-install:${workspace.id}:${workspace.fence}`;
 
