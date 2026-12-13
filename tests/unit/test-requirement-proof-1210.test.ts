@@ -49,7 +49,7 @@ const only = (over: Partial<TestRequirementInput> = {}) => testRequirementProofO
 describe("a test in the change proves a requirement", () => {
   // Kills: any mutant that stops returning proven for the fail-to-pass test that names the thing, is about the change, has a positive expectation and the independent review passed.
   it("an assertion failed on the original code, the test names the button, imports the changed page and the independent review passed: proven", () => {
-    expect(testRequirementProofOf(input())).toEqual([{ claimId: "c1", result: "proven", reason: "test_failed_before_passes_now", checkIds: ["k1"], review: REVIEWED }]);
+    expect(testRequirementProofOf(input())).toEqual([{ claimId: "c1", result: "proven", reason: "test_failed_before_passes_now", checkIds: ["k1"], review: REVIEWED, matchedByReviewer: true }]);
   });
 
   // Kills: requiring rules T4 and T5 of a requirement that is not about what a person sees, and skipping the review for it.
