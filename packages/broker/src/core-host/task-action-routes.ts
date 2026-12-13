@@ -331,7 +331,7 @@ async function confirmStep(env: ActionEnv, caller: ActionCaller, press: TaskDoor
   if (judged.entry.describe === undefined) return {};
   // The press was judged a moment ago (`judgeNow`), so the describe does not judge it again; a confirm asked AGAIN after the move found its heads stale is described from a fresh judgment (`reuse` off), as it always was.
   const described = await describeAction(env, caller, { actionId: press.actionId, taskId: press.taskId, binding: judged.binding, ...(press.values === undefined ? {} : { values: press.values }), ...(reuse ? { judged } : {}) });
-  if (described.status === "refused") return { answer: { kind: "result", result: { status: "refused", ...refusal(described.code, described.reason) } } };
+  if (described.status === "refused") return { answer: { kind: "result", result: { status: "refused", ...refusal(described.code, described.reason), ...(described.said === undefined ? {} : { said: described.said }) } } };
   if (described.confirm === undefined) return {};
   const digest = described.confirmDigest ?? "";
   // The merge's inputs (the tick for what could not be checked, the reason for a failed requirement) are asked ONCE, on the card, and the press carries them: the confirm asks only for what the press did not already answer.

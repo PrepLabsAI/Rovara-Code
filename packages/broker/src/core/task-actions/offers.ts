@@ -74,7 +74,7 @@ export async function describeAction(env: ActionEnv, caller: ActionCaller, press
     return { status: "ok", label: entry.label(task), ...(description.title === undefined ? {} : { title: description.title }), spec: description.spec, ...(description.confirm === undefined ? {} : { confirm: description.confirm }), ...(confirmDigest === undefined ? {} : { confirmDigest }), binding };
   } catch (error) {
     const failed = refusalOfError(error);
-    return { status: "refused", code: failed.code, reason: failed.reason };
+    return { status: "refused", code: failed.code, reason: failed.reason, ...(failed.said === undefined ? {} : { said: failed.said }) };
   }
 }
 

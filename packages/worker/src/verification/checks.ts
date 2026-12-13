@@ -79,7 +79,7 @@ export interface CheckRunners {
    * A readiness command, as preparation ran it (devcontainer or host). Rejects when `signal` stops it, even when the
    * command finished just before the abort: a check round discards that result anyway. `session` (SETUP-L9-SHELL): the round's group of test commands, whose shell lines share one shell session, as in the preparation.
    */
-  runProjectCommand(command: ProjectCommand, signal: AbortSignal, session?: ShellSession): Promise<{ exitCode: number | null; timedOut: boolean; stdout: string; stderr: string }>;
+  runProjectCommand(command: ProjectCommand, signal: AbortSignal, session?: ShellSession): Promise<{ exitCode: number | null; timedOut: boolean; stdout: string; stderr: string; /** The worker's own refusal to start it (CommandResult.refused). */ refused?: string }>;
   /**
    * A replayed agent command, through the agent's own bash operations and cwd. Rejects when `signal` stops it, and
    * with a CheckNotRunError when AgentX refuses to replay it.
@@ -204,7 +204,7 @@ interface PlannedCheck {
   source: CheckEntry["source"];
   before: CheckOutcome;
   ownTimeoutMs: number;
-  run: (timeoutMs: number, signal: AbortSignal) => Promise<{ exitCode: number | null; timedOut: boolean; output: string }>;
+  run: (timeoutMs: number, signal: AbortSignal) => Promise<{ exitCode: number | null; timedOut: boolean; output: string; refused?: string }>;
 }
 
 /**
@@ -314,7 +314,7 @@ async function runChecksRoundIn(
   let resetFailed = false;
   let first = true;
   for (const check of plannedChecks(plan, runners, session)) {
-    const entry = (after: CheckOutcome, output: string, durationMs = 0, exitCode?: number | null): CheckEntry => ({
+    const entry = (after: CheckOutcome, output: string, durationMs = 0, exitCode?: number | null, refused?: string): CheckEntry => ({
       id: check.id,
       label: check.label,
       source: check.source,
@@ -324,6 +324,8 @@ async function runChecksRoundIn(
       output: storedCheckOutput(output),
       durationMs: Math.max(0, Math.round(durationMs)),
       ...(exitCode === undefined ? {} : { exitCode }),
+      // The worker's own decision not to start the command (a tool version no machine here offers): typed, so the broker never reads it from output a project could print.
+      ...(refused === undefined || after !== "failed" ? {} : { toolchainRefused: refused.slice(0, 200) }),
     });
     if (signal.aborted) {
       entries.push(entry("not_run", "Rovara stopped before this check ran."));
@@ -359,7 +361,7 @@ async function runChecksRoundIn(
           ? entry("not_run", `Rovara stopped this check when the time budget for checks ran out.\n${result.output}`, duration)
           : entry("timed_out", result.output, duration));
       } else {
-        entries.push(entry(result.exitCode === 0 ? "passed" : "failed", result.output, duration, result.exitCode));
+        entries.push(entry(result.exitCode === 0 ? "passed" : "failed", result.output, duration, result.exitCode, result.refused));
       }
     } catch (error) {
       // A stop that could not be confirmed is no "stopped check": the command may still be running, and the caller must not touch the tree.
@@ -391,7 +393,7 @@ function plannedChecks(plan: CheckPlan, runners: CheckRunners, session?: ShellSe
           signal,
           session,
         );
-        return { exitCode: result.exitCode, timedOut: result.timedOut, output: joinedStreams(result.stdout, result.stderr) };
+        return { exitCode: result.exitCode, timedOut: result.timedOut, output: joinedStreams(result.stdout, result.stderr), ...(result.refused === undefined ? {} : { refused: result.refused }) };
       },
     }));
   }
@@ -534,7 +536,7 @@ export function createCheckRunners(options: CheckRunnerOptions): CheckRunners {
             ? await sandboxCommands.runCommand(command, signal, session)
             : await runProjectCommand(command, 0, root, signal, options.local === true);
         if (signal.aborted) throw new Error("aborted");
-        return { exitCode: result.exitCode, timedOut: result.timedOut === true, stdout: result.stdout, stderr: result.stderr };
+        return { exitCode: result.exitCode, timedOut: result.timedOut === true, stdout: result.stdout, stderr: result.stderr, ...(result.refused === undefined ? {} : { refused: result.refused }) };
       } catch (error) {
         throw withoutRootError(error, root);
       }

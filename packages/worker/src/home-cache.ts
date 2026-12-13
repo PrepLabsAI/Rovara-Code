@@ -39,6 +39,9 @@ export function homeCacheEnvironment(rootPath: string): Record<string, string> {
     MAVEN_OPTS: `-Dmaven.repo.local=${at(join("m2", "repository"))}`,
     MAVEN_USER_HOME: at("m2"),
     GRADLE_USER_HOME: at("gradle"),
+    // Every operation is a new container, so a daemon is never reused: it only keeps a registry of stopped and "incompatible" daemons in GRADLE_USER_HOME and forks a second JVM that a sandbox's limits can kill (beta trial 4: a Gradle check
+    // stopped with only "Starting a Gradle Daemon, 1 incompatible and 2 stopped Daemons could not be reused" printed). One JVM, no daemon, in every sandbox command.
+    GRADLE_OPTS: "-Dorg.gradle.daemon=false",
     NUGET_PACKAGES: at("nuget"),
     YARN_GLOBAL_FOLDER: at("yarn-berry"),
     npm_config_cache: at("npm"),

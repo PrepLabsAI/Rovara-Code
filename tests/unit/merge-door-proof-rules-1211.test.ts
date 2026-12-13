@@ -1,8 +1,9 @@
 // ONE-PLAN 1210 mocks lane: the merge rules at the registry (the web's action door and Slack's buttons both press through it). The form lists the same inputs the merge core asks for, the counts the person saw are bound into the confirm
 // (a count that moved is "changed" and the confirm is shown again), what the person typed reaches the merge core's press, and a chat (which cannot type a reason) sends a failed requirement to the task page.
 import { describe, expect, it, vi } from "vitest";
-import { MERGE_FAILED_REASON_MIN, MERGE_PROOF_WORDS, WorkflowSnapshotSchema, agentXError, type ActionDescription, type ActionResult, type ActionValues } from "@agentx/contracts";
+import { MERGE_FAILED_REASON_MIN, MERGE_NOT_READY_MESSAGES as M, MERGE_PROOF_WORDS, WorkflowSnapshotSchema, agentXError, type ActionDescription, type ActionResult, type ActionValues } from "@agentx/contracts";
 import { describeAction, performRegistryAction, stateOffers, type ActionCaller, type ActionEnv, type MergeHost } from "../../packages/broker/src/core/task-actions/index.js";
+import { hostHoldWords } from "../../packages/broker/src/core/merge/merge.js";
 import { TASK_ID, blockedReview, code, report, seed, taskOf, type Seeded } from "../support/task-actions-world.js";
 
 const ownerCaller = (world: Seeded): ActionCaller => ({ ...world.h.owner, companyRole: undefined });
@@ -25,6 +26,32 @@ function hostWith(standing: { couldNotCheck: number; notProvenCount?: number | u
   return { merge, state, pressed };
 }
 const envOf = (world: Seeded, merge: MergeHost, extra: Partial<ActionEnv> = {}): ActionEnv => ({ deps: world.h.deps, options: {}, merge, ...extra });
+
+describe("a merge that GitHub holds says why (beta trial 4: \"That isn't available on this task now\" for a pull request blocked on a required review)", () => {
+  const notReady = (message: string | undefined): MergeHost => ({ standing: async () => ({ may: true }), readiness: async () => ({ ready: false, ...(message === undefined ? {} : { message }) }), press: vi.fn(async () => undefined) });
+  it("the refusal carries the merge core's own plain words and the pull request's address, never a way around the rule", async () => {
+    const world = await seed({ workflow: waitingForMerge() });
+    const env = envOf(world, notReady(M.hostNeedsReview));
+    const offer = (await stateOffers(env, await taskOf(world.h))).find((entry) => entry.id === "task.merge")!;
+    const said = refused(await describeAction(env, ownerCaller(world), { actionId: "task.merge", taskId: TASK_ID, binding: offer.binding }) as never).said;
+    expect(said).toBe("GitHub needs an approving review before this can merge. Rovara never works around GitHub's rules, so get it approved on GitHub. Open the pull request: https://example.com/pull/7");
+    expect(said).not.toMatch(/bypass|override|force|admin/iu);
+  });
+  it("GitHub's own refusal at the press is said in plain words: a required review, or another branch rule; anything else keeps the general words", () => {
+    expect(hostHoldWords("At least 1 approving review is required by reviewers with write access.")).toBe(M.hostNeedsReview);
+    expect(hostHoldWords("Repository rule violations found Changes must be made through a pull request.")).toBe(M.hostBlocked);
+    expect(hostHoldWords("Required status check \"build\" is expected.")).toBe(M.hostBlocked);
+    expect(hostHoldWords("Pull Request is not mergeable")).toBeUndefined();
+    expect(hostHoldWords(undefined)).toBeUndefined();
+    expect(`${M.hostNeedsReview} ${M.hostBlocked}`).not.toMatch(/bypass|override|force|admin/iu);
+  });
+  it("without words from the core the registry's general refusal stands", async () => {
+    const world = await seed({ workflow: waitingForMerge() });
+    const env = envOf(world, notReady(undefined));
+    const offer = (await stateOffers(env, await taskOf(world.h))).find((entry) => entry.id === "task.merge")!;
+    expect(refused(await describeAction(env, ownerCaller(world), { actionId: "task.merge", taskId: TASK_ID, binding: offer.binding }) as never).said).toBeUndefined();
+  });
+});
 
 describe("the merge form lists the inputs of the proof standing (the same list the core asks for)", () => {
   it("a clean proof has no form field and no proof line in the confirm", async () => {

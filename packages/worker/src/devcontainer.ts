@@ -654,7 +654,7 @@ function shellPlan(command: ProjectCommand, session: ShellSession | undefined): 
 /** What a command that is not started returns: a tool version no machine here offers (the words say which), or its group's time already run out (shell-session.ts). Undefined: start it. */
 function notStartedResult(runtime: CommandRuntime, command: ProjectCommand, session: ShellSession | undefined): CommandResult | undefined {
   const refusal = runtime.refuse?.(shellLineOf(command) ?? formatCommandLine(command));
-  if (refusal !== undefined) return { exitCode: 1, stdout: "", stderr: `${refusedWords(refusal)}\n` };
+  if (refusal !== undefined) return { exitCode: 1, stdout: "", stderr: `${refusedWords(refusal)}\n`, refused: refusal };
   const left = remainingMs(session);
   return left !== undefined && left <= 0 ? groupLimitResult(session) : undefined;
 }

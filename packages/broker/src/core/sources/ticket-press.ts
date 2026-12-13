@@ -134,7 +134,7 @@ export async function pressFromTicketComment(door: TicketPressDoor, input: Ticke
   const described = await door.taskAction(input.caller, { mode: "describe", actionId, taskId: input.taskId, binding: offer.binding, ...place });
   if (described.mode !== "describe") return refusedOutcome("unavailable");
   const description = described.description;
-  if (description.status === "refused") return refusedOutcome(description.reason, "none", actionId);
+  if (description.status === "refused") return refusedOutcome(description.reason, "none", actionId, description.said);
   const values = formValuesOf(description.spec.fields, command, actionId, input.taskUrl);
   if (isOutcome(values)) return values;
   // A move that must be confirmed is made only on a comment that confirms it, with the digest the door gave.

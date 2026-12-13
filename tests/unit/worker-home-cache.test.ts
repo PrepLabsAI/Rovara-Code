@@ -31,6 +31,7 @@ describe("homeCacheEnvironment", () => {
       MAVEN_OPTS: `-Dmaven.repo.local=${CACHE}/m2/repository`,
       MAVEN_USER_HOME: `${CACHE}/m2`,
       GRADLE_USER_HOME: `${CACHE}/gradle`,
+      GRADLE_OPTS: "-Dorg.gradle.daemon=false",
       NUGET_PACKAGES: `${CACHE}/nuget`,
       YARN_GLOBAL_FOLDER: `${CACHE}/yarn-berry`,
       npm_config_cache: `${CACHE}/npm`,
@@ -48,7 +49,7 @@ describe("homeCacheEnvironment", () => {
 
   it("is pure: a relative or untidy root is resolved, and every value stays under it", () => {
     const env = homeCacheEnvironment("/mnt/workspace/../workspace/");
-    for (const value of Object.values(env)) expect(value.replace("-Dmaven.repo.local=", "").startsWith(`${CACHE}/`)).toBe(true);
+    for (const [name, value] of Object.entries(env)) if (name !== "GRADLE_OPTS") expect(value.replace("-Dmaven.repo.local=", "").startsWith(`${CACHE}/`)).toBe(true);
   });
 });
 

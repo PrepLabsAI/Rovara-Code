@@ -135,6 +135,8 @@ describe("the agent's shell and the sandbox's own options", () => {
     const seen: string[][] = [];
     const refused = await runContainerCommand((argv) => { seen.push([...argv]); return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }); }, root, command(".", { executable: "java", args: ["-version"] }), undefined, picked);
     expect(refused).toMatchObject({ exitCode: 1, stderr: "couldn't run: needs Java 6; Rovara offers Java 21\n" });
+    // The worker's own decision is typed on the result (what the check report carries as `toolchainRefused`), never only the words a command could print.
+    expect(refused.refused).toBe("needs Java 6; Rovara offers Java 21");
     let out = "";
     const shell = await containerBashOperations((argv) => { seen.push([...argv]); return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }); }, picked).exec("java -version", root, { onData: (data) => { out += data.toString(); }, env: {} });
     expect([shell.exitCode, out, seen]).toEqual([1, "couldn't run: needs Java 6; Rovara offers Java 21\n", []]);
