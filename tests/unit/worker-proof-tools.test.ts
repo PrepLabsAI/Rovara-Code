@@ -208,7 +208,7 @@ describe("a planted Rust toolchain in the workspace cache is not run by a proof 
     for (const channel of ["nightly", "beta", "1.60.0", "nightly-2025-01-01"]) {
       await put("rust-toolchain.toml", `[toolchain]\nchannel = "${channel}"\n`);
       const proof = await runtimeFor(root, root, proofCatalogue());
-      expect(SAYS(proof, "cargo build"), channel).toMatch(/^needs Rust [a-z0-9.-]+; Rovara offers Rust 1\.75\.0, 1\.100\.0$/u);
+      expect(SAYS(proof, "cargo build"), channel).toMatch(/^needs Rust [a-z0-9.-]+; Rovara offers Rust 1\.75\.0, 1\.100\.1$/u);
     }
   });
 });
@@ -278,12 +278,12 @@ describe("a planted Go toolchain in the workspace module cache is not run by a p
     await put("go.mod", "module x\n\ngo 1.99.0\n");
     const proof = await runtimeFor(root, root, proofCatalogue());
     expect(proof.pathPrefix).toEqual([]);
-    expect(SAYS(proof, "go test ./...")).toBe("needs Go 1.99.0; Rovara offers Go 1.26.11");
-    expect(SAYS(proof, "gofmt -l .")).toBe("needs Go 1.99.0; Rovara offers Go 1.26.11");
+    expect(SAYS(proof, "go test ./...")).toBe("needs Go 1.99.0; Rovara offers Go 1.26.12");
+    expect(SAYS(proof, "gofmt -l .")).toBe("needs Go 1.99.0; Rovara offers Go 1.26.12");
     await put("go.mod", "module x\n\ngo 1.22\n");
     const older = await runtimeFor(root, root, proofCatalogue());
     expect(older.refuse).toBeUndefined();
-    expect(older.used).toEqual({ go: "1.26.11" });
+    expect(older.used).toEqual({ go: "1.26.12" });
   });
 });
 
