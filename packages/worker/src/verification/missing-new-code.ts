@@ -83,10 +83,10 @@ async function onBase(repository: Repository, name: string): Promise<boolean> {
 
 /**
  * `added` without the missing names these failures give that were already in the original code of any repository (`items.map is not a function`: `map` was there before the change, so it is missing for another reason).
- * Undefined when Git cannot answer or a failure names too many: then no failure is taken for missing new code. Never throws.
+ * `queried` are words a test looks up that the output does not name (see `queriedByNewTest`), asked the same way. Undefined when Git cannot answer or a failure names too many: then no failure is taken for missing new code. Never throws.
  */
-export async function absentOnBase(added: AddedCode, outputs: readonly string[], repositories: readonly Repository[]): Promise<AddedCode | undefined> {
-  const asked = [...new Set(outputs.flatMap((output) => missingOf(output).names))].filter((name) => added.words.has(name));
+export async function absentOnBase(added: AddedCode, outputs: readonly string[], repositories: readonly Repository[], queried: readonly string[] = []): Promise<AddedCode | undefined> {
+  const asked = [...new Set([...outputs.flatMap((output) => missingOf(output).names), ...queried])].filter((name) => added.words.has(name));
   if (asked.length === 0) return added;
   if (asked.length > NAMES_ASKED_MAX) return undefined;
   try {
@@ -144,4 +144,64 @@ export function namesOnlyNewCode(output: string, added: AddedCode): boolean {
   const { names, modules, unrelated } = missingOf(output);
   if (unrelated || names.length + modules.length === 0) return false;
   return names.every((name) => added.words.has(name)) && modules.every((module) => added.files.has(module));
+}
+
+// A new test's lookup that finds nothing (`document.querySelector(".badge").textContent`) fails on the original code with V8's "Cannot read properties of undefined (reading 'textContent')". That is a missing VALUE, which the rules above never
+// take for missing new code (it can come from unrelated breakage), so it proves the change only when all of this holds: the output holds no other kind of error, EVERY such error is thrown from a line of a changed test file (the
+// first stack frame), and the lookup on or just above that line uses a word the change added and the original code did not have (`absentOnBase`, asked with these words). The test's text is the candidate's.
+const READ_OF_MISSING = /Cannot read propert(?:y|ies) of (?:undefined|null) \(reading '[^'\n]{1,60}'\)/u;
+/** A stack frame: `at fn (path:line:col)`, `at path:line:col`, Node's TAP `fn (path:line:col)` or a reporter's `❯ path:line:col`. */
+const FRAME = /^\s*(?:(?:at|❯)\s+)?(?:[^()\n]*\()?([^\s()]+?):(\d+):\d+\)?\s*$/u;
+/** The line of the lookup and this many lines above it (the element is often found one statement earlier). */
+const LOOKUP_LINES_ABOVE = 3;
+const FRAME_LINES_MAX = 12;
+const LITERAL = /(["'`])((?:\\.|(?!\1)[^\\\n]){1,200}?)\1/gu;
+/** A test's declaration (`it("shows the badge", …)`): its title, and any line above it (another test), says nothing about the lookup. */
+const TEST_DECLARATION = /^\s*(?:it|test|describe|context|suite|specify)(?:\.\w+)*\s*\(/u;
+/** A comment line, and a comment after code: its words are not what the test looks up. */
+const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*|#)/u;
+const TRAILING_COMMENT = /\s\/\/.*$|\/\*.*?\*\//gu;
+
+/**
+ * The words in the string literals on the failing line of a test (`frame`: its file and line) and the lines just above it inside the same test (never a comment, and never the test's title or a line above it); undefined when that
+ * file is not one of the changed tests.
+ */
+function lookupWords(frame: RegExpExecArray, tests: ReadonlyMap<string, string>): string[] | undefined {
+  const file = [...tests.keys()].find((path) => frame[1]!.endsWith(`/${path}`) || frame[1] === path);
+  if (file === undefined) return undefined;
+  const at = Number(frame[2]);
+  const window = tests.get(file)!.split("\n").slice(Math.max(0, at - 1 - LOOKUP_LINES_ABOVE), at).map((text) => text.slice(0, LINE_MAX));
+  const kept: string[] = [];
+  for (const [offset, text] of window.reverse().entries()) {
+    if (TEST_DECLARATION.test(text)) {
+      // A one-line test (`it("t", () => find(".x").y)`): only its body, after the arrow, is the lookup.
+      const body = offset === 0 ? text.indexOf("=>") : -1;
+      if (body >= 0) kept.push(text.slice(body + 2));
+      break;
+    }
+    if (!COMMENT_LINE.test(text)) kept.push(text.replace(TRAILING_COMMENT, ""));
+  }
+  return kept.flatMap((text) => [...text.matchAll(LITERAL)].flatMap((literal) => literal[2]!.match(WORD) ?? [])).filter((word) => word.length >= 3);
+}
+
+/**
+ * The words in the string literals of the lookup (on and just above the failing line of the test) for each such error, or undefined when the output is not only that error thrown from changed test files (`tests`: path to the
+ * candidate's text). The caller keeps only words the change added (`absentOnBase`); with none of them the failure stays "unrecognized".
+ */
+export function queriedByNewTest(output: string, tests: ReadonlyMap<string, string>): string[] | undefined {
+  const lines = output.split("\n").map((line) => line.slice(0, LINE_MAX));
+  const words = new Set<string>();
+  let errors = 0;
+  for (const [index, line] of lines.entries()) {
+    if (!READ_OF_MISSING.test(line)) {
+      if (/\b[A-Za-z]*Error\b/u.test(line) && !/^\s*name: 'TypeError',?$/u.test(line)) return undefined;
+      continue;
+    }
+    errors += 1;
+    const frame = lines.slice(index + 1, index + 1 + FRAME_LINES_MAX).map((next) => FRAME.exec(next)).find((found) => found !== null);
+    const found = frame === undefined || frame === null ? undefined : lookupWords(frame, tests);
+    if (found === undefined) return undefined;
+    for (const word of found) words.add(word);
+  }
+  return errors === 0 ? undefined : [...words];
 }
