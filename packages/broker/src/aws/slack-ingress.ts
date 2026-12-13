@@ -357,7 +357,7 @@ export async function recordThreadNoteThroughBroker(
 /** The words a notice carries beyond its code: the task's page for `plan_note_saved`, the task's status line (bounded) for `status_answer`. */
 function noticeDetailsOf(body: Record<string, unknown>): { link?: string; words?: string } {
   return {
-    ...(body.notice === "plan_note_saved" && typeof body.link === "string" ? { link: body.link } : {}),
+    ...((body.notice === "plan_note_saved" || body.notice === "decision_typed") && typeof body.link === "string" ? { link: body.link } : {}),
     ...(body.notice === "status_answer" && typeof body.words === "string" && body.words.length <= 1_000 ? { words: body.words } : {}),
   };
 }
@@ -947,9 +947,12 @@ async function workflowThreadReply(
     return respond(200, { ok: true });
   }
   // A plain reply while the task waits for answers is not an answer: told once per thread how to answer (the mention's own plain copy is the mention's, never a hint).
-  if (answer.core === true && answer.notice === "mention_to_answer") return answerHint(dependencies, log, mention, taskId);
+  const hinted = await coreHint(dependencies, log, mention, taskId, answer);
+  if (hinted !== undefined) return hinted;
   // Never the reply's text.
   log("thread_note.recorded", { eventId, taskId, outcome, kind: mention.kind });
+  // BETA FIX 1: "approve" or "reject" typed in a plan's thread decides nothing in a chat (the core saved nothing): the person is told, privately, where the decision is made. Slack delivers an @mention twice (a plain copy and the
+  // mention): the mention's copy is the one that says it.
   // Only a mention asked AgentX something, so only a mention is answered, and only its sender sees it. A
   // duplicate here is the plain-message copy of this same mention, saved first.
   if (mention.kind === "mention") {
@@ -963,6 +966,18 @@ async function workflowThreadReply(
     if (outcome !== "refused" && await routeTaskQuestion(dependencies, log, mention, taskId, replyText)) return respond(200, { ok: true });
     await ephemeral(dependencies, log, thread, mention.userId, outcome === "refused" ? THREAD_NOTE_NOT_SAVED : TASK_NOTE_SAVED_TEXT);
   }
+  return respond(200, { ok: true });
+}
+
+/**
+ * The core's two notices that are a hint and no more, so nothing else is done with the reply: a plain reply while the task waits for answers (told once per thread how to answer), and BETA FIX 1: a typed "approve" or "reject" while the plan
+ * waits, which decides nothing in a chat (said privately by the mention's own copy, never by the plain copy Slack also sends of a mention). Undefined for any other answer.
+ */
+async function coreHint(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, taskId: string, answer: ThreadNoteAnswer): Promise<HttpResponse | undefined> {
+  if (answer.core !== true) return undefined;
+  if (answer.notice === "mention_to_answer") return await answerHint(dependencies, log, mention, taskId);
+  if (answer.notice !== "decision_typed") return undefined;
+  if (!isPlainMentionCopy(mention)) await ephemeral(dependencies, log, mention.thread, mention.userId, threadInputWordsOf("decision_typed", answer.link));
   return respond(200, { ok: true });
 }
 

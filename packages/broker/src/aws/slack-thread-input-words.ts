@@ -1,20 +1,22 @@
 // L4-U5d: the words said privately to the person who replied in a Slack thread whose task the core owns (`core-host/chat-thread-input.ts`). Fixed: nothing in them comes from the reply, the task or a model.
 // Kept in a file of its own (constants only) so the ingress, which runs apart from the broker, can read them without loading it. The broker answers a CODE (`ThreadInputNotice`); the ingress maps it to these words.
 
-import { CHANGES_SENT_WORDS, REVIEW_LIMIT_WORDS, planNoteSavedWords } from "../core/notifier/plan-note-words.js";
+import { CHANGES_SENT_WORDS, REVIEW_LIMIT_WORDS, decisionTypedWords, planNoteSavedWords } from "../core/notifier/plan-note-words.js";
 
 /** The words of a notice; the plan-note one carries the task's page when the broker named it (a plain https address, checked again here). */
 export function threadInputWordsOf(notice: ThreadInputNotice, link?: unknown): string {
-  return notice === "plan_note_saved" ? planNoteSavedWords(typeof link === "string" ? link : undefined) : THREAD_INPUT_WORDS[notice];
+  const page = typeof link === "string" ? link : undefined;
+  return notice === "plan_note_saved" ? planNoteSavedWords(page) : notice === "decision_typed" ? decisionTypedWords(page) : THREAD_INPUT_WORDS[notice];
 }
 
 /** What the broker says happened to a reply in a core task's thread, besides `captured`, `duplicate`, `refused` and `small_talk`. Only these are read; anything else is not a notice. */
-export const THREAD_INPUT_NOTICES = ["answers_saved", "plan_note_saved", "note_saved", "changes_asked", "not_allowed", "answers_unclear", "rate_limited", "review_limit", "not_saved", "already_started", "pull_request_open", "mention_to_answer", "task_closed", "status_answer"] as const;
+export const THREAD_INPUT_NOTICES = ["answers_saved", "plan_note_saved", "decision_typed", "note_saved", "changes_asked", "not_allowed", "answers_unclear", "rate_limited", "review_limit", "not_saved", "already_started", "pull_request_open", "mention_to_answer", "task_closed", "status_answer"] as const;
 export type ThreadInputNotice = typeof THREAD_INPUT_NOTICES[number];
 
 export const THREAD_INPUT_WORDS: Readonly<Record<ThreadInputNotice, string>> = {
   answers_saved: "Thanks. I gave your answers to the task, and it is planning again.",
   plan_note_saved: planNoteSavedWords(),
+  decision_typed: decisionTypedWords(),
   note_saved: "Saved for the next step.",
   changes_asked: CHANGES_SENT_WORDS,
   not_allowed: "Only the person who owns this task can add to it from Slack. Ask them, or open the task page.",

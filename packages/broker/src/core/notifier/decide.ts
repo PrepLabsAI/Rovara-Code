@@ -92,8 +92,10 @@ function slackNotices(input: DecideInput): Notice[] {
     return entersLoud(prev, next) ? [first, { target: "slack", mode: "post", why: "loud", key: loudKey(next), message: renderMessage(next, ctx) }] : [first];
   }
   if (!changed(prev, next)) return [];
-  const edit: Notice = { target: "slack", mode: "edit", why: "change", key: statusKey(next), message: renderMessage(next, ctx) };
-  return entersLoud(prev, next) ? [edit, { target: "slack", mode: "post", why: "loud", key: loudKey(next), message: renderMessage(next, ctx) }] : [edit];
+  // BETA FIX 1: a change into Needs you, Done or Stopped edits the status message AND posts the reply that notifies. The same buttons and the same mention on both was one change said twice: the status line is edited without them, the reply carries them.
+  const loud = entersLoud(prev, next);
+  const edit: Notice = { target: "slack", mode: "edit", why: "change", key: statusKey(next), message: renderMessage(next, loud ? { ...ctx, actionsBelow: true, mention: undefined } : ctx) };
+  return loud ? [edit, { target: "slack", mode: "post", why: "loud", key: loudKey(next), message: renderMessage(next, ctx) }] : [edit];
 }
 
 function linearNotices(input: DecideInput): Notice[] {

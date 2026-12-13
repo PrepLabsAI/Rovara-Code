@@ -19,7 +19,7 @@ import { assembleTaskView, type TaskStanding } from "../core/task-view/index.js"
 import { projectPageUrl, sessionPageUrl } from "../core/decisions/open-path.js";
 import { taskKey } from "../core/task-flow/keys.js";
 import { threadDocumentLink, type ThreadDocumentDeps } from "../core-host/thread-documents.js";
-import type { WorkflowSnapshot } from "@agentx/contracts";
+import type { PlanCardView, WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../core/task-flow/deps.js";
 import type { LinearAgentActivityPort } from "../plugins/tracker/linear/api.js";
 import type { ChatThreads } from "../core-host/chat-threads.js";
@@ -48,10 +48,13 @@ export interface HostedNotifierInputs {
   /** The company's Linear agent-activity client, when it has a Linear connection. */
   linearActivity?: LinearAgentActivityPort | undefined;
   /** Where the task stands for its owner now (the core's own `taskStanding`). Undefined: the deployment does not serve the owner's moves; the notifier then says nothing. */
-  ownerStanding(caller: { developerId: string; name: string }, taskId: string): Promise<TaskStanding | undefined>;
+  ownerStanding(caller: { developerId: string; name: string }, taskId: string): Promise<OwnerStanding | undefined>;
   now: () => number;
   log: (event: string, fields: Record<string, unknown>) => void;
 }
+
+/** Where a task stands for its owner, with the plan card while the plan waits (the card tells a chat message whether Approve is a button). */
+export type OwnerStanding = TaskStanding & { card?: PlanCardView | undefined };
 
 /** The one notifier for one company. `notify` never throws and says nothing for a task it cannot read. */
 export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: string): Promise<NotifyResult> } {
@@ -71,7 +74,7 @@ export function hostedNotifier(inputs: HostedNotifierInputs): { notify(taskId: s
       if (served === undefined) return undefined;
       // The proof record of the task's current code, read the way the task page reads it (`proofSummaryOfTask`, only for a task with a candidate), so Slack and Linear say the one proof the page says.
       const proof = record.workflow?.candidate === undefined ? undefined : await proofSummaryOfTask(flow as TaskFlowDeps, record, record.workflow).catch(() => undefined);
-      return assembleTaskView(record, served.view, { prChecks: served.prChecks, ...(proof === undefined ? {} : { proof }) });
+      return assembleTaskView(record, served.view, { prChecks: served.prChecks, ...(proof === undefined ? {} : { proof }), ...(served.card === undefined ? {} : { card: served.card }) });
     },
     // The two moves a chat cannot take because they need a reason typed on the page: "Approve anyway" while the plan check's problems lock Approve, and "Release the hold" on a login-bypass hold. The thread is told where they are.
     async pageWords(taskId, view) {

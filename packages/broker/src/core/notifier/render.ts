@@ -29,6 +29,8 @@ export interface RenderContext {
   pageWords?: string | undefined;
   /** Where the plan (or the requirements, or the design) the task waits on can be read: the Slack Canvas made for it, or its page. Said only while the view carries the plan card. */
   documentUrl?: string | undefined;
+  /** The message is the status line the loud reply of the same change follows: its buttons are on that reply (one place to press, one mention), so this one carries none. */
+  actionsBelow?: true | undefined;
   /** The overrides told in this task (a plan approved anyway, a hold released): one line each, said once to the chat. */
   overrides?: Array<{ id: string; line: string }> | undefined;
   /** The notes kept on the task for a person on the web (an admin's reminder, an admin's stop): told once each. */
@@ -169,9 +171,10 @@ export function renderMessage(view: TaskView, ctx: RenderContext = {}): Rendered
   const page = https(ctx.taskUrl);
   const { buttons, said } = actionsOfMessage(view, ctx, counter, page);
   for (const words of said) parts.push({ type: "context", text: words });
-  if (buttons.length > 0) parts.push({ type: "actions", actions: buttons });
+  const shown = ctx.actionsBelow === true ? [] : buttons;
+  if (shown.length > 0) parts.push({ type: "actions", actions: shown });
   const pageNote = pageNoteOf(ctx, page, counter);
-  if (pageNote !== undefined) parts.splice(buttons.length > 0 ? parts.length - 1 : parts.length, 0, { type: "context", text: pageNote });
+  if (pageNote !== undefined) parts.splice(shown.length > 0 ? parts.length - 1 : parts.length, 0, { type: "context", text: pageNote });
   const plain = [lead, detail, adminsLine, documentLine, ...said, pageNote].filter((p): p is string => p !== undefined).join("\n");
   return { text: plain, parts, status, headline: view.headline, actionId: view.action?.id, shortened: counter.cut };
 }

@@ -1,4 +1,4 @@
-import { taskKey } from "./keys.js";
+import { dispatchRowKey, taskKey } from "./keys.js";
 import { workspaceKeys } from "./workspace-location.js";
 import { blockWorkflow, change, when } from "@agentx/contracts";
 import type { TaskFlowDeps } from "./deps.js";
@@ -30,7 +30,28 @@ async function stopQueuedChecks(deps: TaskFlowDeps, task: NonNullable<Awaited<Re
       { kind: "check", key: location.workspaceKey, condition: when.and(when.eq("activeOperationId", null), when.eq("fence", workspace.fence)) }]);
     return applied ? { nothingRunning: false } : { nothingRunning: true, raced: true };
   }
+  // BETA FIX 1: a step that is RUNNING while no run holds the workspace (its run ended and its own move has not landed yet, or the run was lost). The person's Stop still owns it: the step is blocked as a running one is, in one write
+  // fenced on the workflow's revision (a move that lands first wins and the stop is made once more against it), so the view lists Retry the moment the stop answers and never "Waiting for the task owner" with only Close.
+  // A run that ended on its own gives the workspace back BEFORE its result makes the step's move (results.ts: the release, then `onOperationEnded`), and the worker repeats its end for half a minute: a Stop in that time must
+  // not take the move's place (a plan written, or a pull request opened, would be dropped). So the stop blocks only a step that is due again (its row at this revision, e.g. the planner's automatic second run) or one whose
+  // workspace has been idle longer than any move takes (a run that was lost). In between it answers as before: the move lands and the view follows it.
+  if (workflow !== undefined && workflow.state === "RUNNING" && await runningStepIsOrphaned(deps, task.taskId, workflow.revision, workspace)) {
+    const stopped = blockWorkflow(workflow, workflow.stage === "VERIFY" ? STOPPED_CHECKS_REASON : STOPPED_STEP_REASON, iso(deps));
+    const applied = await commitWorkflow(deps, task, stopped, [resolveRowItem(deps, task.taskId, workflow.revision),
+      { kind: "check", key: location.workspaceKey, condition: when.and(when.eq("activeOperationId", null), when.eq("fence", workspace.fence)) }]);
+    return applied ? { nothingRunning: false } : { nothingRunning: true, raced: true };
+  }
   return { nothingRunning: true };
+}
+
+/** How long after a run gave its workspace back its own move may still be on its way (the result's handling, and the worker's repeats of its end for half a minute). */
+export const MOVE_IN_FLIGHT_MS = 2 * 60_000;
+
+/** A RUNNING step with no run on its workspace whose move is not on its way: due again from its row at this revision, or idle past `MOVE_IN_FLIGHT_MS`. */
+async function runningStepIsOrphaned(deps: TaskFlowDeps, taskId: string, revision: number, workspace: WorkspaceRecord): Promise<boolean> {
+  if (await deps.store.get(dispatchRowKey(deps.companyId, taskId, revision)) !== undefined) return true;
+  const idleSince = Date.parse(workspace.updatedAt);
+  return Number.isFinite(idleSince) && Date.parse(iso(deps)) - idleSince >= MOVE_IN_FLIGHT_MS;
 }
 
 /** The steps whose run is started by the dispatcher from a due row (`dispatchRowItem`) and that a person's Retry runs again: understanding, planning, the plan check and coding. READY is their "due, not started" state. */
