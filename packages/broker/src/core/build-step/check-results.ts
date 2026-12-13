@@ -1,6 +1,6 @@
 // Lane L10, the build step: reading the worker's check report. Copied from Cloud's `terminal-result.ts` (`checkCommandCouldNotRun`, `regressedCheckLabels`); nothing here names a provider.
 import { posix as posixPath } from "node:path";
-import { couldNotRunReason, missingProgramIn, missingSecretNamesIn, runnerBrokenReason, servicesNotStartedReason, showsServiceUnreachable } from "./couldnt-run.js";
+import { couldNotRunReason, missingProgramIn, missingSecretNamesIn, runnerBrokenReason, servicesNotStartedReason, showsServiceUnreachable, toolStartupBrokenReason } from "./couldnt-run.js";
 import { DISPUTED_CHECK_REASON_MAX, StatedCheckDisputesSchema, type WorkflowCheckPolicy, AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_CHECK_OUTPUT_TAIL_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, showsTestsRan, textRunsTests, type CheckEntry, type ProjectCommand, madeFieldsOf } from "@agentx/contracts";
 
 /**
@@ -91,7 +91,10 @@ const failedBefore = (entry: Pick<CheckEntry, "before">): boolean => entry.befor
 const secretsOfReason = (reason: string | undefined, output: string): string[] => (reason === undefined ? [] : missingSecretNamesIn(output));
 
 /** Why a check that failed the same way on the unchanged code did not really run (`runnerBrokenReason`; `environmentOnly` for a check the plan proposed to prove the new behaviour); undefined for any other check. */
-const brokenOnUnchangedCode = (entry: CheckEntry, environmentOnly: boolean, brokenOnBase: boolean): string | undefined => (entry.class === "already_failing" && failedBefore(entry) ? runnerBrokenReason(entry.output, environmentOnly, brokenOnBase) : undefined);
+const brokenOnUnchangedCode = (entry: CheckEntry, environmentOnly: boolean, brokenOnBase: boolean): string | undefined =>
+  (entry.class === "already_failing" && failedBefore(entry) ? runnerBrokenReason(entry.output, environmentOnly, brokenOnBase) : undefined)
+  // The tool stopped on its own configuration before it read the project (npm's config errors): it could not run, whatever the unchanged code did (a check that passed there, class `regression`, never reaches this).
+  ?? toolStartupBrokenReason(entry.output);
 
 /**
  * Rovara could not start the project's services for this step (the worker says so, in a typed field), and this check failed WITHOUT having passed before, with output that shows it could not reach a service: it could not run, and

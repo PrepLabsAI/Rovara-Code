@@ -83,6 +83,16 @@ export function couldNotRunReason(input: { exitCode: number | null | undefined; 
 }
 
 /**
+ * A tool that stopped while it was still reading ITS OWN configuration, before it looked at the project: npm's `Exit prior to config file resolving` (with `double-loading config "<file>" as "global", previously loaded as "user"`
+ * when two of its config names point at one file). No test, script or package.json was read, so nothing the change did can be the cause: the check could not run, whatever the unchanged code did. Closed patterns, linear in a line.
+ */
+const TOOL_STARTUP_BROKEN = /(?:^|\n)(?:npm error )?Exit prior to config file resolving\b|\bdouble-loading config "[^"\n]{1,200}" as "(?:user|global|project|builtin)"/u;
+export const TOOL_STARTUP_BROKEN_REASON = "npm couldn't start (its own configuration stopped it before it read the project)";
+
+/** The reason a check's output says its tool stopped before it started on the project, or undefined. */
+export const toolStartupBrokenReason = (output: string): string | undefined => (TOOL_STARTUP_BROKEN.test(output) ? TOOL_STARTUP_BROKEN_REASON : undefined);
+
+/**
  * Output of a test runner or build that never got to run a test. The interpreter cannot start the RUNNER (`python3: No module named pytest`, only in the launcher's own unquoted form and only for a runner's module: a quoted
  * `ModuleNotFoundError` is code the check imports, and `python3 -m tests.test_new` naming a test module the change was meant to write is the change's own failure), or the project's build file cannot be read (Gradle's evaluation
  * failures, a missing npm script). Closed patterns, linear in the text. BUILD_FILE_BROKEN and TOOLCHAIN_MISMATCH also hold a toolchain that does not fit the project (an unsupported JDK for Gradle or Maven, a Rust toolchain that is not installed or lacks a
