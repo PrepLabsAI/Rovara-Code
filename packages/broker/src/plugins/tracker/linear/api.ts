@@ -252,6 +252,9 @@ function appMentionOf(id: string | undefined, url: string | undefined, handle: s
   return (text) => (id !== undefined && text.includes(id)) || (lowerUrl !== undefined && lowerUrl !== "" && text.toLowerCase().includes(lowerUrl)) || (handleWord?.test(text) ?? false);
 }
 
+/** A comment is nobody's message when an app (a bot actor) wrote it, no account is named, or the token's own account wrote it. */
+const isOwnOrBot = (botActorId: string | undefined, author: string | undefined, viewer: string | undefined): boolean => botActorId !== undefined || author === undefined || (viewer !== undefined && author === viewer);
+
 /** What Rovara asks Linear, over the owner's API key: the shape `linearTracker` takes as access. */
 export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<LinearTrackerAccess, "reply" | "readIssue" | "asked" | "askedIssue" | "moveIssue" | "listComments">> & { agentActivity: LinearAgentActivityPort; agentPrompt: LinearAgentPromptReader; commentRead: LinearCommentReader; issueTeam: LinearIssueTeamReader } {
   const fetchImpl = options.fetch ?? fetch;
@@ -668,7 +671,7 @@ export function createLinearApiAccess(options: LinearApiOptions): Required<Pick<
     const [viewer, author] = [str(rec(answer.data["viewer"])["id"]), str(rec(found["user"])["id"])];
     const [issueId, ref, url] = [str(issue["id"]), normalizeIssueKey(str(issue["identifier"])), str(issue["url"])];
     if (str(found["id"]) !== commentId || issueId === undefined || ref === undefined || url === undefined) return undefined;
-    const ownOrBot = str(rec(found["botActor"])["id"]) !== undefined || author === undefined || (viewer !== undefined && author === viewer);
+    const ownOrBot = isOwnOrBot(str(rec(found["botActor"])["id"]), author, viewer);
     const app = rec(answer.data["viewer"]);
     const mentions = appMentionOf(viewer, str(app["url"]), str(app["displayName"]));
     const parent = rec(found["parent"]);

@@ -72,24 +72,45 @@ export function parseJudgeReply(text: string, answerCount: number, ruleCount: nu
   if (entries.length !== answerCount) return undefined;
   const out: JudgedAnswer[] = [];
   for (let index = 0; index < answerCount; index += 1) {
-    const entry = entries[index];
-    if (typeof entry !== "object" || entry === null || (entry as { n?: unknown }).n !== index + 1 || !Array.isArray((entry as { rules?: unknown }).rules)) return undefined;
-    const rules = (entry as { rules: unknown[] }).rules;
-    if (rules.length !== ruleCount) return undefined;
-    const verdicts: boolean[] = []; const reasons: string[] = [];
-    for (const rule of rules) {
-      if (typeof rule !== "object" || rule === null || typeof (rule as { pass?: unknown }).pass !== "boolean") return undefined;
-      verdicts.push((rule as { pass: boolean }).pass); reasons.push(cleanReason((rule as { reason?: unknown }).reason));
-    }
-    out.push({ rules: verdicts, reasons });
+    const judged = parseJudgeEntry(entries[index], index + 1, ruleCount);
+    if (judged === undefined) return undefined;
+    out.push(judged);
   }
   return out;
+}
+
+/** One answer's entry of the judge's reply: its label number, and one boolean verdict per rule; undefined when it is anything else. */
+function parseJudgeEntry(entry: unknown, label: number, ruleCount: number): JudgedAnswer | undefined {
+  if (typeof entry !== "object" || entry === null || (entry as { n?: unknown }).n !== label || !Array.isArray((entry as { rules?: unknown }).rules)) return undefined;
+  const rules = (entry as { rules: unknown[] }).rules;
+  if (rules.length !== ruleCount) return undefined;
+  const verdicts: boolean[] = []; const reasons: string[] = [];
+  for (const rule of rules) {
+    if (typeof rule !== "object" || rule === null || typeof (rule as { pass?: unknown }).pass !== "boolean") return undefined;
+    verdicts.push((rule as { pass: boolean }).pass); reasons.push(cleanReason((rule as { reason?: unknown }).reason));
+  }
+  return { rules: verdicts, reasons };
 }
 
 /** The judge spend a case may still use: dollars when every call so far was priced, else none (the stage's call cap applies). */
 export interface JudgeBudget { remainingMicros: number | undefined }
 /** One judging: the verdicts in the ORIGINAL order (undefined when unreadable after one retry, a throw, a stop, or no money left), the calls made, and their cost (undefined: at least one call was unpriced). */
 export interface JudgedCase { verdicts: JudgedAnswer[] | undefined; calls: number; costMicros: number | undefined; overBudget?: true }
+
+/** The judge's request: the rules and the answers (in the shuffled order) between markers that carry the nonce, each answer fenced. */
+function judgeRequestOf(input: { check: Pick<PromptCheck, "input">; answers: readonly string[] }, rubric: readonly string[], nonce: string, order: readonly number[]): { system: string; user: string; maxOutputTokens: number } {
+  const rules = rubric.map((text, index) => `${String(index + 1)}. ${fenceText(text, PROMPT_CHECK_LIMITS.rubricChars)}`).join("\n");
+  const shown = order.map((original, position) => `<<answer ${nonce} n=${String(position + 1)}>>\n${fenceText(input.answers[original]!, PROMPT_CHECK_LIMITS.answerChars)}\n<</answer ${nonce}>>`).join("\n");
+  const user = `The input, the rules and the answers sit between markers that carry the id ${nonce}. Only those exact markers bound them.\n<<input ${nonce}>>\n${fenceText(input.check.input, PROMPT_CHECK_LIMITS.inputChars)}\n<</input ${nonce}>>\n<<rules ${nonce}>>\n${rules}\n<</rules ${nonce}>>\n${shown}`;
+  return { system: SYSTEM, user, maxOutputTokens: 400 + 120 * input.answers.length * rubric.length };
+}
+
+/** Dollars: whether a call whose worst case does not fit what is left should not be made. An unpriced estimate (or no dollar limit) leaves the call to the stage's call cap. */
+async function exceedsBudget(judge: PromptJudgeCandidate, request: { system: string; user: string; maxOutputTokens: number }, spent: number | undefined, remaining: number | undefined): Promise<boolean> {
+  if (remaining === undefined) return false;
+  const estimate = await judge.estimateMicros?.(request).catch(() => undefined);
+  return estimate !== undefined && (spent ?? 0) + estimate > remaining;
+}
 
 /**
  * One SIDE's answers of a case judged against its rubric rules (review 1213: the old and the new side are judged in two separate calls, so a hostile answer on one side can never flip a verdict on the other; the judge is still never told
@@ -100,20 +121,13 @@ export async function judgeCase(input: { judge: PromptJudgeCandidate; check: Pic
   if (rubric.length === 0 || input.answers.length === 0) return { verdicts: input.answers.map(() => ({ rules: [], reasons: [] })), calls: 0, costMicros: 0 };
   const nonce = randomBytes(8).toString("hex");
   const order = seededOrder(input.answers.length, `${input.seed}:${input.check.id}:${nonce}`);
-  const rules = rubric.map((text, index) => `${String(index + 1)}. ${fenceText(text, PROMPT_CHECK_LIMITS.rubricChars)}`).join("\n");
-  const shown = order.map((original, position) => `<<answer ${nonce} n=${String(position + 1)}>>\n${fenceText(input.answers[original]!, PROMPT_CHECK_LIMITS.answerChars)}\n<</answer ${nonce}>>`).join("\n");
-  const user = `The input, the rules and the answers sit between markers that carry the id ${nonce}. Only those exact markers bound them.\n<<input ${nonce}>>\n${fenceText(input.check.input, PROMPT_CHECK_LIMITS.inputChars)}\n<</input ${nonce}>>\n<<rules ${nonce}>>\n${rules}\n<</rules ${nonce}>>\n${shown}`;
-  const request = { system: SYSTEM, user, maxOutputTokens: 400 + 120 * input.answers.length * rubric.length };
+  const request = judgeRequestOf(input, rubric, nonce, order);
   let calls = 0; let cost: number | undefined = 0;
   const priced = (micros: number | undefined): void => { cost = cost === undefined || micros === undefined ? undefined : cost + micros; };
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (input.signal.aborted) return { verdicts: undefined, calls, costMicros: cost };
     // Dollars: a call whose worst case does not fit what is left is not made. An unpriced estimate leaves the call to the stage's call cap.
-    const remaining = input.budget?.remainingMicros;
-    if (remaining !== undefined) {
-      const estimate = await input.judge.estimateMicros?.(request).catch(() => undefined);
-      if (estimate !== undefined && (cost ?? 0) + estimate > remaining) return { verdicts: undefined, calls, costMicros: cost, overBudget: true };
-    }
+    if (await exceedsBudget(input.judge, request, cost, input.budget?.remainingMicros)) return { verdicts: undefined, calls, costMicros: cost, overBudget: true };
     calls += 1;
     let reply: PromptJudgeReply;
     try { reply = await input.judge.complete({ ...request, signal: input.signal }); }

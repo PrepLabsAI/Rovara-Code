@@ -8,8 +8,8 @@
 // blocked step the owner may retry is a "Needs you" pill there and Stopped here (an intended difference, see the tests).
 import {
   ROLE_WORDS, STATUS_LINES, redactBlockReason, VIEW_STOP_CAUSE_MAX, VIEW_WORDS, TASK_VIEW_HEADLINE_MAX, TASK_VIEW_SECONDARY_MAX, pillOf, rovaraWords, stageOfWorkflowStage, taskStatusFor,
-  type ActionOffer, type PersonRef, type RoleKey, type StopCode, type StopFixer, type TaskStatus, type TaskViewAction, type TaskViewCore, type TaskViewOutcome, type TaskViewStage, type TaskViewStatus,
-  CI_FIX_STOP_PREFIX, isLoginBypassHold, stopOf as stopWordsOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode, type WorkflowSnapshot,
+  type ActionOffer, type PersonRef, type RoleKey, type StopCode, type StopFixer, type TaskStatus, type TaskViewAction, type TaskViewCore, type TaskViewOutcome, type TaskViewStatus,
+  CI_FIX_STOP_PREFIX, isLoginBypassHold, stopOf as stopWordsOf, stopFixLinkOf, installFailedLinkOf, STOP_ASK_WORDS, type StopLinkFacts, type TaskWait, type TypedStop, type WaitCode,
 } from "@agentx/contracts";
 import { typedBlockStopOf } from "./blocked-why.js";
 import { pausedAtLimit } from "../task-flow/keep-going.js";

@@ -57,31 +57,50 @@ const refuse = (why: string): PromptCheckActionResult => ({ ok: false, why });
  */
 export function applyPromptCheckAction(action: PromptCheckActionId, plan: { promptChecks?: readonly PromptCheck[] | undefined }, values: Readonly<Record<string, string | undefined>>, claimIds: readonly string[] = []): PromptCheckActionResult {
   const cases = [...(plan.promptChecks ?? [])];
-  const text = (key: string): string | undefined => { const value = values[key]?.trim(); return value === undefined || value === "" ? undefined : value; };
-  const withRubric = (rules: readonly PromptRule[], sentence: string | undefined): PromptRule[] => (sentence === undefined ? [...rules] : [{ kind: "rubric", text: sentence }, ...rules.filter((rule) => rule.kind !== "rubric")]);
-  const done = (next: PromptCheck[]): PromptCheckActionResult => {
-    if (next.length === 0) return { ok: true, checks: undefined };
-    const parsed = PromptChecksSchema.safeParse(next);
-    return parsed.success ? { ok: true, checks: parsed.data } : refuse("That input or rule does not fit an AI behaviour check.");
-  };
-  if (action === "prompt_check.add") {
-    if (cases.length >= PROMPT_CHECK_LIMITS.cases) return refuse(`A plan holds at most ${String(PROMPT_CHECK_LIMITS.cases)} AI behaviour inputs.`);
-    const role = values["role"] === "proves" ? "proves" : "guards";
-    const claim = text("claim");
-    if (role === "proves" && (claim === undefined || !claimIds.includes(claim))) return refuse("An input that proves a requirement names the requirement.");
-    const taken = new Set(cases.map((check) => check.id));
-    const id = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `ai${String(n)}`).find((candidate) => !taken.has(candidate));
-    const sentence = text("rule"); const inputText = text("input");
-    if (id === undefined || sentence === undefined || inputText === undefined) return refuse("An input needs its text and one sentence it must pass.");
-    const made = PromptCheckSchema.safeParse({ id, role, proves: role === "proves" && claim !== undefined ? [claim] : [], input: inputText, source: "drafted", rules: [{ kind: "rubric", text: sentence }] });
-    return made.success ? done([...cases, made.data]) : refuse("That input or rule does not fit an AI behaviour check.");
-  }
+  if (action === "prompt_check.add") return addPromptCheck(cases, values, claimIds);
   const target = cases.findIndex((check) => check.id === values["case"]);
   if (target < 0) return refuse("That input is not in the plan.");
-  if (action === "prompt_check.delete") return done(cases.filter((_, index) => index !== target));
-  const current = cases[target]!;
-  const edited = { ...current, input: text("input") ?? current.input, rules: withRubric(current.rules, text("rule")) };
+  if (action === "prompt_check.delete") return settleChecks(cases.filter((_, index) => index !== target));
+  return settleChecks(cases.map((check, index) => (index === target ? editedPromptCheck(check, values) : check)));
+}
+
+/** The values of a form field, trimmed, or nothing when blank. */
+function formText(values: Readonly<Record<string, string | undefined>>, key: string): string | undefined {
+  const value = values[key]?.trim();
+  return value === undefined || value === "" ? undefined : value;
+}
+
+/** Only the plan's own schema decides what a set of cases may hold; none left means the plan has none. */
+function settleChecks(next: PromptCheck[]): PromptCheckActionResult {
+  if (next.length === 0) return { ok: true, checks: undefined };
+  const parsed = PromptChecksSchema.safeParse(next);
+  return parsed.success ? { ok: true, checks: parsed.data } : refuse("That input or rule does not fit an AI behaviour check.");
+}
+
+/** The rules with the one rubric replaced by the sentence (the rubric first), or the rules as they were when there is no sentence. */
+function withRubric(rules: readonly PromptRule[], sentence: string | undefined): PromptRule[] {
+  return sentence === undefined ? [...rules] : [{ kind: "rubric", text: sentence }, ...rules.filter((rule) => rule.kind !== "rubric")];
+}
+
+function addPromptCheck(cases: PromptCheck[], values: Readonly<Record<string, string | undefined>>, claimIds: readonly string[]): PromptCheckActionResult {
+  if (cases.length >= PROMPT_CHECK_LIMITS.cases) return refuse(`A plan holds at most ${String(PROMPT_CHECK_LIMITS.cases)} AI behaviour inputs.`);
+  const role = values["role"] === "proves" ? "proves" : "guards";
+  const claim = formText(values, "claim");
+  if (role === "proves" && (claim === undefined || !claimIds.includes(claim))) return refuse("An input that proves a requirement names the requirement.");
+  const taken = new Set(cases.map((check) => check.id));
+  const id = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `ai${String(n)}`).find((candidate) => !taken.has(candidate));
+  const sentence = formText(values, "rule"); const inputText = formText(values, "input");
+  if (id === undefined || sentence === undefined || inputText === undefined) return refuse("An input needs its text and one sentence it must pass.");
+  const made = PromptCheckSchema.safeParse({ id, role, proves: role === "proves" && claim !== undefined ? [claim] : [], input: inputText, source: "drafted", rules: [{ kind: "rubric", text: sentence }] });
+  return made.success ? settleChecks([...cases, made.data]) : refuse("That input or rule does not fit an AI behaviour check.");
+}
+
+/** An edited case that came from the project is the person's own now (`drafted`, no source file). */
+function editedPromptCheck(current: PromptCheck, values: Readonly<Record<string, string | undefined>>): PromptCheck {
+  const edited = { ...current, input: formText(values, "input") ?? current.input, rules: withRubric(current.rules, formText(values, "rule")) };
   const changed = edited.input !== current.input || edited.rules.length !== current.rules.length || edited.rules.some((rule, index) => JSON.stringify(rule) !== JSON.stringify(current.rules[index]));
-  const mine = changed && current.source !== "drafted" ? (() => { const { sourceRef: _drop, ...rest } = edited; void _drop; return { ...rest, source: "drafted" as const }; })() : edited;
-  return done(cases.map((check, index) => (index === target ? mine : check)));
+  if (!changed || current.source === "drafted") return edited;
+  const { sourceRef: _drop, ...rest } = edited;
+  void _drop;
+  return { ...rest, source: "drafted" as const };
 }

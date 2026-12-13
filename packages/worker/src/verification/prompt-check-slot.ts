@@ -28,43 +28,67 @@ const kindsOf = (report: PromptChangeReport | undefined): PromptChecksArtifact["
 /** A golden file's cases as guards: what an earlier task established is behaviour that must survive now. */
 const asGuards = (cases: readonly PromptCheck[]): PromptCheck[] => cases.map((check) => ({ ...check, role: "guards" as const, proves: [] }));
 
+type SlotBase = Pick<PromptChecksArtifact, "schemaVersion" | "candidateDigest" | "pass">;
+type SlotPin = ReturnType<typeof pinnedFreshRepository>;
+
+const notRunArtifact = (base: SlotBase, reason: PromptNotRunReason, extra: Partial<PromptChecksArtifact> = {}): PromptChecksArtifact => ({ ...base, outcome: "not_run", notRunReason: reason, cases: [], usage: { calls: 0, costMicros: 0 }, ...extra });
+
+/** The project's own golden file as of the base commit, read as guard cases; undefined when there is none, or it cannot be read. */
+async function baseGoldenOf(pin: SlotPin, signal: AbortSignal): Promise<ReturnType<typeof readPromptCasesFile>> {
+  const text = pin === undefined ? undefined : await candidateFile(pin.directory, pin.baseCommit, PROMPT_CASES_FILE, signal);
+  return text === undefined ? undefined : readPromptCasesFile(text.toString("utf8"));
+}
+
+/** Mode "detect": the static detector's finding, run against the project's own guard cases when it has them and the AI source is connected; otherwise one honest line. */
+async function detectUnplanned(input: PromptChecksSlotInput, base: SlotBase, pin: SlotPin, changes: PromptChecksArtifact["changes"]): Promise<PromptChecksArtifact | undefined> {
+  const { payload } = input;
+  // Nothing found with complete coverage: nothing to say. (An unreadable diff, or an AI-related file that changed, is "may have changed".)
+  if (input.report?.status === "none_found") return undefined;
+  const golden = await baseGoldenOf(pin, input.signal);
+  const found = { ...base, ...(changes === undefined ? {} : { changes }) };
+  if (golden === undefined || golden.runner === undefined || payload.access === undefined || input.status !== "verified") {
+    return { ...found, outcome: "unplanned", unplanned: golden === undefined ? "no_guards" : "not_checked", cases: [], usage: { calls: 0, costMicros: 0 } };
+  }
+  const guards = asGuards(golden.cases);
+  const checksDigest = promptChecksDigestOf(guards, golden.runner);
+  const made = input.host === undefined ? undefined : createPromptCheckPorts({ host: input.host, payload, runner: golden.runner, pin, signal: input.signal });
+  const artifact = await runPromptChecks({ checks: guards, checksDigest, candidateDigest: input.candidateDigest, pass: payload.pass, signal: input.signal, ports: typeof made === "string" || made === undefined ? undefined : made.ports, ...(typeof made === "string" ? { notRun: made } : {}), ...(payload.access === undefined ? {} : { runsOn: payload.access.runsOn }), ...(changes === undefined ? {} : { changes }), stageMs: input.stageMs });
+  const { checksDigest: _own, ...rest } = artifact; void _own;
+  return { ...rest, outcome: artifact.outcome === "done" ? "unplanned" : artifact.outcome, unplanned: artifact.outcome === "done" ? "guards_run" : "not_checked" };
+}
+
+/** Mode "run": the plan's own checks, refused unless they are the approved ones and the project's checks passed. */
+async function runPlanned(input: PromptChecksSlotInput, base: SlotBase, pin: SlotPin, changes: PromptChecksArtifact["changes"]): Promise<PromptChecksArtifact> {
+  const { payload } = input;
+  const { checks, runner } = payload;
+  if (checks === undefined || runner === undefined || payload.digest === undefined || promptChecksDigestOf(checks, runner) !== payload.digest) return notRunArtifact(base, "not_the_approved_checks");
+  if (input.status !== "verified") return notRunArtifact(base, "checks_failed", { checksDigest: payload.digest });
+  const golden = pin === undefined ? undefined : promptCasesFileState((await candidateFile(pin.directory, pin.candidateCommit, PROMPT_CASES_FILE, input.signal))?.toString("utf8"), checks, runner);
+  const facts = { ...(golden === undefined ? {} : { goldenFile: golden }), ...(changes === undefined ? {} : { changes }), ...(payload.access === undefined ? {} : { runsOn: payload.access.runsOn }) };
+  const { notRun, ports } = plannedPortsOf(input, runner, pin);
+  return await runPromptChecks({
+    checks, checksDigest: payload.digest, candidateDigest: input.candidateDigest, pass: payload.pass, ...(payload.only === undefined ? {} : { only: payload.only }),
+    ...(notRun === undefined ? {} : { notRun }),
+    signal: input.signal, ports, stageMs: input.stageMs, ...facts,
+  });
+}
+
+/** The ports for the plan's checks, or why there are none: the broker's own reason first, then the one the ports gave, else not connected. */
+function plannedPortsOf(input: PromptChecksSlotInput, runner: NonNullable<PromptChecksPayload["runner"]>, pin: SlotPin): { notRun?: PromptNotRunReason; ports: Extract<ReturnType<typeof createPromptCheckPorts>, object>["ports"] | undefined } {
+  const reason = input.payload.notRun;
+  const made = reason !== undefined || input.host === undefined ? undefined : createPromptCheckPorts({ host: input.host, payload: input.payload, runner, pin, signal: input.signal });
+  const notRun = reason !== undefined ? reason : typeof made === "string" ? made : made === undefined ? "not_connected" as const : undefined;
+  return { ...(notRun === undefined ? {} : { notRun }), ports: typeof made === "object" ? made.ports : undefined };
+}
+
 export async function runPromptChecksSlot(input: PromptChecksSlotInput): Promise<PromptChecksArtifact | undefined> {
   const { payload } = input;
   const base = { schemaVersion: 1 as const, candidateDigest: input.candidateDigest, pass: payload.pass };
-  const notRun = (reason: PromptNotRunReason, extra: Partial<PromptChecksArtifact> = {}): PromptChecksArtifact => ({ ...base, outcome: "not_run", notRunReason: reason, cases: [], usage: { calls: 0, costMicros: 0 }, ...extra });
   try {
     const pin = pinnedFreshRepository();
     const changes = kindsOf(input.report);
-    if (payload.mode === "detect") {
-      // Nothing found with complete coverage: nothing to say. (An unreadable diff, or an AI-related file that changed, is "may have changed".)
-      if (input.report?.status === "none_found") return undefined;
-      const text = pin === undefined ? undefined : await candidateFile(pin.directory, pin.baseCommit, PROMPT_CASES_FILE, input.signal);
-      const golden = text === undefined ? undefined : readPromptCasesFile(text.toString("utf8"));
-      const found = { ...base, ...(changes === undefined ? {} : { changes }) };
-      if (golden === undefined || golden.runner === undefined || payload.access === undefined || input.status !== "verified") {
-        return { ...found, outcome: "unplanned", unplanned: golden === undefined ? "no_guards" : "not_checked", cases: [], usage: { calls: 0, costMicros: 0 } };
-      }
-      const guards = asGuards(golden.cases);
-      const checksDigest = promptChecksDigestOf(guards, golden.runner);
-      const made = input.host === undefined ? undefined : createPromptCheckPorts({ host: input.host, payload, runner: golden.runner, pin, signal: input.signal });
-      const artifact = await runPromptChecks({ checks: guards, checksDigest, candidateDigest: input.candidateDigest, pass: payload.pass, signal: input.signal, ports: typeof made === "string" || made === undefined ? undefined : made.ports, ...(typeof made === "string" ? { notRun: made } : {}), ...(payload.access === undefined ? {} : { runsOn: payload.access.runsOn }), ...(changes === undefined ? {} : { changes }), stageMs: input.stageMs });
-      const { checksDigest: _own, ...rest } = artifact; void _own;
-      return { ...rest, outcome: artifact.outcome === "done" ? "unplanned" : artifact.outcome, unplanned: artifact.outcome === "done" ? "guards_run" : "not_checked" };
-    }
-    // mode "run": the plan's own checks.
-    const { checks, runner } = payload;
-    if (checks === undefined || runner === undefined || payload.digest === undefined || promptChecksDigestOf(checks, runner) !== payload.digest) return notRun("not_the_approved_checks");
-    if (input.status !== "verified") return notRun("checks_failed", { checksDigest: payload.digest });
-    const golden = pin === undefined ? undefined : promptCasesFileState((await candidateFile(pin.directory, pin.candidateCommit, PROMPT_CASES_FILE, input.signal))?.toString("utf8"), checks, runner);
-    const facts = { ...(golden === undefined ? {} : { goldenFile: golden }), ...(changes === undefined ? {} : { changes }), ...(payload.access === undefined ? {} : { runsOn: payload.access.runsOn }) };
-    const reason = payload.notRun;
-    const made = reason !== undefined || input.host === undefined ? undefined : createPromptCheckPorts({ host: input.host, payload, runner, pin, signal: input.signal });
-    return await runPromptChecks({
-      checks, checksDigest: payload.digest, candidateDigest: input.candidateDigest, pass: payload.pass, ...(payload.only === undefined ? {} : { only: payload.only }),
-      ...(reason !== undefined ? { notRun: reason } : typeof made === "string" ? { notRun: made } : made === undefined ? { notRun: "not_connected" as const } : {}),
-      signal: input.signal, ports: typeof made === "object" ? made.ports : undefined, stageMs: input.stageMs, ...facts,
-    });
+    return payload.mode === "detect" ? await detectUnplanned(input, base, pin, changes) : await runPlanned(input, base, pin, changes);
   } catch {
-    return payload.mode === "run" ? notRun("not_connected", payload.digest === undefined ? {} : { checksDigest: payload.digest }) : undefined;
+    return payload.mode === "run" ? notRunArtifact(base, "not_connected", payload.digest === undefined ? {} : { checksDigest: payload.digest }) : undefined;
   }
 }

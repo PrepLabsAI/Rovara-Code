@@ -41,10 +41,10 @@ describe("the answer is read where Rovara sees it", () => {
     const sink: Parameters<typeof callsByRun>[0][number][] = [];
     const call = capturingCall(async () => ({ class: "ok", events: events({ choices: [{ message: { content: "Old answer" } }] }), calls: 1, costMicros: 5 }), sink);
     await call(frame("openai", "/v1/chat/completions", { model: "gpt-5", messages: [] }));
-    expect(sink).toEqual([{ model: "gpt-5", answer: "Old answer", ok: true, request: expect.stringMatching(/^[a-f0-9]{64}$/u) }]);
+    expect(sink).toEqual([{ model: "gpt-5", answer: "Old answer", ok: true, request: expect.stringMatching(/^[a-f0-9]{64}$/u) as string }]);
     const failing = capturingCall(async () => { throw new Error("stage stopped"); }, sink);
     await expect(failing(frame("openai", "/v1/chat/completions", { model: "gpt-5" }))).rejects.toThrow();
-    expect(sink[1]).toEqual({ model: "gpt-5", answer: undefined, ok: false, request: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+    expect(sink[1]).toEqual({ model: "gpt-5", answer: undefined, ok: false, request: expect.stringMatching(/^[a-f0-9]{64}$/u) as string });
   });
 
   it("calls are split by run: one each when they line up, the runner's own counts only when they add up, else not at all", () => {

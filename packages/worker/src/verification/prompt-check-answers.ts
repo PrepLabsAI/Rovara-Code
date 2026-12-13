@@ -20,32 +20,61 @@ const joined = (parts: readonly unknown[], pick: (part: Record<string, unknown>)
   return texts.length === 0 ? undefined : texts.join("");
 };
 
+/** The answer text of an OpenAI-compatible reply: a chat completion's message, or the Responses API's `output_text` or the text parts of its message items. */
+function openAiAnswer(value: Record<string, unknown>): string | undefined {
+  const choice = first(value["choices"]);
+  if (isRecord(choice) && isRecord(choice["message"])) {
+    const content = choice["message"]["content"];
+    return typeof content === "string" ? content : Array.isArray(content) ? joined(content, (part) => textOf(part["text"])) : undefined;
+  }
+  // The Responses API: `output_text`, or the text parts of the message items.
+  if (typeof value["output_text"] === "string") return value["output_text"];
+  return Array.isArray(value["output"]) ? joined(value["output"].filter(isRecord).flatMap((item) => listOf(item["content"])), (part) => (part["type"] === "output_text" ? textOf(part["text"]) : undefined)) : undefined;
+}
+
+const geminiAnswer = (value: Record<string, unknown>): string | undefined => {
+  const candidate = first(value["candidates"]);
+  const parts = isRecord(candidate) && isRecord(candidate["content"]) && Array.isArray(candidate["content"]["parts"]) ? candidate["content"]["parts"] : undefined;
+  return parts === undefined ? undefined : joined(parts, (part) => (part["thought"] === true ? undefined : textOf(part["text"])));
+};
+
+const bedrockAnswer = (value: Record<string, unknown>): string | undefined => {
+  const message = isRecord(value["output"]) ? value["output"]["message"] : undefined;
+  return isRecord(message) && Array.isArray(message["content"]) ? joined(message["content"], (part) => textOf(part["text"])) : undefined;
+};
+
 /** The answer text of one complete, non-streamed JSON reply of a wire shape; undefined when it is not one that carries text. */
 export function answerOfJson(wire: ModelEgressFamily, value: unknown): string | undefined {
   if (!isRecord(value)) return undefined;
   switch (wire) {
-    case "openai_compatible": {
-      const choice = first(value["choices"]);
-      if (isRecord(choice) && isRecord(choice["message"])) {
-        const content = choice["message"]["content"];
-        return typeof content === "string" ? content : Array.isArray(content) ? joined(content, (part) => textOf(part["text"])) : undefined;
-      }
-      // The Responses API: `output_text`, or the text parts of the message items.
-      if (typeof value["output_text"] === "string") return value["output_text"];
-      return Array.isArray(value["output"]) ? joined(value["output"].filter(isRecord).flatMap((item) => listOf(item["content"])), (part) => (part["type"] === "output_text" ? textOf(part["text"]) : undefined)) : undefined;
-    }
+    case "openai_compatible": return openAiAnswer(value);
     case "anthropic_messages": return Array.isArray(value["content"]) ? joined(value["content"], (part) => (part["type"] === "text" ? textOf(part["text"]) : undefined)) : undefined;
-    case "gemini": case "vertex": {
-      const candidate = first(value["candidates"]);
-      const parts = isRecord(candidate) && isRecord(candidate["content"]) && Array.isArray(candidate["content"]["parts"]) ? candidate["content"]["parts"] : undefined;
-      return parts === undefined ? undefined : joined(parts, (part) => (part["thought"] === true ? undefined : textOf(part["text"])));
-    }
-    case "bedrock": {
-      const message = isRecord(value["output"]) ? value["output"]["message"] : undefined;
-      return isRecord(message) && Array.isArray(message["content"]) ? joined(message["content"], (part) => textOf(part["text"])) : undefined;
-    }
+    case "gemini": case "vertex": return geminiAnswer(value);
+    case "bedrock": return bedrockAnswer(value);
     default: return undefined;
   }
+}
+
+/** The text one server-sent event adds to the answer, for a wire shape; undefined when it adds none. */
+function streamPiece(wire: ModelEgressFamily, event: Record<string, unknown>): string | undefined {
+  if (wire === "openai_compatible") {
+    const choice = first(event["choices"]);
+    const delta = isRecord(choice) && isRecord(choice["delta"]) ? textOf(choice["delta"]["content"]) : undefined;
+    if (delta !== undefined) return delta;
+    return event["type"] === "response.output_text.delta" && typeof event["delta"] === "string" ? event["delta"] : undefined;
+  }
+  if (wire === "anthropic_messages") return event["type"] === "content_block_delta" && isRecord(event["delta"]) && typeof event["delta"]["text"] === "string" ? event["delta"]["text"] : undefined;
+  return answerOfJson(wire, event);
+}
+
+/** The JSON of one `data:` line of a server-sent events body; undefined for any other line, a blank or `[DONE]` one, or one that is not a JSON object. */
+function eventOfLine(line: string): Record<string, unknown> | undefined {
+  if (!line.startsWith("data:")) return undefined;
+  const data = line.slice(5).trim();
+  if (data === "" || data === "[DONE]") return undefined;
+  let event: unknown;
+  try { event = JSON.parse(data); } catch { return undefined; }
+  return isRecord(event) ? event : undefined;
 }
 
 /** The text of a streamed (server-sent events) reply: the text deltas of each wire shape, joined. Bedrock's binary event stream is not read. */
@@ -53,23 +82,9 @@ export function answerOfStream(wire: ModelEgressFamily, text: string): string | 
   if (wire === "bedrock") return undefined;
   const pieces: string[] = [];
   for (const line of text.split(/\r?\n/u)) {
-    if (!line.startsWith("data:")) continue;
-    const data = line.slice(5).trim();
-    if (data === "" || data === "[DONE]") continue;
-    let event: unknown;
-    try { event = JSON.parse(data); } catch { continue; }
-    if (!isRecord(event)) continue;
-    if (wire === "openai_compatible") {
-      const choice = first(event["choices"]);
-      const delta = isRecord(choice) && isRecord(choice["delta"]) ? textOf(choice["delta"]["content"]) : undefined;
-      if (delta !== undefined) pieces.push(delta);
-      else if (event["type"] === "response.output_text.delta" && typeof event["delta"] === "string") pieces.push(event["delta"]);
-    } else if (wire === "anthropic_messages") {
-      if (event["type"] === "content_block_delta" && isRecord(event["delta"]) && typeof event["delta"]["text"] === "string") pieces.push(event["delta"]["text"]);
-    } else {
-      const text = answerOfJson(wire, event);
-      if (text !== undefined) pieces.push(text);
-    }
+    const event = eventOfLine(line);
+    const piece = event === undefined ? undefined : streamPiece(wire, event);
+    if (piece !== undefined) pieces.push(piece);
   }
   return pieces.length === 0 ? undefined : pieces.join("");
 }

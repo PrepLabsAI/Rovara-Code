@@ -190,16 +190,19 @@ export type PromptNotCompared = (typeof PROMPT_NOT_COMPARED)[number];
  * new 2: unsteady after (shown, never a failure for a guard); new 0 or 1 with old 2 or 3: failed (a guard: broke); new 0 or 1 with old 0 or 1: failed (a guard: already failing before, not this change).
  */
 export function promptCaseOutcomeOf(role: PromptCheckRole, oldPasses: number, newPasses: number, runs: number = PROMPT_RUNS): PromptCaseOutcome {
-  const low = (passes: number): boolean => passes <= 1;
-  const all = (passes: number): boolean => passes >= runs;
-  if (all(newPasses)) {
-    if (low(oldPasses)) return role === "proves" ? "changed" : "fixed";
-    if (all(oldPasses)) return role === "proves" ? "already_true" : "held";
-    return role === "proves" ? "unsteady_before" : "held";
-  }
-  if (!low(newPasses)) return "unsteady_after";
-  if (!low(oldPasses)) return role === "proves" ? "failed" : "broke";
-  return role === "proves" ? "failed" : "already_failing";
+  const proves = role === "proves";
+  const oldLow = oldPasses <= 1;
+  if (newPasses >= runs) return outcomeWhenNewHeld(proves, oldLow, oldPasses >= runs);
+  if (newPasses > 1) return "unsteady_after";
+  if (!oldLow) return proves ? "failed" : "broke";
+  return proves ? "failed" : "already_failing";
+}
+
+/** The outcome when the new side passed every run: the old side decides whether the change made it so, or it was already so. */
+function outcomeWhenNewHeld(proves: boolean, oldLow: boolean, oldAll: boolean): PromptCaseOutcome {
+  if (oldLow) return proves ? "changed" : "fixed";
+  if (oldAll) return proves ? "already_true" : "held";
+  return proves ? "unsteady_before" : "held";
 }
 
 export const PROMPT_CASE_OUTCOME_WORDS: Readonly<Record<PromptCaseOutcome, string>> = Object.freeze({
@@ -458,11 +461,23 @@ export function promptCheckLineOf(artifact: PromptChecksArtifact | undefined): s
   if (artifact.outcome === "not_run") return `AI behaviour: couldn't check (${PROMPT_NOT_RUN_WORDS[artifact.notRunReason ?? "not_connected"].replace(/^Couldn't check: /u, "")}).`;
   if (artifact.outcome === "unplanned") return `AI behaviour changed (${(artifact.changes ?? []).map((kind) => PROMPT_CHANGE_WORDS[kind]).join(", ") || "the model call"}) and the plan had no prompt checks: ${artifact.unplanned === "guards_run" ? "the project's own guard cases were run" : "not checked"}.`;
   const counts = promptCheckCountsOf(artifact);
+  const bad = promptCheckBadLine(artifact, counts);
+  if (bad !== undefined) return bad;
+  return `AI behaviour: ${promptCountParts(counts).join(", ") || "nothing compared"} (${String(counts.inputs)} ${counts.inputs === 1 ? "input" : "inputs"}, old vs new prompt).`;
+}
+
+/** The one-line summary when an input broke or fails on the change, else nothing. */
+function promptCheckBadLine(artifact: PromptChecksArtifact, counts: PromptCheckCounts): string | undefined {
   const broke = artifact.cases.filter((found) => found.outcome === "broke").map((found) => found.id);
   if (broke.length > 0) return `AI behaviour: ${broke.length === 1 ? "an input broke" : `${String(broke.length)} inputs broke`}. See Proof.`;
   if (counts.failed > 0) return `AI behaviour: ${String(counts.failed)} ${counts.failed === 1 ? "input fails" : "inputs fail"} on the change. See Proof.`;
-  const parts = [counts.changed > 0 ? `${String(counts.changed)} changed as required` : undefined, counts.held + counts.fixed > 0 ? `${String(counts.held + counts.fixed)} held` : undefined, counts.unsteady > 0 ? `${String(counts.unsteady)} unsteady` : undefined, counts.notCompared > 0 ? `${String(counts.notCompared)} not compared` : undefined].filter((part): part is string => part !== undefined);
-  return `AI behaviour: ${parts.join(", ") || "nothing compared"} (${String(counts.inputs)} ${counts.inputs === 1 ? "input" : "inputs"}, old vs new prompt).`;
+  return undefined;
+}
+
+/** The count phrases of the one-line summary, in their fixed order, left out when zero. */
+function promptCountParts(counts: PromptCheckCounts): string[] {
+  const parts = [counts.changed > 0 ? `${String(counts.changed)} changed as required` : undefined, counts.held + counts.fixed > 0 ? `${String(counts.held + counts.fixed)} held` : undefined, counts.unsteady > 0 ? `${String(counts.unsteady)} unsteady` : undefined, counts.notCompared > 0 ? `${String(counts.notCompared)} not compared` : undefined];
+  return parts.filter((part): part is string => part !== undefined);
 }
 
 /** The judge's call cap when its calls cannot be priced: two blind calls per case (old, new), each with its one retry. */

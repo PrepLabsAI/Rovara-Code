@@ -192,8 +192,24 @@ async function scoreCases(readable: readonly ReadCase[], results: Map<string, Pr
   return judge;
 }
 
+/** The facts every artifact of the stage carries. */
+function stageBaseOf(input: PromptCheckStageInput) {
+  return { schemaVersion: 1 as const, candidateDigest: input.candidateDigest, checksDigest: input.checksDigest, pass: input.pass, ...(input.runsOn === undefined ? {} : { runsOn: input.runsOn }), ...(input.goldenFile === undefined ? {} : { goldenFile: input.goldenFile }), ...(input.changes === undefined || input.changes.length === 0 ? {} : { changes: [...input.changes] }) };
+}
+
+/** Why a run none of whose cases could be read could not happen: its time ran out, it was stopped, or the first run-level reason a case carried. */
+function unreadableReason(timedOut: boolean, stopped: boolean, runLevel: readonly PromptNotRunReason[]): PromptNotRunReason {
+  return timedOut ? "timed_out" : stopped ? "stopped" : (runLevel[0] ?? "runner_wrote_nothing");
+}
+
+/** Every case that needed the judge could not be judged, and none has an outcome: the judge was unavailable, not a verdict on any answer. */
+function judgeWasUnavailable(readable: readonly ReadCase[], results: ReadonlyMap<string, PromptCaseResult>, cases: readonly PromptCaseResult[]): boolean {
+  const needsJudge = readable.filter(({ item }) => hasRubricRule(item.check));
+  return needsJudge.length > 0 && needsJudge.every(({ item }) => results.get(item.check.id)?.notCompared === "judge_unreadable") && !cases.some((found) => found.outcome !== undefined);
+}
+
 export async function runPromptChecks(input: PromptCheckStageInput): Promise<PromptChecksArtifact> {
-  const base = { schemaVersion: 1 as const, candidateDigest: input.candidateDigest, checksDigest: input.checksDigest, pass: input.pass, ...(input.runsOn === undefined ? {} : { runsOn: input.runsOn }), ...(input.goldenFile === undefined ? {} : { goldenFile: input.goldenFile }), ...(input.changes === undefined || input.changes.length === 0 ? {} : { changes: [...input.changes] }) };
+  const base = stageBaseOf(input);
   const notRun = (reason: PromptNotRunReason, usage: PromptChecksArtifact["usage"] = { calls: 0, costMicros: 0 }): PromptChecksArtifact => ({ ...base, outcome: "not_run", notRunReason: reason, cases: [], usage });
   if (input.notRun !== undefined) return notRun(input.notRun);
   if (input.ports === undefined) return notRun("not_connected");
@@ -219,11 +235,10 @@ export async function runPromptChecks(input: PromptCheckStageInput): Promise<Pro
   const results = new Map<string, PromptCaseResult>();
   const { readable, runLevel } = splitRead(work, results);
   // A run that none of its cases could be read for, with a run-level reason (no key, the provider down, a stop...), is a run that could not happen.
-  if (readable.length === 0) return notRun(timedOut ? "timed_out" : input.signal.aborted ? "stopped" : (runLevel[0] ?? "runner_wrote_nothing"), usage());
+  if (readable.length === 0) return notRun(unreadableReason(timedOut, input.signal.aborted, runLevel), usage());
   const judge = await scoreCases(readable, results, ports.judges, meter, input.checksDigest, stage.signal);
   const cases = input.checks.flatMap((check) => { const found = results.get(check.id); return found === undefined ? [] : [found]; });
   // Every case that needed the judge and could not be judged: the judge was unavailable, not a verdict on any answer.
-  const needsJudge = readable.filter(({ item }) => hasRubricRule(item.check));
-  if (needsJudge.length > 0 && needsJudge.every(({ item }) => results.get(item.check.id)?.notCompared === "judge_unreadable") && !cases.some((found) => found.outcome !== undefined)) return notRun("judge_unavailable", usage());
+  if (judgeWasUnavailable(readable, results, cases)) return notRun("judge_unavailable", usage());
   return { ...base, outcome: "done", cases, ...(judge === undefined ? {} : { judge }), usage: usage() };
 }
