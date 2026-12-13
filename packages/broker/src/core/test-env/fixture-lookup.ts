@@ -8,7 +8,7 @@ import type { OrgId, TaskDependencyPlan, TestEnvDependency, TestEnvironmentBody 
 import type { FixtureDenyFor, FixtureStore } from "./fixture-store.js";
 
 /** What this module asks of the fixture store. */
-export type FixtureReadPort = Pick<FixtureStore, "record" | "readApproved" | "deliver" | "specSlice">;
+export type FixtureReadPort = Pick<FixtureStore, "record" | "readApproved" | "deliver" | "specSlice" | "approvedOf">;
 
 /**
  * How the install hands out the store (`AwsBrokerDependencies.fixtureStore`, made by `fixtureStoreForRoutes` of fixture-store-aws.ts from the install's fixture key): a factory that takes the production deny list the CALLER knows,
@@ -57,6 +57,25 @@ export async function approvedFixturesOf(store: Pick<FixtureReadPort, "record"> 
       const row = answer.record;
       if (row.status !== "approved" || row.scanClean !== true || row.orgId !== orgId || row.project !== project || row.digest !== digest) continue;
       found.set(digest, { digest, family: row.family, origin: row.origin === "recorded" ? "recorded" : "hand_written" });
+    } catch {
+      // A store that cannot be asked approves nothing.
+    }
+  }
+  return found;
+}
+
+/**
+ * The approved sets of this project for the dependency ids given (a service's fake, e.g. the one drafted from its public docs), as the plan needs them. Never throws; a store that cannot be asked, or a set whose row is not
+ * approved and clean for THIS org and project, finds nothing. The newest approved set of an id comes first, and an `imported` set is `hand_written` to the chooser (the less trusted word).
+ */
+export async function approvedFixturesForDependencies(store: Pick<FixtureReadPort, "approvedOf"> | undefined, orgId: OrgId, project: string, dependencyIds: readonly string[]): Promise<ApprovedFixture[]> {
+  if (store === undefined) return [];
+  const found: ApprovedFixture[] = [];
+  for (const id of [...new Set(dependencyIds)]) {
+    try {
+      const answer = await store.approvedOf(orgId, project, id);
+      if (!answer.ok) continue;
+      for (const row of answer.records) found.push({ digest: row.digest, family: row.family, origin: row.origin === "recorded" ? "recorded" : "hand_written" });
     } catch {
       // A store that cannot be asked approves nothing.
     }

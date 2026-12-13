@@ -226,6 +226,13 @@ const FixtureResponseSchema = z
   .strict()
   .refine((response) => new Set(response.headers.map((header) => header.name)).size === response.headers.length, { message: "a header is listed once", path: ["headers"] });
 
+/**
+ * Where an imported set's answers were read from: the public API documentation page (or OpenAPI file) of the service, as a plain https address, and the sha-256 of the exact bytes Rovara read. It is part of the set, so it is part of the
+ * digest a person approves: a different page, or the same page changed, is a different set that needs its own approval.
+ */
+export const FixtureSourceSchema = z.object({ url: z.string().url().max(300).regex(/^https:\/\/[^\s@]+$/u, "a plain https address"), sha256: Sha256Schema, retrievedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u, "a date") }).strict();
+export type FixtureSource = z.infer<typeof FixtureSourceSchema>;
+
 export const FixtureEntrySchema = z.object({ requestHash: Sha256Schema, request: FixtureRequestSchema, response: FixtureResponseSchema }).strict();
 export type FixtureEntry = z.infer<typeof FixtureEntrySchema>;
 
@@ -237,6 +244,8 @@ export const FixtureSetSchema = z
     revision: z.number().int().min(1),
     recordedAt: z.string().datetime().optional(),
     writtenBy: line(80).optional(),
+    /** An imported set says which public documentation it was drafted from (and no other set does). */
+    source: FixtureSourceSchema.optional(),
     /** Recorded or written from synthetic inputs only; the data guard has scanned the entries. */
     syntheticOnly: z.literal(true),
     requestSchema: ServiceMockJsonSchemaSchema.optional(),
@@ -250,6 +259,7 @@ export const FixtureSetSchema = z
     const problem = (path: (string | number)[], message: string) => context.addIssue({ code: "custom", path, message });
     if ((set.origin === "recorded") !== (set.recordedAt !== undefined)) problem(["recordedAt"], "a recorded set says when, and no other set does");
     if (set.writtenBy !== undefined && set.origin !== "written") problem(["writtenBy"], "only a written set says who wrote it");
+    if (set.source !== undefined && set.origin !== "imported") problem(["source"], "only an imported set names the documentation it came from");
     if (new Set(set.match.ignorePaths).size !== set.match.ignorePaths.length) problem(["match", "ignorePaths"], "a path is listed once");
     if (new Set(set.match.query ?? []).size !== (set.match.query ?? []).length) problem(["match", "query"], "a parameter is listed once");
     if (set.match.ignorePaths.length > 0 && set.dependency.protocol === "aws_query") problem(["match", "ignorePaths"], "a form-encoded body has no JSON pointers");

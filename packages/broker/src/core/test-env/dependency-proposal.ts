@@ -4,9 +4,10 @@
 // from the signed catalog , or Rovara local AWS for S3, SQS and DynamoDB , becomes a dependency of the proposal. Everything in a proposed dependency is made from the catalog entry the chooser picked, the candidate's family and kind, and the
 // files and lines the detector cited; no text from the repository is copied (a name is a fixed word for a known family, a variable name comes from the catalog's own templates). What cannot be backed yet is counted in one
 // fixed note, never described. A person still approves the proposal on a card; nothing here approves anything.
-import { GCP_PACK, GCP_PACK_FAMILIES, RelativeWorkspacePathSchema, TestEnvDependenciesSchema, TestEnvDependencySchema, type TestEnvDependency, type TestEnvDependencyCandidate, type VerifiedCatalog } from "@agentx/contracts";
+import { GCP_PACK, GCP_PACK_FAMILIES, RelativeWorkspacePathSchema, outsideDocsSourceOf, testEnvDependencyIdFromName, TestEnvDependenciesSchema, TestEnvDependencySchema, type TestEnvDependency, type TestEnvDependencyCandidate, type VerifiedCatalog } from "@agentx/contracts";
 import { chooseBacking, effectiveAllowedBackings } from "./backing-choice.js";
 import { isEmulatedTaskService } from "./dependency-plan.js";
+import type { ApprovedFixture } from "./fixture-lookup.js";
 
 export const DEPENDENCIES_NOT_PROPOSED_NOTE = "Some dependencies were found that Rovara cannot start yet. They are not part of the proposal.";
 export const DEPENDENCIES_NO_CATALOG_NOTE = "Dependencies were found, but Rovara's image list could not be read, so none are proposed.";
@@ -35,6 +36,8 @@ export interface DependencyProposalContext {
   edition: "public" | "enterprise";
   projectId: string;
   prodDeny: { accountIds: string[]; hosts: string[]; arnPrefixes: string[] };
+  /** The approved fixture sets of this company and project (`approvedFixturesForDependencies`). With one for an outside service the code calls (family `http:<host>`), that service is proposed backed by it (a fake that fails on any request the set has no answer for). Absent: no fake is proposed. */
+  fixtures?: readonly ApprovedFixture[] | undefined;
 }
 
 export interface DependencyProposal { dependencies: TestEnvDependency[]; notes: string[] }
@@ -69,7 +72,35 @@ export function proposeDependencies(candidates: readonly TestEnvDependencyCandid
   return { dependencies: proposed, notes: leftOut > 0 ? [DEPENDENCIES_NOT_PROPOSED_NOTE] : [] };
 }
 
+/**
+ * An outside service the code calls (`http:<host>`) backed by an APPROVED, digest-pinned fixture set of this company (for example one drafted from the service's public API documentation and approved by a person). The chooser decides:
+ * the company's "fakes" setting applies, a set that makes up answers is not taken, and without an approved set nothing is proposed. The set's own approval is what makes it usable; this only names its digest.
+ */
+function proposeFake(candidate: TestEnvDependencyCandidate, catalog: VerifiedCatalog, context: DependencyProposalContext): TestEnvDependency | undefined {
+  if (candidate.hints.fakedByTests === true || !candidate.family.startsWith("http:") || (context.fixtures ?? []).length === 0) return undefined;
+  const host = candidate.family.slice(5);
+  const source = outsideDocsSourceOf(host);
+  const id = source === undefined ? idOfFamily(candidate.family) : testEnvDependencyIdFromName(source.name);
+  if (id === undefined) return undefined;
+  const chosen = chooseBacking({
+    dependency: { family: candidate.family, kind: candidate.kind, major: undefined, fakedByTests: false },
+    place: "task_check", edition: context.edition, allowed: effectiveAllowedBackings(undefined), catalog, projectId: context.projectId, projectImages: [], accounts: [], prodDeny: context.prodDeny, fixtures: (context.fixtures ?? []).map((fixture) => ({ ref: fixture.digest, family: fixture.family, origin: fixture.origin, unmatched: "fail" as const })), canMakeFake: false, now: 0,
+  });
+  if (chosen.backing.kind !== "fake" || chosen.backing.fixtureSetRef === undefined) return undefined;
+  // The code reaches the fake through a base-address variable it already reads (`PAYMENTS_API_URL`): without one there is nothing to point at the fake, so nothing is proposed (a fixed host in the code cannot be redirected).
+  const variable = (candidate.hints.envNames ?? [])[0];
+  if (variable === undefined) return undefined;
+  const found = candidate.evidence.slice(0, 8).map((item) => ({ path: item.path, line: item.line }));
+  const parsed = TestEnvDependencySchema.safeParse({
+    id, name: source?.name ?? host, kind: candidate.kind, family: candidate.family, found, usedBy: ["integration"], seeds: [], reset: "fresh_per_round", connect: { env: [{ name: variable, template: "http://{host}:{port}" }], hostAliases: [`fake-${id}`.slice(0, 40)] },
+    // Made by Rovara (its own setup): the evidence says so, whatever a person approved.
+    backing: { kind: "fake", fixtureSetRef: chosen.backing.fixtureSetRef, unmatched: "fail", provenance: { origin: "rovara_setup", mockSet: { setId: `docs-${chosen.backing.fixtureSetRef.slice(0, 16)}`, version: 1, store: "rovara" } } },
+  });
+  return parsed.success ? parsed.data : undefined;
+}
+
 function proposeOne(candidate: TestEnvDependencyCandidate, catalog: VerifiedCatalog, context: DependencyProposalContext): TestEnvDependency | undefined {
+  if (candidate.family.startsWith("http:")) return proposeFake(candidate, catalog, context);
   const id = idOfFamily(candidate.family);
   if (id === undefined) return undefined;
   // Tests that fake it themselves, and anything the chooser would back with something else, are not proposed: only real software from the catalog, and Rovara local AWS for the services the catalog entry puts in a chooser tier.

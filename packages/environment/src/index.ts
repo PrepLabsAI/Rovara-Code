@@ -10,3 +10,4 @@ export { MAX_WORKSPACE_DIRS, detectGoBuild, goDirectives, safeRelative, unquote 
 export { blankBlocks, detectJavaBuild } from "./scan/java.js";
 export * from "./scan/run.js";
 export * from "./profile/index.js";
+export * from "./outside-api/detect.js";
