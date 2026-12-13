@@ -9,7 +9,7 @@ import { inertLine } from "./inert-text.js";
 import { ASSERTION_FAILED_WORDS, buildProofSummary, type ProofAssertionInput, type ProofPictureInput, type ProofSummaryInput } from "./proof-summary.js";
 import { browserPicturesOf } from "./proof-pictures.js";
 import type { ChangedFilesRead } from "./pull-request-body.js";
-import { evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
+import { boundEvidence, evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
 import { allAlreadyFailing, signedInInputOf, buildProofTable, changedTestFilesOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput, type ProofTestRules, pageCheckInputOf, promptCheckInputOf } from "./proof-table.js";
 
 /**
@@ -262,13 +262,23 @@ function pushReasonLines(lines: string[], table: ProofTable, workflow: WorkflowS
   for (const reason of [...proofReasonLines(table), outsidePlanNote(workflow.flow)]) if (reason !== "") lines.push(reason, "");
 }
 
+/**
+ * FALSE PROVEN 1213: what the run-record rule needs to show a process requirement by the project's whole-suite run: the change's complete file list (a change to how the suite runs is never shown by it) and the tests each check's per-test
+ * report shows passed, from the evidence pack for this very code (a run with no test in its report is never shown by it). Each is absent when it is not known, and the rule then reads Couldn't check.
+ */
+function runRecordFactsOf(workflow: WorkflowSnapshot, proof: ProofContext | undefined, changedFiles: ChangedFilesRead | undefined): Pick<ProofTableInput, "changeFileList" | "suiteTestsPassed"> {
+  const pack = boundEvidence(proof?.evidence, workflow.candidate?.digest);
+  const passed = new Map((pack?.checks ?? []).flatMap((check) => (check.tests === undefined ? [] : [[check.checkId, check.tests.passed] as const])));
+  return { ...(changedFiles?.complete === true ? { changeFileList: changedFiles.files.flatMap((file) => [file.path, ...(file.renamedFrom === undefined ? [] : [file.renamedFrom])].map((path) => ({ repository: file.repository, path }))) } : {}), ...(passed.size === 0 ? {} : { suiteTestsPassed: passed }) };
+}
+
 /** The proof table of an approved plan: the one read of the workflow's checks, scenarios and kept evidence that the description's section and the drawers both use. */
 function proofTableOf(workflow: WorkflowSnapshot, proof: ProofContext | undefined, changedFiles: ChangedFilesRead | undefined, plan: PlanDocument, designLinks: ProofTableInput["designLinks"]): ProofTable {
   return buildProofTable({
     plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, ...(proof?.checkCaveats === undefined ? {} : { checkCaveats: proof.checkCaveats }), realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
     ...pageCheckInputOf(plan, proof?.pageAssertions, proof?.browserNotRun), ...(proof?.browserNotRun === undefined ? {} : { noPictures: true }), ...signedInInputOf(plan, proof?.signedInRows), ...promptCheckInputOf(plan, proof?.promptChecks),
-    ...(designLinks === undefined ? {} : { designLinks }), ...testRulesOf(proof, changedFiles),
+    ...(designLinks === undefined ? {} : { designLinks }), ...testRulesOf(proof, changedFiles), ...runRecordFactsOf(workflow, proof, changedFiles),
   });
 }
 

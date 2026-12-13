@@ -92,6 +92,8 @@ export interface TestRequirementClaim {
   visual: boolean;
   /** The requirement is the server half of a permission requirement (a member is refused when calling the action): rules T5b and T6 apply instead of T4 and T5. */
   refusal?: boolean | undefined;
+  /** The requirement asks for a PROCESS ("run the whole suite and report it", "tell me why..."): see `isProcessRequirement`. No test of the code proves it, so this rule gives it no verdict (the run record may, `run-record-proof.ts`). */
+  process?: boolean | undefined;
   /** The plan marks the requirement as one to keep ("Passes today, must keep passing": every check that proves it is predicted to pass on the unchanged code): a test that passes before and after proves it. */
   keepsBehaviour?: boolean | undefined;
   /** `keepsBehaviour` holds although the plan predicted a linked check would FAIL on the unchanged code: the requirement says behaviour stays the same, and that check was measured passing there (the plan's prediction was wrong, not the test). Said on the verdict. */
@@ -143,6 +145,56 @@ export function isRefusalRequirement(text: string, proofSentence?: string): bool
   if (proofSentence !== undefined && REFUSAL_SENTENCE.test(proofSentence)) return true;
   if (ABSENCE_TEXT.test(text)) return false;
   return PERMISSION_REFUSAL.test(text) || (REFUSAL_WORDS.test(text) && (ROLE_TEXT.test(text) || PERMISSION_CONTEXT.test(text)));
+}
+
+// A requirement that is ONLY "the tests pass": a short line that starts with the tests (or the run of them), says they pass and goes on at most to name how ("with pnpm test", "in the core package"). A line that says anything more
+// ("Tests pass and the endpoint returns 404", "Test tokens passed to the API are rejected", "The server runs without tests") is a requirement about behaviour, and a run proves it only as it proves any other.
+const TEST_WORDS = String.raw`(?:[\w-]+(?:'s)?\s+){0,4}(?:tests?|test\s+suites?|specs?)`;
+const SUITE_PASS_REQUIREMENT = new RegExp(String.raw`^(?:${TEST_WORDS}\s+(?:(?:all|still|now|also)\s+)*(?:pass(?:es)?|succeed(?:s|ed)?|(?:is|are)\s+green)|(?:run|runs|running)\s+${TEST_WORDS}|(?:run|runs|running)\s+[\w:./ -]{1,40}\s+and\s+(?:it\s+|they\s+)?(?:pass(?:es)?|succeed(?:s|ed)?))(?:\s+(?:with|using|via|in|on|for)\s+[^.;,]{1,60})?[.!]?$`, "iu");
+/** A requirement that says only that the project's tests pass ("Tests pass with pnpm test", "Core package tests pass"): the passing run of the suite is the whole proof. */
+export const isSuitePassRequirement = (text: string): boolean => text.trim().length <= 100 && SUITE_PASS_REQUIREMENT.test(text.trim());
+
+// ---- a requirement that asks for a PROCESS, not for behaviour (FALSE PROVEN 1213, trial 4 cell W7)
+/**
+ * A requirement that asks for something to be DONE and told ("the whole test suite is run and reported", "investigate why the build is slow", "tell me what failed") is about a process, not behaviour a test of the code can show. Trial 4 W7:
+ * "the whole test suite is run and reported" read Proven by a unit test of an unrelated function while the suite itself failed. Only the run's own record can show it (`run-record-proof.ts`).
+ *
+ * CONSERVATIVE: only these shapes count, and plain behaviour wording never does ("the API reports an error when the id is missing", "the tool prints the results" are behaviour):
+ *  1. it opens with an order to run, investigate or tell: "Run the full suite and report", "Investigate why...", "Tell me...", "Report the results", "Let me know...";
+ *  2. a check, test or build is the whole subject and is run, in the passive: "the test suite is run", "all tests are run and reported" ("tests are run in parallel" is how CI behaves, not a process);
+ *  3. a run and its report in one claim, with no subject or the agent as subject: "the agent runs the tests and reports the result" ("the scheduler runs the tests and reports..." is a product's behaviour).
+ * A line that sends the report or message to a person or system of the product ("Report the error to Sentry", "Explain why it failed in the error message") is behaviour, never a process.
+ * A line that only says the tests pass ("Tests pass with pnpm test", `isSuitePassRequirement`) is the suite-pass requirement, proved by the run passing as before, and is never a process requirement. Pure text. A false match moves a requirement from "proven by a test" to
+ * Couldn't check or Not proven; only `isSuiteRunRequirement` (narrower still) can read "shown by the run", and only from the project's own whole-suite run.
+ */
+const RUN_OBJECT = String.raw`(?:test\s+suites?|tests?|specs?|suites?|linters?|lint|type-?checks?|type\s+checker|builds?|ci|pipeline|checks?)`;
+/** The run objects that are the project's TEST SUITE: only a process about running these can be shown by the run of the suite (`isSuiteRunRequirement`). */
+const SUITE_OBJECT = String.raw`(?:test\s+suites?|tests?|specs?|suites?)`;
+const ASK_LEAD = String.raw`(?:investigate|look\s+into|find\s+out|tell\s+me|let\s+me\s+know|diagnose|report\s+(?:back\s+)?(?:on\s+|what\s+|whether\s+|how\s+|if\s+|why\s+|the\s+(?:results?|findings?|outcome|status|failures?)\b)|summari[sz]e\s+(?:the\s+)?(?:results?|findings?|outcome|failures?)|explain\s+(?:why|what|how|whether))`;
+const leadOf = (object: string) => new RegExp(String.raw`^(?:please\s+)?(?:run|re-?run|execute)\b[^.\n]{0,60}\b${object}\b`, "iu");
+// Passive, the run object the whole subject and nothing after but "and reported" or how: "The whole test suite is run and reported", "All tests are run with pnpm test". "Tests are run in parallel", "The linter is run in CI and fails on warnings"
+// and "CI is run for pull requests" say how a project's CI behaves (behaviour of the change), so they are not process requirements.
+const passiveOf = (object: string) => new RegExp(String.raw`^(?:the\s+|all\s+(?:of\s+)?(?:the\s+)?)?(?:(?:whole|full|entire|complete|project'?s?|existing|unit|integration)\s+)*${object}\s+(?:is|are|gets?|get|be|was|were)\s+(?:run|re-?run|executed)(?:\s+and\s+(?:then\s+)?(?:its\s+|their\s+|the\s+)?(?:results?\s+|outcome\s+)?(?:(?:is|are)\s+)?(?:reported|shared|summari[sz]ed))?(?:\s+(?:with|using|via)\s+(?:npm|pnpm|yarn|bun|npx|uv|pytest|python3?|go|cargo|make|mvn|gradlew?|\.\/[\w./-]+|vitest|jest|mocha|rspec|tox|nox|dotnet|deno)\b[^.;,]{0,40})?[.!]?$`, "iu");
+// A run and its report in one claim, with no subject or the agent as the subject: "The agent runs the tests and reports the result". "The scheduler runs the tests and reports the result" is a product's behaviour.
+const runAndReportOf = (object: string) => new RegExp(String.raw`^(?:(?:the\s+)?(?:agent|ai|assistant|coder|developer|builder|rovara|you)\s+)?(?:run|runs|ran|execute[sd]?|executes)\b[^.\n]{0,60}\b${object}\b[^.\n]{0,40}\band\s+(?:then\s+)?(?:reports?|reported|tells?|told|summari[sz]es?|summari[sz]ed|shares?|shared)\b`, "iu");
+const PROCESS_LEAD = new RegExp(String.raw`^(?:please\s+)?${ASK_LEAD}`, "iu");
+const PROCESS_SHAPES = [leadOf(RUN_OBJECT), PROCESS_LEAD, passiveOf(RUN_OBJECT), runAndReportOf(RUN_OBJECT)];
+const SUITE_RUN_SHAPES = [leadOf(SUITE_OBJECT), passiveOf(SUITE_OBJECT), runAndReportOf(SUITE_OBJECT), /^(?:please\s+)?report\s+(?:back\s+)?(?:on\s+)?the\s+results?\s+of\s+(?:the\s+)?(?:(?:whole|full|entire|complete)\s+)?(?:test\s+suites?|tests|suites?)\b/iu];
+// Words that tell a product's behaviour, not a task for the agent: the report or the message goes to a person or a system of the product ("Report the error to Sentry", "Explain why the request failed in the error message").
+const TO_THE_PRODUCT = /\b(?:to|in|into|on|via)\s+(?:the\s+|a\s+|an\s+)?(?:dashboard|slack|sentry|ui|page|screen|users?|customers?|api|endpoint|response|(?:error\s+)?message|logs?|webhook|channel|server|database|toast|banner|modal|e-?mail)\b/iu;
+// An ask to find something out: the run of the suite never shows that it was done.
+const ASK_ONLY = /^(?:please\s+)?(?:investigate|look\s+into|find\s+out|diagnose|explain|tell\s+me|let\s+me\s+know)\b|\bwhy\b/iu;
+export function isProcessRequirement(text: string): boolean {
+  const line = text.trim();
+  return !isSuitePassRequirement(line) && !TO_THE_PRODUCT.test(line) && PROCESS_SHAPES.some((shape) => shape.test(line));
+}
+/**
+ * A process requirement that asks for the project's TEST SUITE to be run (and reported): "The whole test suite is run and reported", "Run the full test suite and report what happened". Only such a requirement can be shown by the run record (a run of
+ * the project's own whole suite that passed). Any other process ("Investigate why the build is slow", "Tell me which tests fail", "Run the linter and report") is one the run of the suite does not show: it reads Couldn't check.
+ */
+export function isSuiteRunRequirement(text: string): boolean {
+  const line = text.trim();
+  return isProcessRequirement(line) && !ASK_ONLY.test(line) && SUITE_RUN_SHAPES.some((shape) => shape.test(line));
 }
 
 /** A requirement about what a person sees or does not see on a screen. A refusal requirement is not one. */
@@ -488,6 +540,8 @@ const provenReasonOf = (claim: TestRequirementInput["claims"][number], unchanged
 export function testRequirementProofOf(input: TestRequirementInput): TestRequirementVerdict[] {
   const verdicts: TestRequirementVerdict[] = [];
   for (const claim of input.claims) {
+    // A requirement that asks for a process is none of this rule's business: a test of the code does not run it (the run record shows it, or nothing does).
+    if (claim.process === true) continue;
     const checkIds = backedChecksOf(claim.claimId, input);
     if (checkIds.length === 0) continue;
     // The same guard as the plan reading, kept here so no caller can lift it: a requirement that asks for something new is never one to keep, whatever the prediction.
