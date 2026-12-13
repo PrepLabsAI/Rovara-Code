@@ -376,7 +376,7 @@ export async function createJourneyWorld(options: { modelGateway?: { url: string
     harness.world.clock.advance(advanceSeconds);
     const runtime = await harness.core.app.runtimeFor(harness.runtime.flow.deps.companyId);
     const reports: Record<string, unknown> = {};
-    for (const name of ["session-sweep", "merge-tracking", "notify-deliver"] as const) reports[name] = await runtime.services[name]?.pass({ budgetMs });
+    for (const name of ["session-sweep", "merge-tracking", "tier-checks", "notify-deliver"] as const) reports[name] = await runtime.services[name]?.pass({ budgetMs });
     return reports;
   }
 

@@ -176,7 +176,7 @@ describe("the task's cap ends in a question to a person, and the person's Retry 
     const owed = growthOwedOf({ flow } as never, [{ repositoryId: "app", number: 1, headSha: H, state: "open" }]);
     expect(owed).toMatchObject({ state: "needs_you", words: GROWTH_WORDS.taskCallLimit("standard"), next: GROWTH_WORDS.nextTaskCallLimit });
     expect(owed?.words).not.toBe(GROWTH_WORDS.callLimit("standard"));
-    expect(GROWTH_WORDS.nextTaskCallLimit).toMatch(/^Retry the reviews/u);
+    expect(GROWTH_WORDS.nextTaskCallLimit).toMatch(/^Ask for changes/u);
   });
 
   it("the Retry clears the attempt AND resets the task's count once, audited; a Retry with no audit sink resets nothing", async () => {

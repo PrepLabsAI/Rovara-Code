@@ -183,6 +183,12 @@ const CONTROL_CHAR = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 /** What a docs line holds that RUNS something when a build or a test reads it (risky, not merely standard). */
 const DOCS_EXECUTES = /\b(?:require|import)\s*\(|child_process|execSync|spawnSync|\beval\s*\(|new Function\(|os\.system|subprocess|__import__|program-output|__class__|__mro__|\[\[\[cog|^\s*>>>|^\s*export\s+(?:const|default|function|let|var)|<script|dangerouslySetInnerHTML|createElement\s*\(|<\?php|\bsystem\s*\(/u;
 const INLINE_CODE = /`([^`]*)`/gu;
+/**
+ * Whether a CHANGED docs line runs something. Owner decision 12-12: a single-backtick inline code span is text a reader sees, never run by a build, so what it names (`require("./src")`) is read as plain text here. A line
+ * inside a fenced, indented or HTML block, or a front-matter block, is still read whole (`blockProblem`), and so is everything outside the spans. Without the file at the head the blocks cannot be known (a backtick in a fenced
+ * line is code, not a span), so the line is read whole.
+ */
+const changedLineExecutes = (text: string, blocksKnown: boolean): boolean => DOCS_EXECUTES.test(blocksKnown ? text.replace(INLINE_CODE, " ") : text);
 
 /**
  * Whether a line is plain prose: no braces or template and directive syntax, no markup, no link or domain, no `KEY=value`, no control or direction-changing character, and no command in a code span (an odd backtick is a
@@ -244,7 +250,7 @@ export const DOCS_ROUTE_LINES_MAX = 300;
 function docsContentProblem(patch: string, headText: string | undefined, headKnown: boolean): { problem: "unread" | "not_plain" | "executes" | "include"; } | undefined {
   const hunks = hunksOf(patch);
   const changed = hunks.flatMap((hunk) => hunk.lines.filter((line) => line.changed));
-  if (changed.some((line) => DOCS_EXECUTES.test(line.text))) return { problem: "executes" };
+  if (changed.some((line) => changedLineExecutes(line.text, headText !== undefined))) return { problem: "executes" };
   if (changed.some((line) => /^\s*\.\.\s+(?:include|literalinclude|csv-table|figure|image)::|:file:|^\s*\{\{#include|^\s*\{%\s*include\b|<!--#include|^\s*include::|--8<--|^\s*<<<|@include|:::\{?include/iu.test(line.text))) return { problem: "include" };
   // A line that is not plain prose does not end the reading: the block it sits in may still hold a line that RUNS (a doctest, a script) and the file may be unread, and those outrank "not plain" (the docs-only proof route trusts "not plain" alone).
   const notPlain = changed.some((line) => !plainProseLine(line.text));

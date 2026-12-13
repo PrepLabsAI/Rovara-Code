@@ -50,7 +50,8 @@ const trackingItem = (orgId: string, overrides: Record<string, unknown>) => {
     orgId, taskId: TASK_ID, repositoryId: "demo", number: 7, headSha: "b".repeat(40), draft: false, state: "open" as const, baseBranch: "main", ci: "passing" as const, ciBasis: "all_checks" as const, checksEverSeen: true,
     failingChecks: [] as string[], review: "approved" as const, branch: "up_to_date" as const, headByRovara: true, nudges: { count: 0 }, syncs: { day: "2026-11-09", count: 0 }, ...overrides,
   };
-  return { ...fields, version: 1, decisionDigest: mergeTrackingDecisionDigest(fields), observedAt: NOW };
+  const { observedAt = NOW, ...rest } = fields as typeof fields & { observedAt?: string };
+  return { ...rest, version: 1, decisionDigest: mergeTrackingDecisionDigest(rest), observedAt };
 };
 const offer = (id: string): ActionOffer => ({ id, label: id, risk: "routine", needsDialog: false, binding: { revision: 5 } }) as ActionOffer;
 const viewOf = (facts: StandingFacts) => projectTaskViewCore({ facts, state: stateOf(facts), needed: false, actions: [offer("task.merge")] });
@@ -144,9 +145,15 @@ describe("while Rovara still looks for CI that has not reported, the page never 
       expect(viewOf(facts).wait?.code, JSON.stringify(overrides)).toBe("CI_RUNNING");
     }
   });
-  it("past the wait a head that is still pending has CI that is slow to start (its workflow files are there): 'Waiting on CI' again, never 'checking' for ever", async () => {
+  it("past the wait, a row not read since still says Rovara is checking (its stored 'pending' is older than the clock); it never flips to 'Waiting on CI' and back", async () => {
     const settling = { ci: "pending", checksEverSeen: false, review: "not_requested" };
     const late = await factsFor(settling, Date.parse(NOW) + 10 * 60_000);
+    expect(late.ciSettling).toBe(true);
+    expect(viewOf(late).wait?.code).not.toBe("CI_RUNNING");
+  });
+  it("past the wait, a row read AFTER it that is still pending has CI that is slow to start (its workflow files are there): 'Waiting on CI' again, never 'checking' for ever", async () => {
+    const settling = { ci: "pending", checksEverSeen: false, review: "not_requested" };
+    const late = await factsFor({ ...settling, observedAt: new Date(Date.parse(NOW) + 9 * 60_000).toISOString() }, Date.parse(NOW) + 10 * 60_000);
     expect(late.ciSettling).toBeUndefined();
     expect(viewOf(late).wait?.code).toBe("CI_RUNNING");
     // No push time known, a check the customer marked that has not reported, or checks that could not be read: never "checking whether this repository has CI".
@@ -154,6 +161,12 @@ describe("while Rovara still looks for CI that has not reported, the page never 
       const facts = await factsFor({ ...settling, ...overrides });
       expect(facts.ciSettling, JSON.stringify(overrides)).toBeUndefined();
     }
+  });
+  it("before merge tracking has read the pull request at all, Rovara is checking: never 'Waiting on CI' for the minutes until the first read", async () => {
+    const world = await seed({ workflow: waitingForMerge() });
+    const facts = await standingFactsOf(world.h.deps, await taskOf(world.h));
+    expect(facts).toMatchObject({ pullRequestReady: false, ciSettling: true });
+    expect(viewOf(facts).wait?.code).not.toBe("CI_RUNNING");
   });
 });
 

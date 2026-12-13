@@ -27,10 +27,17 @@ export function reasonOfCode(code: AgentXErrorCode): TaskActionRefusalReason {
   }
 }
 
+/** A press that is missing something says exactly what, in the throw site's own words ("say why", "answer every question"), as a sentence: never the one fixed line that names nothing. */
+function needsInputWords(error: AgentXError): { said?: string } {
+  const text = error.code === "TASK_ACTION_NEEDS_INPUT" ? error.message.slice(error.code.length + 2).trim() : "";
+  if (text === "" || text.length > 300 || text === "needs_input") return {};
+  return { said: `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/u.test(text) ? "" : "."}` };
+}
+
 /** A thrown error as a refusal. An error that names no `writes` is `maybe` (fail safe: the person checks the task before pressing again). */
 export function refusalOfError(error: unknown): Refusal {
   if (error instanceof AgentXError) {
-    const said = typeof error.detail.said === "string" && error.detail.said !== "" ? { said: error.detail.said } : {};
+    const said = typeof error.detail.said === "string" && error.detail.said !== "" ? { said: error.detail.said } : needsInputWords(error);
     return { ...refusal(error.code, isTaskActionRefusalReason(error.detail.reason) ? error.detail.reason : reasonOfCode(error.code), error.detail.writes ?? "maybe"), ...said };
   }
   return refusal("RUNTIME_UNAVAILABLE", "unavailable", "maybe");

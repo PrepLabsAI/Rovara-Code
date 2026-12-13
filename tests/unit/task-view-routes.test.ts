@@ -136,7 +136,9 @@ describe("GET /v1/dev/tasks/{taskId}/view", () => {
     const item = { ...fields, version: 1, decisionDigest: mergeTrackingDecisionDigest(fields), observedAt: "2026-11-09T07:00:00.000Z" };
     await world.world.store.put({ item: JSON.parse(JSON.stringify({ ...mergeTrackingKey(world.taskId, "demo", 7), entityType: "MERGE_TRACKING", ...item })) as never });
     const ready = await view();
-    expect(waiting.view.wait?.code).toBe("CI_RUNNING");
+    // Before merge tracking has read the pull request, Rovara is still finding out whether there is CI: never "Waiting on CI" yet.
+    expect(waiting.view.wait?.code).not.toBe("CI_RUNNING");
+    expect(waiting.view.status).not.toBe("needs_you");
     expect(ready.view.wait?.code).toBe("READY_TO_MERGE");
     // (this install wires no merge capability, so the owner is not offered the merge: Waiting, never Done)
     expect(["needs_you", "waiting"]).toContain(ready.view.status);

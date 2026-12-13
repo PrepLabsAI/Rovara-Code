@@ -174,7 +174,7 @@ async function redeliverOwed(notifier: NonNullable<BrokerCoreServicesOptions["no
   return told;
 }
 
-type JobServices = Record<"merge-tracking" | "session-sweep" | "session-refresh" | "notify-deliver", CoreService>;
+type JobServices = Record<"merge-tracking" | "tier-checks" | "session-sweep" | "session-refresh" | "notify-deliver", CoreService>;
 
 /**
  * L4-RC: the deployed broker's job services, with the "Rovara" Check on for every company's tasks (owner decision 2026-11-17). The Check's "Details" has no link here: Code has no address for a core task's page (a core task's
@@ -193,8 +193,6 @@ export function createHostedBrokerCoreServices(options: Omit<BrokerCoreServicesO
 
 /** The sweep's events that count as a failed pass. */
 const SWEEP_FAILURE_EVENTS: ReadonlySet<string> = new Set(["sweep.read_failed", "sweep.row_failed", "sweep.settle_failed", "sweep.pass_failed"]);
-/** The tier checks start only with at least this much of the pass left. */
-const TIER_PASS_MIN_LEFT_MS = 6_000;
 /** The most open sessions one session pass looks at. A session that did not change costs about two items of the pass's 1000 (its list row and its task record), so this leaves the pass room to refresh the ones that did. */
 const SESSION_PASS_SCAN_MAX = 300;
 /** MARK-READY: why a draft was not taken out of draft (autonomy, a head that is not Rovara's, GitHub refusing a step): fixed words, the pull request number and an error code only (merge-tracking.ts `refusalDetailOf`: never GitHub's own text). */
@@ -255,6 +253,26 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
     };
     return createSessionService({ store, ...summary, afterRefresh, onChange: moments, now: clock, log });
   };
+  // The merge-tracking service over one pass's store: the sweep and the tier checks are two passes of their own, built the same way. `failed()` counts the sweep's failure lines.
+  const trackingIn = (store: TaskFlow["deps"]["store"]) => {
+    let failedCount = 0;
+    const trackingLog = (entry: Record<string, unknown>) => {
+      if (SWEEP_FAILURE_EVENTS.has(String(entry["event"]))) failedCount += 1;
+      // The pass logger says only that something happened; the sweep's own fixed-word lines (what ran, how long, what failed) go out as they are, field by field from a fixed list.
+      const fixed = sweepLogEntryOf(entry);
+      if (fixed === undefined) log(); else options.log?.({ ...fixed, companyId });
+    };
+    const trackingDeps = depsFor(recoveryStore(store, companyId));
+    propagatePrFeedbackDecisions(flow.deps, trackingDeps);
+    const tracking = createMergeTrackingService({ flow: trackingDeps, registry, companyId, scan: mergeScan, paidStore: flow.deps.store, people, settings, milestones: mergeMilestones(store), now, log: trackingLog, requestScope: withGithubRequestContext,
+      ciMode: ci.ciMode,
+      // L4-EVCI2: the customer's confirmed eval check, kept per company and project (core/ci-evidence/eval-check-setting.ts); nothing confirmed: a pass is what it was.
+      ciEvidence: evalCheckEvidencePort({ store, companyId }),
+      repositoryEdges: createTaskRepositoryEdgesSeam({ flow: depsFor(recoveryStore(store, companyId)), blobs: hostedEvidenceBlobs({ blobs: registry.require("object-storage"), store, companyId }), companyId }),
+      ...(options.repository === undefined ? {} : { repository: options.repository }), ...(options.summaryCheck === undefined ? {} : { summaryCheck: options.summaryCheck }), ...(options.humanEdit === undefined ? {} : { humanEdit: options.humanEdit }),
+    });
+    return { tracking, failed: () => failedCount };
+  };
   return {
     "session-sweep": pass(async (store, deadlineMs, hasRoom) => {
       const sessions = sessionsIn(store);
@@ -286,26 +304,12 @@ export function createBrokerCoreServices(options: BrokerCoreServicesOptions): Jo
       return report === undefined ? (owedTold > 0 ? { skipped: "no_notification_transport", owedTold } : { skipped: "no_notification_transport" }) : { ...report, ...(owedTold > 0 ? { owedTold } : {}) };
     }),
     "merge-tracking": pass(async (store, deadlineMs) => {
-      let failed = 0;
-      const trackingLog = (entry: Record<string, unknown>) => {
-        if (SWEEP_FAILURE_EVENTS.has(String(entry["event"]))) failed += 1;
-        // The pass logger says only that something happened; the sweep's own fixed-word lines (what ran, how long, what failed) go out as they are, field by field from a fixed list.
-        const fixed = sweepLogEntryOf(entry);
-        if (fixed === undefined) log(); else options.log?.({ ...fixed, companyId });
-      };
-      const trackingDeps = depsFor(recoveryStore(store, companyId));
-      propagatePrFeedbackDecisions(flow.deps, trackingDeps);
-      const tracking = createMergeTrackingService({ flow: trackingDeps, registry, companyId, scan: mergeScan, people, settings, milestones: mergeMilestones(store), now, log: trackingLog, requestScope: withGithubRequestContext,
-        ciMode: ci.ciMode,
-        // L4-EVCI2: the customer's confirmed eval check, kept per company and project (core/ci-evidence/eval-check-setting.ts); nothing confirmed: a pass is what it was.
-        ciEvidence: evalCheckEvidencePort({ store, companyId }),
-        repositoryEdges: createTaskRepositoryEdgesSeam({ flow: depsFor(recoveryStore(store, companyId)), blobs: hostedEvidenceBlobs({ blobs: registry.require("object-storage"), store, companyId }), companyId }),
-        ...(options.repository === undefined ? {} : { repository: options.repository }), ...(options.summaryCheck === undefined ? {} : { summaryCheck: options.summaryCheck }), ...(options.humanEdit === undefined ? {} : { humanEdit: options.humanEdit }),
-      });
+      const { tracking, failed: failedOf } = trackingIn(store);
       const report = await tracking.sweep({ budgetMs: Math.max(0, deadlineMs - now()) });
-      // The model calls of the lighter flow's checks run only when a useful part of the pass is left (their writes need the bound too).
-      const tierChecked = deadlineMs - now() >= TIER_PASS_MIN_LEFT_MS ? await tracking.tierChecks() : 0;
-      return { ...report, tierChecked, complete: mergeScan.complete && failed === 0, failed };
+      const failed = failedOf();
+      return { ...report, complete: mergeScan.complete && failed === 0, failed };
     }),
+    // The tier checks have a pass of their own (core-host/jobs.ts `tier-checks`): the sweep, whatever it has due, neither starves them nor is cut short by them.
+    "tier-checks": pass(async (store) => ({ tierChecked: await trackingIn(store).tracking.tierChecks() })),
   };
 }

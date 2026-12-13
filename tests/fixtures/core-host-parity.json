@@ -1569,6 +1569,7 @@
         "person-erase-resume",
         "session-refresh",
         "session-sweep",
+        "tier-checks",
         "upkeep"
       ],
       "servicesUnset": []
@@ -2175,7 +2176,8 @@
         "notify-deliver",
         "person-erase-resume",
         "session-refresh",
-        "session-sweep"
+        "session-sweep",
+        "tier-checks"
       ],
       "servicesUnset": [
         "automation-stop",
@@ -2297,7 +2299,8 @@
         "notify-deliver",
         "person-erase-resume",
         "session-refresh",
-        "session-sweep"
+        "session-sweep",
+        "tier-checks"
       ],
       "servicesUnset": [
         "automation-stop",

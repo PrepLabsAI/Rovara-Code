@@ -276,7 +276,7 @@ export const describeReject = async (): Promise<Description> => ({ spec: { field
 
 async function decideWith(ctx: PressContext, outcome: "request_changes" | "reject"): Promise<Performed> {
   const reason = textOf(ctx.values, "reason");
-  if (reason === "") throw agentXError("TASK_ACTION_NEEDS_INPUT", "say why", { reason: "needs_input", writes: "none" });
+  if (reason === "") throw agentXError("TASK_ACTION_NEEDS_INPUT", outcome === "reject" ? "say why you are rejecting this plan" : "say what should change", { reason: "needs_input", writes: "none" });
   const result = await ctx.env.plan!.decide({ caller: ctx.caller, task: ctx.task, outcome, binding: ctx.binding, requestId: ctx.requestId, reason });
   if (result.status === "refused") throw refusalOf(result.reason);
   return { status: result.status === "replayed" ? "replayed" : "done" };

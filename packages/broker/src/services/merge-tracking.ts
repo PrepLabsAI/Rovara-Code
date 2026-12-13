@@ -277,6 +277,8 @@ export interface MergeTrackingServiceOptions {
   repository?: RepositoryResolver;
   /** Retained by a short-lived pass composer, per company; never stored or shared between companies. */
   scan?: { cursor: string | undefined; complete?: boolean };
+  /** The store a deployed pass is built on, before the pass bounds it to its time: the tier reviews' call count and kept answers are written to it (see `runTierChecks`). Absent where the pass has no time bound. */
+  paidStore?: TaskFlowDeps["store"];
   ciMode?: MergeTrackingDependencies["ciMode"];
   /** TE-E0 / L4-EVCI: the project's CI evidence settings (the checks the customer marked, and their own eval check), read per pass; the host stores them. Absent: nothing is marked or named and a pass is what it always was. */
   ciEvidence?: MergeTrackingDependencies["ciEvidence"];
@@ -652,6 +654,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
   const stallLogged = new Map<string, number>();
   let tierRunning: Promise<number> | undefined;
   const runTierPass = async (): Promise<number> => {
+    await readCooldown();
     const rows = (await queryAll(store, { pk: companyScoped(companyId, "TIER_CHECKS_DUE"), sk: { op: "beginsWith", prefix: "TASK#" }, filter: when.eq("companyId", companyId) }).catch(() => []))
       .sort((left, right) => Number(left["lastRunAt"] ?? 0) - Number(right["lastRunAt"] ?? 0));
     const passEnds = now() + TIER_PASS_MAX_MS;
@@ -674,7 +677,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
       const { budget, stop } = createReadBudget(now, { requests: TIER_CHECKS_MAX_REQUESTS, ms: Math.min(TIER_CHECKS_MAX_MS, left) });
       let outcome: Awaited<ReturnType<typeof runTierChecks>> | undefined;
       try {
-        outcome = await runTierChecks(flow, task, budget.beforeRequest);
+        outcome = await runTierChecks(flow, task, budget.beforeRequest, options.paidStore);
         ran += 1;
       } catch (error) {
         const limitedUntil = hostRateLimitRetryAt(error);
@@ -760,16 +763,20 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     return true;
   };
 
+  /** The pause the code host asked for, kept on the store (once per service): a pass of its own (the tier checks) honours it too. */
+  const readCooldown = async (): Promise<void> => {
+    if (cooldownRead) return;
+    cooldownRead = true;
+    const kept = await store.get(COOLDOWN_KEY).catch(() => undefined);
+    if (typeof kept?.["until"] === "number") cooldownUntil = Math.max(cooldownUntil ?? 0, kept["until"]);
+  };
+
   const runSweep = async (budgetMs: number): Promise<{ attempted: number }> => {
     if (!Number.isFinite(budgetMs) || budgetMs <= 0) return { attempted: 0 };
     const total = Math.min(budgetMs, SWEEP_MAX_MS);
     const deadline = now() + total;
     scan.complete = false;
-    if (!cooldownRead) {
-      cooldownRead = true;
-      const kept = await store.get(COOLDOWN_KEY).catch(() => undefined);
-      if (typeof kept?.["until"] === "number") cooldownUntil = Math.max(cooldownUntil ?? 0, kept["until"]);
-    }
+    await readCooldown();
     if (cooldownUntil !== undefined && now() < cooldownUntil) return { attempted: 0 };
     if (cooldownUntil !== undefined) await remember(undefined);
     cooldownUntil = undefined;

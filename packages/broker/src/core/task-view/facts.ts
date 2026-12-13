@@ -122,14 +122,18 @@ export async function mergeNoCiOf(store: Pick<DocumentStore, "query">, orgId: Or
 }
 
 /**
- * The `ciSettling` fact: no check has ever reported on the pull requests that wait, and Rovara is still inside the wait that settles whether the repository has CI (`readCi`: a few minutes after its push). Nothing is known to be
- * running, so the view says Rovara is checking, never "Waiting on CI". A repository whose base requires checks has CI by definition and a required check that has not reported has its own words (`required_missing`).
+ * The `ciSettling` fact: Rovara has not yet settled whether the pull requests that wait have CI to wait for, so the view says it is checking, never "Waiting on CI". That is so (1) before merge tracking has read every pull request once
+ * (nothing is known of them, and the page used to read that as "Waiting on CI" for the minutes until the first read), and (2) while no check has ever reported and the wait `readCi` gives a head is not over, or is over but the row has not
+ * been read since (the sweep reads a row every few minutes, so the stored `pending` is older than the clock: the view used to flip to "Waiting on CI" at the wait's end and stay there until the next read said "no CI"). After a read that
+ * came after the wait, a head still `pending` with nothing reported has CI that is slow to start (its workflow files are there), so it says "Waiting on CI". A repository whose base requires checks has CI by definition and a required check that
+ * has not reported has its own words (`required_missing`).
  */
 export async function ciSettlingOf(store: Pick<DocumentStore, "query">, orgId: OrgId, task: TaskRecord, tracked: TrackedReader = () => trackedOf(store, orgId, task), nowMs: number = Date.now()): Promise<{ ciSettling?: true }> {
   const workflow = task.workflow;
   if (workflow === undefined || workflow.stage !== "WAIT_FOR_MERGE" || workflow.pullRequests === undefined || workflow.pullRequests.length === 0) return {};
   const items = await tracked();
-  return items.length > 0 && items.every((item) => noCheckReportedYet(item) && insideNoCiGrace(item, nowMs)) ? { ciSettling: true } : {};
+  if (items.length < workflow.pullRequests.length) return { ciSettling: true };
+  return items.every((item) => noCheckReportedYet(item) && stillSettling(item, nowMs)) ? { ciSettling: true } : {};
 }
 
 /** Nothing has reported on the pull request and nothing names a check to wait for: no required or marked check, and the checks were readable. */
@@ -137,12 +141,14 @@ const noCheckReportedYet = (item: MergeTrackingItem): boolean =>
   item.ci === "pending" && !item.checksEverSeen && item.ciBasis === "all_checks" && (item.ciMissingChecks ?? []).length === 0 && (item.ciMarked ?? []).length === 0 && item.ciUnreadableSince === undefined;
 
 /**
- * Whether the pull request is still inside the wait `readCi` gives a head before it reads "no CI" (`NO_CI_GRACE_MS` from Rovara's push, or from the first time a person's head was seen: `ciClockOf`). Past it, a head that is still
- * `pending` with nothing reported has CI that is slow to start (its workflow files are there), so it says "Waiting on CI" again, never "checking" for ever.
+ * Whether Rovara is still settling "is there CI here" for this pull request: inside the wait `readCi` gives a head before it reads "no CI" (`NO_CI_GRACE_MS` from Rovara's push, or from the first time a person's head was seen: `ciClockOf`), or
+ * past it with the row not read since (its answer is not in yet). A row read after the wait that is still `pending` with nothing reported is CI that is slow to start, so it says "Waiting on CI" again, never "checking" for ever.
  */
-function insideNoCiGrace(item: MergeTrackingItem, nowMs: number): boolean {
+function stillSettling(item: MergeTrackingItem, nowMs: number): boolean {
   const start = item.headByRovara !== false && item.lastRovaraPushAt !== undefined ? Date.parse(item.lastRovaraPushAt) : item.ciMissingSince === undefined ? Number.NaN : Date.parse(item.ciMissingSince);
-  return Number.isFinite(start) && start + NO_CI_GRACE_MS > nowMs;
+  if (!Number.isFinite(start)) return false;
+  const waitEnds = start + NO_CI_GRACE_MS;
+  return waitEnds > nowMs || Date.parse(item.observedAt) < waitEnds;
 }
 
 /** What a change that grew still owes before it can merge (TIER-GROWTH-MERGE): the one reader the merge view, the press and the sessions read too. Undefined where nothing is owed or nothing waits. */
