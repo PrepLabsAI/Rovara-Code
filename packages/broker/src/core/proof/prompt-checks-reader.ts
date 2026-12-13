@@ -1,6 +1,6 @@
 // AI behaviour checks: the broker's read of the artifact a CHECKS run saved (`prompt-checks.json`), and of the earlier ones for the pass count. Task-scoped and bounded like the eval round's reader (`eval-round-reader.ts`): only this task's
 // own operations whose dispatch carried `promptChecks`, only the operation's own folder, only the newest artifact that answers THIS candidate. A read that fails or is too big is no artifact: the proof says "could not check", never a guess.
-import { PROMPT_CHECKS_ARTIFACT, PROMPT_CHECKS_ARTIFACT_MAX_BYTES, readPromptChecksArtifact, promptChecksDigestOf, promptFixCaseIds, type PlanDocument, type PromptChecksArtifact } from "@agentx/contracts";
+import { PROMPT_CHECKS_ARTIFACT, PROMPT_CHECKS_ARTIFACT_MAX_BYTES, PROMPT_CHECK_LIMITS, readPromptChecksArtifact, promptChecksDigestOf, promptFixCaseIds, type PlanDocument, type PromptChecksArtifact } from "@agentx/contracts";
 import { OPERATION_SK_PREFIX } from "../task-flow/keys.js";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
@@ -55,14 +55,21 @@ export async function promptChecksOfTask(deps: Pick<TaskFlowDeps, "companyId" | 
   try { return (await savedArtifacts(deps, task, (found) => found.candidateDigest === candidateDigest)).find((found) => found.candidateDigest === candidateDigest); } catch { return undefined; }
 }
 
-/** What the next dispatch needs of the task's earlier runs for the same approved checks: the pass this is, and (a fix round) the cases to run again. */
-export async function promptChecksPassOf(deps: Pick<TaskFlowDeps, "companyId" | "store" | "artifacts">, task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "companyId">, plan: Pick<PlanDocument, "promptChecks" | "promptRunner">): Promise<{ pass: 1 | 2; only?: string[] }> {
+/**
+ * What the next dispatch needs of the task's earlier runs for the same approved checks: the pass this is, (a fix round) the cases to run again, what those runs already spent of the project's AI, and (review 1213) whether the task's two
+ * passes are used: at most two runs that reached the model (`done`) per approved checks, and the $4 cap is the task's across them (`spentMicros`, a run of unknown spend counting as the whole cap).
+ */
+export async function promptChecksPassOf(deps: Pick<TaskFlowDeps, "companyId" | "store" | "artifacts">, task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "companyId">, plan: Pick<PlanDocument, "promptChecks" | "promptRunner">): Promise<{ pass: 1 | 2; only?: string[]; spentMicros?: number; passesUsed?: true }> {
   if (plan.promptChecks === undefined) return { pass: 1 };
   const digest = promptChecksDigestOf(plan.promptChecks, plan.promptRunner);
   try {
-    const earlier = (await savedArtifacts(deps, task, () => false)).filter((found) => found.checksDigest === digest && found.outcome === "done");
-    if (earlier.length === 0) return { pass: 1 };
+    const mine = (await savedArtifacts(deps, task, () => false)).filter((found) => found.checksDigest === digest);
+    const spentMicros = mine.reduce((sum, found) => sum + (found.usage.calls === 0 ? 0 : found.usage.costMicros ?? PROMPT_CHECK_LIMITS.appCostMicros), 0);
+    const spent = spentMicros === 0 ? {} : { spentMicros };
+    const earlier = mine.filter((found) => found.outcome === "done");
+    if (earlier.length === 0) return { pass: 1, ...spent };
+    if (earlier.length >= 2) return { pass: 2, ...spent, passesUsed: true };
     const fix = promptFixCaseIds(earlier[0]);
-    return { pass: 2, ...(fix.length === 0 ? {} : { only: fix }) };
+    return { pass: 2, ...(fix.length === 0 ? {} : { only: fix }), ...spent };
   } catch { return { pass: 1 }; }
 }

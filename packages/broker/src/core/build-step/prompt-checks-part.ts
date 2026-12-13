@@ -26,8 +26,9 @@ export async function promptChecksPart(deps: Pick<TaskFlowDeps, "artifacts" | "c
   const access = found === undefined || found === "no_key" ? undefined : found;
   const notRun = found === "no_key" ? "no_ai_key" as const : found === undefined ? "not_connected" as const : undefined;
   if (!planned) return { mode: "detect", pass: 1, ...(access === undefined ? {} : { access }) };
-  const { pass, only } = await promptChecksPassOf(deps, task, plan);
-  return { mode: "run", pass, digest, checks: plan.promptChecks!, runner: plan.promptRunner!, ...(only === undefined ? {} : { only }), ...(access === undefined ? {} : { access }), ...(notRun === undefined ? {} : { notRun }) };
+  const { pass, only, spentMicros, passesUsed } = await promptChecksPassOf(deps, task, plan);
+  const stop = passesUsed === true ? "passes_used" as const : notRun;
+  return { mode: "run", pass, digest, checks: plan.promptChecks!, runner: plan.promptRunner!, ...(only === undefined ? {} : { only }), ...(access === undefined ? {} : { access }), ...(stop === undefined ? {} : { notRun: stop }), ...(spentMicros === undefined ? {} : { spentMicros }) };
 }
 
 /** The worker features a dispatch of this part needs: none (an older worker is dropped the member, and the proof then says "Couldn't check"). */

@@ -39,8 +39,8 @@ const NO_HIDDEN = /^[^\p{Cc}\p{Cf}]*$/u;
 const PlainBlock = (max: number) => z.string().min(1).max(max).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value.replace(/[\n\t]/gu, "")), "plain text").refine((value) => value.trim() === value && value.trim() !== "", "no leading or trailing space");
 const PlainLine = (max: number) => z.string().min(1).max(max).regex(NO_HIDDEN, "one plain line").refine((value) => value === value.trim(), "no leading or trailing space");
 
-/** A pattern that cannot run for long: short, and no group that is itself repeated (the usual way a pattern gets slow). */
-const NESTED_REPEAT = /\([^)]*[+*][^)]*\)\s*[+*{]|\([^)]*\{\d*,\d*\}[^)]*\)\s*[+*{]/u;
+/** A pattern that cannot run for long: short, and no repeated group that itself repeats or holds an alternation (`(a|aa)+`: review 1213, the usual ways a pattern gets slow). */
+const NESTED_REPEAT = /\([^)]*[+*][^)]*\)\s*[+*{]|\([^)]*\{\d*,\d*\}[^)]*\)\s*[+*{]|\([^)]*\|[^)]*\)\s*[+*{]/u;
 export const isSafeRegexSource = (pattern: string): boolean => {
   if (pattern.length === 0 || pattern.length > PROMPT_CHECK_LIMITS.regexChars || NESTED_REPEAT.test(pattern) || /\\[1-9]/u.test(pattern)) return false;
   try { new RegExp(pattern, "iu"); return true; } catch { return false; }
@@ -182,7 +182,7 @@ export const PROMPT_CASE_OUTCOMES = ["changed", "already_true", "unsteady_before
 export type PromptCaseOutcome = (typeof PROMPT_CASE_OUTCOMES)[number];
 
 /** Why a case was not compared: fixed codes, never an app's or a judge's own words. */
-export const PROMPT_NOT_COMPARED = ["changed_prompt_not_used", "app_did_not_answer", "too_many_calls", "judge_unreadable", "base_not_run", "stopped", "edited_by_change", "answer_unreadable"] as const;
+export const PROMPT_NOT_COMPARED = ["input_not_sent", "changed_prompt_not_used", "app_did_not_answer", "too_many_calls", "judge_unreadable", "base_not_run", "stopped", "edited_by_change", "answer_unreadable"] as const;
 export type PromptNotCompared = (typeof PROMPT_NOT_COMPARED)[number];
 
 /**
@@ -207,6 +207,7 @@ export const PROMPT_CASE_OUTCOME_WORDS: Readonly<Record<PromptCaseOutcome, strin
   held: "Held", fixed: "Fixed", broke: "Broke", already_failing: "Already failing before",
 });
 export const PROMPT_NOT_COMPARED_WORDS: Readonly<Record<PromptNotCompared, string>> = Object.freeze({
+  input_not_sent: "Not compared: the model call did not carry this input",
   changed_prompt_not_used: "Not compared: the changed prompt was not used for this input",
   app_did_not_answer: "Not compared: the app gave no answer",
   too_many_calls: "Not compared: the app made too many model calls for one run",
@@ -220,7 +221,7 @@ export const PROMPT_NOT_COMPARED_WORDS: Readonly<Record<PromptNotCompared, strin
 // ---- why the whole run could not happen (never a block)
 
 export const PROMPT_NOT_RUN_REASONS = [
-  "no_ai_key", "budget_not_held", "provider_unavailable", "app_did_not_start", "runner_missing", "runner_wrote_nothing", "judge_unavailable", "stopped", "timed_out", "not_connected", "model_not_known", "checks_failed", "not_the_approved_checks", "no_fresh_sandbox",
+  "no_ai_key", "budget_not_held", "provider_unavailable", "app_did_not_start", "runner_missing", "runner_wrote_nothing", "judge_unavailable", "stopped", "timed_out", "not_connected", "model_not_known", "checks_failed", "not_the_approved_checks", "no_fresh_sandbox", "passes_used", "no_install_recipe",
 ] as const;
 export type PromptNotRunReason = (typeof PROMPT_NOT_RUN_REASONS)[number];
 export const PROMPT_NOT_RUN_WORDS: Readonly<Record<PromptNotRunReason, string>> = Object.freeze({
@@ -238,6 +239,8 @@ export const PROMPT_NOT_RUN_WORDS: Readonly<Record<PromptNotRunReason, string>> 
   checks_failed: "Couldn't check: the project's own checks failed first",
   not_the_approved_checks: "Couldn't check: these results are not for the approved checks",
   no_fresh_sandbox: "Couldn't check: no fresh sandbox was available",
+  passes_used: "Couldn't check: this task already used its two AI behaviour check runs and their AI budget",
+  no_install_recipe: "Couldn't check: Rovara cannot install this app's dependencies in a sealed check round yet",
 });
 /** The reasons that offer an "Add a key" action beside Retry. */
 export const PROMPT_NOT_RUN_NEEDS_KEY: ReadonlySet<PromptNotRunReason> = new Set<PromptNotRunReason>(["no_ai_key"]);
@@ -245,6 +248,8 @@ export const PROMPT_NOT_RUN_NEEDS_KEY: ReadonlySet<PromptNotRunReason> = new Set
 // ---- the artifact
 
 const Count = z.number().int().min(0).max(1_000_000);
+/** Micro-dollars (review 1213: `Count`'s bound is $1, so a run that spent more than $1 of its $4 read as no artifact at all). */
+const Micros = z.number().int().min(0).max(100_000_000_000);
 const Short = (max: number) => z.string().max(max);
 const Digest = z.string().regex(/^[a-f0-9]{64}$/u);
 
@@ -316,7 +321,11 @@ export const PromptChecksArtifactSchema = z.object({
   goldenFile: z.enum(["committed", "missing", "different"]).optional(),
   /** The unplanned-change path: the plan had no prompt checks and the detector found AI behaviour changed; what was done about it. */
   unplanned: z.enum(["guards_run", "no_guards", "not_checked"]).optional(),
-  usage: z.object({ calls: Count, costMicros: Count.optional(), judgeCalls: Count.optional(), judgeCostMicros: Count.optional() }).strict(),
+  /**
+   * `judgeMeteredBy` (review 1213): "dollars" when every judge call was priced at the gateway's stated rates and held to the $0.50 cap; "calls" when one could not be priced and the judge was held to its call cap instead (said on the
+   * surfaces). `judgeCapReached`: the judge's cap stopped judging before every case was judged.
+   */
+  usage: z.object({ calls: Count, costMicros: Micros.optional(), judgeCalls: Count.optional(), judgeCostMicros: Micros.optional(), judgeMeteredBy: z.enum(["dollars", "calls"]).optional(), judgeCapReached: z.literal(true).optional() }).strict(),
   /** The project's AI source and model the app's calls went to, for the plan card's "Runs on" line. */
   runsOn: Short(160).optional(),
 }).strict();
@@ -456,6 +465,17 @@ export function promptCheckLineOf(artifact: PromptChecksArtifact | undefined): s
   return `AI behaviour: ${parts.join(", ") || "nothing compared"} (${String(counts.inputs)} ${counts.inputs === 1 ? "input" : "inputs"}, old vs new prompt).`;
 }
 
+/** The judge's call cap when its calls cannot be priced: two blind calls per case (old, new), each with its one retry. */
+export const PROMPT_JUDGE_CALLS_MAX = 4 * PROMPT_CHECK_LIMITS.cases;
+/** How the judge's spend was held, in fixed words: nothing when it was held in dollars and never reached its cap. */
+export function promptJudgeMeterLines(artifact: Pick<PromptChecksArtifact, "usage">): string[] {
+  const usage = artifact.usage;
+  return [
+    ...(usage.judgeMeteredBy === "calls" ? [`The judge's price was not stated, so its spend was held by a call cap (${String(PROMPT_JUDGE_CALLS_MAX)} calls), not by the $${(PROMPT_CHECK_LIMITS.judgeCostMicros / 1_000_000).toFixed(2)} limit.`] : []),
+    ...(usage.judgeCapReached === true ? ["The judge's limit was reached before every input was judged."] : []),
+  ];
+}
+
 // ---- the pull request section (design 4.3). PUBLIC text: counts, fixed words, the judge's name and case numbers. Never an input, an answer, a rule or a judge's reason.
 
 const countWord = (count: number, one: string): string => `${String(count)} ${one}${count === 1 ? "" : "s"}`;
@@ -473,6 +493,7 @@ export function promptCheckSectionLines(artifact: PromptChecksArtifact | undefin
     `Old and new prompt run on ${countWord(artifact.cases.length, "input")}, ${String(PROMPT_RUNS)} times each.${artifact.judge === undefined ? "" : ` Judged by ${artifact.judge.model}${artifact.judge.sameFamily ? ", the same vendor family as your app's model" : ", a different AI company from your app's model"}.`}`,
     "", "| Input | Old | New | Result |", "| --- | --- | --- | --- |", ...rows, "",
     ...(changed.length === 0 ? [] : [`Changed in the model call: ${changed.join(", ")}.`]),
+    ...promptJudgeMeterLines(artifact),
     ...(artifact.goldenFile === "missing" ? ["The approved inputs are not committed in this change (rovara/prompt-cases.jsonl)."] : artifact.goldenFile === "different" ? ["The inputs committed in this change are not the approved ones."] : []),
     "These inputs are a sample. They do not measure every case.",
   ];

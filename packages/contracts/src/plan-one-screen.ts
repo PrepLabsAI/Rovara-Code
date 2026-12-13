@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { estimateWords } from "./money-words.js";
 import { InputFieldSchema, type InputField } from "./task-actions.js";
+import { TaskViewActionSchema } from "./task-view-action.js";
 import { NO_CHECK_KINDS } from "./plan-no-check-kinds.js";
 
 /** The most characters the card's text holds. */
@@ -81,7 +82,11 @@ export const PlanCardRowsSchema = z.object({
 /** What a plan's approval also covers, by kind (fixed list: a lane that needs another kind adds it here, with the view contract). */
 export const ALSO_APPROVING_KINDS = ["setup_change", "sign_up_setup", "fakes", "test_services", "prompt_checks"] as const;
 export type AlsoApprovingKind = (typeof ALSO_APPROVING_KINDS)[number];
-export const AlsoApprovingGroupSchema = z.object({ kind: z.enum(ALSO_APPROVING_KINDS), title: oneLine(80), lines: z.array(oneLine(240)).min(1).max(8), after: oneLine(200).optional() }).strict();
+/**
+ * `actions` (PROMPT-CHECKS): the group's own registry moves, each a `TaskViewAction` with its form (`fields`, the registry's `InputField` list) and the plan's binding, served only to a reader who may decide the plan (the `prompt_checks` group:
+ * `prompt_check.edit`, `prompt_check.delete`, `prompt_check.add`). A surface presses them through the one door like any other action; absent for everyone else.
+ */
+export const AlsoApprovingGroupSchema = z.object({ kind: z.enum(ALSO_APPROVING_KINDS), title: oneLine(80), lines: z.array(oneLine(240)).min(1).max(8), after: oneLine(200).optional(), actions: z.array(TaskViewActionSchema).max(3).optional() }).strict();
 export type AlsoApprovingGroup = z.infer<typeof AlsoApprovingGroupSchema>;
 
 const planOneScreenShape = {

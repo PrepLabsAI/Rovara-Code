@@ -6,7 +6,7 @@ import { z } from "zod";
 import { maybe, listOf, shortText } from "./tolerant-read.js";
 import {
   PROMPT_CASE_OUTCOME_WORDS, PROMPT_CASE_OUTCOMES, PROMPT_CHANGE_WORDS, PROMPT_NOT_COMPARED, PROMPT_NOT_COMPARED_WORDS, PROMPT_NOT_RUN_NEEDS_KEY, PROMPT_NOT_RUN_WORDS, PROMPT_RUNS, PROMPT_SAME_FAMILY_NOTE,
-  promptCheckCountsOf, type PromptCheck, type PromptChecksArtifact,
+  promptCheckCountsOf, promptJudgeMeterLines, type PromptCheck, type PromptChecksArtifact,
 } from "./prompt-checks.js";
 import type { PromptSide } from "./prompt-checks.js";
 
@@ -36,6 +36,8 @@ export interface PromptChecksView {
   state: "done" | "not_run" | "unplanned"; why?: string | undefined; actionIds: string[]; judgeLine?: string | undefined; sameFamily?: boolean | undefined; runsOn?: string | undefined; cases: PromptCaseView[];
   counts?: { inputs: number; changed: number; held: number; fixed: number; broke: number; failed: number; unsteady: number; notCompared: number } | undefined; changed: string[]; sample: string;
   goldenFile?: "committed" | "missing" | "different" | undefined; withAnswers: boolean;
+  /** Review 1213: fixed lines on how the judge's spend was held (by calls when its price was not stated; its cap reached). */
+  notes?: string[] | undefined;
 }
 export const PromptChecksViewSchema: z.ZodType<PromptChecksView, unknown> = z.looseObject({
   /** "done": the run happened. "not_run": it could not (`why` says why, `actions` what can be done). "unplanned": the plan had no prompt checks and the change touched AI behaviour. */
@@ -58,6 +60,7 @@ export const PromptChecksViewSchema: z.ZodType<PromptChecksView, unknown> = z.lo
   goldenFile: maybe(z.enum(["committed", "missing", "different"])),
   /** True when answers and inputs are included (the reader may see them). */
   withAnswers: z.boolean(),
+  notes: listOf(shortText(300), 3).transform((rows) => (rows.length === 0 ? undefined : rows)),
 });
 
 const sideView = (side: PromptSide | undefined, withAnswers: boolean): PromptSideView | undefined => (side === undefined ? undefined : {
@@ -92,5 +95,6 @@ export function promptChecksViewOf(artifact: PromptChecksArtifact | undefined, p
     cases, counts, changed: (artifact.changes ?? []).map((kind) => PROMPT_CHANGE_WORDS[kind]),
     sample: `These ${String(cases.length)} ${cases.length === 1 ? "input is a sample" : "inputs are a sample"}. They do not measure every case.`,
     ...(artifact.goldenFile === undefined ? {} : { goldenFile: artifact.goldenFile }), withAnswers,
+    ...(promptJudgeMeterLines(artifact).length === 0 ? {} : { notes: promptJudgeMeterLines(artifact) }),
   };
 }

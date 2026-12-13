@@ -6,15 +6,20 @@
 // when at least one model call of the new side carried a changed item (the coverage guard, the exec's own ledger). Exact rules are evaluated here in code; `rubric` rules go to the judge in one call per case, old and new answers together in
 // a seeded order. The per-case outcome is the table of `promptCaseOutcomeOf`. A fix round (pass 2) runs only the failed cases and every guard.
 import {
-  PROMPT_CHECK_LIMITS, PROMPT_RUNS, answerPasses, hasRubricRule, promptCaseOutcomeOf,
+  PROMPT_CHECK_LIMITS, PROMPT_JUDGE_CALLS_MAX, PROMPT_RUNS, answerPasses, hasRubricRule, promptCaseOutcomeOf,
   type PromptAnswer, type PromptCaseResult, type PromptCheck, type PromptChecksArtifact, type PromptJudge, type PromptNotCompared, type PromptNotRunReason, type PromptSide,
 } from "@agentx/contracts";
 import { judgeCase, pickJudge, type JudgedAnswer, type PromptJudgeCandidate } from "./prompt-check-judge.js";
 
 /** What one case on one side gave, as the binding read it from the bridge: one entry per run. */
-export interface PromptRunAnswer { readonly answer: string | undefined; readonly printed?: string | undefined; readonly model?: string | undefined }
+/** `carriesInput`: whether the call that gave the answer was asked the case's frozen input (read at the bridge). False: the answer is to another question and is never judged. Absent: not read (a test fake), counted as carried. */
+export interface PromptRunAnswer { readonly answer: string | undefined; readonly printed?: string | undefined; readonly model?: string | undefined; readonly carriesInput?: boolean | undefined }
 export type PromptCaseRunResult =
-  | { readonly ok: true; readonly runs: readonly PromptRunAnswer[]; readonly changedCalls: number; readonly calls: number; readonly costMicros?: number | undefined }
+  | {
+    readonly ok: true; readonly runs: readonly PromptRunAnswer[]; readonly changedCalls: number; readonly calls: number; readonly costMicros?: number | undefined;
+    /** The digests of every request the side made (never their text). With both sides' lists the stage requires a new-side request that differs from every old-side one: the change reached the model call. Absent (a test fake): not checked. */
+    readonly requests?: readonly string[] | undefined;
+  }
   | { readonly ok: false; readonly reason: PromptNotRunReason | PromptNotCompared; readonly calls?: number | undefined; readonly costMicros?: number | undefined };
 
 export interface PromptCheckPorts {
@@ -44,12 +49,14 @@ export interface PromptCheckStageInput {
   readonly concurrency?: number | undefined;
   /** The most the whole stage may take, in milliseconds. Default the design's 10 minutes. */
   readonly stageMs?: number | undefined;
-  /** The most judge calls a task may make (default 16). */
+  /** The most judge calls a task may make when its calls cannot be priced (default `PROMPT_JUDGE_CALLS_MAX`). */
   readonly judgeCallsMax?: number | undefined;
+  /** The most the judge may cost in micro-dollars while its calls are priced (default the owner's $0.50). */
+  readonly judgeCostMicrosMax?: number | undefined;
 }
 
-const RUN_LEVEL: ReadonlySet<string> = new Set<PromptNotRunReason>(["no_ai_key", "budget_not_held", "provider_unavailable", "app_did_not_start", "runner_missing", "runner_wrote_nothing", "judge_unavailable", "stopped", "timed_out", "not_connected", "model_not_known", "checks_failed", "not_the_approved_checks", "no_fresh_sandbox"]);
-const NOT_COMPARED: ReadonlySet<string> = new Set<PromptNotCompared>(["changed_prompt_not_used", "app_did_not_answer", "too_many_calls", "judge_unreadable", "base_not_run", "stopped", "edited_by_change", "answer_unreadable"]);
+const RUN_LEVEL: ReadonlySet<string> = new Set<PromptNotRunReason>(["no_install_recipe", "passes_used", "no_ai_key", "budget_not_held", "provider_unavailable", "app_did_not_start", "runner_missing", "runner_wrote_nothing", "judge_unavailable", "stopped", "timed_out", "not_connected", "model_not_known", "checks_failed", "not_the_approved_checks", "no_fresh_sandbox"]);
+const NOT_COMPARED: ReadonlySet<string> = new Set<PromptNotCompared>(["input_not_sent", "changed_prompt_not_used", "app_did_not_answer", "too_many_calls", "judge_unreadable", "base_not_run", "stopped", "edited_by_change", "answer_unreadable"]);
 
 const cut = (text: string, max: number): string => (text.length <= max ? text : text.slice(0, max));
 
@@ -69,6 +76,122 @@ function failureOf(work: CaseWork): { runLevel?: PromptNotRunReason; notCompared
   return {};
 }
 
+type ReadCase = { item: CaseWork; old: Extract<PromptCaseRunResult, { ok: true }>; new: Extract<PromptCaseRunResult, { ok: true }> };
+const headOf = (check: PromptCheck) => ({ id: check.id, role: check.role, proves: [...check.proves], source: check.source });
+
+/** The runs: a pool of cases, each case old then new (two fresh sealed rounds). A new side is only worth its money when the base side ran. */
+async function runCases(ports: PromptCheckPorts, work: CaseWork[], signal: AbortSignal, concurrency: number | undefined, note: (result: PromptCaseRunResult) => void): Promise<void> {
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const item = work[next]; next += 1;
+      if (item === undefined || signal.aborted) return;
+      item.old = await ports.runCase({ side: "old", check: item.check, runs: PROMPT_RUNS, signal });
+      note(item.old);
+      if (signal.aborted) return;
+      if (item.old.ok) { item.new = await ports.runCase({ side: "new", check: item.check, runs: PROMPT_RUNS, signal }); note(item.new); }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency ?? 2, 4, work.length)) }, () => worker()));
+}
+
+/**
+ * Why a case whose sides were both read is still not compared, or undefined when it can be judged. The coverage guard: a model call of the new side carried a changed item, AND (review 1213) some new-side request differs from every old-side
+ * one (the classifier counts an undecidable call as changed, so on its own it rarely says no; the same frozen input through the same runner gives byte-equal requests unless the change reached the model call). Then every answer must be
+ * read and come from a call that was asked the frozen input.
+ */
+function notComparableOf(found: ReadCase): PromptNotCompared | undefined {
+  const { old, new: fresh } = found;
+  const oldRequests = new Set(old.requests ?? []);
+  const reached = old.requests === undefined || fresh.requests === undefined || fresh.requests.some((digest) => !oldRequests.has(digest));
+  if (fresh.changedCalls < 1 || !reached) return "changed_prompt_not_used";
+  if (old.runs.length !== PROMPT_RUNS || fresh.runs.length !== PROMPT_RUNS) return "answer_unreadable";
+  const answered = [...old.runs, ...fresh.runs];
+  if (answered.some((run) => run.carriesInput === false)) return "input_not_sent";
+  return answered.some((run) => run.answer === undefined) ? "answer_unreadable" : undefined;
+}
+
+/**
+ * The judge's spend for one stage. The owner's $0.50 is metered in DOLLARS while every call is priced at the gateway's stated rates (`cost`); once one is not, the stage falls back to the call cap (two calls per case and side, retries
+ * included) and the artifact says the judge was metered by calls.
+ */
+class JudgeMeter {
+  calls = 0; cost: number | undefined = 0; capReached = false;
+  constructor(private readonly maxCalls: number, private readonly maxCost: number) {}
+  /** The dollars a call may still use (undefined: metered by calls), or "stop" when a cap is reached. */
+  room(): { remainingMicros: number | undefined } | "stop" {
+    if (this.calls >= this.maxCalls) return "stop";
+    if (this.cost !== undefined && this.cost >= this.maxCost) { this.capReached = true; return "stop"; }
+    return { remainingMicros: this.cost === undefined ? undefined : this.maxCost - this.cost };
+  }
+  add(made: { calls: number; costMicros: number | undefined; overBudget?: true }): void {
+    this.calls += made.calls; this.cost = this.cost === undefined || made.costMicros === undefined ? undefined : this.cost + made.costMicros;
+    if (made.overBudget === true) this.capReached = true;
+  }
+  usage(): Partial<PromptChecksArtifact["usage"]> {
+    if (this.calls === 0) return {};
+    return { judgeCalls: this.calls, judgeMeteredBy: this.cost === undefined ? "calls" : "dollars", ...(this.cost === undefined ? {} : { judgeCostMicros: this.cost }), ...(this.capReached ? { judgeCapReached: true as const } : {}) };
+  }
+}
+
+/** The rubric verdicts of a case: each side in its own blind call (review 1213: an answer can never steer the other side's verdicts); both must read, or the case is not judged (undefined). Exact-only cases need no call. */
+async function verdictsOf(found: ReadCase, picked: ReturnType<typeof pickJudge>, meter: JudgeMeter, seed: string, signal: AbortSignal): Promise<JudgedAnswer[] | undefined> {
+  const check = found.item.check;
+  if (!hasRubricRule(check)) return [...found.old.runs, ...found.new.runs].map(() => ({ rules: [], reasons: [] }));
+  const sides: JudgedAnswer[][] = [];
+  for (const runs of [found.old.runs, found.new.runs]) {
+    const room = picked === undefined || signal.aborted ? "stop" : meter.room();
+    if (room === "stop") return undefined;
+    const made = await judgeCase({ judge: picked!.candidate, check, answers: runs.map((run) => run.answer as string), seed, signal, budget: room });
+    meter.add(made);
+    if (made.verdicts === undefined) return undefined;
+    sides.push(made.verdicts);
+  }
+  return [...sides[0]!, ...sides[1]!];
+}
+
+/** One side's answers scored: exact rules in code, the judge's verdicts for the rubric rules. */
+function sideOf(check: PromptCheck, runs: readonly PromptRunAnswer[], judged: readonly JudgedAnswer[], offset: number): PromptSide {
+  const answers: PromptAnswer[] = runs.map((run, index) => {
+    const verdict = judged[offset + index]!;
+    const scored = answerPasses(check.rules, run.answer as string, verdict.rules) ?? { passed: false, perRule: [] };
+    return { text: cut(run.answer as string, PROMPT_CHECK_LIMITS.answerChars), ...(run.printed === undefined ? {} : { printed: cut(run.printed, PROMPT_CHECK_LIMITS.shownChars) }), passed: scored.passed, rules: scored.perRule, ...(verdict.reasons.length === 0 ? {} : { reasons: verdict.reasons }) };
+  });
+  return { runs: runs.length, passes: answers.filter((answer) => answer.passed).length, answers };
+}
+
+/** Which cases have both sides read; the rest say why (and the run-level reasons they carry). */
+function splitRead(work: readonly CaseWork[], results: Map<string, PromptCaseResult>): { readable: ReadCase[]; runLevel: PromptNotRunReason[] } {
+  const readable: ReadCase[] = []; const runLevel: PromptNotRunReason[] = [];
+  for (const item of work) {
+    if (item.old?.ok === true && item.new?.ok === true) { readable.push({ item, old: item.old, new: item.new }); continue; }
+    const failure = item.old === undefined || (item.old.ok && item.new === undefined) ? { notCompared: "stopped" as const } : failureOf(item);
+    if (failure.runLevel !== undefined) runLevel.push(failure.runLevel);
+    results.set(item.check.id, { ...headOf(item.check), notCompared: failure.notCompared ?? "app_did_not_answer" });
+  }
+  return { readable, runLevel };
+}
+
+/** Judges and scores every readable case into `results`; the judge used, when any case was judged. */
+async function scoreCases(readable: readonly ReadCase[], results: Map<string, PromptCaseResult>, judges: PromptCheckPorts["judges"], meter: JudgeMeter, seed: string, signal: AbortSignal): Promise<PromptJudge | undefined> {
+  // The app's model is the one the new side's calls named.
+  const appModel = readable.flatMap(({ new: found }) => found.runs.map((run) => run.model)).find((model) => model !== undefined);
+  const picked = pickJudge(judges, appModel);
+  let judge: PromptJudge | undefined;
+  for (const found of readable) {
+    const check = found.item.check;
+    const head = { ...headOf(check), changedCalls: found.new.changedCalls };
+    const notComparable = notComparableOf(found);
+    if (notComparable !== undefined) { results.set(check.id, { ...head, notCompared: notComparable }); continue; }
+    const judged = await verdictsOf(found, picked, meter, seed, signal);
+    if (judged === undefined) { results.set(check.id, { ...head, notCompared: "judge_unreadable" }); continue; }
+    if (hasRubricRule(check)) judge = picked!.judge;
+    const oldSide = sideOf(check, found.old.runs, judged, 0); const newSide = sideOf(check, found.new.runs, judged, found.old.runs.length);
+    results.set(check.id, { ...head, old: oldSide, new: newSide, outcome: promptCaseOutcomeOf(check.role, oldSide.passes, newSide.passes, PROMPT_RUNS) });
+  }
+  return judge;
+}
+
 export async function runPromptChecks(input: PromptCheckStageInput): Promise<PromptChecksArtifact> {
   const base = { schemaVersion: 1 as const, candidateDigest: input.candidateDigest, checksDigest: input.checksDigest, pass: input.pass, ...(input.runsOn === undefined ? {} : { runsOn: input.runsOn }), ...(input.goldenFile === undefined ? {} : { goldenFile: input.goldenFile }), ...(input.changes === undefined || input.changes.length === 0 ? {} : { changes: [...input.changes] }) };
   const notRun = (reason: PromptNotRunReason, usage: PromptChecksArtifact["usage"] = { calls: 0, costMicros: 0 }): PromptChecksArtifact => ({ ...base, outcome: "not_run", notRunReason: reason, cases: [], usage });
@@ -82,80 +205,22 @@ export async function runPromptChecks(input: PromptCheckStageInput): Promise<Pro
   const timeout = setTimeout(() => stage.abort(new Error("timed out")), input.stageMs ?? PROMPT_CHECK_LIMITS.stageMs);
   const onStop = (): void => stage.abort(new Error("stopped"));
   input.signal.addEventListener("abort", onStop, { once: true });
-  const signal = stage.signal;
   const work = wanted.map((check): CaseWork => ({ check }));
-  let calls = 0; let cost: number | undefined = 0; let judgeCalls = 0;
+  let calls = 0; let cost: number | undefined = 0;
   const note = (result: PromptCaseRunResult): void => { calls += result.calls ?? 0; cost = cost === undefined || result.costMicros === undefined ? undefined : cost + result.costMicros; };
-  try {
-    // 1. The runs: a pool of cases, each case old then new (two fresh sealed rounds).
-    let next = 0;
-    const worker = async (): Promise<void> => {
-      for (;;) {
-        const index = next; next += 1;
-        const item = work[index];
-        if (item === undefined || signal.aborted) return;
-        item.old = await ports.runCase({ side: "old", check: item.check, runs: PROMPT_RUNS, signal });
-        note(item.old);
-        if (signal.aborted) return;
-        // A new side is only worth its money when the base side ran: a case that did not run on the base is not compared.
-        if (item.old.ok) { item.new = await ports.runCase({ side: "new", check: item.check, runs: PROMPT_RUNS, signal }); note(item.new); }
-      }
-    };
-    await Promise.all(Array.from({ length: Math.max(1, Math.min(input.concurrency ?? 2, 4, work.length)) }, () => worker()));
-  } finally { clearTimeout(timeout); input.signal.removeEventListener("abort", onStop); }
+  try { await runCases(ports, work, stage.signal, input.concurrency, note); } finally { clearTimeout(timeout); input.signal.removeEventListener("abort", onStop); }
   const timedOut = stage.signal.aborted && !input.signal.aborted;
   // The hold is released and the gateway's own count replaces ours.
   const closed = await ports.close?.().catch(() => undefined);
   if (closed !== undefined) { calls = closed.calls; cost = closed.costMicros; }
-  const usage = (): PromptChecksArtifact["usage"] => ({ calls, ...(cost === undefined ? {} : { costMicros: cost }), ...(judgeCalls === 0 ? {} : { judgeCalls }) });
+  const meter = new JudgeMeter(input.judgeCallsMax ?? PROMPT_JUDGE_CALLS_MAX, input.judgeCostMicrosMax ?? PROMPT_CHECK_LIMITS.judgeCostMicros);
+  const usage = (): PromptChecksArtifact["usage"] => ({ calls, ...(cost === undefined ? {} : { costMicros: cost }), ...meter.usage() });
 
-  // 2. Which cases have both sides read; the rest say why.
-  const readable: Array<{ item: CaseWork; old: Extract<PromptCaseRunResult, { ok: true }>; new: Extract<PromptCaseRunResult, { ok: true }> }> = [];
-  const runLevel: PromptNotRunReason[] = [];
   const results = new Map<string, PromptCaseResult>();
-  const head = (check: PromptCheck) => ({ id: check.id, role: check.role, proves: [...check.proves], source: check.source });
-  for (const item of work) {
-    if (item.old?.ok === true && item.new?.ok === true) { readable.push({ item, old: item.old, new: item.new }); continue; }
-    const failure = item.old === undefined || (item.old.ok && item.new === undefined) ? { notCompared: "stopped" as const } : failureOf(item);
-    if (failure.runLevel !== undefined) runLevel.push(failure.runLevel);
-    results.set(item.check.id, { ...head(item.check), notCompared: failure.notCompared ?? "app_did_not_answer" });
-  }
+  const { readable, runLevel } = splitRead(work, results);
   // A run that none of its cases could be read for, with a run-level reason (no key, the provider down, a stop...), is a run that could not happen.
   if (readable.length === 0) return notRun(timedOut ? "timed_out" : input.signal.aborted ? "stopped" : (runLevel[0] ?? "runner_wrote_nothing"), usage());
-
-  // 3. The judge, once for the cases with a rubric rule; the app's model is the one the new side's calls named.
-  const appModel = readable.flatMap(({ new: found }) => found.runs.map((run) => run.model)).find((model) => model !== undefined);
-  const picked = pickJudge(ports.judges, appModel);
-  const judgeMax = input.judgeCallsMax ?? 2 * PROMPT_CHECK_LIMITS.cases;
-  let judge: PromptJudge | undefined;
-  for (const { item, old, new: fresh } of readable) {
-    const check = item.check;
-    // The coverage guard: a case counts only when a model call of the new side carried a changed item.
-    if (fresh.changedCalls < 1) { results.set(check.id, { ...head(check), changedCalls: fresh.changedCalls, notCompared: "changed_prompt_not_used" }); continue; }
-    const answered = [...old.runs, ...fresh.runs];
-    if (old.runs.length !== PROMPT_RUNS || fresh.runs.length !== PROMPT_RUNS) { results.set(check.id, { ...head(check), changedCalls: fresh.changedCalls, notCompared: "answer_unreadable" }); continue; }
-    if (answered.some((run) => run.answer === undefined)) { results.set(check.id, { ...head(check), changedCalls: fresh.changedCalls, notCompared: "answer_unreadable" }); continue; }
-    let judged: JudgedAnswer[] | undefined = answered.map(() => ({ rules: [], reasons: [] }));
-    if (hasRubricRule(check)) {
-      if (picked === undefined || judgeCalls >= judgeMax || signal.aborted) judged = undefined;
-      else {
-        const made = await judgeCase({ judge: picked.candidate, check, answers: answered.map((run) => run.answer as string), seed: input.checksDigest, signal });
-        judgeCalls += made.calls; judged = made.verdicts;
-        if (judged !== undefined) judge = picked.judge;
-      }
-    }
-    if (judged === undefined) { results.set(check.id, { ...head(check), changedCalls: fresh.changedCalls, notCompared: "judge_unreadable" }); continue; }
-    const sideOf = (runs: readonly PromptRunAnswer[], offset: number): PromptSide => {
-      const answers: PromptAnswer[] = runs.map((run, index) => {
-        const verdict = judged[offset + index]!;
-        const scored = answerPasses(check.rules, run.answer as string, verdict.rules) ?? { passed: false, perRule: [] };
-        return { text: cut(run.answer as string, PROMPT_CHECK_LIMITS.answerChars), ...(run.printed === undefined ? {} : { printed: cut(run.printed, PROMPT_CHECK_LIMITS.shownChars) }), passed: scored.passed, rules: scored.perRule, ...(verdict.reasons.length === 0 ? {} : { reasons: verdict.reasons }) };
-      });
-      return { runs: runs.length, passes: answers.filter((answer) => answer.passed).length, answers };
-    };
-    const oldSide = sideOf(old.runs, 0); const newSide = sideOf(fresh.runs, old.runs.length);
-    results.set(check.id, { ...head(check), changedCalls: fresh.changedCalls, old: oldSide, new: newSide, outcome: promptCaseOutcomeOf(check.role, oldSide.passes, newSide.passes, PROMPT_RUNS) });
-  }
+  const judge = await scoreCases(readable, results, ports.judges, meter, input.checksDigest, stage.signal);
   const cases = input.checks.flatMap((check) => { const found = results.get(check.id); return found === undefined ? [] : [found]; });
   // Every case that needed the judge and could not be judged: the judge was unavailable, not a verdict on any answer.
   const needsJudge = readable.filter(({ item }) => hasRubricRule(item.check));

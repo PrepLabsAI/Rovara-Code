@@ -11,6 +11,7 @@ export const NO_FORM_TASK_BUTTON_IDS: ReadonlySet<string> = new Set([
   "feedback.fix", "feedback.dismiss", "feedback.answer", "feedback.retry-review", "pull-request.keep",
   "task.close", "task.stop", "task.merge", "task.continue", "task.review", "task.retry-reviews", "pull-request.open", "task.answer",
   "people.view", "people.add", "people.set-role", "people.take-ownership", "task.remind-admins", "design.first", "task.keep-going",
+  "prompt_check.edit", "prompt_check.delete", "prompt_check.add",
 ].map((id) => `rovara_task:${id}`));
 
 /**

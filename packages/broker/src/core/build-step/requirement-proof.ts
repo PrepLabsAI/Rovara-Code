@@ -12,6 +12,7 @@ import type { ChangedFilesRead } from "../proof/pull-request-body.js";
 import { verifiedChangedFiles } from "./changed-files.js";
 import { contentOnlyAwaitsFileList } from "../proof/content-only.js";
 import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
+import { promptCheckLineOf, promptChecksViewOf } from "@agentx/contracts";
 import { approvedCodingPlan, pageAssertionsOfTask, signedInRowsOfTask, proofContextWithBaseRuns } from "./plan-input.js";
 import { proofWithKeptTestRules } from "./test-review-run.js";
 
@@ -86,7 +87,9 @@ function failingTestsOf(read: EvidencePackRead | undefined): Map<string, string[
  */
 export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnType<typeof proofParts>, proof: ProofContext | undefined, files: ChangedFilesRead | undefined, extra: { baseline?: ProofBaseline | undefined; proofLink?: string | undefined; notChecked?: readonly NotCheckedItem[] | undefined; setupFilesExcluded?: number | undefined } = {}): ProofSummary {
   const changed = files?.files ?? [];
-  return buildProofSummary({
+  // PROMPT-CHECKS (finish b): the one-line AI behaviour verdict rides on the record, so the done message in Slack and Linear says it with the proof line.
+  const aiBehaviour = promptCheckLineOf(proof?.promptChecks);
+  const summary = buildProofSummary({
     table: parts?.table ?? { rows: [], notTested: [] }, claimTexts: parts?.claimTexts, checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows, pictures: parts?.pictures, ...parts?.assertionFacts,
     baseline: extra.baseline, failingTests: failingTestsOf(proof?.evidence?.read), proofLink: extra.proofLink, notChecked: extra.notChecked,
     ...(files === undefined || workflow.candidate === undefined ? {} : {
@@ -96,6 +99,9 @@ export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnTyp
       },
     }),
   });
+  // The view contract's `proof.promptChecks`: the block without answers (every reader of the record may see it; the panel with answers is a signed-in source reader's, not served here yet).
+  const block = promptChecksViewOf(proof?.promptChecks, {}, { withAnswers: false });
+  return { ...summary, ...(aiBehaviour === undefined ? {} : { aiBehaviour: aiBehaviour.slice(0, 300) }), ...(block === undefined ? {} : { promptChecks: block as unknown as ProofSummary["promptChecks"] }) };
 }
 
 /** The stored baseline (the nightly's failing tests and a maintainer's marks, while the four results are on) as the record compares it: each failed check's baseline ids. Undefined when there is none: the record then says it cannot tell. */

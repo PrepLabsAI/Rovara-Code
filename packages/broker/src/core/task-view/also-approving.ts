@@ -3,10 +3,10 @@
 //   setup_change   the plan's own "Setup change" section (an outside service, a command, a variable name, a dependency): approving the plan approves exactly these (`plan-setup-changes.ts`).
 //   sign_up_setup  (#2106) the commands that create the test accounts the checks sign in with.   fakes (FAKES-PROD)   test_services (AUTO-SERVICES, informational)   prompt_checks (PROMPT-CHECKS)
 // The three lanes' groups are added by those lanes, through `ALSO_APPROVING_BUILDERS`.
-import { ALSO_APPROVING_KINDS, AlsoApprovingGroupSchema, redactText, type AlsoApprovingGroup, type PlanSetupChangeItem, type WorkflowSnapshot } from "@agentx/contracts";
+import { ALSO_APPROVING_KINDS, AlsoApprovingGroupSchema, promptChecksGroupOf, redactText, type AlsoApprovingGroup, type PlanSetupChangeItem, type PromptCheck, type WorkflowSnapshot } from "@agentx/contracts";
 
 /** What a group builder reads: the plan the card is made from (its own stored document), and the workflow it belongs to. */
-export interface AlsoApprovingInput { plan: { setupChanges?: readonly PlanSetupChangeItem[] | undefined }; workflow?: WorkflowSnapshot | undefined }
+export interface AlsoApprovingInput { plan: { setupChanges?: readonly PlanSetupChangeItem[] | undefined; promptChecks?: readonly PromptCheck[] | undefined }; workflow?: WorkflowSnapshot | undefined }
 export type AlsoApprovingBuilder = (input: AlsoApprovingInput) => AlsoApprovingGroup | undefined;
 
 const line = (text: string, max = 240): string => redactText(text.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/gu, " ").trim()).slice(0, max);
@@ -30,8 +30,19 @@ export const setupChangeGroup: AlsoApprovingBuilder = ({ plan }) => {
   };
 };
 
+/**
+ * PROMPT-CHECKS: the plan's AI behaviour inputs (`promptChecksGroupOf`), each line the PLAN's approved text cut to the group's line bound. Approving the plan approves them and their caps; the edit, delete and add moves ride on the group for a
+ * reader who may decide (plan-card.ts).
+ */
+export const promptChecksGroup: AlsoApprovingBuilder = ({ plan }) => {
+  const group = promptChecksGroupOf(plan);
+  if (group === undefined) return undefined;
+  const cut = (text: string, max: number): string => { const flat = line(text, 10_000); return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`; };
+  return { kind: "prompt_checks", title: group.title, lines: group.lines.slice(0, 8).map((text) => cut(text, 240)).filter((text) => text !== ""), ...(group.after === undefined ? {} : { after: cut(group.after, 200) }) };
+};
+
 /** Every lane's builder, in the order of `ALSO_APPROVING_KINDS` (a lane adds its builder here). */
-export const ALSO_APPROVING_BUILDERS: readonly AlsoApprovingBuilder[] = [setupChangeGroup];
+export const ALSO_APPROVING_BUILDERS: readonly AlsoApprovingBuilder[] = [setupChangeGroup, promptChecksGroup];
 
 /** The groups for a plan: each builder's, in the fixed order of kinds, a group that does not read left out. A builder that throws leaves its group out, never the card. */
 export function alsoApprovingOf(input: AlsoApprovingInput): AlsoApprovingGroup[] {

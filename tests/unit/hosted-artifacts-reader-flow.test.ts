@@ -252,6 +252,9 @@ describe("every other reader of the flow's artifacts, with the hosted reader", (
 
 /** Every source file under core/ (and the proof reader's neighbours) that reads the flow's `artifacts`, and how it behaves on a hosted root. A new reader fails this test until it is classified here and in briefs/lead4/L4-ART-SCOPE.md. */
 const READERS: Record<string, string> = {
+  "core/build-step/prompt-checks-part.ts": "ON: the approved plan's AI behaviour checks (approvedCodingPlan) and the task's earlier prompt-check artifacts (pass, fix cases, spend so far) decide the CHECKS dispatch's promptChecks; an unreadable plan sends none",
+  "core/proof/prompt-checks-reader.ts": "ON: the task's own prompt-checks.json artifacts (only operations whose dispatch carried promptChecks, only their own folders, size-bounded, strict schema) feed the proof rule, the pass count and the per-task spend",
+  "core/task-actions/effects/prompt-checks.ts": "ON: the plan card's AI behaviour moves read the WAITING plan (the task's own folder, digest-checked, through waitingPlanDocumentOf) for their forms and the press; a plan that does not read offers nothing",
   "core/answers/task-context.ts": "ON: authorized task Answers reads its latest document through the company-bound flow reader, additionally held to the task owner/workspace prefix; answer-task-frame.test.ts pins scope and digest",
   "core/build-step/autofix.ts": "ON: the plan's dry-run results refine an unclear check fault (autofix is on by default on hosted; counts bound it)",
   "core/build-step/browser-evidence-part.ts": "ON: the approved plan's browser recipe and project profile decide the signed-out page check (an unreadable plan sends no browser check)",

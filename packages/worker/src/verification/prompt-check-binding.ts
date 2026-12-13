@@ -25,6 +25,7 @@ import { callsByRun, capturingCall, type CapturedCall } from "./prompt-check-ans
 import type { PromptJudgeCandidate } from "./prompt-check-judge.js";
 import type { PromptCaseRunResult, PromptCheckPorts } from "./prompt-check-stage.js";
 import { readContainedReport } from "./report-file.js";
+import { promptInstallFor, type PromptInstall } from "./prompt-check-install.js";
 import { EVAL_WORKER_IMAGE_VARIABLE } from "./eval-wiring.js";
 
 /** What the worker host gives the binding. */
@@ -39,6 +40,8 @@ export interface PromptCheckHost {
   readonly judges: readonly PromptJudgeCandidate[];
   /** Test seams. */
   readonly make?: (config: FreshEvalSandboxConfig) => ReturnType<typeof createFreshEvalSandbox>;
+  /** The app's dependency install for one side's commit (default: the clean proof round's planner on a fresh checkout, `promptInstallFor`). */
+  readonly install?: (input: { side: "old" | "new"; commit: string; signal: AbortSignal }) => Promise<PromptInstall>;
   readonly runDir?: string;
   readonly now?: () => number;
 }
@@ -107,6 +110,9 @@ export function createPromptCheckPorts(input: { host: PromptCheckHost; payload: 
   const { host, payload, runner, pin } = input;
   const access = payload.access;
   if (access === undefined) return "no_ai_key";
+  // Review 1213: the cap is the TASK's across its passes: an earlier run's spend (the broker's sum of the gateway's own counts) is taken off what this run holds. Nothing left: the budget cannot be held.
+  const left = access.hold.maxCostMicros - (payload.spentMicros ?? 0);
+  if (left < 1) return "budget_not_held";
   if (host.gateway === undefined) return "not_connected";
   if (pin === undefined) return "no_fresh_sandbox";
   const image = host.environment[EVAL_WORKER_IMAGE_VARIABLE]?.trim();
@@ -118,9 +124,20 @@ export function createPromptCheckPorts(input: { host: PromptCheckHost; payload: 
   const grant = { company: access.hold.company, project: access.hold.project, selection: access.hold.selection, role: "owner" as const, inputsDigest: access.hold.inputsDigest, provider: "customer" as const, connected: true, maxCalls: access.hold.maxCalls, maxCostMicros: access.hold.maxCostMicros };
   let stage: Promise<MeteredEvalStage | undefined> | undefined;
   // The WHOLE stage's budget is held once, before the first call of any case, and released when the stage closes.
-  const held = (): Promise<MeteredEvalStage | undefined> => (stage ??= openMeteredStage({ grant, meter, calls: grant.maxCalls, costMicros: grant.maxCostMicros }));
+  const held = (): Promise<MeteredEvalStage | undefined> => (stage ??= openMeteredStage({ grant, meter, calls: grant.maxCalls, costMicros: left }));
   const pinModel = rowOnlyPin(access.row);
   const root = host.runDir ?? host.environment["TMPDIR"] ?? "/tmp";
+  // Review 1213 (finish a): the app's dependencies, planned once per side from that side's own commit the clean-proof way and installed in each sealed round before its network exists.
+  const installs = new Map<"old" | "new", Promise<PromptInstall>>();
+  const installOf = (side: "old" | "new", signal: AbortSignal): Promise<PromptInstall> => {
+    let found = installs.get(side);
+    if (found === undefined) {
+      const commit = side === "old" ? pin.baseCommit : pin.candidateCommit;
+      found = (host.install ?? ((request) => promptInstallFor({ directory: pin.directory, commit: request.commit, image, scratchDir: join(pin.round.scratchDir, `deps-${request.side}`), signal: request.signal })))({ side, commit, signal }).catch((): PromptInstall => ({ ok: false }));
+      installs.set(side, found);
+    }
+    return found;
+  };
 
   const runCase = async (request: { side: "old" | "new"; check: PromptCheck; runs: number; signal: AbortSignal }): Promise<PromptCaseRunResult> => {
     const opened = await held();
@@ -130,7 +147,10 @@ export function createPromptCheckPorts(input: { host: PromptCheckHost; payload: 
     const before = opened.usage().calls;
     const runnerBytes = runner.file === undefined ? undefined : await candidateFile(pin.directory, pin.candidateCommit, runner.file, request.signal);
     if (runner.file !== undefined && runnerBytes === undefined) return { ok: false, reason: "runner_missing" };
+    const install = await installOf(request.side, request.signal);
+    if (!install.ok) return { ok: false, reason: "no_install_recipe" };
     const config: FreshEvalSandboxConfig = {
+      ...(install.environment === undefined ? {} : { evalEnvironment: install.environment }),
       docker: host.docker, image, workspace: await host.workspaceKey(), taskId: `${request.check.id}-${request.side}`,
       roundBudgetMs: Math.min(Math.max(1, Math.floor(pin.round.roundBudgetMs)), FRESH_EVAL_RUN_MAX_MS),
       repository: { directory: pin.directory, baseCommit: pin.baseCommit, candidateCommit: pin.candidateCommit },
@@ -155,7 +175,7 @@ export function createPromptCheckPorts(input: { host: PromptCheckHost; payload: 
     const sandbox = (host.make ?? createFreshEvalSandbox)(config);
     const exec = createBridgedEvalExec({ sandbox, runDir: root, modelAllowed: pinModel, changedPrompt: evalChangedPrompt, ...(host.now === undefined ? {} : { now: host.now }) });
     try {
-      const done = await createEvalRunner(exec)({ side: request.side, ids: [request.check.id], runs: request.runs as 1 | 2 | 3, call: capturingCall(opened.call, sink), signal: request.signal });
+      const done = await createEvalRunner(exec)({ side: request.side, ids: [request.check.id], runs: request.runs as 1 | 2 | 3, call: capturingCall(opened.call, sink, request.check.input), signal: request.signal });
       const calls = opened.usage().calls - before;
       if (request.signal.aborted) return { ok: false, reason: "stopped", calls };
       const read = await readContainedReport({ root: done.report.root, cwd: done.report.cwd, argument: done.report.argument, maxBytes: 256 * 1024, notBeforeMs: done.report.notBeforeMs });
@@ -169,8 +189,13 @@ export function createPromptCheckPorts(input: { host: PromptCheckHost; payload: 
       return {
         ok: true, calls,
         // The answer of a run is the last answer the model gave in it (read at the bridge); what the app printed is kept beside it.
-        runs: grouped.map((group, index) => ({ answer: [...group].reverse().find((call) => call.answer !== undefined)?.answer, printed: answers.printed[index], model: group.find((call) => call.model !== undefined)?.model })),
+        runs: grouped.map((group, index) => {
+          const answered = [...group].reverse().find((call) => call.answer !== undefined);
+          return { answer: answered?.answer, printed: answers.printed[index], model: group.find((call) => call.model !== undefined)?.model, carriesInput: answered?.carriesInput === true };
+        }),
         changedCalls: done.changedPromptCalls,
+        // The coverage guard's second half (review 1213): the digests of every request this side made, so the stage can see whether any new-side request differs from every old-side one.
+        requests: sink.flatMap((call) => (call.request === undefined ? [] : [call.request])),
       };
     } catch (error) {
       return { ok: false, reason: reasonOfFailure(error, opened, request.signal), calls: opened.usage().calls - before };

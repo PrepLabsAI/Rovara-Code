@@ -223,7 +223,8 @@ export function provedByWords(proof: ProofSummary): string | undefined {
 export function proofLineForChannels(proof: ProofSummary): string {
   const consistent = consistentProof(proof);
   const methods = checkCounts(proof).fail > 0 ? [] : consistent.requirements.flatMap((requirement) => (requirement.status === "proven" && requirement.provenBy !== undefined ? [requirement.provenBy] : []));
-  return [proofRequirementsSentence(proof), ...provenByWordsOf(methods), ...(proofNotesSentence(proof) === undefined ? [] : [proofNotesSentence(proof)!])].join(" ");
+  // PROMPT-CHECKS (finish b): the AI behaviour checks' own one-line verdict, from the same record, last.
+  return [proofRequirementsSentence(proof), ...provenByWordsOf(methods), ...(proofNotesSentence(proof) === undefined ? [] : [proofNotesSentence(proof)!]), ...(proof.aiBehaviour === undefined ? [] : [proof.aiBehaviour])].join(" ");
 }
 
 /** The proof in one line, for a list row, a Slack or Linear message and the GitHub check: the requirements sentence, which checks proved them, then the checks sentence when there is one. */

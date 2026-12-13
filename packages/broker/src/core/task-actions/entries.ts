@@ -18,6 +18,7 @@ import { performRemindAdmins, remindAdminsWhen } from "./effects/remind-admins.j
 import { performRetryReviews, retryReviewsWhen } from "./effects/retry-reviews.js";
 import { describeDesignFirst, designFirstWhen, performDesignFirst } from "./effects/design-first.js";
 import { describeKeepGoing, keepGoingRisk, keepGoingWhen, performKeepGoing } from "./effects/keep-going.js";
+import { describePromptCheck, performPromptCheck, promptCheckRisk, promptCheckWhen } from "./effects/prompt-checks.js";
 import type { TaskActionEntry } from "./types.js";
 
 const routine = (): TaskActionRisk => "routine";
@@ -54,6 +55,8 @@ export const TASK_ACTION_ENTRIES: readonly TaskActionEntry[] = [
   { id: "task.remind-admins", who: "owner", risk: routine, label: wordsOf("task.remind-admins"), when: (env, task, caller) => remindAdminsWhen(env, task, caller), perform: performRemindAdmins },
   { id: "design.first", who: "plan-decider", risk: money, label: wordsOf("design.first"), when: (env, task, caller) => designFirstWhen(env, task, caller), describe: (env, caller, task, binding) => describeDesignFirst(env, caller, task, binding), perform: performDesignFirst },
   { id: "task.keep-going", who: "owner", risk: keepGoingRisk, label: wordsOf("task.keep-going"), when: (env, task) => keepGoingWhen(env, task), describe: describeKeepGoing, perform: performKeepGoing },
+  // PROMPT-CHECKS: the plan card's AI behaviour inputs (served on the `prompt_checks` group of `alsoApproving`, never as a secondary button). Each press is the plan's Ask for changes, written by Code.
+  ...(["prompt_check.edit", "prompt_check.delete", "prompt_check.add"] as const).map((id): TaskActionEntry => ({ id, who: "plan-decider", risk: promptCheckRisk, label: wordsOf(id), when: promptCheckWhen(id), describe: describePromptCheck(id), perform: performPromptCheck(id) })),
   // Held for the second cut: declared, never offered (a surface lists them as excluded, with their reason).
   { id: "people.add", who: "held", risk: () => "high", label: wordsOf("people.add"), when: heldWhen, perform: performHeld },
   { id: "people.set-role", who: "held", risk: () => "high", label: wordsOf("people.set-role"), when: heldWhen, perform: performHeld },

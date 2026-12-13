@@ -386,8 +386,13 @@ export const PromptChecksPayloadSchema = z.object({
   runner: PromptRunnerSchema.optional(),
   /** A fix round: the cases to run again (a failed one, a broken guard); every guard runs too. */
   only: z.array(z.string().regex(PROMPT_CHECK_ID)).max(8).optional(),
-  /** The reason the run cannot happen at all, known before it starts (no AI key connected, not connected). */
+  /** The reason the run cannot happen at all, known before it starts (no AI key connected, not connected, the task's two passes used). */
   notRun: z.enum(PROMPT_NOT_RUN_REASONS).optional(),
+  /**
+   * Review 1213: what this task's earlier runs of the same approved checks already spent of the project's AI (micro-dollars, the gateway's own counts in their artifacts; a run whose spend is unknown counts as its whole cap). The worker
+   * holds only what is left of the cap, so the $4 is per task across both passes, never per run.
+   */
+  spentMicros: z.number().int().min(0).max(100_000_000_000).optional(),
   access: z.object({
     row: z.enum(PRODUCT_ROWS),
     /** "Vertex AI" or "Anthropic": the project's AI source, for the plan card's "Runs on" line. Never a key or an address. */

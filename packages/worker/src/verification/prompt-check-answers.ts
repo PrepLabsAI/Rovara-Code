@@ -1,11 +1,15 @@
 // AI behaviour checks: what the model answered, read where Rovara sees it (the model helper's side of the bridge), never from what the app or its runner reports. The metered stage's `call` returns the events of one model call
 // (a head, the body in chunks, a settle); this reads the answer text out of them for the wire shape the call used, and keeps one record per call. Nothing here reads a key or a token; the request's own text is never kept (only the
 // model name and whether it carried a changed item, which the exec's ledger counts).
+import { createHash } from "node:crypto";
 import type { EvalMeterReservation, ModelEgressEvent, ModelEgressFamily, ModelEgressFrame } from "@agentx/contracts";
 import { PROMPT_CHECK_LIMITS, productFamilyOf, readModelRequest } from "@agentx/contracts";
 
-/** One model call as the bridge saw it: the model the app asked for, and the text of the answer (undefined when the answer could not be read). */
-export interface CapturedCall { readonly model: string | undefined; readonly answer: string | undefined; readonly ok: boolean }
+/**
+ * One model call as the bridge saw it: the model the app asked for, the text of the answer (undefined when the answer could not be read), a digest of the request's bytes (never its text: only so the old and the new side's requests can be told
+ * apart, the coverage guard's second half) and whether the request carried the case's frozen input (review 1213: an answer counts only when the call that gave it was asked the approved input, so a runner cannot judge a reply to another question).
+ */
+export interface CapturedCall { readonly model: string | undefined; readonly answer: string | undefined; readonly ok: boolean; readonly request?: string | undefined; readonly carriesInput?: boolean | undefined }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const textOf = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
@@ -96,20 +100,46 @@ export function answerOfEvents(row: string, events: readonly ModelEgressEvent[])
   return answer === undefined ? undefined : answer.slice(0, PROMPT_CHECK_LIMITS.answerChars);
 }
 
+const flat = (text: string): string => text.replace(/\s+/gu, " ").trim().toLowerCase();
+/** Every string leaf of a JSON request body, joined (bounded): what the model was asked, as text. */
+function requestText(bytes: Uint8Array): string | undefined {
+  let value: unknown;
+  try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown; } catch { return undefined; }
+  const found: string[] = []; let size = 0;
+  const walk = (node: unknown, depth: number): void => {
+    if (depth > 12 || size > 2_000_000) return;
+    if (typeof node === "string") { found.push(node); size += node.length; }
+    else if (Array.isArray(node)) for (const item of node) walk(item, depth + 1);
+    else if (isRecord(node)) for (const item of Object.values(node)) walk(item, depth + 1);
+  };
+  walk(value, 0);
+  return found.join("\n");
+}
+/** Whether a request carries the case's input (whitespace and case folded; the app may wrap it in its own template). */
+export function requestCarriesInput(bytes: Uint8Array, input: string): boolean {
+  const text = requestText(bytes);
+  return text !== undefined && flat(text).includes(flat(input));
+}
+/** The digest of a request's bytes (the coverage guard compares the old and the new side's sets; the bytes themselves are never kept). */
+export const requestDigestOf = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
+
 /**
- * The stage's metered `call`, with every call recorded in `sink` (model asked for, answer text). The wrapper returns the stage's own result unchanged, so counting, holds and refusals are the stage's; a call that throws is recorded
- * as a failed one and rethrown.
+ * The stage's metered `call`, with every call recorded in `sink` (model asked for, answer text, the request's digest and whether it carried `input`). The wrapper returns the stage's own result unchanged, so counting, holds and refusals
+ * are the stage's; a call that throws is recorded as a failed one and rethrown.
  */
-export function capturingCall(call: EvalMeterReservation["call"], sink: CapturedCall[]): EvalMeterReservation["call"] {
+export function capturingCall(call: EvalMeterReservation["call"], sink: CapturedCall[], input?: string): EvalMeterReservation["call"] {
   return async (frame: ModelEgressFrame) => {
     const read = readModelRequest(frame);
     const model = read.ok ? read.view.model : undefined;
+    const request = requestDigestOf(frame.body);
+    const carriesInput = input === undefined ? undefined : requestCarriesInput(frame.body, input);
+    const seen = { model, request, ...(carriesInput === undefined ? {} : { carriesInput }) };
     try {
       const result = await call(frame);
-      sink.push({ model, answer: answerOfEvents(frame.row, result.events ?? []), ok: result.class === "ok" });
+      sink.push({ ...seen, answer: answerOfEvents(frame.row, result.events ?? []), ok: result.class === "ok" });
       return result;
     } catch (error) {
-      sink.push({ model, answer: undefined, ok: false });
+      sink.push({ ...seen, answer: undefined, ok: false });
       throw error;
     }
   };

@@ -41,10 +41,10 @@ describe("the answer is read where Rovara sees it", () => {
     const sink: Parameters<typeof callsByRun>[0][number][] = [];
     const call = capturingCall(async () => ({ class: "ok", events: events({ choices: [{ message: { content: "Old answer" } }] }), calls: 1, costMicros: 5 }), sink);
     await call(frame("openai", "/v1/chat/completions", { model: "gpt-5", messages: [] }));
-    expect(sink).toEqual([{ model: "gpt-5", answer: "Old answer", ok: true }]);
+    expect(sink).toEqual([{ model: "gpt-5", answer: "Old answer", ok: true, request: expect.stringMatching(/^[a-f0-9]{64}$/u) }]);
     const failing = capturingCall(async () => { throw new Error("stage stopped"); }, sink);
     await expect(failing(frame("openai", "/v1/chat/completions", { model: "gpt-5" }))).rejects.toThrow();
-    expect(sink[1]).toEqual({ model: "gpt-5", answer: undefined, ok: false });
+    expect(sink[1]).toEqual({ model: "gpt-5", answer: undefined, ok: false, request: expect.stringMatching(/^[a-f0-9]{64}$/u) });
   });
 
   it("calls are split by run: one each when they line up, the runner's own counts only when they add up, else not at all", () => {
@@ -92,14 +92,15 @@ describe("the judge is blind, and the answers are data", () => {
   });
 
   it("gives the verdicts back in the answers' own order", async () => {
-    // The judge passes the answer it sees as number 1 only; the verdict of the ORIGINAL first answer must be found where that answer went.
-    const order = seededOrder(3, "d:ai1");
-    const judge: PromptJudgeCandidate = { model: "j", complete: async () => reply(3, (index) => index === 0) };
+    // The judge passes the answer it sees as number 1 only; the verdict must be found where THAT answer is in the original order (review 1213: the order is random per judging, so it is read off the request).
+    let user = "";
+    const judge: PromptJudgeCandidate = { model: "j", complete: async (request) => { user = request.user; return reply(3, (index) => index === 0); } };
     const made = await judgeCase({ judge, check: input, answers: ["a", "b", "c"], seed: "d", signal: new AbortController().signal });
+    const first = /n=1>>\n([^\n]*)\n/u.exec(user)![1]!;
     const passed = made.verdicts!.map((verdict) => verdict.rules[0]);
     expect(passed.filter(Boolean)).toHaveLength(1);
-    expect(passed.indexOf(true)).toBe(order[0]);
-    expect(made.verdicts![order[0]!]!.reasons).toEqual(["r0"]);
+    expect(passed.indexOf(true)).toBe(["a", "b", "c"].indexOf(first));
+    expect(made.verdicts![["a", "b", "c"].indexOf(first)]!.reasons).toEqual(["r0"]);
   });
 
   it("a reply that is not the strict shape is asked again once, then the case is unreadable, never a pass or a fail", async () => {
@@ -118,7 +119,7 @@ describe("the judge is blind, and the answers are data", () => {
 
   it("a case with no rubric rule needs no judge and makes no call", async () => {
     const judge: PromptJudgeCandidate = { model: "j", complete: async () => { throw new Error("must not be called"); } };
-    expect(await judgeCase({ judge, check: { id: "ai2", input: "x", rules: [{ kind: "contains", text: "x" }] }, answers: ["a"], seed: "d", signal: new AbortController().signal })).toEqual({ verdicts: [{ rules: [], reasons: [] }], calls: 0 });
+    expect(await judgeCase({ judge, check: { id: "ai2", input: "x", rules: [{ kind: "contains", text: "x" }] }, answers: ["a"], seed: "d", signal: new AbortController().signal })).toEqual({ verdicts: [{ rules: [], reasons: [] }], calls: 0, costMicros: 0 });
   });
 });
 
@@ -139,9 +140,10 @@ describe("the stage", () => {
     // The guard's runs: three answers for three runs.
     const fixed: PromptCheckPorts = { ...ports, runCase: async (request) => (request.check.id === "ai2" ? answers(["a", "b", "c"]) : ports.runCase(request)) };
     const artifact = await stage(fixed);
-    expect(artifact).toMatchObject({ outcome: "done", checksDigest: digest, pass: 1, judge: { model: "claude-haiku-5-5", sameFamily: false }, usage: { calls: 18, costMicros: 90_000, judgeCalls: 1 } });
+    // Review 1213: one blind call per side, so an answer can never steer the other side's verdicts; the judge's fake is unpriced, so it is metered by calls.
+    expect(artifact).toMatchObject({ outcome: "done", checksDigest: digest, pass: 1, judge: { model: "claude-haiku-5-5", sameFamily: false }, usage: { calls: 18, costMicros: 90_000, judgeCalls: 2, judgeMeteredBy: "calls" } });
     expect(artifact.cases.map((found) => [found.id, found.outcome, found.old?.passes, found.new?.passes])).toEqual([["ai1", "changed", 0, 3], ["ai2", "held", 3, 3]]);
-    expect(calls.n).toBe(1);
+    expect(calls.n).toBe(2);
     // The answer kept is the model's, and what the app printed sits beside it.
     expect(artifact.cases[0]!.new!.answers[0]).toMatchObject({ text: "Refund it now.", printed: "printed Refund it now.", passed: true });
   });
