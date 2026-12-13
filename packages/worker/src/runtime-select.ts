@@ -13,6 +13,7 @@ import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
 import { DEFAULT_NODE_MAJOR, detectNodeMajor } from "./env-detect/node-version.js";
 import { chooseJava, DEFAULT_JAVA_MAJOR, JAVA_PROGRAMS } from "./runtime-java.js";
 import { choosePython, isPythonProgram } from "./runtime-python.js";
+import { chooseGo } from "./runtime-go.js";
 import { chooseRust, isRustProgram, RUSTUP_BIN } from "./runtime-rust.js";
 
 /** Where the image keeps the Nodes that are not the default (environments/base/Dockerfile). Node 22 is the image's own and has no folder. */
@@ -161,7 +162,18 @@ const rustChooser: Chooser = {
   },
 };
 
-const CHOOSERS: readonly Chooser[] = [nodeChooser, javaChooser, pythonChooser, rustChooser];
+// ---- Go (nothing to select: the `go` command switches toolchains itself; this records which Go that is)
+
+const goChooser: Chooser = {
+  tool: "go",
+  files: ["go.mod"],
+  async choose(reader) {
+    const choice = chooseGo(await readVersions({ ...reader, truncated: false }, "."));
+    return choice === undefined ? undefined : { used: { go: choice.used } };
+  },
+};
+
+const CHOOSERS: readonly Chooser[] = [nodeChooser, javaChooser, pythonChooser, rustChooser, goChooser];
 
 /** The decisions of one directory, for the tools not yet decided. */
 async function decideIn(directory: string, undecided: readonly Chooser[], catalogue: Catalogue, workspaceRoot: string): Promise<Map<Chooser, Decision>> {

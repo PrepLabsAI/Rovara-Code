@@ -115,6 +115,9 @@ async function fromManifests(text: Text, at: (name: string) => string, add: Add)
   const goMod = await text("go.mod");
   const go = goMod === undefined ? null : /^go\s+(\d[\w.]*)\s*$/mu.exec(goMod);
   if (go !== null) add("go", go[1]!, at("go.mod"), go[0]);
+  // `toolchain go1.22.5`: the Go the module wants its commands run with (the `go` command switches to it when its own is older).
+  const toolchain = goMod === undefined ? null : /^toolchain\s+go(\d[\w.]*)\s*$/mu.exec(goMod);
+  if (toolchain !== null) add("go", toolchain[1]!, at("go.mod"), toolchain[0]);
   const pyproject = await text("pyproject.toml");
   const python = pyproject === undefined ? null : /^\s*requires-python\s*=\s*["']([^"']+)["']/mu.exec(pyproject);
   if (python !== null) add("python", python[1]!, at("pyproject.toml"), python[0]);
