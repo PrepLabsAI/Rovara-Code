@@ -1,24 +1,21 @@
 name: AWS Emulator engine update
 
-# Weekly (and by hand): finds AWS's newest SIGNED AWS Emulator release, and when it is newer than the pin opens a pull request that moves the pins: Code's service table, the package sha256, the fork's
-# regenerated front (a branch and a pin branch on the fork) and the Foundation template pins. The pull request is labelled `emulator-update` and `full-ci` and is NEVER merged here; a person reviews it.
-# Everything is in scripts/aws-emulator/weekly-update.sh (run it with DRY_RUN=1 anywhere to see what it would do); the signature and sha256 check is scripts/aws-emulator/verify-engine-package.sh and
-# has no skip: a published package that does not verify fails this run loudly.
+# Weekly (and by hand): finds AWS's newest SIGNED AWS Emulator release and, when it is newer than the pin, PREPARES the update: the new service table and package sha256 for Code, the fork's regenerated front,
+# the Foundation template pins, and the touched tests. It publishes nothing. When there is an update it uploads the two commits (as `git format-patch` files) and the checked state file as the workflow
+# artifact `emulator-update`, and opens (or updates) ONE issue labelled `emulator-update` that names the release, the differences, the checks and the controller's commands. A quiet week does nothing.
 #
-# What it does NOT do: build the image, pin its digest, or touch AWS. It holds no cloud credential (no OIDC, no access key). The image build (CodeBuild in beta) and `scripts/local-aws-image.ts pin`
-# are the controller's steps, written into the pull request this job opens.
+# There is no personal access token, no secret and no write token: the job's own GITHUB_TOKEN reads the repository and writes issues (the two permissions below), and nothing else.
+# The controller publishes: `scripts/aws-emulator/publish-update.sh <run id>` on the Mac with its own `gh` login downloads the artifact, re-verifies the package's sha256 and signature itself (never trusting the
+# artifact alone), re-applies the commits as m2, re-runs the table `--check`, runs gitleaks and the port guard on both ranges, pushes the fork branches and the Code branch, opens the pull request (`emulator-update`,
+# `full-ci`) and closes the issue. Nothing here merges anything: a person reviews the pull request.
 #
-# Two secrets (the owner adds them; GITHUB_TOKEN cannot do either job: this repository's setting stops Actions from creating pull requests, and a token of another repository is needed for the fork):
-#   ROVARA_CODE_PR_TOKEN          fine-grained personal access token, resource owner PrepLabsAI, ONLY this repository: Contents (read and write), Pull requests (read and write), Metadata (read).
-#                                 It pushes the branch `emulator-update/engine-<release>` and opens the pull request; a pull request opened with a personal token also starts the pull request CI.
-#   ROVARA_LOCAL_AWS_FORK_TOKEN   fine-grained personal access token, resource owner rovaracli, ONLY rovaracli/rovara-local-aws: Contents (read and write), Pull requests (read and write), Metadata (read).
-#                                 It pushes the fork's branches `rovara/engine-<release>` and `snapshot/<12>` (never a force push, never main) and opens the fork's pull request.
-# Without either secret a scheduled or manual run fails at its publish step, naming the missing secret (nothing is published). Run it with dry_run to see the whole update without them.
+# Everything is in scripts/aws-emulator/weekly-update.sh (phases fetch, prepare, notify); the signature and sha256 check is scripts/aws-emulator/verify-engine-package.sh and has no skip: a published package
+# that does not verify fails this run loudly. The job holds no cloud credential (no OIDC, no access key) and never builds or pins the image: those are the controller's steps, written into the pull request.
 on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Resolve, regenerate and test, but push and open nothing
+        description: Prepare and test, upload the artifact, but open no issue
         type: boolean
         default: false
   schedule:
@@ -26,7 +23,7 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
+  issues: write
 
 concurrency:
   group: aws-emulator-update
@@ -51,22 +48,35 @@ jobs:
         with:
           go-version: "1.26.11"
           cache: false
+      # The only step before the last that holds the job token, and it runs gh only: it reads AWS's release list and whether an update pull request is already open, into files.
+      - name: Read the release list and the open update pull requests
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          UPDATE_WORKDIR: ${{ runner.temp }}/emulator-update
+        run: bash scripts/aws-emulator/weekly-update.sh fetch
       - name: Install and build
         run: |
           npm ci --ignore-scripts
           npx tsc -b
-      # No write token in this step: it runs npm, the build, the tests and the fork's Go code. It leaves the two commits and $RUNNER_TEMP/emulator-update/publish.state.
-      - name: Find the newest signed release and prepare the update (no write token)
+      # NO token in this step (the script refuses to start with one): it runs npm, the build, the tests and the fork's Go code. It leaves the two commits as patches and the state file in $UPDATE_WORKDIR/artifact.
+      - name: Find the newest signed release and prepare the update (no token)
+        id: prepare
         env:
-          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
-          GITHUB_TOKEN: ${{ github.token }}
           UPDATE_WORKDIR: ${{ runner.temp }}/emulator-update
         run: bash scripts/aws-emulator/weekly-update.sh prepare
-      # The only step that sees the two write tokens: git push (hooks off) and gh, nothing else.
-      - name: Push the branches and open the update pull requests
-        if: ${{ !inputs.dry_run }}
+      - name: Upload the prepared update
+        if: ${{ steps.prepare.outputs.updated == 'true' }}
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: emulator-update
+          path: ${{ runner.temp }}/emulator-update/artifact
+          if-no-files-found: error
+          retention-days: 30
+      # Holds the job token and runs gh only: opens (or updates) the one issue for the controller.
+      - name: Open or update the emulator-update issue
+        if: ${{ steps.prepare.outputs.updated == 'true' && !inputs.dry_run }}
         env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
           UPDATE_WORKDIR: ${{ runner.temp }}/emulator-update
-          ROVARA_CODE_PR_TOKEN: ${{ secrets.ROVARA_CODE_PR_TOKEN }}
-          ROVARA_LOCAL_AWS_FORK_TOKEN: ${{ secrets.ROVARA_LOCAL_AWS_FORK_TOKEN }}
-        run: bash scripts/aws-emulator/weekly-update.sh publish
+        run: bash scripts/aws-emulator/weekly-update.sh notify

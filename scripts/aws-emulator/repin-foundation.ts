@@ -30,15 +30,17 @@ if (oldRelease === undefined || newRelease === undefined || !RELEASE.test(oldRel
 }
 
 // 1. the stored snapshots: exactly one Starter value each, moved as text (never -u).
-const oldValue = `"Value": "rovara-local-aws-${oldRelease}"`;
-const newValue = `"Value": "rovara-local-aws-${newRelease}"`;
-for (const path of SNAPSHOTS) {
-  const text = readFileSync(path, "utf8");
-  const count = text.split(oldValue).length - 1;
-  const already = text.split(newValue).length - 1;
-  if (count === 0 && already === 1) continue; // moved by an earlier run of this script
-  if (count !== 1) fail(`${path} holds the old Starter value ${String(count)} times, expected exactly once`);
-  writeFileSync(path, text.replace(oldValue, newValue));
+function moveSnapshots(from: string, to: string): void {
+  const oldValue = `"Value": "rovara-local-aws-${from}"`;
+  const newValue = `"Value": "rovara-local-aws-${to}"`;
+  for (const path of SNAPSHOTS) {
+    const text = readFileSync(path, "utf8");
+    const count = text.split(oldValue).length - 1;
+    const already = text.split(newValue).length - 1;
+    if (count === 0 && already === 1) continue; // moved by an earlier run of this script
+    if (count !== 1) fail(`${path} holds the old Starter value ${String(count)} times, expected exactly once`);
+    writeFileSync(path, text.replace(oldValue, newValue));
+  }
 }
 
 // 2. the Foundation hash pins, one failing assertion per round (an assertion throws at its first mismatch). The default reporter prints the full Expected and Received values (the JSON reporter cuts them short).
@@ -51,23 +53,29 @@ const run = (): { failures: string[] } => {
   return { failures: blocks };
 };
 
-for (let round = 1; round <= 6; round += 1) {
-  const { failures } = run();
-  if (failures.length === 0) {
-    process.stdout.write(`repin-foundation: ${oldRelease} -> ${newRelease}: pins settled after ${String(round - 1)} hash change(s)\n`);
-    process.exit(0);
-  }
+/** Moves the one failing Foundation pin named by a failure message to the value the test received. */
+function repinOne(failures: readonly string[]): void {
   if (failures.length !== 1) fail(`${String(failures.length)} assertions fail, expected one Foundation pin at a time:\n${failures.map((message) => message.slice(0, 300)).join("\n---\n")}`);
   const message = failures[0]!;
   const label = /AssertionError: (.*?): expected '/u.exec(message)?.[1];
   const expected = /Expected: "([0-9a-f]{64})"/u.exec(message)?.[1];
   const received = /Received: "([0-9a-f]{64})"/u.exec(message)?.[1];
-  if (label === undefined || expected === undefined || received === undefined) fail(`a failure that is not a hash pin:\n${message.slice(0, 600)}`);
-  if (!/Foundation/u.test(label!)) fail(`a failing pin that is not the Foundation's (${label!}): this is not only the engine's tag value`);
+  if (label === undefined || expected === undefined || received === undefined) return fail(`a failure that is not a hash pin:\n${message.slice(0, 600)}`);
+  if (!/Foundation/u.test(label)) return fail(`a failing pin that is not the Foundation's (${label}): this is not only the engine's tag value`);
   const text = readFileSync(LEGACY, "utf8");
-  const count = text.split(`"${expected!}"`).length - 1;
-  if (count !== 1) fail(`the old pin ${expected!} appears ${String(count)} times in the test file, expected exactly once`);
-  writeFileSync(LEGACY, text.replace(`"${expected!}"`, `"${received!}"`));
-  process.stdout.write(`repin-foundation: ${label!}: ${expected!.slice(0, 8)}... -> ${received!.slice(0, 8)}...\n`);
+  const count = text.split(`"${expected}"`).length - 1;
+  if (count !== 1) fail(`the old pin ${expected} appears ${String(count)} times in the test file, expected exactly once`);
+  writeFileSync(LEGACY, text.replace(`"${expected}"`, `"${received}"`));
+  process.stdout.write(`repin-foundation: ${label}: ${expected.slice(0, 8)}... -> ${received.slice(0, 8)}...\n`);
+}
+
+moveSnapshots(oldRelease!, newRelease!);
+for (let round = 1; round <= 6; round += 1) {
+  const { failures } = run();
+  if (failures.length === 0) {
+    process.stdout.write(`repin-foundation: ${oldRelease!} -> ${newRelease!}: pins settled after ${String(round - 1)} hash change(s)\n`);
+    process.exit(0);
+  }
+  repinOne(failures);
 }
 fail("the pins did not settle after six rounds");

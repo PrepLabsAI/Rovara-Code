@@ -1,9 +1,12 @@
-// The weekly AWS Emulator engine updater's logic (the workflow .github/workflows/aws-emulator-update.yml only orders the steps and holds the tokens).
+// The weekly AWS Emulator engine updater's logic (the workflow .github/workflows/aws-emulator-update.yml only orders the steps; it holds no secret and no write token, and scripts/aws-emulator/publish-update.sh is
+// the controller's local step that re-verifies everything and publishes).
 //
-//   node scripts/aws-emulator/update-engine.ts resolve --out <new directory>
+//   node scripts/aws-emulator/update-engine.ts resolve --out <new directory> [--only <release>] [--releases-file <file>]
 //        Finds AWS's NEWEST SIGNED release that is newer than the pin: lists aws/aws-emulator's releases (newest first), and for each candidate with a scores asset runs
 //        scripts/aws-emulator/verify-engine-package.sh (sha256 + gpgv VALIDSIG by the pinned signer). A candidate whose package or signature is not published yet is skipped; a package that is
 //        published and does NOT verify stops the run (exit 1): that is never skipped. Writes <out>/resolved.json and prints it. Exit 10 = nothing newer is signed, nothing to do.
+//        --only <release> considers that one release (the controller's re-verification of a prepared update; a release that is not published or does not verify fails). --releases-file reads the release list
+//        from a file instead of the network (the workflow lists the releases in an earlier step that holds the job token, so this step holds none).
 //   node scripts/aws-emulator/update-engine.ts apply --resolved <resolved.json>
 //        Moves the pins in gen-service-table.ts (version, commit, scores sha256) and HOSTED_AWS_EMULATOR_BUILD.engineDebSha256 to the resolved release. Nothing else.
 //   node scripts/aws-emulator/update-engine.ts set-fork-commit --commit <40 hex>
@@ -14,8 +17,13 @@
 //   node scripts/aws-emulator/update-engine.ts set-models-sha --fork <fork checkout> --sha <64 hex>
 //   node scripts/aws-emulator/update-engine.ts diff --old <table.json> --new <table.json>
 //        Markdown: the services, protocols, operations and scores that moved between two tables.
+//   node scripts/aws-emulator/update-engine.ts state-get --file <publish.state> <KEY>
+//        Parses the prepared update's state file STRICTLY (every key, in order, each value of its exact shape, nothing else; see parseState) and prints one value. The file is data, never sourced.
+//   node scripts/aws-emulator/update-engine.ts files code|fork
+//        The only paths the update's Code commit / fork commit may change, one per line (the prepare phase stages exactly these; the publish script refuses a commit that changes anything else).
 //
-// Node runs this file directly, so only erasable syntax and only Node's own modules. Every network call is a read of a public address; no credential is read here except GITHUB_TOKEN (optional, rate limit only).
+// Node runs this file directly, so only erasable syntax and only Node's own modules. Every network call is a read of a public address; no credential is read here (GITHUB_TOKEN, optional and for the rate limit only, is read
+// when set; the workflow's prepare step holds none and reads the release list from a file).
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -93,6 +101,59 @@ export function pickNewestSigned(candidates: ReadonlyArray<{ version: string }>,
     skipped.push(candidate.version);
   }
   return undefined;
+}
+
+/** The paths the Code commit of an update may change (the weekly-update.sh prepare phase stages exactly these; publish-update.sh refuses a commit that touches another path). */
+export const CODE_COMMIT_FILES: readonly string[] = [
+  "packages/contracts/src/generated/aws-emulator-services.json",
+  "packages/contracts/src/generated/aws-emulator-services.ts",
+  "packages/contracts/src/generated/aws-emulator-not-implemented.json",
+  "scripts/aws-emulator/gen-service-table.ts",
+  "packages/contracts/src/hosted-aws-emulator.ts",
+  "tests/contract/legacy-templates.test.ts",
+  "tests/contract/__snapshots__/legacy-templates.test.ts.snap",
+  "tests/contract/__snapshots__/named-templates.test.ts.snap",
+];
+
+/** The paths the fork commit of an update may change. */
+export const FORK_COMMIT_FILES: readonly string[] = [
+  "front/tools/gen/main.go",
+  "front/services_gen.go",
+  "front/services_gen_report.txt",
+  "README.md",
+  "front/planned_test.go",
+  "front/tools/all_services_differential.py",
+  "front/tools/route_differential.py",
+];
+
+/** The keys of the prepared update's state file, in the order they are written, each with the exact shape of its value. */
+export const STATE_KEYS = {
+  NEW: /^1\.0\.[0-9]{1,5}$/u, // the release moved to
+  OLD: /^1\.0\.[0-9]{1,5}$/u, // the release moved from
+  OLD_FORK: /^[0-9a-f]{40}$/u, // the fork commit Code pinned before
+  FORK_SHA: /^[0-9a-f]{40}$/u, // the fork commit the prepare phase made
+  CODE_SHA: /^[0-9a-f]{40}$/u, // the Code commit the prepare phase made
+  CODE_BASE: /^[0-9a-f]{40}$/u, // the Code commit it was made on (mainline when the job ran)
+  DEB_SHA256: /^[0-9a-f]{64}$/u, // the verified package's sha256
+} as const;
+export type StateKey = keyof typeof STATE_KEYS;
+export type State = Record<StateKey, string>;
+
+/** The state file, parsed strictly: exactly the seven keys in order, one `KEY=value` line each, each value of its exact shape, a final newline, nothing else (no blank line, comment, space, quote or extra key). It is data: never sourced or evaluated. */
+export function parseState(text: string): State {
+  if (text.length > 1024 || !text.endsWith("\n")) return fail("the state file is not well formed (size or final newline)");
+  const lines = text.slice(0, -1).split("\n");
+  const keys = Object.keys(STATE_KEYS) as StateKey[];
+  if (lines.length !== keys.length) return fail(`the state file must hold exactly ${String(keys.length)} lines, it holds ${String(lines.length)}`);
+  const state: Partial<State> = {};
+  keys.forEach((key, index) => {
+    const line = lines[index]!;
+    if (!line.startsWith(`${key}=`)) return fail(`the state file's line ${String(index + 1)} must be ${key}=<value>`);
+    const value = line.slice(key.length + 1);
+    if (!STATE_KEYS[key].test(value)) return fail(`the state file's ${key} is not well formed`);
+    state[key] = value;
+  });
+  return state as State;
 }
 
 const replaceOnce = (text: string, pattern: RegExp, replacement: string, what: string): string => {
@@ -218,7 +279,11 @@ function currentPins(): { version: string; signer: string; baseUrl: string } {
   return { version, signer, baseUrl };
 }
 
-async function listReleases(): Promise<ReleaseInfo[]> {
+async function listReleases(file: string | undefined): Promise<ReleaseInfo[]> {
+  if (file !== undefined) {
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    return Array.isArray(parsed) ? (parsed as ReleaseInfo[]) : fail(`${file} is not a list of releases`);
+  }
   const headers: Record<string, string> = { accept: "application/vnd.github+json", "user-agent": "rovara-engine-updater" };
   if (process.env.GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
   const response = await fetch(`https://api.github.com/repos/${SOURCE_REPOSITORY}/releases?per_page=100`, { headers });
@@ -233,9 +298,11 @@ function verifyPackage(version: string, directory: string, pins: { signer: strin
   return fail(`the signed package of ${version} did NOT verify (exit ${String(result.status)}): ${result.stderr.trim()}`);
 }
 
-async function resolveCommand(out: string): Promise<number> {
+async function resolveCommand(out: string, only: string | undefined, releasesFile: string | undefined): Promise<number> {
   const pins = currentPins();
-  const candidates = candidateReleases(await listReleases(), pins.version);
+  if (only !== undefined && releasePatch(only) === undefined) return fail(`--only is not an engine release: ${only}`);
+  const candidates = candidateReleases(await listReleases(releasesFile), pins.version).filter((candidate) => only === undefined || candidate.version === only);
+  if (only !== undefined && candidates.length !== 1) return fail(`release ${only} is not a published release newer than the pin ${pins.version} with a scores file`);
   if (candidates.length === 0) {
     process.stdout.write(`nothing newer than ${pins.version} has a published scores file\n`);
     return EXIT_NOTHING_NEWER;
@@ -268,6 +335,11 @@ async function resolveCommand(out: string): Promise<number> {
   return 0;
 }
 
+const optionalArgOf = (args: readonly string[], name: string): string | undefined => {
+  const index = args.indexOf(name);
+  return index < 0 ? undefined : argOf(args, name);
+};
+
 const argOf = (args: readonly string[], name: string): string => {
   const index = args.indexOf(name);
   const value = index < 0 ? undefined : args[index + 1];
@@ -278,7 +350,7 @@ export async function main(argv: readonly string[]): Promise<number> {
   const [command, ...args] = argv;
   switch (command) {
     case "resolve":
-      return resolveCommand(resolve(argOf(args, "--out")));
+      return resolveCommand(resolve(argOf(args, "--out")), optionalArgOf(args, "--only"), optionalArgOf(args, "--releases-file"));
     case "apply": {
       const resolved = JSON.parse(readFileSync(resolve(argOf(args, "--resolved")), "utf8")) as Resolved;
       writeFileSync(join(ROOT, GEN_SCRIPT), rewriteGenPins(read(GEN_SCRIPT), resolved));
@@ -313,8 +385,20 @@ export async function main(argv: readonly string[]): Promise<number> {
       process.stdout.write(diffTables(load(argOf(args, "--old")), load(argOf(args, "--new"))));
       return 0;
     }
+    case "state-get": {
+      const key = args[args.length - 1] as StateKey;
+      if (!(key in STATE_KEYS)) return fail(`state-get: unknown key ${String(key)}`);
+      process.stdout.write(parseState(readFileSync(resolve(argOf(args, "--file")), "utf8"))[key]);
+      return 0;
+    }
+    case "files": {
+      const kind = args[0];
+      if (kind !== "code" && kind !== "fork") return fail("files: code or fork");
+      process.stdout.write(`${(kind === "code" ? CODE_COMMIT_FILES : FORK_COMMIT_FILES).join("\n")}\n`);
+      return 0;
+    }
     default:
-      return fail("usage: node scripts/aws-emulator/update-engine.ts resolve|apply|set-fork-commit|fork-pins|set-models-sha|diff ...");
+      return fail("usage: node scripts/aws-emulator/update-engine.ts resolve|apply|set-fork-commit|fork-pins|set-models-sha|diff|state-get|files ...");
   }
 }
 

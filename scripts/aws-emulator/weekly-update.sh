@@ -1,40 +1,38 @@
 #!/usr/bin/env bash
-# The weekly AWS Emulator engine update, end to end (run by .github/workflows/aws-emulator-update.yml; DRY_RUN=1 runs it on a Mac or any checkout and publishes nothing).
+# The weekly AWS Emulator engine update: the PREPARE half, run by .github/workflows/aws-emulator-update.yml (it can be run on a Mac or any checkout: it pushes and opens nothing). The publish half is
+# scripts/aws-emulator/publish-update.sh, which the controller runs on the Mac with its own `gh` login: no personal access token exists, and the workflow holds no write token (its token reads the repository
+# and writes issues, nothing else).
 #
-# What it does, in order:
-#   1. stops when an update pull request is already open (label `emulator-update`): one at a time, a person merges or closes it first;
-#   2. finds AWS's NEWEST SIGNED release newer than the pin (update-engine.ts resolve; the signature and sha256 check of verify-engine-package.sh is mandatory and a published
-#      package that does not verify FAILS the run: it is never skipped, never walked past to an older release);
-#   3. regenerates Code's service table from that release's source and scores (gen-service-table.ts, then `--check`);
-#   4. regenerates the fork's front (fork branch rovara/engine-<release> from the fork commit Code pins, vet + tests, pin branch snapshot/<12>) and moves forkCommit to it;
-#   5. re-pins the Foundation template pins that move with the Starter tag (repin-foundation.ts, which refuses anything wider) and runs the touched tests;
-#   6. pushes a Code branch and opens a pull request labelled `emulator-update` and `full-ci`, NEVER merged here (the script has no merge command and enables no auto-merge).
+# Three phases, three workflow steps:
+#   fetch    (the job token: gh only)  reads the release list of aws/aws-emulator and whether an update pull request (label `emulator-update`) is already open, into files;
+#   prepare  (NO token of any kind)    1. stops when an update pull request is already open: one at a time, a person merges or closes it first;
+#                                      2. finds AWS's NEWEST SIGNED release newer than the pin (update-engine.ts resolve; the signature and sha256 check of verify-engine-package.sh is mandatory and a published
+#                                         package that does not verify FAILS the run: it is never skipped, never walked past to an older release);
+#                                      3. regenerates Code's service table from that release's source and scores (gen-service-table.ts, then `--check`);
+#                                      4. regenerates the fork's front (a commit on the fork commit Code pins; vet + tests) and moves forkCommit to it;
+#                                      5. re-pins the Foundation template pins that move with the Starter tag (repin-foundation.ts, which refuses anything wider) and runs the touched tests;
+#                                      6. writes the two commits as `git format-patch` files plus a state file into $WORK/artifact (the workflow uploads that directory as an artifact). Nothing is pushed.
+#   notify   (the job token: gh only)  opens (or updates) ONE issue labelled `emulator-update` that names the release, the differences, the checks and the controller's commands. A quiet week does nothing.
 #
-# What it never does: build or push the image, pin a digest, or touch AWS (no credential is available to it; the image build and `scripts/local-aws-image.ts pin` are the controller's steps,
-# written into the pull request). It never weakens a check: every step runs under `set -e`, and a failure stops the run with the step's own message.
-#
-# Tokens (the workflow gives them to the publish step only; never printed): ROVARA_CODE_PR_TOKEN (a fine-grained token on this repository only: Contents and Pull requests, write) and
-# ROVARA_LOCAL_AWS_FORK_TOKEN (a fine-grained token on rovaracli/rovara-local-aws only: Contents and Pull requests, write). The prepare phase refuses to start when either is in its environment.
+# What it never does: push, open a pull request, merge, build or push the image, pin a digest, or touch AWS (no credential is available to it). Every step runs under `set -e`, and a failure stops the run
+# with the step's own message.
 set -euo pipefail
 
-# Two phases, two workflow steps, so the write tokens never sit in a process that runs the build, the tests or the fork's Go code:
-#   prepare (the default; what DRY_RUN=1 or a local run does): steps 1-5 and both commits, with NO write token; it writes $WORK/publish.state for the next phase.
-#   publish: step 6 only, given the two tokens; it reads the validated state and runs only git push (hooks off) and gh.
 PHASE="${1:-prepare}"
-case "$PHASE" in prepare|publish) ;; *) echo "usage: $0 [prepare|publish]" >&2; exit 2;; esac
+case "$PHASE" in fetch|prepare|notify) ;; *) echo "usage: $0 [fetch|prepare|notify]" >&2; exit 2;; esac
 if [ "$PHASE" = prepare ]; then
-  [ -z "${ROVARA_CODE_PR_TOKEN:-}${ROVARA_LOCAL_AWS_FORK_TOKEN:-}" ] || { echo "the prepare phase must not be given a write token (it runs the build, the tests and the fork's Go code)" >&2; exit 2; }
+  # the prepare phase runs npm, the build, the tests and the fork's Go code: no token of any kind may sit in its environment
+  [ -z "${GITHUB_TOKEN:-}${GH_TOKEN:-}${GITHUB_ENTERPRISE_TOKEN:-}${GH_ENTERPRISE_TOKEN:-}" ] || { echo "the prepare phase must not be given a token (it runs the build, the tests and the fork's Go code)" >&2; exit 2; }
 fi
 
 cd "$(dirname "$0")/../.."
 REPO_DIR="$PWD"
-DRY_RUN="${DRY_RUN:-0}"
 WORK="${UPDATE_WORKDIR:-$(mktemp -d)}"
-STATE="$WORK/publish.state"
+OUT="$WORK/artifact"
+STATE="$OUT/publish.state"
 mkdir -p "$WORK"
 CODE_REPO="${GITHUB_REPOSITORY:-PrepLabsAI/Rovara-Code}"
 FORK_REPO="rovaracli/rovara-local-aws"
-BASE_BRANCH="mainline"
 LABEL="emulator-update"
 BOT_NAME="rovara-engine-updater"
 BOT_EMAIL="rovara-engine-updater@users.noreply.github.com"
@@ -42,57 +40,75 @@ TABLE="packages/contracts/src/generated/aws-emulator-services.json"
 UPDATE="node scripts/aws-emulator/update-engine.ts"
 
 say() { printf 'weekly-update: %s\n' "$*" >&2; }
-# Authenticates ONE git command with a token without writing it to a config file, a URL or the command line (git reads GIT_CONFIG_* from that one process's environment), with hooks off.
-git_as() {
-  local token="$1"; shift
-  GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
-    GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$token" | base64 | tr -d '\n')" \
-    GIT_CONFIG_KEY_1="core.hooksPath" GIT_CONFIG_VALUE_1="/dev/null" git "$@"
-}
 
-if [ "$PHASE" = publish ]; then
-  # ---- 6. publish: the fork first (the Code pin names its commit), then Code, then the pull requests
-  [ -f "$STATE" ] || { say "nothing to publish (the prepare phase found nothing to do)"; exit 0; }
-  CODE_TOKEN="${ROVARA_CODE_PR_TOKEN:-}"; FORK_TOKEN="${ROVARA_LOCAL_AWS_FORK_TOKEN:-}"
-  unset ROVARA_CODE_PR_TOKEN ROVARA_LOCAL_AWS_FORK_TOKEN
-  [ -n "$CODE_TOKEN" ] || { echo "::error::the secret ROVARA_CODE_PR_TOKEN is not set; the owner adds it (a fine-grained token, see the pull request that added this workflow). Nothing was published." >&2; exit 1; }
-  [ -n "$FORK_TOKEN" ] || { echo "::error::the secret ROVARA_LOCAL_AWS_FORK_TOKEN is not set; the owner adds it (a fine-grained token, see the pull request that added this workflow). Nothing was published." >&2; exit 1; }
-  # the state is read as data, never sourced: each value must match its exact shape
-  state() { local v; v="$(sed -n "s/^$1=//p" "$STATE")"; [[ "$v" =~ ^$2$ ]] || { say "the state file's $1 is not well formed"; exit 1; }; printf '%s' "$v"; }
-  NEW="$(state NEW '1\.0\.[0-9]{1,5}')"; OLD="$(state OLD '1\.0\.[0-9]{1,5}')"
-  OLD_FORK="$(state OLD_FORK '[0-9a-f]{40}')"; FORK_SHA="$(state FORK_SHA '[0-9a-f]{40}')"; CODE_SHA="$(state CODE_SHA '[0-9a-f]{40}')"
-  FORK="$WORK/fork"
-  open="$(GH_TOKEN="$CODE_TOKEN" gh pr list --repo "$CODE_REPO" --label "$LABEL" --state open --json number,url --jq '.[] | "#\(.number) \(.url)"')"
-  if [ -n "$open" ]; then say "an update pull request is already open, so nothing new is opened: $open"; exit 0; fi
-  git_as "$FORK_TOKEN" -C "$FORK" push origin "${FORK_SHA}:refs/heads/rovara/engine-$NEW" "${FORK_SHA}:refs/heads/snapshot/${FORK_SHA:0:12}"
-  git_as "$CODE_TOKEN" push origin "${CODE_SHA}:refs/heads/emulator-update/engine-$NEW"
-  GH_TOKEN="$CODE_TOKEN" gh label create "$LABEL" --repo "$CODE_REPO" --color 0E8A16 --description "Weekly AWS Emulator engine update: review, never auto-merged" 2>/dev/null || true
-  GH_TOKEN="$CODE_TOKEN" gh pr create --repo "$CODE_REPO" --base "$BASE_BRANCH" --head "emulator-update/engine-$NEW" \
-    --title "AWS Emulator engine $OLD -> $NEW (weekly update)" --body-file "$WORK/pr-body.md" --label "$LABEL" --label full-ci
-  cat > "$WORK/fork-pr-body.md" <<EOF
-Regenerates the front's service table for AWS Emulator engine $NEW (the newest signed release), opened by Rovara Code's weekly engine updater. Code's \`HOSTED_AWS_EMULATOR_BUILD.forkCommit\` names commit $FORK_SHA (pin branch \`snapshot/${FORK_SHA:0:12}\`).
-
-\`gen -check\`, \`go vet ./...\` and \`go test ./...\` pass on Linux. Not run by the job: gitleaks and the port guard with the private-name list (the controller runs both before merging).
-
-🤖 Generated with [Claude Code](https://claude.com/claude-code)
-EOF
-  GH_TOKEN="$FORK_TOKEN" gh pr create --repo "$FORK_REPO" --base "snapshot/${OLD_FORK:0:12}" --head "rovara/engine-$NEW" \
-    --title "Regenerate the front's service table for AWS Emulator engine $NEW" --body-file "$WORK/fork-pr-body.md" \
-    || say "the fork pull request could not be opened (the branches are pushed; open it by hand)"
-  say "done"
+if [ "$PHASE" = fetch ]; then
+  # reads only: the public release list and the open update pull requests (GH_TOKEN is the job token, which can do nothing here but read)
+  GH_TOKEN="${GITHUB_TOKEN:?the fetch phase needs the job token (GITHUB_TOKEN)}"; export GH_TOKEN
+  gh api "repos/aws/aws-emulator/releases?per_page=100" > "$WORK/releases.json"
+  gh pr list --repo "$CODE_REPO" --label "$LABEL" --state open --json number,url --jq '.[] | "#\(.number) \(.url)"' > "$WORK/open-update-pr.txt"
+  say "fetched the release list; open update pull requests: $(wc -l < "$WORK/open-update-pr.txt" | tr -d ' ')"
   exit 0
 fi
 
-# ---- 1. one update pull request at a time (read with the job's read-only GITHUB_TOKEN; the publish phase checks again)
-rm -f "$STATE"
-if [ "$DRY_RUN" != 1 ] && [ -n "${GITHUB_TOKEN:-}" ]; then
-  open="$(GH_TOKEN="$GITHUB_TOKEN" gh pr list --repo "$CODE_REPO" --label "$LABEL" --state open --json number,url --jq '.[] | "#\(.number) \(.url)"')"
-  if [ -n "$open" ]; then say "an update pull request is already open, so nothing new is opened: $open"; exit 0; fi
+if [ "$PHASE" = notify ]; then
+  [ -f "$STATE" ] || { say "nothing to announce (the prepare phase found nothing to do)"; exit 0; }
+  GH_TOKEN="${GITHUB_TOKEN:?the notify phase needs the job token (GITHUB_TOKEN)}"; export GH_TOKEN
+  RUN_ID="${RUN_ID:?RUN_ID (the workflow run id) is required}"
+  [[ "$RUN_ID" =~ ^[0-9]{1,20}$ ]] || { say "RUN_ID is not a number"; exit 1; }
+  NEW="$($UPDATE state-get --file "$STATE" NEW)"; OLD="$($UPDATE state-get --file "$STATE" OLD)"
+  OLD_FORK="$($UPDATE state-get --file "$STATE" OLD_FORK)"; FORK_SHA="$($UPDATE state-get --file "$STATE" FORK_SHA)"
+  DEB="$($UPDATE state-get --file "$STATE" DEB_SHA256)"
+  RUN_URL="https://github.com/$CODE_REPO/actions/runs/$RUN_ID"
+  {
+    echo "AWS's newest signed AWS Emulator release is \`$NEW\` (pinned: \`$OLD\`). The weekly updater prepared the update and pushed nothing: it holds no write token. **The controller publishes it.**"
+    echo
+    echo "- Workflow run: $RUN_URL (run id \`$RUN_ID\`; the artifact \`emulator-update\` holds the two commits as patches and the checked state file)."
+    echo "- Package sha256 (checked in the job against AWS's publishing key by \`verify-engine-package.sh\`): \`$DEB\`."
+    echo "- Fork commit prepared on \`${OLD_FORK:0:12}\`: \`${FORK_SHA:0:12}\` (the controller's re-application makes its own commit as m2; its id differs)."
+    echo
+    echo "## What differs ($OLD -> $NEW)"
+    echo
+    cat "$OUT/table-diff.md"
+    echo
+    echo "## Verified in the job"
+    echo
+    echo "- The newest signed release was chosen: the package's sha256, the publishing key's fingerprint and the gpgv signature (VALIDSIG by the pinned signer) all verified; the scores file equals the digest GitHub publishes for it; the checkout is the commit the tag names."
+    echo "- The generated service table is reproducible (\`gen-service-table.ts --check\`); the fork's \`gen -check\`, \`go vet ./...\` and \`go test ./...\` pass (Linux); the touched Vitest files pass."
+    echo "- Not run in the job: gitleaks and the port guard with the private-name list (\`publish-update.sh\` runs both on the Code range and on the fork range)."
+    echo
+    echo "## Controller: publish (on the Mac, with your own \`gh\` login; no token is created or stored)"
+    echo
+    echo '```'
+    echo "git fetch origin mainline"
+    echo "scripts/aws-emulator/publish-update.sh $RUN_ID --dry-run   # everything but the pushes, the pull request and closing this issue"
+    echo "scripts/aws-emulator/publish-update.sh $RUN_ID"
+    echo '```'
+    echo
+    echo "The script downloads the artifact, re-verifies the package's sha256 and signature itself (never trusting the artifact alone), re-applies the two commits as m2, re-runs \`--check\` on the table and the fork's \`gen -check\`, runs gitleaks and the port guard on both ranges, pushes the fork branches \`rovara/engine-$NEW\` and \`snapshot/<12>\` (never main, never forced) and a Code branch, opens the Code pull request (labels \`$LABEL\`, \`full-ci\`) and closes this issue. It never merges."
+    echo
+    echo "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
+  } > "$WORK/issue-body.md"
+  TITLE="AWS Emulator engine $OLD -> $NEW is ready to publish"
+  existing="$(gh issue list --repo "$CODE_REPO" --label "$LABEL" --state open --json number --jq '[.[].number] | min // empty')"
+  if [ -n "$existing" ]; then
+    gh issue edit "$existing" --repo "$CODE_REPO" --title "$TITLE" --body-file "$WORK/issue-body.md"
+    say "updated issue #$existing"
+  else
+    gh issue create --repo "$CODE_REPO" --label "$LABEL" --title "$TITLE" --body-file "$WORK/issue-body.md"
+    say "opened the issue"
+  fi
+  exit 0
 fi
+
+# ---- 1. one update pull request at a time (the fetch phase wrote the list; a local run has none)
+rm -rf "$OUT"
+mkdir -p "$OUT"
+if [ -s "$WORK/open-update-pr.txt" ]; then say "an update pull request is already open, so nothing new is prepared: $(cat "$WORK/open-update-pr.txt")"; exit 0; fi
+RELEASES_ARGS=(); if [ -f "$WORK/releases.json" ]; then RELEASES_ARGS=(--releases-file "$WORK/releases.json"); fi
 
 # ---- 2. the newest signed release
 set +e
-$UPDATE resolve --out "$WORK/engine" > "$WORK/resolve.out"
+$UPDATE resolve --out "$WORK/engine" ${RELEASES_ARGS[@]+"${RELEASES_ARGS[@]}"} > "$WORK/resolve.out"
 rc=$?
 set -e
 if [ "$rc" = 10 ]; then say "up to date: $(cat "$WORK/resolve.out")"; exit 0; fi
@@ -110,7 +126,7 @@ OLD_FORK="$(sed -n 's/^ *forkCommit: "\([0-9a-f]\{40\}\)",$/\1/p' packages/contr
 $UPDATE apply --resolved "$WORK/engine/resolved.json"
 node scripts/aws-emulator/gen-service-table.ts --engine-src "$SRC" --scores "$SCORES"
 node scripts/aws-emulator/gen-service-table.ts --engine-src "$SRC" --scores "$SCORES" --check
-$UPDATE diff --old "$WORK/old-table.json" --new "$TABLE" > "$WORK/table-diff.md"
+$UPDATE diff --old "$WORK/old-table.json" --new "$TABLE" > "$OUT/table-diff.md"
 OLD_COUNT="$(node -p "JSON.parse(require('fs').readFileSync('$WORK/old-table.json','utf8')).services.length")"
 
 # ---- 4. the fork's front
@@ -132,7 +148,7 @@ $UPDATE fork-pins --fork "$FORK" --table "$TABLE" > "$WORK/service-count"
   if [ "$(uname)" = Darwin ]; then skip=(-skip '^TestSubscribeURLAndSigningCertURLOverTheTLSListener$'); fi
   go test -count=1 ${skip[@]+"${skip[@]}"} ./...
 )
-git -C "$FORK" add front/tools/gen/main.go front/services_gen.go front/services_gen_report.txt README.md front/planned_test.go front/tools/all_services_differential.py front/tools/route_differential.py
+( cd "$FORK" && ( cd "$REPO_DIR" && $UPDATE files fork ) | xargs git add -- )
 git -C "$FORK" -c user.name="$BOT_NAME" -c user.email="$BOT_EMAIL" commit -q -m "Regenerate the front's service table for AWS Emulator engine $NEW
 
 services_gen.go and services_gen_report.txt are regenerated by front/tools/gen from the $NEW service table
@@ -153,24 +169,24 @@ node scripts/aws-emulator/gen-service-table.ts --engine-src "$SRC" --scores "$SC
 
 # ---- the pull request body
 {
-  echo "Moves the AWS Emulator engine from \`$OLD\` to \`$NEW\`, AWS's newest signed release. Opened by the weekly engine updater; **a person reviews it, nothing here merges it**."
+  echo "Moves the AWS Emulator engine from \`$OLD\` to \`$NEW\`, AWS's newest signed release. Prepared by the weekly engine updater (a GitHub Actions job with no write token) and published by the controller with \`scripts/aws-emulator/publish-update.sh\`, which re-verified the package and re-applied the commits. **A person reviews it, nothing here merges it**."
   echo
   echo "## What differs ($OLD -> $NEW)"
   echo
-  cat "$WORK/table-diff.md"
+  cat "$OUT/table-diff.md"
   echo
   echo "## Pins moved"
   echo
   echo "- \`scripts/aws-emulator/gen-service-table.ts\`: version \`$NEW\`, commit \`$(field commit)\`, scores sha256 \`$(field scoresGzSha256)\` (gzip) / \`$(field scoresJsonSha256)\` (unzipped; the release's scores asset, equal to the digest GitHub publishes for it)."
   echo "- \`HOSTED_AWS_EMULATOR_BUILD.engineDebSha256\`: \`$(field debSha256)\`. **Verified by \`scripts/aws-emulator/verify-engine-package.sh\`**: sha256 of \`aws-emulator_${NEW}-1_amd64.deb\` and gpgv VALIDSIG by the pinned signer \`98BCF336...F624\` (the publishing key's fingerprint is checked first). The Containerfile checks both again at build time."
-  echo "- \`HOSTED_AWS_EMULATOR_BUILD.forkCommit\`: \`$FORK_SHA\` (fork branch \`rovara/engine-$NEW\`, pin branch \`snapshot/${FORK_SHA:0:12}\`; the front regenerated from the same table; services $OLD_COUNT -> $(cat "$WORK/service-count"))."
+  echo "- \`HOSTED_AWS_EMULATOR_BUILD.forkCommit\`: \`$FORK_SHA\` (fork branch \`rovara/engine-$NEW\`, pin branch \`snapshot/${FORK_SHA:0:12}\`, both pushed by \`publish-update.sh\` with its own commit id; the front regenerated from the same table; services $OLD_COUNT -> $(cat "$WORK/service-count"))."
   echo "- The three Foundation template pins and the two stored snapshots, moved by \`scripts/aws-emulator/repin-foundation.ts\`, which refuses anything but the emulator repository's one Starter tag value (\`rovara-local-aws-$NEW\`)."
   echo
-  echo "## Checks the job ran"
+  echo "## Checks"
   echo
-  echo "- The generated table is reproducible (\`gen-service-table.ts --check\`); the fork's \`gen -check\` passes, \`go vet ./...\` and \`go test ./...\` pass (Linux)."
-  echo "- Vitest: the service table, the generator, the hosted emulator, the wide AWS plan, the updater, the image-build infrastructure and the legacy and named template tests."
-  echo "- Not run here: gitleaks and the port guard on the fork's commit (the private-name list is not available to Actions). **Controller: run both on the fork range \`$OLD_FORK..$FORK_SHA\` before merging** (see the fork pull request)."
+  echo "- The job (Linux, no token): the generated table is reproducible (\`gen-service-table.ts --check\`); the fork's \`gen -check\`, \`go vet ./...\` and \`go test ./...\` pass."
+  echo "- The job's Vitest files: the service table, the generator, the hosted emulator, the wide AWS plan, the updater, the image-build infrastructure and the legacy and named template tests."
+  echo "- The controller's \`publish-update.sh\` (on the Mac, before it pushed anything): see the section it appends below."
   echo
   echo "## After this merges (the controller's steps; no AWS credential exists in GitHub)"
   echo
@@ -182,11 +198,10 @@ node scripts/aws-emulator/gen-service-table.ts --engine-src "$SRC" --scores "$SC
   echo "Until step 3 merges, the image of the previous release stays pinned and \`checkEmulatorEngine\` refuses a mismatch, so merge this PR only when the controller is ready to run steps 1 to 3 (the service table and the image must move together)."
   echo
   echo "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
-} > "$WORK/pr-body.md"
+} > "$OUT/pr-body.md"
 
-git add "$TABLE" packages/contracts/src/generated/aws-emulator-services.ts packages/contracts/src/generated/aws-emulator-not-implemented.json \
-  scripts/aws-emulator/gen-service-table.ts packages/contracts/src/hosted-aws-emulator.ts \
-  tests/contract/legacy-templates.test.ts tests/contract/__snapshots__/legacy-templates.test.ts.snap tests/contract/__snapshots__/named-templates.test.ts.snap
+# exactly the files the update owns (update-engine.ts files code): publish-update.sh refuses a commit that changes anything else
+$UPDATE files code | xargs git add --
 git -c user.name="$BOT_NAME" -c user.email="$BOT_EMAIL" commit -q -m "AWS Emulator engine $OLD -> $NEW (weekly update)
 
 Service table regenerated from aws/aws-emulator v$NEW and its scores; package sha256 and fork commit pinned; Foundation pins re-recorded.
@@ -194,8 +209,12 @@ The package's signature and sha256 were verified (scripts/aws-emulator/verify-en
 CODE_SHA="$(git rev-parse HEAD)"
 left="$(git status --porcelain)"
 [ -z "$left" ] || { say "files changed that the update does not own, stopping:"; echo "$left" >&2; exit 1; }
-say "code commit $CODE_SHA, fork commit $FORK_SHA; the pull request body is $WORK/pr-body.md"
+CODE_BASE="$(git rev-parse HEAD^)"
 
-if [ "$DRY_RUN" = 1 ]; then say "DRY_RUN: nothing was pushed or opened"; exit 0; fi
-printf 'NEW=%s\nOLD=%s\nOLD_FORK=%s\nFORK_SHA=%s\nCODE_SHA=%s\n' "$NEW" "$OLD" "$OLD_FORK" "$FORK_SHA" "$CODE_SHA" > "$STATE"
-say "prepared; the publish phase pushes and opens the pull requests"
+# ---- 6. the artifact: the two commits as patches and the state file (nothing is pushed; the controller's publish-update.sh re-verifies and publishes)
+git format-patch -1 --binary --full-index --stdout "$CODE_SHA" > "$OUT/code.patch"
+git -C "$FORK" format-patch -1 --binary --full-index --stdout "$FORK_SHA" > "$OUT/fork.patch"
+printf 'NEW=%s\nOLD=%s\nOLD_FORK=%s\nFORK_SHA=%s\nCODE_SHA=%s\nCODE_BASE=%s\nDEB_SHA256=%s\n' "$NEW" "$OLD" "$OLD_FORK" "$FORK_SHA" "$CODE_SHA" "$CODE_BASE" "$(field debSha256)" > "$STATE"
+$UPDATE state-get --file "$STATE" NEW > /dev/null   # the file just written must parse strictly
+say "prepared: code commit $CODE_SHA, fork commit $FORK_SHA; the artifact is $OUT"
+[ -z "${GITHUB_OUTPUT:-}" ] || echo "updated=true" >> "$GITHUB_OUTPUT"
