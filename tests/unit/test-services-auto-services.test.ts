@@ -6,7 +6,7 @@ import { DEPENDENCY_DETECTOR_NAMES, readUnitServices, runDetectors, type Reposit
 import { emptyDetection } from "@agentx/environment/env-detect/types";
 import { createTaskTestEnvironment, withoutUnsupportedAutoServices } from "../../packages/broker/src/core/test-env/seam.js";
 import { HOSTED_TEST_SERVICE_IMAGES_VARIABLE, hostedServiceCatalog, markHostedTestServices } from "../../packages/broker/src/aws/hosted-test-services.js";
-import { hostedStarterEntries } from "@agentx/contracts";
+import { HOSTED_AWS_EMULATOR_DIGEST, hostedStarterEntries, ownerCatalogOf, ownerStarterEntries } from "@agentx/contracts";
 import { startTaskTestServices } from "../../packages/worker/src/test-services-run.js";
 import { readAutoServices, type DetectAtStart } from "../../packages/broker/src/core/test-env/auto-services.js";
 import { writeProjectProfile } from "../../packages/broker/src/core/environment/profile-store.js";
@@ -28,11 +28,11 @@ const servicesOf = async (files: Record<string, string>): Promise<UnitServices> 
 const DB_FILES = { "docker-compose.yml": "services:\n  db:\n    image: postgres:16\n", ".env.example": "DATABASE_URL=postgresql://app:app@localhost:5432/app\n", "alembic.ini": "[alembic]\n", "alembic/env.py": "import os\nurl = os.environ[\"DATABASE_URL\"]\n", "requirements.txt": "pytest\nalembic\npsycopg2-binary\n" };
 const NO_DB_FILES = { "package.json": JSON.stringify({ scripts: { test: "vitest run" } }), "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" };
 
-/** A digest for the emulator's image in the hosted list: the shipped list has none yet (it is inert), so the tests that need it pin one through the same function a release uses. */
+/** A digest for the emulator's image in a hosted list the tests make themselves (the shipped list holds the real pinned digest, `HOSTED_AWS_EMULATOR_DIGEST`). */
 const EMULATOR_DIGEST = "e".repeat(64);
 
-async function world(options: { env?: NodeJS.ProcessEnv; catalog?: boolean | "hosted" | "hosted+emulator"; profile?: UnitServices | "none"; detect?: DetectAtStart; devcontainer?: boolean } = {}) {
-  const catalog = options.catalog === false ? undefined : options.catalog === "hosted" ? await hostedServiceCatalog({})!() : options.catalog === "hosted+emulator" ? await hostedServiceCatalog({}, hostedStarterEntries(EMULATOR_DIGEST))!() : verifiedCatalog(pinnedCatalog());
+async function world(options: { env?: NodeJS.ProcessEnv; catalog?: boolean | "hosted" | "databases-only" | "hosted+emulator"; profile?: UnitServices | "none"; detect?: DetectAtStart; devcontainer?: boolean } = {}) {
+  const catalog = options.catalog === false ? undefined : options.catalog === "hosted" ? await hostedServiceCatalog({})!() : options.catalog === "databases-only" ? ownerCatalogOf(ownerStarterEntries()) : options.catalog === "hosted+emulator" ? await hostedServiceCatalog({}, hostedStarterEntries(EMULATOR_DIGEST))!() : verifiedCatalog(pinnedCatalog());
   const h = await bench({ project: PROJECT, env: options.env ?? ON, ...(catalog === undefined ? {} : { serviceCatalog: async () => catalog }), ...(options.devcontainer === undefined ? {} : { devcontainer: options.devcontainer }) });
   if (options.profile !== undefined && options.profile !== "none") {
     const profile: ProjectProfile = { projectId: PROJECT, version: 1, updatedAt: "2026-12-12T10:00:00Z", units: [UnitProfileSchema.parse({ path: ".", language: ["python"], services: options.profile })] };
@@ -217,10 +217,18 @@ describe("with the REAL hosted catalog (the owner starter list)", () => {
 
   const AWS_FILES = { "app/store.py": 'import boto3\ns3 = boto3.client("s3")\ntable = boto3.resource("dynamodb")\nqueue = boto3.client("sqs")\n', "requirements.txt": "boto3\n" };
 
-  it("S3, DynamoDB and SQS are NOT started while the hosted list has no emulator image (what ships until its digest is pinned): no plan, and the record says why", async () => {
-    const w = await world({ profile: await servicesOf(AWS_FILES), catalog: "hosted" });
+  it("S3, DynamoDB and SQS are NOT started from a list that has no emulator image (the databases alone): no plan, and the record says why", async () => {
+    const w = await world({ profile: await servicesOf(AWS_FILES), catalog: "databases-only" });
     expect(await w.plan()).toBeUndefined();
     expect((await readAutoServices(w.h.deps, ORG, PROJECT, "t1"))?.notes.length).toBeGreaterThan(0);
+  });
+
+  it("the SHIPPED hosted list holds the emulator (its digest is pinned in the guard file), so S3, DynamoDB and SQS are started from it", async () => {
+    expect(HOSTED_AWS_EMULATOR_DIGEST).toMatch(/^[a-f0-9]{64}$/u);
+    const w = await world({ profile: await servicesOf(AWS_FILES), catalog: "hosted" });
+    const plan = (await w.plan())!;
+    expect(plan.dependencies?.map((dependency) => dependency.family).sort()).toEqual(["aws:dynamodb", "aws:s3", "aws:sqs"]);
+    expect(new Set(plan.dependencies!.map((dependency) => dependency.digest))).toEqual(new Set([HOSTED_AWS_EMULATOR_DIGEST]));
   });
 
   it("with the emulator in the hosted list, a project that uses S3, DynamoDB and SQS gets Rovara local AWS: one helper, the starter's digest, in the sealed round and while coding", async () => {

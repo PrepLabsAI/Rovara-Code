@@ -19990,6 +19990,22 @@ exports[`legacy production templates > AgentXReleasePipeline is unchanged 1`] = 
                     ],
                   ],
                 },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition",
+                      },
+                      ":ecr:us-east-1:",
+                      {
+                        "Ref": "AWS::AccountId",
+                      },
+                      ":repository/agentx-production--test-services/rovara-local-aws-1/rovara-local-aws",
+                    ],
+                  ],
+                },
               ],
               "Sid": "ReadTestServiceMirror",
             },

@@ -135,9 +135,14 @@ export const LOCAL_AWS_IMAGE_BUILDSPEC = [
   "        scan=NONE; for _ in $(seq 1 60); do scan=\"$(aws ecr describe-image-scan-findings --repository-name \"$MIRROR_REPOSITORY\" --image-id \"imageDigest=$AMD64_DIGEST\" --query imageScanStatus.status --output text 2>/dev/null || echo NONE)\"; case \"$scan\" in COMPLETE|FAILED|UNSUPPORTED_IMAGE) break ;; esac; sleep 10; done",
   "        if [ \"$scan\" != COMPLETE ]; then echo \"the scan of $AMD64_DIGEST did not finish (status $scan): read it later\"; exit 0; fi",
   "        counts=\"$(aws ecr describe-image-scan-findings --repository-name \"$MIRROR_REPOSITORY\" --image-id \"imageDigest=$AMD64_DIGEST\" --query imageScanFindings.findingSeverityCounts --output json)\"",
+  // A COMPLETE scan with ZERO findings has no severity counts at all: the query answers empty or null, and that is a clean scan ({}), not a failure. Anything else that is not a JSON object is printed and fails the build:
+  // an answer nobody can read must never pass as clean.
+  "        if [ -z \"$counts\" ] || [ \"$counts\" = null ]; then counts='{}'; fi",
+  "        echo \"$counts\" | jq -e 'type == \"object\"' >/dev/null 2>&1 || { echo \"the scan answer for $AMD64_DIGEST is not a set of severity counts: $counts\" >&2; exit 1; }",
   "        echo \"scan of the $PLATFORM manifest $AMD64_DIGEST: $(echo \"$counts\" | jq -r '\"CRITICAL=\\(.CRITICAL // 0) HIGH=\\(.HIGH // 0) MEDIUM=\\(.MEDIUM // 0) LOW=\\(.LOW // 0)\"')\"",
   // HIGH and below are printed, not failed on (the base image's Debian security fixes land on their own schedule); a CRITICAL finding fails the build.
   "        critical=\"$(echo \"$counts\" | jq -r '.CRITICAL // 0')\"",
+  "        case \"$critical\" in ''|*[!0-9]*) echo \"the CRITICAL count of $AMD64_DIGEST is not a number: $critical\" >&2; exit 1 ;; esac",
   "        [ \"$critical\" = 0 ] || { echo \"the $PLATFORM image has $critical CRITICAL findings: it must not be used\" >&2; exit 1; }",
 ].join("\n");
 

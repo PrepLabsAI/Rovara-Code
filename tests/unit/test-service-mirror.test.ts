@@ -1,6 +1,6 @@
 // DEC 254zm: the install's starter copies as the contracts name them, the worker image's CLI the boot stage asks, and the copy script's plan and check.
 import { describe, expect, it } from "vitest";
-import { ownerCatalogOf, ownerImageReferences, ownerStarterEntries, OWNER_STARTER_IMAGES } from "../../packages/contracts/src/index.js";
+import { hostedStarterEntries, hostedStarterImages, ownerCatalogOf, ownerImageReferences } from "../../packages/contracts/src/index.js";
 import { mirroredStarterEntries, testServiceMirrorRepositories } from "../../packages/contracts/src/test-service-mirror.js";
 import { testServicesMirrorOutput } from "../../packages/worker/src/test-services-mirror-cli.js";
 import { testServicesConfigFromEnvironment } from "../../packages/worker/src/test-services-run.js";
@@ -12,10 +12,10 @@ const digestOf = (reference: string): string => reference.slice(reference.indexO
 describe("the starter copies in the contracts", () => {
 
   it("make the SAME catalog as the starter list (the broker's): the same ids, digests, profiles; only where an image is pulled from differs", () => {
-    const broker = ownerCatalogOf(ownerStarterEntries())!;
+    const broker = ownerCatalogOf(hostedStarterEntries())!;
     const worker = ownerCatalogOf(mirroredStarterEntries(REGISTRY, "staging"))!;
     expect(worker.entries).toEqual(broker.entries);
-    const brokerKeys = [...ownerImageReferences(ownerStarterEntries()).keys()].sort();
+    const brokerKeys = [...ownerImageReferences(hostedStarterEntries()).keys()].sort();
     const workerReferences = ownerImageReferences(mirroredStarterEntries(REGISTRY, "staging"));
     expect([...workerReferences.keys()].sort()).toEqual(brokerKeys);
     for (const reference of workerReferences.values()) expect(reference.startsWith(`${REGISTRY}/`)).toBe(true);
@@ -49,7 +49,7 @@ describe("the worker image's CLI for the boot stage", () => {
     expect(JSON.parse(testServicesMirrorOutput(["list", REGISTRY, "staging"])!)).toEqual([]);
   });
   it("bad arguments: nothing on stdout", () => {
-    for (const argv of [[], ["refs"], ["refs", REGISTRY], ["refs", "docker.io", "staging"], ["refs", REGISTRY, "Staging"], ["refs", REGISTRY, "staging", "extra"], ["pull", REGISTRY, "staging"], ["list", REGISTRY, "staging", ...Array.from({ length: 6 }, () => references[0]!)]]) {
+    for (const argv of [[], ["refs"], ["refs", REGISTRY], ["refs", "docker.io", "staging"], ["refs", REGISTRY, "Staging"], ["refs", REGISTRY, "staging", "extra"], ["pull", REGISTRY, "staging"], ["list", REGISTRY, "staging", ...Array.from({ length: hostedStarterImages().length + 1 }, () => references[0]!)]]) {
       expect(testServicesMirrorOutput(argv), argv.join(" ")).toBeUndefined();
     }
   });
@@ -58,10 +58,12 @@ describe("the worker image's CLI for the boot stage", () => {
 describe("the copy script", () => {
   const steps = mirrorPlan(REGISTRY, "staging");
   it("copies each starter from its pinned Docker Hub digest to the copy's label tag, and checks it by the pinned digest", () => {
-    expect(steps).toHaveLength(5);
+    // The five databases and the emulator (its digest is pinned in the guard file): the copy list is the hosted starter list.
+    expect(steps).toHaveLength(hostedStarterImages().length);
+    expect(steps).toHaveLength(6);
     steps.forEach((step, index) => {
       const mirror = testServiceMirrorRepositories("staging")[index]!;
-      expect(step.source).toBe(OWNER_STARTER_IMAGES[index]!.reference);
+      expect(step.source).toBe(hostedStarterImages()[index]!.reference);
       expect(step.target).toBe(`${REGISTRY}/${mirror.repositoryName}:${mirror.tag}`);
       expect(step.pinned).toBe(`${REGISTRY}/${mirror.repositoryName}@sha256:${mirror.digest}`);
       expect(step.digest).toBe(`sha256:${digestOf(step.source)}`);
@@ -107,7 +109,7 @@ describe("the release's check of the copies, through the AWS CLI", () => {
     return `${step.digest}\n`;
   };
 
-  it("passes when all five copies are there, asking ECR only to describe and read images", () => {
+  it("passes when every copy (the five databases and the emulator) is there, asking ECR only to describe and read images", () => {
     const calls: string[][] = [];
     expect(() => assertMirrorPresent(REGISTRY, "production", ecrMirrorRegistry(ecr([], calls)))).not.toThrow();
     expect(calls.length).toBeGreaterThan(5);
@@ -119,10 +121,10 @@ describe("the release's check of the copies, through the AWS CLI", () => {
     expect(() => assertMirrorPresent(REGISTRY, "production", ecrMirrorRegistry(ecr(["mysql-8"])))).toThrow(/nothing was deployed[\s\S]*FAIL .*mysql[\s\S]*--copy/u);
   });
 
-  it("refuses an empty registry: every one of the five fails, so an empty mirror never ships silently", () => {
+  it("refuses an empty registry: every one of the six fails, so an empty mirror never ships silently", () => {
     let message = "";
     try { assertMirrorPresent(REGISTRY, "production", ecrMirrorRegistry(ecr(["agentx-production--test-services"]))); } catch (error) { message = String(error); }
-    expect(message.match(/^FAIL /gmu)).toHaveLength(5);
+    expect(message.match(/^FAIL /gmu)).toHaveLength(hostedStarterImages().length);
   });
 
   it("reads a reference by digest or by tag into the repository and the image id", () => {
