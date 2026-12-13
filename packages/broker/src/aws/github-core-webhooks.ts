@@ -545,10 +545,13 @@ async function rescueRequest(input: GithubCoreWebhookInput, payload: ParsedPaylo
 
 // ---- the entry point
 
-const refuse = (log: GithubCoreWebhookInput["log"], reason: GithubIgnoredReason, event: GithubCoreEvent): GithubCoreOutcome => {
-  log({ event: "github_webhook.ignored", reason, hook: event });
+const refuse = (log: GithubCoreWebhookInput["log"], reason: GithubIgnoredReason, event: GithubCoreEvent, ids?: { installationId: number; deliveryId: string }): GithubCoreOutcome => {
+  log({ event: "github_webhook.ignored", reason, hook: event, ...(ids === undefined ? {} : ids) });
   return { kind: "ignored", reason };
 };
+
+/** The reasons whose log line also names the installation (an integer from the signed payload) and GitHub's delivery id (shape-checked by the route), so an operator can tell whose deliveries are dropped. Never a name or a word. */
+const IDENTIFIED_REASONS: ReadonlySet<GithubIgnoredReason> = new Set<GithubIgnoredReason>(["unknown_installation", "installation_unbound", "installation_inactive", "no_link"]);
 
 /** One verified delivery of a pull request, review, comment, check or status event. */
 export async function receiveCoreGithubWebhook(input: GithubCoreWebhookInput): Promise<GithubCoreOutcome> {
@@ -562,7 +565,7 @@ export async function receiveCoreGithubWebhook(input: GithubCoreWebhookInput): P
   const limit = input.perMinute ?? GITHUB_WEBHOOK_PER_MINUTE;
   if (overMemoryLimit(parsed.data.installation.id, input.now(), limit)) { input.log({ event: "github_webhook.rate_limited", where: "memory" }); await rescueRequest(input, parsed.data, hit); return { kind: "throttled" }; }
   const mapped = await map(input, parsed.data, hit);
-  if (typeof mapped === "string") return refuse(input.log, mapped, input.eventName);
+  if (typeof mapped === "string") return refuse(input.log, mapped, input.eventName, IDENTIFIED_REASONS.has(mapped) ? { installationId: parsed.data.installation.id, deliveryId: input.deliveryId } : undefined);
   if (await overDurableLimit(input, mapped.installationId, limit)) { input.log({ event: "github_webhook.rate_limited", where: "table" }); await rescueRequest(input, parsed.data, hit, mapped); return { kind: "throttled" }; }
   // GitHub signs the body, not X-GitHub-Event: the event name is bound into the replay identity, so a body signed for one event cannot be replayed as another.
   const eventHash = eventHashOf(input);
