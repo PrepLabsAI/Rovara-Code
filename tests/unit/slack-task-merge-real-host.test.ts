@@ -188,7 +188,8 @@ describe("the merge pressed from Slack, on the real hosted merge with the defaul
     // The button is still on the card (a state offer), and pressing it is refused as "not available now", before anything is written.
     expect(await w.offer("creator")).toMatchObject({ id: "task.merge" });
     const before = await w.snapshot();
-    expect(await w.describe("creator")).toEqual({ status: "refused", code: "TASK_ACTION_NOT_OFFERED", reason: "not_offered" });
+    // It says why (beta trial 4: it used to answer only "not available now"): the merge core's own words, and where to open the pull request.
+    expect(await w.describe("creator")).toEqual({ status: "refused", code: "TASK_ACTION_NOT_OFFERED", reason: "not_offered", said: `${M.needsOtherApproval("the owner")} Open the pull request: https://github.com/acme/app/pull/1` });
     // Not even a press that carries some digest gets further: the readiness is read again at the press.
     const pressed = refusedResult(await w.perform("creator", "0".repeat(64)));
     expect(pressed).toMatchObject({ code: "TASK_ACTION_NOT_OFFERED", reason: "not_offered", writes: "none" });

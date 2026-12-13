@@ -25,7 +25,8 @@ import { SETUP_AGENT_MAX_OUTPUT_TOKENS } from "./run-governor.js";
 import { readSetupProposalAnswer, type SetupDraftRepository } from "./setup-draft.js";
 import type { SetupScan } from "./environment-scan.js";
 import type { TrackedPaths } from "./environment-citations.js";
-import { GATEWAY_RESOLVER_DIRECTORY, MASK_OPTIONS, SANDBOX_INIT, TASK_SANDBOX_NETWORK, TASK_SANDBOX_USER, TaskSandbox, gatewayEgressFor, sandboxNetworkFromEnvironment, type TaskSandboxOptions } from "./task-sandbox.js";
+import { GATEWAY_RESOLVER_DIRECTORY, MASK_OPTIONS, SANDBOX_INIT, TASK_SANDBOX_NETWORK, TASK_SANDBOX_USER, TaskSandbox, gatewayEgressFor, sandboxNetworkFromEnvironment, toolStoreVolumes, type TaskSandboxOptions } from "./task-sandbox.js";
+import { toolStoreRoot } from "./tool-store.js";
 import { createDockerCli, type DockerCli } from "./docker-cli.js";
 import { readExecEnvFile } from "./exec-env-file.js";
 
@@ -90,7 +91,7 @@ const REFUSED_RUN = "Rovara refused to start the setup sandbox: its container op
  *   - flags the sandbox does not use (an environment variable in any spelling, `--privileged`, `--device`, `--pid`...) are refused as unknown.
  * Throws `RUNTIME_UNAVAILABLE` with a fixed sentence (no argument is repeated, since an argument could be a secret).
  */
-export function assertSetupSandboxRunArgs(args: readonly string[], options: { rootPath: string; network?: { name: string; ip: string; helperIp: string } | undefined; sharedNetwork?: string | undefined; gateway?: { network: string; dns: string } | undefined; gatewayResolverDirectory?: string | undefined }): void {
+export function assertSetupSandboxRunArgs(args: readonly string[], options: { rootPath: string; network?: { name: string; ip: string; helperIp: string } | undefined; sharedNetwork?: string | undefined; gateway?: { network: string; dns: string } | undefined; gatewayResolverDirectory?: string | undefined; toolStore?: string | undefined }): void {
   const refuse = (): never => { throw agentXError("RUNTIME_UNAVAILABLE", REFUSED_RUN); };
   const root = resolve(options.rootPath);
   if (!isAbsolute(root) || root === "/" || args[0] !== "run") return refuse();
@@ -139,7 +140,9 @@ export function assertSetupSandboxRunArgs(args: readonly string[], options: { ro
   if (!exactly("--user", TASK_SANDBOX_USER) || !exactly("--cap-drop", "ALL") || !exactly("--security-opt", "no-new-privileges")) return refuse();
   const volumes = seen.get("--volume") ?? [];
   const mounts = seen.get("--mount") ?? [];
-  if (!exactly("--workdir", root) || !exactly("--entrypoint", SANDBOX_INIT) || volumes.length !== 1 || volumes[0] !== `${root}:${root}` || mounts.length !== (options.gateway === undefined ? 0 : 2) || !seen.has("--detach")) return refuse();
+  // The machine's tool store (TOOL-STORE, task-sandbox.ts) is the one other volume a sandbox has, read-only at its own path, and only when this machine has a store: exactly `<store>:<store>:ro`, never another folder.
+  const expectedVolumes = [`${root}:${root}`, ...toolStoreVolumes(options.toolStore)];
+  if (!exactly("--workdir", root) || !exactly("--entrypoint", SANDBOX_INIT) || volumes.length !== expectedVolumes.length || volumes.some((volume, at) => volume !== expectedVolumes[at]) || mounts.length !== (options.gateway === undefined ? 0 : 2) || !seen.has("--detach")) return refuse();
   if (!/^[1-9][0-9]{0,6}$/u.test(only("--pids-limit") ?? "")) return refuse();
   const cpus = seen.get("--cpus");
   if (cpus !== undefined && !(cpus.length === 1 && /^[1-9][0-9]{0,3}$/u.test(cpus[0]!))) return refuse();
@@ -201,7 +204,7 @@ export function assertSetupSandboxExecArgs(args: readonly string[]): void {
  * The Docker seam of a setup sandbox for the workspace `rootPath`. `run` must pass `assertSetupSandboxRunArgs`; `exec` (and the file tools' byte-exact exec) must pass `assertSetupSandboxExecArgs`.
  * Everything else (inspect, network, rm, ps) passes. Wraps the real Docker, or a fake in a test.
  */
-export function guardedSetupDocker(docker: DockerCli = createDockerCli(), options: { rootPath: string; network?: { name: string; ip: string; helperIp: string } | undefined; sharedNetwork?: string | undefined; gateway?: { network: string; dns: string } | undefined; gatewayResolverDirectory?: string | undefined; isolationImage?: string | undefined }): DockerCli {
+export function guardedSetupDocker(docker: DockerCli = createDockerCli(), options: { rootPath: string; network?: { name: string; ip: string; helperIp: string } | undefined; sharedNetwork?: string | undefined; gateway?: { network: string; dns: string } | undefined; gatewayResolverDirectory?: string | undefined; isolationImage?: string | undefined; toolStore?: string | undefined }): DockerCli {
   return {
     async run(args: readonly string[], runOptions?: CollectedProcessOptions): Promise<CollectedProcess> {
       if (args[0] === "run") {
@@ -230,7 +233,7 @@ export function createSetupSandbox(options: Omit<TaskSandboxOptions, "docker"> &
   if (options.network !== undefined && (options.dns?.length !== 1 || helperIp === undefined)) throw agentXError("CONFIG_INVALID", "a setup sandbox on a run network has exactly its helper as resolver");
   const environment = options.environment ?? process.env;
   const gateway = gatewayEgressFor(environment);
-  return new TaskSandbox({ ...options, docker: guardedSetupDocker(options.docker, { rootPath: options.rootPath, network: options.network === undefined ? undefined : { ...options.network, helperIp: helperIp! }, sharedNetwork: sandboxNetworkFromEnvironment(environment), ...(gateway === undefined ? {} : { gateway }), gatewayResolverDirectory: options.gatewayResolverDirectory ?? GATEWAY_RESOLVER_DIRECTORY, isolationImage: options.image ?? environment["AGENTX_SANDBOX_IMAGE"] }) });
+  return new TaskSandbox({ ...options, docker: guardedSetupDocker(options.docker, { rootPath: options.rootPath, network: options.network === undefined ? undefined : { ...options.network, helperIp: helperIp! }, sharedNetwork: sandboxNetworkFromEnvironment(environment), ...(gateway === undefined ? {} : { gateway }), gatewayResolverDirectory: options.gatewayResolverDirectory ?? GATEWAY_RESOLVER_DIRECTORY, isolationImage: options.image ?? environment["AGENTX_SANDBOX_IMAGE"], toolStore: toolStoreRoot(environment) }) });
 }
 
 // ---- tracked files are left alone

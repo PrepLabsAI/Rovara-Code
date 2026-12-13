@@ -14,6 +14,8 @@ export interface CommandResult {
   timedOut?: boolean;
   /** SETUP-L9-SHELL: the command was stopped, or not started, because its GROUP's time ran out (shell-session.ts), not its own limit. */
   stoppedBy?: "group_limit";
+  /** The worker's own proof-tool decision not to start the command (`needs Go 1.27.5; Rovara offers Go 1.26.12`): the sentence. Set only by the worker, never from the command's output. */
+  refused?: string;
 }
 
 export type ReadinessCommandRunner = (

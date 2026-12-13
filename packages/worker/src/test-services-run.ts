@@ -664,6 +664,13 @@ async function roundWhere(cleanRoots: CleanRoundRoots | undefined, root: string,
 }
 
 /** CLEAN-PROOF-2: with a clean root the round's own labelling (private packages from the workspace); without one, a result that ran says it was not on a clean copy, with the reason. */
+/** The checks a round that could not open left unrun, marked with what could not start (`servicesNotStarted`); every other entry is as it was. */
+export function withRoundNotOpened(entries: CheckEntry[], skipped: { names: string[]; reason: string } | undefined): CheckEntry[] {
+  if (skipped === undefined) return entries;
+  const servicesNotStarted = { names: [...new Set(skipped.names)].slice(0, 6).map((name) => name.slice(0, 60)), reason: skipped.reason.slice(0, 300) };
+  return servicesNotStarted.names.length === 0 || servicesNotStarted.reason.length === 0 ? entries : entries.map((entry) => (entry.after === "not_run" ? { ...entry, servicesNotStarted } : entry));
+}
+
 function markedEntries(entries: readonly CheckEntry[], cleanRoots: CleanRoundRoots | undefined, notCleanReason: string | undefined): CheckEntry[] {
   if (cleanRoots !== undefined) return cleanRoots.markEntries(entries);
   if (notCleanReason === undefined) return [...entries];
@@ -851,6 +858,8 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
   /** CLEAN-PROOF-2: set once by the stage (`useCleanRoots`), before the first round. */
   let cleanRoots: CleanRoundRoots | undefined;
   let notCleanReason: string | undefined;
+  /** Set when the last `freshServices` could not open its round for a reason that is not the project's files (see there); the unrun checks of that round carry it. */
+  let roundNotOpened: { names: string[]; reason: string } | undefined;
 
   /** One teardown step: a failure is a warning with the step's name and a redacted reason, and the next step still runs. */
   const step = async (name: string, action: () => Promise<unknown>): Promise<void> => {
@@ -1208,7 +1217,7 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
         // CLEAN-PROOF-2: with a clean root, the original code is a clean checkout of its commit (never the workspace's files swapped in place), the checks' reports are in the folder the sealed sandbox mounted, and a result that used a private
         // package from the workspace says so. Without one, a result that ran says it was not on a clean copy.
         ...(cleanRoots === undefined ? {} : { originalCode: cleanRoots.originalCode, reportRoot: () => cleanRoots!.reportRoot() }),
-        markEntries: (entries: readonly CheckEntry[]): CheckEntry[] => markedEntries(entries, cleanRoots, notCleanReason),
+        markEntries: (entries: readonly CheckEntry[]): CheckEntry[] => withRoundNotOpened(markedEntries(entries, cleanRoots, notCleanReason), roundNotOpened),
         runProjectCommand: async (command, signal, session) => {
           const result = await currentRound().runProjectCommand(command, signal, session);
           if (result.exitCode !== 0 || result.timedOut) checkFailed = true;
@@ -1220,8 +1229,16 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
           return result;
         },
         async freshServices(signal) {
+          roundNotOpened = undefined;
           opening = startRound(signal);
-          await opening;
+          try {
+            await opening;
+          } catch (error) {
+            // NEVER-BLOCK: a round Rovara or the machine could not open leaves every check of it unrun; the checks say what could not start (a typed mark, never read from output), so the step reads "couldn't run" per check, not a whole-step stop.
+            // A start the project's own files can cause (a seed, an init file, a helper with init SQL that did not become healthy) keeps its old reading: the change itself may be why.
+            if (!signal.aborted && error instanceof TestServicesError && !projectFilesMayHaveStopped(error, input.dependencies)) roundNotOpened = { names: input.dependencies.map((dependency) => dependency.name), reason: error.message };
+            throw error;
+          }
         },
         async resetBetweenChecks(signal) {
           const open = round;
@@ -1331,6 +1348,15 @@ export interface StartTaskTestServicesInput {
 
 /** The start failures the project's own files can cause: the checks run on the CANDIDATE tree, so the change itself (an init file it moved, a seed it broke) may be why the services did not start. */
 const PROJECT_FILE_START_SENTENCES: ReadonlySet<string> = new Set((["init_file", "seed_failed", "seed_changed", "seed_meta_command", "seed_program", "seed_not_allowed"] as const).map((reason) => SENTENCES[reason]));
+
+/**
+ * Whether the project's own files may be why a sealed round did not open, so its checks keep the old reading (a stop) instead of "couldn't run": a seed or init file refused, or a helper that did not become healthy while it holds
+ * init SQL from the candidate tree (the image runs that SQL as it starts and exits on an error in it, which reads `not_healthy`; the change may have broken it).
+ */
+function projectFilesMayHaveStopped(error: TestServicesError, dependencies: readonly TaskDependencyPlan[]): boolean {
+  if (PROJECT_FILE_START_SENTENCES.has(error.message)) return true;
+  return error.reason === "not_healthy" && dependencies.some((dependency) => (dependency.config.initFiles?.length ?? 0) > 0);
+}
 
 /**
  * Whether a check that fails for want of the skipped services may read "couldn't run" (the worker's `servicesNotStarted` mark): only when the start failed for a reason of Rovara's or the machine's (never one the project's files can

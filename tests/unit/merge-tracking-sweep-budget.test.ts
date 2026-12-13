@@ -1,6 +1,6 @@
 // W1: the merge-tracking sweep's budgets, fairness, settle and rate-limit rules. The three reads of a row (verify, feedback, reconcile) are replaced by hooks so a test can make any of them stall, fail or answer.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostRateLimitError, change, companyScoped, type ReadBudget } from "@agentx/contracts";
+import { HostRateLimitError, change, companyScoped, when, type ReadBudget } from "@agentx/contracts";
 import { host, ORG } from "../support/service-host.js";
 import { TASK_ID } from "../support/merge-world.js";
 import { coreTaskMarkKey } from "../../packages/broker/src/core-host/core-task-mark.js";
@@ -11,6 +11,7 @@ import { createMergeTrackingService, createMilestoneService, wakeMergeTracking, 
 import type * as ChangedFilesModule from "../../packages/broker/src/core/build-step/changed-files.js";
 import type * as FeedbackServiceModule from "../../packages/broker/src/core/pr-feedback/service.js";
 import type * as MergeTrackingModule from "../../packages/broker/src/core/merge/merge-tracking.js";
+import { PassBudgetExhausted } from "../../packages/broker/src/core/sessions/sweep.js";
 import { instrumentGithubFetch, githubRequestContext, withGithubRequestContext } from "../../packages/broker/src/plugins/code-host/github/request-context.js";
 
 type Hooks = {
@@ -172,6 +173,21 @@ it("orders the due rows by failed attempts, then by the longest since the last a
   hooks.current.reconcile = async (taskId) => { order.push(taskId); return { kind: "OBSERVED" }; };
   await w.tracking.sweep({ budgetMs: 2_000 });
   expect(order).toEqual([b, a, c, TASK_ID]);
+});
+
+it("reads a row that changed on its last read before the rows that have been quiet for passes, so a no-CI pull request is not made to wait a whole round between its reads (beta 2026-12-13)", async () => {
+  const w = await world();
+  const [a, b, c] = await w.addTasks(3);
+  // Last attempted: TASK_ID longest ago, then a, b, c. TASK_ID and a have been quiet; b and c changed on their last read (c is the newest of all).
+  const set = (id: string, quiet: number, lastAttemptAt: number) => w.h.store.update({ key: recoveryRowKey(id), ops: [change.set("attempts", 0), change.set("quiet", quiet), change.set("lastAttemptAt", lastAttemptAt), change.set("nextAttemptAt", 0)] });
+  await set(TASK_ID, 4, 10);
+  await set(a!, 2, 20);
+  await set(b!, 0, 30);
+  await set(c!, 0, 40);
+  const order: string[] = [];
+  hooks.current.reconcile = async (taskId) => { order.push(taskId); return { kind: "OBSERVED" }; };
+  await w.tracking.sweep({ budgetMs: 2_000 });
+  expect(order).toEqual([b, c, a, TASK_ID]);
 });
 
 // Beta 2026-12-08: a row whose `/files` read failed (attempts 1) sorted behind every row with fewer attempts, eight rows were deferred every pass, and its changed files were never read again (the description said "not tested").
@@ -460,5 +476,106 @@ describe("a row that failed once is not starved by healthy rows that are due aga
     hooks.current.reconcile = async (taskId) => { order.push(taskId); return { kind: "OBSERVED" }; };
     await w.tracking.sweep({ budgetMs: 2_000 });
     expect(order).toEqual([others[0], TASK_ID, others[1], others[2]]);
+  });
+});
+
+describe("a row whose read alone spends the pass's whole allowance (beta 2026-12-13: ten new pull requests waited 30 minutes unread)", () => {
+  /** What the bounded pass does once it is spent: every store write after it is refused. */
+  const spendPassOn = (w: Awaited<ReturnType<typeof world>>, spent: { value: boolean }): void => {
+    const update = w.h.store.update.bind(w.h.store);
+    w.h.store.update = (async (...args: Parameters<typeof update>) => { if (spent.value) throw new PassBudgetExhausted(); return update(...args); });
+  };
+
+  it("is moved back before it is read, so the settle that cannot land does not leave it first for ever: the other rows are read in the next pass", async () => {
+    const w = await world();
+    await w.addTasks(3);
+    const spent = { value: false };
+    spendPassOn(w, spent);
+    const read: string[] = [];
+    let poison: string | undefined;
+    hooks.current.reconcile = async (taskId) => {
+      read.push(taskId);
+      poison ??= taskId;
+      if (taskId === poison) { spent.value = true; throw new PassBudgetExhausted(); }
+      return { kind: "OBSERVED" };
+    };
+    await w.tracking.sweep({ budgetMs: 1_000 });
+    spent.value = false;
+    expect(read).toEqual([poison]);
+    const claimed = await w.row(poison!);
+    // It stays claimed: one failed attempt, the wait a failure gets, and why.
+    expect(claimed).toMatchObject({ attempts: 1, lastFailure: "pass_allowance" });
+    expect(Number(claimed["nextAttemptAt"])).toBeGreaterThan(w.clock.ms);
+    expect(w.entries.some((entry) => entry["event"] === "sweep.allowance_spent" && entry["taskId"] === poison)).toBe(true);
+    // The next passes read the others first; none of them waits behind the poison row.
+    read.length = 0;
+    await w.tracking.sweep({ budgetMs: 1_000 });
+    expect(read).not.toContain(poison);
+    expect(read.length).toBeGreaterThan(0);
+    for (const id of read) expect(await w.row(id)).toMatchObject({ attempts: 0, lastAttemptAt: w.clock.ms });
+  });
+
+  it("is never starved: once due it is read again, and a read that finishes settles it; one that never finishes is said each time with its count", async () => {
+    const w = await world();
+    await w.addTasks(3);
+    const spent = { value: false };
+    spendPassOn(w, spent);
+    let poison: string | undefined;
+    let poisonFixed = false;
+    const read: string[] = [];
+    hooks.current.reconcile = async (taskId) => {
+      read.push(taskId);
+      poison ??= taskId;
+      if (taskId === poison && !poisonFixed) { spent.value = true; throw new PassBudgetExhausted(); }
+      return { kind: "OBSERVED" };
+    };
+    await w.tracking.sweep({ budgetMs: 1_000 });
+    spent.value = false;
+    // Still wedged when it comes due again: the healthy rows are read first, it is read after them (never skipped), claimed again, and the count goes up.
+    w.clock.ms = Number((await w.row(poison!))["nextAttemptAt"]) + OVERDUE_FIRST_MS + 1;
+    read.length = 0;
+    await w.tracking.sweep({ budgetMs: 1_000 });
+    spent.value = false;
+    expect(read.at(-1)).toBe(poison);
+    expect(read.length).toBe(4);
+    expect(await w.row(poison!)).toMatchObject({ attempts: 2, lastFailure: "pass_allowance" });
+    expect(w.entries.filter((entry) => entry["event"] === "sweep.allowance_spent" && entry["taskId"] === poison).map((entry) => entry["attempts"])).toEqual([1, 2]);
+    // Its read finishes now: it settles, and the claim is gone.
+    poisonFixed = true;
+    w.clock.ms = Number((await w.row(poison!))["nextAttemptAt"]) + OVERDUE_FIRST_MS + 1;
+    read.length = 0;
+    await w.tracking.sweep({ budgetMs: 1_000 });
+    expect(read).toContain(poison);
+    const settled = await w.row(poison!);
+    expect(settled).toMatchObject({ attempts: 0, lastAttemptAt: w.clock.ms });
+    expect(settled["lastFailure"]).toBeUndefined();
+  });
+
+  it("a claim the store refuses is said, never swallowed", async () => {
+    const w = await world();
+    const spent = { value: true };
+    spendPassOn(w, spent);
+    hooks.current.reconcile = async () => { throw new PassBudgetExhausted(); };
+    await w.tracking.sweep({ budgetMs: 1_000 });
+    expect(w.entries.some((entry) => entry["event"] === "sweep.claim_failed" && entry["taskId"] === TASK_ID && entry["error"] === "PassBudgetExhausted")).toBe(true);
+  });
+
+  it("a finished read replaces the claim: nothing of it stays on a row that was read", async () => {
+    const w = await world();
+    await w.tracking.sweep({ budgetMs: 1_000 });
+    const done = await w.row(TASK_ID);
+    expect(done).toMatchObject({ attempts: 0, lastAttemptAt: w.clock.ms });
+    expect(done["lastFailure"]).toBeUndefined();
+  });
+
+  it("a row left claimed is read alone, with the whole pass", async () => {
+    const w = await world();
+    const [other] = await w.addTasks(1) as [string];
+    await w.h.store.update({ key: recoveryRowKey(other), ops: [change.set("lastFailure", "pass_allowance")], condition: when.present() });
+    await w.h.store.update({ key: recoveryRowKey(TASK_ID), ops: [change.set("attempts", 1)], condition: when.present() });
+    const read: string[] = [];
+    hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED" }; };
+    await w.tracking.sweep({ budgetMs: 1_000 });
+    expect(read).toEqual([other]);
   });
 });

@@ -78,6 +78,22 @@ describe("the setup sandbox's docker run arguments", () => {
     expect(() => assertGood(good())).not.toThrow();
     expect(() => assertGood(taskSandboxRunArgs({ name: "agentx-task-x-1", taskId: "t1", image: IMAGE, rootPath: ROOT, maskedPaths: [], hostCpus: 1, hostMemoryBytes: 0 }))).not.toThrow();
   });
+  it("accepts the machine's tool store exactly as the sandbox mounts it (read-only, at its own path) and nothing else beside the workspace (beta: every Get ready failed RUNTIME_UNAVAILABLE after TOOL-STORE)", () => {
+    const STORE = "/var/lib/rovara-tools";
+    const withStore = taskSandboxRunArgs({ name: "agentx-task-x-1", taskId: "t1", image: IMAGE, rootPath: ROOT, maskedPaths: [], hostCpus: 1, hostMemoryBytes: 0, toolStore: STORE });
+    expect(withStore).toContain(`${STORE}:${STORE}:ro`);
+    expect(() => assertSetupSandboxRunArgs(withStore, { rootPath: ROOT, toolStore: STORE })).not.toThrow();
+    // a store the machine does not have, a different store, a writable one and a store mounted elsewhere are refused
+    expect(() => assertSetupSandboxRunArgs(withStore, { rootPath: ROOT })).toThrow(/container options are not the sandbox's/u);
+    expect(() => assertSetupSandboxRunArgs(withStore, { rootPath: ROOT, toolStore: "/var/lib/other" })).toThrow(/container options are not the sandbox's/u);
+    for (const volume of [`${STORE}:${STORE}`, `${STORE}:${STORE}:rw`, `${STORE}:/opt/tools:ro`, "/var/lib:/var/lib:ro"]) {
+      expect(() => assertSetupSandboxRunArgs(withStore.map((arg) => (arg === `${STORE}:${STORE}:ro` ? volume : arg)), { rootPath: ROOT, toolStore: STORE })).toThrow(/container options are not the sandbox's/u);
+    }
+    // the store's volume is not a way to add a second volume
+    expect(() => assertSetupSandboxRunArgs([...withStore.slice(0, 1), "--volume", "/data:/data", ...withStore.slice(1)], { rootPath: ROOT, toolStore: STORE })).toThrow(/container options are not the sandbox's/u);
+    // a machine with a store whose sandbox args carry none is refused too: the guard states the whole shape
+    expect(() => assertSetupSandboxRunArgs(good(), { rootPath: ROOT, toolStore: STORE })).toThrow(/container options are not the sandbox's/u);
+  });
   it("refuses an environment variable in any spelling", () => {
     refuses(withFlag("--env", "FOO=1"));
     refuses(withFlag("-e", "FOO=1"));
@@ -200,6 +216,17 @@ describe("the setup sandbox through the guarded docker seam", () => {
     expect(names).not.toContain("AWS_SECRET_ACCESS_KEY");
     expect(names).not.toContain("GITHUB_TOKEN");
     for (const args of fake.verb("exec")) expect(credentialShapedVariables(Object.fromEntries(args.flatMap((arg, index) => (args[index - 1] === "--env" ? [[arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] as const] : []))))).toEqual([]);
+    await sandbox.dispose();
+  });
+  it("starts on a machine with a tool store (AGENTX_TOOL_STORE): the sandbox's read-only store mount passes its own guard, the store is the only extra mount", async () => {
+    const root = await temp("setup-sandbox-");
+    const fake = fakeDocker();
+    const sandbox = createSetupSandbox({ rootPath: root, taskId: "t-store", docker: fake.docker, image: IMAGE, environment: { AGENTX_TOOL_STORE: "/var/lib/rovara-tools" } });
+    await sandbox.start();
+    const runs = fake.verb("run");
+    expect(runs).toHaveLength(1);
+    const volumes = runs[0]!.flatMap((arg, index) => (runs[0]![index - 1] === "--volume" ? [arg] : []));
+    expect(volumes).toEqual([`${root}:${root}`, "/var/lib/rovara-tools:/var/lib/rovara-tools:ro"]);
     await sandbox.dispose();
   });
   it("refuses a command that carries a credential-shaped variable, before docker is called, and never repeats the value", async () => {

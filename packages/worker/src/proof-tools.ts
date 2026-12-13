@@ -22,6 +22,10 @@ import { toolStoreRoot } from "./tool-store.js";
 export const PROOF_HOME_DIRECTORY = "proof-home";
 const proofHome = (rootPath: string): string => join(resolve(rootPath), SANDBOX_CACHE_DIRECTORY, PROOF_HOME_DIRECTORY);
 
+/** The empty npm config files of the proof home (made by prepareProofHome): the user config and the global config are two files, never one name twice. */
+export const NPM_USER_CONFIG_FILE = ".npmrc-user";
+export const NPM_GLOBAL_CONFIG_FILE = ".npmrc-global";
+
 /** Folders of the workspace cache that hold dependency data only, linked into a clean home: [path in the cache, path in the home]. A folder that is not a real directory is not linked. */
 const DEPENDENCY_DATA: ReadonlyArray<readonly [string, string]> = [
   [join("cargo", "registry", "index"), join("cargo", "registry", "index")],
@@ -64,8 +68,9 @@ export function proofEnvironment(rootPath: string, store: string | undefined, ex
     HOME: at("home"),
     XDG_CONFIG_HOME: at(join("home", ".config")),
     PIP_CONFIG_FILE: "/dev/null",
-    NPM_CONFIG_USERCONFIG: "/dev/null",
-    NPM_CONFIG_GLOBALCONFIG: "/dev/null",
+    // Two DIFFERENT empty files: npm stops with `double-loading config ... as "global", previously loaded as "user"` before it reads package.json when both names point at one file (`/dev/null` for both did: npm 10.9.9 of Node 22.24.0 shown).
+    NPM_CONFIG_USERCONFIG: at(NPM_USER_CONFIG_FILE),
+    NPM_CONFIG_GLOBALCONFIG: at(NPM_GLOBAL_CONFIG_FILE),
     // Build and test caches off: Gradle neither reuses a build cache nor keeps a daemon (and `init.d/rovara-proof.gradle`, written by prepareProofHome, forces `--rerun-tasks`), pytest keeps no `.pytest_cache`, Go does not answer from its test cache, Maven's build-cache extension is off.
     GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.caching=false -Dorg.gradle.vfs.watch=false",
     PYTEST_ADDOPTS: "-p no:cacheprovider",
@@ -106,6 +111,11 @@ export async function prepareProofHome(rootPath: string): Promise<void> {
   // The one file in Gradle's home is Rovara's own: tasks always run (never UP-TO-DATE or FROM-CACHE from earlier output) and the build cache is off, whatever the project's gradle.properties says.
   await mkdir(join(home, "gradle", "init.d"));
   await writeFile(join(home, "gradle", "init.d", GRADLE_INIT_FILE), GRADLE_INIT_SCRIPT, { flag: "wx", mode: 0o644 });
+  // And the one properties file: no daemon (a daemon in a proof round is a second JVM and a registry of stopped ones; beta trial 4 stopped twice with only "Starting a Gradle Daemon" printed), whatever the project's own gradle.properties
+  // says (the user home's file wins over the project's), alongside the GRADLE_OPTS that says the same for the client.
+  await writeFile(join(home, "gradle", GRADLE_PROPERTIES_FILE), GRADLE_PROPERTIES, { flag: "wx", mode: 0o644 });
+  // npm's user and global config: two empty, read-only files of the clean home, so no `.npmrc` of the image, the home or the workspace cache reaches a proof command, and npm still starts.
+  for (const name of [NPM_USER_CONFIG_FILE, NPM_GLOBAL_CONFIG_FILE]) await writeFile(join(home, name), "", { flag: "wx", mode: 0o444 });
   for (const [from, to] of DEPENDENCY_DATA) {
     const found = await lstat(join(cache, from)).catch(() => undefined);
     if (found === undefined || !found.isDirectory()) continue;
@@ -115,6 +125,8 @@ export async function prepareProofHome(rootPath: string): Promise<void> {
 }
 
 const GRADLE_INIT_FILE = "rovara-proof.gradle";
+const GRADLE_PROPERTIES_FILE = "gradle.properties";
+export const GRADLE_PROPERTIES = "org.gradle.daemon=false\norg.gradle.vfs.watch=false\norg.gradle.caching=false\n";
 /** Groovy; applied to every build in this Gradle home. `setRerunTasks` is `--rerun-tasks`, `setBuildCacheEnabled(false)` is `--no-build-cache`. */
 export const GRADLE_INIT_SCRIPT = "gradle.startParameter.setRerunTasks(true)\ngradle.startParameter.setBuildCacheEnabled(false)\n";
 

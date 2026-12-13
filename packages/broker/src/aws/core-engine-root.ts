@@ -255,10 +255,9 @@ import type { ReviewCommentEvent, ReviewRequestResult } from "../core/sources/gi
 import { readWikiTaskUse } from "../core/wiki/agent-context.js";
 import { creatorMayUseProject } from "../developer/role-may.js";
 import { sendChatEvent, sendLinearActivity } from "../core/notifier/sender.js";
-import { hostedNotifier } from "./hosted-notifier.js";
+import { hostedNotifier, type OwnerStanding } from "./hosted-notifier.js";
 import { taskPeopleRecipients } from "./task-people-recipients.js";
 import { canNotifyThrough } from "../services/notices.js";
-import type { TaskStanding } from "../core/task-view/index.js";
 
 type DynamoSender = { send(command: unknown): Promise<unknown> };
 
@@ -986,7 +985,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   // Owner decision 2026-12-11: the company's live owners and admins (names and notice ids, read now) for a plan that waits on one; absent with no sign-in table (the words then name nobody and the reminder is not offered).
   const companyAdminsOf = hostedCompanyAdminsOf({ documentClient: inputs.documentClient, signInTableName: inputs.signInTableName, displayNameOf, now: () => now().getTime() });
   // ONE-PLAN 1210: the owner's reader of a task (the core's own `taskStanding`, asked as the task's owner), filled once the dev routes exist; every company's one notifier asks it at notice time, never before.
-  const ownerStanding: { read?: (caller: { developerId: string; name: string }, taskId: string) => Promise<TaskStanding | undefined> } = {};
+  const ownerStanding: { read?: (caller: { developerId: string; name: string }, taskId: string) => Promise<OwnerStanding | undefined> } = {};
   const resolveApprovalProofKey = () => (inputs.callbackSigningKey === undefined ? undefined : approvalProofKeyOf(inputs.callbackSigningKey));
   const chatApproval = hostedChatApproval(inputs.chatThreads, { membershipOf, projectGrantRole }, resolveApprovalProofKey(), inputs.ticketChannels);
   // Web task channel C8 (option b): the attention email, OFF unless ROVARA_ATTENTION_EMAIL is `on` (attention-email.ts). One attempt per invoke: a send whose answer was lost is never sent again.
@@ -1690,7 +1689,12 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     const deployedCallerOf = deployedCallerFromMembership(membershipOf);
     ownerStanding.read = async (caller, taskId) => {
       const deployed = await deployedCallerOf({ developerId: caller.developerId, sessionId: "", name: caller.name });
-      return deployed === undefined ? undefined : routes.taskStanding?.(deployed, taskId);
+      if (deployed === undefined) return undefined;
+      const served = await routes.taskStanding?.(deployed, taskId);
+      if (served === undefined) return undefined;
+      // BETA FIX 1: the plan card of a plan that waits, so a chat message knows whether Approve is a button (never read for any other state).
+      const card = await routes.planCardFor?.(deployed, taskId, served).catch(() => undefined);
+      return card === undefined ? served : { ...served, card };
     };
     const chatThreads = inputs.chatThreads;
     const coreTasks = coreTaskEntryFrom(routes, deployedCallerOf, chatThreads === undefined ? undefined : (deployed, input) => recordChatThread({ chatThreads, runtimeFor: (companyId) => app.runtimeFor(companyId), now: () => now().getTime() }, deployed, input),

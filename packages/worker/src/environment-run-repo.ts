@@ -66,6 +66,7 @@ export async function runRepo(ctx: RunContext, repository: SetupAgentRepository)
   }
   if (work.trackedChanged) return closedForCodeChange(ctx, repository, work, aiStart);
   addressAsk(ctx, work);
+  toolchainLimit(ctx, repository, work);
   await closeSandbox(ctx);
   await verifyStep(ctx, repository, work);
   return rowOf(ctx, work, aiStart);
@@ -134,7 +135,14 @@ function deterministicRunner(ctx: RunContext, repository: SetupAgentRepository, 
       const started = ctx.now();
       const startedMs = Date.now();
       seen.record = undefined;
-      const exitCode = await shell.operations.exec(text, repository.directory, { onData: () => undefined, timeout: seconds }).then((result) => result.exitCode, () => null);
+      const unavailable = { error: undefined as AgentXError | undefined };
+      const exitCode = await shell.operations.exec(text, repository.directory, { onData: () => undefined, timeout: seconds }).then((result) => result.exitCode, (error: unknown) => {
+        if (error instanceof AgentXError && error.code === "RUNTIME_UNAVAILABLE") unavailable.error = error;
+        return null;
+      });
+      // The sandbox could not start (or refused the command): the line never ran, so nothing is wrong with the repository's install. The run ends here as one that could not run, and no row is written for the repository: a row of
+      // "install failed" would be saved into the project's profile over an earlier good result (profile-run.ts) for a failure that was Rovara's.
+      if (unavailable.error !== undefined) throw unavailable.error;
       const record = seen.record as SetupCommandRecord | undefined;
       return { exitCode, seconds: Math.round((ctx.now() - started) / 1000), tail: record?.tail ?? "", timedOut: record?.timedOut === true, startedMs };
     },
@@ -329,6 +337,18 @@ function noReport(ctx: RunContext, work: Work): void {
   work.outcome = work.asks.length > 0 ? "needs_you" : "failed";
   work.reason = work.asks.length > 0 ? "needs_choice" : "install_failed";
   work.notes.push("The AI did not finish with a report.");
+}
+
+/**
+ * A toolchain Rovara cannot provide for its proof checks (go.mod asks for Go 1.27.5, the image has 1.26.12): the install may have worked here (the work sandbox can fetch a newer Go), but the checks that prove a change run offline with the
+ * image's and the tool store's tools only, so they could never run. The repository is "works with limits" (needs a newer toolchain) and the note says what is needed and what Rovara offers, in the words a check gives; never ready.
+ */
+function toolchainLimit(ctx: RunContext, repository: SetupAgentRepository, work: Work): void {
+  const refusals = ctx.toolchainRefusals.get(repository.name) ?? [];
+  if (refusals.length === 0 || (work.outcome !== "ok" && work.outcome !== "limits")) return;
+  work.outcome = "limits";
+  work.reason ??= "needs_version";
+  for (const sentence of refusals.slice(0, 3)) work.notes.push(`Checks that prove a change cannot run here: ${sentence}.`);
 }
 
 /** The address the install could not reach, when the repository did not end `ok` and asked for nothing else. */

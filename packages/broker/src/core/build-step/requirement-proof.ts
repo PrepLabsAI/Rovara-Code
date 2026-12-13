@@ -1,6 +1,6 @@
 // G1204-100, G1204-109: the requirement counts of a task's current code, from the SAME table the pull request description's "Proven" line is written from (`proofParts` over the same plan, proof context and host file list), so
 // the task page's "criteria proven" and the description can never count with two rules. Read-only: it writes nothing, and a read that fails leaves it out (the evidence index then sends no counts and a client says nothing more).
-import { NOT_PROVEN_WHY_WORDS, type EvidencePackRead, provenRequirementCount, redactText, type NotCheckedItem, type ProofSummary, type VerdictRequirement, type WorkflowSnapshot } from "@agentx/contracts";
+import { NOT_PROVEN_WHY_WORDS, type EvidencePackRead, provenRequirementCount, redactText, repositoriesNeedingPullRequest, type NotCheckedItem, type ProofSummary, type VerdictRequirement, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { requirementsOf } from "../proof/pull-request-layout.js";
@@ -94,7 +94,8 @@ export function proofSummaryOfParts(workflow: WorkflowSnapshot, parts: ReturnTyp
     baseline: extra.baseline, failingTests: failingTestsOf(proof?.evidence?.read), proofLink: extra.proofLink, notChecked: extra.notChecked,
     ...(files === undefined || workflow.candidate === undefined ? {} : {
       candidate: {
-        repos: workflow.candidate.repositories.map((repository) => repository.repositoryId), files: changed.length,
+        // Only the repositories the change touched (the ones that get a pull request): a one-repository change in a project of three says "1 repository", not 3 (beta 12-13).
+        repos: repositoriesNeedingPullRequest(workflow.candidate.repositories).map((repository) => repository.repositoryId), files: changed.length,
         plus: changed.reduce((total, file) => total + (file.added ?? 0), 0), minus: changed.reduce((total, file) => total + (file.removed ?? 0), 0), setupFilesExcluded: extra.setupFilesExcluded ?? 0,
       },
     }),

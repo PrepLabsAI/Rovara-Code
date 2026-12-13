@@ -205,6 +205,8 @@ export interface CheckSandboxPlan {
   rootPath: string;
   image: string;
   maskedPaths: readonly string[];
+  /** The tool store the arguments mount read-only (`CheckSandboxInput.toolStore`): the second look must expect the same mount, or a machine WITH a store refuses its own plan ("does not hold exactly the workspace, resolv.conf and hosts mounts"). */
+  toolStore?: string | undefined;
   /** True always: the working sandbox is a relay out (it is also on the internet-facing network), so it must be off the services network before the check sandbox starts (`startCheckSandbox` enforces it). */
   mustDetachWorking: true;
 }
@@ -370,6 +372,9 @@ export function checkSandboxArgProblems(args: readonly string[], net: Pick<Check
   if (before.some((arg) => FORBIDDEN_MOUNT_SUBSTRINGS.some((part) => arg.includes(part)))) problems.push("mounts a docker socket path");
   return problems;
 }
+
+/** The `toolStore` member of a plan or of its arguments' paths, present only when the machine has a store (the one place that reads it, so the plan and its second look cannot disagree). */
+const toolStoreMember = (toolStore: string | undefined): { toolStore?: string } => (toolStore === undefined ? {} : { toolStore });
 
 function assertHostPath(path: string): void {
   if (!SAFE_HOST_PATH.test(path) || path.split("/").some((part) => part === ".." || part === ".")) throw agentXError("CONFIG_INVALID", "not a plain absolute path for a run file");
@@ -663,7 +668,7 @@ export function checkSandboxPlan(input: CheckSandboxInput): CheckSandboxPlan {
     dnsHelperRunArgs: sealedDnsHelperRunArgs({ net: input.net, image: input.image, helpers: input.helpers, sinkholeIp: input.sinkholeIp }),
     guardImage: input.guardImage,
     resolverGuardArgs: { insert: resolverGuardRunArgs({ net: input.net, guardImage: input.guardImage, step: "insert" }), verify: resolverGuardRunArgs({ net: input.net, guardImage: input.guardImage, step: "verify" }) },
-    rootPath: input.rootPath, image: input.image, maskedPaths: [...input.maskedPaths],
+    rootPath: input.rootPath, image: input.image, maskedPaths: [...input.maskedPaths], ...toolStoreMember(input.toolStore),
     workingSandboxName, workingSandboxIp: input.net.workingSandboxIp, mustDetachWorking: true,
   };
 }
@@ -827,8 +832,10 @@ export async function startCheckSandbox(docker: DockerCli, plan: CheckSandboxPla
     throw agentXError("RUNTIME_UNAVAILABLE", "the check sandbox does not start before the working sandbox is detached from the services network");
   }
   // The plan is plain data, so its arguments are checked once more here, against the plan's own network, workspace and image: a hand-built or edited plan is refused.
+  // Its tool store too: the plan names the store the second look expects, so the store's own rule (a plain path outside the workspace) is asserted again from the plan's data, as the hidden eval set's is below.
+  assertToolStoreOutside(plan.toolStore, plan.rootPath);
   const problems = checkSandboxArgProblems(plan.sandboxRunArgs, { name: plan.network.name, checkSandboxIp: plan.network.ip }, {
-    resolvConfPath: plan.resolvConfPath, hostsPath: plan.hostsPath, rootPath: plan.rootPath, image: plan.image, maskedPaths: plan.maskedPaths, ...(plan.hiddenEvalSetPath === undefined ? {} : { hiddenEvalSetPath: plan.hiddenEvalSetPath }),
+    resolvConfPath: plan.resolvConfPath, hostsPath: plan.hostsPath, rootPath: plan.rootPath, image: plan.image, maskedPaths: plan.maskedPaths, ...toolStoreMember(plan.toolStore), ...(plan.hiddenEvalSetPath === undefined ? {} : { hiddenEvalSetPath: plan.hiddenEvalSetPath }),
   });
   if (problems.length > 0) throw agentXError("CONFIG_INVALID", `the sealed check sandbox's arguments are unsound: ${problems.join("; ")}`);
   if (plan.hiddenEvalSetPath !== undefined) {

@@ -14,6 +14,7 @@ import { reviewCheckCommand } from "../../packages/broker/src/core/build-step/pr
 import { planUnreadablePrompt } from "../../packages/broker/src/core/plan/process.js";
 import { CHECK_RUNNABLE_GUIDANCE, planChecksInstructions, planDocumentInstructions } from "../../packages/broker/src/developer/plan-instructions.js";
 import { PLAN_REVISION_REQUEST, planCriticBlock, planCritiquePrompt } from "../../packages/broker/src/rovara-code/critic.js";
+import { answersBlock } from "../../packages/broker/src/rovara-code/understand.js";
 import { planQualityFindings } from "../../packages/broker/src/developer/plan-quality.js";
 import { processPlanAnswer } from "../../packages/broker/src/core/plan/process.js";
 import type { OperationRecord, TaskRecord } from "../../packages/broker/src/core/task-flow/records.js";
@@ -67,6 +68,16 @@ describe("the plan check and the planner are told what a usable check is", () =>
     expect(prompt).toContain("whole test suite");
     expect(prompt).toContain("base commit");
     expect(prompt).toContain("Begin the text of each point about a check with \"Check <its label>:\"");
+  });
+
+  it("the plan check is given the answers people already gave, so it cannot call the plan wrong for not asking again (beta 12-13)", () => {
+    const answers = answersBlock({ rounds: 1, answers: [{ round: 1, by: { id: "u1", name: "Dana" }, source: "web", answers: [{ questionId: "q1", text: "JSON" }], at: "2026-12-13T12:00:00.000Z", questions: [{ id: "q1", text: "Which format?" }] }] } as never);
+    expect(answers).toContain("Which format?");
+    const prompt = planCritiquePrompt({ plan: "the plan", request: "Ask which format before building", answers });
+    expect(prompt).toContain("have already been answered");
+    expect(prompt.indexOf("Dana")).toBeGreaterThan(prompt.indexOf("the plan"));
+    expect(prompt).toContain("JSON");
+    expect(planCritiquePrompt({ plan: "the plan", request: "x" })).not.toContain("have already been answered");
   });
 
   it("the one revision tells the planner to rewrite a point that begins Check, and hands it the points", () => {

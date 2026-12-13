@@ -754,6 +754,9 @@ export const MERGE_NOT_READY_MESSAGES = {
   taskClosed: "This task is closed.",
   presserLostRight: "You can no longer merge this task, so nothing was merged.",
   notTrackedYet: "Rovara is still loading this pull request from GitHub, so it can't check it yet. Try again in a minute.",
+  /** GitHub's own branch rule holds the pull request (beta trial 4: Merge answered "That isn't available" for a pull request GitHub blocked on a required review). Plain words, never a way around it: a person gets it approved on GitHub. */
+  hostNeedsReview: "GitHub needs an approving review before this can merge. Rovara never works around GitHub's rules, so get it approved on GitHub.",
+  hostBlocked: "GitHub is holding this pull request with a branch rule, so it can't merge yet. Rovara never works around GitHub's rules: open the pull request to see what it needs.",
   notMerged: (repository: string, reason: string): string => `${repository} didn't merge: ${reason}. Check it on GitHub, then press Merge again.`,
   /** An approval a press already used and did not give back (that press may have merged, or its outcome is unknown): say what happened and what to do. */
   approvalUsed: "An earlier press already used this approval, and it may have merged. Check the pull request on GitHub; if it is not merged, approve it again and press Merge.",

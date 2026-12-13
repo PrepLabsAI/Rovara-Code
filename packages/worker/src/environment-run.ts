@@ -23,7 +23,7 @@ import type { createEnvironmentTools, NotedAsk } from "./environment-tools.js";
 import { createRunContext, type RunContext } from "./environment-run-context.js";
 import { runRepo } from "./environment-run-repo.js";
 import { packageKeysBeforeInstall } from "./package-key-files.js";
-import { toolchainUsedIn } from "./runtime-select.js";
+import { toolchainRefusalsIn, toolchainUsedIn } from "./runtime-select.js";
 import type { PromptLocationItem } from "./environment-run-locations.js";
 import type { SetupJournalEntry } from "@agentx/contracts";
 import type { PiSessionHandle } from "./pi-session.js";
@@ -137,6 +137,8 @@ async function readBeforeAnyCommand(ctx: RunContext, planned: readonly SetupAgen
     ctx.appStarts.set(repository.name, await ctx.input.ports.appStart?.(repository.directory, repository.name, repository.resolvedCommit!).catch(() => undefined));
     // PR-5: the versions its commands will run with, read the way the commands read them (runtime-select.ts), before any command touched the files; best effort.
     ctx.toolchains.set(repository.name, await toolchainUsedIn(repository.directory).catch(() => ({})));
+    // The same decision a proof check makes for it (the image's and the tool store's tools only): a repository whose checks could never run offline is not "ready" (best effort; a read that fails says nothing).
+    ctx.toolchainRefusals.set(repository.name, await toolchainRefusalsIn(repository.directory).catch(() => []));
     await ctx.input.ports.trustedCopy.make(repository.directory, repository.name).then((path) => { ctx.trusted.set(repository.name, path); }, () => undefined);
   }
   await reportLocations(ctx, planned);

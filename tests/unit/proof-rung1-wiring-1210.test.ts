@@ -233,6 +233,19 @@ describe("the proof table reads the rules (the wiring is live)", () => {
     expect(section).toContain("Proven: test (sign-in simulated)");
   });
 
+  // Kills: the change sentence counting every repository of the project ("1 file changed in 3 repositories" for a one-repository change, beta 12-13).
+  it("the change counts only the repositories the task touched", () => {
+    const sha = (letter: string): string => letter.repeat(40);
+    const manifest = createCandidateManifest([
+      { repositoryId: "web", commitSha: sha("1"), treeSha: sha("1"), baseCommitSha: sha("e") },
+      { repositoryId: "api", commitSha: sha("2"), treeSha: sha("2"), baseCommitSha: sha("2") },
+      { repositoryId: "docs", commitSha: sha("3"), treeSha: sha("3"), baseCommitSha: sha("3") },
+    ]);
+    const workflow = { ...workflowOf(), candidate: manifest };
+    const proof = live({ "1": REVIEWED, "2": REVIEWED });
+    const record = proofSummaryOfParts(workflow, proofParts(workflow, proof, files), proof, files);
+    expect(record.candidate?.repos).toEqual(["web"]);
+  });
   // Kills: a failed review still counting; the reviewer's words not reaching the row; the review not reaching the proof record.
   it("a test that did not pass review reads Not proven with the fixed sentence of the failed question, in the section, the record and the counts", () => {
     const proof = live({ "1": FAILED_REVIEW, "2": REVIEWED });

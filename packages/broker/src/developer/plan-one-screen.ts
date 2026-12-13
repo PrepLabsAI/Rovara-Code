@@ -8,6 +8,7 @@ import {
 } from "@agentx/contracts";
 import { permissionKindOf } from "./plan-permission.js";
 import { pathsIn, planChangedFiles } from "../core/decisions/plan-facts.js";
+import { askedWords } from "../core/task-view/asked-words.js";
 
 export { planOneScreenText, pathsIn };
 
@@ -271,7 +272,7 @@ function draftOf(plan: PlanDocument, options: PlanOneScreenOptions, everything: 
   return {
     kind: options.kind,
     title: cutWords(plan.title, TITLE_MAX),
-    asked: cutWords(plan.why[0]?.text ?? plan.title, ASKED_MAX),
+    asked: cutWords(askedWords(plan.why[0]?.text ?? plan.title) || plan.title, ASKED_MAX),
     willDo: cutWords(willDoOf(plan.title), WILL_DO_MAX),
     requirements: requirementsOf(plan, top, REQUIREMENT_MAX),
     requirementsMore: plan.claims.length - top.length,
