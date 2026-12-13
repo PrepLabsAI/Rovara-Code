@@ -149,7 +149,7 @@ describe("defect 2: the Slack plan message", () => {
   const viewOf = (core: TaskViewCore, over: Partial<TaskView> = {}): TaskView => ({
     id: TASK, version: 4, project: { id: "web", name: "web" }, source: { kind: "slack", requestedBy: { id: "dev_1", name: "Dana" } }, asked: "x", title: "Add a retry", ...core,
     proof: { level: "not_proven", requirements: [], checks: [], pictures: [], notChecked: [] }, prs: [], proofHere: "", updatedAt: NOW, ...over,
-  }) as TaskView;
+  });
 
   it("with the plan card the message carries an Approve button; without it Approve is only a link to the page (so the notifier's view must carry the card)", () => {
     expect(approveButton(renderMessage(viewOf(PLAN_WAITS, { card: planCard() }), { taskUrl: PAGE }).parts)).toBeDefined();
@@ -167,7 +167,7 @@ describe("defect 2: the Slack plan message", () => {
     expect(approveButton(reply!.parts)).toBeDefined();
     expect(reply!.text).toContain("<@U1>");
     // A change that is not into a loud state keeps its buttons on the edit (the one message the person presses on).
-    const later = decideNotices({ prev: seenOf(waiting, 0), next: viewOf({ ...PLAN_WAITS, headline: "Still ready." } as TaskViewCore, { card: planCard(), version: 5 }), target: "slack", ctx: { taskUrl: PAGE }, now: 1 });
+    const later = decideNotices({ prev: seenOf(waiting, 0), next: viewOf({ ...PLAN_WAITS, headline: "Still ready." }, { card: planCard(), version: 5 }), target: "slack", ctx: { taskUrl: PAGE }, now: 1 });
     expect(later).toHaveLength(1);
     expect(approveButton((later[0] as { message: { parts: MessagePart[] } }).message.parts)).toBeDefined();
   });

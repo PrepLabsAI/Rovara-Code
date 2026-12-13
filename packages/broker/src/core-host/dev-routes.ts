@@ -1669,7 +1669,9 @@ export function createCoreDevRoutes(options: CoreDevRoutesOptions): CoreDevRoute
         const membership = await options.companyOf(caller);
         if (membership === undefined || membership === null || typeof membership.companyId !== "string" || !ORG_ID.test(membership.companyId) || caller.scriptToken !== undefined) return undefined;
         const target = await mount(membership.companyId);
-        const record = await loadOwnedTask(target.runtime.flow.deps, taskCallerOf(caller), taskId);
+        // The standing handed in is the caller's own (the owner's, judged by `taskStanding`); the task is read only to be shown, and only when it is this company's.
+        const record = await readTask(target.runtime.flow.deps, taskId);
+        if (record === undefined || record.companyId !== membership.companyId) return undefined;
         // The card's limit line is read only for a reader who may see the task's spend (the same rule as the page); a chat message never says a figure, the card's inputs are what it needs.
         const money = await maySeeTaskSpend(target, record, caller, membership) ? await moneyOf(target, record).catch(() => undefined) : undefined;
         // No file names for a chat: `paths` stays off (a channel is read by everyone in it).
