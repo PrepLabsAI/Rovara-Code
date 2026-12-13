@@ -570,11 +570,12 @@ describe("app webhooks", () => {
     const { delivered, deliver } = await setup();
     expect(await deliver(issue(WORKSPACE_A.id, "team-a-eng"))).toEqual({ status: 200, body: { ok: true } });
     expect(delivered.map((e) => [e.companyId, e.project, e.type])).toEqual([[A, "alpha", "Issue"]]);
-    // An update rings it too (a label or an assignment added later); a Comment is not routed at all (R1 + L1 6.2b: it cost a read and started nothing).
+    // An update rings it too (a label or an assignment added later); a Comment is routed only when it is created (JOURNEY-CODE J9: a person's comment on a ticket reaches its task); an edited or removed one is not.
     await deliver({ type: "Issue", action: "update", organizationId: WORKSPACE_B.id, data: { id: "issue-2", teamId: "team-b-web" } });
     await deliver({ type: "Comment", action: "create", organizationId: WORKSPACE_B.id, data: { id: "c1", issue: { id: "i2", teamId: "team-b-web" } } });
+    await deliver({ type: "Comment", action: "update", organizationId: WORKSPACE_B.id, data: { id: "c2", issue: { id: "i2", teamId: "team-b-web" } } });
     await deliver(issue(WORKSPACE_B.id, "team-b-web", { action: "remove" }));
-    expect(delivered.map((e) => [e.companyId, e.project, e.type, e.action])).toEqual([[A, "alpha", "Issue", "create"], [B, "bravo", "Issue", "update"]]);
+    expect(delivered.map((e) => [e.companyId, e.project, e.type, e.action])).toEqual([[A, "alpha", "Issue", "create"], [B, "bravo", "Issue", "update"], [B, "bravo", "Comment", "create"]]);
   });
   it("B's workspace's events never reach A's projects, even naming A's team", async () => {
     const { delivered, deliver } = await setup();

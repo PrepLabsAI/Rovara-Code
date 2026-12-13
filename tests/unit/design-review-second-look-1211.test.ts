@@ -230,8 +230,8 @@ describe("Reject never drops off the plan card", () => {
   };
   const blocking = { status: "done", revisions: 0, critiques: [{ verdict: "revise", points: [{ id: "p0", severity: "blocking", text: "The migration drops the table." }], model: { provider: "p", modelId: "m", company: "other" } }] };
 
-  it("three secondary moves fit, so Design first sits beside Ask for changes and Reject", () => {
-    expect(TASK_VIEW_SECONDARY_MAX).toBe(3);
+  it("four secondary moves fit, so Design first sits beside Ask for changes and Reject, and the Close every open task carries joins them", () => {
+    expect(TASK_VIEW_SECONDARY_MAX).toBe(4);
     const open = view(["plan.approve", "plan.request-changes", "design.first", "plan.reject"]);
     expect(open.action?.id).toBe("plan.approve");
     expect(open.secondary?.map((entry) => entry.id)).toEqual(["plan.request-changes", "design.first", "plan.reject"]);

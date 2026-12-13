@@ -106,6 +106,12 @@ async function retryStep(deps: TaskFlowDeps, options: TaskActionsOptions, caller
   }
   await admitRound(deps, options, { task, caller, requestId: request.requestId });
   const row = { taskId: task.taskId, workflowRevision: workflow.revision, by: caller.principal.personId };
+  // JOURNEY-CODE: a Stop while the task's first preparation ran leaves its workspace without a volume. Whatever step comes first (a Quick task starts at its plan, a coded one at coding), its Retry prepares the workspace again and goes on from that
+  // step (`retryBlockedStep`), as Understand's does; `retryPlanning` and coding start the step on a workspace that is ready, and would answer "not ready yet" for ever.
+  if ((workflow.stage === "PLAN" || workflow.stage === "IMPLEMENT") && (await readWorkspace(deps, task.workspaceId))?.status === "PREPARATION_FAILED") {
+    await retryBlockedStep(deps, task.taskId, request.expectedRevision, undefined, caller.principal.personId, asked);
+    return;
+  }
   if (workflow.stage === "IMPLEMENT") {
     started(await startImplementation(deps, { ...row, ...(asked === undefined ? {} : { firstEvent: asked }) }, request), AFTER_START.coding);
   } else if (workflow.stage === "PLAN") {

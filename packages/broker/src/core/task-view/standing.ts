@@ -6,7 +6,8 @@
 // request waits (merge is never a "Needs you" move), `Waiting` for every system wait. A person who may not read the task gets no standing at all (undefined: the surface says "not found").
 import { ADMIN_NAMES_MAX, ADMIN_WAIT_WORDS, DECISION_MOVES, ROLE_WORDS, adminWaitNamesLine, planNeedsAdmin, pillOf, type ActionOffer, type RoleKey, type TaskAdminWait, type TaskRowProof, type TaskStandingMembers, type TaskStatus, type TaskViewCore } from "@agentx/contracts";
 import { waitsOnAdminRule } from "../decisions/waiting-index.js";
-import { actionsFor } from "../task-actions/offers.js";
+import { planApproveBlocked, planApproveNeedsAdmin } from "../task-actions/effects/plan.js";
+import { actionsFor, formsOf } from "../task-actions/offers.js";
 import { standingOf } from "../task-actions/standing.js";
 import type { ActionCaller, ActionEnv, Standing } from "../task-actions/types.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -44,7 +45,11 @@ function asksReader(offer: ActionOffer, standing: Standing, task: TaskRecord): b
  * request waits to be merged, the task is stopped: `viewNeedsOffers`), because a reader offered a move is the one a gate is theirs for; for every other state none is asked and `actions` is empty. The pill, phase, step, waiting, status line and
  * the view are the same lines of the same rule either way.
  */
-export interface StandingOptions { offers?: "all" | "decision-only"; /** W1211 D5: a list row asks for its proof counts (read only for a row that waits to be merged). */ rowProof?: true }
+export interface StandingOptions {
+  offers?: "all" | "decision-only"; /** W1211 D5: a list row asks for its proof counts (read only for a row that waits to be merged). */ rowProof?: true;
+  /** JOURNEY-CODE: the page's own read asks each action of the view for its form (`TaskViewAction.fields`); a list row, the notifier and a chat card never do, so they pay no read for it. */
+  forms?: true;
+}
 
 /** The facts and the offers: both at once (the task read), or the offers only once the state says they matter (a row). */
 async function factsAndOffers(env: ActionEnv, caller: ActionCaller, task: TaskRecord, standing: Standing, extra: ExtraFacts, options: StandingOptions): Promise<{ facts: StandingFacts; actions: ActionOffer[] }> {
@@ -71,9 +76,22 @@ export async function taskStandingFor(env: ActionEnv, caller: ActionCaller, task
   };
   // A maintainer or an admin who holds a plan move without being asked: the pill stays neutral, the page keeps their buttons.
   const alsoDecides = !needed && !waitsOnAdmin && state.pill === "decision" && actions.some((offer: ActionOffer) => DECISION_MOVES.includes(offer.id));
-  const projected = projectTaskViewCore({ facts, state, needed, alsoDecides, actions, owner: { id: task.developerId, name: task.developerName }, readerIsOwner: standing.kind === "owner", readerIsAdmin: standing.kind === "admin" || (standing.kind === "owner" && standing.admin), incidentSeed: task.taskId, project: task.project });
-  const view = waitsOnAdmin ? await withAdminWait(env, task, projected, actions, options) : projected;
+  const planUnreadable = options.offers === "decision-only" ? false : await planDetailsUnreadable(env, caller, task, actions);
+  const projected = projectTaskViewCore({ facts, state, needed, alsoDecides, actions, planUnreadable, owner: { id: task.developerId, name: task.developerName }, readerIsOwner: standing.kind === "owner", readerIsAdmin: standing.kind === "admin" || (standing.kind === "owner" && standing.admin), incidentSeed: task.taskId, project: task.project });
+  const waited = waitsOnAdmin ? await withAdminWait(env, task, projected, actions, options) : projected;
+  const view = options.forms === true ? await formsOf(env, caller, task, waited) : waited;
   return { standing: members, statusView: state.status, view, prChecks: prChecksOf(facts) };
+}
+
+/**
+ * JOURNEY-CODE (J7): the plan waits, this reader may ask for changes or reject it, and Approve is not on offer because the plan's details (the limit, what is left out) could not be read just now. Not true where Approve is off for a reason the page
+ * already says (the plan check's problems, a plan for an admin): those readers are told that reason instead. The facts are read once per request by the host, and the read is the one the offers just made.
+ */
+async function planDetailsUnreadable(env: ActionEnv, caller: ActionCaller, task: TaskRecord, actions: readonly ActionOffer[]): Promise<boolean> {
+  const workflow = task.workflow;
+  if (env.plan === undefined || workflow?.stage !== "PLAN_REVIEW" || workflow.state !== "WAITING" || !actions.some((offer) => offer.id === "plan.request-changes") || actions.some((offer) => offer.id === "plan.approve" || offer.id === "plan.approve-anyway")) return false;
+  if (planApproveBlocked(task) || planApproveNeedsAdmin(task, caller)) return false;
+  return (await env.plan.facts(caller, task).catch(() => undefined)) === undefined;
 }
 
 /** The pill and what the task waits on, for this reader: a plan that waits on an admin, a decision that is theirs (`needed`) or another role's, or the state's own pill. */

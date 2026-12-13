@@ -83,8 +83,8 @@ export async function taskActionDoorAnswer(input: TaskActionDoorInput): Promise<
   switch (answer.kind) {
     case "not_served": throw routeNotServed(DOOR_WORDS.notServed);
     case "moved": return json(409, { error: { ...errorBody(agentXError("TASK_ACTION_STALE", DOOR_WORDS.stale, { reason: "stale", writes: "none" })).error, version: answer.version } });
-    case "confirm": return json(200, { confirm: answer.words, confirmDigest: answer.digest, confirmLines: answer.lines });
-    case "confirm_changed": return json(409, { error: errorBody(agentXError("TASK_ACTION_STALE", DOOR_WORDS.confirmChanged, { reason: "stale", writes: "none" })).error, confirm: answer.words, confirmDigest: answer.digest, confirmLines: answer.lines });
+    case "confirm": return json(200, { confirm: answer.words, confirmDigest: answer.digest, confirmLines: answer.lines, ...(answer.fields === undefined ? {} : { fields: answer.fields }) });
+    case "confirm_changed": return json(409, { error: errorBody(agentXError("TASK_ACTION_STALE", DOOR_WORDS.confirmChanged, { reason: "stale", writes: "none" })).error, confirm: answer.words, confirmDigest: answer.digest, confirmLines: answer.lines, ...(answer.fields === undefined ? {} : { fields: answer.fields }) });
     case "result": {
       const { result } = answer;
       if (result.status === "refused") throw agentXError(result.code, result.said ?? (result.reason === "not_yours" ? notAllowedWords(input.actionId) : REFUSAL_WORDS[result.reason]), { reason: result.reason, writes: result.writes });

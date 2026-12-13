@@ -1,11 +1,11 @@
 // S1: what a task offers now. `stateOffers` is what the task's state alone offers (for the card a thread is given: public, so it carries no right, no price and no text a person wrote); `actionsFor` is what THIS person may do now (the
 // served `actions` of a task read, for a surface that renders per person); `describeAction` answers a press that needs a form or a confirm, judged for the presser FIRST, so a public card never leaks findings text, a close preview or a
 // money figure to someone who may not act. All three are pure over the stored task and the person's live standing.
-import { TASK_ACTION_NOTES, type ActionBinding, type ActionDescription, type ActionOffer, type ActionValues, type TaskActionId, type TaskActionRisk } from "@agentx/contracts";
+import { TASK_ACTION_NOTES, type ActionBinding, type ActionDescription, type ActionOffer, type ActionValues, type TaskActionId, type TaskActionRisk, type TaskViewAction, type TaskViewCore } from "@agentx/contracts";
 import type { TaskRecord } from "../task-flow/records.js";
 import { confirmDigestOf } from "./digest.js";
 import { isRefusal, judge, refusalOfError, type Judged } from "./judge.js";
-import { TASK_ACTION_ENTRIES } from "./entries.js";
+import { TASK_ACTION_ENTRIES, entryOf } from "./entries.js";
 import { mayDecidePlan, satisfies, standingOf } from "./standing.js";
 import type { ActionCaller, ActionEnv, Standing, TaskActionEntry } from "./types.js";
 
@@ -79,3 +79,28 @@ export async function describeAction(env: ActionEnv, caller: ActionCaller, press
 }
 
 export type { ActionBinding };
+
+/**
+ * JOURNEY-CODE (J13): the form each action of a task view needs, in the registry's own field shapes, so a surface draws any form from the view and keeps no table of forms by action id. The form is the entry's own `describe` (the list the door
+ * validates `values` with), asked for the binding the view offers. Two moves are left to the door's confirm answer: Close (its form depends on a read of the workspace) and Merge (its form is `mergeApproval.fields`, and describing it reads the
+ * pull requests). A form that cannot be described now (a refusal, a read that failed) leaves its action without `fields`, never fails the view; an action with no input has none.
+ */
+const FORM_AT_THE_PRESS: ReadonlySet<string> = new Set(["task.close", "task.merge", "people.take-ownership", "people.view"]);
+
+async function formOf(env: ActionEnv, caller: ActionCaller, task: TaskRecord, action: TaskViewAction): Promise<TaskViewAction> {
+  const entry = entryOf(action.id as TaskActionId);
+  if (entry?.describe === undefined || FORM_AT_THE_PRESS.has(action.id) || !action.allowed || action.href !== undefined || action.binding === undefined) return action;
+  const described = await entry.describe(env, caller, task, action.binding, {}).catch(() => undefined);
+  if (described === undefined || described.spec.fields.length === 0) return action;
+  return { ...action, fields: described.spec.fields, ...(described.title === undefined ? {} : { title: described.title }) };
+}
+
+/** The view with each of its actions (the primary, the secondary ones and the stop's) carrying its form. */
+export async function formsOf(env: ActionEnv, caller: ActionCaller, task: TaskRecord, view: TaskViewCore): Promise<TaskViewCore> {
+  const [action, secondary, stopAction] = await Promise.all([
+    view.action === undefined ? undefined : formOf(env, caller, task, view.action),
+    Promise.all(view.secondary.map((entry) => formOf(env, caller, task, entry))),
+    view.stop === undefined ? undefined : formOf(env, caller, task, view.stop.action),
+  ]);
+  return { ...view, ...(action === undefined ? {} : { action }), secondary, ...(view.stop === undefined || stopAction === undefined ? {} : { stop: { ...view.stop, action: stopAction } }) };
+}

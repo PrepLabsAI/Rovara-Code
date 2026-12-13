@@ -3,10 +3,10 @@
 //
 // `version` is the workflow's own revision: it rises when the engine moves the task. A change the revision does not see (CI turns green, the queue moves) still changes the view, so a poller trusts the ETag, never the number.
 import { createHash } from "node:crypto";
-import { EMPTY_PROOF, proofLevelFor, taskMoneyValue, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewApproval, type TaskViewCore, type TaskViewCost, type TaskViewMergeApproval, type TaskViewOverride, type TaskViewNeeds, type TaskViewStep, type TaskViewPullRequest, type TaskViewSpendSource, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
+import { EMPTY_PROOF, proofLevelFor, taskMoneyValue, type CheckResult, type PlanCardView, type ProofCheck, type ProofSummary, type TaskMoneyV1, type TaskSourceKind, type TaskRowView, type TaskView, type TaskViewApproval, type TaskViewCore, type TaskViewCost, type TaskViewStage, type TaskViewMergeApproval, type TaskViewOverride, type TaskViewNeeds, type TaskViewStep, type TaskViewPullRequest, type TaskViewSpendSource, type TaskWaitQuestion, type WorkflowSnapshot } from "@agentx/contracts";
 import type { TaskRecord } from "../task-flow/records.js";
 import { sourceOfRecord } from "../sources/registry.js";
-import { clip } from "./view.js";
+import { clip, stageOf } from "./view.js";
 
 /** What a caller adds that the record does not hold: the reader's share of the task's money (left out for a reader who may not see it). */
 export interface TaskViewExtras {
@@ -52,8 +52,9 @@ function checkOf(result: Verification): ProofCheck {
  * The proof summary from what the task already records: each check's result, and the level worked out by `proofLevelFor`. The plan's requirements are not tied to checks here (that is the proof record's lane, M4), so nothing is claimed
  * "proven" from this alone, and the "Not checked" list says so: a task with passing checks reads "not proven" until the requirement table feeds this function.
  */
-export function proofSummaryOf(workflow: Pick<WorkflowSnapshot, "verification"> | undefined): ProofSummary {
-  if (workflow === undefined) return EMPTY_PROOF;
+export function proofSummaryOf(workflow: Pick<WorkflowSnapshot, "verification" | "candidate"> | undefined): ProofSummary {
+  // A task that built nothing (closed at its plan, or before its first check) claims nothing: no "couldn't check" and no "1 thing not checked" for work that never existed.
+  if (workflow === undefined || (workflow.verification === undefined && workflow.candidate === undefined)) return EMPTY_PROOF;
   const checks = (workflow.verification?.results ?? []).map(checkOf);
   return {
     level: proofLevelFor([], checks), requirements: [], checks, pictures: [],
@@ -113,6 +114,21 @@ export function proofHereOf(proof: ProofSummary): string {
   return !tests && !pictures ? "" : `Proof here: ${tests && pictures ? "tests and pictures" : tests ? "tests" : "pictures"}.`;
 }
 
+const STAGE_ORDER: readonly TaskViewStage[] = ["plan", "build", "proof", "pull_request", "done"];
+
+/**
+ * The last stage a finished task really reached, from what it recorded: a pull request means it got to the pull request, a check or a review means proof, a built candidate means build, and anything else the plan (a task closed or rejected at
+ * its plan reached `plan`). The workflow's own stage counts while it names one before the end. Only the `done` view carries it.
+ */
+export function stageReachedOf(workflow: Pick<WorkflowSnapshot, "stage" | "outcome" | "candidate" | "verification" | "reviews" | "pullRequests"> | undefined): TaskViewStage {
+  if (workflow === undefined) return "plan";
+  const own = stageOf(workflow.stage, false);
+  const found: TaskViewStage = workflow.outcome === "MERGED" || (workflow.pullRequests?.length ?? 0) > 0 ? "pull_request"
+    : workflow.verification !== undefined || (workflow.reviews?.length ?? 0) > 0 ? "proof" : workflow.candidate !== undefined ? "build" : "plan";
+  const reached = own === "done" ? found : (STAGE_ORDER.indexOf(own) > STAGE_ORDER.indexOf(found) ? own : found);
+  return reached;
+}
+
 /** The full task view for one reader: the core the standing computed, and the record's own facts. No read; the caller passes the money it already holds. */
 /** The members of a record that have a value; an undefined one is left out of the view, so a reader never sees a key it cannot use. */
 const presentOnly = <T extends Record<string, unknown>>(members: T): Partial<T> => Object.fromEntries(Object.entries(members).filter(([, value]) => value !== undefined)) as Partial<T>;
@@ -126,7 +142,7 @@ export function assembleTaskView(record: TaskRecord, core: TaskViewCore, extras:
     project: { id: record.project, name: record.project },
     source: { ...sourceOfRecord(record), requestedBy: { id: record.developerId, name: record.developerName } },
     asked: record.requestText ?? record.title, title: clip(record.title, 80),
-    ...core, ...(questions === undefined || core.wait === undefined ? {} : { wait: { ...core.wait, questions } }),
+    ...core, ...(core.stage === "done" ? { reached: stageReachedOf(record.workflow) } : {}), ...(questions === undefined || core.wait === undefined ? {} : { wait: { ...core.wait, questions } }),
     proof,
     ...(cost === undefined ? {} : { cost }),
     prs: pullRequestsOf(record.workflow, extras.prChecks ?? "none"),
