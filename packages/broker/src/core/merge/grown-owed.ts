@@ -78,28 +78,29 @@ export function growthOwedOf(workflow: WorkflowSnapshot | undefined, items: Read
 }
 
 /** The words and next step of a review stopped by a limit or a spend that could not be read: each says its own cause. */
-function capStuck(level: TierLevel, limit: CapLimit, stuck: (words: string, next?: string, extra?: { cap?: true }) => GrowthOwed): GrowthOwed {
+function capStuck(level: TierLevel, limit: CapLimit, stuck: (words: string, reason: string, next?: string, extra?: { cap?: true }) => GrowthOwed): GrowthOwed {
   const next = limit === "day" ? GROWTH_WORDS.nextDayLimit : limit === "project" ? GROWTH_WORDS.nextRaiseProjectLimit : limit === "spend_unknown" ? GROWTH_WORDS.nextSpendUnknown : GROWTH_WORDS.nextRaiseLimit;
-  return stuck(GROWTH_WORDS.cap(level, limit), next, { cap: true });
+  return stuck(GROWTH_WORDS.cap(level, limit), GROWTH_WORDS.short.cap(level, limit), next, { cap: true });
 }
 
 /** What the latest attempt on this head says: problems found, the limit, a review that cannot run, or an outage that is run again. */
 function afterAttempt(level: TierLevel, detail: string, reviewing: GrowthOwed): GrowthOwed {
-  const stuck = (words: string, next: string = GROWTH_WORDS.nextNeedsYou, extra: { cap?: true } = {}): GrowthOwed => ({ level, state: "needs_you", words, reason: words, next, ...extra });
+  // `words` is the full sentence (the merge view and the press); `reason` is the short one the headline, the pill and the status line carry beside the next step (the headline's room holds both: it was cut off mid-sentence).
+  const stuck = (words: string, reason: string, next: string = GROWTH_WORDS.nextNeedsYou, extra: { cap?: true } = {}): GrowthOwed => ({ level, state: "needs_you", words, reason, next, ...extra });
   const kinds = failureKindsOf(detail);
   const mustFix = Number(/\b(\d+) must be fixed/u.exec(detail)?.[1] ?? "0");
-  if (mustFix > 0) return stuck(GROWTH_WORDS.foundProblems(level));
+  if (mustFix > 0) return stuck(GROWTH_WORDS.foundProblems(level), GROWTH_WORDS.short.foundProblems(level));
   if (kinds.length === 0) return reviewing;
-  if (kinds.includes("task_call_limit")) return stuck(GROWTH_WORDS.taskCallLimit(level), GROWTH_WORDS.nextTaskCallLimit);
-  if (kinds.includes("call_limit")) return stuck(GROWTH_WORDS.callLimit(level));
-  if (kinds.includes("unsupported")) return stuck(GROWTH_WORDS.unsupported(level), GROWTH_WORDS.nextUnsupported);
-  if (kinds.includes("no_reviewer")) return stuck(GROWTH_WORDS.noReviewer(level), GROWTH_WORDS.nextNoReviewer);
+  if (kinds.includes("task_call_limit")) return stuck(GROWTH_WORDS.taskCallLimit(level), GROWTH_WORDS.short.taskCallLimit(), GROWTH_WORDS.nextTaskCallLimit);
+  if (kinds.includes("call_limit")) return stuck(GROWTH_WORDS.callLimit(level), GROWTH_WORDS.short.callLimit());
+  if (kinds.includes("unsupported")) return stuck(GROWTH_WORDS.unsupported(level), GROWTH_WORDS.short.unsupported(level), GROWTH_WORDS.nextUnsupported);
+  if (kinds.includes("no_reviewer")) return stuck(GROWTH_WORDS.noReviewer(level), GROWTH_WORDS.short.noReviewer(level), GROWTH_WORDS.nextNoReviewer);
   if (kinds.every((kind) => kind === "cap")) return capStuck(level, capLimitOf(detail), stuck);
   const outage = kinds.every((kind) => kind === "unavailable" || kind === "refused" || kind === "cap");
   const runs = Number(/\bruns=(\d+)/u.exec(detail)?.[1] ?? "1");
   const why = whyOf(kinds, detail);
   if (outage && runs < REVIEW_RUNS_MAX) return { ...reviewing, words: GROWTH_WORDS.retrying(level, why), reason: GROWTH_WORDS.retryingReason(level), next: GROWTH_WORDS.nextTryingAgain, couldNotRun: true };
-  return stuck(GROWTH_WORDS.couldNotRun(level, outage ? why : undefined), GROWTH_WORDS.nextRetry);
+  return stuck(GROWTH_WORDS.couldNotRun(level, outage ? why : undefined), GROWTH_WORDS.short.couldNotRun(level), GROWTH_WORDS.nextRetry);
 }
 
 /** Why a review did not run, in the person's words: where the pass stopped (`why=<phase>`), else what the reviewer's failure kind says. */

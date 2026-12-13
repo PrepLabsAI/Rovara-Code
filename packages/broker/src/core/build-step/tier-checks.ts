@@ -148,12 +148,20 @@ export function withRecordedUnseen(tier: ChangeTier, recorded: Pick<ChangeTier, 
   return { ...tier, level: "risky", reasons: capReasons([...carried, ...tier.reasons.filter((reason) => !carried.some((kept) => kept.code === reason.code && kept.path === reason.path))], 50) };
 }
 
+/** The deps the reviewer-call count and the kept answers are written through (`runTierChecks`' `paidStore`). */
+const payingDeps = (deps: TaskFlowDeps, paidStore: TaskFlowDeps["store"] | undefined): TaskFlowDeps => (paidStore === undefined ? deps : { ...deps, store: paidStore });
+
 /** One pass of the lighter flow's checks for a task. Never throws for a host or a model that cannot answer: the record then stays as it was (the merge gate refuses what is owed). */
-export function runTierChecks(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?: () => void): Promise<TierChecksOutcome> {
-  return tierReviewTask.run({ taskId: task.taskId }, () => tierChecksOf(deps, task, beforeRequest));
+export function runTierChecks(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?: () => void, paidStore?: TaskFlowDeps["store"]): Promise<TierChecksOutcome> {
+  return tierReviewTask.run({ taskId: task.taskId }, () => tierChecksOf(deps, task, beforeRequest, paidStore));
 }
 
-async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?: () => void): Promise<TierChecksOutcome> {
+/**
+ * `paidStore`: the store the reviewer-call count and the kept answers are written to. A deployed pass bounds its own store to its time (`aws/core-job-pass.ts`), and a model call outlasts that bound: the answer came back, and
+ * every write after it was refused (`PassBudgetExhausted`), so it was never kept and the next pass paid for the same reviews again until the call count stopped them (beta 12-12: two tasks sat for 29 and 58 minutes, then stopped).
+ * These few small writes go to the store the pass is built on, so a review that was paid for is kept; the record write after it stays inside the pass and is made by the next one from the kept answer.
+ */
+async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?: () => void, paidStore?: TaskFlowDeps["store"]): Promise<TierChecksOutcome> {
   const workflow = task.workflow;
   // The lighter flow owes its checks on every head. A task that ran its whole plan owes ONLY the higher level's reviews, and only once it grew (`flow.grewAfterBuild`): TIER-GROWTH-MERGE.
   const lighter = skippedPlanning(workflow?.flow);
@@ -261,12 +269,13 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     where.phase = "choose_model";
     const checking = await checkingModelOf(deps, task.workspaceId);
     where.phase = "floor";
+    const paying = payingDeps(deps, paidStore);
     // Every reviewer call is counted against the task's spend when the install meters it; a refusal is an unavailable reviewer (fail closed).
     // Every call is also COUNTED, before it is made and whether or not this pass can write its result (`tier-review-budget.ts`): a pass whose result never lands pays again on the next tick, and only a count stops that.
     const meterFor = (purpose: TierReviewPurpose) => async (prompt?: string): Promise<TierMeterAnswer> => {
       const room = deps.tierReviewMeter === undefined ? true : await deps.tierReviewMeter({ taskId: task.taskId, purpose, model: checking.model, promptChars: input.patchText.length, ...(prompt === undefined ? {} : { prompt }) });
       if (room !== true) return room;
-      const reserved = await reserveReviewerCall(deps, { taskId: task.taskId, head });
+      const reserved = await reserveReviewerCall(paying, { taskId: task.taskId, head });
       if (reserved === "ok") return true;
       if (reserved === "unreadable") return "unavailable";
       log(deps, { event: "tier_review.call_limit", taskId: task.taskId, purpose, limit: reserved, max: reserved === "head" ? REVIEWER_CALLS_PER_HEAD_MAX : REVIEWER_CALLS_PER_TASK_MAX, head });
@@ -283,7 +292,7 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     let unreviewed: GrownReviewResult | undefined;
     if (lighter && !reviewedHead && draft?.tier?.level === "small" && call !== undefined && !ownQuickChecks(draft).some((check) => check.detail?.includes(reviewAttempt("small", head)) === true)) {
       // Kept and reused like the grown reviews (its own level word): a pass whose write does not land reads the review it paid for instead of asking again.
-      unreviewed = await grownReviewsOnce(deps, { taskId: task.taskId, head, level: UNREVIEWED_SMALL_LEVEL }, () => runCodeReview({ call, model: checking, files: input.files, patchText: input.patchText, meter: (purpose, prompt) => meterFor(purpose)(prompt) }));
+      unreviewed = await grownReviewsOnce(paying, { taskId: task.taskId, head, level: UNREVIEWED_SMALL_LEVEL }, () => runCodeReview({ call, model: checking, files: input.files, patchText: input.patchText, meter: (purpose, prompt) => meterFor(purpose)(prompt) }));
     }
     // The quick checks of this head, by kind.
     const tierNow = draft?.tier;
@@ -317,7 +326,7 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     // An install with no reviewer to call (Code's laptop) cannot run them: for a task that ran its whole plan that is recorded for the head, so the person is told and the task never waits on a run that cannot happen.
     if (grew && level !== "small" && draft?.tier?.headSha === head && !tierReviewRecorded(draft, level, head) && !attempted && blockingFailure(draft, head) === undefined && (call !== undefined || !lighter)) {
       // Reviews of this head and level that already RAN and were paid for (a pass whose write of their result did not land) are used as they were, never asked again; a fresh run is kept at once, before the record is written.
-      const result = await grownReviewsOnce(deps, { taskId: task.taskId, head, level }, () => grownReviewsOf({ call, model: checking, level, files: input.files, patchText: input.patchText, meter: (purpose, prompt) => meterFor(purpose)(prompt), passed: passedRolesOf(draft, level, head) }, input.diff.files, lighter));
+      const result = await grownReviewsOnce(paying, { taskId: task.taskId, head, level }, () => grownReviewsOf({ call, model: checking, level, files: input.files, patchText: input.patchText, meter: (purpose, prompt) => meterFor(purpose)(prompt), passed: passedRolesOf(draft, level, head) }, input.diff.files, lighter));
       grown = { level, result };
     }
     const withReview = (current: WorkflowFlow | undefined): WorkflowFlow | undefined => {

@@ -188,7 +188,7 @@ export const GROWTH_WORDS = {
   /** A pass of the reviews could not run (it stopped with an error, or the reviewer did not answer) and is asked again by itself: the true state, with the reason, never "is running". */
   retrying: (level: string, why: string): string => `This change grew to ${level}, and Rovara couldn't run the ${level} reviews: ${why}. It tries again by itself.`,
   retryingReason: (level: string): string => `Rovara couldn't run the ${level} reviews and tries again`,
-  nextTryingAgain: "Rovara tries again by itself and tells you when the reviews are done. Sending the change back to coding also starts new reviews.",
+  nextTryingAgain: "Rovara tries again by itself and tells you when the reviews are done. Asking for changes also starts new reviews.",
   /** Why a pass of the reviews could not run, by where it stopped (one fixed phrase each; the error's own words are in the log, never on the card). */
   why: {
     start: "an unexpected error stopped the pass",
@@ -226,20 +226,40 @@ export const GROWTH_WORDS = {
   callLimit: (level: string): string => `This change grew to ${level}, and Rovara has already asked the reviewer as many times as it will for this version, so it did not run the ${level} reviews again. It can't merge yet.`,
   /** The whole task was put to the reviewer as many times as Rovara will by itself: a count, not a spending limit. A person decides: Retry lets it ask again (the count starts again once, audited). */
   taskCallLimit: (level: string): string => `This change grew to ${level}, and Rovara has already asked the reviewer as many times as it will for this task by itself, so it stopped before the ${level} reviews. It can't merge yet.`,
-  nextTaskCallLimit: "Retry the reviews to let Rovara ask the reviewer again, send the change back to coding, or close the task.",
+  nextTaskCallLimit: "Ask for changes to get a new version reviewed, or close the task.",
+  /**
+   * The same states in one short sentence each, for the headline, the pill and the status line (the headline holds `TASK_VIEW_HEADLINE_MAX` characters, reason and next step together: the full sentences above were cut off mid-sentence
+   * there, and the next step with them). The full sentence stays what the merge view and the press say.
+   */
+  short: {
+    foundProblems: (level: string): string => `The ${level} reviews found problems to fix.`,
+    couldNotRun: (level: string): string => `The ${level} reviews could not run on this version.`,
+    taskCallLimit: (): string => "Rovara asked the reviewer as often as it will for this task.",
+    callLimit: (): string => "Rovara asked the reviewer as often as it will for this version.",
+    unsupported: (level: string): string => `The chosen checking model cannot run the ${level} reviews.`,
+    noReviewer: (level: string): string => `This install has no reviewer for the ${level} reviews.`,
+    cap: (level: string, limit: "task" | "project" | "day" | "spend_unknown" | "no_room" | "room_short" = "task"): string => {
+      if (limit === "day") return `The company's daily limit stopped the ${level} reviews.`;
+      if (limit === "project") return `The project's per-task limit stopped the ${level} reviews.`;
+      if (limit === "spend_unknown") return "Rovara could not read what the task has spent.";
+      if (limit === "no_room") return `The task has no spending room left for the ${level} reviews.`;
+      if (limit === "room_short") return `The task's spending left is less than the ${level} reviews cost.`;
+      return `The task's spending limit stopped the ${level} reviews.`;
+    },
+  },
   nextRunning: "Rovara tells you when the reviews are done.",
   /** Found problems, or could not run on this version: a new version gets new reviews. */
-  nextNeedsYou: "Send the change back to coding, or close the task.",
+  nextNeedsYou: "Ask for changes to get a new version reviewed, or close the task.",
   /** Could not run: a retry asks for the reviews again on this version. */
-  nextRetry: "Retry the reviews, send the change back to coding for a new version, or close the task.",
-  nextUnsupported: "Choose another model for the checking steps, then retry the reviews, or close the task.",
+  nextRetry: "Ask for changes to get a new version reviewed, or close the task.",
+  nextUnsupported: "Choose another checking model, or close the task.",
   nextRaiseLimit: "Raise the task's spending limit, or close the task.",
   /** The project's per-task limit stopped them: a project admin, or a company owner or admin, raises it in the project's settings. */
   nextRaiseProjectLimit: "Ask a project admin to raise the project's per-task limit, or close the task.",
   /** Rovara could not read what the task has spent: it looks again by itself; a person can ask whoever runs the install. */
   nextSpendUnknown: "Rovara looks again by itself. If this stays, ask whoever runs the install, or close the task.",
   /** The company's limit for the day stopped them: it resets by itself, or an owner raises it. */
-  nextDayLimit: "Wait for the company's daily limit to reset, or ask an owner to raise it, or close the task.",
+  nextDayLimit: "Wait for the limit to reset, ask an owner to raise it, or close the task.",
   nextNoReviewer: "Merge it on the code host after your own review, or close the task.",
 } as const;
 

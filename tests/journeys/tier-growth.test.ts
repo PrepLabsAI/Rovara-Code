@@ -36,7 +36,7 @@ const bash = (command: string) => [fauxAssistantMessage([fauxToolCall("bash", { 
 const FILES = (count: number) => Array.from({ length: count }, (_, index) => `printf 'export const value${String(index)} = ${String(index)};\\n' > repo/demo/file${String(index)}.ts`).join(" && ");
 /** One file of 450 lines: more than 400 lines of code rates the diff "risky" (`large_change`). */
 const BIG = String.raw`node -e 'const fs=require("fs");fs.writeFileSync("repo/demo/big.ts",Array.from({length:450},(_,i)=>"export const line"+i+" = "+i+";").join("\n")+"\n")'`;
-/** The tier pass (the model calls) runs only when a pass has more than 6 s left; the journeys' usual 5 s budget leaves it out. */
+/** The tier checks (the model calls) are a pass of their own (`tier-checks`); the journeys give it a generous budget. */
 const TIER_PASS_BUDGET_MS = 60_000;
 const OWNER_STATE = { stage: "WAIT_FOR_MERGE", state: "WAITING", blockReason: undefined };
 
@@ -97,7 +97,7 @@ const IN_REVIEW = (level: string) => ({ pill: "in_review", state: "checking", re
 /** A pass of the reviews that could not run (the reviewer was down) and is asked again by itself: the card says it could not run, and why, never "is running" (beta 2026-12-01). */
 const WHY_DOWN = GROWTH_WORDS.why["reviewer"]!;
 const RETRYING = (level: string, why: string = WHY_DOWN) => ({ words: GROWTH_WORDS.retrying(level, why), standing: { pill: "in_review", state: "checking", reason: GROWTH_WORDS.retryingReason(level), next: GROWTH_WORDS.nextTryingAgain } });
-const NEEDS_YOU = (words: string, next: string = GROWTH_WORDS.nextNeedsYou) => ({ pill: "decision", state: "needs_you", reason: words, next });
+const NEEDS_YOU = (reason: string, next: string = GROWTH_WORDS.nextNeedsYou) => ({ pill: "decision", state: "needs_you", reason, next });
 const owedSummary = (level: string, state: "checking" | "needs_you") => ({ status: "waiting", step: state === "checking" ? `Running the ${level} reviews` : `The ${level} reviews need you`, state });
 
 /** The task up to a draft pull request out of draft, CI green and a linked colleague's approval on its head, and merge tracking having read it twice. The plan is SMALL_PLAN; `command` is what the coder writes. */
@@ -285,7 +285,7 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     expect(w.coreLogs.filter((line) => line["event"] === "tier_review.meter_refused").map((line) => line["reason"]).length, "the meter logs why it said no").toBeGreaterThan(0);
     // Rollback: the stored kind is still the one word `cap`; whose limit it was rides beside it in a `limit=` token.
     expect(JSON.stringify((await flowOf(w, taskId))?.quickChecks), "the record keeps the old kind and a separate limit token").toMatch(/did not run \(cap\); runs=0; limit=room_short/u);
-    expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(words, GROWTH_WORDS.nextRaiseLimit));
+    expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(GROWTH_WORDS.short.cap("standard", "room_short"), GROWTH_WORDS.nextRaiseLimit));
     await w.runJobs(SESSION_FULL_REFRESH_MS / 1000 + 1);
     expect((await whatTheOwnerSees(w, taskId)).summary, "the list says it too (the stored summary is refreshed by the session sweep)").toMatchObject(owedSummary("standard", "needs_you"));
     expect(pullRequest.draft.state).toBe("open");
@@ -306,7 +306,7 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     const pressed = await press(w, taskId);
     expect(pressed.view).toEqual({ mayMerge: true, ready: false, message: words, risk: "low" });
     expect({ status: pressed.status, body: pressed.body }).toEqual({ status: 409, body: REFUSED(words) });
-    expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(words));
+    expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(GROWTH_WORDS.short.foundProblems("standard")));
     expect(tierReviews(await flowOf(w, taskId)), "no review is recorded for a head with problems").toEqual([]);
     for (let pass = 0; pass < 2; pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
     expect((await press(w, taskId)).status, "more passes do not shop for a clean answer").toBe(409);
@@ -355,7 +355,7 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     const words = GROWTH_WORDS.couldNotRun("standard", WHY_DOWN);
     const pressed = await press(w, taskId);
     expect({ status: pressed.status, body: pressed.body }).toEqual({ status: 409, body: REFUSED(words) });
-    expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(words, GROWTH_WORDS.nextRetry));
+    expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(GROWTH_WORDS.short.couldNotRun("standard"), GROWTH_WORDS.nextRetry));
     // The gateway's refusal is in the log: its status, and the kind of failure on the pass line (beta 2026-11-30).
     expect(w.coreLogs.filter((line) => line["event"] === "tier_review.call_failed" && line["gatewayStatus"] === 401).length, "the failed call logs the gateway's status").toBeGreaterThan(0);
     expect(w.coreLogs.filter((line) => line["event"] === "tier_checks.done" && line["failure"] === "unavailable").length, "the pass logs the failure kind").toBeGreaterThan(0);
@@ -374,7 +374,7 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     const pressed = await press(w, taskId);
     expect(pressed.view).toEqual({ mayMerge: true, ready: false, message: words, risk: "low" });
     expect({ status: pressed.status, body: pressed.body }).toEqual({ status: 409, body: REFUSED(words) });
-    expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(words, GROWTH_WORDS.nextNoReviewer));
+    expect(await standingOf(w, taskId)).toEqual(NEEDS_YOU(GROWTH_WORDS.short.noReviewer("standard"), GROWTH_WORDS.nextNoReviewer));
     expect(tierReviews(await flowOf(w, taskId))).toEqual([]);
     expect(pullRequest.draft.state).toBe("open");
     w.proof.assertAllCore();

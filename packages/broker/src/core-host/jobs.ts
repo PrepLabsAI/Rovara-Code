@@ -37,6 +37,9 @@ export const CORE_JOBS: readonly CoreJob[] = [
   { name: "machine-queue", trigger: { kind: "schedule", rate: "rate(1 minute)" }, run: async (runtime) => ({ ...(await runtime.flow.machineQueueOnce()) }) },
   // Merge tracking's sweep. Its own exit margin (10 s of the 30 s function) gives the sweep a 20 s pass: reads, then its settle writes.
   { name: "merge-tracking", trigger: { kind: "schedule", rate: "rate(1 minute)" }, exitMarginMs: 10_000, run: service("merge-tracking") },
+  // The lighter flow's checks and the grown change's code and security reviews (model calls that take most of a pass): a pass of their own, so a busy sweep never starves them and they never take the sweep's time. Its exit margin (10 s of
+  // the 30 s function) gives the reviews a 20 s pass of their own; a review that outlasts the pass is kept when it returns (`tier-review-budget.ts`) and its record is written by the next pass.
+  { name: "tier-checks", trigger: { kind: "schedule", rate: "rate(1 minute)" }, exitMarginMs: 10_000, run: service("tier-checks") },
   // Every minute: a pass over sessions whose task did not change is a list read and a batch read of the task records (`core/sessions/sweep.ts`), so the minute is what a changed session waits for (its requirements, design or plan card in the thread).
   { name: "session-sweep", trigger: { kind: "schedule", rate: "rate(1 minute)" }, run: service("session-sweep") },
   // Its own exit margin (10 s of the 30 s function): the default margin left a pass of 10 s, below the floors of the work that runs in this pass after the notices (the task-end reconcile's 12 s, the "waiting on you"

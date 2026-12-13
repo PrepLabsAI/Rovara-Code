@@ -370,6 +370,8 @@ it("runs two companies through start, dispatch, callbacks, broker model access, 
   // The start company turns with the run's clock (`rotationAt`), so the order is not fixed: both companies ran, whichever went first.
   expect(jobReport.companies.map((entry) => [entry.companyId, entry.outcome, entry.report?.attempted]).sort()).toEqual([[A, "ran", 1], [B, "ran", 1]]);
   expect(query.mock.calls.filter(([input]) => input.pk === "WORKFLOW_MERGE_RECOVERY")).toHaveLength(1);
+  // The tier checks have a pass of their own: each company's due rows are read in that company's own partition.
+  await h.root.handleEvent({ source: "agentx.core-job", job: "tier-checks" });
   expect(await h.w.store.get(recoveryRowKey(foreignId))).toEqual(foreignRow);
   for (const companyId of [A, B]) expect(query.mock.calls.find(([input]) => input.pk === companyScoped(companyId, "TIER_CHECKS_DUE"))?.[0].filter).toEqual({ op: "eq", path: ["companyId"], value: companyId });
 });

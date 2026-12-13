@@ -96,6 +96,8 @@ const GATE_MOVES: Readonly<Record<string, Moves>> = {
   PLAN_APPROVAL: { primary: ["plan.approve", "plan.request-changes"], secondary: ["plan.request-changes", "design.first", "plan.approve-anyway", "plan.reject"] },
   QUESTION: { primary: ["task.answer", "feedback.answer"], secondary: ["task.close"] },
   REVIEW_FINDINGS: { primary: ["findings.resolve", "feedback.fix", "work.send-back", "feedback.answer"], secondary: ["work.send-back", "feedback.dismiss", "pull-request.keep"] },
+  /** A grown change whose higher-level reviews need a person (they found problems, or cannot run): Close is the move the page can always press; asking for changes is the message box under it (a new version gets new reviews). */
+  GROWTH_REVIEWS: { primary: ["task.close"], secondary: [] },
   TASK_LIMIT_REACHED: { primary: ["task.continue"], secondary: ["task.close"] },
   READY_TO_MERGE: { primary: ["task.merge"], secondary: ["task.close"] },
   STOPPED_BY_PERSON: { primary: ["step.retry"], secondary: ["task.close"] },
@@ -133,7 +135,8 @@ function decisionCode({ facts, actions }: ViewInput): WaitCode {
 const decisionGate = (input: ViewInput): Gate => {
   const code = decisionCode(input);
   const also = !input.needed && input.alsoDecides === true && code === "PLAN_APPROVAL";
-  return { moves: code, code, canAct: input.needed || also, role: input.state.role, ...(also ? { alsoDecides: true as const } : {}) };
+  const growth = input.facts.growthOwed?.state === "needs_you" && code === "REVIEW_FINDINGS" && offerOf(input.actions, GATE_MOVES["REVIEW_FINDINGS"]!.primary) === undefined;
+  return { moves: growth ? "GROWTH_REVIEWS" : code, code, canAct: input.needed || also, role: input.state.role, ...(also ? { alsoDecides: true as const } : {}) };
 };
 /** What the headline adds for a reader who may decide a plan that waits on someone else. */
 const ALSO_DECIDES_WORDS = "You can also decide.";
@@ -353,10 +356,16 @@ export function projectTaskViewCore(input: ViewInput): TaskViewCore {
   const firstStepStarted = firstStepStartedOf(input);
   return {
     stage, status, headline: clip(headlineOf(status, input, draft, gate), TASK_VIEW_HEADLINE_MAX), move: moveOf(status, input, holder, stop?.stop.action.allowed === true),
-    ...(action === undefined ? {} : { action }), secondary: stop === undefined ? own.secondary : stop.secondary,
+    ...(action === undefined ? {} : { action }), secondary: [...(stop === undefined ? own.secondary : stop.secondary), ...startingStopOf(input, status, firstStepStarted, stop === undefined && gate === undefined)].slice(0, TASK_VIEW_SECONDARY_MAX),
     ...(stop === undefined ? {} : { stop: stop.stop }), ...(wait === undefined ? {} : { wait }), firstStepStarted,
     ...queueMembersOf(input, status, firstStepStarted),
   };
+}
+
+/** A task whose machine is still starting offers the existing Stop (`task.stop`, when the reader holds it): a task started in the wrong project could not be cancelled until its first step began. Only where nothing else is asked of the reader. */
+function startingStopOf(input: ViewInput, status: TaskViewStatus, firstStepStarted: boolean, nothingElse: boolean): TaskViewAction[] {
+  if (!nothingElse || firstStepStarted || input.facts.queued !== undefined || (status !== "working" && status !== "queued")) return [];
+  return actionsFor({ primary: [], secondary: ["task.stop"] }, input.actions).secondary;
 }
 
 /**
