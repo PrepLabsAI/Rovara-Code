@@ -541,17 +541,22 @@ function withoutCodeAnchors(invocation: WorkerInvocation, features: readonly str
   return { ...invocation, payload: { ...invocation.payload, prompt: withoutCodeAnchorText(invocation.payload.prompt) } };
 }
 
+/** The one log line of a planning prompt sent without a guidance its worker cannot take: ids only. */
+function logGuidanceOmitted(event: "dispatch.signed_in_checks_omitted" | "dispatch.sign_up_setup_omitted", invocation: WorkerInvocation): void {
+  console.log(JSON.stringify({ component: "dispatcher", event, operationId: invocation.operationId, workspaceId: invocation.workspaceId }));
+}
+
 /** A planning prompt without the signed-in checks guidance, for a worker that does not list a signed-in runner. */
 function withoutSignedInChecks(invocation: WorkerInvocation, features: readonly string[]): WorkerInvocation {
   if (invocation.kind !== "task" || !asksForSignedInChecks(invocation.payload.prompt) || features.includes(SIGNED_IN_RUNNER_FEATURE)) return invocation;
-  console.log(JSON.stringify({ component: "dispatcher", event: "dispatch.signed_in_checks_omitted", operationId: invocation.operationId, workspaceId: invocation.workspaceId }));
+  logGuidanceOmitted("dispatch.signed_in_checks_omitted", invocation);
   return { ...invocation, payload: { ...invocation.payload, prompt: withoutSignedInChecksText(invocation.payload.prompt) } };
 }
 
 /** A planning prompt without the sign-up setup guidance, for a worker whose signed-in runner does not list `task.signedInSignUp.v1`: its strict parser would refuse a plan that carried `signUpSetup`. */
 function withoutSignUpSetup(invocation: WorkerInvocation, features: readonly string[]): WorkerInvocation {
   if (invocation.kind !== "task" || !asksForSignUpSetup(invocation.payload.prompt) || features.includes(SIGNED_IN_SIGN_UP_FEATURE)) return invocation;
-  console.log(JSON.stringify({ component: "dispatcher", event: "dispatch.sign_up_setup_omitted", operationId: invocation.operationId, workspaceId: invocation.workspaceId }));
+  logGuidanceOmitted("dispatch.sign_up_setup_omitted", invocation);
   return { ...invocation, payload: { ...invocation.payload, prompt: withoutSignUpSetupText(invocation.payload.prompt) } };
 }
 
