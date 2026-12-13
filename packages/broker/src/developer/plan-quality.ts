@@ -1,6 +1,6 @@
 import { isPermissionClaim, isServerRefusalClaim } from "./plan-permission.js";
 import {
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, isKeepBehaviourRequirement, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, signUpSetupProblems, isTestRunnerCommand, promptFilePath, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, isKeepBehaviourRequirement, isProcessRequirement, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, signUpSetupProblems, isTestRunnerCommand, promptFilePath, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
   type PlanClaim, type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
@@ -737,6 +737,7 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...agentBudgetFindings(plan, needs),
     ...commandLintFindings(plan, needs),
     ...keepClaimFindings(plan),
+    ...processClaimFindings(plan),
     ...coverageFindings(plan, needs),
     ...permissionFindings(plan),
     ...pageCheckFindings(plan, needs),
@@ -851,6 +852,23 @@ function keepClaimFindings(plan: PlanDocument): PlanQualityFinding[] {
   }
   const flagged = [...byClaim.entries()].filter(([claimId, checkIds]) => notChangingReference(claimId) === undefined && isKeepBehaviourRequirement(textOf(claimId)) && checkIds.every((id) => expected[id] === "fail")).map(([claimId]) => claimId);
   return flagged.length === 0 ? [] : [planQualityFinding({ code: "keep-claim-expects-fail", claimIds: flagged.slice(0, CLAIM_FINDING_IDS_MAX) })];
+}
+
+/**
+ * `process-claim-test-linked` (trial 4 W7): a requirement that asks for a process (`isProcessRequirement`: "the whole test suite is run and reported", "tell me...", "investigate...") is named in `proves` by a check that runs a test of the
+ * code (a test runner on a test file). A unit test does not run that process, so it can never show it: the plan names the run of the whole suite (or no check). Reading the plan's own links only; a requirement linked to a run of the whole suite,
+ * or to nothing, is never flagged.
+ */
+function processClaimFindings(plan: PlanDocument): PlanQualityFinding[] {
+  const { textOf } = claimTextsOf(plan);
+  const testOfCode = new Set([...(plan.checks?.proposed ?? []), ...(plan.checks?.alsoRun ?? [])].filter((check) => isTestSuiteRun(check) && testFileOf(check) !== undefined).map((check) => check.id));
+  if (testOfCode.size === 0) return [];
+  const flagged = new Set<string>();
+  for (const [checkId, claimIds] of Object.entries(plan.checks?.proves ?? {})) {
+    if (!testOfCode.has(checkId)) continue;
+    for (const claimId of claimIds) if (notChangingReference(claimId) === undefined && isProcessRequirement(textOf(claimId))) flagged.add(claimId);
+  }
+  return flagged.size === 0 ? [] : [planQualityFinding({ code: "process-claim-test-linked", claimIds: [...flagged].slice(0, CLAIM_FINDING_IDS_MAX) })];
 }
 
 /** A file path in a requirement's words: a folder path ending in a file name with an extension, or a bare file name of a code, data or style file. A web address is not one. */
