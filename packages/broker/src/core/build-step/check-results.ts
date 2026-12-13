@@ -91,10 +91,11 @@ const failedBefore = (entry: Pick<CheckEntry, "before">): boolean => entry.befor
 const secretsOfReason = (reason: string | undefined, output: string): string[] => (reason === undefined ? [] : missingSecretNamesIn(output));
 
 /** Why a check that failed the same way on the unchanged code did not really run (`runnerBrokenReason`; `environmentOnly` for a check the plan proposed to prove the new behaviour); undefined for any other check. */
-const brokenOnUnchangedCode = (entry: CheckEntry, environmentOnly: boolean, brokenOnBase: boolean): string | undefined =>
+const brokenOnUnchangedCode = (check: SelectedCheck, entry: CheckEntry, environmentOnly: boolean, brokenOnBase: boolean): string | undefined =>
   (entry.class === "already_failing" && failedBefore(entry) ? runnerBrokenReason(entry.output, environmentOnly, brokenOnBase) : undefined)
-  // The tool stopped on its own configuration before it read the project (npm's config errors): it could not run, whatever the unchanged code did (a check that passed there, class `regression`, never reaches this).
-  ?? toolStartupBrokenReason(entry.output);
+  // The check's own npm stopped on its own configuration before it read the project, and that error is ALL the output (toolStartupBrokenReason): it could not run, whatever the unchanged code did (a check that passed there,
+  // class `regression`, never reaches this).
+  ?? toolStartupBrokenReason(check.command.executable, entry.output);
 
 /**
  * Rovara could not start the project's services for this step (the worker says so, in a typed field), and this check failed WITHOUT having passed before, with output that shows it could not reach a service: it could not run, and
@@ -132,7 +133,7 @@ function stoppedShortOfCommand(check: SelectedCheck, entry: CheckEntry, toProve:
   const commandCleared = stoppedShort && !neverStarted && (entry.before !== "unknown" || (tool !== undefined && !tool.includes("/")));
   // It failed the same way on the unchanged code and its output shows no test ran, only a runner or build that cannot start: not "already failing" (nothing was measured), it could not run.
   // A proposed check is held to the stricter reading (a broken build file may be the change's to fix) unless the plan's own dry run could not run it on the unchanged code either: then the broken build is the environment's, the same on both sides.
-  const brokenBefore = brokenOnUnchangedCode(entry, toProve, brokenOnBase);
+  const brokenBefore = brokenOnUnchangedCode(check, entry, toProve, brokenOnBase);
   const reason = neverStarted ? undefined : secret ?? (commandCleared ? couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: true }) : brokenBefore);
   // A reason that is set while the output names secrets is the missing-secret reason (it is the first rule of `couldNotRunReason`): the names go with it as their own member.
   return { programNotFound: spawnMissing && commandCleared, neverStarted, reason, broken: neverStarted || commandCleared || secret !== undefined || brokenBefore !== undefined, missingSecrets: secretsOfReason(reason, entry.output) };

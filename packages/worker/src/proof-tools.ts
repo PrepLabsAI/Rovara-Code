@@ -68,7 +68,7 @@ export function proofEnvironment(rootPath: string, store: string | undefined, ex
     HOME: at("home"),
     XDG_CONFIG_HOME: at(join("home", ".config")),
     PIP_CONFIG_FILE: "/dev/null",
-    // Two DIFFERENT empty files: npm stops with `double-loading config ... as "global", previously loaded as "user"` before it reads package.json when both names point at one file (`/dev/null` for both did, since npm 11.x).
+    // Two DIFFERENT empty files: npm stops with `double-loading config ... as "global", previously loaded as "user"` before it reads package.json when both names point at one file (`/dev/null` for both did: npm 10.9.9 of Node 22.24.0 shown).
     NPM_CONFIG_USERCONFIG: at(NPM_USER_CONFIG_FILE),
     NPM_CONFIG_GLOBALCONFIG: at(NPM_GLOBAL_CONFIG_FILE),
     // Build and test caches off: Gradle neither reuses a build cache nor keeps a daemon (and `init.d/rovara-proof.gradle`, written by prepareProofHome, forces `--rerun-tasks`), pytest keeps no `.pytest_cache`, Go does not answer from its test cache, Maven's build-cache extension is off.
