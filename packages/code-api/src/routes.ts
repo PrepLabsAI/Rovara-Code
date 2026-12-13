@@ -530,6 +530,8 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: "/v1/app/projects/{project}/wiki-build/stop", requires: "full" },
   { method: "POST", path: "/v1/app/projects/{project}/wiki-build/refresh", requires: "full" },
   { method: "POST", path: "/v1/app/projects/{project}/wiki-build/agents", requires: "full" },
+  // Batch WIKI-AUTO-SWITCH: "Build and keep this project's wiki up to date automatically": full access only, then a live company owner or admin, or the project's administrator, changes it (audited before the change).
+  { method: "POST", path: "/v1/app/projects/{project}/wiki-build/auto", requires: "full" },
   { method: "POST", path: "/v1/app/projects/{project}/wiki-build/delete", requires: "full" },
   // Lead 4 J3: the start box's path suggestion (core-host/start-suggest-routes.ts): full access only, then any live role on the project. Starts nothing, stores nothing.
   { method: "POST", path: "/v1/app/projects/{project}/code/suggest", requires: "full" },
@@ -557,6 +559,9 @@ export const ROUTES: readonly Route[] = [
   // L4-P3: the company's one control over Rovara's automatic runs (core-host/system-runs-routes.ts): full access only, then only a live company owner or admin reads it, allows it or withdraws it.
   { method: "GET", path: "/v1/app/company/system-runs", requires: "full" },
   { method: "PUT", path: "/v1/app/company/system-runs", requires: "full" },
+  // Batch WIKI-AUTO-SWITCH: the company's default for new projects' automatic wiki build (core-host/wiki-auto-default-routes.ts): full access only, then only a live company owner or admin reads or changes it.
+  { method: "GET", path: "/v1/app/company/wiki-auto", requires: "full" },
+  { method: "PUT", path: "/v1/app/company/wiki-auto", requires: "full" },
   // COMPANY-MOVE part A: the company's own limits, rules, AI choice and lessons switch (core-host/company-records-routes.ts). Full access only; writes are the Rovara web app's own client only (`webAppOnly`, enforced where the caller is
   // authenticated), then a live company owner or admin (reads too). Cloud's pages read and save here; the AI gateway enforces what is saved.
   { id: "company.limits.read", method: "GET", path: "/v1/app/org/limits", requires: "full", response: CompanyLimitsViewSchema, errors: [{ code: "FORBIDDEN", status: 403 }, { code: "RUNTIME_UNAVAILABLE", status: 503 }], example: { response: COMPANY_LIMITS_EXAMPLE } },

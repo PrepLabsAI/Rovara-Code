@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
-  WIKI_BUILD_WORDS, WIKI_CONTROLS_WORDS, orgProjectCatalogKey, projectRevisionKey, queryAll, wikiAgentSwitchKey, wikiPartition, wikiUsePartition, type AuditEvent, type AuditSink, type JsonValue, type ProjectDefinition,
+  WIKI_AUTO_SWITCH_LABEL, WIKI_AUTO_WHO_LINE, WIKI_BUILD_WORDS, WIKI_CONTROLS_WORDS, orgProjectCatalogKey, projectRevisionKey, queryAll, wikiAgentSwitchKey, wikiPartition, wikiUsePartition, type AuditEvent, type AuditSink, type JsonValue, type ProjectDefinition,
   type WikiPageWrite,
 } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
@@ -14,6 +14,7 @@ import { wikiBuildPartition } from "../../packages/broker/src/core/wiki-build/ke
 import { endWikiBuild, readWikiBuildPointer } from "../../packages/broker/src/core/wiki-build/run.js";
 import { createCoreHostApp, type CoreHostApp } from "../../packages/broker/src/core-host/index.js";
 import { NOT_ON_THE_CORE_YET, createCoreDevRoutes, type CompanyMembership, type CoreDevWiring, type DeployedCaller } from "../../packages/broker/src/core-host/dev-routes.js";
+import { readWikiAutoSwitch } from "../../packages/broker/src/core/wiki/auto-switch.js";
 import type { HostedWikiBuildWiring, WikiBuildStarterInput } from "../../packages/broker/src/core-host/wiki-build-routes.js";
 import type { HostedWikiMapWiring } from "../../packages/broker/src/core-host/wiki-map-routes.js";
 import type { SetupRunStanding } from "../../packages/broker/src/core-host/standing.js";
@@ -55,7 +56,7 @@ const id = () => randomUUID();
 interface Person { caller: DeployedCaller; membership: CompanyMembership; grants: Map<string, "developer" | "administrator"> }
 interface Body { status: string; error: { code: string; message: string }; wiki: { pages: number; refreshPages: number }; agents: { on: boolean }; [key: string]: unknown }
 
-async function buildWorld(options: { wired?: boolean; gateway?: boolean; withStarter?: boolean; aiKey?: HostedWikiBuildWiring["aiKey"]; audit?: (sink: AuditSink) => AuditSink } = {}) {
+async function buildWorld(options: { autoStart?: HostedWikiBuildWiring["autoStart"]; wired?: boolean; gateway?: boolean; withStarter?: boolean; aiKey?: HostedWikiBuildWiring["aiKey"]; audit?: (sink: AuditSink) => AuditSink } = {}) {
   const world = createFakeWorld();
   await register(world, FAKE_COMPANY, "payments");
   await register(world, FAKE_COMPANY, "ledger");
@@ -100,6 +101,7 @@ async function buildWorld(options: { wired?: boolean; gateway?: boolean; withSta
     standing, modelAccessConfigured: () => options.gateway ?? true, map, ...(options.aiKey === undefined ? {} : { aiKey: options.aiKey }),
     ...(options.withStarter === false ? {} : { starter: (input) => { inputs.push(input); return starter; } }),
     displayName: async (personId) => people.get(personId)?.caller.principal.displayName,
+    ...(options.autoStart === undefined ? {} : { autoStart: options.autoStart }),
   };
   void starters;
   const wiring: CoreDevWiring = { origin: () => "https://api.example", ...(options.wired === false ? {} : { wikiBuild }), ...(options.audit === undefined ? {} : { auditFor: (_caller, sink) => options.audit!(sink) }) };
@@ -152,7 +154,7 @@ describe("hosted wiki build controls: who may do what", () => {
     const read = await call(get(WB("payments")), reader);
     expect(read.status).toBe(200);
     expect(read.body).toMatchObject({ status: "none", canManage: false, wiki: { pages: 0, refreshPages: 0 } });
-    for (const [tail, body] of [["", { requestId: id() }], ["/continue", { requestId: id() }], ["/stop", { requestId: id() }], ["/refresh", { requestId: id() }], ["/agents", { requestId: id(), on: true }], ["/delete", { requestId: id() }]] as const) {
+    for (const [tail, body] of [["", { requestId: id() }], ["/continue", { requestId: id() }], ["/stop", { requestId: id() }], ["/refresh", { requestId: id() }], ["/agents", { requestId: id(), on: true }], ["/auto", { requestId: id(), on: true }], ["/delete", { requestId: id() }]] as const) {
       const refused = await call(post(WB("payments", tail), body), reader);
       expect(refused.status, tail).toBe(403);
       expect(refused.body, tail).toEqual({ error: { code: "FORBIDDEN", message: WIKI_BUILD_WORDS.notAllowed } });
@@ -168,7 +170,7 @@ describe("hosted wiki build controls: who may do what", () => {
     const member = person("p-member", FAKE_COMPANY, "member");
     const admin = person("p-admin", FAKE_COMPANY, "admin");
     const expected = { status: 404, body: { error: { code: "NOT_FOUND", message: WIKI_CONTROLS_WORDS.projectNotFound } } };
-    const requests = (path: (tail: string) => string) => [get(path("")), post(path(""), { requestId: id() }), post(path("/continue"), { requestId: id() }), post(path("/stop"), { requestId: id() }), post(path("/refresh"), { requestId: id() }), post(path("/agents"), { requestId: id(), on: true }), post(path("/delete"), { requestId: id() })];
+    const requests = (path: (tail: string) => string) => [get(path("")), post(path(""), { requestId: id() }), post(path("/continue"), { requestId: id() }), post(path("/stop"), { requestId: id() }), post(path("/refresh"), { requestId: id() }), post(path("/agents"), { requestId: id(), on: true }), post(path("/auto"), { requestId: id(), on: true }), post(path("/delete"), { requestId: id() })];
     const cases: Array<[DeployedCaller, (tail: string) => string]> = [
       [member, (tail) => WB("payments", tail)], [admin, (tail) => WB("missing", tail)], [admin, (tail) => WB("-bad", tail)], [admin, (tail) => `/v1/app/projects/%E0%A4%A/wiki-build${tail}`],
     ];
@@ -364,3 +366,77 @@ describe("hosted wiki build controls: the audit event ids and the start rule", (
   });
 });
 
+
+describe("hosted wiki build controls: 'Build and keep this project's wiki up to date automatically'", () => {
+  it("is OFF for a project with no row; the state carries the switch, its label and who may change it", async () => {
+    const { person, call } = await buildWorld();
+    const owner = person("p-owner", FAKE_COMPANY, "owner");
+    const reader = person("p-dev", FAKE_COMPANY, "member", { payments: "developer" });
+    for (const caller of [owner, reader]) {
+      const read = await call(get(WB("payments")), caller);
+      expect(read.body.auto).toEqual({ on: false, label: WIKI_AUTO_SWITCH_LABEL, who: WIKI_AUTO_WHO_LINE });
+    }
+  });
+
+  it("a company owner, a company admin and the project's administrator turn it on and off, each audited before the row with the person and why; it is the project's own row", async () => {
+    for (const [role, grants, basis] of [["owner", {}, "company-owner"], ["admin", {}, "company-admin"], ["member", { payments: "administrator" as const }, "project-admin"]] as const) {
+      const { world, person, call } = await buildWorld();
+      const caller = person(`p-${role}`, FAKE_COMPANY, role, grants);
+      const requestId = id();
+      const on = await call(post(WB("payments", "/auto"), { requestId, on: true }), caller);
+      expect(on.status, role).toBe(200);
+      expect(on.body.auto, role).toMatchObject({ on: true });
+      expect(await readWikiAutoSwitch({ store: world.store, companyId: FAKE_COMPANY }, "payments")).toBe(true);
+      expect(await readWikiAutoSwitch({ store: world.store, companyId: FAKE_COMPANY }, "ledger")).toBe(false);
+      expect(await readWikiAutoSwitch({ store: world.store, companyId: OTHER }, "payments")).toBe(false);
+      const off = await call(post(WB("payments", "/auto"), { requestId, on: false }), caller);
+      expect(off.body.auto, role).toMatchObject({ on: false });
+      expect(wikiEvents(world).map((event) => [event.action, event.details?.["on"], event.details?.["basis"], event.actor.id])).toEqual([["wiki_build.auto_switched", true, basis, `p-${role}`], ["wiki_build.auto_switched", false, basis, `p-${role}`]]);
+    }
+  });
+
+  it("a reader, a stranger and a malformed body change nothing: 403, 404, 400, and no audit record", async () => {
+    const { world, person, call } = await buildWorld();
+    const reader = person("p-dev", FAKE_COMPANY, "member", { payments: "developer" });
+    const owner = person("p-owner", FAKE_COMPANY, "owner");
+    const refused = await call(post(WB("payments", "/auto"), { requestId: id(), on: true }), reader);
+    expect(refused.status).toBe(403);
+    expect(refused.body).toEqual({ error: { code: "FORBIDDEN", message: WIKI_BUILD_WORDS.notAllowed } });
+    expect((await call(post(WB("payments", "/auto"), { requestId: id(), on: "yes" }), owner)).status).toBe(400);
+    expect((await call(post(WB("payments", "/auto"), { requestId: id(), on: true, extra: 1 }), owner)).status).toBe(400);
+    expect((await call(post(WB("payments", "/auto"), { requestId: id(), on: true }), person("p-theirs", OTHER, "owner"))).status).toBe(200);
+    // ...which is the OTHER company's own payments, never ours.
+    expect(await readWikiAutoSwitch({ store: world.store, companyId: FAKE_COMPANY }, "payments")).toBe(false);
+    expect(wikiEvents(world).filter((event) => event.companyId === FAKE_COMPANY)).toEqual([]);
+  });
+
+  it("an audit record that cannot be written changes nothing", async () => {
+    const { world, person, call } = await buildWorld({ audit: (sink) => ({ ...sink, record: async () => { throw new Error("down"); }, stage: () => [] }) });
+    const owner = person("p-owner", FAKE_COMPANY, "owner");
+    const answer = await call(post(WB("payments", "/auto"), { requestId: id(), on: true }), owner);
+    expect(answer.status).toBe(503);
+    expect(answer.body.error.code).toBe("AUDIT_UNAVAILABLE");
+    expect(await readWikiAutoSwitch({ store: world.store, companyId: FAKE_COMPANY }, "payments")).toBe(false);
+  });
+
+  it("turning it ON asks the company's unattended door for the first build once (never again for the same ON), turning it OFF asks for nothing", async () => {
+    const started: Array<[string, string]> = [];
+    const { person, call } = await buildWorld({ autoStart: async (company, name) => { started.push([company, name]); } });
+    const owner = person("p-owner", FAKE_COMPANY, "owner");
+    await call(post(WB("payments", "/auto"), { requestId: id(), on: true }), owner);
+    await call(post(WB("payments", "/auto"), { requestId: id(), on: true }), owner);
+    expect(started).toEqual([[FAKE_COMPANY, "payments"]]);
+    await call(post(WB("payments", "/auto"), { requestId: id(), on: false }), owner);
+    expect(started).toHaveLength(1);
+    await call(post(WB("payments", "/auto"), { requestId: id(), on: true }), owner);
+    expect(started).toHaveLength(2);
+  });
+
+  it("a door that fails to start the build does not undo the switch", async () => {
+    const { world, person, call } = await buildWorld({ autoStart: async () => { throw new Error("door closed"); } });
+    const owner = person("p-owner", FAKE_COMPANY, "owner");
+    const answer = await call(post(WB("payments", "/auto"), { requestId: id(), on: true }), owner);
+    expect(answer.status).toBe(200);
+    expect(await readWikiAutoSwitch({ store: world.store, companyId: FAKE_COMPANY }, "payments")).toBe(true);
+  });
+});

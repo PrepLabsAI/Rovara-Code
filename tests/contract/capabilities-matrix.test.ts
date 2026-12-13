@@ -73,6 +73,7 @@ const GRID: Readonly<Record<CapabilityId, string>> = {
   "company.report":                      "YY. .... .... ... .",
   "company.knowledge":                   "YY. .... .... ... .",
   "company.system_runs":                 "YY. .... .... ... .",
+  "company.wiki_auto":                   "YY. .... .... ... .",
   "company.second_review":               "YY. .... .... ... .",
   "company.lessons_numbers":             "YY. .... .... ... .",
   // Owner only: making, changing or removing an owner, sign-in links for an owner, and disconnecting a connection.

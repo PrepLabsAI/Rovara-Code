@@ -135,7 +135,7 @@ describe("the automatic build", () => {
     const clock = { now: Date.parse("2026-12-13T12:00:00.000Z") };
     const started: Array<{ requestKey: string; rewriteMaps: boolean }> = [];
     const deps: WikiAutoDeps = {
-      store, companyId: COMPANY_A, now: () => clock.now, repositories: async () => ["api"], pages: async () => 0,
+      store, companyId: COMPANY_A, now: () => clock.now, enabled: async () => true, repositories: async () => ["api"], pages: async () => 0,
       start: async (_project, input) => { started.push(input); return { outcome: "started", taskId: "t", duplicate: false }; }, ...overrides,
     };
     return { store, clock, started, deps };

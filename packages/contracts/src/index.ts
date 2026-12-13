@@ -468,6 +468,8 @@ export * from "./wiki-build.js";
 export * from "./wiki-controls.js";
 // Batch WIKI-CODE: the wiki view contract for the Cloud reader (tree, page marks, freshness, history, settings).
 export * from "./wiki-view.js";
+// Batch WIKI-AUTO-SWITCH: the per-project switch for the automatic wiki build, and the company's default for new projects.
+export * from "./wiki-auto.js";
 
 // Setup and test health: saved environments (SH3).
 export * from "./saved-env.js";

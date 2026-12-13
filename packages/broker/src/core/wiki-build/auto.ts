@@ -3,6 +3,10 @@
 // the company's consent, an enforced dollar cap, the gateway's cap, Admission. When one of them is closed nothing is started and the reason is WRITTEN (never silence): the wiki's freshness line shows it, and the next pass
 // tries again (at most hourly).
 //
+// The switch comes first (batch WIKI-AUTO-SWITCH; owner decision 2026-12-13: auto-build is per project, based on the admin asking): a project whose "Build and keep this project's wiki up to date automatically" switch is OFF
+// (no row on an existing project is OFF) is never read for a build, never started and never given a reason: nothing is spent. Turning the switch ON asks for a pass of its own (`force`), so the first build does not wait for
+// the hourly retry of an earlier refusal.
+//
 // What decides whether to build, from rows only:
 //   - the project's repository names now (a hash of them is the "repository set" key);
 //   - the automatic build's own state ("Delete wiki" writes `deleted` into it, so a wiki a person deleted is never rebuilt by itself, not even when a repository is added);
@@ -31,6 +35,8 @@ export const reposKeyOf = (names: readonly string[]): string => createHash("sha2
 export interface WikiAutoDeps extends WikiStatusDeps {
   /** The project's repository names now, or undefined when the project is not found. */
   repositories(project: string): Promise<readonly string[] | undefined>;
+  /** Whether the project's automatic build and upkeep switch is ON now (`readWikiAutoSwitch`). OFF: nothing is read or started for the project. */
+  enabled(project: string): Promise<boolean>;
   /** How many pages the project's wiki has. */
   pages(project: string): Promise<number>;
   /** Starts the build through the unattended door (`createHostedWikiRefresh` with `auto`). Throws as the door throws. */
@@ -40,14 +46,16 @@ export interface WikiAutoDeps extends WikiStatusDeps {
 
 export type WikiAutoOutcome = "started" | "waiting" | "nothing" | "not_applicable";
 
-export async function runWikiAuto(deps: WikiAutoDeps, project: string): Promise<{ outcome: WikiAutoOutcome; reason?: string }> {
+export async function runWikiAuto(deps: WikiAutoDeps, project: string, options?: { force?: boolean }): Promise<{ outcome: WikiAutoOutcome; reason?: string }> {
+  // The switch, read now. OFF (or unreadable) spends nothing and writes nothing.
+  if (!(await deps.enabled(project).catch(() => false))) return { outcome: "nothing" };
   const names = await deps.repositories(project);
   if (names === undefined || names.length === 0) return { outcome: "not_applicable" };
   const key = reposKeyOf(names);
   const state = await readWikiAutoState(deps, project);
   // A person deleted the wiki: never rebuilt by itself (not for a new repository either). When a person builds it again, it is noted as theirs, and only a later change of the repository set builds again.
   if (state?.state === "deleted") return (await deps.pages(project)) === 0 ? { outcome: "nothing" } : await noteAsTheirs(deps, project, key);
-  const resting = restingAnswer(deps, state, key);
+  const resting = restingAnswer(deps, state, key, options?.force === true);
   if (resting !== undefined) return resting;
   const pages = await deps.pages(project);
   // A wiki that existed before the project was ever seen here (a person built it) is not rebuilt: it is noted, and only a later change of the repository set builds again.
@@ -74,9 +82,9 @@ async function noteAsTheirs(deps: WikiAutoDeps, project: string, key: string): P
 }
 
 /** Nothing to do for the same repositories: already started or noted, or refused less than an hour ago. Undefined: decide. */
-function restingAnswer(deps: Pick<WikiAutoDeps, "now">, state: WikiAutoState | undefined, key: string): { outcome: WikiAutoOutcome; reason?: string } | undefined {
+function restingAnswer(deps: Pick<WikiAutoDeps, "now">, state: WikiAutoState | undefined, key: string, force: boolean): { outcome: WikiAutoOutcome; reason?: string } | undefined {
   if (state?.reposKey !== key) return undefined;
   if (state.state === "started" || state.state === "not_applicable") return { outcome: "nothing" };
-  const recent = state.state === "waiting" && state.triedAt !== undefined && deps.now() - Date.parse(state.triedAt) < WIKI_AUTO_RETRY_MS;
+  const recent = !force && state.state === "waiting" && state.triedAt !== undefined && deps.now() - Date.parse(state.triedAt) < WIKI_AUTO_RETRY_MS;
   return recent ? { outcome: "nothing", ...(state.reason === undefined ? {} : { reason: state.reason }) } : undefined;
 }
