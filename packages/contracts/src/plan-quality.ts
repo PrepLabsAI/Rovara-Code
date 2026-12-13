@@ -457,7 +457,7 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
     case "process-claim-test-linked":
       return {
         owner: `${claimWords(input.claimIds)} asks for something to be run and reported, but a test of the code is planned as its proof. A test does not run that, so it cannot show it.`,
-        planner: `process-claim-test-linked: ${idList(input.claimIds)} asks for a process (run something, report it, investigate, tell), and a check that runs a test of the code is named for it in proves. A test of the code cannot show a process. Name the run of the project's whole test suite for it (or no check), never a unit test.`,
+        planner: `process-claim-test-linked: ${idList(input.claimIds)} asks for a process (run something, report it, investigate, tell), and a check that runs a test of the code is named for it in proves. A test of the code cannot show a process. Name the project's own test-suite check for it (one of the project's checks, never a proposed one) or no check, never a unit test.`,
       };
     case "sign-up-setup-missing":
     case "sign-up-setup-invalid":
