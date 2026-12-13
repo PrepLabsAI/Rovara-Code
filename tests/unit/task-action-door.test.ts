@@ -35,7 +35,7 @@ import { PLAN_ARTIFACT, blockedReview, code, plain, report } from "../support/ta
 import type { DecisionItem } from "../../packages/broker/src/core/decisions/project.js";
 
 // The merge core is the merge world's own (tests/unit/slack-task-merge-real-host.test.ts runs the real one): here its three calls are set by the test, so the door's own rules (the confirm, its digest, the heads it binds) are what is tested.
-interface MergeReadiness { ready: boolean; risk?: string; heads?: Array<{ repositoryId: string; number: number; headSha: string }> }
+interface MergeReadiness { ready: boolean; risk?: string; heads?: Array<{ repositoryId: string; number: number; headSha: string }>; proof?: { couldNotCheck: number; notProvenCount?: number; failed: number } }
 const mergeCore = vi.hoisted(() => {
   const ready: MergeReadiness = { ready: true, risk: "low", heads: [{ repositoryId: "demo", number: 7, headSha: "a".repeat(40) }] };
   const pressed: Array<{ requestId: string; expectedHeads: unknown; risk: string }> = [];
@@ -659,6 +659,22 @@ describe("the merge through the door", () => {
     const merged = await world.door("task.merge", { version: 8, confirmed: true, confirmDigest: held.body["confirmDigest"] });
     expect(merged.status, JSON.stringify(merged)).toBe(200);
     expect(mergeCore.pressed.map(({ requestId, ...rest }) => [typeof requestId, rest])).toEqual([["string", { expectedHeads: heads("a"), risk: "low" }]]);
+  });
+
+  it("asks the merge's tick ONCE: a press that carries the card's tick gets a confirm with no form, a press without it gets the form (beta 12-13: it was asked on the card and again in the confirm)", async () => {
+    const world = await mergeWorld();
+    mergeCore.ready = { ready: true, risk: "low", heads: heads("a"), proof: { couldNotCheck: 2, failed: 0 } };
+    const bare = await world.door("task.merge", { version: 8 });
+    expect(bare.status, JSON.stringify(bare)).toBe(200);
+    expect((bare.body["fields"] as Array<{ id: string }> | undefined)?.map((field) => field.id)).toEqual(["accept_unchecked"]);
+    const ticked = await world.door("task.merge", { version: 8, values: { accept_unchecked: "2" } });
+    expect(ticked.status, JSON.stringify(ticked)).toBe(200);
+    expect(ticked.body["fields"]).toBeUndefined();
+    expect(typeof ticked.body["confirmDigest"]).toBe("string");
+    expect(mergeCore.pressed).toHaveLength(0);
+    const merged = await world.door("task.merge", { version: 8, confirmed: true, confirmDigest: ticked.body["confirmDigest"], values: { accept_unchecked: "2" } });
+    expect(merged.status, JSON.stringify(merged)).toBe(200);
+    expect(mergeCore.pressed).toHaveLength(1);
   });
 
   it("refuses a yes to heads that moved on since: 409 with the new confirm, nothing merged, and the new yes merges the new heads", async () => {
