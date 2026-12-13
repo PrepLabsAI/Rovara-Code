@@ -172,7 +172,7 @@ export function browserEvidenceVideoWanted(recipe: unknown): boolean {
 
 /** Why a run, or one page of it, has no before and after pictures. Fixed words, never an error's own text. */
 export const BROWSER_EVIDENCE_NOT_RUN_REASONS = ["no_recipe", "no_changed_page", "changes_unreadable", "too_many_changed_files", "app_did_not_start", "page_did_not_load", "capture_failed",
-  "over_size_cap", "masked_content", "time_limit", "not_stored", "sign_in_not_set", "sign_in_failed", "app_not_started"] as const;
+  "over_size_cap", "masked_content", "time_limit", "not_stored", "sign_in_not_set", "sign_in_failed", "app_not_started", "no_page_to_open"] as const;
 export type BrowserEvidenceNotRunReason = (typeof BROWSER_EVIDENCE_NOT_RUN_REASONS)[number];
 export const BROWSER_EVIDENCE_NOT_RUN_WORDS: Record<BrowserEvidenceNotRunReason, string> = {
   no_recipe: "no start command or pages are set for this project",
@@ -190,9 +190,11 @@ export const BROWSER_EVIDENCE_NOT_RUN_WORDS: Record<BrowserEvidenceNotRunReason,
   sign_in_failed: "the sign-in did not work",
   // N3: the project's profile holds no proven app start (Get ready has not started the app), so nothing was run. Said as "Couldn't check", never as a request for a setting.
   app_not_started: "Rovara could not start the app",
+  // The plan has page checks or pictures to judge, but no page could be named to open (no page check route, no page in the requirements, no proven page of the app): said as "Couldn't check", never left silent.
+  no_page_to_open: "Rovara had no page to open for this check",
 };
 /** The reasons a run says as "Couldn't check" and not "Not run": nothing was tried, because Rovara has no proven way to start the app. */
-export const BROWSER_EVIDENCE_COULDNT_CHECK_REASONS: readonly BrowserEvidenceNotRunReason[] = ["app_not_started"];
+export const BROWSER_EVIDENCE_COULDNT_CHECK_REASONS: readonly BrowserEvidenceNotRunReason[] = ["app_not_started", "no_page_to_open"];
 export const BROWSER_EVIDENCE_COULDNT_CHECK_PREFIX = "Couldn't check: ";
 export const BROWSER_EVIDENCE_NOT_RUN_PREFIX = "Not run: ";
 /** One reason as the fixed line every surface writes ("Not run: the page did not load", "Couldn't check: Rovara could not start the app"). */

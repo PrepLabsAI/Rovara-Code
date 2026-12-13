@@ -11,7 +11,7 @@
 //   5. The assertions are the approved plan's, frozen with its digest. Nothing here reads one from anywhere else, and nothing here can change one.
 // Browser-safe and pure: nothing here imports a Node module, reads a file or runs anything.
 import { z } from "zod";
-import { BROWSER_EVIDENCE_ROUTES_MAX, isBrowserEvidenceRoute, type BrowserEvidenceAssertionResult } from "./browser-evidence.js";
+import { BROWSER_EVIDENCE_NOT_RUN_WORDS, BROWSER_EVIDENCE_ROUTES_MAX, isBrowserEvidenceRoute, type BrowserEvidenceAssertionResult } from "./browser-evidence.js";
 
 /** Checks a plan may carry, expectations in one check, and assertions in one run (the executor's plan holds the same most). */
 export const PAGE_CHECKS_MAX = 10;
@@ -185,7 +185,7 @@ export const PAGE_CHECK_PROOF_RESULTS = ["proven", "checked_not_proven", "failed
 export type PageCheckProofResult = (typeof PAGE_CHECK_PROOF_RESULTS)[number];
 
 /** Why a requirement has its result: a fixed code, so a sentence is never built from a page's, a check's or a requirement's own words. These are the scenario rule's codes (`SCENARIO_PROOF_REASONS`) that a page check can reach. */
-export const PAGE_CHECK_PROOF_REASONS = ["failed_before_passes_now", "candidate_failed", "candidate_not_run", "passes_without_change", "negative_only", "does_not_name_requirement", "base_not_run", "needs_sign_in"] as const;
+export const PAGE_CHECK_PROOF_REASONS = ["failed_before_passes_now", "candidate_failed", "candidate_not_run", "passes_without_change", "negative_only", "does_not_name_requirement", "base_not_run", "needs_sign_in", "app_not_started", "no_page_to_open"] as const;
 export type PageCheckProofReason = (typeof PAGE_CHECK_PROOF_REASONS)[number];
 
 /** The fixed sentences: the same words the scenario rule uses for the same reasons. */
@@ -198,6 +198,9 @@ export const PAGE_CHECK_PROOF_WORDS: Readonly<Record<PageCheckProofReason, strin
   does_not_name_requirement: "Not proven: the check does not name what the requirement names",
   base_not_run: "Couldn't check: the check did not run on the unchanged code",
   needs_sign_in: "Couldn't check: the page needs sign-in",
+  // The browser run was never asked for, and the pack says why (`browserEvidenceNotRunLine`): the same fixed words, here beside the requirement.
+  app_not_started: `Couldn't check: ${BROWSER_EVIDENCE_NOT_RUN_WORDS.app_not_started}`,
+  no_page_to_open: `Couldn't check: ${BROWSER_EVIDENCE_NOT_RUN_WORDS.no_page_to_open}`,
 };
 
 /** What the executor said of one assertion on each side of the run. A missing row is `not_run`. */
@@ -215,6 +218,8 @@ export interface PageCheckProofInput {
   claims: readonly PageCheckClaim[];
   /** The run's results, or undefined when no run took them. */
   results: readonly PageAssertionOutcome[] | undefined;
+  /** Why no run took them, when the pack says so in a fixed reason that is about the check never being asked for: said beside each requirement instead of "did not run on the change". Used only when `results` is undefined. */
+  notRun?: "app_not_started" | "no_page_to_open" | undefined;
 }
 
 export interface PageCheckProofVerdict {
@@ -267,6 +272,8 @@ export function pageCheckProofOf(input: PageCheckProofInput): PageCheckProofVerd
   const resultOf = (id: string): PageAssertionOutcome => input.results?.find((row) => row.id === id) ?? { id, before: "not_run", after: "not_run" };
   return input.claims.flatMap((claim) => {
     const linkedIds = input.checks.filter((check) => check.proves.includes(claim.claimId)).map((check) => check.id);
-    return linkedIds.length === 0 ? [] : [verdictOfClaim(claim, linkedIds, { assertions, resultOf })];
+    if (linkedIds.length === 0) return [];
+    const verdict = verdictOfClaim(claim, linkedIds, { assertions, resultOf });
+    return input.results === undefined && input.notRun !== undefined && verdict.reason === "candidate_not_run" ? [{ ...verdict, reason: input.notRun }] : [verdict];
   });
 }

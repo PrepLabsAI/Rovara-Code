@@ -492,6 +492,8 @@ export interface TaskFlowDeps {
     linesOf(task: TaskRecord, candidateDigest: string): Promise<readonly string[]>;
     /** Rung 2: the verdicts of the plan's page assertions on exactly this code (ids and results only), or undefined when the run took none. A fault is no answer. Read only. */
     pageAssertionsOf?(task: TaskRecord, candidateDigest: string, pageChecksDigest: string | undefined): Promise<readonly BrowserEvidenceAssertionRow[] | undefined>;
+    /** The fixed reason the pack of exactly this code says its browser proof took no picture (`app_not_started`, `no_page_to_open`, ...), or undefined when it took some or says nothing. A fault is no answer. Read only. */
+    notRunOf?(task: TaskRecord, candidateDigest: string): Promise<BrowserEvidenceNotRunReason | undefined>;
     /** Rung 3: the signed-in units' rows (verdicts only) on exactly this code and exactly the signed-in checks with this digest, or undefined when the run kept none for them. A fault is no answer. Read only. */
     signedInRowsOf?(task: TaskRecord, candidateDigest: string, signedInChecksDigest: string | undefined): Promise<readonly SignedInUnitRow[] | undefined>;
     /** Rung 3: the project's verified app and what the scan read of its sign-in (names only), or undefined when the profile has no app whose start was verified. Asked only for a plan with signed-in checks. */

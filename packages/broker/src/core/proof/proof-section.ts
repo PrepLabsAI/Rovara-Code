@@ -3,7 +3,7 @@
 //
 // The shrink order, level by level (`proofSection(...)(level)`): 0 full evidence; 1 fewer and shorter evidence entries; 2 evidence as counts; 3 the same, and the proven and passed rows folded into one
 // count line; 4 shorter requirement text and bullets without text. A failed row, a partly tested row and a not-tested item are listed at every level: they are what a reader must not miss.
-import { ALREADY_FAILING_WORDS, checkedNotProvenRowWords, proofShownWords, type ProofShownState, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, provenByWordFor, isTestPath, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PlanClaim, type PlanDocument, type ProvenBy, type SignInMark, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow, madeFieldsOf, type PromptChecksArtifact, promptCheckSectionLines } from "@agentx/contracts";
+import { type BrowserEvidenceNotRunReason, ALREADY_FAILING_WORDS, checkedNotProvenRowWords, proofShownWords, type ProofShownState, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, provenByWordFor, isTestPath, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PlanClaim, type PlanDocument, type ProvenBy, type SignInMark, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow, madeFieldsOf, type PromptChecksArtifact, promptCheckSectionLines } from "@agentx/contracts";
 import { contentProofOf } from "./content-only.js";
 import { inertLine } from "./inert-text.js";
 import { ASSERTION_FAILED_WORDS, buildProofSummary, type ProofAssertionInput, type ProofPictureInput, type ProofSummaryInput } from "./proof-summary.js";
@@ -30,6 +30,8 @@ export interface ProofContext {
   scenarioRows?: readonly ProofScenarioRow[] | undefined;
   /** Rung 2: the verdicts of the approved plan's page checks on the base code and on the change (ids and results only), as the browser evidence run kept them for this code. Absent: the run took none (a requirement a page check was planned for is then "could not check"). */
   pageAssertions?: readonly PageAssertionOutcome[] | undefined;
+  /** The fixed reason the browser run took no picture for this code (`browserEvidence.notRunOf`), when its pack says one. Said beside the requirements a page check or pictures were planned for, instead of nothing. Absent: as before. */
+  browserNotRun?: BrowserEvidenceNotRunReason | undefined;
   /** Rung 3: the signed-in units' rows the browser evidence run kept for exactly this code and exactly the plan's signed-in checks. Absent: none (every signed-in check then reads "Couldn't check"). */
   signedInRows?: readonly SignedInUnitRow[] | undefined;
   /** AI behaviour checks: the artifact the CHECKS run saved for exactly this code (`promptChecksOfTask`). Absent: none was saved (a requirement a prompt check was planned for then reads "could not check"). */
@@ -275,7 +277,7 @@ function proofTableOf(workflow: WorkflowSnapshot, proof: ProofContext | undefine
   return buildProofTable({
     plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
     checkDependencies: proof?.checkDependencies, ...(proof?.checkCaveats === undefined ? {} : { checkCaveats: proof.checkCaveats }), realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
-    ...pageCheckInputOf(plan, proof?.pageAssertions), ...signedInInputOf(plan, proof?.signedInRows), ...promptCheckInputOf(plan, proof?.promptChecks),
+    ...pageCheckInputOf(plan, proof?.pageAssertions, proof?.browserNotRun), ...(proof?.browserNotRun === undefined ? {} : { noPictures: true }), ...signedInInputOf(plan, proof?.signedInRows), ...promptCheckInputOf(plan, proof?.promptChecks),
     ...(designLinks === undefined ? {} : { designLinks }), ...testRulesOf(proof, changedFiles), ...runRecordFactsOf(workflow, proof, changedFiles),
   });
 }
