@@ -158,7 +158,9 @@ export function fakeLinear(now: () => number) {
         const found = commentRecords.get(String(variables["id"]));
         if (found === undefined || found.workspace !== workspace.id) return json({ errors: [{ message: "Entity not found: Comment", extensions: { code: "NOT_FOUND" } }] });
         const issueRecord = issues.get(`${workspace.id}:${found.issueId}`);
-        return json({ data: { viewer: { id: grant?.user.id ?? "api-key-user" }, comment: { id: found.id, body: found.body, user: found.authorId === undefined ? null : { id: found.authorId }, botActor: found.botId === undefined ? null : { id: found.botId }, parent: found.parentId === undefined ? null : { id: found.parentId },
+        const parent = found.parentId === undefined ? undefined : commentRecords.get(found.parentId);
+        // The viewer is the token's account; for the app its handle is `rovara` and its profile address is Linear's profile page.
+        return json({ data: { viewer: { id: grant?.user.id ?? "api-key-user", displayName: "rovara", url: `https://linear.app/${workspace.urlKey}/profiles/rovara` }, comment: { id: found.id, body: found.body, user: found.authorId === undefined ? null : { id: found.authorId }, botActor: found.botId === undefined ? null : { id: found.botId }, parent: found.parentId === undefined ? null : { id: found.parentId, body: parent?.body ?? "" },
           issue: { id: found.issueId, identifier: found.identifier, url: `https://linear.app/${workspace.urlKey}/issue/${found.identifier}/x`, team: { id: issueRecord?.teamId ?? "team-a-eng" } } } } });
       }
       if (query.includes("commentCreate")) {

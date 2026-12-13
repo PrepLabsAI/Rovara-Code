@@ -5,7 +5,7 @@
 //   3. in every open state at least one kind of person holds a move, and the task's owner always holds one (Close, at least);
 //   4. nobody who may not read the task is given a view at all.
 import { describe, expect, it } from "vitest";
-import { InputFieldSchema, PlanCardApprovalFieldSchema, approvalFieldAsInputField, AlsoApprovingGroupSchema, OUTCOME_LABEL, STAGE_LABEL, STATUS_LABEL, TASK_STATUS_STATES, WorkflowSnapshotSchema, createWorkflowSnapshot, stepNameOfStage, stopWords, taskStatusInViewWords, type ActionOffer, type TaskViewAction } from "@agentx/contracts";
+import { InputFieldSchema, PlanCardApprovalFieldSchema, approvalFieldAsInputField, AlsoApprovingGroupSchema, OUTCOME_LABEL, STAGE_LABEL, STATUS_LABEL, TASK_STATUS_STATES, WorkflowSnapshotSchema, createWorkflowSnapshot, stepNameOfStage, stopWords, taskStatusInViewWords, WAIT_CODES, type ActionOffer, type TaskViewAction } from "@agentx/contracts";
 import { createOwnerTaskAccess } from "../../packages/broker/src/core/task-flow/access.js";
 import { actionsFor, type ActionCaller, type ActionEnv, type MergeHost, type PlanHost } from "../../packages/broker/src/core/task-actions/index.js";
 import { projectTaskViewCore, stateOf, taskStandingFor, type StandingFacts, type StandingWorkflow } from "../../packages/broker/src/core/task-view/index.js";
@@ -84,6 +84,10 @@ const ROWS: Row[] = [
 const idsOf = (view: { action?: TaskViewAction | undefined; secondary: TaskViewAction[]; stop?: { action: TaskViewAction } | undefined }): TaskViewAction[] =>
   [view.action, ...view.secondary, view.stop?.action].filter((action): action is TaskViewAction => action !== undefined);
 const pressable = (action: TaskViewAction): boolean => action.allowed && action.href === undefined;
+/** Every gate a view of this file showed (any reader): the guard at the end fails when a planned gate has no row, so a new gate cannot reach a person untested. */
+const gatesSeen = new Set<string>();
+/** Gates Code never sets today (no producer in broker/src): named here so adding a producer without a row fails the guard below. */
+const NOT_PRODUCED: ReadonlySet<string> = new Set(["RISK_ACCEPT", "TEAMMATE_REVIEW"]);
 
 describe("every task state, for every kind of person: someone holds a move the door accepts", () => {
   for (const row of ROWS) {
@@ -103,6 +107,7 @@ describe("every task state, for every kind of person: someone holds a move the d
         }
         expect(served, `${reader.kind} reads the task`).toBeDefined();
         const view = served!.view;
+        if (view.wait?.code !== undefined) gatesSeen.add(view.wait.code);
         const offers: ActionOffer[] = await actionsFor(env, caller, task);
         const offered = new Set<string>(offers.map((offer) => offer.id));
         const buttons = idsOf(view);
@@ -178,8 +183,23 @@ describe("the moves the review found missing are in the view", () => {
       const view = projectTaskViewCore({ facts: f, state: stateOf(f), needed: false, actions: [offer("task.close")] });
       expect(view.status).toBe("needs_you");
       expect(view.wait?.code).toBe("CHECKS_FAILING");
+      gatesSeen.add("CHECKS_FAILING");
       expect(view.action?.id).toBe("task.close");
       expect(view.headline).toContain("message box");
+    });
+    it("a pull request ready to merge is the merger's gate, with Merge in hand (no seeded row reaches it: the tracking is a separate record)", () => {
+      const f = facts({ pullRequestReady: true });
+      const view = projectTaskViewCore({ facts: f, state: stateOf(f), needed: false, actions: [offer("task.merge"), offer("task.close")] });
+      expect(view.wait?.code).toBe("READY_TO_MERGE");
+      expect(view.action?.id).toBe("task.merge");
+      gatesSeen.add("READY_TO_MERGE");
+    });
+    it("CI that has not finished is a wait on CI, never a person's gate", () => {
+      const f = facts({ pullRequestReady: false });
+      const view = projectTaskViewCore({ facts: f, state: stateOf(f), needed: false, actions: [offer("task.close")] });
+      expect(view.wait?.code).toBe("CI_RUNNING");
+      expect(view.status).not.toBe("needs_you");
+      gatesSeen.add("CI_RUNNING");
     });
     it("J4: while Rovara is fixing CI itself nothing is asked of the person", () => {
       const f = facts({ failedChecks: true, pullRequestReady: false });
@@ -192,6 +212,13 @@ describe("the moves the review found missing are in the view", () => {
       expect(view.status).toBe("needs_you");
       expect(view.action?.id).toBe("feedback.retry-review");
     });
+  });
+});
+
+describe("the table covers every planned gate", () => {
+  // Runs after the tables above (one file runs in order): a gate Code can set that no row reached would be a state nobody checked for a move.
+  it("every wait code Code sets was shown by a row above, and the ones it never sets are named", () => {
+    expect(WAIT_CODES.filter((code) => !gatesSeen.has(code) && !NOT_PRODUCED.has(code))).toEqual([]);
   });
 });
 

@@ -8,7 +8,7 @@ import {
   E2ESharedViewSchema, inertName, isBranchConflictAskReason, isBranchSyncBlockReason, isBranchSyncGiveUpReason, isCiFixBlockReason, knownTaskView, openReviewFindings, workflowIsReviewOnly, workflowKeepPullRequestsOffered, type DeveloperTaskClientView,
   TaskPeopleRoleSchema, RUN_CONTEXT_KINDS, RUN_INPUT_TEXT_MAX_BYTES, ApprovalIdSchema, RunInputSchema, type RunInput, type StartAgentSelection,
   INTENT_NOT_WAITING_MESSAGE, INTENT_QUESTIONS_MAX, SessionIdSchema, CRITIC_NOT_CHECKED_LINE, CRITIC_STOPPED_AT_LIMIT_LINE, CRITIC_STOPPED_AT_SPENDING_LIMIT_LINE, formatMinutes, type WorkflowCritique,
-  sessionTaskStatus, taskStatusNext, taskStatusText, TASK_STATUS_WORDS, estimateWords, formatRunLimitUsd, runLimitRaiseText,
+  sessionTaskStatus, taskStatusNext, taskStatusInViewWords, TASK_STATUS_WORDS, estimateWords, formatRunLimitUsd, runLimitRaiseText,
 } from "@agentx/contracts";
 import { z } from "zod";
 import type { AdminControlPlaneClient } from "./admin-client.js";
@@ -466,12 +466,12 @@ function shareText(task: DeveloperTaskClientView): string {
   return ` Shared in ${where}, ${mode}${why.length === 0 ? "" : ` (${why.join("; ")})`}.${thread}`;
 }
 
-/** UX2 slice 2: a task's status in the one status model's words ("Needs you: the checks didn't pass"), never the raw code. A server from before the model is read through the same words. */
+/** UX2 slice 2: a task's status in the one status model's words ("Needs you: the checks didn't pass"), never the raw code. A server from before the model is read through the same words. JOURNEY-CODE (J14): said in the ONE vocabulary every surface uses (`taskStatusInViewWords`: "Working: building", "Needs you: ready to merge", "Done · Merged"). */
 const PLAIN_STATUS_WORDS: Record<string, string> = {
   STARTING: "Understanding the request", RUNNING: "Building", SUCCEEDED: "Finished its run", FAILED: "Stopped: the run stopped with an error", CANCELLED: "Stopped", INTERRUPTED: "Stopped: the run was interrupted", CLOSED: "Closed",
 };
 export function taskStatusWords(task: Pick<DeveloperTaskClientView, "status" | "statusView">): string {
-  return plainText(task.statusView === undefined ? PLAIN_STATUS_WORDS[task.status] ?? "Status unavailable" : taskStatusText(task.statusView), "Status unavailable");
+  return plainText(task.statusView === undefined ? PLAIN_STATUS_WORDS[task.status] ?? "Status unavailable" : taskStatusInViewWords(task.statusView), "Status unavailable");
 }
 /** The next step without the words the status line already said: "Ready to merge" is `status_text`, so its next step "Ready to merge: review the pull request and merge it." reads "Review the pull request and merge it." (F2-B: the status line and its next step were doubled). */
 function withoutRepeatedLead(next: string, status: { state: string }): string {
@@ -625,7 +625,7 @@ function sessionOutput(session: SessionViewRead): Record<string, unknown> {
     // Left out unless the client found it to be the control plane's own link (see pinnedLink in client.ts).
     ...(session.link === "" ? {} : { link: plainText(session.link, "") }),
     ...(session.project === undefined ? {} : { project: plainText(session.project, "") }),
-    owner: plainText(session.owner.name, "someone"), status: plainText(session.status, "unknown"), status_text: plainText(taskStatusText(sessionTaskStatus({ status: session.status, display: (session as { display?: unknown }).display })), "Status unavailable"),
+    owner: plainText(session.owner.name, "someone"), status: plainText(session.status, "unknown"), status_text: plainText(taskStatusInViewWords(sessionTaskStatus({ status: session.status, display: (session as { display?: unknown }).display })), "Status unavailable"),
     ...(session.step === undefined ? {} : { step: plainText(session.step, "") }),
     ...(session.peek === undefined ? {} : { latest: plainText(session.peek, "") }),
     runs_on: where.kind === "mac" ? `${plainText(where.label, "a Mac")}'s Mac${where.offline ? " (offline)" : ""}` : "the cloud",
@@ -1600,7 +1600,7 @@ export const DEVELOPER_TOOLS: readonly ToolDefinition[] = [
       const sessions = answer.sessions.map((tile) => ({
         id: tile.sessionId, kind: plainText(tile.kind, "unknown"), title: plainText(tile.title, "(no title)"),
         ...(tile.project === undefined ? {} : { project: plainText(tile.project, "") }),
-        owner: plainText(tile.owner.name, "someone"), status: plainText(tile.summary.status, "unknown"), status_text: plainText(taskStatusText(sessionTaskStatus(tile.summary)), "Status unavailable"),
+        owner: plainText(tile.owner.name, "someone"), status: plainText(tile.summary.status, "unknown"), status_text: plainText(taskStatusInViewWords(sessionTaskStatus(tile.summary)), "Status unavailable"),
         ...(tile.summary.step === undefined ? {} : { step: plainText(tile.summary.step, "") }),
         ...moneyFigure("cost_usd", tile.summary.costUsd), your_level: plainText(tile.level, "view"), changed_at: plainText(tile.updatedAt, ""),
       }));

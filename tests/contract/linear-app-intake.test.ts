@@ -632,6 +632,40 @@ describe("agent sessions: AgentSessionEvent created and prompted", () => {
     expect(w.linear.agentActivities.filter((entry) => entry.sessionId === second).map((entry) => [entry.type, entry.body])).toEqual([["thought", AGENT_LOOKING], ["response", `${AGENT_ALREADY} ${AGENT_OPEN_TASK} ${TASK_LINK}`]]);
   });
 
+  it("M-4b a mention is ONE path: on a running task the session delivers the mention's words once (keyed by the comment), and the same comment's Comment event, and a reply under it, start nothing more", async () => {
+    const w = await world();
+    const id = w.issue("ENG-57", { history: [] });
+    mentioned(w, id, { creator: "user-maya" });
+    await w.appHook(sessionBody(id));
+    const second = "5e5e5e5e-0000-4000-8000-000000000002";
+    const MENTION = "c1c1c1c1-0000-4000-8000-0000000000a1";
+    const REPLY = "c1c1c1c1-0000-4000-8000-0000000000a2";
+    w.linear.addComment(WORKSPACE_A, { id: MENTION, issueId: id, authorId: "user-maya", body: "@rovara please also add a test" });
+    w.linear.addComment(WORKSPACE_A, { id: REPLY, issueId: id, authorId: "user-maya", body: "and keep it small", parentId: MENTION });
+    mentioned(w, id, { creator: "user-maya", session: second, offsetMs: 10 * 60_000 });
+    await w.appHook({ ...sessionBody(id), webhookId: "wh-2", agentSession: { ...sessionBody(id).agentSession, id: second, commentId: MENTION } });
+    const comment = (cid: string, webhookId: string) => ({ type: "Comment", action: "create", organizationId: WORKSPACE_A.id, webhookTimestamp: T, webhookId, data: { id: cid, issueId: id, issue: { id, teamId: "team-a-eng" } } });
+    expect(await w.appHook(comment(MENTION, "wh-c1"))).toEqual(OK);
+    expect(await w.appHook(comment(REPLY, "wh-c2"))).toEqual(OK);
+    expect(w.intake.started).toHaveLength(1);
+    expect(w.intake.prompts.map((entry) => [entry.input.activityId, entry.input.text, entry.input.sessionId])).toEqual([[MENTION, "@rovara please also add a test", second]]);
+    expect(w.linear.agentActivities.filter((entry) => entry.sessionId === second).map((entry) => [entry.type, entry.body])).toEqual([["thought", AGENT_LOOKING], ["response", AGENT_PROMPT_HAVE]]);
+    expect(w.linear.comments).toEqual([]);
+    expect(w.logs.filter((e) => e.event === "linear.intake_skipped").map((e) => e.reason)).toEqual(["session_comment", "session_comment"]);
+  });
+
+  it("M-4c a reply in a session's thread is a prompt AND a Comment event: the prompt is keyed by its comment, the key the Comment path uses, so the core saves it once", async () => {
+    const w = await world();
+    const id = w.issue("ENG-58", { history: [] });
+    const PROMPT = "11111111-0000-4000-8000-0000000000c1";
+    const REPLY = "c1c1c1c1-0000-4000-8000-0000000000c3";
+    w.linear.agentPrompts.set(PROMPT, { sessionId: SESSION, appUserId: ROVARA, authorId: "user-maya", body: "keep it small", issueId: id, identifier: "ENG-58" });
+    w.linear.addComment(WORKSPACE_A, { id: REPLY, issueId: id, authorId: "user-maya", body: "keep it small" });
+    await w.appHook({ ...sessionBody(id), action: "prompted", webhookId: "wh-p", agentActivity: { id: PROMPT, sourceCommentId: REPLY } });
+    await w.appHook({ type: "Comment", action: "create", organizationId: WORKSPACE_A.id, webhookTimestamp: T, webhookId: "wh-c", data: { id: REPLY, issueId: id, issue: { id, teamId: "team-a-eng" } } });
+    expect(w.intake.prompts.map((entry) => entry.input.activityId)).toEqual([REPLY, REPLY]);
+  });
+
   it("M-5 a mention in a team the project did not pick: Linear's own team decides (the body's team is not believed), nothing starts or waits", async () => {
     const w = await world();
     const id = w.issue("OPS-57", { teamId: "team-a-ops", history: [] });
@@ -1295,6 +1329,9 @@ describe("comments on a ticket and tickets in an unpicked team", () => {
   });
 
   const NO_PROJECT = `${AGENT_NO_PROJECT_FOR_TEAM} ${AGENT_CONNECT_TEAM} ${links.connect}`;
+  it("the connect link is a real Cloud page: the app's home, which lists the projects (a team is picked on a project's Settings tab; Cloud's /app/projects only redirects there)", () => {
+    expect(links.connect).toBe("https://app.rovara.example/app");
+  });
   const unpickedSession = (id: string, extra: Record<string, unknown> = {}) => ({
     type: "AgentSessionEvent", action: "created", organizationId: WORKSPACE_A.id, webhookTimestamp: T, webhookId: id, appUserId: ROVARA, oauthClientId: LINEAR_APP.clientId,
     agentSession: { id: "5e5e5e5e-0000-4000-8000-0000000000aa", appUserId: ROVARA, issueId: "issue-ENG-90", issue: { id: "issue-ENG-90", teamId: "team-zzz" }, creator: { id: "user-maya" } }, ...extra,
