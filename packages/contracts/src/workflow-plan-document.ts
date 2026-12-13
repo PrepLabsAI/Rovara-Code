@@ -85,6 +85,11 @@ export interface PlanDocument {
    * (for example "shows the orders page to an admin and finds the button"). Keyed by the claim's ID. A claim with no check has an entry in `noCheck` instead; the plan check asks for one or the other.
    */
   proofInWords?: Record<string, string> | undefined;
+  /**
+   * Coding plans only (per-test proof, owner 2026-12-13). For each claim a test check proves, the test or tests that prove THAT claim: a test file, a test name or `file::name`. Keyed by the claim's ID. A claim with links is proven only by
+   * its own tests (the ones the check's per-test report names): a test of another claim, or an extra new test that passes on both sides, never decides it. A claim with none is read from the whole check, and says it was matched by the reviewer.
+   */
+  provesTests?: Record<string, string[]> | undefined;
   /** Coding plans only. For each top-level claim that no check can prove, an explicit "no check" with its reason; `appearance` says it is about how something looks (before and after pictures are for a person to judge). Keyed by the claim's ID. */
   noCheck?: Record<string, PlanNoCheck> | undefined;
   /**
@@ -272,6 +277,7 @@ const planBodyShape = {
   expectedTestChanges: z.array(ExpectedTestChangeSchema).min(1).max(EXPECTED_TEST_CHANGES_MAX).optional(),
   design: PlanDesignSchema.optional(),
   proofInWords: ProofInWordsSchema.optional(),
+  provesTests: z.record(z.string().min(1).max(60), z.array(z.string().trim().min(1).max(500)).min(1).max(20)).optional(),
   noCheck: NoCheckSchema.optional(),
   pageChecks: PageChecksSchema.optional(),
   signedInChecks: SignedInChecksSchema.optional(),

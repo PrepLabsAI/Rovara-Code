@@ -49,6 +49,7 @@ export const TEST_REQUIREMENT_REASONS = [
   "test_not_about_the_change",
   "test_negative_only",
   "test_not_a_refusal",
+  "test_not_among_new",
   "review_not_asked",
   "review_not_checked",
   "review_not_set_up",
@@ -71,6 +72,7 @@ export const TEST_REQUIREMENT_WORDS: Readonly<Record<TestRequirementReason, stri
   test_not_about_the_change: "Not proven: the test does not use the code the change touched",
   test_negative_only: "Not proven: the test only shows something is absent, and that is true without the change",
   test_not_a_refusal: "Not proven: no test calls the action as a member and expects a refusal",
+  test_not_among_new: "Not proven: the test linked to this requirement was not added or changed, so it was not shown failing before the change",
   review_not_asked: "Couldn't check: nobody has reviewed Rovara's test yet",
   review_not_checked: "Couldn't check: Rovara's test could not be reviewed",
   review_not_set_up: "Couldn't check: Rovara's test review isn't set up for this project",
@@ -156,7 +158,12 @@ export interface TestRequirementCheckResult {
 }
 
 /** A TESTPROOF item, under the plan's check id (the caller maps `readiness:<n>` to it, as the proof table does). */
-export type TestRequirementItem = Pick<TestProofItem, "verdict" | "reason"> & { checkId: string };
+export type TestRequirementItem = Pick<TestProofItem, "verdict" | "reason"> & {
+  checkId: string;
+  /** `test`: one item per test, from the report the check wrote on both sides (`test` is its id, `file::name`). Absent or `check`: one verdict for the whole check. */
+  granularity?: "check" | "test" | undefined;
+  test?: string | undefined;
+};
 
 /** What TESTPROOF measured of a check's untouched tests (`TestProofWeakening`), under the plan's check id. */
 export interface TestRequirementWeakening {
@@ -186,6 +193,11 @@ export interface TestRequirementInput {
   /** The independent review of each test check, under `testReviewKey(checkId)` (`reviewRovaraTest`, once per check; older rows keep one per claim id). A check with no entry was not asked. */
   reviews: Readonly<Record<string, TestReviewOutcome | undefined>>;
   /**
+   * PER-TEST PROOF (owner 2026-12-13): the plan's links from a requirement to its own tests (`checks.provesTests`): a test file, a test name or `file::name`. A requirement with links is judged by the items of ITS tests only, so an extra new test that passes
+   * on both sides never sinks another requirement, and a requirement whose linked test did not change reads "not among the new tests". A requirement with none (or a check with no per-test report) is read as before, by the whole check, and says it was matched by the reviewer.
+   */
+  testLinks?: Readonly<Record<string, readonly string[]>> | undefined;
+  /**
    * The proof is stamped with the rules but no review (and no test text) is kept for this code yet, or it could not be kept: the rules that read the test's text (T4, T5, T5b) cannot be judged, so they are left to the
    * review, and a claim that passed T1 to T3 reads "review not asked", never Proven. Fails closed: this only ever lowers a reading.
    */
@@ -199,6 +211,8 @@ export interface TestRequirementVerdict {
   checkIds: string[];
   /** The review this verdict rests on, kept on the proof record: present when a review ran or could not run. */
   review?: TestReviewOutcome | undefined;
+  /** Set on a verdict read from the whole check, not from the requirement's own tests (no link, or no per-test report): the review matched the requirement to the test, not a test name. Said beside the verdict. */
+  matchedByReviewer?: true | undefined;
 }
 
 /** The sentence of a verdict: the fixed one, and for a review that failed, the reviewer's own one line. */
@@ -328,13 +342,15 @@ const ITEM_VERDICT: Readonly<Record<Exclude<ItemReading, "strong">, Verdict>> = 
  * T1 to T3: what the linked checks and TESTPROOF say, for any requirement. The checks are read one by one and the WEAKEST wins: one check that also passes without the change (or could not be told, or needed the
  * new code to load) keeps the claim from Proven, whatever another linked check measured. Only when every item measured an assertion failing on the original code does the claim go on (to T3, T4 to T6).
  */
-function measuredVerdict(checkIds: readonly string[], input: TestRequirementInput, keeps: boolean): Verdict | undefined {
+function measuredVerdict(claimId: string, checkIds: readonly string[], input: TestRequirementInput, keeps: boolean): Verdict | undefined {
   const status = (checkId: string) => input.checkResults.find((result) => result.checkId === checkId)?.status;
   if (checkIds.some((checkId) => status(checkId) === "FAILED")) return verdictOf("failed", "test_failed_now");
   if (checkIds.some((checkId) => status(checkId) !== "PASS")) return verdictOf("could_not_check", "test_not_run");
-  const items = input.proofItems.filter((item) => checkIds.includes(item.checkId) && item.verdict !== "not_applicable");
-  // A linked check with no item says nothing about the original code: that is no measurement, never a proof.
-  const unmeasured = checkIds.filter((checkId) => !items.some((item) => item.checkId === checkId));
+  const { items, scopedChecks } = itemsOfClaim(claimId, checkIds, input);
+  // A check read per test whose linked tests are none of the new ones: the requirement's own test did not change, so it was never shown failing before.
+  if (items.length === 0 && scopedChecks.length > 0) return verdictOf("checked_not_proven", "test_not_among_new");
+  // A linked check with no item says nothing about the original code: that is no measurement, never a proof (a check read per test has its own items above).
+  const unmeasured = checkIds.filter((checkId) => !scopedChecks.includes(checkId) && !items.some((item) => item.checkId === checkId));
   const readings = items.map((item) => { const reading = itemReading(item); return keeps && reading === "passes_without_change" ? "strong" : reading; });
   const weakest = ITEM_ORDER.slice().reverse().find((reading) => readings.includes(reading));
   if (unmeasured.length > 0 && (weakest === undefined || weakest === "strong")) return ITEM_VERDICT.unclear;
@@ -343,6 +359,36 @@ function measuredVerdict(checkIds: readonly string[], input: TestRequirementInpu
   const weakened = input.weakening.some((entry) => checkIds.includes(entry.checkId) && (entry.skippedAfter > entry.skippedBefore || entry.absentOnNewCount > 0));
   return weakened ? verdictOf("checked_not_proven", "test_weakened_existing") : undefined;
 }
+
+/** Whether a test id (`file::name`) is one a plan link names: the same id, a test file, or a test name (a file link may be a path suffix). */
+export function testMatchesLink(testId: string, link: string): boolean {
+  const wanted = link.trim().replace(/^\.\//u, "");
+  if (wanted === "") return false;
+  const at = testId.indexOf("::");
+  const file = at < 0 ? "" : testId.slice(0, at);
+  const name = at < 0 ? testId : testId.slice(at + 2);
+  if (wanted.includes("::")) return testId === wanted || testId.endsWith(`/${wanted}`);
+  return name === wanted || file === wanted || file.endsWith(`/${wanted}`);
+}
+
+/**
+ * The TESTPROOF items that speak for ONE requirement (per-test proof): for a requirement with plan links to its own tests, the per-test items of its linked tests in each check the worker read per test (`scopedChecks`: they may
+ * have none, which is "not among the new tests"); every other check (no link, or no per-test report) speaks as a whole, as before.
+ */
+function itemsOfClaim(claimId: string, checkIds: readonly string[], input: TestRequirementInput): { items: TestRequirementItem[]; scopedChecks: string[] } {
+  const links = input.testLinks?.[claimId] ?? [];
+  const items: TestRequirementItem[] = [];
+  const scopedChecks: string[] = [];
+  for (const checkId of checkIds) {
+    const own = input.proofItems.filter((item) => item.checkId === checkId && item.verdict !== "not_applicable");
+    const perTest = own.filter((item) => item.granularity === "test" && item.test !== undefined);
+    if (links.length === 0 || perTest.length === 0) { items.push(...own); continue; }
+    scopedChecks.push(checkId);
+    items.push(...perTest.filter((item) => links.some((link) => testMatches(item, link))));
+  }
+  return { items, scopedChecks };
+}
+const testMatches = (item: TestRequirementItem, link: string): boolean => item.test !== undefined && testMatchesLink(item.test, link);
 
 /** T4 and T5: a visual requirement's test has to name the thing, be about the change and hold a positive expectation. */
 function visualVerdict(claim: TestRequirementClaim, input: TestRequirementInput): Verdict | undefined {
@@ -417,11 +463,14 @@ export function testRequirementProofOf(input: TestRequirementInput): TestRequire
     if (checkIds.length === 0) continue;
     // The same guard as the plan reading, kept here so no caller can lift it: a requirement that asks for something new is never one to keep, whatever the prediction.
     const keeps = claim.keepsBehaviour === true && !asksForNewBehaviour(claim.text);
-    const early = measuredVerdict(checkIds, input, keeps) ?? kindVerdict(claim, input);
+    const early = measuredVerdict(claim.claimId, checkIds, input, keeps) ?? kindVerdict(claim, input);
+    const { items, scopedChecks } = itemsOfClaim(claim.claimId, checkIds, input);
     // A requirement to keep reads "behaviour unchanged" when a linked test passed on the original code; one a linked test failed on there reads as any other.
-    const unchanged = keeps && input.proofItems.some((item) => checkIds.includes(item.checkId) && item.verdict === "does_not_prove");
+    const unchanged = keeps && items.some((item) => item.verdict === "does_not_prove");
     const decided = early === undefined ? reviewVerdict(claim.claimId, checkIds, input, provenReasonOf(claim, unchanged)) : { verdict: early };
-    verdicts.push({ claimId: claim.claimId, ...decided.verdict, checkIds, ...(decided.review === undefined ? {} : { review: decided.review }) });
+    // Read from the whole check (no link, or no per-test report) rather than from the requirement's own tests: the review matched the requirement to the test, and it says so.
+    const byReviewer = decided.verdict.result === "proven" && checkIds.some((checkId) => !scopedChecks.includes(checkId));
+    verdicts.push({ claimId: claim.claimId, ...decided.verdict, checkIds, ...(decided.review === undefined ? {} : { review: decided.review }), ...(byReviewer ? { matchedByReviewer: true as const } : {}) });
   }
   return verdicts;
 }

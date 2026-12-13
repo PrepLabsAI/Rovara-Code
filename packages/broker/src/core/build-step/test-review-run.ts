@@ -168,7 +168,8 @@ function resultsOf(proof: ProofContext, workflow: WorkflowSnapshot, checkIds: re
   const recorded = recordedCheckIdsOf(workflow);
   const items = parsed.success && parsed.data.candidateDigest === workflow.candidate?.digest ? parsed.data.items.filter((item) => { const checkId = checkIdOfProofItem(item.checkId, recorded); return checkId !== undefined && checkIds.includes(checkId); }) : [];
   const item = items.find((entry) => entry.verdict === "proves_change") ?? items[0];
-  return { candidate: "passed", original: item === undefined ? { verdict: "not_checked", reason: "no_proof" } : { verdict: item.verdict, reason: item.reason }, ...(keeps ? { keepsBehaviour: true, ...(plannedToFail ? { plannedToFailOnOld: true as const } : {}) } : {}) };
+  const changedTests = [...new Set(items.flatMap((entry) => (entry.granularity === "test" && entry.test !== undefined ? [entry.test] : [])))].slice(0, 20);
+  return { candidate: "passed", ...(changedTests.length === 0 ? {} : { changedTests }), original: item === undefined ? { verdict: "not_checked", reason: "no_proof" } : { verdict: item.verdict, reason: item.reason }, ...(keeps ? { keepsBehaviour: true, ...(plannedToFail ? { plannedToFailOnOld: true as const } : {}) } : {}) };
 }
 
 export interface TestReviewRunInput {
