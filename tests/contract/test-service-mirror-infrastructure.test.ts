@@ -8,7 +8,7 @@
 import { Stack, type App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
-import { defaultBoundaryStatements, environmentPullThroughPrefix, hostedAwsEmulatorRepositoryName, mirroredStarterEntries, OWNER_STARTER_IMAGES, serviceRoleStatements, testServiceMirrorRepositories, testServiceMirrorRepositoryNames, type PolicyStatementJson } from "@agentx/contracts";
+import { defaultBoundaryStatements, environmentPullThroughPrefix, hostedAwsEmulatorRepositoryName, hostedStarterImages, mirroredStarterEntries, OWNER_STARTER_IMAGES, serviceRoleStatements, testServiceMirrorRepositories, testServiceMirrorRepositoryNames, type PolicyStatementJson } from "@agentx/contracts";
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { TEST_SERVICE_MIRROR_READ_ACTIONS } from "../../infra/lib/test-service-mirror.js";
 import { skipLambdaBundling } from "../support/skip-bundling.js";
@@ -40,14 +40,14 @@ describe("the test service starter copies (DEC 254zm)", () => {
     legacy = stacksOf(buildAgentXApp()).map((stack) => Template.fromStack(stack));
   }, 240_000);
 
-  it("names five repositories, one per starter, from the starter list's own digests", () => {
+  it("names six repositories, one per starter (the five databases and the emulator, whose digest is pinned), from the starter list's own digests", () => {
     const mirrors = testServiceMirrorRepositories("staging");
     expect(mirrors.map((mirror) => mirror.repositoryName)).toEqual([
       "agentx-staging--test-services/postgres-16/postgres", "agentx-staging--test-services/postgres-17/postgres", "agentx-staging--test-services/mysql-8/mysql",
-      "agentx-staging--test-services/redis-7/redis", "agentx-staging--test-services/mongo-7/mongo",
+      "agentx-staging--test-services/redis-7/redis", "agentx-staging--test-services/mongo-7/mongo", "agentx-staging--test-services/rovara-local-aws-1/rovara-local-aws",
     ]);
-    expect(mirrors.map((mirror) => `sha256:${mirror.digest}`)).toEqual(OWNER_STARTER_IMAGES.map((image) => image.reference.slice(image.reference.indexOf("@") + 1)));
-    expect(mirrors.map((mirror) => mirror.tag)).toEqual(OWNER_STARTER_IMAGES.map((image) => `${image.version}-${image.reference.slice(image.reference.indexOf("@sha256:") + 8, image.reference.indexOf("@sha256:") + 20)}`));
+    expect(mirrors.map((mirror) => `sha256:${mirror.digest}`)).toEqual(hostedStarterImages().map((image) => image.reference.slice(image.reference.indexOf("@") + 1)));
+    expect(mirrors.map((mirror) => mirror.tag)).toEqual(hostedStarterImages().map((image) => `${image.version}-${image.reference.slice(image.reference.indexOf("@sha256:") + 8, image.reference.indexOf("@sha256:") + 20)}`));
     // Outside the environment's ECR pull-through prefix (`agentx-<env>/`), which the worker role may import into and create repositories under.
     for (const mirror of mirrors) expect(mirror.repositoryName.startsWith(`${environmentPullThroughPrefix("staging")}/`)).toBe(false);
     // Nor any other environment's: the double hyphen is in no environment name, so `agentx-<other env>/` never matches.
@@ -57,7 +57,7 @@ describe("the test service starter copies (DEC 254zm)", () => {
     expect(() => testServiceMirrorRepositories("")).toThrow();
   });
 
-  it("creates exactly those six repositories (the five starters and the emulator's, with no digest pinned yet): immutable tags, scan on push, AES256, no lifecycle, kept on delete", () => {
+  it("creates exactly those six repositories (the five starters and the emulator's, which exists whether or not its digest is pinned): immutable tags, scan on push, AES256, no lifecycle, kept on delete", () => {
     const repositories = ofType(foundation, "AWS::ECR::Repository");
     expect(repositories.map(([, resource]) => resource.Properties.RepositoryName)).toEqual(testServiceMirrorRepositoryNames("staging").map((mirror) => mirror.repositoryName));
     expect(repositories.map(([, resource]) => resource.Properties.RepositoryName)).toContain(hostedAwsEmulatorRepositoryName("staging"));

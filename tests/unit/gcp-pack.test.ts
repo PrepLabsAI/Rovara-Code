@@ -62,11 +62,11 @@ describe("the pack's images: pinned by digest, marked mirrored or pulled from so
     expect(isPulledFromSourceReference(PINS["pubsub"]!)).toBe(true);
     expect(isPulledFromSourceReference(PINS["spanner"]!)).toBe(false);
     for (const image of ownerGcpPackMirrorable()) expect(isPulledFromSourceReference(image.reference)).toBe(false);
-    // The install's mirror is made from the five starter images and nothing of the pack, so the pack changes no repository, no pull and no boot stage.
+    // The install's mirror is made from the hosted starter images (the five databases and the emulator) and nothing of the pack, so the pack changes no repository, no pull and no boot stage.
     const mirror = testServiceMirrorRepositories("staging");
-    expect(mirror).toHaveLength(5);
+    expect(mirror).toHaveLength(6);
     expect(mirror.some((repository) => repository.digest === SDK_DIGEST || /google|cloudsdk/u.test(repository.repositoryName))).toBe(false);
-    expect(mirroredStarterEntries("123456789012.dkr.ecr.us-west-2.amazonaws.com", "staging").map((entry) => entry.family).sort()).toEqual(["mongodb", "mysql", "postgres", "postgres", "redis"]);
+    expect(mirroredStarterEntries("123456789012.dkr.ecr.us-west-2.amazonaws.com", "staging").map((entry) => entry.family).sort()).toEqual(["local-aws", "mongodb", "mysql", "postgres", "postgres", "redis"]);
     expect(OWNER_STARTER_IMAGES).toHaveLength(5);
   });
 
@@ -110,7 +110,7 @@ describe("the pack is off unless the setting names a group", () => {
   });
   it("changes nothing on the hosted catalog and the starter list while the pack is off", async () => {
     const hosted = await hostedServiceCatalog({ ROVARA_TEST_SERVICES: "1" })!();
-    expect(hosted!.entries.map((entry) => entry.id).sort()).toEqual(["mongodb@7", "mysql@8", "postgres@16", "postgres@17", "redis@7"]);
+    expect(hosted!.entries.map((entry) => entry.id).sort()).toEqual(["local-aws@1", "mongodb@7", "mysql@8", "postgres@16", "postgres@17", "redis@7"]);
     expect(ownerStarterEntries().map((entry) => entry.family).sort()).toEqual(["mongodb", "mysql", "postgres", "postgres", "redis"]);
   });
 });

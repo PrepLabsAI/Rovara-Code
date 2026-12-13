@@ -6,13 +6,15 @@ import { main, pinDigestSource, pinnedDigestOf, STARTER_IMAGES_FILE } from "../.
 
 // scripts/local-aws-image.ts: the one step after the build, the switch ON (the digest goes into the guard file the hosted starter list is made from).
 const DIGEST = "c".repeat(64);
+const SHIPPED_DIGEST = "36fcf79e9ff76935a21716a9f533942f66b248b35d3ff28df3a796404016a84e";
 const LINE = "export const HOSTED_AWS_EMULATOR_DIGEST: string | undefined = undefined;";
 
 describe("pinning the emulator image's digest", () => {
-  it("the shipped file has the one line the script reads, with no digest yet", async () => {
+  it("the shipped file has the one line the script reads, with the beta-built image's digest pinned (engine 1.0.1222, amd64 scan with no findings)", async () => {
     const source = await readFile(STARTER_IMAGES_FILE, "utf8");
-    expect(source).toContain(LINE);
-    expect(pinnedDigestOf(source)).toBeUndefined();
+    expect(source).not.toContain(LINE);
+    expect(pinnedDigestOf(source)).toBe(SHIPPED_DIGEST);
+    expect(source).toContain(`export const HOSTED_AWS_EMULATOR_DIGEST: string | undefined = "${SHIPPED_DIGEST}";`);
   });
 
   it("sets it, changes nothing else, and reads it back; a second pin replaces the first", () => {
