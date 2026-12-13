@@ -535,8 +535,9 @@ export interface TaskFlowDeps {
   /**
    * AI behaviour checks: what the broker learns of the project's OWN AI source for a verification run (Cloud's store of the project's keys; never a key or an address): the product row the app's calls go to, the whole-stage hold made from the
    * approved plan's digest and the project's budget, and the judges the task's own model routes offer. `"no_key"`: the project has no AI source connected ("Couldn't check: no AI key is connected"). Absent or undefined: not connected. Never throws a refusal.
+   * `spentMicros` (review 2134): what this task's earlier runs of the same checks already spent; the hold (and its signed claim) is NET of it, never more than what is left of the task's prompt-check cap.
    */
-  promptChecksAccess?(task: TaskRecord, input: { digest: string }): Promise<PromptChecksAccess | "no_key" | undefined> | PromptChecksAccess | "no_key" | undefined;
+  promptChecksAccess?(task: TaskRecord, input: { digest: string; spentMicros?: number }): Promise<PromptChecksAccess | "no_key" | undefined> | PromptChecksAccess | "no_key" | undefined;
   /**
    * The company's engine model check, asked once before any refusal audit, admission or task write. Hosted starts also check signed-price readiness here, before marking the company in use.
    * A thrown readiness fault writes nothing; a returned refusal uses the existing refusal audit. Undefined lets the start go on. Absent: no check, exactly as before.

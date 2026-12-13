@@ -244,6 +244,7 @@ import { coreAppEntryFrom } from "./core-app-routes.js";
 import { savedEnvImageModules } from "./ecr-image-registry.js";
 import { gatewayModelKeysModules } from "../core-host/gateway-model-access.js";
 import { evalReservationModules } from "../core-host/eval-authority-http.js";
+import { wireHostedPromptChecks } from "../core-host/prompt-checks-access-http.js";
 import { companyInstructionsModules } from "../core-host/company-instructions-http.js";
 import { createHostedIntake, intakeFenceKeyOf } from "./hosted-intake.js";
 import { githubReviewRequestWiring } from "./github-review-request-wiring.js";
@@ -1397,6 +1398,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           return report;
         };
         // TIER-GROWTH-MERGE: the code and security reviews a change that grew must pass on its current head, over the gateway's agent route as the task's own paid call (the meter is the task's cap and the admission).
+        // AI behaviour checks: the project's own AI source, the plan-keyed hold and its signed claim (PLAN-APPROVAL-CLAIM), and the judge, over the same gateway and task key.
+        wireHostedPromptChecks({ env, taskTokens, flow: flow.deps, companyId, now: () => now().getTime() });
         wireHostedTierReview({ env, taskTokens, flow: flow.deps, companyId, now, ...(gatewayTaskLimit === undefined ? {} : { taskLimitSupported: gatewayTaskLimit }), booking: createUsageBooking({ store: registry.require("storage"), metering: registry.require("metering"), now }),
           taskRoomUsd: (task) => reviewerRoomUsd({ store: registry.require("storage"), metering: registry.require("metering"), companyId, settings: admissionSettings, now, projectTaskCap }, task),
           roomLimit: (task) => reviewerRoomLimit({ store: registry.require("storage"), companyId, settings: admissionSettings, projectTaskCap }, task) });

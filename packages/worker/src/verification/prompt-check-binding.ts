@@ -143,7 +143,7 @@ export function createPromptCheckPorts(input: { host: PromptCheckHost; payload: 
   if (productFamilyOf(access.row) === undefined) return "model_not_known";
   const [executable, ...args] = runner.command;
   if (executable === undefined) return "runner_missing";
-  const meter = createEvalMeter(createEvalGatewayAccess(host.gateway.origin, host.gateway.tokenSource, host.gateway.fetch === undefined ? {} : { fetch: host.gateway.fetch }));
+  const meter = createEvalMeter(createEvalGatewayAccess(host.gateway.origin, host.gateway.tokenSource, { ...(host.gateway.fetch === undefined ? {} : { fetch: host.gateway.fetch }), ...(access.hold.claim === undefined ? {} : { planClaim: access.hold.claim }) }));
   const grant = { company: access.hold.company, project: access.hold.project, selection: access.hold.selection, role: "owner" as const, inputsDigest: access.hold.inputsDigest, provider: "customer" as const, connected: true, maxCalls: access.hold.maxCalls, maxCostMicros: access.hold.maxCostMicros };
   let stage: Promise<MeteredEvalStage | undefined> | undefined;
   // The WHOLE stage's budget is held once, before the first call of any case, and released when the stage closes.

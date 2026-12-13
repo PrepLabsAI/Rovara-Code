@@ -12,6 +12,7 @@
 // Anything unreadable fails the hold (the store throws: 503, nothing held). Never a guess.
 import { EVAL_APPROVAL_FRESH_MS, type ProductKeyStore, type StoredEvalApproval } from "./product-keys.js";
 import { EVAL_APPROVAL_STALE, type EvalApproval, type EvalApprovalSource, type EvalRole } from "./product-eval.js";
+import { PLAN_APPROVER_PROVIDER, verifiedPlanApproval, type PlanApprovalVerifier } from "./plan-approval-claim.js";
 
 export { EVAL_APPROVAL_FRESH_MS };
 
@@ -24,14 +25,24 @@ async function counted(store: Reader, iss: string, cid: string, project: string,
   return approvalState === "current" && approval.approvedAt <= now && now - approval.approvedAt < EVAL_APPROVAL_FRESH_MS ? approval : EVAL_APPROVAL_STALE;
 }
 
-export function storedEvalApprovals(store: Reader, now: () => number = Date.now): EvalApprovalSource {
+/**
+ * `planClaims` (PLAN-APPROVAL-CLAIM): how a plan-keyed hold is approved. A hold whose grant names a plan (`want`) is NEVER answered from the project's stored spend approval (its selection never equals a plan's): it is approved only by the
+ * broker's signed plan-approval claim it carries, verified by `verifiedPlanApproval`. Without a verifier (or a claim, or a claim that does not verify) the answer is none, so a `plan:` hold is refused exactly as before this existed.
+ * The claim's stand-in approver (`PLAN_APPROVER_PROVIDER`) is a role "maintainer" here and nowhere else: the broker checked the person's role when the plan was approved, and `current` is the only way such an approver is ever produced.
+ */
+export function storedEvalApprovals(store: Reader, now: () => number = Date.now, planClaims?: { verify: PlanApprovalVerifier }): EvalApprovalSource {
   return {
-    async current(iss, cid, project): Promise<EvalApproval | typeof EVAL_APPROVAL_STALE | undefined> {
+    async current(iss, cid, project, _signal, want): Promise<EvalApproval | typeof EVAL_APPROVAL_STALE | undefined> {
+      if (want !== undefined) return planClaims === undefined ? undefined : verifiedPlanApproval(planClaims.verify, iss, cid, project, want, now());
       const approval = await counted(store, iss, cid, project, now());
       if (approval === undefined || approval === EVAL_APPROVAL_STALE) return approval;
+      // A stored record never stands in for a plan claim's approver.
+      if (approval.approver.provider === PLAN_APPROVER_PROVIDER) return undefined;
       return { selection: approval.selection, inputsDigest: approval.inputsDigest, maxCalls: approval.maxCalls, maxCostMicros: approval.maxCostMicros, ...(approval.model === undefined ? {} : { model: approval.model }), approver: { ...approval.approver } };
     },
     async roleOf(iss, cid, project, approver): Promise<EvalRole | undefined> {
+      // The plan claim's approver (produced only by `current` above, from a verified claim): the broker's own approval, with no stored record to re-read.
+      if (approver.provider === PLAN_APPROVER_PROVIDER) return planClaims === undefined ? undefined : "maintainer";
       // Re-read (never cached): the same record, still counted, and still naming this approver.
       const approval = await counted(store, iss, cid, project, now());
       if (approval === undefined || approval === EVAL_APPROVAL_STALE || approval.approver.personId !== approver.personId || approval.approver.provider !== approver.provider) return undefined;
