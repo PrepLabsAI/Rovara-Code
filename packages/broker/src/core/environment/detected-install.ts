@@ -188,7 +188,7 @@ async function lockfilesUnchanged(handle: ScanRepositoryHandle, last: { scan: Sc
  * The base commit the host shows now, or undefined when it cannot be asked or answers something that is not a commit. `notHere`: the code host of this process refuses every call (the dispatcher holds none, where a task's
  * preparation is sent from), so the repository was never read here and the words say that, not "could not read just now". A failure is logged with its class and code, never its message.
  */
-async function baseHeadOf(handle: ScanRepositoryHandle, log: ScanDeps["log"]): Promise<{ head?: string; notHere?: true }> {
+export async function baseHeadOf(handle: ScanRepositoryHandle, log: ScanDeps["log"]): Promise<{ head?: string; notHere?: true }> {
   try {
     const head = await handle.host.baseBranchHead(handle.repository, handle.defaultBranch, handle.scope);
     return COMMIT.test(head) ? { head } : {};

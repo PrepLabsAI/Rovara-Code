@@ -9,7 +9,7 @@ export function threadInputWordsOf(notice: ThreadInputNotice, link?: unknown): s
 }
 
 /** What the broker says happened to a reply in a core task's thread, besides `captured`, `duplicate`, `refused` and `small_talk`. Only these are read; anything else is not a notice. */
-export const THREAD_INPUT_NOTICES = ["answers_saved", "plan_note_saved", "note_saved", "changes_asked", "not_allowed", "answers_unclear", "rate_limited", "review_limit", "not_saved", "already_started", "pull_request_open"] as const;
+export const THREAD_INPUT_NOTICES = ["answers_saved", "plan_note_saved", "note_saved", "changes_asked", "not_allowed", "answers_unclear", "rate_limited", "review_limit", "not_saved", "already_started", "pull_request_open", "mention_to_answer", "task_closed", "status_answer"] as const;
 export type ThreadInputNotice = typeof THREAD_INPUT_NOTICES[number];
 
 export const THREAD_INPUT_WORDS: Readonly<Record<ThreadInputNotice, string>> = {
@@ -23,6 +23,12 @@ export const THREAD_INPUT_WORDS: Readonly<Record<ThreadInputNotice, string>> = {
   review_limit: REVIEW_LIMIT_WORDS,
   not_saved: "I couldn't save this reply for the task. It may be closed, or it already has as many replies as I keep.",
   already_started: "Already started.",
+  // A plain reply while the task waits for answers: said once per thread (a person talking in the thread must not answer for the task by accident).
+  mention_to_answer: "This task is waiting for answers. Mention @Rovara in this thread to answer, or answer on the task page.",
+  // The task is closed (ended): said plainly instead of "couldn't save".
+  task_closed: "This task is closed. Start a new request to continue.",
+  // "@Rovara what's the status?": the broker says the status line (fixed words from the task's state); this is the fallback where it sent none.
+  status_answer: "Rovara is working on this task. Open the task page for where it stands.",
   // The task's pull request is open and nothing is running: the website's words (`TASK_MESSAGE_WORDS.pullRequestOpen`), so Slack never says "closed or full" for it.
   pull_request_open: "The pull request is open and nothing is running, so Rovara has no next step to read a message. To ask for changes, comment on the pull request on GitHub: Rovara reads the comments and asks you which to fix.",
 };

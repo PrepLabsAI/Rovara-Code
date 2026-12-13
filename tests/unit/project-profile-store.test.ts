@@ -7,7 +7,7 @@ import { markProfileStale, readProjectProfile, writeProjectProfile, changeProjec
 import { recordRunInProfile, unitRunOfRow, type ProfileRow } from "../../packages/broker/src/core/environment/profile-run.js";
 import { environmentProfileKey } from "../../packages/broker/src/core/environment/store.js";
 import type { ScanRepositoryHandle } from "../../packages/broker/src/core/environment/scan.js";
-import { scanRepository, boundedReader } from "@agentx/environment";
+import { scanRepository, boundedReader, runDetectors, DEPENDENCY_DETECTOR_NAMES, type RepositoryReader } from "@agentx/environment";
 import { recordRepoResult, startEnvironmentSession } from "../../packages/broker/src/core/environment/session.js";
 import { COMMIT_API, PROJECT, REQUEST, report, scanOf as sessionScanOf, world } from "../support/environment-session-world.js";
 
@@ -32,6 +32,32 @@ const deps = (store: MemoryDocumentStore, secrets: string[] = []) => ({ store, n
 const STORED = { stored: true as const, baselineRef: "TESTENV#BASELINE#SETUP#LATEST", tests: 12, failing: 0 };
 const input = async (over: { row?: ProfileRow; files?: Record<string, string>; baseline?: typeof STORED | undefined } = {}) => ({
   orgId: org, project: "p1", taskId: "t1", handle: handle(over.files ?? FILES), row: over.row ?? row(), scan: await scanOf(over.files ?? FILES), repositoryCount: 1, baseline: "baseline" in over ? over.baseline : STORED,
+});
+
+describe("AUTO-SERVICES: a Get ready run records the services the repository's files name", () => {
+  const detect = (view: RepositoryReader) => runDetectors(view, ".", { only: [...DEPENDENCY_DETECTOR_NAMES] });
+  const withDetect = (store: MemoryDocumentStore) => ({ ...deps(store), detect });
+
+  it("a compose file with postgres and an Alembic config give the unit postgres and its migration command, as names and places only", async () => {
+    const files = { ...FILES, "docker-compose.yml": "services:\n  db:\n    image: postgres:16\n", "alembic.ini": "[alembic]\n", "alembic/env.py": "url = os.environ[\"DATABASE_URL\"]\n" };
+    const store = new MemoryDocumentStore();
+    await recordRunInProfile(withDetect(store), await input({ files }));
+    const unit = (await readProjectProfile(store, org, "p1"))!.units[0]!;
+    expect(unit.services?.candidates.map((item) => item.family)).toEqual(["postgres"]);
+    expect(unit.services?.migrate).toMatchObject({ file: "alembic.ini", command: { args: ["upgrade", "head"] } });
+  });
+
+  it("a project with no database need is recorded as read, with nothing in it", async () => {
+    const store = new MemoryDocumentStore();
+    await recordRunInProfile(withDetect(store), await input());
+    expect((await readProjectProfile(store, org, "p1"))!.units[0]!.services).toEqual({ candidates: [], notes: [] });
+  });
+
+  it("detectors that could not finish leave the unit with no read at all (so a task's start reads the files itself)", async () => {
+    const store = new MemoryDocumentStore();
+    await recordRunInProfile({ ...deps(store), detect: async () => undefined }, await input());
+    expect((await readProjectProfile(store, org, "p1"))!.units[0]!.services).toBeUndefined();
+  });
 });
 
 describe("what a run proved becomes the profile", () => {

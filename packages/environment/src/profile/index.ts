@@ -9,3 +9,5 @@ export * from "./repo-rules.js";
 export * from "./reverify.js";
 export * from "./units.js";
 export * from "./profile-project.js";
+export * from "./migrate.js";
+export * from "./services.js";

@@ -45,7 +45,7 @@ function harness(options: {
   workflowSelection?: { outcome?: WorkflowChoiceResult; throws?: boolean; errorCode?: string };
   /** threadTs to the requester of the Quick or Full choice waiting there. */
   pendingChoice?: Record<string, string>;
-  shared?: { threads: Record<string, { mode: "view" | "continue"; closed?: boolean; taskId?: string; workflowThread?: true }>; lookupThrows?: boolean; claimThrows?: boolean; /** SLACK-UX-1207: the deployment has no claim for the one "Already started" notice; `startedClaimThrows`: it cannot be made. */ noStartedClaim?: boolean; startedClaimThrows?: boolean };
+  shared?: { threads: Record<string, { mode: "view" | "continue"; closed?: boolean; taskId?: string; workflowThread?: true }>; lookupThrows?: boolean; claimThrows?: boolean; /** SLACK-UX-1207: the deployment has no claim for the one "Already started" notice; `startedClaimThrows`: it cannot be made. */ noStartedClaim?: boolean; startedClaimThrows?: boolean; /** JOURNEY-CODE J10: the deployment has no claim for the one "mention @Rovara to answer" hint, or it cannot be made. */ noHintClaim?: boolean; hintClaimThrows?: boolean };
   feedbackCapture?: { captured?: boolean; throws?: boolean };
   threadNote?: { outcome?: "captured" | "duplicate" | "refused" | "small_talk"; throws?: boolean; /** L4-U5d: what a core task's answer adds (`notice`, `core`). */ extra?: Record<string, unknown> };
   /** Task 21: plain top-level requests are queued for the Slack service to route; `fail` routes throw first. */
@@ -70,6 +70,7 @@ function harness(options: {
   let routeFailures = options.routing?.fail ?? 0;
   const threadNotes: Array<{ taskId: string; thread: unknown; userId: string; messageTs: string; eventId: string; text: string }> = [];
   const startedClaims = new Set<string>();
+  const hintClaims = new Set<string>();
   const ephemerals: Array<{ channel: string; threadTs: string; user: string; text: string; blocks?: Array<Record<string, unknown>> }> = [];
   const memberChecks: string[] = [];
   const clock = { seconds: nowSeconds };
@@ -145,6 +146,15 @@ function harness(options: {
             const key = `${subject}#${claimedTask}`;
             if (startedClaims.has(key)) return false;
             startedClaims.add(key);
+            return true;
+          },
+        }),
+        ...(options.shared?.noHintClaim === true ? {} : {
+          claimAnswerHint: async (subject: string, claimedTask: string) => {
+            if (options.shared?.hintClaimThrows) throw Object.assign(new Error("DynamoDB unavailable"), { name: "InternalServerError" });
+            const key = `${subject}#${claimedTask}`;
+            if (hintClaims.has(key)) return false;
+            hintClaims.add(key);
             return true;
           },
         }),
@@ -2034,5 +2044,56 @@ describe("the copy of an event the entry acknowledged (slack-ack-handler.ts)", (
     await copy(h, typedReply("EvLateQuick2", "quick"), 20 * MINUTE_SECONDS);
     await copy(h, typedReply("EvLateQuick2", "quick"), 25 * MINUTE_SECONDS);
     expect(h.workflowSelections).toHaveLength(1);
+  });
+});
+
+// JOURNEY-CODE J10: a plain reply (no mention) in a task's thread while the task waits for answers is not saved, and the thread is told ONCE how to answer; a closed task is said plainly; a status question gets the status line.
+describe("task-thread replies the core answers with a notice (JOURNEY-CODE J10)", () => {
+  const taskId = "11111111-1111-4111-8111-111111111111";
+  const threadTs = "1695500000.000001";
+  const threads = { [threadTs]: { mode: "view" as const, taskId, workflowThread: true as const } };
+  const hint = "This task is waiting for answers. Mention @Rovara in this thread to answer, or answer on the task page.";
+  const plain = (eventId: string, ts: string, text: string) => signedEvent(mention({ eventId, event: { type: "message", thread_ts: threadTs, ts, text } }));
+  const waiting = { notice: "mention_to_answer", core: true };
+
+  it("says how to answer once per thread, in the thread: a second reply, another person's reply and a retry hear nothing more; nothing is saved by the hint", async () => {
+    const h = harness({ shared: { threads }, threadNote: { outcome: "refused", extra: waiting } });
+    expect((await send(h.handler, plain("EvHint1", "1695500004.000001", "b please"))).status).toBe(200);
+    await send(h.handler, plain("EvHint2", "1695500004.000002", "and the second one is c"));
+    await send(h.handler, plain("EvHint2", "1695500004.000002", "and the second one is c"));
+    expect(h.posts.map((post) => [post.channel, post.threadTs, post.text])).toEqual([[channel, threadTs, hint]]);
+    expect(h.ephemerals).toEqual([]);
+    expect(h.queue).toEqual([]);
+    expect(JSON.stringify(h.logs)).not.toContain("b please");
+  });
+
+  it("the plain copy of an @mention never gets the hint (its mention copy is the one that answers), and a deployment with no claim, or one that cannot be made, says nothing", async () => {
+    const h = harness({ shared: { threads }, threadNote: { outcome: "refused", extra: waiting } });
+    await send(h.handler, plain("EvHint3", "1695500004.000003", `<@${bot}> c`));
+    expect(h.posts).toEqual([]);
+    const none = harness({ shared: { threads, noHintClaim: true }, threadNote: { outcome: "refused", extra: waiting } });
+    expect((await send(none.handler, plain("EvHint4", "1695500004.000004", "c"))).status).toBe(200);
+    expect(none.posts).toEqual([]);
+    const down = harness({ shared: { threads, hintClaimThrows: true }, threadNote: { outcome: "refused", extra: waiting } });
+    expect((await send(down.handler, plain("EvHint5", "1695500004.000005", "c"))).status).toBe(200);
+    expect(down.posts).toEqual([]);
+  });
+
+  it("a closed task is told plainly, to a mention, and a status question is answered with the broker's status line, privately", async () => {
+    const closed = harness({ shared: { threads }, threadNote: { outcome: "refused", extra: { notice: "task_closed", core: true } } });
+    await send(closed.handler, signedEvent(mention({ eventId: "EvClosed1", event: { thread_ts: threadTs, ts: "1695500004.000006", text: `<@${bot}> one more thing` } })));
+    expect(closed.ephemerals.map((entry) => entry.text)).toEqual(["This task is closed. Start a new request to continue."]);
+    const status = harness({ shared: { threads }, threadNote: { outcome: "refused", extra: { notice: "status_answer", core: true, words: "Building. Checks and a pull request follow." } } });
+    await send(status.handler, signedEvent(mention({ eventId: "EvStatus1", event: { thread_ts: threadTs, ts: "1695500004.000007", text: `<@${bot}> what's the status?` } })));
+    expect(status.ephemerals.map((entry) => entry.text)).toEqual(["Building. Checks and a pull request follow."]);
+    expect(status.posts).toEqual([]);
+  });
+
+  it("the broker's answer carries the status words only with the status notice, and only as a short string", async () => {
+    const input = { taskId, thread: { teamId: "T1", channelId: "C1", threadTs }, userId: "U1", messageTs: "1.1", eventId: "Ev1", text: "x" };
+    const answering = (body: unknown) => async () => ({ statusCode: 200, body: JSON.stringify(body) });
+    expect(await recordThreadNoteThroughBroker(answering({ outcome: "refused", core: true, notice: "status_answer", words: "Building." }), input)).toEqual({ outcome: "refused", notice: "status_answer", core: true, words: "Building." });
+    expect(await recordThreadNoteThroughBroker(answering({ outcome: "refused", core: true, notice: "note_saved", words: "Building." }), input)).toEqual({ outcome: "refused", notice: "note_saved", core: true });
+    expect(await recordThreadNoteThroughBroker(answering({ outcome: "refused", core: true, notice: "status_answer", words: "x".repeat(2_000) }), input)).toEqual({ outcome: "refused", notice: "status_answer", core: true });
   });
 });

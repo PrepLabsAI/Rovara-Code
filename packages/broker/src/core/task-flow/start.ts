@@ -268,7 +268,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
   // commit, under the monthly cap on automatic runs). The task is not held here: only its first coding run waits for the result. A setup run (it IS the fix) is never checked; any fault is logged and the start goes on.
   const driftItems = run?.setupAgent === undefined ? await setupDriftAtStart(deps, { project: request.project, taskId, definition: project.definition }) : [];
   // The approved test environment the task starts with, pinned in the start's own transaction: a later approval changes the NEXT task, never this one.
-  const testEnvironment = asWorkflow ? await deps.testEnvironment?.forStart({ project: request.project, taskId }) : undefined;
+  const testEnvironment = asWorkflow ? await deps.testEnvironment?.forStart({ project: request.project, taskId, definition: project.definition }) : undefined;
 
   // The project's playbook is read now, at the head of the default branch, and the task keeps the commit: every step of this task reads the file at it, so one task runs under one playbook. A file that cannot be
   // used, or a host that does not answer, refuses the start with the reason: a task is never started under rules it cannot be given.
@@ -371,6 +371,7 @@ export async function startTask(deps: TaskFlowDeps, caller: TaskStartCaller, val
     ...(deps.workEvents === true && run?.setupAgent === undefined && startIsReported({ origin: origin.data, receivedAt }) ? startWorkEventItems({ companyId: deps.companyId, taskId, project: request.project, origin: reportOriginOf(origin.data), receivedAt, workflow: task.workflow }) : []),
     ...driftItems,
     ...(testEnvironment?.pin === undefined ? [] : [testEnvironment.pin]),
+    ...(testEnvironment?.extra ?? []),
     ...(run?.setupAgent === undefined ? [] : [setupAgentPointerItem({ orgId: deps.companyId, project: request.project, taskId, requestId: request.requestId, requestedBy: developerIdOf(principal), basedOnRevision: revision, startedAt: receivedAt, limits: run.setupAgent.limits, seenTaskId: run.setupAgent.seenTaskId })]),
     ...(run?.wikiBuild === undefined ? [] : run.wikiBuild.itemsFor(taskId)),
   ];

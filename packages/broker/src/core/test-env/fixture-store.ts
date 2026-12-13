@@ -33,7 +33,7 @@
 import { createHash } from "node:crypto";
 import {
   AGENTX_NAME_PATTERN,
-  DOCS_FAKE_APPROVAL_WORDS,
+  DOCS_FAKE_APPROVAL_WORDS, OPENAPI_FAKE_APPROVAL_WORDS, docsFakeFromOf,
   FIXTURE_SET_MAX_BYTES,
   FixtureSetSchema,
   OrgIdSchema,
@@ -283,7 +283,7 @@ const importedRefused = (set: FixtureSet, recordedFrom: FixtureRecordedFrom): bo
 /** Where a set came from, for the card: a set drafted from public documentation names the page; any other says how it was recorded or written. */
 function cameFromLines(record: FixtureRecord, review: FixtureReview): string[] {
   const revision = `Revision ${String(review.revision)}.`;
-  if (review.source !== undefined && review.origin === "imported") return [DOCS_FAKE_APPROVAL_WORDS, `Documentation: ${review.source.url}`, `Read on ${review.source.retrievedAt}, page digest ${review.source.sha256.slice(0, 16)}.`, revision];
+  if (review.source !== undefined && review.origin === "imported") return [docsFakeFromOf(review.source.url) === "openapi" ? OPENAPI_FAKE_APPROVAL_WORDS : DOCS_FAKE_APPROVAL_WORDS, `Documentation: ${review.source.url}`, `Read on ${review.source.retrievedAt}, page digest ${review.source.sha256.slice(0, 16)}.`, revision];
   return [record.recordedFrom === "test_account" ? "Recorded with the company's test account." : record.recordedFrom === "written" ? "Written by hand." : "Recorded from synthetic inputs.", revision];
 }
 

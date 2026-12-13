@@ -139,6 +139,8 @@ import { isHostedMergePath, routeHostedMerge, type HostedMergeWiring } from "./h
 import { createTaskActionRoutes, type TaskActionChat } from "./task-action-routes.js";
 import type { CompanyAdmin } from "../core/task-actions/types.js";
 import { isTicketUpdatesPath, routeHostedTicketUpdates, type HostedTicketUpdatesWiring } from "./ticket-updates-routes.js";
+import { isFixtureDocsPath, routeHostedFixtureDocs } from "./fixture-docs-routes.js";
+import type { PlanFakeLine } from "../core/task-view/also-approving.js";
 import { isProjectSecretsPath, routeHostedProjectSecrets, type HostedProjectSecretsWiring } from "./project-secrets-routes.js";
 import { isIntakePath, routeHostedIntake, type HostedIntakeAppWiring } from "./intake-routes.js";
 import { roleMay, taskMay } from "../developer/role-may.js";
@@ -242,6 +244,8 @@ export interface CoreDevWiring {
   decisions?: DecisionRouteDependencies<DeployedDecisionCaller>;
   /** The existing hosted approval gate, on the developer workflow-decision wire shape. */
   workflowDecision?: (caller: DeployedDecisionCaller, taskId: string, request: WorkflowDecisionRequest) => Promise<void>;
+  /** FAKES-PROD: the pending fakes a plan stored at `before` would use, for the plan card's `fakes` group (approving the plan approves them; core-host/plan-fakes.ts). Absent: no group. */
+  planFakes?: ((project: string, before: string) => Promise<readonly PlanFakeLine[]>) | undefined;
   /**
    * The owner's moves on a task already running (send back, review findings, continue; DECISIONS 198). `roundCap` is the money cap each round is held to (the task's limit and what it has
    * spent; a throw, or an unreadable spend, refuses the round). It is required so the deployment says what it holds; `async () => undefined` holds none. Served only when the runtime's
@@ -387,7 +391,7 @@ const HOSTED_ROUTE_MATCHERS: ReadonlyArray<(path: string, method: string) => boo
   isHostedMergePath, isHostDecidePath, isWikiMapPath, isReportPath, isKnownFailingPath,
   isWikiPath, isWikiCorrectionPath, isWikiBuildPath, isAnswersPath, isStartSuggestPath, isUpkeepPath,
   isEnvironmentScanPath, isEnvironmentBuildsPath, isEnvironmentSessionPath, isEvalCheckPath, isAgentDirectoryPath, isAgentGuardrailsPath, isIdentityLinkingSettingPath, isDesignReviewCompanyPath, isSystemRunsPath, isPackageRegistriesPath, isCompanyRecordsPath,
-  isTicketUpdatesPath, isProjectSecretsPath, isIntakePath, isPrFeedbackPath, isProjectRulesPath, isProjectBrowserEvidencePath,
+  isTicketUpdatesPath, isFixtureDocsPath, isProjectSecretsPath, isIntakePath, isPrFeedbackPath, isProjectRulesPath, isProjectBrowserEvidencePath,
 ];
 
 /** Only the methods the core's handlers serve: anything else under these paths stays the old broker's (a playbook PUT is its editor's). */
@@ -694,7 +698,8 @@ async function messageMembers(target: Mounted, record: TaskRecord, caller: Deplo
  */
 async function standingRead(target: Mounted, record: TaskRecord, caller: DeployedCaller, membership: CompanyMembership): Promise<TaskStanding | undefined> {
   try {
-    return await target.standing?.(membership, caller, record);
+    // The page's own read: each action of the view carries its form (JOURNEY-CODE, `TaskViewAction.fields`).
+    return await target.standing?.(membership, caller, record, { forms: true });
   } catch {
     return undefined;
   }
@@ -707,7 +712,7 @@ async function standingRead(target: Mounted, record: TaskRecord, caller: Deploye
 async function taskPlanCard(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, money: TaskMoneyV1 | undefined, sourceCode: boolean, reader: { membership: CompanyMembership; caller: DeployedCaller }): Promise<{ card?: PlanCardView; unavailable?: string }> {
   if (served?.view.wait?.code !== "PLAN_APPROVAL") return {};
   try {
-    const read = await planCardResultOf(textReaderOf(target.blobs), record, { paths: sourceCode, money: money === undefined ? undefined : { limitUsd: taskCostOf(money)?.limitUsd }, log: (event) => flowLog(target.runtime.flow.deps, { level: "warn", ...event }) });
+    const read = await planCardResultOf(textReaderOf(target.blobs), record, { paths: sourceCode, money: money === undefined ? undefined : { limitUsd: taskCostOf(money)?.limitUsd }, log: (event) => flowLog(target.runtime.flow.deps, { level: "warn", ...event }), fakes: target.wiring.planFakes });
     if (read.unavailable !== undefined) return { unavailable: read.unavailable.words };
     const card = read.card;
     // Only a reader who may approve is told what the approve door will ask of them.
@@ -997,7 +1002,7 @@ async function handleTaskView(ctx: RouteContext, taskId: string): Promise<Broker
 async function viewOfTask(ctx: RouteContext, taskId: string): Promise<TaskView> {
   const { target } = ctx;
   const { task: record, sourceCode } = await decideRead(target, ctx.caller, ctx.membership.role, { read: "task", taskId, deciders: true });
-  const served = await target.standing?.(ctx.membership, ctx.caller, record);
+  const served = await target.standing?.(ctx.membership, ctx.caller, record, { forms: true });
   if (served === undefined) throw routeNotServed(NOT_ON_THE_CORE_YET);
   const money = await maySeeTaskSpend(target, record, ctx.caller, ctx.membership) ? await moneyOf(target, record).catch(() => undefined) : undefined;
   const card = await taskPlanCard(target, record, served, money, sourceCode, { membership: ctx.membership, caller: ctx.caller });
@@ -1327,6 +1332,13 @@ async function handleProjectOpsRoute(ctx: RouteContext): Promise<RouteOutcome> {
     // SECRETS: the company's own runtime and store; the standing is read live for this request; the request's audit sink names the caller. No route answers a stored value.
     return await routeHostedProjectSecrets({
       request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps, wiring: requireWired(ctx.target.wiring.projectSecrets),
+      audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
+    });
+  }
+  if (isFixtureDocsPath(ctx.path, ctx.request.method)) {
+    // Fakes of outside APIs: the documentation page a project admin names for a service with no built-in source. The standing is the ticket settings' (read live inside); the request's audit sink names the caller.
+    return await routeHostedFixtureDocs({
+      request: ctx.request, path: ctx.path, principal: ctx.caller.principal, companyId: ctx.target.runtime.companyId, flow: ctx.target.runtime.flow.deps, wiring: requireWired(ctx.target.wiring.ticketUpdates),
       audit: auditOf(ctx.target, ctx.caller), now: () => nowOf(ctx.target),
     });
   }

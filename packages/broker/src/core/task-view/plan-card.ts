@@ -7,7 +7,7 @@
 //  - Source code is the read rule's (`paths`): a reader who may not read source sees how many files change, never their names (and no path in a risk reason).
 //  - Money is the reader's (`money`): a reader who may not see the task's figures gets no cost, limit or minutes.
 import {
-  planCardWaitingOn, PlanCardViewSchema, type PlanCardApprovalField, redactText, type DecisionRisk, type PlanCardKind, type PlanCardView, type PlanOneScreen, type PlanRiskWord, type RunEstimate, type TaskViewCore, type WorkflowArtifact, type WorkflowSnapshot,
+  planCardWaitingOn, PlanCardViewSchema, approvalFieldAsInputField, type PlanCardApprovalField, redactText, type DecisionRisk, type PlanCardKind, type PlanCardView, type PlanDocument, type PlanOneScreen, type PlanRiskWord, type RunEstimate, type TaskViewCore, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { plainPointOf } from "../decisions/plain-point.js";
 import { critiqueIsOfEarlierVersion } from "../../rovara-code/critique-lines.js";
@@ -17,7 +17,8 @@ import { PlanCardRulesError, planOneScreenSalvaging, ruleCodeOf } from "../../de
 import { designCardFactsOf } from "../design-review/card-source.js";
 import { gradeApprovalRisk } from "../design-review/decision.js";
 import { designNotRunLine } from "../design-review/not-run.js";
-import { planFactsOf } from "../decisions/plan-risk.js";
+import { planChangeFilesOf, planFactsOf } from "../decisions/plan-risk.js";
+import { alsoApprovingOf, type PlanFakeLine } from "./also-approving.js";
 import { riskTierOf } from "../decisions/risk-tier.js";
 import { currentDocumentType, planBlockingProblems } from "../decisions/workflow-subject.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -49,19 +50,41 @@ export interface PlanCardResult { card?: PlanOneScreen | undefined; unavailable?
 /** Where a failed or salvaged card is told: one line with the rule codes and the task id, never a word of the card. */
 export type PlanCardLog = (event: { event: "plan_card.unavailable" | "plan_card.line_dropped"; taskId: string; code: string; rules: readonly string[] }) => void;
 
-/** The task's waiting document: the latest stored version of the document the workflow waits on, read from the task's own object folder and checked against its digest. `undefined` when the task does not wait on one; `{ unavailable }` when it does and it cannot be read. */
-async function waitingDocumentOf(read: PlanCardRead, task: TaskRecord): Promise<{ kind: PlanCardKind; loaded: LoadedDocument; workflow: WorkflowSnapshot; artifact: WorkflowArtifact } | { unavailable: PlanCardUnavailable } | undefined> {
+/**
+ * A reviewed design the planner revised after its review is stored as the template's Markdown (`designResolveOutcome`), so it has no structure of its own. Its card is made from what is still true of the task: the requirements the design covers
+ * (the structured requirements, which a design revision does not change; else the last structured design's), with the revised design's own title and the files it names (`planChangeFilesOf`, the Markdown rule). What only the EARLIER design
+ * said of its own scope (what it leaves alone, leaves out, or risks) is not shown: the revision may have changed it, and the card must not show the person a scope the approved document no longer has. The approval binds the revised
+ * document's own digest. The risk word is never taken from this: it is the gate's own, from the Markdown itself. Undefined when the task has no structured document to take the requirements from.
+ */
+async function reviewedDesignBaseOf(read: PlanCardRead, task: TaskRecord, workflow: WorkflowSnapshot, markdown: Extract<LoadedDocument, { format: "markdown" }>): Promise<PlanDocument | undefined> {
+  const own = `private/${task.ownerKey}/${task.workspaceId}/`;
+  const structured = workflow.artifacts.filter((entry) => entry.format === "structured" && (entry.type === "design" || entry.type === "requirements") && entry.objectKey.startsWith(own));
+  const base = structured.filter((entry) => entry.type === "requirements").at(-1) ?? structured.at(-1);
+  const loaded = base === undefined ? undefined : await loadWorkflowDocument(read, base, {}).catch(() => undefined);
+  if (loaded?.format !== "structured") return undefined;
+  const heading = /^#[ \t]+(\S.*)$/mu.exec(markdown.markdown)?.[1];
+  const files = planChangeFilesOf(markdown);
+  const { notInPlan: _notInPlan, workBreakdown: _breakdown, ...requirements } = loaded.plan;
+  void _notInPlan; void _breakdown;
+  return { ...requirements, notChanging: [], risks: [], ...(heading === undefined || redactText(heading).trim() === "" ? {} : { title: redactText(heading).trim().slice(0, 80) }), filesChanged: files.length > 0 ? files : undefined };
+}
+
+/** The task's waiting document: the latest stored version of the document the workflow waits on, read from the task's own object folder and checked against its digest. `undefined` when the task does not wait on one; `{ unavailable }` when it does and it cannot be read. `designBase`: the structure a revised, reviewed design's card is made from (see `reviewedDesignBaseOf`). */
+async function waitingDocumentOf(read: PlanCardRead, task: TaskRecord): Promise<{ kind: PlanCardKind; loaded: LoadedDocument; workflow: WorkflowSnapshot; artifact: WorkflowArtifact; designBase?: PlanDocument } | { unavailable: PlanCardUnavailable } | undefined> {
   const workflow = task.workflow;
   if (workflow === undefined || task.closedAt !== undefined || workflow.stage !== "PLAN_REVIEW" || workflow.state !== "WAITING") return undefined;
   const kind = currentDocumentType(workflow);
   const artifact = workflow.artifacts.filter((entry) => entry.type === kind).at(-1);
   if (artifact === undefined) return { unavailable: CARD_UNAVAILABLE.unread };
-  if (artifact.format !== "structured") return { unavailable: CARD_UNAVAILABLE.markdown };
+  const reviewedDesign = kind === "design" && workflow.designReview !== undefined;
+  if (artifact.format !== "structured" && !reviewedDesign) return { unavailable: CARD_UNAVAILABLE.markdown };
   // Only this task's own stored documents are read: a pointer to any other object, on a bucket several companies share, is a document that does not read.
   if (!artifact.objectKey.startsWith(`private/${task.ownerKey}/${task.workspaceId}/`)) return { unavailable: CARD_UNAVAILABLE.unread };
   const loaded = await loadWorkflowDocument(read, artifact, {}).catch(() => undefined);
   if (loaded === undefined) return { unavailable: CARD_UNAVAILABLE.unread };
-  return loaded.format !== "structured" ? { unavailable: CARD_UNAVAILABLE.markdown } : { kind, loaded, workflow, artifact };
+  if (loaded.format === "structured") return { kind, loaded, workflow, artifact };
+  const designBase = reviewedDesign ? await reviewedDesignBaseOf(read, task, workflow, loaded).catch(() => undefined) : undefined;
+  return designBase === undefined ? { unavailable: CARD_UNAVAILABLE.markdown } : { kind, loaded, workflow, artifact, designBase };
 }
 
 /**
@@ -79,7 +102,7 @@ function riskOf(kind: PlanCardKind, loaded: LoadedDocument, workflow: WorkflowSn
 }
 
 /** The card for a loaded structured document, with no read and no clock: the same card whoever asks (the task view, a chat, a ticket, the pull request). `paths`: file names may be shown. `estimate` and `limitUsd`: the dollar figures, left out for a reader who may not see money. `costHighUsd`: the task's high estimate as the approval gate reads it, given to EVERY reader (it grades the risk word, which is the same for all; only the figures are hidden). Undefined when the document is Markdown or its card does not read. */
-export function planCardOfDocument(loaded: LoadedDocument, workflow: WorkflowSnapshot, input: { kind?: PlanCardKind; requestText?: string | undefined; paths: boolean; estimate?: RunEstimate | undefined; limitUsd?: number | undefined; costHighUsd?: number | undefined }): PlanOneScreen | undefined {
+export function planCardOfDocument(loaded: LoadedDocument, workflow: WorkflowSnapshot, input: { kind?: PlanCardKind; requestText?: string | undefined; paths: boolean; estimate?: RunEstimate | undefined; limitUsd?: number | undefined; costHighUsd?: number | undefined; designBase?: PlanDocument | undefined }): PlanOneScreen | undefined {
   return planCardResultOfDocument(loaded, workflow, input).card;
 }
 
@@ -87,15 +110,19 @@ export function planCardOfDocument(loaded: LoadedDocument, workflow: WorkflowSna
  * The same card, with the reason when there is none. A card whose schema a line breaks is kept WITHOUT that line (the rest shows, "and N more" says so; `dropped` names the failed rules); a card that cannot be kept (its title, what was
  * asked or its risk breaks a rule, or the last requirement does) is `unavailable` with plain words, never a broken card and never a silent fallback. The rule codes never hold a word of the card.
  */
-export function planCardResultOfDocument(loaded: LoadedDocument, workflow: WorkflowSnapshot, input: { kind?: PlanCardKind; requestText?: string | undefined; paths: boolean; estimate?: RunEstimate | undefined; limitUsd?: number | undefined; costHighUsd?: number | undefined }): PlanCardResult {
-  if (loaded.format !== "structured") return { unavailable: CARD_UNAVAILABLE.markdown };
+export function planCardResultOfDocument(loaded: LoadedDocument, workflow: WorkflowSnapshot, input: { kind?: PlanCardKind; requestText?: string | undefined; paths: boolean; estimate?: RunEstimate | undefined; limitUsd?: number | undefined; costHighUsd?: number | undefined; designBase?: PlanDocument | undefined; /** A plan card only: the pending fakes approving it also approves. */ fakes?: readonly PlanFakeLine[] | undefined }): PlanCardResult {
+  // A revised, reviewed design is Markdown: its card is made from `designBase` (the risk is still graded from the Markdown itself).
+  const plan = loaded.format === "structured" ? loaded.plan : input.designBase;
+  if (plan === undefined) return { unavailable: CARD_UNAVAILABLE.markdown };
   const kind = input.kind ?? currentDocumentType(workflow);
   try {
     const risk = riskOf(kind, loaded, workflow, input.requestText, input.costHighUsd);
     const reason = risk.reason === undefined ? undefined : redactText(input.paths ? risk.reason : withoutPathsIn(risk.reason));
     const problems = kind === "plan" ? planBlockingProblems(workflow).map((problem) => redactText(input.paths ? problem : withoutPathsIn(problem))) : [];
-    const kept = planOneScreenSalvaging(loaded.plan, { kind, risk: risk.word, riskReason: reason, estimate: input.estimate, limitUsd: input.limitUsd, paths: input.paths, ...(problems.length === 0 ? {} : { problems }) });
-    return { card: kept.card, ...(kept.dropped.length === 0 ? {} : { dropped: kept.dropped }) };
+    const kept = planOneScreenSalvaging(plan, { kind, risk: risk.word, riskReason: reason, estimate: input.estimate, limitUsd: input.limitUsd, paths: input.paths, ...(problems.length === 0 ? {} : { problems }) });
+    // What approving the plan also approves (its Setup change section, and each lane's group): one builder, shown on the card.
+    const also = alsoApprovingOf({ plan, workflow, ...(kind === "plan" && input.fakes !== undefined ? { fakes: input.fakes } : {}) });
+    return { card: also.length === 0 ? kept.card : { ...kept.card, alsoApproving: also }, ...(kept.dropped.length === 0 ? {} : { dropped: kept.dropped }) };
   } catch (error) {
     // The schema refuses a card that does not read (a model's text can break one rule): no card, never a broken one, and the reason is said.
     const rules = error instanceof PlanCardRulesError ? error.rules : ["card:threw"];
@@ -109,7 +136,7 @@ export async function planCardOf(read: PlanCardRead, task: TaskRecord, input: { 
 }
 
 /** The same, with why there is no card when the task waits on a document and none can be made, and the log of a card that was kept without a line or not made (`log`: one line with the task id and the rule codes). */
-export async function planCardResultOf(read: PlanCardRead, task: TaskRecord, input: { paths: boolean; money: PlanCardMoney | undefined; log?: PlanCardLog | undefined }): Promise<PlanCardResult> {
+export async function planCardResultOf(read: PlanCardRead, task: TaskRecord, input: { paths: boolean; money: PlanCardMoney | undefined; log?: PlanCardLog | undefined; /** FAKES-PROD: the pending fakes of the task's project drafted no later than `before` (the plan's own time). Absent, or a read that fails: no fakes group. */ fakes?: ((project: string, before: string) => Promise<readonly PlanFakeLine[]>) | undefined }): Promise<PlanCardResult> {
   const waiting = await waitingDocumentOf(read, task);
   if (waiting === undefined) return {};
   const told = (result: PlanCardResult): PlanCardResult => {
@@ -124,8 +151,18 @@ export async function planCardResultOf(read: PlanCardRead, task: TaskRecord, inp
   const runEstimate = (task as { runEstimate?: RunEstimate }).runEstimate;
   // The gate grades with the task's high estimate whoever reads (`decisions.ts riskOf`): the word never depends on who may see money, only the figures do.
   const costHighUsd = typeof runEstimate?.highUsd === "number" ? runEstimate.highUsd : undefined;
-  return told(planCardResultOfDocument(waiting.loaded, waiting.workflow, { kind: waiting.kind, requestText: typeof task["requestText"] === "string" ? task["requestText"] : undefined, paths: input.paths, costHighUsd,
+  const fakes = waiting.kind === "plan" && input.fakes !== undefined ? await input.fakes(task.project, waiting.artifact.createdAt).catch(() => undefined) : undefined;
+  return told(planCardResultOfDocument(waiting.loaded, waiting.workflow, { kind: waiting.kind, requestText: typeof task["requestText"] === "string" ? task["requestText"] : undefined, paths: input.paths, costHighUsd, designBase: waiting.designBase, fakes,
     estimate: input.money === undefined ? undefined : runEstimate, limitUsd: input.money?.limitUsd }));
+}
+
+/** The check's one-line result from the lines it shows (JOURNEY-CODE): the blocking ones are problems, every other line is a note; a check with only notes has "No blocking problems". The one sentence every surface prints. */
+export function planCheckVerdictOf(lines: ReadonlyArray<{ blocking: boolean }>): string {
+  const blocking = lines.filter((line) => line.blocking).length;
+  const notes = lines.length - blocking;
+  const count = (n: number, one: string, many: string): string => `${String(n)} ${n === 1 ? one : many}`;
+  if (blocking > 0) return `${count(blocking, "blocking problem", "blocking problems")} found${notes === 0 ? "" : `, and ${count(notes, "note", "notes")}`}.`;
+  return notes === 0 ? "No problems found." : `No blocking problems, ${count(notes, "note", "notes")}.`;
 }
 
 /**
@@ -137,7 +174,7 @@ export function planCheckOf(workflow: WorkflowSnapshot | undefined): PlanCardVie
   const critique = workflow?.critique;
   if (workflow === undefined || critique === undefined || critiqueIsOfEarlierVersion(critique) || currentDocumentType(workflow) !== "plan") return undefined;
   const lines = (critique.critiques.at(-1)?.points ?? []).slice(0, 8).map((point) => ({ text: redactText(plainPointOf(point.text, 200).text), blocking: point.severity === "blocking" })).filter((line) => line.text !== "");
-  return lines.length === 0 ? undefined : { lines };
+  return lines.length === 0 ? undefined : { lines, verdict: planCheckVerdictOf(lines) };
 }
 
 /**
@@ -150,7 +187,7 @@ export function designCheckOf(workflow: WorkflowSnapshot): PlanCardView["planChe
   if (review === undefined || workflow.reviewPhase !== "DESIGN") return undefined;
   const line = (text: string, blocking: boolean) => ({ text: redactText(plainPointOf(text, 200).text), blocking });
   const notRun = designNotRunLine(review);
-  if (notRun !== undefined) return { lines: [line(notRun, false)] };
+  if (notRun !== undefined) return { lines: [line(notRun, false)], verdict: "The design check did not run." };
   if (review.status !== "done" && review.status !== "stopped_at_cap") return undefined;
   const facts = designCardFactsOf(review, []);
   const lines = [
@@ -160,8 +197,8 @@ export function designCheckOf(workflow: WorkflowSnapshot): PlanCardView["planChe
     ...(review.status === "stopped_at_cap" ? [line("The review stopped at its cost limit.", false)] : []),
     ...(facts.reviewers.verified < facts.reviewers.planned ? [line(`${String(facts.reviewers.verified)} of ${String(facts.reviewers.planned)} reviewers could be checked, so the review ran only in part.`, false)] : []),
   ].filter((entry) => entry.text !== "").slice(0, 8);
-  if (lines.length > 0) return { lines };
-  return facts.reviewers.verified > 0 ? { lines: [line(`${String(facts.reviewers.verified)} fresh ${facts.reviewers.verified === 1 ? "reviewer" : "reviewers"} read the design and found no open problems.`, false)] } : undefined;
+  if (lines.length > 0) return { lines, verdict: planCheckVerdictOf(lines) };
+  return facts.reviewers.verified > 0 ? { lines: [line(`${String(facts.reviewers.verified)} fresh ${facts.reviewers.verified === 1 ? "reviewer" : "reviewers"} read the design and found no open problems.`, false)], verdict: "No problems found." } : undefined;
 }
 
 /** What the view layer adds to a card beyond the reader's own state: the plan check's lines, who may decide, and whether Approve is offered while blocking problems stand. */
@@ -189,7 +226,7 @@ export function planCardViewResultOf(card: PlanOneScreen | undefined, core: Pick
   const planCheck = planCheckOf(more?.workflow);
   // Who may decide is said on both states (a reader who may not decide reads who can); Approve is not offered while a blocking plan-check problem stands (the door refuses it too), and "Ask for changes" is.
   const blocked = planBlockingProblems(more?.workflow).length > 0;
-  const approval = { ...(mayDecide ? { state: "needs_you", ...(fields === undefined || fields.length === 0 ? {} : { fields }) } : { state: "waiting_on", waitingOn: waitingOnSentence(core.wait) }), canApprove: redactText(decidersSentence(more?.askedBy)), ...(blocked ? { approveOffered: false } : {}) };
+  const approval = { ...(mayDecide ? { state: "needs_you", ...(fields === undefined || fields.length === 0 ? {} : { fields, form: fields.map(approvalFieldAsInputField) }) } : { state: "waiting_on", waitingOn: waitingOnSentence(core.wait) }), canApprove: redactText(decidersSentence(more?.askedBy)), ...(blocked ? { approveOffered: false } : {}) };
   const parsed = PlanCardViewSchema.safeParse({ ...card, ...(planCheck === undefined ? {} : { planCheck }), approval });
   return parsed.success ? { card: parsed.data } : { unavailable: { ...CARD_UNAVAILABLE.view, rules: parsed.error.issues.map(ruleCodeOf) } };
 }

@@ -1,4 +1,4 @@
-// A person's follow-up in a tracker ticket's agent session (Linear's `prompted` event), delivered to the ticket's running task through the SAME store and delivery path as the website's and Slack's messages
+// A person's follow-up in a tracker ticket's agent session (Linear's `prompted` event) or a person's new comment on the ticket (Linear's Comment event), delivered to the ticket's running task through the SAME store and delivery path as the website's and Slack's messages
 // (`postTaskMessage`, lane m2/midbuild-msg-chat-1204). Who the person is comes from the account Linear names, read live from the company's own account links; what they said, and whether it is Linear's own stop signal,
 // come from Linear's record of the activity (read with the company's token), never from the delivery's body.
 //
@@ -20,9 +20,9 @@ export interface TicketPromptInput {
   account: ExternalAccountRef;
   /** The ticket the session is on, as the task's binding names it. */
   ticket: { id: string; url: string };
-  /** Linear's agent session id, where the "Seen" receipt goes. */
-  sessionId: string;
-  /** Linear's own id of the prompt activity: one id is one message (or one stop). */
+  /** Linear's agent session id, where the "Seen" receipt goes. Absent for a person's comment on the ticket (no session, so no receipt). */
+  sessionId?: string | undefined;
+  /** Linear's own id of the prompt activity (or of the comment): one id is one message (or one stop). */
   activityId: string;
   text: string;
   /** Linear's built-in stop signal. */
@@ -82,7 +82,7 @@ export async function deliverTicketPrompt(deps: TicketPromptDeps, input: TicketP
   const standing = await messageStandingOf(flow, caller, task);
   if (standing?.authority !== "owner") return NOT_YOURS;
   const posted = await postTaskMessage(flow, {
-    taskId, channel: "linear", key: input.activityId, replyRef: input.sessionId, person: { developerId: developerIdOf(person), name: person.displayName.trim().slice(0, 200) || "Rovara member" }, text: input.text, fence: standing.fence,
+    taskId, channel: "linear", key: input.activityId, ...(input.sessionId === undefined ? {} : { replyRef: input.sessionId }), person: { developerId: developerIdOf(person), name: person.displayName.trim().slice(0, 200) || "Rovara member" }, text: input.text, fence: standing.fence,
   });
   if (posted.outcome === "not_allowed") return NOT_YOURS;
   if (posted.outcome === "refused") return { outcome: "refused", words: posted.words };

@@ -13,6 +13,7 @@ import { stopTaskOnRequest } from "../../task-flow/stop-request.js";
 import { createTaskActions } from "../../task-flow/task-actions.js";
 import type { TaskRecord } from "../../task-flow/records.js";
 import { readWorkspace } from "../../task-flow/stage-machine.js";
+import { stepIsDueNotStarted } from "../../task-flow/cancel.js";
 import type { ActionEnv, Description, PressContext, Performed } from "../types.js";
 import { inert, listOf, textOf } from "./values.js";
 
@@ -30,7 +31,8 @@ const bindingOf = (workflow: WorkflowSnapshot, digest?: string): ActionBinding =
 
 export const stopWhen = (task: TaskRecord): ActionBinding | undefined =>
   // A stop is the same whatever step runs: its card never goes stale because a step moved on (so the Stop button a card carries needs no revision).
-  taskIsOpen(task) && (task.workflow === undefined || task.workflow.state === "RUNNING") ? { revision: 0 } : undefined;
+  // A step that is due and has not started yet (the machine is starting) is stopped too: the stop takes its due row away (`stopQueuedChecks`).
+  taskIsOpen(task) && (task.workflow === undefined || task.workflow.state === "RUNNING" || stepIsDueNotStarted(task.workflow)) ? { revision: 0 } : undefined;
 
 export async function performStop(ctx: PressContext): Promise<Performed> {
   const result = await stopTaskOnRequest(ctx.deps, ctx.caller, ctx.task.taskId, () => ({ requestId: ctx.requestId }));

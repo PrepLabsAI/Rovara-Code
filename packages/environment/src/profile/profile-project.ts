@@ -3,6 +3,7 @@
 import type { ProjectProfile, UnitProfile } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import type { RepositoryReader } from "../reader.js";
+import type { Detection } from "../env-detect/types.js";
 import { buildUnitProfile, type ProfileContext, type UnitRun } from "./build-profile.js";
 import { readUnit } from "./read-unit.js";
 import { detectUnits } from "./units.js";
@@ -20,6 +21,8 @@ export type ProfileProjectInput = {
   /** Only these units (first touch). Without it, every unit. */
   only?: readonly string[] | undefined;
   servicesNeeded?: readonly string[] | undefined;
+  /** AUTO-SERVICES: the guarded dependency detectors over a unit's view (see `readUnit`). Absent: the profile's services are left as they were. */
+  detect?: ((view: RepositoryReader) => Promise<Detection | undefined>) | undefined;
 };
 
 /** Units the new profile replaces, kept in the previous profile's order; units it did not touch stay as they were. */
@@ -34,7 +37,7 @@ export async function profileProject(input: ProfileProjectInput): Promise<Projec
   const units = (await detectUnits(input.reader)).filter((unit) => input.only === undefined || input.only.includes(unit.path));
   const fresh: UnitProfile[] = [];
   for (const unit of units) {
-    const reading = await readUnit({ reader: input.reader, unit, scan: input.scan, ...(input.servicesNeeded === undefined ? {} : { servicesNeeded: input.servicesNeeded }) });
+    const reading = await readUnit({ reader: input.reader, unit, scan: input.scan, ...(input.servicesNeeded === undefined ? {} : { servicesNeeded: input.servicesNeeded }), ...(input.detect === undefined ? {} : { detect: input.detect }) });
     const before = input.previous?.units.find((entry) => entry.path === unit.path);
     fresh.push(buildUnitProfile(reading, input.runs?.[unit.path] ?? {}, input.context, before));
   }

@@ -144,9 +144,17 @@ describe("the reply goes by what the task waits for", () => {
     it("a plain reply (no mention) never answers: a person talking in the thread must not answer for the task", async () => {
       const t = await world({ state: "questions", questions: ONE_QUESTION });
       const before = await t.rows();
-      expect(await t.send(t.owner, { text: "/healthz", mention: false })).toEqual({ outcome: "refused", notice: "not_saved" });
+      // JOURNEY-CODE J10: it is not saved, and the adapter is told to say how to answer (once per thread; the adapter owns that).
+      expect(await t.send(t.owner, { text: "/healthz", mention: false })).toEqual({ outcome: "refused", notice: "mention_to_answer" });
       expect(await t.rows()).toBe(before);
       expect((await t.workflow()).intent?.answers).toHaveLength(0);
+      expect(THREAD_INPUT_WORDS.mention_to_answer).toBe("This task is waiting for answers. Mention @Rovara in this thread to answer, or answer on the task page.");
+    });
+
+    it("the hint is for the task's owner only: a stranger's plain reply gets nothing about the task, and an empty plain reply is not saved", async () => {
+      const t = await world({ state: "questions", questions: ONE_QUESTION });
+      expect(await t.send(t.person("person-stranger-0000000001"), { text: "/healthz", mention: false })).toEqual({ outcome: "refused", notice: "not_allowed" });
+      expect(await t.send(t.owner, { text: "   ", mention: false })).toEqual({ outcome: "refused", notice: "not_saved" });
     });
 
     it("the plain copy of the mention that answered (Slack sends both), arriving after it, is a duplicate: it never becomes a note once the task has moved on", async () => {
@@ -227,6 +235,21 @@ describe("the reply goes by what the task waits for", () => {
       expect((await t.workflow()).stage).toBe(record.workflow!.stage);
     });
 
+    it("JOURNEY-CODE J10: \"@Rovara what's the status?\" is answered with the task's status line and saves nothing; a longer message that merely mentions status is still a note", async () => {
+      const t = await world({ state: "running" });
+      const before = await t.rows();
+      for (const text of ["what's the status?", "@member what is the status", "status", "How's it going?", "any update?", "What's the progress so far?"]) {
+        const answered = await t.send(t.owner, { text });
+        expect(answered, text).toMatchObject({ outcome: "refused", notice: "status_answer" });
+        expect((answered as { words: string }).words, text).toMatch(/^[A-Z][^]*\.$/u);
+      }
+      expect(await t.rows()).toBe(before);
+      expect(await t.noteCount()).toBeUndefined();
+      // Not a clear status question, or not meant for Rovara (no mention): the same note as before.
+      expect(await t.send(t.owner, { text: "Please update the status page copy." })).toEqual({ outcome: "captured", notice: "note_saved" });
+      expect(await t.send(t.owner, { text: "what's the status?", mention: false })).toEqual({ outcome: "small_talk" });
+    });
+
     it("a Slack retry, and the plain copy of the same mention, add the note once", async () => {
       const t = await world({ state: "running" });
       const messageId = "1700000009.000010";
@@ -304,7 +327,9 @@ describe("the reply goes by what the task waits for", () => {
       const closed = await world({ state: "running" });
       await closed.w.store.update({ key: taskKey(closed.task.taskId), ops: [change.set("closedAt", new Date(closed.w.clock.now).toISOString())] });
       const before = await closed.rows();
-      expect(await closed.send(closed.owner, { text: "late" })).toEqual({ outcome: "refused", notice: "not_saved" });
+      // JOURNEY-CODE J10: the owner is told plainly that the task is closed, not "couldn't save".
+      expect(await closed.send(closed.owner, { text: "late" })).toEqual({ outcome: "refused", notice: "task_closed" });
+      expect(THREAD_INPUT_WORDS.task_closed).toBe("This task is closed. Start a new request to continue.");
       // A person who is not the owner is told nothing about the task's state: the same words as for an open task.
       expect(await closed.send(closed.person("person-stranger-0000000001"), { text: "late" })).toEqual({ outcome: "refused", notice: "not_allowed" });
       expect(await closed.rows()).toBe(before);
@@ -312,7 +337,7 @@ describe("the reply goes by what the task waits for", () => {
       const record = (await readTask(merged.deps, merged.task.taskId))!;
       expect(await commitWorkflow(merged.deps, record, { ...record.workflow!, revision: record.workflow!.revision + 1, stage: "CLOSED", state: "COMPLETE", outcome: "CLOSED", updatedAt: new Date(merged.w.clock.now).toISOString() } as never)).toBe(true);
       const rowsBefore = await merged.rows();
-      expect(await merged.send(merged.owner, { text: "after the end" })).toEqual({ outcome: "refused", notice: "not_saved" });
+      expect(await merged.send(merged.owner, { text: "after the end" })).toEqual({ outcome: "refused", notice: "task_closed" });
       expect(await merged.rows()).toBe(rowsBefore);
     });
   });
@@ -352,7 +377,7 @@ describe("SLACK-UX-1207: a word of the Quick or Full card said after its choice 
     const t = await world({ state: "running" });
     const record = (await t.w.store.get(taskKey(t.task.taskId)))!;
     await t.w.store.put({ item: { ...record, closedAt: new Date(t.w.clock.now).toISOString() } });
-    expect(await addChatThreadInput({ ...t.threadDeps, origin: () => WEB }, t.owner, t.reply({ text: "start", choiceWord: true }))).toEqual({ outcome: "refused", notice: "not_saved" });
+    expect(await addChatThreadInput({ ...t.threadDeps, origin: () => WEB }, t.owner, t.reply({ text: "start", choiceWord: true }))).toEqual({ outcome: "refused", notice: "task_closed" });
   });
 
   it("the same word is an ordinary reply when the adapter did not read it as a card word", async () => {
