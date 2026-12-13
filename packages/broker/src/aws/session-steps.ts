@@ -91,9 +91,11 @@ export interface WorkerPing {
 
 /**
  * Whether the boot may format a blank volume. A volume of a session that never reached READY may still be blank: an earlier generation created it and its machine never launched or never booted (RunInstances was
- * refused), so this generation (which does not create it) must be allowed to format it. A session that was READY once holds a workspace: a blank disk there is refused as before.
+ * refused), so this generation (which does not create it) must be allowed to format it. A session that was READY once holds a workspace: a blank disk there is refused as before, and so is a session that cannot be found. A session READY before `firstReadyAt`
+ * was recorded has no `firstReadyAt` but has `lastActivityAt` (written only by READY, and dropped with the volume, as `firstReadyAt` is), so it is refused too.
  */
-const volumeMayBeBlank = (createdByThisGeneration: boolean, session: Pick<WorkspaceSession, "firstReadyAt"> | undefined): boolean => createdByThisGeneration || session?.firstReadyAt === undefined;
+const volumeMayBeBlank = (createdByThisGeneration: boolean, session: Pick<WorkspaceSession, "firstReadyAt" | "lastActivityAt"> | undefined): boolean =>
+  createdByThisGeneration || (session !== undefined && session.firstReadyAt === undefined && session.lastActivityAt === undefined);
 
 /** One short line of plain text: the reason reaches the Slack thread through markFailed. */
 function bootFailureReason(reason: unknown): string {

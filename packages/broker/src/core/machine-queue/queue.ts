@@ -14,7 +14,7 @@ import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { iso, log } from "../task-flow/support.js";
 import { PREPARATION_TIMEOUT_MS, extendPrepareWatch } from "../task-flow/prepare-watch.js";
 import {
-  INSTALL_SLOTS_KEY, MACHINE_VCPUS, MAX_WAIT_MS, companySlotsKey, inLine, installBound, installCapOf, joinItems, leaveItems, markerOf, releaseItems, slotMarkerKey, takeItems, waitPartition, waitRowKey, waitRowOf,
+  INSTALL_SLOTS_KEY, MACHINE_VCPUS, MAX_WAIT_MS, companySlotsKey, roomWeight, inLine, installBound, installCapOf, joinItems, leaveItems, markerOf, releaseItems, slotMarkerKey, takeItems, waitPartition, waitRowKey, waitRowOf,
   type SlotMarker, type WaitRow,
 } from "./ledger.js";
 import type { WaitClass, WaitReason } from "./pick-next.js";
@@ -72,7 +72,8 @@ export async function requestSlot(deps: TaskFlowDeps, operation: OperationRecord
   const already = waitRowOf(await deps.store.get(waitRowKey(company, operation.id)));
   if (already !== undefined) return { kind: "queued", reason: already.reason };
   const limits = await capacity.limits();
-  const [who, vcpu] = await Promise.all([whoOf(deps, operation, workspace), machineVcpusOf(deps, workspace)]);
+  const [who, machineVcpus] = await Promise.all([whoOf(deps, operation, workspace), machineVcpusOf(deps, workspace)]);
+  const vcpu = roomWeight(machineVcpus, limits.installVcpu);
   const [companyRow, installRow] = await Promise.all([deps.store.get(companySlotsKey(company)), deps.store.get(INSTALL_SLOTS_KEY)]);
   const install = installCapOf(limits.installVcpu, installRow, now);
   const marker: SlotMarker = { workspaceId: workspace.id, operationId: operation.id, companyId: company, personId: who.personId, vcpu, state: "running", grantedAt: now, seenAt: now, waitedSince: options.waitedSince ?? now };
@@ -154,7 +155,8 @@ export async function backOffForShortage(deps: TaskFlowDeps, operation: Operatio
   const waitedSince = marker?.waitedSince;
   if (marker !== undefined) await deps.store.transact(releaseItems(marker));
   const limits = await deps.capacity!.limits();
-  const [who, vcpu] = await Promise.all([whoOf(deps, operation, workspace), marker === undefined ? machineVcpusOf(deps, workspace) : marker.vcpu]);
+  const [who, machineVcpus] = await Promise.all([whoOf(deps, operation, workspace), marker === undefined ? machineVcpusOf(deps, workspace) : marker.vcpu]);
+  const vcpu = roomWeight(machineVcpus, limits.installVcpu);
   const row: WaitRow = { workspaceId: workspace.id, operationId: operation.id, companyId: company, personId: who.personId, class: who.class, enqueuedAt: waitedSince ?? now, reason: "AWS_CAPACITY", vcpu, kind: operation.kind, companyCap: limits.company };
   if ((await deps.store.transact(joinItems(row))).applied) await keepPreparationWatching(deps, operation);
   return { kind: "queued", reason: "AWS_CAPACITY" };

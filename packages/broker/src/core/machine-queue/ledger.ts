@@ -12,6 +12,11 @@ import type { WaitClass, WaitReason } from "./pick-next.js";
 
 /** What one machine weighs against the install's vCPU room until sized launches report their own (m6i.large). */
 export const MACHINE_VCPUS = 2;
+/**
+ * What a run weighs against the install's room: its machine's vCPUs, but never more than the operator's whole cap. A machine larger than the cap (a 32 vCPU size under a 28 vCPU cap) could otherwise never be granted and would
+ * wait its whole time; weighed as the whole cap it runs alone, when the install's room is empty. With no cap, or a cap below one default machine (the operator's way to run nothing), its own vCPUs.
+ */
+export const roomWeight = (vcpu: number, installVcpu: number | undefined): number => (installVcpu === undefined || installVcpu < MACHINE_VCPUS ? vcpu : Math.min(vcpu, installVcpu));
 /** The longest a run waits in line: a person's start 6 hours, background work 24 hours (design 3.5). */
 export const MAX_WAIT_MS: Readonly<Record<WaitClass, number>> = { interactive: 6 * 3_600_000, background: 24 * 3_600_000 };
 /** The words a run ends with when it waited its whole time. */

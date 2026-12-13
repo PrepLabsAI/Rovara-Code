@@ -9,7 +9,7 @@ import type { DispatchMessage } from "../task-flow/accept.js";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import { dispatchQueueName, iso, log } from "../task-flow/support.js";
 import {
-  INSTALL_SLOTS_KEY, INSTALL_WAIT_PARTITION, MAX_WAIT_MS, NO_MACHINE_IN_TIME, SLOT_MARKER_PREFIX, claimItems, companySlotsKey, grantable, inLine, installBound, installCapOf, leaveItems, markerOf, moveItems, releaseItems, slotPartition, takeItems,
+  INSTALL_SLOTS_KEY, INSTALL_WAIT_PARTITION, MAX_WAIT_MS, NO_MACHINE_IN_TIME, SLOT_MARKER_PREFIX, claimItems, companySlotsKey, grantable, inLine, installBound, installCapOf, leaveItems, markerOf, moveItems, releaseItems, roomWeight, slotPartition, takeItems,
   waitPartition, waitRowKey, waitRowOf, type SlotMarker, type WaitRow,
 } from "./ledger.js";
 import { pickNext, type CompanyRoom, type Waiter } from "./pick-next.js";
@@ -194,7 +194,8 @@ export async function runMachineQueue(deps: TaskFlowDeps): Promise<QueueReport |
   const limits = await deps.capacity.limits();
   const now = Date.parse(iso(deps));
   const mine = (await queryAll(deps.store, { pk: waitPartition(deps.companyId) })).map((item: StoredDocument) => waitRowOf(item)).filter((entry): entry is WaitRow => entry !== undefined);
-  const live = await liveRows(deps, mine, limits.company, now, report);
+  // Each run weighs at most the operator's whole cap (`roomWeight`): a row written before the cap was lowered, or by a company's older code, can still be granted.
+  const live = (await liveRows(deps, mine, limits.company, now, report)).map((row) => ({ ...row, vcpu: roomWeight(row.vcpu, limits.installVcpu) }));
   report.waiting = live.length;
   if (live.length === 0) return report;
   if (limits.drain === true) return drainLine(deps, live, limits.company, now, report);
@@ -202,7 +203,7 @@ export async function runMachineQueue(deps: TaskFlowDeps): Promise<QueueReport |
   const install = installCapOf(limits.installVcpu, installRow, now);
   // The other companies' runs the install's room keeps waiting: they take room ahead of this company's when their company uses a smaller share of its own cap.
   const others = (await deps.store.queryIndex({ index: WORKFLOW_DISPATCH_DUE_INDEX.name, partition: INSTALL_WAIT_PARTITION, limit: PAGE })).items
-    .map((item) => waitRowOf(item)).filter((entry): entry is WaitRow => inLine(entry) && entry.companyId !== deps.companyId && entry.companyCap > 0);
+    .map((item) => waitRowOf(item)).filter((entry): entry is WaitRow => inLine(entry) && entry.companyId !== deps.companyId && entry.companyCap > 0).map((row) => ({ ...row, vcpu: roomWeight(row.vcpu, limits.installVcpu) }));
   const companies = await companyRooms(deps, limits.company, others);
   const picked = pickNext({ waiters: [...live, ...others].map(waiterOf), companies, ...(install === undefined ? {} : { install: { used: numberOf(installRow?.["vcpu"]), cap: install.cap, held: install.held } }), now });
   const byId = new Map(live.map((row) => [row.operationId, row]));

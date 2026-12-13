@@ -132,6 +132,44 @@ describe("a blank volume of a machine that never booted", () => {
     await sessions.ensureSession({ workspaceId, binding });
     expect(await launch(sessions, workspaceId, 1, true)).toContain("export AGENTX_EXPECT_NEW_VOLUME='true'");
   });
+
+  it("is still refused for a session READY before the first READY time was recorded (it has only lastActivityAt)", async () => {
+    const { db, sessions, workspaceId } = sessionWorld();
+    await sessions.ensureSession({ workspaceId, binding });
+    await sessions.markVolume(workspaceId, 1, "vol-0123456789abcdef0");
+    await sessions.markInstance(workspaceId, 1, "i-0123456789abcdef0", "10.42.128.10");
+    await sessions.markReady(workspaceId, 1);
+    // The row as the code before this release left it: READY once, with no firstReadyAt.
+    for (const item of db.items.values()) if (item["workspaceId"] === workspaceId) delete item["firstReadyAt"];
+    expect(await sessions.markLost({ workspaceId, generation: 1, instanceId: "i-0123456789abcdef0" })).toBe(true);
+    await sessions.ensureSession({ workspaceId, binding });
+    const second = await sessions.get(workspaceId);
+    expect(second).toMatchObject({ state: "PROVISIONING", generation: 2, lastActivityAt: "2026-12-12T10:00:00.000Z" });
+    expect(second?.firstReadyAt).toBeUndefined();
+    expect(await launch(sessions, workspaceId, 2, false)).toContain("export AGENTX_EXPECT_NEW_VOLUME='false'");
+  });
+
+  it("may be formatted again once the session's volume was released and a new one made, though the old volume was READY", async () => {
+    const { sessions, workspaceId, clock } = sessionWorld();
+    await sessions.ensureSession({ workspaceId, binding });
+    await sessions.markVolume(workspaceId, 1, "vol-0123456789abcdef0");
+    await sessions.markInstance(workspaceId, 1, "i-0123456789abcdef0", "10.42.128.10");
+    await sessions.markReady(workspaceId, 1);
+    // Released for an open workspace (a task parked on a person): the next start makes a new, blank volume.
+    await sessions.releaseForResume(workspaceId);
+    await sessions.markDeleted(workspaceId);
+    await sessions.ensureSession({ workspaceId, binding });
+    const second = await sessions.get(workspaceId);
+    expect(second).toMatchObject({ state: "PROVISIONING", generation: 2 });
+    expect(second?.firstReadyAt).toBeUndefined();
+    expect(second?.lastActivityAt).toBeUndefined();
+    // Generation 2 makes the new volume and EC2 refuses its machine; generation 3 does not make the volume, and may format it.
+    await sessions.markVolume(workspaceId, 2, "vol-0fedcba9876543210");
+    await sessions.markFailed(workspaceId, 2, VCPU_REFUSAL);
+    clock.now += SHORTAGE_HOLD_MS;
+    await sessions.ensureSession({ workspaceId, binding });
+    expect(await launch(sessions, workspaceId, 3, false)).toContain("export AGENTX_EXPECT_NEW_VOLUME='true'");
+  });
 });
 
 describe("the machine adapter and the core", () => {
@@ -218,6 +256,19 @@ describe("what a machine weighs against the install's vCPU room", () => {
     const waiting = await begin(big.h, "b");
     expect(await big.h.flow.dispatchOnce({ maxMessages: 2 })).toMatchObject({ delivered: 1, queued: 1 });
     expect(await big.h.store.get(waitRowKey(big.h.deps.companyId, waiting.prepareId))).toMatchObject({ reason: "INSTALL", vcpu: 8 });
+  });
+
+  it("is never more than the install's whole cap: a machine larger than the cap runs alone, never waits its whole time", async () => {
+    const { h } = lineWorld(5, 10);
+    await h.registerProject();
+    await choose(h, "x86_64-16-64");
+    const alone = await begin(h, "alone");
+    h.clock.advance(5);
+    const behind = await begin(h, "behind");
+    expect(await h.flow.dispatchOnce({ maxMessages: 2 })).toMatchObject({ delivered: 1, queued: 1 });
+    expect((await h.store.get(slotMarkerKey(h.deps.companyId, alone.workspaceId)))?.["vcpu"]).toBe(10);
+    expect((await h.store.get(INSTALL_SLOTS_KEY))?.["vcpu"]).toBe(10);
+    expect(await h.store.get(waitRowKey(h.deps.companyId, behind.prepareId))).toMatchObject({ reason: "INSTALL", vcpu: 10 });
   });
 });
 

@@ -838,8 +838,11 @@ function refuseClosedSession(session: WorkspaceSession | undefined): void {
   if (session?.state === "DELETED" && session.resumable !== true) throw agentXError("WORKSPACE_NOT_READY", "workspace compute has been deleted");
 }
 
-/** The fields of a released session that a new generation drops: its old volume, and the mark that let it be provisioned again. */
-const releasedFields = (state: string): readonly ["volumeId", "resumable"] | readonly [] => (state === "DELETED" ? ["volumeId", "resumable"] as const : []);
+/**
+ * The fields of a released session that a new generation drops: its old volume, the mark that let it be provisioned again, and the marks that its old volume once held a workspace (`firstReadyAt`, and `lastActivityAt` for a
+ * session READY before `firstReadyAt` was recorded): the new generation makes a new, blank volume, which its later generations may still have to format.
+ */
+const releasedFields = (state: string): ReadonlyArray<"volumeId" | "resumable" | "firstReadyAt" | "lastActivityAt"> => (state === "DELETED" ? ["volumeId", "resumable", "firstReadyAt", "lastActivityAt"] : []);
 
 /** A session being deleted: a release says try again (it is made again once the deletion ends), a Close says the compute is gone. */
 const deletingRefusal = (session: WorkspaceSession) => (session.resumable === true
