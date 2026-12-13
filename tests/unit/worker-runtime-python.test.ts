@@ -36,7 +36,7 @@ describe("the runtime", () => {
   beforeEach(async () => { root = await realpath(await mkdtemp(join(tmpdir(), "agentx-py-"))); });
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
   const put = async (path: string, text: string): Promise<void> => { await mkdir(join(root, path, ".."), { recursive: true }); await writeFile(join(root, path), text); };
-  const catalogue: Catalogue = { nodeBin: () => undefined, jdks: () => ({}) };
+  const catalogue: Catalogue = { nodeBin: () => undefined, jdks: () => ({}), rustupBin: () => undefined };
 
   it("a pin from .python-version or .tool-versions sets UV_PYTHON and is recorded; nothing goes on PATH", async () => {
     await put("a/.python-version", "3.10\n");

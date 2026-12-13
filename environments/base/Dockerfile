@@ -105,13 +105,18 @@ RUN set -eu; \
     find /opt/rovara/dotnet -name '*.resources.dll' -delete; \
     find /opt/rovara/dotnet -type d -empty -delete
 # Rust: the minimal rustup profile (compiler, cargo, standard library). rustup-init is pinned by SHA-256; rustup checks every component against the hashes of the pinned
-# release's own manifest. Only the toolchain folder is kept: its binaries are linked into /usr/local/bin below, so no rustup proxy or CARGO_HOME is needed at run time.
+# release's own manifest. The toolchain folder is kept and its binaries are linked into /usr/local/bin below, so the default Rust needs no rustup proxy or CARGO_HOME at run time. The rustup binary itself is kept too (about 20 MB)
+# at /opt/rovara/rustup/bin, with cargo, rustc and the other proxies as links to it: it is put on PATH only for a repository that pins another Rust in rust-toolchain(.toml) (packages/worker/src/runtime-select.ts), which
+# rustup then fetches from static.rust-lang.org into the workspace cache.
 RUN set -eu; \
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"; \
     echo "5be191e8c70a5007074254cb74d78dbfdd25cd5a61c27de7b8e5410122ec24f4  /tmp/rustup-init" | sha256sum -c -; \
     chmod +x /tmp/rustup-init; \
     RUSTUP_HOME=/opt/rovara/rust CARGO_HOME=/tmp/cargo-home /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION"; \
-    test -x "/opt/rovara/rust/toolchains/$RUST_VERSION-x86_64-unknown-linux-gnu/bin/cargo"
+    test -x "/opt/rovara/rust/toolchains/$RUST_VERSION-x86_64-unknown-linux-gnu/bin/cargo"; \
+    install -D -m 0755 /tmp/cargo-home/bin/rustup /opt/rovara/rustup/bin/rustup; \
+    for proxy in cargo rustc rustdoc rustfmt cargo-fmt cargo-clippy clippy-driver; do ln -s rustup "/opt/rovara/rustup/bin/$proxy"; done; \
+    test -x /opt/rovara/rustup/bin/rustup
 # The default Node 20 and 24, Python 3.12 and Go: unpacked from vendor archives pinned by SHA-256 in this repository, into the folders mise would use
 # (/opt/mise/installs/<tool>/<version>), so nothing here asks a network origin to vouch for itself. The versions are the ones environments/base/mise.toml names (a
 # test keeps the two in step); mise stays in the image only for the resolver of PR-5, which will also own the lock file (`mise lock`, MISE_LOCKED=1). The Python archive

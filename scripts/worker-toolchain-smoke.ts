@@ -96,6 +96,8 @@ export function toolchainSteps(mise: Record<string, string[]>): ToolchainStep[] 
         "printf '[package]\\nname = \"smoke\"\\nversion = \"0.1.0\"\\nedition = \"2021\"\\n' > Cargo.toml",
         "mkdir src && printf 'pub fn add(a: i32, b: i32) -> i32 { a + b }\\n#[cfg(test)]\\nmod tests { #[test] fn adds() { assert_eq!(super::add(1, 1), 2); } }\\n' > src/lib.rs",
         "cargo test --offline",
+        // The rustup that fetches a repository's own pinned Rust: it only has to start here (the fetch needs the network, which this smoke has not).
+        "RUSTUP_HOME=$PWD/.rustup RUSTUP_AUTO_INSTALL=0 /opt/rovara/rustup/bin/rustup --version | grep -q '^rustup '",
       ].join("\n"),
     },
     {

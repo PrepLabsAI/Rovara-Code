@@ -10,7 +10,7 @@ beforeEach(async () => { root = await realpath(await mkdtemp(join(tmpdir(), "age
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 const put = async (path: string, text: string): Promise<void> => { await mkdir(join(root, path, ".."), { recursive: true }); await writeFile(join(root, path), text); };
 
-const catalogue: Catalogue = { nodeBin: (major) => (major === 24 || major === 20 ? `/img/node/${String(major)}/bin` : undefined) };
+const catalogue: Catalogue = { nodeBin: (major) => (major === 24 || major === 20 ? `/img/node/${String(major)}/bin` : undefined), jdks: () => ({}), rustupBin: () => "/img/rustup/bin" };
 const pick = (cwd = ".") => runtimeFor(root, join(root, cwd), catalogue);
 
 describe("the runtime a command starts with", () => {

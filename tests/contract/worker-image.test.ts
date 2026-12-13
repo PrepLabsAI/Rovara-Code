@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { OFFERED_NODE } from "../../packages/worker/src/env-detect/node-version.js";
+import { DEFAULT_RUST, RUSTUP_BIN } from "../../packages/worker/src/runtime-rust.js";
 import { NODE_20_BIN, NODE_24_BIN } from "../../packages/worker/src/runtime-select.js";
 import { webApiProbeRunnerConfig } from "../../packages/verifier/src/install-qualification-cli.js";
 import { miseVersions } from "../../scripts/worker-toolchain-smoke.js";
@@ -137,6 +138,16 @@ describe("the worker image", () => {
     expect(third).toEqual({ major: 24, version: mise.node![1] });
     expect(NODE_24_BIN).toBe("/opt/rovara/node/24/bin");
     expect(NODE_20_BIN).toBe("/opt/rovara/node/20/bin");
+  });
+
+  // PR-5: a repository's own Rust. The image's Rust is the worker's default (runtime-rust.ts), and rustup is kept off every PATH: only the selector puts its folder first, for a repository that pins another Rust.
+  it("carries rustup at /opt/rovara/rustup/bin (proxies are links to it) beside the default Rust the worker names, and puts neither on PATH", () => {
+    expect(toolsStage).toContain(`ARG RUST_VERSION=${DEFAULT_RUST}`);
+    expect(RUSTUP_BIN).toBe("/opt/rovara/rustup/bin");
+    expect(toolsStage).toContain("install -D -m 0755 /tmp/cargo-home/bin/rustup /opt/rovara/rustup/bin/rustup");
+    expect(toolsStage).toContain('ln -s rustup "/opt/rovara/rustup/bin/$proxy"');
+    expect(finalStage).not.toMatch(/\nENV[^\n]*rustup/);
+    expect(finalStage).not.toMatch(/\nENV[^\n]*PATH=/);
   });
 
   it("carries an empty, root-owned, read-only git directory for each object format, made before the image drops to its user", () => {

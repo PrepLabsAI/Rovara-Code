@@ -101,7 +101,7 @@ describe("the runtime, end to end", () => {
   beforeEach(async () => { root = await realpath(await mkdtemp(join(tmpdir(), "agentx-java-"))); });
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
   const put = async (path: string, text: string): Promise<void> => { await mkdir(join(root, path, ".."), { recursive: true }); await writeFile(join(root, path), text); };
-  const catalogue = (jdks: Record<number, string>): Catalogue => ({ nodeBin: () => undefined, jdks: () => jdks });
+  const catalogue = (jdks: Record<number, string>): Catalogue => ({ nodeBin: () => undefined, jdks: () => jdks, rustupBin: () => undefined });
   const command = (cwd: string, line: string) => parseCommandLine(line, cwd, 30);
   const local: ContainerExec = (argv, options) => new Promise((resolve) => {
     const child = spawn(argv[0]!, argv.slice(1), { env: { ...process.env, ...options.env }, stdio: ["ignore", "pipe", "pipe"] });
@@ -123,7 +123,7 @@ describe("the runtime, end to end", () => {
     await put(".java-version", "11\n");
     await put("web/.nvmrc", "24\n");
     await put("web/pom.xml", "<properties><java.version>17</java.version></properties>");
-    const runtime = await runtimeFor(root, join(root, "web"), { nodeBin: (major) => (major === 24 ? "/img/node/24/bin" : undefined), jdks: () => ({ 11: "/img/jdk/11", 21: "/opt/rovara/java" }) });
+    const runtime = await runtimeFor(root, join(root, "web"), { nodeBin: (major) => (major === 24 ? "/img/node/24/bin" : undefined), jdks: () => ({ 11: "/img/jdk/11", 21: "/opt/rovara/java" }), rustupBin: () => undefined });
     expect(runtime.used).toEqual({ node: "24", java: "21" });
     expect(runtime.pathPrefix).toEqual(["/img/node/24/bin"]);
   });

@@ -9,9 +9,11 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { CommandRuntime } from "./devcontainer.js";
 import { readVersions } from "@agentx/environment";
+import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
 import { DEFAULT_NODE_MAJOR, detectNodeMajor } from "./env-detect/node-version.js";
 import { chooseJava, DEFAULT_JAVA_MAJOR, JAVA_PROGRAMS } from "./runtime-java.js";
 import { choosePython, isPythonProgram } from "./runtime-python.js";
+import { chooseRust, isRustProgram, RUSTUP_BIN } from "./runtime-rust.js";
 
 /** Where the image keeps the Nodes that are not the default (environments/base/Dockerfile). Node 22 is the image's own and has no folder. */
 export const NODE_24_BIN = "/opt/rovara/node/24/bin";
@@ -24,6 +26,8 @@ export interface Catalogue {
   nodeBin(major: number): string | undefined;
   /** The JDKs the machine carries: major -> JAVA_HOME. Only folders that hold a `bin/java` count, so a JDK the image does not have yet is simply not offered. */
   jdks(): Readonly<Record<number, string>>;
+  /** The folder with rustup and its proxies, or undefined when the image has none. */
+  rustupBin(): string | undefined;
 }
 
 /** The image's JDKs: Temurin 21 at /opt/rovara/java (the default; `JAVA_HOME` already names it), and 8, 11 and 17 at /opt/rovara/jdk/<major> when an image carries them (see the design: they are not baked while the image is at its size budget). */
@@ -36,7 +40,7 @@ function imageJdks(): Readonly<Record<number, string>> {
   }
   return found;
 }
-export const IMAGE_CATALOGUE: Catalogue = { nodeBin: (major) => NODE_BINS[major], jdks: imageJdks };
+export const IMAGE_CATALOGUE: Catalogue = { nodeBin: (major) => NODE_BINS[major], jdks: imageJdks, rustupBin: () => (existsSync(`${RUSTUP_BIN}/rustup`) ? RUSTUP_BIN : undefined) };
 
 /** The runtime a command gets, and what the run records as `toolchainUsed` (a tool with no hint in the repository is not listed: the default is not a claim). */
 export interface SelectedRuntime extends CommandRuntime {
@@ -73,7 +77,7 @@ interface Chooser {
   tool: string;
   /** The files (relative to the directory) this tool reads. */
   files: readonly string[];
-  choose(reader: DirectoryReader, catalogue: Catalogue): Promise<Decision | undefined>;
+  choose(reader: DirectoryReader, catalogue: Catalogue, workspaceRoot: string): Promise<Decision | undefined>;
 }
 /** The files of one directory that exist as regular files, read with limits. `readVersions` and `detectNodeMajor` take it as their reader. */
 type DirectoryReader = { paths: readonly string[]; read: (path: string) => Promise<string | undefined> };
@@ -141,10 +145,26 @@ const pythonChooser: Chooser = {
   },
 };
 
-const CHOOSERS: readonly Chooser[] = [nodeChooser, javaChooser, pythonChooser];
+// ---- Rust
+
+const rustChooser: Chooser = {
+  tool: "rust",
+  files: ["rust-toolchain.toml", "rust-toolchain"],
+  async choose(reader, catalogue, workspaceRoot) {
+    const rustup = catalogue.rustupBin();
+    const choice = chooseRust(await readVersions({ ...reader, truncated: false }, "."), rustup !== undefined);
+    if (choice === undefined) return undefined;
+    if (choice.refusal !== undefined) return { used: { rust: choice.used }, refuse: { runs: isRustProgram, sentence: choice.refusal } };
+    if (choice.image || rustup === undefined) return { used: { rust: choice.used } };
+    // rustup keeps its toolchains in the workspace cache (the one place the sandbox may write); only its own folder, which is the image's, is on PATH.
+    return { used: { rust: choice.used }, pathPrefix: [rustup], env: { RUSTUP_HOME: join(workspaceRoot, SANDBOX_CACHE_DIRECTORY, "rustup") } };
+  },
+};
+
+const CHOOSERS: readonly Chooser[] = [nodeChooser, javaChooser, pythonChooser, rustChooser];
 
 /** The decisions of one directory, for the tools not yet decided. */
-async function decideIn(directory: string, undecided: readonly Chooser[], catalogue: Catalogue): Promise<Map<Chooser, Decision>> {
+async function decideIn(directory: string, undecided: readonly Chooser[], catalogue: Catalogue, workspaceRoot: string): Promise<Map<Chooser, Decision>> {
   const wanted = [...new Set(undecided.flatMap((chooser) => chooser.files))];
   const present: string[] = [];
   for (const name of wanted) if (await isRegular(join(directory, name))) present.push(name);
@@ -153,7 +173,7 @@ async function decideIn(directory: string, undecided: readonly Chooser[], catalo
   const reader: DirectoryReader = { paths: present, read: (path) => (present.includes(path) ? readRegular(join(directory, path)) : Promise.resolve(undefined)) };
   for (const chooser of undecided) {
     if (!chooser.files.some((file) => present.includes(file))) continue;
-    const decision = await chooser.choose(reader, catalogue).catch(() => undefined);
+    const decision = await chooser.choose(reader, catalogue, workspaceRoot).catch(() => undefined);
     if (decision !== undefined) decided.set(chooser, decision);
   }
   return decided;
@@ -176,7 +196,7 @@ export async function runtimeFor(rootPath: string, cwd: string, catalogue: Catal
     const used: Record<string, string> = {};
     const refusals: Array<NonNullable<Decision["refuse"]>> = [];
     for (let step = 0; step < WALK_MAX && undecided.length > 0; step += 1) {
-      const decided = await decideIn(directory, undecided, catalogue);
+      const decided = await decideIn(directory, undecided, catalogue, resolve(rootPath));
       for (const [, decision] of decided) {
         pathPrefix.push(...(decision.pathPrefix ?? []));
         Object.assign(env, decision.env);
