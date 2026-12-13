@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
-  ENGINE_COMMIT, OUTPUT_FILES, SCORES_SHA256_GZ, SCORES_SHA256_JSON, boundOperations, buildTable, readOverrides, readScores, readServiceSources, renderAll, renderNotImplementedJson, renderTableJson, renderTypeScript,
+  ENGINE_COMMIT, ENGINE_VERSION, OUTPUT_FILES, SCORES_SHA256_GZ, SCORES_SHA256_JSON, boundOperations, buildTable, readOverrides, readScores, readServiceSources, renderAll, renderNotImplementedJson, renderTableJson, renderTypeScript,
   type Overrides, type ScoreUnit, type ScoresFile, type ServiceSource, type SmithyModel, type TableOutput,
 } from "../../scripts/aws-emulator/gen-service-table.js";
 import { awsServiceKeyOrSelf, awsServicesForSigningName } from "../../packages/contracts/src/aws-emulator-service-keys.js";
@@ -185,11 +185,11 @@ describe("determinism", () => {
   it("writes a table of valid JSON and a TypeScript file that names the engine, its commit and the scores", () => {
     const output = build();
     const table = JSON.parse(renderTableJson(output)) as { engine: string; engineCommit: string; scoresSha256: string; services: unknown[] };
-    expect(table).toMatchObject({ engine: "aws-emulator@1.0.1217", engineCommit: ENGINE_COMMIT, scoresSha256: SHA });
+    expect(table).toMatchObject({ engine: `aws-emulator@${ENGINE_VERSION}`, engineCommit: ENGINE_COMMIT, scoresSha256: SHA });
     expect(table.services).toHaveLength(3);
     JSON.parse(renderNotImplementedJson(output));
     const text = renderTypeScript(output);
-    expect(text).toContain("Engine: aws-emulator@1.0.1217");
+    expect(text).toContain(`Engine: aws-emulator@${ENGINE_VERSION}`);
     expect(text).toContain(`Engine commit: ${ENGINE_COMMIT}`);
     expect(text).toContain(`Scores sha256: ${SHA}`);
     expect(text).toContain("passed / (passed + failed)");

@@ -6,6 +6,7 @@ import { AWS_PLAN_SERVICES_MAX, awsEmulatorEvidenceLine, awsEmulatorEvidenceLine
 import {
   AWS_EMULATOR_ENGINE, AWS_EMULATOR_ENGINE_COMMIT, AWS_EMULATOR_ENGINE_VERSION, AWS_EMULATOR_SCORES_SHA256, AWS_EMULATOR_SERVICES, AWS_EMULATOR_SHARED_SIGNING_NAMES,
 } from "../../packages/contracts/src/generated/aws-emulator-services.js";
+import { ENGINE_VERSION } from "../../scripts/aws-emulator/gen-service-table.js";
 import { EmulatorSchema, emulatorChoosable, emulatorServiceTier } from "../../packages/contracts/src/service-catalog.js";
 import { SEEDED_AWS_SERVICES, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TaskDependencyPlanSchema, awsPlanNeedsAllServices } from "../../packages/contracts/src/test-environment-wire.js";
 import { TEST_SERVICES_AWS_USAGE_LIMITS, TestServicesAwsUsageSchema, testServicesAwsUsageVerdict, type TestServicesUsageRecord } from "../../packages/contracts/src/test-services-usage.js";
@@ -17,8 +18,8 @@ const byKey = (key: string) => awsEmulatorServiceRow(key)!;
 
 describe("the generated table", () => {
   it("names the engine, its commit and the scores it was made from", () => {
-    expect(AWS_EMULATOR_ENGINE).toBe("aws-emulator@1.0.1217");
-    expect(AWS_EMULATOR_ENGINE_VERSION).toBe("1.0.1217");
+    expect(AWS_EMULATOR_ENGINE).toBe(`aws-emulator@${ENGINE_VERSION}`);
+    expect(AWS_EMULATOR_ENGINE_VERSION).toBe(ENGINE_VERSION);
     expect(AWS_EMULATOR_ENGINE_COMMIT).toMatch(/^[0-9a-f]{40}$/u);
     expect(AWS_EMULATOR_SCORES_SHA256).toMatch(/^[0-9a-f]{64}$/u);
     const text = readFileSync(new URL("../../packages/contracts/src/generated/aws-emulator-services.ts", import.meta.url), "utf8");
