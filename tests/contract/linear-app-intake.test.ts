@@ -10,6 +10,7 @@
 //   - the team is Linear's word (the API's), not the body's; a pick changed or removed starts nothing;
 //   - bounded: one person's starts per hour; the rest wait saying why;
 //   - cold start: 503 while the core root is not built (Linear retries), a quiet skip once it is built and the company has no intake.
+import type { TicketPressOutcome } from "../../packages/broker/src/core/sources/ticket-press.js";
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { CodeIntentRequest, OrgId } from "@agentx/contracts";
@@ -58,6 +59,9 @@ function intakeWorld(options: { rootBuilt?: boolean; noIntake?: boolean } = {}) 
   /** A person's follow-up as the intake handed it on (`deliverPrompt`), and what the core answers next (default: the message was saved). */
   const prompts: Array<{ companyId: string; input: TicketPromptInput }> = [];
   const promptAnswer: { next: TicketPromptOutcome | undefined } = { next: undefined };
+  const presses: Array<{ companyId: OrgId; input: { account: { provider: string; tenant: string; accountId: string }; ticket: { id: string; url: string; container: string }; commentId: string; text: string } }> = [];
+  const pressAnswer: { next: TicketPressOutcome | { outcome: "no_task" } | undefined } = { next: undefined };
+  const told = new Set<string>();
   const portsFor = (asked: OrgId, actAt?: string): IntakePorts => ({
     table: { store, now: () => T },
     log: (event, fields) => logs.push({ event, fields }),
@@ -83,6 +87,10 @@ function intakeWorld(options: { rootBuilt?: boolean; noIntake?: boolean } = {}) 
     intakeFor: async (companyId: OrgId, intakeOptions?: { actAt?: string | undefined }) => { asks.push({ companyId, actAt: intakeOptions?.actAt }); return options.noIntake === true ? undefined : portsFor(companyId, intakeOptions?.actAt); },
     rootBuilt: () => options.rootBuilt !== false,
     prompts, promptAnswer,
+    // CONNECTORS J5: a comment that is a command is pressed on the one action door (the fake records each press and answers what the test sets); a refusal is said once per person per ticket.
+    presses, pressAnswer,
+    pressFromComment: async (companyId: OrgId, input: { account: { provider: string; tenant: string; accountId: string }; ticket: { id: string; url: string; container: string }; commentId: string; text: string }) => { presses.push({ companyId, input }); return pressAnswer.next ?? { outcome: "no_task" as const }; },
+    toldRefusal: async (_companyId: OrgId, issueRef: string, accountId: string) => { const key = `${issueRef}#${accountId}`; if (told.has(key)) return false; told.add(key); return true; },
     deliverPrompt: async (companyId: OrgId, input: TicketPromptInput): Promise<TicketPromptOutcome | undefined> => { prompts.push({ companyId, input }); return options.noIntake === true ? undefined : promptAnswer.next ?? { outcome: input.stop ? "stopped" : "saved" }; },
     portsFor,
   };
@@ -122,7 +130,7 @@ async function world(options: { rootBuilt?: boolean; noIntake?: boolean } = {}) 
   as(PERSON, A); await connect(WORKSPACE_A); await project("alpha", A, "team-a-eng");
   as(PERSON_B, B); await connect(WORKSPACE_D); await project("bravo", B, "team-a-eng");
   const intake = intakeWorld(options);
-  const intakeWiring = { connections, app: settings, intakeFor: intake.intakeFor, deliverPrompt: intake.deliverPrompt, rootBuilt: intake.rootBuilt, now: () => T, fetch: linear.fetch, log: (e: Record<string, unknown>) => { logs.push(e); } };
+  const intakeWiring = { connections, app: settings, intakeFor: intake.intakeFor, deliverPrompt: intake.deliverPrompt, pressFromComment: intake.pressFromComment, toldRefusal: intake.toldRefusal, rootBuilt: intake.rootBuilt, now: () => T, fetch: linear.fetch, log: (e: Record<string, unknown>) => { logs.push(e); } };
   const deliverInto = linearAppIntakeDeliver(intakeWiring);
   /** A delivery to the app's one webhook (wired as the broker wires it: deliver, the comment's issue team, and the unrouted notice). */
   const appHook = (body: Record<string, unknown>, raw = JSON.stringify(body)) =>
@@ -1285,13 +1293,71 @@ describe("comments on a ticket and tickets in an unpicked team", () => {
     await next(ids[2]!, { outcome: "refused", words: TASK_MESSAGE_WORDS.closed });
     await next(ids[3]!, { outcome: "saved", planWaits: { sessionId: "ses_plan_1" } });
     await next(ids[4]!, { outcome: "saved", asksChanges: true });
-    expect(said(w).map(([parent]) => parent)).toEqual(ids);
+    // A comment that is not addressed to Rovara (no @mention, no command word) is never answered with a refusal: not linked, not the owner and refused are said to nobody. The saved notes are told as before.
+    expect(said(w).map(([parent]) => parent)).toEqual([ids[3], ids[4]]);
     const words = said(w).map(([, body]) => body);
-    expect(words[0]).toBe(`${AGENT_PROMPT_NOT_LINKED} ${AGENT_LINK_ACCOUNT} ${links.account}`);
-    expect(words[1]).toBe(TASK_MESSAGE_WORDS.notYours);
-    expect(words[2]).toBe(TASK_MESSAGE_WORDS.closed);
-    expect(words[3]).toMatch(/^Saved as a note\. It doesn't change the plan; use Ask for changes on the Rovara page: https:\/\/\S+$/u);
-    expect(words[4]).not.toBe(AGENT_PROMPT_HAVE);
+    expect(words[0]).toMatch(/^Saved as a note\. It doesn't change the plan; use Ask for changes on the Rovara page: https:\/\/\S+$/u);
+    expect(words[1]).not.toBe(AGENT_PROMPT_HAVE);
+    expect(w.logs.filter((e) => e.event === "linear.comment_refusal_not_said").map((e) => e.outcome)).toEqual(["not_linked", "not_yours", "refused"]);
+    void links; void TASK_MESSAGE_WORDS; void AGENT_PROMPT_NOT_LINKED; void AGENT_LINK_ACCOUNT;
+  });
+
+  it("J5-1 a command comment is a press of the one action door, as the account that wrote it, and the door's words are said ONCE under the comment", async () => {
+    const w = await withIssue();
+    w.intake.pressAnswer.next = { outcome: "done", said: "Plan approved." };
+    w.linear.addComment(WORKSPACE_A, { id: C1, issueId: ISSUE, authorId: "user-maya", body: "approve" });
+    expect(await w.appHook(commentEvent(C1))).toEqual(OK);
+    expect(w.intake.presses).toEqual([{ companyId: A, input: { account: { provider: "linear", tenant: WORKSPACE_A.id, accountId: "user-maya" }, ticket: { id: "ENG-80", url: ISSUE_URL, container: "team-a-eng" }, commentId: C1, text: "approve" } }]);
+    expect(said(w)).toEqual([[C1, "Plan approved."]]);
+    // The command is not ALSO a message to the task.
+    expect(w.intake.prompts).toEqual([]);
+  });
+
+  it("J5-2 a command on a ticket with no task is nobody's command: it falls through to the ordinary message path, which says nothing for no task", async () => {
+    const w = await withIssue();
+    w.intake.pressAnswer.next = { outcome: "no_task" };
+    w.intake.promptAnswer.next = { outcome: "no_task" };
+    w.linear.addComment(WORKSPACE_A, { id: C1, issueId: ISSUE, authorId: "user-maya", body: "approve" });
+    expect(await w.appHook(commentEvent(C1))).toEqual(OK);
+    expect(w.linear.comments).toEqual([]);
+  });
+
+  it("J5-3 a person who may not decide gets ONE short refusal per ticket, never one under every command or comment", async () => {
+    const w = await withIssue();
+    w.intake.pressAnswer.next = { outcome: "refused", reason: "not_yours", said: "Only the task's owner can do that." };
+    const ids = [1, 2, 3].map((n) => `c1c1c1c1-0000-4000-8000-00000000020${String(n)}`);
+    for (const id of ids) {
+      w.linear.addComment(WORKSPACE_A, { id, issueId: ISSUE, authorId: "user-maya", body: "approve" });
+      expect(await w.appHook(commentEvent(id))).toEqual(OK);
+    }
+    expect(said(w)).toEqual([[ids[0], "Only the task's owner can do that."]]);
+    // Another person on the same ticket is told once too.
+    w.linear.addComment(WORKSPACE_A, { id: C2, issueId: ISSUE, authorId: "user-bo", body: "reject: no" });
+    expect(await w.appHook(commentEvent(C2))).toEqual(OK);
+    expect(said(w).map(([parent]) => parent)).toEqual([ids[0], C2]);
+  });
+
+  it("J5-4 a teammate's ordinary comments get no refusal at all, under any number of comments", async () => {
+    const w = await withIssue();
+    w.intake.promptAnswer.next = { outcome: "not_yours" };
+    for (const n of [1, 2, 3, 4]) {
+      const id = `c1c1c1c1-0000-4000-8000-00000000030${String(n)}`;
+      w.linear.addComment(WORKSPACE_A, { id, issueId: ISSUE, authorId: "user-maya", body: `thoughts ${String(n)}` });
+      expect(await w.appHook(commentEvent(id))).toEqual(OK);
+    }
+    expect(w.linear.comments).toEqual([]);
+    expect(w.intake.prompts).toHaveLength(4);
+  });
+
+  it("J5-5 a refusal for a reason that is not about who they are (stale, not offered now) is said every time: it is information, not noise", async () => {
+    const w = await withIssue();
+    w.intake.pressAnswer.next = { outcome: "refused", reason: "stale", said: "This card is out of date." };
+    for (const n of [1, 2]) {
+      const id = `c1c1c1c1-0000-4000-8000-00000000040${String(n)}`;
+      w.linear.addComment(WORKSPACE_A, { id, issueId: ISSUE, authorId: "user-maya", body: "approve" });
+      expect(await w.appHook(commentEvent(id))).toEqual(OK);
+    }
+    expect(said(w)).toHaveLength(2);
   });
 
   it("J9-6 a reply to a comment is answered under the thread's top comment, never under the reply", async () => {

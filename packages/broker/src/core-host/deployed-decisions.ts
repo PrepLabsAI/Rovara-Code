@@ -17,7 +17,7 @@ import { taskOwnerView } from "../developer/task-owner-view.js";
 //
 // Rules: every read is the company's (the runtime's company, never a claim); a caller of another company, a non-member and a malformed caller get nothing; one listing reads a bounded number of tasks.
 import {
-  OrgRoleSchema, agentXError, decideWorkflow as transitionWorkflowDecision, WorkflowTransitionError,
+  OrgIdSchema, OrgRoleSchema, agentXError, decideWorkflow as transitionWorkflowDecision, WorkflowTransitionError,
   type WorkflowDecisionRequest,
   type AdapterRegistry, type OrgId, type OrgRole, type Principal, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
@@ -69,7 +69,8 @@ import type { CoreRuntime } from "./core-runtime.js";
 import type { CoreDevWiring, DeployedDecisionCaller } from "./dev-routes.js";
 import { APPROVAL_PROOF_METHOD, issueApprovalProof, issueKnownFailingApprovalProof, type HostedChatApproval, type ApprovalProofInput } from "./hosted-approvers.js";
 import type { ChatThreads } from "./chat-threads.js";
-import { type PlanCheckPoint } from "@agentx/contracts";
+import type { TicketChannelSeam } from "./ticket-threads.js";
+import { setupChangeLines, type PlanCheckPoint } from "@agentx/contracts";
 
 /** The company's own records of its people, as the broker keeps them. A read that fails throws (the caller refuses); `undefined` is "none". */
 export interface DeployedPeople {
@@ -152,16 +153,25 @@ export const liveCompanyRoleOf = (people: DeployedPeople, companyId: OrgId) => a
 /**
  * HW5b: the chat the approvers point lets a person approve a low or medium risk plan in, from the deployment's chat seam (`ChatThreads`) and the company's own records of its people. ONE chat that can name a person
  * (`personOf`), else none (the install takes the page's proof alone). Everything is read at each use: the workspace's company, the account's link or sign-in, the person's live membership in THAT company and their project grant.
+ * CONNECTORS J5: the ticket sources (`tickets`: Linear, Jira) join the same approval with their own method each, their tenant's company and their account's link answered by their own seam (`core-host/ticket-threads.ts`), so a press
+ * from a ticket comment is judged by exactly the chat's rules. They ride on the chat: no chat, no ticket presses.
  */
-export function hostedChatApproval(threads: Pick<ChatThreads, "channels" | "companyOf" | "personOf"> | undefined, people: DeployedPeople, key: Buffer | undefined): HostedChatApproval | undefined {
+export function hostedChatApproval(threads: Pick<ChatThreads, "channels" | "companyOf" | "personOf"> | undefined, people: DeployedPeople, key: Buffer | undefined, tickets?: Readonly<Record<string, TicketChannelSeam>>): HostedChatApproval | undefined {
   const personOf = threads?.personOf;
   // A seam of a test double may carry no `channels` at all: then it names no chat.
   const channels: readonly string[] | undefined = threads?.channels;
   const channel = channels !== undefined && channels.length === 1 ? channels[0] : undefined;
   if (threads === undefined || personOf === undefined || channel === undefined || key === undefined) return undefined;
+  const ticket = (name: string): TicketChannelSeam | undefined => (tickets !== undefined && name !== channel && Object.hasOwn(tickets, name) ? tickets[name] : undefined);
+  const ticketNames = tickets === undefined ? [] : Object.keys(tickets).filter((name) => name !== channel);
   return {
-    channel, key, companyOf: threads.companyOf,
-    personOf: async (companyId, account) => (await personOf.call(threads, companyId, { channel: account.provider, tenant: account.tenant, userId: account.accountId }))?.personId,
+    channel, key, ...(ticketNames.length === 0 ? {} : { tickets: ticketNames }),
+    companyOf: async (where) => { const own = ticket(where.channel); return own === undefined ? await threads.companyOf(where) : await own.companyOf(where.tenant); },
+    personOf: async (companyId, account) => {
+      const own = ticket(account.provider);
+      if (own !== undefined) return (await own.personOf(OrgIdSchema.parse(companyId), account.accountId, account.tenant))?.personId;
+      return (await personOf.call(threads, companyId, { channel: account.provider, tenant: account.tenant, userId: account.accountId }))?.personId;
+    },
     // A chat press is not a request whose answer can be retried as a 503: a failed read refuses the press, as before.
     holdsProjectGrant: async (companyId, personId, project) => {
       try { return (await liveMemberRole(people, companyId, personId)) !== undefined && (await liveGrant(people, personId, project)) !== undefined; } catch { return false; }

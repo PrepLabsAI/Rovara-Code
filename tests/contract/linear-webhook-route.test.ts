@@ -11,6 +11,7 @@ import { CONNECTOR_SECRET_PREFIX, environmentConnectorSecretPrefix, HEALTH_ALARM
 import { ControlPlaneStack } from "../../infra/lib/control-plane.js";
 import { GITHUB_WEBHOOK_ROUTE } from "../../infra/lib/github-webhook.js";
 import { LINEAR_WEBHOOK_ROUTE } from "../../infra/lib/linear-webhook.js";
+import { JIRA_BELL_ROUTE, JIRA_BELL_THROTTLE } from "../../infra/lib/sources-poll.js";
 import { environmentNaming, legacyNaming } from "../../infra/lib/naming.js";
 import { LINEAR_APP_SECRET_LEAF, linearAppSecretName } from "../../packages/broker/src/aws/linear-connections.js";
 import { LINEAR_WEBHOOK_PATH } from "../../packages/broker/src/aws/linear-app-webhook.js";
@@ -149,11 +150,13 @@ describe.each([
   it("throttles the route at the stage (20 a second, burst 100, detailed metrics), merged with the other routes' settings: nothing is overwritten", () => {
     const stage = entries(template, "AWS::ApiGatewayV2::Stage")[0]![1];
     const settings = stage.Properties.RouteSettings as Record<string, Json>;
-    expect(Object.keys(settings).sort()).toEqual(["ANY /review/{proxy+}", "ANY /v1/app/{proxy+}", "ANY /v1/auth/{proxy+}", "ANY /v1/dev/{proxy+}", GITHUB_WEBHOOK_ROUTE, LINEAR_WEBHOOK_ROUTE].sort());
+    expect(Object.keys(settings).sort()).toEqual(["ANY /review/{proxy+}", "ANY /v1/app/{proxy+}", "ANY /v1/auth/{proxy+}", "ANY /v1/dev/{proxy+}", GITHUB_WEBHOOK_ROUTE, LINEAR_WEBHOOK_ROUTE, JIRA_BELL_ROUTE].sort());
     expect(settings[LINEAR_WEBHOOK_ROUTE]).toEqual({ ThrottlingBurstLimit: 100, ThrottlingRateLimit: 20, DetailedMetricsEnabled: true });
     // The GitHub route's throttle and the sign-in routes' are as they were.
     expect(settings[GITHUB_WEBHOOK_ROUTE]).toEqual({ ThrottlingBurstLimit: 100, ThrottlingRateLimit: 20, DetailedMetricsEnabled: true });
-    for (const key of Object.keys(settings).filter((candidate) => candidate !== GITHUB_WEBHOOK_ROUTE && candidate !== LINEAR_WEBHOOK_ROUTE)) expect(settings[key], key).toEqual({ ThrottlingBurstLimit: 200, ThrottlingRateLimit: 50 });
+    // CONNECTORS J4: the Jira bell's own throttle (infra/lib/sources-poll.ts; pinned in api-throttle.test.ts).
+    expect(settings[JIRA_BELL_ROUTE]).toEqual(JIRA_BELL_THROTTLE);
+    for (const key of Object.keys(settings).filter((candidate) => candidate !== GITHUB_WEBHOOK_ROUTE && candidate !== LINEAR_WEBHOOK_ROUTE && candidate !== JIRA_BELL_ROUTE)) expect(settings[key], key).toEqual({ ThrottlingBurstLimit: 200, ThrottlingRateLimit: 50 });
     // A route setting names a route that must exist first, and the route is still unauthenticated at the gateway.
     expect([stage.DependsOn].flat()).toContain("LinearWebhookRoute");
     expect(template.Resources.LinearWebhookRoute!.Properties.RouteKey).toBe(LINEAR_WEBHOOK_ROUTE);

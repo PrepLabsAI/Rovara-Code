@@ -8,6 +8,7 @@ import { InputFieldSchema, type InputField } from "./task-actions.js";
 import { PlanCardApprovalFieldSchema, PlanCardViewSchema, type PlanCardApprovalField, type PlanCardView } from "./plan-one-screen.js";
 import { PersonRefSchema, TaskViewActionIdSchema, TaskViewActionSchema, type PersonRef, type TaskViewAction } from "./task-view-action.js";
 import { maybe, listOf, shortText } from "./tolerant-read.js";
+import { ConnectorIdSchema } from "./source-connector.js";
 import { TaskWaitSchema, TypedStopSchema, type TaskWait, type TypedStop } from "./typed-stop.js";
 
 export const TASK_VIEW_STAGES = ["plan", "build", "proof", "pull_request", "done"] as const;
@@ -17,8 +18,11 @@ export const TASK_VIEW_STATUSES = ["queued", "working", "needs_you", "waiting", 
 export type TaskViewStatus = (typeof TASK_VIEW_STATUSES)[number];
 export const TASK_VIEW_OUTCOMES = ["merged", "answered", "closed"] as const;
 export type TaskViewOutcome = (typeof TASK_VIEW_OUTCOMES)[number];
-export const TASK_SOURCE_KINDS = ["web", "slack", "linear", "github", "api"] as const;
+/** The kinds a task says it came from. A connector of the source registry (`core/sources/registry.ts`) adds its own id here when it ships (Jira did); a reader that does not know a kind reads it tolerantly (`openEnum`). */
+export const TASK_SOURCE_KINDS = ["web", "slack", "linear", "jira", "github", "api"] as const;
 export type TaskSourceKind = (typeof TASK_SOURCE_KINDS)[number];
+/** The view's `source` for a task, minus who asked: the closed `kind`, and the source connector (`source-connector.ts`) and its one display name when the registry names it. */
+export interface TaskSourceRef { kind: TaskSourceKind; connector?: string | undefined; label?: string | undefined }
 export const TASK_MOVE_WHO = ["you", "person", "role", "rovara", "nobody"] as const;
 export type TaskMoveWho = (typeof TASK_MOVE_WHO)[number];
 export const TASK_PR_STATES = ["draft", "open", "merged", "closed"] as const;
@@ -74,7 +78,8 @@ export type TaskView = {
   version: number;
   project: { id: string; name: string };
   /** A kind a newer Code adds reads as "unknown". */
-  source: { kind: TaskSourceKind | typeof UNKNOWN; requestedBy: PersonRef };
+  /** `kind` is one of the five closed words; `connector` and `label` name the source connector (`source-connector.ts`) and its one display name, so a source added later is shown by its own name and never as "api". */
+  source: { kind: TaskSourceKind | typeof UNKNOWN; connector?: string | undefined; label?: string | undefined; requestedBy: PersonRef };
   /** The request as given, never rewritten. */
   asked: string;
   /** The short title Rovara wrote, at most 80 characters. */
@@ -189,7 +194,7 @@ export const TaskViewSchema: z.ZodType<TaskView, unknown> = z.looseObject({
   id: z.string().min(1).max(256),
   version: z.number().int().nonnegative(),
   project: z.looseObject({ id: z.string().min(1).max(256), name: shortText(120) }),
-  source: z.looseObject({ kind: openEnum(TASK_SOURCE_KINDS), requestedBy: PersonRefSchema }),
+  source: z.looseObject({ kind: openEnum(TASK_SOURCE_KINDS), connector: maybe(ConnectorIdSchema), label: maybe(shortText(40)), requestedBy: PersonRefSchema }),
   asked: z.string().max(100_000),
   title: shortText(TASK_VIEW_TITLE_MAX),
   stage: z.enum(TASK_VIEW_STAGES),

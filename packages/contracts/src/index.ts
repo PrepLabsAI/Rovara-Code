@@ -611,3 +611,6 @@ export * from "./signed-in-check-reconcile.js";
 export * from "./signed-in-check.js";
 export * from "./signed-in-plan.js";
 export * from "./signed-in-sign-up-setup.js";
+export * from "./source-connector.js";
+export * from "./source-manifests.js";
+export * from "./source-connection.js";

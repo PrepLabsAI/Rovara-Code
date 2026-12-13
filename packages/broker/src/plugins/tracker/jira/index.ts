@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import {
   SubjectCommentSchema, TrackerItemSchema, TrackerParentSchema, TrackerSearchError, TrackerWriteRefusedError, agentXError, HostScopeSchema,
-  type HostScope, type NeutralStatus, type SubjectCommentsPage, type Tracker, type TrackerAskedItem, type TrackerAskedQuery, type TrackerCapabilities, type TrackerCommentOptions, type TrackerCommentResult, type TrackerItem, type TrackerItemRef, type UntrustedText,
+  type ChangeRequestRef, type HostScope, type NeutralStatus, type SubjectCommentsPage, type Tracker, type TrackerAskedItem, type TrackerAskedQuery, type TrackerCapabilities, type TrackerCommentOptions, type TrackerCommentResult, type TrackerItem, type TrackerItemRef, type UntrustedText,
 } from "@agentx/contracts";
 
 export const JIRA_TRACKER_KIND = "jira";
@@ -21,7 +21,11 @@ export const JIRA_MARKER_PROPERTY = "rovara.ticket-update";
 /** A Jira comment's id is a number. */
 const JIRA_COMMENT_ID = /^[0-9]{1,18}$/u;
 export const JIRA_KEY = /^[A-Z][A-Z0-9_]{0,30}-[1-9][0-9]{0,9}$/u;
+/** A Jira project key (the letters before the dash in an issue key). */
+export const JIRA_PROJECT_KEY = /^[A-Z][A-Z0-9_]{0,30}$/u;
 const ATLASSIAN_HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.atlassian\.net$/u;
+/** Jira's status categories in the order work moves through them. */
+const CATEGORY_RANK: Readonly<Record<string, number>> = { new: 0, indeterminate: 1, done: 2 };
 /** Comments read per page. A page past the last the caller will take is still offered (`nextPage`), so the caller says the read is not whole instead of taking the oldest part of it. */
 export const JIRA_COMMENTS_PER_PAGE = 100;
 const JIRA_LABEL = /^[^"\\\p{Cc}]{1,100}$/u;
@@ -52,6 +56,20 @@ export interface JiraApiOptions {
   /** The token's account is a service account made for Rovara (its acts are Rovara's own, and start nothing). Default false: a laptop's token is the owner's. */
   ownAccountIsRovara?: boolean;
   fetch?: typeof fetch | undefined;
+  /**
+   * CONNECTORS J1: where the calls go when the token is a SCOPED API token, which Atlassian only accepts at its gateway (`https://api.atlassian.com/ex/jira/<cloud id>`), never at the site. `site` is still the tenant (the account ids
+   * are per site, and the issue links are the site's). Only that one gateway shape is taken; any other address is refused.
+   */
+  base?: string | undefined;
+  /** The token's own account id, known from the connection's live check: no `/myself` read per comment. Absent: read once and kept. */
+  selfAccountId?: string | undefined;
+}
+
+const GATEWAY_BASE = /^https:\/\/api\.atlassian\.com\/ex\/jira\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+/** The gateway address of a site's cloud id, or undefined when the id is not the id shape Atlassian uses (a value from outside never builds an address). */
+export function jiraGatewayBase(cloudId: string | undefined): string | undefined {
+  const base = cloudId === undefined ? undefined : `https://api.atlassian.com/ex/jira/${cloudId.toLowerCase()}`;
+  return base !== undefined && GATEWAY_BASE.test(base) ? base : undefined;
 }
 
 const rec = (value: unknown): Record<string, unknown> => (value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {});
@@ -67,6 +85,24 @@ function epicParent(fields: Record<string, unknown>, site: string) {
   if (key === undefined || !JIRA_KEY.test(key)) return {};
   const parsed = TrackerParentSchema.safeParse({ kind: "epic", id: `${new URL(site).hostname}/${key}`, title: cut(str(facts["summary"]) ?? "", 200), url: `${site}/browse/${key}` });
   return parsed.success ? { parent: parsed.data } : {};
+}
+
+/** The JQL that holds a read to one Jira project, when a source names one (any other `connection` is a laptop's name, not a project key). */
+function projectClause(connection: string | undefined): string {
+  return connection !== undefined && JIRA_PROJECT_KEY.test(connection) ? `project = "${connection}" AND ` : "";
+}
+
+/** The comment the key's own account wrote with this marker (an earlier try that was posted), or undefined. Only the key's own account counts, so someone else's comment carrying the marker cannot hold ours back. */
+function markedComment(comments: readonly unknown[], me: string | undefined, marker: string): Record<string, unknown> | undefined {
+  if (me === undefined) return undefined;
+  return comments.map(rec).find((comment) => rec(comment["author"])["accountId"] === me
+    && arr(comment["properties"]).some((property) => rec(property)["key"] === JIRA_MARKER_PROPERTY && rec(rec(property)["value"])["id"] === marker));
+}
+
+/** Whether a move from one status category to another goes forward or stays level (both must be known). */
+function movesForward(from: unknown, to: unknown): boolean {
+  const a = CATEGORY_RANK[str(from) ?? ""], b = CATEGORY_RANK[str(to) ?? ""];
+  return a !== undefined && b !== undefined && b >= a;
 }
 
 const unavailable = () => agentXError("RUNTIME_UNAVAILABLE", "Jira could not be reached just now.");
@@ -155,18 +191,43 @@ function keyOf(ref: TrackerItemRef): string {
   return ref.id;
 }
 
-export function jiraTracker(options: JiraApiOptions): Tracker {
+/** What the hosted comment reader needs beyond the port: the keys of the issues of some projects that changed lately (so only those have their comments read). */
+export interface JiraTracker extends Tracker {
+  updatedKeys(query: { projects: readonly string[]; sinceMinutes: number; limit: number; signal?: AbortSignal | undefined }, scope: HostScope): Promise<string[]>;
+}
+
+export function jiraTracker(options: JiraApiOptions): JiraTracker {
   const site = jiraSiteOf(options.site);
   if (site === undefined) throw agentXError("CONFIG_INVALID", "the Jira site must be an https address on atlassian.net");
   const fetchImpl = options.fetch ?? fetch;
   const meIsRovara = options.ownAccountIsRovara === true;
+  if (options.base !== undefined && !GATEWAY_BASE.test(options.base)) throw agentXError("CONFIG_INVALID", "the Jira gateway address is not an Atlassian gateway address");
+  const callBase = options.base ?? site;
+
+  let selfCached: string | undefined = options.selfAccountId;
+  /** The key's own account id: given by the connection, else read once and kept (no `/myself` read per comment). */
+  async function myself(): Promise<string | undefined> {
+    if (selfCached !== undefined) return selfCached;
+    const answer = await call("/rest/api/3/myself");
+    selfCached = answer.status === 200 ? str(rec(answer.body)["accountId"]) : undefined;
+    return selfCached;
+  }
+
+  /** The key's own account for a search: the connection's, else read once (a refusal here is the search's `CONNECTION_REFUSED`). */
+  async function ownAccountForSearch(signal: AbortSignal): Promise<string | undefined> {
+    if (selfCached !== undefined) return selfCached;
+    const answer = await call("/rest/api/3/myself", { signal });
+    if (refused(answer.status)) throw new TrackerSearchError("CONNECTION_REFUSED");
+    selfCached = str(rec(answer.body)["accountId"]);
+    return selfCached;
+  }
 
   async function call(path: string, init: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<{ status: number; body: unknown }> {
     const token = await options.apiToken();
     if (token === undefined) throw new TrackerWriteRefusedError("not_connected");
     let response: Response;
     try {
-      response = await fetchImpl(`${site}${path}`, {
+      response = await fetchImpl(`${callBase}${path}`, {
         method: init.method ?? "GET",
         headers: { authorization: `Basic ${Buffer.from(`${options.email}:${token}`).toString("base64")}`, accept: "application/json", ...(init.body === undefined ? {} : { "content-type": "application/json" }) },
         redirect: "error", signal: init.signal === undefined ? AbortSignal.timeout(TIMEOUT_MS) : AbortSignal.any([init.signal, AbortSignal.timeout(TIMEOUT_MS)]), ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
@@ -207,9 +268,23 @@ export function jiraTracker(options: JiraApiOptions): Tracker {
     return undefined;
   }
 
-  const capabilities: TrackerCapabilities = { startTasks: true, comment: true, status: true, link: false, events: "poll", intake: true };
+  /** A write the tracker refused (no access, no such issue) is a refusal, never a fault. */
+  function writeRefusal(status: number): void {
+    if (refused(status)) throw new TrackerWriteRefusedError("needs_write_access");
+    if (status === 404) throw new TrackerWriteRefusedError("not_found");
+  }
 
-  const tracker: Tracker = {
+  /** The issue's status as Jira has it now (its name and category). */
+  async function currentStatusOf(key: string): Promise<Record<string, unknown>> {
+    const answer = await call(`/rest/api/3/issue/${encodeURIComponent(key)}?fields=status`);
+    writeRefusal(answer.status);
+    if (answer.status !== 200) throw unavailable();
+    return rec(rec(rec(answer.body)["fields"])["status"]);
+  }
+
+  const capabilities: TrackerCapabilities = { startTasks: true, comment: true, status: true, link: true, events: "poll", intake: true };
+
+  const tracker: JiraTracker = {
     kind: JIRA_TRACKER_KIND,
     capabilities,
     async readItem(ref: TrackerItemRef, scope: HostScope): Promise<TrackerItem> {
@@ -233,6 +308,18 @@ export function jiraTracker(options: JiraApiOptions): Tracker {
       });
     },
 
+    async updatedKeys(query, scope) {
+      checkedScope(scope);
+      const projects = query.projects.filter((key) => JIRA_PROJECT_KEY.test(key));
+      if (projects.length === 0) return [];
+      const minutes = Math.max(1, Math.min(Math.floor(query.sinceMinutes), 60));
+      const params = new URLSearchParams({ jql: `project in (${projects.map((key) => `"${key}"`).join(", ")}) AND updated >= -${String(minutes)}m ORDER BY updated DESC`, maxResults: String(Math.max(1, Math.min(query.limit, 50))), fields: "summary" });
+      const answer = await call(`/rest/api/3/search/jql?${params.toString()}`, query.signal === undefined ? {} : { signal: query.signal });
+      if (refused(answer.status)) throw new TrackerWriteRefusedError("needs_write_access");
+      if (answer.status !== 200) throw unavailable();
+      return arr(rec(answer.body)["issues"]).map((raw) => str(rec(raw)["key"])).filter((key): key is string => key !== undefined && JIRA_KEY.test(key));
+    },
+
     async comment(ref: TrackerItemRef, body: UntrustedText, scope: HostScope, commentOptions?: TrackerCommentOptions): Promise<TrackerCommentResult | void> {
       checkedScope(scope);
       const key = keyOf(ref);
@@ -246,9 +333,7 @@ export function jiraTracker(options: JiraApiOptions): Tracker {
       if (recent.status === 404) throw new TrackerWriteRefusedError("not_found");
       if (recent.status !== 200) throw unavailable();
       // Only a comment the key's OWN account wrote counts, so someone else's comment carrying the marker cannot hold ours back.
-      const me = await call("/rest/api/3/myself").then((answer) => (answer.status === 200 ? str(rec(answer.body)["accountId"]) : undefined));
-      const earlier = me === undefined ? undefined : arr(rec(recent.body)["comments"]).map(rec).find((comment) => rec(comment["author"])["accountId"] === me
-        && arr(comment["properties"]).some((property) => rec(property)["key"] === JIRA_MARKER_PROPERTY && rec(rec(property)["value"])["id"] === marker));
+      const earlier = markedComment(arr(rec(recent.body)["comments"]), await myself(), marker);
       // The same update again is the same comment: its id is answered, so the caller can edit it.
       if (earlier !== undefined) return JIRA_COMMENT_ID.test(str(earlier["id"]) ?? "") ? { commentId: str(earlier["id"])! } : undefined;
       const paragraphs = body.split("\n").filter((line) => line !== "").map((line) => ({ type: "paragraph", content: [{ type: "text", text: line }] }));
@@ -274,7 +359,7 @@ export function jiraTracker(options: JiraApiOptions): Tracker {
       if (refused(found.status)) throw new TrackerWriteRefusedError("needs_write_access");
       if (found.status === 404) throw new TrackerWriteRefusedError("not_found");
       if (found.status !== 200) throw unavailable();
-      const me = await call("/rest/api/3/myself").then((answer) => (answer.status === 200 ? str(rec(answer.body)["accountId"]) : undefined));
+      const me = await myself();
       const comment = rec(found.body);
       if (str(comment["id"]) !== commentId || me === undefined || rec(comment["author"])["accountId"] !== me || !arr(comment["properties"]).some((property) => rec(property)["key"] === JIRA_MARKER_PROPERTY)) throw new TrackerWriteRefusedError("not_found");
       const paragraphs = body.split("\n").filter((line) => line !== "").map((line) => ({ type: "paragraph", content: [{ type: "text", text: line }] }));
@@ -284,22 +369,40 @@ export function jiraTracker(options: JiraApiOptions): Tracker {
       if (written.status !== 200 && written.status !== 204) throw unavailable();
     },
 
-    async setStatusByName(ref: TrackerItemRef, name: string, scope: HostScope): Promise<"moved" | "no_such_status"> {
+    async setStatusByName(ref: TrackerItemRef, name: string, scope: HostScope): Promise<"moved" | "no_such_status" | "not_forward"> {
       checkedScope(scope);
       const key = keyOf(ref);
       const path = `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`;
-      const listed = await call(path);
-      if (refused(listed.status)) throw new TrackerWriteRefusedError("needs_write_access");
-      if (listed.status === 404) throw new TrackerWriteRefusedError("not_found");
-      if (listed.status !== 200) throw unavailable();
       const wanted = name.toLowerCase();
+      // Forward only: an issue already further along (or finished) is left where it is, and one already in the status named is there. The order is Jira's own status categories (to do, in progress, done).
+      const status = await currentStatusOf(key);
+      if (lower(status["name"]) === wanted) return "moved";
+      const listed = await call(path);
+      writeRefusal(listed.status);
+      if (listed.status !== 200) throw unavailable();
       const transition = arr(rec(listed.body)["transitions"]).map(rec).find((entry) => lower(rec(entry["to"])["name"]) === wanted || lower(entry["name"]) === wanted);
       if (transition === undefined || typeof transition["id"] !== "string") return "no_such_status";
+      // A category that is not known on either side proves nothing about direction: the move is not made.
+      if (!movesForward(rec(status["statusCategory"])["key"], rec(rec(transition["to"])["statusCategory"])["key"])) return "not_forward";
       const moved = await call(path, { method: "POST", body: { transition: { id: transition["id"] } } });
-      if (refused(moved.status)) throw new TrackerWriteRefusedError("needs_write_access");
-      if (moved.status === 404) throw new TrackerWriteRefusedError("not_found");
+      writeRefusal(moved.status);
+      // A transition that needs a field filled in on its screen is a 400: the status is left, and the comment still stands (a refusal never fails the task).
+      if (moved.status === 400) return "no_such_status";
       if (moved.status !== 204 && moved.status !== 200) throw unavailable();
       return "moved";
+    },
+
+    /** The pull request's link on the issue (a remote link, one per change request: `globalId` makes the same link an update, never a second one). */
+    async link(ref: TrackerItemRef, changeRequest: ChangeRequestRef, scope: HostScope): Promise<void> {
+      checkedScope(scope);
+      const key = keyOf(ref);
+      const url = changeRequest.url;
+      if (url === undefined || !/^https:\/\//u.test(url)) return;
+      const globalId = `rovara:${createHash("sha256").update(`${changeRequest.repository.url}\0${changeRequest.id}`).digest("hex").slice(0, 32)}`;
+      const written = await call(`/rest/api/3/issue/${encodeURIComponent(key)}/remotelink`, { method: "POST", body: { globalId, object: { url, title: cut(`Pull request ${changeRequest.id}`, 200) } } });
+      if (refused(written.status)) throw new TrackerWriteRefusedError("needs_write_access");
+      if (written.status === 404) throw new TrackerWriteRefusedError("not_found");
+      if (written.status !== 200 && written.status !== 201) throw unavailable();
     },
 
     /**
@@ -331,9 +434,12 @@ export function jiraTracker(options: JiraApiOptions): Tracker {
         const author = rec(comment["author"]);
         const accountId = str(author["accountId"]);
         const own = arr(comment["properties"]).some((property) => rec(property)["key"] === JIRA_MARKER_PROPERTY);
+        // A comment edited by anyone but its author (a Jira admin may edit every comment) says what its author never wrote: it is nobody's, so it is never pressed or delivered as the author's.
+        const editor = str(rec(comment["updateAuthor"])["accountId"]);
+        const editedByAnother = updated > created && editor !== accountId;
         const parsed = SubjectCommentSchema.safeParse({
           id, subject: { kind: "item", ref: item },
-          author: { login: cut(str(author["displayName"]) ?? accountId ?? "unknown", 200), ...(accountId === undefined ? {} : { hostUserId: accountId }), isBot: own || str(author["accountType"]) !== "atlassian" || accountId === undefined },
+          author: { login: cut(str(author["displayName"]) ?? accountId ?? "unknown", 200), ...(accountId === undefined ? {} : { hostUserId: accountId }), isBot: own || editedByAnother || str(author["accountType"]) !== "atlassian" || accountId === undefined },
           body: cut(adfText(comment["body"]), 65_536), createdAt: new Date(created).toISOString(), updatedAt: new Date(updated).toISOString(),
         });
         return parsed.success ? [parsed.data] : [];
@@ -363,13 +469,12 @@ export function jiraTracker(options: JiraApiOptions): Tracker {
           clauses.push(`labels = "${label}"`);
         }
         if (query.when.assignedToRovara === true) {
-          const answer = await call("/rest/api/3/myself", { signal: query.signal });
-          if (refused(answer.status)) throw new TrackerSearchError("CONNECTION_REFUSED");
-          me = str(rec(answer.body)["accountId"]);
+          me = await ownAccountForSearch(query.signal);
           clauses.push("assignee = currentUser()");
         }
         if (clauses.length === 0) return [];
-        const jql = `(${clauses.join(" OR ")}) AND statusCategory != Done ORDER BY updated DESC`;
+        // CONNECTORS J1: a source names the Jira project it reads in `connection` (a project key; any other name is a laptop's and is not a Jira project here), so a project of Rovara reads one Jira project, never the whole site.
+        const jql = `${projectClause(query.connection)}(${clauses.join(" OR ")}) AND statusCategory != Done ORDER BY updated DESC`;
         const params = new URLSearchParams({ jql, maxResults: String(Math.min(query.limit, 50)), fields: "summary,description,labels,assignee,reporter,project,parent", expand: "changelog" });
         const answer = await call(`/rest/api/3/search/jql?${params.toString()}`, { signal: query.signal });
         if (refused(answer.status)) throw new TrackerSearchError("CONNECTION_REFUSED");

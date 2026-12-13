@@ -15,10 +15,13 @@
 //      An Issue or AgentSessionEvent whose team NO project picked is not dropped silently: it is handed once to `deliverUnrouted`, which says on the ticket (or in the session) that no Rovara project is connected to the team
 //      when the event clearly asks Rovara. A company that is not connected gets a log line and nothing else. Every other type is logged by name (type and action only, never a body) and is a 200.
 // The per-project hook secret path (an API-key project's own Linear webhook, `linearTracker({ hook })`) is untouched: it verifies with the same function and its own secret.
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { verifyLinearSignature } from "../plugins/tracker/linear/webhook.js";
 import type { LinearAppSettings, LinearConnections } from "./linear-connections.js";
-import { errorBody, type ErrorEnvelope } from "@agentx/contracts";
+import { errorBody, LINEAR_MANIFEST, type ErrorEnvelope } from "@agentx/contracts";
+import type { InboundContext, InboundFace, SourceConnector, SourceIntent } from "../core/sources/connector.js";
+import { createSourceIngress, type IngressStore } from "../core/sources/ingress.js";
 
 export const LINEAR_WEBHOOK_PATH = "/v1/linear/webhooks";
 /** How far `webhookTimestamp` may be from now. */
@@ -131,105 +134,112 @@ function signatureFailed(wiring: LinearWebhookWiring, rawBody: string): void {
   try { wiring.log({ event: "linear.webhook_signature_failed", ...(organizationId === undefined ? {} : { organizationId }) }); } catch { /* a log that fails changes nothing */ }
 }
 
-type WebhookEnvelope = z.infer<typeof Envelope>;
-
-/** Steps 1 to 3 of a delivery: the signature over the raw bytes, a fresh time stamp, and the delivery taken once. Either the parsed delivery, or the fixed answer to send. */
-async function acceptedDelivery(wiring: LinearWebhookWiring, app: LinearAppSettings, input: { rawBody: string | undefined; headers: Readonly<Record<string, string | undefined>> }): Promise<{ answer: LinearWebhookAnswer } | { rawBody: string; parsedBody: unknown; envelope: WebhookEnvelope }> {
-  if (input.rawBody === undefined) return { answer: refused() };
-  const raw = Buffer.from(input.rawBody, "utf8");
-  if (raw.byteLength > MAX_BODY_BYTES) return { answer: refused() };
-  // 1. The signature, over the raw bytes, before anything is parsed.
-  if (!verifyLinearSignature(raw, input.headers, app.webhookSecret)) {
-    signatureFailed(wiring, input.rawBody);
-    return { answer: refused() };
-  }
-  let parsedBody: unknown;
-  try { parsedBody = JSON.parse(input.rawBody); } catch { return { answer: refused() }; }
-  const envelope = Envelope.safeParse(parsedBody);
-  if (!envelope.success) return { answer: refused() };
-  // 2. Fresh: within the window either way (a future stamp is no more trusted than an old one).
-  if (Math.abs(wiring.now() - envelope.data.webhookTimestamp) > LINEAR_WEBHOOK_WINDOW_MS) return { answer: refused() };
-  // 3. Once.
-  try { if (!await wiring.connections.takeDelivery(input.rawBody)) return { answer: OK }; } catch { return { answer: unavailable() }; }
-  return { rawBody: input.rawBody, parsedBody, envelope: envelope.data };
+/**
+ * CONNECTORS F1: Linear as a source connector. `verify` is steps 1 and 2 above (the signature over the raw bytes, then the window), `normalise` is steps 5 and 6 (the revoke, the connection check, the team and the company's
+ * projects), and the pipeline (`core/sources/ingress.ts`) does the rest the same way for every source: the claim, the company of the workspace, the handlers, the release on failure. The words and the logs are unchanged.
+ */
+export function linearSourceConnector(wiring: LinearWebhookWiring): SourceConnector {
+  const inbound: InboundFace = {
+    words: { refused: WEBHOOK_REFUSED, notSetUp: WEBHOOK_NOT_SET_UP },
+    async verify(delivery, now) {
+      let app: LinearAppSettings | undefined;
+      try { app = await wiring.app(); } catch { app = undefined; }
+      if (app === undefined) return { ok: false, reason: "not_set_up" };
+      if (delivery.rawBody === undefined) return { ok: false, reason: "refused" };
+      const raw = Buffer.from(delivery.rawBody, "utf8");
+      if (raw.byteLength > MAX_BODY_BYTES) return { ok: false, reason: "refused" };
+      // 1. The signature, over the raw bytes, before anything is parsed.
+      if (!verifyLinearSignature(raw, delivery.headers, app.webhookSecret)) {
+        signatureFailed(wiring, delivery.rawBody);
+        return { ok: false, reason: "refused" };
+      }
+      let parsedBody: unknown;
+      try { parsedBody = JSON.parse(delivery.rawBody); } catch { return { ok: false, reason: "refused" }; }
+      const envelope = Envelope.safeParse(parsedBody);
+      if (!envelope.success) return { ok: false, reason: "refused" };
+      // 2. Fresh: within the window either way (a future stamp is no more trusted than an old one).
+      if (Math.abs(now - envelope.data.webhookTimestamp) > LINEAR_WEBHOOK_WINDOW_MS) return { ok: false, reason: "refused" };
+      return { ok: true, delivery: { id: createHash("sha256").update(delivery.rawBody).digest("hex"), tenant: envelope.data.organizationId, parsed: parsedBody, raw: delivery.rawBody } };
+    },
+    async normalise(delivery, context) {
+      const parsedBody = delivery.parsed;
+      const { type, action } = Envelope.parse(parsedBody);
+      const organizationId = delivery.tenant;
+      const { companyId } = context;
+      let app: LinearAppSettings | undefined;
+      try { app = await wiring.app(); } catch { app = undefined; }
+      if (app === undefined) throw new Error("not set up");
+      // 5. The app was revoked in that workspace.
+      if (type === "OAuthApp" && action === "revoked") {
+        const revoked = Revoked.safeParse(parsedBody);
+        // A revoke naming another app's client is not this app's.
+        if (revoked.success && revoked.data.oauthClientId != null && revoked.data.oauthClientId !== app.clientId) return [];
+        return [{ type: "lifecycle", event: "revoked" }];
+      }
+      const ringing = ringingType(wiring, { companyId, type, action, body: parsedBody, clientId: app.clientId });
+      if (ringing === undefined) return [];
+      // 6. Only a connected company's projects, and only those whose picked team is the event's.
+      const connection = await wiring.connections.connection(companyId);
+      if (connection === undefined || connection.status !== "connected" || connection.organizationId !== organizationId) {
+        // PR 20: no intake for a company whose connection needs reconnecting or is gone; said once per event, ids only (Cloud shows the notice, PR 13).
+        wiring.log({ companyId, event: "linear.webhook_not_connected", reason: connection === undefined ? "not_connected" : connection.status !== "connected" ? connection.status : "other_workspace", type: ringing, action });
+        return [];
+      }
+      const picks = await wiring.connections.teamPicks(companyId);
+      let teamId = teamOf(parsedBody, ringing);
+      // A comment whose body does not say its issue's team: the team is read from Linear, but only when some team is picked at all (nothing is spent for a company that listens to no team).
+      if (teamId === undefined && ringing === "Comment" && picks.length > 0 && wiring.issueTeam !== undefined) {
+        const issueId = commentIssueOf(parsedBody);
+        if (issueId !== undefined) teamId = await wiring.issueTeam(companyId, issueId);
+      }
+      if (teamId === undefined) {
+        wiring.log({ companyId, event: "linear.webhook_ignored", type: ringing, action: named(action), reason: "no_team" });
+        return [];
+      }
+      const team = teamId;
+      const projects = picks.filter((pick) => pick.teamId.toLowerCase() === team.toLowerCase()).map((pick) => pick.project);
+      const event = { kind: ringing, action, body: parsedBody };
+      const intents: SourceIntent[] = [];
+      if (projects.length === 0 && ringing !== "Comment") {
+        // A ticket (or session) in a team nobody picked is not dropped without a word: the intake says once that no project is connected, when the event clearly asks Rovara.
+        wiring.log({ companyId, event: "linear.webhook_unrouted", type: ringing, action: named(action) });
+        intents.push({ type: "unrouted", container: team, event });
+      }
+      // The ticket's words and its actor are re-read from Linear by `deliver`: the delivery only says "look at this".
+      for (const project of projects) intents.push(ringing === "Comment" ? { type: "message", container: team, project, actor: { kind: "unknown" }, event } : { type: "start", container: team, project, attribution: "reread_required", event });
+      return intents;
+    },
+  };
+  return { manifest: LINEAR_MANIFEST, inbound };
 }
 
-/** The company's connection is usable for this event: connected, and to the workspace that sent it. Otherwise one line (ids only) says why. */
-async function connectedFor(wiring: LinearWebhookWiring, companyId: string, envelope: WebhookEnvelope, ringing: string): Promise<boolean> {
-  const connection = await wiring.connections.connection(companyId);
-  if (connection !== undefined && connection.status === "connected" && connection.organizationId === envelope.organizationId) return true;
-  // PR 20: no intake for a company whose connection needs reconnecting or is gone; said once per event, ids only (Cloud shows the notice, PR 13).
-  wiring.log({ companyId, event: "linear.webhook_not_connected", reason: connection === undefined ? "not_connected" : connection.status !== "connected" ? connection.status : "other_workspace", type: ringing, action: envelope.action });
-  return false;
+/** What the pipeline needs of Linear's rows: the delivery claim (by the exact body, as ever), the workspace's company. */
+export function linearIngressStore(connections: Pick<LinearConnections, "companyOfWorkspace" | "takeDelivery" | "releaseDelivery">): IngressStore {
+  return { claim: (_connector, delivery) => connections.takeDelivery(delivery.raw), release: (_connector, delivery) => connections.releaseDelivery(delivery.raw), companyOfTenant: (_connector, tenant) => connections.companyOfWorkspace(tenant) };
 }
 
-/** The team an event belongs to: the body's, or (a comment whose body does not say) the issue's, read from Linear, but only when some team is picked at all (nothing is spent for a company that listens to no team). */
-async function teamOfEvent(wiring: LinearWebhookWiring, companyId: string, parsedBody: unknown, ringing: LinearProjectEvent["type"], pickCount: number): Promise<string | undefined> {
-  const teamId = teamOf(parsedBody, ringing);
-  if (teamId !== undefined || ringing !== "Comment" || pickCount === 0 || wiring.issueTeam === undefined) return teamId;
-  const issueId = commentIssueOf(parsedBody);
-  return issueId === undefined ? undefined : await wiring.issueTeam(companyId, issueId);
-}
-
-/** Step 6: the event goes to the projects whose picked team is the event's; a ticket (or session) in a team nobody picked is told once that no project is connected, when the event clearly asks Rovara. */
-async function routeToProjects(wiring: LinearWebhookWiring, input: { companyId: string; teamId: string; ringing: LinearProjectEvent["type"]; parsedBody: unknown; envelope: WebhookEnvelope; picks: readonly { teamId: string; project: string }[] }): Promise<void> {
-  const { companyId, teamId, ringing, parsedBody, envelope } = input;
-  const { action, organizationId } = envelope;
-  const projects = input.picks.filter((pick) => pick.teamId.toLowerCase() === teamId.toLowerCase()).map((pick) => pick.project);
-  if (projects.length === 0 && ringing !== "Comment") {
-    wiring.log({ companyId, event: "linear.webhook_unrouted", type: ringing, action: named(action) });
-    if (wiring.deliverUnrouted !== undefined) {
-      try { await wiring.deliverUnrouted({ companyId, teamId, type: ringing, action, body: parsedBody, organizationId }); } catch { wiring.log({ companyId, event: "linear.unrouted_failed", type: ringing }); }
-    }
-  }
-  for (const project of projects) {
-    if (wiring.deliver === undefined) wiring.log({ companyId, event: "linear.webhook_routed", project, type: ringing, action });
-    else await wiring.deliver({ companyId, project, teamId, type: ringing, action, body: parsedBody, organizationId });
-  }
-}
-
-/** Steps 4 to 6 of an accepted delivery: the bound company, a revoked app, the connection, then the routing. */
-async function routeDelivery(wiring: LinearWebhookWiring, app: LinearAppSettings, parsedBody: unknown, envelope: WebhookEnvelope): Promise<LinearWebhookAnswer> {
-  // 4. The bound company, or nothing at all.
-  const companyId = await wiring.connections.companyOfWorkspace(envelope.organizationId);
-  if (companyId === undefined) return OK;
-  const { type, action } = envelope;
-  // 5. The app was revoked in that workspace.
-  if (type === "OAuthApp" && action === "revoked") {
-    const revoked = Revoked.safeParse(parsedBody);
-    // A revoke naming another app's client is not this app's.
-    if (revoked.success && revoked.data.oauthClientId != null && revoked.data.oauthClientId !== app.clientId) return OK;
-    await wiring.connections.markRevoked(envelope.organizationId);
-    return OK;
-  }
-  const ringing = ringingType(wiring, { companyId, type, action, body: parsedBody, clientId: app.clientId });
-  if (ringing === undefined) return OK;
-  // 6. Only a connected company's projects, and only those whose picked team is the event's.
-  if (!await connectedFor(wiring, companyId, envelope, ringing)) return OK;
-  const picks = await wiring.connections.teamPicks(companyId);
-  const teamId = await teamOfEvent(wiring, companyId, parsedBody, ringing, picks.length);
-  if (teamId === undefined) {
-    wiring.log({ companyId, event: "linear.webhook_ignored", type: ringing, action: named(action), reason: "no_team" });
-    return OK;
-  }
-  await routeToProjects(wiring, { companyId, teamId, ringing, parsedBody, envelope, picks });
-  return OK;
-}
-
-/** One delivery, end to end. Never throws to the caller: every answer is one of three fixed ones (no echo of the body, the cause or a company). */
+/** One delivery, end to end, through the pipeline. Never throws to the caller: every answer is one of three fixed ones (no echo of the body, the cause or a company). */
 export async function handleLinearAppWebhook(wiring: LinearWebhookWiring, input: { rawBody: string | undefined; headers: Readonly<Record<string, string | undefined>> }): Promise<LinearWebhookAnswer> {
-  let app: LinearAppSettings | undefined;
-  try { app = await wiring.app(); } catch { app = undefined; }
-  if (app === undefined) return unavailable();
-  const accepted = await acceptedDelivery(wiring, app, input);
-  if ("answer" in accepted) return accepted.answer;
-  try {
-    return await routeDelivery(wiring, app, accepted.parsedBody, accepted.envelope);
-  } catch {
-    // A store or delivery failure: Linear retries a 5xx, so the delivery is given back first. Fixed words only.
-    await wiring.connections.releaseDelivery(accepted.rawBody).catch(() => undefined);
-    return unavailable();
-  }
+  const toEvent = (context: InboundContext, tenant: string, intent: { container: string; project?: string; event: { kind: string; action: string; body: unknown } }): LinearProjectEvent =>
+    ({ companyId: context.companyId, project: intent.project ?? "", teamId: intent.container, type: intent.event.kind as LinearProjectEvent["type"], action: intent.event.action, body: intent.event.body, organizationId: tenant });
+  const route = async (context: InboundContext, intent: { container: string; project: string; event: { kind: string; action: string; body: unknown } }): Promise<void> => {
+    if (wiring.deliver === undefined) wiring.log({ companyId: context.companyId, event: "linear.webhook_routed", project: intent.project, type: intent.event.kind, action: intent.event.action });
+    else await wiring.deliver(toEvent(context, context.tenant, intent));
+  };
+  const ingress = createSourceIngress({
+    connectors: [linearSourceConnector(wiring)], store: linearIngressStore(wiring.connections), now: wiring.now, log: wiring.log,
+    handlers: {
+      lifecycle: async ({ context }) => { await wiring.connections.markRevoked(context.tenant); },
+      start: ({ context, intent }) => route(context, intent),
+      message: ({ context, intent }) => route(context, intent),
+      unrouted: async ({ context, intent }) => {
+        if (wiring.deliverUnrouted === undefined) return;
+        try { await wiring.deliverUnrouted({ companyId: context.companyId, teamId: intent.container, type: intent.event.kind as LinearUnroutedEvent["type"], action: intent.event.action, body: intent.event.body, organizationId: context.tenant }); } catch { wiring.log({ companyId: context.companyId, event: "linear.unrouted_failed", type: intent.event.kind }); }
+      },
+    },
+  });
+  const answer = await ingress.handle("linear", { rawBody: input.rawBody, headers: input.headers });
+  return answer as LinearWebhookAnswer;
 }
 
 /** The HTTP answer, as the broker's handler sends it. */

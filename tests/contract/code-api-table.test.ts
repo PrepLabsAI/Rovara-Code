@@ -54,10 +54,11 @@ describe("the one route table", () => {
     // ONE-PLAN 1210 (action door): one more developer row, POST /v1/dev/tasks/{taskId}/actions/{actionId} (the task view's one action door; tasks:act, with a request and a response schema), 236 became 237; Code API 1.46.
     // Row 141 (Code API 1.47, unreleased): one developer row, GET /v1/dev/projects/{project}/profile (the project's saved profile), after the Environment read row (237 became 238). Only its scope: no schema, no version bump.
     // OP-LATER-DELETE (12-11): the app row GET /v1/app/tasks/{taskId}/feature-choices is deleted (nothing calls it since the plan card lost its feature line), 117 became 116. A plain `full` row: no schema, the 1.47 digest is untouched.
-    // Batch WIKI-CODE (12-13, Code API 1.48): four app rows, GET .../wiki/tree, /wiki/history, /wiki/settings and /wiki/answers (119 to 123).
-    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([238, 123]);
-    expect(digest(DEV_ROUTES.map(keyOf))).toBe("58217ccfa8c126c0176ce632dbec71781be22f2bd675a42ee3f2fc93b8f5aa33");
-    expect(digest(APP_ROUTES.map(keyOf))).toBe("c67d3f36667e7ab33043c82b6ed953d11529ad66259db489c817b003a6126b9f");
+    // Batch WIKI-CODE (12-13, Code API 1.48) adds four app rows (/wiki/tree, /wiki/history, /wiki/settings, /wiki/answers) to CONNECTORS' three (119 + 4 + 3 = 126).
+    // CONNECTORS: eleven /v1/dev/company/sources rows (the cards, the Jira connect, disconnect, a project's Jira source, the Jira people, the member's own link and its confirm) and three /v1/app/company/connections rows (the Connections card): plain `full` rows with no schema, so no digest line (238 became 249, 119 became 122).
+    expect([DEV_ROUTES.length, APP_ROUTES.length]).toEqual([249, 126]);
+    expect(digest(DEV_ROUTES.map(keyOf))).toBe("aae7fdb685f4914810ad5ff0dcd34297051456ec9060a9d554f1df36828b057e");
+    expect(digest(APP_ROUTES.map(keyOf))).toBe("48e6ef4b544ed4165f2248e0ca3f1e58288fcb59284ff61cdfb4d81560660430");
   });
 
   it("is the developer rows then the app rows, each row once, and only the rows that carry a schema carry more than method, path and scope (F2-B: `tasks.read`; RD-2.0: the ten task reads; M1 STATUS: `tasks.list`; ENVREC: the two Environment rows)", () => {

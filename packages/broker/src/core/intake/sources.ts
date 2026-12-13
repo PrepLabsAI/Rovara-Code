@@ -160,3 +160,17 @@ export async function addIntakeSource(table: IntakeTable, input: { orgId: OrgId;
   return full();
 }
 
+
+/**
+ * CONNECTORS J4: a "look now" bell. The company's sources of one system are made due at once (never earlier than `now`), so the next tick reads them. It decides nothing else: the poll's own caps (60 reads an hour a source, the lease, the backoff)
+ * still hold, so a flood of bells reads no more than the cap. Returns how many sources it moved.
+ */
+export async function markIntakeSourcesDue(table: IntakeTable, orgId: OrgId, system: string): Promise<number> {
+  let moved = 0;
+  for (const record of await listAllIntakeSources(table)) {
+    if (record.orgId !== orgId || intakeSystemOf(record.ref) !== system || record.nextPollAt <= table.now()) continue;
+    const result = await table.store.update({ key: intakeSourceKey(record.orgId, record.project, record.sourceId), ops: [change.set("nextPollAt", table.now())], condition: when.and(when.present(), when.eq("nextPollAt", record.nextPollAt)) });
+    if (result.applied) moved += 1;
+  }
+  return moved;
+}

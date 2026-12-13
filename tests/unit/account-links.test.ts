@@ -73,7 +73,7 @@ describe("reading", () => {
     const base = { ...key, entityType: "ACCOUNT_LINK", companyId: A, provider: "linear", tenant: W1, accountId: "user-ada", personId: "dev_ada", display: "Ada", via: "self", linkedAt: AT };
     const variants: Array<[string, Record<string, string | number>]> = [
       ["another company", { companyId: B }], ["another tenant", { tenant: W2 }], ["another account", { accountId: "user-bo" }], ["another provider", { provider: "jira" }], ["wrong entity", { entityType: "SOMETHING" }],
-      ["bad person", { personId: "a#b" }], ["no person", { personId: 5 }], ["not self", { via: "admin" }], ["no time", { linkedAt: 5 }], ["empty tenant", { tenant: "" }],
+      ["bad person", { personId: "a#b" }], ["no person", { personId: 5 }], ["not a known way to link", { via: "web" }], ["no time", { linkedAt: 5 }], ["empty tenant", { tenant: "" }],
     ];
     for (const [name, row] of variants) {
       await store.put({ item: { ...base, ...row } });

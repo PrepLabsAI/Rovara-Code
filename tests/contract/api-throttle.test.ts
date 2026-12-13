@@ -12,6 +12,7 @@ import { API_THROTTLED_MIN_REQUESTS, DEFAULT_API_THROTTLE, DEFAULT_API_VOLUME_AL
 import { ControlPlaneStack } from "../../infra/lib/control-plane.js";
 import { GITHUB_WEBHOOK_ROUTE } from "../../infra/lib/github-webhook.js";
 import { LINEAR_WEBHOOK_ROUTE } from "../../infra/lib/linear-webhook.js";
+import { JIRA_BELL_ROUTE } from "../../infra/lib/sources-poll.js";
 import { environmentNaming, legacyNaming } from "../../infra/lib/naming.js";
 import { skipLambdaBundling } from "../support/skip-bundling.js";
 
@@ -42,10 +43,12 @@ type MetricQuery = { Id: string; Expression?: string; ReturnData?: boolean; Metr
 describe.each(Object.entries(layouts))("the API throttle and its alarms (%s layout)", (_name, layout) => {
   it("throttles each user-facing route at 50 requests a second, bursts of 200, and leaves the webhook guards alone", () => {
     const settings = routeSettings(layout.template);
-    expect(Object.keys(settings).sort()).toEqual([...USER_ROUTES, GITHUB_WEBHOOK_ROUTE, LINEAR_WEBHOOK_ROUTE].sort());
+    expect(Object.keys(settings).sort()).toEqual([...USER_ROUTES, GITHUB_WEBHOOK_ROUTE, LINEAR_WEBHOOK_ROUTE, JIRA_BELL_ROUTE].sort());
     for (const route of USER_ROUTES) expect(settings[route], route).toEqual({ ThrottlingBurstLimit: 200, ThrottlingRateLimit: 50 });
     expect(settings[GITHUB_WEBHOOK_ROUTE]).toEqual(WEBHOOK_GUARD);
     expect(settings[LINEAR_WEBHOOK_ROUTE]).toEqual(WEBHOOK_GUARD);
+    // CONNECTORS J4: the public Jira bell opens a sealed secret before its signature is judged, so it is throttled at the stage too.
+    expect(settings[JIRA_BELL_ROUTE]).toEqual({ ThrottlingBurstLimit: 50, ThrottlingRateLimit: 10, DetailedMetricsEnabled: true });
   });
 
   it("counts every access-log line and every gateway-throttled line with two metric filters on the stage's access log", () => {

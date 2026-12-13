@@ -72,6 +72,8 @@ export interface IntakePollDependencies {
   pollAll?: boolean;
   /** How long one read may take (tests shorten it). */
   searchTimeoutMs?: number;
+  /** CONNECTORS J2: only these sources are considered. The hosted tick polls one company at a time (its ports are that company's), so it names the company's own. Absent: every source, as on a laptop. */
+  only?: (record: IntakeSourceRecord) => boolean;
 }
 
 export type SourceOutcome =
@@ -233,7 +235,7 @@ export async function runIntakePoll(deps: IntakePollDependencies, options: { max
   const started = ports.table.now();
   const report: PollReport = { considered: 0, polled: 0, failed: 0, notices: 0, started: 0, waiting: 0, duplicates: 0, skipped: {} };
   const skip = (reason: string) => { report.skipped[reason] = (report.skipped[reason] ?? 0) + 1; };
-  const sources = (await listAllIntakeSources(ports.table)).filter((record) => deps.pollAll === true || intakeSourceIsPolled(record.ref)).sort((a, b) => a.nextPollAt - b.nextPollAt);
+  const sources = (await listAllIntakeSources(ports.table)).filter((record) => (deps.only === undefined || deps.only(record)) && (deps.pollAll === true || intakeSourceIsPolled(record.ref))).sort((a, b) => a.nextPollAt - b.nextPollAt);
   const max = options.maxSources ?? INTAKE_SOURCES_PER_TICK;
   for (const record of sources) {
     report.considered += 1;

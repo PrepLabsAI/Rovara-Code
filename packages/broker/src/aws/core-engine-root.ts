@@ -1,7 +1,7 @@
 import { readingMembership } from "../core/membership-read.js";
 import { rememberUnlessFailed } from "../core/request-memo.js";
 import { hostedAutofixDayBudgetHasRoom } from "../core-host/autofix-day-budget.js";
-import type { E2ESourceSnapshot } from "@agentx/contracts";
+import type { E2ESourceSnapshot, Tracker } from "@agentx/contracts";
 import { withRequestMemo } from "./request-read-memo-client.js";
 import { hostedAuthorityStore } from "./core-e2e-authority-store.js";
 import { wireHostedApplicationE2E } from "./core-application-e2e.js";
@@ -131,6 +131,7 @@ import { createCoreTaskRuleRoutes } from "./core-task-rule-routes.js";
 import type { DeveloperTaskRouteDependencies } from "./developer-tasks.js";
 import { recordChatThread } from "../core-host/chat-thread-record.js";
 import { taskActionChatOf } from "../core-host/task-action-routes.js";
+import { withTicketChannels, type TicketChannelSeam } from "../core-host/ticket-threads.js";
 import { webAppOriginOf } from "./slack-company-wiring.js";
 import { taskMovedOn } from "../core/channel/thread-notices.js";
 import { hostedChannelView, hostedSeenNotice, hostedThreadDocuments, hostedThreadHandler, hostedThreadNotification } from "../core-host/thread-notification.js";
@@ -246,7 +247,7 @@ import { gatewayModelKeysModules } from "../core-host/gateway-model-access.js";
 import { evalReservationModules } from "../core-host/eval-authority-http.js";
 import { wireHostedPromptChecks } from "../core-host/prompt-checks-access-http.js";
 import { companyInstructionsModules } from "../core-host/company-instructions-http.js";
-import { createHostedIntake, intakeFenceKeyOf } from "./hosted-intake.js";
+import { createHostedIntake, intakeFenceKeyOf, type HostedIntakeDeps } from "./hosted-intake.js";
 import { githubReviewRequestWiring } from "./github-review-request-wiring.js";
 import type { ReviewCommentEvent, ReviewRequestResult } from "../core/sources/github-review-request.js";
 import { readWikiTaskUse } from "../core/wiki/agent-context.js";
@@ -372,6 +373,12 @@ export interface BrokerCoreRootInputs {
    * setup, the pull request, the end) are told in that thread through the company's own adapter, riding on the company's milestones like the ticket write-back. Absent: no thread is recorded and none is told.
    */
   chatThreads?: ChatThreads;
+  /** CONNECTORS J5: the ticket sources (Linear, Jira) as seams for the ONE action door, so a press from a ticket comment is judged as a chat press is (`core-host/ticket-threads.ts`). Absent: the door takes presses from chats only. */
+  ticketChannels?: Readonly<Record<string, TicketChannelSeam>> | undefined;
+  /** CONNECTORS J5: the member a ticket account of a source other than Linear is (Jira's: `core/sources/jira-identity.ts`). */
+  ticketAccountResolvers?: HostedIntakeDeps["accountResolvers"];
+  /** CONNECTORS J3: the trackers of the other ticket sources (Jira) a company's tickets are written with, over that company's own connection. */
+  ticketTrackersFor?: ((companyId: OrgId) => (system: string) => Tracker | undefined) | undefined;
 }
 
 export interface BrokerCoreRoot {
@@ -924,6 +931,16 @@ function pricedMutationCheckOf(codeSettings: BrokerCoreRootInputs["codeSettings"
   return codeSettings === undefined ? undefined : async (companyId, project) => mutationCheckOf(await codeSettings.read(companyId, project));
 }
 
+/** CONNECTORS J3: the trackers of the other ticket sources (Jira's) for one company's tickets, or none. */
+function ticketTrackersOf(inputs: BrokerCoreRootInputs, companyId: OrgId): ReturnType<NonNullable<BrokerCoreRootInputs["ticketTrackersFor"]>> | undefined {
+  return inputs.ticketTrackersFor?.(companyId);
+}
+
+/** CONNECTORS J5: the intake's readers of the other ticket sources' accounts (Jira's), when the install has them. */
+function ticketAccountResolversOf(inputs: BrokerCoreRootInputs): Pick<HostedIntakeDeps, "accountResolvers"> {
+  return inputs.ticketAccountResolvers === undefined ? {} : { accountResolvers: inputs.ticketAccountResolvers };
+}
+
 export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRoot {
   const { env, log } = inputs;
   const { settingsBlocked, hookSettings, hookProblem } = readCoreRootSettings(env, log);
@@ -969,7 +986,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   // ONE-PLAN 1210: the owner's reader of a task (the core's own `taskStanding`, asked as the task's owner), filled once the dev routes exist; every company's one notifier asks it at notice time, never before.
   const ownerStanding: { read?: (caller: { developerId: string; name: string }, taskId: string) => Promise<TaskStanding | undefined> } = {};
   const resolveApprovalProofKey = () => (inputs.callbackSigningKey === undefined ? undefined : approvalProofKeyOf(inputs.callbackSigningKey));
-  const chatApproval = hostedChatApproval(inputs.chatThreads, { membershipOf, projectGrantRole }, resolveApprovalProofKey());
+  const chatApproval = hostedChatApproval(inputs.chatThreads, { membershipOf, projectGrantRole }, resolveApprovalProofKey(), inputs.ticketChannels);
   // Web task channel C8 (option b): the attention email, OFF unless ROVARA_ATTENTION_EMAIL is `on` (attention-email.ts). One attempt per invoke: a send whose answer was lost is never sent again.
   const attention = attentionEmailFromEnvironment({ env, lambda: () => new LambdaClient({ maxAttempts: 1 }), documentClient: inputs.documentClient, signInTableName: inputs.signInTableName, callbackSigningKey: inputs.callbackSigningKey, now: () => now().getTime(), membershipOf, log });
   // L2b: read when first needed (a serving switch only); a broken setting throws in fixed words and refuses the runtime.
@@ -1264,7 +1281,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             // L4-SRC-TK: ticket comments as a (weak) lessons source, through the company's own Linear connection and its own account links only.
             ...(inputs.linearIntake === undefined ? {} : {
               tickets: {
-                trackerFor: hostedTrackerFor(companyId, inputs.linearIntake.connections, inputs.linearIntake.fetch),
+                trackerFor: hostedTrackerFor(companyId, inputs.linearIntake.connections, inputs.linearIntake.fetch, ticketTrackersOf(inputs, companyId)),
                 resolveAccount: linearCommentAuthorResolver({ store: registry.require("storage"), connections: inputs.linearIntake.connections, principalOf: (org, personId) => registry.require("identity").getPrincipal(org, personId) }),
               },
             }),
@@ -1359,7 +1376,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
               linearActivity: linearCompanyApiAccess(inputs.linearIntake.connections, companyId, inputs.linearIntake.fetch).agentActivity,
               // The Linear sink's comment mode: the ticket a task started from, written with the company's own Linear connection only.
               tickets: {
-                trackerFor: hostedTrackerFor(companyId, inputs.linearIntake.connections, inputs.linearIntake.fetch),
+                trackerFor: hostedTrackerFor(companyId, inputs.linearIntake.connections, inputs.linearIntake.fetch, ticketTrackersOf(inputs, companyId)),
                 taskShared: hostedTaskShared({ store: registry.require("storage"), now: () => now().getTime(), companyId, members: deployedSessionMembers(companyId, { membershipOf, projectGrantRole }) }),
                 planSummaryOf: hostedPlanSummaryOf({ flow: flow.deps, registry, companyId, now }),
                 setupUrl: (project: string) => projectPageUrl(originOf(), project),
@@ -1483,7 +1500,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
     const routes = createCoreDevRoutes({
       app, companyOf, log,
       // S1: the task action registry's chat presses (the chat seam, the install's proof key, the company's approval gate: the same one the web's cards and the chat decision use).
-      chat: taskActionChatOf(chatApproval, inputs.chatThreads, approvalProofKeyOf(inputs.callbackSigningKey), async (runtime, companyId) => hostedDecisionService({ deps: runtime.flow.deps, registry: await app.registry(), companyId, now, people: { membershipOf, projectGrantRole } }).gate),
+      chat: taskActionChatOf(chatApproval, withTicketChannels(inputs.chatThreads, inputs.ticketChannels), approvalProofKeyOf(inputs.callbackSigningKey), async (runtime, companyId) => hostedDecisionService({ deps: runtime.flow.deps, registry: await app.registry(), companyId, now, people: { membershipOf, projectGrantRole } }).gate),
       wiring: async (runtime) => {
         const companyLessons = lessonsByCompany.get(runtime.companyId);
         // Lane L11: the session levels, the decision cards and how we work, from the company's own records (membership and the broker's project grants).
@@ -1755,6 +1772,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
   const linearIntake = inputs.linearIntake;
   const intake = settingsBlocked || linearIntake === undefined ? undefined : createHostedIntake({
     connections: linearIntake.connections, fenceKey: intakeFenceKeyOf(inputs.callbackSigningKey), now: () => now().getTime(), log,
+    // CONNECTORS J5: a command in a ticket comment is a press of the same action door the web and Slack use (asked late: the entry is built after this).
+    door: () => coreTasks, ...ticketAccountResolversOf(inputs),
     companyFor: async (companyId) => {
       const runtime = await app.runtimeFor(companyId);
       const registry = await app.registry();
