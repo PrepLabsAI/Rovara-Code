@@ -7,7 +7,7 @@
 //  - Source code is the read rule's (`paths`): a reader who may not read source sees how many files change, never their names (and no path in a risk reason).
 //  - Money is the reader's (`money`): a reader who may not see the task's figures gets no cost, limit or minutes.
 import {
-  planCardWaitingOn, PlanCardViewSchema, type PlanCardApprovalField, redactText, type DecisionRisk, type PlanCardKind, type PlanCardView, type PlanOneScreen, type PlanRiskWord, type RunEstimate, type TaskViewCore, type WorkflowArtifact, type WorkflowSnapshot,
+  planCardWaitingOn, PlanCardViewSchema, type PlanCardApprovalField, redactText, type DecisionRisk, type PlanCardKind, type PlanCardView, type PlanDocument, type PlanOneScreen, type PlanRiskWord, type RunEstimate, type TaskViewCore, type WorkflowArtifact, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { plainPointOf } from "../decisions/plain-point.js";
 import { critiqueIsOfEarlierVersion } from "../../rovara-code/critique-lines.js";
@@ -17,7 +17,7 @@ import { PlanCardRulesError, planOneScreenSalvaging, ruleCodeOf } from "../../de
 import { designCardFactsOf } from "../design-review/card-source.js";
 import { gradeApprovalRisk } from "../design-review/decision.js";
 import { designNotRunLine } from "../design-review/not-run.js";
-import { planFactsOf } from "../decisions/plan-risk.js";
+import { planChangeFilesOf, planFactsOf } from "../decisions/plan-risk.js";
 import { riskTierOf } from "../decisions/risk-tier.js";
 import { currentDocumentType, planBlockingProblems } from "../decisions/workflow-subject.js";
 import type { TaskRecord } from "../task-flow/records.js";
@@ -49,19 +49,38 @@ export interface PlanCardResult { card?: PlanOneScreen | undefined; unavailable?
 /** Where a failed or salvaged card is told: one line with the rule codes and the task id, never a word of the card. */
 export type PlanCardLog = (event: { event: "plan_card.unavailable" | "plan_card.line_dropped"; taskId: string; code: string; rules: readonly string[] }) => void;
 
-/** The task's waiting document: the latest stored version of the document the workflow waits on, read from the task's own object folder and checked against its digest. `undefined` when the task does not wait on one; `{ unavailable }` when it does and it cannot be read. */
-async function waitingDocumentOf(read: PlanCardRead, task: TaskRecord): Promise<{ kind: PlanCardKind; loaded: LoadedDocument; workflow: WorkflowSnapshot; artifact: WorkflowArtifact } | { unavailable: PlanCardUnavailable } | undefined> {
+/**
+ * A reviewed design the planner revised after its review is stored as the template's Markdown (`designResolveOutcome`), so it has no structure of its own. Its card is made from what is still true of the task: the requirements the design covers
+ * (the last structured design's, else the requirements') with the revised design's own title and the files it names (`planChangeFilesOf`, the Markdown rule). The risk word is never taken from this: it is the gate's own, from the Markdown itself.
+ * Undefined when the task has no structured document to take the requirements from.
+ */
+async function reviewedDesignBaseOf(read: PlanCardRead, task: TaskRecord, workflow: WorkflowSnapshot, markdown: Extract<LoadedDocument, { format: "markdown" }>): Promise<PlanDocument | undefined> {
+  const own = `private/${task.ownerKey}/${task.workspaceId}/`;
+  const structured = workflow.artifacts.filter((entry) => entry.format === "structured" && (entry.type === "design" || entry.type === "requirements") && entry.objectKey.startsWith(own));
+  const base = structured.filter((entry) => entry.type === "design").at(-1) ?? structured.at(-1);
+  const loaded = base === undefined ? undefined : await loadWorkflowDocument(read, base, {}).catch(() => undefined);
+  if (loaded?.format !== "structured") return undefined;
+  const heading = /^#[ \t]+(\S.*)$/mu.exec(markdown.markdown)?.[1];
+  const files = planChangeFilesOf(markdown);
+  return { ...loaded.plan, ...(heading === undefined || redactText(heading).trim() === "" ? {} : { title: redactText(heading).trim().slice(0, 80) }), filesChanged: files.length > 0 ? files : undefined };
+}
+
+/** The task's waiting document: the latest stored version of the document the workflow waits on, read from the task's own object folder and checked against its digest. `undefined` when the task does not wait on one; `{ unavailable }` when it does and it cannot be read. `designBase`: the structure a revised, reviewed design's card is made from (see `reviewedDesignBaseOf`). */
+async function waitingDocumentOf(read: PlanCardRead, task: TaskRecord): Promise<{ kind: PlanCardKind; loaded: LoadedDocument; workflow: WorkflowSnapshot; artifact: WorkflowArtifact; designBase?: PlanDocument } | { unavailable: PlanCardUnavailable } | undefined> {
   const workflow = task.workflow;
   if (workflow === undefined || task.closedAt !== undefined || workflow.stage !== "PLAN_REVIEW" || workflow.state !== "WAITING") return undefined;
   const kind = currentDocumentType(workflow);
   const artifact = workflow.artifacts.filter((entry) => entry.type === kind).at(-1);
   if (artifact === undefined) return { unavailable: CARD_UNAVAILABLE.unread };
-  if (artifact.format !== "structured") return { unavailable: CARD_UNAVAILABLE.markdown };
+  const reviewedDesign = kind === "design" && workflow.designReview !== undefined;
+  if (artifact.format !== "structured" && !reviewedDesign) return { unavailable: CARD_UNAVAILABLE.markdown };
   // Only this task's own stored documents are read: a pointer to any other object, on a bucket several companies share, is a document that does not read.
   if (!artifact.objectKey.startsWith(`private/${task.ownerKey}/${task.workspaceId}/`)) return { unavailable: CARD_UNAVAILABLE.unread };
   const loaded = await loadWorkflowDocument(read, artifact, {}).catch(() => undefined);
   if (loaded === undefined) return { unavailable: CARD_UNAVAILABLE.unread };
-  return loaded.format !== "structured" ? { unavailable: CARD_UNAVAILABLE.markdown } : { kind, loaded, workflow, artifact };
+  if (loaded.format === "structured") return { kind, loaded, workflow, artifact };
+  const designBase = reviewedDesign ? await reviewedDesignBaseOf(read, task, workflow, loaded).catch(() => undefined) : undefined;
+  return designBase === undefined ? { unavailable: CARD_UNAVAILABLE.markdown } : { kind, loaded, workflow, artifact, designBase };
 }
 
 /**
@@ -79,7 +98,7 @@ function riskOf(kind: PlanCardKind, loaded: LoadedDocument, workflow: WorkflowSn
 }
 
 /** The card for a loaded structured document, with no read and no clock: the same card whoever asks (the task view, a chat, a ticket, the pull request). `paths`: file names may be shown. `estimate` and `limitUsd`: the dollar figures, left out for a reader who may not see money. `costHighUsd`: the task's high estimate as the approval gate reads it, given to EVERY reader (it grades the risk word, which is the same for all; only the figures are hidden). Undefined when the document is Markdown or its card does not read. */
-export function planCardOfDocument(loaded: LoadedDocument, workflow: WorkflowSnapshot, input: { kind?: PlanCardKind; requestText?: string | undefined; paths: boolean; estimate?: RunEstimate | undefined; limitUsd?: number | undefined; costHighUsd?: number | undefined }): PlanOneScreen | undefined {
+export function planCardOfDocument(loaded: LoadedDocument, workflow: WorkflowSnapshot, input: { kind?: PlanCardKind; requestText?: string | undefined; paths: boolean; estimate?: RunEstimate | undefined; limitUsd?: number | undefined; costHighUsd?: number | undefined; designBase?: PlanDocument | undefined }): PlanOneScreen | undefined {
   return planCardResultOfDocument(loaded, workflow, input).card;
 }
 
@@ -87,14 +106,16 @@ export function planCardOfDocument(loaded: LoadedDocument, workflow: WorkflowSna
  * The same card, with the reason when there is none. A card whose schema a line breaks is kept WITHOUT that line (the rest shows, "and N more" says so; `dropped` names the failed rules); a card that cannot be kept (its title, what was
  * asked or its risk breaks a rule, or the last requirement does) is `unavailable` with plain words, never a broken card and never a silent fallback. The rule codes never hold a word of the card.
  */
-export function planCardResultOfDocument(loaded: LoadedDocument, workflow: WorkflowSnapshot, input: { kind?: PlanCardKind; requestText?: string | undefined; paths: boolean; estimate?: RunEstimate | undefined; limitUsd?: number | undefined; costHighUsd?: number | undefined }): PlanCardResult {
-  if (loaded.format !== "structured") return { unavailable: CARD_UNAVAILABLE.markdown };
+export function planCardResultOfDocument(loaded: LoadedDocument, workflow: WorkflowSnapshot, input: { kind?: PlanCardKind; requestText?: string | undefined; paths: boolean; estimate?: RunEstimate | undefined; limitUsd?: number | undefined; costHighUsd?: number | undefined; designBase?: PlanDocument | undefined }): PlanCardResult {
+  // A revised, reviewed design is Markdown: its card is made from `designBase` (the risk is still graded from the Markdown itself).
+  const plan = loaded.format === "structured" ? loaded.plan : input.designBase;
+  if (plan === undefined) return { unavailable: CARD_UNAVAILABLE.markdown };
   const kind = input.kind ?? currentDocumentType(workflow);
   try {
     const risk = riskOf(kind, loaded, workflow, input.requestText, input.costHighUsd);
     const reason = risk.reason === undefined ? undefined : redactText(input.paths ? risk.reason : withoutPathsIn(risk.reason));
     const problems = kind === "plan" ? planBlockingProblems(workflow).map((problem) => redactText(input.paths ? problem : withoutPathsIn(problem))) : [];
-    const kept = planOneScreenSalvaging(loaded.plan, { kind, risk: risk.word, riskReason: reason, estimate: input.estimate, limitUsd: input.limitUsd, paths: input.paths, ...(problems.length === 0 ? {} : { problems }) });
+    const kept = planOneScreenSalvaging(plan, { kind, risk: risk.word, riskReason: reason, estimate: input.estimate, limitUsd: input.limitUsd, paths: input.paths, ...(problems.length === 0 ? {} : { problems }) });
     return { card: kept.card, ...(kept.dropped.length === 0 ? {} : { dropped: kept.dropped }) };
   } catch (error) {
     // The schema refuses a card that does not read (a model's text can break one rule): no card, never a broken one, and the reason is said.
@@ -124,7 +145,7 @@ export async function planCardResultOf(read: PlanCardRead, task: TaskRecord, inp
   const runEstimate = (task as { runEstimate?: RunEstimate }).runEstimate;
   // The gate grades with the task's high estimate whoever reads (`decisions.ts riskOf`): the word never depends on who may see money, only the figures do.
   const costHighUsd = typeof runEstimate?.highUsd === "number" ? runEstimate.highUsd : undefined;
-  return told(planCardResultOfDocument(waiting.loaded, waiting.workflow, { kind: waiting.kind, requestText: typeof task["requestText"] === "string" ? task["requestText"] : undefined, paths: input.paths, costHighUsd,
+  return told(planCardResultOfDocument(waiting.loaded, waiting.workflow, { kind: waiting.kind, requestText: typeof task["requestText"] === "string" ? task["requestText"] : undefined, paths: input.paths, costHighUsd, designBase: waiting.designBase,
     estimate: input.money === undefined ? undefined : runEstimate, limitUsd: input.money?.limitUsd }));
 }
 

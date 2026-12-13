@@ -14,13 +14,17 @@ export function blockerReasonLine(raw: string | undefined): string | undefined {
   return text;
 }
 
-export const DESIGN_REASON_REQUIRED_MESSAGE = "reason: say in one line why you approve with an open blocker";
-export const DESIGN_REASON_NOT_ALLOWED_MESSAGE = "reason: a reason is taken only when a blocker is open";
+export const DESIGN_REASON_REQUIRED_MESSAGE = "Say in one line why you approve with an open blocker.";
+export const DESIGN_REASON_NOT_ALLOWED_MESSAGE = "A reason is taken only when a blocker is open.";
+
+/** The reason the web's one-button approval carries when the person typed none (a decision record requires one). It is no typed reason: it is ignored here, so a design with no open blocker is approved by one press. */
+export const WEB_APPROVAL_REASON = "Approved on the task page.";
 
 /** Whether a design with `openBlockers` open may be approved with this reason. A reason with no open blocker is refused too, so it cannot be smuggled onto a clean approval. */
 export function designApprovalReason(input: { openBlockers: number; blockerReason?: string | undefined }): { ok: true; proofReason?: string } | { ok: false; code: "reason_required" | "reason_not_allowed" } {
-  if (input.openBlockers <= 0) return input.blockerReason === undefined ? { ok: true } : { ok: false, code: "reason_not_allowed" };
-  const line = blockerReasonLine(input.blockerReason);
+  const typed = input.blockerReason === WEB_APPROVAL_REASON ? undefined : input.blockerReason;
+  if (input.openBlockers <= 0) return typed === undefined ? { ok: true } : { ok: false, code: "reason_not_allowed" };
+  const line = blockerReasonLine(typed);
   return line === undefined ? { ok: false, code: "reason_required" } : { ok: true, proofReason: line };
 }
 
