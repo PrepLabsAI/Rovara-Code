@@ -53,19 +53,19 @@
     {
       "path": "tests/fixtures/web-api-probe-evidence/web-agent-wrong-action-v1.json",
       "rule": "secret",
-      "blob": "d093e83aaedd5374ca1978434218099367f55cc0",
+      "blob": "7f5b0210e9f425f2a79d7d1ba72e1113fa09c6dc",
       "reason": "mainline commit 2df7537d, fake test value (X86 PR-4a probe-evidence fixture rebound to the x64 challenge; gitleaks generic-api-key matches a 64-hex content digest under the field valueKey, not a credential (controller decoded and reviewed 2026-11-29; owner approved accepting it))"
     },
     {
       "path": "tests/fixtures/web-api-probe-evidence/web-agent-scripted-v1.json",
       "rule": "secret",
-      "blob": "7153d4dede8d65c06a71bd01358bf1903778d526",
+      "blob": "01176362455a3979e4ee41429e954f6ca3afe162",
       "reason": "mainline commit 2df7537d, fake test value (X86 PR-4a probe-evidence fixture rebound to the x64 challenge; gitleaks generic-api-key matches a 64-hex content digest under the field valueKey, not a credential (controller decoded and reviewed 2026-11-29; owner approved accepting it))"
     },
     {
       "path": "tests/fixtures/web-api-probe-evidence/web-agent-app-isolation-v1.json",
       "rule": "secret",
-      "blob": "7a9a8d229f76401d32da400b28856b3bbc8ec360",
+      "blob": "430efebcf138fd16b3389b98d642ef558c12c02c",
       "reason": "mainline commit 2df7537d, fake test value (X86 PR-4a probe-evidence fixture rebound to the x64 challenge; gitleaks generic-api-key matches a 64-hex content digest under the field valueKey, not a credential (controller decoded and reviewed 2026-11-29; owner approved accepting it))"
     }
   ]
