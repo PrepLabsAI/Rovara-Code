@@ -67,7 +67,34 @@ describe("testsRanCountOf: the runner's own summary line, as a number", () => {
   it("a summary-shaped line printed by a test, long before the end of the output, is not read", () => {
     const noise = Array.from({ length: 40 }, (_, index) => `log line ${String(index)}`);
     expect(testsRanCountOf(["      Tests  99 passed (99)", ...noise, "all good"].join("\n"))).toBeUndefined();
-    expect(testsRanCountOf(["      Tests  99 passed (99)", ...noise, "      Tests  4 passed (4)", "   Duration  1s"].join("\n"))).toBe(4);
+    // One that disagrees with the real summary makes the output ambiguous, wherever it is: never the real count's word against a printed one.
+    expect(testsRanCountOf(["      Tests  99 passed (99)", ...noise, "      Tests  4 passed (4)", "   Duration  1s"].join("\n"))).toBeUndefined();
+    expect(testsRanCountOf(["      Tests  4 passed (4)", ...noise, "      Tests  4 passed (4)", "   Duration  1s"].join("\n"))).toBe(4);
+  });
+
+  // Review 1213 (false Proven): the agent edits test files, and a test can print a summary-shaped line, in the middle, in an afterAll hook or at exit (after the runner's own summary). Each kills the mutant named.
+  describe("a summary line a test printed never makes a count the real run does not show", () => {
+    const noise = Array.from({ length: 40 }, (_, index) => `log line ${String(index)}`);
+    // Kills: the zero-pass real summary (`4 skipped`, `no tests ran`) dropped as "no summary", so a fake printed at exit is the only one read.
+    it.each([
+      ["pytest all skipped, then a fake at exit", "============ 4 skipped in 0.01s ============\n== 500 passed in 0.1s =="],
+      ["pytest none ran, then a fake at exit", "============ no tests ran in 0.01s ============\n== 500 passed in 0.1s =="],
+      ["vitest all skipped, then a fake", "      Tests  5 skipped (5)\n   Duration  1s\n      Tests  500 passed (500)"],
+      ["jest none, then a fake", "Tests:       0 total\nTests:       500 passed, 500 total"],
+      ["a zero summary of one runner beside a fake of another", "============ 4 skipped in 0.01s ============\n      Tests  500 passed (500)"],
+      ["mocha none, then a fake of another runner", "  0 passing (1ms)\n      Tests  500 passed (500)"],
+    ])("%s is none", (_name, output) => { expect(testsRanCountOf(output)).toBeUndefined(); });
+    // Kills: only the last lines read for disagreement, so the real zero summary pushed up by 40 printed lines lets the fake through.
+    it("the real summary pushed out of the last lines by printed ones still vetoes a fake", () => {
+      expect(testsRanCountOf(["============ 4 skipped in 0.01s ============", ...noise, "== 500 passed in 0.1s =="].join("\n"))).toBeUndefined();
+      expect(testsRanCountOf(["      Tests  3 passed (3)", ...noise, "      Tests  500 passed (500)"].join("\n"))).toBeUndefined();
+    });
+    // Kills: go `--- PASS:` lines a test package's init printed counted when no test ran, and a raw `-json` event line a test printed among plain output.
+    it("go: printed PASS lines or event lines without a package that had tests are none", () => {
+      expect(testsRanCountOf("--- PASS: TestFake (0.00s)\nok  \texample.com/a\t0.001s [no tests to run]")).toBeUndefined();
+      expect(testsRanCountOf(`${goJson(["TestFake"])}\nok  \texample.com/a\t0.001s [no tests to run]`)).toBeUndefined();
+      expect(testsRanCountOf(`${goJson(["TestFake"])}\n?   \texample.com/a\t[no test files]`)).toBeUndefined();
+    });
   });
 
   // Kills: the count disagreeing with the guard that already exists for detected commands (a runner one knows and the other does not).
@@ -152,6 +179,10 @@ describe("the suite-run requirement reads the runner's count as the second sourc
   it("the per-test report alone is still enough, with or without a count", () => {
     expect(proofOf(undefined, packOf(41))).toEqual({ result: "proven", reason: "run_passed" });
     expect(proofOf(12, packOf(41))).toEqual({ result: "proven", reason: "run_passed" });
+  });
+  // Kills: the count outvoting a per-test report that says 0 passed (review 1213: a test can print a summary line; the report cannot be printed).
+  it("a per-test report of 0 passed is never outvoted by a summary count", () => {
+    expect(proofOf(12, packOf(0))).toMatchObject({ reason: "run_no_tests_shown" });
   });
   // Kills: the count bypassing the setup-file rule (a change to package.json's test script that only echoes a summary).
   it("a count never overrides a change to the files that set up the suite", () => {

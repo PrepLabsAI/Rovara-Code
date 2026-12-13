@@ -787,8 +787,9 @@ function runStateOf(check: { id: string; command: { cwd: string } }, result: Pro
   if (result.status !== "PASS") return "not_run";
   if (input.changeFileList === undefined) return "setup_unknown";
   if (editsSuiteSetup(check.command.cwd, input.changeFileList)) return "setup_changed";
-  // The per-test report first; the runner's own summary line second. "No tests shown" only when both are missing or 0.
-  return (input.suiteTestsPassed?.get(check.id) ?? 0) > 0 || (result.testsRan ?? 0) > 0 ? "passed" : "no_tests_shown";
+  // The per-test report when there is one (its 0 is never outvoted by a summary line, which a test can print); the runner's own summary line only when there is no report.
+  const reported = input.suiteTestsPassed?.get(check.id);
+  return (reported ?? result.testsRan ?? 0) > 0 ? "passed" : "no_tests_shown";
 }
 /** The process requirements of the plan with the runs of the project's whole suite the task's record holds: the input of the run-record rule. Empty when the plan has none. */
 function runRecordClaimsOf(input: Pick<ProofTableInput, "plan" | "checkResults" | "changeFileList" | "suiteTestsPassed">): RunRecordClaim[] {

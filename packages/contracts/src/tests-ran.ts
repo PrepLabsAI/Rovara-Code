@@ -63,12 +63,16 @@ const sum = (counts: readonly number[]): Counted => (counts.length === 0 ? undef
 const matches = (lines: readonly string[], pattern: RegExp): RegExpExecArray[] => lines.flatMap((line) => { const found = pattern.exec(line); return found === null ? [] : [found]; });
 const num = (found: RegExpExecArray, group: number): number => Number(found[group] ?? 0);
 
-/** A body of `N word` parts joined by `,` or `|` (jest and vitest `Tests`, pytest's summary): the count of one word, or undefined when any part is not a known word or the word is not there once. */
+/**
+ * A body of `N word` parts joined by `,` or `|` (jest and vitest `Tests`, pytest's summary): the count of one word, 0 when every part is known but the word is not there (`4 skipped`, pytest's `no tests ran`: a real summary that shows no pass,
+ * which must veto a pass-shaped line a test printed), or undefined when any part is not a known word or the word is there twice.
+ */
 function partsCount(body: string, words: readonly string[], pick: string): number | undefined {
-  const parts = body.split(/\s*[,|]\s*/u).map((part) => /^(\d+) ([a-z]+)$/u.exec(part.trim()));
+  const parts = body.split(/\s*[,|]\s*/u).filter((part) => part.trim() !== "no tests ran").map((part) => /^(\d+) ([a-z]+)$/u.exec(part.trim()));
   if (parts.some((part) => part === null || !words.includes(part[2] ?? ""))) return undefined;
   const picked = parts.filter((part) => part?.[2] === pick);
-  return picked.length === 1 ? Number(picked[0]?.[1]) : undefined;
+  if (picked.length > 1) return undefined;
+  return picked.length === 1 ? Number(picked[0]?.[1]) : 0;
 }
 const TEST_LINE_WORDS = ["failed", "passed", "skipped", "todo", "pending", "total", "errored", "queued"];
 const PYTEST_WORDS = ["passed", "failed", "skipped", "deselected", "xfailed", "xpassed", "warning", "warnings", "error", "errors", "rerun"];
@@ -81,46 +85,61 @@ function unittestCount(tail: readonly string[]): Counted {
   return agreed(matches(tail, new RegExp(`^Ran ${INT} tests? in [\\d.]+s$`, "u")).map((found) => num(found, 1) - skipped));
 }
 
-/** go test: the passing tests of `-json` (each distinct package and test), else the `--- PASS:` lines of `-v`, else one test at least for each `ok` package line (a package with no tests prints `[no tests to run]`, no test files print `?`). */
-function goCount(lines: readonly string[]): Counted {
-  const passedJson = new Set<string>();
+/** The distinct passing tests of a `go test -json` stream; 0 unless EVERY line read is an event (test2json wraps all a test prints in an `output` event, so a raw event line among plain lines is one a test printed). */
+function goJsonCount(lines: readonly string[]): number {
+  const passed = new Set<string>();
   for (const line of lines) {
-    if (!line.startsWith("{") || !line.endsWith("}")) continue;
+    if (line === "") continue;
     try {
-      const event = JSON.parse(line) as { Action?: unknown; Package?: unknown; Test?: unknown };
-      if (event.Action === "pass" && typeof event.Test === "string" && event.Test !== "") passedJson.add(`${String(event.Package)}/${event.Test}`);
-    } catch { /* not an event: one more line of output */ }
+      const event = JSON.parse(line) as { Action?: unknown; Package?: unknown; Test?: unknown } | null;
+      if (event === null || typeof event !== "object") return 0;
+      if (event.Action === "pass" && typeof event.Test === "string" && event.Test !== "") passed.add(`${String(event.Package)}/${event.Test}`);
+    } catch { return 0; }
   }
-  if (passedJson.size > 0) return passedJson.size;
-  const verbose = lines.filter((line) => /^--- PASS: \S/u.test(line)).length;
-  if (verbose > 0) return verbose;
-  return sum(lines.filter((line) => /^ok\s+\S+\s+(?:[\d.]+s|\(cached\))/u.test(line) && !line.includes("no tests to run") && !line.includes("no test files")).map(() => 1));
+  return passed.size;
 }
 
-const COUNTERS: ReadonlyArray<(tail: string[], wide: string[]) => Counted> = [
+/**
+ * go test: the passing tests of `-json`, else the `--- PASS:` lines of `-v`, else one test at least for each `ok` package line (a package with no tests prints `[no tests to run]`, no test files print `?`). `-v` lines count only beside an `ok`
+ * line of a package that had tests (go prints one for every passing package): a test package's `init` runs, and can print `--- PASS:`, even when no test ran, and that reads 0.
+ */
+function goCount(lines: readonly string[]): Counted {
+  const passedJson = goJsonCount(lines);
+  if (passedJson > 0) return passedJson;
+  const okWithTests = lines.filter((line) => /^ok\s+\S+\s+(?:[\d.]+s|\(cached\))/u.test(line) && !line.includes("no tests to run") && !line.includes("no test files")).length;
+  const verbose = lines.filter((line) => /^--- PASS: \S/u.test(line)).length;
+  if (verbose > 0) return okWithTests > 0 ? verbose : 0;
+  return okWithTests > 0 ? okWithTests : undefined;
+}
+
+/**
+ * Each runner's reader, with the lines it reads: "tail" readers find the summary in the last lines, then are read again over the WHOLE output, so a summary-shaped line elsewhere that disagrees (a test that printed a fake one, or the real
+ * summary pushed up by lines printed after it) makes the output ambiguous; "wide" readers (go, cargo: one line for each package or binary) read the last SUMMARY_LINES.
+ */
+const COUNTERS: ReadonlyArray<readonly ["tail" | "wide", (lines: readonly string[]) => Counted]> = [
   // jest `Tests:       6 passed, 10 total`, vitest `Tests  5 passed (5)` / `Tests  1 failed | 4 passed (5)`
-  (tail) => agreed(passedOf(tail, /^Tests:?\s+(.+?)(?:\s*\(\d+\))?$/u, TEST_LINE_WORDS)),
+  ["tail", (lines) => agreed(passedOf(lines, /^Tests:?\s+(.+?)(?:\s*\(\d+\))?$/u, TEST_LINE_WORDS))],
   // pytest `==== 3 passed in 0.42s ====`, `3 passed, 1 skipped in 0.4s`
-  (tail) => agreed(passedOf(tail, /^(?:=+\s*)?(.+?) in \d+(?:\.\d+)?s(?: \(\d+:\d{2}:\d{2}\))?(?:\s*=+)?$/u, PYTEST_WORDS)),
-  (_tail, wide) => goCount(wide),
+  ["tail", (lines) => agreed(passedOf(lines, /^(?:=+\s*)?(.+?) in \d+(?:\.\d+)?s(?: \(\d+:\d{2}:\d{2}\))?(?:\s*=+)?$/u, PYTEST_WORDS))],
+  ["wide", goCount],
   // cargo `test result: ok. 5 passed; 0 failed; ...` (one line for each test binary and for the doc tests)
-  (_tail, wide) => sum(matches(wide, new RegExp(`^test result: ok\\. ${INT} passed; \\d+ failed;`, "u")).map((found) => num(found, 1))),
+  ["wide", (lines) => sum(matches(lines, new RegExp(`^test result: ok\\. ${INT} passed; \\d+ failed;`, "u")).map((found) => num(found, 1)))],
   // maven surefire's total `[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 1` (never a class's line, which ends with its time)
-  (tail) => agreed(matches(tail, new RegExp(`^(?:\\[(?:INFO|WARNING)\\] )?Tests run: ${INT}, Failures: 0, Errors: 0, Skipped: ${INT}$`, "u")).map((found) => num(found, 1) - num(found, 2))),
+  ["tail", (lines) => agreed(matches(lines, new RegExp(`^(?:\\[(?:INFO|WARNING)\\] )?Tests run: ${INT}, Failures: 0, Errors: 0, Skipped: ${INT}$`, "u")).map((found) => num(found, 1) - num(found, 2)))],
   // gradle's own summary line, `12 tests completed, 1 failed` (it prints one only when a test failed; a clean run prints none)
-  (tail) => agreed(matches(tail, new RegExp(`^${INT} tests? completed, ${INT} failed$`, "u")).map((found) => num(found, 1) - num(found, 2))),
+  ["tail", (lines) => agreed(matches(lines, new RegExp(`^${INT} tests? completed, ${INT} failed$`, "u")).map((found) => num(found, 1) - num(found, 2)))],
   // rspec `12 examples, 0 failures` (and `, 2 pending`)
-  (tail) => agreed(matches(tail, new RegExp(`^${INT} examples?, 0 failures?(?:, ${INT} pending)?$`, "u")).map((found) => num(found, 1) - num(found, 2))),
+  ["tail", (lines) => agreed(matches(lines, new RegExp(`^${INT} examples?, 0 failures?(?:, ${INT} pending)?$`, "u")).map((found) => num(found, 1) - num(found, 2)))],
   // mocha `5 passing (30ms)`
-  (tail) => agreed(matches(tail, new RegExp(`^${INT} passing(?: \\(.*\\))?$`, "u")).map((found) => num(found, 1))),
+  ["tail", (lines) => agreed(matches(lines, new RegExp(`^${INT} passing(?: \\(.*\\))?$`, "u")).map((found) => num(found, 1)))],
   // node:test `# pass 5`
-  (tail) => agreed(matches(tail, new RegExp(`^# pass ${INT}$`, "u")).map((found) => num(found, 1))),
+  ["tail", (lines) => agreed(matches(lines, new RegExp(`^# pass ${INT}$`, "u")).map((found) => num(found, 1)))],
   // unittest `Ran 5 tests in 0.1s` followed by `OK` or `OK (skipped=1)`
-  (tail) => unittestCount(tail),
+  ["tail", unittestCount],
   // phpunit `OK (5 tests, 9 assertions)`
-  (tail) => agreed(matches(tail, new RegExp(`^OK \\(${INT} tests?, \\d+ assertions?\\)$`, "u")).map((found) => num(found, 1))),
+  ["tail", (lines) => agreed(matches(lines, new RegExp(`^OK \\(${INT} tests?, \\d+ assertions?\\)$`, "u")).map((found) => num(found, 1)))],
   // dotnet `Passed!  - Failed:     0, Passed:     5, Skipped:     0, Total:     5` (one line for each test assembly)
-  (tail) => sum(matches(tail, new RegExp(`^Passed!\\s+-\\s+Failed:\\s+0,\\s+Passed:\\s+${INT},`, "u")).map((found) => num(found, 1))),
+  ["tail", (lines) => sum(matches(lines, new RegExp(`^Passed!\\s+-\\s+Failed:\\s+0,\\s+Passed:\\s+${INT},`, "u")).map((found) => num(found, 1)))],
 ];
 
 /**
@@ -132,7 +151,9 @@ export function testsRanCountOf(output: string): number | undefined {
   while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
   const wide = lines.slice(-SUMMARY_LINES);
   const tail = lines.slice(-COUNT_TAIL_LINES);
-  const found = COUNTERS.map((read) => read(tail, wide)).filter((counted): counted is number | "ambiguous" => counted !== undefined && (counted === "ambiguous" || counted >= 1));
+  const readOf = ([scope, read]: (typeof COUNTERS)[number]): Counted => (scope === "wide" ? read(wide) : read(tail) === undefined ? undefined : read(lines));
+  // A runner's summary that shows no pass (0) is a summary too: beside a pass-shaped line of another runner it makes the output ambiguous, never a count.
+  const found = COUNTERS.map(readOf).filter((counted) => counted !== undefined);
   const only = found.length === 1 ? found[0] : undefined;
-  return typeof only === "number" && Number.isSafeInteger(only) && only <= TESTS_RAN_MAX ? only : undefined;
+  return typeof only === "number" && Number.isSafeInteger(only) && only >= 1 && only <= TESTS_RAN_MAX ? only : undefined;
 }
