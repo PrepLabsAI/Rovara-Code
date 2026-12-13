@@ -1,6 +1,6 @@
 // Lane L10, the build step: reading the worker's check report. Copied from Cloud's `terminal-result.ts` (`checkCommandCouldNotRun`, `regressedCheckLabels`); nothing here names a provider.
 import { posix as posixPath } from "node:path";
-import { couldNotRunReason, missingProgramIn, missingSecretNamesIn } from "./couldnt-run.js";
+import { couldNotRunReason, missingProgramIn, missingSecretNamesIn, runnerBrokenReason } from "./couldnt-run.js";
 import { DISPUTED_CHECK_REASON_MAX, StatedCheckDisputesSchema, type WorkflowCheckPolicy, AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_CHECK_OUTPUT_TAIL_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, showsTestsRan, type CheckEntry, type ProjectCommand } from "@agentx/contracts";
 
 /**
@@ -86,10 +86,14 @@ const failedBefore = (entry: Pick<CheckEntry, "before">): boolean => entry.befor
 /** The secret names behind a "needs secret" reason: the reason is set while the output names secrets only when it is that reason (the first rule of `couldNotRunReason`). */
 const secretsOfReason = (reason: string | undefined, output: string): string[] => (reason === undefined ? [] : missingSecretNamesIn(output));
 
+/** Why a check that failed the same way on the unchanged code did not really run (`runnerBrokenReason`); undefined for any other check. */
+const brokenOnUnchangedCode = (entry: CheckEntry): string | undefined => (entry.class === "already_failing" && failedBefore(entry) ? runnerBrokenReason(entry.output) : undefined);
+
 /**
- * Why a failed check did not really run, if it did not: the worker's spawn errors, a command the shell refused, a missing secret or program. Three rules keep a failure of the change from being read as "could not run":
+ * Why a failed check did not really run, if it did not: the worker's spawn errors, a command the shell refused, a missing secret or program. Four rules keep a failure of the change from being read as "could not run":
  *   - a check that PASSED on the unchanged code (class `regression`) ran there, so what stops it now is the change (it deleted a script, a dependency, a config), whatever its output says;
  *   - a check whose before could not be measured is cleared for a command that could not run only when a plain program name (never a path inside the repository, which the change may have removed) is what was not found;
+ *   - a check that failed the same way on the unchanged code and whose output shows no test ran, only a runner or build that cannot start (`runnerBrokenReason`), could not run: it is not "already failing" (nothing was measured);
  *   - a missing secret clears a check only through names that read as environment variables (see `couldnt-run.ts`), and only when the unchanged code was measured failing too (and the worker found no failure line after the
  *     change that it did not have, so the same secret was missing there): with an unknown before, the change itself may have made the secret needed (it removed a default), so the check stays a failure.
  */
@@ -104,9 +108,11 @@ function stoppedShortOf(check: SelectedCheck, entry: CheckEntry): { programNotFo
   // A check that names a secret it was not given could not run either: its failure says nothing about the change.
   const secret = neverStarted || !failedBefore(entry) ? undefined : couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: false });
   const commandCleared = stoppedShort && !neverStarted && (entry.before !== "unknown" || (tool !== undefined && !tool.includes("/")));
-  const reason = neverStarted ? undefined : secret ?? (commandCleared ? couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: true }) : undefined);
+  // It failed the same way on the unchanged code and its output shows no test ran, only a runner or build that cannot start: not "already failing" (nothing was measured), it could not run.
+  const brokenBefore = brokenOnUnchangedCode(entry);
+  const reason = neverStarted ? undefined : secret ?? (commandCleared ? couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: true }) : brokenBefore);
   // A reason that is set while the output names secrets is the missing-secret reason (it is the first rule of `couldNotRunReason`): the names go with it as their own member.
-  return { programNotFound: spawnMissing && commandCleared, neverStarted, reason, broken: neverStarted || commandCleared || secret !== undefined, missingSecrets: secretsOfReason(reason, entry.output) };
+  return { programNotFound: spawnMissing && commandCleared, neverStarted, reason, broken: neverStarted || commandCleared || secret !== undefined || brokenBefore !== undefined, missingSecrets: secretsOfReason(reason, entry.output) };
 }
 
 /**

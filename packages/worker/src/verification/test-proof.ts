@@ -13,21 +13,21 @@
 //                  named, ImportError, SyntaxError, TypeScript errors, "failed to run", collection errors, "is not a function", Rust, Go and
 //                  Java compile errors). Checked first, so a mixed run never claims a proof it cannot back.
 //   assertion      AssertionError, "expected X to be Y", pytest's `assert` lines, Go's `--- FAIL`, Expected/Actual pairs.
-//   new code       the failure names only things the change itself added ("slugify is not a function", "cannot import name 'clamp'"): the test cannot find the code it tests (missing-new-code.ts). It proves the change like an
+//   new code       (also a changed test's lookup that finds nothing, `queriedByNewTest`) the failure names only things the change itself added ("slugify is not a function", "cannot import name 'clamp'"): the test cannot find the code it tests (missing-new-code.ts). It proves the change like an
 //                  assertion does, and is checked before "load failure"; any other missing thing or unreadable file keeps it a load failure.
 //   neither        a failure AgentX cannot tell is "could not run on the original code" (never "proves").
 // A verdict is per check, unless the check's own command already writes a vitest/jest JSON or a JUnit XML report to a path its arguments name
 // (--outputFile, --junitxml): then it is per test, for the tests in the changed files. AgentX never alters a customer's command.
 import { lstat, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { PROOF_RULES_VERSION, TestProofWriteSchema, isTestCommandHead, isValidTestId, redactText, testIdOf, type CheckEntry, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, TestProofWriteSchema, isTestRunnerCommand, isValidTestId, shellLineOf, redactText, testIdOf, type CheckEntry, type ProjectCommand, type TestProof, type TestProofItem, type TestProofReason, type TestProofVerdict, type TestProofNotComparedReason, type TestProofWeakening } from "@agentx/contracts";
 import type { ScriptedReplyFacts } from "../model-helper-round.js";
 import type { GeneralFakeFacts } from "../general-fakes-round.js";
 import { runChecks, type CheckPlan, type CheckRunners } from "./checks.js";
 import { isTestPath } from "./test-paths.js";
 import { testIdResolver, withTestIds, type TestIdContext } from "./test-ids.js";
 import { absentOnNew, displayLine, originalRunLooksCut, parseTestReport, skipRise } from "./test-report.js";
-import { absentOnBase, addedCodeIn, namesOnlyNewCode, type AddedCode } from "./missing-new-code.js";
+import { absentOnBase, addedCodeIn, namesOnlyNewCode, queriedByNewTest, type AddedCode } from "./missing-new-code.js";
 import { isUnconfirmedStop, isWorkspaceUnsafe, git, gitOriginalCode, type OriginalCode, type OriginalCodeRepository } from "./original-code.js";
 
 /** The whole run on the original code gets this long, inside what is left of the check round's budget. */
@@ -192,8 +192,10 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
   const repositories = perRepository.map(({ repository }) => repository);
   const addedInAll = await addedCodeOfRepositories(repositories);
   // What the change added, less every missing name these failures give that the original code already had (`absentOnBase`).
-  const newCodeFor = (outputs: readonly string[]): Promise<AddedCode | undefined> => (addedInAll === undefined ? Promise.resolve(undefined) : absentOnBase(addedInAll, outputs, repositories));
-  const added = await newCodeFor(ran.entries.map((entry) => entry.output));
+  const newCodeFor = (outputs: readonly string[], queried: readonly string[] = []): Promise<AddedCode | undefined> => (addedInAll === undefined ? Promise.resolve(undefined) : absentOnBase(addedInAll, outputs, repositories, queried));
+  // What a changed test looks up when it fails reading a property of a missing value.
+  const queried = await queriedWordsOf(ran.entries, perRepository);
+  const added = await newCodeFor(ran.entries.map((entry) => entry.output), queried.flatMap((words) => words ?? []));
   const perCheck: TestProofItem[] = [];
   const perTest = new Map<string, TestProofItem[]>();
   const pending: Array<{ index: number; base: { checkId: string; label: string }; entry: CheckEntry }> = [];
@@ -204,7 +206,7 @@ export async function runTestProof(options: RunTestProofOptions): Promise<TestPr
       perCheck.push({ ...base, granularity: "check", verdict: "not_checked", reason: "infrastructure" });
       return;
     }
-    perCheck.push({ ...base, granularity: "check", ...classifyEntry(entry, options.signal.aborted, added) });
+    perCheck.push({ ...base, granularity: "check", ...classifyEntry(entry, options.signal.aborted, added, queried[position]) });
     pending.push({ index, base, entry });
   });
   for (const { index, base, entry } of pending) {
@@ -305,13 +307,21 @@ export function serializeTestProof(proof: TestProof): string {
 
 /** Whether a check looks like a test runner: a known runner command, an npm-style `test:*` script, or output that names one of the changed test files. */
 function looksLikeTestCheck(command: ProjectCommand, entry: CheckEntry, changedTestPaths: readonly string[]): boolean {
-  const words = [command.executable, ...command.args];
-  if (isTestCommandHead(words)) return true;
+  // A shell line (`FOO=1 pytest`, stored as `bash -c`) is read as the line it runs.
+  const line = shellLineOf(command);
+  const words = line === undefined ? [command.executable, ...command.args] : line.split(/\s+/u);
+  if (isTestRunnerCommand(words)) return true;
   if (/^(?:npm|pnpm|yarn|bun)$/.test(command.executable) && /^test(?::[\w:.-]*)?$/.test(words[1] === "run" ? words[2] ?? "" : words[1] ?? "")) return true;
-  // An interpreter run on a changed test file (`python3 tests/test_mathx.py -v`, `node test/index.test.js`) is a test run (beta 1212: such a check was never compared with the original code, so its requirements could not be proven).
-  if (INTERPRETERS.test(command.executable) && command.args.some((arg) => !arg.startsWith("-") && changedTestPaths.some((path) => path === arg || path.endsWith(`/${arg}`) || arg.endsWith(`/${path}`)))) return true;
+  // An interpreter run on a changed test file (`python3 tests/test_mathx.py -v`, `node test/index.test.js`, `python3 -m coverage run -m tests.test_mathx`) is a test run (beta 1212: such a check was never compared with the original code, so its requirements could not be proven).
+  if (INTERPRETERS.test(command.executable) && command.args.some((arg) => !arg.startsWith("-") && namesChangedTest(arg, changedTestPaths))) return true;
   // The full relative path: a bare file name in a linter's output proves nothing.
   return changedTestPaths.some((path) => entry.output.includes(path));
+}
+
+/** Whether an argument is a changed test file's path (whole or its tail) or the dotted module name of one or of a class or test in it (`tests.test_durations`, `tests.test_rr.RRCacheTest.test_clear`). */
+function namesChangedTest(arg: string, changedTestPaths: readonly string[]): boolean {
+  const modules = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$/u.test(arg) ? arg.split(".").map((_, count, parts) => `${parts.slice(0, count + 1).join("/")}.py`).slice(1) : [];
+  return changedTestPaths.some((path) => path === arg || path.endsWith(`/${arg}`) || arg.endsWith(`/${path}`) || modules.some((module) => path === module || path.endsWith(`/${module}`)));
 }
 const INTERPRETERS = /^(?:python[\d.]*|node|deno|bun|ruby|perl|php)$/u;
 
@@ -321,7 +331,7 @@ function labelOf(entry: CheckEntry | undefined, command: ProjectCommand): string
 }
 
 /** One check's verdict from its run on the original code. */
-function classifyEntry(entry: CheckEntry, stopped: boolean, added: AddedCode | undefined): { verdict: TestProofVerdict; reason: TestProofReason } {
+function classifyEntry(entry: CheckEntry, stopped: boolean, added: AddedCode | undefined, queried?: readonly string[]): { verdict: TestProofVerdict; reason: TestProofReason } {
   if (stopped) return { verdict: "not_checked", reason: "stopped" };
   if (entry.after === "passed") return { verdict: "does_not_prove", reason: "passed_on_old" };
   if (entry.after === "timed_out") return { verdict: "not_checked", reason: "timed_out" };
@@ -330,7 +340,27 @@ function classifyEntry(entry: CheckEntry, stopped: boolean, added: AddedCode | u
   }
   // A failure with no exit code is a command that never ran to an end (it could not be started): nothing is known about the code.
   if (entry.exitCode === undefined || entry.exitCode === null) return { verdict: "not_checked", reason: "infrastructure" };
-  return failureVerdict(entry.output, added);
+  return failureVerdict(entry.output, added, queried);
+}
+
+/** For each entry, the words its failure looks up when it is only a changed test finding nothing (`queriedByNewTest`); the tests' texts are read only when some failure reads a property of a missing value. */
+async function queriedWordsOf(entries: readonly CheckEntry[], perRepository: ReadonlyArray<{ repository: TestProofRepository; changed: ChangedTests }>): Promise<Array<string[] | undefined>> {
+  const failed = (entry: CheckEntry) => entry.after === "failed" && /Cannot read propert/u.test(entry.output);
+  const tests = entries.some(failed) ? await candidateTests(perRepository) : new Map<string, string>();
+  return entries.map((entry) => (failed(entry) ? queriedByNewTest(entry.output, tests) : undefined));
+}
+
+/** The candidate's text of every changed test file (a file Git cannot show is left out). */
+async function candidateTests(perRepository: ReadonlyArray<{ repository: TestProofRepository; changed: ChangedTests }>): Promise<Map<string, string>> {
+  const texts = new Map<string, string>();
+  for (const { repository, changed } of perRepository) {
+    for (const path of changed.present) {
+      try {
+        texts.set(path, await git(repository.directory, ["show", `${repository.candidateTreeSha}:${path}`], {}, false));
+      } catch { /* A file that cannot be read adds no words, so such a failure stays unrecognized. */ }
+    }
+  }
+  return texts;
 }
 
 /** What the change adds to the code of every repository, together; undefined when any repository's cannot be read (then no failure is taken for missing new code). */
@@ -360,8 +390,10 @@ const ASSERTION_FAILURE = [
 ];
 
 /** The verdict for a failure on the original code, from the check's output (and, when known, what the change added to the code). See the heuristic at the top of this file. */
-export function failureVerdict(output: string, added?: AddedCode): { verdict: TestProofVerdict; reason: TestProofReason } {
+export function failureVerdict(output: string, added?: AddedCode, queried?: readonly string[]): { verdict: TestProofVerdict; reason: TestProofReason } {
   if (added !== undefined && namesOnlyNewCode(output, added)) return { verdict: "proves_change", reason: "new_code_missing_on_old" };
+  // `queried` is set only for a failure that is nothing but a changed test's lookup finding nothing (`queriedByNewTest`); it proves the change when that lookup uses a word the change added and the original code did not have.
+  if (added !== undefined && queried?.some((word) => added.words.has(word)) === true) return { verdict: "proves_change", reason: "new_code_missing_on_old" };
   if (LOAD_FAILURE.some((pattern) => pattern.test(output))) return { verdict: "could_not_run_on_old", reason: "load_failure_on_old" };
   if (ASSERTION_FAILURE.some((pattern) => pattern.test(output))) return { verdict: "proves_change", reason: "assertion_failed_on_old" };
   return { verdict: "could_not_run_on_old", reason: "unrecognized_failure_on_old" };

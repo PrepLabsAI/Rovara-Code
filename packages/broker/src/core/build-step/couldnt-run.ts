@@ -1,7 +1,7 @@
 // Why a check could not run, in Rovara's own plain words, for the check result and every surface that shows it ("couldn't run: pnpm isn't installed", "couldn't run: needs secret STRIPE_TEST_KEY"). A check the environment could
 // not run is not a failure of Rovara's work (owner, 2026-12-06), so it does not stop the task; the words say what was missing. Pure. Only a program name or a variable name read from the check's output is copied, each
 // through a closed pattern (no spaces, bounded length) and never a line of output.
-import { redactText } from "@agentx/contracts";
+import { redactText, showsTestsRan } from "@agentx/contracts";
 import { missingSecretsIn } from "../task-view/blocked-why.js";
 
 const PROGRAM = /^[A-Za-z0-9_.@+-][A-Za-z0-9_.@+/-]{0,59}$/u;
@@ -45,4 +45,22 @@ export function couldNotRunReason(input: { exitCode: number | null | undefined; 
   const program = missingProgramIn(input.output);
   if (program !== undefined) return redactText(`${program} isn't installed`).slice(0, 160);
   return input.exitCode === 126 ? "its command isn't allowed to run" : "its command couldn't run";
+}
+
+/**
+ * Output of a test runner or build that never got to run a test: the interpreter cannot start the runner (`python3: No module named pytest`, only in the launcher's own unquoted form: a quoted `ModuleNotFoundError` is
+ * code the check imports), or the build file cannot be read (Gradle's evaluation failures, a missing npm script). Closed patterns, linear in the text.
+ */
+const RUNNER_BROKEN = /(?:^|\n)\S{0,80}python[\d.]{0,5}: No module named [\w.-]{1,60}(?:\n|$)|A problem occurred (?:evaluating|configuring) (?:root |settings |script )?(?:project|settings|script)\b|Could not set unknown property '[^'\n]{1,60}'|Plugin \[id: '[^'\n]{1,80}'\] was not found|Missing script: "?[\w:.-]{1,40}"?/u;
+export const RUNNER_BROKEN_REASON = "its test runner or build fails on the unchanged code too";
+
+/**
+ * Why a check that failed the same way before and after the change did not really run, or undefined when it did: its output shows no test ran and says the runner or the build itself could not start (RUNNER_BROKEN), or a program
+ * is not installed (`missingProgramIn`). An assertion failure, or any output that shows a test ran, never counts: that failure is the code's.
+ */
+export function runnerBrokenReason(output: string): string | undefined {
+  if (showsTestsRan(output)) return undefined;
+  const program = missingProgramIn(output);
+  if (program !== undefined) return redactText(`${program} isn't installed`).slice(0, 160);
+  return RUNNER_BROKEN.test(output) ? RUNNER_BROKEN_REASON : undefined;
 }
