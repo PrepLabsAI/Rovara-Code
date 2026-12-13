@@ -18,7 +18,8 @@ export const TASK_VIEW_STATUSES = ["queued", "working", "needs_you", "waiting", 
 export type TaskViewStatus = (typeof TASK_VIEW_STATUSES)[number];
 export const TASK_VIEW_OUTCOMES = ["merged", "answered", "closed"] as const;
 export type TaskViewOutcome = (typeof TASK_VIEW_OUTCOMES)[number];
-export const TASK_SOURCE_KINDS = ["web", "slack", "linear", "github", "api"] as const;
+/** The kinds a task says it came from. A connector of the source registry (`core/sources/registry.ts`) adds its own id here when it ships (Jira did); a reader that does not know a kind reads it tolerantly (`openEnum`). */
+export const TASK_SOURCE_KINDS = ["web", "slack", "linear", "jira", "github", "api"] as const;
 export type TaskSourceKind = (typeof TASK_SOURCE_KINDS)[number];
 /** The view's `source` for a task, minus who asked: the closed `kind`, and the source connector (`source-connector.ts`) and its one display name when the registry names it. */
 export interface TaskSourceRef { kind: TaskSourceKind; connector?: string | undefined; label?: string | undefined }

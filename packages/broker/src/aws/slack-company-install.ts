@@ -566,3 +566,10 @@ export async function handleSlackWorkspaceRemoved(ctx: Omit<SlackInstallContext,
   return { outcome: "disconnected" };
 }
 
+
+/** CONNECTORS F3: the company's Slack workspace as the Connections card's status (no token, no scope list: the card is the generated screen; Slack keeps its own setup rows). Undefined when the company has none. */
+export async function slackConnectionStatus(ctx: { documentClient: { send(command: unknown): Promise<unknown> }; tableName: string }, companyId: string): Promise<{ state: "working" | "disconnected"; tenant: { id: string; label: string }; connectedAt?: string } | undefined> {
+  const record = await readCompanyWorkspace((command) => ctx.documentClient.send(command), ctx.tableName, companyId);
+  if (record === undefined) return undefined;
+  return { state: record.status === "connected" ? "working" : "disconnected", tenant: { id: record.teamId, label: record.teamName ?? record.teamId }, connectedAt: record.connectedAt };
+}

@@ -521,3 +521,13 @@ export class LinearConnections {
     }
   }
 }
+
+/** CONNECTORS F3: the company's Linear connection as the Connections card's status. Never a token. Undefined when the company has none. */
+export async function linearConnectionStatus(connections: Pick<LinearConnections, "connection">, companyId: string): Promise<{ state: "working" | "needs_reconnect" | "disconnected"; tenant: { id: string; label: string }; connectedAt: string; notice?: string } | undefined> {
+  const row = await connections.connection(companyId);
+  if (row === undefined) return undefined;
+  return {
+    state: row.status === "connected" ? "working" : row.status, tenant: { id: row.organizationId, label: row.workspaceName }, connectedAt: row.connectedAt,
+    ...(row.status === "needs_reconnect" ? { notice: LINEAR_NEEDS_RECONNECT } : {}),
+  };
+}

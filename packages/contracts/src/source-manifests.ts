@@ -35,8 +35,8 @@ export const JIRA_MANIFEST: SourceManifest = {
   // ONE sign-in (owner D3, J0 spike): an API token WITH SCOPES for the account made for Rovara, basic auth to `api.atlassian.com/ex/jira/{cloudId}`. The host is fixed; the site only names which tenant.
   auth: { kind: "api_token", fields: [
     { id: "site", label: "Jira site", kind: "url", help: "Your Jira address, for example your-company.atlassian.net.", pattern: "^[a-z0-9][a-z0-9-]*\\.atlassian\\.net$" },
-    { id: "email", label: "Rovara account email", kind: "text", help: "The email of the Atlassian account made for Rovara (a service account is best)." },
-    { id: "token", label: "API token with scopes", kind: "secret", help: "Create it with only the scopes listed here, and give the account only the projects Rovara should work in." },
+    { id: "email", label: "Rovara account email", kind: "text", help: "The email of the Atlassian account made for Rovara. We recommend an Atlassian service account: it takes no paid seat and its token is not revoked for being idle. A normal Rovara account works the same way (it takes one seat)." },
+    { id: "token", label: "API token with scopes", kind: "secret", help: "Create the token with only the scopes listed here, for the service account (or the Rovara account). Give that account access to only the Jira projects Rovara should work in." },
   ], hostRule: "fixed", hostSuffix: "api.atlassian.com", scopes: ["read:jira-work", "write:jira-work"] },
   inbound: { mode: "webhook_and_poll", secret: "connection", setup: "admin_pastes_url", triggers: ["assign", "label"] },
   identity: { link: ["admin_map", "verified_email"], accountPerTenant: true },
