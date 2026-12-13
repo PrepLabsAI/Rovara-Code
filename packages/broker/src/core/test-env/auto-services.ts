@@ -195,8 +195,9 @@ export async function withAutoServices(deps: TestEnvPlanDeps, input: { orgId: Or
     const body = derivedBodyOf(dependencies);
     const planned = taskDependencyPlansOf({ body, catalog, edition: "public", projectId: input.project });
     if (!planned.ok) return plan;
-    // Every dependency derived here carries the never-block mark of its own (not only the plan's `autoDerived`), so another producer that adds a dependency to a plan a person approved (a fake, the emulator) uses the same mark.
-    const marked = planned.dependencies.map((dependency) => ({ ...dependency, neverBlock: true as const }));
+    // The plan's `autoDerived` says never-block of every dependency here; no dependency carries its own `neverBlock` (that mark is for one added beside a person's own), so the plan is byte-identical to what a worker
+    // that knows `autoDerived` but not `neverBlock` (the same feature, task.testServices.autoDerived.v1) parses.
+    const marked = planned.dependencies;
     if (plan !== undefined) return { ...plan, dependencies: marked, autoDerived: true };
     const commands = input.readiness ?? [];
     const checks = commands.length === 0 ? [{ id: "project-check", kind: "other" as const }] : commands.slice(0, 32).map((_, index) => ({ id: `check-${String(index + 1)}`, kind: "other" as const }));

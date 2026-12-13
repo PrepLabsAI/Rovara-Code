@@ -233,6 +233,8 @@ describe("with the REAL hosted catalog (the owner starter list)", () => {
       // The code reaches the emulator by its alias, which the first dependency carries; the endpoint variables are the worker's, set from the plan's `aws` block.
       expect(plan.dependencies!.filter((dependency) => dependency.aliases.length > 0)).toHaveLength(1);
       expect(plan.dependencies!.every((dependency) => dependency.aws?.region === "us-east-1")).toBe(true);
+      // The plan's `autoDerived` says never-block of all of them; no dependency carries its own mark (a worker that knows only `autoDerived` parses the plan).
+      expect(plan.dependencies!.some((dependency) => "neverBlock" in dependency)).toBe(false);
     }
   });
 

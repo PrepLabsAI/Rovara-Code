@@ -1269,8 +1269,22 @@ export interface StartTaskTestServicesInput {
   cancellation?: Pick<WorkerCancellationController, "register"> | undefined;
   /** Slice 3: the run's `fixture-set` callback (callback-client.ts), for a plan with a fake. */
   fixtureSet?: FixtureSetCallback | undefined;
-  /** AUTO-SERVICES: told the note when an auto-derived plan's services were skipped (the step goes on without them). */
-  onAutoServicesSkipped?: ((note: string, skipped: { names: string[]; reason: string }) => void) | undefined;
+  /**
+   * AUTO-SERVICES: told the note when an auto-derived plan's services were skipped (the step goes on without them), and what was skipped when a check that fails for want of it may read "couldn't run" (`checksExcusedBy`);
+   * undefined when it may not (the start failed on the project's own files, or the person's own services run beside them).
+   */
+  onAutoServicesSkipped?: ((note: string, skipped: { names: string[]; reason: string } | undefined) => void) | undefined;
+}
+
+/** The start failures the project's own files can cause: the checks run on the CANDIDATE tree, so the change itself (an init file it moved, a seed it broke) may be why the services did not start. */
+const PROJECT_FILE_START_SENTENCES: ReadonlySet<string> = new Set((["init_file", "seed_failed", "seed_changed", "seed_meta_command", "seed_program", "seed_not_allowed"] as const).map((reason) => SENTENCES[reason]));
+
+/**
+ * Whether a check that fails for want of the skipped services may read "couldn't run" (the worker's `servicesNotStarted` mark): only when the start failed for a reason of Rovara's or the machine's (never one the project's files can
+ * cause, so a change that breaks its own service setup stays a failure), and only when no service of the person's runs beside them (a connection error could then be to the person's own service, which DID start).
+ */
+export function checksExcusedBy(reason: string, personsOwn: number): boolean {
+  return personsOwn === 0 && !PROJECT_FILE_START_SENTENCES.has(reason);
 }
 
 /**
@@ -1287,7 +1301,8 @@ export async function startTaskTestServices(input: StartTaskTestServicesInput): 
   const skipped = (error: unknown): void => {
     const reason = error instanceof Error ? error.message.replace(/^RUNTIME_UNAVAILABLE: /u, "") : SENTENCES.start_failed;
     const names = optional.map((dependency) => dependency.name);
-    input.onAutoServicesSkipped?.(autoServicesSkippedNote(names, reason), { names, reason });
+    const excused = checksExcusedBy(reason, required.length);
+    input.onAutoServicesSkipped?.(autoServicesSkippedNote(names, reason, excused), excused ? { names, reason } : undefined);
     (input.config?.log ?? defaultLog)({ event: "test-services.auto.skipped" });
   };
   // A stop that could not be confirmed still ends the step: nothing may run after it.
@@ -1303,9 +1318,10 @@ export async function startTaskTestServices(input: StartTaskTestServicesInput): 
 }
 
 /** The note a step gives when the services derived from the project's files could not start: their names (catalog words), the fixed reason, and what it means for the checks. */
-export function autoServicesSkippedNote(names: readonly string[], reason: string): string {
+export function autoServicesSkippedNote(names: readonly string[], reason: string, excused = true): string {
   const listed = [...new Set(names)].slice(0, 6).join(", ");
-  return `Rovara couldn't start ${listed}: ${reason.slice(0, 300)}. This step runs without ${names.length === 1 ? "it" : "them"}; a check that needs ${names.length === 1 ? "it" : "them"} could not run for that reason, not because of the change.`;
+  const them = names.length === 1 ? "it" : "them";
+  return `Rovara couldn't start ${listed}: ${reason.slice(0, 300)}. This step runs without ${them}; a check that needs ${them} ${excused ? "could not run for that reason, not because of the change" : "fails, and the change may be why"}.`;
 }
 
 async function startPlannedTestServices(input: StartTaskTestServicesInput): Promise<TestServicesRun | undefined> {

@@ -14,7 +14,7 @@ import { buildProofSummary } from "../../packages/broker/src/core/proof/proof-su
 import { testServicesAlsoApproving } from "../../packages/broker/src/core/test-env/test-services-group.js";
 import type { AutoRecord } from "../../packages/broker/src/core/test-env/auto-services.js";
 import { featuresForTestPlan, requiredFeaturesForTestPlan, withoutUnsupportedAutoServices } from "../../packages/broker/src/core/test-env/seam.js";
-import { startTaskTestServices } from "../../packages/worker/src/test-services-run.js";
+import { checksExcusedBy, startTaskTestServices } from "../../packages/worker/src/test-services-run.js";
 import { mirroredStarterEntries, testServiceMirrorRepositories } from "../../packages/contracts/src/test-service-mirror.js";
 import { hostedServiceCatalog } from "../../packages/broker/src/aws/hosted-test-services.js";
 import { taskDependencyPlansOf } from "../../packages/broker/src/core/test-env/dependency-plan.js";
@@ -358,20 +358,30 @@ describe("never-block is a mark of each dependency (the plan's autoDerived says 
   it("the worker: the marked dependency that cannot start becomes a note; the person's own still fails the step (it is not started here: no configuration, so nothing can start)", async () => {
     const { plan, db, emulator } = await mixed();
     const base = { mode: "CHECKS", sandbox: undefined, devcontainer: false, nightly: false, operationId: OPERATION, rootPath: "/nowhere", repositoryPaths: [], artifactSink: {} as never } as const;
-    const notes: Array<{ note: string; names: string[] }> = [];
-    const onAutoServicesSkipped = (note: string, skipped: { names: string[]; reason: string }) => notes.push({ note, names: skipped.names });
-    // Only marked dependencies: the step goes on without them, with one note.
+    const notes: Array<{ note: string; names: string[] | undefined }> = [];
+    const onAutoServicesSkipped = (note: string, skipped: { names: string[]; reason: string } | undefined) => notes.push({ note, names: skipped?.names });
+    // Only marked dependencies: the step goes on without them, with one note, and its failed checks may read "couldn't run".
     expect(await startTaskTestServices({ ...base, plan: { ...plan, dependencies: [{ ...emulator, neverBlock: true }] }, onAutoServicesSkipped })).toBeUndefined();
     expect(notes).toHaveLength(1);
     expect(notes[0]!.names).toEqual(["s3"]);
-    // The person's dependency beside it: the marked one is left out with its note, and the person's own start (which cannot here) still fails the step.
+    // The person's dependency beside it: the marked one is left out with its note, and the person's own start (which cannot here) still fails the step. No check is excused: a connection error could be the person's service's.
     notes.length = 0;
     await expect(startTaskTestServices({ ...base, plan, onAutoServicesSkipped })).rejects.toThrow();
-    expect(notes.map((entry) => entry.names)).toEqual([["s3"]]);
+    expect(notes.map((entry) => entry.names)).toEqual([undefined]);
+    expect(notes[0]!.note).toMatch(/fails, and the change may be why\.$/u);
     // Nothing marked: nothing is excused.
     notes.length = 0;
     await expect(startTaskTestServices({ ...base, plan: { ...plan, dependencies: [db] }, onAutoServicesSkipped })).rejects.toThrow();
     expect(notes).toEqual([]);
+  });
+});
+
+describe("a start the project's own files can break never excuses a check", () => {
+  it("an init file or a seed (read from the candidate tree) is the change's to answer for; Rovara's own failures, with nothing of the person's beside them, excuse the check", () => {
+    expect(checksExcusedBy("A test service's init file is not a plain SQL file inside the workspace", 0)).toBe(false);
+    expect(checksExcusedBy("A test service's seeds did not complete", 0)).toBe(false);
+    expect(checksExcusedBy("The test services catalog could not be used", 0)).toBe(true);
+    expect(checksExcusedBy("The test services catalog could not be used", 1)).toBe(false);
   });
 });
 
