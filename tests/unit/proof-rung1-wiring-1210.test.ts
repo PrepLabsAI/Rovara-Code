@@ -329,6 +329,32 @@ describe("the proof table reads the rules (the wiring is live)", () => {
     const parts = proofParts(workflowOf(), { ...live({ "1.1": REVIEWED, "1.2": FAILED_REVIEW }), plan: nested }, files)!;
     expect(parts.table.rows.map((row) => [row.claimId, row.result])).toEqual([["1", "passed"], ["1.1", "proven"], ["1.2", "passed"]]);
   });
+
+  // Kills: a parent held back by a part saying the generic "it passed, but nothing shows it would fail without the change" (beta 1212 trial 2, W1 1.1, W2 1, W10 1) instead of the part's own reason.
+  it("a requirement held back by a part says the part's reason, in the part's words, on the table and on the record", () => {
+    const nested: PlanDocument = { ...PLAN, claims: [{ id: "1", text: "Orders can be exported", children: [{ ...PLAN.claims[0]!, id: "1.1" }, { ...PLAN.claims[1]!, id: "1.2" }] }], checks: { proposed: CHECKS, proves: { ui: ["1.1"], api: ["1.2"] } } };
+    const context = { ...live({ "1.1": REVIEWED, "1.2": FAILED_REVIEW }), plan: nested };
+    const parts = proofParts(workflowOf(), context, files)!;
+    const part = parts.table.rows.find((row) => row.claimId === "1.2")!;
+    expect(part.ruleVerdict).toMatchObject({ result: "checked_not_proven", reason: "review_failed" });
+    expect(parts.table.rows.find((row) => row.claimId === "1")!.ruleVerdict).toEqual(part.ruleVerdict);
+    const reasons = new Map(proofSummaryOfParts(workflowOf(), parts, context, files).requirements.map((entry) => [entry.id, entry.reason]));
+    expect(reasons.get("1")).toBeDefined();
+    expect(reasons.get("1")).toBe(reasons.get("1.2"));
+    expect(reasons.get("1")).not.toContain("nothing shows it would fail");
+    // A proven part keeps its own reading, and a parent whose parts are all proven stays Proven.
+    expect(parts.table.rows.find((row) => row.claimId === "1.1")!.ruleVerdict).toMatchObject({ result: "proven" });
+    const allProven = proofParts(workflowOf(), { ...live({ "1.1": REVIEWED, "1.2": REVIEWED }), plan: nested }, files)!;
+    expect(allProven.table.rows.find((row) => row.claimId === "1")).toMatchObject({ result: "proven" });
+  });
+
+  // Kills: the part's weaker reading hidden by a stronger sibling: a failure outranks "could not check", which outranks nothing.
+  it("with several parts held back, the parent shows the weakest part's reason", () => {
+    const three: PlanDocument = { ...PLAN, claims: [{ id: "1", text: "Orders can be exported", children: [{ ...PLAN.claims[0]!, id: "1.1" }, { ...PLAN.claims[1]!, id: "1.2" }] }], checks: { proposed: CHECKS, proves: { ui: ["1.1"], api: ["1.2"] } } };
+    const notAsked: Record<string, TestReviewOutcome> = { "1.1": { ran: false, failure: "no_reviewer" }, "1.2": FAILED_REVIEW };
+    const parts = proofParts(workflowOf(), { ...live(notAsked), plan: three }, files)!;
+    expect(parts.table.rows.find((row) => row.claimId === "1")!.ruleVerdict).toMatchObject({ result: "checked_not_proven", reason: "review_failed" });
+  });
 });
 
 // ---- the review is asked, metered and kept, once

@@ -40,16 +40,17 @@ describe("row 130: the page-check findings are revisable", () => {
       units: [{ path: ".", language: ["typescript"], app: { state: "verified", source: "scan", evidence: { runId: "r1", commit: "a".repeat(40), at: "2026-12-10T10:00:00Z", logLink: "/x" }, value: { start: "npm run dev", port: 3000, health: "/", pages: [], services: [], env: [] } } }],
     };
 
-    async function settle(planSelfCheck?: unknown) {
+    async function settle(planSelfCheck?: unknown, over: { pages?: string[]; plan?: PlanDocument; requestText?: string } = {}) {
       const h = createHarness();
       await h.registerProject();
-      await writeProjectProfile(h.deps.store, h.deps.companyId, "payments", profile as never, undefined);
+      const withPages = { ...profile, units: [{ ...profile.units[0]!, app: { ...profile.units[0]!.app, value: { ...profile.units[0]!.app.value, pages: over.pages ?? [] } } }] };
+      await writeProjectProfile(h.deps.store, h.deps.companyId, "payments", withPages as never, undefined);
       const workflow = createWorkflowSnapshot({
         taskId: "11111111-1111-4111-8111-111111111111", ownerId: "a".repeat(64), now: new Date().toISOString(), definitionVersion: "1.1.0",
         checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed: [] },
       });
-      const task = { pk: `DEVTASK#${workflow.taskId}`, sk: "META", taskId: workflow.taskId, companyId: "company-a", project: "payments", startingRevision: 1, workflow, workspaceId: "w", ...(planSelfCheck === undefined ? {} : { planSelfCheck }) } as unknown as TaskRecord;
-      const answer = { content: planAnswer(pagePlan(), { checks }), artifact: { id: "plan", createdAt: new Date().toISOString() } };
+      const task = { pk: `DEVTASK#${workflow.taskId}`, sk: "META", taskId: workflow.taskId, companyId: "company-a", project: "payments", startingRevision: 1, workflow, workspaceId: "w", ...(over.requestText === undefined ? {} : { requestText: over.requestText }), ...(planSelfCheck === undefined ? {} : { planSelfCheck }) } as unknown as TaskRecord;
+      const answer = { content: planAnswer(over.plan ?? pagePlan(), { checks }), artifact: { id: "plan", createdAt: new Date().toISOString() } };
       return processPlanAnswer(h.deps, { put: async () => undefined }, { task, workflow, operation: operation(task.taskId), answer });
     }
 
@@ -61,6 +62,22 @@ describe("row 130: the page-check findings are revisable", () => {
       expect(first.selfCheck).toMatchObject({ used: 1 });
       const second = await settle(first.selfCheck);
       expect(second.kind).toBe("planned");
+    });
+
+    // Beta 1212 trial 2: the requirements named no page (the request did: "on the orders page"), so the plan was never asked for a page check. Kills: the fallback to the profile's pages (or the request's) being unused.
+    const badgePlan = (): PlanDocument => planDocument({ claims: [{ id: "1", text: "Each order's status appears as a badge in capital letters", evidence: [{ kind: "code", path: "repo/web/src/pages/Orders.tsx", startLine: 1, endLine: 9, note: "the page" }] }], notChanging: ["None"], decisions: [] });
+    it("requirements that name no page are sent back for a page check when the profile has pages, naming them", async () => {
+      const first = await settle(undefined, { pages: ["/"], plan: badgePlan() });
+      expect(first.kind).toBe("plan_again");
+      if (first.kind !== "plan_again") return;
+      expect(first.prompt).toContain("page-check-missing");
+      expect(first.prompt).toContain("its pages: /)");
+    });
+    it("a path the request names stands in when the profile has no page; with neither, nothing is asked", async () => {
+      // The fixture's check covers nothing, so the plan goes back either way: what is read is the page-check finding in the revision prompt.
+      const promptOf = (outcome: Awaited<ReturnType<typeof settle>>) => (outcome.kind === "plan_again" ? outcome.prompt : "");
+      expect(promptOf(await settle(undefined, { plan: badgePlan(), requestText: "Show each order's status as a badge on the /orders page" }))).toContain("page-check-missing");
+      expect(promptOf(await settle(undefined, { plan: badgePlan(), requestText: "Show each order's status as a badge" }))).not.toContain("page-check-missing");
     });
   });
 });

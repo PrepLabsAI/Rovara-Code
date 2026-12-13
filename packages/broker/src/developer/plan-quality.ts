@@ -1,6 +1,6 @@
 import { isPermissionClaim, isServerRefusalClaim } from "./plan-permission.js";
 import {
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
   type PlanClaim, type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
@@ -42,6 +42,8 @@ export interface PlanQualityNeeds {
   docsOnly?: boolean;
   /** The project's verified profile says its app starts (Get ready proved it): the planner was asked for page checks, and a page requirement with none is flagged. Absent or false: no page check is asked for or flagged. */
   appStarts?: boolean;
+  /** With `appStarts`: the pages the app has (the verified profile's, and the paths the request names). A requirement about what a page shows that names no page itself is checked on these. */
+  appPages?: readonly string[];
 }
 
 const PORTABLE_STEP_KINDS = new Set(["invoke-contract", "inspect-contract"]);
@@ -705,15 +707,19 @@ export function permissionFindings(plan: PlanDocument): PlanQualityFinding[] {
 const SIGN_IN_WORDS = /\b(?:sign(?:ed|s)?[ -]?in|log(?:ged|s)?[ -]?in|authenticat\w*|admins?|administrators?|members?|roles?|permissions?|owners?|managers?|accounts?|my\s+\w+|dashboard)\b/iu;
 
 /**
- * `page-check-missing` (rung 2, FABLE-E2E-REVIEW-1211 2.1): the project's app starts, and a top-level requirement names a page (`/orders`) that needs no sign-in, but no page check proves it or a claim under it. A requirement the plan gave
- * a `noCheck` reason, one that is about who may see or do something, and one a page check already proves are left alone. Shown on the card, and the planner revises the plan once for it (it was asked for page checks up front).
+ * `page-check-missing` (rung 2, FABLE-E2E-REVIEW-1211 2.1): the project's app starts, and a top-level requirement names a page (`/orders`) that needs no sign-in, but no page check proves it or a claim under it. When NO requirement names a page
+ * (beta 1212 trial 2: the request said "on the orders page (`/`)" and the requirements only said "each order's status appears as a badge"), a requirement about what a page shows is about the app's own pages (`needs.appPages`: the profile's, and a path the
+ * request names). A requirement the plan gave a `noCheck` reason, one that is about who may see or do something, and one a page check already proves are left alone. Shown on the card, and the planner revises the plan once for it (it was asked for
+ * page checks up front).
  */
 function pageCheckFindings(plan: PlanDocument, needs: PlanQualityNeeds): PlanQualityFinding[] {
   if (needs.appStarts !== true) return [];
   const proved = new Set([...(plan.pageChecks ?? []), ...(plan.signedInChecks ?? [])].flatMap((check) => check.proves.flatMap(withAncestors)));
-  const missing = plan.claims.filter((claim) => plan.noCheck?.[claim.id] === undefined && !proved.has(claim.id) && !SIGN_IN_WORDS.test(claim.text) && !isPermissionClaim(claim)
-    && planPages({ claims: [{ ...claim, children: [] }] }).length > 0).map((claim) => claim.id);
-  return missing.length === 0 ? [] : [planQualityFinding({ code: "page-check-missing", claimIds: missing.slice(0, CLAIM_FINDING_IDS_MAX) })];
+  const appPages = needs.appPages ?? [];
+  const planNamesPage = planPages(plan).length > 0;
+  const aboutAPage = (claim: PlanClaim): boolean => planPages({ claims: [{ ...claim, children: [] }] }).length > 0 || (!planNamesPage && appPages.length > 0 && isVisualRequirement(claim.text));
+  const missing = plan.claims.filter((claim) => plan.noCheck?.[claim.id] === undefined && !proved.has(claim.id) && !SIGN_IN_WORDS.test(claim.text) && !isPermissionClaim(claim) && aboutAPage(claim)).map((claim) => claim.id);
+  return missing.length === 0 ? [] : [planQualityFinding({ code: "page-check-missing", claimIds: missing.slice(0, CLAIM_FINDING_IDS_MAX), ...(planNamesPage || appPages.length === 0 ? {} : { pages: appPages }) })];
 }
 
 /** A test file by its name, in the common stacks: `x.test.ts`, `x.spec.tsx`, `test_x.py`, `x_test.go`, `XTest.java`. */

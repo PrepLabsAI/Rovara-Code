@@ -719,6 +719,15 @@ const WEAKEST_FIRST: readonly ProofResult[] = ["failed", "not_tested", "partly_t
 const weakerOf = (left: ProofResult, right: ProofResult): ProofResult => (WEAKEST_FIRST.indexOf(left) <= WEAKEST_FIRST.indexOf(right) ? left : right);
 /** The rule's reading as a table result: only a reviewed test that failed on the original code and passes now is proven; a failure fails; every other reading is "checked, not proven" (it never reads as tested and clean). */
 const resultOfRule = (verdict: Pick<RequirementProofVerdict, "result">): ProofResult => (verdict.result === "proven" ? "proven" : verdict.result === "failed" ? "failed" : "passed");
+/**
+ * What a row shows of the rule: its own reading, unless the rule did not hold the requirement back itself and a part did, then the weakest part's (a failure, then checked-not-proven, then could-not-check), so a parent says the part's reason
+ * and never the generic "it passed, but nothing shows it would fail".
+ */
+const WEAKEST_RULE_FIRST: readonly RequirementProofVerdict["result"][] = ["failed", "checked_not_proven", "could_not_check"];
+function shownRuleVerdict(own: ProofRuleVerdict | undefined, parts: ReadonlyArray<ProofRuleVerdict | undefined>): ProofRuleVerdict | undefined {
+  if (own !== undefined && own.result !== "proven") return own;
+  return WEAKEST_RULE_FIRST.flatMap((result) => parts.filter((part) => part?.result === result))[0] ?? own;
+}
 
 /** The scenarios the plan says prove this requirement (or one under it), as evidence of the requirement. */
 function scenarioEvidenceOf(scenarioProves: Readonly<Record<string, readonly string[]>>, covered: ReadonlySet<string>, stateOf: (scenarioId: string) => CheckState, titleOf: (scenarioId: string) => string): ProofEvidence[] {
@@ -762,7 +771,8 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   const ruleProves = ruleCheckProves(plan, suite);
   // Rung 1: with the rules live, a requirement a Rovara-written test carries is decided by `testRequirementProofOf` (the weakest of it and the older reading wins), and one that is not Proven stops its parents from being Proven.
   const ruleVerdicts = ruleVerdictsOf(input, proof);
-  const weakenedClaims = new Set<string>();
+  // A requirement the rule kept from Proven, with the reading that kept it: its own, or the weakest of its parts'. A parent held back by a part says the part's reason, never the generic "it passed, but nothing shows...".
+  const weakenedClaims = new Map<string, ProofRuleVerdict>();
 
   const rowOfScenario = new Map(input.scenarioRows.map((row) => [row.scenarioId, row]));
   const scenarioProves = plan.scenarioProves ?? {};
@@ -797,8 +807,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
   const notTested: NotTestedItem[] = [];
 
   // A requirement counted as "checked, not proven" says why in the row (the checks of the plan that passed for it; a project check whose command the plan does not list says nothing more).
-  const whyNotProvenOf = (claim: PlanClaim, ancestors: readonly string[], result: ProofResult, ruled: RequirementProofVerdict | undefined, evidence: readonly ProofEvidence[], checksUsed: readonly string[]): NotProvenWhy | undefined => {
-    const ruleSaidNo = ruled !== undefined && ruled.result !== "proven";
+  const whyNotProvenOf = (claim: PlanClaim, ancestors: readonly string[], result: ProofResult, ruleSaidNo: boolean, evidence: readonly ProofEvidence[], checksUsed: readonly string[]): NotProvenWhy | undefined => {
     if (result !== "passed" || ruleSaidNo || evidence.some((item) => item.notProvenReason !== undefined)) return undefined;
     const passing = proposed.filter((check) => checksUsed.includes(check.id) && stateOfCheck(check.id) === "passed");
     const why = passing.length === 0 ? undefined : whyNotProven(claim, { checks: passing, documents: input.changedDocuments ?? [], namedDocuments: namedDocumentsOf(claim, ancestors), passesWithoutChange });
@@ -855,14 +864,16 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const older: ProofResult = (base === "proven" || base === "passed") && (partChildren.length > 0 || linkedDidNotRun) ? "partly_tested" : base;
     const ruled = ruleVerdicts.get(claim.id);
     const underRule = ruled === undefined ? older : weakerOf(older, resultOfRule(ruled));
-    // A requirement with a part that the rule kept from Proven is no better than that part.
-    const result: ProofResult = underRule === "proven" && childResults.some((entry) => weakenedClaims.has(entry.child.id)) ? "passed" : underRule;
-    if (result !== older || (ruled !== undefined && ruled.result !== "proven")) weakenedClaims.add(claim.id);
+    // A requirement with a part that the rule kept from Proven is no better than that part, and says the part's reason.
+    const heldBack = childResults.filter((entry) => weakenedClaims.has(entry.child.id));
+    const result: ProofResult = underRule === "proven" && heldBack.length > 0 ? "passed" : underRule;
+    const ruleVerdict = shownRuleVerdict(ruleVerdictOf(ruled, claim.text, signedInScenarioClaimIds(input.plan).includes(claim.id), isPermissionClaim(plan, claim)), result === underRule ? [] : heldBack.map((entry) => weakenedClaims.get(entry.child.id)));
+    const heldByRule = ruleVerdict !== undefined && ruleVerdict.result !== "proven";
+    if (heldByRule) weakenedClaims.set(claim.id, ruleVerdict);
     const requirement = oneLine(claim.text, CLAIM_TEXT_MAX);
     const designSections = input.designLinks?.get(claim.id);
     // A requirement counted as "checked, not proven" says why in the row (the checks of the plan that passed for it; a project check whose command the plan does not list says nothing more).
-    const notProvenWhy = whyNotProvenOf(claim, ancestors, result, ruled, evidence, checksUsed);
-    const ruleVerdict = ruleVerdictOf(ruled, claim.text, signedInScenarioClaimIds(input.plan).includes(claim.id), isPermissionClaim(plan, claim));
+    const notProvenWhy = whyNotProvenOf(claim, ancestors, result, heldByRule, evidence, checksUsed);
     // A requirement the rule proves is proven by a test that failed on the original code: never "the tests could not load there".
     const basis = ruled?.result === "proven" ? {} : basisOf(result, provenOnEvidence, has("proven"), suiteProves);
     rows.push({ claimId: claim.id, ...(notProvenWhy === undefined ? {} : { notProvenWhy }), ...basis, ...readOnlyField(evidence, checksUsed, staticChecks), requirement, evidence, result, ...designSectionsField(designSections), ...(ruleVerdict === undefined ? {} : { ruleVerdict }) });
