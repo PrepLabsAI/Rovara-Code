@@ -1,0 +1,130 @@
+// Batch CAPACITY (beta 12-12): what the install does when EC2 has no machine to give. A quota or capacity refusal is a shortage, never a failed try: no new generation is started for a while, the run goes back in line at its
+// own place, and the task says it waits for a machine.
+import { randomUUID } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
+import { MachineError, machineLineWords, machineShortageOf, type Ec2RuntimeBinding } from "@agentx/contracts";
+import { SHORTAGE_HOLD_MS, SessionManager } from "../../packages/broker/src/aws/sessions.js";
+import { SHORTAGE_WORDS } from "../../packages/broker/src/aws/worker-machines/session-worker-machines.js";
+import { standingFactsOf, stateOf } from "../../packages/broker/src/core/task-view/index.js";
+import { readTask } from "../../packages/broker/src/core/task-flow/reads.js";
+import { waitRowKey } from "../../packages/broker/src/core/machine-queue/ledger.js";
+import { createHarness, newRequestId, type Harness } from "../support/task-flow-harness.js";
+import { standardPicker } from "../support/machine-pick.js";
+import { FakeDynamoDb } from "../support/fake-dynamodb.js";
+import { COMPANY_A, createSessionMachinesWorld } from "../support/session-machines-world.js";
+
+const PROVISIONER = "arn:aws:states:us-east-1:111122223333:stateMachine:provisioner";
+const DELETER = "arn:aws:states:us-east-1:111122223333:stateMachine:deleter";
+const binding: Ec2RuntimeBinding = {
+  deploymentMode: "ec2-ebs", launchTemplateId: "lt-0123456789abcdef0", volumeSizeGiB: 20, volumeType: "gp3",
+  subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0aaaaaaaaaaaaaaaa" }],
+};
+const VCPU_REFUSAL = "Ec2.Ec2Exception: {\"errorMessage\":\"VcpuLimitExceeded: You have requested more vCPU capacity than your current vCPU limit of 32 allows\"}";
+
+function sessionWorld() {
+  const db = new FakeDynamoDb();
+  const clock = { now: Date.parse("2026-12-12T10:00:00.000Z") };
+  const start = vi.fn(async ({ stateMachineArn, name }: { stateMachineArn: string; name: string; input: string }) => `${stateMachineArn.replace(":stateMachine:", ":execution:")}:${name}`);
+  const sessions = new SessionManager({ documentClient: db, tableName: "state", executions: { provisionerArn: PROVISIONER, deleterArn: DELETER, start }, now: () => new Date(clock.now), chooseSubnet: (s) => s[0]!, pickMachine: standardPicker });
+  return { db, sessions, start, clock, workspaceId: randomUUID() };
+}
+
+describe("an EC2 refusal is a shortage", () => {
+  it("reads the quota and capacity codes from the provisioner's failure text, and nothing else", () => {
+    expect(machineShortageOf(VCPU_REFUSAL)).toBe("quota");
+    expect(machineShortageOf("InstanceLimitExceeded")).toBe("quota");
+    expect(machineShortageOf("MaxSpotInstanceCountExceeded")).toBe("quota");
+    expect(machineShortageOf("Ec2.Ec2Exception: InsufficientInstanceCapacity: we do not have capacity")).toBe("capacity");
+    expect(machineShortageOf("worker boot failed: the disk did not appear")).toBeUndefined();
+    expect(machineShortageOf("Unsupported: the type is not offered in this zone")).toBeUndefined();
+  });
+
+  it("records the kind and the time on the FAILED session, and starts no new generation (no new RunInstances) while the hold lasts", async () => {
+    const { sessions, start, clock, workspaceId } = sessionWorld();
+    await sessions.ensureSession({ workspaceId, binding });
+    expect(start).toHaveBeenCalledTimes(1);
+    await sessions.markFailed(workspaceId, 1, VCPU_REFUSAL);
+    expect(await sessions.get(workspaceId)).toMatchObject({ state: "FAILED", failureKind: "quota", failedAt: "2026-12-12T10:00:00.000Z" });
+    // The dispatch tries again every 15 seconds: each answer is the shortage, and nothing is started.
+    for (let tries = 0; tries < 6; tries += 1) {
+      clock.now += 15_000;
+      expect(await sessions.ensureSession({ workspaceId, binding })).toMatchObject({ ready: false, generation: 1, state: "FAILED", shortage: "quota" });
+    }
+    expect(start).toHaveBeenCalledTimes(1);
+    expect((await sessions.get(workspaceId))?.generation).toBe(1);
+    // When the hold has passed, ONE new generation tries again, and the old mark is gone.
+    clock.now += SHORTAGE_HOLD_MS;
+    expect(await sessions.ensureSession({ workspaceId, binding })).toMatchObject({ ready: false, generation: 2, state: "PROVISIONING" });
+    expect(start).toHaveBeenCalledTimes(2);
+    const next = await sessions.get(workspaceId);
+    expect(next?.failureKind).toBeUndefined();
+    expect(next?.failedAt).toBeUndefined();
+  });
+
+  it("a capacity refusal is held the same way, and any other failure starts the next generation at once as before", async () => {
+    const capacity = sessionWorld();
+    await capacity.sessions.ensureSession({ workspaceId: capacity.workspaceId, binding });
+    await capacity.sessions.markFailed(capacity.workspaceId, 1, "InsufficientInstanceCapacity");
+    expect(await capacity.sessions.ensureSession({ workspaceId: capacity.workspaceId, binding })).toMatchObject({ shortage: "capacity" });
+    const other = sessionWorld();
+    await other.sessions.ensureSession({ workspaceId: other.workspaceId, binding });
+    await other.sessions.markFailed(other.workspaceId, 1, "worker boot failed: the disk did not appear");
+    expect(await other.sessions.ensureSession({ workspaceId: other.workspaceId, binding })).toMatchObject({ generation: 2, state: "PROVISIONING" });
+  });
+
+  it("a parked record (the legacy dispatcher's) still starts the next generation, which fails its operation as before", async () => {
+    const { sessions, db, workspaceId } = sessionWorld();
+    await sessions.ensureSession({ workspaceId, binding });
+    await sessions.markFailed(workspaceId, 1, VCPU_REFUSAL);
+    const outboxId = randomUUID();
+    db.set({ pk: `OUTBOX#${outboxId}`, sk: "OUTBOX", id: outboxId, entityType: "OUTBOX", status: "QUEUED", workspaceId });
+    expect(await sessions.ensureSession({ workspaceId, binding, waitingOutboxId: outboxId })).toMatchObject({ generation: 2, state: "PROVISIONING" });
+  });
+});
+
+describe("the machine adapter and the core", () => {
+  it("answers a held shortage as the port's shortage, in fixed words", async () => {
+    const world = createSessionMachinesWorld();
+    const workspaceId = world.workspace(COMPANY_A);
+    const sessions = Object.assign(Object.create(world.sessions) as typeof world.sessions, {
+      ensureSession: async () => ({ ready: false as const, generation: 1, state: "FAILED" as const, shortage: "quota" as const }),
+    });
+    const machines = world.machinesFor(COMPANY_A, { sessions });
+    const refused = await machines.start({ machineKey: workspaceId, companyId: COMPANY_A }).then(() => undefined, (error: unknown) => error);
+    expect(refused).toBeInstanceOf(MachineError);
+    expect(refused).toMatchObject({ code: "unavailable", shortage: "quota", message: SHORTAGE_WORDS.quota });
+    expect(world.executions).toHaveLength(0);
+  });
+});
+
+function lineWorld(company = 5) {
+  const lines: Array<Record<string, unknown>> = [];
+  const h = createHarness({
+    machines: { startingChecks: 0 }, limits: { member: 50, organization: 100 },
+    extra: () => ({ capacity: { limits: async () => ({ company }) }, log: (line: Record<string, unknown>) => { lines.push(line); } }),
+  });
+  return { h, lines };
+}
+async function begin(h: Harness, text: string) {
+  const result = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: text });
+  const view = await h.flow.get(h.owner, result.task.taskId);
+  return { taskId: result.task.taskId, workspaceId: result.task.workspaceId, prepareId: view.operations[0]!.id };
+}
+
+describe("a task whose machine EC2 could not give", () => {
+  it("goes back in line, logs one shortage event with its kind, and the task says it waits for a machine and its place", async () => {
+    const { h, lines } = lineWorld();
+    await h.registerProject();
+    const first = await begin(h, "first");
+    const second = await begin(h, "second");
+    h.machines.start = async () => { throw new MachineError("unavailable", SHORTAGE_WORDS.quota, "quota"); };
+    expect(await h.flow.dispatchOnce({ maxMessages: 2 })).toMatchObject({ queued: 2, failed: 0, retried: 0 });
+    expect(await h.store.get(waitRowKey(h.deps.companyId, first.prepareId))).toMatchObject({ reason: "AWS_CAPACITY" });
+    expect(lines.filter((line) => line["event"] === "machine_queue.shortage")).toMatchObject([{ kind: "quota" }]);
+    const stateOfTask = async (taskId: string) => stateOf(await standingFactsOf(h.deps, (await readTask(h.deps, taskId))!));
+    const firstState = await stateOfTask(first.taskId);
+    expect(firstState).toMatchObject({ pill: "waiting", status: { reason: machineLineWords(1) } });
+    // The second is behind it in the same line; a task that is not in line says nothing of a machine.
+    expect((await stateOfTask(second.taskId)).status.reason).toBe(machineLineWords(2));
+  });
+});

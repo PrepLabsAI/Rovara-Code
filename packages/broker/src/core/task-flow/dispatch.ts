@@ -19,6 +19,7 @@ import {
   AgentXError,
   agentXError,
   MachineError,
+  type MachineShortage,
   STANDING_INSTRUCTIONS_FEATURE,
   USAGE_CHECKPOINTS_FEATURE,
   CHECK_REPORT_NEW_TESTS_FEATURE,
@@ -285,7 +286,7 @@ async function handleWorkerDispatch(deps: TaskFlowDeps, queue: Queue, message: R
   };
   // A machine the provider or the account had none of (an EC2 capacity or quota error) is no failed try: the run goes back in line at its place and the install's cap is held down for a few minutes (core/machine-queue).
   const retryOrRequeue = async (error: MachineError, started: string | undefined, workspace: WorkspaceRecord): Promise<Outcome> =>
-    started === undefined && error.shortage !== undefined && deps.capacity !== undefined ? queueAfterShortage(deps, queue, message, operation, workspace, delivery) : retryLater();
+    started === undefined && error.shortage !== undefined && deps.capacity !== undefined ? queueAfterShortage(deps, queue, message, operation, workspace, delivery, error.shortage) : retryLater();
   /** Ends the operation, and acks only if it is now ended: an operation left held with its message gone would hold the workspace for ever. */
   const endAndAck = async (status: "FAILED" | "INTERRUPTED", error: string): Promise<Outcome> => {
     if (!(await endOperation(deps, operation, status, error))) return retryLater();
@@ -473,8 +474,8 @@ async function queueUnlessSlot(deps: TaskFlowDeps, queue: Queue, message: Receiv
 }
 
 /** The provider or the account had no machine to give: the run goes back in line at its place (its message acknowledged) and the install's cap is held down for a few minutes. */
-async function queueAfterShortage(deps: TaskFlowDeps, queue: Queue, message: ReceivedMessage, operation: OperationRecord, workspace: WorkspaceRecord, delivery: DeliveryLog): Promise<Outcome> {
-  await backOffForShortage(deps, operation, workspace);
+async function queueAfterShortage(deps: TaskFlowDeps, queue: Queue, message: ReceivedMessage, operation: OperationRecord, workspace: WorkspaceRecord, delivery: DeliveryLog, shortage: MachineShortage): Promise<Outcome> {
+  await backOffForShortage(deps, operation, workspace, shortage);
   delivery.decision = "queued";
   await queue.ack(message.receiptHandle);
   return "queued";

@@ -5,7 +5,7 @@
 //   - otherwise the run is put in line (a wait row) and its message is acknowledged: waiting spends none of its 20 receives. The pump (`pump.ts`) grants slots in fair order and sends the run's dispatch message again
 //     through the outbox, in the grant's own transaction, so a grant and its message can never part.
 // Without `deps.capacity` (a laptop, a test that does not ask for it) none of this runs.
-import { DocumentStoreError, queryAll, change, when, type StoredDocument } from "@agentx/contracts";
+import { DocumentStoreError, queryAll, change, when, type MachineShortage, type StoredDocument } from "@agentx/contracts";
 import { workspaceKeys } from "../task-flow/workspace-location.js";
 import { readTask } from "../task-flow/reads.js";
 import type { OperationRecord, TaskRecord, WorkspaceRecord } from "../task-flow/records.js";
@@ -126,7 +126,7 @@ export async function closeSlotItems(deps: TaskFlowDeps, workspaceId: string, ac
 }
 
 /** A machine started for a run had no capacity (the provider's or the account's): the run goes back in line at its own place, and the install's cap is held down for a few minutes so the next runs do not try at once. */
-export async function backOffForShortage(deps: TaskFlowDeps, operation: OperationRecord, workspace: WorkspaceRecord): Promise<SlotAnswer> {
+export async function backOffForShortage(deps: TaskFlowDeps, operation: OperationRecord, workspace: WorkspaceRecord, shortage?: MachineShortage): Promise<SlotAnswer> {
   const company = deps.companyId;
   const now = Date.parse(iso(deps));
   const marker = markerOf(await deps.store.get(slotMarkerKey(company, workspace.id)));
@@ -136,7 +136,7 @@ export async function backOffForShortage(deps: TaskFlowDeps, operation: Operatio
   // The cap falls to what the install runs now, less the run that was just refused (it had a slot but no machine).
   const holdCap = Math.max(0, used - (marker?.vcpu ?? 0));
   await deps.store.update({ key: INSTALL_SLOTS_KEY, ops: [change.set("holdUntil", now + holdMs), change.set("holdCap", holdCap), change.set("holdMs", holdMs), change.set("entityType", "MACHINE_SLOT_COUNT")] });
-  log(deps, { event: "machine_queue.shortage", operationId: operation.id, holdMs });
+  log(deps, { event: "machine_queue.shortage", operationId: operation.id, holdMs, ...(shortage === undefined ? {} : { kind: shortage }) });
   const waitedSince = marker?.waitedSince;
   if (marker !== undefined) await deps.store.transact(releaseItems(marker));
   const limits = await deps.capacity!.limits();
@@ -151,13 +151,20 @@ export interface QueuePlace { position: number; reason: WaitReason; since: strin
 
 export async function queuePlaceOf(deps: TaskFlowDeps, operationId: string): Promise<QueuePlace | undefined> {
   if (deps.capacity === undefined) return undefined;
+  const line = await linePlaceOf(deps, operationId);
+  if (line === undefined) return undefined;
+  const limits = await deps.capacity.limits();
+  const counter = await deps.store.get(companySlotsKey(deps.companyId));
+  return { ...line, running: numberOf(counter?.["count"]), maximum: limits.company };
+}
+
+/** A run's place in the machine line from the line alone (no limits read): the place (1 is next), what holds it, and since when. Undefined when the run is not in line. The task view reads this. */
+export async function linePlaceOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, operationId: string): Promise<{ position: number; reason: WaitReason; since: string } | undefined> {
   const row = waitRowOf(await deps.store.get(waitRowKey(deps.companyId, operationId)));
   if (!inLine(row)) return undefined;
   const mine = (await queryAll(deps.store, { pk: waitPartition(deps.companyId) })).map((item: StoredDocument) => waitRowOf(item)).filter((entry): entry is WaitRow => inLine(entry));
   const ahead = mine.filter((entry) => installBound(entry.reason) === installBound(row.reason) && (entry.enqueuedAt < row.enqueuedAt || (entry.enqueuedAt === row.enqueuedAt && entry.operationId < row.operationId))).length;
-  const limits = await deps.capacity.limits();
-  const counter = await deps.store.get(companySlotsKey(deps.companyId));
-  return { position: ahead + 1, reason: row.reason, since: new Date(row.enqueuedAt).toISOString(), running: numberOf(counter?.["count"]), maximum: limits.company };
+  return { position: ahead + 1, reason: row.reason, since: new Date(row.enqueuedAt).toISOString() };
 }
 
 /** The grant of a preparation's slot starts its 50 minutes: the watch's limit is what it takes to reach 50 minutes from now. */

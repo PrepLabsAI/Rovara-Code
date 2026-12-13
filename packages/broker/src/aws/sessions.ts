@@ -25,6 +25,8 @@ import {
   type ProjectSetupSession,
   type MachineFallback,
   type MachineLaunch,
+  type MachineShortage,
+  machineShortageOf,
 } from "@agentx/contracts";
 import { createHash } from "node:crypto";
 import type { DurableOutboxRecord } from "./lambda.js";
@@ -55,7 +57,8 @@ export interface DeletionInput {
 export type EnsureSessionResult =
   /** `machineFallback`: this generation runs on the default size instead of the project's choice, for that fixed reason (the task is told). */
   | { ready: true; generation: number; privateIp: string; /** The READY row's instance: the dispatcher asks EC2 about it before any POST (machine-check.ts). */ instanceId?: string | undefined; /** The subnet it was placed in (the check holds the instance to it). */ subnetId?: string | undefined; /** The type it launched as (the fallback note names its size). */ instanceType?: string | undefined; machineFallback?: MachineFallback }
-  | { ready: false; generation: number; state: WorkspaceSessionState };
+  /** `shortage`: the last generation failed because EC2 had no machine to give (quota or capacity) a moment ago, so no new generation was started; the caller keeps its work in line and asks again later. */
+  | { ready: false; generation: number; state: WorkspaceSessionState; shortage?: MachineShortage };
 
 export interface SessionExecutions {
   provisionerArn: string;
@@ -81,6 +84,8 @@ export interface SessionManagerDependencies {
 
 const MAX_ATTEMPTS = 5;
 const SESSION_ENTITY = "SESSION";
+/** After a generation failed for want of a machine (EC2's quota or capacity), no new generation starts for this long: each one would only call RunInstances again and be refused again. */
+export const SHORTAGE_HOLD_MS = 120_000;
 
 /**
  * Owns every SESSION state transition of an ec2-ebs workspace (design in #76). Each write is
@@ -123,38 +128,12 @@ export class SessionManager {
         case "NONE":
         case "STOPPED":
         case "FAILED": {
-          const placement = placementFor(session, binding, this.dependencies.chooseSubnet ?? randomSubnet);
-          const generation = (session?.generation ?? 0) + 1;
-          const provisioning = {
-            state: "PROVISIONING" as const,
-            generation,
-            availabilityZone: placement.availabilityZone,
-            subnetId: placement.subnetId,
-          };
-          const sessionWrite = (park: boolean) => session === undefined
-            ? { Put: {
-                TableName: this.dependencies.tableName,
-                Item: {
-                  ...workspaceSessionKey(workspaceId),
-                  entityType: SESSION_ENTITY,
-                  workspaceId,
-                  ...provisioning,
-                  [WORKSPACE_SESSION_STATE_INDEX.partitionKey]: provisioning.state,
-                  ...(park ? { waitingOutboxIds: new Set([waitingOutboxId]) } : {}),
-                },
-                ConditionExpression: "attribute_not_exists(pk)",
-              } }
-            : { Update: this.update(workspaceId, {
-                set: { ...provisioning },
-                // DEC 254zb: a new generation starts with no fallback reason; this one's is recorded when it is picked or launched.
-                remove: ["instanceId", "privateIp", "launchedAt", "readyAt", "executionArn", "machineFallback", ...releasedFields(state)],
-                ...(park ? { addWaiting: waitingOutboxId } : {}),
-                when: { state, generation: session.generation },
-              }) };
-          if (!(await this.writeWithOutbox(sessionWrite, waitingOutboxId))) continue;
-          const started = await this.get(workspaceId);
-          if (started?.state === "PROVISIONING" && started.generation === generation) await this.startProvisioning(started, binding);
-          return { ready: false, generation, state: "PROVISIONING" };
+          // A start that EC2 just refused for want of a machine is not started again at once; a parked record (the legacy dispatcher's) still starts the next generation, which fails its operation as before.
+          const shortage = waitingOutboxId === undefined ? this.shortageHolding(session) : undefined;
+          if (shortage !== undefined) return { ready: false, generation: session!.generation, state: "FAILED", shortage };
+          const started = await this.startNextGeneration({ workspaceId, binding, waitingOutboxId }, session);
+          if (started === undefined) continue;
+          return started;
         }
         case "PROVISIONING":
         case "STOPPING": {
@@ -244,8 +223,10 @@ export class SessionManager {
    * generations; the next request starts a fresh one.
    */
   async markFailed(workspaceId: string, generation: number, error: string): Promise<{ failed: string[] }> {
+    // Quota or capacity: EC2 had no machine to give. Recorded so the next start waits instead of calling RunInstances again (`shortageHolding`).
+    const shortage = machineShortageOf(error);
     const moved = await this.conditional(this.update(workspaceId, {
-      set: { state: "FAILED" },
+      set: { state: "FAILED", failedAt: this.now(), ...(shortage === undefined ? {} : { failureKind: shortage }) },
       remove: ["instanceId", "privateIp"],
       when: { state: "PROVISIONING", generation },
     }));
@@ -519,6 +500,49 @@ export class SessionManager {
     if (!moved && (await this.get(workspaceId))?.state !== "DELETED") {
       throw agentXError("STALE_FENCE", `session ${workspaceId} is not being deleted`);
     }
+  }
+
+  /** Starts the next generation of a session that is not running (none, stopped, failed, or released): its write, parking the waiting record with it, then the provisioner. Undefined when the session changed under the write and must be read again. */
+  private async startNextGeneration(input: { workspaceId: string; binding: Ec2RuntimeBinding; waitingOutboxId: string | undefined }, session: WorkspaceSession | undefined): Promise<EnsureSessionResult | undefined> {
+    const { workspaceId, binding, waitingOutboxId } = input;
+    const placement = placementFor(session, binding, this.dependencies.chooseSubnet ?? randomSubnet);
+    const generation = (session?.generation ?? 0) + 1;
+    const provisioning = {
+      state: "PROVISIONING" as const,
+      generation,
+      availabilityZone: placement.availabilityZone,
+      subnetId: placement.subnetId,
+    };
+    const sessionWrite = (park: boolean) => session === undefined
+      ? { Put: {
+          TableName: this.dependencies.tableName,
+          Item: {
+            ...workspaceSessionKey(workspaceId),
+            entityType: SESSION_ENTITY,
+            workspaceId,
+            ...provisioning,
+            [WORKSPACE_SESSION_STATE_INDEX.partitionKey]: provisioning.state,
+            ...(park ? { waitingOutboxIds: new Set([waitingOutboxId]) } : {}),
+          },
+          ConditionExpression: "attribute_not_exists(pk)",
+        } }
+      : { Update: this.update(workspaceId, {
+          set: { ...provisioning },
+          // DEC 254zb: a new generation starts with no fallback reason; this one's is recorded when it is picked or launched. A shortage's mark goes with the failed generation it belongs to.
+          remove: ["instanceId", "privateIp", "launchedAt", "readyAt", "executionArn", "machineFallback", "failureKind", "failedAt", ...releasedFields(session.state)],
+          ...(park ? { addWaiting: waitingOutboxId! } : {}),
+          when: { state: session.state, generation: session.generation },
+        }) };
+    if (!(await this.writeWithOutbox(sessionWrite, waitingOutboxId))) return undefined;
+    const started = await this.get(workspaceId);
+    if (started?.state === "PROVISIONING" && started.generation === generation) await this.startProvisioning(started, binding);
+    return { ready: false, generation, state: "PROVISIONING" };
+  }
+
+  /** The shortage that failed this FAILED session a moment ago (within `SHORTAGE_HOLD_MS`), or undefined: any other session, any other failure, or a failure old enough to try again. */
+  private shortageHolding(session: WorkspaceSession | undefined): MachineShortage | undefined {
+    if (session?.state !== "FAILED" || session.failureKind === undefined || session.failedAt === undefined) return undefined;
+    return Date.parse(session.failedAt) + SHORTAGE_HOLD_MS > Date.parse(this.now()) ? session.failureKind : undefined;
   }
 
   private async startProvisioning(session: WorkspaceSession, binding: Ec2RuntimeBinding): Promise<void> {

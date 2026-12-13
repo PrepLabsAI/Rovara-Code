@@ -2,6 +2,7 @@
 // decision waits). Merge tracking is read from the STORE, never from the task view's optional `mergeTracking` member (the view serves it only on v2 full reads). A host adds the few facts the record does not hold (a prepare that
 // failed, the budget pause, a wait on the system, the review round it serves) through `extra`.
 import { queuePlaceOf } from "../task-flow/task-queue-read.js";
+import { linePlaceOf } from "../machine-queue/queue.js";
 import { DECISION_MOVES, OWNER_LEFT_PROJECT_WORDS, WORKFLOW_BLOCK_REASONS, openReviewFindings, workflowCheckResultCleared, type DocumentStore, type MergeTrackingItem, type OrgId, type WorkflowSnapshot } from "@agentx/contracts";
 import { planRevisionsUsed } from "../../developer/plan-self-check.js";
 import { NO_CI_GRACE_MS, noCiSettled, readyToMerge } from "../merge/merge-tracking.js";
@@ -61,6 +62,24 @@ async function startRowOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task:
   if (row === undefined) return { due: false };
   if (typeof row["attempts"] !== "number" || row["attempts"] < 1) return { due: true };
   return { due: true, retry: row["kind"] === "REVIEW" ? "start_reviews" : "start_step" };
+}
+
+/** The wait a task shows: what the host passed, else its run's place in the machine line (no worker machine was free: `no_machine`, with the place), else a step whose start is being tried again. Any fault reading the line reads as not in line: the view never fails for it. */
+async function waitFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord, passed: SystemWait | undefined, retry: SystemWait | undefined): Promise<{ wait?: SystemWait; machineLine?: { position: number } }> {
+  if (passed !== undefined) return { wait: passed };
+  const position = await machineLinePositionOf(deps, task);
+  if (position !== undefined) return { wait: "no_machine", machineLine: { position } };
+  return retry === undefined ? {} : { wait: retry };
+}
+
+async function machineLinePositionOf(deps: Pick<TaskFlowDeps, "store" | "companyId">, task: TaskRecord): Promise<number | undefined> {
+  if (task.closedAt !== undefined || task.workspaceId === undefined) return undefined;
+  try {
+    const operationId = (await readWorkspace(deps, task.workspaceId))?.activeOperationId;
+    return typeof operationId === "string" ? (await linePlaceOf(deps, operationId))?.position : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The fact a standing carries when a step is due and has not started. */
@@ -218,11 +237,12 @@ async function startedFactsOf(deps: Pick<TaskFlowDeps, "store" | "companyId"> & 
   const [needsPerson, failedChecks, preparing, stopped, pullRequestReady, startRow, growthOwed, noCi, ciSettling] = await Promise.all([needsPersonOf(task), failedChecksOf(deps.store, deps.companyId, task, tracked), failedPrepareOf(deps, task), stoppedByPersonOf(deps, task), pullRequestReadyOf(deps.store, deps.companyId, task, tracked), startRowOf(deps, task), growthOwedFor(deps.store, deps.companyId, task, tracked), noCiOf(deps.store, deps.companyId, task, tracked), ciSettlingOf(deps.store, deps.companyId, task, tracked, nowMsOf(deps))]);
   const reviewRound = extra.reviewRound ?? reviewRoundOf(workflow);
   const reviewBlock = reviewBlockOf(workflow);
-  const wait = extra.wait ?? startRow.retry;
+  const waiting = await waitFactsOf(deps, task, extra.wait, startRow.retry);
   return {
+    ...waiting,
     workflow, closed: task.closedAt !== undefined, budgetPaused: extra.budgetPaused === true, failedPrepare: extra.failedPrepare === true || (preparing && !stopped), needsPerson: needsPerson || growthOwed?.state === "needs_you", planRevisionsUsed: planUsed, failedChecks,
     ...(pullRequestReady === undefined ? {} : { pullRequestReady }), ...noCi, ...ciSettling, ...(growthOwed === undefined ? {} : { growthOwed }), ...(reviewBlock === undefined ? {} : { reviewBlock }),
-    ...(reviewRound === undefined ? {} : { reviewRound }), ...(wait === undefined ? {} : { wait }), ...(extra.stoppedByPerson === true || stopped ? { stoppedByPerson: true } : {}), ...(extra.runLost === true ? { runLost: true } : {}),
+    ...(reviewRound === undefined ? {} : { reviewRound }), ...(extra.stoppedByPerson === true || stopped ? { stoppedByPerson: true } : {}), ...(extra.runLost === true ? { runLost: true } : {}),
     ...stepDueFact(startRow),
     ...projectAdminAsk(workflow),
   };
