@@ -124,11 +124,8 @@ function stoppedShortOfCommand(check: SelectedCheck, entry: CheckEntry, toProve:
   // The worker's report of a program it could not start, which is all the check's output then holds; any other spawn error with no exit code is the same.
   const spawnMissing = entry.output.trim() === `spawn ${check.command.executable} ENOENT`;
   const neverStarted = !spawnMissing && entry.exitCode == null && /^spawn \S+ E[A-Z]+$/u.test(entry.output.trim());
-  // The same command ran on the unchanged code: this failure is the change's own.
-  if (entry.class === "regression") return { programNotFound: false, neverStarted, reason: undefined, broken: neverStarted, missingSecrets: [] };
-  // The proof did not start the command at all: no machine here offers the tool version the project asks for (`needs Go 1.27.5; Rovara offers Go 1.26.12`). It could not run, with that reason; it never failed the change.
-  const refused = proofRefusalReason(entry);
-  if (refused !== undefined) return { programNotFound: false, neverStarted: false, reason: refused, broken: true, missingSecrets: [] };
+  const decidedEarly = stoppedShortBeforeCommand(entry, neverStarted);
+  if (decidedEarly !== undefined) return decidedEarly;
   const stoppedShort = spawnMissing || neverStarted || checkCommandCouldNotRun(check.command, entry.exitCode, entry.output);
   const tool = spawnMissing ? check.command.executable : missingProgramIn(entry.output);
   // A check that names a secret it was not given could not run either: its failure says nothing about the change.
@@ -140,6 +137,16 @@ function stoppedShortOfCommand(check: SelectedCheck, entry: CheckEntry, toProve:
   const reason = neverStarted ? undefined : secret ?? (commandCleared ? couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: true }) : brokenBefore);
   // A reason that is set while the output names secrets is the missing-secret reason (it is the first rule of `couldNotRunReason`): the names go with it as their own member.
   return { programNotFound: spawnMissing && commandCleared, neverStarted, reason, broken: neverStarted || commandCleared || secret !== undefined || brokenBefore !== undefined, missingSecrets: secretsOfReason(reason, entry.output) };
+}
+
+/**
+ * The two answers that need nothing of the command's output. The same command ran on the unchanged code (class `regression`): this failure is the change's own. Or the proof did not start the command at all: no machine here offers
+ * the tool version the project asks for (`needs Go 1.27.5; Rovara offers Go 1.26.12`): it could not run, with that reason, and it never failed the change.
+ */
+function stoppedShortBeforeCommand(entry: CheckEntry, neverStarted: boolean): ReturnType<typeof stoppedShortOfCommand> | undefined {
+  if (entry.class === "regression") return { programNotFound: false, neverStarted, reason: undefined, broken: neverStarted, missingSecrets: [] };
+  const refused = proofRefusalReason(entry);
+  return refused === undefined ? undefined : { programNotFound: false, neverStarted: false, reason: refused, broken: true, missingSecrets: [] };
 }
 
 /**
@@ -179,13 +186,23 @@ export function reportsOnlyToolStartupFailures(entries: readonly CheckEntry[]): 
   return entries.length > 0 && entries.every((entry) => (entry.after === "not_run" || entry.after === "unknown") && gradleDaemonBrokenReason(entry.output) !== undefined);
 }
 
+/**
+ * The result of a check the worker left without a result because something it needed never started, or undefined when it ran (or was never reported).
+ *   - A tool that never started on the project (Gradle's daemon) left no result: the check could not run, with the reason (the same words a check that ran and failed to start reads).
+ *   - NEVER-BLOCK: the worker could not open the round this check was to run in (the services or the sealed sandbox could not start, never the project's files) and says so in the typed mark: the check could not run, with the reason.
+ */
+function unstartedResultOf(check: SelectedCheck, entry: CheckEntry | undefined): RecordedCheckResult | undefined {
+  if (entry === undefined) return undefined;
+  const startup = (entry.after === "not_run" || entry.after === "unknown") && isGradleProgram(check.command.executable) ? gradleDaemonBrokenReason(entry.output) : undefined;
+  if (startup !== undefined) return { checkId: check.id, status: "FAILED", broken: true, reason: startup };
+  if (entry.after === "not_run" && entry.servicesNotStarted !== undefined) return { checkId: check.id, status: "FAILED", broken: true, reason: servicesNotStartedReason(entry.servicesNotStarted) };
+  return undefined;
+}
+
 /** One selected check's recorded result from the worker's entry for it (or none: UNKNOWN). */
 function recordedResultOf(check: SelectedCheck, entry: CheckEntry | undefined, toProve: boolean, brokenOnBase: boolean): RecordedCheckResult {
-  // A tool that never started on the project (Gradle's daemon) left no result: the check could not run, with the reason (the same words a check that ran and failed to start reads).
-  const startup = entry !== undefined && (entry.after === "not_run" || entry.after === "unknown") && isGradleProgram(check.command.executable) ? gradleDaemonBrokenReason(entry.output) : undefined;
-  if (startup !== undefined) return { checkId: check.id, status: "FAILED", broken: true, reason: startup };
-  // NEVER-BLOCK: the worker could not open the round this check was to run in (the services or the sealed sandbox could not start, never the project's files) and says so in the typed mark: the check could not run, with the reason.
-  if (entry !== undefined && entry.after === "not_run" && entry.servicesNotStarted !== undefined) return { checkId: check.id, status: "FAILED", broken: true, reason: servicesNotStartedReason(entry.servicesNotStarted) };
+  const unstarted = unstartedResultOf(check, entry);
+  if (unstarted !== undefined) return unstarted;
   const status = entry === undefined || entry.after === "not_run" || entry.after === "unknown" ? "UNKNOWN" as const : entry.after === "passed" ? "PASS" as const : "FAILED" as const;
   const madeByRovara = entry === undefined ? {} : madeFieldsOf(entry);
   // CLEAN-PROOF-2: only a check that ran to a result carries its note (a check that did not run shows nothing that could be read as a verdict).

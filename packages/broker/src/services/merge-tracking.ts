@@ -171,6 +171,18 @@ export function mergeTaskOf(record: TaskRecord, companyId: OrgId): (MergeTask & 
 }
 
 /** The number a recovery row holds in `name`, or `fallback`. */
+/** How many due rows a sweep reads: one alone when the first (best) of them failed its last pass by running out of time or of the pass's allowance, else as many as the reads window gives `rowMinMs` to (at least one). */
+function sweepBatchSize(first: DueRow, left: number, rowMinMs: number): number {
+  return first.lastFailure === "timeout" || first.lastFailure === "pass_allowance" ? 1 : Math.max(1, Math.floor(left / rowMinMs));
+}
+
+/** One row's bounded share of the sweep's requests, and whether it is the first row owing its changed files (it has the allowance of its own on top of its share; the others' shares are taken from what is left of the sweep's). */
+function rowShareOf(batch: readonly DueRow[], row: DueRow): { owedFirst: boolean; requests: number; rowRequests: number } {
+  const owedFirst = batch[0]?.verifyOwed === true && row === batch[0];
+  const requests = Math.floor((SWEEP_MAX_REQUESTS - (batch[0]?.verifyOwed === true ? VERIFY_OWED_REQUESTS : 0)) / batch.length);
+  return { owedFirst, requests, rowRequests: requests + (owedFirst ? VERIFY_OWED_REQUESTS : 0) };
+}
+
 const numberOf = (row: Record<string, unknown> | undefined, name: string, fallback = 0): number => typeof row?.[name] === "number" ? row[name] : fallback;
 
 /**
@@ -815,7 +827,7 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     // Only as many rows as the reads window gives their minimum time to (at least one): the rest are due again at the next pass, in the same fairness order.
     // A row whose last pass timed out is the best of those due only when no healthy row is due (the order puts failing rows behind them): it is read alone with the whole window. Shared with a second row it had half of it, and a row that
     // needs more than half (about thirty requests of 250 ms each on beta 2026-12-09) timed out at its slice's end again and again. Rows that fail at once (no pull request, a refusal) keep the shared window: they cost no time.
-    const batch = rows.slice(0, rows[0]!.lastFailure === "timeout" || rows[0]!.lastFailure === "pass_allowance" ? 1 : Math.max(1, Math.floor(left / rowMinMs)));
+    const batch = rows.slice(0, sweepBatchSize(rows[0]!, left, rowMinMs));
     if (batch.length < rows.length) scan.complete = false;
     let attempted = 0;
     let reached = 0;
@@ -833,11 +845,10 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
         const versionBefore = await trackingVersions(row.taskId);
         // A row owns a bounded share of the requests and an equal share of the time left (a row that stalls cannot take the time of the rows after it).
         // The first row of the pass, when it owes its changed files, has the allowance of its own on top of its share (the others' shares are taken from what is left of the sweep's).
-        const owedFirst = batch[0]?.verifyOwed === true && row === batch[0];
-        const requests = Math.floor((SWEEP_MAX_REQUESTS - (batch[0]?.verifyOwed === true ? VERIFY_OWED_REQUESTS : 0)) / batch.length);
+        const { owedFirst, requests, rowRequests } = rowShareOf(batch, row);
         const startedAt = now();
         const rowEnd = startedAt + Math.floor((readsEnd - startedAt) / (batch.length - reached + 1));
-        const outcome = await attemptRow(row, rowBudget(budget, requests + (owedFirst ? VERIFY_OWED_REQUESTS : 0)), requests, rowEnd, owedFirst);
+        const outcome = await attemptRow(row, rowBudget(budget, rowRequests), requests, rowEnd, owedFirst);
         // The pass's own allowance is spent: nothing more can be read or written in it (the claim above is what keeps this row from being first again). Say so once and leave the rest to the next pass.
         if (outcome.result.kind === "RETRY" && outcome.result.reason === "pass_allowance") {
           log({ component: "merge_tracking", event: "sweep.allowance_spent", taskId: row.taskId, attempts: row.attempts + 1, ms: now() - startedAt, sliceMs: rowEnd - startedAt });
