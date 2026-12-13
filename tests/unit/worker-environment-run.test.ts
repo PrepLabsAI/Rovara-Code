@@ -318,6 +318,24 @@ describe("a draft that only worked in the agent's own sandbox", () => {
   });
 });
 
+describe("a toolchain Rovara cannot provide for its proof checks (beta trial 4: go.mod needs Go 1.27.5, the image has 1.26.12)", () => {
+  it("reads `works with limits`, never `ready`, and says what is needed and what Rovara offers, in the words a proof check gives", async () => {
+    const w = await world();
+    await mkdir(join(w.rootPath, "repo", "web"), { recursive: true });
+    await writeFile(join(w.rootPath, "repo", "web", "go.mod"), "module example.com/x\n\ngo 1.27.5\n");
+    await runEnvironmentSession(w.input);
+    expect(w.rows()[0]).toMatchObject({ repo: "web", outcome: "limits", reason: "needs_version" });
+    expect((w.rows()[0]!["notes"] as string[]).join(" ")).toContain("needs Go 1.27.5; Rovara offers Go 1.26.12");
+  });
+  it("a go.mod the image's Go meets is ready as before", async () => {
+    const w = await world();
+    await mkdir(join(w.rootPath, "repo", "web"), { recursive: true });
+    await writeFile(join(w.rootPath, "repo", "web", "go.mod"), "module example.com/x\n\ngo 1.22\n");
+    await runEnvironmentSession(w.input);
+    expect(w.rows()[0]).toMatchObject({ outcome: "ok", verified: true });
+  });
+});
+
 describe("an install line that changes a tracked file", () => {
   it("is put back and ends only that repository `needs a code change`; the others carry on", async () => {
     const w = await world({ repos: ["web", "api"], files: (repo) => (repo === "web" ? { ok: false } : { ok: true }) });

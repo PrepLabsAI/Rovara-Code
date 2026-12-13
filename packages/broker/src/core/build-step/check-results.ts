@@ -1,6 +1,6 @@
 // Lane L10, the build step: reading the worker's check report. Copied from Cloud's `terminal-result.ts` (`checkCommandCouldNotRun`, `regressedCheckLabels`); nothing here names a provider.
 import { posix as posixPath } from "node:path";
-import { couldNotRunReason, missingProgramIn, missingSecretNamesIn, runnerBrokenReason, servicesNotStartedReason, showsServiceUnreachable, toolStartupBrokenReason } from "./couldnt-run.js";
+import { couldNotRunReason, gradleDaemonBrokenReason, missingProgramIn, proofRefusalReason, missingSecretNamesIn, runnerBrokenReason, servicesNotStartedReason, showsServiceUnreachable, toolStartupBrokenReason } from "./couldnt-run.js";
 import { DISPUTED_CHECK_REASON_MAX, StatedCheckDisputesSchema, type WorkflowCheckPolicy, AGENT_RERUN_COMMAND_MAX, AGENT_RERUN_MAX, WORKFLOW_CHECK_OUTPUT_TAIL_MAX, WORKFLOW_REGRESSED_CHECKS_MAX, WORKFLOW_REGRESSED_CHECK_MAX, redactText, showsTestsRan, textRunsTests, type CheckEntry, type ProjectCommand, madeFieldsOf } from "@agentx/contracts";
 
 /**
@@ -126,6 +126,9 @@ function stoppedShortOfCommand(check: SelectedCheck, entry: CheckEntry, toProve:
   const neverStarted = !spawnMissing && entry.exitCode == null && /^spawn \S+ E[A-Z]+$/u.test(entry.output.trim());
   // The same command ran on the unchanged code: this failure is the change's own.
   if (entry.class === "regression") return { programNotFound: false, neverStarted, reason: undefined, broken: neverStarted, missingSecrets: [] };
+  // The proof did not start the command at all: no machine here offers the tool version the project asks for (`needs Go 1.27.5; Rovara offers Go 1.26.12`). It could not run, with that reason; it never failed the change.
+  const refused = proofRefusalReason(entry.output);
+  if (refused !== undefined) return { programNotFound: false, neverStarted: false, reason: refused, broken: true, missingSecrets: [] };
   const stoppedShort = spawnMissing || neverStarted || checkCommandCouldNotRun(check.command, entry.exitCode, entry.output);
   const tool = spawnMissing ? check.command.executable : missingProgramIn(entry.output);
   // A check that names a secret it was not given could not run either: its failure says nothing about the change.
@@ -168,8 +171,19 @@ export function reportsOnlyUnstartedServices(entries: readonly CheckEntry[]): bo
   return entries.length > 0 && entries.every((entry) => entry.after === "not_run" && entry.servicesNotStarted !== undefined);
 }
 
+/**
+ * Whether every check of the report was left without a result by a tool that never got to start on the project (Gradle's daemon: its output is only the daemon's own lines): a report that reads "couldn't run" per check, with the reason, never a
+ * runner that failed and stopped the step (beta trial 4: a Gradle check stopped the step twice).
+ */
+export function reportsOnlyToolStartupFailures(entries: readonly CheckEntry[]): boolean {
+  return entries.length > 0 && entries.every((entry) => (entry.after === "not_run" || entry.after === "unknown") && gradleDaemonBrokenReason(entry.output) !== undefined);
+}
+
 /** One selected check's recorded result from the worker's entry for it (or none: UNKNOWN). */
 function recordedResultOf(check: SelectedCheck, entry: CheckEntry | undefined, toProve: boolean, brokenOnBase: boolean): RecordedCheckResult {
+  // A tool that never started on the project (Gradle's daemon) left no result: the check could not run, with the reason (the same words a check that ran and failed to start reads).
+  const startup = entry !== undefined && (entry.after === "not_run" || entry.after === "unknown") ? gradleDaemonBrokenReason(entry.output) : undefined;
+  if (startup !== undefined) return { checkId: check.id, status: "FAILED", broken: true, reason: startup };
   // NEVER-BLOCK: the worker could not open the round this check was to run in (the services or the sealed sandbox could not start, never the project's files) and says so in the typed mark: the check could not run, with the reason.
   if (entry !== undefined && entry.after === "not_run" && entry.servicesNotStarted !== undefined) return { checkId: check.id, status: "FAILED", broken: true, reason: servicesNotStartedReason(entry.servicesNotStarted) };
   const status = entry === undefined || entry.after === "not_run" || entry.after === "unknown" ? "UNKNOWN" as const : entry.after === "passed" ? "PASS" as const : "FAILED" as const;

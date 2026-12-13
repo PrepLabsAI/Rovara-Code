@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { containerBashOperations, type ContainerExec } from "../../packages/worker/src/devcontainer.js";
-import { GRADLE_INIT_SCRIPT, NPM_GLOBAL_CONFIG_FILE, NPM_USER_CONFIG_FILE, PROOF_HOME_DIRECTORY, PROOF_UNSET_ENVIRONMENT, configAboveRepository, prepareProofHome, proofEnvironment, proofRuntimeFor } from "../../packages/worker/src/proof-tools.js";
+import { GRADLE_INIT_SCRIPT, GRADLE_PROPERTIES, NPM_GLOBAL_CONFIG_FILE, NPM_USER_CONFIG_FILE, PROOF_HOME_DIRECTORY, PROOF_UNSET_ENVIRONMENT, configAboveRepository, prepareProofHome, proofEnvironment, proofRuntimeFor } from "../../packages/worker/src/proof-tools.js";
 import { runtimeFor, type Catalogue } from "../../packages/worker/src/runtime-select.js";
 import { sandboxCommandOptions, taskSandboxRunArgs } from "../../packages/worker/src/task-sandbox.js";
 import { checkSandboxArgProblems } from "../../packages/worker/src/check-sandbox.js";
@@ -91,7 +91,11 @@ describe("a planted cargo config in the workspace cache is not read by a proof c
     const env = proofEnvironment(root, store);
     await prepareProofHome(root);
     expect(env.GRADLE_USER_HOME).toBe(join(root, ".agentx-cache", PROOF_HOME_DIRECTORY, "gradle"));
-    expect((await readdir(env.GRADLE_USER_HOME!)).sort()).toEqual(["caches", "init.d"]);
+    expect((await readdir(env.GRADLE_USER_HOME!)).sort()).toEqual(["caches", "gradle.properties", "init.d"]);
+    // The one properties file is Rovara's (no daemon: beta trial 4); the planted `org.gradle.java.home` is gone, and the client is told the same by GRADLE_OPTS.
+    expect(await readFile(join(env.GRADLE_USER_HOME!, "gradle.properties"), "utf8")).toBe(GRADLE_PROPERTIES);
+    expect(GRADLE_PROPERTIES).toContain("org.gradle.daemon=false");
+    expect(env.GRADLE_OPTS).toContain("-Dorg.gradle.daemon=false");
     // The one init script is Rovara's: it forces every task to run (`--rerun-tasks`) with no build cache, so planted build output and an UP-TO-DATE trick skip nothing.
     expect(await readdir(join(env.GRADLE_USER_HOME!, "init.d"))).toEqual(["rovara-proof.gradle"]);
     expect(await readFile(join(env.GRADLE_USER_HOME!, "init.d", "rovara-proof.gradle"), "utf8")).toBe(GRADLE_INIT_SCRIPT);

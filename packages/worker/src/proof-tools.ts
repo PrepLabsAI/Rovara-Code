@@ -111,6 +111,9 @@ export async function prepareProofHome(rootPath: string): Promise<void> {
   // The one file in Gradle's home is Rovara's own: tasks always run (never UP-TO-DATE or FROM-CACHE from earlier output) and the build cache is off, whatever the project's gradle.properties says.
   await mkdir(join(home, "gradle", "init.d"));
   await writeFile(join(home, "gradle", "init.d", GRADLE_INIT_FILE), GRADLE_INIT_SCRIPT, { flag: "wx", mode: 0o644 });
+  // And the one properties file: no daemon (a daemon in a proof round is a second JVM and a registry of stopped ones; beta trial 4 stopped twice with only "Starting a Gradle Daemon" printed), whatever the project's own gradle.properties
+  // says (the user home's file wins over the project's), alongside the GRADLE_OPTS that says the same for the client.
+  await writeFile(join(home, "gradle", GRADLE_PROPERTIES_FILE), GRADLE_PROPERTIES, { flag: "wx", mode: 0o644 });
   // npm's user and global config: two empty, read-only files of the clean home, so no `.npmrc` of the image, the home or the workspace cache reaches a proof command, and npm still starts.
   for (const name of [NPM_USER_CONFIG_FILE, NPM_GLOBAL_CONFIG_FILE]) await writeFile(join(home, name), "", { flag: "wx", mode: 0o444 });
   for (const [from, to] of DEPENDENCY_DATA) {
@@ -122,6 +125,8 @@ export async function prepareProofHome(rootPath: string): Promise<void> {
 }
 
 const GRADLE_INIT_FILE = "rovara-proof.gradle";
+const GRADLE_PROPERTIES_FILE = "gradle.properties";
+export const GRADLE_PROPERTIES = "org.gradle.daemon=false\norg.gradle.vfs.watch=false\norg.gradle.caching=false\n";
 /** Groovy; applied to every build in this Gradle home. `setRerunTasks` is `--rerun-tasks`, `setBuildCacheEnabled(false)` is `--no-build-cache`. */
 export const GRADLE_INIT_SCRIPT = "gradle.startParameter.setRerunTasks(true)\ngradle.startParameter.setBuildCacheEnabled(false)\n";
 

@@ -99,13 +99,50 @@ const NPM_STARTUP_LINES: readonly RegExp[] = [
 ];
 export const TOOL_STARTUP_BROKEN_REASON = "npm couldn't start (its own configuration stopped it before it read the project)";
 
-/** The reason a check's output says its tool (npm, the check's own program) stopped before it started on the project, or undefined. */
+/**
+ * Gradle's daemon that never got to run the build (beta trial 4: a check printed only "Starting a Gradle Daemon, 1 incompatible and 2 stopped Daemons could not be reused, use --status for details" and the step stopped): the whole output is
+ * Gradle's own daemon lines and no test ran, so the build was never read and the change cannot be the cause. The program is Gradle by name (`gradle`, `gradlew`, `./gradlew`, the wrapper script of the repository: its output is closed all the same, every line one of the daemon's own).
+ */
+const GRADLE_PROGRAMS = new Set(["gradle", "gradlew", "./gradlew", "gradle9"]);
+const GRADLE_DAEMON_START = /^Starting a Gradle Daemon(?:, \d{1,3} [a-z]{1,12}(?: and \d{1,3} [a-z]{1,12})? Daemons? could not be reused, use --status for details| \(subsequent builds will be faster\))?$/u;
+const GRADLE_DAEMON_LINES: readonly RegExp[] = [
+  GRADLE_DAEMON_START,
+  /^Daemon will be stopped at the end of the build(?: after running out of JVM memory| stopping after processing)?$/u,
+  /^Gradle build daemon disappeared unexpectedly \(it may have been killed or may have crashed\)$/u,
+  /^To honou?r the JVM settings for this build a single-use Daemon process will be forked\.(?: See https:\/\/docs\.gradle\.org\/[\w./#-]{1,100})?$/u,
+  /^Daemon will be stopped at the end of the build$/u,
+  /^Download https:\/\/services\.gradle\.org\/distributions\/gradle-[\w.-]{1,40}\.zip$/u,
+];
+/**
+ * A command the proof's own tool choice did not start (`needs Go 1.27.5; Rovara offers Go 1.26.12`: the worker prints exactly `couldn't run: <sentence>` and exits 1, devcontainer.ts `refusedWords`). The whole output is that one line and no test ran, so
+ * nothing of the project was read: the check could not run, with the worker's words as the reason. A tool that passed there before (class `regression`) is never this: it is the change's.
+ */
+const PROOF_REFUSAL = /^couldn't run: (needs [^;\n]{1,60}; [^\n]{1,140})$/u;
+export function proofRefusalReason(output: string): string | undefined {
+  const lines = output.replace(/\r\n?/gu, "\n").split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  if (lines.length !== 1 || showsTestsRan(output)) return undefined;
+  const found = PROOF_REFUSAL.exec(lines[0]!)?.[1];
+  return found === undefined ? undefined : redactText(found).slice(0, 160);
+}
+export const GRADLE_DAEMON_BROKEN_REASON = "Gradle couldn't start its build daemon here (no test ran)";
+
+/** The reason a check's output says its tool (npm, Gradle's daemon) stopped before it started on the project, or undefined. */
 export function toolStartupBrokenReason(executable: string, output: string): string | undefined {
+  if (GRADLE_PROGRAMS.has(executable)) return gradleDaemonBrokenReason(output);
   // A plain program name only: `./bin/npm` or any other path may be a file of the repository that prints what it likes.
   if (!NPM_PROGRAMS.has(executable)) return undefined;
   const lines = output.replace(/\r\n?/gu, "\n").split("\n").map((line) => line.trim().replace(NPM_LINE_PREFIX, "")).filter((line) => line !== "");
   if (lines[0] !== NPM_STARTUP_FIRST || showsTestsRan(output)) return undefined;
   return lines.every((line) => NPM_STARTUP_LINES.some((pattern) => pattern.test(line))) ? TOOL_STARTUP_BROKEN_REASON : undefined;
+}
+
+/** The reason a check's output is only Gradle's daemon failing to start (by the output alone: the program is not named), or undefined. */
+export function gradleDaemonBrokenReason(output: string): string | undefined {
+  const lines = output.replace(/\r\n?/gu, "\n").split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  if (lines.length === 0 || lines.length > 12 || showsTestsRan(output)) return undefined;
+  // The daemon must be what is named (a start that went nowhere, or one that vanished), and every line one of its own.
+  const named = lines.some((line) => GRADLE_DAEMON_START.test(line) || GRADLE_DAEMON_LINES[2]!.test(line));
+  return named && lines.every((line) => GRADLE_DAEMON_LINES.some((pattern) => pattern.test(line))) ? GRADLE_DAEMON_BROKEN_REASON : undefined;
 }
 
 /**

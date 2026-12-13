@@ -64,6 +64,8 @@ const PROOF_UNKNOWN: { refuse: NonNullable<Decision["refuse"]> } = { refuse: { r
 /** The runtime a command gets, and what the run records as `toolchainUsed` (a tool with no hint in the repository is not listed: the default is not a claim). */
 export interface SelectedRuntime extends CommandRuntime {
   used: Readonly<Record<string, string>>;
+  /** The sentences of the refusals (`needs Go 1.27.5; Rovara offers Go 1.26.12`), for a reader that wants the words and not a command to judge. */
+  refusals?: readonly string[];
 }
 const NOTHING: SelectedRuntime = { pathPrefix: [], env: {}, used: {} };
 
@@ -287,7 +289,7 @@ export async function runtimeFor(rootPath: string, cwd: string, catalogue: Catal
       const programs = programsOf(text);
       return refusals.find((refusal) => programs.some((program) => refusal.runs(program)))?.sentence;
     };
-    return { pathPrefix, env, used, ...(refusals.length === 0 ? {} : { refuse }) };
+    return { pathPrefix, env, used, ...(refusals.length === 0 ? {} : { refuse, refusals: [...new Set(refusals.map((entry) => entry.sentence))] }) };
   } catch { /* a work command is never held up by this; a proof command that cannot be placed does not run */ }
   return catalogue.proof === true ? { ...NOTHING, refuse: () => PROOF_UNKNOWN.refuse.sentence } : NOTHING;
 }
@@ -295,4 +297,15 @@ export async function runtimeFor(rootPath: string, cwd: string, catalogue: Catal
 /** The tool versions the repository's top folder asks for (what the Get ready row records as `toolchainUsed`). Reads the same files the same way the commands do. */
 export async function toolchainUsedIn(directory: string, catalogue: Catalogue = machineCatalogue()): Promise<Record<string, string>> {
   return { ...(await runtimeFor(directory, directory, catalogue)).used };
+}
+
+/**
+ * What a PROOF command could not be given for this folder, in words (`needs Go 1.27.5; Rovara offers Go 1.26.12`): the same decision a check makes (the image's tools and the tool store only; GOTOOLCHAIN is `local`), asked of the folder without
+ * starting anything. Get ready reads it so a repository whose checks could never run offline is never "ready" (beta trial 4: go.mod asked for Go 1.27.5, the image has 1.26.12, Get ready said READY and the proof round could not run a test). A tool the
+ * store offers (and could install) is not a refusal: nothing is installed here.
+ */
+export async function toolchainRefusalsIn(directory: string, catalogue: Catalogue = machineCatalogue(true)): Promise<string[]> {
+  const store = catalogue.store;
+  const lookOnly: Catalogue = { ...catalogue, proof: true, ...(store === undefined ? {} : { store: { ...store, install: async () => ({ root: directory }) } }) };
+  return [...((await runtimeFor(directory, directory, lookOnly)).refusals ?? [])];
 }
