@@ -11,7 +11,8 @@ import { DEFAULT_NODE_MAJOR, detectNodeMajor } from "./env-detect/node-version.j
 
 /** Where the image keeps the Nodes that are not the default (environments/base/Dockerfile). Node 22 is the image's own and has no folder. */
 export const NODE_24_BIN = "/opt/rovara/node/24/bin";
-const NODE_BINS: Readonly<Record<number, string>> = { 24: NODE_24_BIN };
+export const NODE_20_BIN = "/opt/rovara/node/20/bin";
+const NODE_BINS: Readonly<Record<number, string>> = { 20: NODE_20_BIN, 24: NODE_24_BIN };
 
 /** What the image carries, as paths. A test gives its own. */
 export interface Catalogue {

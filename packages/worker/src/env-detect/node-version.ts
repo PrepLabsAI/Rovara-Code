@@ -1,4 +1,5 @@
-// Which Node the sandbox runs a repository's commands with (lane E, "Node 24 per repo"). The worker image carries two: Node 22 (the default, on PATH) and Node 24 (/opt/rovara/node/24, environments/base/Dockerfile).
+// Which Node the sandbox runs a repository's commands with (lane E, "Node 24 per repo"; PR-5 adds Node 20). The worker image carries three: Node 22 (the default, on PATH), Node 24 (/opt/rovara/node/24) and Node 20
+// (/opt/rovara/node/20), environments/base/Dockerfile.
 // A repository's own files say which it needs: .nvmrc, .node-version, .tool-versions (the `nodejs` or `node` line), package.json `volta.node` and `engines.node`. Pure over a bounded reader: nothing is run or downloaded.
 //
 // The rule, in full:
@@ -6,13 +7,13 @@
 //     MAJOR, because the image carries one version of each major. `engines.node` is a semver range, judged against the versions the image really carries (so `^22.30.0` is not met by 22.23.2); an exact version in
 //     `engines.node` also counts by its major. The aliases `lts/*`, `node`, `stable`, `latest`, `lts`, `current` are met by either major; `lts/<codename>` and `lts/-N` name a major.
 //  2. A hint no offered major satisfies (`>=26`) is UNSATISFIABLE: one plain line says so, and the hint is left out of the choice.
-//  3. Of the rest, the LOWEST offered major that satisfies all of them wins. When they disagree (none satisfies all of them), the STRICTEST wins: the highest of the lowest majors each one allows.
+//  3. Of the rest, the default (22) wins when it satisfies all of them, else the LOWEST offered major that does. When they disagree (none satisfies all of them), the STRICTEST wins: the highest of the lowest majors each one allows.
 //  4. No usable hint: Node 22, the default.
 import type { DetectedSource, RepositoryReader } from "./types.js";
 import { findLine } from "./types.js";
 
 /** What the image carries: the default, and the per-repo one. The versions are the ones in environments/base/Dockerfile (a contract test keeps them equal). */
-export const OFFERED_NODE = [{ major: 22, version: "22.23.2" }, { major: 24, version: "24.22.3" }] as const;
+export const OFFERED_NODE = [{ major: 20, version: "20.20.2" }, { major: 22, version: "22.23.2" }, { major: 24, version: "24.22.3" }] as const;
 export type OfferedNodeMajor = (typeof OFFERED_NODE)[number]["major"];
 export const DEFAULT_NODE_MAJOR: OfferedNodeMajor = 22;
 
@@ -257,12 +258,13 @@ export function chooseNode(hints: readonly NodeHint[]): NodeChoice {
     if (majors.length === 0) { unsatisfiable ??= hint; continue; }
     usable.push({ hint, majors });
   }
-  if (unsatisfiable !== undefined) notes.push(`Rovara offers Node ${OFFERED_NODE.map((offered) => String(offered.major)).join(" and ")}; this repo asks for ${quoted(unsatisfiable.spec)}.`);
+  if (unsatisfiable !== undefined) notes.push(`Rovara offers Node ${OFFERED_NODE.map((offered) => String(offered.major)).join(", ").replace(/, (\d+)$/u, " and $1")}; this repo asks for ${quoted(unsatisfiable.spec)}.`);
   if (unreadable) notes.push("A Node version setting in this repository could not be read, so it was not used.");
   if (usable.length === 0) return { major: DEFAULT_NODE_MAJOR, hinted: hints.length > 0, notes };
   const common = ANY.filter((major) => usable.every((entry) => entry.majors.includes(major)));
   let major: OfferedNodeMajor;
-  if (common.length > 0) major = common[0]!;
+  // A loose range (`>=18`) keeps the default: the lowest offered major would otherwise move every such repository onto the older Node.
+  if (common.length > 0) major = common.includes(DEFAULT_NODE_MAJOR) ? DEFAULT_NODE_MAJOR : common[0]!;
   else {
     major = Math.max(...usable.map((entry) => Math.min(...entry.majors))) as OfferedNodeMajor;
     notes.push("This repository's Node version files disagree; the newest Node they ask for is used.");

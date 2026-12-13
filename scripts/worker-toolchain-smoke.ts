@@ -43,7 +43,7 @@ export function toolchainSteps(mise: Record<string, string[]>): ToolchainStep[] 
     {
       name: "Node 20, 22 and 24",
       script: [
-        `test "$(/opt/mise/installs/node/${node20}/bin/node --version)" = v${node20}`,
+        `test "$(PATH=/opt/rovara/node/20/bin:$PATH node --version)" = v${node20}`,
         `test "$(PATH=/opt/rovara/node/24/bin:$PATH node --version)" = v${node24}`,
         `test "$(PATH=/opt/rovara/node/24/bin:$PATH npm --version)" != ""`,
         // An npm workspace with a bin: npm's relative `.bin` and workspace links go through the workspace link check.

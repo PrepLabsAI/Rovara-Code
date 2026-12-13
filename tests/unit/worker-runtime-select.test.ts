@@ -26,6 +26,15 @@ describe("the runtime a command starts with", () => {
     expect(await pick("n22")).toEqual({ pathPrefix: [], env: {}, used: { node: "22" } });
   });
 
+  it("Node 20 gets its own folder, and a loose range keeps the default instead of the lowest Node", async () => {
+    await put("n20/.nvmrc", "20.11.0\n");
+    await put("loose/package.json", JSON.stringify({ engines: { node: ">=18" } }));
+    await put("either/package.json", JSON.stringify({ engines: { node: "^20 || ^22" } }));
+    expect(await pick("n20")).toEqual({ pathPrefix: ["/img/node/20/bin"], env: {}, used: { node: "20" } });
+    expect((await pick("loose")).used).toEqual({ node: "22" });
+    expect((await pick("either")).used).toEqual({ node: "22" });
+  });
+
   it("the nearest directory with a hint for the tool decides, so a package may have its own", async () => {
     await put(".nvmrc", "24");
     await put("pkg/old/.nvmrc", "22");

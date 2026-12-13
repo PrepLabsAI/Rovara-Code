@@ -162,12 +162,13 @@ COPY --from=tools /usr/local/bin/uv /usr/local/bin/uv
 COPY --from=tools /usr/local/bin/uvx /usr/local/bin/uvx
 COPY --from=tools /opt/mise /opt/mise
 COPY --from=tools /opt/rovara /opt/rovara
-# The default toolchain on the ordinary PATH. Python 3.12 is `python3.12`: `python3` stays Debian's, so a Python repository's commands do not change under it. Node 24 sits at
-# /opt/rovara/node/24 (a link into mise's install, the path packages/worker/src/node-runtime.ts puts on PATH for a repository that asks for 24) and is NOT on the default PATH:
-# /usr/local/bin/node stays Node 22, and so does the worker. The link goes with node-runtime.ts when the mise resolver (PR-5) replaces it. Java, Go, Rust and .NET find their own
+# The default toolchain on the ordinary PATH. Python 3.12 is `python3.12`: `python3` stays Debian's, so a Python repository's commands do not change under it. Node 20 and 24 sit at
+# /opt/rovara/node/20 and /opt/rovara/node/24 (links into mise's install; packages/worker/src/runtime-select.ts puts one on PATH for a repository that asks for it) and are NOT on the default PATH:
+# /usr/local/bin/node stays Node 22, and so does the worker. Java, Go, Rust and .NET find their own
 # homes from the real path of the binary, so linking the executables is enough.
 RUN set -eu; \
     install -d /opt/rovara/node; \
+    ln -s "$(ls -d /opt/mise/installs/node/20.*.*)" /opt/rovara/node/20; \
     ln -s "$(ls -d /opt/mise/installs/node/24.*.*)" /opt/rovara/node/24; \
     rust_bin="$(ls -d /opt/rovara/rust/toolchains/*)/bin"; \
     for link in \
@@ -180,6 +181,7 @@ RUN set -eu; \
       test -x "$link"; \
       ln -s "$link" "/usr/local/bin/$(basename "$link")"; \
     done; \
+    /opt/rovara/node/20/bin/node --version | grep -x 'v20\..*'; \
     /opt/rovara/node/24/bin/node --version | grep -x 'v24\..*'
 WORKDIR /opt/agentx
 COPY --from=build /opt/agentx/package-lock.json ./package-lock.json
