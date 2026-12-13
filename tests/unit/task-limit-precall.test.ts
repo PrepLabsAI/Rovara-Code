@@ -73,7 +73,7 @@ describe("a run is stopped before a call that could pass the task's limit", () =
     const refused = await w.runStart(taskId);
     expect(refused).toMatchObject({ allowed: false, code: "project_task_cap", figures: { spentMicros: 0, limitMicros: 10_000 } });
     expect((refused as { message: string }).message).toContain(PROJECT_TASK_CAP_REACHED.slice(0, 40));
-    expect((refused as { message: string }).message).toContain("(about $0.00 spent of $0.01)");
+    expect((refused as { message: string }).message).toContain("(under $0.01 spent of $0.01)");
   });
 
   it("the stop after a booking names the limit before the next call: $0.0078 booked of $0.01 with a call that can cost more stops, with the real figures", async () => {

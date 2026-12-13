@@ -114,7 +114,7 @@ describe("every model call is checked against the task's limit BEFORE it is made
     expect(message.stopReason).toBe("error");
     const stop = budgetExhaustedFromMarker(message.errorMessage)!.stop;
     expect(stop).toMatchObject({ limit: "project_task", spentMicros: 0, limitMicros: 10_000 });
-    expect(budgetExhaustedFromMarker(message.errorMessage)!.message).toContain("about $0.00 spent of $0.01");
+    expect(budgetExhaustedFromMarker(message.errorMessage)!.message).toContain("under $0.01 spent of $0.01");
   });
   it("the task's own cap (not the project's) is its own stop", async () => {
     const { call, gateway } = await chain({ capMicros: 10_000, spentMicros: 7_798, project: false });

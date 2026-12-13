@@ -8,6 +8,7 @@ import {
   type PhaseKey, type PillKey, type QueueReason, type RoleKey, type StepRow, type StepStateKey, type TaskStatus, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import type { GrowthOwed } from "../merge/grown-owed.js";
+import { pausedAtLimit } from "../task-flow/keep-going.js";
 import { statusOfTask } from "./status.js";
 
 /** A wait the system makes, not a person: no machine was free, the AI provider limits requests, the day's allowance is used, the Slack access check is down. One pill, `waiting`; the reason says which. */
@@ -209,6 +210,8 @@ function reviewBlockWords(facts: StandingFacts, base: TaskStatus, pill: PillKey 
 function askedStatus(facts: StandingFacts, base: TaskStatus, pill: PillKey | "decision", spent: boolean): TaskStatus | undefined {
   const growth = lostRunStatus(facts, pill, spent) ?? growthStatus(facts, pill);
   if (growth !== undefined) return growth;
+  // A task held at its own spending limit says so (the "Keep going?" question): never the generic "the task is blocked. Retry it, or ask for changes", which names no limit and offers a Retry that cannot work.
+  if (facts.workflow !== undefined && pill === "decision" && pausedAtLimit(facts.workflow)) return { state: "needs_you", ...STATUS_LINES.pausedAtLimit };
   const words = reviewBlockWords(facts, base, pill);
   return words === undefined ? undefined : { state: "needs_you", ...words };
 }

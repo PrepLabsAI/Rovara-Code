@@ -100,6 +100,13 @@ export const REASON_WORDS = {
   spendEstimated: "Part of this task's spend is an estimate until the exact figure is in",
 } as const;
 
+/**
+ * Why a task stops at a check that failed (beta 2026-12-13, W7: "Some checks failed or couldn't be run" gave no reason, while the one failing test was the known missing-secret test). The rule is exact and fails closed (`failing-before.ts`): a failed
+ * check is set aside only when Rovara can show it failed the same way on the code before the change (its own run on the unchanged code, with the failing tests named, all in the stored baseline). Where it cannot, the owner decides, and says so.
+ */
+export const checkFailedUnexplainedWords = (name: string | undefined): string =>
+  `${name === undefined || name === "" ? "A check" : `The check "${name}"`} failed, and Rovara can't show it failed the same way before this change, so it can't set the failure aside.`;
+
 /** The reason and next lines of the person-free status (the old K4 sentences, moved here: one place). `nextOthers` is what anyone who is not the one needed reads. */
 export const STATUS_LINES = {
   // A queued task's reason and next step depend on why it waits (`queuedStatusReason`, `queuedNext`); `reason` here is the one line for a queue whose cause is not known.
@@ -116,6 +123,10 @@ export const STATUS_LINES = {
   stoppedByPerson: { reason: "it was stopped before it finished", next: "Retry it, or close the task." },
   decisionWaiting: { reason: "a decision is waiting", next: "Review it and decide.", nextOthers: "Waiting for the task owner." },
   blocked: { reason: "the task is blocked", next: "Retry it, or ask for changes.", nextOthers: "Waiting for the task owner." },
+  // A task held at its own spending limit (the "Keep going?" question) is not blocked and has nothing to retry: it says which limit and the one move that works (the button's own label, `task.keep-going`).
+  pausedAtLimit: { reason: "it reached its spending limit", next: "Raise the limit and continue, or close the task.", nextOthers: "Waiting for the task owner." },
+  // The same, for a reader offered no way to raise the limit (the company's maximum for one task leaves no room, or it could not be read just now): only the close is left.
+  pausedAtLimitNoRoom: { reason: "it reached its spending limit", next: "The limit can't be raised from here. Close the task, or start a new one.", nextOthers: "Waiting for the task owner." },
   planWaiting: { reason: "the plan is waiting for approval", next: "Review it and approve, or ask for changes.", nextOthers: "Waiting for the task owner." },
   questionsWaiting: { reason: "questions about the request need answers", next: "Answer them.", nextOthers: "Waiting for the task owner." },
   readyToMerge: { next: "Ready to merge: review the pull request and merge it.", nextOthers: "The pull request is in review." },

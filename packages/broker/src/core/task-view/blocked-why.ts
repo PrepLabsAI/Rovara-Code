@@ -142,6 +142,12 @@ export function outputRefOf(workflow: WorkflowSnapshot, pack: EvidencePack | und
   return entry?.outputTailRef === undefined ? undefined : { sha256: entry.outputTailRef.sha256 };
 }
 
+/** The name of the check that failed on the code the task holds now (not one that could not run, and not one that names a missing project secret: those have their own words), or undefined. */
+export function failedCheckNameOf(workflow: Pick<WorkflowSnapshot, "verification" | "candidate" | "checkPolicy">): string | undefined {
+  const failed = failedCheckOf(workflow);
+  return failed === undefined || failed.broken || failed.missingSecrets.length > 0 || workflow.verification?.results.find((entry) => entry.checkId === failed.checkId)?.status !== "FAILED" ? undefined : failed.name;
+}
+
 type Failed = NonNullable<ReturnType<typeof failedCheckOf>>;
 
 /** The failed check as `blocked` carries it: its name, and the output tail when there is one. */

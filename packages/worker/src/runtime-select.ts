@@ -304,7 +304,20 @@ export async function toolchainUsedIn(directory: string, catalogue: Catalogue = 
  * (`needs Go 1.27.5; the download from go.dev was blocked`) and one that can be had reads as nothing to say.
  */
 export async function toolchainRefusalsIn(directory: string, catalogue: Catalogue = machineCatalogue(true)): Promise<string[]> {
+  return [...((await lookOnlyRuntime(directory, catalogue)).refusals ?? [])];
+}
+
+/**
+ * `toolchainRefusalsIn` and, with it, the same decision asked of one command line at a time (`refuse`: the sentence that says why a proof check with this text could never run here, or undefined when it could). One look, so a Go that has to be
+ * downloaded is asked for once. Get ready uses `refuse` to tell which of its checks passed only because the setup run had what a proof check does not (beta 2026-12-13: `go test` passed while go.mod needed a Go the checks cannot have).
+ */
+export async function toolchainLookIn(directory: string, catalogue: Catalogue = machineCatalogue(true)): Promise<{ refusals: string[]; refuse: (commandText: string) => string | undefined }> {
+  const { refusals, refuse } = await lookOnlyRuntime(directory, catalogue);
+  return { refusals: [...(refusals ?? [])], refuse: (commandText) => refuse?.(commandText) };
+}
+
+async function lookOnlyRuntime(directory: string, catalogue: Catalogue): Promise<SelectedRuntime> {
   const store = catalogue.store;
   const lookOnly: Catalogue = { ...catalogue, proof: true, ...(store === undefined ? {} : { store: { ...store, install: async () => ({ root: directory }) } }) };
-  return [...((await runtimeFor(directory, directory, lookOnly)).refusals ?? [])];
+  return runtimeFor(directory, directory, lookOnly);
 }
