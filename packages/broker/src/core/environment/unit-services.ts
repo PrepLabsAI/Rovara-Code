@@ -26,7 +26,7 @@ export async function repositoryServicesAtHead(deps: Pick<DetectedInstallDeps, "
       if (head === undefined) return [];
       const reader = await readerAt(handle, head);
       if (reader === undefined) return [];
-      const services = readUnitServices(reader, await detectDependenciesGuarded(reader, { wallMs: DETECT_WAIT_MS }));
+      const services = await readUnitServices(reader, await detectDependenciesGuarded(reader, { wallMs: DETECT_WAIT_MS }));
       return services === undefined ? [] : [{ name: repository.name, path: paths.get(repository.name)!, services }];
     } catch {
       return [];

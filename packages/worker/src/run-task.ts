@@ -470,9 +470,11 @@ async function runTask(
       localShell = true;
     }
   }
+  // AUTO-SERVICES: the note when services derived from the project's files could not start (the step goes on without them); shown with the run's first diagnostics.
+  const servicesNotes: string[] = [];
   // Test services (slice 1): a plan with dependencies starts them now, for the whole task. Nothing at all happens for a plan without them. Torn down by the sandbox's dispose, on every exit path.
   const testServices = await startTaskTestServices({ plan: step?.kind === "agent" ? undefined : invocation.payload.testEnvironment, mode, sandbox, devcontainer: devcontainer !== undefined, nightly: invocation.payload.nightlyRun !== undefined, operationId: invocation.operationId, rootPath: canonicalRoot,
-    repositoryPaths: manifest.repositories.map((repository) => resolve(canonicalRoot, repository.path)), config: dependencies.testServices, artifactSink: dependencies.artifactSink, cancellation: dependencies.cancellationController, fixtureSet: dependencies.fixtureSet })
+    repositoryPaths: manifest.repositories.map((repository) => resolve(canonicalRoot, repository.path)), config: dependencies.testServices, artifactSink: dependencies.artifactSink, cancellation: dependencies.cancellationController, fixtureSet: dependencies.fixtureSet, onAutoServicesSkipped: (note) => { servicesNotes.push(note); } })
     .catch((error: unknown) => reportFeedbackReviewStartFailure(error));
   const replyCollector = modelHelperReplyCollector();
   const repositoryBases = candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase);
@@ -564,7 +566,7 @@ async function runTask(
   // the owner-selected project checks, then snapshots again so the broker can reject a changed tree.
   if (invocation.payload.workflowMode === "CHECKS") {
     return runChecksStage({
-      invocation, dependencies, manifest, canonicalRoot, candidateSweep, checkHistory, localShell, hostedFakes, scopeChecks, replyCollector, testServices,
+      invocation, dependencies, manifest, canonicalRoot, candidateSweep, checkHistory, localShell, hostedFakes, scopeChecks, replyCollector, testServices, servicesNotes,
       devcontainer, devcontainerCli, bashOperations, sandbox, repositoryChecks, fileToolsDocker,
     });
   }
@@ -625,6 +627,7 @@ async function runTask(
     onDiagnostic(`Rovara is fixing the open pull request: ${reason}.`);
   }
   if (fileToolsNote !== undefined) onDiagnostic(fileToolsNote);
+  servicesNotes.forEach(onDiagnostic);
   for (const message of modelChangeDiagnostics(registered, dependencies.model)) onDiagnostic(message);
 
   // Plan 6 Task 17: a CI or feedback fix begins on the head the pull request has, not on what an abandoned conflict round left.
@@ -1788,6 +1791,8 @@ interface ChecksStageContext {
   scopeChecks: (runners: CheckRunners) => CheckRunners;
   replyCollector: ReturnType<typeof modelHelperReplyCollector>;
   testServices: Awaited<ReturnType<typeof startTaskTestServices>>;
+  /** AUTO-SERVICES: why the services derived from the project's files did not start (the checks run without them). */
+  servicesNotes: readonly string[];
   devcontainer: ReturnType<typeof preparedDevcontainerTarget> | undefined;
   devcontainerCli: DevcontainerCli | undefined;
   bashOperations: BashOperations | undefined;
@@ -1802,7 +1807,7 @@ interface ChecksStageContext {
  */
 async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocationResult> {
   const {
-    invocation, dependencies, manifest, canonicalRoot, candidateSweep, checkHistory, localShell, hostedFakes, scopeChecks, replyCollector, testServices,
+    invocation, dependencies, manifest, canonicalRoot, candidateSweep, checkHistory, localShell, hostedFakes, scopeChecks, replyCollector, testServices, servicesNotes,
     devcontainer, devcontainerCli, bashOperations, sandbox, repositoryChecks, fileToolsDocker,
   } = stage;
   if (invocation.payload.workflowE2EAdmission !== undefined && (dependencies.workflowE2EAdmissionReader === undefined
@@ -1815,6 +1820,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
   // check; which kind it is is only known once the admission is read, which the broker allows after the operation is durably RUNNING (below).
   if (readiness.length === 0 && invocation.payload.workflowE2EAdmission === undefined) throw agentXError("CONFIG_INVALID", NO_PROJECT_CHECK);
   const events = new EventBatcher(dependencies.eventSink);
+  await Promise.all(servicesNotes.map((message) => events.append("progress", { message }).catch(() => undefined)));
   const repositories = candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep);
   // The checks' own report files stay out of the candidate here too: this stage may run in a worker that never saw the coding run.
   await hideDeclaredCheckReports(readiness, canonicalRoot, repositories, (message) => { void events.append("progress", { message }).catch(() => undefined); });

@@ -4,7 +4,7 @@
 //   - `prepareTestServices`: the dependencies a preparation (a candidate check) starts.
 // Nothing here is a second rule: the pin, the usable check and the plan are `usable.ts` and `task-plan.ts`. The seam only exists so `core/task-flow` and `core/build-step` do not import the environment's modules.
 import {
-  TASK_FLAKY_RERUN_FEATURE, TEST_ENV_COVERAGE_PATH_FEATURE, TEST_ENV_PLAN_FEATURE, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, awsPlanNeedsAllServices, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, TEST_ENV_BASELINE_FEATURE, TEST_ENV_MULTI_REPO_FEATURE,
+  TASK_FLAKY_RERUN_FEATURE, TEST_ENV_COVERAGE_PATH_FEATURE, TEST_ENV_PLAN_FEATURE, TEST_SERVICES_AWS_ALL_SERVICES_FEATURE, TEST_SERVICES_AWS_PLAN_FEATURE, awsPlanNeedsAllServices, TEST_SERVICES_FAKE_PLAN_FEATURE, TEST_SERVICES_FILE_SEED_FEATURE, TEST_SERVICES_PLAN_FEATURE, TEST_SERVICES_SEED_LOCK_FEATURE, TEST_SERVICES_AUTO_DERIVED_FEATURE, TEST_ENV_BASELINE_FEATURE, TEST_ENV_MULTI_REPO_FEATURE,
   type OrgId, type ProjectCommand, type TaskDependencyPlan, type TestEnvTaskPlan, type TestEnvironmentBody, type TransactItem,
 } from "@agentx/contracts";
 import type { TestEnvDeps } from "./deps.js";
@@ -31,7 +31,31 @@ export function featuresForTestPlan(dependencies: readonly TaskDependencyPlan[] 
   if (planned.some((dependency) => dependency.backing === "fake")) features.add(TEST_SERVICES_FAKE_PLAN_FEATURE);
   if (planned.some((dependency) => dependency.seeds.some((seed) => "fixturePath" in seed))) features.add(TEST_SERVICES_FILE_SEED_FEATURE);
   if (planned.some((dependency) => dependency.seeds.some((seed) => "command" in seed && seed.lock !== undefined))) features.add(TEST_SERVICES_SEED_LOCK_FEATURE);
+  if (plan?.autoDerived === true) features.add(TEST_SERVICES_AUTO_DERIVED_FEATURE);
   return [...features];
+}
+
+/**
+ * AUTO-SERVICES: what a step REQUIRES of its worker. An auto-derived plan's test-services features are not required: a worker that lacks one is sent the step without the derived dependencies (`withoutUnsupportedAutoServices`),
+ * never refused it, because no person asked for those services and a task is never blocked on setup. Every other plan requires all of them, as before.
+ */
+export function requiredFeaturesForTestPlan(plan: TestEnvTaskPlan): string[] {
+  const features = featuresForTestPlan(undefined, plan);
+  return plan.autoDerived === true ? features.filter((feature) => !feature.startsWith(TEST_SERVICES_FEATURE_PREFIX)) : features;
+}
+
+/**
+ * AUTO-SERVICES, at dispatch: a task payload whose plan is auto-derived keeps its dependencies only for a worker that lists every test-services feature the plan needs (the auto-derived one included); for any other worker
+ * the dependencies (and the mark) are taken out and the step runs as it did before them. Logged as a fixed event. Mutates `payload`.
+ */
+export function withoutUnsupportedAutoServices(kind: string, payload: Record<string, unknown>, listed: readonly string[], log: (entry: { event: string }) => void): void {
+  const plan = payload["testEnvironment"] as TestEnvTaskPlan | undefined;
+  if (kind !== "task" || plan === undefined || plan.autoDerived !== true) return;
+  if (featuresForTestPlan(undefined, plan).filter((feature) => feature.startsWith(TEST_SERVICES_FEATURE_PREFIX)).every((feature) => listed.includes(feature))) return;
+  const { dependencies: _dependencies, autoDerived: _auto, ...rest } = plan;
+  void _dependencies; void _auto;
+  payload["testEnvironment"] = rest;
+  log({ event: "test_services.auto_dropped_unsupported_worker" });
 }
 
 /** Every worker feature a test-services plan can need starts with this (contracts test-environment-wire.ts). */
@@ -76,7 +100,7 @@ export function createTaskTestEnvironment(deps: TestEnvDeps, options: { orgId: O
         ? input.readiness === undefined ? undefined : await testEnvPlanFor(deps, { ...scope, readiness: input.readiness }, env)
         : await testEnvImplementPlanFor(deps, { ...scope, ...(input.readiness === undefined ? {} : { readiness: input.readiness }) }, env);
       const plan = await withAutoServices(deps, { ...scope, mode: input.mode, ...(input.readiness === undefined ? {} : { readiness: input.readiness }) }, env, environmentPlan);
-      return plan === undefined ? undefined : { plan, fixtureDigests: fixtureDigestsOfPlan(plan), requires: featuresForTestPlan(undefined, plan) };
+      return plan === undefined ? undefined : { plan, fixtureDigests: fixtureDigestsOfPlan(plan), requires: requiredFeaturesForTestPlan(plan) };
     },
   };
 }

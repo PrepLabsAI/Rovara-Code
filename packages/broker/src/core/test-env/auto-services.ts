@@ -195,10 +195,10 @@ export async function withAutoServices(deps: TestEnvPlanDeps, input: { orgId: Or
     const body = derivedBodyOf(dependencies);
     const planned = taskDependencyPlansOf({ body, catalog, edition: "public", projectId: input.project });
     if (!planned.ok) return plan;
-    if (plan !== undefined) return { ...plan, dependencies: planned.dependencies };
+    if (plan !== undefined) return { ...plan, dependencies: planned.dependencies, autoDerived: true };
     const commands = input.readiness ?? [];
     const checks = commands.length === 0 ? [{ id: "project-check", kind: "other" as const }] : commands.slice(0, 32).map((_, index) => ({ id: `check-${String(index + 1)}`, kind: "other" as const }));
-    return { revision: 1, digest: testEnvDigest(body), roundBudgetMin: body.roundBudgetMin, selection: { method: "full", alwaysRun: [], fullSuiteOn: [] }, checks, dependencies: planned.dependencies };
+    return { revision: 1, digest: testEnvDigest(body), roundBudgetMin: body.roundBudgetMin, selection: { method: "full", alwaysRun: [], fullSuiteOn: [] }, checks, dependencies: planned.dependencies, autoDerived: true };
   } catch {
     return plan;
   }

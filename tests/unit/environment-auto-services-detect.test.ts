@@ -35,13 +35,13 @@ describe("a project profile reads the services its checks need", () => {
   });
 
   it("a driver named only in a manifest is kept, with a note that Rovara does not start it on that alone", async () => {
-    const services = readUnitServices(readerOf({}), { ...emptyDetection(), dependencies: [{ family: "postgres", kind: "database", evidence: [{ path: "requirements.txt", line: 2 }], strength: "mentioned", hints: {} }] });
+    const services = await readUnitServices(readerOf({}), { ...emptyDetection(), dependencies: [{ family: "postgres", kind: "database", evidence: [{ path: "requirements.txt", line: 2 }], strength: "mentioned", hints: {} }] });
     expect(services?.candidates.some((item) => item.family === "postgres")).toBe(true);
     expect(services?.notes.join(" ")).toMatch(/does not start it/u);
   });
 
-  it("a detection that could not run says nothing at all", () => {
-    expect(readUnitServices(readerOf({}), undefined)).toBeUndefined();
+  it("a detection that could not run says nothing at all", async () => {
+    expect(await readUnitServices(readerOf({}), undefined)).toBeUndefined();
   });
 
   it("an AWS SDK client of a service of the emulator's table is a candidate (Rovara local AWS starts it)", async () => {
@@ -65,13 +65,23 @@ describe("the migration command", () => {
   });
 
   it("Alembic uses the project's own Python tool prefix; Django and Rails have their plain forms", async () => {
-    expect((await migrate({ "alembic.ini": "[alembic]\n", "uv.lock": "", "pyproject.toml": "[project]\nname='a'\n" }))?.command).toMatchObject({ executable: "uv", args: ["run", "alembic", "upgrade", "head"] });
-    expect((await migrate({ "manage.py": "", "app/migrations/0001_initial.py": "", "requirements.txt": "django\n" }))?.command).toMatchObject({ executable: ".venv/bin/python", args: ["manage.py", "migrate", "--noinput"] });
+    expect((await migrate({ "alembic.ini": "[alembic]\n", "migrations/env.py": "url = os.environ['DATABASE_URL']\n", "uv.lock": "", "pyproject.toml": "[project]\nname='a'\n" }))?.command).toMatchObject({ executable: "uv", args: ["run", "alembic", "upgrade", "head"] });
+    expect((await migrate({ "manage.py": "", "app/settings.py": "DATABASES = {'default': dj_database_url.config(env='DATABASE_URL')}\n", "app/migrations/0001_initial.py": "", "requirements.txt": "django\n" }))?.command).toMatchObject({ executable: ".venv/bin/python", args: ["manage.py", "migrate", "--noinput"] });
     expect((await migrate({ "bin/rails": "", "db/schema.rb": "", Gemfile: "gem 'rails'\n" }))?.command).toMatchObject({ executable: "bin/rails", args: ["db:prepare"] });
   });
 
+  it("a tool whose settings name their own address is not run (it would only fail the checks): no command, and the note says why", async () => {
+    const alembic = await servicesOf({ "alembic.ini": "[alembic]\nsqlalchemy.url = postgresql://localhost/app\n", "alembic/env.py": "config.get_main_option('sqlalchemy.url')\n", "requirements.txt": "alembic\n" });
+    expect(alembic?.migrate).toBeUndefined();
+    expect(alembic?.notes.join(" ")).toMatch(/Alembic was found, but its settings do not take the database address from DATABASE_URL/u);
+    const prisma = await servicesOf({ "prisma/schema.prisma": 'datasource db { provider = "postgresql" url = "postgresql://localhost/app" }', "prisma/migrations/0001_init/migration.sql": "create table a(id int);", "package.json": "{}" });
+    expect(prisma?.migrate).toBeUndefined();
+    const django = await servicesOf({ "manage.py": "", "app/settings.py": "DATABASES = {'default': {'NAME': 'app'}}\n", "app/migrations/0001_initial.py": "", "requirements.txt": "django\n" });
+    expect(django?.migrate).toBeUndefined();
+  });
+
   it("two tools at once: none is run, and the note says so", async () => {
-    const services = await servicesOf({ "alembic.ini": "", "manage.py": "", "app/migrations/0001_initial.py": "", "requirements.txt": "django\nalembic\n" });
+    const services = await servicesOf({ "alembic.ini": "sqlalchemy.url = %(DATABASE_URL)s\n", "manage.py": "", "app/settings.py": "DATABASE_URL\n", "app/migrations/0001_initial.py": "", "requirements.txt": "django\nalembic\n" });
     expect(services?.migrate).toBeUndefined();
     expect(services?.notes.join(" ")).toMatch(/More than one migration tool/u);
   });

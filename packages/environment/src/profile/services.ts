@@ -13,7 +13,7 @@ const FAMILY_WORDS = (family: string): string => family.replace(/^aws:/u, "AWS "
 export const STARTS_ON_ITS_OWN: ReadonlySet<string> = new Set(["declared", "used"]);
 
 /** The unit's services as the profile keeps them: undefined when the detectors could not run (nothing is known, so nothing is said). */
-export function readUnitServices(view: RepositoryReader, detection: Detection | undefined): UnitServices | undefined {
+export async function readUnitServices(view: RepositoryReader, detection: Detection | undefined): Promise<UnitServices | undefined> {
   if (detection === undefined) return undefined;
   const listed = listableDependencies(detection.dependencies ?? [], 0);
   const notes: string[] = [];
@@ -23,7 +23,7 @@ export function readUnitServices(view: RepositoryReader, detection: Detection | 
     else if (!STARTS_ON_ITS_OWN.has(item.strength)) notes.push(`${FAMILY_WORDS(item.family)}: only a driver in a manifest names it, with nothing that configures it, so Rovara does not start it.`);
   }
   if (listed.note !== undefined) notes.push(listed.note);
-  const migrate = detectMigrate(view);
+  const migrate = await detectMigrate(view);
   notes.push(...migrate.notes);
   return { candidates: listed.dependencies, notes: [...new Set(notes)].slice(0, 20), ...(migrate.migrate === undefined ? {} : { migrate: migrate.migrate }) };
 }

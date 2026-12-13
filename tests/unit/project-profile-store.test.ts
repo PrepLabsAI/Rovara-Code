@@ -39,7 +39,7 @@ describe("AUTO-SERVICES: a Get ready run records the services the repository's f
   const withDetect = (store: MemoryDocumentStore) => ({ ...deps(store), detect });
 
   it("a compose file with postgres and an Alembic config give the unit postgres and its migration command, as names and places only", async () => {
-    const files = { ...FILES, "docker-compose.yml": "services:\n  db:\n    image: postgres:16\n", "alembic.ini": "[alembic]\n" };
+    const files = { ...FILES, "docker-compose.yml": "services:\n  db:\n    image: postgres:16\n", "alembic.ini": "[alembic]\n", "alembic/env.py": "url = os.environ[\"DATABASE_URL\"]\n" };
     const store = new MemoryDocumentStore();
     await recordRunInProfile(withDetect(store), await input({ files }));
     const unit = (await readProjectProfile(store, org, "p1"))!.units[0]!;

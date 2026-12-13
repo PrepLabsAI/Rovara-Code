@@ -115,7 +115,7 @@ export async function readUnit(input: ReadUnitInput): Promise<UnitReading> {
   const exampleEnv = await readAppEnv(view, { madeBy: serviceMadeNames(servicesNeeded) });
   const auth = await readAuth(view, exampleEnv);
   const env = withAuthEnv(exampleEnv, auth);
-  const services = input.detect === undefined ? undefined : readUnitServices(view, await input.detect(view).catch(() => undefined));
+  const services = input.detect === undefined ? undefined : await readUnitServices(view, await input.detect(view).catch(() => undefined));
   const rules = rootRules === undefined ? ownRules : mergedRules(rootRules, ownRules, unit.path);
   return {
     path: unit.path,

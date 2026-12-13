@@ -61,6 +61,11 @@ export const TEST_SERVICES_FILE_SEED_FEATURE = "task.testServices.fileSeed.v1";
 /** SEED-RISK-1: a worker that checks a seed command's `lock` (re-hashes the repository's seed script from its checkout, refuses on a difference). A plan with a locked seed goes only to such a worker. */
 export const TEST_SERVICES_SEED_LOCK_FEATURE = "task.testServices.seedLock.v1";
 /**
+ * AUTO-SERVICES: a worker that lists this reads a plan's `autoDerived: true` and, for such a plan, never fails a step because its services could not start: it runs the step without them and says so. The broker sends an
+ * auto-derived plan's dependencies only to a worker that lists this and every other test-services feature the plan needs; any other worker gets the step without them (task-flow/dispatch.ts), never a refusal.
+ */
+export const TEST_SERVICES_AUTO_DERIVED_FEATURE = "task.testServices.autoDerived.v1";
+/**
  * A worker that lists this reads a plan whose `aws.services` names any service of the generated table (`AWS_EMULATOR_SERVICES`). A worker without it only accepts the three services of `SEEDED_AWS_SERVICES`, so the
  * broker adds this feature to a plan with any other service (`featuresForTestPlan`, which the delivery guard reads) and the run goes only to a worker that lists it. It is in `WORKER_INVOCATION_FEATURES`; a worker
  * advertises it with the other test-services features (`testServicesAdvertisedFeatures`), when it can run an emulated plan at all.
@@ -304,6 +309,8 @@ export const TestEnvTaskPlanSchema = z
       })).min(1).max(32),
     /** TE-C6: the worker reruns a failing test of a check that passed before, once, and reports the ones that passed on the rerun. Absent = today's behaviour, byte for byte. Sent only to a worker that lists `TASK_FLAKY_RERUN_FEATURE`. */
     flakyRerun: z.literal(true).optional(),
+    /** AUTO-SERVICES: the dependencies were derived from the project's own files, not approved by a person: a start failure is a note, never a failed step. Sent only to a worker that lists `TEST_SERVICES_AUTO_DERIVED_FEATURE`. */
+    autoDerived: z.literal(true).optional(),
     /** The tests that failed in the last nightly: they always run. */
     lastNightlyFailures: z.array(z.string().min(1).max(500)).max(TEST_ENV_PLAN_FAILURES_MAX).optional(),
     /** The nightly's coverage map, only when it fits (`TEST_ENV_PLAN_MAP_MAX_BYTES`); without it a coverage-map selection runs the whole check, with its reason. */

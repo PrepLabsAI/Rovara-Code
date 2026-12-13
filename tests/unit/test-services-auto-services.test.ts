@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 import { UnitProfileSchema, projectPk, type OrgId, type ProjectCommand, type ProjectProfile, type UnitServices } from "@agentx/contracts";
 import { DEPENDENCY_DETECTOR_NAMES, readUnitServices, runDetectors, type RepositoryReader } from "@agentx/environment";
 import { emptyDetection } from "@agentx/environment/env-detect/types";
-import { createTaskTestEnvironment } from "../../packages/broker/src/core/test-env/seam.js";
+import { createTaskTestEnvironment, withoutUnsupportedAutoServices } from "../../packages/broker/src/core/test-env/seam.js";
+import { HOSTED_TEST_SERVICE_IMAGES_VARIABLE, hostedServiceCatalog, markHostedTestServices } from "../../packages/broker/src/aws/hosted-test-services.js";
+import { startTaskTestServices } from "../../packages/worker/src/test-services-run.js";
 import { readAutoServices, type DetectAtStart } from "../../packages/broker/src/core/test-env/auto-services.js";
 import { writeProjectProfile } from "../../packages/broker/src/core/environment/profile-store.js";
 import { pinnedCatalog, verifiedCatalog } from "../support/catalog-pinning.js";
@@ -20,13 +22,13 @@ const DEFINITION = { repositories: [{ name: "service", url: "https://example.tes
 const readerOf = (files: Record<string, string>): RepositoryReader => ({ paths: Object.keys(files), read: async (path) => files[path] });
 const servicesOf = async (files: Record<string, string>): Promise<UnitServices> => {
   const reader = readerOf(files);
-  return readUnitServices(reader, await runDetectors(reader, ".", { only: [...DEPENDENCY_DETECTOR_NAMES] }))!;
+  return (await readUnitServices(reader, await runDetectors(reader, ".", { only: [...DEPENDENCY_DETECTOR_NAMES] })))!;
 };
-const DB_FILES = { "docker-compose.yml": "services:\n  db:\n    image: postgres:16\n", ".env.example": "DATABASE_URL=postgresql://app:app@localhost:5432/app\n", "alembic.ini": "[alembic]\n", "requirements.txt": "pytest\nalembic\npsycopg2-binary\n" };
+const DB_FILES = { "docker-compose.yml": "services:\n  db:\n    image: postgres:16\n", ".env.example": "DATABASE_URL=postgresql://app:app@localhost:5432/app\n", "alembic.ini": "[alembic]\n", "alembic/env.py": "import os\nurl = os.environ[\"DATABASE_URL\"]\n", "requirements.txt": "pytest\nalembic\npsycopg2-binary\n" };
 const NO_DB_FILES = { "package.json": JSON.stringify({ scripts: { test: "vitest run" } }), "src/add.ts": "export const add = (a: number, b: number) => a + b;\n" };
 
-async function world(options: { env?: NodeJS.ProcessEnv; catalog?: boolean; profile?: UnitServices | "none"; detect?: DetectAtStart; devcontainer?: boolean } = {}) {
-  const catalog = options.catalog === false ? undefined : verifiedCatalog(pinnedCatalog());
+async function world(options: { env?: NodeJS.ProcessEnv; catalog?: boolean | "hosted"; profile?: UnitServices | "none"; detect?: DetectAtStart; devcontainer?: boolean } = {}) {
+  const catalog = options.catalog === false ? undefined : options.catalog === "hosted" ? await hostedServiceCatalog({})!() : verifiedCatalog(pinnedCatalog());
   const h = await bench({ project: PROJECT, env: options.env ?? ON, ...(catalog === undefined ? {} : { serviceCatalog: async () => catalog }), ...(options.devcontainer === undefined ? {} : { devcontainer: options.devcontainer }) });
   if (options.profile !== undefined && options.profile !== "none") {
     const profile: ProjectProfile = { projectId: PROJECT, version: 1, updatedAt: "2026-12-12T10:00:00Z", units: [UnitProfileSchema.parse({ path: ".", language: ["python"], services: options.profile })] };
@@ -35,7 +37,8 @@ async function world(options: { env?: NodeJS.ProcessEnv; catalog?: boolean; prof
   const seam = createTaskTestEnvironment(h.deps, { orgId: ORG, ...(options.detect === undefined ? {} : { detectAtStart: options.detect }) });
   const start = await seam.forStart({ project: PROJECT, taskId: "t1", definition: DEFINITION });
   if (start.extra !== undefined) await h.store.transact(start.extra);
-  return { h, seam, start, plan: async (mode: "IMPLEMENT" | "CHECKS" = "CHECKS") => (await seam.stepPlan({ project: PROJECT, taskId: "t1", mode, ...(mode === "CHECKS" ? { readiness } : {}) }))?.plan };
+  const step = async (mode: "IMPLEMENT" | "CHECKS" = "CHECKS") => seam.stepPlan({ project: PROJECT, taskId: "t1", mode, ...(mode === "CHECKS" ? { readiness } : {}) });
+  return { h, seam, start, step, plan: async (mode: "IMPLEMENT" | "CHECKS" = "CHECKS") => (await step(mode))?.plan };
 }
 
 describe("a compose-with-postgres project", () => {
@@ -135,7 +138,7 @@ describe("what stays the person's", () => {
   });
 
   it("a service only a driver names is not started on that alone, and the profile's note says so", async () => {
-    const services = readUnitServices(readerOf({}), { ...emptyDetection(), dependencies: [{ family: "postgres", kind: "database", evidence: [{ path: "requirements.txt", line: 2 }], strength: "mentioned", hints: {} }] })!;
+    const services = (await readUnitServices(readerOf({}), { ...emptyDetection(), dependencies: [{ family: "postgres", kind: "database", evidence: [{ path: "requirements.txt", line: 2 }], strength: "mentioned", hints: {} }] }))!;
     const w = await world({ profile: services });
     expect(await w.plan()).toBeUndefined();
     expect(services.notes.join(" ")).toMatch(/does not start it/u);
@@ -154,6 +157,62 @@ describe("the profile's own shape", () => {
   it("is stored under the project, per task", async () => {
     const w = await world({ profile: await servicesOf(DB_FILES) });
     expect(await w.h.store.get({ pk: projectPk(ORG, PROJECT), sk: "TESTENV#AUTO#t1" })).toMatchObject({ entityType: "TEST_ENV_AUTO", source: "profile" });
+  });
+});
+describe("never blocked on setup (owner rule): services no person asked for are skipped, with a note, when they cannot start", () => {
+  const ALL = ["task.testEnv.plan.v1", "task.testServices.v1", "task.testServices.fileSeed.v1", "task.testServices.seedLock.v1", "task.testServices.autoDerived.v1"];
+
+  it("the step does not REQUIRE test-services features of its worker, and a worker that lacks one gets the step without the derived services", async () => {
+    const w = await world({ profile: await servicesOf(DB_FILES) });
+    const step = (await w.step())!;
+    expect(step.plan.autoDerived).toBe(true);
+    expect(step.requires.filter((feature) => feature.startsWith("task.testServices."))).toEqual([]);
+    const logs: string[] = [];
+    const old: Record<string, unknown> = { testEnvironment: step.plan };
+    withoutUnsupportedAutoServices("task", old, ALL.filter((feature) => feature !== "task.testServices.autoDerived.v1"), (entry) => logs.push(entry.event));
+    expect((old["testEnvironment"] as { dependencies?: unknown; autoDerived?: unknown })).not.toHaveProperty("dependencies");
+    expect((old["testEnvironment"] as { autoDerived?: unknown }).autoDerived).toBeUndefined();
+    expect(logs).toEqual(["test_services.auto_dropped_unsupported_worker"]);
+    const able: Record<string, unknown> = { testEnvironment: step.plan };
+    withoutUnsupportedAutoServices("task", able, [...ALL, "task.testEnv.coveragePath.v1"], () => undefined);
+    expect(able["testEnvironment"]).toBe(step.plan);
+  });
+
+  it("a worker that cannot start them runs the step without them and says why; a plan a person approved still fails the step", async () => {
+    const plan = (await (await world({ profile: await servicesOf(DB_FILES) })).plan())!;
+    const base = { mode: "CHECKS", sandbox: undefined, devcontainer: false, nightly: false, operationId: "op-1", rootPath: "/nowhere", repositoryPaths: [], artifactSink: {} as never };
+    const notes: string[] = [];
+    expect(await startTaskTestServices({ ...base, plan, onAutoServicesSkipped: (note) => notes.push(note) })).toBeUndefined();
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatch(/^Rovara couldn't start Postgres: .+ This step runs without it; a check that needs it could not run for that reason, not because of the change\.$/u);
+    const { autoDerived: _auto, ...approved } = plan;
+    void _auto;
+    await expect(startTaskTestServices({ ...base, plan: approved })).rejects.toThrow();
+  });
+});
+
+describe("with the REAL hosted catalog (the owner starter list)", () => {
+  it("postgres pins from the starter images, digest and all", async () => {
+    const w = await world({ profile: await servicesOf(DB_FILES), catalog: "hosted" });
+    const postgres = (await w.plan())?.dependencies?.find((dependency) => dependency.family === "postgres");
+    expect(postgres?.digest).toMatch(/^[a-f0-9]{64}$/u);
+    expect(postgres?.connect.map((entry) => entry.name)).toContain("DATABASE_URL");
+  });
+
+  it("the hosted environment as the broker marks it: with the starter copies mirrored, a task gets postgres; without them, nothing is derived", async () => {
+    const mirrored: Record<string, string | undefined> = { ROVARA_TEST_ENVIRONMENT: "1", [HOSTED_TEST_SERVICE_IMAGES_VARIABLE]: "mirrored" };
+    markHostedTestServices(mirrored);
+    const on = await world({ profile: await servicesOf(DB_FILES), catalog: "hosted", env: mirrored as NodeJS.ProcessEnv });
+    expect((await on.plan())?.dependencies?.map((dependency) => dependency.family)).toEqual(["postgres"]);
+    const notMirrored: Record<string, string | undefined> = { ROVARA_TEST_ENVIRONMENT: "1" };
+    expect(markHostedTestServices(notMirrored)).toBe("workers");
+    expect((await world({ profile: await servicesOf(DB_FILES), catalog: "hosted", env: notMirrored as NodeJS.ProcessEnv })).start.extra).toBeUndefined();
+  });
+
+  it("S3 and DynamoDB are NOT started on hosted today (the hosted catalog has no local AWS entry): no plan, and the record says why", async () => {
+    const w = await world({ profile: await servicesOf({ "app/store.py": 'import boto3\ns3 = boto3.client("s3")\n', "requirements.txt": "boto3\n" }), catalog: "hosted" });
+    expect(await w.plan()).toBeUndefined();
+    expect((await readAutoServices(w.h.deps, ORG, PROJECT, "t1"))?.notes.length).toBeGreaterThan(0);
   });
 });
 void projectStore;
