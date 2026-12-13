@@ -35,11 +35,15 @@ import { pathsIn, planFiles } from "../decisions/plan-facts.js";
 import { fileTypeOf } from "../decisions/sensitive-list.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
 import { logTierStop, noteLevel, noteTierUnavailable, type TierWhere } from "./tier-unavailable.js";
-import { checkingModelOf, runCodeReview, runGrownReviews, tierReviewTask, tierReviewerOf, type CheckingModel, type GrownReviewResult, type TierMeterAnswer, type TierReviewCall, type TierReviewPurpose } from "./tier-review-calls.js";
-import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, UNREVIEWED_SMALL_LEVEL, grownReviewsOnce, reserveReviewerCall } from "./tier-review-budget.js";
+import { DEFERRED, checkingModelOf, runCodeReview, runGrownReviews, tierReviewTask, tierReviewerOf, type CheckingModel, type GrownReviewResult, type TierMeterAnswer, type TierReviewCall, type TierReviewPurpose } from "./tier-review-calls.js";
+import { REVIEWER_CALLS_PER_HEAD_MAX, REVIEWER_CALLS_PER_TASK_MAX, UNREVIEWED_SMALL_LEVEL, grownReviewsOnce, reserveReviewerCall, roleReviewKeep } from "./tier-review-budget.js";
 import { createHash } from "node:crypto";
 
-export type TierChecksOutcome = "not_owed" | "checked" | "unavailable";
+/** `deferred`: a review was left for the next pass because this pass had no time left to see its call through (nothing was recorded for it). */
+export type TierChecksOutcome = "not_owed" | "checked" | "unavailable" | "deferred";
+
+/** The least time a pass must have left to start a review call that follows another one in the same round (a call the function's end cuts off is paid for and lost; the first call of a pass always starts). */
+export const REVIEW_START_MIN_MS = 10_000;
 
 /** How many times the record is written before the pass gives up (the next pass reads it again). */
 const WRITE_ATTEMPTS = 5;
@@ -152,16 +156,17 @@ export function withRecordedUnseen(tier: ChangeTier, recorded: Pick<ChangeTier, 
 const payingDeps = (deps: TaskFlowDeps, paidStore: TaskFlowDeps["store"] | undefined): TaskFlowDeps => (paidStore === undefined ? deps : { ...deps, store: paidStore });
 
 /** One pass of the lighter flow's checks for a task. Never throws for a host or a model that cannot answer: the record then stays as it was (the merge gate refuses what is owed). */
-export function runTierChecks(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?: () => void, paidStore?: TaskFlowDeps["store"]): Promise<TierChecksOutcome> {
-  return tierReviewTask.run({ taskId: task.taskId }, () => tierChecksOf(deps, task, beforeRequest, paidStore));
+export function runTierChecks(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?: () => void, paidStore?: TaskFlowDeps["store"], endsAt?: number): Promise<TierChecksOutcome> {
+  return tierReviewTask.run({ taskId: task.taskId }, () => tierChecksOf(deps, task, beforeRequest, paidStore, endsAt));
 }
 
 /**
  * `paidStore`: the store the reviewer-call count and the kept answers are written to. A deployed pass bounds its own store to its time (`aws/core-job-pass.ts`), and a model call outlasts that bound: the answer came back, and
  * every write after it was refused (`PassBudgetExhausted`), so it was never kept and the next pass paid for the same reviews again until the call count stopped them (beta 12-12: two tasks sat for 29 and 58 minutes, then stopped).
  * These few small writes go to the store the pass is built on, so a review that was paid for is kept; the record write after it stays inside the pass and is made by the next one from the kept answer.
+ * `endsAt`: when the pass ends (ms since the epoch). The grown tier's two reviews are kept one by one as each returns, and the second one is not started when less than `REVIEW_START_MIN_MS` is left: the next pass asks it.
  */
-async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?: () => void, paidStore?: TaskFlowDeps["store"]): Promise<TierChecksOutcome> {
+async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?: () => void, paidStore?: TaskFlowDeps["store"], endsAt?: number): Promise<TierChecksOutcome> {
   const workflow = task.workflow;
   // The lighter flow owes its checks on every head. A task that ran its whole plan owes ONLY the higher level's reviews, and only once it grew (`flow.grewAfterBuild`): TIER-GROWTH-MERGE.
   const lighter = skippedPlanning(workflow?.flow);
@@ -315,6 +320,7 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     draft = withChecks(draft);
     // The grow-after-build stop: the grown tier's reviews on this head, once.
     let grown: { level: TierLevel; result: GrownReviewResult } | undefined;
+    let deferred = false;
     const level = draft?.tier?.level;
     const grew = level !== undefined && (tierRank(level) > tierRank(planned) || draft?.grewAfterBuild !== undefined);
     noteLevel(where, level, grew);
@@ -326,8 +332,12 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     // An install with no reviewer to call (Code's laptop) cannot run them: for a task that ran its whole plan that is recorded for the head, so the person is told and the task never waits on a run that cannot happen.
     if (grew && level !== "small" && draft?.tier?.headSha === head && !tierReviewRecorded(draft, level, head) && !attempted && blockingFailure(draft, head) === undefined && (call !== undefined || !lighter)) {
       // Reviews of this head and level that already RAN and were paid for (a pass whose write of their result did not land) are used as they were, never asked again; a fresh run is kept at once, before the record is written.
-      const result = await grownReviewsOnce(paying, { taskId: task.taskId, head, level }, () => grownReviewsOf({ call, model: checking, level, files: input.files, patchText: input.patchText, meter: (purpose, prompt) => meterFor(purpose)(prompt), passed: passedRolesOf(draft, level, head) }, input.diff.files, lighter));
-      grown = { level, result };
+      const result = await grownReviewsOnce(paying, { taskId: task.taskId, head, level }, () => grownReviewsOf({
+        call, model: checking, level, files: input.files, patchText: input.patchText, meter: (purpose, prompt) => meterFor(purpose)(prompt), passed: passedRolesOf(draft, level, head),
+        keep: roleReviewKeep(paying, { taskId: task.taskId, head, level }), canStart: timeForAnotherCall(deps, endsAt),
+      }, input.diff.files, lighter));
+      // Left for the next pass (no time to see the second review through): nothing is recorded for the round, and the review that answered is already kept.
+      if (result.failure === DEFERRED) deferred = true; else grown = { level, result };
     }
     const withReview = (current: WorkflowFlow | undefined): WorkflowFlow | undefined => {
       if (current === undefined || grown === undefined) return current;
@@ -384,13 +394,22 @@ async function tierChecksOf(deps: TaskFlowDeps, task: TaskRecord, beforeRequest?
     if (finalFlow !== undefined && scoped.question !== undefined) await scopeNotice(deps, task, { flow: finalFlow, question: scoped.question, asked: scoped.asked, at, targets });
     // The person is told what grew, once per head and level (the review's own record says whether it passed).
     if (grown !== undefined && draft?.tier !== undefined) await growthNotice(deps, task, { tier: draft.tier, lighter, grown, head, at });
-    log(deps, { event: "tier_checks.done", taskId: task.taskId, level: draft?.tier?.level, floor: floor === undefined ? "not_asked" : floor.answered === true ? (floor.raised ? "yes" : "no") : "failed_closed", grown: grown === undefined ? "none" : grown.result.completed ? "ran" : "did_not_run", ...failureOf(grown?.result), reviewer: call === undefined ? "missing" : "wired" });
-    return "checked";
+    logDone(deps, task, { level: draft?.tier?.level, floor, grown, reviewer: call === undefined ? "missing" : "wired" });
+    return deferred ? "deferred" : "checked";
   } catch (error) {
     if (hostRateLimitRetryAt(error) !== undefined) throw error;
     await noteTierUnavailable(deps, task, where, error);
     return "unavailable";
   }
+}
+
+/** Whether a pass that ends at `endsAt` has the time to start another review call (`REVIEW_START_MIN_MS`); a pass with no end known always has. */
+const timeForAnotherCall = (deps: Pick<TaskFlowDeps, "now">, endsAt: number | undefined) => (): boolean => endsAt === undefined || endsAt - (deps.now?.() ?? new Date()).getTime() >= REVIEW_START_MIN_MS;
+
+/** The pass's one line of what it did: the floor, the grown reviews, and whether a reviewer is wired. */
+function logDone(deps: TaskFlowDeps, task: TaskRecord, done: { level: TierLevel | undefined; floor: ReviewerFloorResult | undefined; grown: { result: GrownReviewResult } | undefined; reviewer: "missing" | "wired" }): void {
+  const { floor, grown } = done;
+  log(deps, { event: "tier_checks.done", taskId: task.taskId, level: done.level, floor: floor === undefined ? "not_asked" : floor.answered === true ? (floor.raised ? "yes" : "no") : "failed_closed", grown: grown === undefined ? "none" : grown.result.completed ? "ran" : "did_not_run", ...failureOf(grown?.result), reviewer: done.reviewer });
 }
 
 /** The kind of failure a review that did not run says (`cap`, `unavailable`, `refused`, ...), for the pass's log line: nothing when it ran or was not asked. */

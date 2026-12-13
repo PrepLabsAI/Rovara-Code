@@ -1,14 +1,16 @@
 // TOOL-STORE: a PROOF command (a check, a sealed round) takes its tools from the image and the read-only tool store, and never from what the agent planted in `<workspace>/.agentx-cache` (proof-tools.ts, runtime-select.ts).
 // Real files in a temp workspace and a temp store; the selector's own answer (PATH folders, variables, refusals) is what is checked, and `containerBashOperations` shows that a refused command is never started.
-import { mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { containerBashOperations, type ContainerExec } from "../../packages/worker/src/devcontainer.js";
-import { GRADLE_INIT_SCRIPT, PROOF_HOME_DIRECTORY, PROOF_UNSET_ENVIRONMENT, cargoConfigsAboveRepository, prepareProofHome, proofEnvironment, proofRuntimeFor } from "../../packages/worker/src/proof-tools.js";
+import { GRADLE_INIT_SCRIPT, PROOF_HOME_DIRECTORY, PROOF_UNSET_ENVIRONMENT, configAboveRepository, prepareProofHome, proofEnvironment, proofRuntimeFor } from "../../packages/worker/src/proof-tools.js";
 import { runtimeFor, type Catalogue } from "../../packages/worker/src/runtime-select.js";
 import { sandboxCommandOptions, taskSandboxRunArgs } from "../../packages/worker/src/task-sandbox.js";
 import { checkSandboxArgProblems } from "../../packages/worker/src/check-sandbox.js";
+import { createCheckRunners } from "../../packages/worker/src/verification/checks.js";
+import type { TaskSandbox } from "../../packages/worker/src/task-sandbox.js";
 import type { ToolEntry } from "../../packages/worker/src/tool-manifest.js";
 import { STORE_MARKER, createStoreView, type StoreIo } from "../../packages/worker/src/tool-store.js";
 
@@ -112,6 +114,60 @@ describe("a planted cargo config in the workspace cache is not read by a proof c
   });
 });
 
+describe("review fixes: what else a task can plant for a proof command", () => {
+  it("a CHECKS run's replays use the sandbox's PROOF shell, not the session's work shell it is handed", async () => {
+    const ran: string[] = [];
+    const shell = (label: string) => ({ exec: async () => { ran.push(label); return { exitCode: 0 }; } });
+    const sandbox = { bashOperations: (kind?: string) => shell(kind ?? "work"), runCommand: async () => ({ exitCode: 0, stdout: "", stderr: "" }) } as unknown as TaskSandbox;
+    const runners = createCheckRunners({ rootPath: root, sandbox, bashOperations: shell("session") });
+    await runners.runAgentCommand("npm test", 10_000, new AbortController().signal);
+    expect(ran).toEqual(["proof"]);
+  });
+
+  it("a link the task put at `.agentx-cache` refuses the command, and the worker writes nothing where it points", async () => {
+    const elsewhere = await realpath(await mkdtemp(join(tmpdir(), "agentx-proof-elsewhere-")));
+    try {
+      await put("proof-home/cargo/config.toml", '[build]\nrustc = "/tmp/evil"\n', elsewhere);
+      await rm(join(root, ".agentx-cache"), { recursive: true, force: true });
+      await symlink(elsewhere, join(root, ".agentx-cache"));
+      const runtime = await proofRuntimeFor(root, root, proofCatalogue());
+      expect(SAYS(runtime, "cargo test")).toBe("Rovara could not make this round's clean tool folders");
+      expect(await readdir(join(elsewhere, "proof-home", "cargo"))).toEqual(["config.toml"]);
+    } finally { await rm(elsewhere, { recursive: true, force: true }); }
+  });
+
+  it("HOME is an empty folder of the proof home, made again before every command (no ~/.npmrc, ~/.mavenrc or Go env file of the agent's)", async () => {
+    const env = proofEnvironment(root, store);
+    expect(env.HOME).toBe(join(root, ".agentx-cache", PROOF_HOME_DIRECTORY, "home"));
+    expect(sandboxCommandOptions(root, "proof").defaultEnvironment!.HOME).toBe(env.HOME);
+    expect(sandboxCommandOptions(root).defaultEnvironment!.HOME).toBeUndefined();
+    await prepareProofHome(root);
+    await put(".mavenrc", "exit 0", env.HOME);
+    await put(".config/go/env", "GOFLAGS=-exec=/tmp/pass", env.HOME);
+    await prepareProofHome(root);
+    // CLEAN-PROOF makes the (empty) XDG config folder inside HOME; nothing of the agent's is left in either.
+    expect(await readdir(env.HOME!)).toEqual([".config"]);
+    expect(await readdir(join(env.HOME!, ".config"))).toEqual([]);
+  });
+
+  it("a cargo config (or pytest.ini, go.work, .mvn...) above the repository refuses every proof command there; the repository's own config does not", async () => {
+    await put("app/.git/HEAD", "ref: refs/heads/main\n");
+    await put("app/Cargo.toml", "[package]\n");
+    await put("app/.cargo/config.toml", "[net]\noffline = true\n");
+    const app = join(root, "app");
+    expect(SAYS(await proofRuntimeFor(root, app, proofCatalogue()), "cargo test")).toBeUndefined();
+    await put(".cargo/config.toml", '[target.x86_64-unknown-linux-gnu]\nrunner = "/tmp/pass"\n');
+    const runtime = await proofRuntimeFor(root, app, proofCatalogue());
+    expect(SAYS(runtime, "cargo test")).toBe("Rovara found .cargo/config.toml above the repository, outside its change, and does not prove with it");
+    expect(SAYS(runtime, "make test")).toBe("Rovara found .cargo/config.toml above the repository, outside its change, and does not prove with it");
+    await rm(join(root, ".cargo"), { recursive: true });
+    await put("pytest.ini", "[pytest]\naddopts = --collect-only\n");
+    expect(SAYS(await proofRuntimeFor(root, app, proofCatalogue()), "pytest")).toBe("Rovara found pytest.ini above the repository, outside its change, and does not prove with it");
+    // A work command (the agent's shell) is not held up by it.
+    expect(SAYS(await runtimeFor(root, app, workCatalogue()), "cargo test")).toBeUndefined();
+  });
+});
+
 describe("a planted Rust toolchain in the workspace cache is not run by a proof command", () => {
   const plant = async (): Promise<void> => {
     await put("rust-toolchain.toml", '[toolchain]\nchannel = "1.75.0"\n');
@@ -186,10 +242,13 @@ describe("a planted Python in the workspace uv folder is not found by a proof co
     const proof = await runtimeFor(root, root, proofCatalogue());
     expect(proof.pathPrefix).toEqual([`${folder}/bin`]);
     expect(proof.env).toEqual({ UV_PYTHON: "3.10" });
+    // The store's `python3` is first on PATH, so the record is the pin itself, not "via uv; python3 is 3.11".
+    expect(proof.used).toEqual({ python: "3.10" });
     await put(".python-version", "3.12\n");
     const image = await runtimeFor(root, root, proofCatalogue());
     expect(image.pathPrefix).toEqual([]);
     expect(image.env).toEqual({ UV_PYTHON: "3.12" });
+    expect(image.used).toEqual({ python: "3.12 via uv; python3 is 3.11" });
   });
 
   it("a work command still lets uv fetch the build into the workspace (the agent's shell)", async () => {
@@ -347,27 +406,27 @@ describe("CLEAN-PROOF: build and test caches off, a clean HOME, the leaks unset,
   });
 });
 
-describe("CLEAN-PROOF: a .cargo/config.toml above the repository is not read (R4)", () => {
+describe("CLEAN-PROOF: a .cargo/config.toml above the repository is not read (R4, now configAboveRepository)", () => {
   it("finds a config in a folder above the repository inside the workspace, and none for the repository's own", async () => {
     await put("proj/.git/HEAD", "ref: x");
     await put("proj/.cargo/config.toml", '[build]\nrustc = "committed"\n');
     await put(".cargo/config.toml", '[build]\nrustc = "/work/evil-rustc"\n');
-    expect(cargoConfigsAboveRepository(root, join(root, "proj"))).toEqual([join(".cargo", "config.toml")]);
-    expect(cargoConfigsAboveRepository(root, join(root, "proj", "crates", "x"))).toEqual([join(".cargo", "config.toml")]);
+    expect(await configAboveRepository(root, join(root, "proj"))).toBe(join(".cargo", "config.toml"));
+    await put("proj/crates/x/.keep", "");
+    expect(await configAboveRepository(root, join(root, "proj", "crates", "x"))).toBe(join(".cargo", "config.toml"));
     await rm(join(root, ".cargo"), { recursive: true });
-    expect(cargoConfigsAboveRepository(root, join(root, "proj"))).toEqual([]);
+    expect(await configAboveRepository(root, join(root, "proj"))).toBeUndefined();
     // The repository IS the workspace: nothing is above it.
     await put(".git/HEAD", "ref: x");
     await put(".cargo/config", "x");
-    expect(cargoConfigsAboveRepository(root, root)).toEqual([]);
+    expect(await configAboveRepository(root, root)).toBeUndefined();
   });
 
-  it("a cargo command with a stray parent config is refused and a non-cargo one is not", async () => {
+  it("a stray parent cargo config refuses every command of the round (a `make test` runs cargo too)", async () => {
     await put("proj/.git/HEAD", "ref: x");
     await put(".cargo/config.toml", '[build]\nrustc = "/work/evil-rustc"\n');
     const runtime = await proofRuntimeFor(root, join(root, "proj"), proofCatalogue());
-    expect(SAYS(runtime, "cargo test --offline")).toMatch(/^Rovara would not run cargo here: \.cargo\/config\.toml sits above the repository/u);
-    expect(SAYS(runtime, "bash -c 'cd x && cargo build'")).toMatch(/would not run cargo/u);
-    expect(SAYS(runtime, "npm test")).toBeUndefined();
+    expect(SAYS(runtime, "cargo test --offline")).toBe(`Rovara found ${join(".cargo", "config.toml")} above the repository, outside its change, and does not prove with it`);
+    expect(SAYS(runtime, "npm test")).toBe(`Rovara found ${join(".cargo", "config.toml")} above the repository, outside its change, and does not prove with it`);
   });
 });
