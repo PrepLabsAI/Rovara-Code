@@ -74,7 +74,7 @@
     "@modelcontextprotocol/sdk": {
       "@hono/node-server": "2.1.6"
     },
-    "minimatch": "11.0.9",
+    "minimatch": "11.0.13",
     "ws": "8.23.0",
     "@samfp/pi-memory": {
       "@aws-sdk/credential-providers": {
