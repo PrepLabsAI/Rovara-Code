@@ -64,7 +64,8 @@ describe("P1 review: production pipeline", () => {
     // RELEASE-DATA-WAS-NOW (2026-12-10): re-pinned from 5afe2804ed169c5ff3c8fa2a029e73f8f8fa313b772a2c8fcb169e3d289a834f; see PRODUCTION_PIPELINE_TEMPLATE_SHA256 in environment-release-pipeline.test.ts.
     // READ-TEST-SERVICE-MIRROR (2026-12-12): re-pinned from 3aab8ae653655775f639ad60fc9f5542ba0005db7cef29ab8983f72ee9f85e01; see PRODUCTION_PIPELINE_TEMPLATE_SHA256 in environment-release-pipeline.test.ts (one added release-role statement).
     // REQUALIFY + PLATFORM-SAFETY (2026-12-13): re-pinned from 0bbad880afcafa90740f06c81bc1e84ace11bc162e441a47f1abd981991e6b02; see PRODUCTION_PIPELINE_TEMPLATE_SHA256 in environment-release-pipeline.test.ts (two release-role statements and a description).
-    expect(digest).toBe("13434d72fcb9bbcdf92cd98e3ab016a8a928db583f8969db573e6392c4d34d29");
+    // EMULATOR-IMAGE-PIN (2026-12-13): re-pinned from 13434d72fcb9bbcdf92cd98e3ab016a8a928db583f8969db573e6392c4d34d29; see PRODUCTION_PIPELINE_TEMPLATE_SHA256 in environment-release-pipeline.test.ts (one added read-only ECR repository ARN in the ReadTestServiceMirror statement).
+    expect(digest).toBe("3dbf6b4a91580b7d6d2fc5868da065085e20b62b39b2d98ecec2e54d3860f53d");
   });
 });
 
