@@ -50,6 +50,7 @@ export const TEST_REQUIREMENT_REASONS = [
   "test_negative_only",
   "test_not_a_refusal",
   "test_not_among_new",
+  "no_pictures_to_judge",
   "review_not_asked",
   "review_not_checked",
   "review_not_set_up",
@@ -73,6 +74,8 @@ export const TEST_REQUIREMENT_WORDS: Readonly<Record<TestRequirementReason, stri
   test_negative_only: "Not proven: the test only shows something is absent, and that is true without the change",
   test_not_a_refusal: "Not proven: no test calls the action as a member and expects a refusal",
   test_not_among_new: "Not proven: the test linked to this requirement was not added or changed, so it was not shown failing before the change",
+  // The plan says a person judges the requirement from before and after pictures, and the browser run took none: said as that, never as a fault of the test.
+  no_pictures_to_judge: "Couldn't check: there are no pictures to judge this from",
   review_not_asked: "Couldn't check: nobody has reviewed Rovara's test yet",
   review_not_checked: "Couldn't check: Rovara's test could not be reviewed",
   review_not_set_up: "Couldn't check: Rovara's test review isn't set up for this project",
@@ -93,6 +96,8 @@ export interface TestRequirementClaim {
   keepsBehaviour?: boolean | undefined;
   /** `keepsBehaviour` holds although the plan predicted a linked check would FAIL on the unchanged code: the requirement says behaviour stays the same, and that check was measured passing there (the plan's prediction was wrong, not the test). Said on the verdict. */
   predictionWrong?: boolean | undefined;
+  /** The plan says no check can prove the requirement and a person judges it from before and after pictures (`noCheck` kind `appearance`), or only a page check of its own can prove it. With no pictures, a visual test that does not name it reads "couldn't check: no pictures", not a fault of the test. */
+  judgedFromPictures?: boolean | undefined;
 }
 
 /**
@@ -202,6 +207,8 @@ export interface TestRequirementInput {
    * review, and a claim that passed T1 to T3 reads "review not asked", never Proven. Fails closed: this only ever lowers a reading.
    */
   reviewPending?: boolean | undefined;
+  /** The browser run took no picture for this code (its pack says why). Only changes how a requirement that is judged from pictures reads (`judgedFromPictures`). */
+  noPictures?: boolean | undefined;
 }
 
 export interface TestRequirementVerdict {
@@ -463,7 +470,11 @@ function reviewVerdict(claimId: string, checkIds: readonly string[], input: Test
 /** The verdict a refusal or a visual requirement decides before any review is asked (none while the review is pending, or for any other requirement). */
 function kindVerdict(claim: TestRequirementInput["claims"][number], input: TestRequirementInput): Verdict | undefined {
   if (input.reviewPending === true) return undefined;
-  return claim.refusal === true ? refusalVerdict(input) : claim.visual ? visualVerdict(claim, input) : undefined;
+  if (claim.refusal === true) return refusalVerdict(input);
+  if (!claim.visual) return undefined;
+  const visual = visualVerdict(claim, input);
+  // A requirement a person judges from pictures, with no picture taken: a visual test that does not name it is not the finding, the missing pictures are. A test that passes the visual rule is read as before.
+  return claim.judgedFromPictures === true && input.noPictures === true && visual?.result === "checked_not_proven" ? verdictOf("could_not_check", "no_pictures_to_judge") : visual;
 }
 
 /** The reason a reviewed test proves the requirement: it failed before and passes now, or (a requirement to keep) behaviour is unchanged, with the plan's wrong prediction said. */

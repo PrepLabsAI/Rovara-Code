@@ -36,7 +36,7 @@ import { setupPullRequestLineOf } from "../setup-agent/recheck-rows.js";
 import { setupContextOf } from "../prepare/outcome.js";
 import { startPullRequestUpdate } from "./maintain.js";
 import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
-import { approvedCodingPlan, pageAssertionsOfTask, signedInRowsOfTask, proofContextWithBaseRuns } from "./plan-input.js";
+import { approvedCodingPlan, pageAssertionsOfTask, signedInRowsOfTask, browserNotRunOfTask, proofContextWithBaseRuns } from "./plan-input.js";
 import { pullRequestRecordKey, taskOfOperation, type PullRequestRecord } from "./records.js";
 import { byOf, jsonOf, locate, settled, type RowRef } from "./start.js";
 import type { Ended } from "./results.js";
@@ -99,7 +99,7 @@ export async function startPublication(deps: TaskFlowDeps, row: RowRef, options:
   // AFTER the push (`verifyPublishedChanges`), never from what the worker reports, so until then the level is high and says why.
   const judged = rovaraV2 ? riskFromFiles(workflow, undefined) : workflow;
   const title = pullRequestTitle(task.title, rovaraV2);
-  const proof = await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan), await signedInRowsOfTask(deps, task, candidate.digest, plan), await promptChecksOfTask(deps, task, candidate.digest));
+  const proof = await proofContextWithBaseRuns(deps.artifacts, workflow, await deps.designReview?.proofContext?.(deps, task, workflow).catch(() => undefined), plan, await pageAssertionsOfTask(deps, task, candidate.digest, plan), await signedInRowsOfTask(deps, task, candidate.digest, plan), await promptChecksOfTask(deps, task, candidate.digest), await browserNotRunOfTask(deps, task, candidate.digest));
   const secondLines = deps.secondReview?.prLines(task, candidate.digest, workflow.acceptedFindings) ?? []; const secondStatus = deps.secondReview?.prStatus?.(task, candidate.digest, workflow.acceptedFindings);
   const lessonsUsed = await lessonsUsedOf(deps, task, repository.repositoryId);
   const modelLines = modelPickLinesOf(await picksOfTask(deps, task));

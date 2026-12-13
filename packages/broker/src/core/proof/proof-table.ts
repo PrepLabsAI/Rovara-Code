@@ -6,7 +6,7 @@
 // A claim is NOT static-only when the plan self-check says so: `planQualityFindings` gives a `claim-static-only` finding for a claim proved only by checks that read files (`grep`, `cat`, `test`) and
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
-import { PROOF_NOTES_MAX, PROOF_RULES_VERSION, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel } from "@agentx/contracts";
+import { type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, PROOF_RULES_VERSION, caveatNotes, caveatSetsAside, isTestPath, proofNote, type CheckCaveat, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, promptCheckProofOf, promptChecksDigestOf, PROMPT_PROOF_WORDS, PROMPT_PROVEN_LABEL, type PromptCheckProofVerdict, type PromptChecksArtifact, type PromptProofReason, type PromptProofResult, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS, docsFakeLabel } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import type { ChangedFileEntry } from "./verification-report.js";
@@ -148,6 +148,8 @@ export interface ProofTable {
 
 export interface ProofTableInput {
   plan: PlanDocument;
+  /** The browser run took no picture for this code (its pack says why). A requirement a person judges from pictures, or one only a page check can prove, then reads "couldn't check: no pictures", not a fault of the test. Absent: as before. */
+  noPictures?: boolean | undefined;
   /**
    * The task's change has no runtime behaviour: it only changes documents (`isContentOnlyChange`). No claim is "static-only" then (the plan self-check's rule, asked the same way), and a requirement whose passing evidence is only checks
    * that read files is PROVEN (`basis: "file_content"`): for a change that can run nothing, reading the file is the proof. A requirement with a check that runs something keeps the strict rule (it is "passed" until a test that fails on the
@@ -220,6 +222,8 @@ const PAGE_CHECK_REASON_WORDS: Readonly<Record<PageCheckProofReason, string>> = 
   does_not_name_requirement: "does not name the requirement",
   base_not_run: "did not run on the unchanged code",
   needs_sign_in: "the page needs sign-in",
+  app_not_started: "Rovara could not start the app",
+  no_page_to_open: "Rovara had no page to open for this check",
 };
 const PAGE_CHECK_STATE: Readonly<Record<PageCheckProofResult, ProofEvidenceState>> = { proven: "proven", checked_not_proven: "passed", failed: "failed", could_not_check: "not_checked" };
 
@@ -235,10 +239,11 @@ function pageCheckEvidenceFor(verdicts: readonly PageCheckProofVerdict[] | undef
  * Rung 2: the page-check part of `ProofTableInput` for a plan: its page checks judged by `pageCheckProofOf` over the verdicts the browser evidence run kept (`results`; undefined when it kept none, which reads "could not check"). Nothing for a plan
  * with no page check. A pure function.
  */
-export function pageCheckInputOf(plan: Pick<PlanDocument, "claims" | "pageChecks">, results: readonly PageAssertionOutcome[] | undefined): { pageChecks?: readonly PageCheckProofVerdict[] } {
+export function pageCheckInputOf(plan: Pick<PlanDocument, "claims" | "pageChecks">, results: readonly PageAssertionOutcome[] | undefined, browserNotRun?: BrowserEvidenceNotRunReason): { pageChecks?: readonly PageCheckProofVerdict[] } {
   const checks = plan.pageChecks ?? [];
   if (checks.length === 0) return {};
-  const verdicts = pageCheckProofOf({ checks, claims: flatClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text })), results });
+  const notRun = browserNotRun === "app_not_started" || browserNotRun === "no_page_to_open" ? browserNotRun : undefined;
+  const verdicts = pageCheckProofOf({ checks, claims: flatClaims(plan.claims).map((claim) => ({ claimId: claim.id, text: claim.text })), results, notRun });
   return verdicts.length === 0 ? {} : { pageChecks: verdicts };
 }
 
@@ -799,7 +804,7 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
   return {
     claims: flatClaims(input.plan.claims).map((claim) => {
       const sentence = input.plan.proofInWords?.[claim.id];
-      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), refusal: isRefusalRequirement(claim.text, sentence), ...keepFieldsOf(keepReadingOf(input.plan, checkProves, claim.id, passedOnOld)) };
+      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), ...(input.plan.noCheck?.[claim.id]?.kind === "appearance" || (input.plan.pageChecks ?? []).some((check) => check.proves.includes(claim.id)) ? { judgedFromPictures: true } : {}), refusal: isRefusalRequirement(claim.text, sentence), ...keepFieldsOf(keepReadingOf(input.plan, checkProves, claim.id, passedOnOld)) };
     }),
     checkProves,
     checkResults: input.checkResults.map((result) => ({ checkId: result.checkId, status: result.couldNotRun === true || failedBeforeTheChange(result) ? "UNKNOWN" as const : result.status })),
@@ -810,6 +815,7 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
     changedSources: rules.changedSources,
     reviews: rules.reviews,
     ...(input.testRules === undefined ? { reviewPending: true } : {}),
+    ...(input.noPictures === true ? { noPictures: true } : {}),
   };
 }
 

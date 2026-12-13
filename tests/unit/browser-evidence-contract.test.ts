@@ -140,7 +140,7 @@ describe("the pull request's lines", () => {
       "- Not run: no changed page found",
     ]);
     // N3: "Rovara could not start the app" names the product, so it starts with a capital; every other reason is still plain lower case.
-    for (const [reason, words] of Object.entries(BROWSER_EVIDENCE_NOT_RUN_WORDS)) expect(words).toMatch(reason === "app_not_started" ? /^Rovara [a-z ]+$/u : /^[a-z][a-z ,:-]+$/u);
+    for (const [reason, words] of Object.entries(BROWSER_EVIDENCE_NOT_RUN_WORDS)) expect(words).toMatch(reason === "app_not_started" || reason === "no_page_to_open" ? /^Rovara [a-z ]+$/u : /^[a-z][a-z ,:-]+$/u);
     expect(() => browserEvidenceLines({ ...shown, routes: [{ route: "/a`<script>", status: "not_run", reason: "page_did_not_load" }] } as never, {})).toThrow("browser evidence outcome is not valid");
   });
 });

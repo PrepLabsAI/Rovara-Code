@@ -210,7 +210,7 @@ describe("an unproven start gives no recipe and the 'couldn't check' words", () 
 
   it("no pages named, no profile, or a library: nothing is said (a task with no page has nothing to check)", async () => {
     const unproven = await hostedWorld({ verified: false });
-    expect(await unproven.seam.couldntCheck!(taskOf(), { plan: planOf("no pages here") })).toBeUndefined();
+    expect(await unproven.seam.couldntCheck!(taskOf(), { plan: planOf("Retry the payment after a timeout") })).toBeUndefined();
     expect(await unproven.seam.couldntCheck!(taskOf(), undefined)).toBeUndefined();
     const none = await hostedWorld({ profile: false });
     expect(await none.seam.recipe(taskOf(), { plan: planOf("on /settings") })).toBeUndefined();
@@ -275,6 +275,15 @@ describe("the keeper writes the 'couldn't check' row", () => {
     expect(read?.status).toBe("v2");
     expect(await w.evidence.browserEvidenceLinesOf(w.task, DIGEST, {})).toContain("- Couldn't check: Rovara could not start the app");
     expect((await w.evidence.browserEvidencePanelOf(w.task, DIGEST))).toMatchObject({ pairs: [], notes: ["Couldn't check: Rovara could not start the app"] });
+  });
+
+  it("page checks with no page to open say so in the pack, and the pack's reason is read back for the requirements (and only while no picture was taken)", async () => {
+    const w = await run();
+    expect(await w.evidence.browserNotRunOf(w.task, DIGEST)).toBeUndefined();
+    await w.evidence.keepAfterChecks({ task: w.task, operation: w.operation, workflow: w.workflow, candidateDigest: DIGEST, checks: [entry], browserNotRun: "no_page_to_open" });
+    expect(await w.evidence.browserEvidenceLinesOf(w.task, DIGEST, {})).toContain("- Couldn't check: Rovara had no page to open for this check");
+    expect(await w.evidence.browserNotRunOf(w.task, DIGEST)).toBe("no_page_to_open");
+    expect(await w.evidence.browserNotRunOf(w.task, "d".repeat(64))).toBeUndefined();
   });
 
   it("without the reason the pack is exactly what it was (version 1, no browser evidence)", async () => {

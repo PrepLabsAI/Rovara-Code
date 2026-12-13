@@ -39,6 +39,8 @@ export interface LocalEvidence {
   browserEvidenceLinesOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined, options: { taskLink?: string | undefined }): Promise<string[]>;
   /** Rung 2: the verdicts of the plan's page assertions of exactly this code and of exactly the page checks with this digest (ids and results only), or undefined when the pack holds none for them. */
   pageAssertionsOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined, pageChecksDigest: string | undefined): Promise<BrowserEvidenceAssertionRow[] | undefined>;
+  /** The fixed reason the pack of exactly this code says its browser proof took no picture, or undefined (it took some, says nothing, or the pack does not read). */
+  browserNotRunOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<BrowserEvidenceNotRunReason | undefined>;
   /** Rung 3: the signed-in units' rows (verdicts only) of exactly this code and exactly the signed-in checks with this digest, or undefined when the pack holds none for them. */
   signedInRowsOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined, signedInChecksDigest: string | undefined): Promise<SignedInUnitRow[] | undefined>;
   /** TE-H1 stage 3: the browser evidence of exactly this code for a REVIEW (pages with before and after taken or why not, console errors, a few masked pictures), or undefined. Read only. */
@@ -160,6 +162,11 @@ export function createLocalEvidence(options: {
     async pageAssertionsOf(task, candidateDigest, pageChecksDigest) {
       const read = await loadEvidenceRead(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest);
       return read?.status === "v2" ? pageAssertionOutcomesOfPack(read.pack, candidateDigest, pageChecksDigest) : undefined;
+    },
+    async browserNotRunOf(task, candidateDigest) {
+      const read = await loadEvidenceRead(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest);
+      const outcome = read?.status === "v2" ? browserEvidenceOutcomeOfPack(read.pack, candidateDigest) : undefined;
+      return outcome !== undefined && outcome.routes.length === 0 ? outcome.notRun : undefined;
     },
     async signedInRowsOf(task, candidateDigest, signedInChecksDigest) {
       const read = await loadEvidenceRead(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest);

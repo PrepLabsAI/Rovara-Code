@@ -1,6 +1,7 @@
 // ONE-PLAN 1210, N3 (zero-setup browser proof): the browser recipe comes from the project's VERIFIED profile, so no person saves one.
 //   - The start, the port and the ready path are the ones Get ready PROVED: it ran the start command on a clean copy, the port answered, and the ready path returned 2xx (profile `app` capability `verified`, with its run as evidence).
-//   - The pages come from the task's approved plan: the pages its requirements (claims) name, each as `{ path, files: ["**"] }` (a plan-named page is shown whenever the change touches anything). The caps are TE-H1's own: the recipe
+//   - The pages come from the task's approved plan, each as `{ path, files: ["**"] }` (a plan-named page is shown whenever the change touches anything), in this order (`recipePagesOf`): the routes of the plan's own page checks, then the
+//     pages its requirements (claims) name, then, only for a plan that has page checks or pictures to judge, the pages Get ready PROVED in the app (`appPagesOf`). The caps are TE-H1's own: the recipe
 //     holds at most `BROWSER_EVIDENCE_RECIPE_ROUTES_MAX` routes and a run shows at most `BROWSER_EVIDENCE_ROUTES_MAX` (`pickChangedRoutes`), the rest listed as "not shown".
 //   - A recipe a person saved still wins (`effectiveRecipe`, browser-evidence-recipe.ts): this file is asked only when none is saved.
 //   - No proven start: nothing runs. When the plan names pages, the proof says "Couldn't check: Rovara could not start the app" (`app_not_started`). There is no setup ask, here or anywhere on this path.
@@ -8,7 +9,7 @@
 // Pure: the caller reads the profile and the plan.
 import {
   BROWSER_EVIDENCE_RECIPE_ROUTES_MAX, BrowserEvidenceRecipeSchema, isBrowserEvidenceRoute,
-  type BrowserEvidenceRecipe, type PlanClaim, type PlanDocument, type ProjectProfile, type UnitProfile,
+  isVisualRequirement, type BrowserEvidenceRecipe, type PlanClaim, type PlanDocument, type ProjectProfile, type UnitProfile,
 } from "@agentx/contracts";
 
 /** The first path segments that are never a page of the app: an API, and the folders a plan names files by. */
@@ -46,6 +47,37 @@ export function pagePathsIn(texts: Iterable<string>): string[] {
  */
 export function planPages(plan: Pick<PlanDocument, "claims"> | undefined): string[] {
   return plan === undefined ? [] : pagePathsIn(claimTexts(plan.claims));
+}
+
+/** The routes of the plan's own page checks, each once, as paths a recipe may hold (never an API path or a folder a plan names files by). */
+export function pageCheckRoutesOf(plan: Pick<PlanDocument, "pageChecks"> | undefined): string[] {
+  const routes = (plan?.pageChecks ?? []).map((check) => check.route).filter((path) => isBrowserEvidenceRoute(path) && !NOT_A_PAGE.has((path.split("/")[1] ?? "").toLowerCase()));
+  return [...new Set(routes)];
+}
+
+/**
+ * Whether the plan needs a page opened: it has page checks, a requirement that is about what a person SEES, or one it says is judged from pictures (`noCheck` kind `appearance`). A plan that is none of these is a task with no page
+ * to check, and nothing is run or said for it.
+ */
+export function planNeedsAPage(plan: Pick<PlanDocument, "claims" | "pageChecks" | "noCheck" | "proofInWords"> | undefined): boolean {
+  if (plan === undefined) return false;
+  if ((plan.pageChecks ?? []).length > 0) return true;
+  const stack = [...plan.claims];
+  for (let claim = stack.pop(); claim !== undefined; claim = stack.pop()) {
+    if (plan.noCheck?.[claim.id]?.kind === "appearance" || isVisualRequirement(claim.text, plan.proofInWords?.[claim.id])) return true;
+    stack.push(...(claim.children ?? []));
+  }
+  return false;
+}
+
+/**
+ * The pages the browser run opens, in the order of trust: the routes of the plan's page checks, then the pages its requirements name (`planPages`), then, only when the plan needs a page (`planNeedsAPage`) and named none, the pages
+ * Get ready proved in the app (`appPagesOf`; none without a proven app). Each once, at most the recipe's own cap. Safety is unchanged: only a path on the app's own origin (`isBrowserEvidenceRoute`), never an API path.
+ */
+export function recipePagesOf(plan: Pick<PlanDocument, "claims" | "pageChecks" | "noCheck" | "proofInWords"> | undefined, profile: ProjectProfile | undefined): string[] {
+  if (plan === undefined) return [];
+  const named = [...new Set([...pageCheckRoutesOf(plan), ...planPages(plan)])].slice(0, BROWSER_EVIDENCE_RECIPE_ROUTES_MAX);
+  return named.length > 0 || !planNeedsAPage(plan) ? named : appPagesOf(profile);
 }
 
 /** The units of a profile that run an app: a unit whose Run-the-app capability is not "not needed" (a library, a docs-only folder). A unit deeper than a repository's top folder is not one a recipe can start from. */
