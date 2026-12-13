@@ -1,8 +1,8 @@
 import { homedir } from "node:os";
 import { resolve, join } from "node:path";
 
-/** An index digest of the official node image: the same pin serves linux/arm64 and linux/amd64, Docker resolves it to the host's own architecture. */
-export const CONTAINED_IMAGE = "node@sha256:48e4b67d85f87bd551df43704e24d252f56cc5f8e9718841aace50f19948f0f9";
+/** The index digest of the official node:22.24.0-bookworm-slim image (the Node pin, tests/contract/node-pin.test.ts): the same pin serves linux/arm64 and linux/amd64, Docker resolves it to the host's own architecture. */
+export const CONTAINED_IMAGE = "node@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070";
 
 export type ContainedRuntimeProfile = Readonly<{
   id: "darwin-arm64-colima-v1" | "linux-x64-docker-v1";

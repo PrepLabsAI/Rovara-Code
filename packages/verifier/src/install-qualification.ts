@@ -3,7 +3,7 @@ import { chmod, lstat, mkdtemp, readFile, realpath, writeFile } from "node:fs/pr
 import { networkInterfaces, release as osRelease } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  canonicalJson, createCandidateManifest, e2EDefaultSyntheticAccountDefinition, e2EPortableApprovalBindingDigest, runtimeInstallChallengeDigest,
+  PINNED_NODE_SEMVER, PINNED_NODE_VERSION, canonicalJson, createCandidateManifest, e2EDefaultSyntheticAccountDefinition, e2EPortableApprovalBindingDigest, runtimeInstallChallengeDigest,
   e2eScenarioBundleDigest, e2ePortableOperationDescriptorDigest, inspectE2ERepository,   type E2EPolicy, type E2EScenario, type E2ESourceSnapshot, type RuntimeInstallChallenge,
   RuntimeInstallChallengeSchema, RuntimeInstallationProposalSchema,
   WEB_API_QUALIFICATION_APP_MANIFEST_PREFIX, WEB_API_QUALIFICATION_APP_TREE_DIGEST, WEB_API_REQUIRED_PROBES, WEB_API_RUNTIME_PROFILE_ID, webApiProbeAssetManifestPath,
@@ -94,8 +94,8 @@ export async function qualifyInstalledP0Runtime(input: Readonly<{ challenge: Run
   if (profile.image !== CONTAINED_IMAGE) throw new Error("installed fixed candidate image differs from the approved runtime profile");
   const readiness = await inspectContainedRuntimeReadinessForHost(process.platform, process.arch);
   if (readiness.status !== "ready" || readiness.profileId !== profile.id) throw new Error(`installed runtime prerequisites are unavailable: ${readiness.status === "unavailable" ? readiness.reason : "profile-mismatch"}`);
-  const toolchain = { execPath: process.execPath, version: process.version as "v22.23.2", platform: process.platform, arch: process.arch };
-  if (toolchain.version !== "v22.23.2") throw new Error("runtime qualification requires the exact installed Node v22.23.2 toolchain");
+  const toolchain = { execPath: process.execPath, version: process.version as typeof PINNED_NODE_VERSION, platform: process.platform, arch: process.arch };
+  if (toolchain.version !== PINNED_NODE_VERSION) throw new Error(`runtime qualification requires the exact installed Node v${PINNED_NODE_SEMVER} toolchain`);
   const installedManifest = await observeInstalledRuntimeManifestForHost(process.platform, process.arch);
   const evidenceRoot = await realpath(resolve(input.evidenceRoot));
   const rootStat = await lstat(evidenceRoot);
@@ -235,7 +235,7 @@ export async function qualifyInstalledWebApiRuntime(input: Readonly<{
   // Each step below that can fail with free text is a named stage: a failure report carries the stage, never the message.
   await qualificationStage("host-mismatch", () => {
     if (environment.platform !== "linux" || environment.arch !== "x64") throw new Error("runtime installation challenge profile does not match this actual host");
-    if (environment.nodeVersion !== "v22.23.2") throw new Error("runtime qualification requires the exact installed Node v22.23.2 toolchain");
+    if (environment.nodeVersion !== PINNED_NODE_VERSION) throw new Error(`runtime qualification requires the exact installed Node ${PINNED_NODE_VERSION} toolchain`);
   });
   await qualificationStage("host-identity-mismatch", () => environment.assertHostIdentity(challenge));
   const evidenceDirectory = await qualificationStage("evidence-root-invalid", async () => {
@@ -271,7 +271,7 @@ export async function qualifyInstalledWebApiRuntime(input: Readonly<{
       assetDigest: required.assetDigest, observation, evidence });
   }
   if (reasons.length > 0) throw new WebApiQualificationRejected(reasons, summary);
-  const toolchain = { execPath: environment.nodeExecPath, version: environment.nodeVersion as "v22.23.2", platform: environment.platform, arch: environment.arch };
+  const toolchain = { execPath: environment.nodeExecPath, version: environment.nodeVersion as typeof PINNED_NODE_VERSION, platform: environment.platform, arch: environment.arch };
   const runnerEnvironment = { ci: true as const, trustNoticeShown: false as const, os: `${environment.platform} ${environment.osRelease}`, arch: environment.arch, runtime: `node ${environment.nodeVersion}` };
   return qualificationStage("proposal-invalid", () => WebApiRuntimeInstallProposalSchema.parse({ schemaVersion: "runtime-installation-proposal/v2", state: "READY", profileId: WEB_API_RUNTIME_PROFILE_ID,
     scope: WEB_API_RUNTIME_SCOPE, challenge, createdAt: new Date(environment.now()).toISOString(), manifest, runnerEnvironment, runnerToolchain: toolchain, probes }));

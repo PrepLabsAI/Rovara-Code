@@ -74,7 +74,7 @@ export function fakeLinuxEnvironment(now: number, overrides: Partial<WebApiQuali
   const entries = [...WEB_API_REQUIRED_PROBES.map((probe) => ({ path: webApiProbeAssetManifestPath(probe.probeId), sha256: probe.assetDigest })), ...qualificationAppEntries(),
     { path: "packages/verifier/dist/install-qualification.js", sha256: sha("code") }].sort((left, right) => left.path.localeCompare(right.path));
   const body = { schemaVersion: "installed-runtime-manifest/v1" as const, entries };
-  return { platform: "linux", arch: "x64", nodeVersion: "v22.23.2", nodeExecPath: "/usr/local/bin/node", osRelease: "6.8.0-aws", now: () => now,
+  return { platform: "linux", arch: "x64", nodeVersion: "v22.24.0", nodeExecPath: "/usr/local/bin/node", osRelease: "6.8.0-aws", now: () => now,
     assertHostIdentity: () => undefined, observeManifest: async () => ({ ...body, sha256: sha(canonicalJson(body)) }), ...overrides };
 }
 

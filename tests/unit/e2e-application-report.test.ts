@@ -11,7 +11,7 @@ function report(stepOverrides: Record<string, unknown> = {}) {
     durationMs: 1, events: [], artifacts: [], ...stepOverrides };
   return { schemaVersion: "report-1", run: { id: runId, specVersion: "0.1", runner: { name: "e2e", version: "0.20.0" },
     status: "passed", exitCode: 0, startedAt: at, finishedAt: "2026-10-17T12:00:01.000Z", project: { id: "rovara-application-e2e", configDigest: sha("config") },
-    environment: { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.23.2" },
+    environment: { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.24.0" },
     targets: [{ id: "web-target", index: 0, platform: "web", environment: "test", baseOrigin: "https://app.test",
       engine: { name: "playwright", version: "1.0.0", spiVersion: 1 }, capabilities: ["observation"], artifactCapabilities: [], stateCapability: false }],
     serialGroups: [], results: [{ id: sha("result"), testId: ".agentx/e2e/generated-application.test.ts::case-a", kind: "test", declarationIndex: 0,

@@ -347,7 +347,7 @@ describe("what a web case captures", () => {
 
 describe("reading a finished run's captures back into the snapshot", () => {
   const result = { schemaVersion: "e2e-executor-result/v1", exitCode: 1, reason: null, startedAt: "2026-10-20T00:00:00.000Z", finishedAt: "2026-10-20T00:01:00.000Z",
-    node: { version: "v22.23.2", execPath: "/usr/local/bin/node", platform: "linux", arch: "arm64" }, runId: "r", groupId: "g", shards: [] } as never;
+    node: { version: "v22.24.0", execPath: "/usr/local/bin/node", platform: "linux", arch: "arm64" }, runId: "r", groupId: "g", shards: [] } as never;
   async function outDirWith(files: Record<string, Buffer | string>): Promise<string> {
     const out = await temp();
     await mkdir(join(out, "observations"), { recursive: true });

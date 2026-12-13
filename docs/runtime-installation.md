@@ -1,6 +1,6 @@
 # Standard portable runtime qualification
 
-Deployment provisions the pinned worker image, Node 22.23.2, Docker, the private Docker socket, and the fixed runtime/evidence directories. It does not install or qualify the verifier on an operator host, and it does not register either runtime catalog. Standard catalog qualification remains a separate operator action on the actual Linux ARM64 worker supervisor.
+Deployment provisions the pinned worker image, Node 22.24.0, Docker, the private Docker socket, and the fixed runtime/evidence directories. It does not install or qualify the verifier on an operator host, and it does not register either runtime catalog. Standard catalog qualification remains a separate operator action on the actual Linux ARM64 worker supervisor.
 
 The qualification candidate runs with 2 vCPU and 4 GiB of container memory. The supervisor host must provide at least those CPU and memory resources in addition to the operating system and worker service; the launch template's own size is `m6i.large` (2 vCPU, 8 GiB RAM, x86); a task machine launches as the size its project's runs call for (4 vCPU, 16 GiB by default).
 
@@ -47,7 +47,7 @@ Registration of the resulting proposal writes two v2 catalog rows, one per targe
 
 ### Operator command
 
-The worker container needs the `EXECUTOR_IMAGE` environment variable (the executor image its boot script pulled) and the Docker socket, as P0 does. The qualifier fails closed when `EXECUTOR_IMAGE` is unset or is not a plain image reference, and uses the pinned Node 22.23.2 base image to build the qualification app. Probe runs are staged under `/mnt/agentx-runtime/candidates/web-api-probes`, a path the worker shares with the Docker host. Each probe runs under the run ID derived from the challenge, and the raw evidence of each probe is also kept privately under a `web-api-probe-evidence-<challengeId>-<random>/` directory in the evidence root.
+The worker container needs the `EXECUTOR_IMAGE` environment variable (the executor image its boot script pulled) and the Docker socket, as P0 does. The qualifier fails closed when `EXECUTOR_IMAGE` is unset or is not a plain image reference, and uses the pinned Node 22.24.0 base image to build the qualification app. Probe runs are staged under `/mnt/agentx-runtime/candidates/web-api-probes`, a path the worker shares with the Docker host. Each probe runs under the run ID derived from the challenge, and the raw evidence of each probe is also kept privately under a `web-api-probe-evidence-<challengeId>-<random>/` directory in the evidence root.
 
 ```sh
 docker exec --user node agentx-worker /usr/local/bin/node /opt/agentx/packages/verifier/dist/install-qualification-cli.js \

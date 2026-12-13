@@ -5,7 +5,7 @@
 # Pinned: the base image by digest, the Android command-line tools and Maestro by SHA-256. NOT pinned: the emulator, platform-tools and system image sdkmanager installs (Google's repository checks each one's
 # own SHA-1); the build prints what it installed. Installing them accepts the Android SDK licence terms non-interactively (see the report of the lane that added this file).
 # Base images come from ECR Public by digest: CodeBuild's shared IPs hit Docker Hub pull limits.
-FROM public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS build
+FROM public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS build
 
 WORKDIR /opt/agentx
 COPY package.json package-lock.json tsconfig.json tsconfig.base.json ./
@@ -34,7 +34,7 @@ RUN npx tsc -b packages/contracts packages/verifier --pretty false
 RUN npm prune --omit=dev --workspaces
 
 # The Android SDK pieces and Maestro, fetched here so the final image holds no download tool (no curl, no sdkmanager).
-FROM public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS android
+FROM public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS android
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl unzip openjdk-17-jre-headless \
@@ -77,7 +77,7 @@ RUN curl -fsSL -o /tmp/maestro.zip https://github.com/mobile-dev-inc/maestro/rel
     && mv /opt/maestro-unpack/maestro /opt/maestro \
     && rm -rf /tmp/maestro.zip /opt/maestro-unpack
 
-FROM public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
+FROM public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 
 # The libraries the emulator's own binaries ask for (read from their dynamic sections), and the JRE Maestro runs on.
 RUN apt-get update \

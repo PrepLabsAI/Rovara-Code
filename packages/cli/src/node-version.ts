@@ -15,9 +15,9 @@ export const NODE_ENGINE_RANGE = ">=22.19.0";
 
 /**
  * The Node the CloudShell command installs: the newest Node 22 LTS ("Jod") release when this was
- * pinned (22.23.3, 2026-09-23), which is at or above NODE_ENGINE_RANGE.
+ * pinned (22.24.0, 2026-12-07), which is at or above NODE_ENGINE_RANGE.
  */
-export const CLOUDSHELL_NODE_VERSION = "22.23.3";
+export const CLOUDSHELL_NODE_VERSION = "22.24.0";
 
 /**
  * One line to paste in AWS CloudShell. It downloads the official Node binary for this machine

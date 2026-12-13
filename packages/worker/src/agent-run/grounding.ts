@@ -264,7 +264,7 @@ const COMMIT = /(?<![\w#-])[0-9a-f]{6,40}(?![\w-])/giu;
 const COMMIT_LEAD = /(?:\b(?:commit|sha|rev|ref|head|merge|merged|at)[ \t:`'"(]{0,3}|[@`])$/iu;
 const FILE_PATH = /(?<![\w./:@-])((?:[\w.-]{1,100}\/){1,12}[\w.-]{1,100}\.(?:tsx?|jsx?|mjs|cjs|json|ya?ml|md|py|go|rs|java|kt|rb|sh|sql|css|scss|html|toml|tf|swift|cpp|hpp|c|h))(?![\w/-])/gu;
 
-/** A path that starts like a version (22.23.2/bin/node.js) or a host (app.example.io/v1/health.json) is not a file of the repository. */
+/** A path that starts like a version (22.24.0/bin/node.js) or a host (app.example.io/v1/health.json) is not a file of the repository. */
 const VERSION_OR_HOST = /^(?:\d+\.\d+|[\w-]+(?:\.[\w-]+)*\.(?:com|io|org|net|dev|app|co|ai|cloud)\/)/iu;
 /** A line that proposes a file (add, create, rename, suggest, "should", "consider"...) names one that does not exist yet. */
 const PROPOSAL = /\b(?:add|adds|adding|create|creates|creating|new|propose|proposed|proposes|suggest|suggested|suggests|should|could|would|rename|renaming|introduce|consider|write|writing)\b|\bmove(?:s)? (?:it )?to\b/iu;

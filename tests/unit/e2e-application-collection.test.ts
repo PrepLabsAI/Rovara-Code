@@ -16,7 +16,7 @@ const sha = "a".repeat(64);
 const uuidA = "11111111-1111-4111-8111-111111111111";
 const uuidB = "22222222-2222-4222-8222-222222222222";
 const at = "2026-10-17T12:00:00.000Z";
-const pinnedToolchain = { execPath: process.execPath, version: process.version as "v22.23.2",
+const pinnedToolchain = { execPath: process.execPath, version: process.version as "v22.24.0",
   platform: process.platform as "darwin" | "linux" | "win32", arch: process.arch as "arm64" | "x64" };
 const producer = { producerId: "installed-web", receiptId: "receipt-a", lifecycleId: "lifecycle-a", operationId: uuidB,
   operationFence: 1, runtimeManifestDigest: sha, transportCorrelationId: "33333333-3333-4333-8333-333333333333" };
@@ -404,7 +404,7 @@ describe("application collection contracts", () => {
     const runStartBytes = textBytes(`${JSON.stringify(runStart)}\n`);
     const report: E2EApplicationReport = { schemaVersion: "report-1", run: { id: upstreamRunId, specVersion: "0.1", runner: { name: "e2e", version: "0.20.0" },
       status: "passed", exitCode: 0, startedAt: reportStarted, finishedAt: reportFinished, project: { id: "rovara-application-e2e", configDigest: shard.expectedConfigDigest },
-      environment: { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.23.2" },
+      environment: { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.24.0" },
       targets: [{ id: tuple.targetId, index: 0, platform: "api", environment: "test",
         engine: { name: "none", version: "unversioned", spiVersion: 1 }, capabilities: [], artifactCapabilities: [], stateCapability: false }],
       serialGroups: [], results: [{ id: tuple.upstreamResultId, testId: tuple.upstreamTestId, kind: "test", declarationIndex: 0,
@@ -438,7 +438,7 @@ describe("application collection contracts", () => {
       identityReceiptRef: identityReceipt.ref, subjectIdentityReceiptRef: subjectIdentityReceipt.ref,
       selectedArtifact, connection: null });
     const result = collectE2EApplicationRun({ actual, compiled, binding, round,
-      environment: { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.23.2" },
+      environment: { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.24.0" },
       usage: report.run.usage as Record<string, number>, limits: report.run.limits, expectedSupervisorReceiptRefs: expectedSupervisorRefs, ownedResourceInventoryDigest: sha,
       observationBindings: [observationBinding], assertionAssets: [], governedModelReceipts: null, ownedClosedAt: processFinished });
     expect(result.unavailableReason).toBeNull();
@@ -513,7 +513,7 @@ describe("application collection contracts", () => {
           listProcess: processRecord(0, shifted(listStarted), shifted(listFinished), listBytes),
           runProcess: processRecord(options.processStatus ?? 0, shifted(processStarted), shifted(processFinished), reportBytes) }] };
       return collectE2EApplicationRun({ actual: variantActual, compiled, binding, round,
-        environment: { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.23.2" },
+        environment: { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.24.0" },
         usage: (options.usage ?? report.run.usage) as Record<string, number>, limits: report.run.limits, expectedSupervisorReceiptRefs: expectedSupervisorRefs, ownedResourceInventoryDigest: sha,
         observationBindings: [observationBinding], assertionAssets: [], governedModelReceipts: null, ownedClosedAt: processFinished });
     };
@@ -650,7 +650,7 @@ describe("application collection contracts", () => {
     const foreignOriginActual = { ...actual, shards: [{ ...originalShard, rawReportBytes: foreignOriginBytes,
       runProcess: processRecord(0, processStarted, processFinished, foreignOriginBytes) }] };
     const foreignOriginResult = collectE2EApplicationRun({ actual: foreignOriginActual, compiled, binding, round,
-      environment: { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.23.2" },
+      environment: { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.24.0" },
       usage: report.run.usage as Record<string, number>, limits: report.run.limits, expectedSupervisorReceiptRefs: expectedSupervisorRefs, ownedResourceInventoryDigest: sha,
       observationBindings: [observationBinding], assertionAssets: [], governedModelReceipts: null, ownedClosedAt: processFinished });
     expect(foreignOriginResult.qualification?.status).toBe("UNKNOWN");
@@ -733,7 +733,7 @@ describe("application collection contracts", () => {
     const runStart = { schemaVersion: "e2e-run-start-capture/v1", challenge: launchId, runId: upstreamRunId, seq: 1, at: startAt };
     const failedReport: E2EApplicationReport = { schemaVersion: "report-1", run: { id: upstreamRunId, specVersion: "0.1", runner: { name: "e2e", version: "0.20.0" },
       status: "failed", exitCode: 1, startedAt: reportStarted, finishedAt: reportFinished, project: { id: "rovara-application-e2e", configDigest: shard.expectedConfigDigest },
-      environment: { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.23.2" },
+      environment: { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.24.0" },
       targets: [{ id: tuple.targetId, index: 0, platform: "api", environment: "test", engine: { name: "none", version: "unversioned", spiVersion: 1 },
         capabilities: [], artifactCapabilities: [], stateCapability: false }], serialGroups: [],
       results: [{ id: tuple.upstreamResultId, testId: tuple.upstreamTestId, kind: "test", declarationIndex: 0, titlePath: [tuple.title],
@@ -750,7 +750,7 @@ describe("application collection contracts", () => {
     const proc = (status: number, began: string, ended: string, stdout: Uint8Array) => ({ status, signal: null, startedAt: began, finishedAt: ended,
       timedOut: false, aborted: false, stdoutSha256: hashBytes(stdout), stderrSha256: hashBytes(empty), stdoutBytes: stdout.byteLength, stderrBytes: 0 });
     const actual = { protocol: "e2e-actual-application-run/v1" as const,
-      runnerToolchain: { execPath: process.execPath, version: process.version as "v22.23.2", platform: process.platform as "darwin" | "linux" | "win32", arch: process.arch as "arm64" | "x64" },
+      runnerToolchain: { execPath: process.execPath, version: process.version as "v22.24.0", platform: process.platform as "darwin" | "linux" | "win32", arch: process.arch as "arm64" | "x64" },
       shards: [{ shardId: shard.shardId, launchId, launchConfigDigest: shard.expectedConfigDigest,
         fixedAssetDigests: { compilerInventory: shard.inventory.digest, reporter: expectedE2EApplicationReporterDigest(launchId) }, publicList,
         listStdoutBytes: listBytes, listStderrBytes: empty, rawReportBytes: reportBytes, runStderrBytes: empty,
@@ -815,7 +815,7 @@ describe("application collection contracts", () => {
       return { ref: { artifactId, sha256: hashBytes(body), byteLength: body.byteLength, mediaType: "application/json" }, bytes: body };
     };
     const timeAt = (offset: number) => new Date(Date.parse(round.admittedAt) + offset).toISOString();
-    const reportEnvironment = { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.23.2" };
+    const reportEnvironment = { ci: true, trustNoticeShown: false, os: "linux 6.8.0", arch: "x64", runtime: "node v22.24.0" };
     const reportLimits = { maxAgentContextBytes: 1024, maxLedgerBytes: 1024, maxObservationBytes: 1024, maxEventsPerStep: 1000, maxModelTokensPerCall: E2E_AGENT_CONFIG_MAX_INPUT_TOKENS };
     const aggregateUsage = { discoveredResults: 2, maxAgentContextBytes: 0, maxLedgerBytes: 0, maxObservationBytes: 0,
       artifactBytes: 0, downloads: 0, events: 0, modelTokens: 1, maxModelCallsInStep: 1, maxActionStepsInStep: 0 };
@@ -987,7 +987,7 @@ describe("application collection contracts", () => {
     const positive = buildActual([1, 0]);
     expect(compiled.shards).toHaveLength(2);
     const actual = { protocol: "e2e-actual-application-run/v1" as const,
-      runnerToolchain: { execPath: process.execPath, version: process.version as "v22.23.2", platform: process.platform as "darwin" | "linux" | "win32", arch: process.arch as "arm64" | "x64" },
+      runnerToolchain: { execPath: process.execPath, version: process.version as "v22.24.0", platform: process.platform as "darwin" | "linux" | "win32", arch: process.arch as "arm64" | "x64" },
       shards: positive.shardRows, applicationCaptures: positive.captures, supervisorReceiptRefs: [positive.receipt.ref, ...positive.expectedRefs]
         .sort((left, right) => left.artifactId.localeCompare(right.artifactId)), declaredMockComponentIds: [], selected: 2, filtered: 0,
       supervisorReadback: positive.supervisorReadback, cleanupConfirmed: true, cleanupServerListening: false,

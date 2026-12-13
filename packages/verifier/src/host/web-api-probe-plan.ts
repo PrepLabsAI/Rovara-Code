@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DRIVING_TEST_BUDGET, E2E_ANONYMOUS_ACCOUNT_PROFILE_ID, E2E_EXECUTOR_APP_ORIGIN, E2E_MODEL_CHANNEL_SCHEMA_VERSION, WEB_API_AGENT_GUARD_MARKER_TESTID, WEB_API_AGENT_GUARD_PAGE_PATH, WEB_API_AGENT_PROBE_GOAL, WEB_API_AGENT_PROBE_MAX_ACTIONS, E2E_EXECUTOR_COMPILED_ORIGIN, E2EApplicationExecutionAdmissionSchema, e2eAnonymousRuntimeAccountRef, E2EExecutorPlanSchema, E2ERegisteredRuntimeSchema, E2ERoundSchema, E2ERunBindingSchema,
+import { DRIVING_TEST_BUDGET, E2E_ANONYMOUS_ACCOUNT_PROFILE_ID, PINNED_NODE_VERSION, E2E_EXECUTOR_APP_ORIGIN, E2E_MODEL_CHANNEL_SCHEMA_VERSION, WEB_API_AGENT_GUARD_MARKER_TESTID, WEB_API_AGENT_GUARD_PAGE_PATH, WEB_API_AGENT_PROBE_GOAL, WEB_API_AGENT_PROBE_MAX_ACTIONS, E2E_EXECUTOR_COMPILED_ORIGIN, E2EApplicationExecutionAdmissionSchema, e2eAnonymousRuntimeAccountRef, E2EExecutorPlanSchema, E2ERegisteredRuntimeSchema, E2ERoundSchema, E2ERunBindingSchema,
   E2EApiMockFixtureSchema, E2ERuntimeCapabilityDescriptorSchema, E2EApplicationPlanIntentSchema, canonicalJson, e2eApiSchemaComponentId, e2eModelRouteRevision, createCandidateManifest, deriveE2EApplicationApprovalBinding, e2eApplicationMetadataSourceRefs,
   e2eAppBuildManifestDigest, e2eApplicationLockfileRefs, e2eEffectiveRoundLimits, e2eEffectiveRoundLimitsBeforeRun1, e2ePolicyDigest, e2eRuntimeCapabilityDigest, e2eScenarioBundleDigest, inspectE2EApplicationRepository, inspectE2ERepository, proposeE2ESetup, withE2EAnonymousTargets,
   type E2EExecutorPlan, type E2EModelRouteDefinition, type E2EPolicy, type E2EReplaySourceCase, type E2EReplayTrace, type E2EScenario, type E2ESourceSnapshot } from "@agentx/contracts";
@@ -109,7 +109,7 @@ function scenarioFor(probe: WebApiProbeName, targetId: string, accountProfileId:
 }
 
 /** What a registered runtime row records of the machine its runner ran on: the plan fixtures' own (a Linux x64 host), or a real executor image's (what a journey on a real host registers). */
-export type WebApiProbeRunner = { environment: { os: string; arch: string; runtime: string }; toolchain: { execPath: string; version: "v22.23.2"; platform: "linux" | "darwin" | "win32"; arch: "arm64" | "x64" } };
+export type WebApiProbeRunner = { environment: { os: string; arch: string; runtime: string }; toolchain: { execPath: string; version: typeof PINNED_NODE_VERSION; platform: "linux" | "darwin" | "win32"; arch: "arm64" | "x64" } };
 function registeredRuntime(kind: "web" | "api", profileId: string, now: number, agent = false, runner?: WebApiProbeRunner) {
   const web = kind === "web";
   const capabilities = E2ERuntimeCapabilityDescriptorSchema.parse({ schemaVersion: "e2e-runtime-capabilities/v1", profileId, kind,
@@ -119,8 +119,8 @@ function registeredRuntime(kind: "web" | "api", profileId: string, now: number, 
     networkPolicyDigest: "1".repeat(64), ...(web ? { browsers: ["chromium"], ...(agent ? { modelChannel: E2E_MODEL_CHANNEL_SCHEMA_VERSION } : {}) } : { protocols: ["http"] }) });
   const binding = { deploymentMode: "ec2-ebs" as const, launchTemplateId: "lt-0123456789abcdef",
     subnets: [{ availabilityZone: "us-east-1a", subnetId: "subnet-0123456789abcdef" }], volumeSizeGiB: 32, volumeType: "gp3" as const };
-  const runnerEnvironment = { ci: true as const, trustNoticeShown: false as const, ...(runner?.environment ?? { os: "linux 6.8.0", arch: "x64", runtime: "node v22.23.2" }) };
-  const runnerToolchain = runner?.toolchain ?? { execPath: "/usr/local/bin/node", version: "v22.23.2" as const, platform: "linux" as const, arch: "x64" as const };
+  const runnerEnvironment = { ci: true as const, trustNoticeShown: false as const, ...(runner?.environment ?? { os: "linux 6.8.0", arch: "x64", runtime: `node ${PINNED_NODE_VERSION}` }) };
+  const runnerToolchain = runner?.toolchain ?? { execPath: "/usr/local/bin/node", version: PINNED_NODE_VERSION, platform: "linux" as const, arch: "x64" as const };
   const capabilityDigest = e2eRuntimeCapabilityDigest(capabilities);
   const probeBody = { schemaVersion: "e2e-runtime-probe-manifest/v1" as const, profileId, capabilityDigest, runtimeManifestDigest: capabilities.runtimeManifestDigest,
     suiteDigest: "2".repeat(64), fixtureRefs: [{ path: "fixtures/orders.json", sha256: "3".repeat(64) }], positiveProbeIds: ["orders-positive"], negativeProbeIds: ["orders-negative"] };

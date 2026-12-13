@@ -246,7 +246,7 @@ describe("shedding a group's evidence", () => {
 
 describe("the host reads strip frames back from the executor's out directory", () => {
   const result = { schemaVersion: "e2e-executor-result/v1", exitCode: 0, reason: null, startedAt: "2026-10-20T00:00:00.000Z", finishedAt: "2026-10-20T00:01:00.000Z",
-    node: { version: "v22.23.2", execPath: "/usr/local/bin/node", platform: "linux", arch: "arm64" }, runId: "r", groupId: "g", shards: [] } as never;
+    node: { version: "v22.24.0", execPath: "/usr/local/bin/node", platform: "linux", arch: "arm64" }, runId: "r", groupId: "g", shards: [] } as never;
   it("hands on a strip frame with its name and step, and holds back one that carries a credential", async () => {
     const out = await temp();
     await mkdir(join(out, "observations"), { recursive: true });

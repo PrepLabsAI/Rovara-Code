@@ -82,7 +82,7 @@ describe("the public images CI pulls are all digest-pinned, and every one is mir
 
   it("keeps each digest exactly where it is pinned today (moving one needs a deliberate change in both places)", () => {
     expect(pinnedRef(byName("node-build"))).toBe(WEB_API_BUILD_IMAGE);
-    expect(pinnedRef(byName("node-build"))).toBe("public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5");
+    expect(pinnedRef(byName("node-build"))).toBe("public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070");
     expect(pinnedRef(byName("docker-dind"))).toBe(DOCKER_25_DIND_IMAGE);
     expect(pinnedRef(byName("docker-dind"))).toBe("public.ecr.aws/docker/library/docker:25.0.5-dind@sha256:b41d0183012e2334aacd4e0b8e339b89246c4fdb7eada6cc86b0355f41328549");
     expect(pinnedRef(byName("dynamodb-local"))).toBe(DYNAMODB_LOCAL_PINNED);
@@ -255,7 +255,7 @@ describe("the executor image build uses the pulled copy", () => {
 
   it("refuses a base that is not a pinned CI image", () => {
     expect(() => rewriteDockerfile("FROM node:22 AS build\n", images)).toThrow(/does not name a pinned CI image/);
-    expect(() => rewriteDockerfile("FROM public.ecr.aws/docker/library/node:22.23.2-bookworm-slim\n", images)).toThrow(/does not name a pinned CI image/);
+    expect(() => rewriteDockerfile("FROM public.ecr.aws/docker/library/node:22.24.0-bookworm-slim\n", images)).toThrow(/does not name a pinned CI image/);
     expect(() => rewriteDockerfile("RUN true\n", images)).toThrow(/no FROM/);
   });
 

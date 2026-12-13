@@ -3,8 +3,8 @@
   "images": [
     {
       "name": "node-build",
-      "upstream": "public.ecr.aws/docker/library/node:22.23.2-bookworm-slim",
-      "digest": "sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5"
+      "upstream": "public.ecr.aws/docker/library/node:22.24.0-bookworm-slim",
+      "digest": "sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070"
     },
     {
       "name": "docker-dind",

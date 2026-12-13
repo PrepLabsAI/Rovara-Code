@@ -58,7 +58,7 @@ describe("installed P0 runtime qualification on the current native supervisor", 
     ]);
     expect(proposal.probes.every((probe) => probe.captures.every((capture) => sha(Buffer.from(capture.bytesBase64, "base64")) === capture.sha256))).toBe(true);
     expect(proposal.manifest.entries.some((entry) => entry.path === "packages/verifier/assets/runtime-installation/probe-oracle.json")).toBe(true);
-    expect(proposal.runnerToolchain).toMatchObject({ version: "v22.23.2", platform: "darwin", arch: "arm64" });
+    expect(proposal.runnerToolchain).toMatchObject({ version: "v22.24.0", platform: "darwin", arch: "arm64" });
     expect(challenge.profileId).toBe("darwin-arm64-colima-v1");
 
     await expect(registerRuntimeInstallation(deps, admin, { proposal, proposalSha256: createHash("sha256").update(canonicalJson(proposal)).digest("hex") })).rejects.toThrow(/Linux x64 worker supervisor/);

@@ -4,16 +4,17 @@
 //
 // The rule, in full:
 //  1. Each hint is turned into the set of OFFERED majors that satisfy it. A pin file (.nvmrc, .node-version, .tool-versions, volta) naming a version, however precise (`24.21.0`, `v22`, `22.x`), is a pin on that
-//     MAJOR, because the image carries one version of each major. `engines.node` is a semver range, judged against the versions the image really carries (so `^22.30.0` is not met by 22.23.2); an exact version in
+//     MAJOR, because the image carries one version of each major. `engines.node` is a semver range, judged against the versions the image really carries (so `^22.30.0` is not met by 22.24.0); an exact version in
 //     `engines.node` also counts by its major. The aliases `lts/*`, `node`, `stable`, `latest`, `lts`, `current` are met by either major; `lts/<codename>` and `lts/-N` name a major.
 //  2. A hint no offered major satisfies (`>=26`) is UNSATISFIABLE: one plain line says so, and the hint is left out of the choice.
 //  3. Of the rest, the default (22) wins when it satisfies all of them, else the LOWEST offered major that does. When they disagree (none satisfies all of them), the STRICTEST wins: the highest of the lowest majors each one allows.
 //  4. No usable hint: Node 22, the default.
+import { PINNED_NODE_SEMVER } from "@agentx/contracts";
 import type { DetectedSource, RepositoryReader } from "./types.js";
 import { findLine } from "./types.js";
 
 /** What the image carries: the default, and the per-repo one. The versions are the ones in environments/base/Dockerfile (a contract test keeps them equal). */
-export const OFFERED_NODE = [{ major: 20, version: "20.20.2" }, { major: 22, version: "22.23.2" }, { major: 24, version: "24.22.3" }] as const;
+export const OFFERED_NODE = [{ major: 20, version: "20.20.2" }, { major: 22, version: PINNED_NODE_SEMVER }, { major: 24, version: "24.22.3" }] as const;
 export type OfferedNodeMajor = (typeof OFFERED_NODE)[number]["major"];
 export const DEFAULT_NODE_MAJOR: OfferedNodeMajor = 22;
 

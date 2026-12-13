@@ -95,7 +95,7 @@ describe("trusted E2E compiler", () => {
     await mkdir(evidenceDirectory, { mode: 0o700 });
     try {
       const selectionPacket = JSON.parse(compiled.files.get(compiled.selectionPacketPath)!) as E2ESelectionPacket;
-      const runnerToolchain = { execPath: process.execPath, version: process.version as "v22.23.2", platform: process.platform, arch: process.arch };
+      const runnerToolchain = { execPath: process.execPath, version: process.version as "v22.24.0", platform: process.platform, arch: process.arch };
       await expect(runE2EActualCli({ compiled, snapshot, selection: selectionPacket, runnerToolchain: { ...runnerToolchain, execPath: `${process.execPath}.foreign` }, hostRequestIds: new Map([[compiled.expectedCases[0]!.caseId, "host-request"]]), sourceRoot: process.cwd(), evidenceDirectory, deadlineAt: Date.now() + 60_000, signal: new AbortController().signal })).rejects.toThrow(/ready-registry Node toolchain identity/);
       expect(await readdir(evidenceDirectory)).toEqual([]);
       await expect(runE2EActualCli({ compiled, snapshot: foreign, selection: selectionPacket, runnerToolchain, hostRequestIds: new Map([[compiled.expectedCases[0]!.caseId, "host-request"]]), sourceRoot: process.cwd(), evidenceDirectory, deadlineAt: Date.now() + 60_000, signal: new AbortController().signal })).rejects.toThrow(/compiler-origin/);

@@ -45,32 +45,32 @@ describe("trusted contained runtime profiles", () => {
   });
 
   it("is ready on a Linux x64 host", () => {
-    expect(evaluateContainedRuntimePrerequisites({ profileId: "linux-x64-docker-v1", nodeVersion: "v22.23.2", privatePathsReady: true, pinnedImageReady: true }))
+    expect(evaluateContainedRuntimePrerequisites({ profileId: "linux-x64-docker-v1", nodeVersion: "v22.24.0", privatePathsReady: true, pinnedImageReady: true }))
       .toEqual({ status: "ready", profileId: "linux-x64-docker-v1" });
   });
 
   it("reports missing fixed runtime prerequisites as unavailable", () => {
     expect(evaluateContainedRuntimePrerequisites({
       profileId: "linux-x64-docker-v1",
-      nodeVersion: "v22.23.2",
+      nodeVersion: "v22.24.0",
       privatePathsReady: false,
       pinnedImageReady: true,
     })).toEqual({ status: "unavailable", reason: "private-runtime-paths-unavailable" });
     expect(evaluateContainedRuntimePrerequisites({
       profileId: "linux-x64-docker-v1",
-      nodeVersion: "v22.23.2",
+      nodeVersion: "v22.24.0",
       privatePathsReady: true,
       pinnedImageReady: false,
     })).toEqual({ status: "unavailable", reason: "pinned-contained-image-unavailable" });
     expect(evaluateContainedRuntimePrerequisites({
       profileId: undefined,
-      nodeVersion: "v22.23.2",
+      nodeVersion: "v22.24.0",
       privatePathsReady: true,
       pinnedImageReady: true,
     })).toEqual({ status: "unavailable", reason: "unsupported-runtime-host" });
     expect(evaluateContainedRuntimePrerequisites({
       profileId: "linux-x64-docker-v1",
-      nodeVersion: "v22.24.0",
+      nodeVersion: "v22.0.0",
       privatePathsReady: true,
       pinnedImageReady: true,
     })).toEqual({ status: "unavailable", reason: "worker-node-version-mismatch" });

@@ -3,7 +3,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd -P)
 EVIDENCE=${CONTAINED_CLI_LANES_EVIDENCE_DIR:-/Users/abhishekgarg/web/AgentX-e2e-p0-20261012-evidence/task6-cli-lanes-luna-20261014/run-logs}
-NODE=/Users/abhishekgarg/.local/share/charterarc/toolchains/node-v22.23.2-darwin-arm64/bin/node
+NODE=/Users/abhishekgarg/.local/share/charterarc/toolchains/node-v22.24.0-darwin-arm64/bin/node
 
 if [ ! -d "$EVIDENCE" ] || [ -L "$EVIDENCE" ]; then
   echo "UNAVAILABLE: CLI lanes evidence directory must already exist outside TMPDIR" >&2
@@ -30,8 +30,8 @@ for PROTECTED_ROOT in "$ROOT" "/Users/abhishekgarg/web/AgentX-e2e-p0-20261012" "
   case "$EVIDENCE_REAL/" in "$PROTECTED_REAL/"*) echo "UNAVAILABLE: evidence directory is inside a protected source checkout" >&2; exit 2 ;; esac
   case "$TMP_REAL/" in "$PROTECTED_REAL/"*) echo "UNAVAILABLE: TMPDIR is inside a protected source checkout" >&2; exit 2 ;; esac
 done
-if [ ! -x "$NODE" ] || [ "$($NODE --version)" != "v22.23.2" ] || [ "$($NODE -p 'process.execPath')" != "$NODE" ]; then
-  echo "UNAVAILABLE: exact pinned Node v22.23.2 is unavailable" >&2
+if [ ! -x "$NODE" ] || [ "$($NODE --version)" != "v22.24.0" ] || [ "$($NODE -p 'process.execPath')" != "$NODE" ]; then
+  echo "UNAVAILABLE: exact pinned Node v22.24.0 is unavailable" >&2
   exit 2
 fi
 

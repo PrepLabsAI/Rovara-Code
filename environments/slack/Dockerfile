@@ -1,7 +1,7 @@
 # Hosted Slack orchestrator for ECS Fargate (linux/amd64). It consumes the Slack request queue and runs the
 # Pi orchestrator with AgentX tools and approved MCP tools; coding still runs in the EC2 worker.
 # Base images come from ECR Public by digest: CodeBuild's shared IPs hit Docker Hub pull limits.
-FROM public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS build
+FROM public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS build
 
 WORKDIR /opt/agentx
 COPY package.json package-lock.json tsconfig.json tsconfig.base.json ./
@@ -34,7 +34,7 @@ COPY packages/slack-service packages/slack-service
 RUN npx tsc -b packages/contracts packages/orchestrator packages/slack-service --pretty false
 RUN npm prune --omit=dev --workspaces
 
-FROM public.ecr.aws/docker/library/node:22.23.2-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
+FROM public.ecr.aws/docker/library/node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates \

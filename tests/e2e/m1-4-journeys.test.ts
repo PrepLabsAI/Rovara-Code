@@ -52,7 +52,7 @@ describe.runIf(dockerReady)("M1.4 native journeys: AI navigation steps", () => {
     // The runtime row of the plan records the machine the runner ran on, as the broker's registration does from the executor image itself: the broker holds the run to it.
     const reported = JSON.parse(execFileSync("docker", ["run", "--rm", "--entrypoint", "node", EXECUTOR_IMAGE, "-p",
       "JSON.stringify({ os: process.platform + ' ' + require('os').release(), arch: process.arch, runtime: 'node ' + process.version, execPath: process.execPath, version: process.version, platform: process.platform })"],
-    { encoding: "utf8" })) as { os: string; arch: "arm64" | "x64"; runtime: string; execPath: string; version: "v22.23.2"; platform: "linux" };
+    { encoding: "utf8" })) as { os: string; arch: "arm64" | "x64"; runtime: string; execPath: string; version: "v22.24.0"; platform: "linux" };
     // A round and its replay share the registry's one runtime row, so they have the same case ids (`runtimeAt`).
     const fixture = createOrdersM14AgentPlan({ mock: true, taskId: TASK_ID, runtimeAt: FIXED_RUNTIME_AT, ...(options.replay === undefined ? {} : { replay: options.replay }), runner: { environment: { os: reported.os, arch: reported.arch, runtime: reported.runtime },
       toolchain: { execPath: reported.execPath, version: reported.version, platform: reported.platform, arch: reported.arch } } });

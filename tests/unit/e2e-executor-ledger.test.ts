@@ -88,7 +88,7 @@ describe("file case ledger", () => {
     const asset = { caseId, assertionIndex: 0, kind: "state-probe" as const, id: "api-state-positive/v1", manifestDigest: digest, ref };
     await ledger.recordAssetBinding(asset);
     const result: ExecutorResultFile = { schemaVersion: "e2e-executor-result/v1", exitCode: 0, reason: null, startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(),
-      node: { version: "v22.23.2", execPath: "/usr/local/bin/node", platform: "linux", arch: "arm64" }, runId: resolved.binding.runId, groupId: resolved.binding.groupId, shards: [] };
+      node: { version: "v22.24.0", execPath: "/usr/local/bin/node", platform: "linux", arch: "arm64" }, runId: resolved.binding.runId, groupId: resolved.binding.groupId, shards: [] };
     const snapshot = await snapshotExecutorOutput(dir, result);
     expect(snapshot.observationBindings).toEqual([observation.binding]);
     expect(snapshot.assertionAssets).toEqual([asset]);
@@ -99,7 +99,7 @@ describe("file case ledger", () => {
 
   it("refuses to read the output of a run whose evidence directories are links", async () => {
     const result: ExecutorResultFile = { schemaVersion: "e2e-executor-result/v1", exitCode: 0, reason: null, startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(),
-      node: { version: "v22.23.2", execPath: "/usr/local/bin/node", platform: "linux", arch: "arm64" }, runId: resolved.binding.runId, groupId: resolved.binding.groupId, shards: [] };
+      node: { version: "v22.24.0", execPath: "/usr/local/bin/node", platform: "linux", arch: "arm64" }, runId: resolved.binding.runId, groupId: resolved.binding.groupId, shards: [] };
     for (const name of ["observations", "downloads"]) {
       const dir = await root(); const elsewhere = await root();
       const ledger = createFileCaseLedger(dir, plan);
@@ -116,7 +116,7 @@ describe("file case ledger", () => {
 
   it("refuses an evidence file swapped for a symbolic link or a FIFO, without following the link or waiting on the FIFO", async () => {
     const result: ExecutorResultFile = { schemaVersion: "e2e-executor-result/v1", exitCode: 0, reason: null, startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(),
-      node: { version: "v22.23.2", execPath: "/usr/local/bin/node", platform: "linux", arch: "arm64" }, runId: resolved.binding.runId, groupId: resolved.binding.groupId, shards: [] };
+      node: { version: "v22.24.0", execPath: "/usr/local/bin/node", platform: "linux", arch: "arm64" }, runId: resolved.binding.runId, groupId: resolved.binding.groupId, shards: [] };
     for (const kind of ["symlink", "fifo"] as const) {
       const dir = await root(); const elsewhere = await root();
       const ledger = createFileCaseLedger(dir, plan);
