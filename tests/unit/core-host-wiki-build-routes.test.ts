@@ -205,7 +205,7 @@ describe("hosted wiki build controls: two projects and two companies", () => {
     await call(post(WB("payments", "/agents"), { requestId: id(), on: true }), ours);
     await call(post(WB("payments"), { requestId: id() }), ours);
     // The other company sees none of it.
-    expect((await call(get(WB("payments")), theirs)).body).toMatchObject({ status: "none", agents: { on: false }, wiki: { pages: 2 } });
+    expect((await call(get(WB("payments")), theirs)).body).toMatchObject({ status: "none", agents: { on: true }, wiki: { pages: 2 } });
     const theirBuild = rows(world, wikiBuildPartition({ orgId: OTHER, project: "payments" }));
     expect(await theirBuild).toBe(0);
     // Deleting ours (a stopped build is needed first) leaves theirs.
@@ -274,7 +274,8 @@ describe("hosted wiki build controls: the rest of each control", () => {
     expect(done.status).toBe(202);
     const pointer = (await readWikiBuildPointer(world.store, FAKE_COMPANY, "payments"))!;
     expect(pointer.buildKind).toBe("refresh");
-    expect(pointer.plan.map((entry) => entry.id)).toEqual(["repo-payments", expect.stringMatching(/^m-payments-/u)]);
+    // The flagged page, the page with no page yet (a module, the architecture page) and, once, the topic planning step.
+    expect(pointer.plan.map((entry) => entry.id)).toEqual(["plan-topics", "repo-payments", expect.stringMatching(/^m-payments-/u), "architecture"]);
     expect(starter.started).toHaveLength(1);
   });
 

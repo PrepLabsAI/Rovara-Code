@@ -33,6 +33,9 @@ import {
 import type { WikiBuildStarter } from "../core/wiki-build/run.js";
 import type { WikiBuildStarterInput } from "../core/wiki-build/starter.js";
 import { ensureCoreInUse } from "./core-task-mark.js";
+import { hostedWikiDriftDeps } from "./wiki-always.js";
+import { runWikiDrift } from "../core/wiki/drift.js";
+import { measuredOf } from "../core/wiki-build/measured.js";
 import type { SetupRunBasis, SetupRunStanding } from "./standing.js";
 import { hostOf, wikiMapServiceOf, type HostedWikiMapWiring } from "./wiki-map-routes.js";
 import { standingMay } from "./setup-run-standing.js";
@@ -59,6 +62,8 @@ export interface HostedWikiBuildWiring {
   limitLock?: (() => Promise<unknown>) | undefined;
   /** A person's display name, for "stopped by". Absent or unknown: "Unknown". */
   displayName?: ((personId: string) => Promise<string | undefined>) | undefined;
+  /** The company's code host for a repository record, with file reads and compare (the free freshness check that "Refresh now" runs first). Absent: Refresh now skips that check. */
+  driftHostFor?: Parameters<typeof hostedWikiDriftDeps>[0]["hostFor"] | undefined;
 }
 
 export interface HostedWikiBuildInput {
@@ -174,7 +179,10 @@ export async function routeHostedWikiBuild(input: HostedWikiBuildInput): Promise
           if (found?.archived === true) throw agentXError("PROJECT_ARCHIVED", "This project is archived. Restore it to start new work.");
         },
         recordBuild: (record) => wiki.writeBuild(project, record),
+        // Cost per build, measured: the project's finished builds set the next cap and the settings estimate.
+        measured: async () => measuredOf(await wiki.listBuilds(project, 30)),
       },
+      ...(wiring.driftHostFor === undefined ? {} : { drift: (name: string) => runWikiDrift(hostedWikiDriftDeps({ flow, companyId, now: input.now, hostFor: wiring.driftHostFor! }), name) }),
       wiki,
       agents: { store: flow.store, companyId, now: input.now },
       record: async (action: WikiControlAction, name, details) => {

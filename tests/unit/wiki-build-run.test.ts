@@ -42,7 +42,7 @@ function world(overrides: Partial<WikiBuildDeps> = {}, company = COMPANY_A): Wor
   const deps: WikiBuildDeps = {
     store, companyId: company, now: () => clock.now, starter, standing, modelAccessConfigured: true, aiKey: async () => "connected",
     fileMap: async () => map, defaultBranchHeads: async () => [{ repo: "api", commit: API_SHA }, { repo: "web", commit: WEB_SHA }],
-    limitSetting: async () => ({ budgetCents: 1_000, pageReserveCents: 100 }), recordBuild: async (record) => { records.push(record); }, ...overrides,
+    limitSetting: async () => ({ budgetCents: 1_000, pageReserveCents: 100, pages: 9 }), recordBuild: async (record) => { records.push(record); }, ...overrides,
   };
   const loop: WikiPageLoopDeps = { store, companyId: company, now: () => clock.now, standing, read: reader(FILES).read, sink, recordBuild: async (record) => { records.push(record); } };
   return { store, starter, sink, records, clock, standings, deps, loop };
@@ -163,12 +163,12 @@ describe("the page loop", () => {
     const w = world({ fileMap: async () => fileMap([repoEntry("api", [])]), defaultBranchHeads: async () => [{ repo: "api", commit: API_SHA }] });
     const { taskId } = await started(w);
     const scope = scopeOf(w, taskId);
-    for (const id of ["overview", "repo-api"]) {
+    for (const id of ["overview", "repo-api", "architecture"]) {
       expect(pageOf(await nextWikiPage(w.loop, scope, { spentCents: 0 })).id).toBe(id);
       await submitWikiPage(w.loop, scope, { pageId: id, spentCents: 0, draft: goodDraft(id) });
     }
     expect(await nextWikiPage(w.loop, scope, { spentCents: 0 })).toEqual({ kind: "end", word: "built" });
-    expect(await wikiBuildState(w.deps, "beacon")).toMatchObject({ status: "built", message: WIKI_BUILD_WORDS.built, summary: { pagesWritten: 2 } });
+    expect(await wikiBuildState(w.deps, "beacon")).toMatchObject({ status: "built", message: WIKI_BUILD_WORDS.built, summary: { pagesWritten: 3 } });
     await expect(continueWikiBuild(w.deps, ADMIN, "beacon", { requestId: randomUUID() })).rejects.toMatchObject(refusal("CONFIG_INVALID", WIKI_BUILD_WORDS.nothingToContinue));
   });
 
@@ -248,8 +248,10 @@ describe("W0: a stopped build is never a dead end, and a page that was lost is s
     expect(await submitWikiPage(w.loop, scope, { pageId: "overview", spentCents: 0, draft: "the model answered in prose" })).toMatchObject({ kept: false });
     expect(pageOf(await nextWikiPage(w.loop, scope, { spentCents: 0 })).id).toBe("repo-api");
     await submitWikiPage(w.loop, scope, { pageId: "repo-api", spentCents: 0, draft: goodDraft("repo-api") });
+    expect(pageOf(await nextWikiPage(w.loop, scope, { spentCents: 0 })).id).toBe("architecture");
+    await submitWikiPage(w.loop, scope, { pageId: "architecture", spentCents: 0, draft: goodDraft("architecture") });
     expect(await nextWikiPage(w.loop, scope, { spentCents: 0 })).toEqual({ kind: "end", word: "built" });
-    expect(await wikiBuildState(w.deps, "beacon")).toMatchObject({ status: "built", message: WIKI_BUILD_WORDS.built, notWritten: 1, summary: { pagesWritten: 1 } });
+    expect(await wikiBuildState(w.deps, "beacon")).toMatchObject({ status: "built", message: WIKI_BUILD_WORDS.built, notWritten: 1, summary: { pagesWritten: 2 } });
     const record = w.records[w.records.length - 1]!;
     expect(record).toMatchObject({ state: "done", dropped: [{ pageId: "overview", reason: "unreadable" }] });
   });
@@ -267,12 +269,14 @@ describe("W0: a stopped build is never a dead end, and a page that was lost is s
     expect(await submitWikiPage(w.loop, scope, { pageId: "overview", spentCents: 0, draft: lost })).toMatchObject({ kept: false });
     const record = w.records[w.records.length - 1]!;
     expect(record.dropped).toEqual([{ pageId: "overview", reason: "source_not_found" }]);
-    expect(record.skipped).toEqual([{ repo: "api", path: "lib", reason: "page_cap" }, { repo: "api", path: "app", reason: "page_cap" }]);
-    expect(record.counts.skipped).toBe(2);
+    expect(record.skipped).toEqual([{ repo: "api", path: "src", reason: "page_cap" }, { repo: "api", path: "lib", reason: "page_cap" }, { repo: "api", path: "app", reason: "page_cap" }]);
+    expect(record.counts.skipped).toBe(3);
   });
 });
 
-describe("WIKI-AGENTS-OFF: a build never gives the wiki to agents; only a person's switch does", () => {
+// Owner decision 2026-12-13 replaced "off until a person turns it on": with no row the wiki is ON for agents once the project has a good build (tests/unit/wiki-agent-context.test.ts). A BUILD still never writes the
+// switch row: only a person does. These tests use a fake page sink, so they check the row, never the default.
+describe("a build never writes the agents switch row; only a person's switch does", () => {
   const oneRepo = () => world({ fileMap: async () => fileMap([repoEntry("api", [])]), defaultBranchHeads: async () => [{ repo: "api", commit: API_SHA }] });
   const agents = (w: World) => ({ store: w.store, companyId: COMPANY_A, now: () => w.clock.now });
   async function finish(w: World, answers: Array<unknown>): Promise<void> {
@@ -286,47 +290,45 @@ describe("WIKI-AGENTS-OFF: a build never gives the wiki to agents; only a person
     await nextWikiPage(w.loop, scope, { spentCents: 0 });
   }
 
-  it("a good build with pages written leaves the switch off and writes no switch row", async () => {
+  it("a good build writes no switch row", async () => {
     const w = oneRepo();
-    await finish(w, [goodDraft, goodDraft]);
+    await finish(w, [goodDraft, goodDraft, goodDraft]);
     expect((await wikiBuildState(w.deps, "beacon")).status).toBe("built");
-    expect(await wikiAgentSwitchIsOn(agents(w), "beacon")).toBe(false);
     expect(await w.store.get(wikiAgentSwitchKey(COMPANY_A, "beacon"))).toBeUndefined();
   });
 
   it("a person's own choice, on or off, made before the build is kept as it was by the build", async () => {
     const off = oneRepo();
     await setWikiAgentSwitch(agents(off), "beacon", false);
-    await finish(off, [goodDraft, goodDraft]);
+    await finish(off, [goodDraft, goodDraft, goodDraft]);
     expect((await wikiBuildState(off.deps, "beacon")).status).toBe("built");
     expect(await wikiAgentSwitchIsOn(agents(off), "beacon")).toBe(false);
     const on = oneRepo();
     await setWikiAgentSwitch(agents(on), "beacon", true);
-    await finish(on, [goodDraft, goodDraft]);
+    await finish(on, [goodDraft, goodDraft, goodDraft]);
     expect((await wikiBuildState(on.deps, "beacon")).status).toBe("built");
     expect(await wikiAgentSwitchIsOn(agents(on), "beacon")).toBe(true);
   });
 
-  it("a switch row the old first-build default wrote reads as off and is left in place by a later build", async () => {
+  it("a switch row the old first-build default wrote is not a person's choice (it reads as no row) and is left in place by a later build", async () => {
     const w = oneRepo();
     const row = { ...wikiAgentSwitchKey(COMPANY_A, "beacon"), entityType: "WIKI_AGENT_SWITCH", companyId: COMPANY_A, project: "beacon", on: true, changedAt: "2026-11-20T00:00:00.000Z", by: "first_build" };
     await w.store.put({ item: row });
-    await finish(w, [goodDraft, goodDraft]);
-    expect(await wikiAgentSwitchIsOn(agents(w), "beacon")).toBe(false);
+    await finish(w, [goodDraft, goodDraft, goodDraft]);
     expect(await w.store.get(wikiAgentSwitchKey(COMPANY_A, "beacon"))).toMatchObject({ on: true, by: "first_build", changedAt: "2026-11-20T00:00:00.000Z" });
   });
 
-  it("a stopped build and a build that wrote no page leave it off", async () => {
+  it("a stopped build and a build that wrote no page write no switch row either", async () => {
     const stopped = world();
     const run = await started(stopped);
     await nextWikiPage(stopped.loop, scopeOf(stopped, run.taskId), { spentCents: 0 });
     await submitWikiPage(stopped.loop, scopeOf(stopped, run.taskId), { pageId: "overview", spentCents: 0, draft: goodDraft("overview") });
     await stopWikiBuild(stopped.deps, ADMIN, "beacon", { requestId: randomUUID() });
-    expect(await wikiAgentSwitchIsOn(agents(stopped), "beacon")).toBe(false);
+    expect(await stopped.store.get(wikiAgentSwitchKey(COMPANY_A, "beacon"))).toBeUndefined();
     const empty = oneRepo();
-    await finish(empty, ["unreadable", "unreadable"]);
+    await finish(empty, ["unreadable", "unreadable", "unreadable"]);
     expect((await wikiBuildState(empty.deps, "beacon")).status).toBe("built");
-    expect(await wikiAgentSwitchIsOn(agents(empty), "beacon")).toBe(false);
+    expect(await empty.store.get(wikiAgentSwitchKey(COMPANY_A, "beacon"))).toBeUndefined();
   });
 });
 

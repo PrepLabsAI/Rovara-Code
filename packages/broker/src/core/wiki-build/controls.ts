@@ -39,6 +39,8 @@ export interface WikiControlsDeps {
    * Throws when it could not write.
    */
   record?: ((action: WikiControlAction, project: string, details: WikiControlDetails) => Promise<void>) | undefined;
+  /** The wiki's free freshness check (`runWikiDrift`). "Refresh now" runs it first, so the pages it rewrites are the ones whose cited code moved. A failure never stops the refresh. Absent: not run here. */
+  drift?: ((project: string) => Promise<unknown>) | undefined;
 }
 
 export type WikiControlsView = WikiBuildView & WikiControlsExtra;
@@ -156,13 +158,16 @@ export async function stopWikiControl(deps: WikiControlsDeps, personId: string, 
 export async function refreshWikiControl(deps: WikiControlsDeps, personId: string, project: string, rawBody: unknown): Promise<Answer> {
   const body = bodyOf(WikiRefreshBodySchema, rawBody);
   await requireManage(deps, personId, project);
+  if (deps.drift !== undefined) await deps.drift(project).catch(() => undefined);
   const index = await indexOf(deps, project);
   if (index.length === 0) throw agentXError("CONFIG_INVALID", WIKI_CONTROLS_WORDS.buildFirst);
   const marks = await claimMarksOf(deps, project);
   const have = new Set(index.map((entry) => entry.pageId));
   const stale = new Set(index.filter((entry) => isStale(entry, marks)).map((entry) => entry.pageId));
+  // The planning step (the wiki's topic pages) is asked for once: when the wiki has no topic page yet.
+  const wantsPlanner = !index.some((entry) => entry.kind === "topic");
   await recorded(deps, "refresh_requested", project, { requestId: body.requestId, token: await runToken(deps, project) });
-  const done = await startWikiBuild(deps.build, personId, project, { requestId: body.requestId }, { refresh: { include: (page) => !have.has(page.id) || stale.has(page.id) } });
+  const done = await startWikiBuild(deps.build, personId, project, { requestId: body.requestId }, { refresh: { include: (page) => (page.kind === "topic_plan" ? wantsPlanner : !have.has(page.id) || stale.has(page.id)) } });
   return withView(deps, personId, project, done.status);
 }
 

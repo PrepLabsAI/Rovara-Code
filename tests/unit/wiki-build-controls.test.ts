@@ -27,7 +27,7 @@ const API_FILE = "export function startServer(port: number) {\n  return listen(p
 const PAGE_CLAIM = { claimId: "c0001", text: "A claim", citations: [{ repo: "api", path: "src/server.ts", commit: API_SHA, line: 1, quote: "export function startServer(port: number) {" }], source: "found" as const, checkedAt: "2026-11-17T09:00:00.000Z" };
 function page(pageId: string, over: Partial<WikiPageWrite> = {}): WikiPageWrite {
   return {
-    pageId, kind: pageId === "overview" ? "overview" : pageId.startsWith("repo-") ? "repo" : "module", title: `Page ${pageId}`, summary: "Summary", order: 0, repos: [{ repo: "api", commit: API_SHA }],
+    pageId, kind: pageId === "overview" ? "overview" : pageId === "architecture" ? "architecture" : pageId.startsWith("topic-") ? "topic" : pageId.startsWith("repo-") ? "repo" : "module", title: `Page ${pageId}`, summary: "Summary", order: 0, repos: [{ repo: "api", commit: API_SHA }],
     blocks: [{ kind: "paragraph", blockId: "p0001", text: "Text", claimIds: ["c0001"] }], claims: [PAGE_CLAIM], buildId: "build-0001", ...over,
   };
 }
@@ -45,7 +45,7 @@ function world(options: { company?: OrgId; manages?: string[]; views?: string[];
   const map = fileMap([repoEntry("api", [area("src", { rank: 1 })]), repoEntry("web", [area("app", { rank: 1 })])]);
   const build: WikiBuildDeps = {
     store, companyId: company, now: () => clock.now, starter, standing, modelAccessConfigured: true, aiKey: async () => "connected", fileMap: async () => map,
-    defaultBranchHeads: async () => [{ repo: "api", commit: API_SHA }, { repo: "web", commit: WEB_SHA }], limitSetting: async () => ({ budgetCents: 1_000, pageReserveCents: 100 }),
+    defaultBranchHeads: async () => [{ repo: "api", commit: API_SHA }, { repo: "web", commit: WEB_SHA }], limitSetting: async () => ({ budgetCents: 1_000, pageReserveCents: 100, pages: 9 }),
     recordBuild: async (record) => { records.push(record); }, ...options.deps,
   };
   const wiki = createWikiStore({ store, companyId: company, now: () => T0 });
@@ -69,7 +69,7 @@ describe("the state: any role reads, nobody else", () => {
     const w = world();
     await seedWiki(w, "beacon", ["overview", "repo-api"]);
     const manager = await wikiControlsView(w.controls, ADMIN, "beacon");
-    expect(manager).toMatchObject({ status: "none", canManage: true, aiKey: "connected", agents: { on: false }, wiki: { pages: 2, refreshPages: 0 }, payer: "project" });
+    expect(manager).toMatchObject({ status: "none", canManage: true, aiKey: "connected", agents: { on: true }, wiki: { pages: 2, refreshPages: 0 }, payer: "project" });
     expect(manager).not.toHaveProperty("connectKey");
     expect(await wikiControlsView(w.controls, VIEWER, "beacon")).toMatchObject({ canManage: false, wiki: { pages: 2 } });
     await expect(wikiControlsView(w.controls, OUTSIDER, "beacon")).rejects.toMatchObject({ code: "PROJECT_NOT_FOUND" });
@@ -125,7 +125,7 @@ describe("Build, Stop and Continue: manage only, the run's own rules, audited fi
 });
 
 describe("Refresh now: the same entry, a filtered plan", () => {
-  const FULL = ["overview", "repo-api", "repo-web", modulePageId("api", "src"), modulePageId("web", "app"), "connections"];
+  const FULL = ["overview", "repo-api", "repo-web", modulePageId("api", "src"), modulePageId("web", "app"), "connections", "architecture", "topic-x"];
 
   it("a claim mark older than the page (a refresh already rewrote it and kept the claim) does not pick it up again; a resolved mark never does", async () => {
     const w = world();
@@ -153,7 +153,7 @@ describe("Refresh now: the same entry, a filtered plan", () => {
     const unsure = { ...w.controls, wiki: { ...w.wiki, openClaimFlagPages: async () => ({ pages: [], complete: false }) } } as WikiControlsDeps;
     expect((await wikiControlsView(unsure, ADMIN, "beacon")).wiki).toEqual({ pages: FULL.length, refreshPages: FULL.length });
     await refreshWikiControl(unsure, ADMIN, "beacon", { requestId: id() });
-    expect((await readWikiBuildPointer(w.store, w.company, "beacon"))!.plan).toHaveLength(FULL.length);
+    expect((await readWikiBuildPointer(w.store, w.company, "beacon"))!.plan).toHaveLength(FULL.length - 1); // every page of the plan; the seeded topic page is not a planned page (its plan is only known after a planning step)
     const broken = { ...w.controls, wiki: { ...w.wiki, openClaimFlagPages: async () => { throw new Error("secret row detail"); } } } as WikiControlsDeps;
     await expect(wikiControlsView(broken, ADMIN, "beacon")).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE", message: `RUNTIME_UNAVAILABLE: ${WIKI_CONTROLS_WORDS.unreadable}` });
     await expect(refreshWikiControl(broken, ADMIN, "beacon", { requestId: id() })).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE", message: `RUNTIME_UNAVAILABLE: ${WIKI_CONTROLS_WORDS.unreadable}` });

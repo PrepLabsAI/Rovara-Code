@@ -33,6 +33,13 @@ export function createAnswerCodeSource(handles: readonly AnswerRepositoryHandle[
     const read = await handle.host.directoryEntries(handle.repository, path, commit, handle.scope, { timeoutMs: options.timeoutMs });
     return read.entries.map((entry) => ({ name: entry.name, kind: entry.kind === "file" ? "file" as const : entry.kind === "dir" ? "dir" as const : "other" as const }));
   };
+  const tree: NonNullable<AnswerCodeSource["tree"]> = async (repository, commit, options) => {
+    const handle = byName.get(repository);
+    if (handle === undefined || !READABLE_COMMIT.test(commit) || handle.host.repositoryTree === undefined) return undefined;
+    const listed = await handle.host.repositoryTree(handle.repository, commit, handle.scope, { timeoutMs: options.timeoutMs });
+    const files = listed.entries.filter((entry) => entry.kind === "file").map((entry) => entry.path);
+    return { paths: files.slice(0, options.max), complete: listed.complete && files.length <= options.max };
+  };
   return {
     repositories: handles.map((handle) => handle.name),
     projectRepositories,
@@ -51,5 +58,6 @@ export function createAnswerCodeSource(handles: readonly AnswerRepositoryHandle[
     },
     read,
     ...(handles.some((handle) => handle.host.directoryEntries !== undefined) ? { list } : {}),
+    ...(handles.some((handle) => handle.host.repositoryTree !== undefined) ? { tree } : {}),
   };
 }

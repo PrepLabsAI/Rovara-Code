@@ -94,15 +94,28 @@ export function wikiPageFits(spentCents: unknown, limits: Pick<WikiBuildLimits, 
  * The page kinds a build writes (a subset of the store's `WIKI_PAGE_KINDS`), and their stages, in order: (1) the overview and one page per repository; (2) module pages, most active first;
  * (3) "How the repos connect", only with two or more repositories. The file map (W0) is the free stage 0 before any of these.
  */
-export const WIKI_BUILD_PAGE_KINDS = ["overview", "repo", "module", "connections"] as const satisfies readonly WikiPageKind[];
+export const WIKI_BUILD_PAGE_KINDS = ["overview", "repo", "module", "connections", "architecture", "topic"] as const satisfies readonly WikiPageKind[];
 export type WikiBuildPageKind = (typeof WIKI_BUILD_PAGE_KINDS)[number];
-export const WIKI_STAGE_OF: Readonly<Record<WikiBuildPageKind, 1 | 2 | 3>> = { overview: 1, repo: 1, module: 2, connections: 3 };
+/** Stage 4 is written last: the architecture page and the topic pages can then be given the earlier pages as a map. */
+export const WIKI_STAGE_OF: Readonly<Record<WikiBuildPageKind, 1 | 2 | 3 | 4>> = { overview: 1, repo: 1, module: 2, connections: 3, architecture: 4, topic: 4 };
+/** The id of the build's short planning step (a pseudo page: it writes no page; its answer is the list of topic pages). */
+export const WIKI_TOPIC_PLAN_ID = "plan-topics" as const;
+/** The most topic pages one build plans, and the longest title and purpose a planned topic may have. */
+export const WIKI_TOPICS_MAX = 12;
+export const WIKI_TOPIC_TITLE_MAX = 80;
+export const WIKI_TOPIC_PURPOSE_MAX = 200;
+export const WIKI_TOPIC_FOLDERS_MAX = 6;
 
 /** One page the run will write: what it is about. No text from a repository decides it; the paths come from the file map's own listing. The id is the store's page id (W2). */
 export const WikiPagePlanSchema = z.object({
   id: WikiPageIdSchema,
-  kind: z.enum(WIKI_BUILD_PAGE_KINDS),
-  stage: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  /** `topic_plan` is the planning step, not a page. */
+  kind: z.enum([...WIKI_BUILD_PAGE_KINDS, "topic_plan"]),
+  stage: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+  /** A topic page's title and one-line purpose (cleaned, from the planning step) and the folders it covers (each one checked against the file map's own folders). */
+  title: line(WIKI_TOPIC_TITLE_MAX).optional(),
+  purpose: line(WIKI_TOPIC_PURPOSE_MAX).optional(),
+  folders: z.array(z.object({ repo: line(100), path: line(300).optional() }).strict()).max(WIKI_TOPIC_FOLDERS_MAX).optional(),
   /** The page's repository (module and repository pages); absent on the overview and the connections page. */
   repo: line(100).optional(),
   /** The module's folder (module pages). */
@@ -165,15 +178,45 @@ export const WikiDraftLinkSchema = z.object({
 }).strict();
 export type WikiDraftLink = z.infer<typeof WikiDraftLinkSchema>;
 
+/**
+ * One arrow of a page's diagram: `from` and `to` are short names of two parts, `label` says what passes between them, and ONE citation says where in the code that is true. The model never writes diagram syntax: the broker drops an
+ * edge whose source is not found and renders the Mermaid text itself, so every arrow has a source.
+ */
+export const WikiDraftEdgeSchema = z.object({
+  from: draftText(40),
+  to: draftText(40),
+  label: draftText(60),
+  citation: WikiDraftCitationSchema,
+}).strict();
+export type WikiDraftEdge = z.infer<typeof WikiDraftEdgeSchema>;
+/** Edges one page's diagram may carry. */
+export const WIKI_DIAGRAM_EDGES_MAX = 24;
+
 export const WikiPageDraftSchema = z.object({
   pageId: z.string().min(1).max(120),
   sections: z.array(WikiDraftSectionSchema).max(WIKI_PAGE_SECTIONS_MAX),
   links: z.array(WikiDraftLinkSchema).max(WIKI_PAGE_LINKS_MAX).default([]),
+  /** The page's cited diagram (architecture, topic and connections pages). */
+  diagram: z.object({ edges: z.array(WikiDraftEdgeSchema).max(WIKI_DIAGRAM_EDGES_MAX) }).strict().optional(),
 }).strict().refine(
-  (draft) => draft.sections.reduce((sum, section) => sum + section.claims.reduce((n, claim) => n + claim.citations.length, 0), 0) + draft.links.length * 2 <= WIKI_PAGE_CITATIONS_MAX,
+  (draft) => draft.sections.reduce((sum, section) => sum + section.claims.reduce((n, claim) => n + claim.citations.length, 0), 0) + draft.links.length * 2 + (draft.diagram?.edges.length ?? 0) <= WIKI_PAGE_CITATIONS_MAX,
   { message: "too many citations on one page", path: ["sections"] },
 );
 export type WikiPageDraft = z.infer<typeof WikiPageDraftSchema>;
+
+/**
+ * The planning step's answer: topic pages (one idea each, across folders). Plain data: the broker cleans every title, keeps only folders the file map lists, caps the count and decides the page ids. Nothing in it names a path to read or an instruction.
+ */
+export const WikiTopicPlanDraftSchema = z.object({
+  pageId: z.literal(WIKI_TOPIC_PLAN_ID),
+  // Lenient on purpose: a field the model adds is dropped, and a title or purpose that is too long is cut by the broker's cleaning, never a reason to lose the whole plan. Only these fields are ever read.
+  topics: z.array(z.object({
+    title: draftText(1_000),
+    purpose: draftText(2_000),
+    folders: z.array(z.object({ repo: draftText(100), path: draftText(300).optional() })).max(WIKI_TOPIC_FOLDERS_MAX * 2).default([]),
+  })).max(WIKI_TOPICS_MAX * 3),
+});
+export type WikiTopicPlanDraft = z.infer<typeof WikiTopicPlanDraftSchema>;
 
 // ---- how a run ends
 

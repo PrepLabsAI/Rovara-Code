@@ -15,10 +15,13 @@ import { holdsPrivateKey, redactedLines, secretShapedPath } from "./secret-files
 /** The words a refused or failed lookup says. Fixed: they repeat nothing of the request. */
 export const TOOL_WORDS = {
   callsUsed: `You have used all ${String(ANSWER_LIMITS.toolCalls)} lookups. Give your final answer now from what you have read.`,
-  notATool: "That is not one of the three lookups (wiki_search, wiki_read, code_read). Use one of them or give your final answer.",
+  notATool: "That is not one of the lookups (wiki_search, wiki_read, code_read, code_find). Use one of them or give your final answer.",
   noPage: "There is no such wiki page.",
   noFile: "That file is not available.",
   noRepo: "That is not a repository of this project.",
+  findNone: "No file path matches those words.",
+  findUnavailable: "File search is not available for this project.",
+  findUsed: `You have used all ${String(ANSWER_LIMITS.codeFinds)} file searches. Open files with code_read or give your final answer.`,
   tooManyFiles: `You have already opened ${String(ANSWER_LIMITS.codeFiles)} different files. Give your final answer from what you have read.`,
   notText: "That file is not text.",
   unavailable: "That lookup is not available right now.",
@@ -66,6 +69,7 @@ export function createToolbox(options: ToolboxOptions): Toolbox {
   const timeoutMs = options.readTimeoutMs ?? 8_000;
   let used = 0;
   const files = new Set<string>();
+  let finds = 0;
   /** The files whose text was actually shown to the model (a missing, unreadable or refused file is not one): what an answer may say was checked. */
   const shownFiles = new Set<string>();
   const pagesRead = new Map<string, string>();
@@ -143,6 +147,35 @@ export function createToolbox(options: ToolboxOptions): Toolbox {
     return frame("the project wiki", page.pageId, lines.join("\n"));
   }
 
+  /** `code_find`: file paths whose path or name matches the words (every word must appear), paths only. Secret-shaped paths are never listed. Bounded by the tree read, the number of searches and the hits shown. */
+  async function findCode(call: Extract<ToolCall, { tool: "code_find" }>): Promise<string> {
+    if (code.tree === undefined) return frame("the project's code", "find", TOOL_WORDS.findUnavailable);
+    if (finds >= ANSWER_LIMITS.codeFinds) return frame("the project's code", "find", TOOL_WORDS.findUsed);
+    finds += 1;
+    const terms = words(call.query);
+    if (terms.length === 0) return frame("the project's code", "find", TOOL_WORDS.findNone);
+    const repos = call.repo === undefined ? code.repositories : code.repositories.filter((name) => name === call.repo);
+    if (repos.length === 0) return frame("the project's code", "find", TOOL_WORDS.noRepo);
+    const lines: string[] = [];
+    let anyAnswered = false;
+    for (const repo of repos) {
+      const commit = heads.get(repo);
+      if (commit === undefined) continue;
+      let listed: Awaited<ReturnType<NonNullable<AnswerCodeSource["tree"]>>>;
+      try { listed = await code.tree(repo, commit, { timeoutMs, max: ANSWER_LIMITS.findScanEntries }); } catch { continue; }
+      if (listed === undefined) continue;
+      anyAnswered = true;
+      for (const path of listed.paths) {
+        if (lines.length >= ANSWER_LIMITS.findHits) break;
+        if (secretShapedPath(path) || !isSafeCitedPath(path)) continue;
+        const lower = path.toLowerCase();
+        if (terms.every((term) => lower.includes(term))) lines.push(repos.length > 1 || heads.size > 1 ? `${repo}/${path}` : path);
+      }
+    }
+    if (!anyAnswered) return frame("the project's code", "find", TOOL_WORDS.unavailable);
+    return frame("the project's code", "find", lines.length === 0 ? TOOL_WORDS.findNone : lines.join("\n"));
+  }
+
   async function readCode(call: Extract<ToolCall, { tool: "code_read" }>): Promise<string> {
     const commit = heads.get(call.repo);
     if (commit === undefined || !code.repositories.includes(call.repo)) return frame("the project's code", "file", TOOL_WORDS.noRepo);
@@ -171,7 +204,7 @@ export function createToolbox(options: ToolboxOptions): Toolbox {
       if (used >= ANSWER_LIMITS.toolCalls) return { text: TOOL_WORDS.callsUsed, ok: false };
       used += 1;
       try {
-        const text = call.tool === "wiki_search" ? await search(call.query) : call.tool === "wiki_read" ? await readPage(call.page) : await readCode(call);
+        const text = call.tool === "wiki_search" ? await search(call.query) : call.tool === "wiki_read" ? await readPage(call.page) : call.tool === "code_find" ? await findCode(call) : await readCode(call);
         return { text, ok: true };
       } catch {
         return { text: frame("the answer service", "lookup", TOOL_WORDS.unavailable), ok: false };

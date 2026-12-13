@@ -37,8 +37,10 @@ export function wikiStoredText(text: unknown, max: number): string {
 }
 
 /** A page's title, in Rovara's own words from the plan (never the model's): "Overview", the repository's name, the module's folder, or "How the repos connect". */
-export function wikiPageTitle(plan: Pick<WikiPagePlan, "kind" | "repo" | "path">): string {
+export function wikiPageTitle(plan: Pick<WikiPagePlan, "kind" | "repo" | "path"> & { title?: string | undefined }): string {
   if (plan.kind === "overview") return "Overview";
+  if (plan.kind === "architecture") return "Architecture";
+  if (plan.kind === "topic") return wikiStoredText(plan.title ?? "", WIKI_TEXT_MAX.title) || "Topic";
   if (plan.kind === "connections") return "How the repos connect";
   if (plan.kind === "repo") return wikiStoredText(plan.repo ?? "", WIKI_TEXT_MAX.title) || "Repository";
   return wikiStoredText(`${plan.repo ?? ""} / ${plan.path ?? ""}`, WIKI_TEXT_MAX.title) || "Module";
@@ -111,7 +113,7 @@ export interface WikiPageCheck {
 type Verdict = { outcome: CitationResult["outcome"]; reason?: string };
 
 /** Splits citations into chunks within the shared check's limits (citations and distinct files per chunk). */
-function chunksOf(items: ReadonlyArray<{ index: number; citation: CitationRef }>): Array<Array<{ index: number; citation: CitationRef }>> {
+export function chunksOf(items: ReadonlyArray<{ index: number; citation: CitationRef }>): Array<Array<{ index: number; citation: CitationRef }>> {
   const chunks: Array<Array<{ index: number; citation: CitationRef }>> = [];
   let current: Array<{ index: number; citation: CitationRef }> = [];
   let files = new Set<string>();
@@ -150,12 +152,44 @@ function withoutSecretFiles(read: CitationFileReader | undefined): CitationFileR
   return read === undefined ? undefined : async (repository, path, commit, options) => (secretShapedName(path) ? undefined : await read(repository, path, commit, options));
 }
 
+/** A part name in a diagram: plain letters, digits, spaces and `_ . / -` only, so no Mermaid syntax, quote or frame tag can ride in it. Empty when nothing usable is left. */
+export function diagramName(text: unknown, max: number): string {
+  return wikiStoredText(text, max * 2).replace(/[^A-Za-z0-9 _./-]+/gu, " ").replace(/\s+/gu, " ").trim().slice(0, max).trim();
+}
+
+/** The Mermaid text of a page's diagram, made by code from checked edges only. Node names are quoted labels over generated ids. At most 24 nodes. Undefined when no edge is left. */
+export function renderDiagram(edges: ReadonlyArray<{ from: string; to: string; label: string }>): string | undefined {
+  if (edges.length === 0) return undefined;
+  const ids = new Map<string, string>();
+  const names: string[] = [];
+  const idOf = (name: string): string | undefined => {
+    const key = name.toLowerCase();
+    const known = ids.get(key);
+    if (known !== undefined) return known;
+    if (ids.size >= 24) return undefined;
+    const id = `n${String(ids.size + 1)}`;
+    ids.set(key, id);
+    names.push(`  ${id}["${name}"]`);
+    return id;
+  };
+  const lines: string[] = [];
+  for (const edge of edges) {
+    const from = idOf(edge.from);
+    const to = idOf(edge.to);
+    if (from === undefined || to === undefined) continue;
+    lines.push(`  ${from} -->|"${edge.label}"| ${to}`);
+  }
+  return lines.length === 0 ? undefined : ["flowchart LR", ...names, ...lines].join("\n");
+}
+
 /** Checks one page. Never throws for a reader or cache fault: those make citations unreadable (cache faults are misses). */
 export async function checkWikiPage(input: WikiPageCheckInput): Promise<WikiPageCheck> {
   const { draft, pins } = input;
   const all: CitationRef[] = [];
   for (const section of draft.sections) for (const claim of section.claims) all.push(...claim.citations);
   for (const link of draft.links) all.push(link.from, link.to);
+  const edgesIn = draft.diagram?.edges ?? [];
+  for (const edge of edgesIn) all.push(edge.citation);
 
   // The version of each file: only for a citation whose commit is the pinned one (anything else is "not bound" and never cached).
   const versionOf = new Map<string, string>();
@@ -272,13 +306,43 @@ export async function checkWikiPage(input: WikiPageCheckInput): Promise<WikiPage
   addSection("Connections", linkSurvivors);
   kept += claims.length - beforeLinks;
 
+  // The diagram: an edge is kept only when its ONE source is found (the sentence rule on `from -> to: label`), both ends have usable names, and the page has room. The Mermaid text is made here, from kept edges only.
+  const keptEdges: Array<{ from: string; to: string; label: string; citation: WikiDraftCitation }> = [];
+  for (const edge of edgesIn) {
+    if (keptEdges.length >= WIKI_LIMITS.claimsPerBlock) { at += 1; drop("page_full"); droppedCount += 1; continue; }
+    const mine = verdicts.slice(at, at + 1);
+    at += 1;
+    const from = diagramName(edge.from, 40);
+    const to = diagramName(edge.to, 40);
+    const label = diagramName(edge.label, 60);
+    const reason = from === "" || to === "" || label === "" || from.toLowerCase() === to.toLowerCase() ? "diagram_name" : claimDrop(`${from} -> ${to}: ${label}`, [edge.citation.quote], mine);
+    if (reason !== undefined) { drop(reason === "diagram_name" ? reason : `edge_${reason}`); droppedCount += 1; continue; }
+    keptEdges.push({ from, to, label, citation: edge.citation });
+  }
+  const mermaid = renderDiagram(keptEdges);
+  if (mermaid !== undefined && fits(["Diagram", mermaid, ...keptEdges.map((edge) => `${edge.from} -> ${edge.to}: ${edge.label}`)]) && claims.length + keptEdges.length <= WIKI_LIMITS.claimsPerPage && blocks.length + 2 <= WIKI_LIMITS.blocksPerPage) {
+    const ids: string[] = [];
+    for (const edge of keptEdges) {
+      const claimId = `c${String(claims.length + 1).padStart(3, "0")}`;
+      claims.push({ claimId, text: `${edge.from} -> ${edge.to}: ${edge.label}`, citations: [storedCitation(edge.citation)], source: "found", checkedAt });
+      repos.set(edge.citation.repo, edge.citation.commit);
+      ids.push(claimId);
+    }
+    blockN += 1;
+    blocks.push({ kind: "heading", blockId: `b${String(blockN).padStart(3, "0")}`, level: 2, text: "Diagram" });
+    blockN += 1;
+    blocks.push({ kind: "diagram", blockId: `b${String(blockN).padStart(3, "0")}`, mermaid, claimIds: ids });
+    bytes += Buffer.byteLength("Diagram", "utf8") + Buffer.byteLength(mermaid, "utf8") + keptEdges.reduce((sum, edge) => sum + Buffer.byteLength(`${edge.from} -> ${edge.to}: ${edge.label}`, "utf8"), 0);
+    kept += keptEdges.length;
+  } else if (keptEdges.length > 0) { for (let n = 0; n < keptEdges.length; n += 1) drop("page_full"); droppedCount += keptEdges.length; }
+
   const complete = verdicts.every((verdict) => verdict.outcome !== "unreadable");
   if (claims.length === 0 || repos.size > WIKI_LIMITS.reposPerPage) {
     if (repos.size > WIKI_LIMITS.reposPerPage) drop("too_many_repositories");
     return { page: undefined, claimsKept: 0, claimsDropped: droppedCount + claims.length, dropped, complete };
   }
   const page: WikiPageWrite = {
-    pageId: input.plan.id, kind: input.plan.kind, title: wikiPageTitle(input.plan),
+    pageId: input.plan.id, kind: input.plan.kind as WikiPageWrite["kind"], title: wikiPageTitle(input.plan),
     summary: [...claims[0]!.text].slice(0, WIKI_TEXT_MAX.summary).join(""),
     ...(input.plan.parentId === undefined ? {} : { parentId: input.plan.parentId }),
     order: input.plan.position,
