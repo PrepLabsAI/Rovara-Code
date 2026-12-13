@@ -41,7 +41,9 @@ describe("the control plane's stateful resources", () => {
   });
 });
 
-interface Call { command: string; args: readonly string[] }
+interface Call { command: string; args: readonly string[]; env?: NodeJS.ProcessEnv }
+const DEPLOY_ROLE = "arn:aws:iam::123456789012:role/cdk-hnb659fds-deploy-role-123456789012-us-east-1";
+/** The release role (runner.aws) may describe stacks, read its identity and assume the CDK roles, nothing else, like the real one; the change set calls answer only on the deploy role's keys (spawn). */
 function fakeRunner(changes: unknown[] | "none" | "missing", options: { stackExists?: boolean } = {}) {
   const calls: Call[] = [];
   const runner = {
@@ -50,25 +52,36 @@ function fakeRunner(changes: unknown[] | "none" | "missing", options: { stackExi
     aws: (args: readonly string[]) => {
       calls.push({ command: "aws", args });
       if (args[1] === "describe-stacks") return options.stackExists === false ? { status: 255, stdout: "", stderr: "does not exist" } : { status: 0, stdout: "{}", stderr: "" };
-      if (args[1] === "describe-change-set") {
-        if (changes === "missing") return { status: 254, stdout: "", stderr: "An error occurred (ChangeSetNotFound) when calling the DescribeChangeSet operation" };
-        return { status: 0, stdout: JSON.stringify({ Status: "CREATE_COMPLETE", Changes: changes === "none" ? [] : changes }), stderr: "" };
-      }
-      return { status: 0, stdout: "", stderr: "" };
+      if (args[1] === "get-caller-identity") return { status: 0, stdout: "123456789012\n", stderr: "" };
+      if (args[1] === "assume-role" && args[3] === DEPLOY_ROLE) return { status: 0, stdout: JSON.stringify({ Credentials: { AccessKeyId: "AKIDEPLOYROLE", SecretAccessKey: "s", SessionToken: "t" } }), stderr: "" };
+      return { status: 254, stdout: "", stderr: `AccessDenied: the release role may not call ${args.join(" ")}` };
     },
   };
-  return { runner: runner as never, calls };
+  const spawn = (command: string, args: string[], spawnOptions: { env: NodeJS.ProcessEnv }) => {
+    calls.push({ command: "aws-as-deploy-role", args, env: spawnOptions.env });
+    if (spawnOptions.env.AWS_ACCESS_KEY_ID !== "AKIDEPLOYROLE" || args.includes("--profile")) return { status: 254, stdout: "", stderr: "AccessDenied" };
+    if (args[1] === "describe-change-set") {
+      if (changes === "missing") return { status: 254, stdout: "", stderr: "An error occurred (ChangeSetNotFound) when calling the DescribeChangeSet operation" };
+      return { status: 0, stdout: JSON.stringify({ Status: "CREATE_COMPLETE", Changes: changes === "none" ? [] : changes }), stderr: "" };
+    }
+    return { status: 0, stdout: "", stderr: "" };
+  };
+  return { runner: runner as never, spawn: spawn as never, calls };
 }
+const deleted = (calls: Call[]) => calls.some((c) => c.command === "aws-as-deploy-role" && c.args[1] === "delete-change-set" && c.env?.AWS_PROFILE === undefined);
 const row = (logicalId: string, type: string, action: string, replacement: string) => ({ ResourceChange: { Action: action, LogicalResourceId: logicalId, ResourceType: type, Replacement: replacement, Details: [{ Target: { Attribute: "Properties", Name: "Tags" } }] } });
-const gate = (runner: never) => assertNoProtectedChange({ runner, region: "us-east-1", stack: "AgentXControlPlane", part: "controlPlane", deployArguments: ["cdk", "deploy", "AgentXControlPlane"], listText, now: () => 1 });
+const gate = ({ runner, spawn }: { runner: never; spawn: never }) => assertNoProtectedChange({ runner, spawn, region: "us-east-1", stack: "AgentXControlPlane", part: "controlPlane", deployArguments: ["cdk", "deploy", "AgentXControlPlane"], listText, now: () => 1 });
 
 describe("the control plane deploy gate", () => {
   it("passes a change set that only modifies in place, previews with --no-execute and discards the preview", () => {
-    const { runner, calls } = fakeRunner([row("State1C20CC9A", "AWS::DynamoDB::Table", "Modify", "False"), row("BrokerFunction1", "AWS::Lambda::Function", "Modify", "False")]);
-    expect(gate(runner)).toBe(2);
+    const fake = fakeRunner([row("State1C20CC9A", "AWS::DynamoDB::Table", "Modify", "False"), row("BrokerFunction1", "AWS::Lambda::Function", "Modify", "False")]);
+    const { calls } = fake;
+    expect(gate(fake)).toBe(2);
     const deploy = calls.find((c) => c.command === "npx")!;
     expect(deploy.args).toEqual(expect.arrayContaining(["--no-execute", "--change-set-name", "rovara-protected-gate-1"]));
-    expect(calls.some((c) => c.command === "aws" && c.args[1] === "delete-change-set")).toBe(true);
+    expect(deleted(calls)).toBe(true);
+    // The change set is read and deleted as the CDK deploy role: the release roles hold only DescribeStacks (infra/lib/release-pipeline.ts ReadReleaseStacks).
+    expect(calls.some((c) => c.command === "aws" && /change-set/u.test(c.args[1] ?? ""))).toBe(false);
   });
 
   it.each([
@@ -79,20 +92,27 @@ describe("the control plane deploy gate", () => {
     ["rewrites a secret's value in place", { ResourceChange: { Action: "Modify", LogicalResourceId: "GithubWebhookSecret", ResourceType: "AWS::SecretsManager::Secret", Replacement: "False", Details: [{ Target: { Attribute: "Properties", Name: "SecretString" } }] } }, /rewrites or drops its data/u],
     ["removes a bucket", row("Artifacts82DD59A1", "AWS::S3::Bucket", "Remove", "False"), /removed/u],
   ])("refuses a change set that %s, and still discards the preview", (_name, change, message) => {
-    const { runner, calls } = fakeRunner([change]);
-    expect(() => gate(runner)).toThrow(message);
-    expect(calls.some((c) => c.command === "aws" && c.args[1] === "delete-change-set")).toBe(true);
+    const fake = fakeRunner([change]);
+    expect(() => gate(fake)).toThrow(message);
+    expect(deleted(fake.calls)).toBe(true);
   });
 
   it("lets a new table through (an Add is not a loss) and skips a stack that does not exist yet", () => {
-    expect(gate(fakeRunner([row("NewTable1", "AWS::DynamoDB::Table", "Add", "False")]).runner)).toBe(1);
+    expect(gate(fakeRunner([row("NewTable1", "AWS::DynamoDB::Table", "Add", "False")]))).toBe(1);
     const missing = fakeRunner([], { stackExists: false });
-    expect(gate(missing.runner)).toBe(0);
+    expect(gate(missing)).toBe(0);
     expect(missing.calls.some((c) => c.command === "npx")).toBe(false);
   });
 
   it("passes when cdk found no changes (no change set exists)", () => {
-    expect(gate(fakeRunner("missing").runner)).toBe(0);
+    expect(gate(fakeRunner("missing"))).toBe(0);
+  });
+
+  it("deletes the preview even when cdk fails after creating it", () => {
+    const fake = fakeRunner("none");
+    const failing = { ...(fake.runner as object), run: () => { throw new Error("npx exited with status 1"); } } as never;
+    expect(() => gate({ runner: failing, spawn: fake.spawn })).toThrow(/status 1/u);
+    expect(deleted(fake.calls)).toBe(true);
   });
 });
 

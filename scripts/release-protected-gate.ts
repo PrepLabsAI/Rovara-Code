@@ -6,8 +6,35 @@
 // A stack that does not exist yet has nothing to protect and is not previewed. A preview with no changes creates no change set (cdk says so and exits 0): that is a pass.
 import { parseChangeRows } from "./model-gateway-release/change-rows.js";
 import { checkProtected, parseProtected, PROTECTED_PATH } from "./model-gateway-release/protected.js";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { CDK_BOOTSTRAP_QUALIFIER } from "./model-gateway-release/context.js";
 import { stackExists, type Runner } from "./release-common.js";
+
+type AwsResult = { status: number; stdout: string; stderr: string };
+/** An `aws` call with the change set rights: the release roles hold only cloudformation:DescribeStacks, so the change set is read and deleted as the CDK deploy role (the role cdk itself deploys with). */
+export type ChangeSetAws = (args: readonly string[]) => AwsResult;
+type Spawn = (command: string, args: string[], options: { env: NodeJS.ProcessEnv; encoding: "utf8"; stdio: ["ignore", "pipe", "pipe"] }) => { status: number | null; stdout?: string | null; stderr?: string | null; error?: Error };
+
+/**
+ * The CDK deploy role of this account and region, assumed with the release's own credentials (the release roles may assume cdk-<qualifier>-*, like the model gateway release does: model-gateway-release/ports.ts).
+ * Its calls carry the role's keys in the environment and no --profile, so the profile the release runs with cannot win over them.
+ */
+export function deployRoleAws(runner: Pick<Runner, "aws">, region: string, spawn: Spawn = spawnSync as unknown as Spawn): ChangeSetAws {
+  const account = runner.aws(["sts", "get-caller-identity", "--query", "Account", "--output", "text"]).stdout.trim();
+  const role = `arn:aws:iam::${account}:role/cdk-${CDK_BOOTSTRAP_QUALIFIER}-deploy-role-${account}-${region}`;
+  const answer = JSON.parse(runner.aws(["sts", "assume-role", "--role-arn", role, "--role-session-name", "rovara-protected-gate", "--output", "json"]).stdout) as {
+    Credentials?: { AccessKeyId: string; SecretAccessKey: string; SessionToken: string };
+  };
+  if (answer.Credentials === undefined) throw new Error(`protected-resource gate: the CDK deploy role ${role} returned no credentials`);
+  const env: NodeJS.ProcessEnv = { ...process.env, AWS_ACCESS_KEY_ID: answer.Credentials.AccessKeyId, AWS_SECRET_ACCESS_KEY: answer.Credentials.SecretAccessKey, AWS_SESSION_TOKEN: answer.Credentials.SessionToken };
+  delete env.AWS_PROFILE;
+  return (args) => {
+    const done = spawn("aws", [...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    if (done.error) throw done.error;
+    return { status: done.status ?? 1, stdout: done.stdout ?? "", stderr: done.stderr ?? "" };
+  };
+}
 
 /** The part of protected.json a stack is judged under. */
 export type ProtectedPart = "controlPlane" | "runtime" | "slackOrchestrator";
@@ -22,6 +49,8 @@ export interface ProtectedGateInput {
   /** protected.json's text; the file next to the gateway's gate when absent (a test passes its own). */
   listText?: string;
   now?: () => number;
+  /** How the change set's `aws` calls run (a test passes its own spawn); the CDK deploy role's keys either way. */
+  spawn?: Spawn;
 }
 
 const NO_CHANGE_SET = /ChangeSetNotFound|does not exist|not found/iu;
@@ -37,10 +66,11 @@ export function assertNoProtectedChange(input: ProtectedGateInput): number {
   const list = parseProtected(input.listText ?? readFileSync(PROTECTED_PATH, "utf8"));
   const changeSetName = `rovara-protected-gate-${String((input.now ?? Date.now)())}`;
   const awsArgs = ["--region", region, "--stack-name", stack, "--change-set-name", changeSetName];
-  // --require-approval never is in deployArguments (no TTY: without it cdk deletes its own preview on an IAM row, see the cdk --no-execute note).
-  runner.run("npx", [...input.deployArguments, "--no-execute", "--change-set-name", changeSetName]);
+  const changeSetAws = deployRoleAws(runner, region, input.spawn);
   try {
-    const described = runner.aws(["cloudformation", "describe-change-set", ...awsArgs, "--output", "json"], true);
+    // --require-approval never is in deployArguments (no TTY: without it cdk deletes its own preview on an IAM row, see the cdk --no-execute note). Inside the try: a preview cdk created and then failed on is still deleted.
+    runner.run("npx", [...input.deployArguments, "--no-execute", "--change-set-name", changeSetName]);
+    const described = changeSetAws(["cloudformation", "describe-change-set", ...awsArgs, "--output", "json"]);
     if (described.status !== 0) {
       if (NO_CHANGE_SET.test(described.stderr)) {
         process.stdout.write(`\nProtected-resource gate: ${stack} has no changes.\n`);
@@ -59,7 +89,7 @@ export function assertNoProtectedChange(input: ProtectedGateInput): number {
     process.stdout.write(`\nProtected-resource gate: ${stack} change set judged (${String(verdict.checkedRows)} rows), no protected resource removed, replaced or rewritten.\n`);
     return verdict.checkedRows;
   } finally {
-    runner.aws(["cloudformation", "delete-change-set", ...awsArgs], true);
+    changeSetAws(["cloudformation", "delete-change-set", ...awsArgs]);
   }
 }
 
