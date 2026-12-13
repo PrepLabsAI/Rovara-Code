@@ -256,8 +256,8 @@ describe("a row whose changed files were not read is read again first (beta 2026
     hooks.current.verify = async (taskId) => { order.push(taskId); return "verified"; };
     await w.tracking.sweep({ budgetMs: 3_000 });
     expect(VERIFY_OWED_FIRST_MAX).toBe(1);
-    // The plain row (no failure) is read second; the other owed rows come after it, by the fairness order.
-    expect(order).toEqual([others[0], TASK_ID, ...others.slice(1)]);
+    // The overdue slot is second (all rows are due since 0: the first of the others in fairness order, an owed row); then the plain row (no failure, never read: fresh); the other owed rows come after it, by the fairness order.
+    expect(order).toEqual([others[0], others[1], TASK_ID, ...others.slice(2)]);
   });
 });
 
@@ -705,8 +705,42 @@ describe("150 open pull requests, two rows read a pass", () => {
     hooks.current.reconcile = async (taskId) => { order.push(taskId); return { kind: "OBSERVED" }; };
     await w.tracking.sweep({ budgetMs: 3_000 });
     expect(FRESH_FIRST_MAX).toBe(2);
-    expect(order.slice(0, FRESH_FIRST_MAX).every((id) => fresh.includes(id))).toBe(true);
-    // The third read is the longest-overdue old row (the aged slot), before the other fresh rows.
-    expect(fresh.includes(order[FRESH_FIRST_MAX]!)).toBe(false);
+    // The second read is the longest-overdue old row (the aged slot), before the other fresh rows.
+    expect(fresh.includes(order[0]!)).toBe(true);
+    expect(fresh.includes(order[1]!)).toBe(false);
+    expect(order.slice(2, 2 + FRESH_FIRST_MAX - 1).every((id) => fresh.includes(id))).toBe(true);
+  });
+
+  it("REVIEW: a webhook-heavy repository (rows woken after every read) and new no-CI pull requests cannot take both slots of every pass: the longest-overdue row is still read (prod 2026-12-10)", async () => {
+    const w = await world();
+    const tracking = prodLike(w);
+    const old = await crowd(w);
+    // Due three hours ago and never read since: the row the overdue slot exists for.
+    const stale = old[100]!;
+    await set(w, stale, { nextAttemptAt: w.clock.ms - 3 * 3_600_000 });
+    const crowdRest = old.filter((id) => id !== stale);
+    // Three busy pull requests: CI events wake each of them after every read.
+    const busy = old.slice(0, 3);
+    for (const id of busy) await wakeMergeTracking(w.h.store, id, w.clock.ms);
+    const read: string[] = [];
+    const newReadFirstPass: boolean[] = [];
+    hooks.current.reconcile = async (taskId) => { read.push(taskId); return { kind: "OBSERVED", nextAt: w.clock.ms + 5 * 60_000 }; };
+    let passes = 0;
+    while (!read.includes(stale) && passes < 10) {
+      passes += 1;
+      // A new pull request with no CI every pass.
+      const [opened] = await w.addTasks(1, 500 + passes) as [string];
+      const before = read.length;
+      await tracking.sweep({ budgetMs: 20_000 });
+      newReadFirstPass.push(read.slice(before).includes(opened));
+      await keepDue(w, crowdRest.filter((id) => !busy.includes(id)));
+      w.clock.ms += 60_000;
+      for (const id of busy) await wakeMergeTracking(w.h.store, id, w.clock.ms);
+    }
+    // Read in the first pass: the overdue slot is the second of every pass, after one fresh row.
+    expect(read).toContain(stale);
+    expect(passes).toBe(1);
+    // And every new pull request is still read in the pass it first appears in.
+    expect(newReadFirstPass.every(Boolean)).toBe(true);
   });
 });

@@ -146,8 +146,8 @@ const isFresh = (row: DueRow): boolean => penaltyOf(row) === 0 && (row.lastAttem
 /**
  * The order a pass reads its rows in. First a row whose changed files were not read from the code host (its tier is owed: the description says "not tested" until it is read), at most `VERIFY_OWED_FIRST_MAX` of them, however
  * many failed attempts it has (beta 2026-12-08: a failed read sorted behind every row with fewer attempts and eight rows were deferred every pass, so it was never read again). Then the fresh rows (`isFresh`), at most
- * `FRESH_FIRST_MAX` of them. Next, ONE slot is kept for the row that has waited longest past its due time, when that is more than `OVERDUE_FIRST_MS` and whatever its attempts: aging beats the attempts penalty, so every row is read within a
- * bounded wait. The rest follow in fairness order (the fewest failed attempts, then the longest since the last attempt), so the owed, the fresh and the overdue rows cannot take the whole pass either.
+ * `FRESH_FIRST_MAX` of them. ONE slot, the second of the pass (after the first owed or fresh row), is kept for the row that has waited longest past its due time, when that is more than `OVERDUE_FIRST_MS` and whatever its attempts: aging
+ * beats the attempts penalty, so every row is read within a bounded wait. The rest follow in fairness order (the fewest failed attempts, then the longest since the last attempt), so the owed, the fresh and the overdue rows cannot take the whole pass either.
  */
 const orderDue = (rows: readonly DueRow[], at: number): DueRow[] => {
   const ordered = [...rows].sort(dueOrder);
@@ -157,7 +157,9 @@ const orderDue = (rows: readonly DueRow[], at: number): DueRow[] => {
   // The longest overdue of the others (the first in fairness order among equals), only when it is past the bound.
   const oldest = ordered.filter((row) => !first.includes(row)).reduce<DueRow | undefined>((best, row) => (best === undefined || row.nextAttemptAt < best.nextAttemptAt ? row : best), undefined);
   const aged = oldest !== undefined && at - oldest.nextAttemptAt > OVERDUE_FIRST_MS ? [oldest] : [];
-  return [...first, ...aged, ...ordered.filter((row) => !first.includes(row) && !aged.includes(row))];
+  // The overdue row is SECOND (after one owed or fresh row), never behind all of them: a pass reads two rows on prod, and rows woken after every read (a busy repository's CI events) or a feedback read that keeps asking
+  // for one more poll are fresh every pass, so behind two fresh rows the overdue one would never be read (prod 2026-12-10).
+  return [...first.slice(0, 1), ...aged, ...first.slice(1), ...ordered.filter((row) => !first.includes(row) && !aged.includes(row))];
 };
 
 // ---- the session timeline and the milestone hook
@@ -623,8 +625,11 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
     let read = 0;
     do {
       if (now() >= deadline || read >= DUE_SCAN_MAX) break;
-      const page = await store.query({ pk: "WORKFLOW_MERGE_RECOVERY", sk: { op: "beginsWith", prefix: "TASK#" }, limit: Math.min(100, DUE_SCAN_MAX - read), ...(scan.cursor === undefined ? {} : { cursor: scan.cursor }) });
-      read += page.items.length;
+      const limit = Math.min(100, DUE_SCAN_MAX - read);
+      const page = await store.query({ pk: "WORKFLOW_MERGE_RECOVERY", sk: { op: "beginsWith", prefix: "TASK#" }, limit, ...(scan.cursor === undefined ? {} : { cursor: scan.cursor }) });
+      // The rows the page READ, not the ones it returned: the hosted index is shared by every company and its store hands back this company's rows only, so counting those let a company with few rows read the whole index
+      // in one pass (each page about 200 items of the pass's 1000) and run the pass out before any pull request was read.
+      read += limit;
       // Shared recovery index: establish ownership BEFORE reading tracking state, calling a host, or settling/deleting a row (the pass checks the task record itself before it reads a row: `loadTask`).
       due.push(...await ownedByMark(page.items.flatMap((row) => { const candidate = dueRowOf(row); return candidate === undefined ? [] : [candidate]; })));
       scan.cursor = page.cursor;
