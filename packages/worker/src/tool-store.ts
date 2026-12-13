@@ -71,10 +71,66 @@ export interface StoreIo {
   rustInstall(unpacked: string, prefix: string): Promise<void>;
 }
 
+/** A download that did not arrive, with the host that did not answer (a redirect's target is named, not the first URL) and how it failed. Nothing was installed. */
+export class ToolDownloadError extends Error {
+  constructor(readonly host: string, readonly kind: "blocked" | "timed_out" | "status" | "other", readonly status?: number) {
+    super(`the download from ${host} ${kind === "status" ? `answered ${String(status)}` : kind === "timed_out" ? "timed out" : kind === "blocked" ? "was blocked or refused" : "failed"}`);
+    this.name = "ToolDownloadError";
+  }
+}
+
+const MAX_REDIRECTS = 5;
+const HOST_WORDS = /^[a-z0-9.-]{1,60}$/u;
+const hostOf = (url: string): string => { const host = new URL(url).hostname.toLowerCase(); return HOST_WORDS.test(host) ? host : "an address Rovara cannot name"; };
+/** A fetch that fails before an answer: a timeout, or a name or connection that was refused (the DNS firewall answers NXDOMAIN for a host that is not allowed: `ENOTFOUND`). */
+const failureKind = (error: unknown): "blocked" | "timed_out" | "other" => {
+  const name = error instanceof Error ? error.name : "";
+  if (name === "TimeoutError" || name === "AbortError") return "timed_out";
+  return error instanceof TypeError ? "blocked" : "other";
+};
+
+/**
+ * `fetch`, following redirects ONE HOP AT A TIME (https only, at most five) so a failure names the host it happened at: `services.gradle.org` answers with a 301 to `downloads.gradle.org`, and a firewall that blocks the second name
+ * must say that name, not the first. Throws `ToolDownloadError`; returns a response that is ok and has a body.
+ */
+export async function fetchFollowing(url: string, timeoutMs: number, fetcher: typeof fetch = fetch): Promise<Response> {
+  let current = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    const host = hostOf(current);
+    let response: Response;
+    try { response = await fetcher(current, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs) }); }
+    catch (error) { throw new ToolDownloadError(host, failureKind(error)); }
+    if (response.status >= 300 && response.status < 400) { current = await redirectTarget(response, current, host); continue; }
+    if (!response.ok || response.body === null) { await response.body?.cancel().catch(() => undefined); throw new ToolDownloadError(host, "status", response.status); }
+    return response;
+  }
+  throw new ToolDownloadError(hostOf(current), "other");
+}
+
+/** Where a redirect leads (https only); a redirect with no usable place is an answer that failed. */
+async function redirectTarget(response: Response, from: string, host: string): Promise<string> {
+  await response.body?.cancel().catch(() => undefined);
+  const location = response.headers.get("location");
+  let next: URL | undefined;
+  try { next = location === null ? undefined : new URL(location, from); } catch { next = undefined; }
+  if (next === undefined || next.protocol !== "https:") throw new ToolDownloadError(host, "status", response.status);
+  return next.toString();
+}
+
+/** The words after `needs Gradle 8.14.9; ` for a download that did not arrive (at most 140 characters, no text of a response), or undefined for any other error. */
+export function downloadFailureWords(error: unknown): string | undefined {
+  if (!(error instanceof ToolDownloadError)) return undefined;
+  switch (error.kind) {
+    case "blocked": return `the download from ${error.host} was blocked`;
+    case "timed_out": return `the download from ${error.host} timed out`;
+    case "status": return `the download from ${error.host} answered ${String(error.status)}`;
+    default: return `the download from ${error.host} failed`;
+  }
+}
+
 export const REAL_IO: StoreIo = {
   async download(url, to, limit) {
-    const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
-    if (!response.ok || response.body === null || !response.url.startsWith("https://")) throw new Error(`the download answered ${String(response.status)}`);
+    const response = await fetchFollowing(url, DOWNLOAD_TIMEOUT_MS);
     const hash = createHash("sha256");
     const hash512 = createHash("sha512");
     let bytes = 0;
@@ -91,8 +147,7 @@ export const REAL_IO: StoreIo = {
     return { bytes, sha256: hash.digest("hex"), sha512: hash512.digest("hex") };
   },
   async checksum(url) {
-    const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(60_000) });
-    if (!response.ok || !response.url.startsWith("https://")) throw new Error(`the checksum answered ${String(response.status)}`);
+    const response = await fetchFollowing(url, 60_000);
     return (await response.text()).slice(0, 4_096);
   },
   async unzip(archive, into) {
@@ -256,11 +311,19 @@ export interface StoreView {
   root(tool: StoreTool, version: string): string | undefined;
   /** Installs `tool` `version` from the manifest (outside every sandbox); resolves to its folder, or to why it could not be (the words that follow `needs Java 8; `). */
   install(tool: StoreTool, version: string): Promise<{ root: string } | { failed: string }>;
-  /** A Gradle or Maven distribution (installed on first need, outside every sandbox), or why it could not be had. Optional: a view without it offers none. */
-  distribution?(tool: DistributionTool, key: string): Promise<InstalledDistribution | { failed: string }>;
+  /**
+   * A Gradle or Maven distribution (installed on first need, outside every sandbox), or why it could not be had. Optional: a view without it offers none. `detail`: the REAL reason, in words that follow `needs Gradle 8.14.9; `
+   * ("the download from downloads.gradle.org was blocked"), set when the worker knows it (a download that did not arrive, a checksum that did not match); absent for any other failure, which reads the fixed sentence.
+   */
+  distribution?(tool: DistributionTool, key: string): Promise<InstalledDistribution | { failed: string; detail?: string }>;
 }
 
-export function createStoreView(root: string, manifest: readonly ToolEntry[] = TOOL_MANIFEST, io: StoreIo = REAL_IO): StoreView {
+/** Where an install that failed is said, for the worker's log: one JSON line a person can read in CloudWatch. `reason` is the worker's own words; `error` the first line of what was thrown (never a response body). */
+export type InstallLog = (event: { event: "tool-store.install_failed"; tool: string; version: string; reason: string; error: string }) => void;
+const consoleInstallLog: InstallLog = (event) => { console.log(JSON.stringify({ component: "worker", ...event })); };
+const firstLine = (error: unknown): string => (error instanceof Error ? error.message : String(error)).split("\n")[0]!.slice(0, 200);
+
+export function createStoreView(root: string, manifest: readonly ToolEntry[] = TOOL_MANIFEST, io: StoreIo = REAL_IO, log: InstallLog = consoleInstallLog): StoreView {
   const find = (tool: StoreTool, version: string): ToolEntry | undefined => entriesOf(tool, manifest).find((entry) => entry.version === version);
   return {
     offered: (tool) => entriesOf(tool, manifest).map((entry) => entry.version),
@@ -269,13 +332,26 @@ export function createStoreView(root: string, manifest: readonly ToolEntry[] = T
       const entry = find(tool, version);
       if (entry === undefined) return { failed: "Rovara's tool list does not have it" };
       try { return { root: await installTool(root, entry, io) }; }
-      catch (error) { return { failed: error instanceof ToolArchiveMismatchError ? "its download did not match the checksum Rovara pins" : "Rovara could not install it into its tool store" }; }
+      catch (error) {
+        const failed = error instanceof ToolArchiveMismatchError ? "its download did not match the checksum Rovara pins" : downloadFailureWords(error) ?? "Rovara could not install it into its tool store";
+        safely(() => log({ event: "tool-store.install_failed", tool, version, reason: failed, error: firstLine(error) }));
+        return { failed };
+      }
     },
     async distribution(tool, key) {
       const spec = distributionSpec(tool, key);
       if (spec === undefined) return { failed: "Rovara cannot read that version" };
       try { return await installDistribution(root, spec, io); }
-      catch (error) { return { failed: error instanceof ToolArchiveMismatchError ? "its download did not match the vendor's published checksum" : "Rovara could not install it into its tool store" }; }
+      catch (error) {
+        const detail = error instanceof ToolArchiveMismatchError ? "its download did not match the vendor's published checksum" : downloadFailureWords(error);
+        const failed = detail ?? "Rovara could not install it into its tool store";
+        // The real reason goes to the worker's log, whatever the check later says.
+        safely(() => log({ event: "tool-store.install_failed", tool, version: key, reason: failed, error: firstLine(error) }));
+        return { failed, ...(detail === undefined ? {} : { detail }) };
+      }
     },
   };
 }
+
+/** A log that throws must never turn a failed install into a thrown one. */
+function safely(work: () => void): void { try { work(); } catch { /* the log is best effort */ } }

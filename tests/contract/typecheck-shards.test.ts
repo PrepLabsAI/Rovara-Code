@@ -12,6 +12,7 @@ import {
   interpretTscRun,
   parseOptions,
   planShards,
+  shardHeapMb,
   rootReferences,
   runShards,
   shardTsconfig,
@@ -119,6 +120,14 @@ describe("typecheck shard planning and options", () => {
     expect(defaultJobs(16 * 1024 ** 3, 4)).toBe(2);
     expect(defaultJobs(8 * 1024 ** 3, 4)).toBe(1);
     expect(defaultJobs(16 * 1024 ** 3, 2)).toBe(1);
+  });
+
+  it("runs unit-a-k with its own larger heap (it aborted at 4096 MB), never below a larger --heap, and every other shard at the requested heap", () => {
+    const shards = planShards();
+    const unitAK = shards.find((s) => s.name === "unit-a-k")!;
+    expect(shardHeapMb(unitAK, DEFAULT_HEAP_MB)).toBe(6144);
+    expect(shardHeapMb(unitAK, 8192)).toBe(8192);
+    for (const shard of shards.filter((s) => s.name !== "unit-a-k")) expect(shardHeapMb(shard, DEFAULT_HEAP_MB), shard.name).toBe(DEFAULT_HEAP_MB);
   });
 
   it("builds tsc arguments with a 4 GB per-shard heap by default", () => {

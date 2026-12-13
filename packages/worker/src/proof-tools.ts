@@ -10,12 +10,13 @@
 // What stays workspace-trusted, by decision, is listed in the design (the libraries a lockfile names: node_modules, .venv, Maven's local repository, Go's module cache, uv's wheel cache, NuGet packages): the same trust a proof run
 // already gives `node_modules`. This file never starts a process and downloads nothing.
 import { existsSync } from "node:fs";
-import { lstat, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { CommandRuntime } from "./devcontainer.js";
 import { SANDBOX_CACHE_DIRECTORY, homeCacheEnvironment } from "./home-cache.js";
 import { machineCatalogue, programsOf, runtimeFor, type Catalogue } from "./runtime-select.js";
-import { provideWrappers, refusal as wrapperRefusal, type WrapperRefusal } from "./proof-wrappers.js";
+import { provideWrappers, refusal as wrapperRefusal, wrapperFoldersIn, type WrapperRefusal } from "./proof-wrappers.js";
 import { toolStoreRoot } from "./tool-store.js";
 
 /** The clean homes of proof commands: `<workspace>/.agentx-cache/proof-home`. Inside the sandbox's own cache folder so it is ignored, never committed, token-scanned and pruned like it (home-cache.ts). */
@@ -111,7 +112,7 @@ export async function prepareProofHome(rootPath: string): Promise<void> {
   // The one file in Gradle's home is Rovara's own: tasks always run (never UP-TO-DATE or FROM-CACHE from earlier output) and the build cache is off, whatever the project's gradle.properties says.
   await mkdir(join(home, "gradle", "init.d"));
   await writeFile(join(home, "gradle", "init.d", GRADLE_INIT_FILE), GRADLE_INIT_SCRIPT, { flag: "wx", mode: 0o644 });
-  // And the one properties file: no daemon (a daemon in a proof round is a second JVM and a registry of stopped ones; beta trial 4 stopped twice with only "Starting a Gradle Daemon" printed), whatever the project's own gradle.properties
+  // And the one properties file: offline from the trusted data, no daemon (a daemon in a proof round is a second JVM and a registry of stopped ones; beta trial 4 stopped twice with only "Starting a Gradle Daemon" printed), whatever the project's own gradle.properties
   // says (the user home's file wins over the project's), alongside the GRADLE_OPTS that says the same for the client.
   await writeFile(join(home, "gradle", GRADLE_PROPERTIES_FILE), GRADLE_PROPERTIES, { flag: "wx", mode: 0o644 });
   // npm's user and global config: two empty, read-only files of the clean home, so no `.npmrc` of the image, the home or the workspace cache reaches a proof command, and npm still starts.
@@ -126,7 +127,11 @@ export async function prepareProofHome(rootPath: string): Promise<void> {
 
 const GRADLE_INIT_FILE = "rovara-proof.gradle";
 const GRADLE_PROPERTIES_FILE = "gradle.properties";
-export const GRADLE_PROPERTIES = "org.gradle.daemon=false\norg.gradle.vfs.watch=false\norg.gradle.caching=false\n";
+/**
+ * `org.gradle.offline=true`: a check resolves from the trusted dependency data only (`modules-2`, prefetched with the network in a clean container: dependency-store.ts); a dependency that is not there fails at once with Gradle's "No cached version
+ * available for offline mode" instead of waiting on a network the round does not have. The wrapper's own distribution is placed before the command starts (proof-wrappers.ts) and does not depend on it.
+ */
+export const GRADLE_PROPERTIES = "org.gradle.daemon=false\norg.gradle.vfs.watch=false\norg.gradle.caching=false\norg.gradle.offline=true\n";
 /** Groovy; applied to every build in this Gradle home. `setRerunTasks` is `--rerun-tasks`, `setBuildCacheEnabled(false)` is `--no-build-cache`. */
 export const GRADLE_INIT_SCRIPT = "gradle.startParameter.setRerunTasks(true)\ngradle.startParameter.setBuildCacheEnabled(false)\n";
 
@@ -174,6 +179,25 @@ export async function proofRuntimeFor(rootPath: string, cwd: string, catalogue: 
   } catch { wrappers = [wrapperRefusal({ tool: "gradle" }), wrapperRefusal({ tool: "maven" })]; }
   if (wrappers.length === 0) return runtime;
   return { ...runtime, refuse: (text) => runtime.refuse?.(text) ?? wrappers.find((wrapper) => programsOf(text).some((program) => wrapper.runs(program)))?.sentence };
+}
+
+/**
+ * GET READY: what a check's `./gradlew` or `./mvnw` could not be given for this repository, in words (`needs Gradle 8.14.9; the download from downloads.gradle.org was blocked`). It does what a proof command does before it starts: for each wrapper
+ * folder it provides the distribution the wrapper names (installing it into the tool store, which is also what makes the first check fast), into a clean home that is deleted again. A read that fails says nothing (best effort).
+ */
+export async function wrapperRefusalsIn(directory: string, catalogue: Catalogue = machineCatalogue(true)): Promise<string[]> {
+  const sentences = new Set<string>();
+  const scratch = await mkdtemp(join(tmpdir(), "rovara-wrappers-"));
+  try {
+    const root = await realpath(resolve(directory));
+    let at = 0;
+    for (const folder of await wrapperFoldersIn(root)) {
+      at += 1;
+      const homes = { gradle: join(scratch, `gradle-${String(at)}`), maven: join(scratch, `maven-${String(at)}`) };
+      for (const refusal of await provideWrappers(root, folder, catalogue.store, homes).catch(() => [])) sentences.add(refusal.sentence);
+    }
+  } catch { /* nothing readable: nothing to say */ } finally { await rm(scratch, { recursive: true, force: true }).catch(() => undefined); }
+  return [...sentences];
 }
 
 /** The tool store of this machine's environment for a proof command, or undefined (none set, or not a plain path). */

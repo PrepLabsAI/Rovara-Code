@@ -44,6 +44,9 @@ const BASE_AGENT_ALLOW_DOMAINS: readonly string[] = [
   "services.gradle.org", "plugins.gradle.org", "static.rust-lang.org", "api.foojay.io", "api.adoptium.net",
   // The plugin portal answers a plugin jar with a redirect to its artifact host (owner decision 2026-12-12): download only, exact name.
   "plugins-artifacts.gradle.org",
+  // services.gradle.org answers every distribution (and its .sha256) with a 301 to downloads.gradle.org, so a wrapper's Gradle, and the tool store's, cannot be installed without it (beta trial 4, 2026-12-13: every Gradle check read
+  // "needs Gradle 8.14.9; Rovara could not provide it" while this name answered NXDOMAIN). Download only, exact name. Maven's distribution host (repo.maven.apache.org) does not redirect and is already above.
+  "downloads.gradle.org",
   // Private Maven packages (PRIVATE-REGISTRIES, owner 2026-12-12): GitHub Packages' Maven registry, read access only, exact name. GitHub may redirect a download to a storage host that is not named in its documentation; if an install
   // from it reports a name that does not resolve, that host is the one to add here (a beta check), by its exact name.
   "maven.pkg.github.com",

@@ -55,15 +55,22 @@ export function proofRoundOrReason(input: ProofRoundWiring): { round: ProofRound
     // The folders a round's container mounts: on a hosted worker its containers are siblings on the host's Docker, so a bind of the worker container's own /tmp would be an empty folder on the host. The setup's clean copy uses the same
     // folder (one the worker and Docker see at the same path, hidden from the agent's sandbox); where there is none, the round is not made and says so.
     mountableScratch: (prefix) => defaultCopyRoot({ ...process.env, ...environment }, input.sharedFolders?.base, input.sharedFolders?.runtimeRoot, prefix),
-    newSandbox: (rootPath, purpose) => {
-      // CLEAN-PROOF-2: a task with a model helper has its model names blocked in the working sandbox. A round's container blocks the same names (so a check never reaches a real model host), but is NOT on the helper's network and does not
-      // own the helper (the working sandbox does): the names then point at an address nothing answers, which is "blocked by name". The prefetch holds no project code and needs no block.
-      const block = purpose === "prefetch" ? undefined : input.sandbox?.modelHostBlock();
-      const made = taskSandboxFor(shell, { rootPath, taskId: `${input.operationId}-${purpose}`, ...(block === undefined ? {} : { modelBlock: { block } }) });
-      if (made === undefined) throw new Error("this worker has no task sandbox to make a clean round in");
-      return made;
-    },
+    newSandbox: roundSandboxFactory(input, shell),
   }) };
+}
+
+/**
+ * The containers of a round (its sides, the prefetch, the install). CLEAN-PROOF-2: a task with a model helper has its model names blocked in the working sandbox. Every container of a round blocks the same names (so a check never reaches a real
+ * model host), but is NOT on the helper's network and does not own the helper (the working sandbox does): the names then point at an address nothing answers, which is "blocked by name". The prefetch is blocked the same way: Gradle's
+ * prefetch runs the side's own build logic (the candidate's, for the candidate side) with the network, and it must never reach a model host the working sandbox could not.
+ */
+export function roundSandboxFactory(input: Pick<ProofRoundWiring, "sandbox" | "operationId">, shell: TaskShellSelection): (rootPath: string, purpose: "round" | "prefetch" | "install") => TaskSandbox {
+  return (rootPath, purpose) => {
+    const block = input.sandbox?.modelHostBlock();
+    const made = taskSandboxFor(shell, { rootPath, taskId: `${input.operationId}-${purpose}`, ...(block === undefined ? {} : { modelBlock: { block } }) });
+    if (made === undefined) throw new Error("this worker has no task sandbox to make a clean round in");
+    return made;
+  };
 }
 
 /** Why this stage cannot make a clean round (the words the results carry when it is a task with test services), or undefined when it can. */
