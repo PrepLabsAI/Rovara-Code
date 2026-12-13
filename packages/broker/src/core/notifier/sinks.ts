@@ -11,7 +11,7 @@ import { sendLinearActivity } from "./sender.js";
 export function chatSink(adapterFor: (channel: string) => Pick<ChannelAdapter, "deliver"> | undefined, now: () => number): Sink {
   return {
     async send(binding, notice, meta) {
-      if (binding.kind !== "slack") throw new Error("a chat sink takes only chat bindings");
+      if (binding.kind !== "slack" && binding.kind !== "chat") throw new Error("a chat sink takes only chat bindings");
       const adapter = adapterFor(binding.conversation.channel);
       if (adapter === undefined) throw new Error("the chat adapter is unavailable");
       await channelMessageSink(adapter, binding.conversation.channel, now).send(binding, notice, meta);
