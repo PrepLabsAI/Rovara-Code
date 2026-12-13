@@ -1,5 +1,6 @@
 // The seams of the answer service (lead 4, J1). The service is channel-neutral and holds no provider, no key and no code host: the model, the code and the person's standing come in through these.
 import type { CitationFileReader } from "../citations/citation-check.js";
+import type { RecordedInput } from "./recording.js";
 
 // ---- The model ------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
@@ -17,6 +18,7 @@ export class AnswerModelRefused extends Error {
 }
 
 export interface AnswerModelTurn {
+  recording?: Pick<RecordedInput, "frames" | "pcm"> | undefined;
   /** The fixed rules. Never holds wiki, code or the person's words. */
   system: string;
   /** Everything else the model reads this turn: the question, earlier turns and tool results, each framed as data. */

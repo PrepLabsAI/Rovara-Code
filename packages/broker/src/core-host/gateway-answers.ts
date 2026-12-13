@@ -22,6 +22,7 @@ import type { TaskKeyTokens } from "./offered-models-http.js";
 import { AnswersGatewayError, createGatewayAnswerModel, type AnswersGateway, type AnswersGatewayRefusal } from "../core/answers/gateway-model.js";
 import type { AnswerModel } from "../core/answers/ports.js";
 import { gatewayCallUsd } from "./gateway-call-price.js";
+import { ASTRA, RECORDING_PATH, astraBlocks, requestBody } from "./recording-wire.js";
 import { runPriceReader } from "./run-price-http.js";
 import { readGatewayModelAccess, readGatewayUrl } from "./gateway-model-access.js";
 
@@ -54,7 +55,7 @@ const PAUSE_STATUSES: readonly number[] = [403, 422];
  * combined company cap count the call). The company is the caller's to bind and is checked here.
  */
 export async function mintAnswersCallToken(input: { signer: TokenSigner; issuer: string; companyId: OrgId; project: string; model: string; runPrice: (model: string) => Promise<RunPrice | undefined>; answerKey?: string; now?: () => number; /** SOURCE-PIN: the company's allowed AI sources, signed into the token as `srcs` (a read that fails refuses the token). */ sourcePin?: SourcePinReader | undefined }): Promise<string> {
-  if (!OrgIdSchema.safeParse(input.companyId).success || !AGENTX_NAME_PATTERN.test(input.project) || !CORE_CLAUDE_AGENT_MODEL.test(input.model)) throw new Error("not a valid answers token request");
+  if (!OrgIdSchema.safeParse(input.companyId).success || !AGENTX_NAME_PATTERN.test(input.project) || (!CORE_CLAUDE_AGENT_MODEL.test(input.model) && input.model !== ASTRA)) throw new Error("not a valid answers token request");
   const key = input.answerKey ?? `answer:a${randomUUID().replace(/-/gu, "").slice(0, 31)}`;
   if (!ANSWER_KEY.test(key)) throw new Error("not a valid answers token request");
   const describer: TaskTokenDescriber = {
@@ -107,8 +108,8 @@ const whole = (value: unknown): value is number => typeof value === "number" && 
 export function createHttpAnswersGateway(options: HttpAnswersGatewayOptions): AnswersGateway {
   const origin = readGatewayUrl({ [CORE_MODEL_GATEWAY_URL_VARIABLE]: options.gatewayUrl });
   if (typeof origin !== "string") throw new Error("the answers gateway address is not an https origin");
-  if (!CORE_CLAUDE_AGENT_MODEL.test(options.model)) throw new Error("the answers model is not a Claude model id");
-  const url = `${origin}${ANSWERS_MESSAGES_PATH}`;
+  if (!CORE_CLAUDE_AGENT_MODEL.test(options.model) && options.model !== ASTRA) throw new Error("the answers model is not a Claude model id");
+  const url = origin + (options.model === ASTRA ? RECORDING_PATH : ANSWERS_MESSAGES_PATH);
   const send = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -123,7 +124,10 @@ export function createHttpAnswersGateway(options: HttpAnswersGatewayOptions): An
   async function tokenFor(reservation: Open, input: Parameters<AnswersGateway["call"]>[0]): Promise<string> {
     let price: RunPrice | undefined;
     try { price = await options.runPrice(reservation.companyId, options.model); } catch { throw refused("unavailable"); }
-    const bound = gatewayCallUsd(price, { system: input.system, user: input.transcript, maxOutputTokens: Math.min(input.maxOutputTokens, OUTPUT_TOKENS_MAX) });
+    if (options.model === ASTRA && (price?.provider !== "openai" || price.model !== ASTRA || price.catalogModel !== ASTRA)) throw refused("source_unsupported");
+    // Reserve more than the gateway's largest supported image bound per frame, plus 45s of audio and wire overhead.
+    const media = input.recording === undefined ? 0 : 4096 + (options.model === ASTRA ? 32768 : 5040) * input.recording.frames.length;
+    const bound = gatewayCallUsd(price, { system: input.system, user: input.transcript, extraTokens: media, maxOutputTokens: Math.min(input.maxOutputTokens, OUTPUT_TOKENS_MAX) });
     if (bound === undefined || price === undefined || input.signal.aborted) throw refused("unavailable");
     if (bound > input.remainingCents / 100) throw refused("over_budget");
     try {
@@ -175,7 +179,7 @@ export function createHttpAnswersGateway(options: HttpAnswersGatewayOptions): An
         const response = await send(url, {
           method: "POST",
           headers: { "content-type": "application/json", "x-api-key": token, "anthropic-version": "2023-06-01" },
-          body: JSON.stringify({ model: options.model, max_tokens: Math.min(input.maxOutputTokens, OUTPUT_TOKENS_MAX), system: input.system, messages: [{ role: "user", content: input.transcript }] }),
+          body: requestBody(options.model, input),
           signal: controller.signal,
           // The token goes to the gateway only: a redirect is never followed (it would resend the key elsewhere), and is a failed call.
           redirect: "manual",
@@ -195,7 +199,8 @@ export function createHttpAnswersGateway(options: HttpAnswersGatewayOptions): An
         throw refused("unavailable");
       }
       if (response.status !== 200) throw refused("unavailable");
-      const blocks = Array.isArray(body?.content) ? body.content as Array<{ type?: unknown; text?: unknown }> : undefined;
+      const content = options.model === ASTRA ? astraBlocks(body) : body?.content;
+      const blocks = Array.isArray(content) ? content as Array<{ type?: unknown; text?: unknown }> : undefined;
       if (blocks === undefined || blocks.some((block) => block === null || typeof block !== "object")) throw refused("unavailable");
       const answer = blocks.filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text as string).join("");
       const tokens = whole(body?.usage?.input_tokens) && whole(body?.usage?.output_tokens) ? { input: body.usage.input_tokens, output: body.usage.output_tokens } : undefined;
@@ -227,10 +232,10 @@ export function hostedAnswersModelName(env: NodeJS.ProcessEnv, agentModel: strin
  * (ROVARA_CORE_MODEL_GATEWAY_URL with its agent model), the install can sign task tokens, and the model that answers (ROVARA_CORE_ANSWERS_MODEL, else the agent model; L4-AM) is a Claude model (other model-id families are a follow-up to the current answers model setting). A broken setting is not a failure here: the task flow's own wiring refuses loudly, and answers stay "not set up". One gateway serves every company
  * (a reservation carries its company; the model returned for a company can open reservations for that company only).
  */
-export function hostedAnswersModel(env: NodeJS.ProcessEnv, taskTokens: (() => TaskKeyTokens | undefined) | undefined, fetchImpl?: typeof fetch): ((companyId: OrgId) => AnswerModel | undefined) | undefined {
+export function hostedAnswersModel(env: NodeJS.ProcessEnv, taskTokens: (() => TaskKeyTokens | undefined) | undefined, fetchImpl?: typeof fetch, use?: "recording"): ((companyId: OrgId) => AnswerModel | undefined) | undefined {
   const settings = readGatewayModelAccess(env);
   if (settings === undefined || "problem" in settings) return undefined;
-  const model = hostedAnswersModelName(env, settings.route.alias);
+  const model = use === "recording" ? ASTRA : hostedAnswersModelName(env, settings.route.alias);
   if (model === undefined) return undefined;
   let tokens: TaskKeyTokens | undefined;
   try { tokens = taskTokens?.(); } catch { return undefined; }

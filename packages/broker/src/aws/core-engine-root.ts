@@ -1670,6 +1670,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
           environmentSession: { repositories: sessionRepositories({ companyId: runtime.companyId, projects: runtime.flow.deps.projects, registry }), image: workerImageSource({ env, read: inputs.gatewayParameters }) },
           answers: {
             model: answersModel(),
+            astra: hostedAnswersModel(env, taskTokens, undefined, "recording"),
             // Lead 4 L4-AK2g: this company's own lessons host answers its briefing (never another company's); absent where the lessons switch does not cover it.
             briefing: answersBriefingOf(runtime.companyId, (id) => lessonsByCompany.get(id)?.host),
             standing: setupRunStanding,

@@ -11,7 +11,7 @@ export interface AnswersGateway {
   /** Whether the company has the answers purpose and a connected key (checked before anything is counted). */
   available(input: { companyId: string }): Promise<boolean>;
   reserve(input: { companyId: string; project: string; personId: string; idempotencyKey: string; ceilingCents: number }): Promise<{ reservationId: string }>;
-  call(input: { reservationId: string; system: string; transcript: string; maxOutputTokens: number; signal: AbortSignal; remainingCents: number }): Promise<{ text: string; model: string; tokens?: { input: number; output: number } | undefined; costCents?: number | undefined }>;
+  call(input: { reservationId: string; recording?: AnswerModelTurn["recording"]; system: string; transcript: string; maxOutputTokens: number; signal: AbortSignal; remainingCents: number }): Promise<{ text: string; model: string; tokens?: { input: number; output: number } | undefined; costCents?: number | undefined }>;
   /** Settles what was spent (the unused part of the reservation is released). `costCents` absent: the call could not be priced and the gateway settles at the reserved ceiling. */
   settle(input: { reservationId: string; costCents?: number | undefined }): Promise<void>;
 }
@@ -45,7 +45,7 @@ export function createGatewayAnswerModel(gateway: AnswersGateway, companyId: str
       return {
         async complete(turn: AnswerModelTurn): Promise<AnswerModelReply> {
           try {
-            return await gateway.call({ reservationId: reservation.reservationId, system: turn.system, transcript: turn.transcript, maxOutputTokens: turn.maxOutputTokens, signal: turn.signal, remainingCents: turn.remainingCents });
+            return await gateway.call({ reservationId: reservation.reservationId, ...(turn.recording === undefined ? {} : { recording: turn.recording }), system: turn.system, transcript: turn.transcript, maxOutputTokens: turn.maxOutputTokens, signal: turn.signal, remainingCents: turn.remainingCents });
           } catch (error) { throw refusalOf(error); }
         },
         async finish(spent) {

@@ -33,6 +33,18 @@ describe("the suggest route through the deployed API's guards", () => {
   }
   const post = (path: string, body: unknown = {}) => ({ method: "POST", path, headers: {}, body: JSON.stringify(body) });
 
+  it("requires a signed-in member with project access to prepare a recording", async () => {
+    const { app, companyOf, caller } = await over();
+    const standing = vi.fn(async () => ({ access: "none" as const }));
+    const routes = createCoreDevRoutes({ app, companyOf, wiring: () => ({ ...WIRED, answers: { standing, repositories: async () => undefined } }) });
+    const request = post("/v1/app/projects/alpha/code/recording-draft");
+    expect((await routes.route(request, { ...caller, scriptToken: { tokenId: "stk_aaaaaaaaaaaaaaaaaaaa" } }))?.statusCode).toBe(403);
+    expect((await routes.route(request, { ...caller, principal: { ...caller.principal, personId: "no-membership" } }))?.statusCode).toBe(401);
+    expect(standing).not.toHaveBeenCalled();
+    expect((await routes.route(request, caller))?.statusCode).toBe(404);
+    expect(standing).toHaveBeenCalledWith(caller.principal.personId, FAKE_COMPANY, "alpha");
+  });
+
   it("serves the member company's own suggestion, refuses a script token (403) and a caller with no company (401) before anything is read, and says 'not on the core yet' when unwired", async () => {
     const { app, companyOf, caller } = await over();
     const standing = vi.fn(async () => ({ access: "view" as const }));

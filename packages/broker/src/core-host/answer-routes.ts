@@ -19,6 +19,7 @@ import { createWikiStore } from "../core/wiki/store.js";
 import type { SetupRunStanding } from "./standing.js";
 
 export interface HostedAnswersWiring {
+  astra?: ((companyId: OrgId) => AnswerModel | undefined) | undefined;
   /** The person's standing on the project in THIS company, read live. Throws when it cannot be read. */
   standing(personId: string, companyId: OrgId, project: string): Promise<SetupRunStanding>;
   /**
