@@ -1,5 +1,6 @@
 import { SCENARIO_PROOF_WORDS, scenarioProofOf, type ScenarioProofInput, type ScenarioProofReason, type ScenarioProofResult } from "./scenario-proof.js";
 import { testRequirementProofOf, testRequirementSentence, type TestRequirementInput, type TestRequirementReason } from "./test-requirement-proof.js";
+import { proofNote, type CaveatKind } from "./proof-notes.js";
 import type { SignInMark } from "./sign-in-mark.js";
 import type { TestReviewOutcome } from "./test-review-verdict.js";
 import { signedInProofWords, type SignedInProofReason } from "./signed-in-plan.js";
@@ -40,10 +41,9 @@ export interface RequirementProofVerdict {
 }
 
 /** A check that could not run and did not change the claim's verdict: which kind, and the sentence ("the page check couldn't run: the app did not start"). */
-export interface CouldNotRunNote { kind: "page" | "signed_in"; note: string }
-const KIND_WORDS: Readonly<Record<CouldNotRunNote["kind"], string>> = { page: "the page check", signed_in: "the signed-in check" };
-/** The fixed note for a page or signed-in check that could not run: its own sentence without the leading "Couldn't check:". */
-export const couldNotRunNoteOf = (kind: CouldNotRunNote["kind"], words: string): string => `${KIND_WORDS[kind]} couldn't run: ${words.replace(/^(?:Couldn't check|Browser check)\s*[:-]\s*/iu, "").replace(/\.$/u, "")}`;
+export interface CouldNotRunNote { kind: "page" | "signed_in" | CaveatKind; note: string }
+/** The fixed note for a page or signed-in check that could not run (the one label function, `proofNote`): its own sentence without the leading "Couldn't check:". */
+export const couldNotRunNoteOf = (kind: CouldNotRunNote["kind"], words: string): string => (kind === "page" || kind === "signed_in" ? proofNote("could_not_run", `${kind}: ${words}`) : proofNote(kind));
 
 export interface RequirementProofInput {
   tests?: TestRequirementInput | undefined;

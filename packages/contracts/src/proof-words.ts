@@ -175,7 +175,7 @@ function missingWords(counts: ProofCounts): string[] {
  * Undefined when no requirement carries one. A note never turns a verdict: the requirements sentence beside it still says what is proven.
  */
 export function proofNotesSentence(proof: ProofSummary): string | undefined {
-  const notes = [...new Set(consistentProof(proof).requirements.flatMap((requirement) => requirement.notes ?? []))];
+  const notes = [...new Set([...consistentProof(proof).requirements.flatMap((requirement) => requirement.notes ?? []), ...proof.checks.flatMap((check) => check.notes ?? [])])];
   if (notes.length === 0) return undefined;
   const shown = notes.slice(0, 3).map((note) => note.replace(/\.$/u, ""));
   return `Note: ${shown.join("; ")}${notes.length > 3 ? `; and ${String(notes.length - 3)} more` : ""}.`;

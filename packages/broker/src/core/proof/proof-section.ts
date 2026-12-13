@@ -38,6 +38,8 @@ export interface ProofContext {
   testProof?: TestProof | undefined;
   /** Dependencies actually used by the workflow's recorded check results. Optional reader input; old writers need not supply it. */
   checkDependencies?: ProofTableInput["checkDependencies"];
+  /** What each check carries that a person should know (the one caveat model, proof-notes.ts), by plan check id. */
+  checkCaveats?: ProofTableInput["checkCaveats"];
   realModelRun?: ProofTableInput["realModelRun"];
   /** Proof and evidence P8: the evidence pack for this code and how much of it the pull request shows (see evidence-lines.ts). Used only when the pack is bound to the workflow's candidate digest. */
   evidence?: ProofEvidenceContext | undefined;
@@ -128,7 +130,7 @@ const STATE_WORDS: Record<ProofEvidence["state"], string> = { proven: "passed, f
 const stateWordsOf = (item: ProofEvidence): string => (item.alreadyFailing === true ? ALREADY_FAILING_WORDS : STATE_WORDS[item.state]);
 
 /** The notes of a row beside its verdict ("the page check couldn't run: the app did not start"): fixed sentences, made inert for the table cell. Empty when the row has none. */
-const notesOf = (row: ProofRow): string => (row.ruleVerdict?.notes === undefined || row.ruleVerdict.notes.length === 0 ? "" : ` (${row.ruleVerdict.notes.map((note) => inertLine(note, 200).replace(/[|\r\n]/gu, " ")).join("; ")})`);
+const notesOf = (row: ProofRow): string => (row.notes === undefined || row.notes.length === 0 ? "" : ` (${row.notes.map((note) => inertLine(note, 200).replace(/[|\r\n]/gu, " ")).join("; ")})`);
 
 /** What `buildProofSummary` needs to judge browser assertions: the recorded assertions, the candidate and approved-plan digests they must carry, and the roles each requirement names. */
 export type AssertionFacts = Pick<ProofSummaryInput, "assertions" | "candidateDigest" | "planDigest" | "requirementRoles">;
@@ -256,7 +258,7 @@ function pushReasonLines(lines: string[], table: ProofTable, workflow: WorkflowS
 function proofTableOf(workflow: WorkflowSnapshot, proof: ProofContext | undefined, changedFiles: ChangedFilesRead | undefined, plan: PlanDocument, designLinks: ProofTableInput["designLinks"]): ProofTable {
   return buildProofTable({
     plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
-    checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
+    checkDependencies: proof?.checkDependencies, ...(proof?.checkCaveats === undefined ? {} : { checkCaveats: proof.checkCaveats }), realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
     ...pageCheckInputOf(plan, proof?.pageAssertions), ...signedInInputOf(plan, proof?.signedInRows),
     ...(designLinks === undefined ? {} : { designLinks }), ...testRulesOf(proof, changedFiles),
   });

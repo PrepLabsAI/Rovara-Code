@@ -25,21 +25,23 @@ const PASSED_ON_OLD = { checkId: "readiness:0", label: SUITE.label, granularity:
 const LINT_ITEM = { checkId: "readiness:1", label: LINT.label, granularity: "check", verdict: "not_applicable", reason: "not_a_test_check" };
 const stamped = (item: object) => ({ schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 10, proofRules: PROOF_RULES_VERSION, items: [item, LINT_ITEM] }) as never;
 
-function workflowOf(): WorkflowSnapshot {
+function workflowOf(results?: Array<{ checkId: string; status: "PASS" | "FAILED" | "UNKNOWN" }>): WorkflowSnapshot {
   const review = (role: "CRITIC" | "SECURITY") => ({ operationId: randomUUID(), candidateDigest: CODE.digest, role, provider: "test", version: "1", status: "PASS", findings: [], readOnly: true, recordedAt: now });
-  return WorkflowSnapshotSchema.parse({
+  const workflow = WorkflowSnapshotSchema.parse({
     ...createWorkflowSnapshot({ taskId, ownerId: "a".repeat(64), now, definitionVersion: "1.1.0" }),
     stage: "PULL_REQUEST", state: "READY", candidate: CODE,
     checkPolicy: { required: [], optional: [], selectedOptionalIds: [], proposed: [SUITE, LINT] },
     verification: { candidateDigest: CODE.digest, producer: "agentx-worker-checks", environmentId: "ws-1", recordedAt: now, results: [{ checkId: "proposed-1", status: "PASS" }, { checkId: "proposed-2", status: "PASS" }] },
     reviews: [review("CRITIC"), review("SECURITY")], flow: { rulesVersion: 1, tier: { level: "standard", kinds: ["code_config"], source: "diff", reasons: [], at: now } },
   });
+  // A snapshot that is ready for a pull request has passing checks; a case about a check that did not pass reads the results as recorded (not parsed again).
+  return results === undefined || workflow.verification === undefined ? workflow : { ...workflow, verification: { ...workflow.verification, results } };
 }
 const planOf = (over: Partial<PlanDocument>): PlanDocument => ({
   schemaVersion: 1, title: "Change", why: [{ text: "Do it.", author: "Priya" }], notChanging: [], risks: [], decisions: [], claims: [{ id: "1", text: "x" }], ...over,
 });
 /** The table's rows for a plan whose one test check was measured (`item`) and (optionally) reviewed, with the code host's file list as given. */
-function rowsOf(plan: PlanDocument, item: object, options: { reviewed?: boolean; files?: Array<{ repository: string; path: string; added: number; removed: number }>; testPath?: string; extra?: Partial<ProofContext> } = {}) {
+function rowsOf(plan: PlanDocument, item: object, options: { results?: Array<{ checkId: string; status: "PASS" | "FAILED" | "UNKNOWN" }>; reviewed?: boolean; files?: Array<{ repository: string; path: string; added: number; removed: number }>; testPath?: string; extra?: Partial<ProofContext> } = {}) {
   const testPath = options.testPath ?? "tests/test_new.py";
   const patched = [{ path: testPath, status: "added", patch: "@@ -0,0 +1,2 @@\n+def test_new():\n+    assert thing() == 1" }];
   const context: ProofContext = {
@@ -47,7 +49,7 @@ function rowsOf(plan: PlanDocument, item: object, options: { reviewed?: boolean;
     ...(options.reviewed === undefined ? {} : { testRules: { reviews: options.reviewed ? { [testReviewKey("proposed-1")]: REVIEWED } : {}, testSources: testSourcesOf(patched) } }),
   };
   const files = { files: options.files ?? [{ repository: "app", path: "app/main.py", added: 4, removed: 0 }, { repository: "app", path: testPath, added: 5, removed: 0 }], complete: true };
-  return proofParts(workflowOf(), context, files)!.table.rows;
+  return proofParts(workflowOf(options.results), context, files)!.table.rows;
 }
 const rowById = (rows: ReturnType<typeof rowsOf>, id: string) => rows.find((row) => row.claimId === id)!;
 
@@ -182,7 +184,8 @@ describe("owner 12-13: a page or signed-in check that couldn't run never pulls a
     const rows = rowsOf(pagePlan, PROVES_CHANGE, { reviewed: true });
     const row = rowById(rows, "1");
     expect(row.result).toBe("proven");
-    expect(row.ruleVerdict).toMatchObject({ result: "proven", notes: ["the page check couldn't run: the check did not run on the change"] });
+    expect(row.ruleVerdict).toMatchObject({ result: "proven" });
+    expect(row.notes).toEqual(["the page check couldn't run: the check did not run on the change"]);
     expect(row.evidence.some((item) => item.kind === "page_check")).toBe(false);
     const record = buildProofSummary({ table: { rows, notTested: [] }, checkResults: [], pictures: [] });
     expect(record.requirements[0]).toMatchObject({ id: "1", status: "proven", state: "proven", notes: ["the page check couldn't run: the check did not run on the change"] });
@@ -214,5 +217,56 @@ describe("finding 9: 'Safe to merge' never stands beside a required tick", () =>
   it("control: nothing missing still reads Safe to merge", () => {
     const record: ProofSummary = { ...EMPTY_PROOF, level: "proven", requirements: [proven], checks: [{ name: "unit", result: "pass", link: "" }] };
     expect(proofSafeSentence(record)).toMatchObject({ tone: "safe" });
+  });
+});
+
+describe("owner 12-13: the ONE caveat model: no check that couldn't run, or a fake that failed, lowers a proven requirement", () => {
+  const plan = planOf({
+    claims: [{ id: "1", text: "The report lists every order" }],
+    checks: { proposed: [SUITE, LINT], proves: { "proposed-1": ["1"], "proposed-2": ["1"] }, expectOnBase: { "proposed-1": "fail", "proposed-2": "fail" } },
+  });
+  const OTHER_PASS = [{ checkId: "proposed-1", status: "PASS" as const }];
+  const row = (second: "PASS" | "FAILED" | "UNKNOWN", extra: Partial<ProofContext> = {}) => rowById(rowsOf(plan, PROVES_CHANGE, { reviewed: true, results: [...OTHER_PASS, { checkId: "proposed-2", status: second }], extra }), "1");
+
+  // Kills: a check whose service Rovara could not start pulling a test-proven requirement down to "partly tested".
+  it("a check whose service could not start leaves the test's verdict, with a note", () => {
+    expect(row("UNKNOWN").result).not.toBe("proven");
+    const caveats = new Map([["proposed-2", [{ kind: "service_not_started" as const, detail: "Postgres" }]]]);
+    const set = row("UNKNOWN", { checkCaveats: caveats });
+    expect(set.result).toBe("proven");
+    expect(set.notes).toEqual(["the check couldn't run: Rovara could not start Postgres"]);
+  });
+  // Kills: a prompt check with no key (or at its cap) lowering the requirement.
+  it("a prompt check with no AI key leaves it Proven, with its note", () => {
+    const set = row("UNKNOWN", { checkCaveats: new Map([["proposed-2", [{ kind: "prompt_check" as const, detail: "no_key" }]]]) });
+    expect(set.result).toBe("proven");
+    expect(set.notes).toEqual(["the prompt check couldn't run: no AI key is set up for this project"]);
+  });
+  // Kills (owner rule: fakes add evidence, never a let-down): a failed fake-answered check overriding a real test's Proven.
+  it("a fake-answered check that FAILED does not override a real test's Proven, and says so", () => {
+    const fake = { checkDependencies: new Map([["proposed-2", [{ dependencyId: "stripe", trust: "made_by_rovara" as const }]]]) };
+    const set = row("FAILED", fake);
+    expect(set.result).toBe("proven");
+    expect(set.notes).toEqual(["a check against a Rovara-made fake of a service failed; that does not count against this requirement"]);
+    // The record still counts the check as failed (the check did fail); only the requirement is not lowered.
+    const record = buildProofSummary({ table: { rows: [set], notTested: [] }, checkResults: [], pictures: [] });
+    expect(record.requirements[0]).toMatchObject({ status: "proven", notes: set.notes });
+  });
+  // Kills: setting aside a check that RAN for real and failed.
+  it("a real check that ran and failed still fails the requirement", () => {
+    expect(row("FAILED").result).toBe("failed");
+    expect(row("FAILED", { checkCaveats: new Map([["proposed-2", [{ kind: "service_not_started" as const, detail: "Postgres" }]]]) }).result).toBe("failed");
+  });
+  // Kills: a set-aside check vanishing when it is the ONLY evidence (then it reads as it always did).
+  it("with nothing else to prove it, a check that couldn't run still reads Couldn't check, and a failed fake still reads as before, each with its note", () => {
+    const alone = planOf({ claims: [{ id: "1", text: "The report lists every order" }], checks: { proposed: [SUITE, LINT], proves: { "proposed-2": ["1"] }, expectOnBase: { "proposed-2": "fail" } } });
+    const fake = { checkDependencies: new Map([["proposed-2", [{ dependencyId: "stripe", trust: "made_by_rovara" as const }]]]) };
+    const failedFake = rowById(rowsOf(alone, LINT_ITEM, { results: [...OTHER_PASS, { checkId: "proposed-2", status: "FAILED" }], extra: fake }), "1");
+    expect(failedFake.result).toBe("failed");
+    expect(failedFake.notes).toHaveLength(1);
+    const notRun = rowById(rowsOf(alone, LINT_ITEM, { results: [...OTHER_PASS, { checkId: "proposed-2", status: "UNKNOWN" }], extra: { checkCaveats: new Map([["proposed-2", [{ kind: "service_not_started" as const, detail: "Postgres" }]]]) } }), "1");
+    expect(notRun.result).toBe("not_tested");
+    expect(notRun.evidence).toMatchObject([{ state: "not_checked" }]);
+    expect(notRun.notes).toEqual(["the check couldn't run: Rovara could not start Postgres"]);
   });
 });
