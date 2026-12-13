@@ -24,6 +24,7 @@ import {
   type ActorRef, type ConversationRef, type IntentAnswer, type IntentQuestion, type OrgId, type TransactItem,
 } from "@agentx/contracts";
 import { tenantIsCompanys } from "../core/channel/company.js";
+import { isDecisionWord } from "../core/notifier/plan-note-words.js";
 import { sessionPageUrl } from "../core/decisions/open-path.js";
 import { readTaskThread } from "../core/channel/threads.js";
 import { developerIdOf, taskSessionId } from "../core/sessions/create.js";
@@ -61,6 +62,8 @@ export type ChatThreadInputResult =
   | { outcome: "captured"; notice: "answers_saved" | "note_saved" | "changes_asked" }
   /** UX lane I: a note saved while the plan waits says it does not change the plan; `link` is the task's page in the web app (absent where its address is not known). */
   | { outcome: "captured"; notice: "plan_note_saved"; link?: string }
+  /** BETA FIX 1: "approve" or "reject" typed while the plan waits decides nothing in a chat and is not saved: the person is told where the decision is made. `link` is the task's page in the app (absent where its address is not known). */
+  | { outcome: "refused"; notice: "decision_typed"; link?: string }
   | { outcome: "duplicate" }
   | { outcome: "small_talk" }
   | { outcome: "refused"; notice: "not_allowed" | "answers_unclear" | "rate_limited" | "review_limit" | "not_saved" | "pull_request_open" | "mention_to_answer" | "task_closed" }
@@ -116,11 +119,14 @@ function answerOf(question: IntentQuestion, words: string): IntentAnswer | undef
   return option === undefined ? { questionId: question.id, text: [...said].slice(0, INTENT_ANSWER_MAX_CHARS).join("") } : { questionId: question.id, optionId: option.id };
 }
 
+/** The task's page in the web app, or undefined where the app's address is not known. */
+const taskPageOf = (deps: Pick<ChatThreadInputDeps, "origin">, task: { taskId: string; sessionId?: unknown }): string | undefined => sessionPageUrl(deps.origin?.(), typeof task.sessionId === "string" ? task.sessionId : taskSessionId(task.taskId));
+
 /** What a saved note is told as: an ask for changes on the open pull request says so; while the plan waits it says the note does not change the plan, and names the task's page (UX lane I), where there is one. */
 function noteSavedResult(deps: Pick<ChatThreadInputDeps, "origin">, task: { taskId: string; sessionId?: unknown }, planReview: boolean, asksChanges: boolean): ChatThreadInputResult {
   if (asksChanges) return { outcome: "captured", notice: "changes_asked" };
   if (!planReview) return { outcome: "captured", notice: "note_saved" };
-  const page = sessionPageUrl(deps.origin?.(), typeof task.sessionId === "string" ? task.sessionId : taskSessionId(task.taskId));
+  const page = taskPageOf(deps, task);
   return { outcome: "captured", notice: "plan_note_saved", ...(page === undefined ? {} : { link: page }) };
 }
 
@@ -219,13 +225,16 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   // ---- A word of the Quick or Full card, said again after its choice was taken: told so, never saved as input for the task.
   if (input.choiceWord === true) {
     if ((await acting(flow, deployed, task)) === undefined) return NOT_ALLOWED;
-    const link = sessionPageUrl(deps.origin?.(), typeof task.sessionId === "string" ? task.sessionId : taskSessionId(task.taskId));
+    const link = taskPageOf(deps, task);
     return { outcome: "refused", notice: "already_started", started: { ...(workflow.path === "QUICK" || workflow.path === "FULL" ? { path: workflow.path } : {}), ...(link === undefined ? {} : { link }) } };
   }
 
   // ---- Not waiting for answers: small talk is not input, and a message reaches Rovara only when it is MEANT for Rovara.
   // Small talk ("thanks", "ok") is never input and writes nothing, so it is told apart before anything is asked of who the person is.
   if (input.smallTalk) return { outcome: "small_talk" };
+  // BETA FIX 1: a typed decision word while the plan waits (a mention or not) is never a note and never silent: the task's owner is told the decision is made with the plan message's buttons or on the page.
+  const typed = await decisionTypedResult(deps, flow, deployed, task, text);
+  if (typed !== undefined) return typed;
   // In a channel thread a reply reaches Rovara only when it mentions Rovara (teammates talking to each other are not instructions); in a direct message with Rovara every reply does (Cursor's model).
   if (!input.mention && !isDirectMessage(input.conversation)) return { outcome: "small_talk" };
   const standing = await acting(flow, deployed, task);
@@ -244,6 +253,14 @@ export async function addChatThreadInput(deps: ChatThreadInputDeps, deployed: De
   // Already saved (a repeat, or the other copy of the same mention): nothing was written.
   if (posted.repeated) return { outcome: "duplicate" };
   return noteSavedResult(deps, task, planReview, posted.asksChanges === true);
+}
+
+/** BETA FIX 1: the answer to a typed "approve" or "reject" while the plan waits and the person is the task's owner (nothing is saved); undefined for any other reply. */
+async function decisionTypedResult(deps: Pick<ChatThreadInputDeps, "origin">, flow: TaskFlowDeps, deployed: DeployedCaller, task: NonNullable<Awaited<ReturnType<typeof readTask>>>, text: string): Promise<ChatThreadInputResult | undefined> {
+  const workflow = task.workflow;
+  if (workflow?.stage !== "PLAN_REVIEW" || workflow.state !== "WAITING" || !isDecisionWord(text) || (await acting(flow, deployed, task)) === undefined) return undefined;
+  const page = taskPageOf(deps, task);
+  return { outcome: "refused", notice: "decision_typed", ...(page === undefined ? {} : { link: page }) };
 }
 
 /** A clear question about how the task is going ("what's the status?", "any update?"), mentions removed. Anything longer or more specific is a message for the task, as before. */

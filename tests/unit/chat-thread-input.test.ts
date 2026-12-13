@@ -205,6 +205,28 @@ describe("the reply goes by what the task waits for", () => {
     });
   });
 
+  describe("BETA FIX 1: a typed decision word while the plan waits", () => {
+    it.each(["approve", "Approved!", "reject it", "approve please"])("%j is never saved as a note and never silent: the owner is told where the decision is made (a mention or not), the plan keeps waiting", async (text) => {
+      for (const mention of [false, true]) {
+        const t = await world({ state: "plan_review" });
+        const before = await t.workflow();
+        const answer = await addChatThreadInput({ ...t.threadDeps, origin: () => "https://app.example.test" }, t.owner, t.reply({ text, mention }));
+        expect(answer).toMatchObject({ outcome: "refused", notice: "decision_typed" });
+        expect((answer as { link?: string }).link).toMatch(/^https:\/\/app\.example\.test\//u);
+        expect(await t.noteCount()).toBeUndefined();
+        const after = await t.workflow();
+        expect([after.stage, after.state, after.revision]).toEqual([before.stage, before.state, before.revision]);
+      }
+    });
+
+    it("a sentence that only starts with the word is an ordinary note, and a person who may not act is told nothing of the task", async () => {
+      const t = await world({ state: "plan_review" });
+      expect(await t.send(t.owner, { text: "approve once the retry flag is added" })).toMatchObject({ outcome: "captured", notice: "plan_note_saved" });
+      expect(await t.send(t.person("person-stranger-0000000001"), { text: "approve", mention: true })).toEqual({ outcome: "refused", notice: "not_allowed" });
+      expect(await t.send(t.person("person-stranger-0000000001"), { text: "approve", mention: false })).toEqual({ outcome: "small_talk" });
+    });
+  });
+
   describe("UX lane I: the plan note says where to ask for changes", () => {
     it("names the task's page when the host knows the app's address; no link for no address or an address that is not a plain https origin", async () => {
       const t = await world({ state: "plan_review" });
