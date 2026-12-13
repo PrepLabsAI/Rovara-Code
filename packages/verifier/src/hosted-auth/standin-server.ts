@@ -145,6 +145,9 @@ export async function runStandInFromEnvironment(environment: NodeJS.ProcessEnv):
   const config = parseStandInServerConfig(readFileSync(configPath, "utf8"));
   const ledger = join(out, `${config.provider}.jsonl`);
   const record: StandInLedgerWriter = (line) => appendFileSync(ledger, `${JSON.stringify(line)}\n`);
+  // A stand-in that outlives its run (a worker killed before it removed the container) ends itself: `ROVARA_STANDIN_LIFETIME_MS`, when the host gives one. Counted from the start, so one that never gets ready ends too.
+  const lifetime = Number(environment.ROVARA_STANDIN_LIFETIME_MS);
+  if (Number.isInteger(lifetime) && lifetime >= 1_000) setTimeout(() => process.exit(0), lifetime).unref();
   const issuedFile = join(out, `${config.provider}.issued`);
   const seen = new Set<string>();
   const issued = (value: string): void => { if (seen.size < ISSUED_FILE_VALUES && !seen.has(value)) { seen.add(value); appendFileSync(issuedFile, `${JSON.stringify(value)}\n`); } };
@@ -152,8 +155,5 @@ export async function runStandInFromEnvironment(environment: NodeJS.ProcessEnv):
   const host = environment.ROVARA_STANDIN_HOST === undefined ? "0.0.0.0" : text(environment.ROVARA_STANDIN_HOST, "ROVARA_STANDIN_HOST");
   const running = config.provider === "firebase" ? await startFirebase(config, { out, host, record, issued }) : await startStandInServer(config, { host, record, issued });
   writeFileSync(join(out, `${config.provider}.ready`), "ready\n");
-  // A stand-in that outlives its run (a worker killed before it removed the container) ends itself: `ROVARA_STANDIN_LIFETIME_MS`, when the host gives one.
-  const lifetime = Number(environment.ROVARA_STANDIN_LIFETIME_MS);
-  if (Number.isInteger(lifetime) && lifetime >= 1_000) setTimeout(() => process.exit(0), lifetime).unref();
   return running;
 }

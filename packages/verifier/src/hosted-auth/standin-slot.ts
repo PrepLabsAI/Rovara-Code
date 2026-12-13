@@ -254,7 +254,12 @@ export async function prepareStandIn(input: StandInSlotInput): Promise<PrepareSt
     recordAppEgress: (host) => { if (realProviderOfHost(host) !== null || input.provider.realHosts.some((pattern) => pattern.test(host))) contact.add(host.toLowerCase()); },
     async start(signal): Promise<StandInAddresses | { refused: StandInRefusal }> {
       const created = await input.docker.run(standInRunArgs(input, plan, layout, name, tls !== null), { signal, timeoutMs: ADMIN_TIMEOUT_MS });
-      if (created.code !== 0) { await rm(layout.configPath, { force: true }).catch(() => undefined); return { refused: "stand-in-failed" }; }
+      if (created.code !== 0) {
+        // A `docker run -d` that timed out or was stopped may still have made the container: it is removed by its name, so a stand-in the run never saw start is not left running.
+        await input.docker.run(["rm", "-f", name], { signal: new AbortController().signal, timeoutMs: ADMIN_TIMEOUT_MS }).catch(() => undefined);
+        await rm(layout.configPath, { force: true }).catch(() => undefined);
+        return { refused: "stand-in-failed" };
+      }
       started = true;
       const ready = await waitUntilReady(input, layout, plan, name, signal);
       if ("ip" in ready) address = ready.ip;

@@ -142,6 +142,10 @@ describe.skipIf(skipWithoutChromium)("hosted worker: a hosted sign-in served by 
     expect(args).toContain("ROVARA_STANDIN_HOST=127.0.0.1");
     expect(args).not.toMatch(/--network-alias|--sysctl|--privileged|--add-host/u);
     expect(args).toContain("--cap-drop=ALL");
+    // It goes as it exits, and it ends itself after 15 minutes if the worker never removed it.
+    expect(w.calls.standIn[0]).toContain("--rm");
+    expect(args).toContain("ROVARA_STANDIN_LIFETIME_MS=900000");
+    expect(args).toMatch(/--read-only .*--security-opt no-new-privileges|--security-opt no-new-privileges .*--read-only/u);
     expect(await w.leftovers()).toEqual([]);
     // No key of the run is in any docker argument or in the upload.
     const keys = w.calls.appEnvs.map((env) => env["SUPABASE_ANON_KEY"]!);
