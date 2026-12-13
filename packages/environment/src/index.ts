@@ -9,4 +9,5 @@ export { readVersions } from "./scan/versions.js";
 export { MAX_WORKSPACE_DIRS, detectGoBuild, goDirectives, safeRelative, unquote } from "./scan/go.js";
 export { blankBlocks, detectJavaBuild } from "./scan/java.js";
 export * from "./scan/run.js";
+export { gradleMajorOf, otherGradle, type GradleMajor, type GradleSwap } from "./scan/gradle-swap.js";
 export * from "./profile/index.js";

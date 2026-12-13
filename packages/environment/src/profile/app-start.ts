@@ -5,6 +5,8 @@
 // `web:` line, and a docker-compose service that publishes a port. Rovara never runs a compose file as written, so a compose candidate only says the port and the service, and is `runnable: false`.
 import { ownEntries, ownGet, parseSafeYaml } from "../safe-yaml.js";
 import { readInOrder, type RepositoryReader } from "../reader.js";
+import { gradleExecutable, mavenWrapperComplete } from "../scan/java.js";
+import { nodeManagerOf } from "../scan/node.js";
 
 export type AppStartConfidence = "high" | "medium" | "low";
 export type AppStartCandidate = {
@@ -37,10 +39,6 @@ const NODE_FRAMEWORKS: ReadonlyArray<{ dependency: string; framework: string; po
   { dependency: "koa", framework: "koa", port: 3000 }, { dependency: "@nestjs/core", framework: "nestjs", port: 3000 }, { dependency: "hono", framework: "hono", port: 3000 },
 ];
 const NODE_SCRIPT_ORDER = ["dev", "start", "serve", "preview"] as const;
-const LOCK_MANAGERS: ReadonlyArray<{ lock: string; run: (script: string) => string }> = [
-  { lock: "pnpm-lock.yaml", run: (script) => `pnpm ${script}` }, { lock: "yarn.lock", run: (script) => `yarn ${script}` }, { lock: "bun.lock", run: (script) => `bun run ${script}` },
-];
-
 const depsOf = (manifest: unknown): Set<string> => new Set([...ownEntries(ownGet(manifest, "dependencies")), ...ownEntries(ownGet(manifest, "devDependencies"))].map(([name]) => name));
 
 async function packageJsonOf(reader: RepositoryReader): Promise<unknown> {
@@ -48,7 +46,11 @@ async function packageJsonOf(reader: RepositoryReader): Promise<unknown> {
   try { return JSON.parse((await reader.read("package.json")) ?? "null") as unknown; } catch { return undefined; }
 }
 
-const runLine = (reader: RepositoryReader, script: string): string => LOCK_MANAGERS.find((entry) => reader.paths.includes(entry.lock))?.run(script) ?? `npm run ${script}`;
+/** The line that runs a script with the manager the repository's lock file (or its `packageManager`) names: the scan's own reading, so an install line and a start line agree. */
+async function runLine(reader: RepositoryReader, manifest: unknown, script: string): Promise<string> {
+  const declared = ownGet(manifest, "packageManager");
+  return (await nodeManagerOf(reader, typeof declared === "string" ? { packageManager: declared } : {})).run(script);
+}
 
 /** A package.json whose scripts start something: the first of dev, start, serve, preview. A library (no such script) gives nothing. */
 export async function nodeAppStart(reader: RepositoryReader): Promise<AppStartCandidate[]> {
@@ -60,7 +62,7 @@ export async function nodeAppStart(reader: RepositoryReader): Promise<AppStartCa
   const deps = depsOf(manifest);
   const known = NODE_FRAMEWORKS.find((entry) => deps.has(entry.dependency));
   const port = portIn(body) ?? known?.port ?? 3000;
-  return [{ start: runLine(reader, script), port, health: known?.health ?? "/", framework: known?.framework ?? "node", confidence: known === undefined ? "medium" : "high", runnable: true, file: "package.json" }];
+  return [{ start: await runLine(reader, manifest, script), port, health: known?.health ?? "/", framework: known?.framework ?? "node", confidence: known === undefined ? "medium" : "high", runnable: true, file: "package.json" }];
 }
 
 // ---- Procfile
@@ -94,23 +96,32 @@ async function pythonEntry(reader: RepositoryReader, marker: RegExp): Promise<{ 
   return undefined;
 }
 
+/**
+ * What the install makes the app's program available through, as the scan's Python install does (`scan/python.ts`): `uv run ` for a uv.lock, `poetry run ` for a poetry.lock, else the project's virtual environment `.venv/bin/`.
+ * A system `uvicorn` or `python` is not the project's (Debian has `python3` only, and none of the project's packages), so a start line never runs a bare one when the project is installed.
+ */
+function pythonPrefix(paths: readonly string[]): string {
+  return paths.includes("uv.lock") ? "uv run " : paths.includes("poetry.lock") ? "poetry run " : ".venv/bin/";
+}
+
 async function djangoStart(reader: RepositoryReader): Promise<AppStartCandidate[]> {
   if (!reader.paths.includes("manage.py")) return [];
-  return [{ start: "python manage.py runserver 0.0.0.0:8000", port: 8000, health: "/", framework: "django", confidence: "high", runnable: true, file: "manage.py" }];
+  const installed = PY_MANIFESTS.some((file) => reader.paths.includes(file));
+  return [{ start: `${installed ? `${pythonPrefix(reader.paths)}python` : "python3"} manage.py runserver 0.0.0.0:8000`, port: 8000, health: "/", framework: "django", confidence: "high", runnable: true, file: "manage.py" }];
 }
 
 async function fastapiStart(reader: RepositoryReader, manifest: string): Promise<AppStartCandidate[]> {
   if (!mentions(manifest, "fastapi") && !mentions(manifest, "uvicorn") && !mentions(manifest, "starlette")) return [];
   const entry = await pythonEntry(reader, /^(\w+)\s*(?::\s*\w+\s*)?=\s*(?:fastapi\.)?(?:FastAPI|Starlette)\(/mu);
   if (entry === undefined) return [];
-  return [{ start: `uvicorn ${moduleOf(entry.file)}:${entry.variable} --host 0.0.0.0 --port 8000`, port: 8000, health: "/docs", framework: "fastapi", confidence: "high", runnable: true, file: entry.file }];
+  return [{ start: `${pythonPrefix(reader.paths)}uvicorn ${moduleOf(entry.file)}:${entry.variable} --host 0.0.0.0 --port 8000`, port: 8000, health: "/docs", framework: "fastapi", confidence: "high", runnable: true, file: entry.file }];
 }
 
 async function flaskStart(reader: RepositoryReader, manifest: string): Promise<AppStartCandidate[]> {
   if (!mentions(manifest, "flask")) return [];
   const entry = await pythonEntry(reader, /^(\w+)\s*=\s*(?:flask\.)?Flask\(/mu);
   if (entry === undefined) return [];
-  return [{ start: `flask --app ${moduleOf(entry.file)}:${entry.variable} run --host 0.0.0.0 --port 5000`, port: 5000, health: "/", framework: "flask", confidence: "high", runnable: true, file: entry.file }];
+  return [{ start: `${pythonPrefix(reader.paths)}flask --app ${moduleOf(entry.file)}:${entry.variable} run --host 0.0.0.0 --port 5000`, port: 5000, health: "/", framework: "flask", confidence: "high", runnable: true, file: entry.file }];
 }
 
 /** Django (`manage.py`), FastAPI or Starlette under uvicorn, and Flask: the framework named in the manifests and the application object found in an entry file. */
@@ -140,6 +151,22 @@ export async function goAppStart(reader: RepositoryReader): Promise<AppStartCand
   return [];
 }
 
+// ---- Rust
+
+const RUST_SERVER = /\b(?:actix_web|axum|rocket|warp|poem|tide|salvo|hyper)\b/u;
+const RUST_PORT = /(?:bind|listen|TcpListener::bind)[^\n"]{0,40}\(\s*(?:\(\s*\[[^\]\n]{0,40}\]\s*,\s*(\d{4,5})\s*\)|"[^"\n]{0,60}:(\d{4,5})")/u;
+
+/** A Cargo package with one binary (`src/main.rs`) that serves HTTP (actix-web, axum, rocket, warp, poem, tide, salvo or hyper): `cargo run`. The port is the literal one in its bind call, or 8080. A workspace or a library gives nothing. */
+export async function rustAppStart(reader: RepositoryReader): Promise<AppStartCandidate[]> {
+  if (!reader.paths.includes("Cargo.toml") || !reader.paths.includes("src/main.rs")) return [];
+  const manifest = (await reader.read("Cargo.toml")) ?? "";
+  if (!/^\[package\]/mu.test(manifest) || /^\[workspace\]/mu.test(manifest) || !RUST_SERVER.test(manifest)) return [];
+  const source = (await reader.read("src/main.rs")) ?? "";
+  const found = RUST_PORT.exec(source);
+  const port = Number(found?.[1] ?? found?.[2] ?? 8080);
+  return [{ start: "cargo run", port: validPort(port) ? port : 8080, health: "/", framework: "rust-http", confidence: "medium", runnable: true, file: "src/main.rs" }];
+}
+
 // ---- Java and Kotlin
 
 const JAVA_MANIFESTS = ["build.gradle", "build.gradle.kts", "pom.xml"] as const;
@@ -166,7 +193,8 @@ export async function javaAppStart(reader: RepositoryReader): Promise<AppStartCa
   const known = JAVA_FRAMEWORKS.find((entry) => entry.marker.test(text));
   if (known === undefined) return [];
   const gradle = manifest !== "pom.xml";
-  const tool = gradle ? (reader.paths.includes("gradlew") ? "./gradlew" : "gradle") : reader.paths.includes("mvnw") ? "./mvnw" : "mvn";
+  // The same test as the scan's: a wrapper script with no properties or jar cannot run, and a build that names Gradle 9 starts with gradle9.
+  const tool = gradle ? gradleExecutable(reader.paths, text) : mavenWrapperComplete(reader.paths) ? "./mvnw" : "mvn";
   const health = known.framework === "spring-boot" && /actuator/u.test(text) ? "/actuator/health" : "/";
   return [{ start: `${tool} ${gradle ? known.gradle : known.maven}`, port: await javaServerPort(reader), health, framework: known.framework, confidence: "high", runnable: true, file: manifest }];
 }
@@ -203,7 +231,7 @@ const RANK: Record<AppStartConfidence, number> = { high: 0, medium: 1, low: 2 };
 
 /** Every way the unit's files say the app starts, the most trusted first: a Procfile, then a framework the manifests name, then a guess, then a compose service (which is never run). */
 export async function detectAppStart(reader: RepositoryReader): Promise<AppStartCandidate[]> {
-  const found = [...await procfileAppStart(reader), ...await nodeAppStart(reader), ...await pythonAppStart(reader), ...await goAppStart(reader), ...await javaAppStart(reader), ...await composeAppStart(reader)];
+  const found = [...await procfileAppStart(reader), ...await nodeAppStart(reader), ...await pythonAppStart(reader), ...await goAppStart(reader), ...await rustAppStart(reader), ...await javaAppStart(reader), ...await composeAppStart(reader)];
   const seen = new Set<string>();
   const unique = found.filter((entry) => { const key = entry.start; if (seen.has(key)) return false; seen.add(key); return true; });
   return unique.map((entry, index) => ({ entry, index })).sort((a, b) => Number(!a.entry.runnable) - Number(!b.entry.runnable) || RANK[a.entry.confidence] - RANK[b.entry.confidence] || a.index - b.index).map((item) => item.entry);

@@ -20,6 +20,7 @@ import { removeTree } from "./registry-guard.js";
 import { testSummaryOf } from "./environment-test-summary.js";
 import { packageKeyAsk, packageKeyOfFailure, type PackageKeyRow } from "./package-key-files.js";
 import { proveAppStart, type AppStartFact } from "./environment-run-app.js";
+import { gradleMajorOf, otherGradle } from "@agentx/environment";
 
 /** The longest one check may run while getting ready (W-PREP's ten-minute rule), and the longest one install line. */
 export const CHECK_SECONDS = 600;
@@ -149,18 +150,35 @@ async function runDeterministic(ctx: RunContext, repository: SetupAgentRepositor
 async function runInstall(ctx: RunContext, runner: Runner, work: Work): Promise<void> {
   for (const line of work.install) {
     if (ctx.over() || work.trackedChanged) return;
-    const done = await runner.run(line.text, INSTALL_SECONDS);
+    const done = await runWithOtherGradle(ctx, runner, work, line, INSTALL_SECONDS);
     if (done.exitCode !== 0) { work.failed.push({ text: line.text, exitCode: done.exitCode, tail: done.tail }); return; }
   }
+}
+
+/**
+ * One line, and once more on the other Gradle major when it failed for a Gradle-version reason (environment/src/scan/gradle-swap.ts): `gradle` is 8 and `gradle9` is 9 in the image. When the other major passes, the saved line becomes the one that
+ * passed (so the clean-copy proof, the saved setup and the profile's `toolchainUsed` all say what really worked) and a note says so; when it fails too, the first failure stands and the line is left as it was.
+ */
+async function runWithOtherGradle(ctx: RunContext, runner: Runner, work: Work, line: { text: string }, seconds: number): Promise<Ran> {
+  const done = await runner.run(line.text, seconds);
+  if (done.exitCode === 0 || done.timedOut || ctx.over() || gradleMajorOf(line.text) === undefined) return done;
+  const swap = otherGradle(line.text, done.tail);
+  if (swap === undefined) return done;
+  const again = await runner.run(swap.line, seconds);
+  if (again.exitCode !== 0) return done;
+  work.notes.push(`Gradle ${swap.used === "9" ? "8" : "9"} could not build this repository (its own output said so); Gradle ${swap.used} did, so the setup runs it with ${swap.used === "9" ? "gradle9" : "gradle"}.`);
+  line.text = swap.line;
+  return again;
 }
 
 /** Each check once. A failing check is a recorded result; only "not found" is a setup problem. */
 async function runChecks(ctx: RunContext, runner: Runner, work: Work, directory: string): Promise<void> {
   for (const check of work.checks) {
     if (ctx.over() || work.trackedChanged) return;
-    const done = await runner.run(check.text, CHECK_SECONDS);
+    const scanText = check.text;
+    const done = await runWithOtherGradle(ctx, runner, work, check, CHECK_SECONDS);
     check.result = { status: done.timedOut ? "slow" : done.exitCode === 0 ? "passed" : "failed", seconds: done.seconds };
-    await noteTests(work, check, directory, done);
+    await noteTests(work, check, directory, done, scanText);
     if (!done.timedOut && NOT_FOUND_EXITS.has(done.exitCode)) { work.failed.push({ text: check.text, exitCode: done.exitCode, tail: done.tail }); return; }
   }
 }
@@ -169,9 +187,9 @@ async function runChecks(ctx: RunContext, runner: Runner, work: Work, directory:
  * ONE-PLAN 1210 M6a: a test check that ran and ended (it did not run out of time) says which tests it ran, from its own report (environment-test-summary.ts). Only a check the scan found a report path for, with the
  * same id and the same command text (a command the AI changed is not the scan's), and only the report of that run. Nothing is said when there is no report that can be believed.
  */
-async function noteTests(work: Work, check: SessionRow["checks"][number], directory: string, ran: { exitCode: number | null; timedOut: boolean; startedMs: number }): Promise<void> {
+async function noteTests(work: Work, check: SessionRow["checks"][number], directory: string, ran: { exitCode: number | null; timedOut: boolean; startedMs: number }, scanText: string = check.text): Promise<void> {
   if (check.kind !== "test" || ran.timedOut || ran.exitCode === null) return;
-  const reportPath = work.scan.checks.find((found) => found.id === check.id && found.text === check.text && found.kind === "test")?.reportPath;
+  const reportPath = work.scan.checks.find((found) => found.id === check.id && found.text === scanText && found.kind === "test")?.reportPath;
   if (reportPath === undefined) return;
   const tests = await testSummaryOf({ directory, reportPath, startedMs: ran.startedMs, passed: ran.exitCode === 0 });
   if (tests !== undefined) check.tests = tests;

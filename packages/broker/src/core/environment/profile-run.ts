@@ -6,7 +6,7 @@
 // status in the row's `app`; that is what makes Run-the-app verified. A row with no `app` (the start was not tried, did not answer, or the run was an older worker) leaves it missing with its fix.
 // M6a: Test is verified only when the run's baseline was STORED (core/test-env/setup-baseline.ts, the trusted writer): then its count is the real number of tests and `baselineRef` names where the baseline is kept. A test
 // check that ran with no stored baseline (no report that could be believed, a refused run) is not verified: it says so and its fix is to run Get ready again.
-import { boundedReader, detectAppStart, profileProject, type RepositoryReader, type StepProof, type UnitRun } from "@agentx/environment";
+import { boundedReader, detectAppStart, gradleMajorOf, profileProject, type RepositoryReader, type StepProof, type UnitRun } from "@agentx/environment";
 import type { CapabilityEvidence, DocumentStore, OrgId } from "@agentx/contracts";
 import type { ScanRepo } from "@preplabsai/rovara-code-api";
 import { changeProjectProfile } from "./profile-store.js";
@@ -23,6 +23,8 @@ export interface ProfileRow {
   outcome: string;
   reason?: string | undefined;
   verified: boolean;
+  /** The install lines the run proved (read from the full row; absent in an older caller). */
+  install?: ReadonlyArray<{ text: string }> | undefined;
   checks: ReadonlyArray<{ id: string; text: string; kind?: string | undefined; result?: { status: "passed" | "failed" | "slow"; seconds: number } | undefined }>;
   asks: ReadonlyArray<{ kind?: string | undefined; name?: string | undefined }>;
   /** N3: the app start the run saw answer 2xx on its clean copy (only on a verified row). */
@@ -47,6 +49,16 @@ function testProofOf(test: ProfileRow["checks"][number] | undefined, evidence: C
   return step === undefined ? undefined : { ...step, tests: stored?.tests ?? 0, minutes: Math.ceil(test.result.seconds / 60), baselineRef: stored?.baselineRef ?? "" };
 }
 
+/**
+ * The Gradle major the run's lines used, when one of them runs the image's own Gradle (`gradle` is 8, `gradle9` is 9; a Get ready line is swapped to the other major when the first one's output said the version was the
+ * problem, so the saved line is the one that passed). A wrapper or Maven line says nothing here.
+ */
+export function toolchainUsedOf(row: Pick<ProfileRow, "install" | "checks">): Record<string, string> | undefined {
+  const lines = [...(row.install ?? []).map((line) => line.text), ...row.checks.map((check) => check.text)];
+  const major = lines.map(gradleMajorOf).find((found) => found !== undefined);
+  return major === undefined ? undefined : { gradle: major };
+}
+
 /** What the run proved, as the profile builder reads it. Install is proven by the run's own `ok` (the clean copy ran), a check by its own result. Fixed words for a failure, never output. */
 export function unitRunOfRow(row: ProfileRow, evidence: CapabilityEvidence, now: string, baseline?: SetupBaselineOutcome): UnitRun {
   const failedInstall = row.outcome !== "ok" && row.reason === "install_failed";
@@ -59,6 +71,7 @@ export function unitRunOfRow(row: ProfileRow, evidence: CapabilityEvidence, now:
     ...(test === undefined ? {} : { test }),
     // N3: only a verified row's start counts, and only a 2xx answer (the row schema holds both; checked again here, the profile is what a browser run later reads).
     ...(row.app === undefined || !row.verified || row.app.status < 200 || row.app.status > 299 ? {} : { app: { ok: true, evidence, start: row.app.start, port: row.app.port, health: row.app.health, pages: [row.app.health] } }),
+    ...(toolchainUsedOf(row) === undefined ? {} : { toolchainUsed: toolchainUsedOf(row)! }),
     cleanCopy: row.verified,
     access: { canPush: true, evidence: { ...evidence, at: now } },
   };

@@ -90,6 +90,30 @@ describe("the worker image", () => {
     for (const line of curls) expect(line, line).toContain("--retry 5 --retry-all-errors --connect-timeout 20");
   });
 
+  // Batch TOOLCHAINS (12-12): two Gradle majors, bun, and poetry. `gradle` is 8.14 (an older build's removed-API words still work), `gradle9` is 9; each by SHA-256. Poetry comes from a requirements file that pins
+  // every package by hash, installed under the image's own Python 3.12 with no build script run; bun is one pinned binary.
+  it("carries Gradle 8.14 as `gradle` and Gradle 9 as `gradle9`, bun and poetry, each pinned", () => {
+    expect(toolsStage).toMatch(/ARG GRADLE_VERSION=8\.14\.\d+\n/);
+    expect(toolsStage).toMatch(/ARG GRADLE9_VERSION=9\.\d+\.\d+\n/);
+    expect(toolsStage).toContain("/tmp/gradle9.zip");
+    expect(toolsStage).toContain("cp -a \"/tmp/gradle9-unzipped/gradle-$GRADLE9_VERSION/.\" /opt/rovara/gradle9/");
+    expect(finalStage).toContain("/opt/rovara/gradle/bin/gradle");
+    expect(finalStage).toContain("ln -s /opt/rovara/gradle9/bin/gradle /usr/local/bin/gradle9");
+    expect(toolsStage).toMatch(/ARG BUN_VERSION=\d+\.\d+\.\d+\n/);
+    expect(toolsStage).toContain("bun-v$BUN_VERSION/bun-linux-x64.zip");
+    expect(finalStage).toContain("/opt/rovara/bun/bin/bun /opt/rovara/poetry/bin/poetry");
+    const requirements = readFileSync("environments/base/poetry-requirements.txt", "utf8");
+    expect(requirements).toMatch(/^poetry==\d+\.\d+\.\d+ \\\n/m);
+    // every requirement carries at least one hash, and the install refuses anything else
+    const entries = requirements.split("\n").filter((line) => /^[A-Za-z0-9._-]+==/.test(line));
+    expect(entries.length).toBeGreaterThan(10);
+    expect(requirements.match(/--hash=sha256:[0-9a-f]{64}/g)!.length).toBeGreaterThanOrEqual(entries.length);
+    expect(toolsStage).toContain("COPY environments/base/poetry-requirements.txt /tmp/poetry-requirements.txt");
+    expect(toolsStage).toMatch(/uv pip install [^\n]*--require-hashes --only-binary :all: -r \/tmp\/poetry-requirements\.txt/);
+    expect(toolsStage).toMatch(/uv venv --python "\/opt\/mise\/installs\/python\/\$PYTHON_VERSION\/bin\/python3\.12" \/opt\/rovara\/poetry/);
+    expect(toolsStage).toMatch(/UV_PYTHON_DOWNLOADS=never uv pip install/);
+  });
+
   it("pins uv, Docker, Compose and buildx by version and SHA-256", () => {
     expect(toolsStage).toContain("ARG UV_VERSION=0.12.20");
     expect(toolsStage).toContain("6590717592ace991ff83a63fef799e3ad9d33ecc8f96c5d6bdd732496e79337f  /tmp/uv.tgz");

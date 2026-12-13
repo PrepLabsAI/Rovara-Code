@@ -17,7 +17,8 @@ type Setup = NonNullable<Awaited<ReturnType<BuildDetector>>["setupCommands"]>;
 
 /** The install line(s) for what the repository has (uv, poetry, requirements, or the project itself), pushed onto `setup`; the tool prefix of the environment they make (`uv run `, `poetry run `, `.venv/bin/`). */
 function pythonInstall(paths: readonly string[], pyproject: { path: string; text: string } | undefined, command: (line: string, timeoutSeconds: number) => ReturnType<typeof parseCommandLine>, setup: Setup): string {
-  const venv = "python3 -m venv .venv";
+  // The image's own Python 3.12 (`python3` is Debian's 3.11, which a project written for 3.12 may not run on).
+  const venv = "python3.12 -m venv .venv";
   if (paths.includes("uv.lock")) { setup.push({ value: command("uv sync", 900), source: { path: "uv.lock", line: 1 } }); return "uv run "; }
   if (paths.includes("poetry.lock")) { setup.push({ value: command("poetry install", 900), source: { path: "poetry.lock", line: 1 } }); return "poetry run "; }
   if (paths.includes("requirements.txt")) {
@@ -29,10 +30,16 @@ function pythonInstall(paths: readonly string[], pyproject: { path: string; text
   return ".venv/bin/";
 }
 
+/** A Pipfile and nothing else that makes an environment (a uv or poetry lock, requirements.txt, a `[project]` or `[tool.poetry]` table). */
+function pipfileOnly(paths: readonly string[], pyproject: { text: string } | undefined): boolean {
+  return paths.includes("Pipfile") && !["uv.lock", "poetry.lock", "requirements.txt"].some((name) => paths.includes(name)) && !/^\[(?:project|tool\.poetry)\]/mu.test(pyproject?.text ?? "");
+}
+
+const hasPythonFiles = (paths: readonly string[]): boolean => paths.some((path) => path.endsWith(".py")) || ["pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini", "requirements.txt", "Pipfile"].some((name) => paths.includes(name));
+
 export const detectPythonBuild: BuildDetector = async (context) => {
   const { repo, cwd } = context;
-  const hasPython = repo.paths.some((path) => path.endsWith(".py")) || ["pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini", "requirements.txt"].some((name) => repo.paths.includes(name));
-  if (!hasPython) return {};
+  if (!hasPythonFiles(repo.paths)) return {};
   const found = { setupCommands: [] as NonNullable<Awaited<ReturnType<BuildDetector>>["setupCommands"]>, checks: [] as NonNullable<Awaited<ReturnType<BuildDetector>>["checks"]>, notes: [] as string[] };
   const command = (line: string, timeoutSeconds: number) => parseCommandLine(line, cwd, timeoutSeconds);
   const pyproject = await firstExisting(context, ["pyproject.toml"]);
@@ -40,6 +47,8 @@ export const detectPythonBuild: BuildDetector = async (context) => {
   const configs = [pyproject, pytestIni].filter((item) => item !== undefined);
   const requirements = await firstExisting(context, ["requirements-dev.txt", "requirements.txt"]);
 
+  // A Pipfile with nothing else to install from: pipenv is not in the image, so no install or Python command is proposed (they would run without the project's packages). Said plainly, never guessed.
+  if (pipfileOnly(repo.paths, pyproject)) return { ...found, notes: ["A Pipfile was found, and pipenv projects are not supported yet: no install or test command is proposed. Add the install and test commands by hand, or add a requirements.txt."] };
   const prefix = pythonInstall(repo.paths, pyproject, command, found.setupCommands);
   const run = (tool: string, args: string[], timeoutSeconds: number) => command(`${prefix}${tool}${args.length === 0 ? "" : ` ${args.join(" ")}`}`, timeoutSeconds);
 
