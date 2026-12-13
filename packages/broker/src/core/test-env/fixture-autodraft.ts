@@ -10,7 +10,7 @@
 //   - The model is the install's own answers model, billed to the company like any other Rovara call; the pages are fetched through the broker's own guarded outside fetch (public addresses only, https, redirects re-checked).
 import { randomBytes } from "node:crypto";
 import {
-  FIXTURE_DRAFT_REFUSAL_WORDS, OUTSIDE_DOCS_MAX_BYTES, outsideDocsSourceOf, outsideDocsUrlAllowed, projectPk, testEnvDependencyIdFromName, when,
+  FIXTURE_DRAFT_REFUSAL_WORDS, OPENAPI_FILE_NAME, OUTSIDE_DOCS_MAX_BYTES, outsideDocsSourceOf, outsideDocsUrlAllowed, projectPk, testEnvDependencyIdFromName, when,
   type DocumentStore, type FixtureDraftRefusal, type OrgId, type OutsideDocsSource, type OutsideOperation, type StoredDocument, type TestEnvProdDeny,
 } from "@agentx/contracts";
 import type { AnswerModel } from "../answers/ports.js";
@@ -135,28 +135,40 @@ export function guardedDocsPort(source: OutsideDocsSource, guarded: GuardedFetch
         if (!outsideDocsUrlAllowed(source, current)) return { ok: false, reason: "unreadable" };
         const response = await guarded(current, signal);
         if (response.status >= 300 && response.status < 400) {
-          const location = response.headers.get("location");
-          if (location === null) return { ok: false, reason: "unreadable" };
-          try { current = new URL(location, current).href; } catch { return { ok: false, reason: "unreadable" }; }
+          const next = redirectTarget(response, current);
+          if (next === undefined) return { ok: false, reason: "unreadable" };
+          current = next;
           continue;
         }
         if (response.status !== 200 || response.body === null) return { ok: false, reason: "unreadable" };
-        const chunks: Uint8Array[] = [];
-        let size = 0;
-        const reader = response.body.getReader();
-        for (;;) {
-          const { done, value } = (await reader.read()) as { done: boolean; value?: Uint8Array | undefined };
-          if (done || value === undefined) break;
-          const room = maxBytes - size;
-          chunks.push(value.length > room ? value.slice(0, room) : value);
-          size += Math.min(value.length, room);
-          if (size >= maxBytes) { await reader.cancel().catch(() => undefined); break; }
-        }
-        return { ok: true, finalUrl: current, bytes: Buffer.concat(chunks) };
+        return { ok: true, finalUrl: current, bytes: await readCapped(response.body, maxBytes) };
       }
       return { ok: false, reason: "unreadable" };
     },
   };
+}
+
+/** Where a redirect points, resolved against the address that answered; undefined when it names nowhere readable. The caller checks it against the allow-list before it is requested. */
+function redirectTarget(response: Response, current: string): string | undefined {
+  const location = response.headers.get("location");
+  if (location === null) return undefined;
+  try { return new URL(location, current).href; } catch { return undefined; }
+}
+
+/** A body read up to `maxBytes` and cut there (the rest is never read). */
+async function readCapped(body: ReadableStream<Uint8Array>, maxBytes: number): Promise<Buffer> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = body.getReader();
+  while (size < maxBytes) {
+    const { done, value } = (await reader.read()) as { done: boolean; value?: Uint8Array | undefined };
+    if (done || value === undefined) return Buffer.concat(chunks);
+    const room = maxBytes - size;
+    chunks.push(value.length > room ? value.slice(0, room) : value);
+    size += Math.min(value.length, room);
+  }
+  await reader.cancel().catch(() => undefined);
+  return Buffer.concat(chunks);
 }
 
 /** A port that serves bytes the broker already holds (the project's own OpenAPI file) for the one address they were read from. */
@@ -182,12 +194,11 @@ export function docsPageOf(source: OutsideDocsSource, operations: readonly Pick<
 
 // ---- the project's own OpenAPI file (owner decision 12-13: general fakes join the approved path)
 
-const SPEC_NAME = /^(?:openapi|swagger)\.(?:ya?ml|json)$|\.openapi\.(?:ya?ml|json)$/iu;
 export const SPEC_FILES_MAX = 8;
 
 /** The repository's own OpenAPI description for a host: the ONE file whose name says so and whose text names the host. Ambiguity (more than one such file) is none: nothing is guessed. */
 export async function ownOpenApiOf(repo: { paths: readonly string[]; read(path: string): Promise<string | undefined> }, host: string): Promise<{ path: string; text: string } | undefined> {
-  const names = repo.paths.filter((path) => SPEC_NAME.test(path.split("/").at(-1) ?? "")).slice(0, SPEC_FILES_MAX);
+  const names = repo.paths.filter((path) => OPENAPI_FILE_NAME.test(path.split("/").at(-1) ?? "")).slice(0, SPEC_FILES_MAX);
   const found: Array<{ path: string; text: string }> = [];
   for (const path of names) {
     const text = await repo.read(path);
@@ -270,6 +281,17 @@ export async function autoDraftFixtures(deps: AutoDraftDeps, input: AutoDraftInp
   return result;
 }
 
+/** The documentation to read: the admin's named address wins, then the built-in service's page, then the project's own OpenAPI file. Undefined: none. */
+async function docsToRead(deps: AutoDraftDeps, input: AutoDraftInput, service: AutoDraftInput["detection"]["services"][number], builtIn: OutsideDocsSource | undefined, guardedFetch: GuardedFetch): Promise<{ source: OutsideDocsSource; docsUrl: string; docs: DocsFetchPort } | undefined> {
+  const named = await readFixtureDocsUrl(deps.store, input.orgId, input.project, service.host).catch(() => undefined);
+  const source = named !== undefined ? adminDocsSourceOf(service.host, named.url) : builtIn;
+  const docsUrl = named !== undefined ? named.url : builtIn === undefined ? undefined : docsPageOf(builtIn, service.operations);
+  if (source !== undefined && docsUrl !== undefined) return { source, docsUrl, docs: guardedDocsPort(source, guardedFetch) };
+  const own = await input.ownSpec?.(service.host).catch(() => undefined);
+  const owned = own === undefined ? undefined : adminDocsSourceOf(service.host, own.address);
+  return own === undefined || owned === undefined ? undefined : { source: { ...owned, name: builtIn?.name ?? service.name }, docsUrl: own.address, docs: heldDocsPort(own.address, own.bytes) };
+}
+
 async function draftOne(deps: AutoDraftDeps, input: AutoDraftInput, service: AutoDraftInput["detection"]["services"][number]): Promise<{ drafted: string } | { note?: string }> {
   const { orgId, project } = input;
   const builtIn = outsideDocsSourceOf(service.host);
@@ -283,20 +305,9 @@ async function draftOne(deps: AutoDraftDeps, input: AutoDraftInput, service: Aut
     const row = { ...markKey(orgId, project, service.host), entityType: "FIXTURE_DRAFT_MARK", orgId, project, host: service.host, status, at: new Date(deps.now()).toISOString(), ...extra, ...expiryOf(deps.now() + FIXTURE_DRAFT_RETRY_MS) } as StoredDocument;
     await deps.store.put({ item: row }).catch(() => undefined);
   };
-  // The documentation to read: the admin's named address wins, then the built-in service's page, then the project's own OpenAPI file.
-  const named = await readFixtureDocsUrl(deps.store, orgId, project, service.host).catch(() => undefined);
-  let source: OutsideDocsSource | undefined;
-  let docsUrl: string | undefined;
-  let docs: DocsFetchPort | undefined;
-  if (named !== undefined) { source = adminDocsSourceOf(service.host, named.url); docsUrl = named.url; }
-  else if (builtIn !== undefined) { source = builtIn; docsUrl = docsPageOf(builtIn, service.operations); }
-  if (source !== undefined && docsUrl !== undefined) docs = guardedDocsPort(source, deps.guardedFetch);
-  if (docs === undefined) {
-    const own = await input.ownSpec?.(service.host).catch(() => undefined);
-    const owned = own === undefined ? undefined : adminDocsSourceOf(service.host, own.address);
-    if (own !== undefined && owned !== undefined) { source = { ...owned, name: builtIn?.name ?? service.name }; docsUrl = own.address; docs = heldDocsPort(own.address, own.bytes); }
-  }
-  if (source === undefined || docsUrl === undefined || docs === undefined) { await finish("no_source", { reason: "no_docs_source" }); return { note: AUTO_DRAFT_NOTES.noSource(service.name) }; }
+  const picked = await docsToRead(deps, input, service, builtIn, deps.guardedFetch);
+  if (picked === undefined) { await finish("no_source", { reason: "no_docs_source" }); return { note: AUTO_DRAFT_NOTES.noSource(service.name) }; }
+  const { source, docsUrl, docs } = picked;
   const drafted = await draftFixtureSet({ service: { ...source, name: builtIn?.name ?? service.name, host: service.host }, operations: service.operations, docsUrl, docs, model: deps.model, deny: await deps.deny(orgId, project), today: dayOf(deps.now()) });
   if (!drafted.ok) { await finish("failed", { reason: drafted.reason }); return { note: AUTO_DRAFT_NOTES.failed(service.name, drafted.reason) }; }
   const stored = await deps.fixtures.submit(orgId, project, drafted.draft.set, { actor: "rovara", recordedFrom: "written" });

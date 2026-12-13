@@ -46,13 +46,36 @@ export interface HostedFixtureDocsInput {
   now: () => number;
 }
 
+/** The project the path names, checked (a malformed name is "not found"). */
+function projectOfPath(path: string): string {
+  const match = PATH.exec(path);
+  if (match === null) throw routeNotServed();
+  let project: string;
+  try { project = decodeURIComponent(match[1]!); } catch { throw notFound(); }
+  if (!PROJECT_NAME.test(project) || !WikiProjectSchema.safeParse(project).success) throw notFound();
+  return project;
+}
+
+/** A project admin's PUT: the body checked, the change audited, the row saved (and the service's "tried" row cleared). Throws the fixed refusals. */
+async function saveNamedPage(input: HostedFixtureDocsInput, project: string): Promise<void> {
+  const { flow, companyId } = input;
+  let raw: unknown;
+  try { raw = input.request.body === undefined || input.request.body === "" ? undefined : JSON.parse(input.request.body) as unknown; } catch { raw = undefined; }
+  const body = PutBodySchema.safeParse(raw);
+  if (!body.success || !isFixtureHost(body.data.host)) throw agentXError("CONFIG_INVALID", FIXTURE_DOCS_WORDS.badRequest);
+  if (adminDocsSourceOf(body.data.host, body.data.url) === undefined) throw agentXError("CONFIG_INVALID", FIXTURE_DOCS_WORDS.badAddress);
+  const personId = input.principal.personId;
+  const event: AuditEvent = {
+    eventId: `project.settings_changed:fake_docs:${companyId}:${project}:${personId}:${createHash("sha256").update(`${body.data.host}\n${body.data.url}`).digest("hex").slice(0, 32)}`, companyId, at: new Date(input.now()).toISOString(),
+    actor: { type: "person", id: personId }, action: "project.settings_changed", subject: { type: "project", id: project }, details: { project, setting: "fake_docs", host: body.data.host },
+  };
+  await input.audit.record(event);
+  if (!(await saveFixtureDocsUrl(flow.store, companyId, project, { host: body.data.host, url: body.data.url, setBy: personId, at: new Date(input.now()).toISOString() }))) throw agentXError("CONFIG_INVALID", FIXTURE_DOCS_WORDS.badAddress);
+}
+
 export async function routeHostedFixtureDocs(input: HostedFixtureDocsInput): Promise<BrokerResponse> {
   try {
-    const match = PATH.exec(input.path);
-    if (match === null) throw routeNotServed();
-    let project: string;
-    try { project = decodeURIComponent(match[1]!); } catch { throw notFound(); }
-    if (!PROJECT_NAME.test(project) || !WikiProjectSchema.safeParse(project).success) throw notFound();
+    const project = projectOfPath(input.path);
     const { flow, companyId } = input;
     let standing: SetupRunStanding;
     try { standing = await input.wiring.standing(input.principal.personId, companyId, project); } catch { throw unavailable(); }
@@ -70,18 +93,7 @@ export async function routeHostedFixtureDocs(input: HostedFixtureDocsInput): Pro
     if (input.request.method === "GET") return json(200, await view());
     if (input.request.method !== "PUT") throw routeNotServed();
     if (!manage) throw agentXError("FORBIDDEN", FIXTURE_DOCS_WORDS.notAllowed);
-    let raw: unknown;
-    try { raw = input.request.body === undefined || input.request.body === "" ? undefined : JSON.parse(input.request.body) as unknown; } catch { raw = undefined; }
-    const body = PutBodySchema.safeParse(raw);
-    if (!body.success || !isFixtureHost(body.data.host)) throw agentXError("CONFIG_INVALID", FIXTURE_DOCS_WORDS.badRequest);
-    if (adminDocsSourceOf(body.data.host, body.data.url) === undefined) throw agentXError("CONFIG_INVALID", FIXTURE_DOCS_WORDS.badAddress);
-    const personId = input.principal.personId;
-    const event: AuditEvent = {
-      eventId: `project.settings_changed:fake_docs:${companyId}:${project}:${personId}:${createHash("sha256").update(`${body.data.host}\n${body.data.url}`).digest("hex").slice(0, 32)}`, companyId, at: new Date(input.now()).toISOString(),
-      actor: { type: "person", id: personId }, action: "project.settings_changed", subject: { type: "project", id: project }, details: { project, setting: "fake_docs", host: body.data.host },
-    };
-    await input.audit.record(event);
-    if (!(await saveFixtureDocsUrl(flow.store, companyId, project, { host: body.data.host, url: body.data.url, setBy: personId, at: new Date(input.now()).toISOString() }))) throw agentXError("CONFIG_INVALID", FIXTURE_DOCS_WORDS.badAddress);
+    await saveNamedPage(input, project);
     return json(200, await view());
   } catch (error) {
     if (error instanceof AgentXError) return error.code === "PROJECT_NOT_FOUND" ? errorAnswer(notFound()) : errorAnswer(error);

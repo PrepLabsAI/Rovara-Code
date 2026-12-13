@@ -52,7 +52,15 @@ export function requiredFeaturesForTestPlan(plan: TestEnvTaskPlan): string[] {
 export function withoutUnsupportedAutoServices(kind: string, payload: Record<string, unknown>, listed: readonly string[], log: (entry: { event: string }) => void): void {
   const plan = payload["testEnvironment"] as TestEnvTaskPlan | undefined;
   if (kind !== "task" || plan === undefined || plan.autoDerived !== true) return;
-  if (featuresForTestPlan(undefined, plan).filter((feature) => feature.startsWith(TEST_SERVICES_FEATURE_PREFIX)).every((feature) => listed.includes(feature))) return;
+  const served = (candidate: TestEnvTaskPlan): boolean => featuresForTestPlan(undefined, candidate).filter((feature) => feature.startsWith(TEST_SERVICES_FEATURE_PREFIX)).every((feature) => listed.includes(feature));
+  if (served(plan)) return;
+  // FAKES-PROD, per dependency: a worker that cannot serve a fake still gets the other derived services; only the fakes are left out.
+  const withoutFakes = (plan.dependencies ?? []).filter((dependency) => dependency.backing !== "fake");
+  if (withoutFakes.length > 0 && withoutFakes.length < (plan.dependencies ?? []).length && served({ ...plan, dependencies: withoutFakes })) {
+    payload["testEnvironment"] = { ...plan, dependencies: withoutFakes };
+    log({ event: "test_services.auto_fakes_dropped_unsupported_worker" });
+    return;
+  }
   const { dependencies: _dependencies, autoDerived: _auto, ...rest } = plan;
   void _dependencies; void _auto;
   payload["testEnvironment"] = rest;

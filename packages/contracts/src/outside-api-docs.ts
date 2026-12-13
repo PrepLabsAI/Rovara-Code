@@ -91,14 +91,42 @@ export const FIXTURE_DRAFT_REFUSAL_WORDS: Readonly<Record<FixtureDraftRefusal, s
  * (its trust class stays "Made by Rovara" in the evidence of every dependency).
  */
 export const DOCS_FAKE_APPROVAL_WORDS = "Drafted by Rovara from the service's public API documentation. Nothing uses it until a person approves it; a request it has no answer for fails.";
+/** The same words for a set drafted from the project's own OpenAPI file. */
+export const OPENAPI_FAKE_APPROVAL_WORDS = "Drafted by Rovara from the project's own OpenAPI file. Nothing uses it until a person approves it; a request it has no answer for fails.";
 const DocsFakeServiceSchema = plain(60);
 export const docsFakeServiceSchema = DocsFakeServiceSchema;
-export const docsFakeLabel = (service: string): string => `against a Rovara-made fake of ${service} (from its public API docs)`;
-/** "Rovara also tested this against a fake of Stripe built from its public API docs: passed". */
-export const docsFakeAlsoTestedLine = (service: string, passed = true): string => `Rovara also tested this against a fake of ${service} built from its public API docs: ${passed ? "passed" : "did not pass"}`;
+// The ONE place that says where an approved fake came from (owner decision 12-13: a set drafted from the project's own OpenAPI file is approved, pinned and read like a docs fake, and says so). The worker's mark is the service
+// name, with OPENAPI_MARK after it when the set was drafted from an OpenAPI file; a reader that prints the mark raw still reads true ("Stripe (OpenAPI file)"). When #2116's notes take over the caveat, only these helpers move.
+const OPENAPI_MARK = " (OpenAPI file)";
+export type DocsFakeFrom = "docs" | "openapi";
+/** A file name that says it is an OpenAPI description (`openapi.yaml`, `swagger.json`, `billing.openapi.yml`). */
+export const OPENAPI_FILE_NAME = /^(?:openapi|swagger)\.(?:ya?ml|json)$|\.openapi\.(?:ya?ml|json)$/iu;
+const GITHUB_BLOB = /^https:\/\/github\.com\/[^/]+\/[^/]+\/blob\/[^/]+\/(.+)$/u;
+/** Where a drafted set's recorded source page came from: an OpenAPI file in a repository (the project's own spec, cited by its blob address), else public API documentation. */
+export function docsFakeFromOf(sourceUrl: string): DocsFakeFrom {
+  const path = GITHUB_BLOB.exec(sourceUrl)?.[1];
+  let name: string | undefined;
+  try { name = path === undefined ? undefined : decodeURIComponent(path.split("/").at(-1) ?? ""); } catch { name = undefined; }
+  return name !== undefined && OPENAPI_FILE_NAME.test(name) ? "openapi" : "docs";
+}
+/** The worker's mark for one service a fake answered. */
+export const docsFakeMarkOf = (service: string, from: DocsFakeFrom): string => (from === "openapi" ? `${service}${OPENAPI_MARK}` : service);
+/** The names in one or more marks (a check two fakes answered is marked "A and B"), and the words for where they came from. */
+function sourceWordsOf(marks: readonly string[]): { names: string[]; from: string } {
+  const tokens = marks.flatMap((mark) => mark.split(" and "));
+  const fromSpec = tokens.filter((token) => token.endsWith(OPENAPI_MARK)).length;
+  const names = tokens.map((token) => (token.endsWith(OPENAPI_MARK) ? token.slice(0, -OPENAPI_MARK.length) : token));
+  return { names, from: fromSpec === 0 ? docsFakeFromWords("docs") : fromSpec === tokens.length ? docsFakeFromWords("openapi") : "from public API docs and an OpenAPI file" };
+}
+/** "from its public API docs" or "from its OpenAPI file". */
+export function docsFakeFromWords(from: DocsFakeFrom): string { return from === "openapi" ? "from its OpenAPI file" : "from its public API docs"; }
 const joinNames = (names: readonly string[]): string => { const unique = [...new Set(names)]; return unique.length <= 2 ? unique.join(" and ") : `${unique.slice(0, -1).join(", ")} and ${unique.at(-1)!}`; };
+/** "against a Rovara-made fake of Stripe (from its public API docs)", or "(from its OpenAPI file)". */
+export const docsFakeLabel = (mark: string): string => { const words = sourceWordsOf([mark]); return `against a Rovara-made fake of ${joinNames(words.names)} (${words.from})`; };
+/** "Rovara also tested this against a fake of Stripe built from its public API docs: passed". */
+export const docsFakeAlsoTestedLine = (mark: string, passed = true): string => { const words = sourceWordsOf([mark]); return `Rovara also tested this against a fake of ${joinNames(words.names)} built ${words.from}: ${passed ? "passed" : "did not pass"}`; };
 /** For a count line: "also tested against a Rovara-made fake of Stripe built from its public API docs". */
-export const docsFakeSupportWords = (services: readonly string[]): string => `also tested against a Rovara-made fake of ${joinNames(services)} built from its public API docs`;
+export const docsFakeSupportWords = (marks: readonly string[]): string => { const words = sourceWordsOf(marks); return `also tested against a Rovara-made fake of ${joinNames(words.names)} built ${words.from}`; };
 
 /** The service of an approved docs fake that answered a result, or undefined. Only a result that says a Rovara-made fake answered it AND names the service counts; a mark alone keeps every old reading. */
 export const docsFakeOf = (result: { madeByRovara?: true | undefined; docsFake?: string | undefined }): string | undefined => (result.madeByRovara === true ? result.docsFake : undefined);

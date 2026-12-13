@@ -3,27 +3,29 @@
 // while the fake still runs) and compares the counts: a check whose commands made a docs fake answer something is marked `madeByRovara` with `docsFake` (the service). Fail closed: a summary that cannot be read or trusted marks
 // every check that ran to a result `madeByRovara` WITHOUT the service, so it keeps the strict reading ("Made by Rovara, never change proof"); a label too many is honest, a label too few is not. Nothing a program
 // under test sent is read here, and the set itself is never read: only whether its fake was asked.
-import type { CheckEntry } from "@agentx/contracts";
+import { docsFakeFromOf, docsFakeMarkOf, type CheckEntry, type DocsFakeFrom } from "@agentx/contracts";
 import type { CheckRunners } from "./verification/checks.js";
 import type { FakeUsagePort } from "./fake-usage.js";
 
-export interface DocsFakeRound { id: string; /** The service's name as a person knows it (the plan's name for the dependency). */ service: string }
+export interface DocsFakeRound { id: string; /** The service's name as a person knows it (the plan's name for the dependency), marked when its set came from an OpenAPI file (`docsFakeMarkOf`). */ service: string }
 
-/** Whether a delivered fixture set (its JSON text) was drafted from public API documentation: `imported`, naming its source page. */
-export function isDocsFixtureSet(json: string | undefined): boolean {
-  if (json === undefined) return false;
+/** Where a delivered fixture set (its JSON text) was drafted from (`imported`, naming its source page: public API documentation or an OpenAPI file), or undefined for any other set. */
+export function docsFixtureSetFrom(json: string | undefined): DocsFakeFrom | undefined {
+  if (json === undefined) return undefined;
   try {
     const set = JSON.parse(json) as { origin?: unknown; source?: { url?: unknown } };
-    return set.origin === "imported" && typeof set.source?.url === "string";
-  } catch { return false; }
+    return set.origin === "imported" && typeof set.source?.url === "string" ? docsFakeFromOf(set.source.url) : undefined;
+  } catch { return undefined; }
 }
+/** Whether a delivered fixture set was drafted from documentation (public API docs or an OpenAPI file). */
+export const isDocsFixtureSet = (json: string | undefined): boolean => docsFixtureSetFrom(json) !== undefined;
 
 const RAN = new Set<CheckEntry["after"]>(["passed", "failed", "timed_out"]);
 const READ_LIMIT_MS = 15_000;
 
 /** The round's fakes whose delivered set was drafted from public API docs, with the service's name (the plan's name for the dependency). */
 export const docsFakeRoundsOf = (resolved: ReadonlyArray<{ fake?: { digest: string } | undefined; plan: { id: string; name: string } }>, fixtures: ReadonlyMap<string, string>): DocsFakeRound[] =>
-  resolved.flatMap((item) => (item.fake !== undefined && isDocsFixtureSet(fixtures.get(item.fake.digest)) ? [{ id: item.plan.id, service: item.plan.name }] : []));
+  resolved.flatMap((item) => { const from = item.fake === undefined ? undefined : docsFixtureSetFrom(fixtures.get(item.fake.digest)); return from === undefined ? [] : [{ id: item.plan.id, service: docsFakeMarkOf(item.plan.name, from) }]; });
 
 export function withDocsFakeMarks(runners: CheckRunners, input: { fakes: readonly DocsFakeRound[]; read: FakeUsagePort | undefined }): CheckRunners {
   const read = input.read;

@@ -3,10 +3,13 @@
 //   setup_change   the plan's own "Setup change" section (an outside service, a command, a variable name, a dependency): approving the plan approves exactly these (`plan-setup-changes.ts`).
 //   sign_up_setup  (#2106) the commands that create the test accounts the checks sign in with.   fakes (FAKES-PROD)   test_services (AUTO-SERVICES, informational)   prompt_checks (PROMPT-CHECKS)
 // The three lanes' groups are added by those lanes, through `ALSO_APPROVING_BUILDERS`.
-import { ALSO_APPROVING_KINDS, AlsoApprovingGroupSchema, redactText, type AlsoApprovingGroup, type PlanSetupChangeItem, type WorkflowSnapshot } from "@agentx/contracts";
+import { ALSO_APPROVING_KINDS, AlsoApprovingGroupSchema, docsFakeFromWords, redactText, type AlsoApprovingGroup, type DocsFakeFrom, type PlanSetupChangeItem, type WorkflowSnapshot } from "@agentx/contracts";
 
-/** What a group builder reads: the plan the card is made from (its own stored document), and the workflow it belongs to. */
-export interface AlsoApprovingInput { plan: { setupChanges?: readonly PlanSetupChangeItem[] | undefined }; workflow?: WorkflowSnapshot | undefined }
+/** A pending fake the plan would use (FAKES-PROD): the service, where its set was drafted from, the page's host, and how many calls it answers. Read from the stored set by the caller, never from a model or a worker now. */
+export interface PlanFakeLine { service: string; from: DocsFakeFrom; sourceHost: string; calls: number }
+
+/** What a group builder reads: the plan the card is made from (its own stored document), the workflow it belongs to, and (a plan card only) the pending fakes approving it also approves. */
+export interface AlsoApprovingInput { plan: { setupChanges?: readonly PlanSetupChangeItem[] | undefined }; workflow?: WorkflowSnapshot | undefined; fakes?: readonly PlanFakeLine[] | undefined }
 export type AlsoApprovingBuilder = (input: AlsoApprovingInput) => AlsoApprovingGroup | undefined;
 
 const line = (text: string, max = 240): string => redactText(text.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/gu, " ").trim()).slice(0, max);
@@ -30,8 +33,21 @@ export const setupChangeGroup: AlsoApprovingBuilder = ({ plan }) => {
   };
 };
 
+/**
+ * FAKES-PROD (owner decision 12-13): the pending fakes this task's checks would use. Approving the plan approves them, for the person who may approve the plan (core-host/plan-fakes.ts does it, through the fixture store's own lock).
+ * The company's fake cards stay as the admins' second door.
+ */
+export const fakesGroup: AlsoApprovingBuilder = ({ fakes }) => {
+  if (fakes === undefined || fakes.length === 0) return undefined;
+  return {
+    kind: "fakes", title: "Fakes the checks would use",
+    lines: fakes.slice(0, 8).map((fake) => line(`A fake of ${fake.service}, drafted ${docsFakeFromWords(fake.from)} (${fake.sourceHost}): answers ${String(fake.calls)} ${fake.calls === 1 ? "call" : "calls"}; any other request fails.`)).filter((text) => text !== ""),
+    after: "Approving the plan approves these fakes too. A check they answer is extra evidence, never a test against the real service.",
+  };
+};
+
 /** Every lane's builder, in the order of `ALSO_APPROVING_KINDS` (a lane adds its builder here). */
-export const ALSO_APPROVING_BUILDERS: readonly AlsoApprovingBuilder[] = [setupChangeGroup];
+export const ALSO_APPROVING_BUILDERS: readonly AlsoApprovingBuilder[] = [setupChangeGroup, fakesGroup];
 
 /** The groups for a plan: each builder's, in the fixed order of kinds, a group that does not read left out. A builder that throws leaves its group out, never the card. */
 export function alsoApprovingOf(input: AlsoApprovingInput): AlsoApprovingGroup[] {

@@ -143,6 +143,31 @@ async function operationOf(deps: CallbackDeps, workspaceId: string, operationId:
   return operation;
 }
 
+/** The project a `fixture-set` callback is for: the operation's own workspace's (a preparation) or its task's (this company's, this workspace's). Undefined when it cannot be read. */
+async function fixtureProjectOf(deps: CallbackDeps, operation: Pick<OperationRecord, "companyId" | "workspaceId" | "kind">): Promise<string | undefined> {
+  const located = await locateWorkspace({ store: deps.flow.store, companyId: operation.companyId }, operation.workspaceId);
+  if (located === undefined) return undefined;
+  if (operation.kind === "prepare") return nonEmpty(fromDocument<WorkspaceRecord>(located.workspace)?.projectName);
+  const pointer = fromDocument<TaskPointerRecord>(await deps.flow.store.get((await workspaceKeys(deps.flow, operation.workspaceId)).taskPointerKey()));
+  const task = pointer === undefined ? undefined : await readTask(deps.flow, pointer.taskId);
+  return task !== undefined && task.companyId === deps.flow.companyId && task.workspaceId === operation.workspaceId ? nonEmpty(task.project) : undefined;
+}
+/** A callback this install does not serve (an unknown action, or one whose part is not wired here). */
+function notServedHere(deps: CallbackDeps, action: string, method: string, bare: string): boolean {
+  if (!SERVED_ACTIONS.has(action)) return !(deps.savedEnv !== undefined && savedEnvWorkerRouteOf(method, bare) !== undefined);
+  const wired: Readonly<Record<string, unknown>> = { "setup-agent": deps.setupAgent, "wiki-build": deps.wikiBuild, "browser-evidence-sign-in": deps.browserEvidenceSignIn, [EVAL_PLAN_DELIVERY_ACTION]: deps.evalPlan, [EVAL_HEALTH_RESULT_PATH]: deps.evalHealth, [FIXTURE_SET_ACTION]: deps.fixtures };
+  return Object.hasOwn(wired, action) && wired[action] === undefined;
+}
+
+/** The `fixture-set` callback's answer for this operation (fixture-callback.ts), never cached. */
+async function answerFixtureSet(deps: CallbackDeps, operation: OperationRecord, body: unknown): Promise<BrokerResponse> {
+  const project = await fixtureProjectOf(deps, operation);
+  if (project === undefined || deps.fixtures === undefined) throw agentXError("NOT_FOUND", "that fixture set is not available to this run");
+  const answer = await handleFixtureSetCallback({ fixtures: deps.fixtures.fixtures, now: () => (deps.flow.now?.() ?? new Date()).getTime() }, { orgId: operation.companyId, project }, operation.dispatch?.payload, body);
+  return { ...json(200, answer), headers: { "content-type": "application/json", "cache-control": "no-store" } };
+}
+const nonEmpty = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined);
+
 /** The actions this install answers; any other the worker can make is "not available". */
 const PUBLICATION_CALLBACKS = { codebuild: publicationGateCallback, "pull-request": openPullRequest };
 export const SERVED_ACTIONS: ReadonlySet<string> = new Set(["codebuild", "feedback-bundles", "feedback-approval", "events", "artifacts", "result", "candidate-export", "candidate-build-source", "baseline-source", "e2e-admission", "e2e-evidence", "browser-evidence", "browser-evidence-sign-in", "pull-request", "pull-request-update", "setup-agent", "wiki-build", EVAL_PLAN_DELIVERY_ACTION, EVAL_HEALTH_RESULT_PATH, FIXTURE_SET_ACTION]);
@@ -416,8 +441,7 @@ export function createCallbackHandler(deps: CallbackDeps): (request: BrokerReque
       if (grantRoute !== undefined) return await grantRoute(deps, request, workspaceId, operationId);
       const token = request.headers[CAPABILITY_HEADER];
       if (token === undefined || token === "") throw agentXError("CALLBACK_FORBIDDEN", "callback capability is required");
-      if ((!SERVED_ACTIONS.has(action) && !(deps.savedEnv !== undefined && savedEnvWorkerRouteOf(request.method, bare) !== undefined)) || (action === "setup-agent" && deps.setupAgent === undefined) || (action === "wiki-build" && deps.wikiBuild === undefined) || (action === "browser-evidence-sign-in" && deps.browserEvidenceSignIn === undefined)
-        || (action === EVAL_PLAN_DELIVERY_ACTION && deps.evalPlan === undefined) || (action === EVAL_HEALTH_RESULT_PATH && deps.evalHealth === undefined) || (action === FIXTURE_SET_ACTION && deps.fixtures === undefined)) {
+      if (notServedHere(deps, action, request.method, bare)) {
         // A callback this install does not serve yet. The capability is still checked, so the answer tells an unauthorised caller nothing.
         capabilities.verify(token, action as CallbackAction);
         throw agentXError("NOT_FOUND", "this callback is not available on this install");
@@ -487,22 +511,8 @@ export function createCallbackHandler(deps: CallbackDeps): (request: BrokerReque
         } }, operation);
         return { ...json(200, answer), headers: { "content-type": "application/json", "cache-control": "no-store" } };
       }
-      if (action === FIXTURE_SET_ACTION) {
-        // The run's own company and project (the operation's, never the body's): an approved set its dispatched plan names, as a fresh signed address. No cache keeps it.
-        const located = await locateWorkspace({ store: deps.flow.store, companyId: operation.companyId }, operation.workspaceId);
-        let project: string | undefined;
-        if (located !== undefined) {
-          if (operation.kind === "prepare") project = fromDocument<WorkspaceRecord>(located.workspace)?.projectName;
-          else {
-            const pointer = fromDocument<TaskPointerRecord>(await deps.flow.store.get((await workspaceKeys(deps.flow, operation.workspaceId)).taskPointerKey()));
-            const task = pointer === undefined ? undefined : await readTask(deps.flow, pointer.taskId);
-            project = task !== undefined && task.companyId === deps.flow.companyId && task.workspaceId === operation.workspaceId ? task.project : undefined;
-          }
-        }
-        if (typeof project !== "string" || project === "") throw agentXError("NOT_FOUND", "that fixture set is not available to this run");
-        const answer = await handleFixtureSetCallback({ fixtures: deps.fixtures!.fixtures, now: () => (deps.flow.now?.() ?? new Date()).getTime() }, { orgId: operation.companyId, project }, operation.dispatch?.payload, bodyOf(request));
-        return { ...json(200, answer), headers: { "content-type": "application/json", "cache-control": "no-store" } };
-      }
+      // The run's own company and project (the operation's, never the body's): an approved set its dispatched plan names, as a fresh signed address. No cache keeps it.
+      if (action === FIXTURE_SET_ACTION) return await answerFixtureSet(deps, operation, bodyOf(request));
       if (action === EVAL_HEALTH_RESULT_PATH) {
         // The run's own preparation only, for the request and claim it was made for (its stored dispatch, never the body); the project is its workspace's. The broker checks the result against its own plan.
         const job = operation.kind === "prepare" ? PrepareEvalHealthSchema.safeParse((operation.dispatch?.payload as Record<string, unknown> | undefined)?.["evalHealth"]) : undefined;

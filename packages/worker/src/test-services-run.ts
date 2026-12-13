@@ -1286,6 +1286,16 @@ export async function startTaskTestServices(input: StartTaskTestServicesInput): 
   if (input.plan?.autoDerived !== true || input.plan.dependencies === undefined) return startPlannedTestServices(input);
   // AUTO-SERVICES: services no person asked for (derived from the project's own files) never fail the step. A start that fails, or is refused, becomes one note and the step runs without them, as it did before them.
   // A stop that could not be confirmed still ends the step: nothing may run after it.
+  // FAKES-PROD (integration issue 5), per dependency: a fake whose approved set cannot be delivered now is left out with its own note and the other services still start. Checked before the start, because a CHECKS run
+  // first asks for the set inside a sealed round, where a refusal would leave every check of the round unrun.
+  const planned = await withoutUndeliverableFakes(input.plan, input.fixtureSet);
+  if (planned.left.length > 0) {
+    input.onAutoServicesSkipped?.(autoServicesSkippedNote(planned.left, SENTENCES.fixtures));
+    (input.config?.log ?? defaultLog)({ event: "test-services.auto.fake_skipped" });
+    if ((planned.plan.dependencies ?? []).length === 0) return undefined;
+  }
+  input = { ...input, plan: planned.plan };
+  if (input.plan?.dependencies === undefined) return undefined;
   try {
     return await startPlannedTestServices(input);
   } catch (error) {
@@ -1297,7 +1307,26 @@ export async function startTaskTestServices(input: StartTaskTestServicesInput): 
   }
 }
 
-/** The note a step gives when the services derived from the project's files could not start: their names (catalog words), the fixed reason, and what it means for the checks. */
+/** How long the check that a fake's set can be delivered may take, per fake. */
+const FAKE_PRECHECK_MS = 15_000;
+
+/** An auto-derived plan without the fakes whose approved set the run's callback cannot deliver now (no callback, a refusal, a set that does not check), and the names of those left out. Never throws. */
+export async function withoutUndeliverableFakes(plan: TestEnvTaskPlan, callback: FixtureSetCallback | undefined): Promise<{ plan: TestEnvTaskPlan; left: string[] }> {
+  const dependencies = plan.dependencies ?? [];
+  if (!dependencies.some((dependency) => dependency.backing === "fake")) return { plan, left: [] };
+  const delivery = callback === undefined ? undefined : createFixtureDelivery(callback);
+  const left = new Set<string>();
+  for (const dependency of dependencies) {
+    if (dependency.backing !== "fake") continue;
+    const digest = dependency.fake?.fixtureSetRef;
+    const ok = delivery !== undefined && digest !== undefined && await delivery(digest, AbortSignal.timeout(FAKE_PRECHECK_MS)).then(() => true, () => false);
+    if (!ok) left.add(dependency.id);
+  }
+  if (left.size === 0) return { plan, left: [] };
+  return { plan: { ...plan, dependencies: dependencies.filter((dependency) => !left.has(dependency.id)) }, left: dependencies.filter((dependency) => left.has(dependency.id)).map((dependency) => dependency.name) };
+}
+
+/** The note a step gives when the services derived from the project's files could not start:their names (catalog words), the fixed reason, and what it means for the checks. */
 export function autoServicesSkippedNote(names: readonly string[], reason: string): string {
   const listed = [...new Set(names)].slice(0, 6).join(", ");
   return `Rovara couldn't start ${listed}: ${reason.slice(0, 300)}. This step runs without ${names.length === 1 ? "it" : "them"}; a check that needs ${names.length === 1 ? "it" : "them"} could not run for that reason, not because of the change.`;

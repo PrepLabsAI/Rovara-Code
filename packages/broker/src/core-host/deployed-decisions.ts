@@ -28,6 +28,8 @@ import { auditViaCaller } from "../core/audit-read/index.js";
 import { hostedKnownFailing } from "./known-failing.js";
 import { setupAskItems } from "./setup-ask-items.js";
 import { fixtureCardActs, fixtureCardItems } from "./fixture-card-items.js";
+import { approvePlanFakes, planFakesOf, type PlanFakesDeps } from "./plan-fakes.js";
+import type { PlanFakeLine } from "../core/task-view/also-approving.js";
 import type { FixtureStore } from "../core/test-env/fixture-store.js";
 import { createDecisionGate } from "../core/decisions/approval-gate.js";
 import { CARD_REFUSAL_OF_GATE } from "../core/decisions/performer.js";
@@ -845,6 +847,16 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     return true;
   };
 
+  /**
+   * FAKES-PROD (owner decision 12-13): a plan approved by a person the plan rule let approve it ALSO approves the pending fakes its card showed (the drafted sets of the task's project from no later than the plan). Never fails
+   * the plan's approval: a set the store refuses stays pending on the company card.
+   */
+  const fakesWithPlan = async (task: TaskRecord, personId: string, outcome: DecisionOutcome, artifact: WorkflowArtifact | undefined): Promise<void> => {
+    if (options.fixtures === undefined || outcome !== "approve" || artifact?.type !== "plan") return;
+    const approved = await approvePlanFakes({ store: deps.store, fixtures: options.fixtures }, { orgId: companyId, project: task.project, before: artifact.createdAt, actor: personId, log });
+    if (approved.length > 0) log({ event: "fixtures.approved_with_plan", companyId, taskId: task.taskId, count: approved.length });
+  };
+
   // The retired dev route's body goes to the same subject and gate as the cards; no token or body can choose an approver.
   const decideWorkflow = async (caller: DeployedDecisionCaller, taskId: string, request: WorkflowDecisionRequest): Promise<void> => {
     const decided = await planDecidedTask(caller.principal, taskId);
@@ -863,7 +875,7 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
     const { requestId, expectedRevision, artifactDigest, decision: _decision, reason, ...details } = request;
     void _decision;
     const result = await toolDecisions.gate.decide({ companyId, kind: WORKFLOW_DOCUMENT_KIND, subjectId: taskId, requestId, outcome, seen: { revision: expectedRevision, artifactDigest: artifactDigest! }, credentials: [credential], reason, details, card });
-    if (result.status !== "refused") return;
+    if (result.status !== "refused") return await fakesWithPlan(task, personId, outcome, artifact);
     if (["stale", "not_waiting", "request_id_reused", "proof_already_used"].includes(result.reason)) throw agentXError("IDEMPOTENCY_CONFLICT", "this decision is out of date; refresh the task and try again");
     // The gate's refusal says its own words (a fixed sentence, never a token): they are logged and shown, not folded into the one line "That isn't available" (beta 2026-12-12: an approval refused for its reason read as unavailable).
     log({ event: "core_engine.workflow_decision_refused", companyId, reason: result.reason, detail: result.detail });
@@ -893,7 +905,9 @@ export function deployedDecisionCards(options: DeployedDecisionCardsOptions): De
       return { kind: "refused", reason: "forbidden" };
     }
     if (credential === null || typeof credential !== "object" || credential.method !== proofs.method || typeof credential.token !== "string" || credential.token === "") return { kind: "refused", reason: "forbidden" };
-    return await run({ orgId: companyId, developerId: caller.developerId, credentials: [{ method: credential.method, token: credential.token }] }, input as PerformInput & { reason: string });
+    const done = await run({ orgId: companyId, developerId: caller.developerId, credentials: [{ method: credential.method, token: credential.token }] }, input as PerformInput & { reason: string });
+    if (done.kind === "done") await fakesWithPlan(task, personId, outcome, task.workflow?.artifacts.find((entry) => entry.sha256 === binding.artifactDigest));
+    return done;
   };
   const deployedHandler: KindHandler<DeployedDecisionCaller> = {
     approve: act("approve", (who, input) => handler.approve(who, input)),
@@ -962,7 +976,7 @@ export interface DeployedDevWiringInputs {
 }
 
 /** Lane L11's part of one company's `CoreDevWiring`: the session levels always, the decision cards with the point's proof issuer, how we work with a code host and the settings. */
-export function deployedDevWiringParts(inputs: DeployedDevWiringInputs): Pick<CoreDevWiring, "members" | "decisions" | "workflowDecision" | "playbook" | "prFeedback"> {
+export function deployedDevWiringParts(inputs: DeployedDevWiringInputs): Pick<CoreDevWiring, "members" | "decisions" | "workflowDecision" | "playbook" | "prFeedback" | "planFakes"> {
   const playbook = deployedPlaybook({ runtime: inputs.runtime, registry: inputs.registry, codeSettings: inputs.codeSettings, scans: inputs.scans });
   const decisions = inputs.decisionProofs === undefined ? undefined : deployedDecisionCards({ runtime: inputs.runtime, registry: inputs.registry, people: inputs.people, proofs: inputs.decisionProofs, ...(inputs.env === undefined ? {} : { env: inputs.env }), involvedTaskIds: (caller) => involvedTaskIds(inputs.runtime.flow.deps, caller.principal), ...(inputs.fixtures === undefined ? {} : { fixtures: inputs.fixtures }), ...(inputs.log === undefined ? {} : { log: inputs.log }) });
   return {
@@ -970,5 +984,10 @@ export function deployedDevWiringParts(inputs: DeployedDevWiringInputs): Pick<Co
     members: deployedSessionMembers(inputs.runtime.companyId, inputs.people),
     ...(decisions === undefined ? {} : { decisions, workflowDecision: decisions.decideWorkflow }),
     ...(playbook === undefined ? {} : { playbook }),
+    ...(inputs.fixtures === undefined ? {} : { planFakes: planFakesReader({ store: inputs.runtime.flow.deps.store, fixtures: inputs.fixtures }, inputs.runtime.companyId) }),
   };
 }
+
+/** FAKES-PROD: the plan card's `fakes` group lines for a project's plan stored at `before` (core-host/plan-fakes.ts; the same rule the approval reads). */
+const planFakesReader = (deps: PlanFakesDeps, companyId: OrgId) => async (project: string, before: string): Promise<PlanFakeLine[]> =>
+  (await planFakesOf(deps, companyId, project, before)).map((fake) => ({ service: fake.service, from: fake.from, sourceHost: fake.sourceHost, calls: fake.calls }));

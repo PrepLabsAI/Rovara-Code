@@ -202,11 +202,11 @@ describe("with the REAL hosted catalog (the owner starter list)", () => {
   it("the hosted environment as the broker marks it: with the starter copies mirrored, a task gets postgres; without them, nothing is derived", async () => {
     const mirrored: Record<string, string | undefined> = { ROVARA_TEST_ENVIRONMENT: "1", [HOSTED_TEST_SERVICE_IMAGES_VARIABLE]: "mirrored" };
     markHostedTestServices(mirrored);
-    const on = await world({ profile: await servicesOf(DB_FILES), catalog: "hosted", env: mirrored as NodeJS.ProcessEnv });
+    const on = await world({ profile: await servicesOf(DB_FILES), catalog: "hosted", env: mirrored });
     expect((await on.plan())?.dependencies?.map((dependency) => dependency.family)).toEqual(["postgres"]);
     const notMirrored: Record<string, string | undefined> = { ROVARA_TEST_ENVIRONMENT: "1" };
     expect(markHostedTestServices(notMirrored)).toBe("workers");
-    expect((await world({ profile: await servicesOf(DB_FILES), catalog: "hosted", env: notMirrored as NodeJS.ProcessEnv })).start.extra).toBeUndefined();
+    expect((await world({ profile: await servicesOf(DB_FILES), catalog: "hosted", env: notMirrored })).start.extra).toBeUndefined();
   });
 
   it("S3 and DynamoDB are NOT started on hosted today (the hosted catalog has no local AWS entry): no plan, and the record says why", async () => {

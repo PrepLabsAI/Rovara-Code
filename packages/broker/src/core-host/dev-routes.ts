@@ -140,6 +140,7 @@ import { createTaskActionRoutes, type TaskActionChat } from "./task-action-route
 import type { CompanyAdmin } from "../core/task-actions/types.js";
 import { isTicketUpdatesPath, routeHostedTicketUpdates, type HostedTicketUpdatesWiring } from "./ticket-updates-routes.js";
 import { isFixtureDocsPath, routeHostedFixtureDocs } from "./fixture-docs-routes.js";
+import type { PlanFakeLine } from "../core/task-view/also-approving.js";
 import { isProjectSecretsPath, routeHostedProjectSecrets, type HostedProjectSecretsWiring } from "./project-secrets-routes.js";
 import { isIntakePath, routeHostedIntake, type HostedIntakeAppWiring } from "./intake-routes.js";
 import { roleMay, taskMay } from "../developer/role-may.js";
@@ -243,6 +244,8 @@ export interface CoreDevWiring {
   decisions?: DecisionRouteDependencies<DeployedDecisionCaller>;
   /** The existing hosted approval gate, on the developer workflow-decision wire shape. */
   workflowDecision?: (caller: DeployedDecisionCaller, taskId: string, request: WorkflowDecisionRequest) => Promise<void>;
+  /** FAKES-PROD: the pending fakes a plan stored at `before` would use, for the plan card's `fakes` group (approving the plan approves them; core-host/plan-fakes.ts). Absent: no group. */
+  planFakes?: ((project: string, before: string) => Promise<readonly PlanFakeLine[]>) | undefined;
   /**
    * The owner's moves on a task already running (send back, review findings, continue; DECISIONS 198). `roundCap` is the money cap each round is held to (the task's limit and what it has
    * spent; a throw, or an unreadable spend, refuses the round). It is required so the deployment says what it holds; `async () => undefined` holds none. Served only when the runtime's
@@ -709,7 +712,7 @@ async function standingRead(target: Mounted, record: TaskRecord, caller: Deploye
 async function taskPlanCard(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, money: TaskMoneyV1 | undefined, sourceCode: boolean, reader: { membership: CompanyMembership; caller: DeployedCaller }): Promise<{ card?: PlanCardView; unavailable?: string }> {
   if (served?.view.wait?.code !== "PLAN_APPROVAL") return {};
   try {
-    const read = await planCardResultOf(textReaderOf(target.blobs), record, { paths: sourceCode, money: money === undefined ? undefined : { limitUsd: taskCostOf(money)?.limitUsd }, log: (event) => flowLog(target.runtime.flow.deps, { level: "warn", ...event }) });
+    const read = await planCardResultOf(textReaderOf(target.blobs), record, { paths: sourceCode, money: money === undefined ? undefined : { limitUsd: taskCostOf(money)?.limitUsd }, log: (event) => flowLog(target.runtime.flow.deps, { level: "warn", ...event }), fakes: target.wiring.planFakes });
     if (read.unavailable !== undefined) return { unavailable: read.unavailable.words };
     const card = read.card;
     // Only a reader who may approve is told what the approve door will ask of them.

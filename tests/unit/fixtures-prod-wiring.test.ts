@@ -24,6 +24,12 @@ import { routeHostedFixtureDocs } from "../../packages/broker/src/core-host/fixt
 import { outsideDocsSourceOf } from "@agentx/contracts";
 import { DEPENDENCY_DETECTOR_NAMES, detectOutsideOperations, readUnitServices, runDetectors } from "@agentx/environment";
 import { pinnedCatalog, verifiedCatalog } from "../support/catalog-pinning.js";
+import { docsFakeAlsoTestedLine, docsFakeFromOf, docsFakeLabel, docsFakeMarkOf, docsFakeSupportWords } from "@agentx/contracts";
+import { alsoApprovingOf } from "../../packages/broker/src/core/task-view/also-approving.js";
+import { approvePlanFakes, planFakesOf } from "../../packages/broker/src/core-host/plan-fakes.js";
+import { withoutUnsupportedAutoServices } from "../../packages/broker/src/core/test-env/seam.js";
+import { startTaskTestServices, withoutUndeliverableFakes } from "../../packages/worker/src/test-services-run.js";
+import { docsFakeRoundsOf } from "../../packages/worker/src/docs-fake-marks.js";
 
 const ORG = "org_aaaaaaaaaaaaaaaaaaaa" as OrgId;
 const OTHER_ORG = "org_bbbbbbbbbbbbbbbbbbbb" as OrgId;
@@ -71,6 +77,17 @@ describe("the signed read link", () => {
     expect(url).toContain("X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404");
     expect(url.startsWith("https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&")).toBe(true);
     void createHmac; void createHash;
+  });
+
+  it("signs the session token of temporary credentials into the link (a role's link without it is refused by S3)", () => {
+    const input = { bucket: "examplebucket", key: "fixtures/a b.json", region: "us-east-1", expiresIn: 300, at: new Date("2026-12-13T00:00:00Z"), credentials: { accessKeyId: "ASIAEXAMPLE", secretAccessKey: "secret" } };
+    const plain = presignedGetUrl(input);
+    const withToken = presignedGetUrl({ ...input, credentials: { ...input.credentials, sessionToken: "tok/en+1=" } });
+    expect(plain).not.toContain("X-Amz-Security-Token");
+    expect(withToken).toContain("X-Amz-Security-Token=tok%2Fen%2B1%3D&");
+    expect(withToken).toContain("/fixtures/a%20b.json?");
+    expect(new URL(withToken).searchParams.get("X-Amz-Signature")).not.toBe(new URL(plain).searchParams.get("X-Amz-Signature"));
+    expect(new URL(withToken).searchParams.get("X-Amz-Expires")).toBe("300");
   });
 });
 
@@ -421,6 +438,110 @@ describe("the plan at task start", () => {
     expect(await (await planWorld(false)).environment.stepPlan({ project: PROJ, taskId, mode: "CHECKS", readiness: READINESS })).toBeUndefined();
     expect(await (await planWorld(true, OTHER_ORG)).environment.stepPlan({ project: PROJ, taskId, mode: "CHECKS", readiness: READINESS })).toBeUndefined();
     expect(await (await planWorld(true, ORG, { ROVARA_TEST_ENVIRONMENT: "1", ROVARA_TEST_SERVICES: "0" })).environment.stepPlan({ project: PROJ, taskId, mode: "CHECKS", readiness: READINESS })).toBeUndefined();
+  });
+});
+
+describe("fakes approved with the plan (owner decision 12-13: any person who may approve the plan approves its fakes)", () => {
+  const taskId = "11111111-1111-4111-8111-111111111111";
+  const READINESS = [{ cwd: "service", executable: "pytest", args: ["-q"], timeoutSeconds: 600 }] as never;
+  const ON = { ROVARA_TEST_ENVIRONMENT: "1", ROVARA_TEST_SERVICES: "1" };
+  const FILES = { "src/pay.ts": 'import Stripe from "stripe";\nconst stripe = new Stripe(k, { host: process.env.STRIPE_API_BASE });\nexport const charge = () => stripe.charges.create({ amount: 1 });\n' };
+  const reader = { paths: Object.keys(FILES), read: (path: string) => Promise.resolve((FILES as Record<string, string>)[path]) };
+
+  it("the plan card shows the pending fakes drafted by the plan's time as the `fakes` group, and approving the plan approves exactly those", async () => {
+    const t = drafterOf();
+    await autoDraftFixtures(t.deps, { orgId: ORG, project: PROJ, detection: detection([STRIPE_SERVICE]) });
+    const [row] = (await t.documents.query({ pk: `ORG#${ORG}#PROJECT#${PROJ}`, sk: { op: "beginsWith", prefix: "FIXTURE#" } })).items;
+    const digest = row!["digest"] as string;
+    const deps = { store: t.documents, fixtures: t.store };
+    const fakes = await planFakesOf(deps, ORG, PROJ, NOW.toISOString());
+    expect(fakes).toEqual([{ digest, service: "Stripe", from: "docs", sourceHost: "docs.stripe.com", calls: 2 }]);
+    const groups = alsoApprovingOf({ plan: {}, fakes });
+    expect(groups).toEqual([{ kind: "fakes", title: "Fakes the checks would use", lines: ["A fake of Stripe, drafted from its public API docs (docs.stripe.com): answers 2 calls; any other request fails."], after: "Approving the plan approves these fakes too. A check they answer is extra evidence, never a test against the real service." }]);
+    // a plan stored BEFORE the set was drafted neither shows nor approves it; another org's plan sees nothing
+    const earlier = new Date(NOW.getTime() - 60_000).toISOString();
+    expect(await planFakesOf(deps, ORG, PROJ, earlier)).toEqual([]);
+    expect(await approvePlanFakes(deps, { orgId: ORG, project: PROJ, before: earlier, actor: "plan-approver" })).toEqual([]);
+    expect(await approvePlanFakes(deps, { orgId: OTHER_ORG, project: PROJ, before: NOW.toISOString(), actor: "plan-approver" })).toEqual([]);
+    expect((await t.store.record(ORG, PROJ, digest) as { record: { status: string } }).record.status).toBe("pending");
+    // the plan's approver approves it with the plan, through the store's own lock
+    expect(await approvePlanFakes(deps, { orgId: ORG, project: PROJ, before: NOW.toISOString(), actor: "plan-approver" })).toEqual([digest]);
+    expect((await t.store.record(ORG, PROJ, digest) as { record: { status: string; decidedBy: string } }).record).toMatchObject({ status: "approved", decidedBy: "plan-approver" });
+    expect(alsoApprovingOf({ plan: {}, fakes: await planFakesOf(deps, ORG, PROJ, NOW.toISOString()) })).toEqual([]);
+  });
+
+  it("a fake approved after the task started (with its plan) is used by the task's next steps; pending, it is never used", async () => {
+    const t = drafterOf();
+    const definition = { name: PROJ, revision: 1, repositories: [{ name: "service", url: "https://github.com/acme/web", path: "service", defaultBranch: "main", credentialRef: "github", host: { kind: "fake" } }], setup: [], readiness: [], orchestratorInstructions: "Build it." };
+    await t.documents.put({ item: { ...projectRevisionKey(ORG, PROJ, 1), definition } });
+    await t.documents.put({ item: { ...orgProjectCatalogKey(ORG, PROJ), latestRevision: 1 } });
+    await autoDraftFixtures(t.deps, { orgId: ORG, project: PROJ, detection: detection([STRIPE_SERVICE]) });
+    const digest = (await t.documents.query({ pk: `ORG#${ORG}#PROJECT#${PROJ}`, sk: { op: "beginsWith", prefix: "FIXTURE#" } })).items[0]!["digest"] as string;
+    const services = (await readUnitServices(reader, await runDetectors(reader, ".", { only: [...DEPENDENCY_DETECTOR_NAMES] })))!;
+    const environment = createTaskTestEnvironment(
+      { store: t.documents, now: () => NOW.getTime(), env: ON, serviceCatalog: () => Promise.resolve(verifiedCatalog(pinnedCatalog())), fixtureStore: () => t.store },
+      { orgId: ORG, detectAtStart: () => Promise.resolve([{ path: "service", services }]) },
+    );
+    const start = await environment.forStart({ project: PROJ, taskId, definition: { repositories: definition.repositories } });
+    await t.documents.transact(start.extra!);
+    expect(await environment.stepPlan({ project: PROJ, taskId, mode: "CHECKS", readiness: READINESS })).toBeUndefined();
+    expect(await approvePlanFakes({ store: t.documents, fixtures: t.store }, { orgId: ORG, project: PROJ, before: NOW.toISOString(), actor: "plan-approver" })).toEqual([digest]);
+    const step = await environment.stepPlan({ project: PROJ, taskId, mode: "CHECKS", readiness: READINESS });
+    expect(step?.plan.dependencies).toMatchObject([{ backing: "fake", fake: { fixtureSetRef: digest, unmatched: "fail" } }]);
+    // withdrawn again: the next step goes without it
+    await t.store.withdraw(ORG, PROJ, digest, verifiedFixtureDecision({ orgId: ORG, project: PROJ, actor: "maya", role: "maintainer", action: "withdraw", digest, signedInAt: undefined, schemaSynth: false })!);
+    expect(await environment.stepPlan({ project: PROJ, taskId, mode: "CHECKS", readiness: READINESS })).toBeUndefined();
+  });
+});
+
+describe("a fake never blocks a step (integration issue 5), per dependency", () => {
+  const FAKE = { id: "stripe", name: "Stripe", family: "http:api.stripe.com", backing: "fake", seeds: [], fake: { fixtureSetRef: "f".repeat(64), unmatched: "fail" } };
+  const DB = { id: "postgres", name: "Postgres", family: "postgres", backing: "local", seeds: [] };
+  const plan = { revision: 1, digest: "d".repeat(64), roundBudgetMin: 30, selection: { method: "full", alwaysRun: [], fullSuiteOn: [] }, checks: [{ id: "check-1", kind: "other" }], dependencies: [DB, FAKE], autoDerived: true } as never;
+
+  it("a fake whose set cannot be delivered is left out with a note naming it; the other services still go on to start", async () => {
+    const refused = await withoutUndeliverableFakes(plan, () => Promise.reject(new Error("not available")));
+    expect(refused.left).toEqual(["Stripe"]);
+    expect((refused.plan.dependencies ?? []).map((dependency) => dependency.id)).toEqual(["postgres"]);
+    expect((await withoutUndeliverableFakes(plan, undefined)).left).toEqual(["Stripe"]);
+    // the step: the fake's note first, then the start goes on with the rest (here it cannot start them either: no sandbox), and nothing throws
+    const notes: string[] = [];
+    const base = { mode: "CHECKS", sandbox: undefined, devcontainer: false, nightly: false, operationId: "op-1", rootPath: "/nowhere", repositoryPaths: [], artifactSink: {} as never };
+    expect(await startTaskTestServices({ ...base, plan, fixtureSet: () => Promise.reject(new Error("refused")), onAutoServicesSkipped: (note) => notes.push(note) })).toBeUndefined();
+    expect(notes[0]).toMatch(/^Rovara couldn't start Stripe: The approved answers a test service needs could not be fetched\. This step runs without it;/u);
+    expect(notes[1]).toMatch(/^Rovara couldn't start Postgres: /u);
+    // a fake-only plan: one note, the step runs with nothing started
+    const only: string[] = [];
+    expect(await startTaskTestServices({ ...base, plan: { ...(plan as object), dependencies: [FAKE] } as never, onAutoServicesSkipped: (note) => only.push(note) })).toBeUndefined();
+    expect(only).toHaveLength(1);
+  });
+
+  it("a worker that cannot serve a fake gets the step with the other derived services, not without all of them", () => {
+    const listed = ["task.testEnv.plan.v1", "task.testServices.v1", "task.testServices.autoDerived.v1"];
+    const payload: Record<string, unknown> = { testEnvironment: plan };
+    const logs: string[] = [];
+    withoutUnsupportedAutoServices("task", payload, listed, (entry) => logs.push(entry.event));
+    expect(((payload["testEnvironment"] as { dependencies: Array<{ id: string }> }).dependencies).map((dependency) => dependency.id)).toEqual(["postgres"]);
+    expect(logs).toEqual(["test_services.auto_fakes_dropped_unsupported_worker"]);
+  });
+});
+
+describe("the label says where the fake came from (one helper)", () => {
+  const SPEC = "https://github.com/acme/web/blob/" + "a".repeat(40) + "/api/openapi.yaml";
+  it("a set drafted from the project's OpenAPI file reads 'from its OpenAPI file'; public docs read 'from its public API docs'", () => {
+    expect(docsFakeFromOf(SPEC)).toBe("openapi");
+    expect(docsFakeFromOf("https://docs.stripe.com/api/charges")).toBe("docs");
+    expect(docsFakeFromOf("https://github.com/acme/web/blob/main/README.md")).toBe("docs");
+    expect(docsFakeLabel("Stripe")).toBe("against a Rovara-made fake of Stripe (from its public API docs)");
+    expect(docsFakeLabel(docsFakeMarkOf("Payments", "openapi"))).toBe("against a Rovara-made fake of Payments (from its OpenAPI file)");
+    expect(docsFakeAlsoTestedLine(docsFakeMarkOf("Payments", "openapi"), false)).toBe("Rovara also tested this against a fake of Payments built from its OpenAPI file: did not pass");
+    expect(docsFakeSupportWords(["Stripe", docsFakeMarkOf("Payments", "openapi")])).toBe("also tested against a Rovara-made fake of Stripe and Payments built from public API docs and an OpenAPI file");
+  });
+
+  it("the worker marks a check answered by an OpenAPI-drafted set so, from the delivered set's own source", () => {
+    const sets = new Map([["a".repeat(64), JSON.stringify({ origin: "imported", source: { url: SPEC } })], ["b".repeat(64), JSON.stringify({ origin: "imported", source: { url: "https://docs.stripe.com/api" } })]]);
+    expect(docsFakeRoundsOf([{ fake: { digest: "a".repeat(64) }, plan: { id: "payments", name: "Payments" } }, { fake: { digest: "b".repeat(64) }, plan: { id: "stripe", name: "Stripe" } }, { plan: { id: "db", name: "Postgres" } }], sets))
+      .toEqual([{ id: "payments", service: "Payments (OpenAPI file)" }, { id: "stripe", service: "Stripe" }]);
   });
 });
 
