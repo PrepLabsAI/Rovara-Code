@@ -17,7 +17,7 @@ export type StageBrowserEvidenceInput = Readonly<{
   /** The checked code the pictures are "after": one tree per repository. */
   candidate: ReadonlyArray<Pick<CandidateRepository, "repositoryId" | "treeSha">>;
   rootPath: string;
-  runners: Pick<CheckRunners, "kind" | "runProjectCommand" | "sandboxName" | "originalCode">;
+  runners: Pick<CheckRunners, "kind" | "runProjectCommand" | "sandboxName" | "originalCode" | "freshServices" | "sealedRound" | "endRound">;
   sandboxName: string | undefined;
   dependencies: Pick<TaskInvocationDependencies, "testProofOriginalCode" | "signedInUnitRunner" | "signedInRunnerFor" | "browserEvidenceExecutorImage" | "browserEvidenceSink" | "browserEvidenceSignIn" | "collectBrowserEvidence">;
   /** Deletes the candidate's own check reports before the base code is shown (the original-code round trip leaves them where they are). */

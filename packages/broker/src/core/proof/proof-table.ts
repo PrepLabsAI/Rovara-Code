@@ -6,7 +6,7 @@
 // A claim is NOT static-only when the plan self-check says so: `planQualityFindings` gives a `claim-static-only` finding for a claim proved only by checks that read files (`grep`, `cat`, `test`) and
 // by no check or scenario that runs the code. That finding is the plan's own notion; this module asks it and does not guess. (The finding names at most 32 claims and only leaf claims; a parent is
 // static-only when all its leaves are.)
-import { PROOF_RULES_VERSION, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, isRefusalRequirement, isVisualRequirement, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, provenByWordFor, type SignInMark, NOT_PROVEN_WHY_ORDER, fileTextRequirementFiles, type NotProvenWhy, AGENT_REPLIES_UNCONFIRMED_WORDS, AGENT_REPLIES_DISAGREED_WORDS, SCRIPTED_AI_PROOF_WORDS, type ReplyProvenance, type RealModelCheck, inertEvidenceText, TestProofSchema, asksForNewBehaviour, isKeepBehaviourRequirement, isRefusalRequirement, isVisualRequirement, notChangingReference, requirementProofOf, requirementProofWords, simulatesSignIn, type ChangedTestSource, type EvidenceTrustClass, type PlanClaim, type PlanDocument, type RequirementEvidenceKind, type RequirementProofReason, type RequirementProofVerdict, type ScenarioProofInput, type ScenarioProofResult, type TestProof, type TestRequirementInput, type TestReviewOutcome, pageCheckProofOf, type PageAssertionOutcome, type PageCheckProofReason, type PageCheckProofResult, type PageCheckProofVerdict, signedInRequirementProofOf, signedInProofWords, SIGNED_IN_NETWORK_NOTE, type SignedInRequirementVerdict, type SignedInUnitRow, PROVEN_BY_WORDS } from "@agentx/contracts";
 import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
@@ -620,14 +620,44 @@ const NEEDED_NEW_CODE_REASONS: ReadonlySet<TestProof["items"][number]["reason"]>
  * A requirement the plan marks to KEEP (the plan card's "Passes today, must keep passing", `PlanBaseExpectation` keeps_passing): every check that proves it is predicted `pass` on the unchanged code and none `fail`. For it a test that passes
  * before and after is the proof that behaviour is unchanged (beta 1212: a refactor's characterization test read "the test also passes without the change" on every row).
  */
-export function keepsBehaviour(plan: PlanDocument, checkProves: Readonly<Record<string, readonly string[]>>, claimId: string): boolean {
-  const predicted = Object.entries(checkProves).filter(([, claimIds]) => claimIds.includes(claimId)).map(([checkId]) => plan.checks?.expectOnBase?.[checkId]);
-  return predicted.includes("pass") && !predicted.includes("fail");
+export function keepsBehaviour(plan: PlanDocument, checkProves: Readonly<Record<string, readonly string[]>>, claimId: string, passedOnOld?: ReadonlySet<string>): boolean {
+  return keepReadingOf(plan, checkProves, claimId, passedOnOld).keeps;
+}
+
+/**
+ * `keepsBehaviour` with the reason: `predictionWrong` when the plan predicted a linked check would FAIL on the unchanged code, the requirement says behaviour stays the same (`isKeepBehaviourRequirement`, or a Not changing entry), and the test proof
+ * MEASURED every such check passing there (`passedOnOld`: the checks the proof says passed on the unchanged code). The measurement is the fact; the prediction was a planning error (a characterization test of a refactor passes before and after), so the
+ * requirement is read as one to keep, and still needs the rung-1 review. A check that failed there, a requirement that asks for something new, or no measurement at all never reads this way: an ordinary "fail" prediction that passed on the old code
+ * stays "the test also passes without the change".
+ */
+export function keepReadingOf(plan: PlanDocument, checkProves: Readonly<Record<string, readonly string[]>>, claimId: string, passedOnOld?: ReadonlySet<string>): { keeps: boolean; predictionWrong: boolean } {
+  const linked = Object.entries(checkProves).filter(([, claimIds]) => claimIds.includes(claimId)).map(([checkId]) => ({ checkId, expected: plan.checks?.expectOnBase?.[checkId] }));
+  const predicted = linked.map((entry) => entry.expected);
+  if (predicted.includes("pass") && !predicted.includes("fail")) return { keeps: true, predictionWrong: false };
+  const failing = linked.filter((entry) => entry.expected === "fail");
+  const wrong = passedOnOld !== undefined && failing.length > 0 && failing.every((entry) => passedOnOld.has(entry.checkId)) && keepWordsOf(plan, claimId);
+  return wrong ? { keeps: true, predictionWrong: true } : { keeps: false, predictionWrong: false };
+}
+
+/** Whether the requirement (or one above it) says behaviour stays as it is; a Not changing entry always does. */
+function keepWordsOf(plan: PlanDocument, claimId: string): boolean {
+  if (notChangingReference(claimId) !== undefined) return true;
+  const walk = (claims: readonly PlanClaim[], above: boolean): boolean | undefined => {
+    for (const claim of claims) {
+      // A sub-requirement of a requirement to keep is one too, unless its own words ask for something new (a weak test of the new part must never read as the keep case).
+      const says = isKeepBehaviourRequirement(claim.text) || (above && !asksForNewBehaviour(claim.text));
+      if (claim.id === claimId) return says;
+      const inner = walk(claim.children ?? [], says);
+      if (inner !== undefined) return inner;
+    }
+    return undefined;
+  };
+  return walk(plan.claims, false) === true;
 }
 
 /** A requirement to keep that the rule has proven by Rovara's own reviewed test (`provenBy` test): only then does a pass before and after count as its proof. */
-const reviewedKeep = (plan: PlanDocument, checkProves: Readonly<Record<string, readonly string[]>>, ruled: ReadonlyMap<string, RequirementProofVerdict>, claimId: string): boolean =>
-  keepsBehaviour(plan, checkProves, claimId) && ruled.get(claimId)?.provenBy.includes("test") === true;
+const reviewedKeep = (plan: PlanDocument, checkProves: Readonly<Record<string, readonly string[]>>, ruled: ReadonlyMap<string, RequirementProofVerdict>, claimId: string, passedOnOld: ReadonlySet<string>): boolean =>
+  keepsBehaviour(plan, checkProves, claimId, passedOnOld) && ruled.get(claimId)?.provenBy.includes("test") === true;
 
 /** The checks the test proof says prove a requirement: those that failed on the unchanged code and, for a requirement to keep, those that passed there. */
 const provingChecksOf = (failedBefore: ReadonlySet<string>, passedBefore: ReadonlySet<string>, keeps: boolean): ReadonlySet<string> => (keeps ? new Set([...failedBefore, ...passedBefore]) : failedBefore);
@@ -684,6 +714,9 @@ export function ruleCheckProves(plan: PlanDocument, suite: Pick<SuiteFacts, "che
 /** `ruleCheckProves` from the plan alone (the suite runs are the plan's own): the checks the rule reads for each requirement, for a caller with no table input (the test review asks only these). */
 export const planRuleCheckProves = (plan: PlanDocument): Record<string, string[]> => ruleCheckProves(plan, { checks: suiteRunsOf(plan) });
 
+/** The rule's two keep fields from the reading; `predictionWrong` only when it holds. */
+const keepFieldsOf = (reading: { keeps: boolean; predictionWrong: boolean }): { keepsBehaviour: boolean; predictionWrong?: true } => ({ keepsBehaviour: reading.keeps, ...(reading.predictionWrong ? { predictionWrong: true as const } : {}) });
+
 export function testRequirementInputOf(input: ProofTableInput, proof: TestProof | undefined): TestRequirementInput | undefined {
   // FAIL CLOSED: a proof written under the rules (stamped) with no kept review (not asked yet, or it could not be kept) has the rules live with nothing reviewed: a requirement a Rovara-written test carries reads "review pending",
   // never Proven. Only a proof with no stamp (verified before the rules) keeps the old reading.
@@ -694,10 +727,11 @@ export function testRequirementInputOf(input: ProofTableInput, proof: TestProof 
   const matching = proof !== undefined && proofMatchesRecorded(proof, recorded);
   const sourced = new Set(rules.testSources.map((file) => file.path));
   const checkProves = ruleCheckProves(input.plan, suiteFactsOf(input, proof));
+  const passedOnOld = checksWith(proofItemsOf(proof, recorded), recorded, "does_not_prove", new Set(["passed_on_old"]));
   return {
     claims: flatClaims(input.plan.claims).map((claim) => {
       const sentence = input.plan.proofInWords?.[claim.id];
-      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), refusal: isRefusalRequirement(claim.text, sentence), keepsBehaviour: keepsBehaviour(input.plan, checkProves, claim.id) };
+      return { claimId: claim.id, text: claim.text, visual: isVisualRequirement(claim.text, sentence), refusal: isRefusalRequirement(claim.text, sentence), ...keepFieldsOf(keepReadingOf(input.plan, checkProves, claim.id, passedOnOld)) };
     }),
     checkProves,
     checkResults: input.checkResults.map((result) => ({ checkId: result.checkId, status: result.couldNotRun === true || failedBeforeTheChange(result) ? "UNKNOWN" as const : result.status })),
@@ -829,7 +863,7 @@ export function buildProofTable(input: ProofTableInput): ProofTable {
     const evidence: ProofEvidence[] = [];
     const checksUsed: string[] = [];
     // A pass before and after proves a requirement to keep only where the rule has proven it by Rovara's own test, after the independent review (T6): a suite that merely passed both times, with no reviewed test, never does.
-    const proving = provingChecksOf(provesChange, passedBefore, reviewedKeep(plan, ruleProves, ruleVerdicts, claim.id));
+    const proving = provingChecksOf(provesChange, passedBefore, reviewedKeep(plan, ruleProves, ruleVerdicts, claim.id, passedBefore));
     // The passing runs of the project's test suite that prove this claim (`suiteProvesClaim`). A requirement about the text of a file is never one of them: reading the file is its proof, so a suite run planned for its parent does not reach it.
     let suiteProves = false;
     for (const checkId of checkOrder) {

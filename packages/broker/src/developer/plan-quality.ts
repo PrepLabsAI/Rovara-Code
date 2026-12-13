@@ -1,6 +1,6 @@
 import { isPermissionClaim, isServerRefusalClaim } from "./plan-permission.js";
 import {
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, isKeepBehaviourRequirement, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
   type PlanClaim, type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
@@ -44,6 +44,8 @@ export interface PlanQualityNeeds {
   appStarts?: boolean;
   /** With `appStarts`: the pages the app has (the verified profile's, and the paths the request names). A requirement about what a page shows that names no page itself is checked on these. */
   appPages?: readonly string[];
+  /** The test commands Get ready verified for the project (as the planner was told them). Given (even empty) means the profile was read: a plan that runs a test runner none of them uses is flagged (`unverified-runner`). Absent: not judged. */
+  verifiedTests?: ReadonlyArray<{ command: string; path: string }>;
 }
 
 const PORTABLE_STEP_KINDS = new Set(["invoke-contract", "inspect-contract"]);
@@ -438,8 +440,27 @@ function claimTextsOf(plan: PlanDocument): { textOf: (id: string) => string; anc
   return { textOf, ancestorsOf };
 }
 
+/** Test runners that exist only where something installed them (a project's own environment folder, or a system Python with the package). `unittest` is part of Python and is never listed. */
+const INSTALLED_RUNNERS = new Set(["pytest", "py.test", "nose", "nose2", "tox", "nox", "behave", "coverage"]);
+/** The runner a command names when it is a program of the project's environment folder (`./.venv/bin/pytest`) or a Python module (`python3 -m pytest`); undefined for anything else. */
+function namedRunnerOf(command: Pick<WorkflowCheck["command"], "executable" | "args">): string | undefined {
+  const inEnvironment = /(?:^|\/)\.?venv\/bin\/([A-Za-z0-9_.+-]+)$/u.exec(command.executable)?.[1];
+  if (inEnvironment !== undefined) return INSTALLED_RUNNERS.has(inEnvironment) ? inEnvironment : command.args[0] === "-m" && INSTALLED_RUNNERS.has(command.args[1] ?? "") ? command.args[1] : undefined;
+  if (!/^python[\d.]*$/u.test(baseName(command.executable))) return undefined;
+  const module = command.args[command.args.indexOf("-m") + 1];
+  return command.args.includes("-m") && module !== undefined && INSTALLED_RUNNERS.has(module) ? module : undefined;
+}
+/** `unverified-runner`: a check runs a test runner that no verified test command of the project uses. Only judged when the profile's verified commands are given and there is at least one: with none, nothing says what the project installs. */
+function unverifiedRunnerOf(command: Pick<WorkflowCheck["command"], "executable" | "args">, verified: PlanQualityNeeds["verifiedTests"]): boolean {
+  if (verified === undefined || verified.length === 0) return false;
+  const runner = namedRunnerOf(command);
+  if (runner === undefined) return false;
+  const word = new RegExp(`(?:^|[\\s/])${runner.replace(/[.+]/gu, "\\$&")}(?:\\s|$)`, "u");
+  return !verified.some((test) => word.test(test.command));
+}
+
 /** `check-command-lint`: one finding per proposed check whose command has a known-bad form. */
-function commandLintFindings(plan: PlanDocument): PlanQualityFinding[] {
+function commandLintFindings(plan: PlanDocument, needs: PlanQualityNeeds = {}): PlanQualityFinding[] {
   const { textOf, ancestorsOf } = claimTextsOf(plan);
   return (plan.checks?.proposed ?? []).flatMap((check) => {
     const proved = plan.checks?.proves[check.id] ?? [];
@@ -449,7 +470,8 @@ function commandLintFindings(plan: PlanDocument): PlanQualityFinding[] {
     const other = lintOf(check, wording);
     // Owner 2026-12-08: a requirement about the text of a file is proved by Rovara's own file check; a script that reads the file cannot be shown to only read it, so it proves nothing. A check that only reads files (grep, sed -n) is left to its own lints.
     const byScript = !isStaticReaderCommand(check.command) && proved.length > 0 && proved.every((id) => { const claim = textOf(id); return fileTextRequirementFiles(claim).length > 0 || textRequirementFiles(claim, ancestorsOf(id)).length > 0; });
-    const lints: PlanQualityLint[] = [...(readsCode ? ["reads-code-text" as const] : []), ...(byScript ? ["text-by-script" as const] : []), ...(other === undefined ? [] : [other])];
+    const unverified = unverifiedRunnerOf(check.command, needs.verifiedTests);
+    const lints: PlanQualityLint[] = [...(readsCode ? ["reads-code-text" as const] : []), ...(byScript ? ["text-by-script" as const] : []), ...(other === undefined ? [] : [other]), ...(unverified ? ["unverified-runner" as const] : [])];
     return lints.map((lint) => planQualityFinding({ code: "check-command-lint", checkIds: [check.id], lint }));
   });
 }
@@ -681,7 +703,8 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...realComponentFindings(plan),
     ...(context === undefined ? [] : mockFindings(plan, context)),
     ...agentBudgetFindings(plan, needs),
-    ...commandLintFindings(plan),
+    ...commandLintFindings(plan, needs),
+    ...keepClaimFindings(plan),
     ...coverageFindings(plan, needs),
     ...permissionFindings(plan),
     ...pageCheckFindings(plan, needs),
@@ -764,6 +787,23 @@ function newFilesTestFindings(plan: PlanDocument): PlanQualityFinding[] {
     return cited.length === 0;
   }).map((check) => check.id);
   return flagged.length === 0 ? [] : [planQualityFinding({ code: "test-needs-new-files", checkIds: flagged })];
+}
+
+/**
+ * `keep-claim-expects-fail`: a requirement that says behaviour stays the same (`isKeepBehaviourRequirement`; a Not changing entry is left to the dry run) is proved by checks that run code (not readers), and every one of them is predicted to FAIL on the unchanged code.
+ * A test of unchanged behaviour passes there. Reading the plan's own predictions only; a requirement with a check predicted "pass" or with no prediction is never flagged.
+ */
+function keepClaimFindings(plan: PlanDocument): PlanQualityFinding[] {
+  const expected = plan.checks?.expectOnBase;
+  if (expected === undefined) return [];
+  const { textOf } = claimTextsOf(plan);
+  const runs = new Set((plan.checks?.proposed ?? []).filter((check) => !isStaticReaderCommand(check.command) && builtinFileCheckOf(check.command) === undefined).map((check) => check.id));
+  const byClaim = new Map<string, string[]>();
+  for (const [checkId, claimIds] of Object.entries(plan.checks?.proves ?? {})) {
+    if (runs.has(checkId)) for (const claimId of claimIds) byClaim.set(claimId, [...(byClaim.get(claimId) ?? []), checkId]);
+  }
+  const flagged = [...byClaim.entries()].filter(([claimId, checkIds]) => notChangingReference(claimId) === undefined && isKeepBehaviourRequirement(textOf(claimId)) && checkIds.every((id) => expected[id] === "fail")).map(([claimId]) => claimId);
+  return flagged.length === 0 ? [] : [planQualityFinding({ code: "keep-claim-expects-fail", claimIds: flagged.slice(0, CLAIM_FINDING_IDS_MAX) })];
 }
 
 /** A file path in a requirement's words: a folder path ending in a file name with an extension, or a bare file name of a code, data or style file. A web address is not one. */

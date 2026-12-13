@@ -13,6 +13,8 @@ const workspaceId = randomUUID();
 
 function setup(ping: SessionStepsDependencies["ping"] = async () => ({ status: "Healthy" }), extraSettings: Partial<Awaited<ReturnType<SessionStepsDependencies["workerSettings"]>>> = {}, more: Pick<SessionStepsDependencies, "testServices" | "savedEnvBuilderImage"> = {}) {
   const sessions = {
+    // A session that was READY once: its volume holds a workspace, so a blank disk is never formatted for it.
+    get: vi.fn(async () => ({ firstReadyAt: "2026-12-12T10:00:00.000Z" }) as never),
     markVolume: vi.fn(async () => undefined),
     markInstance: vi.fn(async () => undefined),
     markReady: vi.fn(async () => ({ requeued: ["r"] })),

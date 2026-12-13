@@ -35,6 +35,7 @@ const READY_TIMEOUT_MS = 15_000;
 const ADMIN_TIMEOUT_MS = 30_000;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const LOOPBACK = "127.0.0.1";
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 
 export type StandInSlotInput = Readonly<{
@@ -44,8 +45,14 @@ export type StandInSlotInput = Readonly<{
   /** The run's own directory (the host's workspace for the run). Everything this slot writes is under `<runDir>/standin`. */
   runDir: string;
   executorImage: string;
-  /** The run's `--internal` network. */
-  network: string;
+  /**
+   * Where the stand-in runs. A name: the run's `--internal` network (the e2e host: the app is a container on it and reaches the stand-in by its alias). `{ joins }`: the container of a task sandbox whose network namespace the stand-in
+   * shares and nothing else (the hosted worker: the app is a process of that sandbox). The stand-in then listens on loopback only, and the caller gives the plan `host: "127.0.0.1"`; a plan that needs a fixed provider name
+   * over TLS is refused (`not-served-here`: no name or certificate authority can be given to a sandbox process from here).
+   */
+  network: string | Readonly<{ joins: string }>;
+  /** The stand-in ends itself after this long, whatever the host did (a worker killed before it removed the container). */
+  lifetimeMs?: number;
   /** The run's labels as `--label` flag pairs, so the host's cleanup and stale sweep remove this container with the rest. */
   labelArgs: readonly string[];
   /** The executor's session-secret register. */
@@ -124,8 +131,13 @@ const ownerOf = (runAsUser: string): Owner => (typeof process.getuid === "functi
 
 /** The `docker run` of the stand-in: the run's internal network alone, every capability dropped, a read-only root, small limits, the node user, mounts only from the run's own directory, and a path (never a value) in the environment. */
 function standInRunArgs(input: StandInSlotInput, plan: StandInPlan, layout: Layout, name: string, withTls: boolean): string[] {
-  return ["run", "-d", "--name", name, "--pull=never", "--cap-drop=ALL", "--security-opt", "no-new-privileges", ...input.labelArgs, "--network", input.network, "--network-alias", plan.alias,
-    "--read-only", "--init", ...limitsOf(plan), "--user", input.runAsUser ?? "node", "--sysctl", "net.ipv6.conf.all.disable_ipv6=1", ...(withTls ? ["--sysctl", "net.ipv4.ip_unprivileged_port_start=0"] : []),
+  const joined = typeof input.network === "string" ? undefined : input.network.joins;
+  // On the sandbox's own namespace there is no network of the container's own: no alias, no sysctl (docker refuses one), loopback only.
+  const placement = joined === undefined
+    ? ["--network", input.network as string, "--network-alias", plan.alias]
+    : ["--network", `container:${joined}`, "-e", "ROVARA_STANDIN_HOST=127.0.0.1", ...(input.lifetimeMs === undefined ? [] : ["-e", `ROVARA_STANDIN_LIFETIME_MS=${String(Math.floor(input.lifetimeMs))}`])];
+  return ["run", "-d", ...(joined === undefined ? [] : ["--rm"]), "--name", name, "--pull=never", "--cap-drop=ALL", "--security-opt", "no-new-privileges", ...input.labelArgs, ...placement,
+    "--read-only", "--init", ...limitsOf(plan), "--user", input.runAsUser ?? "node", ...(joined === undefined ? ["--sysctl", "net.ipv6.conf.all.disable_ipv6=1", ...(withTls ? ["--sysctl", "net.ipv4.ip_unprivileged_port_start=0"] : [])] : []),
     "-v", `${layout.configPath}:${CONFIG_MOUNT}:ro`, ...(withTls ? ["-v", `${layout.tlsDir}:${TLS_MOUNT}:ro`] : []), "-v", `${layout.outDir}:${OUT_MOUNT}`,
     "-e", `ROVARA_STANDIN_CONFIG=${CONFIG_MOUNT}`, "-e", `ROVARA_STANDIN_OUT=${OUT_MOUNT}`, input.executorImage, "node", STANDIN_ENTRY_POINT];
 }
@@ -146,6 +158,13 @@ async function readLedger(path: string): Promise<{ requests: LedgerRow[]; readab
   } catch { return { requests: [], readable: false }; }
 }
 
+/** What `docker inspect` of the stand-in says: its status and its address (a container on the sandbox's own namespace has none of its own: it is on loopback), or "gone" when it is not there or not running. */
+function containerSeen(network: StandInSlotInput["network"], state: { code: number; stdout: string }): "gone" | { status: string; ip: string | undefined } {
+  const [status, ip] = state.stdout.trim().split(" ");
+  if (state.code !== 0 || (status !== "running" && status !== "created")) return "gone";
+  return { status, ip: typeof network === "string" ? ip : LOOPBACK };
+}
+
 /** Waits for the container's `.ready` file (written last) and an address on the run network; refuses when it died or the time ran out. */
 async function waitUntilReady(input: StandInSlotInput, layout: Layout, plan: StandInPlan, name: string, signal: AbortSignal): Promise<StandInAddresses | { refused: StandInRefusal }> {
   const sleep = input.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
@@ -155,9 +174,10 @@ async function waitUntilReady(input: StandInSlotInput, layout: Layout, plan: Sta
     if (signal.aborted) return { refused: "stand-in-not-ready" };
     const ready = await openRegularFile(join(layout.outDir, `${plan.provider}.ready`)).then(async ({ handle }) => { await handle.close(); return true; }, () => false);
     const state = await input.docker.run(["inspect", "-f", "{{.State.Status}} {{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name], { signal, timeoutMs: ADMIN_TIMEOUT_MS });
-    const [status, ip] = state.stdout.trim().split(" ");
-    if (state.code === 0 && status !== "running" && status !== "created") return { refused: "stand-in-failed" };
-    if (ready && state.code === 0 && status === "running" && ip !== undefined && IPV4.test(ip)) return { ip };
+    const seen = containerSeen(input.network, state);
+    // A container that is gone (the hosted one is removed as it exits) or not running is a stand-in that failed.
+    if (seen === "gone") return { refused: "stand-in-failed" };
+    if (ready && seen.status === "running" && seen.ip !== undefined && IPV4.test(seen.ip)) return { ip: seen.ip };
     if (now() >= readyBy) return { refused: "stand-in-not-ready" };
     await sleep(READY_POLL_MS);
   }
@@ -198,6 +218,9 @@ export async function prepareStandIn(input: StandInSlotInput): Promise<PrepareSt
   registerStandInSecrets(input.register, plan.secrets);
   if (refusedEnvironment(plan.runEnv) !== null || refusedEnvironment(plan.buildEnv) !== null) return { ok: false, reason: "real-provider-address" };
 
+  // A fixed provider name over TLS needs a name and a certificate authority the app trusts: not something a process of the sandbox can be given from here.
+  if (typeof input.network !== "string" && plan.fixedHostnames.length > 0) return { ok: false, reason: "not-served-here" };
+
   const layout = layoutOf(input.runDir);
   const name = `rovara-standin-${input.planInput.runId}-${plan.provider}`;
   const tls = plan.fixedHostnames.length > 0 ? mintStandInTls({ hostnames: plan.fixedHostnames }) : null;
@@ -216,6 +239,8 @@ export async function prepareStandIn(input: StandInSlotInput): Promise<PrepareSt
   const standIn: PreparedStandIn = {
     provider: plan.provider, publicOrigin: plan.publicOrigin,
     envNames: Object.keys(plan.runEnv).sort(),
+    appEnvironment: () => ({ ...plan.runEnv }),
+    bridgeOrigins: plan.bridgeOrigins,
     buildDockerArgs: Object.keys(plan.buildEnv).length === 0 ? [] : ["--env-file", layout.buildEnvPath],
     appDockerArgs: () => {
       if (address === null) throw new Error("the stand-in has not started");
@@ -229,7 +254,12 @@ export async function prepareStandIn(input: StandInSlotInput): Promise<PrepareSt
     recordAppEgress: (host) => { if (realProviderOfHost(host) !== null || input.provider.realHosts.some((pattern) => pattern.test(host))) contact.add(host.toLowerCase()); },
     async start(signal): Promise<StandInAddresses | { refused: StandInRefusal }> {
       const created = await input.docker.run(standInRunArgs(input, plan, layout, name, tls !== null), { signal, timeoutMs: ADMIN_TIMEOUT_MS });
-      if (created.code !== 0) { await rm(layout.configPath, { force: true }).catch(() => undefined); return { refused: "stand-in-failed" }; }
+      if (created.code !== 0) {
+        // A `docker run -d` that timed out or was stopped may still have made the container: it is removed by its name, so a stand-in the run never saw start is not left running.
+        await input.docker.run(["rm", "-f", name], { signal: new AbortController().signal, timeoutMs: ADMIN_TIMEOUT_MS }).catch(() => undefined);
+        await rm(layout.configPath, { force: true }).catch(() => undefined);
+        return { refused: "stand-in-failed" };
+      }
       started = true;
       const ready = await waitUntilReady(input, layout, plan, name, signal);
       if ("ip" in ready) address = ready.ip;

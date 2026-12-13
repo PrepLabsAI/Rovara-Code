@@ -46,6 +46,12 @@ const MIN_CHECK_START_MS = 1_000;
  */
 export const ABORT_JOIN_MS = CONTAINER_STOP_BOUND_MS + 10_000;
 
+/** What the signed-in check needs of an open sealed round (test services): the check sandbox, and each helper's host name on the round's network with the connection variables the round's env file gives every command. */
+export interface SealedRoundView {
+  sandboxName: string;
+  services: ReadonlyArray<{ name: string; host: string; env: Readonly<Record<string, string>> }>;
+}
+
 export interface CheckRunners {
   /** The actual planned id, after all skip guards and immediately before its command. */
   beginCheck?(checkId: string): void;
@@ -84,6 +90,8 @@ export interface CheckRunners {
    * candidate round's state. Absent when the task has no test services: then nothing here changes. When it rejects (and the round was not stopped), no check is run: each is `not_run`.
    */
   freshServices?(signal: AbortSignal): Promise<void>;
+  /** Test services: the round that `freshServices` opened, while it is open (the signed-in check runs its app and its browser in that round's sandbox, beside its services). Undefined when no round is open. Absent: no test services. */
+  sealedRound?(): SealedRoundView | undefined;
   /**
    * Test services (L3): puts the `between_checks` helpers back between two checks of one round (not before the first: `freshServices` did that). When it rejects (and the round was not stopped), the check that
    * was about to run and every one after it is `not_run`. Absent: nothing changes. (Seeding a Prove run, `seedRun`, is a TS30 wiring item, not this port.)

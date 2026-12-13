@@ -9,7 +9,7 @@ export const BUDGET_PAUSE_NEXT = STATUS_LINES.spendStopped.next;
 /** What the status reads of a task: the same facts a session summary holds (`SessionTaskFacts` fits it). */
 export interface StatusFacts {
   workflow?: { stage: string; state: string; outcome?: string | undefined; blockReason?: string | undefined; pullRequests?: readonly unknown[] | undefined } | undefined;
-  failedPrepare?: { at?: string | undefined } | undefined;
+  failedPrepare?: { at?: string | undefined; /** The preparation never got a machine in time (not a repository fault). */ noMachine?: true } | undefined;
   budgetPaused?: boolean | undefined;
   /** A person pressed Stop and nothing has started the work again (the standing's own fact): the line says the run finished and waits, never that a person is needed. */
   stoppedByPerson?: boolean | undefined;
@@ -44,7 +44,7 @@ export function statusOfTask(facts: StatusFacts, status: SessionStatus, input: S
   const workflow = facts.workflow;
   if (workflow?.stage === "MERGED") return { state: "merged", ...STATUS_LINES.merged };
   if (workflow?.outcome === "ANSWERED") return { state: "closed", ...STATUS_LINES.answered };
-  if (facts.failedPrepare !== undefined) return { state: "failed", ...STATUS_LINES.prepareFailed };
+  if (facts.failedPrepare !== undefined) return { state: "failed", ...(facts.failedPrepare.noMachine === true ? STATUS_LINES.prepareNoMachine : STATUS_LINES.prepareFailed) };
   if (input.ended === true) {
     if (status === "failed") return { state: "failed", reason: failureCause(facts.failureCategory), ...STATUS_LINES.endedFailed };
     return { state: "closed", ...STATUS_LINES.endedClosed };

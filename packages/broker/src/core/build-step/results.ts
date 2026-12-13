@@ -31,7 +31,7 @@ import { toDocument, type OperationRecord, type TaskRecord } from "../task-flow/
 import type { StoredSecondOpinion } from "../second-review/store.js";
 import { blockTaskWorkflow, commitWorkflow, runDispatchRow } from "../task-flow/stage-machine.js";
 import { iso, log } from "../task-flow/support.js";
-import { approvedCodingPlan } from "./plan-input.js";
+import { approvedCodingPlan, planBaseRunsOf } from "./plan-input.js";
 import { browserNotRunPart } from "./browser-evidence-part.js";
 import { DETECTED_CHECK_ID, recordDetectedChecks } from "./detected-checks.js";
 import { excusableProposedIds, regressedCheckLabels, reviewOnlyMarks, verificationResultsOf, withDisputedChecks } from "./check-results.js";
@@ -174,7 +174,10 @@ async function measuredResultsOf(deps: TaskFlowDeps, task: Pick<TaskRecord, "pro
   const predicted = proposed.length === 0 ? undefined : (await approvedCodingPlan(deps.artifacts, workflow).catch(() => undefined))?.structured?.checks?.expectOnBase;
   // The detected test commands (`detected-<n>`, recorded as proposed checks of the task) count as passed only when their output shows tests ran, in this round as in the build that first ran them.
   const detected = new Set(proposed.filter((check) => DETECTED_CHECK_ID.test(check.id)).map((check) => check.id));
-  const results = verificationResultsOf(selected, entries, new Set(proposed.map((check) => check.id)), excusableProposedIds(proposed, predicted), detected);
+  // The proposed checks the plan's own dry run could not run on the unchanged code: a broken build the same on both sides is the environment's, not the change's (`verificationResultsOf`). Read only when a proposed check exists.
+  const baseRuns = proposed.length === 0 ? {} : await planBaseRunsOf(deps.artifacts, workflow).catch(() => ({}));
+  const brokenOnBase = new Set(Object.entries(baseRuns).filter(([, ran]) => ran === "broken").map(([id]) => id));
+  const results = verificationResultsOf(selected, entries, new Set(proposed.map((check) => check.id)), excusableProposedIds(proposed, predicted), detected, brokenOnBase);
   // A failed check that fails only on tests the stored baseline says failed before is "failing before, unchanged": it does not stop the task. The baseline is read only when such a check exists (and only while the four results are on).
   const maybeOld = results.some((result) => result.status === "FAILED" && result.alreadyFailing !== true && result.broken !== true && result.programNotFound !== true && result.neverStarted !== true);
   if (!maybeOld) return results;

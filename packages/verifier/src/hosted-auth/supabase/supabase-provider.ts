@@ -68,7 +68,7 @@ export const supabaseProvider: StandInProvider = {
     if (input.accounts.length === 0) throw new StandInPlanRefused("no-accounts");
     const keys = createRunKeyMaker(input.random, input.register);
     const nowSeconds = Math.floor(Date.now() / 1000);
-    const publicOrigin = `http://${SUPABASE_STANDIN_ALIAS}:${SUPABASE_STANDIN_PORT}`;
+    const publicOrigin = `http://${input.host ?? SUPABASE_STANDIN_ALIAS}:${SUPABASE_STANDIN_PORT}`;
     const jwtSecret = keys.secret(32);
     const keyClaims = (role: string) => ({ iss: "supabase-rovara-standin", ref: "standin", role, iat: nowSeconds, exp: nowSeconds + KEY_TTL_SECONDS });
     const anonKey = keys.remember(signHs256(keyClaims("anon"), jwtSecret));

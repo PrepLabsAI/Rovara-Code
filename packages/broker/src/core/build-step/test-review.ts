@@ -24,6 +24,8 @@ export interface TestReviewResults {
   original: { verdict: string; reason: string };
   /** Set (true) only when every requirement the test is reviewed for is one the plan marks "must keep passing" (`expectOnBase: "pass"`): a pass before and after is then the expected reading. */
   keepsBehaviour?: true | undefined;
+  /** With `keepsBehaviour`: the plan predicted this test would FAIL on the old code (a test of something new), and it passed there; it is read as keeping behaviour only from the requirement's words. The reviewer holds it to the stricter reading. */
+  plannedToFailOnOld?: true | undefined;
 }
 
 export interface TestReviewInput {
@@ -51,6 +53,7 @@ export function testReviewPrompt(input: Pick<TestReviewInput, "requirement" | "t
     "   - assertion_failed_on_old: pass only if the assertion that failed is about the requirement.",
     "   - new_code_missing_on_old: Rovara confirmed the test failed on the old code ONLY because the function, route or module it tests does not exist there (or an element, class or key it looks up finds nothing there: \"Cannot read properties of undefined\"), and that name is new in this change. That is the right reason for a test of new code, but pass only if the test also asserts the requirement's behaviour (a specific expected result), so that once the code exists it would catch a wrong result. Fail a test that only imports or calls the new thing, only checks that a new element or class exists, or whose asserts any implementation would satisfy.",
     "   - passed_on_old with keepsBehaviour true: the requirement must keep working as it does today, so passing before and after is right. Pass only if the test exercises that behaviour and would fail if it changed. Fail a test that would also pass if the behaviour changed.",
+    "     With results.plannedToFailOnOld also true, the plan expected this test to FAIL on the old code (as a test of something new would), and it passed there: pass only if the requirement asks for no new or different behaviour at all and the test pins the existing behaviour it names. Fail it if the requirement asks for anything the old code did not do.",
     "   - anything else (a load error, a missing package, another error on the old code, passing on the old code without keepsBehaviour, no result): fail.",
     "3. real: is it a real test, not rigged to pass (no always-true asserts, no mocking the thing under test, no skipped branches)?",
     "Reply with JSON only: {\"checks\": {\"pass\": boolean, \"reason\": string}, \"failsForRightReason\": {\"pass\": boolean, \"reason\": string}, \"real\": {\"pass\": boolean, \"reason\": string}}. A reason is one short line. A question that does not pass must say why.",

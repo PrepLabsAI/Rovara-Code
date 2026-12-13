@@ -8,7 +8,7 @@
 import type { AuthFacts, SessionPath, SignedInRecipe, SignedInRecord } from "@agentx/contracts";
 import type { SignedInMinter, SignedInRepoLogin, SignedInSignUp } from "../executor/signed-in-chromium.js";
 import { signedInMinterFor, sessionPathOf, sweepStaleSignedInHelpers, type SandboxRunner, type SignedInSandboxServices, type SignedInStackMinter } from "../executor/signed-in-minters.js";
-import { createRepoLogin, type RepoLoginPlanResult, type RepoLoginRunner } from "../executor/signed-in-repo-login.js";
+import { createRepoLogin, type RepoLoginMaterialOf, type RepoLoginPlanResult, type RepoLoginRunner } from "../executor/signed-in-repo-login.js";
 import type { SignedInSecrets } from "../executor/signed-in-secrets.js";
 import { createSignUp, signUpAllowedBy, type MailSource, type SandboxCommandRunner } from "../executor/signed-in-signup.js";
 
@@ -46,6 +46,8 @@ export type SignedInHooks = Readonly<{
   minter?: SignedInMinter;
   signUp?: SignedInSignUp;
   repoLogin?: SignedInRepoLogin;
+  /** The repo's login without a browser (path a): runs its command once per side in the sandbox and gives back what a browser needs to sign the role in. For a driver whose browser is in another container (the hosted worker's step). */
+  repoLoginMaterial?: RepoLoginMaterialOf;
   /** What the sandbox ran, read after the run. */
   record(): SignedInRecord;
   /** For `runSignedInCheck`'s `housekeeping`: sweeps helpers a stopped run left in the checkout's test folder, before the run and before the result is published. */
@@ -106,7 +108,7 @@ export function buildSignedInHooks(input: SignedInHookInput): SignedInHooks {
   return Object.freeze({
     ...(minter === undefined ? {} : { minter }),
     ...(signUp === undefined ? {} : { signUp: signUp.signUp }),
-    ...(repoLogin === undefined ? {} : { repoLogin: repoLogin.repoLogin }),
+    ...(repoLogin === undefined ? {} : { repoLogin: repoLogin.repoLogin, repoLoginMaterial: repoLogin.material }),
     housekeeping: async () => { if (path === "c" && input.runner !== undefined) await sweepStaleSignedInHelpers({ cwd: input.cwd, runner: input.runner }); },
     record: (): SignedInRecord => ({
       grants: minter === undefined ? [] : input.recipe.roles.flatMap((role) => { const label = minter.grantLabelOf(role.profileId, role.roleRef); return label === undefined ? [] : [{ profileId: role.profileId, label }]; }),
