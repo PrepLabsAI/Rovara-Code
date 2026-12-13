@@ -508,6 +508,25 @@ export class LinearConnections {
     await this.deps.documentClient.send(new DeleteCommand({ TableName: this.table, Key: linearDeliveryKey(rawBody) }));
   }
 
+  /**
+   * CONNECTORS J5: whether this is the FIRST refusal said to this person on this ticket (and it is remembered, 30 days): true once, false after. Said once so a teammate's command is not answered with the same refusal every time, under a customer's
+   * ticket. Only ids are kept, never words. A fault is the caller's (it says the refusal rather than stay silent).
+   */
+  async takeRefusalNotice(companyId: string, issueRef: string, accountId: string): Promise<boolean> {
+    OrgIdSchema.parse(companyId);
+    const part = /^[A-Za-z0-9._:-]{1,100}$/u;
+    if (!part.test(issueRef) || !part.test(accountId)) return true;
+    const nowSeconds = Math.floor(this.deps.now() / 1000);
+    try {
+      await this.deps.documentClient.send(new PutCommand({ TableName: this.table, Item: { pk: orgScoped(OrgIdSchema.parse(companyId), "LINEAR_REFUSAL_TOLD"), sk: `${issueRef}#${accountId}`, entityType: "LINEAR_REFUSAL_TOLD", told: new Date(this.deps.now()).toISOString(),
+        [INDEX_EXPIRY_ATTRIBUTE]: nowSeconds + 30 * 86_400 }, ConditionExpression: "attribute_not_exists(pk)" }));
+      return true;
+    } catch (error) {
+      if (isConditional(error)) return false;
+      throw error;
+    }
+  }
+
   /** Takes a webhook delivery once: false when this exact body was already taken (a replay). */
   async takeDelivery(rawBody: string): Promise<boolean> {
     const nowSeconds = Math.floor(this.deps.now() / 1000);
@@ -520,4 +539,14 @@ export class LinearConnections {
       throw error;
     }
   }
+}
+
+/** CONNECTORS F3: the company's Linear connection as the Connections card's status. Never a token. Undefined when the company has none. */
+export async function linearConnectionStatus(connections: Pick<LinearConnections, "connection">, companyId: string): Promise<{ state: "working" | "needs_reconnect" | "disconnected"; tenant: { id: string; label: string }; connectedAt: string; notice?: string } | undefined> {
+  const row = await connections.connection(companyId);
+  if (row === undefined) return undefined;
+  return {
+    state: row.status === "connected" ? "working" : row.status, tenant: { id: row.organizationId, label: row.workspaceName }, connectedAt: row.connectedAt,
+    ...(row.status === "needs_reconnect" ? { notice: LINEAR_NEEDS_RECONNECT } : {}),
+  };
 }

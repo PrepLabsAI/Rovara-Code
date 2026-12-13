@@ -103,7 +103,7 @@ interface Said { pageWords?: string | undefined; overrides: Array<{ id: string; 
 const FOLLOW_UPS = 2;
 
 /** An admin follows only the wait on their approval: for them the task "needs you" while it stands and is otherwise working. */
-const webViewOf = (view: TaskView, binding: Binding): TaskView => (binding.kind === "web" && binding.role === "admin" ? { ...view, status: view.adminWait === undefined ? "working" : "needs_you" } : view);
+const webViewOf = (view: TaskView, binding: Binding): TaskView => (binding.kind === "web" && binding.role === "admin" ? { ...view, status: view.adminWait === undefined && view.wait?.code !== "PLAN_APPROVAL" ? "working" : "needs_you" } : view);
 
 /** The notices a place is owed, with what the host must read first: a ticket's facts always, a chat place's document only for a message about a plan that is about to be sent. Undefined when the host could not be read now (the notice is then owed again). */
 async function decideWithHost(ports: NotifierPorts, view: TaskView, binding: Binding, prev: Seen | undefined, said: Said): Promise<{ notices: Notice[]; ctx: RenderContext } | undefined> {

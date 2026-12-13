@@ -14,7 +14,7 @@ function door(world: Partial<DoorWorld> = {}): { door: TicketPressDoor; calls: A
   const calls: Array<{ kind: string; input?: PressInput }> = [];
   const full: DoorWorld = {
     offers: [offer("plan.approve", 4, "a".repeat(16)), offer("plan.reject"), offer("plan.request-changes"), offer("task.stop")],
-    describe: (input) => ({ status: "ok", label: input.actionId, spec: { fields: [] }, binding: (input.binding as { revision: number }) }) as ActionDescription,
+    describe: (input) => ({ status: "ok", label: input.actionId, spec: { fields: [] }, binding: (input.binding as { revision: number }) }),
     perform: () => ({ status: "done", said: "Plan approved." }),
     ...world,
   };
@@ -76,7 +76,7 @@ describe("pressing from a ticket comment", () => {
   });
 
   it("a door that refuses the describe (not the person's to decide) is said in its words and nothing is performed", async () => {
-    const w = door({ describe: () => ({ status: "refused", code: "FORBIDDEN", reason: "not_yours" }) as ActionDescription });
+    const w = door({ describe: () => ({ status: "refused", code: "FORBIDDEN", reason: "not_yours" }) });
     const out = await pressFromTicketComment(w.door, ask("approve"));
     expect(out).toMatchObject({ outcome: "refused", reason: "not_yours" });
     expect(w.calls.some((call) => call.kind === "perform")).toBe(false);
@@ -103,7 +103,8 @@ describe("pressing from a ticket comment", () => {
       describe: (input) => ({ status: "ok", label: "Merge", spec: { fields: [] }, confirm: { title: "Merge this?", lines: ["This cannot be taken back."], button: "Merge", danger: true }, confirmDigest: "c".repeat(64), binding: input.binding }) as ActionDescription,
     });
     const first = await pressFromTicketComment(confirmed.door, ask("merge"));
-    expect(first).toMatchObject({ outcome: "needs_confirm", said: expect.stringContaining('reply "merge confirm"') });
+    expect(first.outcome).toBe("needs_confirm");
+    expect((first as { said: string }).said).toContain('reply "merge confirm"');
     expect(confirmed.calls.some((call) => call.kind === "perform")).toBe(false);
     await pressFromTicketComment(confirmed.door, ask("merge confirm"));
     expect(confirmed.calls.at(-1)!.input).toMatchObject({ mode: "perform", confirmDigest: "c".repeat(64) });
@@ -112,12 +113,13 @@ describe("pressing from a ticket comment", () => {
   it("a form with a choice nobody can make from a comment is done on the task page, with its link (the step-up Slack has too)", async () => {
     const w = door({ describe: (input) => ({ status: "ok", label: "Approve", spec: { fields: [{ kind: "choice", id: "limit", label: "Run limit", required: true, options: [{ value: "5", label: "$5" }] }] }, binding: input.binding }) as ActionDescription });
     const out = await pressFromTicketComment(w.door, ask("approve", { taskUrl: "https://app.example.test/s/ses_1" }));
-    expect(out).toMatchObject({ outcome: "refused", reason: "needs_web", said: expect.stringContaining("https://app.example.test/s/ses_1") });
+    expect(out).toMatchObject({ outcome: "refused", reason: "needs_web" });
+    expect((out as { said: string }).said).toContain("https://app.example.test/s/ses_1");
     expect(w.calls.some((call) => call.kind === "perform")).toBe(false);
   });
 
   it("a plan the door says is stale or the work is already done reads as the door's words, never as success", async () => {
-    const stale = door({ perform: () => ({ status: "refused", code: "TASK_ACTION_STALE", reason: "stale", writes: "none" }) as ActionResult });
+    const stale = door({ perform: () => ({ status: "refused", code: "TASK_ACTION_STALE", reason: "stale", writes: "none" }) });
     expect(await pressFromTicketComment(stale.door, ask("approve"))).toMatchObject({ outcome: "refused", reason: "stale" });
     const replay = door({ perform: () => ({ status: "replayed" }) });
     expect(await pressFromTicketComment(replay.door, ask("approve"))).toMatchObject({ outcome: "replayed" });

@@ -299,3 +299,22 @@ describe("review fixes on the first build (Opus FAIL at 37187eb0e)", () => {
     expect(viewOf(blocked, { owner: false }).core.move).toEqual({ who: "person", person: OWNER });
   });
 });
+
+// Beta matrix trial 3 (2026-12-12): a plan or design that waits must never be a dead end. Close is the one move the page's cut of the secondary list never drops.
+describe("a waiting plan or design always offers Close", () => {
+  const ALL = ["plan.approve", "plan.request-changes", "design.first", "plan.approve-anyway", "plan.reject", "task.close"];
+  it("keeps Close when the list is longer than the page draws", () => {
+    const view = viewOf(PLAN, { needed: true, offers: ALL }).core;
+    expect(view.action?.id).toBe("plan.approve");
+    expect(view.secondary).toHaveLength(TASK_VIEW_SECONDARY_MAX);
+    expect(view.secondary.map((entry) => entry.id)).toContain("task.close");
+  });
+  it("offers Close beside Ask for changes when Approve is not offered", () => {
+    const view = viewOf(PLAN, { needed: true, offers: ["plan.request-changes", "plan.approve-anyway", "plan.reject", "design.first", "task.close"] }).core;
+    expect(view.action?.id).toBe("plan.request-changes");
+    expect(view.secondary.map((entry) => entry.id)).toContain("task.close");
+  });
+  it("offers no Close to a reader who is not offered it", () => {
+    expect(viewOf(PLAN, { needed: true, offers: ["plan.approve", "plan.request-changes", "plan.reject"] }).core.secondary.map((entry) => entry.id)).not.toContain("task.close");
+  });
+});

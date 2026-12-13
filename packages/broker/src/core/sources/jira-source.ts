@@ -6,8 +6,8 @@
 //   - The site is typed by the admin and held to `<name>.atlassian.net` (`jiraSiteOf`); nothing else is fetched. No redirect, 10 seconds, a capped answer.
 //   - The connect is checked live (`/myself`) BEFORE anything is saved, so a wrong token or a token without the scopes is said at the form and nothing is stored. The token is sealed in the connection row and never logged, echoed or returned.
 //   - What people see of a failure is a fixed sentence below; nothing in them comes from Atlassian or the admin.
-import { OrgIdSchema, agentXError, type HostScope, type Tracker } from "@agentx/contracts";
-import { jiraGatewayBase, jiraSiteOf, jiraTracker } from "../../plugins/tracker/jira/index.js";
+import { OrgIdSchema, TrackerWriteRefusedError, agentXError, type HostScope } from "@agentx/contracts";
+import { jiraGatewayBase, jiraSiteOf, jiraTracker, type JiraTracker } from "../../plugins/tracker/jira/index.js";
 import type { ConnectOutcome, SourceConnections } from "./connections.js";
 
 export const JIRA_CONNECTOR = "jira";
@@ -86,7 +86,7 @@ export async function connectJira(deps: JiraConnectDeps, input: { companyId: str
 }
 
 /** The company's own Jira Tracker (its connection's token, its gateway), or undefined when Jira is not connected or needs reconnecting. The tracker never holds the token: it asks for it each time it calls. */
-export async function jiraTrackerFor(connections: SourceConnections, companyId: string, fetchImpl: typeof fetch): Promise<Tracker | undefined> {
+export async function jiraTrackerFor(connections: SourceConnections, companyId: string, fetchImpl: typeof fetch): Promise<JiraTracker | undefined> {
   const row = await connections.connection(companyId, JIRA_CONNECTOR);
   if (row === undefined || row.state !== "working") return undefined;
   const base = jiraGatewayBase(row.facts["cloudId"]);
@@ -98,3 +98,27 @@ export async function jiraTrackerFor(connections: SourceConnections, companyId: 
 
 /** The host scope a company's Jira calls are made under. */
 export const jiraScopeOf = (companyId: string): HostScope => ({ orgId: OrgIdSchema.parse(companyId) });
+
+/**
+ * A Jira Tracker that is built when it is first used, over the company's own connection: the notifier and the poll ask for a tracker WITHOUT waiting (`trackerFor(system)`), and the connection is read when a call is made. A connection that is
+ * gone or needs reconnecting is a refusal (`not_connected`), which a ticket write treats as the ticket being unwritable, never as a fault of the task.
+ */
+export function lazyJiraTracker(connections: SourceConnections, companyId: string, fetchImpl: typeof fetch): JiraTracker {
+  const real = async (): Promise<JiraTracker> => {
+    const tracker = await jiraTrackerFor(connections, companyId, fetchImpl);
+    if (tracker === undefined) throw new TrackerWriteRefusedError("not_connected");
+    return tracker;
+  };
+  return {
+    kind: "jira",
+    capabilities: { startTasks: true, comment: true, status: true, link: true, events: "poll", intake: true },
+    readItem: async (ref, scope) => (await real()).readItem(ref, scope),
+    comment: async (ref, body, scope, options) => (await real()).comment!(ref, body, scope, options),
+    updateComment: async (ref, commentId, body, scope) => (await real()).updateComment!(ref, commentId, body, scope),
+    setStatusByName: async (ref, name, scope) => (await real()).setStatusByName!(ref, name, scope),
+    link: async (ref, change, scope) => (await real()).link!(ref, change, scope),
+    comments: async (ref, options, scope) => (await real()).comments!(ref, options, scope),
+    askedFor: async (query, scope) => (await real()).askedFor!(query, scope),
+    updatedKeys: async (query, scope) => (await real()).updatedKeys(query, scope),
+  };
+}

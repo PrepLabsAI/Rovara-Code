@@ -52,13 +52,13 @@ function rowOf(item: StoredDocument | undefined, companyId: string, connector: s
   if (item === undefined || item["entityType"] !== "SOURCE_CONNECTION" || item["companyId"] !== companyId || item["connector"] !== connector) return undefined;
   const state = item["state"];
   if (state !== "working" && state !== "needs_reconnect" && state !== "disconnected") return undefined;
-  const text = (name: string): string | undefined => (typeof item[name] === "string" ? item[name] as string : undefined);
+  const text = (name: string): string | undefined => (typeof item[name] === "string" ? item[name] : undefined);
   const tenantId = text("tenantId"); const tenantLabel = text("tenantLabel"); const stateAt = text("stateAt"); const connectedBy = text("connectedBy"); const connectedAt = text("connectedAt"); const selfAccountId = text("selfAccountId");
   if (tenantId === undefined || tenantLabel === undefined || stateAt === undefined || connectedBy === undefined || connectedAt === undefined || selfAccountId === undefined || typeof item["version"] !== "number") return undefined;
   const facts = typeof item["facts"] === "object" && item["facts"] !== null ? Object.fromEntries(Object.entries(item["facts"] as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : {};
   return {
-    companyId, connector, tenantId, tenantLabel, state, stateAt, connectedBy, connectedAt, selfAccountId, facts, version: item["version"] as number,
-    failures: typeof item["failures"] === "number" ? item["failures"] as number : 0, hasWebhookSecret: typeof item["sealedWebhook"] === "string",
+    companyId, connector, tenantId, tenantLabel, state, stateAt, connectedBy, connectedAt, selfAccountId, facts, version: item["version"],
+    failures: typeof item["failures"] === "number" ? item["failures"] : 0, hasWebhookSecret: typeof item["sealedWebhook"] === "string",
     ...(text("checkedAt") === undefined ? {} : { checkedAt: text("checkedAt")! }), ...(text("selfDisplay") === undefined ? {} : { selfDisplay: text("selfDisplay")! }),
   };
 }

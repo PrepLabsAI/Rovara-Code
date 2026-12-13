@@ -1,4 +1,5 @@
-import "./broker-environment-init.js"; import { companyMembershipFromDynamo, resolveCompany } from "./company-check.js"; // ENV-ROOM: the init first (broker-environment-init.ts; kept first by tests/contract/broker-environment-first.test.ts)
+import "./broker-environment-init.js"; import { sourceWiring } from "./source-wiring.js";
+import { companyMembershipFromDynamo, resolveCompany } from "./company-check.js"; // ENV-ROOM: the init first (broker-environment-init.ts; kept first by tests/contract/broker-environment-first.test.ts)
 import { coreKeepPullRequests } from "./slack-core-feedback.js";
 import { INSTALL_COMPANY_KEY } from "../developer/install-company.js";
 import { coreContextWorkerRouteOf } from "./dev-route-scopes.js";
@@ -7197,8 +7198,12 @@ const linear = linearCompanyWiring({ env: process.env, documentClient, tableName
   intakeFor: async (companyId, options) => await builtCoreRoot?.intake?.intakeFor(companyId, options),
   // A person's follow-up in a ticket's agent session reaches the ticket's running task through the same store and path as every message (core-host/ticket-messages.ts).
   deliverPrompt: async (companyId, input) => await builtCoreRoot?.intake?.deliverPrompt(companyId, input),
+  // A comment on a ticket that is a command (approve, reject, changes, answer, merge, stop) is a press of the one action door (core-host/ticket-threads.ts, core/sources/ticket-press.ts).
+  pressFromComment: async (companyId, input) => (await builtCoreRoot?.intake?.pressFromComment(companyId, { connector: "linear", tenant: input.account.tenant, accountId: input.account.accountId, ticket: input.ticket, commentId: input.commentId, text: input.text })) ?? { outcome: "no_task" as const },
   // R1 + L1 6.2b: a delivery before the root is built is answered 503 so Linear tries again; once it is built, a company with no intake is a quiet skip.
   rootBuilt: () => builtCoreRoot !== undefined });
+// CONNECTORS: the source connectors (Jira first): the connection store, the Connections routes, the signed bell, and the scheduled tick that reads Jira sources and comments. Where the token key is given, like Linear; the core root is asked late.
+const sources = sourceWiring({ env: process.env, dynamo: dynamoClient, tableName: requiredEnvironment("STATE_TABLE_NAME"), kms: new KMSClient(awsClientConfiguration), documentClient, linear, log: brokerLogLine, intake: () => builtCoreRoot?.intake });
 // Guided onboarding PR 14 (DEC 254n item 1): the company engine model route's read of the gateway's live list for one company, and (model system slice 6) "Test this model", the broker being the gateway
 // test route's only caller (it signs that route's token); both set only where the gateway's origin is.
 // SOURCE-PIN: every reader the broker builds outside the root takes its tokens through this one, which carries the root's pin reader (core-host/gateway-source-pin.ts), so the offered lists, the model test, Slack chat and learning sign a
@@ -7238,6 +7243,8 @@ function developerConfiguration(inviteTaskPerson?: DeveloperApiConfiguration["in
       ...(slackChannelWiring === undefined ? {} : { slackChannels: slackChannelWiring }),
       // Guided onboarding PR 7: the Linear connect routes (linear-connect-routes.ts), where the token key is given.
       ...(linear === undefined ? {} : { linearConnect: linear.connect }),
+      // CONNECTORS: the Connections routes for every source connector, and a project's first ticket source saves the ticket-updates default as a first Linear team does.
+      ...(sources === undefined ? {} : { sourceConnections: sources.routes, onFirstTicketSource: async (company: string, project: string, personId: string) => { await builtCoreRoot?.intake?.seedTicketUpdates(OrgIdSchema.parse(company), project, personId); } }),
       // R1 + L1: a member links their own Linear account; the admin lists and removes links (linear-account-link-routes.ts).
       ...(linear?.link === undefined ? {} : { linearLink: linear.link }),
       // Guided onboarding PR 14: the company engine model route, only where the model gateway is configured (its live list is the authority).
@@ -7347,6 +7354,7 @@ function brokerOptionalFeatureWiring(developer: DeveloperApiConfiguration | unde
       : {}),
     githubWebhookSecret: github.webhookSecret,
     ...(linear === undefined ? {} : { linearWebhook: linear.webhook }),
+    ...(sources === undefined ? {} : { sources }),
     checkRepositoryAccess: (repository: { url: string; credentialRef: string }) => githubCredentials.checkRepository(repository),
     githubMcp: { credentials: (repository: { url: string; credentialRef: string }, access: "read" | "write") => githubCredentials.issueCredentials(repository, access) },
     connectorCredentials: {
@@ -7494,6 +7502,7 @@ function buildBrokerHandler(callbackSigningKey: string) {
     log: (entry) => { process.stderr.write(`${JSON.stringify({ component: "core-engine", ...entry })}\n`); },
     // L2-4: the tracker intake and ticket write-back over the company's own Linear connection, where Linear is wired.
     ...(linear === undefined ? {} : { linearIntake: { connections: linear.connections } }),
+    ...(sources === undefined ? {} : { ticketChannels: sources.ticketChannels, ticketAccountResolvers: sources.ticketAccountResolvers, ticketTrackersFor: sources.ticketTrackersFor }),
     // L4-U5b: where Slack runs in company mode, a core task started from a Slack thread is told its milestones there, through its own company's workspace token only.
     ...(slackCompany === undefined ? {} : { chatThreads: hostedSlackThreads({ workspaces: slackCompany.workspaces, links: slackCompany.workspaces.store, log: brokerLogLine, ...(slackCompany.companies === undefined ? {} : { person: createSlackPersonResolver({ workspaces: slackCompany.workspaces, store: slackCompany.workspaces.store, companies: slackCompany.companies }) }) }) }),
   });

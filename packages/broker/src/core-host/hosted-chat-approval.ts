@@ -22,6 +22,11 @@ import { CHAT_METHOD_PREFIX } from "../ports/policy-defaults.js";
 export interface HostedChatApproval {
   /** The chat's name (`slack`); its method is `chat-<channel>`. */
   channel: string;
+  /**
+   * CONNECTORS J5 (owner decision 2026-12-13): the ticket sources (`linear`, `jira`) whose comment is a press of the same door, each with its own method `chat-<source>`, judged by EXACTLY these rules (the source's tenant is the company's,
+   * the account's link names a live member who owns the task, low or medium risk, a document of a task). Absent: the chat alone.
+   */
+  tickets?: readonly string[] | undefined;
   /** The install's approval proof key (`approvalProofKeyOf`): a press's token is a MAC under it. */
   key: Buffer;
   /** Which company a workspace of the chat belongs to (undefined, or a failure: nobody's). */
@@ -53,9 +58,15 @@ export function ownerKeyOfTask(task: Record<string, unknown>): string {
   return typeof own === "string" ? own : typeof task["ownerKey"] === "string" ? task["ownerKey"] : "";
 }
 
+/** Every channel a press may come from: the chat, then the ticket sources. */
+export const chatChannelsOf = (chat: HostedChatApproval): readonly string[] => [chat.channel, ...(chat.tickets ?? []).filter((name) => name !== chat.channel)];
+
+/** The channel a press's method names, when it is one of this approval's (else undefined: not a chat press). */
+export const chatChannelOfMethod = (chat: HostedChatApproval | undefined, method: unknown): string | undefined => (chat === undefined ? undefined : chatChannelsOf(chat).find((channel) => method === chatApprovalMethod(channel)));
+
 /** The chat method as one more method of a request's requirement: for a task's document (plan, requirements or design) of low or medium risk only (a probe, a setup candidate, any other subject or a high risk offers none). */
 export function chatMethodsOf(chat: HostedChatApproval | undefined, request: Pick<ApprovalRequest, "subject" | "risk" | "kind"> | undefined): string[] {
-  return chat !== undefined && request?.subject?.type === "task" && DOCUMENT_KINDS.has(request.kind ?? "") && (request.risk === "low" || request.risk === "medium") ? [chatApprovalMethod(chat.channel)] : [];
+  return chat !== undefined && request?.subject?.type === "task" && DOCUMENT_KINDS.has(request.kind ?? "") && (request.risk === "low" || request.risk === "medium") ? chatChannelsOf(chat).map(chatApprovalMethod) : [];
 }
 
 export interface ChatVerifyDeps {
@@ -110,7 +121,9 @@ export async function verifyChatPress(deps: ChatVerifyDeps, allowed: HostedChatA
   if (proof.revision !== request.revision) return refuse("other_revision");
   if (proof.artifactDigest !== request.artifactDigest) return refuse("other_content");
   const account = proof.claimedAccount;
-  if (account === undefined || account.provider !== allowed.channel || typeof account.tenant !== "string" || typeof account.accountId !== "string") return refuse("account_mismatch");
+  // The account must be of the channel the proof's method names (a Jira press is a Jira account, a Slack press a Slack account).
+  const channel = chatChannelOfMethod(allowed, proof.method);
+  if (channel === undefined || account === undefined || account.provider !== channel || typeof account.tenant !== "string" || typeof account.accountId !== "string") return refuse("account_mismatch");
   // The token is the broker's own MAC for exactly this press (company, card, revision, digest, answer, account).
   const expected = Buffer.from(chatPressToken(allowed.key, { companyId, requestId: decisionRequestIdOf(request.requestId), revision: request.revision, artifactDigest: request.artifactDigest, outcome, tenant: account.tenant, userId: account.accountId }), "utf8");
   const presented = Buffer.from(typeof proof.token === "string" ? proof.token : "", "utf8");
@@ -118,7 +131,7 @@ export async function verifyChatPress(deps: ChatVerifyDeps, allowed: HostedChatA
   if (request.expiresAt !== undefined && !(deps.now() < Date.parse(request.expiresAt))) return refuse("expired");
   // The workspace the press came from must be this company's.
   let workspaceCompany: string | undefined;
-  try { workspaceCompany = await allowed.companyOf({ channel: allowed.channel, tenant: account.tenant }); } catch { workspaceCompany = undefined; }
+  try { workspaceCompany = await allowed.companyOf({ channel, tenant: account.tenant }); } catch { workspaceCompany = undefined; }
   if (workspaceCompany !== companyId) return refuse("wrong_company");
   // Who: the account's linked person, a live member of the company, and the task's own person with the project's grant (all read now).
   let personId: string | undefined;

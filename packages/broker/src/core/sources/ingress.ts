@@ -11,7 +11,7 @@
 import { errorBody, type ErrorEnvelope } from "@agentx/contracts";
 import type { InboundContext, RawDelivery, SourceConnector, SourceIntent, VerifiedDelivery } from "./connector.js";
 
-export type IngressAnswer = { status: 200; body: { ok: true } | unknown } | { status: 401 | 503; body: ErrorEnvelope };
+export type IngressAnswer = { status: 200; body: unknown } | { status: 401 | 503; body: ErrorEnvelope };
 
 /** What the pipeline needs from the store: the claim, its release, and the tenant's company. */
 export interface IngressStore {
@@ -77,6 +77,7 @@ export function createSourceIngress(deps: IngressDeps): { handle(connectorId: st
 
 async function dispatch(deps: IngressDeps, connector: string, context: InboundContext, intent: SourceIntent): Promise<void> {
   // One handler per kind of intent; a kind with no handler is logged by name and nothing else happens.
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- the handlers are plain functions of one object, called with no `this`
   const handler = deps.handlers[intent.type] as ((input: { connector: string; context: InboundContext; intent: SourceIntent }) => Promise<void>) | undefined;
   if (handler === undefined) { deps.log({ companyId: context.companyId, connector, intent: intent.type, event: "source.intent_unhandled" }); return; }
   await handler({ connector, context, intent });

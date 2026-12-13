@@ -22,12 +22,13 @@ export const TASK_VIEW_STOP_CODES = [
   "MODEL_UNAVAILABLE", "MODEL_BAD_ANSWER", "PROVIDER_ERROR", "RATE_LIMITED", "CHECK_FAILING_NEW", "REVIEW_COULD_NOT_RUN", "CHECKS_COULD_NOT_RUN",
   "CI_FAILING_AFTER_FIXES", "MERGE_CONFLICT", "BRANCH_PROTECTED", "CI_AWAITING_APPROVAL", "ACCOUNT_NOT_LINKED", "NOT_ALLOWED", "NO_PROGRESS", "PLATFORM_ERROR",
 ] as const;
-export const TASK_VIEW_WAIT_CODES = ["PLAN_APPROVAL", "QUESTION", "REVIEW_FINDINGS", "RISK_ACCEPT", "TASK_LIMIT_REACHED", "READY_TO_MERGE", "TEAMMATE_REVIEW", "CI_RUNNING", "QUEUED_CAPACITY"] as const;
+export const TASK_VIEW_WAIT_CODES = ["PLAN_APPROVAL", "QUESTION", "REVIEW_FINDINGS", "RISK_ACCEPT", "TASK_LIMIT_REACHED", "READY_TO_MERGE", "TEAMMATE_REVIEW", "CI_RUNNING", "CHECKS_FAILING", "QUEUED_CAPACITY"] as const;
 
 const person = loose({ id: z.string().nullish(), name: z.string().nullish() });
 
 /** One button: its id (the id the one action door takes: `POST /v1/dev/tasks/{taskId}/actions/{actionId}`), its label, whether THIS reader may press it and why not, and the confirm sentence when the press needs one. */
-export const TaskViewActionWireSchema = loose({ id: z.string().nullish(), label: z.string().nullish(), allowed: z.boolean().nullish(), whyNot: z.string().nullish(), confirm: z.string().nullish(), /** A link action: open this address instead of pressing. */ href: z.string().nullish() });
+export const TaskViewActionWireSchema = loose({ id: z.string().nullish(), label: z.string().nullish(), allowed: z.boolean().nullish(), whyNot: z.string().nullish(), confirm: z.string().nullish(), /** A link action: open this address instead of pressing. */ href: z.string().nullish(),
+  /** JOURNEY-CODE (Code API 1.48): the form this press needs, in the registry's field shapes (`InputField`: text, choice, pick-many, per-item); `title` is the dialog's own title. */ fields: z.array(loose({ kind: z.string().nullish(), id: z.string().nullish(), label: z.string().nullish() })).nullish(), title: z.string().nullish() });
 
 /** A stop: an unplanned failure, typed where it happened. `action` is always present (it may be turned off, with `whyNot`, for a reader who cannot fix it). */
 export const TaskViewStopWireSchema = loose({
@@ -79,7 +80,7 @@ export type TaskRowViewWire = z.infer<typeof TaskRowViewWireSchema>;
 export const TaskViewWireSchema = loose({
   id: z.string().nullish(), version: z.number().nullish(),
   project: loose({ id: z.string().nullish(), name: z.string().nullish() }).nullish(),
-  source: loose({ kind: z.string().nullish(), connector: z.string().nullish(), label: z.string().nullish(), link: z.string().nullish(), requestedBy: person.nullish() }).nullish(),
+  source: loose({ kind: z.string().nullish(), link: z.string().nullish(), requestedBy: person.nullish() }).nullish(),
   /** The request as given, never rewritten. */
   asked: z.string().nullish(),
   title: z.string().nullish(),
@@ -176,7 +177,8 @@ export const TaskActionPressRequestSchema = z.object({
 export type TaskActionPressRequest = z.infer<typeof TaskActionPressRequestSchema>;
 
 /** The answer of the action door: the task's view as it is now for this reader, `{ confirm }` (a sentence; nothing was done) for a move that waits for the person's yes, or an empty object. */
-export const TaskActionPressReadSchema = loose({ view: TaskViewWireSchema.nullish(), confirm: z.string().nullish(), confirmDigest: z.string().nullish(), confirmLines: loose({ title: z.string().nullish(), lines: z.array(z.string()).nullish(), button: z.string().nullish(), danger: z.boolean().nullish() }).nullish() });
+export const TaskActionPressReadSchema = loose({ view: TaskViewWireSchema.nullish(), confirm: z.string().nullish(), confirmDigest: z.string().nullish(), confirmLines: loose({ title: z.string().nullish(), lines: z.array(z.string()).nullish(), button: z.string().nullish(), danger: z.boolean().nullish() }).nullish(),
+  /** JOURNEY-CODE (Code API 1.48): the form the held move needs (Close with unpublished work: its `discard` choice), in the registry's field shapes; press again with `values` for the confirm of those values. */ fields: z.array(loose({ kind: z.string().nullish(), id: z.string().nullish(), label: z.string().nullish() })).nullish() });
 export type TaskActionPressRead = z.infer<typeof TaskActionPressReadSchema>;
 
 /** The example press of the action door, and its answer (the view of the example, after the retry). */

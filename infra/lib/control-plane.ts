@@ -46,6 +46,7 @@ import { CompanySecrets } from "./company-secrets.js";
 import { SlackCompanyTokenReader } from "./slack-company-token-reader.js";
 import { addGithubWebhookSecret, GITHUB_WEBHOOK_ROUTE, guardGithubWebhookRoute } from "./github-webhook.js";
 import { guardLinearWebhookRoute, LINEAR_WEBHOOK_ROUTE } from "./linear-webhook.js";
+import { addSourcesPollSchedule, guardJiraBellRoute, JIRA_BELL_ROUTE } from "./sources-poll.js";
 import { SavedEnvImages } from "./saved-env-images.js";
 import { DeveloperSignIn, developerSignInParameters } from "./developer-signin.js";
 import { connectDispatcherLessonsPeople } from "./dispatcher-lessons-people.js";
@@ -930,6 +931,13 @@ export class ControlPlaneStack extends Stack {
     if (naming.env !== undefined) {
       new CfnOutput(this, "LinearWebhookUrl", { value: publicApiUrl(api, "/v1/linear/webhooks") });
     }
+    // CONNECTORS J4: Jira's webhook (a bell: it only means "look now"); the broker verifies Jira's own signature under the company's secret (infra/lib/sources-poll.ts). Named environments and the legacy install alike.
+    const jiraBellRoute = new apigwv2.CfnRoute(this, "JiraBellRoute", {
+      apiId: api.ref,
+      routeKey: JIRA_BELL_ROUTE,
+      target: `integrations/${integration.ref}`,
+      authorizationType: "NONE",
+    });
     // GitHub signs webhook bodies itself; the broker verifies its HMAC and linked repository scope.
     const githubWebhookRoute = new apigwv2.CfnRoute(this, "GithubWebhookRoute", {
       apiId: api.ref,
@@ -956,6 +964,8 @@ export class ControlPlaneStack extends Stack {
     guardGithubWebhookRoute(this, naming, api.ref, defaultStage, githubWebhookRoute, notifyOperator);
     // Linear webhook guard: the Linear route's throttle and its alarm, the same as GitHub's (infra/lib/linear-webhook.ts).
     guardLinearWebhookRoute(this, naming, api.ref, defaultStage, linearWebhookRoute, notifyOperator);
+    // CONNECTORS J4: the public Jira bell route's stage throttle (infra/lib/sources-poll.ts): each bell opens the company's sealed secret, so a flood must stop at the gateway.
+    guardJiraBellRoute(defaultStage, jiraBellRoute);
     broker.addPermission("ApiInvoke", {
       principal: new iam.ServicePrincipal("apigateway.amazonaws.com"),
       sourceArn: `arn:${this.partition}:execute-api:${this.region}:${this.account}:${api.ref}/*/*/*`,
@@ -1066,6 +1076,8 @@ export class ControlPlaneStack extends Stack {
     // COLD-START (owner pick 9): a five-minute ping keeps the broker, and below the sign-in function, loaded; the same on every environment (infra/lib/warm-up.ts).
     const apiWarmUp = new ApiWarmUp(this, "ApiWarmUp", this);
     apiWarmUp.add("Broker", broker);
+    // CONNECTORS J2: the scheduled source poll tick, once a minute, in the warm-up's schedule group with its invoke role (infra/lib/sources-poll.ts).
+    addSourcesPollSchedule(this, apiWarmUp, broker);
     if (taskParameters !== undefined) {
       // The helper the dispatcher invokes to have the broker's role redo an expired model check (core-engine.ts): it runs as the broker's role, so the task key's "only the broker signs" is unchanged.
       const modelAccess = new BrokerModelAccess(this, "BrokerModelAccess", { broker, stateTableName: state.tableName, reservedConcurrency: BROKER_MODEL_ACCESS_RESERVED_CONCURRENCY });

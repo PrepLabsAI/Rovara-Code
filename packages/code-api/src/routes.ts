@@ -353,6 +353,19 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: "/v1/dev/company/linear/projects/{project}", requires: "full" },
   { method: "PUT", path: "/v1/dev/company/linear/projects/{project}", requires: "full" },
   { method: "DELETE", path: "/v1/dev/company/linear/projects/{project}", requires: "full" },
+  // CONNECTORS: the company's Connections routes, one set for every source connector (aws/source-connection-routes.ts): the cards (any member), the Jira connect (live owner or admin), disconnect (live owner), which Jira project and trigger start work in a Rovara
+  // project (owner, admin or the project's admin), and the admin's matching of Jira accounts to members. Rows with no schema: they are not in the contract digest, and are folded into the one 1.48 bump of the JOURNEY-CODE batch.
+  { method: "GET", path: "/v1/dev/company/sources", requires: "full" },
+  { method: "POST", path: "/v1/dev/company/sources/jira/connect", requires: "full" },
+  { method: "DELETE", path: "/v1/dev/company/sources/jira", requires: "full" },
+  { method: "GET", path: "/v1/dev/company/sources/jira/projects/{project}", requires: "full" },
+  { method: "PUT", path: "/v1/dev/company/sources/jira/projects/{project}", requires: "full" },
+  { method: "DELETE", path: "/v1/dev/company/sources/jira/projects/{project}", requires: "full" },
+  { method: "GET", path: "/v1/dev/company/sources/jira/people", requires: "full" },
+  { method: "PUT", path: "/v1/dev/company/sources/jira/people/{personId}", requires: "full" },
+  { method: "DELETE", path: "/v1/dev/company/sources/jira/people/{personId}", requires: "full" },
+  { method: "GET", path: "/v1/dev/company/sources/jira/link", requires: "full" },
+  { method: "POST", path: "/v1/dev/company/sources/jira/link/confirm", requires: "full" },
   // R1 + L1: a member links their own Linear account to themselves (the web app only; Code checks the live membership and Linear's own sign-in itself), and the company's owner/admin list who linked and remove a link.
   { method: "GET", path: "/v1/dev/me/tracker-accounts/linear", requires: "full" },
   { method: "DELETE", path: "/v1/dev/me/tracker-accounts/linear", requires: "full" },
@@ -562,6 +575,10 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: "/v1/app/org/design-review", requires: "full" },
   { method: "POST", path: "/v1/app/org/design-review", requires: "full" },
   // PRIVATE-PACKAGES P1b: the company's package tokens (core-host/package-registries-routes.ts): full access only; any live member reads the status line, only a live owner or admin sets, replaces or deletes. No row answers a value.
+  // CONNECTORS: the company's Connections card for every source connector (aws/source-connection-routes.ts): the cards (any member), connect with the form's fields (live owner or admin) and disconnect (live owner). No schema: not in the contract digest.
+  { method: "GET", path: "/v1/app/company/connections", requires: "full" },
+  { method: "PUT", path: "/v1/app/company/connections/{connector}", requires: "full" },
+  { method: "DELETE", path: "/v1/app/company/connections/{connector}", requires: "full" },
   { method: "GET", path: "/v1/app/company/package-registries", requires: "full" },
   { method: "PUT", path: "/v1/app/company/package-registries", requires: "full" },
   { method: "DELETE", path: "/v1/app/company/package-registries", requires: "full" },

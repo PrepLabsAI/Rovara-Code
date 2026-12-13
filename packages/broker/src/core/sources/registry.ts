@@ -31,9 +31,9 @@ export function createSourceRegistry(entries: readonly SourceConnectorEntry[]): 
 export const SOURCE_REGISTRY: SourceRegistry = createSourceRegistry(SOURCE_MANIFESTS.map((manifest) => ({ manifest })));
 
 /** The display names of the closed kinds that are not a registered connector (the web app, the API and GitHub's pull request comments). */
-const KIND_LABELS: Readonly<Record<TaskSourceKind, string>> = { web: "Web", slack: "Slack", linear: "Linear", github: "GitHub", api: "API" };
+const KIND_LABELS: Readonly<Record<TaskSourceKind, string>> = { web: "Web", slack: "Slack", linear: "Linear", jira: "Jira", github: "GitHub", api: "API" };
 
-/** A source's place in the view's five closed words: its own id when that is one of them, otherwise `api` (a source added later never grows the list; the view's `connector` and `label` name it). */
+/** A source's kind in the view: its own id when the kind list names it (every shipped connector is there), otherwise `api` (the view's `connector` and `label` still name it, so a source added later is never shown as "api" alone). */
 export function taskKindOfConnector(id: string): TaskSourceKind {
   return (TASK_SOURCE_KINDS as readonly string[]).includes(id) ? (id as TaskSourceKind) : "api";
 }
@@ -56,7 +56,7 @@ const refOf = (registry: SourceRegistry, id: string): TaskSourceRef | undefined 
 /** The source the server's own `origin` names (Slack's, Linear's, Jira's, GitHub's), or undefined for an origin that names none. */
 function sourceOfOrigin(registry: SourceRegistry, origin: string | undefined): TaskSourceRef | undefined {
   if (origin === "slack" || origin === "linear") return refOf(registry, origin) ?? closedRef(origin);
-  if (origin === "jira") return refOf(registry, "jira") ?? { kind: "api", connector: "jira", label: "Jira" };
+  if (origin === "jira") return refOf(registry, "jira") ?? { kind: "jira", connector: "jira", label: "Jira" };
   return origin === "github_issue" ? closedRef("github") : undefined;
 }
 

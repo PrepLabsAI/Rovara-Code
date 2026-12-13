@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
-  DeveloperTaskClientViewSchema, DeveloperTaskStatusSchema, rowStandingOf, DeveloperTaskViewSchema, OperationStatusSchema, change, TaskStandingReaderSchema, TaskStatusSchema, mergeTrackingDecisionDigest, mergeTrackingKey, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, taskStatusFromSession, taskStatusText, type JsonValue, type WorkflowProgram, type WorkflowSnapshot,
+  DeveloperTaskClientViewSchema, DeveloperTaskStatusSchema, rowStandingOf, DeveloperTaskViewSchema, OperationStatusSchema, change, TaskStandingReaderSchema, TaskStatusSchema, mergeTrackingDecisionDigest, mergeTrackingKey, WORKFLOW_BLOCK_REASONS, WorkflowSnapshotSchema, taskStatusFromSession, taskStatusInViewWords, taskStatusText, type JsonValue, type WorkflowProgram, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import { DEVELOPER_TOOLS } from "../../packages/mcp/src/index.js";
 import { computeTaskState } from "../../packages/broker/src/core/sessions/summary.js";
@@ -215,7 +215,7 @@ describe("the web task read serves the standing, and every surface reads the sam
       const mcp = DEVELOPER_TOOLS.find((entry) => entry.name === "agentx_get_task")!;
       const client = { getTask: vi.fn(async () => DeveloperTaskClientViewSchema.parse(task)) };
       const shown = await mcp.handler({ client } as never, { task_id: world.taskId }, {} as never);
-      expect(shown.structured["status_text"]).toBe(taskStatusText(rule.status));
+      expect(shown.structured["status_text"]).toBe(taskStatusInViewWords(rule.status));
       expect(shown.structured["pill"]).toBe(standing.pill.words);
       expect(shown.structured["current_step"]).toBe(rule.step?.title);
       // the status words are not said twice: the next step never opens with the words `status_text` already holds
@@ -248,13 +248,13 @@ describe("the web task read serves the standing, and every surface reads the sam
       const summary = await createTaskFactsSource(world.runtime.flow.deps).read(FAKE_COMPANY, world.taskId);
       return { web: (task["statusView"] as { state: string }).state, mcp: shown.structured["status_text"], summary: summary?.display?.state };
     };
-    expect(await lineOf()).toEqual({ web: "checking", mcp: "Checking", summary: "checking" });
+    expect(await lineOf()).toEqual({ web: "checking", mcp: "Working: checking", summary: "checking" });
     await track(world, { ci: "pending" });
-    expect(await lineOf()).toEqual({ web: "checking", mcp: "Checking", summary: "checking" });
+    expect(await lineOf()).toEqual({ web: "checking", mcp: "Working: checking", summary: "checking" });
     await track(world, { ci: "failing", failingChecks: ["unit"] });
-    expect(await lineOf()).toEqual({ web: "checking", mcp: "Checking", summary: "checking" });
+    expect(await lineOf()).toEqual({ web: "checking", mcp: "Working: checking", summary: "checking" });
     await track(world);
-    expect(await lineOf()).toEqual({ web: "ready_to_merge", mcp: "Ready to merge", summary: "ready_to_merge" });
+    expect(await lineOf()).toEqual({ web: "ready_to_merge", mcp: "Needs you: ready to merge", summary: "ready_to_merge" });
   });
 
   it("a pull request that waits reads In review with its Ready to merge line said once", async () => {
@@ -265,7 +265,7 @@ describe("the web task read serves the standing, and every surface reads the sam
     expect((task["standing"] as { pill: { words: string } }).pill.words).toBe("In review");
     const mcp = DEVELOPER_TOOLS.find((entry) => entry.name === "agentx_get_task")!;
     const shown = await mcp.handler({ client: { getTask: async () => DeveloperTaskClientViewSchema.parse(task) } } as never, { task_id: world.taskId }, {} as never);
-    expect(shown.structured["status_text"]).toBe("Ready to merge");
+    expect(shown.structured["status_text"]).toBe("Needs you: ready to merge");
     expect(shown.structured["next_step"]).toBe("Review the pull request and merge it.");
   });
 

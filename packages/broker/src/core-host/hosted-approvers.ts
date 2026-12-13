@@ -37,7 +37,7 @@ import {
   type IdentityProvider, type OrgId, type Principal,
 } from "@agentx/contracts";
 import { decisionRequestIdOf } from "../core/decisions/approval-gate.js";
-import { chatApprovalMethod, chatMethodsOf, isDocumentKind, ownerKeyOfTask, refusalOfAsk, verifyChatPress, type HostedChatApproval } from "./hosted-chat-approval.js"; export { chatApprovalMethod, type HostedChatApproval } from "./hosted-chat-approval.js";
+import { chatChannelOfMethod, chatMethodsOf, isDocumentKind, ownerKeyOfTask, refusalOfAsk, verifyChatPress, type HostedChatApproval } from "./hosted-chat-approval.js"; export { chatApprovalMethod, type HostedChatApproval } from "./hosted-chat-approval.js";
 import { taskKey } from "../core/task-flow/keys.js";
 
 /** L4-D: the subject type of a project's setup candidate (apply.ts `createSetupProposalSubject`). */
@@ -286,7 +286,7 @@ export function createHostedApprovers(options: HostedApproversOptions): Approver
     },
 
     async verify(request: ApprovalRequest, proof: ApprovalProof): Promise<ApprovalVerdict> {
-      const refuse = (reason: string): ApprovalVerdict => ({ approved: false, reason }); if (chat !== undefined && proof?.method === chatApprovalMethod(chat.channel)) return await verifyChatPress({ store, identity, now: nowMs, taskOwner: options.taskOwner, planDecider: options.planDecider }, chat, request, proof);
+      const refuse = (reason: string): ApprovalVerdict => ({ approved: false, reason }); if (chat !== undefined && chatChannelOfMethod(chat, proof?.method) !== undefined) return await verifyChatPress({ store, identity, now: nowMs, taskOwner: options.taskOwner, planDecider: options.planDecider }, chat, request, proof);
       if (proof?.method !== APPROVAL_PROOF_METHOD) return refuse("unknown_method");
       if (key === undefined) return refuse("method_not_available");
       // A read-only check of a one-time part would leave it replayable: only a caller that settles claims may use this method.

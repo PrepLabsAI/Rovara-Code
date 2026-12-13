@@ -14,6 +14,8 @@ export interface ConnectionStatus {
   /** The workspace or site the company is connected to: its id and the name people know it by. */
   tenant?: { id: string; label: string } | undefined;
   connectedBy?: string | undefined;
+  /** The connector's name for the person (never an id), when one is known. */
+  connectedByName?: string | undefined;
   connectedAt?: string | undefined;
   /** When the connection was last checked live (`whoami`). */
   checkedAt?: string | undefined;
@@ -31,6 +33,10 @@ export const ConnectionCardSchema = z.object({
   state: z.enum(CONNECTION_STATES),
   tenant: z.object({ id: z.string(), label: z.string() }).optional(),
   connectedAt: z.string().optional(),
+  /** Who connected it, by the name of a person still in the company (absent otherwise). */
+  connectedBy: z.string().max(200).optional(),
+  /** How work arrives from this source: by webhook, by poll, or both (the card can say "within 2 minutes" for a poll). */
+  inbound: z.object({ mode: z.enum(["webhook", "poll", "webhook_and_poll"]) }).optional(),
   checkedAt: z.string().optional(),
   notice: z.string().max(1000).optional(),
   /** How the person connects: a redirect to the tool (`redirect`, `install`) or a form of fields (`form`). */
@@ -54,17 +60,23 @@ export type ConnectionCard = z.infer<typeof ConnectionCardSchema>;
 /** The roles that may connect (owner, admin), disconnect (owner) and map a source to a project (owner, admin, project admin): the rules both tools use today. */
 export interface ConnectionReader { role: "owner" | "admin" | "member"; projectAdmin?: boolean }
 
+/** How a source is connected, as the card shows it: a form (an API token), an install, or a redirect. */
+function connectOf(auth: SourceManifest["auth"]): ConnectionCard["connect"] {
+  if (auth.kind === "api_token") return { kind: "form", fields: auth.fields, ...(auth.scopes === undefined ? {} : { scopes: auth.scopes }) };
+  return { kind: auth.kind === "app_install" ? "install" : "redirect", host: auth.authorizeHost };
+}
+
 /** One card: the manifest's facts, the live status, and what this reader may do. Pure. */
 export function connectionCardOf(manifest: SourceManifest, status: ConnectionStatus | undefined, reader: ConnectionReader): ConnectionCard {
   const state = status?.state ?? "disconnected";
-  const auth = manifest.auth;
-  const connect: ConnectionCard["connect"] = auth.kind === "api_token" ? { kind: "form", fields: auth.fields, ...(auth.scopes === undefined ? {} : { scopes: auth.scopes }) }
-    : auth.kind === "app_install" ? { kind: "install", host: auth.authorizeHost } : { kind: "redirect", host: auth.authorizeHost };
+  const connect = connectOf(manifest.auth);
   const admin = reader.role === "owner" || reader.role === "admin";
   return {
     connector: manifest.id, label: manifest.label, shape: manifest.shape, nouns: manifest.nouns, state,
     ...(status?.tenant === undefined ? {} : { tenant: status.tenant }),
     ...(status?.connectedAt === undefined ? {} : { connectedAt: status.connectedAt }),
+    ...(status?.connectedByName === undefined ? {} : { connectedBy: status.connectedByName }),
+    inbound: { mode: manifest.inbound.mode },
     ...(status?.checkedAt === undefined ? {} : { checkedAt: status.checkedAt }),
     ...(status?.notice === undefined ? {} : { notice: status.notice }),
     connect,

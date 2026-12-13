@@ -21,6 +21,8 @@ export const JIRA_MARKER_PROPERTY = "rovara.ticket-update";
 /** A Jira comment's id is a number. */
 const JIRA_COMMENT_ID = /^[0-9]{1,18}$/u;
 export const JIRA_KEY = /^[A-Z][A-Z0-9_]{0,30}-[1-9][0-9]{0,9}$/u;
+/** A Jira project key (the letters before the dash in an issue key). */
+export const JIRA_PROJECT_KEY = /^[A-Z][A-Z0-9_]{0,30}$/u;
 const ATLASSIAN_HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.atlassian\.net$/u;
 /** Jira's status categories in the order work moves through them. */
 const CATEGORY_RANK: Readonly<Record<string, number>> = { new: 0, indeterminate: 1, done: 2 };
@@ -83,6 +85,11 @@ function epicParent(fields: Record<string, unknown>, site: string) {
   if (key === undefined || !JIRA_KEY.test(key)) return {};
   const parsed = TrackerParentSchema.safeParse({ kind: "epic", id: `${new URL(site).hostname}/${key}`, title: cut(str(facts["summary"]) ?? "", 200), url: `${site}/browse/${key}` });
   return parsed.success ? { parent: parsed.data } : {};
+}
+
+/** The JQL that holds a read to one Jira project, when a source names one (any other `connection` is a laptop's name, not a project key). */
+function projectClause(connection: string | undefined): string {
+  return connection !== undefined && JIRA_PROJECT_KEY.test(connection) ? `project = "${connection}" AND ` : "";
 }
 
 /** The comment the key's own account wrote with this marker (an earlier try that was posted), or undefined. Only the key's own account counts, so someone else's comment carrying the marker cannot hold ours back. */
@@ -184,7 +191,12 @@ function keyOf(ref: TrackerItemRef): string {
   return ref.id;
 }
 
-export function jiraTracker(options: JiraApiOptions): Tracker {
+/** What the hosted comment reader needs beyond the port: the keys of the issues of some projects that changed lately (so only those have their comments read). */
+export interface JiraTracker extends Tracker {
+  updatedKeys(query: { projects: readonly string[]; sinceMinutes: number; limit: number; signal?: AbortSignal | undefined }, scope: HostScope): Promise<string[]>;
+}
+
+export function jiraTracker(options: JiraApiOptions): JiraTracker {
   const site = jiraSiteOf(options.site);
   if (site === undefined) throw agentXError("CONFIG_INVALID", "the Jira site must be an https address on atlassian.net");
   const fetchImpl = options.fetch ?? fetch;
@@ -272,7 +284,7 @@ export function jiraTracker(options: JiraApiOptions): Tracker {
 
   const capabilities: TrackerCapabilities = { startTasks: true, comment: true, status: true, link: true, events: "poll", intake: true };
 
-  const tracker: Tracker = {
+  const tracker: JiraTracker = {
     kind: JIRA_TRACKER_KIND,
     capabilities,
     async readItem(ref: TrackerItemRef, scope: HostScope): Promise<TrackerItem> {
@@ -294,6 +306,18 @@ export function jiraTracker(options: JiraApiOptions): Tracker {
         ...(str(fields["updated"]) === undefined || Number.isNaN(Date.parse(str(fields["updated"])!)) ? {} : { updatedAt: new Date(str(fields["updated"])!).toISOString() }),
         ...epicParent(fields, site),
       });
+    },
+
+    async updatedKeys(query, scope) {
+      checkedScope(scope);
+      const projects = query.projects.filter((key) => JIRA_PROJECT_KEY.test(key));
+      if (projects.length === 0) return [];
+      const minutes = Math.max(1, Math.min(Math.floor(query.sinceMinutes), 60));
+      const params = new URLSearchParams({ jql: `project in (${projects.map((key) => `"${key}"`).join(", ")}) AND updated >= -${String(minutes)}m ORDER BY updated DESC`, maxResults: String(Math.max(1, Math.min(query.limit, 50))), fields: "summary" });
+      const answer = await call(`/rest/api/3/search/jql?${params.toString()}`, query.signal === undefined ? {} : { signal: query.signal });
+      if (refused(answer.status)) throw new TrackerWriteRefusedError("needs_write_access");
+      if (answer.status !== 200) throw unavailable();
+      return arr(rec(answer.body)["issues"]).map((raw) => str(rec(raw)["key"])).filter((key): key is string => key !== undefined && JIRA_KEY.test(key));
     },
 
     async comment(ref: TrackerItemRef, body: UntrustedText, scope: HostScope, commentOptions?: TrackerCommentOptions): Promise<TrackerCommentResult | void> {
@@ -410,9 +434,12 @@ export function jiraTracker(options: JiraApiOptions): Tracker {
         const author = rec(comment["author"]);
         const accountId = str(author["accountId"]);
         const own = arr(comment["properties"]).some((property) => rec(property)["key"] === JIRA_MARKER_PROPERTY);
+        // A comment edited by anyone but its author (a Jira admin may edit every comment) says what its author never wrote: it is nobody's, so it is never pressed or delivered as the author's.
+        const editor = str(rec(comment["updateAuthor"])["accountId"]);
+        const editedByAnother = updated > created && editor !== accountId;
         const parsed = SubjectCommentSchema.safeParse({
           id, subject: { kind: "item", ref: item },
-          author: { login: cut(str(author["displayName"]) ?? accountId ?? "unknown", 200), ...(accountId === undefined ? {} : { hostUserId: accountId }), isBot: own || str(author["accountType"]) !== "atlassian" || accountId === undefined },
+          author: { login: cut(str(author["displayName"]) ?? accountId ?? "unknown", 200), ...(accountId === undefined ? {} : { hostUserId: accountId }), isBot: own || editedByAnother || str(author["accountType"]) !== "atlassian" || accountId === undefined },
           body: cut(adfText(comment["body"]), 65_536), createdAt: new Date(created).toISOString(), updatedAt: new Date(updated).toISOString(),
         });
         return parsed.success ? [parsed.data] : [];
@@ -446,7 +473,8 @@ export function jiraTracker(options: JiraApiOptions): Tracker {
           clauses.push("assignee = currentUser()");
         }
         if (clauses.length === 0) return [];
-        const jql = `(${clauses.join(" OR ")}) AND statusCategory != Done ORDER BY updated DESC`;
+        // CONNECTORS J1: a source names the Jira project it reads in `connection` (a project key; any other name is a laptop's and is not a Jira project here), so a project of Rovara reads one Jira project, never the whole site.
+        const jql = `${projectClause(query.connection)}(${clauses.join(" OR ")}) AND statusCategory != Done ORDER BY updated DESC`;
         const params = new URLSearchParams({ jql, maxResults: String(Math.min(query.limit, 50)), fields: "summary,description,labels,assignee,reporter,project,parent", expand: "changelog" });
         const answer = await call(`/rest/api/3/search/jql?${params.toString()}`, { signal: query.signal });
         if (refused(answer.status)) throw new TrackerSearchError("CONNECTION_REFUSED");

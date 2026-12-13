@@ -90,7 +90,7 @@ export class StopError extends Error {
 }
 
 /** The planned gates (Appendix A.3). */
-export const WAIT_CODES = ["PLAN_APPROVAL", "QUESTION", "REVIEW_FINDINGS", "RISK_ACCEPT", "TASK_LIMIT_REACHED", "READY_TO_MERGE", "TEAMMATE_REVIEW", "CI_RUNNING", "QUEUED_CAPACITY"] as const;
+export const WAIT_CODES = ["PLAN_APPROVAL", "QUESTION", "REVIEW_FINDINGS", "RISK_ACCEPT", "TASK_LIMIT_REACHED", "READY_TO_MERGE", "TEAMMATE_REVIEW", "CI_RUNNING", "CHECKS_FAILING", "QUEUED_CAPACITY"] as const;
 export type WaitCode = (typeof WAIT_CODES)[number];
 export const WaitCodeSchema = z.enum(WAIT_CODES);
 
