@@ -8,13 +8,17 @@
 //               the project's and the day's limits, and counted in the per-head and per-task caps of reviewer calls (`tier-review-budget.ts`). It is sent as the purpose `code_review` (it IS a code review, of the
 //               test), so the install meters and routes it as it does that one. A refusal, a limit, a timeout or an answer that does not read is "not checked", never a pass, and a call that may have been paid for is
 //               never repeated (`callWithDeadline`).
-import { oneLineReason, readTestReviewVerdict, redactText, type TestReviewOutcome } from "@agentx/contracts";
+import { oneLineReason, readTestReviewVerdict, redactText, type CheckGap, type TestReviewOutcome } from "@agentx/contracts";
 import { randomUUID } from "node:crypto";
 import { REVIEW_PATCH_MAX_CHARS, REVIEW_TIMEOUT_MS, escapedForPrompt } from "../decisions/tier-reviewer.js";
+import { startupCoverageOf } from "./startup-coverage.js";
 import { TierReviewNoRetry, TierReviewTimeout, callWithDeadline, failureOf, jsonIn, type CheckingModel, type TierMeterAnswer, type TierReviewCall } from "./tier-review-calls.js";
 
 /** The failure of a review call that was sent and not answered (a timeout, or a failure after the request went out): it may have been paid for, so the review is not asked again for the same code. */
 export const SENT_UNANSWERED = "sent_unanswered";
+
+/** The failure of a review whose requirement needs the app's startup run, over a test that shows neither a start nor a build Rovara knows (`startup-coverage.ts`): the answer was paid for and the code is the same, so it is final: "couldn't check", never a pass. */
+export const STARTUP_UNCLEAR = "startup_unclear";
 
 /** What TESTPROOF measured for the test's check, as the reviewer is shown it: fixed codes only (never command output). */
 export interface TestReviewResults {
@@ -44,6 +48,8 @@ export interface TestReviewInput {
   testDiff: string;
   results: TestReviewResults;
   timeoutMs?: number | undefined;
+  /** The changed source holds a startup hook (`startup-coverage.ts` `sourceHasStartupHook`): a requirement about startup, or one that states a dependency condition, is then proved only by a test that runs startup. */
+  codeHasStartup?: boolean | undefined;
   /** The task's own meter for a `code_review` call (`test-review-run.ts` `meterOf`, the same price and call-count rules as `tier-checks.ts` `meterFor("code_review")`). REQUIRED: a review is never made unmetered. */
   meter: (prompt: string) => Promise<TierMeterAnswer>;
 }
@@ -58,6 +64,7 @@ export const STATED_CONDITION_RULES = [
   "   - Stated conditions: a requirement may say the behaviour holds under a condition: a dependency (a database, a service, a file, the network) unreachable, missing, failing or not configured; a setting or environment variable unset or set to a value; startup, initialization or shutdown having run; a lifecycle stage; a role or permission; a time, a size or a load. \"Does not depend on X\" and \"works without X\" state the condition that X is unreachable and not configured.",
   "   - For each stated condition the test must CREATE it and then run the real code path under it, the way the code runs for real: startup and initialization included when the code has them. Find the line in the test diff that creates each condition and list it in conditions: the code that sets it up (unsets the variable, makes the dependency fail, starts the app), never an assertion, an import, the test's name or a comment. If no line creates it, give line null and fail question 1.",
   "   - A test that avoids or bypasses the condition does not create it, and fails question 1: building the app, client or object so its startup, initialization or lifecycle hooks never run (for example a test client not entered as a context manager, so the app's lifespan or startup does not run); replacing the dependency the requirement is about with a stand-in that works, or so the code never reaches it (a stand-in that fails in the stated way, such as one that raises a connection error, does create the condition); never setting the stated state (leaving a variable as the environment happens to have it).",
+  "   - When the requirements are about startup, or state that the behaviour holds without a dependency, and the code has startup or lifespan code, also list the condition that the app has started, with the line that starts it (a context manager around the test client, a lifespan manager, the app factory, the framework's start annotation). A test that sets the dependency up but never starts the app does not exercise startup.",
   "   - A comment that says the condition holds creates nothing. A requirement that describes how the test itself avoids the condition (for example \"the client is not entered, so startup does not run\") is not proof that the behaviour holds under it: judge the test against the requirement that states the behaviour, and fail question 1.",
 ] as const;
 
@@ -123,7 +130,8 @@ const REQUIREMENT_STATES_DEPENDENCY = new RegExp([
 ].join("|"), "iu");
 
 type ConditionEntry = { condition: string; quoted: string };
-type ConditionsAnswer = { pass: true } | { pass: false; reason: string };
+/** `unclear`: the requirement needs startup run and the test shows neither a start nor a build Rovara knows (`startup-coverage.ts`): the review reads "not checked", never a pass. */
+type ConditionsAnswer = { pass: true } | { pass: false; reason: string; gap: CheckGap } | { pass: "unclear" };
 
 /** Whether the quoted line can be the one that creates its condition: long enough, inside a code line of the test that is not an observation, and of the right kind for a dependency or a startup condition. */
 function createsCondition({ condition, quoted }: ConditionEntry, lines: readonly string[]): boolean {
@@ -137,18 +145,22 @@ function createsCondition({ condition, quoted }: ConditionEntry, lines: readonly
  * Reads the reviewer's `conditions` and folds them into question 1. Undefined when they do not read (missing, not a list, too many, an entry of the wrong shape): the whole answer is then malformed, "not checked", never a pass.
  * A condition whose line is null, too short, not found in the test diff's code lines, or plainly not a setup line (`createsCondition`) fails question 1 with a fixed reason that names the condition. A requirement that states
  * a dependency condition itself (`REQUIREMENT_STATES_DEPENDENCY`) fails question 1 when no listed line changes the dependency, an empty list included.
+ * STARTUP (S2 gap 1): whatever the reviewer listed, a requirement about startup or a dependency condition, over code with a startup hook, is proved only by a test with a line that runs startup (`startup-coverage.ts`): a test
+ * that builds its client or app without starting it fails question 1 ("the test never starts the app"), and one that shows neither is `unclear`.
  */
-export function conditionsAnswerOf(conditions: unknown, testDiff: string, requirement = ""): ConditionsAnswer | undefined {
+export function conditionsAnswerOf(conditions: unknown, testDiff: string, requirement = "", codeHasStartup = false): ConditionsAnswer | undefined {
   if (!Array.isArray(conditions) || conditions.length > CONDITIONS_MAX) return undefined;
   const entries = (conditions as unknown[]).map(conditionEntryOf);
   if (entries.some((entry) => entry === undefined)) return undefined;
   const lines = codeLinesOf(testDiff);
   const listed = entries as ConditionEntry[];
   const missing = listed.find((entry) => !createsCondition(entry, lines));
-  if (missing !== undefined) return { pass: false, reason: `no line in the test sets up the stated condition: ${missing.condition}` };
+  if (missing !== undefined) return { pass: false, reason: `no line in the test sets up the stated condition: ${missing.condition}`, gap: "condition_not_created" };
   const stated = REQUIREMENT_STATES_DEPENDENCY.exec(requirement)?.[0];
-  if (stated !== undefined && !listed.some((entry) => DEPENDENCY_SETUP.test(entry.quoted))) return { pass: false, reason: `no line in the test sets up the condition the requirement states: ${stated}` };
-  return { pass: true };
+  if (stated !== undefined && !listed.some((entry) => DEPENDENCY_SETUP.test(entry.quoted))) return { pass: false, reason: `no line in the test sets up the condition the requirement states: ${stated}`, gap: "dependency_not_changed" };
+  const startup = startupCoverageOf({ requirement, dependencyStated: stated !== undefined, lines, codeHasStartup, quoted: listed.map((entry) => entry.quoted) });
+  if (startup === "not_started") return { pass: false, reason: "the test never starts the app, so startup behaviour isn't exercised", gap: "startup_not_run" };
+  return startup === "unclear" ? { pass: "unclear" } : { pass: true };
 }
 
 /** One entry of the list: its condition and its quoted line as code ("" when the reviewer found none); undefined when it is not of the shape asked for. */
@@ -201,18 +213,30 @@ export async function reviewRovaraTest(input: TestReviewInput): Promise<TestRevi
     // A call that had been sent and got no answer in time (or failed after it was sent) may be paid for: kept, never asked again. Anything that failed before a request went out is an outage, asked again.
     return { ran: false, failure: error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry ? SENT_UNANSWERED : failureOf(error) };
   }
-  return outcomeOfReply(jsonIn(text), input.testDiff, input.requirement);
+  return outcomeOfReply(jsonIn(text), input.testDiff, input.requirement, input.codeHasStartup === true);
 }
 
 /**
  * The reviewer's reply as the record keeps it. The conditions are Rovara's to check, not the record's to keep: read and folded into question 1 here (a condition with no line the test holds fails it), and the verdict kept is
  * exactly the three answers. A reply that is not an object, whose conditions do not read, or whose answers do not read, is malformed: "not checked", never a pass.
  */
-export function outcomeOfReply(reply: unknown, testDiff: string, requirement = ""): TestReviewOutcome {
+export function outcomeOfReply(reply: unknown, testDiff: string, requirement = "", codeHasStartup = false): TestReviewOutcome {
   if (reply === null || typeof reply !== "object" || Array.isArray(reply)) return { ran: false, failure: "malformed" };
   const { conditions, ...answers } = reply as Record<string, unknown>;
-  const stated = conditionsAnswerOf(conditions, testDiff, requirement);
-  const verdict = stated === undefined ? undefined : readTestReviewVerdict(answers);
+  const stated = conditionsAnswerOf(conditions, testDiff, requirement, codeHasStartup);
+  const verdict = stated === undefined ? undefined : readTestReviewVerdict(withoutGap(answers));
   if (verdict === undefined || stated === undefined) return { ran: false, failure: "malformed" };
-  return { ran: true, verdict: stated.pass || !verdict.checks.pass ? verdict : { ...verdict, checks: { pass: false, reason: oneLineReason(stated.reason) } } };
+  if (stated.pass === "unclear") return { ran: false, failure: STARTUP_UNCLEAR };
+  if (stated.pass) return { ran: true, verdict };
+  // Rovara's own finding is kept as a code (`gap`) so a page can say why in fixed words. A reviewer that already failed question 1 keeps its own reason on the record.
+  const checks = verdict.checks.pass ? { pass: false, reason: oneLineReason(stated.reason), gap: stated.gap } : { ...verdict.checks, gap: stated.gap };
+  return { ran: true, verdict: { ...verdict, checks } };
+}
+
+/** A `gap` is Rovara's to set: one in the reviewer's own reply is dropped, so the model never picks the sentence a page shows. */
+function withoutGap(answers: Record<string, unknown>): Record<string, unknown> {
+  const { checks } = answers;
+  if (checks === null || typeof checks !== "object" || Array.isArray(checks)) return answers;
+  const { gap: _gap, ...rest } = checks as Record<string, unknown>; void _gap;
+  return { ...answers, checks: rest };
 }

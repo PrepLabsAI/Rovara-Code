@@ -241,7 +241,7 @@ describe("the merge sweep asks a review publish never asked (beta 1212)", () => 
     const w = world();
     const workspace = await published(w);
     await w.store.put({ item: { ...testReviewsKey(workspace, CODE.digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, candidateDigest: CODE.digest, reviewedAt: now,
-      reviews: { "1": { ran: false, failure: "outage" }, [testReviewKey("proposed-1")]: REVIEWED }, attempts: { "1": 1, [testReviewKey("proposed-1")]: 1 }, testSources: [] as never } });
+      reviews: { "1": { ran: false, failure: "outage" }, [testReviewKey("proposed-1")]: REVIEWED as never }, attempts: { "1": 1, [testReviewKey("proposed-1")]: 1 }, testSources: [] as never } });
     w.advance(TEST_REVIEW_QUIET_MS + 1);
     expect(await testReviewsState(w.deps, workspace, CODE.digest)).toBe("unsettled");
     for (let index = 0; index < TEST_REVIEW_SWEEPS_MAX + 3; index += 1) await verifyPublishedChanges(w.deps, taskOf(w));
@@ -305,7 +305,7 @@ describe("one asker per test review: a claim written before the call", () => {
     (w.store as { get: unknown }).get = async (key: Parameters<typeof get>[0]) => {
       if (key.sk === testReviewsKey(workspace, CODE.digest).sk && reads++ === 0) {
         const answer = await get(key);
-        await w.store.put({ item: { ...testReviewsKey(workspace, CODE.digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, candidateDigest: CODE.digest, reviewedAt: now, reviews: { [testReviewKey("proposed-1")]: REVIEWED }, attempts: { [testReviewKey("proposed-1")]: 1 }, testSources: [] } });
+        await w.store.put({ item: { ...testReviewsKey(workspace, CODE.digest), entityType: "TEST_REVIEWS", proofRules: PROOF_RULES_VERSION, candidateDigest: CODE.digest, reviewedAt: now, reviews: { [testReviewKey("proposed-1")]: REVIEWED as never }, attempts: { [testReviewKey("proposed-1")]: 1 }, testSources: [] } });
         return answer;
       }
       return get(key);
