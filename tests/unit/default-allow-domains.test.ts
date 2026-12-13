@@ -18,6 +18,7 @@ const EXACT_LIST = [
   "npm.pkg.github.com", "pkg-npm.githubusercontent.com",
   "services.gradle.org", "plugins.gradle.org", "static.rust-lang.org", "api.foojay.io", "api.adoptium.net",
   "plugins-artifacts.gradle.org",
+  "downloads.gradle.org",
   "maven.pkg.github.com",
   "releases.astral.sh",
   "deb.debian.org", "security.debian.org",

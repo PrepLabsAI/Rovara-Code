@@ -261,7 +261,7 @@
     "packages/broker/src/core/proof/evidence-lines.ts": 67,
     "packages/broker/src/core/proof/evidence-pack.ts": 60,
     "packages/broker/src/core/proof/full-suite-followup.ts": 15,
-    "packages/broker/src/core/proof/proof-table.ts": 45,
+    "packages/broker/src/core/proof/proof-table.ts": 43,
     "packages/broker/src/core/proof/pull-request-body.ts": 6,
     "packages/broker/src/core/proof/pull-request-layout.ts": 50,
     "packages/broker/src/core/proof/revert/revert-detect.ts": 3,

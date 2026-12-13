@@ -72,7 +72,7 @@ export const mavenWrapperComplete = (paths: readonly string[]): boolean => paths
 export const gradleExecutable = (paths: readonly string[], text: string): "./gradlew" | "gradle9" | "gradle" => (gradleWrapperComplete(paths) ? "./gradlew" : GRADLE_9_NEEDED.test(text) ? "gradle9" : "gradle");
 
 /** The wrapper downloads its build tool from the URL in its properties file; a host other than the tools' own is named so a person sees where code will come from. */
-const WRAPPER_HOSTS = new Set(["services.gradle.org", "repo.maven.apache.org"]);
+const WRAPPER_HOSTS = new Set(["services.gradle.org", "downloads.gradle.org", "repo.maven.apache.org"]);
 async function wrapperSourceNotes(repo: BuildContext["repo"], path: string, tool: string): Promise<string[]> {
   const text = await repo.read(path);
   if (text === undefined) return [];

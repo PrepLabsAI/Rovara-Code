@@ -31,7 +31,7 @@ export type ProofTestReview = TestReviewOutcome;
  * come from data. The order is strongest first. `browser-signed-in-standin` is a signed-in browser check that signed in through a Rovara stand-in for a hosted sign-in service (the requirement then carries `signIn`): weaker than a
  * real signed-in check, and it says so.
  */
-export const PROVEN_BY = ["browser-signed-in", "browser-signed-in-standin", "browser-signed-out", "test-simulated-sign-in", "test", "prompt-check", "file-read"] as const;
+export const PROVEN_BY = ["browser-signed-in", "browser-signed-in-standin", "browser-signed-out", "test-simulated-sign-in", "test", "prompt-check", "run-record", "file-read"] as const;
 export type ProvenBy = (typeof PROVEN_BY)[number];
 
 /**

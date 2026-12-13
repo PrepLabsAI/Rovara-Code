@@ -155,6 +155,12 @@ export const BEHAVIOUR_PROOF_GUIDANCE = "Prove what code DOES by running it, nev
  */
 export const STATED_CONDITION_GUIDANCE = "A requirement about behaviour under a condition (a dependency unreachable, missing or not configured; a setting or environment variable unset; \"does not depend on X\" or \"works without X\"; after startup) is proved only by a test that CREATES that condition inside the test (unset the variable or point it at an unreachable address, make the dependency fail) and then runs the real code path under it, the way it runs for real, startup and initialization included. Say in that check's label how the test creates the condition (for example \"Health answers with DATABASE_URL unset and the app started\"). Give such a requirement a check of its own (its own test), so its review does not hold back the proof of the requirements that state no condition. Never plan a test that avoids the condition, such as building the app or client so its startup or initialization does not run, or replacing the dependency so the code never reaches it, and never write such a dodge as a claim: Rovara's test review refuses a test that does not visibly create the condition, and the requirement then reads Not proven.";
 
+/**
+ * FALSE PROVEN 1213 (trial 4 W7): "the whole test suite is run and reported" was linked to a unit test of an unrelated function and read Proven by it, while the suite itself failed. A requirement that asks for a process (run something and report
+ * it, tell me, investigate) is shown by the run itself, never by a test of the code. The plan check (`process-claim-test-linked`) sends back a plan that links one to a unit test. Exported so the text stays pinned by a test.
+ */
+export const PROCESS_REQUIREMENT_GUIDANCE = "A requirement that asks for a PROCESS (\"run the whole test suite and report it\", \"tell me why...\", \"investigate...\") is not behaviour a test of the code can prove: never name a unit test for it in proves. Name the project's own test-suite check for it (one of the project's checks Rovara lists, never a check you propose), or no check at all; Rovara then shows it from the run's own record, and reads it Not proven or Couldn't check when the project's whole suite did not run clean. Write behaviour as behaviour, not as a task for the agent.";
+
 export const KEEP_BEHAVIOUR_GUIDANCE = "A requirement that says behaviour stays the same (a refactor, a move, a rename) is proved by a test of today's behaviour that passes before and after your change: give that check `expectOnBase` \"pass\", never \"fail\" (\"fail\" is only for a test of behaviour that does not exist yet).";
 
 /**
@@ -526,6 +532,7 @@ export function planChecksInstructions(
     CHECK_ARGUMENT_GUIDANCE,
     CHECK_RUNNABLE_GUIDANCE,
     KEEP_BEHAVIOUR_GUIDANCE,
+    PROCESS_REQUIREMENT_GUIDANCE,
     STATED_CONDITION_GUIDANCE,
     LINE_COUNT_GUIDANCE,
     CHANGED_FILES_GUIDANCE,

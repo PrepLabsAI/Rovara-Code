@@ -79,7 +79,7 @@ describe("the dependency plan and its cache key", () => {
 
   const REFUSAL = (what: string): string => `this repository uses ${what}, which Rovara cannot install in a clean proof round yet, so its checks were not run on a clean copy`;
   it.each([
-    ["Gradle", "build.gradle", "plugins {}"], ["Gradle (Kotlin)", "build.gradle.kts", "plugins {}"], ["uv", "uv.lock", "x"], ["Poetry", "poetry.lock", "x"], ["Pipenv", "Pipfile.lock", "{}"], ["Composer", "composer.lock", "{}"],
+    ["uv", "uv.lock", "x"], ["Poetry", "poetry.lock", "x"], ["Pipenv", "Pipfile.lock", "{}"], ["Composer", "composer.lock", "{}"],
     ["Bundler", "Gemfile.lock", "x"], ["Bun (binary lockfile)", "bun.lockb", "x"], ["Bun", "bun.lock", "{}"],
   ] as const)("%s: a stack with no clean-round recipe is REFUSED with the reason (couldn't run), never planned without its dependencies", async (_tool, file, text) => {
     await put("package.json", "{}");

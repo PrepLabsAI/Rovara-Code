@@ -37,8 +37,9 @@ const UNIT_L_O_FOLDERS = ["tests/unit/lessons"] as const;
 
 const UNIT_P_S_FOLDERS = ["tests/unit/lessons-by-area", "tests/unit/support", "tests/unit/task-log"] as const;
 
-export const SHARD_GROUPS: readonly { name: string; paths: readonly string[] }[] = [
-  { name: "unit-a-k", paths: [...letterGlobs("tests/unit", "abcdefghijk"), ...UNIT_FIRST_FOLDERS] },
+export const SHARD_GROUPS: readonly { name: string; paths: readonly string[]; heapMb?: number }[] = [
+  // unit-a-k grew past the default 4096 MB heap and was stopped by SIGABRT (PR #2144, 2026-12-13): it gets 6144 MB. Two shards at a time still fit a 16 GB runner (6144 + 4096 MB).
+  { name: "unit-a-k", paths: [...letterGlobs("tests/unit", "abcdefghijk"), ...UNIT_FIRST_FOLDERS], heapMb: 6144 },
   // The old single unit-l-z shard (~1170 files) was killed by SIGABRT at the default 4096 MB heap, so it is split in three (~350-450 files each).
   { name: "unit-l-o", paths: [...letterGlobs("tests/unit", "lmno"), ...UNIT_L_O_FOLDERS] },
   { name: "unit-p-s", paths: [...letterGlobs("tests/unit", "pqrs"), ...UNIT_P_S_FOLDERS] },
@@ -51,6 +52,8 @@ export interface Shard {
   name: string;
   include: readonly string[];
   exclude: readonly string[];
+  /** The heap this shard needs at least (MB); the run uses the larger of it and `--heap`. Absent: `--heap` alone. */
+  heapMb?: number;
 }
 
 export interface TscRun {
@@ -90,6 +93,7 @@ export function planShards(): Shard[] {
       name: group.name,
       include: group.paths.map(includePattern),
       exclude: [],
+      ...(group.heapMb === undefined ? {} : { heapMb: group.heapMb }),
     })),
     {
       name: REST,
@@ -143,6 +147,9 @@ export function writeShardTsconfig(shard: Shard, root: string, references: reado
 export function tscArguments(tscBin: string, projectPath: string, heapMb = DEFAULT_HEAP_MB): string[] {
   return [`--max-old-space-size=${heapMb}`, tscBin, "-p", projectPath, "--pretty", "false"];
 }
+
+/** The heap one shard runs with: the larger of its own need and the requested heap. */
+export const shardHeapMb = (shard: Pick<Shard, "heapMb">, requestedMb: number): number => Math.max(requestedMb, shard.heapMb ?? 0);
 
 /** Two shards at a time fit comfortably in a 16 GB / 4-core runner (~3.9 GB peak per cold shard); smaller machines run one at a time. */
 export function defaultJobs(totalMemoryBytes: number, cores: number): number {
@@ -337,7 +344,7 @@ async function main(): Promise<void> {
   const results = await runShards(
     selected,
     jobs,
-    (shard) => runTscShard(root, tscBin, options.heapMb, options.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS, shard, projectPaths.get(shard.name)!),
+    (shard) => runTscShard(root, tscBin, shardHeapMb(shard, options.heapMb), options.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS, shard, projectPaths.get(shard.name)!),
     (result) => { console.log(describeResult(result)); },
   );
   if (process.env.GITHUB_ACTIONS === "true") for (const line of githubAnnotations(results)) console.log(line);

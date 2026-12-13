@@ -23,7 +23,7 @@ import type { TaskSandbox } from "./task-sandbox.js";
 import { SANDBOX_TARGET, executionFor } from "./execution-target.js";
 import { discardDependencies, ensureDependencies, forceRemove, placeDependencies, planDependencies, type DependencyPlan, type PrefetchRun } from "./dependency-store.js";
 import { anchorOf, pointLockfileAt, privateLibraryFolderIn, stagePrivateLibraries } from "./private-libraries.js";
-import { joinProofNotes, libraryNoteOf, type CheckEntry } from "@agentx/contracts";
+import { joinProofNotes, libraryNoteOf, redactText, type CheckEntry } from "@agentx/contracts";
 
 const run = promisify(execFile);
 
@@ -124,7 +124,8 @@ export async function initProofGit(input: { repositoryDirectory: string; destina
   });
 }
 
-const tail = (text: string, root: string): string => text.split(root).join("<workspace>").trim().split("\n").slice(-3).join(" ").slice(-240);
+/** The last lines of a prefetch's output, for the reason a side was not made: redacted before it is cut (a build that prints a repository URL with a user and password, or a token, never puts it in the words). */
+export const prefetchTail = (text: string, root: string): string => redactText(text.split(root).join("<workspace>").trim().split("\n").slice(-3).join(" ")).slice(-240);
 
 export function createProofRound(options: ProofRoundOptions): ProofRound {
   const closing = new AbortController();
@@ -204,7 +205,7 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
           const result = await executionFor(SANDBOX_TARGET, { sandbox }).runCommand(command, signal);
           if (result.exitCode !== 0 || result.timedOut === true) {
             await cleanup();
-            return { ok: false, reason: `installing the ${plan.words} in a clean container ${result.timedOut === true ? "timed out" : `failed (exit ${String(result.exitCode)}): ${tail(result.stderr || result.stdout, root)}`}` };
+            return { ok: false, reason: `installing the ${plan.words} in a clean container ${result.timedOut === true ? "timed out" : `failed (exit ${String(result.exitCode)}): ${prefetchTail(result.stderr || result.stdout, root)}`}` };
           }
         }
         return { ok: true, root, cleanup };
@@ -296,7 +297,7 @@ export function createProofRound(options: ProofRoundOptions): ProofRound {
       for (const plan of plans) {
         for (const command of plan.install) {
           const result = await runners.runProjectCommand(command, signal);
-          if (result.exitCode !== 0 || result.timedOut) throw new Error(`Rovara's offline install of the ${plan.words} from its dependency store ${result.timedOut ? "timed out" : `failed (exit ${String(result.exitCode)}): ${tail(result.stderr || result.stdout, root)}`}`);
+          if (result.exitCode !== 0 || result.timedOut) throw new Error(`Rovara's offline install of the ${plan.words} from its dependency store ${result.timedOut ? "timed out" : `failed (exit ${String(result.exitCode)}): ${prefetchTail(result.stderr || result.stdout, root)}`}`);
         }
       }
   }
