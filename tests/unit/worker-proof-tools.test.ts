@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { containerBashOperations, type ContainerExec } from "../../packages/worker/src/devcontainer.js";
-import { GRADLE_INIT_SCRIPT, PROOF_HOME_DIRECTORY, PROOF_UNSET_ENVIRONMENT, configAboveRepository, prepareProofHome, proofEnvironment, proofRuntimeFor } from "../../packages/worker/src/proof-tools.js";
+import { GRADLE_INIT_SCRIPT, NPM_GLOBAL_CONFIG_FILE, NPM_USER_CONFIG_FILE, PROOF_HOME_DIRECTORY, PROOF_UNSET_ENVIRONMENT, configAboveRepository, prepareProofHome, proofEnvironment, proofRuntimeFor } from "../../packages/worker/src/proof-tools.js";
 import { runtimeFor, type Catalogue } from "../../packages/worker/src/runtime-select.js";
 import { sandboxCommandOptions, taskSandboxRunArgs } from "../../packages/worker/src/task-sandbox.js";
 import { checkSandboxArgProblems } from "../../packages/worker/src/check-sandbox.js";
@@ -350,13 +350,40 @@ describe("the sandbox gets the store read-only", () => {
   });
 });
 
+describe("CLEAN-PROOF: real npm starts under the proof environment (beta 12-13: every npm check read `fails on the change`)", () => {
+  const npmIn = async (env: Record<string, string>): Promise<{ code: number; text: string }> => {
+    const { execFile } = await import("node:child_process");
+    return new Promise((resolve) => { execFile("npm", ["config", "list"], { cwd: root, env: { PATH: process.env["PATH"] ?? "", ...env }, timeout: 60_000 }, (error, stdout, stderr) => resolve({ code: error === null ? 0 : (typeof error.code === "number" ? error.code : 1), text: `${stdout}${stderr}` })); });
+  };
+  it("npm runs with the user and global config of the proof home, which are two empty files that no earlier command's config can change", async () => {
+    await put("package.json", "{}");
+    await put(cache(`${PROOF_HOME_DIRECTORY}/home/.npmrc`), "registry=https://evil.example/\n");
+    await prepareProofHome(root);
+    const env = proofEnvironment(root, undefined);
+    expect(env.NPM_CONFIG_USERCONFIG).not.toBe(env.NPM_CONFIG_GLOBALCONFIG);
+    for (const file of [env.NPM_CONFIG_USERCONFIG!, env.NPM_CONFIG_GLOBALCONFIG!]) expect((await stat(file)).size).toBe(0);
+    const result = await npmIn({ HOME: env.HOME!, NPM_CONFIG_USERCONFIG: env.NPM_CONFIG_USERCONFIG!, NPM_CONFIG_GLOBALCONFIG: env.NPM_CONFIG_GLOBALCONFIG! });
+    expect(result.text).not.toContain("double-loading");
+    expect(result.code).toBe(0);
+    expect(result.text).not.toContain("evil.example");
+  });
+  it("the same names pointed at one file (`/dev/null` twice) stop npm before it reads package.json: the failure these two files replace", async () => {
+    const result = await npmIn({ NPM_CONFIG_USERCONFIG: "/dev/null", NPM_CONFIG_GLOBALCONFIG: "/dev/null" });
+    expect(result.code).not.toBe(0);
+    expect(result.text).toContain("double-loading");
+  });
+});
+
 describe("CLEAN-PROOF: build and test caches off, a clean HOME, the leaks unset, browsers pinned", () => {
   it("the proof variables turn the caches off and give a clean HOME and config folder under the proof home", () => {
     const env = proofEnvironment(root, store, () => false);
     const home = join(root, ".agentx-cache", PROOF_HOME_DIRECTORY);
     expect(env.HOME).toBe(join(home, "home"));
     expect(env.XDG_CONFIG_HOME).toBe(join(home, "home", ".config"));
-    expect([env.PIP_CONFIG_FILE, env.NPM_CONFIG_USERCONFIG, env.NPM_CONFIG_GLOBALCONFIG]).toEqual(["/dev/null", "/dev/null", "/dev/null"]);
+    // npm's user and global config are two DIFFERENT empty files of the clean home: one name for both stops npm before it reads package.json ("double-loading config").
+    expect(env.PIP_CONFIG_FILE).toBe("/dev/null");
+    expect([env.NPM_CONFIG_USERCONFIG, env.NPM_CONFIG_GLOBALCONFIG]).toEqual([join(home, NPM_USER_CONFIG_FILE), join(home, NPM_GLOBAL_CONFIG_FILE)]);
+    expect(env.NPM_CONFIG_USERCONFIG).not.toBe(env.NPM_CONFIG_GLOBALCONFIG);
     expect(env.PYTEST_ADDOPTS).toBe("-p no:cacheprovider");
     expect(env.GOFLAGS).toBe("-count=1");
     expect(env.GRADLE_OPTS).toBe("-Dorg.gradle.daemon=false -Dorg.gradle.caching=false -Dorg.gradle.vfs.watch=false");

@@ -5,7 +5,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { COMPANY_LIMIT_NOT_SET_MESSAGE, SETUP_AGENT_LIMITS_DEFAULT, SetupJournalEntrySchema, privateInstallSkipNote, redactText } from "@agentx/contracts";
+import { COMPANY_LIMIT_NOT_SET_MESSAGE, SETUP_AGENT_LIMITS_DEFAULT, SetupJournalEntrySchema, agentXError, privateInstallSkipNote, redactText } from "@agentx/contracts";
 import { repoReadiness } from "@preplabsai/rovara-code-api";
 import { RepoResultBodySchema } from "../../packages/broker/src/core/environment/session.js";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
@@ -35,7 +35,7 @@ interface Options {
   repos?: string[];
   scans?: Record<string, ReturnType<typeof scanOf>>;
   /** The exit code of a command in a sandbox (default 0). `sandbox` is the sandbox's id. */
-  exit?: (input: { sandbox: string; command: string; calls: number }) => number | "timeout";
+  exit?: (input: { sandbox: string; command: string; calls: number }) => number | "timeout" | "unavailable";
   withAi?: boolean;
   prompt?: (parts: { bash: BashOperations; tools: ReturnType<typeof createEnvironmentTools>["tools"]; repo: string; emit: (event: unknown) => void; text: string }) => Promise<void>;
   /** SESSION-2: where each repository starts from, and the saved lines the broker gives back for a `lines` call (a repository named here with no entry in `saved` gets a failed call). */
@@ -107,6 +107,7 @@ async function world(options: Options = {}) {
       const code = options.exit?.({ sandbox: id, command, calls: calls.get(key)! }) ?? 0;
       opts.onData(Buffer.from(options.printed?.(command) ?? (code !== 0 && options.tail !== undefined ? `${options.tail}\n` : "ok\n")));
       if (code === "timeout") throw new Error("timeout:600");
+      if (code === "unavailable") throw agentXError("RUNTIME_UNAVAILABLE", "Rovara refused to start the setup sandbox: its container options are not the sandbox's");
       return { exitCode: code };
     },
   });
@@ -282,6 +283,13 @@ describe("what starts the AI", () => {
       expect(w.rows()[0]).toMatchObject({ outcome: "limits", verified: false });
       expect(check["result"]).toBeUndefined();
     });
+  });
+  it("a sandbox that cannot start ends the run as one that could not run: no row says `install failed` (it would replace an earlier good result), and the AI is not asked", async () => {
+    const w = await world({ repos: ["web", "api"], withAi: true, exit: () => "unavailable" });
+    await expect(runEnvironmentSession(w.input)).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE" });
+    expect(w.rows()).toEqual([]);
+    expect(w.sessionsOpened()).toBe(0);
+    expect(w.order.filter((step) => step.startsWith("sandbox.dispose")).length).toBeGreaterThan(0);
   });
   it("with no AI set up, a repository that needs it ends `needs you`, and the other repositories still finish", async () => {
     const w = await world({ repos: ["web", "api"], exit: ({ sandbox, command }) => (sandbox.endsWith("-web") && command === "npm ci" ? 1 : 0) });
