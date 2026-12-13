@@ -151,6 +151,21 @@ function documentLineOf(view: TaskView, ctx: RenderContext): string | undefined 
 /** The one sentence for a move that needs the page ("Approve anyway", "Release the hold"), with the task's link. */
 const pageNoteOf = (ctx: RenderContext, page: string | undefined, counter: Counter): string | undefined => (ctx.pageWords === undefined ? undefined : fit(`${ctx.pageWords}${page === undefined ? "" : ` ${page}`}`, counter, 400));
 
+/** The most characters of an answer a chat section carries (a section holds at most 3000): a longer answer is cut with the page's link after it, and counted in `shortened`. */
+const ANSWER_SECTION_MAX = 2_700;
+
+/**
+ * E-5: what a question-only task answered, as plain lines (the answer, then its sources as `repository/path:line`), for a chat message, a Linear response and a ticket's comment. Undefined unless the view is an answered one.
+ * The text is the view's own (Code worded it); a surface never words an answer of its own.
+ */
+export function answerLines(view: Pick<TaskView, "answer">, counter: { cut: number }, max = ANSWER_SECTION_MAX): string[] | undefined {
+  const { answer } = view;
+  if (answer === undefined) return undefined;
+  const sources = answer.sources.slice(0, 10).map((source) => `- ${source.repository}/${source.path}${source.line === undefined ? "" : `:${String(source.line)}`}`);
+  const text = fit([answer.text, ...(sources.length === 0 ? [] : ["", "Sources:", ...sources])].join("\n"), counter, max);
+  return [text];
+}
+
 /** The message for a task view, for a chat thread. */
 export function renderMessage(view: TaskView, ctx: RenderContext = {}): RenderedMessage {
   const counter: Counter = { cut: 0 };
@@ -159,6 +174,9 @@ export function renderMessage(view: TaskView, ctx: RenderContext = {}): Rendered
   const parts: MessagePart[] = [{ type: "section", text: lead }];
   const detail = stopDetail(view);
   if (detail !== undefined) parts.push({ type: "section", text: fit(detail, counter) });
+  // A question-only task's answer is the message: said in full (up to a section), never only "Answered".
+  const answered = answerLines(view, counter)?.[0];
+  if (answered !== undefined) parts.push({ type: "section", text: answered });
   // A plan that waits on a company admin names them (one line, no money): who to ask, beside the "Remind the admins" button the view's action carries.
   const adminsLine = view.adminWait?.adminsLine === "" ? undefined : view.adminWait?.adminsLine;
   if (adminsLine !== undefined) parts.push({ type: "section", text: fit(adminsLine, counter) });
@@ -172,7 +190,7 @@ export function renderMessage(view: TaskView, ctx: RenderContext = {}): Rendered
   if (buttons.length > 0) parts.push({ type: "actions", actions: buttons });
   const pageNote = pageNoteOf(ctx, page, counter);
   if (pageNote !== undefined) parts.splice(buttons.length > 0 ? parts.length - 1 : parts.length, 0, { type: "context", text: pageNote });
-  const plain = [lead, detail, adminsLine, documentLine, ...said, pageNote].filter((p): p is string => p !== undefined).join("\n");
+  const plain = [lead, detail, answered, adminsLine, documentLine, ...said, pageNote].filter((p): p is string => p !== undefined).join("\n");
   return { text: plain, parts, status, headline: view.headline, actionId: view.action?.id, shortened: counter.cut };
 }
 
@@ -184,7 +202,7 @@ export type LinearActivity =
 const linkLine = (label: string, url: string | undefined): string => (url === undefined ? "" : `\n${label}: ${url}`);
 const mdLinks = (view: TaskView): string => view.prs.map((pr) => `[#${String(pr.number)}](${pr.url})`).join(", ");
 const doneBody = (view: TaskView, counter: Counter): string => {
-  const lines = [fit(view.headline, counter), view.prs.length === 0 ? undefined : `Pull request: ${mdLinks(view)}`, proofLine(view)];
+  const lines = [fit(view.headline, counter), ...(answerLines(view, counter, 4_500) ?? []), view.prs.length === 0 ? undefined : `Pull request: ${mdLinks(view)}`, proofLine(view)];
   return lines.filter((l): l is string => l !== undefined).join("\n");
 };
 
