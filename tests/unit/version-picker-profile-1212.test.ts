@@ -30,6 +30,7 @@ describe("toolchainUsed", () => {
     const ok = (toolchain: unknown) => RepoResultBodySchema.safeParse(report("api", COMMIT_API, { toolchain })).success;
     expect(ok({ node: "24", java: "17" })).toBe(true);
     expect(ok({ java: "needs 6" })).toBe(true);
+    expect(ok({ java: "21 instead of 17", python: "3.10 via uv; python3 is 3.11" })).toBe(true);
     expect(ok({ "Bad Name": "1" })).toBe(false);
     expect(ok({ node: "24; rm -rf /\n" })).toBe(false);
     expect(ok({ node: "x".repeat(80) })).toBe(false);
