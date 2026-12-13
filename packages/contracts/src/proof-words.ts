@@ -56,6 +56,7 @@ export const PROVEN_BY_WORDS: Readonly<Record<ProvenBy, string>> = Object.freeze
   "test-simulated-sign-in": "Proven: test (sign-in simulated)",
   test: "Proven: test",
   "prompt-check": "Proven: old and new prompt run on the same inputs; old failed, new passed",
+  "run-record": "Proven: shown by the run",
   "file-read": "Proven: file contents read",
 });
 
@@ -74,7 +75,7 @@ export function provenByWordFor(method: ProvenBy, requirements: readonly Pick<Pr
  */
 export function provenByOfRuleKinds(kinds: readonly RequirementEvidenceKind[], facts: { simulatedSignIn?: boolean | undefined; scenarioSignedIn?: boolean | undefined; signedInStandIn?: boolean | undefined } = {}): ProvenBy {
   const labelOf = (kind: RequirementEvidenceKind): ProvenBy => ({
-    test: facts.simulatedSignIn === true ? "test-simulated-sign-in" : "test", scenario: facts.scenarioSignedIn === true ? "browser-signed-in" : "browser-signed-out", page: "browser-signed-out", prompt: "prompt-check",
+    test: facts.simulatedSignIn === true ? "test-simulated-sign-in" : "test", scenario: facts.scenarioSignedIn === true ? "browser-signed-in" : "browser-signed-out", page: "browser-signed-out", prompt: "prompt-check", run: "run-record",
     signed_in: facts.signedInStandIn === true ? "browser-signed-in-standin" : "browser-signed-in",
   } as const satisfies Record<RequirementEvidenceKind, ProvenBy>)[kind];
   const labels = kinds.map(labelOf);

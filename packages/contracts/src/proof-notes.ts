@@ -2,7 +2,7 @@
 // should know beside it. Every lane that has a caveat (a fake answered, a service could not start, the clean proof run was not used, a prompt check could not run, a page check could not run) adds a KIND and its words HERE and
 // calls `proofNote` or `caveatNotes`; it never adds a mark, a field or a sentence of its own. Words are plain, one sentence, no trailing full stop, never check output or file text: `detail` is a short phrase from a closed set.
 
-export const PROOF_NOTE_KINDS = ["could_not_run", "matched_by_reviewer", "fake", "service_not_started", "not_clean", "prompt_check", "stand_in_sign_in"] as const;
+export const PROOF_NOTE_KINDS = ["could_not_run", "matched_by_reviewer", "fake", "service_not_started", "not_clean", "prompt_check", "stand_in_sign_in", "process_not_by_test"] as const;
 export type ProofNoteKind = (typeof PROOF_NOTE_KINDS)[number];
 
 /** The kinds a CHECK can carry as a caveat (`matched_by_reviewer` belongs to the requirement's test match, not to a check). */
@@ -41,6 +41,7 @@ export function proofNote(kind: ProofNoteKind, detail?: string, options: { faile
       : `checked against a Rovara-made fake of ${oneLine(detail, "a service")}`;
     case "service_not_started": return `the check couldn't run: Rovara could not start ${oneLine(detail, "a service it needs")}`;
     case "stand_in_sign_in": return `signed in through a Rovara stand-in for ${oneLine(detail, "the sign-in service")}`;
+    case "process_not_by_test": return "a test of the code cannot show this: it asks for something to be run and reported, so only the run itself can";
     case "not_clean": return `the clean proof run could not be used${detail === undefined ? "" : `: ${oneLine(detail, "")}`}`;
     case "prompt_check": return PROMPT_WORDS[detail ?? ""] ?? `the prompt check couldn't run: ${oneLine(detail, "no reason was recorded")}`;
   }

@@ -1,4 +1,5 @@
 import { SCENARIO_PROOF_WORDS, scenarioProofOf, type ScenarioProofInput, type ScenarioProofReason, type ScenarioProofResult } from "./scenario-proof.js";
+import { RUN_RECORD_WORDS, runRecordProofOf, type RunRecordClaim, type RunRecordReason } from "./run-record-proof.js";
 import { testRequirementProofOf, testRequirementSentence, type TestRequirementInput, type TestRequirementReason } from "./test-requirement-proof.js";
 import { proofNote, type CaveatKind } from "./proof-notes.js";
 import type { SignInMark } from "./sign-in-mark.js";
@@ -22,8 +23,8 @@ import { PROMPT_PROOF_WORDS, type PromptProofReason, type PromptProofResult } fr
  * Words are the fixed sentences of the kind that decided the claim. A claim no evidence is linked to has no verdict here.
  */
 
-export type RequirementEvidenceKind = "test" | "scenario" | "page" | "signed_in" | "prompt";
-export type RequirementProofReason = TestRequirementReason | ScenarioProofReason | PageCheckProofReason | SignedInProofReason | PromptProofReason;
+export type RequirementEvidenceKind = "test" | "scenario" | "page" | "signed_in" | "prompt" | "run";
+export type RequirementProofReason = TestRequirementReason | ScenarioProofReason | PageCheckProofReason | SignedInProofReason | PromptProofReason | RunRecordReason;
 
 export interface RequirementProofVerdict {
   claimId: string;
@@ -60,6 +61,8 @@ export interface RequirementProofInput {
   signedIn?: readonly { claimId: string; result: PageCheckProofResult; reason: SignedInProofReason; signIn?: SignInMark | undefined }[] | undefined;
   /** AI behaviour checks (`promptCheckProofOf`): old and new prompt on the approved inputs. The same four results and the same weakest-wins order; a run that could not happen is set aside like a page check that could not run. */
   prompts?: readonly { claimId: string; result: PromptProofResult; reason: PromptProofReason }[] | undefined;
+  /** Requirements that ask for a PROCESS ("the whole test suite is run and reported"), read from the task's run record (`runRecordProofOf`): the only kind that can prove one. A test of the code is never linked to such a requirement here. */
+  runs?: readonly RunRecordClaim[] | undefined;
 }
 
 /** Higher is weaker: the weakest result of a claim's evidence is the claim's. A measurement against the claim (checked, not proven) outranks "could not check", which says nothing about the claim. */
@@ -68,6 +71,7 @@ const WEAKNESS: Readonly<Record<ScenarioProofResult, number>> = { failed: 3, che
 /** The fixed sentence of a verdict. */
 export function requirementProofWords(verdict: Pick<RequirementProofVerdict, "kind" | "reason" | "review">): string {
   if (verdict.kind === "signed_in") return signedInProofWords(verdict.reason as SignedInProofReason);
+  if (verdict.kind === "run") return RUN_RECORD_WORDS[verdict.reason as RunRecordReason];
   if (verdict.kind === "prompt") return PROMPT_PROOF_WORDS[verdict.reason as PromptProofReason];
   if (verdict.kind === "page") return PAGE_CHECK_PROOF_WORDS[verdict.reason as PageCheckProofReason];
   return verdict.kind === "test" ? testRequirementSentence({ reason: verdict.reason as TestRequirementReason, review: verdict.review }) : SCENARIO_PROOF_WORDS[verdict.reason as ScenarioProofReason];
@@ -81,6 +85,7 @@ export function requirementProofOf(input: RequirementProofInput): RequirementPro
     ...(input.pages ?? []).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "page" as const, review: undefined, signIn: undefined })),
     ...(input.signedIn ?? []).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "signed_in" as const, review: undefined, signIn: verdict.signIn })),
     ...(input.prompts ?? []).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "prompt" as const, review: undefined, signIn: undefined })),
+    ...(input.runs === undefined ? [] : runRecordProofOf(input.runs).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "run" as const, review: undefined, signIn: undefined }))),
   ];
   const couldNotRun = (candidate: { kind: RequirementEvidenceKind; result: ScenarioProofResult }): boolean => candidate.result === "could_not_check" && (candidate.kind === "page" || candidate.kind === "signed_in" || candidate.kind === "prompt");
   const order = [...new Set(candidates.map((candidate) => candidate.claimId))];

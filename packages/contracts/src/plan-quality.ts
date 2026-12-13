@@ -58,6 +58,11 @@ export const PLAN_QUALITY_CODES = [
   "claim-names-path",
   /** A requirement that says behaviour stays the same (a refactor, a move) is proved by a check the plan predicts will FAIL on the unchanged code. A test of unchanged behaviour passes there: its prediction should be "pass". Shown on the card; the planner revises the plan once for it. */
   "keep-claim-expects-fail",
+  /**
+   * A requirement that asks for a process ("run the whole suite and report it", "tell me...", "investigate...") is proved by a check that runs a test of the code. A test of the code does not run that process (trial 4 W7), so the plan must
+   * prove it from the run itself (a run of the project's test suite) or leave it unlinked. Shown on the card; the planner revises the plan once for it.
+   */
+  "process-claim-test-linked",
   /** The plan is more than fits on one screen (about 1,500 characters): shown on the card, never blocks and is not revised by itself. */
   "plan-too-big",
   /**
@@ -118,6 +123,7 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "sign-up-setup-invalid": true,
   "claim-names-path": true,
   "keep-claim-expects-fail": true,
+  "process-claim-test-linked": true,
   "plan-too-big": false,
   "proves-tests-missing": false,
 };
@@ -447,6 +453,11 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       return {
         owner: `${claimWords(input.claimIds)} says behaviour stays the same, but the check that proves it is planned to fail on the current code. A test of behaviour that stays the same passes there.`,
         planner: `keep-claim-expects-fail: ${idList(input.claimIds)} says behaviour stays the same (a refactor, a move), and every check that proves it has expectOnBase "fail". A test of unchanged behaviour passes on the code as it is today: write it against the current behaviour and set its expectOnBase to "pass".`,
+      };
+    case "process-claim-test-linked":
+      return {
+        owner: `${claimWords(input.claimIds)} asks for something to be run and reported, but a test of the code is planned as its proof. A test does not run that, so it cannot show it.`,
+        planner: `process-claim-test-linked: ${idList(input.claimIds)} asks for a process (run something, report it, investigate, tell), and a check that runs a test of the code is named for it in proves. A test of the code cannot show a process. Name the project's own test-suite check for it (one of the project's checks, never a proposed one) or no check, never a unit test.`,
       };
     case "sign-up-setup-missing":
     case "sign-up-setup-invalid":
