@@ -1,5 +1,6 @@
 import { SCENARIO_PROOF_WORDS, scenarioProofOf, type ScenarioProofInput, type ScenarioProofReason, type ScenarioProofResult } from "./scenario-proof.js";
 import { testRequirementProofOf, testRequirementSentence, type TestRequirementInput, type TestRequirementReason } from "./test-requirement-proof.js";
+import { proofNote, type CaveatKind } from "./proof-notes.js";
 import type { SignInMark } from "./sign-in-mark.js";
 import type { TestReviewOutcome } from "./test-review-verdict.js";
 import { signedInProofWords, type SignedInProofReason } from "./signed-in-plan.js";
@@ -14,6 +15,8 @@ import { PAGE_CHECK_PROOF_WORDS, type PageCheckProofReason, type PageCheckProofR
  *  - Otherwise any evidence that is "checked, not proven" (a measurement that came out against it) keeps the claim from Proven: a proving test beside a scenario that only shows something is absent is NOT Proven.
  *  - Otherwise any evidence that "could not check" keeps it from Proven, and says so.
  *  - Only when every kind linked to the claim proves it is the claim Proven (and it says which kinds).
+ *  - EXCEPT (owner 2026-12-13): a page check or signed-in check that COULD NOT RUN says nothing about the claim, so it never pulls down a claim other evidence PROVES. The claim keeps its real verdict (a test proved it: Proven) and
+ *    carries a visible note, "the page check couldn't run: <reason>" (`couldNotRun`). A check that RAN and failed still counts. When nothing else is linked to the claim, the could-not-run check is all there is: "Couldn't check".
  *
  * Words are the fixed sentences of the kind that decided the claim. A claim no evidence is linked to has no verdict here.
  */
@@ -31,9 +34,18 @@ export interface RequirementProofVerdict {
   provenBy: RequirementEvidenceKind[];
   /** The independent review of Rovara's test, when the verdict of the test kind rests on one (kept on the proof record). */
   review?: TestReviewOutcome | undefined;
+  /** Set when the claim is proven by a test read from its whole check, not from its own tests (no plan link, or no per-test report): the reviewer matched it to the test, not a test name. */
+  matchedByReviewer?: true | undefined;
+  /** The page checks and signed-in checks linked to the claim that could not run and were set aside because other evidence proved the claim (absent: none). Each is a fixed sentence, shown beside the verdict on every surface. */
+  couldNotRun?: CouldNotRunNote[] | undefined;
   /** Set when the signed-in check that proves the claim signed in through a Rovara stand-in for a hosted service: the claim is then proven by the weaker `browser-signed-in-standin`. */
   signIn?: SignInMark | undefined;
 }
+
+/** A check that could not run and did not change the claim's verdict: which kind, and the sentence ("the page check couldn't run: the app did not start"). */
+export interface CouldNotRunNote { kind: "page" | "signed_in" | CaveatKind; note: string }
+/** The fixed note for a page or signed-in check that could not run (the one label function, `proofNote`): its own sentence without the leading "Couldn't check:". */
+export const couldNotRunNoteOf = (kind: CouldNotRunNote["kind"], words: string): string => (kind === "page" || kind === "signed_in" ? proofNote("could_not_run", `${kind}: ${words}`) : proofNote(kind));
 
 export interface RequirementProofInput {
   tests?: TestRequirementInput | undefined;
@@ -57,17 +69,24 @@ export function requirementProofWords(verdict: Pick<RequirementProofVerdict, "ki
 /** The verdicts of every kind, per claim, in the order the claims first appear (tests first, then scenarios, then page checks, then signed-in checks). */
 export function requirementProofOf(input: RequirementProofInput): RequirementProofVerdict[] {
   const candidates = [
-    ...(input.tests === undefined ? [] : testRequirementProofOf(input.tests).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "test" as const, review: verdict.review, signIn: undefined }))),
+    ...(input.tests === undefined ? [] : testRequirementProofOf(input.tests).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "test" as const, review: verdict.review, signIn: undefined, byReviewer: verdict.matchedByReviewer === true }))),
     ...(input.scenarios === undefined ? [] : scenarioProofOf(input.scenarios).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "scenario" as const, review: undefined, signIn: undefined }))),
     ...(input.pages ?? []).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "page" as const, review: undefined, signIn: undefined })),
     ...(input.signedIn ?? []).map((verdict) => ({ claimId: verdict.claimId, result: verdict.result, reason: verdict.reason, kind: "signed_in" as const, review: undefined, signIn: verdict.signIn })),
   ];
+  const couldNotRun = (candidate: { kind: RequirementEvidenceKind; result: ScenarioProofResult }): boolean => candidate.result === "could_not_check" && (candidate.kind === "page" || candidate.kind === "signed_in");
   const order = [...new Set(candidates.map((candidate) => candidate.claimId))];
   return order.map((claimId) => {
-    const own = candidates.filter((candidate) => candidate.claimId === claimId);
+    const all = candidates.filter((candidate) => candidate.claimId === claimId);
+    // A page or signed-in check that could not run is set aside only when everything else linked to the claim PROVES it (a verdict a real test proved is never lowered by a check that did not run); otherwise it counts as it always
+    // did, and alone it is the claim's "Couldn't check".
+    const counted = all.filter((candidate) => !couldNotRun(candidate));
+    const keepsProven = counted.length > 0 && counted.every((candidate) => candidate.result === "proven");
+    const own = keepsProven ? counted : all;
+    const setAside: CouldNotRunNote[] = keepsProven ? all.filter(couldNotRun).map((candidate) => ({ kind: candidate.kind as CouldNotRunNote["kind"], note: couldNotRunNoteOf(candidate.kind as CouldNotRunNote["kind"], requirementProofWords({ kind: candidate.kind, reason: candidate.reason, review: undefined })) })) : [];
     // The weakest reading is the claim's: a failure, then a measurement against it, then "could not check". Ties keep the first (tests, then scenarios, then page checks, then signed-in checks), so the words are stable.
     const weakest = own.reduce((top, next) => (WEAKNESS[next.result] > WEAKNESS[top.result] ? next : top));
     const standIn = weakest.result === "proven" ? own.find((candidate) => candidate.kind === "signed_in" && candidate.signIn?.by === "standin")?.signIn : undefined;
-    return { claimId: weakest.claimId, result: weakest.result, reason: weakest.reason, kind: weakest.kind, review: weakest.review, ...(standIn === undefined ? {} : { signIn: standIn }), provenBy: weakest.result === "proven" ? own.map((candidate) => candidate.kind) : [] };
+    return { claimId: weakest.claimId, result: weakest.result, reason: weakest.reason, kind: weakest.kind, review: weakest.review, ...(standIn === undefined ? {} : { signIn: standIn }), ...(setAside.length === 0 ? {} : { couldNotRun: setAside }), ...(weakest.result === "proven" && own.some((candidate) => candidate.kind === "test" && "byReviewer" in candidate && candidate.byReviewer === true) ? { matchedByReviewer: true as const } : {}), provenBy: weakest.result === "proven" ? own.map((candidate) => candidate.kind) : [] };
   });
 }

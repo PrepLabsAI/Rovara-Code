@@ -2,12 +2,15 @@
 // A1-0 spike: journey 1 (QUICK path) on the real core, with the real-core proof. See briefs/arch-cleanup/A1-JOURNEY-TESTS-PLAN.md.
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
-import { PREPARE_PHASES_FEATURE, SessionActivityPageSchema, WORKER_INVOCATION_FEATURES } from "../../packages/contracts/src/index.js";
+import { PREPARE_PHASES_FEATURE, SessionActivityPageSchema, WORKER_INVOCATION_FEATURES, uncheckedCount, type MergeProofStanding } from "../../packages/contracts/src/index.js";
 import { taskSessionId } from "../../packages/broker/src/core/sessions/create.js";
 import { createJourneyWorld, MAYA, type JourneyWorld } from "./harness/hosted-core.js";
 import { bearerRequest, writeCliSession } from "./harness/surviving.js";
 import { buildUntilPullRequest, hostReady, planFullToImplement, planUntilCard, saveInstallLine, startTask } from "./harness/task.js";
 import { decide, fixUntilPush, openPullRequest, reviewRound } from "./harness/feedback.js";
+
+/** The merge tick for what the merge view showed (Couldn't check and Not proven, owner 2026-12-13): the count, or nothing when it asked none. */
+const tickOf = (view: { proof?: MergeProofStanding }): { acceptUnchecked?: number } => (view.proof === undefined || uncheckedCount(view.proof) === 0 ? {} : { acceptUnchecked: uncheckedCount(view.proof) });
 
 let world: JourneyWorld | undefined;
 /** What a reply says: its status and its error (the broker's own request id left out). */
@@ -30,7 +33,8 @@ describe("journey 1: the web task, start to close", () => {
     await hostReady(world, pullRequest);
     const mergeView = await world.maya("GET", `/v1/app/tasks/${taskId}/merge`);
     expect(mergeView.body, JSON.stringify(mergeView)).toMatchObject({ mayMerge: true, ready: true });
-    const merged = await world.maya("POST", `/v1/app/tasks/${taskId}/merge`, { requestId: randomUUID(), expectedHeads: mergeView.body.heads, risk: mergeView.body.risk });
+    // Owner 2026-12-13: a requirement that reads Not proven asks the one tick; the press names the count the merge view showed.
+    const merged = await world.maya("POST", `/v1/app/tasks/${taskId}/merge`, { requestId: randomUUID(), expectedHeads: mergeView.body.heads, risk: mergeView.body.risk, ...tickOf(mergeView.body) });
     expect(merged.status, JSON.stringify(merged.body)).toBe(200);
     expect(merged.body).toMatchObject({ status: "MERGED" });
     expect(pullRequest.draft.state).toBe("merged");
@@ -77,7 +81,7 @@ describe("journey 1: the web task, start to close", () => {
     const maya = await world.linkGithubAsConnected(MAYA, "maya-gh");
     const model = world.harness.world.host.model;
     await hostReady(world, pullRequest, { approve: false });
-    const mergeView = async () => (await world!.maya("GET", `/v1/app/tasks/${taskId}/merge`)).body as { mayMerge: boolean; ready: boolean; message: string; heads: unknown; risk: string };
+    const mergeView = async () => (await world!.maya("GET", `/v1/app/tasks/${taskId}/merge`)).body as { mayMerge: boolean; ready: boolean; message: string; heads: unknown; risk: string; proof?: MergeProofStanding };
     const waiting = (view: { mayMerge: boolean; ready: boolean; message: string }) => ({ mayMerge: view.mayMerge, ready: view.ready, message: view.message });
     expect(waiting(await mergeView()), "no approval yet").toMatchObject({ mayMerge: true, ready: false });
     // The requester's own approval does not count with self-approval off. Since 27c she is named as the requester (no more "Link your GitHub account" for an ordinary linked requester: HOSTED-MERGE-CHECK.md's gap is closed).
@@ -97,7 +101,7 @@ describe("journey 1: the web task, start to close", () => {
     await world.runJobs(120);
     const ready = await mergeView();
     expect(waiting(ready), "a linked colleague's approval").toMatchObject({ mayMerge: true, ready: true });
-    const pressed = await world.maya("POST", `/v1/app/tasks/${taskId}/merge`, { requestId: randomUUID(), expectedHeads: ready.heads, risk: ready.risk });
+    const pressed = await world.maya("POST", `/v1/app/tasks/${taskId}/merge`, { requestId: randomUUID(), expectedHeads: ready.heads, risk: ready.risk, ...tickOf(ready) });
     expect({ status: pressed.status, merged: pullRequest.draft.state }, JSON.stringify(pressed.body)).toEqual({ status: 200, merged: "merged" });
     world.proof.assertAllCore();
   }, 180_000);

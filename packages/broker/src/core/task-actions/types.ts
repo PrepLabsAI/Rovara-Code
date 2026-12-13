@@ -52,7 +52,7 @@ export interface PlanHost {
 /** The merge core, as a person's press (`hosted-merge-routes.ts`). */
 export interface MergeHost {
   standing(caller: ActionCaller, task: TaskRecord): Promise<{ may: boolean }>;
-  /** `proof`: how many requirements read "Couldn't check" and "Failed" now (absent: the install reads no proof, and the merge asks nothing of it). */
+  /** `proof`: how many requirements read "Couldn't check", "Not proven" and "Failed" now (absent: the install reads no proof, and the merge asks nothing of it). */
   readiness(caller: ActionCaller, task: TaskRecord): Promise<{ ready: boolean; message?: string | undefined; risk?: "low" | "medium" | "high" | undefined; heads?: Array<{ repositoryId: string; number: number; headSha: string }> | undefined; proof?: MergeProofStanding | undefined }>;
   /** `acceptUnchecked` and `failedReason` are the person's answers to the merge rules (`mergeProofRefusal`); the merge core judges them against the proof as it is at the press. */
   press(caller: ActionCaller, task: TaskRecord, input: { requestId: string; expectedHeads: Array<{ repositoryId: string; number: number; headSha: string }>; risk: "low" | "medium" | "high"; acceptUnchecked?: number | undefined; failedReason?: string | undefined }): Promise<void>;

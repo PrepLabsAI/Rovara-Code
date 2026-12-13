@@ -7,7 +7,7 @@
 // Shrink (design 2.7), level by level: 0 full; 1 and 2 the tables fold their passed rows (as before); 3 "What Rovara used" becomes a count and a link, and the requirement table folds its proven rows; 4 every drawer body becomes
 // "Listed in the Rovara Check and on the task page"; 5 the list keeps its first 10 items. The quote, the heading, the six lines, the first 10 items, the markers and the closing line never shrink away.
 // Free text never reaches a `<summary>`: summaries are the verdict's (fixed words and counts).
-import { EVAL_NOT_RUN_SENTENCES, TESTING_REASON_TEXT, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestProof, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview, type WorkflowSnapshot, workflowIsReviewOnly, workflowReviewsSawPartialDiff, madeFieldsOf } from "@agentx/contracts";
+import { EVAL_NOT_RUN_SENTENCES, TESTING_REASON_TEXT, isTestPath, prVerdictMarkdown, prVerdictOf, redactText, TESTING_LABEL_MAX, TESTING_RESULT_LABELS, weakeningLines, workflowSelectedChecks, type PrVerdict, type PrVerdictInput, type RiskAssessment, type TestingRow, type TestProof, type TestingView, type VerdictAcceptedFinding, type VerdictCheckRow, type VerdictNoEval, type VerdictRequirement, type VerdictSecondReview, type WorkflowSnapshot, workflowIsReviewOnly, workflowReviewsSawPartialDiff, madeFieldsOf } from "@agentx/contracts";
 import { isStaticReaderCommand } from "../../developer/plan-quality.js";
 import { nothingRanOf, rerunCheckRows, rerunFieldOf } from "./agent-rerun.js";
 import { boundEvidence } from "./evidence-lines.js";
@@ -22,7 +22,7 @@ import { allAlreadyFailing, type ProofRow } from "./proof-table.js";
 import { commandFieldsOf, plainText, testingTableLines } from "./testing-section.js";
 import { skippedFactsOf } from "./test-result-items.js";
 import { notComparedLines, weakeningFactsOf } from "./weakening-flags.js";
-import { isTestPath, type ChangedFileEntry } from "./verification-report.js";
+import type { ChangedFileEntry } from "./verification-report.js";
 import type { LessonsUsedSection, PullRequestBodyContext } from "./pull-request-body.js";
 
 /** The last shrink level of the block. */

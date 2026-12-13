@@ -173,6 +173,12 @@ export const CHANGED_FILES_GUIDANCE = `Checks run after Rovara has committed the
 export const EXPECTED_TEST_CHANGES_GUIDANCE = "Existing tests this change affects: when the request changes behaviour that existing tests check, list each existing test that must change in `expectedTestChanges`, a top-level array of up to 30 entries, each `{ \"test\": \"<the test's file path, or its id as the project's test report shows it>\", \"change\": \"update\" | \"remove\" | \"skip\", \"reason\": \"<why the request makes this necessary>\" }`; the owner sees the list with the plan, and Rovara checks the finished change against it. `update` changes what a test expects because the behaviour is meant to change (normal). `remove` is only for a test of behaviour or a feature the request removes, and the reason says so. `skip` is rare, always needs a reason, and a reviewer must accept it. A test the request does not make wrong is never listed: it must keep passing as it is. Leave `expectedTestChanges` out when no existing test has to change.";
 
 /**
+ * Per-test proof (owner 2026-12-13): which of the change's tests proves which requirement. A requirement with links is proven only by ITS OWN tests failing on the unchanged code and passing after (and the independent review of
+ * exactly those tests); one with none is matched by the reviewer and says so. Asked only of a worker that lists "task.provesTests.v1" (`withoutProvesTestsText`). Exported so the wording stays pinned by a test.
+ */
+export const PROVES_TESTS_GUIDANCE = "Which test proves which claim: for every claim a check that runs tests proves (its sub-claims too), write `provesTests`, a top-level object keyed by claim ID, each value the list of the tests that prove THAT claim, each as the test file and the test's name, `file::name` (for example \"tests/test_auth.py::test_rejects_a_wrong_password\"), or the test file alone only when every test in it is about that claim. Name only tests your change adds or changes, written so they fail on the code as it is today and pass after your change (for a claim that keeps behaviour the same, a test that passes before and after). A claim is then proven only by its own tests, never by a test written for another claim: give each claim its own test and name it here. A claim proved only by a file check, a page check or a scenario has no entry.";
+
+/**
  * How we'll prove it (FABLE-ZERO-SETUP-AND-PLAN-UI-1210 section 3.7): the sentence the approval card shows beside each top-level requirement, or the explicit "no check" with its reason. Part of the plan-quality guidance, so a worker that cannot read the
  * members is never asked for them. Exported so the wording stays pinned by a test.
  */
@@ -214,6 +220,7 @@ const planQualityGuidance = (pageChecks: boolean, signedInChecks: boolean, appPa
   "- Cover every ask: before you write the claims, list what the request asks for (each change, deliverable, command to run, text to paste somewhere). Every ask is a claim of the plan, or an entry in `notInPlan`: a top-level array of up to 5 strings, each \"<what was asked>: <why this plan does not do it>\", which the owner sees as \"Not in this plan\". Never leave an ask out without saying so; leave `notInPlan` out when the plan covers every ask.",
   `- ${EXPECTED_TEST_CHANGES_GUIDANCE}`,
   `- ${PROOF_IN_WORDS_GUIDANCE}`,
+  `- ${PROVES_TESTS_GUIDANCE}`,
   "- Mocks: when the pinned E2E context lists a mock fixture usable on a target (`requestedTargetIds`), give `mockFixtureRefs` one entry for every requested target whose scenarios run the app, and never list that component in `requiredRealComponentIds` on a target where you mock it.",
   "- Every claim is proved: each level 1 claim of code behaviour needs a check that runs the app or its code (the change's own test, run with the project's test runner, or a call), never one that reads a code file (`grep`, `cat`, `test`, `file-contains`); a Not changing item, a claim about a comment or a constant, and any claim of a documentation-only change, is proved by a file check of the text (`file-contains`, `file-ends-with` or `file-not-contains`). Name what each E2E scenario proves in a top-level `scenarioProves` member of the plan (outside `e2e`): `{ \"<scenarioId>\": [\"<claim ID or ncN>\"] }`.",
   `- Changed files: ${CHANGED_FILES_GUIDANCE}`,
@@ -249,6 +256,14 @@ export function withoutSignUpSetupText(prompt: string): string {
 
 /** Whether a planning prompt asks for the sign-up setup. */
 export const asksForSignUpSetup = (prompt: string): boolean => prompt.includes(SIGN_UP_SETUP_GUIDANCE);
+
+/** A planning prompt as a worker that does not list "task.provesTests.v1" gets it: without the per-test links (its strict plan parser would refuse a plan that carried `provesTests`). */
+export function withoutProvesTestsText(prompt: string): string {
+  return prompt.replace(`\n- ${PROVES_TESTS_GUIDANCE}`, "");
+}
+
+/** Whether a planning prompt asks for the per-test links. */
+export const asksForProvesTests = (prompt: string): boolean => prompt.includes(PROVES_TESTS_GUIDANCE);
 
 /** Whether a planning prompt asks for signed-in checks. */
 export const asksForSignedInChecks = (prompt: string): boolean => prompt.includes(SIGNED_IN_CHECKS_GUIDANCE);

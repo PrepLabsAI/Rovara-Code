@@ -3,10 +3,9 @@
 //
 // The shrink order, level by level (`proofSection(...)(level)`): 0 full evidence; 1 fewer and shorter evidence entries; 2 evidence as counts; 3 the same, and the proven and passed rows folded into one
 // count line; 4 shorter requirement text and bullets without text. A failed row, a partly tested row and a not-tested item are listed at every level: they are what a reader must not miss.
-import { ALREADY_FAILING_WORDS, checkedNotProvenRowWords, proofShownWords, type ProofShownState, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, provenByWordFor, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PlanClaim, type PlanDocument, type ProvenBy, type SignInMark, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow, madeFieldsOf } from "@agentx/contracts";
+import { ALREADY_FAILING_WORDS, checkedNotProvenRowWords, proofShownWords, type ProofShownState, outsidePlanNote, PROVEN_BY_WORDS, provenByOfRuleKinds, provenByWordFor, isTestPath, TestProofSchema, workflowCheckResultBroken, workflowSelectedChecks, untrustedDoubtedCheckIds, type PlanClaim, type PlanDocument, type ProvenBy, type SignInMark, type TestProof, type WorkflowSnapshot, type PageAssertionOutcome, type SignedInUnitRow, madeFieldsOf } from "@agentx/contracts";
 import { contentProofOf } from "./content-only.js";
 import { inertLine } from "./inert-text.js";
-import { isTestPath } from "./verification-report.js";
 import { ASSERTION_FAILED_WORDS, buildProofSummary, type ProofAssertionInput, type ProofPictureInput, type ProofSummaryInput } from "./proof-summary.js";
 import { browserPicturesOf } from "./proof-pictures.js";
 import type { ChangedFilesRead } from "./pull-request-body.js";
@@ -39,6 +38,8 @@ export interface ProofContext {
   testProof?: TestProof | undefined;
   /** Dependencies actually used by the workflow's recorded check results. Optional reader input; old writers need not supply it. */
   checkDependencies?: ProofTableInput["checkDependencies"];
+  /** What each check carries that a person should know (the one caveat model, proof-notes.ts), by plan check id. */
+  checkCaveats?: ProofTableInput["checkCaveats"];
   realModelRun?: ProofTableInput["realModelRun"];
   /** Proof and evidence P8: the evidence pack for this code and how much of it the pull request shows (see evidence-lines.ts). Used only when the pack is bound to the workflow's candidate digest. */
   evidence?: ProofEvidenceContext | undefined;
@@ -127,6 +128,9 @@ const resultWords = (row: ProofRow, provenIds?: ProvenFacts, downgraded?: Downgr
 const STATE_WORDS: Record<ProofEvidence["state"], string> = { proven: "passed, fails on the original code", passed: "passed", failed: "failed", not_checked: "not checked" };
 /** One piece of evidence's state in words: a check that was already failing before the change says so, never "failed". */
 const stateWordsOf = (item: ProofEvidence): string => (item.alreadyFailing === true ? ALREADY_FAILING_WORDS : STATE_WORDS[item.state]);
+
+/** The notes of a row beside its verdict ("the page check couldn't run: the app did not start"): fixed sentences, made inert for the table cell. Empty when the row has none. */
+const notesOf = (row: ProofRow): string => (row.notes === undefined || row.notes.length === 0 ? "" : ` (${row.notes.map((note) => inertLine(note, 200).replace(/[|\r\n]/gu, " ")).join("; ")})`);
 
 /** What `buildProofSummary` needs to judge browser assertions: the recorded assertions, the candidate and approved-plan digests they must carry, and the roles each requirement names. */
 export type AssertionFacts = Pick<ProofSummaryInput, "assertions" | "candidateDigest" | "planDigest" | "requirementRoles">;
@@ -258,7 +262,7 @@ function pushReasonLines(lines: string[], table: ProofTable, workflow: WorkflowS
 function proofTableOf(workflow: WorkflowSnapshot, proof: ProofContext | undefined, changedFiles: ChangedFilesRead | undefined, plan: PlanDocument, designLinks: ProofTableInput["designLinks"]): ProofTable {
   return buildProofTable({
     plan, ...contentProofOf(workflow, changedFiles), droppedCheckIds: droppedCheckIdsOf(workflow), doubtedCheckIds: untrustedDoubtedCheckIds(workflow.checkPolicy), changedTestFiles: changedTestFilesOf(changedFiles?.files), checkResults: proofCheckResults(workflow), scenarioRows: proof?.scenarioRows ?? [], testProof: proof?.testProof, candidateDigest: workflow.candidate?.digest, recordedCheckIds: recordedCheckIdsOf(workflow),
-    checkDependencies: proof?.checkDependencies, realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
+    checkDependencies: proof?.checkDependencies, ...(proof?.checkCaveats === undefined ? {} : { checkCaveats: proof.checkCaveats }), realModelRun: proof?.realModelRun, checkBaseRuns: proof?.checkBaseRuns,
     ...pageCheckInputOf(plan, proof?.pageAssertions), ...signedInInputOf(plan, proof?.signedInRows),
     ...(designLinks === undefined ? {} : { designLinks }), ...testRulesOf(proof, changedFiles),
   });
@@ -276,7 +280,7 @@ function foldedAndShown(table: ProofTable, level: number, downgraded: Downgraded
 function tableLines(shown: readonly ProofRow[], level: number, provenIds: ProvenFacts, downgraded: DowngradedFacts, reading: ShownFacts): string[] {
   if (shown.length === 0) return [];
   return ["| Requirement | Evidence | Result |", "| --- | --- | --- |",
-    ...shown.map((row) => `| ${cell(`${row.claimId}: ${cut(row.requirement, requirementMaxOf(level))}`)} | ${cell(evidenceCell(row, level))} | ${resultWords(row, provenIds, downgraded, reading)} |`)];
+    ...shown.map((row) => `| ${cell(`${row.claimId}: ${cut(row.requirement, requirementMaxOf(level))}`)} | ${cell(evidenceCell(row, level))} | ${resultWords(row, provenIds, downgraded, reading)}${notesOf(row)} |`)];
 }
 
 /** The line that says how many passing rows were left out to keep the description short (none when none were). */

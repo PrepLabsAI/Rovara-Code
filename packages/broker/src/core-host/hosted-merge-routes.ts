@@ -193,7 +193,7 @@ function depsOf(wiring: HostedMergeWiring, audit: AuditSink): MergeDependencies 
 }
 
 /** The merge core's view for this person, from what tracking last read (nothing is read from GitHub here), with the scope hold the press also checks. */
-type Readiness = { ready: boolean; message?: string; reason?: ReadinessCode; approval?: typeof SOLO_OWNER_BASIS; approvalNote?: string; risk?: "low" | "medium" | "high"; heads?: Array<{ repositoryId: string; number: number; headSha: string }>; /** ONE-PLAN 1210 merge rules: how many requirements read "Couldn't check" and "Failed" now (additive; absent where the install reads no proof). */ proof?: MergeProofStanding };
+type Readiness = { ready: boolean; message?: string; reason?: ReadinessCode; approval?: typeof SOLO_OWNER_BASIS; approvalNote?: string; risk?: "low" | "medium" | "high"; heads?: Array<{ repositoryId: string; number: number; headSha: string }>; /** ONE-PLAN 1210 merge rules: how many requirements read "Couldn't check", "Not proven" and "Failed" now (additive; absent where the install reads no proof). */ proof?: MergeProofStanding };
 async function readinessView(input: HostedMergeInput, deps: MergeDependencies, record: TaskRecord): Promise<Readiness> {
   const task = mergeTaskOf(record, input.companyId);
   if (task === undefined || task.workflow === undefined) return { ready: false, message: M.changing };

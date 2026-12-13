@@ -308,6 +308,9 @@ describe("one mapping from the kinds the rule says proved a requirement to how i
     const proven = [{ claimId: "1", result: "proven" as const, reason: "proven" as const }];
     expect(requirementProofOf({ signedIn: proven })[0]).toMatchObject({ result: "proven", kind: "signed_in", provenBy: ["signed_in"] });
     expect(requirementProofOf({ signedIn: proven, pages: [{ claimId: "1", result: "failed", reason: "candidate_failed" }] })[0]).toMatchObject({ result: "failed", kind: "page" });
-    expect(requirementProofOf({ signedIn: [{ claimId: "1", result: "could_not_check", reason: "no_verdict" }], pages: [{ claimId: "1", result: "proven", reason: "failed_before_passes_now" }] })[0]).toMatchObject({ result: "could_not_check", provenBy: [] });
+    // Owner 2026-12-13: a signed-in check that could not run never lowers a requirement other evidence PROVED; it is a note beside the verdict.
+    expect(requirementProofOf({ signedIn: [{ claimId: "1", result: "could_not_check", reason: "no_verdict" }], pages: [{ claimId: "1", result: "proven", reason: "failed_before_passes_now" }] })[0]).toMatchObject({ result: "proven", provenBy: ["page"], couldNotRun: [{ kind: "signed_in" }] });
+    // Beside evidence that did not prove it, it still counts.
+    expect(requirementProofOf({ signedIn: [{ claimId: "1", result: "could_not_check", reason: "no_verdict" }], pages: [{ claimId: "1", result: "checked_not_proven", reason: "passes_without_change" }] })[0]!.result).not.toBe("proven");
   });
 });

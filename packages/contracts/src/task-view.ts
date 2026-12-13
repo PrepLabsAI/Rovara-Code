@@ -142,10 +142,10 @@ export type TaskViewMergeUnproven = { id: string; text: string; state: ProofShow
 /** The most not-proven requirements the merge move carries; the rest are counted in the summary's counts. */
 export const MERGE_UNPROVEN_LISTED_MAX = 20;
 export type TaskViewMergeApproval = {
-  couldNotCheck: number; failed: number; fields: PlanCardApprovalField[]; /** JOURNEY-CODE: the same inputs in the registry's one form dialect (`InputField`); `fields` stays for older readers. */ form?: InputField[] | undefined; /** "Ask Rovara to fix" is offered beside Merge while a requirement failed. */ askToFix?: TaskViewAction | undefined;
+  couldNotCheck: number; /** How many requirements read "Not proven" (absent: none): the same tick as `couldNotCheck` covers them. */ notProvenCount?: number | undefined; failed: number; fields: PlanCardApprovalField[]; /** JOURNEY-CODE: the same inputs in the registry's one form dialect (`InputField`); `fields` stays for older readers. */ form?: InputField[] | undefined; /** "Ask Rovara to fix" is offered beside Merge while a requirement failed. */ askToFix?: TaskViewAction | undefined;
   /**
    * Beta 1211: the proof summary ON the merge move, so the merge card draws it beside "Ready to merge" (the four counts, what changed, and why it is or is not safe: `proofSummaryLineOf`), never "Everything required is in" alone beside
-   * requirements that are not proven. From the same record the Check tab reads. It informs and gates nothing: only "Couldn't check" and "Failed" ask for input (`fields`).
+   * requirements that are not proven. From the same record the Check tab reads. It informs and gates nothing: only "Couldn't check", "Not proven" (one tick for both) and "Failed" ask for input (`fields`).
    */
   summary?: ProofSummaryLine | undefined;
   /** The requirements that are not proven (Not proven, Couldn't check, Failed), each with the record's reason, at most `MERGE_UNPROVEN_LISTED_MAX`. Absent when every requirement is proven. */
@@ -168,7 +168,7 @@ export const TaskViewNeedsSchema: z.ZodType<TaskViewNeeds, unknown> = z.looseObj
 });
 const MergeUnprovenSchema: z.ZodType<TaskViewMergeUnproven, unknown> = z.looseObject({ id: z.string().min(1).max(128), text: shortText(500), state: z.enum(PROOF_SHOWN_STATES), reason: maybe(shortText(300)) });
 export const TaskViewMergeApprovalSchema: z.ZodType<TaskViewMergeApproval, unknown> = z.looseObject({
-  couldNotCheck: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), fields: listOf(PlanCardApprovalFieldSchema, 5), form: listOf(InputFieldSchema, 5).transform((rows) => (rows.length === 0 ? undefined : rows)), askToFix: maybe(TaskViewActionSchema),
+  couldNotCheck: z.number().int().nonnegative(), notProvenCount: maybe(z.number().int().nonnegative()), failed: z.number().int().nonnegative(), fields: listOf(PlanCardApprovalFieldSchema, 5), form: listOf(InputFieldSchema, 5).transform((rows) => (rows.length === 0 ? undefined : rows)), askToFix: maybe(TaskViewActionSchema),
   summary: maybe(SummaryLineSchema), notProven: listOf(MergeUnprovenSchema, MERGE_UNPROVEN_LISTED_MAX).transform((rows) => (rows.length === 0 ? undefined : rows)),
 });
 

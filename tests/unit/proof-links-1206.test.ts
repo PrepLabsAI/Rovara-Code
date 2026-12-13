@@ -225,12 +225,13 @@ describe("B: the suite linked to a requirement runs the criteria under it, so no
   });
 
   it("an updated test that passes on the original code too proves no behaviour", () => {
-    expect(resultsOf(B_PLAN, B_FILES, {}, "does_not_prove").rows).toEqual({ "1": "passed", "1.1": "passed", "2": "proven", "2.1": "passed" });
+    // A parent is never better than its weakest part (Fable 1213): "2" (the tests pass) reads Checked, not proven while its criterion 2.1 only passed.
+    expect(resultsOf(B_PLAN, B_FILES, {}, "does_not_prove").rows).toEqual({ "1": "passed", "1.1": "passed", "2": "passed", "2.1": "passed" });
   });
 
   it("with no test the change updated, the behaviour is checked, not proven, and 'the tests pass' is proven by the run", () => {
     const { rows } = resultsOf(B_PLAN, files({ path: "packages/core/src/index.js", added: 1, removed: 1 }));
-    expect(rows).toEqual({ "1": "passed", "1.1": "passed", "2": "proven", "2.1": "passed" });
+    expect(rows).toEqual({ "1": "passed", "1.1": "passed", "2": "passed", "2.1": "passed" });
   });
 
   it("a criterion covered ONLY by a check that reads files, with no suite run planned for its requirement, is still static-only", () => {

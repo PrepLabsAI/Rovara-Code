@@ -58,6 +58,11 @@ export const PLAN_QUALITY_CODES = [
   "keep-claim-expects-fail",
   /** The plan is more than fits on one screen (about 1,500 characters): shown on the card, never blocks and is not revised by itself. */
   "plan-too-big",
+  /**
+   * Per-test proof (owner 2026-12-13): a claim a check that runs tests proves has no `provesTests` entry naming its own test, so Rovara cannot tie the claim to a test by name: the reviewer matches it instead, and the claim says so.
+   * Shown on the card, never blocks and is not revised by itself (an older worker's plan parser would refuse the member).
+   */
+  "proves-tests-missing",
 ] as const;
 export type PlanQualityCode = (typeof PLAN_QUALITY_CODES)[number];
 
@@ -111,6 +116,7 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "claim-names-path": true,
   "keep-claim-expects-fail": true,
   "plan-too-big": false,
+  "proves-tests-missing": false,
 };
 
 const FindingIds = z.array(z.string().min(1).max(120)).max(32).optional();
@@ -441,6 +447,11 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       return {
         owner: `${claimWords(input.claimIds)} names a file in the code instead of what a person can see or do.`,
         planner: `claim-names-path: ${idList(input.claimIds)} is a level 1 requirement that names a file path. Write it as what a person can see or do, with no file paths and no function names; the path belongs in a level 3 claim or in \`filesChanged\`.`,
+      };
+    case "proves-tests-missing":
+      return {
+        owner: `${claimWords(input.claimIds)} is proved by a test run, but the plan does not name which test proves it, so the reviewer will match it to a test instead of Rovara matching it by name.`,
+        planner: `proves-tests-missing: ${idList(input.claimIds)} is proved by a check that runs tests, but provesTests names no test for it. Give each of these claims its own new or changed test and name it in provesTests as file::name.`,
       };
     case "plan-too-big":
       return {

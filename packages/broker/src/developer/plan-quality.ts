@@ -1,6 +1,6 @@
 import { isPermissionClaim, isServerRefusalClaim } from "./plan-permission.js";
 import {
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, isKeepBehaviourRequirement, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, signUpSetupProblems, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, isKeepBehaviourRequirement, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, signUpSetupProblems, isTestRunnerCommand, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
   type PlanClaim, type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
@@ -733,7 +733,20 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...claimNamesPathFindings(plan, needs),
     ...newFilesTestFindings(plan),
     ...sizeFindings(plan),
+    ...provesTestsFindings(plan),
   ];
+}
+
+/**
+ * `proves-tests-missing` (per-test proof, owner 2026-12-13): every claim a check that runs tests proves (a test runner, not a file check or a reader) names its own test in `provesTests`. A claim without one is still judged, from the
+ * whole check, and reads "matched by the reviewer"; this only tells the owner and the planner. A Not changing entry is left out (it is proved by a file check or a suite that keeps passing).
+ */
+function provesTestsFindings(plan: PlanDocument): PlanQualityFinding[] {
+  const testChecks = new Set((plan.checks?.proposed ?? []).filter((check) => !isStaticReaderCommand(check.command) && builtinFileCheckOf(check.command) === undefined && isTestRunnerCommand([check.command.executable, ...check.command.args])).map((check) => check.id));
+  const named = (claimId: string): boolean => (plan.provesTests?.[claimId] ?? []).some((test) => test.trim() !== "");
+  const claimIds = [...new Set(Object.entries(plan.checks?.proves ?? {}).filter(([checkId]) => testChecks.has(checkId)).flatMap(([, ids]) => ids))]
+    .filter((claimId) => notChangingReference(claimId) === undefined && !named(claimId));
+  return claimIds.length === 0 ? [] : [planQualityFinding({ code: "proves-tests-missing", claimIds: claimIds.slice(0, CLAIM_FINDING_IDS_MAX) })];
 }
 
 /**

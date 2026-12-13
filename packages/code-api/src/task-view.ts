@@ -103,8 +103,8 @@ export const TaskViewWireSchema = loose({
   approvedBy: loose({ by: person.nullish(), at: z.string().nullish() }).nullish(),
   /** Who may decide the gate the task waits on, as one sentence naming roles. */
   deciders: z.string().nullish(),
-  /** Present only while Merge is the move: the counts of requirements that couldn't be checked or failed and the inputs the merge asks for (`accept_unchecked` tick, `failed_reason` text, same shape as `card.approval.fields`), with "Ask Rovara to fix" beside a failed one. */
-  mergeApproval: loose({ couldNotCheck: z.number().nullish(), failed: z.number().nullish(), fields: z.array(loose({ id: z.string().nullish(), kind: z.string().nullish(), label: z.string().nullish(), required: z.boolean().nullish(), value: z.string().nullish(), min: z.number().nullish() })).nullish(), askToFix: TaskViewActionWireSchema.nullish() }).nullish(),
+  /** Present only while Merge is the move: the counts of requirements that couldn't be checked, are not proven or failed and the inputs the merge asks for (`accept_unchecked` tick, `failed_reason` text, same shape as `card.approval.fields`), with "Ask Rovara to fix" beside a failed one. */
+  mergeApproval: loose({ couldNotCheck: z.number().nullish(), notProvenCount: z.number().nullish(), failed: z.number().nullish(), fields: z.array(loose({ id: z.string().nullish(), kind: z.string().nullish(), label: z.string().nullish(), required: z.boolean().nullish(), value: z.string().nullish(), min: z.number().nullish() })).nullish(), askToFix: TaskViewActionWireSchema.nullish() }).nullish(),
   prs: z.array(loose({ repo: z.string().nullish(), url: z.string().nullish(), number: z.number().nullish(), state: z.string().nullish(), checks: z.string().nullish() })).nullish(),
   proofHere: z.string().nullish(),
   updatedAt: z.string().nullish(),
