@@ -616,13 +616,15 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
 
   /**
    * Notes on the row, before its read, that this attempt happened and has not finished: one more failed attempt, the wait a failure gets, and `pass_allowance` as the reason (so a row left like this is read alone next time, as
-   * a row that timed out is). A finished read writes its own answer over it (`settle`). Best effort: a store that refuses the write (the pass is spent) leaves the row as it was.
+   * a row that timed out is). A finished read writes its own answer over it (`settle`). Best effort: a store that refuses the write (the pass is spent) leaves the row as it was, and says so (a row that can never be claimed is never silent).
    */
   const claimRow = async (row: DueRow, at: number): Promise<void> => {
     const attempts = row.attempts + 1;
     try {
       await store.update({ key: recoveryRowKey(row.taskId), ops: [change.set("lastAttemptAt", at), change.set("attempts", attempts), change.set("nextAttemptAt", at + Math.min(pollMs * attempts, TRACKING_FAILURE_MAX_MS)), change.set("lastFailure", "pass_allowance")], condition: when.present() });
-    } catch { /* the pass is spent or the store refused: the row is read as it was */ }
+    } catch (error) {
+      log({ component: "merge_tracking", event: "sweep.claim_failed", taskId: row.taskId, attempts, error: error instanceof Error ? error.name : "unknown" });
+    }
   };
 
   const settle = async (row: DueRow, result: MergeRecoveryResult, changed: boolean, readState?: ReadState, timing?: { ms: number; sliceMs: number }): Promise<void> => {
@@ -824,6 +826,10 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
         reached += 1;
         if (await loadTask(row.taskId) === undefined) continue;
         attempted += 1;
+        // Moved back BEFORE anything of it is read (beta 2026-12-13): a row whose read alone costs more than the pass's whole allowance makes the pass's store refuse every write after it, so its settle never landed, it stayed
+        // first in the order (never attempted, no failures) and every later pass spent itself on it again: ten new pull requests waited 30 minutes unread. The claim is a failed attempt that a finished read replaces. It goes before
+        // the version read too: that read lists the row's tracking items, which can be what spends the allowance (the claim writes only the recovery row, so the version it reads is the same).
+        await claimRow(row, now());
         const versionBefore = await trackingVersions(row.taskId);
         // A row owns a bounded share of the requests and an equal share of the time left (a row that stalls cannot take the time of the rows after it).
         // The first row of the pass, when it owes its changed files, has the allowance of its own on top of its share (the others' shares are taken from what is left of the sweep's).
@@ -831,9 +837,6 @@ export function createMergeTrackingService(options: MergeTrackingServiceOptions)
         const requests = Math.floor((SWEEP_MAX_REQUESTS - (batch[0]?.verifyOwed === true ? VERIFY_OWED_REQUESTS : 0)) / batch.length);
         const startedAt = now();
         const rowEnd = startedAt + Math.floor((readsEnd - startedAt) / (batch.length - reached + 1));
-        // Moved back BEFORE it is read (beta 2026-12-13): a row whose read alone costs more than the pass's whole allowance makes the pass's store refuse every write after it, so its settle never landed, it stayed
-        // first in the order (never attempted, no failures) and every later pass spent itself on it again: ten new pull requests waited 30 minutes unread. The claim is a failed attempt that a finished read replaces.
-        await claimRow(row, startedAt);
         const outcome = await attemptRow(row, rowBudget(budget, requests + (owedFirst ? VERIFY_OWED_REQUESTS : 0)), requests, rowEnd, owedFirst);
         // The pass's own allowance is spent: nothing more can be read or written in it (the claim above is what keeps this row from being first again). Say so once and leave the rest to the next pass.
         if (outcome.result.kind === "RETRY" && outcome.result.reason === "pass_allowance") {

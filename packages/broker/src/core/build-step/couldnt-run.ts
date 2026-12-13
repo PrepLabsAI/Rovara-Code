@@ -101,9 +101,13 @@ export const TOOL_STARTUP_BROKEN_REASON = "npm couldn't start (its own configura
 
 /**
  * Gradle's daemon that never got to run the build (beta trial 4: a check printed only "Starting a Gradle Daemon, 1 incompatible and 2 stopped Daemons could not be reused, use --status for details" and the step stopped): the whole output is
- * Gradle's own daemon lines and no test ran, so the build was never read and the change cannot be the cause. The program is Gradle by name (`gradle`, `gradlew`, `./gradlew`, the wrapper script of the repository: its output is closed all the same, every line one of the daemon's own).
+ * Gradle's own daemon lines and no test ran, so the build was never read and the change cannot be the cause. The program is Gradle by name: the image's `gradle` always; the repository's own wrapper script (`./gradlew`, `gradlew`) only when
+ * the unchanged code was measured failing too (the worker's own before), because the wrapper is a file of the repository that the change may have edited to print what it likes.
  */
-const GRADLE_PROGRAMS = new Set(["gradle", "gradlew", "./gradlew", "gradle9"]);
+const GRADLE_PROGRAMS = new Set(["gradle", "gradle9"]);
+const GRADLE_WRAPPERS = new Set(["./gradlew", "gradlew"]);
+/** Whether a check's program is Gradle by name (the image's program, or the repository's wrapper script). */
+export const isGradleProgram = (executable: string): boolean => GRADLE_PROGRAMS.has(executable) || GRADLE_WRAPPERS.has(executable);
 const GRADLE_DAEMON_START = /^Starting a Gradle Daemon(?:, \d{1,3} [a-z]{1,12}(?: and \d{1,3} [a-z]{1,12})? Daemons? could not be reused, use --status for details| \(subsequent builds will be faster\))?$/u;
 const GRADLE_DAEMON_LINES: readonly RegExp[] = [
   GRADLE_DAEMON_START,
@@ -114,21 +118,28 @@ const GRADLE_DAEMON_LINES: readonly RegExp[] = [
   /^Download https:\/\/services\.gradle\.org\/distributions\/gradle-[\w.-]{1,40}\.zip$/u,
 ];
 /**
- * A command the proof's own tool choice did not start (`needs Go 1.27.5; Rovara offers Go 1.26.12`: the worker prints exactly `couldn't run: <sentence>` and exits 1, devcontainer.ts `refusedWords`). The whole output is that one line and no test ran, so
- * nothing of the project was read: the check could not run, with the worker's words as the reason. A tool that passed there before (class `regression`) is never this: it is the change's.
+ * A command the proof's own tool choice did not start (`needs Go 1.27.5; Rovara offers Go 1.26.12`: the worker prints exactly `couldn't run: <sentence>` and exits 1, devcontainer.ts `refusedWords`). Decided by the WORKER's own fact, never by
+ * the output alone (a project's test can print the same line and exit 1): the entry carries the worker's typed `toolchainRefused` sentence, and the whole output must be exactly that refusal, with no test run. Then nothing of the project was
+ * read: the check could not run, with the worker's words as the reason. A tool that passed there before (class `regression`) is never this: it is the change's.
  */
 const PROOF_REFUSAL = /^couldn't run: (needs [^;\n]{1,60}; [^\n]{1,140})$/u;
-export function proofRefusalReason(output: string): string | undefined {
-  const lines = output.replace(/\r\n?/gu, "\n").split("\n").map((line) => line.trim()).filter((line) => line !== "");
-  if (lines.length !== 1 || showsTestsRan(output)) return undefined;
+export function proofRefusalReason(entry: { output: string; toolchainRefused?: string | undefined }): string | undefined {
+  const marked = entry.toolchainRefused?.trim();
+  if (marked === undefined || marked === "") return undefined;
+  const lines = entry.output.replace(/\r\n?/gu, "\n").split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  if (lines.length !== 1 || showsTestsRan(entry.output)) return undefined;
   const found = PROOF_REFUSAL.exec(lines[0]!)?.[1];
-  return found === undefined ? undefined : redactText(found).slice(0, 160);
+  return found === undefined || found !== marked ? undefined : redactText(found).slice(0, 160);
 }
 export const GRADLE_DAEMON_BROKEN_REASON = "Gradle couldn't start its build daemon here (no test ran)";
 
-/** The reason a check's output says its tool (npm, Gradle's daemon) stopped before it started on the project, or undefined. */
-export function toolStartupBrokenReason(executable: string, output: string): string | undefined {
-  if (GRADLE_PROGRAMS.has(executable)) return gradleDaemonBrokenReason(output);
+/**
+ * The reason a check's output says its tool (npm, Gradle's daemon) stopped before it started on the project, or undefined. `failedBefore`: the worker measured the unchanged code failing this check too (needed for the repository's Gradle wrapper,
+ * which is the repository's own file).
+ */
+export function toolStartupBrokenReason(executable: string, output: string, failedBefore = false): string | undefined {
+  if (GRADLE_PROGRAMS.has(executable) || (failedBefore && GRADLE_WRAPPERS.has(executable))) return gradleDaemonBrokenReason(output);
+  if (GRADLE_WRAPPERS.has(executable)) return undefined;
   // A plain program name only: `./bin/npm` or any other path may be a file of the repository that prints what it likes.
   if (!NPM_PROGRAMS.has(executable)) return undefined;
   const lines = output.replace(/\r\n?/gu, "\n").split("\n").map((line) => line.trim().replace(NPM_LINE_PREFIX, "")).filter((line) => line !== "");

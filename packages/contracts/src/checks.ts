@@ -99,6 +99,11 @@ export const CheckEntrySchema = z.object({
    * with these words, not as the change's failure. Absent on every other check (an entry without it is byte-identical to before). Older workers send none.
    */
   servicesNotStarted: z.object({ names: z.array(z.string().min(1).max(60)).min(1).max(6), reason: z.string().min(1).max(300) }).strict().optional(),
+  /**
+   * The worker's own proof-tool decision NOT to start this check's command (`needs Go 1.27.5; Rovara offers Go 1.26.12`, runtime-select.ts): the sentence. Set by the worker when it refused the command before it ran, never read
+   * from the check's output (a project's test can print the same line). The broker reads a check carrying it, whose output is exactly that refusal, as "couldn't run" with these words. Absent on every other check. Older workers send none.
+   */
+  toolchainRefused: z.string().min(1).max(200).optional(),
   /** Owner decision 12-13: the Rovara-made fake that answered was an APPROVED, digest-pinned one drafted from this service's public API docs (the service's name). It is then added evidence, labelled, and counts toward Proven under the ordinary proof rule. Only with `madeByRovara`. */
   docsFake: docsFakeServiceSchema.optional(),
 }).strict();

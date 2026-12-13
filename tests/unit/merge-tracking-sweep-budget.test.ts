@@ -515,6 +515,51 @@ describe("a row whose read alone spends the pass's whole allowance (beta 2026-12
     for (const id of read) expect(await w.row(id)).toMatchObject({ attempts: 0, lastAttemptAt: w.clock.ms });
   });
 
+  it("is never starved: once due it is read again, and a read that finishes settles it; one that never finishes is said each time with its count", async () => {
+    const w = await world();
+    await w.addTasks(3);
+    const spent = { value: false };
+    spendPassOn(w, spent);
+    let poison: string | undefined;
+    let poisonFixed = false;
+    const read: string[] = [];
+    hooks.current.reconcile = async (taskId) => {
+      read.push(taskId);
+      poison ??= taskId;
+      if (taskId === poison && !poisonFixed) { spent.value = true; throw new PassBudgetExhausted(); }
+      return { kind: "OBSERVED" };
+    };
+    await w.tracking.sweep({ budgetMs: 1_000 });
+    spent.value = false;
+    // Still wedged when it comes due again: the healthy rows are read first, it is read after them (never skipped), claimed again, and the count goes up.
+    w.clock.ms = Number((await w.row(poison!))["nextAttemptAt"]) + OVERDUE_FIRST_MS + 1;
+    read.length = 0;
+    await w.tracking.sweep({ budgetMs: 1_000 });
+    spent.value = false;
+    expect(read.at(-1)).toBe(poison);
+    expect(read.length).toBe(4);
+    expect(await w.row(poison!)).toMatchObject({ attempts: 2, lastFailure: "pass_allowance" });
+    expect(w.entries.filter((entry) => entry["event"] === "sweep.allowance_spent" && entry["taskId"] === poison).map((entry) => entry["attempts"])).toEqual([1, 2]);
+    // Its read finishes now: it settles, and the claim is gone.
+    poisonFixed = true;
+    w.clock.ms = Number((await w.row(poison!))["nextAttemptAt"]) + OVERDUE_FIRST_MS + 1;
+    read.length = 0;
+    await w.tracking.sweep({ budgetMs: 1_000 });
+    expect(read).toContain(poison);
+    const settled = await w.row(poison!);
+    expect(settled).toMatchObject({ attempts: 0, lastAttemptAt: w.clock.ms });
+    expect(settled["lastFailure"]).toBeUndefined();
+  });
+
+  it("a claim the store refuses is said, never swallowed", async () => {
+    const w = await world();
+    const spent = { value: true };
+    spendPassOn(w, spent);
+    hooks.current.reconcile = async () => { throw new PassBudgetExhausted(); };
+    await w.tracking.sweep({ budgetMs: 1_000 });
+    expect(w.entries.some((entry) => entry["event"] === "sweep.claim_failed" && entry["taskId"] === TASK_ID && entry["error"] === "PassBudgetExhausted")).toBe(true);
+  });
+
   it("a finished read replaces the claim: nothing of it stays on a row that was read", async () => {
     const w = await world();
     await w.tracking.sweep({ budgetMs: 1_000 });

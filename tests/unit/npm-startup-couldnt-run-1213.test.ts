@@ -2,6 +2,8 @@
 // A tool that stops on its own configuration read nothing of the project: the check could not run, and the change cannot be the cause. A check that PASSED on the unchanged code stays the change's failure (the rule above all others).
 import { describe, expect, it } from "vitest";
 import { reportsOnlyToolStartupFailures, verificationResultsOf } from "../../packages/broker/src/core/build-step/check-results.js";
+import { CheckEntrySchema } from "@agentx/contracts";
+import { planChecks, runChecks, type CheckRunners } from "../../packages/worker/src/verification/checks.js";
 import { GRADLE_DAEMON_BROKEN_REASON, TOOL_STARTUP_BROKEN_REASON, gradleDaemonBrokenReason, proofRefusalReason, toolStartupBrokenReason } from "../../packages/broker/src/core/build-step/couldnt-run.js";
 
 const NPM_OUTPUT = "npm error Exit prior to config file resolving\nnpm error cause\nnpm error double-loading config \"/dev/null\" as \"global\", previously loaded as \"user\"\n";
@@ -68,8 +70,27 @@ describe("Gradle's daemon that never got to run the build is a check that could 
   it("reads only the daemon's own lines, with no test run", () => {
     expect(gradleDaemonBrokenReason(DAEMON)).toBe(GRADLE_DAEMON_BROKEN_REASON);
     expect(gradleDaemonBrokenReason(`${DAEMON}Gradle build daemon disappeared unexpectedly (it may have been killed or may have crashed)\n`)).toBe(GRADLE_DAEMON_BROKEN_REASON);
-    expect(toolStartupBrokenReason("./gradlew", DAEMON)).toBe(GRADLE_DAEMON_BROKEN_REASON);
+    expect(toolStartupBrokenReason("./gradlew", DAEMON, true)).toBe(GRADLE_DAEMON_BROKEN_REASON);
     expect(toolStartupBrokenReason("gradle", "Starting a Gradle Daemon (subsequent builds will be faster)\n")).toBe(GRADLE_DAEMON_BROKEN_REASON);
+  });
+  it("the repository's own wrapper script counts only when the unchanged code was measured failing too: the change may have edited it to print the daemon's lines", () => {
+    expect(toolStartupBrokenReason("./gradlew", DAEMON)).toBeUndefined();
+    expect(toolStartupBrokenReason("gradlew", DAEMON)).toBeUndefined();
+    for (const executable of ["./bin/gradle", "build/gradlew", "/workspace/repo/gradlew", "sh", "java"]) expect(toolStartupBrokenReason(executable, DAEMON, true), executable).toBeUndefined();
+    const ran = { id: "readiness:0", label: "./gradlew test", source: "project", after: "failed", output: DAEMON, exitCode: 1, durationMs: 5 };
+    // Not measured on the unchanged code: the wrapper's words are the change's failure.
+    const [unmeasured] = verificationResultsOf([gradle], [{ ...ran, before: "unknown", class: "failing_no_before" } as never]);
+    expect(unmeasured?.status).toBe("FAILED");
+    expect((unmeasured as { broken?: true }).broken).toBeUndefined();
+    // Failed the same way on the unchanged code: the daemon, not the change.
+    const [both] = verificationResultsOf([gradle], [{ ...ran, before: "failed", class: "already_failing" } as never]);
+    expect(both).toMatchObject({ status: "FAILED", broken: true, reason: GRADLE_DAEMON_BROKEN_REASON });
+    // The image's own gradle by name, not measured: the daemon (the project cannot make the program print only those lines without a regression class).
+    const [image] = verificationResultsOf([{ ...gradle, command: { ...gradle.command, executable: "gradle" } }], [{ ...ran, before: "unknown", class: "failing_no_before" } as never]);
+    expect(image).toMatchObject({ status: "FAILED", broken: true, reason: GRADLE_DAEMON_BROKEN_REASON });
+    // A check that passed before is the change's, whatever program.
+    const [regressed] = verificationResultsOf([{ ...gradle, command: { ...gradle.command, executable: "gradle" } }], [{ ...ran, before: "passed", class: "regression" } as never]);
+    expect((regressed as { broken?: true }).broken).toBeUndefined();
   });
   it("never reads a build that did something: a failing test, a compile error, a test that ran, or a line that is not the daemon's", () => {
     expect(gradleDaemonBrokenReason("")).toBeUndefined();
@@ -85,6 +106,9 @@ describe("Gradle's daemon that never got to run the build is a check that could 
     expect(reportsOnlyToolStartupFailures([])).toBe(false);
     const [result] = verificationResultsOf([gradle], [gradleEntry({}) as never]);
     expect(result).toMatchObject({ status: "FAILED", broken: true, reason: GRADLE_DAEMON_BROKEN_REASON });
+    // Only for Gradle by name: another program's unrun check stays UNKNOWN.
+    const [other] = verificationResultsOf([{ ...gradle, command: { ...gradle.command, executable: "node" } }], [gradleEntry({}) as never]);
+    expect(other?.status).toBe("UNKNOWN");
     // A check that ran (a verdict, whatever the output) is the change's, never the daemon's
     const [ran] = verificationResultsOf([gradle], [gradleEntry({ before: "passed", after: "failed", class: "regression" }) as never]);
     expect((ran as { broken?: true }).broken).toBeUndefined();
@@ -94,15 +118,27 @@ describe("Gradle's daemon that never got to run the build is a check that could 
 describe("a command the proof did not start for want of a toolchain reads couldn't-run with the worker's words (beta trial 4: go.mod needs Go 1.27.5, the image has 1.26.12)", () => {
   const REFUSED = "couldn't run: needs Go 1.27.5; Rovara offers Go 1.26.12\n";
   const goCheck = { id: "detected-1", command: { executable: "go", args: ["test", "./..."], cwd: "repo/demo" } };
-  const refusedEntry = (over: Record<string, unknown>) => ({ id: "readiness:0", label: "go test ./...", source: "project", before: "unknown", after: "failed", class: "failing_no_before", output: REFUSED, exitCode: 1, durationMs: 5, ...over });
+  const SENTENCE = "needs Go 1.27.5; Rovara offers Go 1.26.12";
+  const refusedEntry = (over: Record<string, unknown>) => ({ id: "readiness:0", label: "go test ./...", source: "project", before: "unknown", after: "failed", class: "failing_no_before", output: REFUSED, exitCode: 1, durationMs: 5, toolchainRefused: SENTENCE, ...over });
+  const marked = (output: string, toolchainRefused: string | undefined = SENTENCE) => ({ output, toolchainRefused });
 
-  it("reads one refusal line and nothing else", () => {
-    expect(proofRefusalReason(REFUSED)).toBe("needs Go 1.27.5; Rovara offers Go 1.26.12");
-    expect(proofRefusalReason("couldn't run: needs Gradle 8.14; Rovara could not provide it")).toBe("needs Gradle 8.14; Rovara could not provide it");
-    expect(proofRefusalReason(`${REFUSED}--- FAIL: TestX\n`)).toBeUndefined();
-    expect(proofRefusalReason("couldn't run: pnpm isn't installed\n")).toBeUndefined();
-    expect(proofRefusalReason("ok  \texample.com/x\t0.1s\ncouldn't run: needs Go 1.27.5; Rovara offers Go 1.26.12\n")).toBeUndefined();
-    expect(proofRefusalReason("")).toBeUndefined();
+  it("reads one refusal line, the one the worker marked, and nothing else", () => {
+    expect(proofRefusalReason(marked(REFUSED))).toBe(SENTENCE);
+    expect(proofRefusalReason(marked("couldn't run: needs Gradle 8.14; Rovara could not provide it", "needs Gradle 8.14; Rovara could not provide it"))).toBe("needs Gradle 8.14; Rovara could not provide it");
+    expect(proofRefusalReason(marked(`${REFUSED}--- FAIL: TestX\n`))).toBeUndefined();
+    expect(proofRefusalReason(marked("couldn't run: pnpm isn't installed\n"))).toBeUndefined();
+    expect(proofRefusalReason(marked("ok  \texample.com/x\t0.1s\ncouldn't run: needs Go 1.27.5; Rovara offers Go 1.26.12\n"))).toBeUndefined();
+    expect(proofRefusalReason(marked(""))).toBeUndefined();
+  });
+  it("output alone never decides it: a project's test that prints the refusal line and exits 1 stays the change's failure", () => {
+    expect(proofRefusalReason({ output: REFUSED })).toBeUndefined();
+    expect(proofRefusalReason(marked(REFUSED, ""))).toBeUndefined();
+    // The worker refused something else: the output is not its refusal.
+    expect(proofRefusalReason(marked(REFUSED, "needs Go 1.30.0; Rovara offers Go 1.26.12"))).toBeUndefined();
+    const [faked] = verificationResultsOf([goCheck], [refusedEntry({ toolchainRefused: undefined }) as never]);
+    expect(faked?.status).toBe("FAILED");
+    expect((faked as { broken?: true }).broken).toBeUndefined();
+    expect((faked as { reason?: string }).reason).toBeUndefined();
   });
   it("the check could not run, with the reason; it is not the change's failure or 'already failing'", () => {
     for (const over of [{}, { before: "failed", class: "already_failing" }]) {
@@ -111,6 +147,20 @@ describe("a command the proof did not start for want of a toolchain reads couldn
       expect((result as { outputTail?: string }).outputTail).toBeUndefined();
       expect((result as { alreadyFailing?: true }).alreadyFailing).toBeUndefined();
     }
+  });
+  it("the worker marks only the command its own proof-tool decision refused: a command that printed the same words is not marked", async () => {
+    const runners = (refusedOne: boolean): CheckRunners => ({
+      runProjectCommand: () => Promise.resolve({ exitCode: 1, timedOut: false, stdout: "", stderr: REFUSED, ...(refusedOne ? { refused: SENTENCE } : {}) }),
+      runAgentCommand: () => Promise.resolve({ exitCode: 0, timedOut: false, output: "" }),
+    });
+    const plan = planChecks([{ cwd: ".", executable: "go", args: ["test", "./..."], timeoutSeconds: 60 }], { firstRuns: () => [] });
+    const options = { budgetMs: 600_000, signal: new AbortController().signal };
+    const [refused] = (await runChecks(plan, runners(true), options)).entries;
+    expect(CheckEntrySchema.parse(refused)).toMatchObject({ after: "failed", toolchainRefused: SENTENCE });
+    expect(verificationResultsOf([goCheck], [refused!])).toMatchObject([{ status: "FAILED", broken: true, reason: SENTENCE }]);
+    const [printed] = (await runChecks(plan, runners(false), options)).entries;
+    expect(printed?.toolchainRefused).toBeUndefined();
+    expect((verificationResultsOf([goCheck], [printed!])[0] as { broken?: true }).broken).toBeUndefined();
   });
   it("a check that passed on the unchanged code stays the change's failure, whatever the output says", () => {
     const [result] = verificationResultsOf([goCheck], [refusedEntry({ before: "passed", class: "regression" }) as never]);
