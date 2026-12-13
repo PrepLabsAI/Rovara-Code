@@ -296,7 +296,7 @@ export function taskActionPressHandler(deps: TaskActionPressDeps): SlackActionHa
     if (answer.mode !== "describe") { await show(messageTaskModal(label, NOT_TAKEN_WORDS)); return; }
     const description = answer.description;
     // A refusal is answered INSTEAD of a form: someone who may not act sees no finding, no close preview, no figure.
-    if (description.status === "refused") { await show(messageTaskModal(label, taskActionRefusalWords(description.reason, "none", pressed.id))); return; }
+    if (description.status === "refused") { await show(messageTaskModal(label, description.said ?? taskActionRefusalWords(description.reason, "none", pressed.id))); return; }
     const context: TaskFormContext = {
       a: pressed.id, t: pressed.taskId, r: pressed.revision, ...(pressed.digest === undefined ? {} : { d: pressed.digest }), ...(description.confirmDigest === undefined ? {} : { c: description.confirmDigest }),
       s: action.thread.teamId, h: action.thread.channelId, ts: action.thread.threadTs, u: action.userId, w: action.userTeamId, m: action.messageTs, x: action.messageText,
@@ -351,7 +351,7 @@ async function submitForm(deps: TaskActionPressDeps, sent: Submitted, viewId: st
   if ("notLinked" in described) return refusedView(sent.label, taskActionRefusalWords("not_linked"));
   if (described.mode !== "describe") return refusedView(sent.label, NOT_TAKEN_WORDS);
   const description = described.description;
-  if (description.status === "refused") return refusedView(sent.label, taskActionRefusalWords(description.reason, "none", context.a));
+  if (description.status === "refused") return refusedView(sent.label, description.said ?? taskActionRefusalWords(description.reason, "none", context.a));
   if (description.confirm !== undefined && description.confirmDigest !== context.c) return formAgain(sent, "Review this, then press the button again to go ahead.", description);
   const requestKey = `view:${viewId}:${context.a}:${String(context.r)}:${context.d ?? ""}`;
   // From here the move may be made: a call that fails or is waited out says nothing about it, so the person is never told to press again (the form is answered within Slack's three seconds, so it cannot wait longer).

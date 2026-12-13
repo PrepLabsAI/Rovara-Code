@@ -756,6 +756,22 @@ function refusalWords(result: Extract<MergeResult, { outcome: "refused" }>): str
   return result.hostMessage === undefined ? base : `${base} (the host says: ${result.hostMessage})`;
 }
 
+/**
+ * What GitHub's own refusal means, in plain words, when it is a branch rule (beta trial 4: a pull request blocked on a required approving review read "the code host would not merge it" or, from a chat, "That isn't available").
+ * A review rule says so; a rule it does not name still says GitHub holds it. Never a suggestion to get around it: the person opens the pull request. Undefined when the host gave nothing to go on (the general words stand).
+ */
+export function hostHoldWords(hostMessage: string | undefined): string | undefined {
+  if (hostMessage === undefined) return undefined;
+  if (/\b(?:approving review|review(?:s)? (?:is|are) required|required review|code owner|reviews? required)\b/iu.test(hostMessage)) return M.hostNeedsReview;
+  return /\b(?:branch protection|protected branch|ruleset|rule violations?|required status check|repository rule|merge queue)\b/iu.test(hostMessage) ? M.hostBlocked : undefined;
+}
+
+/** What a refusal says when no pull request merged: the head changed after the confirm, else a branch rule in the host's plain words (`hostHoldWords`), else the general words. */
+function nothingMergedWords(result: Extract<MergeResult, { outcome: "refused" }>, repositoryId: string, why: string): string {
+  if (result.reason === "head_changed") return M.changedAfterConfirm;
+  return (result.reason === "not_mergeable" ? hostHoldWords(result.hostMessage) : undefined) ?? M.notMerged(repositoryId, why);
+}
+
 async function mergeableNow(
   deps: MergeDependencies, task: MergeTask & { orgId: OrgId; workflow: WorkflowSnapshot }, subject: MergeSubject, presserPersonId: string, shownTier?: TierLevel,
 ): Promise<{ plan: Array<{ entry: PullRequestEntry; url: string; codeHost: CodeHost; headSha: string }>; settings: CodeSettings; alreadyMerged: boolean; mergedBefore: string[]; entries: PullRequestEntry[]; waived: boolean }> {
@@ -1080,7 +1096,7 @@ async function mergeTask(
     await releaseMergeClaim(deps, tracked, entry, { by: who.decidedBy, at: claim.at });
     const why = refusalWords(result);
     if (merged.length === 0) {
-      throw agentXError("MERGE_NOT_READY", result.reason === "head_changed" ? M.changedAfterConfirm : M.notMerged(entry.repositoryId, why));
+      throw agentXError("MERGE_NOT_READY", nothingMergedWords(result, entry.repositoryId, why));
     }
     // A merge that fails after an earlier pull request merged stops: a person finishes it, and is told. MR3: with an order from dependencies, what was held back and the next steps.
     const text = order === undefined ? M.halfMerged(merged.join(", "), entry.repositoryId, why) : `${M.halfMerged(merged.join(", "), entry.repositoryId, why)} ${heldAfterHalfMerge(order, entry.repositoryId, merged)}`;

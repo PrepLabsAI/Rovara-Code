@@ -66,6 +66,8 @@ export interface RunContext {
   appStarts: Map<string, AppStartCandidate | undefined>;
   /** PR-5: the tool versions each repository's top folder asks for (what the commands will run with), read before the first command ran. Becomes the row's `toolchain`. */
   toolchains: Map<string, Record<string, string>>;
+  /** What a proof command could not be given for each repository's top folder (`needs Go 1.27.5; Rovara offers Go 1.26.12`), read before the first command ran; the same decision a check makes. */
+  toolchainRefusals: Map<string, readonly string[]>;
   /** The private registries each repository's files name (and whether it is untested for want of a package token), and where the preparation's package cache was copied to, both read before the first command ran. */
   packageKeys: Map<string, RepositoryPackageKeys>;
   cacheSnapshot: { path: string | undefined };
@@ -112,7 +114,7 @@ export async function createRunContext(input: EnvironmentRunInput): Promise<RunC
   return {
     input, now, checkFiles: ports.checkFiles ?? ((list) => checkTrackedFiles(list)), network, governor, watchdog, tools: createEnvironmentTools(), notes: createRunNotes(input.environmentRun.note), spend, state, over, aiOff, refreshBlocked, runSpendCents,
     usage: createSetupUsageReporter({ report: ports.reportUsage?.bind(ports), cacheRetention: input.cacheRetention, ownUsd: () => spend?.bookedUsd ?? 0 }),
-    pending: journal.pending, hostsOfRepo: [], seenHosts: new Set<string>(), scans: new Map(), trusted: new Map(), appStarts: new Map(), toolchains: new Map(), packageKeys: new Map(), cacheSnapshot: { path: undefined }, emit: (record) => { journal.add(journal.entryOf(record, state.repo)); },
+    pending: journal.pending, hostsOfRepo: [], seenHosts: new Set<string>(), scans: new Map(), trusted: new Map(), appStarts: new Map(), toolchains: new Map(), toolchainRefusals: new Map(), packageKeys: new Map(), cacheSnapshot: { path: undefined }, emit: (record) => { journal.add(journal.entryOf(record, state.repo)); },
     delegatingOps: { exec: (command, cwd, options) => { if (state.currentOps === undefined) throw new Error("no sandbox"); return state.currentOps.exec(command, cwd, options); } },
   };
 }

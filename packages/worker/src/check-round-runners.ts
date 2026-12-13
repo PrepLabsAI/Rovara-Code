@@ -55,7 +55,7 @@ function createSealedCheckRunners(rootPath: string, seam: SealedSeam): CheckRunn
       try {
         const result = await runContainerCommand(seam.exec, root, command, signal, session === undefined ? commandOptions : { ...commandOptions, session });
         if (signal.aborted) throw new Error("aborted");
-        return { exitCode: result.exitCode, timedOut: result.timedOut === true, stdout: seam.redact(result.stdout), stderr: seam.redact(result.stderr) };
+        return { exitCode: result.exitCode, timedOut: result.timedOut === true, stdout: seam.redact(result.stdout), stderr: seam.redact(result.stderr), ...(result.refused === undefined ? {} : { refused: result.refused }) };
       } catch (error) {
         throw redactedError(withoutRootError(error, root), (text) => seam.redact(text));
       }

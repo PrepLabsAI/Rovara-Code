@@ -82,6 +82,13 @@ describe("pressing from a ticket comment", () => {
     expect(w.calls.some((call) => call.kind === "perform")).toBe(false);
   });
 
+  it("a merge GitHub holds is refused with the door's own plain words on the ticket, not the general line (beta trial 4)", async () => {
+    const said = "GitHub needs an approving review before this can merge. Open the pull request: https://github.com/o/r/pull/3";
+    const w = door({ offers: [offer("task.merge", 9, "b".repeat(16))], describe: () => ({ status: "refused", code: "TASK_ACTION_NOT_OFFERED", reason: "not_offered", said }) });
+    const out = await pressFromTicketComment(w.door, ask("merge"));
+    expect(out).toMatchObject({ outcome: "refused", reason: "not_offered", said });
+  });
+
   it("approve means the merge when the task waits for one and offers no plan approval", async () => {
     const w = door({ offers: [offer("task.merge", 9, "b".repeat(16))] });
     await pressFromTicketComment(w.door, ask("approve"));

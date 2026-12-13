@@ -3,12 +3,12 @@
 import { hostRateLimitRetryAt } from "@agentx/contracts";
 
 export const PASS_FAILURE_CLASSES = [
-  "rate_limited", "budget_exhausted", "request_cap", "timeout", "github_not_connected", "config_invalid", "unauthorized", "forbidden", "not_found", "rejected", "github_unavailable", "unreadable_answer", "runtime_unavailable", "unknown",
+  "rate_limited", "budget_exhausted", "request_cap", "pass_allowance", "timeout", "github_not_connected", "config_invalid", "unauthorized", "forbidden", "not_found", "rejected", "github_unavailable", "unreadable_answer", "runtime_unavailable", "unknown",
 ] as const;
 export type PassFailureClass = (typeof PASS_FAILURE_CLASSES)[number];
 
 const CLASS_OF_NAME: Readonly<Record<string, PassFailureClass>> = {
-  GithubBudgetExhaustedError: "budget_exhausted", TrackingRequestCapError: "request_cap", AbortError: "timeout", TimeoutError: "timeout", ZodError: "unreadable_answer", SyntaxError: "unreadable_answer",
+  GithubBudgetExhaustedError: "budget_exhausted", TrackingRequestCapError: "request_cap", PassBudgetExhausted: "pass_allowance", AbortError: "timeout", TimeoutError: "timeout", ZodError: "unreadable_answer", SyntaxError: "unreadable_answer",
 };
 const CLASS_OF_CODE: Readonly<Record<string, PassFailureClass>> = { GITHUB_NOT_CONNECTED: "github_not_connected", CONFIG_INVALID: "config_invalid" };
 

@@ -88,7 +88,7 @@ export type ActionResult =
 
 /** What `describeAction` answers: a refusal (never a spec, so a public card leaks no finding text, close preview or money to someone who may not act) or the form and confirm to show. */
 export type ActionDescription =
-  | { status: "refused"; code: AgentXErrorCode; reason: TaskActionRefusalReason }
+  | { status: "refused"; code: AgentXErrorCode; reason: TaskActionRefusalReason; /** Words that say more than the reason's fixed line (a merge GitHub holds says why). */ said?: string }
   | { status: "ok"; label: string; /** A dialog's own title when it is not the button's label (a question put to the person). */ title?: string; spec: InputSpec; confirm?: ConfirmLines; confirmDigest?: string; binding: ActionBinding };
 
 // The words of every action (labels, the line a card shows once a move was taken, a retry's label by step) live in `task-words.ts`: the ONE words table of Code.
