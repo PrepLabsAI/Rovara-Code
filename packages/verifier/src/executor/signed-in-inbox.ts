@@ -35,19 +35,30 @@ function session(keep: (mail: { to: string[]; raw: string }) => void): { write(s
       let size = 0;
       let auth: "plain" | "login-user" | "login-pass" | undefined;
       const reply = (text: string): void => { socket.write(`${text}\r\n`); };
+      const startAuth = (rest: readonly string[]): void => {
+        auth = rest[0]?.toUpperCase() === "LOGIN" ? "login-user" : "plain";
+        if (rest[1] !== undefined && auth === "plain") { auth = undefined; reply("235 ok"); } else reply(auth === "login-user" ? "334 VXNlcm5hbWU6" : "334 ");
+      };
+      const recipient = (rest: readonly string[]): void => {
+        const address = addressOf(rest.join(" "));
+        if (address === undefined || to.length >= 20) reply("501 bad address"); else { to.push(address); reply("250 ok"); }
+      };
+      const startData = (): void => { if (to.length === 0) reply("503 need a recipient"); else { data = []; size = 0; reply("354 end with a line holding only a dot"); } };
+      const verbs: Readonly<Record<string, (rest: readonly string[]) => void>> = {
+        EHLO: () => reply("250-rovara-inbox\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME"),
+        HELO: () => reply("250 rovara-inbox"),
+        AUTH: startAuth,
+        MAIL: () => { to = []; reply("250 ok"); },
+        RCPT: recipient,
+        DATA: startData,
+        RSET: () => { to = []; reply("250 ok"); },
+        NOOP: () => reply("250 ok"),
+        QUIT: () => { reply("221 bye"); socket.end(); },
+      };
       const command = (line: string): void => {
         const [verb = "", ...rest] = line.split(" ");
-        const word = verb.toUpperCase();
-        if (word === "EHLO") reply("250-rovara-inbox\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME");
-        else if (word === "HELO") reply("250 rovara-inbox");
-        else if (word === "AUTH") { auth = rest[0]?.toUpperCase() === "LOGIN" ? "login-user" : "plain"; if (rest[1] !== undefined && auth === "plain") { auth = undefined; reply("235 ok"); } else reply(auth === "login-user" ? "334 VXNlcm5hbWU6" : "334 "); }
-        else if (word === "MAIL") { to = []; reply("250 ok"); }
-        else if (word === "RCPT") { const address = addressOf(rest.join(" ")); if (address === undefined || to.length >= 20) reply("501 bad address"); else { to.push(address); reply("250 ok"); } }
-        else if (word === "DATA") { if (to.length === 0) reply("503 need a recipient"); else { data = []; size = 0; reply("354 end with a line holding only a dot"); } }
-        else if (word === "RSET") { to = []; reply("250 ok"); }
-        else if (word === "NOOP") reply("250 ok");
-        else if (word === "QUIT") { reply("221 bye"); socket.end(); }
-        else reply("502 not supported");
+        const handle = Object.hasOwn(verbs, verb.toUpperCase()) ? verbs[verb.toUpperCase()] : undefined;
+        if (handle === undefined) reply("502 not supported"); else handle(rest);
       };
       const line = (text: string): void => {
         if (auth !== undefined) { if (auth === "login-user") { auth = "login-pass"; reply("334 UGFzc3dvcmQ6"); } else { auth = undefined; reply("235 ok"); } return; }

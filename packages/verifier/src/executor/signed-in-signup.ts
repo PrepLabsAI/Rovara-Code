@@ -62,6 +62,8 @@ const SIGN_UP_BUTTON = /sign ?up|create( an| your)? account|register|join|get st
 const CONFIRM_LINK = /confirm|verif|activat|token|validate/iu;
 const COMMAND_MAX = 1_000;
 const EMAIL_SAFE = /^[A-Za-z0-9._+-]{1,80}@[A-Za-z0-9.-]{1,80}$/u;
+/** The run's password as Rovara makes it (base64url): nothing in it a quoted argument could end on. */
+const PASSWORD_SAFE = /^[A-Za-z0-9_-]{16,256}$/u;
 const NO_CONTROL = /^[^\p{Cc}\p{Cf}]*$/u;
 const LOOPBACK_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|app)$/iu;
 const MAIL_FILES_MAX = 50;
@@ -78,7 +80,7 @@ export function fillRoleCommand(template: string, account: { email: string; pass
   if (!template.includes("{{email}}")) return undefined;
   // The record keeps the template: a literal email or password in it would put a value of the run in the proof record.
   if (template.includes(account.email) || template.includes(account.password)) return undefined;
-  if (!EMAIL_SAFE.test(account.email)) return undefined;
+  if (!EMAIL_SAFE.test(account.email) || (template.includes("{{password}}") && !PASSWORD_SAFE.test(account.password))) return undefined;
   return template.replaceAll("{{email}}", account.email).replaceAll("{{password}}", account.password).replaceAll("{{role}}", roleRef.replace(/[^A-Za-z0-9_-]/gu, ""));
 }
 

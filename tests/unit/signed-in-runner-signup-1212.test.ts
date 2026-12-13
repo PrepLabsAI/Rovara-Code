@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser } from "playwright-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { SIGNED_IN_NETWORK_NOTE, SignedInDispatchSchema, decodeBrowserEvidenceUpload, signedInRequirementProofOf, type PlanDocument, type SignedInCheck, type SignedInUnitRow, type SignUpSetup } from "@agentx/contracts";
+import { SIGNED_IN_NETWORK_NOTE, SignedInDispatchSchema, shellCommandText, decodeBrowserEvidenceUpload, signedInRequirementProofOf, type PlanDocument, type SignedInCheck, type SignedInUnitRow, type SignUpSetup } from "@agentx/contracts";
 import { defaultWaitReady } from "../../packages/verifier/src/executor/browser-evidence-entry.js";
 import { SIGNED_IN_INBOX_ENTRY, startInbox, type RunningInbox } from "../../packages/verifier/src/executor/signed-in-inbox.js";
 import { SIGNED_IN_STEP_SECRET_ENV, decodeSignedInStepPlan, decodeSignedInStepSecret, runSignedInStep } from "../../packages/verifier/src/executor/signed-in-step.js";
@@ -51,7 +51,7 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-type Calls = { docker: string[][]; steps: Array<{ args: readonly string[]; env: Readonly<Record<string, string>> | undefined; plan: ReturnType<typeof decodeSignedInStepPlan> }>; appEnvs: Array<Readonly<Record<string, string>>>; shell: string[]; mails: string[] };
+type Calls = { docker: string[][]; steps: Array<{ args: readonly string[]; env: Readonly<Record<string, string>> | undefined; plan: ReturnType<typeof decodeSignedInStepPlan> }>; appEnvs: Array<Readonly<Record<string, string>>>; shell: string[]; viaShell: string[]; mails: string[] };
 type Over = { setup?: SignUpSetup | undefined; start?: string; failInbox?: true };
 
 async function world(over: Over = {}) {
@@ -65,7 +65,7 @@ async function world(over: Over = {}) {
   const candidateFeatures = await readFile(join(FIXTURE, "candidate", "features.json"), "utf8");
   const baseFeatures = await readFile(join(FIXTURE, "base", "features.json"), "utf8");
   await writeFile(features, candidateFeatures);
-  const calls: Calls = { docker: [], steps: [], appEnvs: [], shell: [], mails: [] };
+  const calls: Calls = { docker: [], steps: [], appEnvs: [], shell: [], viaShell: [], mails: [] };
   const originalCode: BrowserEvidenceWorkInput["originalCode"] = (): OriginalCode => ({
     async run(work) { await writeFile(features, baseFeatures); try { return await work(); } finally { await writeFile(features, candidateFeatures); } },
   });
@@ -80,8 +80,9 @@ async function world(over: Over = {}) {
   const sandbox = localRunners(root, []);
   const runners: BrowserEvidenceWorkInput["runners"] = { kind: "sandbox", runProjectCommand: (command, signal, session) => { if (command.executable === "/bin/sh") {
         const line = command.args[1] ?? "";
-        if (line.startsWith("MAILER")) calls.appEnvs.push({ ...command.env }); else calls.shell.push(line);
-      } return sandbox.runProjectCommand(command, signal, session); } };
+        if (line.startsWith("MAILER")) calls.appEnvs.push({ ...command.env }); else calls.viaShell.push(line);
+      } else if (command.executable === "node" && command.args[0] !== "-e") calls.shell.push(shellCommandText(command));
+      return sandbox.runProjectCommand(command, signal, session); } };
   const running = new Map<string, RunningInbox>();
   const docker = {
     run: async (args: readonly string[]) => {
@@ -151,6 +152,8 @@ describe.skipIf(skipWithoutChromium)("hosted worker, path b: the plan's sign-up 
     expect(JSON.stringify(table.rows.find((item) => item.claimId === "1")?.evidence)).toContain(SIGNED_IN_NETWORK_NOTE);
     // The role command ran in the sandbox's runner (the admin's, once per side), with the run's own address and nothing of the plan changed.
     expect(w.calls.shell.filter((line) => line.startsWith("node set-role.mjs"))).toHaveLength(2);
+    // ...run directly as its program and arguments: no plan command ever goes through a shell.
+    expect(w.calls.viaShell).toEqual([]);
     // The app was pointed at the inbox by the settings the plan named; the inbox is one container per side on the sandbox's namespace.
     expect(w.calls.appEnvs).toHaveLength(2);
     for (const env of w.calls.appEnvs) { expect(env["SMTP_HOST"]).toBe("127.0.0.1"); expect(Number(env["SMTP_PORT"])).toBeGreaterThanOrEqual(41_000); }
@@ -189,6 +192,7 @@ describe.skipIf(skipWithoutChromium)("hosted worker, path b: the plan's sign-up 
     // The command ran with the run's own address and password in the sandbox's runner; the upload holds neither.
     const seed = w.calls.shell.filter((line) => line.startsWith("node make-user.mjs"));
     expect(seed).toHaveLength(2);
+    expect(w.calls.viaShell).toEqual([]);
     const uploaded = Buffer.from(w.bytes()!).toString("utf8");
     for (const line of seed) { const password = line.split(" ")[3]!.replaceAll("'", ""); expect(password.length).toBeGreaterThanOrEqual(16); expect(uploaded).not.toContain(password); }
   }, 280_000);

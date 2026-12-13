@@ -8,7 +8,7 @@
 // the sign-in issued), the app stops and its files are put back. The host's `runSignedInOnHost` (the guards, the register, the rule) is unchanged: this file only gives it a driver whose `startApp` runs the whole side and whose
 // `signIn`/`evaluate` read what the side kept. Path a uses the accounts Rovara seeds into the run's own folder in the sandbox; path c a cookie the sandbox's helper minted. A hosted provider (Clerk, Auth0, Supabase, Firebase) is served by Rovara's stand-in on the sandbox's own loopback (`signed-in-stand-in.ts`); path b (sign-up) is "couldn't check" here.
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
-import { ProjectCommandSchema, SIGN_UP_COMMAND_SECONDS, type AppCapability, type AppCapabilityEntry, type SignedInPageAssertion, type SignedInRecipe } from "@agentx/contracts";
+import { ProjectCommandSchema, SIGN_UP_COMMAND_SECONDS, shellCommandWords, type AppCapability, type AppCapabilityEntry, type SignedInPageAssertion, type SignedInRecipe } from "@agentx/contracts";
 import {
   SIGNED_IN_STEP_ENTRY, SIGNED_IN_STEP_OUTPUT_MAX_BYTES, SIGNED_IN_STEP_SECRET_ENV, STORAGE_STATE_MAX_CHARS, encodeSignedInStepPlan, encodeSignedInStepSecret, executorContainerArgs, parseSignedInStepOutput, runSignedInOnHost, signedInCouldntCheck, signUpCommandsOf, SIGNED_IN_INBOX_ENTRY,
   verifyExecutorSeccompProfile, type HostedDriverPart, type RepoLoginRunner, type SignedInCheckResult, type SandboxRunInput, type SandboxRunResult, type SandboxRunner, type SignedInDriver, type SignedInHooks, type SignedInRunMaterial, type SignedInSideName, type SignedInStepOutput, type SignedInUnitRunner,
@@ -181,7 +181,8 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
       };
       /**
        * Path b: the approved plan's sign-up setup, as the facts the host's path b runs on. A setup that cannot serve the unit's roles is no facts: path b is then not chosen (`no_session_path`). The fake inbox's ports are picked once per unit
-       * (a sandbox has a loopback of its own; a port in use ends the side). The commands run in the sandbox by `/bin/sh -c` on the one line the record keeps (a program and its quoted arguments), never on this host.
+       * (a sandbox has a loopback of its own; a port in use ends the side). The commands run in the sandbox, never on this host, and with NO shell: the one line the record keeps (a program and its quoted arguments) is read back
+       * into its program and arguments (`shellCommandWords`), which run directly. A line that is not exactly that shape (a `;`, a `$(...)`, a redirect) is not run.
        */
       const signUpPlan = signUpCommandsOf(work.signedIn?.signUp, unit.roles.map((role) => role.roleRef));
       const needsInbox = signUpPlan !== undefined && Object.values(signUpPlan.forms).some((form) => form.confirmByEmail);
@@ -189,8 +190,10 @@ export function createSignedInRunnerFor(options: SignedInRunnerOptions = {}): Si
       const inboxUrl = `http://127.0.0.1:${String(inboxPorts.http)}`;
       const mailEnv = needsInbox ? mailEnvOf(signUpPlan?.mailEnv, inboxPorts.smtp) : {};
       const signUpRun = async (command: string): Promise<{ exitCode: number }> => {
+        const words = shellCommandWords(command);
+        if (words === undefined) return { exitCode: -1 };
         try {
-          const done = await work.runners.runProjectCommand(ProjectCommandSchema.parse({ cwd: sandboxSide.cwd, executable: "/bin/sh", args: ["-c", command], timeoutSeconds: SIGN_UP_COMMAND_SECONDS, env: { ...appStartEnv } }), signal);
+          const done = await work.runners.runProjectCommand(ProjectCommandSchema.parse({ cwd: sandboxSide.cwd, executable: words.executable, args: words.args, timeoutSeconds: SIGN_UP_COMMAND_SECONDS, env: { ...appStartEnv } }), signal);
           return { exitCode: done.timedOut ? -1 : done.exitCode ?? -1 };
         } catch (error) { if (isWorkspaceUnsafe(error)) fault ??= error as Error; throw error; }
       };

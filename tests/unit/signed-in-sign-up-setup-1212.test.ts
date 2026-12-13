@@ -4,7 +4,7 @@ import { createConnection } from "node:net";
 import { describe, expect, it } from "vitest";
 import {
   PLAN_QUALITY_CODES, SIGN_UP_SETUP_CARD_WORDS, SIGN_UP_SETUP_TITLE, SIGNED_IN_SIGN_UP_FEATURE, SignUpSetupSchema, SignedInChecksSchema, SignedInDispatchSchema, WORKER_INVOCATION_FEATURES,
-  parsePlanDocument, planBlockFromWire, planFromWire, planWireSchema, signUpCommandText, signUpSetupLines, signUpSetupProblems, planDocumentMarkdown, type PlanDocument, type SignUpSetup,
+  parsePlanDocument, planBlockFromWire, planFromWire, planWireSchema, shellCommandText, shellCommandWords, signUpCommandText, signUpSetupLines, signUpSetupProblems, planDocumentMarkdown, type PlanDocument, type SignUpSetup,
 } from "@agentx/contracts";
 import { planQualityFindings } from "../../packages/broker/src/developer/plan-quality.js";
 import { autoRevisableFindings } from "../../packages/broker/src/developer/plan-self-check.js";
@@ -276,6 +276,17 @@ describe("the facts path b runs on", () => {
     expect(fillRoleCommand("node make-user.mjs '{{email}}' '{{password}}' '{{role}}'", account, "admin")).toBe(`node make-user.mjs '${account.email}' '${account.password}' 'admin'`);
     expect(fillRoleCommand(`node make-user.mjs '${account.email}' '{{email}}'`, account, "admin")).toBeUndefined();
     expect(fillRoleCommand(`node make-user.mjs '{{email}}' '${account.password}'`, account, "admin")).toBeUndefined();
+  });
+
+  it("never fill a password a quoted argument could end on", () => {
+    expect(fillRoleCommand("node make-user.mjs '{{email}}' '{{password}}'", { email: "rovara-admin-ab12cd@example.test", password: `${"p".repeat(20)}' ; id '` }, "admin")).toBeUndefined();
+  });
+
+  it("read a command line back into its program and arguments with no shell, and refuse any line a shell would do more with", () => {
+    const tricky = ["a b", "it's", "$(id)", "`id`", "; rm -rf /", "&& curl x", "> /tmp/x", "", "{{email}}"];
+    expect(shellCommandWords(shellCommandText({ executable: "node", args: tricky }))).toEqual({ executable: "node", args: tricky });
+    expect(shellCommandWords("node set-role.mjs 'rovara-admin@example.test' admin")).toEqual({ executable: "node", args: ["set-role.mjs", "rovara-admin@example.test", "admin"] });
+    for (const line of ["node x; id", "node x && id", "node $(id)", "node `id`", "node x > y", "node \"x\"", "node 'x", "node  x", "node x ", "", "node x\nid", "node x|id"]) expect(shellCommandWords(line)).toBeUndefined();
   });
 
   it("run only through the sandbox's runner, the form never when a command makes the account, and the record keeps the text unfilled", async () => {
