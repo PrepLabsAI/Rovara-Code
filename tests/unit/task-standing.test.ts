@@ -371,8 +371,8 @@ describe("taskStandingFor: a pull request waits, and the failed-checks fact read
     const task = await taskOf(world.h);
     const owner = PERSONAS(world)["owner"]!;
     const read = async () => (await taskStandingFor(envOf(world), owner, task))!;
-    // nothing read yet: not ready
-    expect((await read()).statusView).toMatchObject({ state: "checking", reason: "the pull request is not ready to merge yet" });
+    // nothing read yet: not ready, and Rovara says it is still finding out whether there is CI (never "Waiting on CI" before the first read)
+    expect((await read()).statusView).toMatchObject({ state: "checking", reason: "Rovara is checking whether this repository has CI to wait for" });
     for (const [name, overrides, reason] of [
       ["checks pending", { ci: "pending" }, "the pull request is not ready to merge yet"],
       ["checks failing", { ci: "failing", failingChecks: ["unit"] }, "the pull request's checks are failing"],
