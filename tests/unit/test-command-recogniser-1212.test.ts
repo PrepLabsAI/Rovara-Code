@@ -13,12 +13,13 @@ const TESTS = [
   "dotnet test", "dotnet test --no-build", "bun test", "bun run test", "pnpm run test", "pnpm test", "pnpm -r test", "pnpm --filter app test", "pnpm exec vitest run", "npx -y vitest run", "bunx jest", "npx jest --ci",
   "npm test", "npm run test", "npm --prefix web test", "yarn test", "yarn workspace app test", "yarn jest", "pytest", ".venv/bin/pytest -q", "python3 -m pytest", "/usr/bin/python3.11 -m unittest discover",
   "go test ./...", "node --test", "make test", "make -C app check", "bundle exec rspec", "bundle exec rake test", "composer test", "./vendor/bin/phpunit", "php vendor/bin/phpunit", "tox", "nox -s tests", "ctest",
+  "gradle9 --console=plain test", "gradle9 test", "corepack pnpm test", "corepack yarn test", "corepack pnpm run test", ".venv/bin/pytest",
   "env X=1 pytest", "FOO=1 BAR=2 npm test", "timeout 60 pytest", "timeout -s KILL 60 ./gradlew test", "env X=1 timeout 5 uv run pytest", "/usr/bin/env CI=1 npx vitest",
 ];
 const NOT_TESTS = [
   "env X=1 ./scripts/deploy", "timeout 5 python3 server.py", "gradle build", "./gradlew build -x test", "gradle -x test assemble", "mvn package", "mvn -DskipTests test", "mvn install", "cargo build", "cargo nextest list", "npm run build",
   "npm install", "npm ci", "pnpm install", "pnpm run build", "yarn build", "bun install", "dotnet build", "go build ./...", "go vet ./...", "make build", "uv run python server.py", "uv sync", "poetry install", "uv run ruff check",
-  "python3 tools/gen.py", "python3 -m pip install pytest", "echo done", "my-pytest-wrapper -q", "npm run test:unit", "npx prettier --write .", "bundle install", "composer install", "env", "timeout", "",
+  "gradle9 build", "gradle9 build -x test", "corepack pnpm install", "corepack enable", "corepack yarn build", "python3 tools/gen.py", "python3 -m pip install pytest", "echo done", "my-pytest-wrapper -q", "npm run test:unit", "npx prettier --write .", "bundle install", "composer install", "env", "timeout", "",
 ];
 
 describe("the shared test-command recogniser", () => {
@@ -43,7 +44,7 @@ describe("the shared test-command recogniser", () => {
   });
 
   it("keeps the narrow reading for replay and mutation: a flag before the subcommand or a wrapper is never replayed", () => {
-    for (const line of ["gradle --console=plain test", "mvn -B test", "uv run pytest", "poetry run pytest", "cargo nextest run", "dotnet test", "bun test", "pnpm run test"]) {
+    for (const line of ["gradle9 test", "corepack pnpm test", "gradle --console=plain test", "mvn -B test", "uv run pytest", "poetry run pytest", "cargo nextest run", "dotnet test", "bun test", "pnpm run test"]) {
       expect(isTestCommandHead(words(line)), line).toBe(false);
       expect(matchTestCommand(line), line).toBeUndefined();
     }
@@ -60,6 +61,14 @@ describe("the shared test-command recogniser", () => {
     expect(isTestRunnerCommand(words("npm run test:badge"), { testScripts: true })).toBe(true);
     expect(textRunsTests("pnpm test:e2e", { testScripts: true })).toBe(true);
     expect(isTestRunnerCommand(words("npm run build:test"), { testScripts: true })).toBe(false);
+  });
+
+  it("the CI guard still sees a removed test step named test-unit, test.ci, TEST or check-all, as its old reading did", () => {
+    for (const line of ["- run: make test-integration", "run: npm run test-unit", "run: pnpm run test.ci", "run: npm run TEST", "run: yarn test-e2e", "run: make check-all"]) {
+      expect(textRunsTests(line, { testScripts: true }), line).toBe(true);
+      expect(textRunsTests(line), line).toBe(false);
+    }
+    for (const line of ["run: make tests-report", "run: npm run test_data", "run: make build"]) expect(textRunsTests(line, { testScripts: true }), line).toBe(false);
   });
 
   it("check-results reads Rovara's own proposed commands as a test-suite run, and a proof check for new behaviour as not", () => {
@@ -90,9 +99,9 @@ describe("couldnt-run: new environment and build failures, only when no test ran
     ["cargo: the toolchain is not installed", CARGO_TOOLCHAIN],
     ["cargo: a dependency needs a newer cargo", CARGO_EDITION],
     ["uv: no Python interpreter", UV_INTERPRETER],
-  ])("%s is the environment's: it counts even for a check meant to prove the change", (_name, output) => {
+  ])("%s excuses a project check, never a check meant to prove the change (the change may be what asks for the newer toolchain)", (_name, output) => {
     expect(runnerBrokenReason(output)).toBe("its test runner or build fails on the unchanged code too");
-    expect(runnerBrokenReason(output, true)).toBe("its test runner or build fails on the unchanged code too");
+    expect(runnerBrokenReason(output, true)).toBeUndefined();
   });
 
   it("a Gradle plugin that is not found (with its version) is a broken build file: not an environment cause for a proof check", () => {
@@ -107,6 +116,8 @@ describe("couldnt-run: new environment and build failures, only when no test ran
     expect(missingProgramIn(DASH_BIN_SH)).toBe("jest");
     expect(runnerBrokenReason(DASH_VITEST, true)).toBe("vitest isn't installed");
     expect(missingProgramIn("bash: line 1: vitest: command not found\n")).toBe("vitest");
+    // A bare number is a shell's line number only after the shell's name: an app's own error never names a program.
+    expect(missingProgramIn("AssertionError: 404: user: not found\n")).toBeUndefined();
   });
 
   it.each([

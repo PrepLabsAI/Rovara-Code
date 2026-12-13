@@ -16,6 +16,10 @@ const PYTHON_MODULES: ReadonlySet<string> = new Set(["pytest", "unittest", "py.t
 /** Package managers whose `test` script (or `run test`) is the test run. */
 const PACKAGE_MANAGERS: ReadonlySet<string> = new Set(["npm", "pnpm", "yarn", "bun", "composer"]);
 
+/** With `testScripts`: a script or make target named for the tests, as the guard's old reading took it (`test:unit`, `test-unit`, `test.ci`, `TEST`; never `tests` or `test_x`, never `build:test`). */
+const TEST_SCRIPT = /^test(?![A-Za-z0-9_])/iu;
+const TEST_TARGET = /^(?:test|check)(?![A-Za-z0-9_])/iu;
+
 /** Flags that take their value as the next word, so that value is never taken for a subcommand. */
 const PACKAGE_MANAGER_VALUE_FLAGS: ReadonlySet<string> = new Set(["--prefix", "-C", "--filter", "-F", "--workspace", "-w", "--cwd", "--dir", "--cache"]);
 const GRADLE_VALUE_FLAGS: ReadonlySet<string> = new Set(["-p", "--project-dir", "-c", "--settings-file", "-b", "--build-file", "-g", "--gradle-user-home", "-I", "--init-script", "--console", "--warning-mode", "-x", "--exclude-task", "--tests", "--include-build", "--project-cache-dir"]);
@@ -69,7 +73,7 @@ function packageManagerRunsTests(words: readonly string[], from: number, options
   const rest = positionals(words, from, PACKAGE_MANAGER_VALUE_FLAGS);
   const first = rest[0];
   const script = first === "run" || first === "run-script" ? rest[1] : first === "workspace" ? rest[2] : first;
-  return script === "test" || (options.testScripts === true && script?.startsWith("test:") === true) || (script !== undefined && script === first && RUNNERS.has(script));
+  return script === "test" || (options.testScripts === true && script !== undefined && TEST_SCRIPT.test(script)) || (script !== undefined && script === first && RUNNERS.has(script));
 }
 
 /** The words that follow the program as the program's arguments are read, per program. */
@@ -85,17 +89,18 @@ function programRunsTests(name: string, words: readonly string[], from: number, 
     const [subcommand, next] = positionals(args, 0, CARGO_VALUE_FLAGS).filter((word) => !word.startsWith("+"));
     return subcommand === "test" || (subcommand === "nextest" && next === "run");
   }
-  if (name === "make" || name === "gmake") return positionals(args, 0, MAKE_VALUE_FLAGS).some((word) => word === "test" || word === "check");
+  if (name === "make" || name === "gmake") return positionals(args, 0, MAKE_VALUE_FLAGS).some((word) => word === "test" || word === "check" || (options.testScripts === true && TEST_TARGET.test(word)));
   if (name === "mvn" || name === "mvnw" || name === "mvnd") return !args.some((word) => /^-D(?:skipTests|maven\.test\.skip)(?:=true)?$/u.test(word)) && positionals(args, 0, MAVEN_VALUE_FLAGS).includes("test");
   // `gradle build -x test` leaves the tests out: `-x` takes the task as its value, so that `test` is never read as a task.
-  if (name === "gradle" || name === "gradlew") return positionals(args, 0, GRADLE_VALUE_FLAGS).some((word) => /^(?:[\w.-]*:)*test$/u.test(word));
+  // A versioned Gradle launcher (`gradle9`, as a toolchain image installs it) is Gradle.
+  if (/^gradle\d*$/u.test(name) || name === "gradlew") return positionals(args, 0, GRADLE_VALUE_FLAGS).some((word) => /^(?:[\w.-]*:)*test$/u.test(word));
   if (name === "rake") return positionals(args, 0, NONE).some((word) => word === "test" || word === "spec");
   if (name === "php") { const [script, next] = positionals(args, 0, NONE); return script !== undefined && (script.slice(script.lastIndexOf("/") + 1) === "phpunit" || (script === "artisan" && next === "test")); }
   return false;
 }
 
 export interface TestCommandOptions {
-  /** Also read a package manager's `test:unit`, `test:e2e` scripts as test runs. Off by default: a check the plan wrote to prove NEW behaviour (`npm run test:badge`) is not "the project's test suite". On for a guard that must not miss a removed test step. */
+  /** Also read a package manager's `test:unit`, `test-e2e` scripts (and make's `test-unit`, `check-all` targets) as test runs, in any letter case. Off by default: a check the plan wrote to prove NEW behaviour (`npm run test:badge`) is not "the project's test suite". On for a guard that must not miss a removed test step. */
   testScripts?: boolean;
 }
 
@@ -123,6 +128,8 @@ export function isTestRunnerCommand(words: readonly string[], options: TestComma
       index = duration + 1;
       continue;
     }
+    // `corepack pnpm test`, `corepack yarn test`: corepack only picks the package manager's pinned version, then runs it.
+    if (name === "corepack") { index = afterFlags(words, index + 1, NONE); continue; }
     if (name === "npx" || name === "bunx" || name === "pnpx" || name === "uvx") { index = afterFlags(words, index + 1, NPX_VALUE_FLAGS); continue; }
     if ((name === "uv" || name === "poetry" || name === "pipenv") && words[index + 1] === "run") { index = afterFlags(words, index + 2, UV_VALUE_FLAGS); continue; }
     if (name === "bundle" && words[index + 1] === "exec") { index = afterFlags(words, index + 2, NONE); continue; }
