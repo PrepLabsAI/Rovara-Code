@@ -34,3 +34,19 @@ describe("docs", () => {
     expect(text).not.toContain("verifyComment");
   });
 });
+
+describe("the shared grammar", () => {
+  it("reads lesson commands and refuses odd ones", () => {
+    expect(parseRovaraComment("/rovara lesson 3 wrong")).toEqual({ kind: "lesson", number: 3, verdict: "wrong" });
+    expect(parseRovaraComment("/rovara lesson #12 Retire")).toEqual({ kind: "lesson", number: 12, verdict: "retire" });
+    expect(parseRovaraComment("/rovara lesson 3 useful")).toEqual({ kind: "lesson", number: 3, verdict: "right" });
+    for (const bad of ["/rovara lesson", "/rovara lesson 0 wrong", "/rovara lesson 3", "/rovara lesson 3 maybe", "/rovara lesson 3 wrong now"]) expect(parseRovaraComment(bad).kind, bad).toBe("invalid");
+  });
+
+  it("only treats a first line that starts with /rovara as a command", () => {
+    expect(parseRovaraComment("thanks!\n/rovara approve").kind).toBe("reply");
+    expect(parseRovaraComment(" /rovara approve ").kind).toBe("approve");
+    expect(parseRovaraComment("/rovaraapprove").kind).toBe("other");
+    expect(parseRovaraComment("/rovara   STOP")).toEqual({ kind: "stop" });
+  });
+});
