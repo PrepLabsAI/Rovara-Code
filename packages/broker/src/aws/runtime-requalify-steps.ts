@@ -255,7 +255,7 @@ function parseStatus(bytes: Buffer): { state: "SUCCEEDED" | "FAILED"; failure: s
 // The daily check
 // ---------------------------------------------------------------------------------------------------------------------------------------------------
 
-/** Starts a renewal when a catalog row expires within 72 hours, the deployed images differ from the last renewal's, or the operator forced one. Single-flight by execution name and by the lock. */
+/** Starts a renewal when a catalog row is missing (never qualified) or expires within 72 hours, the deployed images differ from the last renewal's, or the operator forced one. Single-flight by execution name and by the lock. */
 async function dueAction(deps: RequalifyStepsDependencies, force: boolean): Promise<{ started: boolean; reason: string }> {
   // The schedule's own run (not the operator's forced start) reports how old the last renewal is (ARGUARD); it never fails the check.
   if (!force) await dailyHeartbeat(deps);
@@ -266,7 +266,9 @@ async function dueAction(deps: RequalifyStepsDependencies, force: boolean): Prom
       const item = (await deps.documentClient.send(new GetCommand({ TableName: deps.tableName, Key: e2eRegisteredRuntimeKey(deps.featureCatalogId, REQUALIFY_PROFILE_ID, kind), ConsistentRead: true }))).Item;
       return typeof item?.["expiresAt"] === "string" ? Date.parse(item["expiresAt"]) : undefined;
     }));
-    if (expiries.some((expiry) => expiry !== undefined && (Number.isNaN(expiry) || expiry - now <= REQUALIFY_DUE_WINDOW_MS))) reason = "expiring";
+    // No row of a kind (the install was never qualified, as production before its first renewal): the first qualification is automatic too (owner 2026-12-13), not "nothing to renew".
+    if (expiries.some((expiry) => expiry === undefined)) reason = "not-qualified";
+    else if (expiries.some((expiry) => expiry !== undefined && (Number.isNaN(expiry) || expiry - now <= REQUALIFY_DUE_WINDOW_MS))) reason = "expiring";
   }
   if (reason === undefined && await imagesChangedSinceLastRenewal(deps)) reason = "images-changed";
   if (reason === undefined) return { started: false, reason: "not-due" };

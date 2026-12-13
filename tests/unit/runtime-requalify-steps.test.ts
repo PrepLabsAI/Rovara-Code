@@ -8,7 +8,8 @@ import { REQUALIFY_REASON_CODES, REQUALIFY_PROFILE_ID, REQUALIFY_STEP_REASON_COD
 import { assertRuntimeInstallationHostIdentity } from "../../packages/verifier/src/install-qualification.js";
 import { requalifyDefinition } from "../../infra/lib/runtime-requalify.js";
 import { runRequalifyAction, type RequalifyStepsDependencies } from "../../packages/broker/src/aws/runtime-requalify-steps.js";
-import { ENV, EXECUTOR_IMAGE, FakeCloud, ROLE_ID, SECRET, WORKER_IMAGE, runMachine, type MachineRun } from "../support/requalify-fake-cloud.js";
+import { e2eRegisteredRuntimeKey } from "../../packages/broker/src/aws/e2e-runtime-readiness.js";
+import { CATALOG, ENV, EXECUTOR_IMAGE, FakeCloud, ROLE_ID, SECRET, WORKER_IMAGE, runMachine, type MachineRun } from "../support/requalify-fake-cloud.js";
 
 const holder = vi.hoisted(() => ({ cloud: undefined as unknown as FakeCloud }));
 vi.mock("../../packages/broker/src/aws/runtime-requalify.js", async () => {
@@ -424,6 +425,23 @@ describe("the daily check", () => {
     expect(await due()).toEqual({ started: false, reason: "not-due" });
     cloud.ssm.set(`/agentx/${ENV}/worker-executor-image`, `111122223333.dkr.ecr.us-east-1.amazonaws.com/agentx-test/executor@sha256:${"d".repeat(64)}`);
     expect(await due()).toEqual({ started: true, reason: "images-changed" });
+  });
+
+  it("starts the first qualification by itself where the install was never qualified (no row of a kind), and that run registers both rows from nothing", async () => {
+    expect(await due()).toEqual({ started: true, reason: "not-qualified" });
+    // One kind missing is not qualified either.
+    cloud.seedRegistered({ expiresInMs: 6 * 24 * HOUR });
+    cloud.ddb.delete(cloud.key(e2eRegisteredRuntimeKey(CATALOG, REQUALIFY_PROFILE_ID, "api")));
+    expect((await due()).reason).not.toBe("not-due");
+    // The first run itself: no previous runner, nothing to retire, both rows at generation 1, no alert, and nothing else ended.
+    cloud.ddb.delete(cloud.key(e2eRegisteredRuntimeKey(CATALOG, REQUALIFY_PROFILE_ID, "web")));
+    const { run } = await renew();
+    expect(run.status).toBe("Succeeded");
+    expect(cloud.row("web")?.["generation"]).toBe(1);
+    expect(cloud.row("api")?.["generation"]).toBe(1);
+    expect(cloud.terminated).toEqual([]);
+    expect(alert()).toEqual([]);
+    expect(await due()).toEqual({ started: false, reason: "not-due" });
   });
 
   it("starts when the operator forces it, and not for a runner the script recorded (no run record) with fresh rows", async () => {
