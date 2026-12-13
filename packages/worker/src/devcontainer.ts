@@ -589,6 +589,8 @@ export async function runContainerCommand(
 ): Promise<CommandResult> {
   const cwd = contained(rootPath, command.cwd);
   const runtime = await runtimeOf(options, cwd);
+  const refusal = runtime.refuse?.(shellLineOf(command) ?? formatCommandLine(command));
+  if (refusal !== undefined) return { exitCode: 1, stdout: "", stderr: `${refusedWords(refusal)}\n` };
   const session = options.session;
   // The group's time (shell-session.ts): a line is not started once it has run out, and no line runs past it.
   const left = remainingMs(session);
@@ -696,8 +698,15 @@ export interface ContainerCommandOptions {
 }
 
 /** The tool versions a command's directory asks for, as the container runs them: PATH folders (image folders only) and environment variables (`JAVA_HOME`, `UV_PYTHON`). Chosen by runtime-select.ts. */
-export interface CommandRuntime { pathPrefix: readonly string[]; env: Readonly<Record<string, string>> }
+export interface CommandRuntime {
+  pathPrefix: readonly string[];
+  env: Readonly<Record<string, string>>;
+  /** The sentence for a command line that cannot run here because a tool version it needs is not offered (the command is not started; it ends with `couldn't run: <sentence>`), or undefined. */
+  refuse?: (commandText: string) => string | undefined;
+}
 const NO_RUNTIME: CommandRuntime = { pathPrefix: [], env: {} };
+/** The words a command that was not started ends with: fixed, no repository text. */
+export const refusedWords = (sentence: string): string => `couldn't run: ${sentence}`;
 /** The runtime for a command run in `cwd`; never throws (a selector that cannot answer leaves the command as it was). */
 async function runtimeOf(options: ContainerCommandOptions, cwd: string): Promise<CommandRuntime> {
   return options.runtimeFor === undefined ? NO_RUNTIME : await options.runtimeFor(cwd).catch(() => NO_RUNTIME);
@@ -750,6 +759,8 @@ export function containerBashOperations(exec: ContainerExec, options: ContainerC
       // Lane F: the setup AGENT's shell asks for pipefail (`pipefail: true` among the options, see `PipefailBashOptions`), so `cmd | tail` fails when `cmd` does. The text run, journaled and reported is the command as typed.
       const pipefail = (rest as PipefailBashOptions).pipefail === true;
       const runtime = await runtimeOf(options, cwd);
+      const refusal = runtime.refuse?.(command);
+      if (refusal !== undefined) { onData(Buffer.from(`${refusedWords(refusal)}\n`)); return { exitCode: 1 }; }
       const run = await runInContainerGroup(exec, {
         groupFilePrefix: "agentx-shell",
         // The agent's command is shell text, so this shell reads it.

@@ -4,10 +4,13 @@
 // `readVersions`, the scan's own reader (packages/environment/src/scan/versions.ts), except Node, whose range logic stays in env-detect/node-version.ts.
 // Safety, unchanged: reads are small and bounded and never follow a link; nothing here runs or downloads anything; every PATH folder and every environment value comes from a fixed table below, never from repository
 // text; no agent-writable folder is ever put on PATH (so a file the task wrote can only choose between versions the image carries).
+import { existsSync } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { CommandRuntime } from "./devcontainer.js";
+import { readVersions } from "@agentx/environment";
 import { DEFAULT_NODE_MAJOR, detectNodeMajor } from "./env-detect/node-version.js";
+import { chooseJava, DEFAULT_JAVA_MAJOR, JAVA_PROGRAMS } from "./runtime-java.js";
 
 /** Where the image keeps the Nodes that are not the default (environments/base/Dockerfile). Node 22 is the image's own and has no folder. */
 export const NODE_24_BIN = "/opt/rovara/node/24/bin";
@@ -18,8 +21,21 @@ const NODE_BINS: Readonly<Record<number, string>> = { 20: NODE_20_BIN, 24: NODE_
 export interface Catalogue {
   /** The PATH folder of a Node major that is not the default, or undefined (the default, or one this image does not carry). */
   nodeBin(major: number): string | undefined;
+  /** The JDKs the machine carries: major -> JAVA_HOME. Only folders that hold a `bin/java` count, so a JDK the image does not have yet is simply not offered. */
+  jdks(): Readonly<Record<number, string>>;
 }
-export const IMAGE_CATALOGUE: Catalogue = { nodeBin: (major) => NODE_BINS[major] };
+
+/** The image's JDKs: Temurin 21 at /opt/rovara/java (the default; `JAVA_HOME` already names it), and 8, 11 and 17 at /opt/rovara/jdk/<major> when an image carries them (see the design: they are not baked while the image is at its size budget). */
+const JDK_MAJORS = [8, 11, 17, 21] as const;
+function imageJdks(): Readonly<Record<number, string>> {
+  const found: Record<number, string> = {};
+  for (const major of JDK_MAJORS) {
+    const root = major === DEFAULT_JAVA_MAJOR ? "/opt/rovara/java" : `/opt/rovara/jdk/${String(major)}`;
+    if (existsSync(`${root}/bin/java`)) found[major] = root;
+  }
+  return found;
+}
+export const IMAGE_CATALOGUE: Catalogue = { nodeBin: (major) => NODE_BINS[major], jdks: imageJdks };
 
 /** The runtime a command gets, and what the run records as `toolchainUsed` (a tool with no hint in the repository is not listed: the default is not a claim). */
 export interface SelectedRuntime extends CommandRuntime {
@@ -27,8 +43,31 @@ export interface SelectedRuntime extends CommandRuntime {
 }
 const NOTHING: SelectedRuntime = { pathPrefix: [], env: {}, used: {} };
 
+/** The first program of each simple command in a line (`cd x && ./mvnw -B test` gives `cd` and `mvnw`): after leading `NAME=value` words and `env`, `time`, `exec`, `nohup`, `sudo`. */
+export function programsOf(text: string): string[] {
+  const programs: string[] = [];
+  for (const segment of text.split(/&&|\|\||[;|\n(){}`]/u)) {
+    const words = segment.trim().split(/\s+/u).filter((word) => word !== "");
+    let at = 0;
+    while (at < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[at]!) || ["env", "time", "exec", "nohup", "sudo", "command"].includes(words[at]!))) at += 1;
+    const first = words[at];
+    if (first === undefined) continue;
+    const program = first.replace(/^["']|["']$/gu, "").split("/").pop()!;
+    programs.push(program);
+    // `bash -c 'mvn test'`: the line inside is a command too.
+    if (["sh", "bash", "zsh", "dash"].includes(program) && /^-[a-z]*c$/u.test(words[at + 1] ?? "")) programs.push(...programsOf(words.slice(at + 2).join(" ").replace(/^["']|["']$/gu, "")));
+  }
+  return programs;
+}
+
 /** One tool's decision for one directory: undefined when the directory has no hint for the tool (the walk goes on up). */
-interface Decision { pathPrefix?: readonly string[]; env?: Readonly<Record<string, string>>; used?: Readonly<Record<string, string>> }
+interface Decision {
+  pathPrefix?: readonly string[];
+  env?: Readonly<Record<string, string>>;
+  used?: Readonly<Record<string, string>>;
+  /** The tool's version cannot run here: a command that starts with one of these programs ends with this sentence instead of running (never a silent fallback to another version). */
+  refuse?: { programs: ReadonlySet<string>; sentence: string };
+}
 interface Chooser {
   tool: string;
   /** The files (relative to the directory) this tool reads. */
@@ -52,8 +91,9 @@ async function readRegular(path: string): Promise<string | undefined> {
   } catch { return undefined; }
 }
 
+/** A regular file whose whole path is real (no link in any part of it, so a linked folder cannot lead a read out of the workspace). */
 async function isRegular(path: string): Promise<boolean> {
-  try { return (await lstat(path)).isFile(); } catch { return false; }
+  try { return (await lstat(path)).isFile() && (await realpath(path)) === path; } catch { return false; }
 }
 
 // ---- Node
@@ -70,7 +110,24 @@ const nodeChooser: Chooser = {
   },
 };
 
-const CHOOSERS: readonly Chooser[] = [nodeChooser];
+// ---- Java
+
+const JAVA_FILES = [".java-version", ".sdkmanrc", ".tool-versions", "mise.toml", ".mise.toml", "pom.xml", "build.gradle", "build.gradle.kts", "gradle/wrapper/gradle-wrapper.properties"] as const;
+const javaChooser: Chooser = {
+  tool: "java",
+  files: JAVA_FILES,
+  async choose(reader, catalogue) {
+    const jdks = catalogue.jdks();
+    const choice = chooseJava(await readVersions({ ...reader, truncated: false }, "."), Object.keys(jdks).map(Number).sort((a, b) => a - b));
+    if (choice === undefined) return undefined;
+    const used = choice.used === undefined ? {} : { used: { java: choice.used } };
+    if (choice.refusal !== undefined) return { ...used, refuse: { programs: JAVA_PROGRAMS, sentence: choice.refusal } };
+    const root = choice.major === undefined || choice.major === DEFAULT_JAVA_MAJOR ? undefined : jdks[choice.major];
+    return { ...used, ...(root === undefined ? {} : { pathPrefix: [`${root}/bin`], env: { JAVA_HOME: root } }) };
+  },
+};
+
+const CHOOSERS: readonly Chooser[] = [nodeChooser, javaChooser];
 
 /** The decisions of one directory, for the tools not yet decided. */
 async function decideIn(directory: string, undecided: readonly Chooser[], catalogue: Catalogue): Promise<Map<Chooser, Decision>> {
@@ -103,18 +160,24 @@ export async function runtimeFor(rootPath: string, cwd: string, catalogue: Catal
     const pathPrefix: string[] = [];
     const env: Record<string, string> = {};
     const used: Record<string, string> = {};
+    const refusals: Array<NonNullable<Decision["refuse"]>> = [];
     for (let step = 0; step < WALK_MAX && undecided.length > 0; step += 1) {
       const decided = await decideIn(directory, undecided, catalogue);
       for (const [, decision] of decided) {
         pathPrefix.push(...(decision.pathPrefix ?? []));
         Object.assign(env, decision.env);
         Object.assign(used, decision.used);
+        if (decision.refuse !== undefined) refusals.push(decision.refuse);
       }
       undecided = undecided.filter((chooser) => !decided.has(chooser));
       if (directory === root) break;
       directory = dirname(directory);
     }
-    return { pathPrefix, env, used };
+    const refuse = (text: string): string | undefined => {
+      const programs = programsOf(text);
+      return refusals.find((refusal) => programs.some((program) => refusal.programs.has(program)))?.sentence;
+    };
+    return { pathPrefix, env, used, ...(refusals.length === 0 ? {} : { refuse }) };
   } catch { /* a command is never held up by this */ }
   return NOTHING;
 }

@@ -6,5 +6,5 @@ export { NODE_24_BIN };
 
 /** The PATH folders to put FIRST for a command run in `cwd` (absolute, under `rootPath`): the folder of the Node it asks for (`bin` replaces the image's Node 24 folder; a test gives its own), else nothing. Never throws. */
 export async function nodePathPrefixFor(rootPath: string, cwd: string, bin: string = NODE_24_BIN): Promise<readonly string[]> {
-  return (await runtimeFor(rootPath, cwd, { nodeBin: (major) => (major === 24 ? bin : IMAGE_CATALOGUE.nodeBin(major)) })).pathPrefix;
+  return (await runtimeFor(rootPath, cwd, { ...IMAGE_CATALOGUE, nodeBin: (major) => (major === 24 ? bin : IMAGE_CATALOGUE.nodeBin(major)) })).pathPrefix;
 }

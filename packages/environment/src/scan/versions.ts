@@ -1,4 +1,7 @@
-// The tool versions a repository's own files ask for, as written (`^20`, `>=3.10`, `1.22`). Nothing here resolves a version or installs anything: the toolchain lane turns these into what a machine can install.
+// The tool versions a repository's own files ask for, as written (`^20`, `>=3.10`, `1.22`). Nothing here resolves a version or installs anything: the version picker (the worker's runtime-select.ts) turns these into what a
+// machine can run. This is the ONE reader of version files: the scan, the Setup tab and the picker all take their versions from here.
+// Java has two kinds of answer under the one tool name: an exact pin is written `17` (`.java-version`, `.sdkmanrc`, `.tool-versions`, mise, `JavaLanguageVersion.of(17)`) and a level the code needs is written `>=11`
+// (`maven.compiler.release`, `sourceCompatibility`). The Gradle wrapper is a `gradle` entry (`6.9`): it limits the newest JDK that can run the build.
 import type { ScanVersion } from "@preplabsai/rovara-code-api";
 import type { RepositoryReader } from "../reader.js";
 
@@ -59,6 +62,54 @@ async function fromRust(text: Text, at: (name: string) => string, paths: readonl
   else if (plain !== undefined && !plain.text.includes("[")) add("rust", plain.text, file, plain.text);
 }
 
+/** `1.8` and `1_8` are Java 8; `11`, `17.0.9-tem` and `temurin-17.0.1` are 11 and 17. The major, or undefined. */
+export function javaMajorOf(spec: string): number | undefined {
+  const text = spec.trim().replace(/^[<>=]+\s*/u, "").replace(/^(?:[A-Za-z][A-Za-z0-9_]*-)+(?=\d)/u, "").replace(/^(?:VERSION_)/u, "");
+  const match = /^(\d{1,3})(?:[._](\d{1,3}))?/u.exec(text);
+  if (match === null) return undefined;
+  const first = Number(match[1]);
+  return first === 1 && match[2] !== undefined ? Number(match[2]) : first;
+}
+
+/** The highest `maven.compiler.release|source|target`, `java.version` or `<release>` of a pom, with its line. */
+function pomLevel(pom: string): { level: number; line: string } | undefined {
+  let best: { level: number; line: string } | undefined;
+  for (const match of pom.matchAll(/<(?:maven\.compiler\.(?:release|source|target)|java\.version|release)>\s*([0-9][0-9._]{0,5})\s*</gu)) {
+    const level = javaMajorOf(match[1]!);
+    if (level !== undefined && (best === undefined || level > best.level)) best = { level, line: match[0] };
+  }
+  return best;
+}
+
+/** A Gradle build's Java: the toolchain it names (a pin) and the source or target level it sets (a level). */
+function gradleJava(build: string): { pin?: { major: number; line: string }; level?: { major: number; line: string } } {
+  const found: { pin?: { major: number; line: string }; level?: { major: number; line: string } } = {};
+  const pin = /(?:JavaLanguageVersion\.of|jvmToolchain)\(\s*(\d{1,3})\s*\)/u.exec(build);
+  if (pin !== null) found.pin = { major: Number(pin[1]), line: pin[0] };
+  let top: { major: number; line: string } | undefined;
+  for (const match of build.matchAll(/(?:sourceCompatibility|targetCompatibility|jvmTarget)\s*=?\s*(?:JavaVersion\.VERSION_)?["']?([0-9][0-9._]{0,5})["']?/gu)) {
+    const major = javaMajorOf(match[1]!);
+    if (major !== undefined && (top === undefined || major > top.major)) top = { major, line: match[0] };
+  }
+  if (top !== undefined) found.level = top;
+  return found;
+}
+
+async function fromJava(text: Text, at: (name: string) => string, add: Add): Promise<void> {
+  const sdkman = /^\s*java\s*=\s*(\S+)/mu.exec((await text(".sdkmanrc")) ?? "");
+  if (sdkman !== null) add("java", sdkman[1]!, at(".sdkmanrc"), sdkman[0]);
+  const pom = await text("pom.xml");
+  const level = pom === undefined ? undefined : pomLevel(pom);
+  if (level !== undefined) add("java", `>=${String(level.level)}`, at("pom.xml"), level.line);
+  for (const name of ["build.gradle", "build.gradle.kts"]) {
+    const found = gradleJava((await text(name)) ?? "");
+    if (found.pin !== undefined) add("java", String(found.pin.major), at(name), found.pin.line);
+    if (found.level !== undefined) add("java", `>=${String(found.level.major)}`, at(name), found.level.line);
+  }
+  const wrapper = /gradle-(\d{1,2}(?:\.\d{1,2}){0,2})-(?:bin|all)\.zip/u.exec((await text("gradle/wrapper/gradle-wrapper.properties")) ?? "");
+  if (wrapper !== null) add("gradle", wrapper[1]!, at("gradle/wrapper/gradle-wrapper.properties"), wrapper[0]);
+}
+
 /** `package.json` engines and volta, `go.mod`, `pyproject.toml` and `global.json`: the manifests that carry a version beside their other content. */
 async function fromManifests(text: Text, at: (name: string) => string, add: Add): Promise<void> {
   const goMod = await text("go.mod");
@@ -90,6 +141,7 @@ export async function readVersions(reader: RepositoryReader, folder: string): Pr
   await fromToolVersions(text, at, add);
   await fromMise(text, at, add);
   await fromRust(text, at, reader.paths, add);
+  await fromJava(text, at, add);
   await fromManifests(text, at, add);
   return found;
 }
