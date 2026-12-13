@@ -1361,6 +1361,8 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
             // A person's notices (inbox, chat, email): the people who follow the task, the admins of a plan that waits on one, and the hint to their open pages; the notice delivery is the job service's (`notify-deliver`).
             web: {
               peopleOf: taskPeopleRecipients(registry.require("storage")), ...(companyAdminsOf === undefined ? {} : { admins: companyAdminsOf(companyId, registry.require("identity")) }),
+              // J8: the project's administrators, read now, are told when a plan of their project waits (they may decide it).
+              approvers: async (project: string): Promise<string[]> => (await listProjectMembers({ documentClient: inputs.documentClient, tableName: inputs.stateTableName, limitDefaults: { member: 1, organization: 1 }, now: () => now().getTime() }, project, companyId)).filter((member) => member.role === "administrator").map((member) => member.developerId),
               canNotify: () => canNotifyThrough(inputs.chatThreads === undefined ? registry : hostedChannelView(inputs.chatThreads, registry, companyId)),
               realtime: () => registry.get("realtime", registry.names("realtime")[0] ?? ""),
               ...(attention === undefined ? {} : { remember: async (session) => { await attention.rememberFor(flow.deps.store)({ orgId: session.orgId, sessionId: session.sessionId, session }); } }),

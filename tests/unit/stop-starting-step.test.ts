@@ -81,13 +81,13 @@ describe("Stop while a task's step is due and its machine has not started", () =
 });
 
 /** A task with understand-first, stopped while its first preparation ran on its machine. */
-async function stoppedFirstPreparation() {
-  const h = createHarness({ understandFirst: true });
+async function stoppedFirstPreparation(quick = false) {
+  const h = createHarness({ understandFirst: !quick });
   await h.registerProject();
   const starts: string[] = [];
   const start = h.machines.start.bind(h.machines);
   h.machines.start = async (spec) => { const handle = await start(spec); starts.push(handle.machineId); return handle; };
-  const started = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "Add a health endpoint", workflow: true });
+  const started = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "Add a health endpoint", workflow: true, ...(quick ? { workflowPath: "QUICK" as const } : {}) });
   const taskId = started.task.taskId;
   const location = await workspaceKeys(h.deps, started.task.workspaceId);
   const settle = async () => { for (let round = 0; round < 6 && (await h.flow.dispatchOnce({ maxMessages: 10 })).received > 0; round += 1) h.clock.advance(70); };
@@ -96,11 +96,11 @@ async function stoppedFirstPreparation() {
   await settle();
   const before = (await readTask(h.deps, taskId))!;
   expect((await workspaceOf()).status).toBe("PREPARING");
-  expect(before.workflow).toMatchObject({ stage: "UNDERSTAND", state: "READY" });
+  expect(before.workflow).toMatchObject({ stage: quick ? "PLAN" : "UNDERSTAND", state: quick ? "RUNNING" : "READY" });
   expect(stopWhen(before)).toEqual({ revision: 0 });
   expect(await cancelTask(h.deps, taskId)).toMatchObject({ nothingRunning: false });
   const stopped = (await readTask(h.deps, taskId))!.workflow!;
-  expect(stopped).toMatchObject({ stage: "UNDERSTAND", state: "BLOCKED", blockReason: STOPPED_STEP_REASON });
+  expect(stopped).toMatchObject({ stage: quick ? "PLAN" : "UNDERSTAND", state: "BLOCKED", blockReason: STOPPED_STEP_REASON });
   const retry = (caller: TaskCaller = h.owner) => runParityTaskAction(h.deps, {}, caller, taskId, "workflow/retry", { requestId: newRequestId(), instructions: "Retry", expectedRevision: (stopped.revision) });
   return { h, taskId, started, starts, settle, workspaceOf, preparations, stopped, retry, location };
 }
@@ -172,7 +172,7 @@ describe("Stop while the workspace's first preparation runs and the first step w
     expect(await w.workspaceOf()).toMatchObject({ status: "PREPARING" });
   });
 
-  it.each([["with no workflow", {}], ["that starts at its plan (Quick, no Understand)", { workflow: true, workflowPath: "QUICK" as const }]])("a task %s, whose Retry does not prepare again, still gives its place back when stopped while starting", async (_name, shape) => {
+  it.each([["with no workflow", {}]])("a task %s, whose Retry does not prepare again, still gives its place back when stopped while starting", async (_name, shape) => {
     const h = createHarness();
     await h.registerProject();
     const started = await h.flow.start(h.owner, { requestId: newRequestId(), project: "payments", instructions: "Add a health endpoint", ...shape });
@@ -183,6 +183,27 @@ describe("Stop while the workspace's first preparation runs and the first step w
     const task = (await readTask(h.deps, started.task.taskId)) as unknown as { releasedAt?: string; workflow?: unknown; charge: Parameters<typeof chargeMarkerKey>[0] };
     expect(task.releasedAt, "nothing prepares it again: its place goes back").toBeDefined();
     expect(await h.store.get(chargeMarkerKey(task.charge, started.task.taskId))).toBeUndefined();
+  });
+
+  it("JOURNEY-CODE: a Quick task (it starts at its plan, no Understand) stopped while starting keeps its place, and Retry prepares again and carries on from the plan, never \"not ready yet\"", async () => {
+    const w = await stoppedFirstPreparation(true);
+    expect(await w.workspaceOf()).toMatchObject({ status: "PREPARATION_FAILED", activeOperationId: null });
+    const task = (await readTask(w.h.deps, w.taskId)) as unknown as { releasedAt?: string };
+    expect(task.releasedAt, "the place is kept").toBeUndefined();
+    await w.retry();
+    const after = (await readTask(w.h.deps, w.taskId))!.workflow!;
+    expect(after).toMatchObject({ stage: "PLAN", state: "READY", revision: w.stopped.revision + 1 });
+    expect(await w.workspaceOf()).toMatchObject({ status: "PREPARING" });
+    await w.settle();
+    const ops = await w.preparations();
+    expect(ops.map((operation) => operation.status)[0]).toBe("CANCELLED");
+    expect(ops, "one new preparation").toHaveLength(2);
+    expect(new Set(w.starts).size, "one machine for the whole task").toBe(1);
+    const again = w.h.machines.delivered(w.starts[0]!).find((job) => job.operationId === ops[1]!.id)!;
+    w.h.machines.finish(w.starts[0]!, again.operationId);
+    await w.h.flow.recordResult({ workspaceId: w.started.task.workspaceId, operationId: again.operationId, fence: again.fence, status: "SUCCEEDED", outcome: { kind: "prepared" } });
+    await w.settle();
+    expect((await readTask(w.h.deps, w.taskId))!.workflow).toMatchObject({ stage: "PLAN", state: "RUNNING" });
   });
 
   it("a task stopped before this rule (its place was given back) is not started again: Retry says the task never started", async () => {

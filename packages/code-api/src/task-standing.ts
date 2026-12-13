@@ -33,7 +33,7 @@ export const STANDING_ACTION_IDS: readonly string[] = [
   "task.stop", "task.merge", "task.continue",
   "task.review", "task.retry-reviews", "pull-request.open", "task.answer",
   "people.view", "people.add", "people.set-role",
-  "people.take-ownership", "task.remind-admins", "design.first",
+  "people.take-ownership", "task.remind-admins", "design.first", "task.keep-going",
 ];
 
 const Binding = z.object({ revision: z.number().int().min(0), digest: z.string().optional() }).passthrough();
