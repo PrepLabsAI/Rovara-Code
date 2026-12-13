@@ -11,6 +11,7 @@ import type { CommandRuntime } from "./devcontainer.js";
 import { readVersions } from "@agentx/environment";
 import { DEFAULT_NODE_MAJOR, detectNodeMajor } from "./env-detect/node-version.js";
 import { chooseJava, DEFAULT_JAVA_MAJOR, JAVA_PROGRAMS } from "./runtime-java.js";
+import { choosePython, isPythonProgram } from "./runtime-python.js";
 
 /** Where the image keeps the Nodes that are not the default (environments/base/Dockerfile). Node 22 is the image's own and has no folder. */
 export const NODE_24_BIN = "/opt/rovara/node/24/bin";
@@ -66,7 +67,7 @@ interface Decision {
   env?: Readonly<Record<string, string>>;
   used?: Readonly<Record<string, string>>;
   /** The tool's version cannot run here: a command that starts with one of these programs ends with this sentence instead of running (never a silent fallback to another version). */
-  refuse?: { programs: ReadonlySet<string>; sentence: string };
+  refuse?: { runs: (program: string) => boolean; sentence: string };
 }
 interface Chooser {
   tool: string;
@@ -121,13 +122,26 @@ const javaChooser: Chooser = {
     const choice = chooseJava(await readVersions({ ...reader, truncated: false }, "."), Object.keys(jdks).map(Number).sort((a, b) => a - b));
     if (choice === undefined) return undefined;
     const used = choice.used === undefined ? {} : { used: { java: choice.used } };
-    if (choice.refusal !== undefined) return { ...used, refuse: { programs: JAVA_PROGRAMS, sentence: choice.refusal } };
+    if (choice.refusal !== undefined) return { ...used, refuse: { runs: (program) => JAVA_PROGRAMS.has(program), sentence: choice.refusal } };
     const root = choice.major === undefined || choice.major === DEFAULT_JAVA_MAJOR ? undefined : jdks[choice.major];
     return { ...used, ...(root === undefined ? {} : { pathPrefix: [`${root}/bin`], env: { JAVA_HOME: root } }) };
   },
 };
 
-const CHOOSERS: readonly Chooser[] = [nodeChooser, javaChooser];
+// ---- Python
+
+const pythonChooser: Chooser = {
+  tool: "python",
+  files: [".python-version", ".tool-versions", "mise.toml", ".mise.toml"],
+  async choose(reader) {
+    const choice = choosePython(await readVersions({ ...reader, truncated: false }, "."));
+    if (choice === undefined) return undefined;
+    if (choice.refusal !== undefined) return { used: { python: choice.used }, refuse: { runs: isPythonProgram, sentence: choice.refusal } };
+    return { used: { python: choice.used }, env: { UV_PYTHON: choice.minor! } };
+  },
+};
+
+const CHOOSERS: readonly Chooser[] = [nodeChooser, javaChooser, pythonChooser];
 
 /** The decisions of one directory, for the tools not yet decided. */
 async function decideIn(directory: string, undecided: readonly Chooser[], catalogue: Catalogue): Promise<Map<Chooser, Decision>> {
@@ -175,7 +189,7 @@ export async function runtimeFor(rootPath: string, cwd: string, catalogue: Catal
     }
     const refuse = (text: string): string | undefined => {
       const programs = programsOf(text);
-      return refusals.find((refusal) => programs.some((program) => refusal.programs.has(program)))?.sentence;
+      return refusals.find((refusal) => programs.some((program) => refusal.runs(program)))?.sentence;
     };
     return { pathPrefix, env, used, ...(refusals.length === 0 ? {} : { refuse }) };
   } catch { /* a command is never held up by this */ }
