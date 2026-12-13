@@ -7,6 +7,7 @@ import {
   LOCAL_AWS_IMAGE_BUILDSPEC, LOCAL_AWS_IMAGE_MIRROR_ENV, LOCAL_AWS_IMAGE_REPOSITORY_ACTIONS, LOCAL_AWS_IMAGE_STAGES, LocalAwsImageBuildStack, localAwsImageBuildProblems, localAwsImageBuildPropsFromEnv, localAwsImageProjectName,
   type LocalAwsImageBuildProps, type LocalAwsImageStage,
 } from "../../infra/lib/local-aws-image-build.js";
+import { AGENTX_RELEASE_BRANCH } from "../../infra/lib/release-pipeline.js";
 
 // The emulator image's build (infra/lib/local-aws-image-build.ts): the SAME stack in beta and in production (owner 2026-12-13: prod is set up like beta), one private repository per account, a role that can push to that
 // one repository and do almost nothing else, and a Containerfile whose every pin comes from the one place (contracts' HOSTED_AWS_EMULATOR_BUILD).
@@ -103,6 +104,17 @@ describe("the build's script", () => {
       expect(LOCAL_AWS_IMAGE_BUILDSPEC, part).toContain(part);
     }
     expect(LOCAL_AWS_IMAGE_BUILDSPEC).toContain("build-$CODEBUILD_BUILD_NUMBER");
+  });
+
+  it("refuses a Code commit that is not on the release branch, before it checks anything out (an unmerged pull request's commit is fetchable by id)", () => {
+    const ancestry = 'git -C code merge-base --is-ancestor "$CODE_COMMIT" "origin/$CODE_BRANCH" || {';
+    const checkout = 'git -C code checkout --quiet --detach "$CODE_COMMIT"';
+    expect(LOCAL_AWS_IMAGE_BUILDSPEC).toContain('--single-branch --branch "$CODE_BRANCH" "$CODE_REPOSITORY" code');
+    expect(LOCAL_AWS_IMAGE_BUILDSPEC.indexOf(ancestry)).toBeGreaterThan(-1);
+    expect(LOCAL_AWS_IMAGE_BUILDSPEC.indexOf(ancestry)).toBeLessThan(LOCAL_AWS_IMAGE_BUILDSPEC.indexOf(checkout));
+    expect(LOCAL_AWS_IMAGE_BUILDSPEC).not.toContain('fetch --quiet --depth 1 origin "$CODE_COMMIT"');
+    const [project] = Object.values(templateOf("beta").findResources("AWS::CodeBuild::Project") as Record<string, Resource>);
+    expect(JSON.stringify(project!.Properties.Environment)).toContain(JSON.stringify({ Name: "CODE_BRANCH", Type: "PLAINTEXT", Value: AGENTX_RELEASE_BRANCH }));
   });
 
   it("proves the pushed image runs the way the worker runs it, and returns the digest as the build's one output", () => {

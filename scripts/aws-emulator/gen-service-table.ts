@@ -20,11 +20,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 export const ENGINE_NAME = "aws-emulator";
-export const ENGINE_VERSION = "1.0.385";
-export const ENGINE_COMMIT = "813af480bf7f16d5418b64e4f5644a74a7da11c5";
+export const ENGINE_VERSION = "1.0.1217";
+export const ENGINE_COMMIT = "52a5b51fd7465f4127609162d30f66f3dd065839";
 /** sha256 of the scores file as released (gzip) and of the same file unzipped. */
-export const SCORES_SHA256_GZ = "8e4180c5a443ba93aaf27fa7aa4eaa514046bcbb3f5ca63d6bfb1ca444dad3c3";
-export const SCORES_SHA256_JSON = "a649229bfe7aca781585acb7421dac62c31a580a236d214686385674c904e529";
+export const SCORES_SHA256_GZ = "d43f3cbd7c1d2e9b35186b679c00b28fb47afd3729e74573f8333f2a2059fc75";
+export const SCORES_SHA256_JSON = "0e74ff9b58bfe2d5693c7b24e43140100bbf3d2fba99aba13bc9b3021c3815f2";
 export const SCORES_SCHEMA_VERSION = 1;
 
 const SERVICE_KEY = /^[a-z][a-z0-9-]{1,39}$/u;
@@ -346,6 +346,15 @@ export function renderAll(output: TableOutput): Record<(typeof OUTPUT_FILES)[key
 
 // ---- read
 
+/** A JSON file of a model folder, or undefined for one that is not JSON (it then cannot be the service model; a broken real model is still refused, as "found 0"). */
+function parseModelFile(path: string): Partial<SmithyModel> | undefined {
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as Partial<SmithyModel>;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Reads the engine's source tree: each `services/service-*` folder with a model. */
 export function readServiceSources(engineSrc: string): ServiceSource[] {
   const servicesDir = join(engineSrc, "services");
@@ -353,10 +362,14 @@ export function readServiceSources(engineSrc: string): ServiceSource[] {
   for (const dir of readdirSync(servicesDir).filter((name) => name.startsWith("service-")).sort()) {
     const modelDir = join(servicesDir, dir, "smithy-model");
     if (!existsSync(modelDir)) continue;
-    // Profiles and the known local-additions.json overlay are not standalone service models.
-    const models = readdirSync(modelDir).filter((name) => name.endsWith(".json") && !name.startsWith("local-reported") && name !== "local-additions.json");
+    // The service model is the one JSON file that declares a service shape. Every other JSON file beside it is an overlay of extra shapes (local-additions*.json; access-denial.json and
+    // more local-additions-*.json since 1.0.1217) or a profile (local-reported*), never a standalone service model; a second file that declares a service is refused.
+    const models = readdirSync(modelDir)
+      .filter((name) => name.endsWith(".json") && !name.startsWith("local-reported"))
+      .map((name) => parseModelFile(join(modelDir, name)))
+      .filter((candidate): candidate is SmithyModel => candidate !== undefined && Object.values(candidate.shapes ?? {}).some((shape) => shape.type === "service"));
     if (models.length !== 1) fail(`${dir}: expected one model file, found ${String(models.length)}`);
-    const model = JSON.parse(readFileSync(join(modelDir, models[0]!), "utf8")) as SmithyModel;
+    const model = models[0]!;
     const opsDir = join(servicesDir, dir, "src", "ops");
     const withFile = new Set<string>();
     const scaffoldedOps: string[] = [];

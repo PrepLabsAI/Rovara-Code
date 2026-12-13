@@ -33,12 +33,16 @@ export const HOSTED_AWS_EMULATOR_SOURCE = { registry: "private.rovara.invalid", 
 export const HOSTED_AWS_EMULATOR_BUILD = {
   /** The public snapshot of the fork (the Go front, its licence files and README), cloned anonymously. Only source is public; the image never is. */
   forkRepository: "https://github.com/rovaracli/rovara-local-aws",
-  /** The snapshot commit (`snapshot/4fc51481cd93`: the fork's rovara/engine-1.0.385 for CI). The build refuses a checkout that is not exactly this commit. */
+  /**
+   * The snapshot commit (`snapshot/4fc51481cd93`: the fork's rovara/engine-1.0.385 for CI). The build refuses a checkout that is not exactly this commit. The front at this commit is engine-agnostic at run time
+   * (it starts whatever engine binary the image holds), but its service identification tables (front/services_gen.go) were generated from the 1.0.385 table: until the fork publishes a front
+   * regenerated from the 1.0.1217 table, the 21 services 1.0.1217 added and the members it added to shared signing names are not told apart by the front (ledger and per-service disable).
+   */
   forkCommit: "db7decc7fcafc3f743e31d6421b70a63911552c0",
   /** The image's one platform: every Rovara machine is x86_64. */
   platform: "linux/amd64",
-  /** AWS's signed x86_64 package of the table's engine release, `aws-emulator_<release>-1_amd64.deb`, read and verified 2026-12-13 (gpgv VALIDSIG by the signer below). */
-  engineDebSha256: "5344b39e76089633f3cc2d8795e5554ff0a89f4c26bc316fa748b3909423d3f5",
+  /** AWS's signed x86_64 package of the table's engine release (1.0.1217), `aws-emulator_1.0.1217-1_amd64.deb`, downloaded and verified 2026-12-13 (sha256, and gpgv VALIDSIG by the signer below). */
+  engineDebSha256: "41050bc3689ca4bbaf22a0aba9cde0c5031b36918d07639829661a2902a942da",
   /** The fingerprint of AWS's publishing key: the only key the package's signature may be by. */
   engineSignerFingerprint: "98BCF336A3BE53B734E967C52E5BF49BD940F624",
   engineBaseUrl: "https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS",

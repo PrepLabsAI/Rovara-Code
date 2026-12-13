@@ -4,7 +4,7 @@
 // AES256, kept). Nothing is published anywhere else, and the image is never public.
 //
 // Deployed by hand into the account, from its own entry point (infra/bin/local-aws-image-build.ts), like the beta matrix runner (infra/lib/matrix-runner.ts): it is not part of the production app and no release deploys it. Started
-// by hand (`aws codebuild start-build --environment-variables-override name=CODE_COMMIT,value=<Code commit>,type=PLAINTEXT`): no webhook, no schedule. The build prints the image's index digest and returns it as the build's exported variable LOCAL_AWS_IMAGE_DIGEST.
+// by hand (`aws codebuild start-build --environment-variables-override name=CODE_COMMIT,value=<Code commit on mainline>,type=PLAINTEXT`): no webhook, no schedule. The build prints the image's index digest and returns it as the build's exported variable LOCAL_AWS_IMAGE_DIGEST.
 //
 // NO SOURCE CREDENTIAL AND NO SECRET: the Code repository and the fork's snapshot are both PUBLIC and are cloned anonymously by the build itself, each at an exact commit (the Code commit is given when the build is started, the
 // fork's is pinned in contracts). The project has no GitHub connection, so there is nothing to authorize in the console.
@@ -14,7 +14,7 @@
 import { RemovalPolicy, Stack, type StackProps, aws_codebuild as codebuild, aws_iam as iam, aws_logs as logs } from "aws-cdk-lib";
 import type { Construct } from "constructs";
 import { AWS_EMULATOR_ENGINE_VERSION, HOSTED_AWS_EMULATOR_BUILD, hostedAwsEmulatorRepositoryName } from "@agentx/contracts";
-import { AGENTX_RELEASE_REPOSITORY_NAME, AGENTX_RELEASE_REPOSITORY_OWNER } from "./release-pipeline.js";
+import { AGENTX_RELEASE_BRANCH, AGENTX_RELEASE_REPOSITORY_NAME, AGENTX_RELEASE_REPOSITORY_OWNER } from "./release-pipeline.js";
 
 export const LOCAL_AWS_IMAGE_STAGES = ["beta", "production"] as const;
 export type LocalAwsImageStage = (typeof LOCAL_AWS_IMAGE_STAGES)[number];
@@ -77,9 +77,11 @@ export const LOCAL_AWS_IMAGE_BUILDSPEC = [
   "    commands:",
   "      - set -euo pipefail",
   "      - echo \"$CODE_COMMIT\" | grep -Eq '^[a-f0-9]{40}$'",
-  "      - git clone --quiet --no-checkout \"$CODE_REPOSITORY\" code",
-  "      - git -C code fetch --quiet --depth 1 origin \"$CODE_COMMIT\"",
-  "      - git -C code checkout --quiet FETCH_HEAD",
+  // The Code commit must be on the release branch (merged, reviewed code): the Containerfile it carries is what checks the engine package's sha256 and signature, so a commit of an unmerged
+  // pull request (fetchable by id from a public repository) is refused. Commits only (--filter=tree:0); the checkout then reads that one commit's files.
+  "      - git clone --quiet --filter=tree:0 --no-checkout --single-branch --branch \"$CODE_BRANCH\" \"$CODE_REPOSITORY\" code",
+  "      - git -C code merge-base --is-ancestor \"$CODE_COMMIT\" \"origin/$CODE_BRANCH\" || { echo \"CODE_COMMIT is not on $CODE_BRANCH\" >&2; exit 1; }",
+  "      - git -C code checkout --quiet --detach \"$CODE_COMMIT\"",
   "      - test \"$(git -C code rev-parse HEAD)\" = \"$CODE_COMMIT\"",
   "      - REGISTRY=\"$(aws sts get-caller-identity --query Account --output text).dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com\"",
   "      - REPOSITORY_URI=\"${REGISTRY}/${MIRROR_REPOSITORY}\"",
@@ -163,6 +165,8 @@ export class LocalAwsImageBuildStack extends Stack {
           // The Code commit to build from: the person starting the build gives it (`--environment-variables-override`); the build refuses anything that is not 40 hex characters.
           variable("CODE_REPOSITORY", `https://github.com/${AGENTX_RELEASE_REPOSITORY_OWNER}/${AGENTX_RELEASE_REPOSITORY_NAME}`),
           variable("CODE_COMMIT", "set-when-the-build-is-started"),
+          // The branch CODE_COMMIT must be on (the release branch): the build refuses a commit that is not.
+          variable("CODE_BRANCH", AGENTX_RELEASE_BRANCH),
           variable("FORK_REPOSITORY", HOSTED_AWS_EMULATOR_BUILD.forkRepository),
           variable("FORK_COMMIT", HOSTED_AWS_EMULATOR_BUILD.forkCommit),
           variable("PLATFORM", HOSTED_AWS_EMULATOR_BUILD.platform),

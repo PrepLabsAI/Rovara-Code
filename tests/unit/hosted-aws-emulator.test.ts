@@ -73,11 +73,18 @@ describe("the emulator is a hosted starter image, and inert until its image has 
 
   it("only the starter list can name it: an owner's own approval, or a list entry whose image is not the emulator's, never makes one", () => {
     expect(OWNER_LIST_FAMILIES).toContain("local-aws");
-    expect(ownerImageRequest("private.rovara.invalid/svc/rovara-local-aws:1.0.385")).toEqual({ ok: false, reason: "unsupported_family" });
+    expect(ownerImageRequest("private.rovara.invalid/svc/rovara-local-aws:1.0.1217")).toEqual({ ok: false, reason: "unsupported_family" });
     expect(ownerImageRequest("docker.io/library/local-aws:1")).toEqual({ ok: false, reason: "unsupported_family" });
-    expect(OwnerListEntrySchema.safeParse({ reference: `docker.io/library/postgres@sha256:${DIGEST}`, family: "local-aws", version: "1.0.385" }).success).toBe(false);
+    expect(OwnerListEntrySchema.safeParse({ reference: `docker.io/library/postgres@sha256:${DIGEST}`, family: "local-aws", version: "1.0.1217" }).success).toBe(false);
     expect(OwnerListEntrySchema.safeParse({ reference: `private.rovara.invalid/svc/rovara-local-aws@sha256:${DIGEST}`, family: "postgres", version: "16" }).success).toBe(false);
-    expect(OwnerListEntrySchema.safeParse({ reference: `private.rovara.invalid/svc/rovara-local-aws:1.0.385`, family: "local-aws", version: "1.0.385" }).success).toBe(false);
+    expect(OwnerListEntrySchema.safeParse({ reference: `private.rovara.invalid/svc/rovara-local-aws:1.0.1217`, family: "local-aws", version: "1.0.1217" }).success).toBe(false);
+  });
+
+  it("an engine release past 999 (1.0.1217) is a valid list version; a longer patch, or a long major or minor, is not", () => {
+    const entry = (version: string): boolean => OwnerListEntrySchema.safeParse({ reference: `private.rovara.invalid/svc/rovara-local-aws@sha256:${DIGEST}`, family: "local-aws", version }).success;
+    expect(entry(AWS_EMULATOR_ENGINE_VERSION)).toBe(true);
+    expect(entry("1.0.1217")).toBe(true);
+    for (const bad of ["1.0.123456", "1.1217", "1217.0.1", "1.0.1217.1", "1.0.x"]) expect(entry(bad), bad).toBe(false);
   });
 
   it("the copy script copies and checks it with the databases (one more step), and the release's check names it when its copy is missing", () => {

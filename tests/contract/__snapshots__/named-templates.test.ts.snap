@@ -14467,7 +14467,7 @@ exports[`named environment templates > agentx-staging-foundation is unchanged 1`
           },
           {
             "Key": "Starter",
-            "Value": "rovara-local-aws-1.0.385",
+            "Value": "rovara-local-aws-1.0.1217",
           },
         ],
       },

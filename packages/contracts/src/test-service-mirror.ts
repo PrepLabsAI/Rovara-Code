@@ -59,7 +59,7 @@ export function testServiceMirrorRepositories(env: string, starters: readonly Ow
     const parsed = parseImageReference(starter.reference);
     if (parsed?.digest === undefined) throw new Error("a starter image is not pinned by digest");
     const image = parsed.repository.split("/").at(-1)!;
-    // The repository name carries the MAJOR version (`postgres-16`, `rovara-local-aws-1`): for the databases that is the whole version, and an engine release (`1.0.385`) must not put dots in a name the boot stage matches.
+    // The repository name carries the MAJOR version (`postgres-16`, `rovara-local-aws-1`): for the databases that is the whole version, and an engine release (`1.0.1217`) must not put dots in a name the boot stage matches.
     return { starter, repositoryName: mirrorRepositoryName(env, image, starter.version), digest: parsed.digest, tag: `${starter.version}-${parsed.digest.slice(0, 12)}` };
   });
 }
