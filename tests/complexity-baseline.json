@@ -732,7 +732,7 @@
     "packages/environment/src/scan/go.ts": 56,
     "packages/environment/src/scan/java.ts": 75,
     "packages/environment/src/scan/node.ts": 3,
-    "packages/environment/src/scan/python.ts": 33,
+    "packages/environment/src/scan/python.ts": 26,
     "packages/gateway-client/src/aws.ts": 3,
     "packages/gateway-client/src/dynamo.ts": 13,
     "packages/gateway-client/src/endpoint-guard.ts": 7,

@@ -8,6 +8,11 @@ const PROGRAM = /^[A-Za-z0-9_.@+-][A-Za-z0-9_.@+/-]{0,59}$/u;
 // dash's `sh: 1: X: not found` (`/bin/sh: 1: ...`): the bare line number is read only after a shell's name, so `AssertionError: 404: user: not found` never names a program.
 const NOT_FOUND = /(?:^|\n)(?:[^\n:]{0,40}sh: \d+: |(?:[^\n:]{0,40}: )?(?:line \d+: )?)([A-Za-z0-9_.@+/-]{1,60}): (?:command )?not found\b/u;
 const SPAWN_MISSING = /^spawn (\S{1,60}) ENOENT$/u;
+// A bash or sh line naming a runner that lives in the project's own environment folder and is not there (`bash: line 1: ./.venv/bin/pytest: No such file or directory`, exit 127): the folder is untracked setup output, so the change cannot have removed it.
+// Only an environment folder counts (a virtualenv's `bin`, `node_modules/.bin`): any other path may be a tracked script the change deleted. Bounded, linear in a line.
+const ENV_RUNNER_MISSING = /(?:^|\n)[^\n]{0,200}?(?<![A-Za-z0-9_.-])((?:\.?venv|virtualenv|env)\/bin\/[A-Za-z0-9_.+-]{1,40}|node_modules\/\.bin\/[A-Za-z0-9_.@+-]{1,40}): No such file or directory\b/u;
+// uv: "error: Failed to spawn: `pytest`" then "Caused by: No such file or directory (os error 2)": the tool is not installed in the project's environment.
+const UV_SPAWN_MISSING = /Failed to spawn: `([A-Za-z0-9_.@+-]{1,40})`\s*\n\s*Caused by: No such file or directory/u;
 /** A secret named in output counts only when it reads as an environment variable (capitals with an underscore): a bare uppercase word, or a token that is a value, never does. */
 const ENV_NAME = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/u;
 const SECRET_NAME = "([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)";
@@ -31,9 +36,14 @@ export function missingSecretNamesIn(output: string): string[] {
 /** The program a shell or the worker could not find, or undefined. */
 export function missingProgramIn(output: string): string | undefined {
   const spawned = SPAWN_MISSING.exec(output.trim())?.[1];
-  const found = spawned ?? NOT_FOUND.exec(output)?.[1];
+  const found = spawned ?? NOT_FOUND.exec(output)?.[1] ?? ENV_RUNNER_MISSING.exec(output)?.[1] ?? UV_SPAWN_MISSING.exec(output)?.[1];
   return found !== undefined && PROGRAM.test(found) ? found : undefined;
 }
+
+/** The names a project's own database or cache is reached by. Missing, they mean the check needs a test service (a database), not a secret a person holds. */
+const SERVICE_CONNECTION_NAME = /^(?:DATABASE_URL|(?:POSTGRES(?:QL)?|MYSQL|MARIADB|MONGO(?:DB)?|REDIS)_(?:URL|URI)|DB_(?:URL|HOST)|PG(?:HOST|DATABASE)|REDIS_HOST)$/u;
+/** The words for a check that needs the project's database and was given none (no test service was started for it). */
+export const NEEDS_DATABASE_WORDS = "needs a test database, and none was started for this project";
 
 /**
  * The plain reason a check could not run, or undefined when the check ran and failed (it is then a failure to look at). `couldNotRun`: the command was found broken (exit 126 or 127, a program that would not start).
@@ -41,6 +51,8 @@ export function missingProgramIn(output: string): string | undefined {
  */
 export function couldNotRunReason(input: { exitCode: number | null | undefined; output: string; couldNotRun: boolean }): string | undefined {
   const secrets = missingSecretNamesIn(input.output);
+  // Only database or cache connection names are missing: the check needs the project's database. It says so (and the secret names are still offered, so a person may point it at their own).
+  if (secrets.length > 0 && secrets.every((name) => SERVICE_CONNECTION_NAME.test(name))) return `${NEEDS_DATABASE_WORDS} (${secrets.join(", ")})`.slice(0, 160);
   if (secrets.length > 0) return redactText(`needs secret${secrets.length === 1 ? "" : "s"} ${secrets.join(", ")}`).slice(0, 160);
   if (!input.couldNotRun) return undefined;
   const program = missingProgramIn(input.output);
@@ -51,13 +63,15 @@ export function couldNotRunReason(input: { exitCode: number | null | undefined; 
 /**
  * Output of a test runner or build that never got to run a test. The interpreter cannot start the RUNNER (`python3: No module named pytest`, only in the launcher's own unquoted form and only for a runner's module: a quoted
  * `ModuleNotFoundError` is code the check imports, and `python3 -m tests.test_new` naming a test module the change was meant to write is the change's own failure), or the project's build file cannot be read (Gradle's evaluation
- * failures, a missing npm script). Closed patterns, linear in the text. BUILD_BROKEN also holds a toolchain that does not fit the project (an unsupported JDK for Gradle or Maven, a Rust toolchain that is not installed or lacks a
+ * failures, a missing npm script). Closed patterns, linear in the text. BUILD_FILE_BROKEN and TOOLCHAIN_MISMATCH also hold a toolchain that does not fit the project (an unsupported JDK for Gradle or Maven, a Rust toolchain that is not installed or lacks a
  * feature, no Python interpreter for uv): the entry carries no output of the run on the unchanged code, so "failed before" never shows it failed THIS way there, and the change itself may be what asks for the newer toolchain (it
  * raised `maven.compiler.release`, the Cargo edition, `rust-toolchain.toml`, `requires-python`). So, like a broken build file, it never excuses a check meant to prove the change.
  */
 const RUNNER_MISSING = /(?:^|\n)\S{0,80}python[\d.]{0,5}: No module named (?:pytest|nose2?|coverage|tox|nox)(?:\n|$)/u;
 const TOOLCHAIN_MISMATCH = /Could not determine java version from '[^'\n]{1,40}'|Unsupported class file major version \d{1,3}\b|\brelease version \d{1,3} not supported\b|\berror: (?:the )?toolchain '[^'\n]{1,100}' is not installed|\bfeature `edition\d{4}` is required\b|\bNo interpreter found for Python\b/u;
-const BUILD_BROKEN = /A problem occurred (?:evaluating|configuring) (?:root |settings |script )?(?:project|settings|script)\b|Could not set unknown property '[^'\n]{1,60}'|Plugin \[id: '[^'\n]{1,80}'[^\]\n]{0,120}\] was not found|Missing script: "?[\w:.-]{1,40}"?/u;
+const BUILD_FILE_BROKEN = /A problem occurred (?:evaluating|configuring) (?:root |settings |script )?(?:project|settings|script)\b|Could not set unknown property '[^'\n]{1,60}'|Plugin \[id: '[^'\n]{1,80}'[^\]\n]{0,120}\] was not found/u;
+/** A script the project does not have: for a check meant to prove the change, the change's to add, so even a plan's dry run that could not run it on the unchanged code does not excuse it. */
+const MISSING_SCRIPT = /Missing script: "?[\w:.-]{1,40}"?/u;
 /**
  * A runner's summary of a run in which tests ran and some failed (`showsTestsRan` reads only passing runs): pytest `2 failed in 0.1s`, jest and vitest `Tests: 1 failed`, mocha `1 failing`, node:test `# fail 1`, go `--- FAIL:`,
  * unittest `FAILED (failures=1)`, cargo `test result: FAILED.`, Gradle `5 tests completed, 1 failed`, Maven `Tests run: 3, Failures: 1`, rspec `3 examples, 1 failure`, bun `1 fail`, dotnet `Failed!  - Failed: 1, Passed: 2`, phpunit `Tests: 3, Assertions: 4, Failures: 1.`. Such a failure is the code's, whatever else the output
@@ -68,12 +82,17 @@ export const RUNNER_BROKEN_REASON = "its test runner or build fails on the uncha
 
 /**
  * Why a check that failed the same way before and after the change did not really run, or undefined when it did: its output shows no test ran (no passing or failing summary) and says the runner itself could not start
- * (RUNNER_MISSING), a program is not installed (`missingProgramIn`), or, unless `environmentOnly`, the project's build itself could not start (BUILD_BROKEN) or its toolchain does not fit (TOOLCHAIN_MISMATCH). `environmentOnly` is for a check the plan proposed to prove the new
- * behaviour: a missing npm script or a broken build file there is the change's to fix, so it stays the change's failure. An assertion failure, or any output that shows a test ran, never counts: that failure is the code's.
+ * (RUNNER_MISSING), a program is not installed (`missingProgramIn`), or, unless `environmentOnly`, the project's build itself could not start (BUILD_FILE_BROKEN) or its toolchain does not fit (TOOLCHAIN_MISMATCH). `environmentOnly` is for a check the plan proposed to prove the new
+ * behaviour: a missing npm script or a broken build file there is the change's to fix, so it stays the change's failure, unless `brokenOnBase` (the plan's dry run could not run it on the unchanged code either): a build the project cannot evaluate, or a toolchain
+ * that does not fit, is then the same on both sides and the environment's. An assertion failure, or any output that shows a test ran, never counts: that failure is the code's.
  */
-export function runnerBrokenReason(output: string, environmentOnly = false): string | undefined {
+export function runnerBrokenReason(output: string, environmentOnly = false, brokenOnBase = false): string | undefined {
   if (showsTestsRan(output) || TESTS_FAILED.test(output)) return undefined;
   const program = missingProgramIn(output);
   if (program !== undefined) return redactText(`${program} isn't installed`).slice(0, 160);
-  return RUNNER_MISSING.test(output) || (!environmentOnly && (BUILD_BROKEN.test(output) || TOOLCHAIN_MISMATCH.test(output))) ? RUNNER_BROKEN_REASON : undefined;
+  // `brokenOnBase`: the plan's own dry run could not run this proposed check on the unchanged code either, so a build the project cannot evaluate (or a toolchain that does not fit) is the same on both sides and no test ran: the environment's, not the change's.
+  // A missing script stays the change's to add.
+  const build = BUILD_FILE_BROKEN.test(output) || TOOLCHAIN_MISMATCH.test(output) || MISSING_SCRIPT.test(output);
+  const buildExcuses = !environmentOnly ? build : brokenOnBase && (BUILD_FILE_BROKEN.test(output) || TOOLCHAIN_MISMATCH.test(output));
+  return RUNNER_MISSING.test(output) || buildExcuses ? RUNNER_BROKEN_REASON : undefined;
 }
