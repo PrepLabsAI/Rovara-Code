@@ -77,6 +77,16 @@ export type MachineErrorCode =
 /** Why an adapter had no machine to give: the provider had none free (`capacity`), or the account's own limit is reached (`quota`). Set only on an `unavailable` error; the task queue then keeps the run in line instead of spending its retries. */
 export type MachineShortage = "capacity" | "quota";
 
+/**
+ * The shortage an EC2 launch failure names, read from the failure text (Step Functions hands the error and its cause on as one string, so the code is looked for in it): the account's own limit (`quota`: the vCPU or instance
+ * quota, or the spot count) or the provider having no machine of that size free (`capacity`). `undefined` for any other failure (a boot that failed, a volume that did not attach): those are not a shortage.
+ */
+export function machineShortageOf(failure: string): MachineShortage | undefined {
+  if (/VcpuLimitExceeded|InstanceLimitExceeded|MaxSpotInstanceCountExceeded|more vCPU capacity than your current vCPU limit/u.test(failure)) return "quota";
+  if (/InsufficientInstanceCapacity/u.test(failure)) return "capacity";
+  return undefined;
+}
+
 export class MachineError extends Error {
   constructor(readonly code: MachineErrorCode, message: string, readonly shortage?: MachineShortage) {
     super(message);

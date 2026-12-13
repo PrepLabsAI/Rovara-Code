@@ -106,6 +106,8 @@ export const STATUS_LINES = {
   merged: { next: "Nothing; this task is complete." },
   answered: { reason: "Answered: no code change was needed", next: "Nothing; no code change was needed." },
   prepareFailed: { reason: "the repository could not be prepared for the task", next: "Close the task and start it again." },
+  // The preparation never got a machine in time (the line, the account's limits, or a start that did not finish): the repository was never touched, so it is not blamed.
+  prepareNoMachine: { reason: "Rovara could not get a machine for the task in time", next: "Close the task and start it again." },
   endedFailed: { next: "Start a new task." },
   endedClosed: { next: "Nothing; this task is closed." },
   spendStopped: { reason: "it reached its spending limit", next: "The work goes on once the limit is raised or the allowance changes." },
@@ -334,6 +336,9 @@ export const queuedWords = (position: number, why: QueuedWhy, others = false): s
 
 /** The reason line of a queued task's status, which anyone may read (it is the sentence after "Queued: "): the place in line and the cause, with no word of the owner's own tasks. */
 export const queuedStatusReason = (position: number, reason: QueueReason = "waiting"): string => `${placeInLine(position)} in line. ${reason === "waiting" ? "Starts when a place frees up." : reason === "company_full" ? queuedOthersWords(reason) : reason === "all_need_you" ? "All the open tasks of the owner are waiting on a person." : "Starts when one of the owner's running tasks finishes."}`;
+
+/** The reason line of a task whose run waits in the machine line (no worker machine was free: the install's limit, or EC2 had none): its place in that line, in the queue's own words. Anyone may read it. */
+export const machineLineWords = (position: number): string => `Waiting for a machine: ${placeInLine(position)} in line. It starts when one is free.`;
 
 /** What the owner does next for a queued task, by cause: when all their places wait on them, that they approve, merge or close one. */
 export const queuedNext = (reason: QueueReason = "waiting"): string => reason === "all_need_you"
