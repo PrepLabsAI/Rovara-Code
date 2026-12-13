@@ -10,6 +10,7 @@ import { type BrowserEvidenceNotRunReason, PROOF_NOTES_MAX, PROOF_RULES_VERSION,
 import { checkAlwaysPasses, isStaticReaderCommand, planQualityFindings, readerArgumentsUnchecked, readsOneOf, textRequirementFiles } from "../../developer/plan-quality.js";
 import { isTestSuiteRun } from "../build-step/check-results.js";
 import type { ChangedFileEntry } from "./verification-report.js";
+import { isTestConfigPath } from "./weakening-paths.js";
 import { testProofPullRequestLines } from "../../developer/test-proof-lines.js";
 import { commandNamesDocument, commandReadsDocument, documentsNamedBy } from "./content-only.js";
 import { agentReplyStatuses, type AgentRepliesStatus } from "./agent-replies.js";
@@ -789,12 +790,25 @@ const wholeSuiteRunsOf = (plan: PlanDocument): ReadonlySet<string> => new Set((p
  * script turned into `exit 0` or into one test file), so the run no longer shows the project's whole suite.
  */
 const SUITE_SETUP_FILE = /(?:^|\/)(?:package\.json|pyproject\.toml|setup\.cfg|setup\.py|tox\.ini|pytest\.ini|conftest\.py|noxfile\.py|GNUmakefile|[Mm]akefile|[Jj]ustfile|Taskfile\.ya?ml|(?:vitest|jest|karma|playwright|cypress|vite|ava|mocha)\.(?:config|workspace|setup)\.[cm]?[jt]s|jest\.config\.json|\.mocharc(?:\.\w+)?|\.rspec|phpunit\.xml(?:\.dist)?|composer\.json|Cargo\.toml|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|pom\.xml|Rakefile|deno\.jsonc?|bunfig\.toml|turbo\.json|nx\.json|project\.json|pnpm-workspace\.yaml|lerna\.json|\.nycrc(?:\.\w+)?)$/u;
-/** The change edits a file that sets up the suite a check in `cwd` runs: in the check's repository, in its folder, above it or below it. */
-function editsSuiteSetup(cwd: string, changed: readonly { repository: string; path: string }[]): boolean {
+/** Helper files a runner loads before every test, where a test can be excluded or switched off (RSpec, Minitest and ExUnit helpers, ExUnit's `mix.exs`, a .NET run-settings file). */
+const SUITE_HELPER_FILE = /(?:^|\/)(?:(?:spec|rails|test)_helper\.rb|test_helper\.exs|mix\.exs|[^/]*\.runsettings)$/u;
+/**
+ * The files the suite's own command names, relative to its folder (`./scripts/test.sh`, `jest -c jest.ci.js`, `vitest --config=vitest.config.unit.ts`, `python runtests.py`): a change that edits one edits the suite itself
+ * (review 2160: `scripts/test.sh` turned into `exit 0` read "Shown by the run"). A word that is not a file is never a changed path, so it adds nothing.
+ */
+const commandFilesOf = (folder: string, command: { executable?: string; args?: readonly string[] }): Set<string> =>
+  new Set(argWordsOf([command.executable ?? "", ...(command.args ?? [])]).flatMap((word) => word.split("=")).filter((word) => /[./]/u.test(word) && !word.startsWith("-")).map((word) => normalFolder(folder === "" ? word : `${folder}/${word}`)));
+/**
+ * The change edits a file that sets up the suite a check in `cwd` runs: in the check's repository, in its folder, above it or below it. A setup file is one of `SUITE_SETUP_FILE`, a test runner's or coverage tool's own config
+ * (`isTestConfigPath`: `vitest.config.unit.ts`, `setupTests.ts`, `karma.conf.js`, `jasmine.json`, `.coveragerc`...), a runner's helper (`SUITE_HELPER_FILE`), or a file the suite's command names.
+ */
+function editsSuiteSetup(command: { cwd: string; executable?: string; args?: readonly string[] }, changed: readonly { repository: string; path: string }[]): boolean {
+  const { cwd } = command;
   const folder = insideRepository(cwd);
   const repositoryName = /^repo\/([^/]+)/u.exec(normalFolder(cwd))?.[1];
+  const named = commandFilesOf(folder, command);
   return changed.some((file) => {
-    if (!SUITE_SETUP_FILE.test(file.path)) return false;
+    if (!SUITE_SETUP_FILE.test(file.path) && !isTestConfigPath(file.path) && !SUITE_HELPER_FILE.test(file.path) && !named.has(normalFolder(file.path))) return false;
     if (repositoryName !== undefined && file.repository.split("/").pop() !== repositoryName) return false;
     const path = normalFolder(file.path);
     const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
@@ -815,14 +829,14 @@ type RunRecordFacts = Pick<ProofTableInput, "changeFileList" | "suiteTestsPassed
  * What the run record says of one whole-suite run (`RunRecordState`): a failure that was already there is said as such, never "could not run". A pass after the change WEAKENED the suite (Fable 1213B P1-1: a test file deleted, a skip added,
  * fewer tests than on the original code) is `weakened`, whatever else is known, so a suite made green by taking its failing tests out never reads Proven.
  */
-function runStateOf(check: { id: string; command: { cwd: string } }, result: ProofCheckResult | undefined, input: RunRecordFacts, proof: TestProof | undefined): RunRecordState {
+function runStateOf(check: { id: string; command: { cwd: string; executable?: string; args?: readonly string[] } }, result: ProofCheckResult | undefined, input: RunRecordFacts, proof: TestProof | undefined): RunRecordState {
   if (result === undefined || result.couldNotRun === true) return "not_run";
   if (failedBeforeTheChange(result)) return "failed_before";
   if (result.status === "FAILED") return "failed";
   if (result.status !== "PASS") return "not_run";
   if (weakensSuiteFiles(check.command.cwd, input.weakenedTestFiles ?? []) || proofShowsWeakened(check.id, proof, input.recordedCheckIds)) return "weakened";
   if (input.changeFileList === undefined) return "setup_unknown";
-  if (editsSuiteSetup(check.command.cwd, input.changeFileList)) return "setup_changed";
+  if (editsSuiteSetup(check.command, input.changeFileList)) return "setup_changed";
   // The per-test report when there is one (its 0 is never outvoted by a summary line, which a test can print); the runner's own summary line only when there is no report.
   const reported = input.suiteTestsPassed?.get(check.id);
   return (reported ?? result.testsRan ?? 0) > 0 ? "passed" : "no_tests_shown";
@@ -876,9 +890,16 @@ function suiteProvesClaim(facts: SuiteFacts, plan: PlanDocument, checkId: string
   const cwd = facts.checks.get(checkId);
   // A run on scripted replies the task wrote and the real model did not confirm proves nothing (the reply status is read for every suite run, not only one the test proof shows failing on the old code).
   const replies = replyStatus(checkId, provenance, statuses);
-  if (!passedClean || cwd === undefined || !suiteRunCovers(facts, checkId, claim) || replies === "unconfirmed" || replies === "disagreed") return false;
+  if (!passedClean || cwd === undefined || !suiteRunCovers(facts, checkId, claim) || replies === "unconfirmed" || replies === "disagreed" || aboutTheWholeSuite(claim.text)) return false;
   return facts.neededNewCode.has(checkId) && testsRunBy(plan, cwd, facts.changedTests).length > 0;
 }
+/**
+ * Review 2160: a requirement about the project's existing tests, the suite, CI or regressions in other words than `isSuitePassRequirement` ("All existing tests continue to pass", "No regressions", "CI is green", "All tests are passing"),
+ * or one about the existing behaviour as a whole ("Existing behaviour is unchanged"). New tests that could not load on the original code say nothing of those, so the `tests_ran` reading never proves one (a planner's passing suite check made them Proven after the change deleted
+ * old tests). Such a row reads "checked, not proven" unless the run record or a measured test proves it.
+ */
+const WHOLE_SUITE_WORDS = /\b(?:all|existing|other|old|whole|full|entire|remaining)\s+(?:[\w-]+\s+){0,2}(?:tests?|specs?|suites?)\b|\b(?:tests?|specs?|suites?|ci|builds?)\b[^.;]{0,40}\b(?:pass(?:es|ed|ing)?|green|succeed\w*)\b|\bregress\w*|\bnothing\s+(?:else\s+)?(?:breaks?|broke)\b|\b(?:breaks?|broken|breaking)\b[^.;]{0,20}\b(?:existing|other|tests?)\b|\b(?:existing|other|current|previous)\s+behaviou?rs?\b|\bci\b/iu;
+const aboutTheWholeSuite = (text: string): boolean => WHOLE_SUITE_WORDS.test(text);
 /** Whether a run of the test suite is evidence for the claim at all: a requirement about the text of a file is not run by any test (reading the file is its proof), so a suite planned for its parent does not reach it. */
 const suiteRunCovers = (facts: SuiteFacts, checkId: string, claim: PlanClaim): boolean => facts.checks.has(checkId) && textFilesOf(claim) === undefined;
 

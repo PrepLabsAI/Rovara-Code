@@ -152,11 +152,13 @@ export function isRefusalRequirement(text: string, proofSentence?: string): bool
 // ("Tests pass and the endpoint returns 404", "Test tokens passed to the API are rejected", "The server runs without tests") is a requirement about behaviour, and a run proves it only as it proves any other.
 const TEST_WORDS = String.raw`(?:[\w-]+(?:'s)?\s+){0,4}(?:tests?|test\s+suites?|specs?)`;
 const SUITE_PASS_REQUIREMENT = new RegExp(String.raw`^(?:${TEST_WORDS}\s+(?:(?:all|still|now|also)\s+)*(?:pass(?:es)?|succeed(?:s|ed)?|(?:is|are)\s+green)|(?:run|runs|running)\s+${TEST_WORDS}|(?:run|runs|running)\s+[\w:./ -]{1,40}\s+and\s+(?:it\s+|they\s+)?(?:pass(?:es)?|succeed(?:s|ed)?))(?:\s+(?:with|using|via|in|on|for)\s+[^.;,]{1,60})?[.!]?$`, "iu");
+// Review 2160: a line that also names a gate the test suite does not run ("Lint and tests pass", "Typecheck and tests pass", "Build and tests succeed") is not one: the run of the suite would show only half of it.
+const OTHER_GATE = /\b(?:lint\w*|eslint|ruff|flake8|mypy|pyright|type-?check\w*|types|tsc|builds?|compil\w*|format\w*|prettier|ci)\b/iu;
 /**
  * A requirement that says only that the project's tests pass ("Tests pass with pnpm test", "Core package tests pass", "Existing tests still pass"). Fable 1213B P0-1: it is judged by the run record alone, like a suite-run requirement
  * (`isWholeSuiteRequirement`): only the project's own verified whole-suite run, unchanged and showing tests passed, with no test removed or skipped by the change, can show it. A check the plan proposed never proves it.
  */
-export const isSuitePassRequirement = (text: string): boolean => text.trim().length <= 100 && SUITE_PASS_REQUIREMENT.test(text.trim());
+export const isSuitePassRequirement = (text: string): boolean => text.trim().length <= 100 && SUITE_PASS_REQUIREMENT.test(text.trim()) && !OTHER_GATE.test(text);
 
 // ---- a requirement that asks for a PROCESS, not for behaviour (FALSE PROVEN 1213, trial 4 cell W7)
 /**

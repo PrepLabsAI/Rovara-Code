@@ -152,3 +152,28 @@ describe("the honest control still reads Proven", () => {
     expect(row(suiteInput(PASS, { weakenedTestFiles: testsWeakenedOf(read.files) })).result).toBe("proven");
   });
 });
+
+describe("review 2160: the neighbours of P0-1", () => {
+  // Kills: a line that also names lint, a type check or a build read as "the tests pass", so the test suite's run alone showed it.
+  it("'Lint and tests pass' is not shown by a run of the test suite", () => {
+    for (const text of ["Lint and tests pass.", "Typecheck and tests pass", "All tests and lint pass", "Build and tests succeed", "Tests pass in CI"]) {
+      expect(isSuitePassRequirement(text), text).toBe(false);
+      expect(row(suiteInput(text)).result, text).not.toBe("proven");
+    }
+    expect(isSuitePassRequirement("Unit and integration tests pass.")).toBe(true);
+  });
+  // Kills: an edit to a file the suite's own command names, a runner config with a suffix, a jest setup file or an RSpec helper leaving the run "shown by the run".
+  it.each([
+    ["the script the suite runs", { executable: "sh", args: ["./scripts/test.sh"], cwd: "." }, "scripts/test.sh"],
+    ["a config named by --config=", { executable: "npx", args: ["vitest", "run", "--config=vitest.config.unit.ts"], cwd: "." }, "vitest.config.unit.ts"],
+    ["a suffixed runner config", { executable: "npx", args: ["vitest", "run"], cwd: "." }, "vitest.config.unit.ts"],
+    ["a jest setup file", { executable: "npx", args: ["jest"], cwd: "." }, "src/setupTests.ts"],
+    ["an RSpec helper", { executable: "bundle", args: ["exec", "rspec"], cwd: "." }, "spec/spec_helper.rb"],
+  ] as const)("%s edited: couldn't check", (_name, command, path) => {
+    const plan = suitePlan(PASS);
+    plan.checks!.alsoRun![0]!.command = { ...command, args: [...command.args] } as never;
+    expect(row(suiteInput(PASS, { plan, changeFileList: [{ repository: "o/r", path }] })).ruleVerdict?.reason).toBe("run_setup_changed");
+    // The same suite with only app code changed is the honest control.
+    expect(row(suiteInput(PASS, { plan, changeFileList: [{ repository: "o/r", path: "scripts/deploy.sh" }] })).result).toBe("proven");
+  });
+});

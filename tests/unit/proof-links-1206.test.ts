@@ -85,6 +85,19 @@ const resultsOf = (plan: PlanDocument, changed: ReturnType<typeof files> | undef
 };
 
 describe("A: a passing suite run with tests added to the planned test file proves the requirements it is planned for", () => {
+  // Review 2160: the `tests_ran` reading never proves a line about the existing tests, the suite, CI or regressions in other words, nor a line that keeps behaviour: new tests that could not load on the original code say nothing of
+  // those, here even with an old test file deleted. Kills: `aboutTheWholeSuite` dropped from `suiteProvesClaim`.
+  it("a regression line in other words is not proven by the new tests running", () => {
+    const deleted = files({ path: "packages/core/src/index.js", added: 6, removed: 1 }, { path: "packages/core/test/core.test.js", added: 12, removed: 0 }, { path: "packages/core/test/old.test.js", added: 0, removed: 30 });
+    for (const text of ["All existing tests continue to pass.", "No regressions.", "All tests are passing.", "No existing tests are broken.", "CI is green.", "Existing behaviour is unchanged.", "All tests pass after the change."]) {
+      const { parts } = resultsOf({ ...A_PLAN, claims: [...A_PLAN.claims.slice(0, 3), { id: "4", text }] }, deleted);
+      const entry = parts.table.rows.find((candidate) => candidate.claimId === "4")!;
+      expect(entry.result, text).not.toBe("proven");
+      expect(entry.basis, text).toBeUndefined();
+      // The behaviour rows beside it keep their honest reading.
+      expect(parts.table.rows.find((candidate) => candidate.claimId === "1")?.result).toBe("proven");
+    }
+  });
   it("every behaviour requirement is proven, the headline says 6 of 7 ('the tests pass' needs the project's own run), and nothing reads 'can't prove it'", () => {
     const { workflow, parts, rows } = resultsOf(A_PLAN, A_FILES);
     expect(rows).toEqual({ "1": "proven", "2": "proven", "3": "proven", "3.1": "proven", "3.2": "proven", "3.3": "proven", "4": "not_tested" });
