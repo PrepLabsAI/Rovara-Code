@@ -76,6 +76,8 @@ export interface RecordedCheckResult {
   /** The last lines of the output of a check that ran and failed against the change (redacted, bounded): what the coder is told when it is sent back. */
   outputTail?: string;
   madeByRovara?: true;
+  /** CLEAN-PROOF-2: the worker's proof note for this check (private packages from the task's workspace, or a round not on a clean copy), kept as the worker said it (a fixed-shape line, bounded again here). */
+  proofNote?: string;
 }
 
 type SelectedCheck = { id: string; command: Pick<ProjectCommand, "executable" | "args" | "cwd"> };
@@ -87,7 +89,7 @@ const failedBefore = (entry: Pick<CheckEntry, "before">): boolean => entry.befor
 const secretsOfReason = (reason: string | undefined, output: string): string[] => (reason === undefined ? [] : missingSecretNamesIn(output));
 
 /** Why a check that failed the same way on the unchanged code did not really run (`runnerBrokenReason`; `environmentOnly` for a check the plan proposed to prove the new behaviour); undefined for any other check. */
-const brokenOnUnchangedCode = (entry: CheckEntry, environmentOnly: boolean): string | undefined => (entry.class === "already_failing" && failedBefore(entry) ? runnerBrokenReason(entry.output, environmentOnly) : undefined);
+const brokenOnUnchangedCode = (entry: CheckEntry, environmentOnly: boolean, brokenOnBase: boolean): string | undefined => (entry.class === "already_failing" && failedBefore(entry) ? runnerBrokenReason(entry.output, environmentOnly, brokenOnBase) : undefined);
 
 /**
  * Why a failed check did not really run, if it did not: the worker's spawn errors, a command the shell refused, a missing secret or program. Four rules keep a failure of the change from being read as "could not run":
@@ -98,7 +100,7 @@ const brokenOnUnchangedCode = (entry: CheckEntry, environmentOnly: boolean): str
  *   - a missing secret clears a check only through names that read as environment variables (see `couldnt-run.ts`), and only when the unchanged code was measured failing too (and the worker found no failure line after the
  *     change that it did not have, so the same secret was missing there): with an unknown before, the change itself may have made the secret needed (it removed a default), so the check stays a failure.
  */
-function stoppedShortOf(check: SelectedCheck, entry: CheckEntry, toProve: boolean): { programNotFound: boolean; neverStarted: boolean; reason: string | undefined; broken: boolean; missingSecrets: string[] } {
+function stoppedShortOf(check: SelectedCheck, entry: CheckEntry, toProve: boolean, brokenOnBase: boolean): { programNotFound: boolean; neverStarted: boolean; reason: string | undefined; broken: boolean; missingSecrets: string[] } {
   // The worker's report of a program it could not start, which is all the check's output then holds; any other spawn error with no exit code is the same.
   const spawnMissing = entry.output.trim() === `spawn ${check.command.executable} ENOENT`;
   const neverStarted = !spawnMissing && entry.exitCode == null && /^spawn \S+ E[A-Z]+$/u.test(entry.output.trim());
@@ -110,7 +112,8 @@ function stoppedShortOf(check: SelectedCheck, entry: CheckEntry, toProve: boolea
   const secret = neverStarted || !failedBefore(entry) ? undefined : couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: false });
   const commandCleared = stoppedShort && !neverStarted && (entry.before !== "unknown" || (tool !== undefined && !tool.includes("/")));
   // It failed the same way on the unchanged code and its output shows no test ran, only a runner or build that cannot start: not "already failing" (nothing was measured), it could not run.
-  const brokenBefore = brokenOnUnchangedCode(entry, toProve);
+  // A proposed check is held to the stricter reading (a broken build file may be the change's to fix) unless the plan's own dry run could not run it on the unchanged code either: then the broken build is the environment's, the same on both sides.
+  const brokenBefore = brokenOnUnchangedCode(entry, toProve, brokenOnBase);
   const reason = neverStarted ? undefined : secret ?? (commandCleared ? couldNotRunReason({ exitCode: entry.exitCode, output: entry.output, couldNotRun: true }) : brokenBefore);
   // A reason that is set while the output names secrets is the missing-secret reason (it is the first rule of `couldNotRunReason`): the names go with it as their own member.
   return { programNotFound: spawnMissing && commandCleared, neverStarted, reason, broken: neverStarted || commandCleared || secret !== undefined || brokenBefore !== undefined, missingSecrets: secretsOfReason(reason, entry.output) };
@@ -141,16 +144,18 @@ export function outputTailOf(output: string): string | undefined {
 }
 
 /** One selected check's recorded result from the worker's entry for it (or none: UNKNOWN). */
-function recordedResultOf(check: SelectedCheck, entry: CheckEntry | undefined, toProve: boolean): RecordedCheckResult {
+function recordedResultOf(check: SelectedCheck, entry: CheckEntry | undefined, toProve: boolean, brokenOnBase: boolean): RecordedCheckResult {
   const status = entry === undefined || entry.after === "not_run" || entry.after === "unknown" ? "UNKNOWN" as const : entry.after === "passed" ? "PASS" as const : "FAILED" as const;
   const madeByRovara = entry?.madeByRovara === true ? { madeByRovara: true as const } : {};
-  if (status !== "FAILED" || entry === undefined) return { checkId: check.id, status, ...madeByRovara };
-  return { checkId: check.id, status, ...failedFactsOf(check, entry, toProve), ...madeByRovara };
+  // CLEAN-PROOF-2: only a check that ran to a result carries its note (a check that did not run shows nothing that could be read as a verdict).
+  const proofNote = entry?.proofNote !== undefined && (status === "PASS" || status === "FAILED") ? { proofNote: entry.proofNote } : {};
+  if (status !== "FAILED" || entry === undefined) return { checkId: check.id, status, ...madeByRovara, ...proofNote };
+  return { checkId: check.id, status, ...failedFactsOf(check, entry, toProve, brokenOnBase), ...madeByRovara, ...proofNote };
 }
 
 /** What is known about a check that failed: why it stopped short, whether it already failed, and the last lines of its output. */
-function failedFactsOf(check: SelectedCheck, entry: CheckEntry, toProve: boolean): Partial<RecordedCheckResult> {
-  const { programNotFound, neverStarted, reason, broken, missingSecrets } = stoppedShortOf(check, entry, toProve);
+function failedFactsOf(check: SelectedCheck, entry: CheckEntry, toProve: boolean, brokenOnBase: boolean): Partial<RecordedCheckResult> {
+  const { programNotFound, neverStarted, reason, broken, missingSecrets } = stoppedShortOf(check, entry, toProve, brokenOnBase);
   // The worker's own measure on the unchanged code (class `already_failing`: it failed before and still fails). A command that could not run is not "already failing": it never ran.
   const alreadyFailing = !broken && !neverStarted && entry.class === "already_failing";
   const tail = broken || neverStarted || alreadyFailing ? undefined : outputTailOf(entry.output);
@@ -176,14 +181,15 @@ export function excusableProposedIds(proposed: readonly { id: string; kind?: str
  * missing or unrun one is UNKNOWN. A program the worker could not start is told apart from a check that failed; the Made by Rovara label (general fakes, DEC 234) is copied from the entry, only when the worker set it.
  * `proposedIds` are the checks the plan proposed; `excusable` are those of them that may still read "already failing" (see `excusableProposedIds`). `detectedIds` are the test commands Rovara detected (recorded in the policy
  * as proposed checks `detected-<n>`): a pass of one counts only when its output shows tests ran (`showsTestsRan`, the worker's own guard for the build that first ran them), so a later round or a retry that runs one as a
- * selected check never records a "no tests found" exit 0 as a pass; it is UNKNOWN, as a check whose run proved nothing.
+ * selected check never records a "no tests found" exit 0 as a pass; it is UNKNOWN, as a check whose run proved nothing. `brokenOnBaseIds` are the proposed checks the plan's own dry run could not run on the unchanged code (`planSelfCheck.tried` "broken"):
+ * for such a check whose output now shows no test ran and a broken build or an unfit toolchain, the cause is the same on both sides (the environment's, not the change's), so it reads "couldn't run" like a project check (beta 1212 trial 3: Gradle 9 rejecting the build).
  */
-export function verificationResultsOf(selected: readonly { id: string; command: Pick<ProjectCommand, "executable" | "args" | "cwd"> }[], entries: readonly CheckEntry[], proposedIds: ReadonlySet<string> = new Set(), excusable: ReadonlySet<string> = new Set(), detectedIds: ReadonlySet<string> = new Set()): RecordedCheckResult[] {
+export function verificationResultsOf(selected: readonly { id: string; command: Pick<ProjectCommand, "executable" | "args" | "cwd"> }[], entries: readonly CheckEntry[], proposedIds: ReadonlySet<string> = new Set(), excusable: ReadonlySet<string> = new Set(), detectedIds: ReadonlySet<string> = new Set(), brokenOnBaseIds: ReadonlySet<string> = new Set()): RecordedCheckResult[] {
   const byId = new Map(entries.filter((entry) => entry.source === "project").map((entry) => [entry.id, entry]));
   return selected.map((check, index) => {
     const entry = byId.get(`readiness:${index}`);
     // A check the plan proposed to prove the new behaviour (not excusable): a missing script or broken build file is the change's to fix, never "couldn't run".
-    const result = recordedResultOf(check, entry, proposedIds.has(check.id) && !excusable.has(check.id));
+    const result = recordedResultOf(check, entry, proposedIds.has(check.id) && !excusable.has(check.id), brokenOnBaseIds.has(check.id));
     if (detectedIds.has(check.id) && result.status === "PASS" && !showsTestsRan(entry?.output ?? "")) return { checkId: check.id, status: "UNKNOWN" as const };
     // A check the plan proposed to prove the NEW behaviour is never excused as "already failing" (failing on the unchanged code is what it should do before the work), except one the plan expected to pass there or a test-suite run.
     if (!proposedIds.has(check.id) || excusable.has(check.id) || result.alreadyFailing !== true) return result;

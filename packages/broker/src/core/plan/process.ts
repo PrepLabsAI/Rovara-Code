@@ -21,7 +21,7 @@ import type { OperationRecord, TaskRecord } from "../task-flow/records.js";
 import { answerWithCiChecks } from "./ci.js";
 import { PLAN_UNREADABLE_ERRORS_MAX, planDocumentKindOf, readPlanAnswer } from "./answer.js";
 import { checksToKeep, earlierChecksOf, revisionState, withEarlierChecks } from "./kept-checks.js";
-import { earlierPlans, projectBrowserFacts } from "./context.js"; import { pagePathsIn } from "../proof/browser-evidence-derived.js"; import { commentAnswersField } from "./comment-answers.js";
+import { earlierPlans, projectBrowserFacts, projectTestCommands } from "./context.js"; import { pagePathsIn } from "../proof/browser-evidence-derived.js"; import { commentAnswersField } from "./comment-answers.js";
 import { planDocumentPrefix, putOnce, sha256Of, structuredArtifactOf } from "./store.js";
 
 /** The planning run's progress events, oldest first, at most 500 (the newest: the dry run's report is the last one it made). */
@@ -100,17 +100,18 @@ function planDocsOnly(workflow: NonNullable<TaskRecord["workflow"]>, plan: PlanD
 }
 
 /** The page facts the plan self-check rules need: whether the app starts, and the pages a page requirement is checked on when its own words name none (the app's pages from the profile, and the paths the request names). */
-interface AppFacts { appStarts: boolean; appPages: string[] }
-type PlanNeeds = { docsOnly: boolean; appStarts?: boolean; appPages?: string[] };
+interface AppFacts { appStarts: boolean; appPages: string[]; /** The test commands Get ready verified: a plan that runs another test runner is flagged (`unverified-runner`). */ verifiedTests?: Array<{ command: string; path: string }> }
+type PlanNeeds = { docsOnly: boolean; appStarts?: boolean; appPages?: string[]; verifiedTests?: Array<{ command: string; path: string }> };
 
 /** What the plan self-check rules need of the task: whether the change is documents only, and (rung 2) whether the project's app starts, which makes a page requirement with no page check worth a warning. */
-const needsOf = (docsOnly: boolean, app: AppFacts): PlanNeeds => (app.appStarts ? { docsOnly, appStarts: true, ...(app.appPages.length > 0 ? { appPages: app.appPages } : {}) } : { docsOnly });
+const needsOf = (docsOnly: boolean, app: AppFacts): PlanNeeds => ({ docsOnly, ...(app.appStarts ? { appStarts: true, ...(app.appPages.length > 0 ? { appPages: app.appPages } : {}) } : {}), ...(app.verifiedTests === undefined || app.verifiedTests.length === 0 ? {} : { verifiedTests: app.verifiedTests }) });
 
 /** Whether the app is known to start and which pages it has, asked only for a coding plan that is being checked. */
 async function appFactsToCheck(deps: TaskFlowDeps, task: TaskRecord, run: { kind: string; selfCheckOn: boolean }): Promise<AppFacts> {
   if (!run.selfCheckOn || run.kind !== "plan") return { appStarts: false, appPages: [] };
   const facts = await projectBrowserFacts(deps, task);
-  return { appStarts: facts.appStarts, appPages: [...new Set([...facts.appPages, ...pagePathsIn([task.requestText ?? ""])])] };
+  const verifiedTests = await projectTestCommands(deps, task);
+  return { appStarts: facts.appStarts, appPages: [...new Set([...facts.appPages, ...pagePathsIn([task.requestText ?? ""])])], ...(verifiedTests.length === 0 ? {} : { verifiedTests }) };
 }
 
 function afterDrops(state: PlanState, needs: PlanNeeds): PlanState {

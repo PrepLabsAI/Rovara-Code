@@ -77,11 +77,17 @@ export const WorkspaceSessionSchema = z
     instanceId: z.string().regex(/^i-[0-9a-f]{8,17}$/, "invalid instance ID").optional(),
     /** The type the instance launched as (`m7g.large`); kept, like `launchedAt`, once the instance is gone, for the machine time it used. */
     instanceType: InstanceTypeSchema.optional(),
+    /** Why the last generation failed to get a machine, when EC2 had none to give: the account's own limit (`quota`) or the provider's (`capacity`). Set with `failedAt` when the generation is marked FAILED; a new generation drops both. */
+    failureKind: z.enum(["quota", "capacity"]).optional(),
+    /** When the generation was marked FAILED. */
+    failedAt: z.string().datetime().optional(),
     /** DEC 254zb: set when this generation's chosen machine size could not launch and the default size launched instead (the task says so). */
     machineFallback: MachineFallbackSchema.optional().catch(undefined),
     privateIp: z.ipv4().optional(),
     launchedAt: z.string().datetime().optional(),
     readyAt: z.string().datetime().optional(),
+    /** The first time any generation of this session became READY; kept for good. A volume of a session that never reached READY may still be blank (the machine never booted), so its next boot may format it; one that was READY once is never formatted. */
+    firstReadyAt: z.string().datetime().optional(),
     lastActivityAt: z.string().datetime().optional(),
     executionArn: z.string().startsWith("arn:aws:states:").optional(),
     /**

@@ -27,6 +27,9 @@ export type HostedAuthFacts = Readonly<{
 
 /** What the caller's driver factory is given for a hosted run: the started stand-in, and the docker flags the host adds to the app's `docker run`. */
 export type HostedDriverPart = Readonly<{
+  /** What the run signs in with: the recipe and the run's accounts (the caller's driver signs in with them, or with the stand-in's own session for path c). */
+  recipe: SignedInRecipe;
+  material: SignedInRunMaterial;
   standIn: PreparedStandIn;
   /** The host adds these to the app container's `docker run` (`--env-file`, `--add-host`, the CA): read after the stand-in started. */
   appDockerArgs(): readonly string[];
@@ -43,10 +46,12 @@ export type HostedSignedInInput<Session> = Readonly<{
   secrets: SignedInSecrets;
   /** The recipe's own env for the app (the port, the accounts file): checked for a real provider's address, merged by the host with the stand-in's. */
   appEnv: Readonly<Record<string, string>>;
-  slot: Pick<StandInSlotInput, "docker" | "runDir" | "executorImage" | "network" | "labelArgs" | "readyTimeoutMs" | "now" | "sleep">;
+  slot: Pick<StandInSlotInput, "docker" | "runDir" | "executorImage" | "network" | "labelArgs" | "lifetimeMs" | "runAsUser" | "readyTimeoutMs" | "now" | "sleep">;
   runId: string;
   /** The app's own origin on the run's network (`http://app:4317`): Auth0 accepts a redirect or return only there, and a Clerk token names it. */
   appOrigin: string;
+  /** The host name the stand-in is reached by, when it is not the provider's alias (the hosted worker: `127.0.0.1`, a loopback service of the sandbox). */
+  standInHost?: string;
   makeDriver(part: HostedDriverPart): SignedInDriver<Session>;
   signal: AbortSignal;
 }>;
@@ -65,7 +70,8 @@ function standInAccounts(recipe: SignedInRecipe, material: SignedInRunMaterial):
 }
 
 /** A stand-in that did not start or was not ready is `stand_in_failed`; every other refusal (a real provider's address, a value the plan refused) is the recipe's. */
-function refusalReason(reason: string): "stand_in_failed" | "recipe_refused" {
+function refusalReason(reason: string): "stand_in_failed" | "stand_in_unavailable" | "recipe_refused" {
+  if (reason === "not-served-here") return "stand_in_unavailable";
   return reason === "stand-in-failed" || reason === "stand-in-not-ready" ? "stand_in_failed" : "recipe_refused";
 }
 
@@ -94,7 +100,7 @@ export async function runHostedSignedInCheck<Session>(input: HostedSignedInInput
   if (checkStandInEnvironment(input.appEnv) !== null) return refuse("recipe_refused");
   const prepared = await prepareStandIn({
     ...input.slot, provider,
-    planInput: { runId: input.runId, accounts: standInAccounts(input.recipe, input.material), envNames: input.hosted.envNames, appOrigin: input.appOrigin,
+    planInput: { runId: input.runId, accounts: standInAccounts(input.recipe, input.material), envNames: input.hosted.envNames, appOrigin: input.appOrigin, ...(input.standInHost === undefined ? {} : { host: input.standInHost }),
       ...(input.hosted.cookieName === undefined ? {} : { cookieName: input.hosted.cookieName }), ...(input.hosted.roleClaim === undefined ? {} : { roleClaim: input.hosted.roleClaim }),
       ...(input.hosted.roleClaimShape === undefined ? {} : { roleClaimShape: input.hosted.roleClaimShape }), ...(input.hosted.authFlavors === undefined ? {} : { authFlavors: input.hosted.authFlavors }) },
     // The run's session-secret register: the plan's keys, passwords and tokens are told to it before anything exists.
@@ -112,7 +118,7 @@ export async function runHostedSignedInCheck<Session>(input: HostedSignedInInput
     const started = await standIn.start(input.signal);
     if ("refused" in started) return refuse("stand_in_failed");
     const serviceHosts = [new URL(standIn.publicOrigin).hostname];
-    const inner = input.makeDriver({ standIn, appDockerArgs: () => standIn.appDockerArgs(), serviceHosts });
+    const inner = input.makeDriver({ recipe: input.recipe, material: input.material, standIn, appDockerArgs: () => standIn.appDockerArgs(), serviceHosts });
     // The credentials the container issued are registered between steps (after each sign-in and each side), and `stop` registers the last ones.
     const driver: SignedInDriver<Session> = {
       ...inner,

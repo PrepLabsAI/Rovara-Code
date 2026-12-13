@@ -85,6 +85,8 @@ const provenWordsOf = (row: ProofRow): string | undefined => {
     if (method !== "test") return `✅ ${provenByWordFor(method, [{ signIn: row.ruleVerdict.signIn }])}`;
     // A requirement to keep, proven by a test that passes before and after: still "Proven: test", and says what the test showed.
     if (row.ruleVerdict.reason === "test_unchanged_passes_both") return `✅ ${PROVEN_BY_WORDS.test} (behaviour unchanged, passes before and after)`;
+    // The plan said the test would fail on the unchanged code; it passed there, and the requirement is that behaviour stays: said, never hidden.
+    if (row.ruleVerdict.reason === "test_unchanged_prediction_wrong") return `✅ ${PROVEN_BY_WORDS.test} (behaviour unchanged, passes before and after; the plan expected it to fail before)`;
   }
   return row.basis === "file_content" ? `✅ ${PROVEN_BY_WORDS["file-read"]}` : undefined;
 };
@@ -179,6 +181,7 @@ function recordedCheckResults(workflow: WorkflowSnapshot, recorded: NonNullable<
     couldNotRun: workflowCheckResultBroken(result) || result.neverStarted === true,
     ...(result.alreadyFailing === true ? { alreadyFailing: true } : {}), ...(result.reason === undefined ? {} : { reason: result.reason }),
     ...(result.madeByRovara === true ? { madeByRovara: true as const } : {}),
+    ...(result.proofNote === undefined ? {} : { proofNote: result.proofNote }),
   }));
 }
 
@@ -220,14 +223,17 @@ function evidenceCellOf(row: ProofRow, level: number): string {
     const label = level === 1 && item.notProvenReason === "made_by_rovara" ? item.label.replace(MOCK_PROOF_PREFIX, "Rovara mock: ") : item.label;
     // A page check that proves the requirement says so in its one fixed phrase, with no state beside it.
     if ((item.kind === "page_check" || item.kind === "signed_in") && item.state === "proven") return cut(label, max);
-    return `${item.kind === "scenario" ? "Scenario: " : ""}${cut(label, max)} (${stateWordsOf(item)})`;
+    // CLEAN-PROOF-2: the check's proof note is said whole beside its label at every level that lists the check (the label is what gets cut, never the note).
+    return `${item.kind === "scenario" ? "Scenario: " : ""}${cut(label, max)} (${stateWordsOf(item)}${item.note === undefined ? "" : `; ${cell(item.note)}`})`;
   };
   if (level === 0) return row.evidence.slice(0, 4).map((item) => entry(item, 80)).join("; ") + (row.evidence.length > 4 ? ` and ${row.evidence.length - 4} more` : "");
   if (level === 1) return row.evidence.slice(0, 2).map((item) => entry(item, 40)).join("; ") + (row.evidence.length > 2 ? ` and ${row.evidence.length - 2} more` : "");
   const checks = row.evidence.filter((item) => item.kind === "check").length;
   const pages = row.evidence.filter((item) => item.kind === "page_check" || item.kind === "signed_in").length;
   const scenarios = row.evidence.length - checks - pages;
-  return [...(checks > 0 ? [plural(checks, "check")] : []), ...(pages > 0 ? [plural(pages, "browser check")] : []), ...(scenarios > 0 ? [plural(scenarios, "scenario")] : [])].join(", ");
+  // CLEAN-PROOF-2: even the shortest form says that a check carries a note, so a shrunk table never reads cleaner than the record.
+  const noted = row.evidence.some((item) => item.note !== undefined) ? "; a check carries a proof note (see the Proof tab)" : "";
+  return [...(checks > 0 ? [plural(checks, "check")] : []), ...(pages > 0 ? [plural(pages, "browser check")] : []), ...(scenarios > 0 ? [plural(scenarios, "scenario")] : [])].join(", ") + noted;
 }
 
 /** The names of the tests the broker's own TestProof, bound to this code's digest, says fail on the original code (per-test verdicts only); undefined when there is no such proof or it has no per-test verdicts. */

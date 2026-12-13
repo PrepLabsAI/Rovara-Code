@@ -57,7 +57,7 @@ export const clerkProvider: StandInProvider = {
     const rolePath = input.roleClaim ?? CLERK_DEFAULT_ROLE_PATH;
     if (!SAFE_CLAIM_PATH.test(rolePath)) throw new StandInPlanRefused("unsafe-env-value");
     const keys = createRunKeyMaker(input.random, input.register);
-    const publicOrigin = `http://${CLERK_STANDIN_ALIAS}:${CLERK_STANDIN_PORT}`;
+    const publicOrigin = `http://${input.host ?? CLERK_STANDIN_ALIAS}:${CLERK_STANDIN_PORT}`;
     const rsa = generateRunRsaKey(KID);
     keys.remember(rsa.privateKeyPem); for (const line of pemBodyLines(rsa.privateKeyPem)) keys.remember(line);
     const publishableKey = mintPublishableKey(CLERK_SANDBOX_FRONTEND_HOST);

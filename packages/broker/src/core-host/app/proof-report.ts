@@ -68,7 +68,7 @@ export function proofReportOf(task: TaskRecord, workflow: WorkflowSnapshot, pack
     for (const result of verification.results) {
       rows.push({
         claim: words(labels.get(result.checkId) ?? result.checkId, 200), check: "recorded by Rovara", status: result.status === "PASS" ? "passed" : result.status === "FAILED" ? "failed" : "not_run",
-        ...(result.status === "FAILED" && result.programNotFound === true ? { detail: "the program is not installed on the worker" } : result.madeByRovara === true ? { detail: GENERAL_FAKE_MADE_NOTE } : {}),
+        ...detailOfResult(result),
       });
     }
   }
@@ -102,4 +102,12 @@ export function proofReportOf(task: TaskRecord, workflow: WorkflowSnapshot, pack
     taskId: task.taskId, title: task.title, revision: workflow.revision, summary, rows, ...(failures === undefined ? {} : { failures }),
     pullRequests: (workflow.pullRequests ?? []).map((pullRequest) => ({ url: pullRequest.url, number: pullRequest.number, state: pullRequest.state.toLowerCase() })),
   };
+}
+
+/** A recorded result's detail: a program that is not installed, a Rovara-made fake, and (CLEAN-PROOF-2) the proof note of a result that ran. */
+function detailOfResult(result: NonNullable<WorkflowSnapshot["verification"]>["results"][number]): { detail?: string } {
+  const base = result.status === "FAILED" && result.programNotFound === true ? "the program is not installed on the worker" : result.madeByRovara === true ? GENERAL_FAKE_MADE_NOTE : undefined;
+  const note = result.proofNote !== undefined && (result.status === "PASS" || result.status === "FAILED") ? words(result.proofNote, 160) : undefined;
+  const detail = base === undefined ? note : note === undefined ? base : `${base}; ${note}`;
+  return detail === undefined ? {} : { detail };
 }

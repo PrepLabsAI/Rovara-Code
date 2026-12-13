@@ -51,9 +51,9 @@ export async function cloneAtCommit(trustedGitDir: string, commit: string, desti
  * Where the clean copy goes: a folder the worker AND the host's Docker daemon see at the SAME path and the agent's sandbox does not mount. On an EC2 worker that is under the runtime root (its TMPDIR); a
  * worker whose temporary folder is anywhere else has no such place, and the clean-copy proof then says so (it never reads "ready" without it). On a laptop the temporary folder is the host's own.
  */
-export async function defaultCopyRoot(environment: NodeJS.ProcessEnv = process.env, base: string = tmpdir(), runtimeRoot: string = RUNTIME_ROOT): Promise<string> {
+export async function defaultCopyRoot(environment: NodeJS.ProcessEnv = process.env, base: string = tmpdir(), runtimeRoot: string = RUNTIME_ROOT, prefix = "env-verify-"): Promise<string> {
   if (ec2WorkerRuntime(environment) && base !== runtimeRoot && !base.startsWith(`${runtimeRoot}/`)) throw new Error("no folder the worker and Docker share");
-  return mkdtemp(join(base, "env-verify-"));
+  return mkdtemp(join(base, prefix));
 }
 
 export const removeFolder = (path: string): Promise<void> => rm(path, { recursive: true, force: true });

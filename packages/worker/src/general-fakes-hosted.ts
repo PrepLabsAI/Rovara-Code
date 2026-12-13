@@ -453,11 +453,12 @@ export interface HostedFakesLauncherInput {
 export function hostedFakesLauncher(input: HostedFakesLauncherInput): HostedFakesLauncher {
   let round = 0;
   return {
-    async start({ fakes, variables }) {
+    async start({ fakes, variables, sandboxName }) {
       const workspaceKey = await setupWorkspaceKey(input.rootPath);
       round += 1;
+      // CLEAN-PROOF-2: the round's commands run in the container the caller names (a clean round's own); the working sandbox is the default and, after a clean round's stop, is not even there.
       return startGeneralFakesHelper({
-        docker: input.docker, image: input.image, workspaceKey, workspaceId: input.workspaceId.toLowerCase(), operationId: input.operationId.toLowerCase(), round, sandboxName: input.sandboxName,
+        docker: input.docker, image: input.image, workspaceKey, workspaceId: input.workspaceId.toLowerCase(), operationId: input.operationId.toLowerCase(), round, sandboxName: sandboxName ?? input.sandboxName,
         fakes, variables, scratchParent: input.scratchParent, roundBudgetMs: input.roundBudgetMs(), ...(input.environment === undefined ? {} : { environment: input.environment }),
       });
     },

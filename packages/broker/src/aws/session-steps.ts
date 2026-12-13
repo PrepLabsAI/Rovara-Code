@@ -6,7 +6,7 @@ import { GetParametersCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { z } from "zod";
 import { hostedWorkersRunTestServices } from "./hosted-test-services.js";
-import { InstanceTypeSchema, MODEL_FALLBACK_NONE, MODEL_FALLBACK_PATTERN, MachineFallbackSchema, WORKER_SETTING_PARAMETERS, chunkParameterNames, ec2WorkerUserData, workerSandboxEgressGateway } from "@agentx/contracts";
+import { InstanceTypeSchema, MODEL_FALLBACK_NONE, MODEL_FALLBACK_PATTERN, MachineFallbackSchema, WORKER_SETTING_PARAMETERS, chunkParameterNames, ec2WorkerUserData, workerSandboxEgressGateway, type WorkspaceSession } from "@agentx/contracts";
 import { requiredEnvironment } from "./lambda.js";
 import { SessionManager } from "./sessions.js";
 import { machineSizePicker } from "./worker-machines/machine-size-pick.js";
@@ -61,7 +61,7 @@ export interface WorkerSettings {
 }
 
 export interface SessionStepsDependencies {
-  sessions: Pick<SessionManager, "markVolume" | "markInstance" | "markReady" | "markFailed" | "markDeleted">;
+  sessions: Pick<SessionManager, "get" | "markVolume" | "markInstance" | "markReady" | "markFailed" | "markDeleted">;
   workerSettings: () => Promise<WorkerSettings>;
   /** The invoke signing key's public key as base64 DER, as KMS GetPublicKey returns it. */
   invokePublicKey: () => Promise<string>;
@@ -88,6 +88,14 @@ export interface WorkerPing {
   status?: string;
   reason?: string;
 }
+
+/**
+ * Whether the boot may format a blank volume. A volume of a session that never reached READY may still be blank: an earlier generation created it and its machine never launched or never booted (RunInstances was
+ * refused), so this generation (which does not create it) must be allowed to format it. A session that was READY once holds a workspace: a blank disk there is refused as before, and so is a session that cannot be found. A session READY before `firstReadyAt`
+ * was recorded has no `firstReadyAt` but has `lastActivityAt` (written only by READY, and dropped with the volume, as `firstReadyAt` is), so it is refused too.
+ */
+const volumeMayBeBlank = (createdByThisGeneration: boolean, session: Pick<WorkspaceSession, "firstReadyAt" | "lastActivityAt"> | undefined): boolean =>
+  createdByThisGeneration || (session !== undefined && session.firstReadyAt === undefined && session.lastActivityAt === undefined);
 
 /** One short line of plain text: the reason reaches the Slack thread through markFailed. */
 function bootFailureReason(reason: unknown): string {
@@ -133,12 +141,12 @@ export function createSessionStepsHandler(dependencies: SessionStepsDependencies
     const step = SessionStepSchema.parse(event);
     switch (step.action) {
       case "launchConfiguration": {
-        const [settings, invokePublicKey] = await Promise.all([dependencies.workerSettings(), dependencies.invokePublicKey()]);
+        const [settings, invokePublicKey, session] = await Promise.all([dependencies.workerSettings(), dependencies.invokePublicKey(), dependencies.sessions.get(step.workspaceId)]);
         const userData = ec2WorkerUserData({
           workspaceId: step.workspaceId,
           generation: step.generation,
           volumeId: step.volumeId,
-          expectNewVolume: step.expectNewVolume,
+          expectNewVolume: volumeMayBeBlank(step.expectNewVolume, session),
           workerImage: settings.workerImage,
           ...(settings.executorImage ? { executorImage: settings.executorImage } : {}),
           invokePublicKey,

@@ -68,19 +68,52 @@ describe("the dependency plan and its cache key", () => {
     expect(planned.notes).toEqual(["the npm packages for this repository came from its manifest, not a lockfile, so nothing pins their versions"]);
   });
 
-  it("one Node package manager per repository, the others named; ecosystems Rovara does not prefetch are named and get no plan", async () => {
+  it("one Node package manager per repository, the others named", async () => {
     await put("package.json", "{}");
     await put("package-lock.json", "{}");
     await put("yarn.lock", "# yarn");
-    await put("build.gradle", "plugins {}");
-    await put("uv.lock", "x");
     const planned = await plans();
     expect(planned.plans.map((plan) => plan.ecosystem)).toEqual(["npm"]);
-    expect(planned.notes).toEqual(expect.arrayContaining([
-      "this repository has more than one Node lockfile (package-lock.json, yarn.lock); Rovara installed from package-lock.json only",
-      "Rovara does not prefetch dependencies for build.gradle yet, so none were installed for it",
-      "Rovara does not prefetch dependencies for uv.lock yet, so none were installed for it",
-    ]));
+    expect(planned.notes).toEqual(["this repository has more than one Node lockfile (package-lock.json, yarn.lock); Rovara installed from package-lock.json only"]);
+  });
+
+  const REFUSAL = (what: string): string => `this repository uses ${what}, which Rovara cannot install in a clean proof round yet, so its checks were not run on a clean copy`;
+  it.each([
+    ["Gradle", "build.gradle", "plugins {}"], ["Gradle (Kotlin)", "build.gradle.kts", "plugins {}"], ["uv", "uv.lock", "x"], ["Poetry", "poetry.lock", "x"], ["Pipenv", "Pipfile.lock", "{}"], ["Composer", "composer.lock", "{}"],
+    ["Bundler", "Gemfile.lock", "x"], ["Bun (binary lockfile)", "bun.lockb", "x"], ["Bun", "bun.lock", "{}"],
+  ] as const)("%s: a stack with no clean-round recipe is REFUSED with the reason (couldn't run), never planned without its dependencies", async (_tool, file, text) => {
+    await put("package.json", "{}");
+    await put(file, text);
+    const planned = await plans();
+    expect(planned.plans).toEqual([]);
+    expect(planned.refused).toBe(REFUSAL(file));
+  });
+
+  it("Yarn 2 or later (a yarn.lock with __metadata): refused; a Yarn 1 lockfile is planned with the Yarn 1 recipe", async () => {
+    await put("package.json", "{}");
+    await put("yarn.lock", "__metadata:\n  version: 6\n");
+    expect((await plans()).refused).toBe(REFUSAL("a Yarn 2 or later yarn.lock"));
+    await put("yarn.lock", "# yarn lockfile v1\n");
+    expect((await plans()).plans.map((plan) => plan.ecosystem)).toEqual(["yarn1"]);
+  });
+
+  it.each([
+    ["corepack Bun", { packageManager: "bun@1.1.0" }, undefined, "packageManager bun@1"],
+    ["corepack Yarn 4", { packageManager: "yarn@4.5.0" }, "yarn.lock", "packageManager yarn@4"],
+    ["corepack pnpm with no pnpm lockfile", { packageManager: "pnpm@9.0.0" }, undefined, "packageManager pnpm@9"],
+    ["corepack, unknown manager", { packageManager: "deno@2" }, undefined, "a packageManager Rovara does not know (deno@2)"],
+  ] as const)("%s: refused with the reason", async (_tool, manifest, lock, words) => {
+    await put("package.json", JSON.stringify(manifest));
+    if (lock !== undefined) await put(lock, "# yarn lockfile v1\n");
+    expect((await plans()).refused).toBe(REFUSAL(words));
+  });
+
+  it("corepack naming the recipe's own manager (npm, Yarn 1 with its lockfile, pnpm with its lockfile) is planned as usual", async () => {
+    await put("package.json", JSON.stringify({ packageManager: "npm@10.8.0" }));
+    expect((await plans()).refused).toBeUndefined();
+    await put("package.json", JSON.stringify({ packageManager: "yarn@1.22.22" }));
+    await put("yarn.lock", "# yarn lockfile v1\n");
+    expect((await plans()).plans.map((plan) => plan.ecosystem)).toEqual(["yarn1"]);
   });
 
   it("Go, cargo, Maven and pip repositories are planned by what they hold, in their own folder of a multi-repository workspace", async () => {

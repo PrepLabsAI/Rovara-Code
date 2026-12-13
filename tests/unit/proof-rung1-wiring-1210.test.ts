@@ -312,6 +312,33 @@ describe("the proof table reads the rules (the wiring is live)", () => {
     });
   });
 
+  // Kills: beta 1212 trial 3 (W5): the approved plan predicted "fail" for a refactor's characterization test, which was measured passing before and after; nothing proved. A requirement that says behaviour stays the same is read as the
+  // keep case when the measurement contradicts the prediction (still behind the review, and said); an ordinary "fail" prediction that passed on the old code never is.
+  describe("a requirement that says behaviour stays the same, whose test the plan predicted to fail", () => {
+    const keepText = 'The "Export CSV" button on the orders page is unchanged';
+    const wrongPlan: PlanDocument = { ...PLAN, claims: [{ id: "1", text: keepText }, PLAN.claims[1]!], checks: { ...PLAN.checks!, expectOnBase: { ui: "fail", api: "fail" } } };
+    const passesOnOld = { ...(testProof as object), items: (testProof as { items: unknown[] }).items.map((entry) => ({ ...(entry as object), verdict: "does_not_prove", reason: "passed_on_old" })) } as never;
+    const proofWith = (reviews: Record<string, TestReviewOutcome>, plan: PlanDocument, measured: never): ProofContext => ({ ...live(reviews), plan, testProof: measured });
+
+    it("is Proven after the review, and the row says the plan expected it to fail", () => {
+      const proof = proofWith({ "1": REVIEWED, "2": REVIEWED }, wrongPlan, passesOnOld);
+      expect(rowOf(proof, "1")).toMatchObject({ result: "proven", ruleVerdict: { result: "proven", reason: "test_unchanged_prediction_wrong", provenBy: ["test"] } });
+      expect(proofSection(workflowOf(), proof, undefined, files)!(0).join("\n")).toContain("the plan expected it to fail before");
+    });
+
+    it("still needs the review of the test", () => {
+      expect(rowOf(proofWith({ "2": REVIEWED }, wrongPlan, passesOnOld), "1").ruleVerdict).toMatchObject({ result: "could_not_check", reason: "review_not_asked" });
+      expect(rowOf(proofWith({ "1": FAILED_REVIEW, "2": REVIEWED }, wrongPlan, passesOnOld), "1").result).not.toBe("proven");
+    });
+
+    // Kills: the override leaking to a requirement that asks for something new, or reading a test that FAILED on the old code differently.
+    it("never helps a requirement that does not say behaviour stays, nor a test that failed on the unchanged code", () => {
+      const asksForNew: PlanDocument = { ...wrongPlan, claims: [{ id: "1", text: 'Admins see an "Export CSV" button on the orders page' }, PLAN.claims[1]!] };
+      expect(rowOf(proofWith({ "1": REVIEWED, "2": REVIEWED }, asksForNew, passesOnOld), "1")).toMatchObject({ result: "passed", ruleVerdict: { reason: "test_passes_without_change" } });
+      expect(rowOf(proofWith({ "1": REVIEWED, "2": REVIEWED }, wrongPlan, testProof), "1").ruleVerdict).toMatchObject({ result: "proven", reason: "test_failed_before_passes_now" });
+    });
+  });
+
   // Kills: (b) proven by the screen's test in the table, and (a)/(b) merged.
   it("(b) is proven only by the refusal test, (a) by the screen's: each is read on its own", () => {
     const proof = live({ "1": REVIEWED, "2": REVIEWED });
@@ -473,6 +500,22 @@ describe("runTestReviews asks once, through the install's call and meter, and ke
     await runTestReviews(plain.deps, plain.task, { workflow: workflowOf(), proof: { ...baseProof, testProof: withItems("proves_change", "assertion_failed_on_old") }, read: files, files: patched });
     expect(plain.prompts.length).toBeGreaterThan(0);
     expect(plain.prompts.every((prompt) => !prompt.includes('"keepsBehaviour"'))).toBe(true);
+  });
+
+  // Kills: a requirement read to keep only because the plan's "fail" prediction was measured wrong reaching the reviewer as an ordinary keep (the reviewer is never told the test was planned as a test of something new).
+  it("a keep reading from a wrong fail prediction: the reviewer is told the plan expected a failure", async () => {
+    const wrongPlan: PlanDocument = { ...PLAN, claims: [{ id: "1", text: 'The "Export CSV" button on the orders page is unchanged' }, PLAN.claims[1]!], checks: { ...PLAN.checks!, expectOnBase: { ui: "fail", api: "fail" } } };
+    const proof: ProofContext = { ...baseProof, plan: wrongPlan, testProof: withItems("does_not_prove", "passed_on_old") };
+    const { deps, task, prompts } = world({ call: async (prompt) => ruleReviewer(prompt) });
+    await runTestReviews(deps, task, { workflow: workflowOf(), proof, read: files, files: patched });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain('"keepsBehaviour":true,"plannedToFailOnOld":true');
+    // A keep the plan itself marked ("pass") is not flagged.
+    const keepPlan: PlanDocument = { ...PLAN, checks: { ...PLAN.checks!, expectOnBase: { ui: "pass", api: "fail" } } };
+    const marked = world({ call: async (prompt) => ruleReviewer(prompt) });
+    await runTestReviews(marked.deps, marked.task, { workflow: workflowOf(), proof: { ...baseProof, plan: keepPlan, testProof: withItems("does_not_prove", "passed_on_old") }, read: files, files: patched });
+    expect(marked.prompts.length).toBeGreaterThan(0);
+    expect(marked.prompts.every((prompt) => !prompt.includes('"plannedToFailOnOld":true'))).toBe(true);
   });
 
   // Kills: a missing meter counting as "room": the review made unmetered (the lighter flow's reviewers do that; a test review never does).

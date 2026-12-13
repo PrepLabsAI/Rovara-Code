@@ -145,6 +145,18 @@ export const TEXT_CHECK_GUIDANCE = "A requirement about the text of a file (a li
  */
 export const BEHAVIOUR_PROOF_GUIDANCE = "Prove what code DOES by running it, never by reading its text: add or update a test for the change, and propose one check that runs that test with the project's own test runner on that test file (`expectOnBase` \"fail\": the test cannot pass before your change), or call the thing (an API request, a browser scenario). A check that only reads a file (a `file-contains`, `file-ends-with` or `file-not-contains` check) proves a claim about text only: a document, a comment, a constant, a config value, or a Not changing line. Rovara sends back a plan that proves what code does by reading a code file, because the same code can be written with other spacing, names or structure and still be correct. A one-off script on the command line (`node -e`, `python3 -c`) is not a test and shows nothing about what code does: for a quick check of behaviour, write it as a test in the project's test file and propose the check that runs that test, and list that check under every requirement the test covers (its sub-requirements too), not only a requirement that says tests are added.";
 
+/**
+ * A requirement that says behaviour stays the same (a refactor, a move, a rename) is proved by a test written against today's behaviour, which PASSES on the code as it is today. Its `expectOnBase` is "pass"; "fail" is for a test of new behaviour.
+ * The plan check (`keep-claim-expects-fail`) sends back a plan that predicts such a test fails. Exported so the text stays pinned by a test.
+ */
+export const KEEP_BEHAVIOUR_GUIDANCE = "A requirement that says behaviour stays the same (a refactor, a move, a rename) is proved by a test of today's behaviour that passes before and after your change: give that check `expectOnBase` \"pass\", never \"fail\" (\"fail\" is only for a test of behaviour that does not exist yet).";
+
+/**
+ * With no verified test command for the project, nothing says which test runner is installed where the checks run. The planner is told not to assume one: Rovara's setup installs only what the project declares, so an unlisted runner
+ * (`.venv/bin/pytest`, `python3 -m pytest`) fails with "No such file or directory" or "No module named pytest" before and after. Exported so the text stays pinned by a test.
+ */
+export const NO_VERIFIED_RUNNER_GUIDANCE = "Rovara has verified no test command for this project, so do not assume a test runner is installed: never write `.venv/bin/<tool>` or `python3 -m <tool>` for a runner (pytest, tox, nox) the repository's own files do not declare. Use the runner the repository's CI or build files name; for tests written with `unittest` (a `unittest.TestCase` class) run `python3 -m unittest <module>`.";
+
 export const CHECK_RUNNABLE_GUIDANCE = `Make every check runnable and tied to its claim. A check is a command: a program and its arguments, never a sentence such as "README has the new line" in place of the command. A whole script is ONE argument with plain quotes inside it, for example ${PYTHON_ONE_ARGUMENT}, never the program split into several arguments (\`-c\`, \`import\`, \`sys;\` ...), which stops with a syntax error. ${TEXT_CHECK_GUIDANCE} Rovara shows each check to people and to the coding agent as one shell line with every argument in single quotes, so write it as you would want that line to read. Each check proves the claims in its \`proves\` and nothing else: never offer the project's test suite (\`pytest\`, \`uv run pytest\`, \`npm test\`) as proof of a claim it does not test, and prove a documentation-only change by a file check, not by the suite. ${BEHAVIOUR_PROOF_GUIDANCE} Name the task's base commit only with the variable \`${CHECK_BASE_SHA_PLACEHOLDER}\` (Rovara fills it in when it runs the check, and also sets the environment variable \`${CHECK_BASE_SHA_VARIABLE}\`), never by typing a commit id, and only when a check must compare with the code before the change.`;
 
 /**
@@ -466,10 +478,11 @@ export function planChecksInstructions(
     "Prefer simple, robust check commands (`test`, `awk`) over inline scripts. If an inline script is needed, keep it to one line. A check's label and arguments may not contain line breaks or other control characters.",
     CHECK_ARGUMENT_GUIDANCE,
     CHECK_RUNNABLE_GUIDANCE,
+    KEEP_BEHAVIOUR_GUIDANCE,
     LINE_COUNT_GUIDANCE,
     CHANGED_FILES_GUIDANCE,
     "Checks run on the Rovara worker, which has git, python3, node and npm, and uv and uvx, plus whatever the project's setup installs.",
-    ...(verifiedTests.length === 0 ? [] : [`The project's own test commands, which Get ready ran and verified:\n${verifiedTests.map((test) => `- ${test.command} (in ${test.path})`).join("\n")}\nRun tests the way these do, with the project's own runner and its own environment (a program inside the repository, such as \`.venv/bin/pytest\`, is written \`./.venv/bin/pytest\` in \`executable\`), never a system program of your own (\`python3 -m pytest\` fails where the project's packages are not installed system-wide).`]),
+    ...(verifiedTests.length === 0 ? [NO_VERIFIED_RUNNER_GUIDANCE] : [`The project's own test commands, which Get ready ran and verified:\n${verifiedTests.map((test) => `- ${test.command} (in ${test.path})`).join("\n")}\nRun tests the way these do, with the project's own runner and its own environment (a program inside the repository, such as \`.venv/bin/pytest\`, is written \`./.venv/bin/pytest\` in \`executable\`), never a system program of your own (\`python3 -m pytest\` fails where the project's packages are not installed system-wide). A test runner none of these commands uses (\`.venv/bin/pytest\` when they run unittest) may not be installed: Rovara sends back a plan that runs one.`]),
     own,
     `Put the checks in the plan's \`checks\` member, in exactly this JSON shape:\n\n\`\`\`json\n${example}\n\`\`\`\n\nIn \`proves\`, list the IDs of the claims each check proves; \`expectOnBase\` is the result you expect of the check on the code as it is today, before your change ("pass" or "fail"). A check may also prove a Not changing item: write \`nc1\`, \`nc2\` and so on, counting the \`notChanging\` entries from 1. If no check sensibly applies, give an empty checks list and set none_reason to one sentence saying why.`,
   ].join("\n");

@@ -127,7 +127,8 @@ export const auth0Provider: StandInProvider = {
     if (addressNames.length === 0) throw new StandInPlanRefused("no-address-env");
     const keys = createRunKeyMaker(input.random, input.register);
     const tlsMode = named.some((name) => SERVER_DOMAIN_NAMES.test(name));
-    const publicOrigin = tlsMode ? `https://${AUTH0_STANDIN_ALIAS}` : `http://${AUTH0_STANDIN_ALIAS}:${AUTH0_STANDIN_PORT}`;
+    const standInHost = input.host ?? AUTH0_STANDIN_ALIAS;
+    const publicOrigin = tlsMode ? `https://${standInHost}` : `http://${standInHost}:${AUTH0_STANDIN_PORT}`;
     const issuer = `${publicOrigin}/`;
     const sessionSecret = keys.secret(32);
     const clientId = `rovara-${keys.secret(8)}`; keys.remember(clientId);

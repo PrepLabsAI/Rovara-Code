@@ -74,7 +74,7 @@ export function emulatorToken(input: { issuer: string; projectId: string; accoun
 type Credentials = Readonly<{ values: Readonly<Record<string, string>> }>;
 
 /** The service-account values the app's own names ask for, made from one per-run key. Every form the key takes in an env value is registered, so none can reach an output. */
-function serviceAccount(names: readonly string[], projectId: string, keys: RunKeyMaker, keyPair: () => KeyPair): Credentials {
+function serviceAccount(names: readonly string[], projectId: string, host: string, keys: RunKeyMaker, keyPair: () => KeyPair): Credentials {
   const wanted = names.filter((name) => SERVICE_ACCOUNT_JSON_NAMES.test(name) || PRIVATE_KEY_NAMES.test(name) || PRIVATE_KEY_ID_NAMES.test(name) || CLIENT_EMAIL_NAMES.test(name));
   if (wanted.length === 0) return { values: {} };
   const pem = keys.remember(keyPair().privateKeyPem);
@@ -82,7 +82,7 @@ function serviceAccount(names: readonly string[], projectId: string, keys: RunKe
   const escaped = keys.remember(pem.trim().replaceAll("\n", "\\n"));
   const keyId = keys.secret(20);
   const clientEmail = `firebase-adminsdk-rovara@${projectId}.iam.gserviceaccount.com`;
-  const json = keys.remember(JSON.stringify({ type: "service_account", project_id: projectId, private_key_id: keyId, private_key: pem, client_email: clientEmail, client_id: "0", token_uri: `http://${FIREBASE_STANDIN_ALIAS}:${FIREBASE_STANDIN_PORT}/token` }));
+  const json = keys.remember(JSON.stringify({ type: "service_account", project_id: projectId, private_key_id: keyId, private_key: pem, client_email: clientEmail, client_id: "0", token_uri: `http://${host}:${FIREBASE_STANDIN_PORT}/token` }));
   const base64 = keys.remember(Buffer.from(json, "utf8").toString("base64"));
   const values: Record<string, string> = {};
   for (const name of wanted) {
@@ -96,14 +96,14 @@ function serviceAccount(names: readonly string[], projectId: string, keys: RunKe
 
 type EnvPair = Readonly<{ run: Record<string, string>; build: Record<string, string> }>;
 /** The client-side names (a client prefix) go to the run's environment AND the sandbox build, whose bundle carries them; the server-only names go to the run only, never into a bundle. */
-function projectEnvironment(names: readonly string[], values: { projectId: string; apiKey: string; emulatorHost: string }): EnvPair {
+function projectEnvironment(names: readonly string[], values: { projectId: string; apiKey: string; emulatorHost: string; host: string }): EnvPair {
   const run: Record<string, string> = { FIREBASE_AUTH_EMULATOR_HOST: values.emulatorHost, GCLOUD_PROJECT: values.projectId };
   const build: Record<string, string> = {};
   const set = (name: string, value: string): void => { run[name] = value; if (CLIENT_NAME.test(name)) build[name] = value; };
   for (const name of names) {
     if (PROJECT_ID_NAMES.test(name) || SERVER_PROJECT_NAMES.test(name)) set(name, values.projectId);
     else if (API_KEY_NAMES.test(name)) set(name, values.apiKey);
-    else if (AUTH_DOMAIN_NAMES.test(name)) set(name, FIREBASE_STANDIN_ALIAS);
+    else if (AUTH_DOMAIN_NAMES.test(name)) set(name, values.host);
     else if (APP_ID_NAMES.test(name)) set(name, "1:000000000000:web:0000000000000000");
     else if (SENDER_ID_NAMES.test(name)) set(name, "000000000000");
     else if (BUCKET_NAMES.test(name)) set(name, values.projectId);
@@ -136,13 +136,14 @@ export function createFirebaseProvider(options: FirebaseProviderOptions = {}): S
       const keys = createRunKeyMaker(input.random, input.register);
       const random = input.random ?? randomBytes;
       const projectId = `demo-rovara-${random(3).toString("hex")}`;
-      const publicOrigin = `http://${FIREBASE_STANDIN_ALIAS}:${FIREBASE_STANDIN_PORT}`;
-      const emulatorHost = `${FIREBASE_STANDIN_ALIAS}:${FIREBASE_STANDIN_PORT}`;
+      const host = input.host ?? FIREBASE_STANDIN_ALIAS;
+      const publicOrigin = `http://${host}:${FIREBASE_STANDIN_PORT}`;
+      const emulatorHost = `${host}:${FIREBASE_STANDIN_PORT}`;
       const accounts: FirebaseAccount[] = input.accounts.map((account) => ({ localId: uidFrom(random(14)), email: account.email, password: keys.remember(account.password), claims: claimsOf(account.roleRef) }));
       const apiKey = `demo-${keys.secret(16)}`;
       keys.remember(apiKey);
-      const environment = projectEnvironment(input.envNames, { projectId, apiKey, emulatorHost });
-      const credentials = serviceAccount(input.envNames, projectId, keys, options.generateKeyPair ?? defaultKeyPair);
+      const environment = projectEnvironment(input.envNames, { projectId, apiKey, emulatorHost, host });
+      const credentials = serviceAccount(input.envNames, projectId, host, keys, options.generateKeyPair ?? defaultKeyPair);
       const runEnv = { ...environment.run, ...credentials.values };
       if (Object.values(runEnv).some((value) => !SAFE_ENV_VALUE.test(value))) throw new StandInPlanRefused("unsafe-env-value");
       return {

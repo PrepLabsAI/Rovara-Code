@@ -17,6 +17,7 @@ import { promisify } from "node:util";
 import type { ProjectCommand } from "@agentx/contracts";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
 import { inspectRepository } from "./private-install-plan.js";
+import { npmrcVariableNames, privateLibrariesOf, type PrivateLibrary } from "./private-libraries.js";
 
 const run = promisify(execFile);
 
@@ -90,6 +91,13 @@ export interface DependencyPlan {
   install: ProjectCommand[];
   data: readonly string[];
   words: string;
+  /** The lockfile the key was made from (relative to the repository), when there is one. */
+  lockfile?: string;
+  /**
+   * CLEAN-PROOF-2: the npm lockfile's private-registry packages (GitHub Packages, CodeArtifact). Rovara fetches none of them in the round (no token): `private-libraries.ts` stages each from the preparation's package cache (hash-checked) or, labelled,
+   * from the workspace, and the install reads them from there. A plan with any is EPHEMERAL: its entry holds their data, so it is made for this round alone, never found by another task's lockfile, and removed once placed.
+   */
+  privateLibraries?: PrivateLibrary[];
 }
 
 export interface DependencyPlanResult {
@@ -136,76 +144,155 @@ const commandOf = (repoPath: string, step: { executable: string; args: readonly 
 });
 
 /**
+ * What makes a store entry this round's alone: a plan with private libraries (its entry holds their data), or a pip requirements file that points at the repository's own files or a URL (the prefetch can run that code), which is this commit's alone.
+ * Undefined: the entry is shared by every lockfile with the same files.
+ */
+function entryScope(ecosystem: Ecosystem, hasPrivateLibraries: boolean, lockBytes: Buffer | undefined, commit: string | undefined): string | undefined {
+  if (hasPrivateLibraries) return randomUUID();
+  const local = ecosystem === "pip" && lockBytes !== undefined && lockBytes.toString("utf8").split("\n").some((line) => PIP_LOCAL_LINE.test(line.replace(/#.*$/u, "")));
+  return local ? commit ?? randomUUID() : undefined;
+}
+
+/**
+ * The same look the company install step takes (private-install-plan.ts): a lockfile or rc file that names a private registry host. No token reaches a proof round. An npm lockfile's private packages are staged from the preparation's cache or the
+ * workspace (private-libraries.ts); a repository whose private packages Rovara cannot stage (yarn, pnpm, a lockfile it cannot read) is refused with the reason, never fetched without a token. `emptyVariables`: the `${NAME}` variables the repository's
+ * `.npmrc` names, set EMPTY for the prefetch and the install (npm refuses a config whose variable is unset; a clean round holds no token).
+ */
+async function privateLibrariesFor(folder: string, chosenNode: Ecosystem | undefined, npmLock: { bytes: Buffer } | undefined): Promise<{ libraries: PrivateLibrary[]; emptyVariables: Record<string, string>; refused?: string }> {
+  if (chosenNode === undefined) return { libraries: [], emptyVariables: {} };
+  const inspected = await inspectRepository(folder).catch(() => undefined);
+  const lock = chosenNode === "npm" ? npmLock : undefined;
+  const read = lock === undefined ? undefined : privateLibrariesOf(lock.bytes.toString("utf8"));
+  const refused = inspected === undefined || (inspected.namesHost && lock === undefined) || read?.ok === false;
+  if (refused) return { libraries: [], emptyVariables: {}, refused: `${PRIVATE_REGISTRY_REFUSAL}${inspected === undefined ? "" : ` (${inspected.hosts.join(", ")})`}` };
+  const libraries = read?.ok === true ? read.libraries : [];
+  const npmrc = libraries.length > 0 ? await readKeyFile(join(folder, ".npmrc")) : undefined;
+  return { libraries, emptyVariables: Object.fromEntries((npmrc === undefined ? [] : npmrcVariableNames(npmrc.toString("utf8"))).map((name) => [name, ""])) };
+}
+
+type KeyFile = { name: string; bytes: Buffer };
+const NODE: ReadonlySet<Ecosystem> = new Set<Ecosystem>(["npm", "yarn1", "pnpm"]);
+/** The files of a stack the clean round has no install recipe for (Bun's lockfiles too: package.json alone would be installed with npm, unpinned, which is not the project's install). */
+const UNSUPPORTED_LOCKS = ["build.gradle", "build.gradle.kts", "uv.lock", "poetry.lock", "Pipfile.lock", "composer.lock", "Gemfile.lock", "bun.lockb", "bun.lock"];
+
+/** The words of a repository whose stack the clean round cannot install: its checks do not run there (couldn't run), never run without their dependencies and read as failing code. */
+export const unsupportedStackRefusal = (file: string): string => `uses ${file}, which Rovara cannot install in a clean proof round yet, so its checks were not run on a clean copy`;
+
+/**
+ * Corepack: a package.json `packageManager` that names a manager the chosen recipe is not (Bun, Yarn 2 or later, or pnpm/Yarn without their own lockfile, which the npm recipe would install instead), as the words of the refusal; undefined
+ * for npm, for the recipe's own manager, and for no field.
+ */
+async function corepackManagerOf(folder: string, chosenNode: Ecosystem | undefined): Promise<string | undefined> {
+  let field: unknown;
+  try { field = (JSON.parse((await readKeyFile(join(folder, "package.json")))?.toString("utf8") ?? "{}") as { packageManager?: unknown }).packageManager; } catch { return undefined; }
+  if (typeof field !== "string") return undefined;
+  const match = /^(npm|yarn|pnpm|bun)@(\d+)/u.exec(field);
+  if (match === null) return `a packageManager Rovara does not know (${field.slice(0, 40)})`;
+  const [, name, major] = match;
+  const recipe = name === "yarn" ? (Number(major) >= 2 ? undefined : "yarn1") : name === "npm" ? "npm" : name === "pnpm" ? "pnpm" : undefined;
+  return recipe !== undefined && (recipe === chosenNode || recipe === "npm") ? undefined : `packageManager ${name}@${major}`;
+}
+
+/** The first file of a stack with no clean-round recipe (`UNSUPPORTED_LOCKS`, or a Yarn 2+ lockfile, which the Yarn 1 recipe cannot read), or undefined. */
+async function unsupportedStackOf(folder: string, chosenNode: Ecosystem | undefined): Promise<string | undefined> {
+  for (const name of UNSUPPORTED_LOCKS) if (await lstat(join(folder, name)).then(() => true, () => false)) return name;
+  const manager = await corepackManagerOf(folder, chosenNode);
+  if (manager !== undefined) return manager;
+  if (chosenNode !== "yarn1") return undefined;
+  const yarnLock = (await readKeyFile(join(folder, "yarn.lock")))?.toString("utf8") ?? "";
+  return /^__metadata:/mu.test(yarnLock) || await lstat(join(folder, ".yarnrc.yml")).then(() => true, () => false) ? "a Yarn 2 or later yarn.lock" : undefined;
+}
+
+/** The first of `recipe`'s lockfiles the folder has. */
+async function lockIn(folder: string, recipe: Recipe): Promise<KeyFile | undefined> {
+  for (const name of recipe.lockfiles) {
+    const bytes = await readKeyFile(join(folder, name));
+    if (bytes !== undefined) return { name, bytes };
+  }
+  return undefined;
+}
+
+/** The files of `names` the folder has, in that order. */
+async function keyFilesIn(folder: string, names: readonly string[]): Promise<Array<{ path: string; bytes: Buffer }>> {
+  const found: Array<{ path: string; bytes: Buffer }> = [];
+  for (const name of names) {
+    const bytes = await readKeyFile(join(folder, name));
+    if (bytes !== undefined) found.push({ path: name, bytes });
+  }
+  return found;
+}
+
+/** One Node package manager per repository: the first lockfile in the table's order decides, the others are named; with none, package.json alone is installed with npm, unpinned. */
+async function chosenNodeOf(folder: string, where: string, notes: string[]): Promise<Ecosystem | undefined> {
+  const nodeLocks: Array<{ recipe: Recipe; lock: KeyFile }> = [];
+  for (const recipe of RECIPES.filter((entry) => NODE.has(entry.ecosystem))) { const lock = await lockIn(folder, recipe); if (lock !== undefined) nodeLocks.push({ recipe, lock }); }
+  if (nodeLocks.length > 1) notes.push(`${where} has more than one Node lockfile (${nodeLocks.map((entry) => entry.lock.name).join(", ")}); Rovara installed from ${nodeLocks[0]!.lock.name} only`);
+  return nodeLocks[0]?.recipe.ecosystem ?? (await readKeyFile(join(folder, "package.json")) !== undefined ? "npm" : undefined);
+}
+
+/** The manifests (and the files that steer the install) one recipe keys on; undefined when the folder has neither its lockfile nor a manifest. */
+async function recipeManifests(folder: string, recipe: Recipe, lock: KeyFile | undefined): Promise<Array<{ path: string; bytes: Buffer }> | undefined> {
+  const manifests = await keyFilesIn(folder, recipe.manifests);
+  if (lock === undefined && manifests.length === 0) return undefined;
+  manifests.push(...await keyFilesIn(folder, recipe.steering ?? []));
+  if (recipe.ecosystem === "maven") manifests.push(...await keyFilesIn(folder, await modulePoms(folder)));
+  return manifests;
+}
+
+interface PlanInput { input: { repoPath: string; image: string; commit?: string }; recipe: Recipe; lock: KeyFile | undefined; manifests: Array<{ path: string; bytes: Buffer }>; pins: ReadonlyArray<{ path: string; bytes: Buffer }>; privates: { libraries: PrivateLibrary[]; emptyVariables: Record<string, string> } }
+
+/** One recipe's plan: its key over every file it reads, the prefetch and the install. */
+function planOf({ input, recipe, lock, manifests, pins, privates }: PlanInput): DependencyPlan {
+  // A requirements line that points at the repository's own files (or a URL) can run that code in the prefetch: the entry is then this commit's alone.
+  const ownLibraries = recipe.ecosystem === "npm" ? privates.libraries : [];
+  const libraryEnv = ownLibraries.length > 0 ? privates.emptyVariables : undefined;
+  const scope = entryScope(recipe.ecosystem, ownLibraries.length > 0, lock?.bytes, input.commit);
+  // Pinned only by a lockfile (pip's `requirements.txt` counts: it is the one file pip reads). Maven has none: what the pom does not pin (plugins, ranges) floats, and the notes say so.
+  const pinned = lock !== undefined;
+  const files = [...(lock === undefined ? [] : [{ path: lock.name, bytes: lock.bytes }]), ...manifests, ...pins]
+    .filter((file, index, all) => all.findIndex((other) => other.path === file.path) === index)
+    .map((file) => ({ path: file.path, sha256: createHash("sha256").update(file.bytes).digest("hex") }))
+    .sort((a, b) => a.path.localeCompare(b.path));
+  const key = createHash("sha256").update(JSON.stringify({ v: 1, image: input.image, ecosystem: recipe.ecosystem, pinned, files, ...(scope === undefined ? {} : { scope }) })).digest("hex").slice(0, 32);
+  return {
+    ecosystem: recipe.ecosystem, repoPath: input.repoPath, key, pinned, files,
+    prefetch: recipe.prefetch(pinned).map((step) => commandOf(input.repoPath, step, PREFETCH_SECONDS, libraryEnv)),
+    install: recipe.install(pinned).map((step) => commandOf(input.repoPath, step, INSTALL_SECONDS, libraryEnv)),
+    data: recipe.data, words: recipe.words,
+    ...(lock === undefined ? {} : { lockfile: lock.name }),
+    ...(ownLibraries.length === 0 ? {} : { privateLibraries: ownLibraries }),
+  };
+}
+
+/**
  * What to prefetch and install for the repository checked out at `<checkoutRoot>/<repoPath>`: one plan per ecosystem the repository's files name. Reads the checkout only (the fresh one), never the workspace.
- * An ecosystem with a manifest but no recipe here is listed in `notes` and gets no plan: nothing is installed for it, and the notes say so.
+ * A stack with no recipe here (`unsupportedStackOf`) is REFUSED with the reason: the side is not made and its checks read couldn't run, never run without their dependencies.
  */
 export async function planDependencies(input: { checkoutRoot: string; repoPath: string; image: string; commit?: string }): Promise<DependencyPlanResult> {
   const folder = join(input.checkoutRoot, input.repoPath);
   const plans: DependencyPlan[] = [];
   const notes: string[] = [];
-  const pins: Array<{ path: string; sha256: string; bytes: Buffer }> = [];
-  for (const name of PIN_FILES) {
-    const bytes = await readKeyFile(join(folder, name));
-    if (bytes !== undefined) pins.push({ path: name, sha256: createHash("sha256").update(bytes).digest("hex"), bytes });
-  }
-  const NODE: ReadonlySet<Ecosystem> = new Set<Ecosystem>(["npm", "yarn1", "pnpm"]);
-  const lockOf = async (recipe: Recipe): Promise<{ name: string; bytes: Buffer } | undefined> => {
-    for (const name of recipe.lockfiles) {
-      const bytes = await readKeyFile(join(folder, name));
-      if (bytes !== undefined) return { name, bytes };
-    }
-    return undefined;
-  };
-  // One Node package manager per repository: the first lockfile in the table's order decides, the others are named; with none, package.json alone is installed with npm, unpinned.
-  const nodeRecipes = RECIPES.filter((recipe) => NODE.has(recipe.ecosystem));
-  const nodeLocks: Array<{ recipe: Recipe; lock: { name: string; bytes: Buffer } }> = [];
-  for (const recipe of nodeRecipes) { const lock = await lockOf(recipe); if (lock !== undefined) nodeLocks.push({ recipe, lock }); }
+  const pins = await keyFilesIn(folder, PIN_FILES);
   const where = input.repoPath === "." ? "this repository" : input.repoPath;
-  if (nodeLocks.length > 1) notes.push(`${where} has more than one Node lockfile (${nodeLocks.map((entry) => entry.lock.name).join(", ")}); Rovara installed from ${nodeLocks[0]!.lock.name} only`);
-  const chosenNode = nodeLocks[0]?.recipe.ecosystem ?? (await readKeyFile(join(folder, "package.json")) !== undefined ? "npm" : undefined);
-  // The same look the company install step takes (private-install-plan.ts): a lockfile or rc file that names a private registry host. No token reaches a proof round, so it is refused with the reason, never fetched without one.
-  if (chosenNode !== undefined) {
-    const inspected = await inspectRepository(folder).catch(() => undefined);
-    if (inspected === undefined || inspected.namesHost) return { plans: [], notes, refused: `${where} ${PRIVATE_REGISTRY_REFUSAL}${inspected === undefined ? "" : ` (${inspected.hosts.join(", ")})`}` };
-  }
+  const chosenNode = await chosenNodeOf(folder, where, notes);
+  const privates = await privateLibrariesFor(folder, chosenNode, await lockIn(folder, RECIPES.find((recipe) => recipe.ecosystem === "npm")!));
+  if (privates.refused !== undefined) return { plans: [], notes, refused: `${where} ${privates.refused}` };
+  const unsupported = await unsupportedStackOf(folder, chosenNode);
+  if (unsupported !== undefined) return { plans: [], notes, refused: `${where} ${unsupportedStackRefusal(unsupported)}` };
   for (const recipe of RECIPES) {
     if (NODE.has(recipe.ecosystem) && recipe.ecosystem !== chosenNode) continue;
-    const lock = await lockOf(recipe);
-    const manifests: Array<{ path: string; bytes: Buffer }> = [];
-    for (const name of recipe.manifests) {
-      const bytes = await readKeyFile(join(folder, name));
-      if (bytes !== undefined) manifests.push({ path: name, bytes });
-    }
-    if (lock === undefined && manifests.length === 0) continue;
-    for (const name of recipe.steering ?? []) {
-      const bytes = await readKeyFile(join(folder, name));
-      if (bytes !== undefined) manifests.push({ path: name, bytes });
-    }
-    if (recipe.ecosystem === "maven") for (const name of await modulePoms(folder)) {
-      const bytes = await readKeyFile(join(folder, name));
-      if (bytes !== undefined) manifests.push({ path: name, bytes });
-    }
-    // A requirements line that points at the repository's own files (or a URL) can run that code in the prefetch: the entry is then this commit's alone.
-    const scope = recipe.ecosystem === "pip" && lock !== undefined && lock.bytes.toString("utf8").split("\n").some((line) => PIP_LOCAL_LINE.test(line.replace(/#.*$/u, ""))) ? input.commit ?? randomUUID() : undefined;
-    // Pinned only by a lockfile (pip's `requirements.txt` counts: it is the one file pip reads). Maven has none: what the pom does not pin (plugins, ranges) floats, and the notes say so.
-    const pinned = lock !== undefined;
-    const files = [...(lock === undefined ? [] : [lock]).map((file) => ({ path: file.name, bytes: file.bytes })), ...manifests, ...pins.map((pin) => ({ path: pin.path, bytes: pin.bytes }))]
-      .filter((file, index, all) => all.findIndex((other) => other.path === file.path) === index)
-      .map((file) => ({ path: file.path, sha256: createHash("sha256").update(file.bytes).digest("hex") }))
-      .sort((a, b) => a.path.localeCompare(b.path));
-    const key = createHash("sha256").update(JSON.stringify({ v: 1, image: input.image, ecosystem: recipe.ecosystem, pinned, files, ...(scope === undefined ? {} : { scope }) })).digest("hex").slice(0, 32);
-    plans.push({
-      ecosystem: recipe.ecosystem, repoPath: input.repoPath, key, pinned, files,
-      prefetch: recipe.prefetch(pinned).map((step) => commandOf(input.repoPath, step, PREFETCH_SECONDS)),
-      install: recipe.install(pinned).map((step) => commandOf(input.repoPath, step, INSTALL_SECONDS)),
-      data: recipe.data, words: recipe.words,
-    });
-    if (!pinned) notes.push(`the ${recipe.words} for ${where} came from its manifest, not a lockfile, so nothing pins their versions`);
-  }
-  for (const unsupported of ["build.gradle", "build.gradle.kts", "uv.lock", "poetry.lock", "Pipfile.lock", "composer.lock", "Gemfile.lock"]) {
-    if (await lstat(join(folder, unsupported)).then(() => true, () => false)) notes.push(`Rovara does not prefetch dependencies for ${unsupported} yet, so none were installed for it`);
+    const lock = await lockIn(folder, recipe);
+    const manifests = await recipeManifests(folder, recipe, lock);
+    if (manifests === undefined) continue;
+    plans.push(planOf({ input, recipe, lock, manifests, pins, privates }));
+    if (lock === undefined) notes.push(`the ${recipe.words} for ${where} came from its manifest, not a lockfile, so nothing pins their versions`);
   }
   return { plans, notes };
+}
+
+/** Removes a plan's entry from the store (an ephemeral one, once the round has its copy). Never throws. */
+export async function discardDependencies(root: string, plan: Pick<DependencyPlan, "key">): Promise<void> {
+  await forceRemove(dependencyStoreFolder(root, plan.key)).catch(() => undefined);
 }
 
 /** The store's folder for dependencies. */
@@ -264,6 +351,22 @@ export interface PrefetchRun {
   run(plan: DependencyPlan, signal: AbortSignal): Promise<{ ok: true; root: string; cleanup(): Promise<void> } | { ok: false; reason: string }>;
 }
 
+/** The prefetch's data folders copied into `<work>/data`; how many bytes, and whether there was any. */
+async function copyPrefetchedData(prefetchedRoot: string, plan: DependencyPlan, work: string): Promise<{ bytes: number; any: boolean }> {
+  let bytes = 0;
+  let any = false;
+  for (const relative of plan.data) {
+    const from = join(prefetchedRoot, SANDBOX_CACHE_DIRECTORY, relative);
+    // lstat: a link the prefetch left in place of a data folder is never followed into the worker's files.
+    const info = await lstat(from).catch(() => undefined);
+    if (info === undefined || info.isSymbolicLink() || !info.isDirectory()) continue;
+    bytes += await treeBytes(from);
+    await copyTree(from, join(work, "data", relative));
+    any = true;
+  }
+  return { bytes, any };
+}
+
 const INFLIGHT = new Map<string, Promise<{ ok: true } | { ok: false; reason: string }>>();
 
 /**
@@ -286,17 +389,7 @@ export function ensureDependencies(root: string, plan: DependencyPlan, prefetch:
     const work = join(root, DEPENDENCY_STORE_DIRECTORY, ".tmp", randomUUID());
     try {
       await mkdir(join(work, "data"), { recursive: true, mode: 0o755 });
-      let bytes = 0;
-      let any = false;
-      for (const relative of plan.data) {
-        const from = join(prefetched.root, SANDBOX_CACHE_DIRECTORY, relative);
-        // lstat: a link the prefetch left in place of a data folder is never followed into the worker's files.
-        const info = await lstat(from).catch(() => undefined);
-        if (info === undefined || info.isSymbolicLink() || !info.isDirectory()) continue;
-        bytes += await treeBytes(from);
-        await copyTree(from, join(work, "data", relative));
-        any = true;
-      }
+      const { bytes, any } = await copyPrefetchedData(prefetched.root, plan, work);
       // A project with nothing to download (no dependencies) is a finished entry too, but a prefetch that left no data and installs through Rovara's own line is not an install: say so.
       if (!any && plan.install.length > 0) return { ok: false, reason: `the ${plan.words} install left no data to keep` };
       const marker: DependencyMarker = { key: plan.key, ecosystem: plan.ecosystem, pinned: plan.pinned, files: plan.files, image: options.image, createdAt: (options.now?.() ?? new Date()).toISOString(), bytes };

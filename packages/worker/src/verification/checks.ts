@@ -46,11 +46,22 @@ const MIN_CHECK_START_MS = 1_000;
  */
 export const ABORT_JOIN_MS = CONTAINER_STOP_BOUND_MS + 10_000;
 
+/** What the signed-in check needs of an open sealed round (test services): the check sandbox, and each helper's host name on the round's network with the connection variables the round's env file gives every command. */
+export interface SealedRoundView {
+  sandboxName: string;
+  services: ReadonlyArray<{ name: string; host: string; env: Readonly<Record<string, string>> }>;
+}
+
 export interface CheckRunners {
   /** The actual planned id, after all skip guards and immediately before its command. */
   beginCheck?(checkId: string): void;
   /** Worker-owned reports for the most recent round; absent means the ordinary workspace reports. */
   reportRoot?(): string;
+  /**
+   * CLEAN-PROOF-2: the name of the container the next command runs in, when it is not the task's working sandbox (a clean proof round makes its own, on first use). Whatever must be joined to that container (the general fakes' network) asks here.
+   * Absent: the working sandbox.
+   */
+  sandboxName?(): Promise<string | undefined>;
   /** Worker-owned execution scope (multi-repo): creates and releases the round's checkout. */
   scopeRound?(plan: CheckPlan, signal: AbortSignal, run: (runners: CheckRunners) => Promise<CheckRound>, remainingMs: () => number): Promise<CheckRound>;
   /** Applies old-code phases inside that execution scope, leaving the candidate directories alone. */
@@ -79,6 +90,8 @@ export interface CheckRunners {
    * candidate round's state. Absent when the task has no test services: then nothing here changes. When it rejects (and the round was not stopped), no check is run: each is `not_run`.
    */
   freshServices?(signal: AbortSignal): Promise<void>;
+  /** Test services: the round that `freshServices` opened, while it is open (the signed-in check runs its app and its browser in that round's sandbox, beside its services). Undefined when no round is open. Absent: no test services. */
+  sealedRound?(): SealedRoundView | undefined;
   /**
    * Test services (L3): puts the `between_checks` helpers back between two checks of one round (not before the first: `freshServices` did that). When it rejects (and the round was not stopped), the check that
    * was about to run and every one after it is `not_run`. Absent: nothing changes. (Seeding a Prove run, `seedRun`, is a TS30 wiring item, not this port.)
@@ -268,6 +281,13 @@ async function runChecksRound(
   }
 }
 
+/** Puts the round's services back as seeded. CLEAN-PROOF-2: a round that could not be made on a clean copy says why, in the sentence it was refused with (a `CheckNotRunError`); any other failure is the services', as before. */
+async function freshServicesOutcome(runners: CheckRunners, signal: AbortSignal, joinMs: number): Promise<{ ok: true } | { ok: false; refusal?: string }> {
+  let refusal: string | undefined;
+  const fresh = await untilAborted(Promise.resolve().then(() => runners.freshServices?.(signal)), signal, joinMs, runners.kind ?? "local").then(() => true, (error: unknown) => { if (error instanceof CheckNotRunError) refusal = error.message; return unlessUnconfirmed(error); });
+  return fresh ? { ok: true } : { ok: false, ...(refusal === undefined ? {} : { refusal }) };
+}
+
 async function runChecksRoundIn(
   plan: CheckPlan,
   runners: CheckRunners,
@@ -280,9 +300,9 @@ async function runChecksRoundIn(
   const startedAt = now();
   const entries: CheckEntry[] = [];
   if (runners.freshServices !== undefined && !signal.aborted) {
-    const fresh = await untilAborted(Promise.resolve().then(() => runners.freshServices?.(signal)), signal, joinMs, runners.kind ?? "local").then(() => true, unlessUnconfirmed);
-    if (!fresh) {
-      const note = signal.aborted ? "Rovara stopped before this check ran." : "Rovara did not run this check: the test services could not be put back as they were seeded.";
+    const fresh = await freshServicesOutcome(runners, signal, joinMs);
+    if (!fresh.ok) {
+      const note = signal.aborted ? "Rovara stopped before this check ran." : fresh.refusal ?? "Rovara did not run this check: the test services could not be put back as they were seeded.";
       return { entries: plannedChecks(plan, runners).map((check) => ({ id: check.id, label: check.label, source: check.source, before: check.before, after: "not_run", class: classifyCheck(check.before, "not_run"), output: note, durationMs: 0 })), stopped: signal.aborted };
     }
   }

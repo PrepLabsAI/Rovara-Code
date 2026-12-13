@@ -25,9 +25,11 @@ function populatedFake(): Required<CheckRunners> {
     runProjectCommand: method(),
     runAgentCommand: method(),
     freshServices: method(),
+    sealedRound: method(),
     resetBetweenChecks: method(),
     endRound: method(),
     markEntries: method(),
+    sandboxName: method(),
   };
 }
 

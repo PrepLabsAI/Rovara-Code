@@ -8,7 +8,8 @@
 //   - a login whose files name a URL that is not the local app, a loopback host, `app` or one of the run's own services, or whose env URL in the run points outside the run's network;
 //   - an app whose sign-in is hosted by a provider, and an app the profile says has no repo login of that kind.
 // Every value a session holds goes to the issued list, so that R3-2's register is told before the session is used. The text of the command is kept in the record: it is the repo's own script name, and holds no value of the run.
-import { readFile, realpath, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, realpath, stat } from "node:fs/promises";
 import { isAbsolute, posix, relative, resolve, sep } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
 import { z } from "zod";
@@ -307,10 +308,23 @@ export async function readCheckoutFile(checkoutDir: string, path: string): Promi
     if (!inside(real)) return undefined;
     const info = await stat(real);
     if (!info.isFile() || info.size > STATE_FILE_MAX_BYTES) return undefined;
-    return await readFile(real, "utf8");
+    // The sandbox's processes (the app is up while this reads) can change the checkout between the checks above and the read: the file is opened without following a link and without waiting on a pipe, and read only when
+    // it is still the very file checked inside the checkout (same device and inode), so a folder swapped for a link after `realpath` reads nothing of the host.
+    const handle = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const opened = await handle.stat();
+      if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino || opened.size > STATE_FILE_MAX_BYTES) return undefined;
+      const buffer = Buffer.alloc(STATE_FILE_MAX_BYTES + 1);
+      let filled = 0;
+      for (let got = -1; got !== 0 && filled < buffer.length; filled += got) got = (await handle.read(buffer, filled, buffer.length - filled, filled)).bytesRead;
+      return filled > STATE_FILE_MAX_BYTES ? undefined : buffer.subarray(0, filled).toString("utf8");
+    } finally { await handle.close(); }
   } catch { return undefined; }
 }
 
+/** What the repo's login gives a role, before any browser is involved: the credential to type into the app's form (a seed's), or the saved browser state to load. `refused` and `failed` as for `SignedInRepoLogin`. `issued` is told to the register already. */
+export type RepoLoginMaterial = Readonly<{ kind: "form"; credential: { email: string; password: string } } | { kind: "state"; text: string }>;
+export type RepoLoginMaterialOf = (input: { side: "base" | "candidate"; origin: string; role: { roleRef: string } }) => Promise<Readonly<{ status: "ok"; login: RepoLoginMaterial; issued: readonly SignedInIssuedValue[] } | { status: "failed" | "refused"; issued: readonly SignedInIssuedValue[] }>>;
 export type RepoLoginRunner = (input: { side: "base" | "candidate"; command: string; env: Readonly<Record<string, string>> }) => Promise<{ exitCode: number }>;
 export type RepoLoginRecordEntry = Readonly<{ side: "base" | "candidate"; kind: RepoLoginPlan["kind"]; command: string; exitCode: number }>;
 export type RepoLoginRecord = Readonly<{ entries(): readonly RepoLoginRecordEntry[] }>;
@@ -330,12 +344,12 @@ export function createRepoLogin(input: {
   readState?: (path: string) => Promise<string | undefined>;
   /** Told every value the login holds BEFORE it is typed or loaded (the check's `secrets.registerIssued`). The same values are also returned in `issued`, on a throw as well. */
   register?: (values: readonly SignedInIssuedValue[]) => void;
-}): Readonly<{ repoLogin: SignedInRepoLogin; record: RepoLoginRecord }> {
+}): Readonly<{ repoLogin: SignedInRepoLogin; material: RepoLoginMaterialOf; record: RepoLoginRecord }> {
   const entries: RepoLoginRecordEntry[] = [];
   const ran = new Map<string, Promise<number>>();
   const readState = input.readState ?? ((path: string) => readCheckoutFile(input.checkoutDir, path));
-  const repoLogin: SignedInRepoLogin = async ({ side, context, page, origin, role }) => {
-    if (!input.planResult.ok) return { status: "refused" };
+  const material: RepoLoginMaterialOf = async ({ side, origin, role }) => {
+    if (!input.planResult.ok) return { status: "refused", issued: [] };
     const plan = input.planResult.plan;
     // What the login holds, known before anything is typed or loaded. Kept in scope so that a throw below still returns it.
     let issued: SignedInIssuedValue[] = [];
@@ -347,22 +361,32 @@ export function createRepoLogin(input: {
           (error: unknown) => { entries.push({ side, kind: plan.kind, command: plan.command, exitCode: -1 }); throw error; },
         ));
       }
-      if ((await ran.get(side)!) !== 0) return { status: "failed" };
+      if ((await ran.get(side)!) !== 0) return { status: "failed", issued };
       if (plan.kind === "seed") {
         const credential = seedCredentialFor(plan.credentials, role.roleRef);
-        if (credential === undefined) return { status: "failed" };
+        if (credential === undefined) return { status: "failed", issued };
         // The seed's own email and password are told to the register before they are typed: nothing the run writes may carry them.
         hold([credential.email, credential.password].map((value) => ({ kind: "cookie", name: "repo-seed", value, httpOnly: true, minted: true })));
-        return { status: await signInThroughForm(page, origin, input.form, credential) ? "ok" : "failed", issued };
+        return { status: "ok", login: { kind: "form", credential }, issued };
       }
       const file = plan.storageStates.filter((path) => path.toLowerCase().includes(role.roleRef.toLowerCase()));
-      if (file.length !== 1) return { status: "failed" };
+      if (file.length !== 1) return { status: "failed", issued };
       // A path the repo names that leaves the checkout reads nothing: the login did not work.
       const text = await readState(file[0]!);
       if (text === undefined) return { status: "failed", issued };
       hold(storageStateIssued(text, origin));
-      return { status: await loadStorageState(context, page, origin, text) ? "ok" : "failed", issued };
+      return { status: "ok", login: { kind: "state", text }, issued };
     } catch { return { status: "failed", issued }; }
   };
-  return Object.freeze({ repoLogin, record: Object.freeze({ entries: () => [...entries] }) });
+  const repoLogin: SignedInRepoLogin = async ({ side, context, page, origin, role }) => {
+    const got = await material({ side, origin, role });
+    // A login that held nothing says nothing of it (`issued` only when there is something for the register).
+    const held = got.issued.length === 0 ? {} : { issued: got.issued };
+    if (got.status !== "ok") return { status: got.status, ...held };
+    try {
+      const worked = got.login.kind === "form" ? await signInThroughForm(page, origin, input.form, got.login.credential) : await loadStorageState(context, page, origin, got.login.text);
+      return { status: worked ? "ok" : "failed", ...held };
+    } catch { return { status: "failed", ...held }; }
+  };
+  return Object.freeze({ repoLogin, material, record: Object.freeze({ entries: () => [...entries] }) });
 }

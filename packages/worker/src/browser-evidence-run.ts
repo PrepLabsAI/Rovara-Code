@@ -97,9 +97,14 @@ export type BrowserEvidenceWorkInput = Readonly<{
   candidateTrees: ReadonlyMap<string, string>;
   rootPath: string;
   /** The runners of the check round: the project's commands run through them. Only the task sandbox's are used (`kind` "sandbox"). */
-  runners: Pick<CheckRunners, "kind" | "runProjectCommand">;
+  runners: Pick<CheckRunners, "kind" | "runProjectCommand" | "freshServices" | "sealedRound" | "endRound">;
   /** The task sandbox's container name; the capture container joins its network namespace. Absent (a devcontainer, the local shell): no browser evidence. */
   sandboxName: string | undefined;
+  /**
+   * CLEAN-PROOF-2: the container the runners' next command runs in, when it is not the task sandbox (a clean proof round's own, the original code's while `originalCode` runs). Asked at the start of each side; the capture joins it.
+   * Absent: `sandboxName`.
+   */
+  sandboxNameNow?: (() => Promise<string | undefined>) | undefined;
   originalCode: (repositories: OriginalCodeRepository[]) => OriginalCode;
   /** The candidate's own side runs the project's app on the agent's files, which the app may write to (a lockfile, a generated file, a database): this puts them back, as `originalCode` does for the base side. Absent: no restore (tests with no repository on disk). */
   keepAgentTree?: AgentTreeKeeper | undefined;
@@ -203,7 +208,8 @@ export async function collectBrowserEvidence(input: BrowserEvidenceWorkInput): P
       // The base code gets half of what is left (the candidate's side the rest), so the first side can never use the second one's time.
       const budget = which === "before" ? Math.floor(timeoutMs / 2) : timeoutMs;
       // Slice 4: only the candidate's side records, and only for a recipe that parses whole with `video` (fixture data only, no sign-in).
-      const work = () => runSideForEvidence({ ...input, docker: docker as Required<Pick<DockerCli, "run" | "execBytes">>, sandboxName, executorImage, seccompPath: seccompProfile, cwd, routes, timeoutMs: budget, now, signInValues: signIn, video: which === "after" && video, assertions });
+      // CLEAN-PROOF-2: in a clean proof round the app runs in the round's own container for the side being shown (the original code's while its phase runs), so the capture joins THAT container, asked when the side starts.
+      const work = async () => runSideForEvidence({ ...input, docker: docker as Required<Pick<DockerCli, "run" | "execBytes">>, sandboxName: await sideSandboxName(input, sandboxName), executorImage, seccompPath: seccompProfile, cwd, routes, timeoutMs: budget, now, signInValues: signIn, video: which === "after" && video, assertions });
       // The base code is shown while the app starts and the pages are taken, and the agent's files are put back exactly before this returns.
       // The runner counts a driver that throws as a page that did not load, so a fault that must stop the task is kept here and thrown again once the run is over; nothing starts after it.
       const run = pending.then(() => { if (fault !== undefined) throw fault; return which === "before" ? base.run(work) : keepingCandidateFiles(input, work); }).catch((error: unknown) => { if (isWorkspaceUnsafe(error)) fault ??= error as Error; throw error; });
@@ -429,4 +435,11 @@ export async function saveBrowserEvidence(input: BrowserEvidenceWorkInput & {
     await input.progress("Rovara could not keep the screenshots of the changed pages.").catch(() => undefined);
     return false;
   }
+}
+
+/** The container one side's capture joins: the runners' own when they name one (a clean proof round), else the task sandbox. A name that is not a container name is refused (the side's pages then do not load). */
+async function sideSandboxName(input: Pick<BrowserEvidenceWorkInput, "sandboxNameNow">, sandboxName: string): Promise<string> {
+  const name = input.sandboxNameNow === undefined ? sandboxName : await input.sandboxNameNow();
+  if (name === undefined || !CONTAINER_NAME.test(name)) throw new Error("the clean round's container has no usable name");
+  return name;
 }
