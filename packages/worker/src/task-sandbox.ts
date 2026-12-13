@@ -21,6 +21,8 @@ import { modelHostAddHostArgs, type ModelHostBlock } from "./model-helper-block.
 import { assertNoInstallSecrets } from "./install-secrets.js";
 import { packageCacheEnvironment } from "./package-cache.js";
 import { SANDBOX_CACHE_DIRECTORY, homeCacheEnvironment } from "./home-cache.js";
+import { proofEnvironment, proofRuntimeFor, proofStoreRoot } from "./proof-tools.js";
+import { toolStoreRoot } from "./tool-store.js";
 
 /**
  * Ruling R56: on an EC2 worker, code the task controls (the agent's shell, project setup and readiness commands, project
@@ -95,12 +97,19 @@ export const SANDBOX_UNSET_ENVIRONMENT: readonly string[] = ["NODE_ENV"];
  * into the repository. The folder holds a `.gitignore` of `*`, so a repository at the workspace root never sees it as a change.
  */
 export const SANDBOX_PYTHON_USER_BASE_DIRECTORY = ".agentx-python";
+/** "work": the agent's shell, setup and readiness. "proof": the checks and the sealed rounds (see sandboxCommandOptions). */
+export type SandboxCommandKind = "work" | "proof";
 /**
  * What every customer command in a sandbox of the workspace `rootPath` starts with: no NODE_ENV (Bug F), the Python user site (Bug K), and that site's bin AFTER the image's PATH (M2), so a
  * program the task planted there cannot stand in for a tool the image has. One definition for the working sandbox and the sealed check round (check-round-runners.ts).
  */
-export function sandboxCommandOptions(rootPath: string): ContainerCommandOptions {
+export function sandboxCommandOptions(rootPath: string, kind: SandboxCommandKind = "work"): ContainerCommandOptions {
   const base = join(resolve(rootPath), SANDBOX_PYTHON_USER_BASE_DIRECTORY);
+  // TOOL-STORE: a "proof" command (a check, a sealed round) gets its tools from the image and the read-only tool store only, and clean homes for the tools whose home holds config or binaries (proof-tools.ts). The agent's shell, setup and
+  // readiness are "work" commands and keep the writable cache, for speed.
+  if (kind === "proof") {
+    return { target: "sandbox", unsetEnvironment: SANDBOX_UNSET_ENVIRONMENT, defaultEnvironment: { ...homeCacheEnvironment(rootPath), ...proofEnvironment(rootPath, proofStoreRoot()), PYTHONUSERBASE: base, ...packageCacheEnvironment(rootPath) }, pathSuffix: [join(base, "bin")], runtimeFor: (cwd) => proofRuntimeFor(rootPath, cwd) };
+  }
   // PR-5: a repository whose own files ask for another Node, Java or Python than the image's default gets it (runtime-select.ts); every other command is unchanged.
   // Private packages P2a: and the package caches' environment (package-cache.ts). HOME-CACHES: and every other tool's download cache under `.agentx-cache` (home-cache.ts); a project's own `env` wins over all of them.
   return { target: "sandbox", unsetEnvironment: SANDBOX_UNSET_ENVIRONMENT, defaultEnvironment: { ...homeCacheEnvironment(rootPath), PYTHONUSERBASE: base, ...packageCacheEnvironment(rootPath) }, pathSuffix: [join(base, "bin")], runtimeFor: (cwd) => runtimeFor(rootPath, cwd) };
@@ -271,6 +280,8 @@ export interface TaskSandboxRunInput {
    * real host. Absent: no block, as every sandbox before. The block is judged again here (a wildcard, an address that is not the helper's .9 or the dropped one, a name that is not a plain host: refused).
    */
   modelBlock?: ModelHostBlock;
+  /** TOOL-STORE: the machine's tool store (tool-store.ts), mounted READ-ONLY at its own path. Absent: no store on this machine. */
+  toolStore?: string | undefined;
 }
 
 /** The most DNS servers a sandbox is given (a resolver uses at most three). */
@@ -289,6 +300,9 @@ function memoryArgs(hostMemoryBytes: number): string[] {
   const limit = sandboxMemoryLimit(hostMemoryBytes);
   return limit === undefined ? [] : ["--memory", limit, "--memory-swap", limit];
 }
+
+/** TOOL-STORE: the `--volume` value of the machine's tool store, read-only at its own path (none when there is no store). */
+export const toolStoreVolumes = (toolStore: string | undefined): string[] => (toolStore === undefined ? [] : [`${toolStore}:${toolStore}:ro`]);
 
 /** The `docker run` arguments of a sandbox (R56). The workspace is the only mount, at its own path. */
 export function taskSandboxRunArgs(input: TaskSandboxRunInput): string[] {
@@ -312,6 +326,7 @@ export function taskSandboxRunArgs(input: TaskSandboxRunInput): string[] {
     "--cap-drop", "ALL",
     "--security-opt", "no-new-privileges",
     "--volume", `${input.rootPath}:${input.rootPath}`,
+    ...toolStoreVolumes(input.toolStore).flatMap((volume) => ["--volume", volume]),
     ...input.maskedPaths.flatMap((path) => ["--tmpfs", `${path}:${MASK_OPTIONS}`]),
     "--workdir", input.rootPath,
     "--entrypoint", SANDBOX_INIT,
@@ -435,13 +450,13 @@ export class TaskSandbox {
   }
 
   /** What every customer command in the sandbox starts without (NODE_ENV, Bug F) and with (the Python user site, Bug K), unless the command sets it itself. */
-  private commandOptions(): ContainerCommandOptions {
-    return sandboxCommandOptions(this.options.rootPath);
+  private commandOptions(kind: SandboxCommandKind = "work"): ContainerCommandOptions {
+    return sandboxCommandOptions(this.options.rootPath, kind);
   }
 
-  /** The agent's shell in the sandbox. */
-  bashOperations(): BashOperations {
-    return containerBashOperations(this.exec, this.commandOptions());
+  /** The agent's shell in the sandbox; with `kind` "proof", a check's replay (tools from the image and the tool store only: sandboxCommandOptions). */
+  bashOperations(kind: SandboxCommandKind = "work"): BashOperations {
+    return containerBashOperations(this.exec, this.commandOptions(kind));
   }
 
   /** Where the agent's file tools run for this sandbox: as the sandbox's user, with the workspace as the only reachable root. */
@@ -453,8 +468,9 @@ export class TaskSandbox {
   }
 
   /** A project command (setup, readiness) in the sandbox. `session`: the group of lines it belongs to (shell-session.ts), whose shell lines share one shell session. */
-  runCommand(command: ProjectCommand, signal?: AbortSignal, session?: ShellSession): Promise<CommandResult> {
-    return runContainerCommand(this.exec, this.options.rootPath, command, signal, session === undefined ? this.commandOptions() : { ...this.commandOptions(), session });
+  runCommand(command: ProjectCommand, signal?: AbortSignal, session?: ShellSession, kind: SandboxCommandKind = "work"): Promise<CommandResult> {
+    const options = this.commandOptions(kind);
+    return runContainerCommand(this.exec, this.options.rootPath, command, signal, session === undefined ? options : { ...options, session });
   }
 
   /** Removes the container. Safe to call again, and when nothing started. */
@@ -516,6 +532,8 @@ export class TaskSandbox {
     }
     const root = resolve(this.options.rootPath);
     const environment = this.options.environment ?? process.env;
+    // TOOL-STORE: the machine's store is mounted read-only; a value that is not a plain path stops the start (never a mount option from a bad string).
+    const toolStore = toolStoreRoot(environment);
     const sharedNetwork = sandboxNetworkFromEnvironment(environment);
     // L4-NETG: on a gateway-mode worker the only network is the internal one and the only name server the gateway; a run network of its own (a bridge with a way out) is refused, and nothing falls back to `agentx-task`.
     const gateway = gatewayEgressFor(environment);
@@ -540,7 +558,7 @@ export class TaskSandbox {
       }
     }
     const result = await this.docker.run(
-      taskSandboxRunArgs({ name: this.name, taskId: this.options.taskId, image, rootPath: root, maskedPaths, ...(gateway === undefined && dns !== undefined ? { dns } : {}), ...(resolvConfPath === undefined ? {} : { resolvConfPath, hostsPath: this.gatewayHostsPath! }), ...(this.options.network === undefined ? {} : { network: this.options.network }), ...(sharedNetwork === undefined ? {} : { sharedNetwork }), ...(this.options.modelBlock === undefined ? {} : { modelBlock: this.options.modelBlock.block }) }),
+      taskSandboxRunArgs({ name: this.name, taskId: this.options.taskId, image, rootPath: root, maskedPaths, ...(gateway === undefined && dns !== undefined ? { dns } : {}), ...(resolvConfPath === undefined ? {} : { resolvConfPath, hostsPath: this.gatewayHostsPath! }), ...(this.options.network === undefined ? {} : { network: this.options.network }), ...(sharedNetwork === undefined ? {} : { sharedNetwork }), ...(this.options.modelBlock === undefined ? {} : { modelBlock: this.options.modelBlock.block }), toolStore }),
       { timeoutMs: SANDBOX_START_TIMEOUT_MS },
     ).catch(async (error: unknown) => {
       await this.removeGatewayResolverFile();

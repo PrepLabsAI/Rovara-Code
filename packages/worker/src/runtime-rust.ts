@@ -34,3 +34,30 @@ export function chooseRust(versions: readonly Pick<ScanVersion, "tool" | "spec">
   const label = `${channel}${date ?? ""}`;
   return rustupAvailable ? { image: false, used: label } : { image: false, used: `needs ${label}`, refusal: `needs Rust ${label}; Rovara offers Rust ${DEFAULT_RUST}` };
 }
+
+export interface StoredRustChoice {
+  /** The tool store version to put on PATH; undefined when the image's own Rust is the answer (or for a refusal). */
+  stored?: string;
+  used: string;
+  refusal?: string;
+}
+
+const versionNumbers = (version: string): number[] => version.split(".").map(Number);
+const byVersion = (a: string, b: string): number => { const [x, y] = [versionNumbers(a), versionNumbers(b)]; for (let at = 0; at < 3; at += 1) if ((x[at] ?? 0) !== (y[at] ?? 0)) return (x[at] ?? 0) - (y[at] ?? 0); return 0; };
+
+/**
+ * The Rust a PROOF command runs with: the image's, or one of `stored` (the versions the tool store can hold). No rustup and no download: a channel that moves (`beta`, `nightly`, a dated nightly) or a version in neither place is
+ * refused in words. `1.85` is the newest stored 1.85.x; `1.85.1` is exactly that.
+ */
+export function chooseStoredRust(versions: readonly Pick<ScanVersion, "tool" | "spec">[], stored: readonly string[]): StoredRustChoice | undefined {
+  const spec = versions.find((entry) => entry.tool === "rust")?.spec;
+  if (spec === undefined) return undefined;
+  const offers = `Rovara offers Rust ${[...stored, DEFAULT_RUST].sort(byVersion).join(", ")}`;
+  const match = CHANNEL.exec(spec.trim().toLowerCase());
+  if (match === null) return { used: "needs a channel", refusal: `needs a Rust channel Rovara cannot read; ${offers}` };
+  const [, channel = "", date, host] = match;
+  if (date === undefined && host === undefined && (channel === "stable" || channel === DEFAULT_RUST || channel === DEFAULT_RUST.replace(/\.0$/u, ""))) return { used: DEFAULT_RUST };
+  const label = `${channel}${date ?? ""}`;
+  const found = date !== undefined || !/^\d/u.test(channel) ? undefined : stored.filter((version) => version === channel || version.startsWith(`${channel}.`)).sort(byVersion).pop();
+  return found === undefined ? { used: `needs ${label}`, refusal: `needs Rust ${label}; ${offers}` } : { stored: found, used: found };
+}

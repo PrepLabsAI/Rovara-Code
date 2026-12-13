@@ -77,6 +77,7 @@ import { createDockerCli, type DockerCli } from "./docker-cli.js";
 import type { CheckRunners } from "./verification/checks.js";
 import { hiddenWorkspaceDirectories } from "./workspace-state.js";
 import { assertNoInstallSecrets } from "./install-secrets.js";
+import { proofStoreRoot } from "./proof-tools.js";
 
 /** The artifact the usage record is written to after every sealed round (latest wins). s1-broker's evidence step reads it by this name. */
 export const TEST_SERVICES_USAGE_ARTIFACT = "test-services-usage.json";
@@ -1045,7 +1046,7 @@ export async function startTestServicesRun(config: TestServicesConfig, input: St
       plan = checkSandboxPlan({
         net, taskId: input.operationId, image: config.probeImage, guardImage: config.guardImage, rootPath: root, maskedPaths: await hiddenWorkspaceDirectories(root), filesDir: roundFiles.directory,
         helpers: roundHelpers.flatMap((helper) => helper.aliases.map((alias) => ({ alias, address: helper.address }))), sinkholeIp: runNetworkHelperIp(slot, SINKHOLE_HELPER_INDEX),
-        workingSandboxName: input.sandbox.name,
+        workingSandboxName: input.sandbox.name, toolStore: proofStoreRoot(),
       });
       await writeCheckSandboxFiles(plan);
       dnsStarted = true;
