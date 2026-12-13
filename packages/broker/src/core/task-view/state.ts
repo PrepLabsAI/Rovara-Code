@@ -4,7 +4,7 @@
 // Every word comes from the words table (`@agentx/contracts` `task-words.ts`). "Failed" and "Blocked" are never a pill: a blocked step is a decision (a person may retry) or Stopped (nobody can: the budget or the run limit);
 // any round the facts do not name is `working`, never a guess.
 import {
-  CI_FIX_ROUNDS_MAX, FEEDBACK_AUTO_ROUNDS_MAX, PHASES, REASON_WORDS, STATUS_LINES, STEPS, queuedNext, queuedStatusReason, WORKFLOW_BLOCK_REASONS, isRunLimitBlockReason, roundWords, workflowFixRounds,
+  CI_FIX_ROUNDS_MAX, FEEDBACK_AUTO_ROUNDS_MAX, PHASES, REASON_WORDS, STATUS_LINES, STEPS, machineLineWords, queuedNext, queuedStatusReason, WORKFLOW_BLOCK_REASONS, isRunLimitBlockReason, roundWords, workflowFixRounds,
   type PhaseKey, type PillKey, type QueueReason, type RoleKey, type StepRow, type StepStateKey, type TaskStatus, type WorkflowSnapshot,
 } from "@agentx/contracts";
 import type { GrowthOwed } from "../merge/grown-owed.js";
@@ -24,6 +24,8 @@ export interface StandingFacts {
   /** The task waits for money (the budget pause). */
   budgetPaused: boolean;
   failedPrepare: boolean;
+  /** The failed preparation never got a machine in time (the dispatch gave up, or it waited its whole time in the machine line): the status says so and does not blame the repository. */
+  noMachine?: boolean | undefined;
   /** A decision waits: a plan to approve, questions to answer, findings, a feedback card, a stopped step a person may retry. Read from the stored task (`needsPersonOf`). */
   needsPerson: boolean;
   /** Who the decision waits on when the reader is not that person. Absent: the task owner. */
@@ -52,6 +54,8 @@ export interface StandingFacts {
   stoppedByPerson?: boolean | undefined;
   /** LOST-RUN-ACTUAL-SPEND: the step's last run was lost through no fault of the person (the host knows: its worker machine stopped). The status then says so and offers Retry (`STATUS_LINES.runLost`, code `RUN_LOST_CODE`). */
   runLost?: boolean | undefined;
+  /** The run the task waits on is in the machine line (no worker machine was free: the install's limit, or EC2 had none): its place in that line, 1 being next. Set with `wait: "no_machine"`. */
+  machineLine?: { position: number } | undefined;
   /** The task waits in its person's queue (it holds no workspace and has spent nothing): its place in line, 1 being next. Every other fact is then empty. */
   queued?: { position: number; /** Why it waits (`QueueReason`); absent: not known. */ reason?: QueueReason | undefined } | undefined;
 }
@@ -84,6 +88,12 @@ function waitOf(facts: StandingFacts): SystemWait | undefined {
 }
 
 const WAIT_REASONS: Record<SystemWait, string> = { no_machine: REASON_WORDS.waitMachine, rate_limit: REASON_WORDS.waitRateLimit, allowance: REASON_WORDS.waitAllowance, slack_check: REASON_WORDS.waitSlack, start_reviews: REASON_WORDS.waitStartReviews, start_step: REASON_WORDS.waitStartStep };
+
+/** The reason a system wait gives: a machine wait that has a place in the machine line says the place. */
+const waitReasonOf = (facts: StandingFacts): string => {
+  const wait = waitOf(facts)!;
+  return wait === "no_machine" && facts.machineLine !== undefined ? machineLineWords(facts.machineLine.position) : WAIT_REASONS[wait];
+};
 
 const FIX_STAGES: readonly string[] = ["IMPLEMENT", "VERIFY", "REVIEW", "PULL_REQUEST"];
 const REVIEW_FIX_STAGES: readonly string[] = ["IMPLEMENT", "VERIFY", "REVIEW"];
@@ -172,6 +182,8 @@ function pillOfFacts(facts: StandingFacts, status: TaskStatus, spent: boolean): 
   if (isClosed(facts)) return "closed";
   if (facts.failedPrepare || facts.budgetPaused || spent || facts.stoppedByPerson === true) return "stopped";
   if (workflow === undefined) {
+    // The first preparation waits in the machine line: the task has started and has not begun, so it says it waits for a machine.
+    if (facts.machineLine !== undefined) return "waiting";
     switch (status.state) {
       case "needs_you": return "decision";
       case "paused_budget": case "failed": case "finished_run": return "stopped";
@@ -241,7 +253,7 @@ function refinedStatus(facts: StandingFacts, base: TaskStatus, pill: PillKey | "
   // The status line and the pill agree: a task that waits on a person says so even where the old switch read the stage (review findings, a feedback card on the pull request).
   if (pill === "decision" && base.state !== "needs_you") return { state: "needs_you", ...(feedbackDecisionLine(workflow) ?? STATUS_LINES.decisionWaiting) };
   if (spent && !facts.budgetPaused && workflow !== undefined) return { state: "paused_budget", ...STATUS_LINES.spendStopped };
-  if (pill === "waiting") return { ...base, reason: WAIT_REASONS[waitOf(facts)!] };
+  if (pill === "waiting") return { ...base, reason: waitReasonOf(facts) };
   if (pill === "fixing") return { ...base, reason: fixOf(facts)! };
   if (pill === "working" && workflow?.stage === "PLAN" && facts.planRevisionsUsed > 0) return { ...base, reason: REASON_WORDS.fullerPlan };
   return base;
@@ -252,7 +264,7 @@ export function stateOf(facts: StandingFacts): TaskState {
   if (facts.queued !== undefined) return { status: { state: "queued", reason: queuedStatusReason(facts.queued.position, facts.queued.reason), next: queuedNext(facts.queued.reason), nextOthers: STATUS_LINES.queued.nextOthers }, pill: "waiting", role: "task_owner" };
   const workflow = facts.workflow;
   const spent = blockedOnSpend(workflow);
-  const base = statusOfTask({ workflow, ...(facts.failedPrepare ? { failedPrepare: {} } : {}), budgetPaused: facts.budgetPaused }, "running", { ended: isClosed(facts) });
+  const base = statusOfTask({ workflow, ...(facts.failedPrepare ? { failedPrepare: facts.noMachine === true ? { noMachine: true as const } : {} } : {}), budgetPaused: facts.budgetPaused }, "running", { ended: isClosed(facts) });
   const pill = pillOfFacts(facts, base, spent);
   const status = refinedStatus(facts, base, pill, spent);
   const role = facts.askedRole ?? "task_owner";

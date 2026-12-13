@@ -347,6 +347,29 @@ clean. Absent `drain` means the queue is on; remove it (or set it false) after t
 rollback that skipped the drain, roll forward: the rows are still there, so the pump grants them, or ends them with the
 fixed words once they have waited 6 hours (24 hours for background work).
 
+The machine-shortage release (beta 12-12) adds three optional fields to a workspace's `SESSION` row: `firstReadyAt` (kept for
+the life of the session's volume), and `failureKind` with `failedAt` (on a FAILED generation). The session parse is strict, so
+code older than that release fails to read any row that carries one of them: for the few minutes of a deploy where an older
+Lambda still runs, its reads of such rows fail and are tried again; after a rollback below the release they keep failing. Before
+rolling the control plane back below it, remove the three fields from every `SESSION` row that has one. The scan is read-only;
+run the update once for each item it returns, with that item's `pk` and `sk`:
+
+```sh
+aws dynamodb scan --table-name "$STATE_TABLE_NAME" --consistent-read \
+  --filter-expression "#et = :s AND (attribute_exists(#fr) OR attribute_exists(#fk) OR attribute_exists(#fa))" \
+  --expression-attribute-names '{"#et":"entityType","#fr":"firstReadyAt","#fk":"failureKind","#fa":"failedAt"}' \
+  --expression-attribute-values '{":s":{"S":"SESSION"}}' \
+  --projection-expression "pk, sk"
+
+aws dynamodb update-item --table-name "$STATE_TABLE_NAME" \
+  --key '{"pk":{"S":"<pk>"},"sk":{"S":"<sk>"}}' \
+  --update-expression "REMOVE #fr, #fk, #fa" \
+  --expression-attribute-names '{"#fr":"firstReadyAt","#fk":"failureKind","#fa":"failedAt"}'
+```
+
+If the scan response carries a `LastEvaluatedKey`, repeat it with `--exclusive-start-key` set to it before treating an empty
+page as clean. Rolled forward again, a session READY before the rollback is still never formatted: it keeps `lastActivityAt`.
+
 Spec 014 phase 14c part 2 turns the action gate on. Operator notes:
 
 - In the Slack app's **Interactivity & Shortcuts** settings, turn Interactivity on and set the
