@@ -10,7 +10,7 @@
 // with `needs Gradle 8.14; Rovara could not provide it`: couldn't-run, never a download that fails inside the round. Nothing here runs a process; a version only reaches a URL through a strict pattern (tool-store.ts).
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { lstat, mkdir, open, symlink } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, symlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
 import type { DistributionTool, StoreView } from "./tool-store.js";
@@ -124,9 +124,12 @@ const sha256Of = async (path: string): Promise<string> => {
 const WRAPPER_PROGRAMS: Readonly<Record<DistributionTool, readonly string[]>> = { gradle: ["gradlew"], maven: ["mvnw"] };
 const WORDS: Readonly<Record<DistributionTool, string>> = { gradle: "Gradle", maven: "Maven" };
 export interface WrapperRefusal { runs: (program: string) => boolean; sentence: string }
-export const refusal = (need: Pick<WrapperNeed, "tool" | "version">): WrapperRefusal => ({
+/** The fixed ending when the worker has no better reason. */
+const COULD_NOT_PROVIDE = "Rovara could not provide it";
+/** `detail`: the real reason the worker knows ("the download from downloads.gradle.org was blocked"), in the words that follow `needs Gradle 8.14.9; `; one line, at most 140 characters. */
+export const refusal = (need: Pick<WrapperNeed, "tool" | "version">, detail?: string): WrapperRefusal => ({
   runs: (program) => WRAPPER_PROGRAMS[need.tool].includes(program),
-  sentence: `needs ${WORDS[need.tool]} ${need.version ?? "in a wrapper file Rovara cannot read"}; Rovara could not provide it`,
+  sentence: `needs ${WORDS[need.tool]} ${need.version ?? "in a wrapper file Rovara cannot read"}; ${detail === undefined || !/^[^\n;]{1,140}$/u.test(detail) ? COULD_NOT_PROVIDE : detail}`,
 });
 
 /**
@@ -141,18 +144,21 @@ export async function provideWrappers(root: string, cwd: string, store: StoreVie
     const text = await readSmall(join(at, tool === "gradle" ? GRADLE_PROPERTIES : MAVEN_PROPERTIES), PROPERTIES_MAX_BYTES);
     const jarPresent = tool === "maven" && (await lstat(join(at, MAVEN_JAR)).catch(() => undefined))?.isFile() === true;
     const need = text === undefined ? { tool, problem: true as const } : wrapperNeed(tool, text, jarPresent);
-    if (need.problem === true || !(await serve(root, need, store, homes[tool]))) refusals.push(refusal(need));
+    if (need.problem === true) { refusals.push(refusal(need)); continue; }
+    const served = await serve(root, need, store, homes[tool]);
+    if (served !== true) refusals.push(refusal(need, served.detail));
   }
   return refusals;
 }
 
-/** Places one wrapper's distribution; false when it could not be had from anywhere that can be checked. */
-async function serve(rootPath: string, need: WrapperNeed, store: StoreView | undefined, home: string): Promise<boolean> {
+/** Places one wrapper's distribution; true, or why not (`detail`: the store's real reason when it has one) when it could not be had from anywhere that can be checked. */
+async function serve(rootPath: string, need: WrapperNeed, store: StoreView | undefined, home: string): Promise<true | { detail?: string }> {
   const url = need.url!;
   const archiveName = need.archiveName!;
   const zipFolder = join(home, DISTS, archiveName.replace(/\.zip$/u, ""), md5Base36(url));
   const got = store?.distribution === undefined ? undefined : await store.distribution(need.tool, need.key!);
   const installed = got === undefined || "failed" in got ? undefined : got;
+  const detail = got !== undefined && "failed" in got ? got.detail : undefined;
   // The store's bytes stand in for the repository's URL when that URL is the vendor's own, or when the repository pins exactly those bytes.
   const fromStore = installed !== undefined && (need.pin === undefined ? need.official === true : need.pin === installed.sha256) ? installed : undefined;
   if (fromStore !== undefined) {
@@ -164,16 +170,45 @@ async function serve(rootPath: string, need: WrapperNeed, store: StoreView | und
     }
     return true;
   }
-  // Gradle with a pin: the zip the agent's cache holds, only when its bytes are the pin. Its wrapper checks the pin again before it unpacks.
-  if (need.tool === "gradle" && need.pin !== undefined) {
-    const cached = join(resolve(rootPath), SANDBOX_CACHE_DIRECTORY, "gradle", DISTS, archiveName.replace(/\.zip$/u, ""), md5Base36(url), archiveName);
-    const found = await lstat(cached).catch(() => undefined);
-    if (found?.isFile() === true && await sha256Of(cached) === need.pin) { await linkInto(zipFolder, archiveName, cached); return true; }
-  }
-  return false;
+  if (await servedFromCache(rootPath, need, zipFolder)) return true;
+  return detail === undefined ? {} : { detail };
+}
+
+/** Gradle with a pin: the zip the agent's cache holds, only when its bytes are the pin. Its wrapper checks the pin again before it unpacks. True when it was placed. */
+async function servedFromCache(rootPath: string, need: WrapperNeed, zipFolder: string): Promise<boolean> {
+  if (need.tool !== "gradle" || need.pin === undefined) return false;
+  const archiveName = need.archiveName!;
+  const cached = join(resolve(rootPath), SANDBOX_CACHE_DIRECTORY, "gradle", DISTS, archiveName.replace(/\.zip$/u, ""), md5Base36(need.url!), archiveName);
+  const found = await lstat(cached).catch(() => undefined);
+  if (found?.isFile() !== true || await sha256Of(cached) !== need.pin) return false;
+  await linkInto(zipFolder, archiveName, cached);
+  return true;
 }
 
 async function linkInto(folder: string, name: string, target: string): Promise<void> {
   await mkdir(folder, { recursive: true });
   await symlink(target, join(folder, name));
+}
+
+const WRAPPER_SEARCH_DEPTH = 3;
+const WRAPPER_FOLDERS_MAX = 6;
+const WRAPPER_SEARCH_SKIP: ReadonlySet<string> = new Set([".git", "node_modules", "build", ".gradle", ".agentx-cache", "target"]);
+
+/**
+ * The folders of `root` (a real path, searched at most three levels down, at most six found) that hold a Gradle or a Maven wrapper's properties file: where a check would run a wrapper. Get ready asks the same question of each as a proof command
+ * does (`provideWrappers`), so a distribution that cannot be had shows at Get ready and not only when the checks run. Never follows a link.
+ */
+export async function wrapperFoldersIn(root: string): Promise<string[]> {
+  const found: string[] = [];
+  const queue: Array<{ folder: string; depth: number }> = [{ folder: root, depth: 0 }];
+  for (let at = 0; at < queue.length && found.length < WRAPPER_FOLDERS_MAX; at += 1) {
+    const { folder, depth } = queue[at]!;
+    const has = async (file: string): Promise<boolean> => (await lstat(join(folder, file)).catch(() => undefined))?.isFile() === true;
+    if (await has(GRADLE_PROPERTIES) || await has(MAVEN_PROPERTIES)) found.push(folder);
+    if (depth >= WRAPPER_SEARCH_DEPTH) continue;
+    for (const entry of (await readdir(folder, { withFileTypes: true }).catch(() => [])).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.isDirectory() && !WRAPPER_SEARCH_SKIP.has(entry.name)) queue.push({ folder: join(folder, entry.name), depth: depth + 1 });
+    }
+  }
+  return found;
 }

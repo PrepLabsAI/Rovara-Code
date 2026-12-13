@@ -14,7 +14,7 @@ import { execFile } from "node:child_process";
 import { lstat, mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import type { ProjectCommand } from "@agentx/contracts";
+import { SHELL_ARGS_PREFIX, SHELL_PROGRAM, type ProjectCommand } from "@agentx/contracts";
 import { SANDBOX_CACHE_DIRECTORY } from "./home-cache.js";
 import { inspectRepository } from "./private-install-plan.js";
 import { npmrcVariableNames, privateLibrariesOf, type PrivateLibrary } from "./private-libraries.js";
@@ -30,7 +30,7 @@ const INSTALL_SECONDS = 15 * 60;
 const KEY_FILE_MAX_BYTES = 8 * 1024 * 1024;
 const WALK_MAX_ENTRIES = 2_000_000;
 
-export type Ecosystem = "npm" | "yarn1" | "pnpm" | "pip" | "go" | "cargo" | "maven";
+export type Ecosystem = "npm" | "yarn1" | "pnpm" | "pip" | "go" | "cargo" | "maven" | "gradle";
 
 /** Files that name a tool version for a repository (the selector reads them: runtime-select.ts). They are part of the key: another pin is another entry. */
 const PIN_FILES: readonly string[] = [".nvmrc", ".node-version", ".python-version", ".tool-versions", "rust-toolchain", "rust-toolchain.toml", ".sdkmanrc", ".java-version", "runtime.txt"];
@@ -56,6 +56,32 @@ interface Recipe {
 
 const cacheFolder = (name: string): string => join(SANDBOX_CACHE_DIRECTORY, name);
 
+/**
+ * The init script of a Gradle prefetch, as lines with no single quote (they go through `printf '%s\n' '<line>' ...` of one shell line): a task on every project that resolves every resolvable configuration (compile and runtime classpaths,
+ * the compiler plugins' and the test runtime's), so the cache holds what a check will need. A configuration that cannot be resolved is named and skipped.
+ */
+export const GRADLE_RESOLVE_INIT_LINES: readonly string[] = [
+  "allprojects { p ->",
+  "  p.tasks.register(\"rovaraResolveAll\") {",
+  "    doLast {",
+  "      p.configurations.each { c ->",
+  "        if (c.canBeResolved) {",
+  "          try { c.resolve() } catch (Exception e) { println \"rovara: skipped ${c.name}: ${String.valueOf(e.message).readLines()[0]}\" }",
+  "        }",
+  "      }",
+  "    }",
+  "  }",
+  "}",
+];
+/**
+ * The prefetch's one shell line (a bash runs it; no `exit`, no `trap`, so it is the same in a session): the project's wrapper when it has one, else the image's gradle; the init script resolves everything (the line fails when it does not), then
+ * the test classes are compiled as a warm-up of the compiler's and the plugins' own classpaths (best effort: a build that does not compile is the change's to fix, not a reason to refuse the side). No daemon (every container is new).
+ */
+export const GRADLE_PREFETCH_SCRIPT = [
+  `init=$(mktemp) && printf '%s\\n' ${GRADLE_RESOLVE_INIT_LINES.map((line) => `'${line}'`).join(" ")} > "$init" && g=gradle && { [ ! -f ./gradlew ] || g='sh ./gradlew'; } && $g --no-daemon --console=plain --init-script "$init" rovaraResolveAll;`,
+  `status=$?; if [ $status -eq 0 ]; then $g --no-daemon --console=plain --init-script "$init" testClasses || true; fi; rm -f "$init"; [ $status -eq 0 ]`,
+].join(" ");
+
 const RECIPES: readonly Recipe[] = [
   { ecosystem: "npm", lockfiles: ["package-lock.json", "npm-shrinkwrap.json"], manifests: ["package.json"], data: ["npm"], words: "npm packages", steering: [".npmrc"],
     prefetch: (pinned) => [{ executable: "npm", args: [pinned ? "ci" : "install", "--ignore-scripts", "--no-audit", "--no-fund"] }],
@@ -75,6 +101,12 @@ const RECIPES: readonly Recipe[] = [
     prefetch: (pinned) => [{ executable: "cargo", args: pinned ? ["fetch", "--locked"] : ["fetch"] }], install: () => [] },
   { ecosystem: "maven", lockfiles: [], manifests: ["pom.xml"], data: [join("m2", "repository")], words: "Maven artifacts", steering: [join(".mvn", "extensions.xml"), join(".mvn", "maven.config"), join(".mvn", "jvm.config"), join(".mvn", "wrapper", "maven-wrapper.properties")],
     prefetch: () => [{ executable: "mvn", args: ["-B", "-q", "dependency:go-offline"] }], install: () => [] },
+  // Gradle (beta trial 4): the prefetch resolves every resolvable configuration of every project (the init script below) with the network, into `GRADLE_USER_HOME/caches/modules-2`, which is all of Gradle's home the round keeps (DEPENDENCY_DATA in
+  // proof-tools.ts links it into the clean proof home); the check then runs offline (`org.gradle.offline`, proof-tools.ts) from that copy. The project's own wrapper runs the prefetch when it has one (`gradlew` from the checkout of THIS side's
+  // commit, so the base side uses the base tree's wrapper and the same Gradle the check will be given), else the image's `gradle`. `gradle.lockfile` (dependency locking) pins the entry when there is one.
+  { ecosystem: "gradle", lockfiles: ["gradle.lockfile"], manifests: ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle.properties"], data: [join("gradle", "caches", "modules-2")], words: "Gradle dependencies",
+    steering: ["gradlew", join("gradle", "wrapper", "gradle-wrapper.properties"), join("gradle", "wrapper", "gradle-wrapper.jar"), join("gradle", "libs.versions.toml"), join("gradle", "verification-metadata.xml")],
+    prefetch: () => [{ executable: SHELL_PROGRAM, args: [...SHELL_ARGS_PREFIX, GRADLE_PREFETCH_SCRIPT] }], install: () => [] },
 ];
 
 /** One repository's dependency plan: what to prefetch, what the key is, and what a round installs from it. */
@@ -132,6 +164,25 @@ async function modulePoms(folder: string): Promise<string[]> {
   return found.sort();
 }
 
+/** Every Gradle script and version catalog below `folder` (`build.gradle`, a script plugin, a convention plugin's `*.gradle.kts`, `libs.versions.toml`, in the root, sub-projects, `buildSrc` and included builds), relative paths in a fixed order: they steer what the prefetch resolves and runs. Never follows a link; skips `.git`, `build`, `.gradle` and `node_modules`. */
+async function gradleScripts(folder: string): Promise<string[]> {
+  const found: string[] = [];
+  const stack = [""];
+  let seen = 0;
+  while (stack.length > 0) {
+    const at = stack.pop()!;
+    if ((seen += 1) > POM_WALK_MAX_FOLDERS) throw new Error("the repository has too many folders to key its Gradle projects");
+    for (const entry of await readdir(join(folder, at), { withFileTypes: true }).catch(() => [])) {
+      const path = at === "" ? entry.name : join(at, entry.name);
+      if (entry.isDirectory() && !GRADLE_WALK_SKIP.has(entry.name)) stack.push(path);
+      else if (entry.isFile() && GRADLE_SCRIPT.test(entry.name)) found.push(path);
+    }
+  }
+  return found.sort();
+}
+const GRADLE_WALK_SKIP: ReadonlySet<string> = new Set([".git", "build", ".gradle", "node_modules"]);
+const GRADLE_SCRIPT = /\.gradle(?:\.kts)?$|\.versions\.toml$/u;
+
 async function readKeyFile(path: string): Promise<Buffer | undefined> {
   const found = await lstat(path).catch(() => undefined);
   // A link or a file that is not a regular one is not read: the checkout is Rovara's, but the rule is the same as everywhere a file's bytes name something.
@@ -173,7 +224,7 @@ async function privateLibrariesFor(folder: string, chosenNode: Ecosystem | undef
 type KeyFile = { name: string; bytes: Buffer };
 const NODE: ReadonlySet<Ecosystem> = new Set<Ecosystem>(["npm", "yarn1", "pnpm"]);
 /** The files of a stack the clean round has no install recipe for (Bun's lockfiles too: package.json alone would be installed with npm, unpinned, which is not the project's install). */
-const UNSUPPORTED_LOCKS = ["build.gradle", "build.gradle.kts", "uv.lock", "poetry.lock", "Pipfile.lock", "composer.lock", "Gemfile.lock", "bun.lockb", "bun.lock"];
+const UNSUPPORTED_LOCKS = ["uv.lock", "poetry.lock", "Pipfile.lock", "composer.lock", "Gemfile.lock", "bun.lockb", "bun.lock"];
 
 /** The words of a repository whose stack the clean round cannot install: its checks do not run there (couldn't run), never run without their dependencies and read as failing code. */
 export const unsupportedStackRefusal = (file: string): string => `uses ${file}, which Rovara cannot install in a clean proof round yet, so its checks were not run on a clean copy`;
@@ -236,6 +287,7 @@ async function recipeManifests(folder: string, recipe: Recipe, lock: KeyFile | u
   if (lock === undefined && manifests.length === 0) return undefined;
   manifests.push(...await keyFilesIn(folder, recipe.steering ?? []));
   if (recipe.ecosystem === "maven") manifests.push(...await keyFilesIn(folder, await modulePoms(folder)));
+  if (recipe.ecosystem === "gradle") manifests.push(...await keyFilesIn(folder, await gradleScripts(folder)));
   return manifests;
 }
 
