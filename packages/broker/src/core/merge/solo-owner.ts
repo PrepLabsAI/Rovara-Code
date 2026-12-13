@@ -25,7 +25,7 @@ export const SOLO_OWNER_WORDS = {
   activity: (repository: string, number: number): string => `Merged ${repository} pull request ${String(number)} by the company owner without a second approval (only person in the company).`,
   /** The readiness answer's note when the second approval is waived (Code's own sentence; the website shows it as sent). */
   note: "You are the only person in this company, so Rovara doesn't need a second approval to merge this.",
-  githubRequires: "GitHub itself requires a review (or another branch rule) before this pull request can merge, so Rovara can't waive the second approval. Get it approved on GitHub.",
+  githubRequires: "GitHub needs an approving review before this can merge, so Rovara can't waive the second approval. Rovara never works around GitHub's rules: get it approved on GitHub.",
   /** The company's people changed (or could not be read) between the check and the merge itself. */
   changed: "The people in this company changed just now, so Rovara can't waive the second approval. Press Merge again in a minute, or get the pull request approved.",
   unreadable: "Rovara couldn't read GitHub's branch rules for this pull request just now, so it can't waive the second approval. Try again in a minute.",

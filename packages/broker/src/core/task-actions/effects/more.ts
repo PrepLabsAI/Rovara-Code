@@ -19,10 +19,26 @@ export const mergeWhen = (env: ActionEnv, task: TaskRecord): ActionBinding | und
 };
 export const mergeRisk = (): TaskActionRisk => "irreversible";
 
+/** The first open required pull request's address, when it is a plain https link (it is shown to the person as the way to see what holds the merge). */
+function openPullRequestUrl(task: TaskRecord): string | undefined {
+  const found = (task.workflow?.pullRequests ?? []).find((pullRequest) => pullRequest.required && pullRequest.state !== "MERGED");
+  return found !== undefined && /^https:\/\/[^\s<>]{1,300}$/u.test(found.url) ? found.url : undefined;
+}
+
+/** What a press that is not ready says: the merge core's own words and where to open the pull request. Undefined when the core gave no words (the registry's general refusal stands). */
+export function notReadyWordsOf(message: string | undefined, task: TaskRecord): string | undefined {
+  if (message === undefined || message.trim() === "") return undefined;
+  const text = /[.!?]$/u.test(message.trim()) ? message.trim() : `${message.trim()}.`;
+  const url = openPullRequestUrl(task);
+  return url === undefined ? text : `${text} Open the pull request: ${url}`;
+}
+
 export async function describeMerge(env: ActionEnv, caller: ActionCaller, task: TaskRecord): Promise<Description> {
   const readiness = await env.merge!.readiness(caller, task);
   if (!readiness.ready || readiness.heads === undefined || readiness.risk === undefined) {
-    throw agentXError("TASK_ACTION_NOT_OFFERED", "the pull requests are not ready to merge", { reason: "not_offered", writes: "none" });
+    // Say why (beta trial 4: a pull request GitHub blocked on a required review answered "That isn't available on this task now"): the readiness already holds the plain words, and the pull request is one tap away. Never a way around the rule.
+    const said = notReadyWordsOf(readiness.message, task);
+    throw agentXError("TASK_ACTION_NOT_OFFERED", "the pull requests are not ready to merge", { reason: "not_offered", writes: "none", ...(said === undefined ? {} : { said }) });
   }
   const lines = [
     "Merging puts the pull requests into their base branches on GitHub. This cannot be undone from Rovara.",
