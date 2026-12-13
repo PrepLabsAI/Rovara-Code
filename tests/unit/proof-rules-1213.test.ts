@@ -185,16 +185,17 @@ describe("owner 12-13: a page or signed-in check that couldn't run never pulls a
     const row = rowById(rows, "1");
     expect(row.result).toBe("proven");
     expect(row.ruleVerdict).toMatchObject({ result: "proven" });
-    expect(row.notes).toEqual(["the page check couldn't run: the check did not run on the change"]);
+    // (This plan links no tests to requirements, so the proven test also says it was matched by the reviewer.)
+    expect(row.notes).toEqual(["the page check couldn't run: the check did not run on the change", "matched by the reviewer, not by test name"]);
     expect(row.evidence.some((item) => item.kind === "page_check")).toBe(false);
     const record = buildProofSummary({ table: { rows, notTested: [] }, checkResults: [], pictures: [] });
-    expect(record.requirements[0]).toMatchObject({ id: "1", status: "proven", state: "proven", notes: ["the page check couldn't run: the check did not run on the change"] });
+    expect(record.requirements[0]).toMatchObject({ id: "1", status: "proven", state: "proven", notes: ["the page check couldn't run: the check did not run on the change", "matched by the reviewer, not by test name"] });
     const full: ProofSummary = { ...record, checks: [{ name: "unit", result: "pass", link: "" }] };
-    expect(proofLine(full)).toContain("Note: the page check couldn't run: the check did not run on the change.");
+    expect(proofLine(full)).toContain("Note: the page check couldn't run: the check did not run on the change");
     expect(proofLineForChannels(full)).toContain("Note: the page check couldn't run");
     const clean = buildProofSummary({ table: { rows: rowsOf(planOf({ claims: pagePlan.claims, checks: pagePlan.checks! }), PROVES_CHANGE, { reviewed: true }), notTested: [] }, checkResults: [], pictures: [] });
-    expect(clean.requirements[0]!.notes).toBeUndefined();
-    expect(proofLine({ ...clean, checks: [] })).not.toContain("Note:");
+    expect(clean.requirements[0]!.notes).toEqual(["matched by the reviewer, not by test name"]);
+    expect(proofLine({ ...clean, checks: [] })).not.toContain("couldn't run");
   });
   it("the PR's requirement table says it beside the verdict", () => {
     const parts = proofParts(workflowOf(), { plan: pagePlan, planOnly: true, testProof: stamped(PROVES_CHANGE), checkBaseRuns: { "proposed-1": "failed" }, testRules: { reviews: { [testReviewKey("proposed-1")]: REVIEWED }, testSources: [] } }, { files: [{ repository: "app", path: "app/main.py", added: 1, removed: 0 }, { repository: "app", path: "tests/test_new.py", added: 4, removed: 0 }], complete: true })!;
@@ -234,20 +235,20 @@ describe("owner 12-13: the ONE caveat model: no check that couldn't run, or a fa
     const caveats = new Map([["proposed-2", [{ kind: "service_not_started" as const, detail: "Postgres" }]]]);
     const set = row("UNKNOWN", { checkCaveats: caveats });
     expect(set.result).toBe("proven");
-    expect(set.notes).toEqual(["the check couldn't run: Rovara could not start Postgres"]);
+    expect(set.notes).toEqual(["the check couldn't run: Rovara could not start Postgres", "matched by the reviewer, not by test name"]);
   });
   // Kills: a prompt check with no key (or at its cap) lowering the requirement.
   it("a prompt check with no AI key leaves it Proven, with its note", () => {
     const set = row("UNKNOWN", { checkCaveats: new Map([["proposed-2", [{ kind: "prompt_check" as const, detail: "no_key" }]]]) });
     expect(set.result).toBe("proven");
-    expect(set.notes).toEqual(["the prompt check couldn't run: no AI key is set up for this project"]);
+    expect(set.notes).toEqual(["the prompt check couldn't run: no AI key is set up for this project", "matched by the reviewer, not by test name"]);
   });
   // Kills (owner rule: fakes add evidence, never a let-down): a failed fake-answered check overriding a real test's Proven.
   it("a fake-answered check that FAILED does not override a real test's Proven, and says so", () => {
     const fake = { checkDependencies: new Map([["proposed-2", [{ dependencyId: "stripe", trust: "made_by_rovara" as const }]]]) };
     const set = row("FAILED", fake);
     expect(set.result).toBe("proven");
-    expect(set.notes).toEqual(["a check against a Rovara-made fake of a service failed; that does not count against this requirement"]);
+    expect(set.notes).toEqual(["a check against a Rovara-made fake of a service failed; that does not count against this requirement", "matched by the reviewer, not by test name"]);
     // The record still counts the check as failed (the check did fail); only the requirement is not lowered.
     const record = buildProofSummary({ table: { rows: [set], notTested: [] }, checkResults: [], pictures: [] });
     expect(record.requirements[0]).toMatchObject({ status: "proven", notes: set.notes });

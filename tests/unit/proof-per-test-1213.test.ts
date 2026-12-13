@@ -2,7 +2,7 @@
 // on both sides never sinks another requirement; a requirement whose linked test did not change is Not proven; a check with no per-test report (or a requirement with no link) is read as before, with the review matching it, and says so.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { MATCHED_BY_REVIEWER_NOTE, PROOF_RULES_VERSION, parsePlanDocument, planBlockFromWire, planFromWire, proofLine, requirementProofOf, testMatchesLink, testRequirementProofOf, testReviewKey, type PlanDocument, type TestRequirementInput, type TestRequirementItem } from "@agentx/contracts";
+import { PROOF_RULES_VERSION, proofNote, parsePlanDocument, planBlockFromWire, planFromWire, proofLine, requirementProofOf, testMatchesLink, testRequirementProofOf, testReviewKey, type PlanDocument, type TestRequirementInput, type TestRequirementItem } from "@agentx/contracts";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import type { TestReviewOutcome } from "../../packages/contracts/src/test-review-verdict.js";
 import { buildProofSummary } from "../../packages/broker/src/core/proof/proof-summary.js";
@@ -10,6 +10,7 @@ import { proofParts, type ProofContext } from "../../packages/broker/src/core/pr
 import { testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { testReviewPrompt } from "../../packages/broker/src/core/build-step/test-review.js";
 
+const MATCHED = proofNote("matched_by_reviewer");
 const WRONG = "tests/auth.test.ts::rejects a wrong password";
 const UNKNOWN = "tests/auth.test.ts::rejects an unknown user";
 const LOCKED = "tests/auth.test.ts::rejects a locked account";
@@ -115,7 +116,8 @@ describe("the proof table and the record, from a per-test report", () => {
   it("only the wrong-password test changed: 1 is Proven, 2 and 3 are Not proven, on the table and the record", () => {
     const built = rows(true, [item(WRONG, "proves_change", "assertion_failed_on_old")]);
     expect(built.map((row) => [row.claimId, row.result])).toEqual([["1", "proven"], ["2", "passed"], ["3", "passed"]]);
-    expect(built[1]!.ruleVerdict).toMatchObject({ reason: "test_not_among_new", words: expect.stringContaining("not added or changed") });
+    expect(built[1]!.ruleVerdict).toMatchObject({ reason: "test_not_among_new" });
+    expect(built[1]!.ruleVerdict!.words).toContain("not added or changed");
     const record = buildProofSummary({ table: { rows: built, notTested: [] }, checkResults: [], pictures: [] });
     expect(record.requirements.map((requirement) => [requirement.id, requirement.status])).toEqual([["1", "proven"], ["2", "not_proven"], ["3", "not_proven"]]);
     expect(record.requirements[0]!.notes).toBeUndefined();
@@ -130,10 +132,10 @@ describe("the proof table and the record, from a per-test report", () => {
   it("with no links the whole check is read, and the proven rows say they were matched by the reviewer", () => {
     const built = rows(false, [item(undefined, "proves_change", "assertion_failed_on_old")]);
     expect(built.map((row) => row.result)).toEqual(["proven", "proven", "proven"]);
-    expect(built[0]!.ruleVerdict?.notes).toEqual([MATCHED_BY_REVIEWER_NOTE]);
+    expect(built[0]!.notes).toEqual([MATCHED]);
     const record = buildProofSummary({ table: { rows: built, notTested: [] }, checkResults: [], pictures: [] });
-    expect(record.requirements[0]!.notes).toEqual([MATCHED_BY_REVIEWER_NOTE]);
-    expect(proofLine({ ...record, checks: [] })).toContain(`Note: ${MATCHED_BY_REVIEWER_NOTE}.`);
+    expect(record.requirements[0]!.notes).toEqual([MATCHED]);
+    expect(proofLine({ ...record, checks: [] })).toContain(`Note: ${MATCHED}.`);
   });
 
   // Kills: the reviewer not being told which tests changed when it must match the requirement itself.

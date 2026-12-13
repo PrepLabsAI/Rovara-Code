@@ -809,7 +809,7 @@ const notesField = (notes: string[] | undefined): { notes?: string[] } => (notes
 
 /** The row's notes: the caveats of its checks and the page or signed-in checks the rule set aside, distinct, at most `PROOF_NOTES_MAX`; undefined when none. */
 function rowNotesOf(caveatNotesOfChecks: readonly string[], ruled: RequirementProofVerdict | undefined): string[] | undefined {
-  const all = [...new Set([...(ruled?.couldNotRun ?? []).map((entry) => entry.note), ...(ruled?.matchedByReviewer === true ? [proofNote("matched_by_reviewer")] : []), ...caveatNotesOfChecks])].slice(0, PROOF_NOTES_MAX);
+  const all = [...new Set([...(ruled?.couldNotRun ?? []).map((entry) => entry.note), ...caveatNotesOfChecks, ...(ruled?.matchedByReviewer === true ? [proofNote("matched_by_reviewer")] : [])])].slice(0, PROOF_NOTES_MAX);
   return all.length === 0 ? undefined : all;
 }
 
