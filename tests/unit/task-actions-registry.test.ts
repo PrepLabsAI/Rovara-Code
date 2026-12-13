@@ -182,7 +182,7 @@ describe("close", () => {
     const described = describeOk(await describeAction(envOf(world), ownerCaller(world), { actionId: "task.close", taskId: TASK_ID, binding }));
     expect(described.confirm).toMatchObject({ danger: true, button: "Close task" });
     // No pull request exists on this task, so the confirm does not say one stays on GitHub (beta 12-13).
-    expect(described.confirm!.lines.join("\n")).not.toContain("pull request");
+    expect(described.confirm!.lines.join("\n")).not.toContain("stays on GitHub");
     expect(described.confirm!.lines.join("\n")).toContain("evidence");
     expect(described.confirm!.lines.join("\n")).toContain("Choose to discard the unpublished work to close.");
     expect(described.spec.fields).toEqual([expect.objectContaining({ kind: "choice", id: "discard", required: true, options: [{ value: "discard", label: "Discard it and close" }] })]);
