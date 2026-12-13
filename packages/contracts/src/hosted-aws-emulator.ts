@@ -36,12 +36,12 @@ export const HOSTED_AWS_EMULATOR_BUILD = {
   /**
    * The snapshot commit (`snapshot/<first 12 of it>` on the fork): the fork's rovara/engine-<release> branch for CI. The build refuses a checkout that is not exactly this commit. The front at this commit is
    * engine-agnostic at run time (it starts whatever engine binary the image holds), but its service identification tables (front/services_gen.go) are generated from the service table of ONE release, so this commit
-   * must be the front regenerated for `AWS_EMULATOR_ENGINE_VERSION` (the fork's `gen -check` proves it against Code's table; they move together).
+   * must be the front regenerated for `AWS_EMULATOR_ENGINE_VERSION` (the fork's `gen -check` proves it against Code's table; the weekly updater, scripts/aws-emulator/weekly-update.sh, moves both together).
    */
   forkCommit: "49f9e2f59e1ef4d1f26681d83999bc7659ed7f46",
   /** The image's one platform: every Rovara machine is x86_64. */
   platform: "linux/amd64",
-  /** The sha256 of AWS's signed x86_64 package of the table's engine release (`aws-emulator_<AWS_EMULATOR_ENGINE_VERSION>-1_amd64.deb`), read after the gpgv VALIDSIG by the signer below (the Containerfile checks both again). */
+  /** The sha256 of AWS's signed x86_64 package of the table's engine release (`aws-emulator_<AWS_EMULATOR_ENGINE_VERSION>-1_amd64.deb`), read by scripts/aws-emulator/verify-engine-package.sh after the gpgv VALIDSIG by the signer below (the Containerfile checks both again). */
   engineDebSha256: "5f04ca25922d1f43a499e1ac643e7f0821db1cf01b999638ded8359bffa9cba8",
   /** The fingerprint of AWS's publishing key: the only key the package's signature may be by. */
   engineSignerFingerprint: "98BCF336A3BE53B734E967C52E5BF49BD940F624",
