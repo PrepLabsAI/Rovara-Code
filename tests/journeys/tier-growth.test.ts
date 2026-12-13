@@ -51,7 +51,7 @@ const tierReviews = (flow: FlowView) => (flow.quickChecks ?? []).filter((check) 
  * wiring (`core-host/hosted-tier-review.ts`: the task's own paid call over the gateway's agent route, its meter and cap), never through a reviewer put into the core's deps. Only the network is faked.
  * `mode`: answers, is down (503), or finds something that must be fixed. `spend`: whether the task's spending limit lets a call through (false: the gateway quotes a price no task cap can hold).
  */
-interface Reviewer { other: string[]; mode: "ok" | "down" | "problem" | "unreadable" | "old"; /** The security review is down while the code review answers. */ securityDown: boolean; spend: boolean; calls: Array<{ purpose: string; level: string | undefined; files: string[]; step: string | undefined; kind: string | undefined; ceiling: number | undefined; payer: string | undefined; models: string[] | undefined }> }
+interface Reviewer { other: string[]; mode: "ok" | "down" | "problem" | "unreadable" | "old"; /** The security review is down while the code review answers. */ securityDown: boolean; spend: boolean; /** Called as each review is answered (a test may move the clock there). */ onCall?: (purpose: string) => void; calls: Array<{ purpose: string; level: string | undefined; files: string[]; step: string | undefined; kind: string | undefined; ceiling: number | undefined; payer: string | undefined; models: string[] | undefined }> }
 const GATEWAY = "https://gateway.example";
 /** The install's agent model (the deployment parameter the hosted root reads: no model is named in product code). */
 const AGENT_MODEL = "claude-sonnet-4-6";
@@ -82,6 +82,7 @@ function installReviewer(w: JourneyWorld): Reviewer {
     if (reviewer.mode === "old") return new Response("{}", { status: 401 });
     if (reviewer.mode === "down" || (reviewer.securityDown && purpose === "security_review")) return new Response("{}", { status: 503 });
     if (reviewer.mode === "unreadable") return new Response("not json", { status: 200 });
+    reviewer.onCall?.(purpose);
     const findings = reviewer.mode === "problem" && purpose === "security_review" ? [{ text: "a secret is logged", mustFix: true }] : [];
     return Response.json({ content: [{ type: "text", text: JSON.stringify({ findings }) }], usage: { input_tokens: 400, output_tokens: 40 } });
   });
@@ -450,6 +451,21 @@ describe("tier growth on the normal flow (no lighter flow)", () => {
     const stopped = w.coreLogs.filter((line) => line["event"] === "tier_review.call_limit" && line["taskId"] === taskId);
     expect(stopped.length, "the stop is logged with its reason").toBeGreaterThan(0);
     expect(stopped[0], "naming the cap").toMatchObject({ limit: "head", max: REVIEWER_CALLS_PER_HEAD_MAX });
+    w.proof.assertAllCore();
+  }, 600_000);
+
+  it("TASK-STATE2 (beta 12-12): a review that answers after the pass's own time is kept, never paid for again; the next pass records it from the kept answer", async () => {
+    world = await createJourneyWorld({ modelGateway: { url: GATEWAY, model: AGENT_MODEL } });
+    const w = world;
+    const reviewer = installReviewer(w);
+    // The security review answers 25 s into its pass (the deployed pass has 20 s): from then on the pass's own store refuses every write, as `PassBudgetExhausted` did on the beta.
+    let late = true;
+    reviewer.onCall = (purpose) => { if (late && purpose === "security_review") { late = false; w.harness.world.clock.advance(25); } };
+    const { taskId, pullRequest } = await build(w, FILES(4));
+    expect(late, "the late answer happened").toBe(false);
+    for (let pass = 0; pass < 6 && tierReviews(await flowOf(w, taskId)).length === 0; pass += 1) await w.runJobs(1300, TIER_PASS_BUDGET_MS);
+    expect(tierReviews(await flowOf(w, taskId)).map((check) => check.detail), "recorded for this head from the kept answer").toEqual([`tier_review level=standard head=${pullRequest.commit}`]);
+    expect(reviewer.calls.map((call) => call.purpose).sort(), "paid for once: the late answer was kept, not bought again").toEqual(["code_review", "security_review"]);
     w.proof.assertAllCore();
   }, 600_000);
 
