@@ -30,6 +30,8 @@ export class FakeCloud {
   ssm = new Map<string, string>();
   /** AMIs of this account (DescribeImages with Owners self): id to its tags and state. */
   images = new Map<string, { tags: Record<string, string>; state: string }>();
+  /** AMI ids EC2 no longer knows (deregistered): DescribeImages naming one fails with InvalidAMIID.NotFound, as EC2 does. */
+  deregisteredImages = new Set<string>();
   s3 = new Map<string, Buffer>();
   ddb = new Map<string, Item>();
   sns: Array<{ subject: string; message: string }> = [];
@@ -134,6 +136,7 @@ export class FakeCloud {
         return { Volumes: [{ VolumeId: volume.id, State: volume.state, Tags: this.tags(volume.tags) }] };
       }
       case "DescribeImagesCommand": {
+        if ((input["ImageIds"] as string[]).some((id) => this.deregisteredImages.has(id))) throw Object.assign(new Error("The image id does not exist"), { name: "InvalidAMIID.NotFound" });
         const found = (input["ImageIds"] as string[]).flatMap((id) => this.images.has(id) ? [{ ImageId: id, State: this.images.get(id)!.state, Tags: this.tags(this.images.get(id)!.tags) }] : []);
         return { Images: found };
       }

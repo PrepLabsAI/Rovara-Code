@@ -472,6 +472,7 @@ describe("the worker AMI pin has one writer (agentx:autoRequalifyPin=machine-ima
     ["names an AMI that is not available", () => { cloud.ssm.set(PIN, MACHINE_AMI); cloud.images.set(MACHINE_AMI, { tags: MACHINE_TAG, state: "pending" }); }],
     ["names an AMI this account does not own", () => { cloud.ssm.set(PIN, MACHINE_AMI); }],
     ["does not exist yet", () => undefined],
+    ["names an AMI that was deregistered", () => { cloud.ssm.set(PIN, MACHINE_AMI); cloud.deregisteredImages.add(MACHINE_AMI); }],
   ])("launches from the public image when the pin %s, and never writes the pin", async (_name, arrange) => {
     arrange();
     oldInstallation();

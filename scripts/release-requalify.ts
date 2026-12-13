@@ -3,11 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { requalifyStepsFunctionName } from "../packages/contracts/src/runtime-requalify.js";
 
-// AUTOREQUALIFY release step. Right after the runtime deploy (which changes the worker and executor images the browser and API test machine was qualified on) the release starts the SAME `due` check the
-// daily schedule runs (infra/lib/runtime-requalify.ts, packages/broker/src/aws/runtime-requalify-steps.ts dueAction): it starts a renewal when a registration is near its end or the deployed images differ from
-// the last renewal's, and does nothing otherwise. It is safe to repeat (the execution is named by the day, and the renewal holds a lock), and it NEVER fails a release: where the renewal is not installed yet
-// (the control plane deploy that follows adds it), or the release role cannot invoke the function (AgentXReleasePipeline / the beta access stack not redeployed), it says so in the log and the daily
-// check at 06:00 UTC does the same job.
+// AUTOREQUALIFY release step. Right after the control plane deploy (the runtime deploy before it changes the worker and executor images the browser and API test machine was qualified on; the control plane
+// deploy installs or updates the renewal itself) the release starts the SAME `due` check the daily schedule runs (infra/lib/runtime-requalify.ts, packages/broker/src/aws/runtime-requalify-steps.ts dueAction):
+// it starts a renewal when a registration is near its end or the deployed images differ from the last renewal's, and does nothing otherwise. It runs after that deploy so a renewal never runs on while its own
+// Lambda and state machine are replaced. It is safe to repeat (the execution is named by the hour, and the renewal holds a lock), and it NEVER fails a release: where the renewal is not installed, or the
+// release role cannot invoke the function (AgentXReleasePipeline / the beta access stack not redeployed), it says so in the log and the daily check at 06:00 UTC does the same job.
 
 export const REQUALIFY_NOT_STARTED = "REQUALIFY-NOT-STARTED";
 
@@ -42,7 +42,7 @@ export function releaseRequalifyDueStep(inputs: RequalifyDueInputs): RequalifyDu
     ], true);
     if (invoked.status !== 0) {
       if (invoked.stderr.includes("ResourceNotFoundException")) {
-        inputs.log("REQUALIFY-DUE: the automatic renewal is not installed on this stack yet; the control plane deploy that follows installs it, and its daily check takes it from there.");
+        inputs.log("REQUALIFY-DUE: the automatic renewal is not installed on this stack; the control plane deploy installs it where the release data turns it on, and its daily check takes it from there.");
         return { status: "not-installed" };
       }
       return notStarted(inputs, `the due check could not be invoked: ${short(invoked.stderr)}`);

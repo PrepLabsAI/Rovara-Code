@@ -505,10 +505,10 @@ export async function releaseProduction(
         ? "4. Refuse to continue unless the protected VPC/EBS capacity foundation already exists."
         : "4. Create the protected VPC/EBS capacity foundation only when it does not exist.",
       "5. Refuse foundation drift on routine releases; publish the EC2 worker image and model settings to SSM.",
-      "5a. Right after the runtime deploy, invoke the automatic renewal's daily `due` check once (it renews the browser and API test machine when the images changed or a registration is near its end); a failure, or a renewal not installed yet, only warns.",
       "5b. Where AgentXApiAddress exists, refuse an empty or different PublicApiUrl, and a foundation firewall that does not allow its host.",
       "5c. Deploy AgentXMachineImage (created by the first release, the same in every environment), pin the machine image holding these images (or the one an earlier release baked) and start the bake for these images without waiting; a failure only warns.",
       "6. Update the control plane after the worker settings.",
+      "6a. Right after the control plane deploy, invoke the automatic renewal's daily `due` check once (it renews the browser and API test machine when the images changed or a registration is near its end); a failure, or a renewal not installed, only warns.",
       options.createSlackOrchestrator
         ? "7. Build or reuse the Slack orchestrator image and create or update AgentXSlackOrchestrator."
         : "7. If AgentXSlackOrchestrator exists, build or reuse its image and update it; otherwise skip it.",
@@ -618,12 +618,6 @@ export async function releaseProduction(
     "cdk.out/agentx-production-runtime-outputs.json",
   ]);
 
-  // AUTOREQUALIFY: the images the browser and API test machine was qualified on may just have changed; start the same `due` check the daily schedule runs, so this release renews at once. Never fails the release
-  // (and where the renewal is not installed yet, the control plane deploy below installs it). The literal is repeated for the catch because the import that holds the constant is itself inside the chain.
-  await import("./release-requalify.js")
-    .then(({ releaseRequalifyDueStep }) => releaseRequalifyDueStep({ runner, region: options.region, resourcePrefix: "agentx-production", log: (line) => process.stdout.write(`\n${line}\n`) }))
-    .catch((error: unknown) => process.stdout.write(`\nREQUALIFY-NOT-STARTED: ${error instanceof Error ? error.message : String(error)}\n`));
-
   // MACHINE-IMAGE (owner pick 10, PROD-CHECKLIST F3): the pipeline's own stack is part of every release, beta and production alike (never fails the release).
   deployMachineImageStack(runner, options, foundation);
   // MACHINE-IMAGE: starts the bake of the AMI holding these images and pins the one an earlier release started. It never fails the release: the import and every read are inside this promise
@@ -644,6 +638,12 @@ export async function releaseProduction(
   // means every worker booted after this point is the tolerant side of the window; a worker
   // already running keeps its image until the idle reaper stops it.
   deployControlPlane(runner, options, foundation, firewallContext, publicApiUrl, identity.Account, settings);
+  // AUTOREQUALIFY: the images the browser and API test machine was qualified on may just have changed; start the same `due` check the daily schedule runs, so this release renews at once. Never fails the release.
+  // After the control plane deploy, never before it: a renewal started earlier would run on while that deploy replaces the renewal Lambda's code and state machine under it (a run whose state the
+  // new code cannot read strands its runner and its lock), and it would launch from the pin before the machine image step moved it. The literal is repeated for the catch because the import that holds the constant is itself inside the chain.
+  await import("./release-requalify.js")
+    .then(({ releaseRequalifyDueStep }) => releaseRequalifyDueStep({ runner, region: options.region, resourcePrefix: "agentx-production", log: (line) => process.stdout.write(`\n${line}\n`) }))
+    .catch((error: unknown) => process.stdout.write(`\nREQUALIFY-NOT-STARTED: ${error instanceof Error ? error.message : String(error)}\n`));
   const slackOrchestratorImage = await releaseSlackOrchestrator(runner, options, identity.Account, revision, foundation, firewallContext, publicApiUrl, settings);
 
   const manifest: ProductionReleaseManifest = {

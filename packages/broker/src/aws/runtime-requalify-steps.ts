@@ -341,7 +341,10 @@ async function pinnedMachineImage(deps: RequalifyStepsDependencies): Promise<str
   try { pinned = (await deps.ssm.send(new GetParameterCommand({ Name: `${deps.config.workerSettingsPrefix}${QUALIFIED_AMI_SETTING_NAME}` }))).Parameter?.Value; }
   catch (error) { if ((error as { name?: string }).name === "ParameterNotFound") return undefined; throw error; }
   if (pinned === undefined || !AL2023_AMI.test(pinned)) return undefined;
-  const image = (await deps.ec2.send(new DescribeImagesCommand({ ImageIds: [pinned], Owners: ["self"] }))).Images?.[0];
+  // A pin naming an AMI that no longer exists (deregistered) is "not a machine image": the renewal launches from the public image instead of failing every day until the registration expires.
+  let image;
+  try { image = (await deps.ec2.send(new DescribeImagesCommand({ ImageIds: [pinned], Owners: ["self"] }))).Images?.[0]; }
+  catch (error) { if (/^InvalidAMIID\./u.test((error as { name?: string }).name ?? "")) return undefined; throw error; }
   const tagged = image?.Tags?.some((tag) => tag.Key === MACHINE_IMAGE_PURPOSE_TAG.key && tag.Value === MACHINE_IMAGE_PURPOSE_TAG.value) === true;
   return image?.ImageId === pinned && image.State === "available" && tagged ? pinned : undefined;
 }

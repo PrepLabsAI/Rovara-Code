@@ -2,7 +2,7 @@
 //  - the release data turns the renewal on, the same in both environments (and parity sees no difference);
 //  - the synthesized legacy install, with each environment's release context, has the machine, the daily schedule ENABLED, the four alarms wired to the operator topic, no `recordAmi` state and no write right on the pin;
 //  - the release role (production's, and beta's in its own account) may invoke exactly the renewal's function, and the progress report may read the runtime stack and no other new stack;
-//  - the release step starts the `due` check right after the runtime deploy, never fails the release, and says what happened.
+//  - the release step starts the `due` check right after the control plane deploy, never fails the release, and says what happened.
 import { readFileSync, writeFileSync } from "node:fs";
 import { App, Stack } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
@@ -167,10 +167,10 @@ describe("the release step that starts the due check", () => {
     expect(run({ body: { started: false, reason: "already-started" } }).result).toEqual({ status: "already-started", reason: "already-started" });
   });
 
-  it("where the renewal is not installed yet (the first release), it only says so", () => {
+  it("where the renewal is not installed, it only says so", () => {
     const { result, log } = run({ status: 254, stderr: "An error occurred (ResourceNotFoundException) when calling the Invoke operation: Function not found" });
     expect(result).toEqual({ status: "not-installed" });
-    expect(log.join("\n")).toContain("not installed on this stack yet");
+    expect(log.join("\n")).toContain("not installed on this stack");
   });
 
   it.each([
@@ -184,16 +184,17 @@ describe("the release step that starts the due check", () => {
     expect(log.join("\n")).toContain("06:00 UTC");
   });
 
-  it("is wired right after the runtime deploy, before the machine image step and the control plane deploy, and never fails the release", () => {
+  it("is wired right after the control plane deploy (never while that deploy replaces the renewal under a running execution), and never fails the release", () => {
     const source = readFileSync("scripts/release-production.ts", "utf8");
     const deploy = source.indexOf('"cdk.out/agentx-production-runtime-outputs.json"');
     const step = source.indexOf('import("./release-requalify.js")');
     const machineImage = source.indexOf("deployMachineImageStack(runner, options, foundation)");
     const controlPlane = source.indexOf("deployControlPlane(runner, options, foundation,");
     expect(deploy).toBeGreaterThan(0);
-    expect(step).toBeGreaterThan(deploy);
-    expect(step).toBeLessThan(machineImage);
+    expect(deploy).toBeLessThan(machineImage);
     expect(machineImage).toBeLessThan(controlPlane);
+    expect(step).toBeGreaterThan(controlPlane);
+    expect(step).toBeLessThan(source.indexOf("const slackOrchestratorImage = await releaseSlackOrchestrator("));
     expect(source).toContain(".catch((error: unknown) => process.stdout.write(`\\nREQUALIFY-NOT-STARTED:");
     expect(source).toContain('resourcePrefix: "agentx-production"');
     expect(legacyNaming().resourcePrefix).toBe("agentx-production");
