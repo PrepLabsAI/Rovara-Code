@@ -17,6 +17,8 @@ import { baselineCacheEnabled } from "../../core/test-env/switch.js";
 import type { TaskFlowDeps } from "../../core/task-flow/deps.js";
 
 import { dropBrowserEvidenceUpload, readBrowserEvidenceUpload } from "../../core/proof/browser-evidence-upload.js";
+import { browserPicturesOf } from "../../core/proof/proof-pictures.js";
+import type { ProofPictureInput } from "../../core/proof/proof-summary.js";
 import { pageChecksDigestOfDispatch, signedInChecksDigestOfDispatch, withPageChecksDigest, withSignedInDigest } from "../../core/proof/page-checks-digest.js";
 import { readEvidenceArtifact, type EvidenceRead } from "../../core/proof/evidence-artifacts.js";
 import { loadReviewBrowserEvidence } from "../../core/proof/browser-evidence-review.js";
@@ -39,6 +41,8 @@ export interface LocalEvidence {
   browserEvidenceLinesOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined, options: { taskLink?: string | undefined }): Promise<string[]>;
   /** Rung 2: the verdicts of the plan's page assertions of exactly this code and of exactly the page checks with this digest (ids and results only), or undefined when the pack holds none for them. */
   pageAssertionsOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined, pageChecksDigest: string | undefined): Promise<BrowserEvidenceAssertionRow[] | undefined>;
+  /** The pictures of the pack of exactly this code as the proof record carries them (one per page that was shown, each addressed `evidence:<sha256>`), or an empty list (none taken, another candidate's, or a pack that does not read). Read only. */
+  browserPicturesOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<ProofPictureInput[]>;
   /** The fixed reason the pack of exactly this code says its browser proof took no picture, or undefined (it took some, says nothing, or the pack does not read). */
   browserNotRunOf(task: Pick<TaskRecord, "ownerKey" | "workspaceId" | "taskId">, candidateDigest: string | undefined): Promise<BrowserEvidenceNotRunReason | undefined>;
   /** Rung 3: the signed-in units' rows (verdicts only) of exactly this code and exactly the signed-in checks with this digest, or undefined when the pack holds none for them. */
@@ -162,6 +166,10 @@ export function createLocalEvidence(options: {
     async pageAssertionsOf(task, candidateDigest, pageChecksDigest) {
       const read = await loadEvidenceRead(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest);
       return read?.status === "v2" ? pageAssertionOutcomesOfPack(read.pack, candidateDigest, pageChecksDigest) : undefined;
+    },
+    async browserPicturesOf(task, candidateDigest) {
+      const read = await loadEvidenceRead(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest);
+      return browserPicturesOf(read, candidateDigest);
     },
     async browserNotRunOf(task, candidateDigest) {
       const read = await loadEvidenceRead(blobs, { ownerKey: task.ownerKey, workspaceId: task.workspaceId, taskId: task.taskId }, candidateDigest);

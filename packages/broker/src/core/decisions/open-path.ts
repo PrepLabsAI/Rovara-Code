@@ -23,6 +23,18 @@ export function sessionPageUrl(origin: string | undefined, sessionId: string | u
   return `${base}${sessionOpenPath(sessionId)}`;
 }
 
+const TASK_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+
+/**
+ * The address of a task in the web app that does not depend on the web app's own session: `<origin>/t/<taskId>`. The web app keeps a session per person of its own (`/s/<id>`) and Code's `ses_<hex>` is none of them, so a link written
+ * outside the app (a pull request, which lives on) names the task and the app finds or makes the reader's session once Code has let them read it. Undefined when the base is not a plain https origin or the id is not a task id.
+ */
+export function taskPageUrl(origin: string | undefined, taskId: string | undefined): string | undefined {
+  const base = plainHttpsOrigin(origin);
+  if (base === undefined || taskId === undefined || !TASK_UUID.test(taskId)) return undefined;
+  return `${base}/t/${taskId}`;
+}
+
 /** HW5: a project's page, `<origin>/app/projects/<name>` (it holds the "Setup needs repair" card), for a message outside the app; undefined when the base is not a plain https origin or the name is not a project name. */
 export function projectPageUrl(origin: string | undefined, project: string | undefined): string | undefined {
   const base = plainHttpsOrigin(origin);

@@ -2,9 +2,10 @@
 //   - CHECKS: as it always was. `evidenceCapture` whenever this install keeps evidence, and the recipe when the project has one. The step REQUIRES the worker features (an older worker is refused the step, never sent a field it cannot read).
 //   - IMPLEMENT: only a project with a recipe WITHOUT a sign-in (a recipe with a sign-in counts as no recipe: no saved sign-in value ever enters a coding run's sandbox), and only an install that keeps evidence. The step requires
 //     NOTHING: a worker that does not list `task.browserEvidenceCoding.v1` (a previous-release worker refuses both fields on a coding run) still runs the task; the dispatcher drops the recipe, the flag and the upload action
-//     for it (`browserEvidenceUnsupportedBy`). A project with no recipe is sent exactly what it was.
+//     for it (`browserEvidenceUnsupportedBy`). A project with no recipe is sent exactly what it was. The approved plan's page checks ride with that recipe too (`pageChecksMember`), so a task with no CHECKS rerun still gets a verdict
+//     for each of them from the capture it already takes; a worker that cannot take them is sent the run without them (`withoutUnsupportedPageChecks`).
 // Either way the capability names the `browser-evidence` upload for THIS operation only (the saved sign-in only for a verification run).
-import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type PlanDocument, type WorkflowSnapshot, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_SIGNED_IN_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, SignedInDispatchSchema, type PageCheck, type SignedInDispatch } from "@agentx/contracts";
+import { BROWSER_EVIDENCE_CODING_FEATURE, BROWSER_EVIDENCE_FEATURE, BROWSER_EVIDENCE_VIDEO_FEATURE, EVIDENCE_CAPTURE_FEATURE, type BrowserEvidenceNotRunReason, type BrowserEvidenceRecipe, type PlanDocument, type WorkflowSnapshot, BROWSER_EVIDENCE_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_CODING_ASSERTIONS_FEATURE, BROWSER_EVIDENCE_SIGNED_IN_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, SignedInDispatchSchema, type PageCheck, type SignedInDispatch } from "@agentx/contracts";
 import type { TaskFlowDeps } from "../task-flow/deps.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { approvedCodingPlan } from "./plan-input.js";
@@ -49,10 +50,14 @@ export async function browserNotRunPart(deps: Pick<TaskFlowDeps, "artifacts" | "
   return browserNotRun === undefined ? {} : { browserNotRun };
 }
 
-/** Rung 2: the plan's page checks as the dispatch member, only for a verification run of a recipe with no sign-in (assertions are for signed-out pages only). */
-function pageChecksMember(mode: "CHECKS" | "IMPLEMENT", recipe: BrowserEvidenceRecipe | undefined, plan: PlanDocument | undefined): { browserEvidencePageChecks?: PageCheck[] } {
+/**
+ * Rung 2: the plan's page checks as the dispatch member, for a recipe with no sign-in (assertions are for signed-out pages only), in the run that takes the pictures: a verification run (CHECKS) and a coding run (IMPLEMENT, which
+ * takes them at its end). A task whose plan has page checks but no CHECKS rerun (`e2e.required` off, the common case) is judged from the coding run's own capture: the same executor, the same base-and-change comparison, the same
+ * broker-bound digest (`pageChecksDigestOfDispatch`), so the verdicts are as trusted as the pictures beside them. No extra run is paid for.
+ */
+function pageChecksMember(recipe: BrowserEvidenceRecipe | undefined, plan: PlanDocument | undefined): { browserEvidencePageChecks?: PageCheck[] } {
   const checks = plan?.pageChecks;
-  return mode === "CHECKS" && recipe !== undefined && recipe.signIn === undefined && checks !== undefined && checks.length > 0 ? { browserEvidencePageChecks: [...checks] } : {};
+  return recipe !== undefined && recipe.signIn === undefined && checks !== undefined && checks.length > 0 ? { browserEvidencePageChecks: [...checks] } : {};
 }
 
 /**
@@ -81,9 +86,9 @@ export async function browserEvidencePart(deps: Pick<TaskFlowDeps, "keepEvidence
   return {
     capture,
     payload: { ...(capture ? { evidenceCapture: true as const } : {}), ...(recipe === undefined ? {} : { browserEvidence: recipe }),
-      // Rung 2: the APPROVED plan's page checks (`approvedPlanOf` reads the structured plan of a recorded approval only), for a verification run of a recipe with no sign-in: assertions are for signed-out pages only. The run is never refused for them
+      // Rung 2: the APPROVED plan's page checks (`approvedPlanOf` reads the structured plan of a recorded approval only), for a verification or a coding run of a recipe with no sign-in: assertions are for signed-out pages only. The run is never refused for them
       // (`withoutUnsupportedPageChecks` drops them for a worker that cannot take them), so a task never waits on a check that is not there.
-      ...pageChecksMember(mode, recipe, plan), ...(capture ? await signedInMember(deps, task, mode, recipe, plan) : {}) },
+      ...pageChecksMember(recipe, plan), ...(capture ? await signedInMember(deps, task, mode, recipe, plan) : {}) },
     requires: mode === "IMPLEMENT" ? [] : [...(capture ? [EVIDENCE_CAPTURE_FEATURE] : []), ...recipeFeatures(recipe)],
     extraActions: recipe === undefined ? [] : recipe.signIn === undefined ? ["browser-evidence"] : ["browser-evidence", "browser-evidence-sign-in"],
   };
@@ -100,9 +105,14 @@ export function browserEvidenceUnsupportedBy(spec: { kind: string; payload: Reco
   return !features.includes(BROWSER_EVIDENCE_CODING_FEATURE) || !features.includes(BROWSER_EVIDENCE_FEATURE) || !features.includes(EVIDENCE_CAPTURE_FEATURE) || ((recipe as { video?: unknown }).video !== undefined && !features.includes(BROWSER_EVIDENCE_VIDEO_FEATURE));
 }
 
-/** A verification run's page checks go only to a worker that lists the feature (its executor image evaluates them); an older worker runs the pictures as it always did, and the assertions read "not run". The drop is logged. */
+/**
+ * A run's page checks go only to a worker that lists the feature (its executor image evaluates them): `task.browserEvidenceAssertions.v1` for a verification run, `task.browserEvidenceCodingAssertions.v1` for a coding run (a worker with
+ * only the first refuses the field on a coding run, its strict parse). An older worker runs the pictures as it always did, and the assertions read "not run". The drop is logged.
+ */
 export function withoutUnsupportedPageChecks(payload: Record<string, unknown>, features: readonly string[], log: (entry: { event: string }) => void): void {
-  if (payload["browserEvidencePageChecks"] === undefined || features.includes(BROWSER_EVIDENCE_ASSERTIONS_FEATURE)) return;
+  if (payload["browserEvidencePageChecks"] === undefined) return;
+  const coding = payload["workflowMode"] === "IMPLEMENT";
+  if (features.includes(coding ? BROWSER_EVIDENCE_CODING_ASSERTIONS_FEATURE : BROWSER_EVIDENCE_ASSERTIONS_FEATURE)) return;
   delete payload["browserEvidencePageChecks"];
   log({ event: "browser_evidence_page_checks_dropped_unsupported_worker" });
 }
@@ -130,5 +140,7 @@ export function withoutUnsupportedBrowserEvidence(unsupported: boolean, payload:
   if (!unsupported) return;
   delete payload["browserEvidence"];
   delete payload["evidenceCapture"];
+  // The page checks only ever go with the recipe (the contract refuses them alone).
+  delete payload["browserEvidencePageChecks"];
   log({ event: "browser_evidence_dropped_unsupported_worker" });
 }

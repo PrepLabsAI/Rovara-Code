@@ -1639,7 +1639,7 @@ async function runTask(
       const captureBrowserEvidence = codingRecipe === undefined ? undefined
         : async (candidate: readonly CandidateRepository[]): Promise<void> => {
           await saveStageBrowserEvidence({
-            recipe: codingRecipe, repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep), candidate, rootPath: canonicalRoot, runners: checkRunners, sandboxName: sandbox?.name, dependencies,
+            recipe: codingRecipe, pageChecks: invocation.payload.browserEvidencePageChecks, repositories: candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase, candidateSweep), candidate, rootPath: canonicalRoot, runners: checkRunners, sandboxName: sandbox?.name, dependencies,
             discardReports: async () => { await discardCheckReports(readiness, canonicalRoot, candidateInputs(manifest, canonicalRoot, invocation.payload.workflowBase)).catch(() => undefined); },
             docker: dependencies.docker ?? fileToolsDocker, signal: verificationStop.signal, budgetMs: checkBudgetMs(), progress: (message) => emit("progress", { message }),
           });
