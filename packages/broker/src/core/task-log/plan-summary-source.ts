@@ -3,6 +3,7 @@
 import { TASK_LOG_PLAN_LINES_MAX, TASK_LOG_PLAN_LINE_MAX, untrustedDoubtedCheckIds, type DocumentStore, type OrgId, type WorkflowArtifact, type WorkflowCheckPolicy, type WorkflowSnapshot } from "@agentx/contracts";
 import { loadWorkflowDocument } from "../../developer/plan-document-reader.js";
 import { textReaderOf } from "../build-step/plan-input.js";
+import { readAutoServices } from "../test-env/auto-services.js";
 import { planCardOf } from "../task-view/plan-card.js";
 import { waitsOnAdminRule } from "../decisions/waiting-index.js";
 import { documentSummary } from "../decisions/plan-summary.js";
@@ -48,7 +49,8 @@ export function planSummarySourceOf(deps: PlanSummarySourceDeps): (orgId: OrgId,
     const summary = documentSummary(await loadWorkflowDocument(textReaderOf(deps.artifacts), artifact, {}).catch(() => undefined));
     if (summary === undefined) return undefined;
     // The one card (FABLE-ZERO-SETUP-AND-PLAN-UI-1210 3.5): a ticket is read by everyone on it, so no file names and no private cost.
-    const card = await planCardOf(textReaderOf(deps.artifacts), task as unknown as TaskRecord, { paths: false, money: undefined }).catch(() => undefined);
+    const autoServices = typeof task["project"] === "string" ? await readAutoServices({ store: deps.store as DocumentStore }, orgId, task["project"], taskId) : undefined;
+    const card = await planCardOf(textReaderOf(deps.artifacts), task as unknown as TaskRecord, { paths: false, money: undefined, autoServices }).catch(() => undefined);
     const found = await deps.gate.requirement(orgId, WORKFLOW_DOCUMENT_KIND, taskId);
     return {
       revision: workflow.revision, needed: summary.needed, lines: withDoubtedLine(summary.lines, workflow.checkPolicy), risk: found?.risk ?? "high", ...(card === undefined ? {} : { card }), ...(waitsOnAdminRule(task) ? { adminWait: true as const } : {}),

@@ -1,4 +1,4 @@
-525 record kinds: 170 company-scoped, 28 install-wide, 327 needs-company. 289 routes: 132 company-scoped, 12 install-wide, 145 needs-company.
+524 record kinds: 170 company-scoped, 28 install-wide, 326 needs-company. 289 routes: 132 company-scoped, 12 install-wide, 145 needs-company.
 
 # Company inventory (R4, public Code / code/next)
 
@@ -148,7 +148,6 @@ The membership-absent path and the seven original golden pairs keep their respon
 | record | pk:SLACK_INTAKE; entity:SLACK_INTAKE | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | pk:SLACK_LIMIT | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | pk:SLACK_THREAD | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
-| record | pk:STARTED_NOTICE | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | pk:TASK_INVITE | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | pk:THREAD | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. |
 | record | entity:TIER_CHECKS_DUE | needs-company | State table | no | - | T1: prove every read scoped before promoting this family; current coverage is not sufficient. #1650: the unscoped `TIER_CHECKS_DUE` partition is gone; the rows sit under companyScoped(company, TIER_CHECKS_DUE). |
@@ -1048,7 +1047,7 @@ A hit means a query does not itself prove per-row company isolation. It is not a
 | forwarding | packages/broker/src/core/branch-sync/sync-rules.ts:110:40:pk | pk | PR-SYNC-1: lists the `sync:` entries of one company's pull request index partition (built by prHeadKey from the checked company and repository key); it reads the entries that prHeadItems wrote, and each entry is checked against the company before it counts. | prHeadKey -> orgScoped(orgId, PR_HEAD#repository); countRunningSyncs; core-branch-sync-rules.test.ts |
 | forwarding | packages/broker/src/core/milestones/milestones.ts:117:34:pk | item.pk | Generic runtime pk forwarding; preserves caller/loaded record identity rather than assigning a new record family. | codeMilestoneKey, dueKey |
 | forwarding | packages/broker/src/core/milestones/milestones.ts:117:47:sk | item.sk | Runtime sort component forwarded within the feeding partition; not an independent record family. | codeMilestoneKey, dueKey |
-| forwarding | packages/broker/src/core/notifier/web-people.ts:22:36:pk | key.pk | Generic runtime pk forwarding; the follower partition is the session's own, built by agentSessionKey from the checked session's company. | agentSessionKey |
+| forwarding | packages/broker/src/core/notifier/web-people.ts:23:36:pk | key.pk | Generic runtime pk forwarding; the follower partition is the session's own, built by agentSessionKey from the checked session's company. | agentSessionKey |
 | forwarding | packages/broker/src/core/notifier/web-drain.ts:219:35:sk | sk | Runtime sort component forwarded within the feeding partition; not an independent record family. | agentSessionKey, pendingKey, sentKey, targetKey |
 | forwarding | packages/broker/src/core/notifier/web-drain.ts:687:107:sk | row.key.sk | Runtime sort component forwarded within the feeding partition; not an independent record family. | agentSessionKey, pendingKey, sentKey, targetKey |
 | forwarding | packages/broker/src/core/notify/pending-keys.ts:15:12:pk | key.pk | Generic runtime pk forwarding; the pending-queue partition is one fixed name (`NOTIFY_PENDING`), the row's company is the first part of its sort key. | pendingRowKey |
@@ -1510,7 +1509,7 @@ Every route below is `full` in the route table (DEC ANSWER-4), re-reads the call
 | forwarding | packages/broker/src/core/proof/eval-round-reader.ts:119:42:pk | (await location(workspaceId)).workspaceKey.pk | T1 location or stored row key; task-flow-company-keys and legacy lifecycle prove company/legacy selection | pk:WORKSPACE; core/task-flow/keys.ts; workspace-location.ts |
 | forwarding | packages/broker/src/core/proof/kept-test-proof.ts:23:45:pk | workspace.pk | T1 location: the caller passes `workspaceKeys(deps, task.workspaceId).workspaceKey` (test-review-run.ts `proofWithKeptTestRules`); task-flow-company-keys and legacy lifecycle prove company/legacy selection | pk:WORKSPACE; core/task-flow/keys.ts; workspace-location.ts |
 | forwarding | packages/broker/src/core/task-flow/stage-machine.ts:304:18:pk | workspace.pk | T1 location or stored row key; task-flow-company-keys and legacy lifecycle prove company/legacy selection | pk:WORKSPACE; core/task-flow/keys.ts; workspace-location.ts |
-| forwarding | packages/broker/src/core/task-flow/install-phase.ts:83:18:pk | workspace.pk | T1 location or stored row key; task-flow-company-keys and legacy lifecycle prove company/legacy selection | pk:WORKSPACE; core/task-flow/keys.ts; workspace-location.ts |
+| forwarding | packages/broker/src/core/task-flow/install-phase.ts:86:18:pk | workspace.pk | T1 location or stored row key; task-flow-company-keys and legacy lifecycle prove company/legacy selection | pk:WORKSPACE; core/task-flow/keys.ts; workspace-location.ts |
 | forwarding | packages/broker/src/core/task-flow/re-prepare.ts:61:18:pk | workspace.pk | T1 location or stored row key; task-flow-company-keys and legacy lifecycle prove company/legacy selection | pk:WORKSPACE; core/task-flow/keys.ts; workspace-location.ts |
 | forwarding | packages/broker/src/core/task-flow/re-prepare.ts:101:18:pk | workspace.pk | T1 location or stored row key; task-flow-company-keys and legacy lifecycle prove company/legacy selection | pk:WORKSPACE; core/task-flow/keys.ts; workspace-location.ts |
 | forwarding | packages/broker/src/aws/outbox-failure.ts:99:12:pk | resolved.key.pk | T1 round 4: the session lifecycle and workspace creation follow the WORKSPACE_COMPANY_POINTER to the scoped record (company checked, integrity logged); forwards that resolved scoped partition. | workspacePartition, workspaceKey, locateWorkspace, legacyWorkspaceKey; task-flow-company-keys.test.ts and task-flow-key-backfill.test.ts |
@@ -1609,3 +1608,4 @@ The document audit sink (`packages/broker/src/plugins/audit-sink/document/sink.t
 | kind | identity | expression | reason | constructors |
 | --- | --- | --- | --- | --- |
 | forwarding | packages/broker/src/core/audit-read/audit-read.ts:214:48:sk | range | The sort-key range of the company's own events partition: `beginsWith SEQ#` for the first page, `between SEQ#0 and the key below the last one shown` for a resumed page. Built here from a cursor this read made and checked (company, filters, a `SEQ#` key); a caller never supplies a key. | seqKeyPart |
+| forwarding | packages/broker/src/aws/slack-ingress.ts:91:37:pk | pk | Generic runtime pk forwarding; preserves caller/loaded record identity rather than assigning a new record family. | the caller's own key constructors (a keyed claim marker, one write) |

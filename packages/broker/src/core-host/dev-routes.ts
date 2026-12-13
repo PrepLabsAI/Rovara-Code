@@ -104,6 +104,7 @@ import type { TestEnvDeps } from "../core/test-env/deps.js";
 import type { ServiceCatalogSource } from "../core/test-env/dependency-plan.js";
 import { testEnvironmentView } from "../core/test-env/local-view.js";
 import { readProposal } from "../core/test-env/environment.js";
+import { readAutoServices } from "../core/test-env/auto-services.js";
 import { testServicesSwitchedOn } from "../core/test-env/test-services-switch.js";
 import { savedEnvPanel } from "../core/test-env/saved-env-panel.js";
 import { documentSavedEnvStore } from "../core/test-env/saved-env-store.js";
@@ -708,7 +709,9 @@ async function standingRead(target: Mounted, record: TaskRecord, caller: Deploye
 async function taskPlanCard(target: Mounted, record: TaskRecord, served: TaskStanding | undefined, money: TaskMoneyV1 | undefined, sourceCode: boolean, reader: { membership: CompanyMembership; caller: DeployedCaller }): Promise<{ card?: PlanCardView; unavailable?: string }> {
   if (served?.view.wait?.code !== "PLAN_APPROVAL") return {};
   try {
-    const read = await planCardResultOf(textReaderOf(target.blobs), record, { paths: sourceCode, money: money === undefined ? undefined : { limitUsd: taskCostOf(money)?.limitUsd }, log: (event) => flowLog(target.runtime.flow.deps, { level: "warn", ...event }) });
+    // The task's derived test services, for the card's `test_services` group (a read that fails leaves the group out).
+    const autoServices = await readAutoServices(target.runtime.flow.deps, target.runtime.companyId, record.project, record.taskId);
+    const read = await planCardResultOf(textReaderOf(target.blobs), record, { paths: sourceCode, autoServices, money: money === undefined ? undefined : { limitUsd: taskCostOf(money)?.limitUsd }, log: (event) => flowLog(target.runtime.flow.deps, { level: "warn", ...event }) });
     if (read.unavailable !== undefined) return { unavailable: read.unavailable.words };
     const card = read.card;
     // Only a reader who may approve is told what the approve door will ask of them.
