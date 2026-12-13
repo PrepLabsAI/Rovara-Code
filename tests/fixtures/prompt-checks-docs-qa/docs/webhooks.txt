@@ -1,0 +1,3 @@
+Webhooks
+
+In short: webhooks retry 5 times with a growing delay.

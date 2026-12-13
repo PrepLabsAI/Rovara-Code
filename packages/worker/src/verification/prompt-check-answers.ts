@@ -1,0 +1,130 @@
+// AI behaviour checks: what the model answered, read where Rovara sees it (the model helper's side of the bridge), never from what the app or its runner reports. The metered stage's `call` returns the events of one model call
+// (a head, the body in chunks, a settle); this reads the answer text out of them for the wire shape the call used, and keeps one record per call. Nothing here reads a key or a token; the request's own text is never kept (only the
+// model name and whether it carried a changed item, which the exec's ledger counts).
+import type { EvalMeterReservation, ModelEgressEvent, ModelEgressFamily, ModelEgressFrame } from "@agentx/contracts";
+import { PROMPT_CHECK_LIMITS, productFamilyOf, readModelRequest } from "@agentx/contracts";
+
+/** One model call as the bridge saw it: the model the app asked for, and the text of the answer (undefined when the answer could not be read). */
+export interface CapturedCall { readonly model: string | undefined; readonly answer: string | undefined; readonly ok: boolean }
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const textOf = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+const first = (value: unknown): unknown => (Array.isArray(value) ? (value as unknown[])[0] : undefined);
+const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? (value as unknown[]) : []);
+const joined = (parts: readonly unknown[], pick: (part: Record<string, unknown>) => string | undefined): string | undefined => {
+  const texts = parts.filter(isRecord).map(pick).filter((text): text is string => text !== undefined);
+  return texts.length === 0 ? undefined : texts.join("");
+};
+
+/** The answer text of one complete, non-streamed JSON reply of a wire shape; undefined when it is not one that carries text. */
+export function answerOfJson(wire: ModelEgressFamily, value: unknown): string | undefined {
+  if (!isRecord(value)) return undefined;
+  switch (wire) {
+    case "openai_compatible": {
+      const choice = first(value["choices"]);
+      if (isRecord(choice) && isRecord(choice["message"])) {
+        const content = choice["message"]["content"];
+        return typeof content === "string" ? content : Array.isArray(content) ? joined(content, (part) => textOf(part["text"])) : undefined;
+      }
+      // The Responses API: `output_text`, or the text parts of the message items.
+      if (typeof value["output_text"] === "string") return value["output_text"];
+      return Array.isArray(value["output"]) ? joined(value["output"].filter(isRecord).flatMap((item) => listOf(item["content"])), (part) => (part["type"] === "output_text" ? textOf(part["text"]) : undefined)) : undefined;
+    }
+    case "anthropic_messages": return Array.isArray(value["content"]) ? joined(value["content"], (part) => (part["type"] === "text" ? textOf(part["text"]) : undefined)) : undefined;
+    case "gemini": case "vertex": {
+      const candidate = first(value["candidates"]);
+      const parts = isRecord(candidate) && isRecord(candidate["content"]) && Array.isArray(candidate["content"]["parts"]) ? candidate["content"]["parts"] : undefined;
+      return parts === undefined ? undefined : joined(parts, (part) => (part["thought"] === true ? undefined : textOf(part["text"])));
+    }
+    case "bedrock": {
+      const message = isRecord(value["output"]) ? value["output"]["message"] : undefined;
+      return isRecord(message) && Array.isArray(message["content"]) ? joined(message["content"], (part) => textOf(part["text"])) : undefined;
+    }
+    default: return undefined;
+  }
+}
+
+/** The text of a streamed (server-sent events) reply: the text deltas of each wire shape, joined. Bedrock's binary event stream is not read. */
+export function answerOfStream(wire: ModelEgressFamily, text: string): string | undefined {
+  if (wire === "bedrock") return undefined;
+  const pieces: string[] = [];
+  for (const line of text.split(/\r?\n/u)) {
+    if (!line.startsWith("data:")) continue;
+    const data = line.slice(5).trim();
+    if (data === "" || data === "[DONE]") continue;
+    let event: unknown;
+    try { event = JSON.parse(data); } catch { continue; }
+    if (!isRecord(event)) continue;
+    if (wire === "openai_compatible") {
+      const choice = first(event["choices"]);
+      const delta = isRecord(choice) && isRecord(choice["delta"]) ? textOf(choice["delta"]["content"]) : undefined;
+      if (delta !== undefined) pieces.push(delta);
+      else if (event["type"] === "response.output_text.delta" && typeof event["delta"] === "string") pieces.push(event["delta"]);
+    } else if (wire === "anthropic_messages") {
+      if (event["type"] === "content_block_delta" && isRecord(event["delta"]) && typeof event["delta"]["text"] === "string") pieces.push(event["delta"]["text"]);
+    } else {
+      const text = answerOfJson(wire, event);
+      if (text !== undefined) pieces.push(text);
+    }
+  }
+  return pieces.length === 0 ? undefined : pieces.join("");
+}
+
+/** The body bytes of a call's events (the chunks, in order) and its head status; undefined when the call has no head. */
+function bodyOf(events: readonly ModelEgressEvent[]): { status: number; bytes: Uint8Array; sse: boolean } | undefined {
+  const head = events.find((event) => event.kind === "head");
+  if (head === undefined || head.kind !== "head") return undefined;
+  const chunks = events.flatMap((event) => (event.kind === "chunk" ? [event.bytes] : []));
+  const size = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.byteLength; }
+  const type = head.headers.find(([name]) => name.toLowerCase() === "content-type")?.[1] ?? "";
+  return { status: head.status, bytes, sse: /event-stream/iu.test(type) };
+}
+
+/** The answer text of one call's events for a row's wire shape, cut to the most a record keeps; undefined when the call failed or its answer is not text. */
+export function answerOfEvents(row: string, events: readonly ModelEgressEvent[]): string | undefined {
+  const wire = productFamilyOf(row)?.wire;
+  const body = wire === undefined ? undefined : bodyOf(events);
+  if (wire === undefined || body === undefined || body.status < 200 || body.status >= 300) return undefined;
+  let text: string;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(body.bytes); } catch { return undefined; }
+  let answer: string | undefined;
+  if (body.sse) answer = answerOfStream(wire, text);
+  else { try { answer = answerOfJson(wire, JSON.parse(text) as unknown); } catch { answer = answerOfStream(wire, text); } }
+  return answer === undefined ? undefined : answer.slice(0, PROMPT_CHECK_LIMITS.answerChars);
+}
+
+/**
+ * The stage's metered `call`, with every call recorded in `sink` (model asked for, answer text). The wrapper returns the stage's own result unchanged, so counting, holds and refusals are the stage's; a call that throws is recorded
+ * as a failed one and rethrown.
+ */
+export function capturingCall(call: EvalMeterReservation["call"], sink: CapturedCall[]): EvalMeterReservation["call"] {
+  return async (frame: ModelEgressFrame) => {
+    const read = readModelRequest(frame);
+    const model = read.ok ? read.view.model : undefined;
+    try {
+      const result = await call(frame);
+      sink.push({ model, answer: answerOfEvents(frame.row, result.events ?? []), ok: result.class === "ok" });
+      return result;
+    } catch (error) {
+      sink.push({ model, answer: undefined, ok: false });
+      throw error;
+    }
+  };
+}
+
+/**
+ * Splits one case's calls into its runs. A plain prompt makes one call per run, so the calls and the runs line up. Otherwise the runner's own count of the calls each run made is used, only when it adds up to the calls the bridge saw;
+ * anything else cannot be told apart and is `undefined` (the case is "answer unreadable", never a guess). The runner can move a call from one run to another, but it cannot add, remove or change an answer: those are the bridge's.
+ */
+export function callsByRun(calls: readonly CapturedCall[], runs: number, reported: readonly (number | undefined)[]): CapturedCall[][] | undefined {
+  if (calls.length === runs) return calls.map((call) => [call]);
+  const counts = reported.length === runs && reported.every((count) => Number.isSafeInteger(count) && (count as number) >= 1 && (count as number) <= PROMPT_CHECK_LIMITS.callsPerRun) ? (reported as number[]) : undefined;
+  if (counts === undefined || counts.reduce((sum, count) => sum + count, 0) !== calls.length) return undefined;
+  const out: CapturedCall[][] = [];
+  let at = 0;
+  for (const count of counts) { out.push(calls.slice(at, at + count)); at += count; }
+  return out;
+}

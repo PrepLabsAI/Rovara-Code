@@ -2,8 +2,10 @@ import { ModelBudgetExhaustedError, type ModelProxyOptions } from "@agentx/model
 import type { SignedInUnitRunner } from "@agentx/verifier";
 import { runFinalCheckEval, type EvalFinalCheckPorts } from "./verification/eval-final-check.js";
 import { withEvalChangedPromptClassifier } from "./verification/eval-changed-prompt.js";
+import { runPromptChecksStep } from "./verification/prompt-check-step.js";
+import type { PromptCheckHost } from "./verification/prompt-check-binding.js";
 import { withEvalPinnedCandidate } from "./verification/eval-plan-source.js";
-import { EVAL_ROUND_ARTIFACT, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedDisputesOf, statedReasonsOf, type StatedCheckDispute, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
+import { EVAL_ROUND_ARTIFACT, type PromptChecksPayload, GENERAL_FAKES_LOCAL_ONLY_SENTENCE, evalResultFromArtifact, planAskedAgainLine, planRepairSuffix, planSecondTryLine, planTryReasons, promptLocationsOf, statedDisputesOf, statedReasonsOf, type StatedCheckDispute, type StatedTestChangeReason, type BrowserEvidenceSignInAnswer, type PlanTryProblems, type ProjectCommand } from "@agentx/contracts";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { restoreFixStart } from "./fix-start.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -188,6 +190,8 @@ export interface TaskInvocationDependencies {
   artifactSink: ArtifactSink;
   /** Trusted eval capabilities; only the worker's own wiring sets it. */
   evalFinalCheck?: EvalFinalCheckPorts;
+  /** AI behaviour checks: the host of the sealed rounds, the gateway and the judges for a task that carries `promptChecks`; only the worker's own wiring sets it. Absent: the checks read "Couldn't check: not connected". */
+  promptChecksHost?: (payload: PromptChecksPayload) => PromptCheckHost | undefined;
   feedbackBundleReader?: FeedbackBundleReader;
   workflowE2EAdmissionReader?: (reference: E2EWorkflowAdmissionRef, offset: number) => Promise<{ totalBytes: number; chunkBase64: string; sha256: string }>;
   workflowE2EEvidenceSink?: (bytes: Uint8Array, sha256: string, maxBytes: number, groupRunId?: string) => Promise<{ key: string; sha256: string }>;
@@ -2013,6 +2017,8 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
         catch { await events.append("progress", { message: "Eval result could not be saved." }); }
       }
     }
+    // AI behaviour checks (PROMPT-CHECKS-DESIGN-1213): the plan's own inputs on the old and the new code, or a look at the real diff. Never a block (verification/prompt-check-step.ts).
+    candidateAfter = await runPromptChecksStep({ payload: invocation.payload.promptChecks, host: dependencies.promptChecksHost, status, repositories, candidateBefore, candidateAfter, sandboxName: sandbox?.name, remainingMs: roundBudgetMs - (Date.now() - roundStarted), signal: stop.signal, artifactSink: dependencies.artifactSink, events });
     await events.append("result", {
       status: "SUCCEEDED", conversationId: invocation.payload.conversationId, workflowMode: "CHECKS", checks: compact,
       workflowCandidateRepositories: candidateBefore,

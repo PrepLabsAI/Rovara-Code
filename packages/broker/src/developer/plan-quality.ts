@@ -1,6 +1,6 @@
 import { isPermissionClaim, isServerRefusalClaim } from "./plan-permission.js";
 import {
-  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, isKeepBehaviourRequirement, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, planQualityTargetReason, samePathEnd, textRequirementFiles,
+  E2E_MODEL_ROUTE_DEFAULT_BUDGETS, isKeepBehaviourRequirement, PLAN_ONE_SCREEN_MAX_CHARS, PLAN_QUALITY_LINTS, builtinFileCheckOf, builtinFileCheckShapeOf, claimsProvedByReadingCode, codeFilesReadBy, fileTextRequirementFiles, hasShaLiteral, inlineScriptReadsFile, isVisualRequirement, notChangingReference, pageAssertionsNameTheClaim, pageChecksNotNamingTheirClaims, planQualityFinding, promptFilePath, planQualityTargetReason, samePathEnd, textRequirementFiles,
   type PlanClaim, type PlanDocument, type PlanDocumentKind, type PlanQualityFinding, type PlanQualityLint, type WorkflowCheck,
 } from "@agentx/contracts";
 import { isTestSuiteRun } from "../core/build-step/check-results.js";
@@ -624,6 +624,18 @@ function pageCheckNamingFindings(plan: PlanDocument): PlanQualityFinding[] {
   return ids.length === 0 ? [] : [planQualityFinding({ code: "page-check-not-naming", checkIds: ids })];
 }
 
+/**
+ * `prompt-check-missing` (PROMPT-CHECKS-DESIGN-1213): a file the plan changes is a prompt file by its path (the detector's own path rule), but the plan has no `promptChecks`, and a top-level requirement has no `noCheck` reason. A change to a
+ * prompt changes what the AI says, which only an old-versus-new run shows. Shown on the card, and the planner revises the plan once for it.
+ */
+function promptCheckFindings(plan: PlanDocument): PlanQualityFinding[] {
+  if ((plan.promptChecks ?? []).length > 0) return [];
+  const changesPrompt = planChangedFiles(plan).some((file) => promptFilePath(file));
+  if (!changesPrompt) return [];
+  const missing = plan.claims.filter((claim) => plan.noCheck?.[claim.id] === undefined).map((claim) => claim.id);
+  return missing.length === 0 ? [] : [planQualityFinding({ code: "prompt-check-missing", claimIds: missing.slice(0, CLAIM_FINDING_IDS_MAX) })];
+}
+
 /** What a check's proof counts as: reading files, a one-off program, or code that runs (a run of the project's test suite always runs code). */
 const coverageKindOf = (command: Pick<WorkflowCheck["command"], "executable" | "args">, suite: boolean): "reading" | "oneOff" | "runtime" => {
   if (isStaticReaderCommand(command)) return "reading";
@@ -709,6 +721,7 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...permissionFindings(plan),
     ...pageCheckFindings(plan, needs),
     ...pageCheckNamingFindings(plan),
+    ...promptCheckFindings(plan),
     ...claimNamesPathFindings(plan, needs),
     ...newFilesTestFindings(plan),
     ...sizeFindings(plan),

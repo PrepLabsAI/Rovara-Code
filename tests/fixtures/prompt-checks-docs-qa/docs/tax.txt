@@ -1,0 +1,3 @@
+Tax
+
+In short: prices exclude VAT, which is added at checkout.

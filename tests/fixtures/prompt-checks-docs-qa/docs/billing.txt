@@ -1,0 +1,3 @@
+Billing
+
+In short: invoices are issued on the first of the month and paid within 14 days.

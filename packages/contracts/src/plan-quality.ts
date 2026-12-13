@@ -45,6 +45,8 @@ export const PLAN_QUALITY_CODES = [
   "page-check-missing",
   /** A page check looks for nothing the requirement it proves names (or only for the page's own title or a common word), so it cannot prove it. Shown on the card and never blocks; the planner revises the plan once for it. */
   "page-check-not-naming",
+  /** A file the plan changes holds a prompt (by its path), but the plan has no `promptChecks` and no `noCheck` reason for the requirements: the change cannot be proved on the AI's behaviour. Shown on the card and never blocks; the planner revises the plan once for it. */
+  "prompt-check-missing",
   /** A check runs a test file, and the plan creates every file that test could load: on the unchanged code the test cannot load, so the rule will say it needed new code and never prove the claim. Shown on the card, never revised by itself, never blocks. */
   "test-needs-new-files",
   /** A level 1 requirement names a file path instead of what a person can see or do. Shown on the card, never blocks; the planner revises the plan once for it. */
@@ -100,6 +102,7 @@ const REVISABLE: Record<PlanQualityCode, boolean> = {
   "permission-server-claim-missing": true,
   "page-check-missing": true,
   "page-check-not-naming": true,
+  "prompt-check-missing": true,
   "test-needs-new-files": false,
   "claim-names-path": true,
   "keep-claim-expects-fail": true,
@@ -382,6 +385,11 @@ function sentences(input: PlanQualityFindingInput): { owner: string; planner: st
       return {
         owner: `${claimWords(input.claimIds)} is about a page that needs no sign-in, and the app starts, but no browser check of that page is planned. Without one it is proved only if a test covers it.`,
         planner: pageCheckMissingPlannerLine(input),
+      };
+    case "prompt-check-missing":
+      return {
+        owner: `${claimWords(input.claimIds)} changes a prompt, but the plan has no AI behaviour check for it, so what the AI now says is not tested.`,
+        planner: `prompt-check-missing: the plan changes a prompt file, and ${idList(input.claimIds)} is about what the app's AI does, but there is no \`promptChecks\` entry. Add up to 8 inputs (the new behaviour as \`proves\` cases that fail on the old prompt, and at least 2 \`guards\` cases for behaviour that must survive), each with pass rules, and the \`promptRunner\`. If no check can apply, give each requirement \`noCheck\` with a reason.`,
       };
     case "page-check-not-naming":
       return {

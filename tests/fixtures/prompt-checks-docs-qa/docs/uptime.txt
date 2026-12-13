@@ -1,0 +1,3 @@
+Uptime
+
+In short: the service targets 99.9 percent monthly uptime.

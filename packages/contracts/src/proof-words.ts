@@ -55,6 +55,7 @@ export const PROVEN_BY_WORDS: Readonly<Record<ProvenBy, string>> = Object.freeze
   "browser-signed-out": "Proven: browser check (signed out)",
   "test-simulated-sign-in": "Proven: test (sign-in simulated)",
   test: "Proven: test",
+  "prompt-check": "Proven: old and new prompt run on the same inputs; old failed, new passed",
   "file-read": "Proven: file contents read",
 });
 
@@ -72,9 +73,10 @@ export function provenByWordFor(method: ProvenBy, requirements: readonly Pick<Pr
  * signed in or out by the scenario's own session path; a signed-in page check is "signed-in browser check". When several kinds prove it, the WEAKEST label wins (the last of `PROVEN_BY`), never more than every kind behind it shows.
  */
 export function provenByOfRuleKinds(kinds: readonly RequirementEvidenceKind[], facts: { simulatedSignIn?: boolean | undefined; scenarioSignedIn?: boolean | undefined; signedInStandIn?: boolean | undefined } = {}): ProvenBy {
-  const labelOf = (kind: RequirementEvidenceKind): ProvenBy => kind === "test" ? (facts.simulatedSignIn === true ? "test-simulated-sign-in" : "test")
-    : kind === "scenario" ? (facts.scenarioSignedIn === true ? "browser-signed-in" : "browser-signed-out")
-      : kind === "page" ? "browser-signed-out" : (facts.signedInStandIn === true ? "browser-signed-in-standin" : "browser-signed-in");
+  const labelOf = (kind: RequirementEvidenceKind): ProvenBy => ({
+    test: facts.simulatedSignIn === true ? "test-simulated-sign-in" : "test", scenario: facts.scenarioSignedIn === true ? "browser-signed-in" : "browser-signed-out", page: "browser-signed-out", prompt: "prompt-check",
+    signed_in: facts.signedInStandIn === true ? "browser-signed-in-standin" : "browser-signed-in",
+  } as const satisfies Record<RequirementEvidenceKind, ProvenBy>)[kind];
   const labels = kinds.map(labelOf);
   return PROVEN_BY.filter((method) => labels.includes(method)).at(-1) ?? "test";
 }

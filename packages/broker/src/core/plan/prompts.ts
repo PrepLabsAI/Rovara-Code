@@ -43,6 +43,7 @@ export interface StructuredPlanInput {
 export function structuredPlanRules(input: StructuredPlanInput): string {
   const instructions = planDocumentInstructions({
     kind: input.kind, path: input.path, anchors: true, planQuality: true,
+    ...(input.kind === "plan" ? { promptChecks: true } : {}),
     ...(input.kind !== "plan" || input.e2ePlanningContext === undefined ? {} : { e2ePlanningContext: input.e2ePlanningContext }),
     ...(input.kind === "plan" && input.appStarts === true ? { pageChecks: true, ...(input.appPages === undefined || input.appPages.length === 0 ? {} : { appPages: input.appPages }), ...(input.signedIn === true ? { signedInChecks: true } : {}) } : {}),
     ...(input.rovaraV2 ? { noChangeOption: true, requiredParts: true, setupChanges: true } : {}),

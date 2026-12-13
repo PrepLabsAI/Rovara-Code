@@ -10,6 +10,8 @@ export const WORKER_IMPLEMENTED_FEATURES = [
   "task.evalRound.v1",
   // The model gateway's address delivered with an eval request (`evalGatewayUrl`), used when the host sets no `ROVARA_EVAL_GATEWAY_URL` of its own (verification/eval-wiring.ts `evalEnvironmentWithGateway`).
   "task.evalGateway.v1",
+  // AI behaviour checks (PROMPT-CHECKS-DESIGN-1213): old vs new prompt on the plan's approved inputs, in the sealed check round (verification/prompt-check-slot.ts).
+  "task.promptChecks.v1",
   // L4-EVH: the opt-in eval health run on a read-only, pinned preparation of main (eval-health-run.ts).
   PREPARE_EVAL_HEALTH_FEATURE,
   "task.modelPolicy",

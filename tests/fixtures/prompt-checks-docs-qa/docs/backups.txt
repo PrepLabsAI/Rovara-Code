@@ -1,0 +1,3 @@
+Backups
+
+In short: backups are taken nightly and kept for 30 days.

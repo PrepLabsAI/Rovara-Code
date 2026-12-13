@@ -87,11 +87,11 @@ export async function planBaseRunsOf(artifacts: ArtifactReader | undefined, work
 }
 
 /** `proofContextOf` with what the plan's dry run found on the unchanged code: a reader that passed there (or could not run) is no proof of the change. */
-export async function proofContextWithBaseRuns(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">, fromDesign: ProofContext | undefined, plan: Pick<ApprovedPlan, "structured"> | undefined, pageAssertions?: ProofContext["pageAssertions"], signedInRows?: ProofContext["signedInRows"]): Promise<ProofContext | undefined> {
+export async function proofContextWithBaseRuns(artifacts: ArtifactReader | undefined, workflow: Pick<WorkflowSnapshot, "artifacts">, fromDesign: ProofContext | undefined, plan: Pick<ApprovedPlan, "structured"> | undefined, pageAssertions?: ProofContext["pageAssertions"], signedInRows?: ProofContext["signedInRows"], promptChecks?: ProofContext["promptChecks"]): Promise<ProofContext | undefined> {
   const base = proofContextOf(fromDesign, plan);
   if (base === undefined) return undefined;
   // Rung 2: the verdicts of the approved plan's page checks, as the browser evidence run kept them for exactly this code (none: the table says "could not check" for a requirement a page check was planned for).
-  const context = { ...base, ...(pageAssertions === undefined ? {} : { pageAssertions }), ...(signedInRows === undefined ? {} : { signedInRows }) };
+  const context = { ...base, ...(pageAssertions === undefined ? {} : { pageAssertions }), ...(signedInRows === undefined ? {} : { signedInRows }), ...(promptChecks === undefined ? {} : { promptChecks }) };
   const checkBaseRuns = await planBaseRunsOf(artifacts, workflow);
   return Object.keys(checkBaseRuns).length === 0 ? context : { ...context, checkBaseRuns };
 }
