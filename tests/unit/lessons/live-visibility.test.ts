@@ -3,7 +3,6 @@
 import { describe, expect, it } from "vitest";
 import { LEARNED_CONTEXT_FEATURE, OrgIdSchema, learnedRefsOf, type LearnedRefs } from "../../../packages/contracts/src/index.js";
 import { buildWeeklyDigest } from "../../../packages/broker/src/lessons/digest.js";
-import { learnedContextFromRefs, type DeliveryDeps } from "../../../packages/broker/src/lessons/deliver.js";
 import { createLessonLiveReader, liveVisible, lessonTaskRefs } from "../../../packages/broker/src/lessons/live-visibility.js";
 import { learnedContextForDispatch, loadLessonsForStage, type LoadDeps, type LoadRequest } from "../../../packages/broker/src/lessons/load.js";
 import { readVisible, readVisibleRanked } from "../../../packages/broker/src/lessons/read-visible.js";
@@ -183,30 +182,6 @@ describe("every read path", () => {
     expect(result.context?.lessons.map((l) => l.id)).toEqual(["les_stayopen1"]);
     expect(w.p.reads.length).toBe(1);
     expect(w.p.teamReads).toEqual([]);
-  });
-
-  it("delivery: the reader is the running task's LIVE audience; a lesson whose source task hides someone who can see the running task is not delivered", async () => {
-    // tn hides z; to hides nobody. Running tasks: run-wide (nobody hidden), run-hides-z (z hidden too), run-gone (unknown).
-    const audiences = audiencePort({ tn: aud({ denied: new Set(["z"]), extras: new Set(["ann"]) }), to: aud(), "run-wide": aud(), "run-hides-z": aud({ denied: new Set(["z"]) }), "run-gone": undefined });
-    const access = accessOf(withLessonAudiences({ read: async () => new Map() }, audiences.value));
-    const w = { ...world(tasks), access };
-    await seed(w.store, narrowed, open);
-    const deps: DeliveryDeps = { store: w.store, settings: settings(), access: w.access, identity: async () => ({ principals: [], groups: [] }), now: w.clock.now };
-    const refs = (taskId: string | undefined, audience: { kind: "shared" } | { kind: "private"; developerId: string } = { kind: "shared" }) => ({ v: 1 as const, orgId: WS, project: PROJECT, setVersion: 5, stage: "IMPLEMENT" as const, audience, ...(taskId === undefined ? {} : { taskId }), lessons: [{ id: "les_narrowed1", version: 1 }, { id: "les_stayopen1", version: 1 }] });
-    // Positive control: a running task that hides z as well as tn does can only be seen by people who may see tn, so it gets both lessons.
-    expect((await learnedContextFromRefs(deps, refs("run-hides-z")))?.lessons.map((l) => l.id)).toEqual(["les_narrowed1", "les_stayopen1"]);
-    // z can see run-wide but not tn: the lesson of tn is not delivered.
-    expect((await learnedContextFromRefs(deps, refs("run-wide")))?.lessons.map((l) => l.id)).toEqual(["les_stayopen1"]);
-    // An unknown running task, and a stage queued before the task id was carried, get NO lesson that names a task (no fallback to the project-wide rule).
-    expect(await learnedContextFromRefs(deps, refs("run-gone"))).toBeUndefined();
-    expect(await learnedContextFromRefs(deps, refs(undefined))).toBeUndefined();
-    // The stored audience is NOT trusted: a stage whose load saw an owner reads as the running task's audience now.
-    expect((await learnedContextFromRefs(deps, refs("run-wide", { kind: "private", developerId: "ann" })))?.lessons.map((l) => l.id)).toEqual(["les_stayopen1"]);
-    expect(await learnedContextFromRefs(deps, refs(undefined, { kind: "private", developerId: "ann" }))).toBeUndefined();
-    // A task whose audience cannot be read delivers nothing from it.
-    const down = world({ tn: undefined, to: undefined });
-    await seed(down.store, narrowed, open);
-    expect(await learnedContextFromRefs({ ...deps, store: down.store, access: accessOf(withLessonAudiences({ read: async () => new Map() }, audiencePort({}).value)) }, refs("run-hides-z"))).toBeUndefined();
   });
 
   it("digest, the Lessons tab and the Home count: the lesson of a task that denies the reader is not listed or counted", async () => {

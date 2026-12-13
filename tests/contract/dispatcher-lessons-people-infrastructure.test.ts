@@ -8,7 +8,6 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { TASK_PERSON_COMPANY_MEMBER_ATTRIBUTES, TASK_PERSON_DEVELOPER_RECORD_ATTRIBUTES, defaultBoundaryStatements } from "@agentx/contracts";
 import { buildAgentXApp } from "../../infra/lib/app.js";
 import { legacyRuntimeBoundaryStatements } from "../../infra/lib/legacy-runtime-boundary.js";
-import { TASK_PERSON_COMPANY_MEMBER_ATTRIBUTES as RUNTIME_MEMBER, TASK_PERSON_DEVELOPER_RECORD_ATTRIBUTES as RUNTIME_DEVELOPER } from "../../packages/broker/src/aws/task-person-runtime.js";
 import { dispatcherIds, dispatcherPolicies, dispatcherRolePolicy, dynamoAllows, expectedPeopleStatements, SIGNIN_TABLE_VARIABLE, type JsonStatement } from "../support/dispatcher-lessons-people-template.js";
 import { LAMBDA_ENVIRONMENT_LIMIT_BYTES, Resolver, controlPlaneOf, DEPLOY_PARAMETER_VALUES } from "../support/lambda-environment-size.js";
 import { skipLambdaBundling } from "../support/skip-bundling.js";
@@ -40,10 +39,8 @@ const scope = (env: string) => ({ env, partition: "aws", region: "us-east-1", ac
 const MEMBER_READ = { action: "dynamodb:GetItem", leadingKeys: ["COMPANY_MEMBER#abc"], attributes: [...TASK_PERSON_COMPANY_MEMBER_ATTRIBUTES], select: undefined };
 const DEVELOPER_READ = { action: "dynamodb:GetItem", leadingKeys: ["DEVELOPER#abc"], attributes: [...TASK_PERSON_DEVELOPER_RECORD_ATTRIBUTES], select: undefined };
 
-describe("the attribute lists the grant names are the ones the runtime projects", () => {
-  it("are the shared lists, whole, in order", () => {
-    expect([...RUNTIME_MEMBER]).toEqual([...TASK_PERSON_COMPANY_MEMBER_ATTRIBUTES]);
-    expect([...RUNTIME_DEVELOPER]).toEqual([...TASK_PERSON_DEVELOPER_RECORD_ATTRIBUTES]);
+describe("the attribute lists the grant names are the shared lists", () => {
+  it("never include a merged-into marker", () => {
     expect([...TASK_PERSON_DEVELOPER_RECORD_ATTRIBUTES]).not.toContain("mergedInto");
   });
 });

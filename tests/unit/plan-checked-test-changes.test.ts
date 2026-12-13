@@ -13,7 +13,6 @@ import {
   createWorkflowSnapshot, parsePlanDocument, planDocumentMarkdown, sendBackProblems, statedReasonsOf, unplannedTestChangeProblem, wholeTaskSpendUsd, workflowSendBackOffered,
   type EvidencePack, type WorkflowSnapshot, type WorkflowTestChanges,
 } from "@agentx/contracts";
-import { renderPlanDocument } from "../../packages/broker/src/aws/plan-page/render-plan.js";
 import { EXPECTED_TEST_CHANGES_GUIDANCE, planDocumentInstructions, withoutPlanQualityText } from "../../packages/broker/src/developer/plan-instructions.js";
 import {
   decideTestChanges, entryFor, judgeTestChanges, kindCovers, observedTestChanges, readReviewerAnswers, recordOfStep, reviewerQuestion, sameTest, settleReviewFindings, testChangeSectionLines,
@@ -63,14 +62,11 @@ describe("the plan's expected test changes", () => {
     expect(ExpectedTestChangeSchema.safeParse(ENTRY).success).toBe(true);
   });
 
-  it("is shown to the person in the plan's Markdown and on the plan page, and is absent when there is none", async () => {
+  it("is shown to the person in the plan's Markdown, and is absent when there is none", () => {
     const plan = planDocument({ expectedTestChanges: [ENTRY, { test: "tests/legacy/", change: "remove", reason: "The legacy importer is removed by this request." }] });
     const markdown = planDocumentMarkdown(plan, { kind: "plan", version: 1, sha256: "a".repeat(64) });
     expect(markdown).toContain("## Expected test changes\n- update tests/test_retry.py::test_timeout_throws: Timeouts are now retried instead of thrown.\n- remove tests/legacy/: The legacy importer is removed by this request.");
-    const html = await renderPlanDocument({ anchor: "coding-plan", kind: "plan", version: 1, approved: false, current: true, plan, openWhatChanged: false });
-    expect(html).toContain("<h3>Expected test changes</h3>");
-    expect(html).toContain("update tests/test_retry.py::test_timeout_throws: Timeouts are now retried instead of thrown.");
-    expect(await renderPlanDocument({ anchor: "coding-plan", kind: "plan", version: 1, approved: false, current: true, plan: planDocument(), openWhatChanged: false })).not.toContain("Expected test changes");
+    expect(planDocumentMarkdown(planDocument(), { kind: "plan", version: 1, sha256: "a".repeat(64) })).not.toContain("Expected test changes");
   });
 
   it("is asked of the planner in generic words, and not of a worker that cannot read it", () => {

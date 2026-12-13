@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { boundedReader, runDetectors } from "../../packages/worker/src/env-detect/index.js";
-import { readCompose, stripJsonc } from "../../packages/worker/src/env-detect/compose.js";
+import { readCompose, stripJsonc } from "../../packages/environment/src/env-detect/compose.js";
 import { parseSafeYaml, YAML_LIMITS } from "../../packages/environment/src/safe-yaml.js";
 
 type Files = Record<string, string>;
