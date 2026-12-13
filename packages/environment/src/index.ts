@@ -5,7 +5,7 @@ export * from "./scan/types.js";
 export * from "./line-rules.js";
 export * from "./scan/index.js";
 export * from "./scan/ci.js";
-export { readVersions } from "./scan/versions.js";
+export { javaMajorOf, readVersions } from "./scan/versions.js";
 export { MAX_WORKSPACE_DIRS, detectGoBuild, goDirectives, safeRelative, unquote } from "./scan/go.js";
 export { blankBlocks, detectJavaBuild } from "./scan/java.js";
 export * from "./scan/run.js";

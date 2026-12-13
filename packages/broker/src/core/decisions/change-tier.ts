@@ -10,7 +10,7 @@
 //
 // This file is pure: no store, no host, no clock (the caller passes `at`). The thresholds are named settings with these defaults; changing them is an admin action that is out of scope here.
 import { createHash } from "node:crypto";
-import { type FlowTier, type FlowTierKind, type FlowTierLevel, type PromptLocation, type WorkflowFlow, AI_MARKER, FLOW_CATCH_COUNTERS_MAX, FLOW_MAX_BYTES, FLOW_REASON_PATH_MAX, FLOW_TIER_HISTORY_MAX, FLOW_TIER_REASONS_MAX, flowRecordBytes, promptLocationsInFile } from "@agentx/contracts";
+import { type FlowTier, type FlowTierKind, type FlowTierLevel, type PromptLocation, type WorkflowFlow, AI_MARKER, FLOW_CATCH_COUNTERS_MAX, FLOW_MAX_BYTES, FLOW_REASON_PATH_MAX, FLOW_TIER_HISTORY_MAX, FLOW_TIER_REASONS_MAX, flowRecordBytes, promptLocationsInFile, textRunsTests } from "@agentx/contracts";
 import { CHANGED_FILES_MAX } from "../proof/changed-files.js";
 import { isTestPath } from "../proof/verification-report.js";
 import {
@@ -645,13 +645,11 @@ const CI_FETCH_AND_RUN = /\b(?:curl|wget|fetch)\b[^|\n]*\|\s*(?:sudo\s+)?(?:(?:b
 const CI_RUNS_REGISTRY_CODE = /\b(?:npx|bunx|pnpx|uvx|pipx\s+run|yarn\s+dlx|pnpm\s+dlx|npm\s+exec)\s+(?:-\S+\s+)*[\w@./-]*@(?:latest|next|canary|beta|alpha|rc|dev|\*|[a-z][\w.-]*)\b/iu;
 /** Data sent out of the job: a raw socket, an upload with curl or wget. */
 const CI_NET_EXFIL = /\b(?:nc|ncat|netcat|socat)\s+\S+|\/dev\/(?:tcp|udp)\/|\bcurl\b[^\n]*\s(?:-d|--data(?:-\w+)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT))\b|\bwget\b[^\n]*--(?:post-data|post-file|body-data)/iu;
-/** A command that runs the project's tests. */
-const TEST_COMMAND = /\b(?:npm\s+(?:run\s+)?test|yarn\s+test|pnpm\s+(?:run\s+)?test|vitest|jest|mocha|pytest|py\.test|tox|nox|go\s+test|cargo\s+(?:test|nextest)|mvn\s+(?:\S+\s+)*test|gradlew?\s+(?:\S+\s+)*test|make\s+(?:test|check)|rspec|phpunit|dotnet\s+test|ctest)\b/iu;
 /** What a CI change does that no line of it says plainly: fetches and runs code, sends data out, or takes a test command away. */
 function ciDangerous(added: readonly string[], removed: readonly string[]): string | undefined {
   if (added.some((line) => CI_FETCH_AND_RUN.test(line) || CI_RUNS_REGISTRY_CODE.test(line))) return "ci_fetch_and_run";
   if (added.some((line) => CI_NET_EXFIL.test(line))) return "ci_net_send";
-  if (removed.filter((line) => TEST_COMMAND.test(line)).length > added.filter((line) => TEST_COMMAND.test(line)).length) return "ci_check_removed";
+  if (removed.filter((line) => textRunsTests(line, { testScripts: true })).length > added.filter((line) => textRunsTests(line, { testScripts: true })).length) return "ci_check_removed";
   return undefined;
 }
 

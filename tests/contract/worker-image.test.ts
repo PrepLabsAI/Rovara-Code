@@ -4,7 +4,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { OFFERED_NODE } from "../../packages/worker/src/env-detect/node-version.js";
-import { NODE_24_BIN } from "../../packages/worker/src/node-runtime.js";
+import { DEFAULT_RUST, RUSTUP_BIN } from "../../packages/worker/src/runtime-rust.js";
+import { NODE_20_BIN, NODE_24_BIN } from "../../packages/worker/src/runtime-select.js";
 import { webApiProbeRunnerConfig } from "../../packages/verifier/src/install-qualification-cli.js";
 import { miseVersions } from "../../scripts/worker-toolchain-smoke.js";
 
@@ -147,7 +148,8 @@ describe("the worker image", () => {
 
   // Lane E (Node 24 per repo): the second Node, for a repository whose own files ask for it. The default stays 22. Until the mise resolver replaces node-runtime.ts the path it puts
   // on PATH is a link into mise's install.
-  it("carries Node 24 at /opt/rovara/node/24 (a link into mise's install), and keeps Node 22 as the default and the worker's own", () => {
+  it("carries Node 20 and 24 at /opt/rovara/node/20 and /opt/rovara/node/24 (links into mise's install), and keeps Node 22 as the default and the worker's own", () => {
+    expect(finalStage).toMatch(/ln -s "\$\(ls -d \/opt\/mise\/installs\/node\/20\.\*\.\*\)" \/opt\/rovara\/node\/20/);
     expect(finalStage).toMatch(/ln -s "\$\(ls -d \/opt\/mise\/installs\/node\/24\.\*\.\*\)" \/opt\/rovara\/node\/24/);
     expect(finalStage).toContain("COPY --from=tools /opt/mise /opt/mise");
     expect(finalStage).not.toMatch(/\nENV[^\n]*PATH=/);
@@ -156,10 +158,22 @@ describe("the worker image", () => {
   });
 
   it("agrees with the worker's own list of offered Nodes and the folder the worker puts on PATH", () => {
-    const [first, second] = OFFERED_NODE;
-    expect(first).toEqual({ major: 22, version: dockerfile.match(/node:(22\.\d+\.\d+)-bookworm-slim@sha256:/)![1] });
-    expect(second).toEqual({ major: 24, version: mise.node![1] });
+    const [first, second, third] = OFFERED_NODE;
+    expect(first).toEqual({ major: 20, version: mise.node![0] });
+    expect(second).toEqual({ major: 22, version: dockerfile.match(/node:(22\.\d+\.\d+)-bookworm-slim@sha256:/)![1] });
+    expect(third).toEqual({ major: 24, version: mise.node![1] });
     expect(NODE_24_BIN).toBe("/opt/rovara/node/24/bin");
+    expect(NODE_20_BIN).toBe("/opt/rovara/node/20/bin");
+  });
+
+  // PR-5: a repository's own Rust. The image's Rust is the worker's default (runtime-rust.ts), and rustup is kept off every PATH: only the selector puts its folder first, for a repository that pins another Rust.
+  it("carries rustup at /opt/rovara/rustup/bin (proxies are links to it) beside the default Rust the worker names, and puts neither on PATH", () => {
+    expect(toolsStage).toContain(`ARG RUST_VERSION=${DEFAULT_RUST}`);
+    expect(RUSTUP_BIN).toBe("/opt/rovara/rustup/bin");
+    expect(toolsStage).toContain("install -D -m 0755 /tmp/cargo-home/bin/rustup /opt/rovara/rustup/bin/rustup");
+    expect(toolsStage).toContain('ln -s rustup "/opt/rovara/rustup/bin/$proxy"');
+    expect(finalStage).not.toMatch(/\nENV[^\n]*rustup/);
+    expect(finalStage).not.toMatch(/\nENV[^\n]*PATH=/);
   });
 
   it("carries an empty, root-owned, read-only git directory for each object format, made before the image drops to its user", () => {

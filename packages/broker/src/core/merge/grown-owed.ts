@@ -50,6 +50,8 @@ export interface GrowthOwed {
   next: string;
   /** The task's spending limit is what stopped them. */
   cap?: true;
+  /** A person's Retry of the reviews can help here (they could not run, or the task's count of reviewer calls is used up): the move `task.retry-reviews` is offered. Never where they found problems, a limit or the model stopped them, or this version used its own calls. */
+  retry?: true;
   /** The reviews could not run on this version and are asked again by themselves: the words say so and why (the state stays `reviewing`: nobody has to act yet). */
   couldNotRun?: true;
 }
@@ -86,12 +88,12 @@ function capStuck(level: TierLevel, limit: CapLimit, stuck: (words: string, reas
 /** What the latest attempt on this head says: problems found, the limit, a review that cannot run, or an outage that is run again. */
 function afterAttempt(level: TierLevel, detail: string, reviewing: GrowthOwed): GrowthOwed {
   // `words` is the full sentence (the merge view and the press); `reason` is the short one the headline, the pill and the status line carry beside the next step (the headline's room holds both: it was cut off mid-sentence).
-  const stuck = (words: string, reason: string, next: string = GROWTH_WORDS.nextNeedsYou, extra: { cap?: true } = {}): GrowthOwed => ({ level, state: "needs_you", words, reason, next, ...extra });
+  const stuck = (words: string, reason: string, next: string = GROWTH_WORDS.nextNeedsYou, extra: { cap?: true; retry?: true } = {}): GrowthOwed => ({ level, state: "needs_you", words, reason, next, ...extra });
   const kinds = failureKindsOf(detail);
   const mustFix = Number(/\b(\d+) must be fixed/u.exec(detail)?.[1] ?? "0");
   if (mustFix > 0) return stuck(GROWTH_WORDS.foundProblems(level), GROWTH_WORDS.short.foundProblems(level));
   if (kinds.length === 0) return reviewing;
-  if (kinds.includes("task_call_limit")) return stuck(GROWTH_WORDS.taskCallLimit(level), GROWTH_WORDS.short.taskCallLimit(), GROWTH_WORDS.nextTaskCallLimit);
+  if (kinds.includes("task_call_limit")) return stuck(GROWTH_WORDS.taskCallLimit(level), GROWTH_WORDS.short.taskCallLimit(), GROWTH_WORDS.nextTaskCallLimit, { retry: true });
   if (kinds.includes("call_limit")) return stuck(GROWTH_WORDS.callLimit(level), GROWTH_WORDS.short.callLimit());
   if (kinds.includes("unsupported")) return stuck(GROWTH_WORDS.unsupported(level), GROWTH_WORDS.short.unsupported(level), GROWTH_WORDS.nextUnsupported);
   if (kinds.includes("no_reviewer")) return stuck(GROWTH_WORDS.noReviewer(level), GROWTH_WORDS.short.noReviewer(level), GROWTH_WORDS.nextNoReviewer);
@@ -100,7 +102,9 @@ function afterAttempt(level: TierLevel, detail: string, reviewing: GrowthOwed): 
   const runs = Number(/\bruns=(\d+)/u.exec(detail)?.[1] ?? "1");
   const why = whyOf(kinds, detail);
   if (outage && runs < REVIEW_RUNS_MAX) return { ...reviewing, words: GROWTH_WORDS.retrying(level, why), reason: GROWTH_WORDS.retryingReason(level), next: GROWTH_WORDS.nextTryingAgain, couldNotRun: true };
-  return stuck(GROWTH_WORDS.couldNotRun(level, outage ? why : undefined), GROWTH_WORDS.short.couldNotRun(level), GROWTH_WORDS.nextRetry);
+  // A reviewer that did not answer, or answered in a shape that could not be read, can answer next time; a change too large or empty for the reviewers cannot (it is a new version that helps then).
+  const retryHelps = kinds.every((kind) => kind === "unavailable" || kind === "refused" || kind === "malformed");
+  return stuck(GROWTH_WORDS.couldNotRun(level, outage ? why : undefined), GROWTH_WORDS.short.couldNotRun(level), retryHelps ? GROWTH_WORDS.nextRetry : GROWTH_WORDS.nextNewVersion, retryHelps ? { retry: true } : {});
 }
 
 /** Why a review did not run, in the person's words: where the pass stopped (`why=<phase>`), else what the reviewer's failure kind says. */

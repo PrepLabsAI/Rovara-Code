@@ -163,7 +163,7 @@
     "packages/broker/src/core/build-step/results.ts": 188,
     "packages/broker/src/core/build-step/scope-question.ts": 31,
     "packages/broker/src/core/build-step/start.ts": 57,
-    "packages/broker/src/core/build-step/tier-checks.ts": 109,
+    "packages/broker/src/core/build-step/tier-checks.ts": 104,
     "packages/broker/src/core/chains/runner.ts": 121,
     "packages/broker/src/core/chains/validate.ts": 7,
     "packages/broker/src/core/channel/thread-replies.ts": 5,
