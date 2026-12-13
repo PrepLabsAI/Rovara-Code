@@ -123,7 +123,7 @@ describe("the beta case: a test that skips the app's startup cannot prove 'does 
   // Kills: a reviewer that names the condition but finds no line for it (the honest answer for this test) still passing question 1.
   it("a condition with no line fails question 1, and 1.1 reads Not proven", async () => {
     const outcome = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [{ condition: "the database is unreachable and DATABASE_URL is unset, with the app started", line: null }] }));
-    expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: false, reason: expect.stringMatching(/^no line in the test sets up the stated condition: the database is unreachable/u) } } });
+    expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: false, reason: expect.stringMatching(/^no line in the test sets up the stated condition: the database is unreachable/u) as string } } });
     const rows = rowsOf(DODGE_PATCH, outcome);
     expect(resultOf(rows, "1.1")).not.toBe("proven");
     for (const id of ALL) expect(resultOf(rows, id), id).not.toBe("proven");
@@ -157,8 +157,67 @@ describe("the control: a test that starts the app with DATABASE_URL unset is acc
   });
 
   // Kills: a requirement with no condition made to name one (an empty list is the answer for those).
-  it("an empty conditions list leaves the three answers as given", async () => {
-    expect(await reviewRovaraTest(review(LIFESPAN_PATCH, { ...BETA_ANSWERS, conditions: [] }))).toEqual({ ran: true, verdict: BETA_ANSWERS });
+  it("for requirements that state no condition, an empty conditions list leaves the three answers as given", async () => {
+    const pure = review(LIFESPAN_PATCH, { ...BETA_ANSWERS, conditions: [] });
+    pure.requirement = "- A caller can request GET /health and get 200 with {\"status\": \"ok\"}.";
+    expect(await reviewRovaraTest(pure)).toEqual({ ran: true, verdict: BETA_ANSWERS });
+  });
+});
+
+describe("review 1213: a reviewer that lists nothing, or quotes a real line that creates nothing, still cannot prove the beta requirement", () => {
+  // Kills: the beta reply with an EMPTY conditions list (the lazy answer) passing question 1 for "does not depend on the database".
+  it("the beta reply with conditions: [] fails question 1 and no row is Proven", async () => {
+    const outcome = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [] }));
+    expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: false, reason: expect.stringMatching(/^no line in the test sets up the condition the requirement states: does not depend on the database/u) as string } } });
+    for (const id of ALL) expect(resultOf(rowsOf(DODGE_PATCH, outcome), id), id).not.toBe("proven");
+  });
+
+  // Kills: a real line of the test that creates nothing (the client built outside `with`, the request, the assert) accepted as the setup.
+  it("quoting the client built outside `with`, the request or an assert does not create the condition", async () => {
+    for (const [condition, line] of [
+      ["DATABASE_URL is not configured", "client = TestClient(app)"],
+      ["the database is unreachable", "response = client.get(\"/health\")"],
+      ["the app has started (lifespan ran)", "client = TestClient(app)"],
+      ["the database", "client = TestClient(app)"],
+      ["the database is unreachable", "assert response.status_code == 200"],
+    ] as const) {
+      const outcome = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [{ condition, line }] }));
+      expect(outcome, `${condition} / ${line}`).toMatchObject({ ran: true, verdict: { checks: { pass: false } } });
+      expect(rowsOf(DODGE_PATCH, outcome).some((row) => row.result === "proven"), line).toBe(false);
+    }
+  });
+
+  // Kills: a trailing comment, a docstring or the test's own name read as the line that creates the condition.
+  it("a trailing comment, a docstring line or a test name is not a setup line", () => {
+    const sneaky = diffOf([
+      "@@ -0,0 +1,9 @@",
+      "+client = TestClient(app)  # DATABASE_URL unset, environ cleared",
+      "+def test_health_with_database_url_unset():",
+      "+    \"\"\"",
+      "+    os.environ DATABASE_URL is removed here.",
+      "+    \"\"\"",
+      "+    response = client.get(\"/health\")",
+      "+    assert response.status_code == 200",
+    ].join("\n"));
+    for (const line of ["DATABASE_URL unset, environ cleared", "def test_health_with_database_url_unset():", "os.environ DATABASE_URL is removed here."]) {
+      expect(conditionsAnswerOf([{ condition: "DATABASE_URL is unset", line }], sneaky), line).toMatchObject({ pass: false });
+    }
+    // The code before a trailing comment still counts, when it really sets the condition up.
+    expect(conditionsAnswerOf([{ condition: "DATABASE_URL is unset", line: "monkeypatch.delenv(\"DATABASE_URL\")  # gone" }], diffOf("+    monkeypatch.delenv(\"DATABASE_URL\")  # gone"))).toEqual({ pass: true });
+  });
+
+  // Kills: the requirement-level rule missing other ways of stating a dependency condition, or firing on requirements that state none.
+  it("other phrasings of a dependency condition need a setup line; requirements that state none do not", () => {
+    for (const requirement of ["- The page works offline.", "- Checkout shows a retry message when the payment service is down.", "- Search answers without the database.", "- Startup succeeds when REDIS_URL is not configured.", "- The report is generated regardless of the cache, independent of the database."]) {
+      expect(conditionsAnswerOf([], diffOf(LIFESPAN_PATCH), requirement), requirement).toMatchObject({ pass: false });
+    }
+    for (const requirement of ["- Saving does not require a page reload.", "- The helper is added without breaking the existing tests.", "- GET /items/9 returns 404 when the item is missing.", "- slugify lowercases the text and joins words with one hyphen.", "- The endpoint does not require authentication."]) {
+      expect(conditionsAnswerOf([], diffOf(LIFESPAN_PATCH), requirement), requirement).toEqual({ pass: true });
+    }
+    // Go, JavaScript and a stand-in that fails in the stated way all count as setup lines.
+    for (const line of ["t.Setenv(\"DATABASE_URL\", \"\")", "delete process.env.DATABASE_URL;", "with patch(\"app.db.connect\", side_effect=OperationalError):"]) {
+      expect(conditionsAnswerOf([{ condition: "the database is unreachable", line }], diffOf(`+    ${line}`), "- Search answers without the database."), line).toEqual({ pass: true });
+    }
   });
 });
 

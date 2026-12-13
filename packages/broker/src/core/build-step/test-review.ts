@@ -56,7 +56,7 @@ export interface TestReviewInput {
  */
 export const STATED_CONDITION_RULES = [
   "   - Stated conditions: a requirement may say the behaviour holds under a condition: a dependency (a database, a service, a file, the network) unreachable, missing, failing or not configured; a setting or environment variable unset or set to a value; startup, initialization or shutdown having run; a lifecycle stage; a role or permission; a time, a size or a load. \"Does not depend on X\" and \"works without X\" state the condition that X is unreachable and not configured.",
-  "   - For each stated condition the test must CREATE it and then run the real code path under it, the way the code runs for real: startup and initialization included when the code has them. Find the line in the test diff that creates each condition and list it in conditions. If no line creates it, give line null and fail question 1.",
+  "   - For each stated condition the test must CREATE it and then run the real code path under it, the way the code runs for real: startup and initialization included when the code has them. Find the line in the test diff that creates each condition and list it in conditions: the code that sets it up (unsets the variable, makes the dependency fail, starts the app), never an assertion, an import, the test's name or a comment. If no line creates it, give line null and fail question 1.",
   "   - A test that avoids or bypasses the condition does not create it, and fails question 1: building the app, client or object so its startup, initialization or lifecycle hooks never run (for example a test client not entered as a context manager, so the app's lifespan or startup does not run); replacing the dependency the requirement is about with a stand-in that works, or so the code never reaches it (a stand-in that fails in the stated way, such as one that raises a connection error, does create the condition); never setting the stated state (leaving a variable as the environment happens to have it).",
   "   - A comment that says the condition holds creates nothing. A requirement that describes how the test itself avoids the condition (for example \"the client is not entered, so startup does not run\") is not proof that the behaviour holds under it: judge the test against the requirement that states the behaviour, and fail question 1.",
 ] as const;
@@ -65,25 +65,90 @@ export const STATED_CONDITION_RULES = [
 const CONDITIONS_MAX = 12;
 const CONDITION_LINE_MIN_CHARS = 6;
 
-/** The test diff's lines as code: the diff's own marks taken off, comment lines left out (a comment that says the condition holds creates nothing), spaces collapsed. */
+/** A trailing comment on a line of code (`x = 1  # the database is unset`): it creates nothing, so it is cut off both the test's lines and the quoted one. A `#` or `//` counts only after a space (not inside `http://`). */
+const TRAILING_COMMENT = /\s(?:#|\/\/).*$/u;
+const asCode = (line: string): string => line.replace(/\s+/gu, " ").trim().replace(TRAILING_COMMENT, "").trim();
+const TRIPLE_QUOTES = /"""|'''/gu;
+
+/**
+ * The test diff's lines as code: the diff's own marks taken off, comment lines, trailing comments and Python docstrings left out (a comment or a docstring that says the condition holds creates nothing), spaces collapsed.
+ * A docstring is followed per file from its opening triple quote to its closing one, as far as the hunks show it.
+ */
 function codeLinesOf(testDiff: string): string[] {
-  return testDiff.split("\n")
-    .filter((line) => !/^(?:diff --git |index |--- |\+\+\+ |@@ |-)/u.test(line))
-    .map((line) => line.replace(/^[+ ]/u, "").replace(/\s+/gu, " ").trim())
-    .filter((line) => line !== "" && !/^(?:#|\/\/|\/\*|\*|--|;)/u.test(line));
+  const lines: string[] = [];
+  let inDocstring = false;
+  for (const raw of testDiff.split("\n")) {
+    if (/^(?:diff --git |--- )/u.test(raw)) inDocstring = false;
+    if (/^(?:diff --git |index |--- |\+\+\+ |@@ |-)/u.test(raw)) continue;
+    const read = codeLineOf(raw.replace(/^[+ ]/u, "").replace(/\s+/gu, " ").trim(), inDocstring);
+    inDocstring = read.inDocstring;
+    if (read.code !== undefined) lines.push(read.code);
+  }
+  return lines;
+}
+
+/** One line of a test file: its code (undefined for a docstring line, a comment or a blank), and whether a docstring is still open after it. */
+function codeLineOf(line: string, inDocstring: boolean): { code?: string; inDocstring: boolean } {
+  const odd = (line.match(TRIPLE_QUOTES) ?? []).length % 2 === 1;
+  if (inDocstring || /^[rbuRBU]{0,2}(?:"""|''')/u.test(line)) return { inDocstring: odd ? !inDocstring : inDocstring };
+  const code = asCode(line);
+  return code === "" || /^(?:#|\/\/|\/\*|\*|--|;)/u.test(code) ? { inDocstring: odd } : { code, inDocstring: odd };
+}
+
+/**
+ * FALSE PROVEN 1213, the reviewer's own limit: the quoted line must be in the test, but a reviewer can still quote a real line that creates nothing (the assert, the request, `client = TestClient(app)`). These checks are
+ * deliberately simple and language-agnostic, so a quote fails only when it plainly cannot be the setup:
+ * - a line that only observes or names is never the line that creates a condition: an assertion, an import, a test's own name or title;
+ * - a condition about a dependency that is unset, unreachable, down or not configured is created by a line that changes it: an environment variable or setting set or removed, a stand-in or patch, an error raised, an address
+ *   that cannot answer, a value set to nothing;
+ * - a condition about startup, initialization or the lifecycle is created by a line that runs it: a context manager (`with`, `using`), a start, setup, launch, listen or fixture call.
+ * A condition of another kind (a role, a size, a time) needs only a real line of the test that is not an observation.
+ */
+const OBSERVATION_LINE = /^(?:assert\b|assert[A-Z.(]|self\.assert|expect\s*\(|t\.(?:Error|Fatal|Fail)|require\.|import\s|from\s+\S+\s+import\s|(?:async\s+)?def\s|func\s+Test|(?:it|test|describe)(?:\.\w+)?\s*\(|@Test\b|(?:public\s+)?void\s+test)/u;
+const DEPENDENCY_CONDITION = /\b(?:unset|not set|not configured|unconfigured|not reachable|unreachable|unavailable|offline|down|refus\w*)\b|without (?:a |an |the |any )?(?:database|db|network|internet|connection|service|server|cache|redis|queue|broker|config\w*|env\w*|setting|variable)\b|(?:does not|doesn't|do not|don't|never) (?:depend|rely|need|require)/iu;
+const DEPENDENCY_SETUP = /environ|\b(?:set|del|unset|put)env\b|setenv|unsetenv|process\.env|\bENV\[|monkeypatch|\bpatch|mock|stub|fake|override|\braise\b|\bthrow\b|reject|side_effect|Error\(|Exception\(|\bdel\b|\.pop\(|\bdelete\b|remove|unlink|unset|\bclear\(|=\s*(?:None|null|nil|undefined|""|'')(?:\W|$)|\b(?:None|null|nil|undefined)\s*[,)]|127\.0\.0\.1|localhost|0\.0\.0\.0|\.invalid\b|\w:\d{1,5}\b|_(?:URL|URI|DSN|HOST|PORT)\b|\b(?:url|uri|dsn|host|port)\s*[=:]|\bsettings?\.\w+\s*=|\bconfig\.\w+\s*=/iu;
+const STARTUP_CONDITION = /\b(?:startup|start-up|started|starts up|lifespan|lifecycle|initiali[sz]\w*|init_\w+|boot\w*|shutdown)\b/iu;
+const STARTUP_SETUP = /\bwith\b|\busing\b|\blifespan|\bstart|\binit|\bsetup|setUp|\bbefore|\bfixture|\blaunch|\blisten|\bserve\b|\bboot|\bopen|\benter|\brun\b|\bcreate_app/iu;
+
+/**
+ * The requirement itself states a dependency condition ("does not depend on the database", "works offline", "when the service is unreachable"): the reviewer may not answer it with an empty list. At least one listed line
+ * must then change the dependency (`DEPENDENCY_SETUP`), or question 1 fails. Kept to a dependency named outright, so "does not require a page reload" or "without breaking the other tests" asks nothing more.
+ */
+const REQUIREMENT_STATES_DEPENDENCY = new RegExp([
+  String.raw`(?:does not|doesn't|do not|don't|never|without) (?:depend(?:s|ing)? on|rel(?:y|ies|ying) on|need(?:s|ing)?|requir(?:e|es|ing))[^.;\n]{0,60}\b(?:database|db|postgres\w*|mysql|sqlite|mongo\w*|redis|cache|queue|broker|network|internet|connection|service|server|backend|upstream|env\w*|config\w*|setting|variable)s?\b`,
+  String.raw`\b(?:works?|runs?|answers?|responds?|starts?|loads?|succeeds?)\b[^.;\n]{0,40}\b(?:offline|without (?:a |an |the |any )?(?:database|db|network|internet|connection|service|server|backend|config\w*|env\w*))\b`,
+  String.raw`\b(?:unreachable|not reachable|not configured|unconfigured|offline)\b`,
+  String.raw`\b(?:is|are|goes|go) down\b`,
+  String.raw`\bindependent(?:ly)? of (?:the |a |any )?(?:database|db|network|service|server|backend)\b`,
+].join("|"), "iu");
+
+type ConditionEntry = { condition: string; quoted: string };
+type ConditionsAnswer = { pass: true } | { pass: false; reason: string };
+
+/** Whether the quoted line can be the one that creates its condition: long enough, inside a code line of the test that is not an observation, and of the right kind for a dependency or a startup condition. */
+function createsCondition({ condition, quoted }: ConditionEntry, lines: readonly string[]): boolean {
+  if (quoted.replace(/\s/gu, "").length < CONDITION_LINE_MIN_CHARS) return false;
+  if (!lines.some((code) => code.includes(quoted) && !OBSERVATION_LINE.test(code))) return false;
+  if (DEPENDENCY_CONDITION.test(condition) && !DEPENDENCY_SETUP.test(quoted)) return false;
+  return !STARTUP_CONDITION.test(condition) || STARTUP_SETUP.test(quoted);
 }
 
 /**
  * Reads the reviewer's `conditions` and folds them into question 1. Undefined when they do not read (missing, not a list, too many, an entry of the wrong shape): the whole answer is then malformed, "not checked", never a pass.
- * A condition whose line is null, too short, or not found in the test diff's code lines fails question 1 with a fixed reason that names the condition.
+ * A condition whose line is null, too short, not found in the test diff's code lines, or plainly not a setup line (`createsCondition`) fails question 1 with a fixed reason that names the condition. A requirement that states
+ * a dependency condition itself (`REQUIREMENT_STATES_DEPENDENCY`) fails question 1 when no listed line changes the dependency, an empty list included.
  */
-export function conditionsAnswerOf(conditions: unknown, testDiff: string): { pass: true } | { pass: false; reason: string } | undefined {
+export function conditionsAnswerOf(conditions: unknown, testDiff: string, requirement = ""): ConditionsAnswer | undefined {
   if (!Array.isArray(conditions) || conditions.length > CONDITIONS_MAX) return undefined;
   const entries = (conditions as unknown[]).map(conditionEntryOf);
   if (entries.some((entry) => entry === undefined)) return undefined;
   const lines = codeLinesOf(testDiff);
-  const missing = (entries as Array<{ condition: string; quoted: string }>).find(({ quoted }) => quoted.replace(/\s/gu, "").length < CONDITION_LINE_MIN_CHARS || !lines.some((code) => code.includes(quoted)));
-  return missing === undefined ? { pass: true } : { pass: false, reason: `no line in the test sets up the stated condition: ${missing.condition}` };
+  const listed = entries as ConditionEntry[];
+  const missing = listed.find((entry) => !createsCondition(entry, lines));
+  if (missing !== undefined) return { pass: false, reason: `no line in the test sets up the stated condition: ${missing.condition}` };
+  const stated = REQUIREMENT_STATES_DEPENDENCY.exec(requirement)?.[0];
+  if (stated !== undefined && !listed.some((entry) => DEPENDENCY_SETUP.test(entry.quoted))) return { pass: false, reason: `no line in the test sets up the condition the requirement states: ${stated}` };
+  return { pass: true };
 }
 
 /** One entry of the list: its condition and its quoted line as code ("" when the reviewer found none); undefined when it is not of the shape asked for. */
@@ -91,7 +156,7 @@ function conditionEntryOf(entry: unknown): { condition: string; quoted: string }
   if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return undefined;
   const { condition, line } = entry as { condition?: unknown; line?: unknown };
   if (typeof condition !== "string" || condition.trim() === "" || (line !== null && typeof line !== "string")) return undefined;
-  return { condition, quoted: typeof line === "string" ? line.replace(/^[+ ]/u, "").replace(/\s+/gu, " ").trim() : "" };
+  return { condition, quoted: typeof line === "string" ? asCode(line.replace(/^[+ ]/u, "")) : "" };
 }
 
 /** The prompt: the three questions and how to answer, then the data as untrusted text between two lines that carry a boundary made fresh for this call. */
@@ -136,17 +201,17 @@ export async function reviewRovaraTest(input: TestReviewInput): Promise<TestRevi
     // A call that had been sent and got no answer in time (or failed after it was sent) may be paid for: kept, never asked again. Anything that failed before a request went out is an outage, asked again.
     return { ran: false, failure: error instanceof TierReviewTimeout || error instanceof TierReviewNoRetry ? SENT_UNANSWERED : failureOf(error) };
   }
-  return outcomeOfReply(jsonIn(text), input.testDiff);
+  return outcomeOfReply(jsonIn(text), input.testDiff, input.requirement);
 }
 
 /**
  * The reviewer's reply as the record keeps it. The conditions are Rovara's to check, not the record's to keep: read and folded into question 1 here (a condition with no line the test holds fails it), and the verdict kept is
  * exactly the three answers. A reply that is not an object, whose conditions do not read, or whose answers do not read, is malformed: "not checked", never a pass.
  */
-export function outcomeOfReply(reply: unknown, testDiff: string): TestReviewOutcome {
+export function outcomeOfReply(reply: unknown, testDiff: string, requirement = ""): TestReviewOutcome {
   if (reply === null || typeof reply !== "object" || Array.isArray(reply)) return { ran: false, failure: "malformed" };
   const { conditions, ...answers } = reply as Record<string, unknown>;
-  const stated = conditionsAnswerOf(conditions, testDiff);
+  const stated = conditionsAnswerOf(conditions, testDiff, requirement);
   const verdict = stated === undefined ? undefined : readTestReviewVerdict(answers);
   if (verdict === undefined || stated === undefined) return { ran: false, failure: "malformed" };
   return { ran: true, verdict: stated.pass || !verdict.checks.pass ? verdict : { ...verdict, checks: { pass: false, reason: oneLineReason(stated.reason) } } };
