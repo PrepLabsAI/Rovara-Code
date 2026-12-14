@@ -28,7 +28,7 @@ import { taskKey } from "../task-flow/keys.js";
 import type { TaskRecord } from "../task-flow/records.js";
 import { iso, log } from "../task-flow/support.js";
 import { promptChecksOfTask } from "../proof/prompt-checks-reader.js";
-import { approvedCodingPlan, pageAssertionsOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews, testReviewsState } from "./test-review-run.js";
+import { approvedCodingPlan, pageAssertionsOfTask, signedInRowsOfTask, browserNotRunOfTask, browserPicturesOfTask, proofContextWithBaseRuns, proofLedgerOfTask } from "./plan-input.js"; import { proofWithKeptTestRules, runTestReviews, testReviewsState } from "./test-review-run.js"; import { REVIEW_CONTEXT_FILE_MAX_CHARS, type HeadFileReader } from "./test-review-context.js";
 import { flagUnplannedMocks, mockFactsOf, mockPrLines } from "../plan/plan-setup.js";
 import { evalSetupNeededLine } from "../setup-agent/eval-wrapper-card.js";
 import { pullRequestRecordKey, pullRequestRecordOf } from "./records.js";
@@ -284,7 +284,7 @@ export async function verifyPublishedChanges(deps: TaskFlowDeps, task: TaskRecor
   // by the list alone here and by list and diff tier on the task page). A description a person edited is left as they left it.
   let inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest);
   // Rung 1: before any description with a Proof table is written for this code, the independent review of each test Rovara wrote in its own change is asked for (once; kept), so a requirement a test carries is Proven only after it passed review.
-  const reviewed = await runTestReviews(deps, task, { workflow, proof: inputs.proof, read, files: tierFiles });
+  const reviewed = await runTestReviews(deps, task, { workflow, proof: inputs.proof, read, files: tierFiles, readHeadFile: headFileReader(deps, hosts, pullRequests) });
   if (reviewed === "reviewed") inputs = { ...inputs, proof: await proofWithKeptTestRules(deps, task, workflow, inputs.proof) };
   const { failed } = await updateDescriptions(deps, task, { workflow: { ...workflow, flow, ...(judged.risk === undefined ? {} : { risk: judged.risk }) }, inputs, hosts, read, location, beforeRequest });
   await keepPendingDescriptions(deps, verifiedFilesKey(location.workspaceKey, candidate.digest), failed);
@@ -442,6 +442,19 @@ async function reviewOwedTests(deps: TaskFlowDeps, task: TaskRecord, input: Swee
   }
 }
 
+/**
+ * Fix 4 (1214): reads one file of a pull request's repository at the head commit Rovara checked, for the test review's context (the whole test files and the files they read). A repository with no pull request or no head is
+ * not read. Throws what the host throws; the context reader stops at the first failure.
+ */
+function headFileReader(deps: Pick<TaskFlowDeps, "companyId">, targets: ReadonlyArray<{ host: CodeHost; url: string; repositoryId: string }>, pullRequests: ReadonlyArray<{ repositoryId: string; headSha?: string | undefined }>): HeadFileReader {
+  return async (repository, path) => {
+    const target = targets.find((entry) => entry.repositoryId === repository) ?? (repository === undefined && targets.length === 1 ? targets[0] : undefined);
+    const head = target === undefined ? undefined : pullRequests.find((entry) => entry.repositoryId === target.repositoryId)?.headSha;
+    if (target === undefined || head === undefined || head === "") return undefined;
+    return target.host.fileAtRevision({ url: target.url }, path, head, { orgId: deps.companyId }, { maxBytes: REVIEW_CONTEXT_FILE_MAX_CHARS * 4, timeoutMs: 10_000 });
+  };
+}
+
 interface SweepReviewInput { workflow: WorkflowSnapshot; candidate: { digest: string }; kept: Record<string, unknown>; location: Awaited<ReturnType<typeof workspaceKeys>>; beforeRequest?: (() => void) | undefined }
 
 /** Asks the owed reviews from the patches the publication kept and, when one was kept, rewrites the descriptions with the new words. No kept patches: no test text to show a reviewer (asking would keep "nothing to read" for good), so nothing is asked. */
@@ -453,9 +466,9 @@ async function askOwedTestReviews(deps: TaskFlowDeps, task: TaskRecord, input: S
   const files = [...published].flatMap(([repositoryId, diff]) => tierFilesOfRead(repositoryId, diff).files);
   const inputs = await descriptionInputsOf(deps, task, workflow, candidate.digest);
   const read: ChangedFilesRead = { files: Array.isArray(kept["files"]) ? kept["files"] as ChangedFilesRead["files"] : [], complete: kept["complete"] === true };
-  const reviewed = await runTestReviews(deps, task, { workflow, proof: inputs.proof, read, files });
-  if (reviewed !== "reviewed") return reviewed;
   const hosts = await descriptionTargetsOf(deps, task, pullRequests);
+  const reviewed = await runTestReviews(deps, task, { workflow, proof: inputs.proof, read, files, readHeadFile: headFileReader(deps, hosts, pullRequests) });
+  if (reviewed !== "reviewed") return reviewed;
   const { failed } = await updateDescriptions(deps, task, { workflow, inputs: { ...inputs, proof: await proofWithKeptTestRules(deps, task, workflow, inputs.proof) }, hosts, read, location, beforeRequest });
   await keepPendingDescriptions(deps, verifiedFilesKey(location.workspaceKey, candidate.digest), failed);
   return reviewed;

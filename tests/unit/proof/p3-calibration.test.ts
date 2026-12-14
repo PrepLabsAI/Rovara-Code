@@ -4,6 +4,7 @@
 // with the independent review passing, reads the requirements. A cell reads Proven only through BOTH halves; without the review it stays "being reviewed", and the old rule's reading is kept beside it for the scorecard.
 import { rm } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
+import { replyForEach } from "../../support/test-review-replies.js";
 import { TEST_PROOF_ARTIFACT, type PlanDocument, type ProjectCommand, type TestProof } from "../../../packages/contracts/src/index.js";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../../packages/contracts/src/task-workflow-node.js";
 import { proofParts, type ProofContext } from "../../../packages/broker/src/core/proof/proof-section.js";
@@ -96,7 +97,7 @@ async function worldOf(proof: unknown, requirements: number) {
   const prompts: string[] = [];
   const deps = {
     store, companyId: ORG, now: () => new Date(now), log: () => undefined, artifacts: { get: async (key: string) => objects.get(key) },
-    installModel: async () => ({ provider: "test", modelId: "reviewer" }), tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return reply; }, tierReviewMeter: async () => true,
+    installModel: async () => ({ provider: "test", modelId: "reviewer" }), tierReviewCall: async ({ prompt }: { prompt: string }) => { prompts.push(prompt); return replyForEach(JSON.parse(reply) as Record<string, unknown>)(prompt); }, tierReviewMeter: async () => true,
   };
   const location = await workspaceKeys(deps, WORKSPACE);
   const operationId = "9e8d7c6b-5a49-4382-9170-6f5e4d3c2b1a";

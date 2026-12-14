@@ -748,7 +748,33 @@ export function planQualityFindings(plan: PlanDocument, input: { kind: PlanDocum
     ...newFilesTestFindings(plan),
     ...sizeFindings(plan),
     ...provesTestsFindings(plan),
+    ...implementationClaimFindings(plan),
   ];
+}
+
+/** Words that say how code is written rather than what it does. */
+const STRUCTURE_WORDS = /\b(?:uses?|using|delegates?\s+to|imports?|requires?\s+\w+\s+from|maps?|defines?|declares?|gains?|refactor\w*|private\s+helpers?|helper\s+functions?|comments?|docstrings?|constants?|a\s+seen\s+set|sorted\(\)\s+copy)\b/iu;
+/** A name in code: in backticks, a dunder (`__all__`), a call (`price()`), a package function (`strings.Fields`), or an all-caps constant (`UNITS`). */
+const CODE_TOKEN = /`[^`\n]+`|\b__\w+__\b|\b\w+\(\)|\b[a-z]\w*\.[A-Z]\w*|\b[A-Z][A-Z0-9_]{2,}\b/u;
+/** Whether a requirement names code structure: a file path, or a structure word beside a name in code. Behaviour that names a function ("parse_duration('1h') returns 3600") is not structure. */
+export function namesCodeStructure(text: string): boolean {
+  const plain = text.replace(/\bhttps?:\/\/\S+/giu, "");
+  return FILE_PATH_IN_TEXT.test(plain) || (STRUCTURE_WORDS.test(plain) && CODE_TOKEN.test(plain));
+}
+
+/**
+ * `implementation-claim-test-linked` (complete retest 1214, fix 2): a claim that names code structure (`namesCodeStructure`) is in the `proves` of a check that runs tests. The test review judges each requirement on its own, so such a
+ * leaf no longer sinks its siblings, but it still reads Not proven on its own: the plan rewrites it as behaviour or moves it off the test. Not changing entries are left out.
+ */
+function implementationClaimFindings(plan: PlanDocument): PlanQualityFinding[] {
+  const { textOf } = claimTextsOf(plan);
+  const testChecks = new Set([...(plan.checks?.proposed ?? []), ...(plan.checks?.alsoRun ?? [])].filter((check) => !isStaticReaderCommand(check.command) && builtinFileCheckOf(check.command) === undefined && isTestRunnerCommand([check.command.executable, ...check.command.args])).map((check) => check.id));
+  const flagged = new Set<string>();
+  for (const [checkId, claimIds] of Object.entries(plan.checks?.proves ?? {})) {
+    if (!testChecks.has(checkId)) continue;
+    for (const claimId of claimIds) if (notChangingReference(claimId) === undefined && namesCodeStructure(textOf(claimId))) flagged.add(claimId);
+  }
+  return flagged.size === 0 ? [] : [planQualityFinding({ code: "implementation-claim-test-linked", claimIds: [...flagged].slice(0, CLAIM_FINDING_IDS_MAX) })];
 }
 
 /**

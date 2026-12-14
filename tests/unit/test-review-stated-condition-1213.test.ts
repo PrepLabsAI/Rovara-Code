@@ -9,7 +9,8 @@ import { describe, expect, it } from "vitest";
 import { PROOF_RULES_VERSION, type PlanDocument } from "@agentx/contracts";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import type { TestReviewOutcome } from "../../packages/contracts/src/test-review-verdict.js";
-import { testReviewKey } from "../../packages/contracts/src/test-requirement-proof.js";
+import { testReviewKeyForRequirement } from "../../packages/contracts/src/test-requirement-proof.js";
+import { replyForEach } from "../support/test-review-replies.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
 import { conditionsAnswerOf, reviewRovaraTest, testReviewPrompt, type TestReviewInput } from "../../packages/broker/src/core/build-step/test-review.js";
@@ -77,9 +78,11 @@ function workflowOf(): WorkflowSnapshot {
   });
 }
 const files = { files: [{ repository: "fx-db-app", path: "app/main.py", added: 5, removed: 0 }, { repository: "fx-db-app", path: "tests/test_health.py", added: 12, removed: 0 }], complete: true };
-const rowsOf = (patch: string, outcome: TestReviewOutcome) => {
+/** The rows the table reads from the review's answers, each requirement's answer kept under its own key (REVIEW PER REQUIREMENT 1214). */
+const rowsOf = (patch: string, answers: Record<string, TestReviewOutcome>) => {
   const patched = [{ path: "tests/test_health.py", status: "added", patch }];
-  const context: ProofContext = { plan: PLAN, planOnly: true, testProof: stampedProof, checkBaseRuns: { "proposed-1": "failed" }, testRules: { reviews: { [testReviewKey("proposed-1")]: outcome }, testSources: testSourcesOf(patched) } };
+  const reviews = Object.fromEntries(Object.entries(answers).map(([id, outcome]) => [testReviewKeyForRequirement("proposed-1", id), outcome]));
+  const context: ProofContext = { plan: PLAN, planOnly: true, testProof: stampedProof, checkBaseRuns: { "proposed-1": "failed" }, testRules: { reviews, testSources: testSourcesOf(patched) } };
   return proofParts(workflowOf(), context, files)!.table.rows;
 };
 const resultOf = (rows: ReturnType<typeof rowsOf>, id: string) => rows.find((row) => row.claimId === id)?.result;
@@ -91,19 +94,22 @@ const BETA_ANSWERS = {
   failsForRightReason: { pass: true, reason: "Rovara reports the old code failed on assertion_failed_on_old, so the failing assertion is about the required status and body." },
   real: { pass: true, reason: "It uses the real app and a real TestClient with no mocks, skips, or always-true asserts." },
 };
-const REQUIREMENT = ALL.map((id) => `- ${[...PLAN.claims, ...PLAN.claims.flatMap((claim) => claim.children ?? []), ...PLAN.claims.flatMap((claim) => (claim.children ?? []).flatMap((child) => child.children ?? []))].find((claim) => claim.id === id)!.text}`).join("\n");
+const REQUIREMENTS = ALL.map((id) => ({ id, text: [...PLAN.claims, ...PLAN.claims.flatMap((claim) => claim.children ?? []), ...PLAN.claims.flatMap((claim) => (claim.children ?? []).flatMap((child) => child.children ?? []))].find((claim) => claim.id === id)!.text }));
+/** The requirements that state a condition the dodge never creates (1.1 and 2: no database; 2.1: startup does not run), and the parent above them: never Proven by the dodge. 1.1.1 states none. */
+const NEVER_BY_DODGE = ["1", "1.1", "2", "2.1"];
+/** The reviewer gives the same answer (the reply) for every requirement id it is shown: what each requirement reads is then Rovara's own check of that requirement's conditions. */
 function review(patch: string, reply: unknown): TestReviewInput & { prompts: string[] } {
   const prompts: string[] = [];
-  const call: TierReviewCall = async ({ prompt }) => { prompts.push(prompt); return JSON.stringify(reply); };
-  return Object.assign({ call, model: MODEL, meter: async () => true as const, requirement: REQUIREMENT, testDiff: diffOf(patch), results: { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" } } as const }, { prompts });
+  const call: TierReviewCall = async ({ prompt }) => { prompts.push(prompt); return replyForEach(reply as Record<string, unknown>)(prompt); };
+  return Object.assign({ call, model: MODEL, meter: async () => true as const, requirements: REQUIREMENTS, testDiff: diffOf(patch), results: { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" } } as const }, { prompts });
 }
 
 describe("the beta case: a test that skips the app's startup cannot prove 'does not depend on the database'", () => {
   // Kills: the reviewer never told that a requirement's condition must be created by the test (the beta prompt asked only about "the named element or text").
   it("the reviewer is told every listed requirement counts, and each stated condition must be created by a line of the test, startup included", () => {
     const rules = testReviewPrompt(review(DODGE_PATCH, BETA_ANSWERS), "B").split("--- BEGIN UNTRUSTED DATA")[0]!;
-    expect(rules).toMatch(/what EVERY listed requirement asks/u);
-    expect(rules).toMatch(/pass only if the test checks each one of them/u);
+    expect(rules).toMatch(/what THIS requirement asks/u);
+    expect(rules).toMatch(/Judge every requirement separately: a requirement the test does not check fails only that requirement, never another one/u);
     expect(rules).toMatch(/"Does not depend on X" and "works without X" state the condition that X is unreachable and not configured/u);
     expect(rules).toMatch(/must CREATE it and then run the real code path under it[^\n]*startup and initialization included/u);
     expect(rules).toMatch(/a test client not entered as a context manager, so the app's lifespan or startup does not run/u);
@@ -114,62 +120,68 @@ describe("the beta case: a test that skips the app's startup cannot prove 'does 
 
   // Kills: the exact beta reply (three passes, no word on the condition) still read as a passed review.
   it("the beta reviewer's reply, with no conditions, no longer reads: not checked, and no requirement is Proven", async () => {
-    const outcome = await reviewRovaraTest(review(DODGE_PATCH, BETA_ANSWERS));
+    const answers = await reviewRovaraTest(review(DODGE_PATCH, BETA_ANSWERS));
+    const outcome = answers["1.1"]!;
     expect(outcome).toEqual({ ran: false, failure: "malformed" });
-    const rows = rowsOf(DODGE_PATCH, outcome);
-    for (const id of ALL) expect(resultOf(rows, id), id).not.toBe("proven");
+    const rows = rowsOf(DODGE_PATCH, answers);
+    for (const id of NEVER_BY_DODGE) expect(resultOf(rows, id), id).not.toBe("proven");
   });
 
   // Kills: a reviewer that names the condition but finds no line for it (the honest answer for this test) still passing question 1.
   it("a condition with no line fails question 1, and 1.1 reads Not proven", async () => {
-    const outcome = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [{ condition: "the database is unreachable and DATABASE_URL is unset, with the app started", line: null }] }));
+    const answers = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [{ condition: "the database is unreachable and DATABASE_URL is unset, with the app started", line: null }] }));
+    const outcome = answers["1.1"]!;
     expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: false, reason: expect.stringMatching(/^no line in the test sets up the stated condition: the database is unreachable/u) as string } } });
-    const rows = rowsOf(DODGE_PATCH, outcome);
+    const rows = rowsOf(DODGE_PATCH, answers);
     expect(resultOf(rows, "1.1")).not.toBe("proven");
-    for (const id of ALL) expect(resultOf(rows, id), id).not.toBe("proven");
+    for (const id of NEVER_BY_DODGE) expect(resultOf(rows, id), id).not.toBe("proven");
   });
 
   // Kills: the test's own comment ("no database is needed") accepted as the line that creates the condition.
   it("quoting the comment that says no database is needed does not count", async () => {
-    const outcome = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [{ condition: "no database", line: "# Not used as a context manager, so the lifespan (init_db) does not run and no database is needed." }] }));
+    const answers = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [{ condition: "no database", line: "# Not used as a context manager, so the lifespan (init_db) does not run and no database is needed." }] }));
+    const outcome = answers["1.1"]!;
     expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: false } } });
   });
 
   // Kills: a quoted line the test does not hold (a line the reviewer imagined, or one from another file) accepted.
   it("a quoted line that is not in the test diff fails question 1", async () => {
-    const outcome = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [{ condition: "DATABASE_URL unset", line: "monkeypatch.delenv(\"DATABASE_URL\", raising=False)" }] }));
+    const answers = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [{ condition: "DATABASE_URL unset", line: "monkeypatch.delenv(\"DATABASE_URL\", raising=False)" }] }));
+    const outcome = answers["1.1"]!;
     expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: false } } });
-    expect(rowsOf(DODGE_PATCH, outcome).some((row) => row.result === "proven")).toBe(false);
+    expect(rowsOf(DODGE_PATCH, answers).some((row) => NEVER_BY_DODGE.includes(row.claimId) && row.result === "proven")).toBe(false);
   });
 });
 
 describe("the control: a test that starts the app with DATABASE_URL unset is accepted", () => {
   // Kills: the fix over-blocking, so a test that really creates the condition can never be Proven.
   it("both conditions quoted from the test's own lines: the review passes and all five rows are Proven", async () => {
-    const outcome = await reviewRovaraTest(review(LIFESPAN_PATCH, {
+    const answers = await reviewRovaraTest(review(LIFESPAN_PATCH, {
       checks: { pass: true, reason: "starts the app with its lifespan and DATABASE_URL unset, then asserts 200 and the body" }, failsForRightReason: BETA_ANSWERS.failsForRightReason, real: BETA_ANSWERS.real,
       conditions: [{ condition: "DATABASE_URL is not configured", line: "monkeypatch.delenv(\"DATABASE_URL\", raising=False)" }, { condition: "the app has started (lifespan ran)", line: "+    with TestClient(app) as client:" }],
     }));
+    const outcome = answers["1.1"]!;
     expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: true }, failsForRightReason: { pass: true }, real: { pass: true } } });
     expect(Object.keys((outcome as { verdict: object }).verdict).sort()).toEqual(["checks", "failsForRightReason", "real"]);
-    const rows = rowsOf(LIFESPAN_PATCH, outcome);
+    const rows = rowsOf(LIFESPAN_PATCH, answers);
     expect(rows.map((row) => [row.claimId, row.result])).toEqual(ALL.map((id) => [id, "proven"]));
   });
 
   // Kills: a requirement with no condition made to name one (an empty list is the answer for those).
   it("for requirements that state no condition, an empty conditions list leaves the three answers as given", async () => {
     const pure = review(LIFESPAN_PATCH, { ...BETA_ANSWERS, conditions: [] });
-    pure.requirement = "- A caller can request GET /health and get 200 with {\"status\": \"ok\"}.";
-    expect(await reviewRovaraTest(pure)).toEqual({ ran: true, verdict: BETA_ANSWERS });
+    pure.requirements = [{ id: "1", text: "A caller can request GET /health and get 200 with {\"status\": \"ok\"}." }];
+    expect(await reviewRovaraTest(pure)).toEqual({ "1": { ran: true, verdict: BETA_ANSWERS } });
   });
 });
 
 describe("review 1213: a reviewer that lists nothing, or quotes a real line that creates nothing, still cannot prove the beta requirement", () => {
   // Kills: the beta reply with an EMPTY conditions list (the lazy answer) passing question 1 for "does not depend on the database".
   it("the beta reply with conditions: [] fails question 1 and no row is Proven", async () => {
-    const outcome = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [] }));
+    const answers = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [] }));
+    const outcome = answers["1.1"]!;
     expect(outcome).toMatchObject({ ran: true, verdict: { checks: { pass: false, reason: expect.stringMatching(/^no line in the test sets up the condition the requirement states: does not depend on the database/u) as string } } });
-    for (const id of ALL) expect(resultOf(rowsOf(DODGE_PATCH, outcome), id), id).not.toBe("proven");
+    for (const id of NEVER_BY_DODGE) expect(resultOf(rowsOf(DODGE_PATCH, answers), id), id).not.toBe("proven");
   });
 
   // Kills: a real line of the test that creates nothing (the client built outside `with`, the request, the assert) accepted as the setup.
@@ -181,9 +193,10 @@ describe("review 1213: a reviewer that lists nothing, or quotes a real line that
       ["the database", "client = TestClient(app)"],
       ["the database is unreachable", "assert response.status_code == 200"],
     ] as const) {
-      const outcome = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [{ condition, line }] }));
+      const answers = await reviewRovaraTest(review(DODGE_PATCH, { ...BETA_ANSWERS, conditions: [{ condition, line }] }));
+      const outcome = answers["1.1"]!;
       expect(outcome, `${condition} / ${line}`).toMatchObject({ ran: true, verdict: { checks: { pass: false } } });
-      expect(rowsOf(DODGE_PATCH, outcome).some((row) => row.result === "proven"), line).toBe(false);
+      expect(rowsOf(DODGE_PATCH, answers).some((row) => NEVER_BY_DODGE.includes(row.claimId) && row.result === "proven"), line).toBe(false);
     }
   });
 

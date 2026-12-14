@@ -10,11 +10,15 @@ const PASS = { checks: { pass: true, reason: "asserts the Export CSV button" }, 
 const MODEL: CheckingModel = { model: { provider: "p", modelId: "m" }, sameModelAsChecked: false };
 const RESULTS = { candidate: "passed", original: { verdict: "proves_change", reason: "assertion_failed_on_old" } } as const;
 
-function input(over: Partial<TestReviewInput> = {}, reply: unknown = { ...PASS, conditions: [] }): TestReviewInput & { calls: Array<{ prompt: string; purpose: string }> } {
+/** The reviewer answers per requirement id (REVIEW PER REQUIREMENT 1214): the one requirement here is "1". */
+const answered = (answer: Record<string, unknown>) => ({ answers: [{ id: "1", ...answer }] });
+function input(over: Partial<TestReviewInput> = {}, reply: unknown = answered({ ...PASS, conditions: [] })): TestReviewInput & { calls: Array<{ prompt: string; purpose: string }> } {
   const calls: Array<{ prompt: string; purpose: string }> = [];
   const call: TierReviewCall = async ({ prompt, purpose }) => { calls.push({ prompt, purpose }); return typeof reply === "string" ? reply : JSON.stringify(reply); };
-  return Object.assign({ call, model: MODEL, meter: async () => true as const, requirement: 'Admins see an "Export CSV" button', testDiff: "diff --git a/OrdersPage.test.tsx b/OrdersPage.test.tsx\n+expect(getByText('Export CSV'))\n", results: RESULTS, ...over }, { calls });
+  return Object.assign({ call, model: MODEL, meter: async () => true as const, requirements: [{ id: "1", text: 'Admins see an "Export CSV" button' }], testDiff: "diff --git a/OrdersPage.test.tsx b/OrdersPage.test.tsx\n+expect(getByText('Export CSV'))\n", results: RESULTS, ...over }, { calls });
 }
+/** The answer for requirement "1". */
+const reviewOne = async (given: TestReviewInput) => (await reviewRovaraTest(given))["1"]!;
 
 describe("the verdict", () => {
   // Kills: a pass when any one question fails.
@@ -53,7 +57,7 @@ describe("the reviewer call", () => {
   // Kills: a pass not reaching the record, and the call going out under a purpose the install does not meter (no new spend path).
   it("one separate call as a code review, and the verdict comes back", async () => {
     const given = input();
-    expect(await reviewRovaraTest(given)).toEqual({ ran: true, verdict: PASS });
+    expect(await reviewOne(given)).toEqual({ ran: true, verdict: PASS });
     expect(given.calls).toHaveLength(1);
     expect(given.calls[0]!.purpose).toBe("code_review");
   });
@@ -64,24 +68,25 @@ describe("the reviewer call", () => {
     expect(prompt).toContain("--- BEGIN UNTRUSTED DATA BOUNDARY-1 ---");
     expect(prompt).toContain("--- END UNTRUSTED DATA BOUNDARY-1 ---");
     const data = JSON.parse(prompt.split("\n").at(-2)!) as Record<string, unknown>;
-    expect(Object.keys(data).sort()).toEqual(["requirement", "results", "testDiff"]);
+    expect(Object.keys(data).sort()).toEqual(["requirements", "results", "testDiff"]);
     expect(testReviewPrompt(input()).match(/UNTRUSTED DATA ([0-9a-f-]{36})/u)![1]).not.toBe(testReviewPrompt(input()).match(/UNTRUSTED DATA ([0-9a-f-]{36})/u)![1]);
   });
 
   // Kills (review 2087): the reviewer never told that a test of NEW code fails on the old code by design, or that a requirement to keep passes there by design, so it failed both and they were never Proven;
   // and the opposite mutant, the new readings passing a test that does not assert the behaviour.
   it("question 2 reads the measured reason and the keep flag, inside the untrusted data, and stays strict", () => {
-    const dataOf = (prompt: string) => JSON.parse(prompt.split("\n").at(-2)!) as { results: Record<string, unknown> };
+    const dataOf = (prompt: string) => JSON.parse(prompt.split("\n").at(-2)!) as { results: Record<string, unknown>; requirements: Array<Record<string, unknown>> };
     const missing = testReviewPrompt(input({ results: { candidate: "passed", original: { verdict: "proves_change", reason: "new_code_missing_on_old" } } }), "B");
     expect(dataOf(missing).results).toEqual({ candidate: "passed", original: { verdict: "proves_change", reason: "new_code_missing_on_old" } });
-    const keep = testReviewPrompt(input({ results: { candidate: "passed", original: { verdict: "does_not_prove", reason: "passed_on_old" }, keepsBehaviour: true } }), "B");
-    expect(dataOf(keep).results).toMatchObject({ keepsBehaviour: true, original: { reason: "passed_on_old" } });
+    const keep = testReviewPrompt(input({ requirements: [{ id: "1", text: "Totals stay as they are", keepsBehaviour: true }], results: { candidate: "passed", original: { verdict: "does_not_prove", reason: "passed_on_old" } } }), "B");
+    expect(dataOf(keep).results).toMatchObject({ original: { reason: "passed_on_old" } });
+    expect(dataOf(keep).requirements).toEqual([{ id: "1", text: "Totals stay as they are", keepsBehaviour: true }]);
     expect(keep.indexOf('"keepsBehaviour":true')).toBeGreaterThan(keep.indexOf("--- BEGIN UNTRUSTED DATA B ---"));
     const rules = missing.split("--- BEGIN UNTRUSTED DATA")[0]!;
     expect(rules).toContain("new_code_missing_on_old");
     expect(rules).toMatch(/Fail a test that only imports or calls the new thing/u);
-    expect(rules).toMatch(/passed_on_old with keepsBehaviour true/u);
-    expect(rules).toMatch(/plannedToFailOnOld also true[^\n]*asks for no new or different behaviour at all/u);
+    expect(rules).toMatch(/passed_on_old with the requirement's keepsBehaviour true/u);
+    expect(rules).toMatch(/requirement's plannedToFailOnOld also true[^\n]*asks for no new or different behaviour at all/u);
     expect(rules).toMatch(/Fail a test that would also pass if the behaviour changed/u);
     expect(rules).toMatch(/a load error, a missing package, another error on the old code, passing on the old code without keepsBehaviour, no result\): fail/u);
   });
@@ -97,7 +102,7 @@ describe("the reviewer call", () => {
   it("a meter refusal is not checked and the call is not made", async () => {
     for (const answer of [false, "project_cap", "day_cap", "spend_unknown", "no_room", "room_short", "call_limit", "task_call_limit", "unavailable"] as const) {
       const given = input({ meter: async () => answer });
-      const outcome = await reviewRovaraTest(given);
+      const outcome = await reviewOne(given);
       expect(outcome.ran).toBe(false);
       expect(given.calls).toHaveLength(0);
     }
@@ -107,38 +112,40 @@ describe("the reviewer call", () => {
   it("the meter is asked with the exact prompt, once, before the call", async () => {
     const asked: string[] = [];
     const given = input({ meter: async (prompt) => { asked.push(prompt); return true; } });
-    await reviewRovaraTest(given);
+    await reviewOne(given);
     expect(asked).toEqual([given.calls[0]!.prompt]);
   });
 
   // Kills: a thrown cap error, a model error or garbage being read as a verdict.
   it("a model error, a spending-limit error, an unreadable or partial answer is not checked", async () => {
     const throwing = (error: Error): TierReviewCall => async () => { throw error; };
-    expect(await reviewRovaraTest(input({ call: throwing(new TierReviewCapError()) }))).toEqual({ ran: false, failure: "cap" });
-    expect(await reviewRovaraTest(input({ call: throwing(new Error("boom")), timeoutMs: 5_000 }))).toMatchObject({ ran: false });
-    expect(await reviewRovaraTest(input({}, "I think it is fine"))).toEqual({ ran: false, failure: "malformed" });
-    expect(await reviewRovaraTest(input({}, { checks: PASS.checks }))).toEqual({ ran: false, failure: "malformed" });
+    expect(await reviewOne(input({ call: throwing(new TierReviewCapError()) }))).toEqual({ ran: false, failure: "cap" });
+    expect(await reviewOne(input({ call: throwing(new Error("boom")), timeoutMs: 5_000 }))).toMatchObject({ ran: false });
+    expect(await reviewOne(input({}, "I think it is fine"))).toEqual({ ran: false, failure: "malformed" });
+    expect(await reviewOne(input({}, answered({ checks: PASS.checks })))).toEqual({ ran: false, failure: "malformed" });
+    // The old one-verdict reply (no answers by id) does not read either.
+    expect(await reviewOne(input({}, { ...PASS, conditions: [] }))).toEqual({ ran: false, failure: "malformed" });
   });
 
   // Kills (12-11): a call that was sent and timed out (it may be paid for) read as an outage and asked again; an outage before any request went out read as paid.
   it("a call sent and not answered in time is kept as paid; a failure before any request went out is an outage", async () => {
     const hangs: TierReviewCall = ({ signal }) => new Promise<string>((_resolve, reject) => { signal.addEventListener("abort", () => reject(new Error("aborted"))); });
-    expect(await reviewRovaraTest(input({ call: hangs, timeoutMs: 30 }))).toEqual({ ran: false, failure: SENT_UNANSWERED });
-    expect(await reviewRovaraTest(input({ call: async () => { throw new TierReviewNoRetry(); }, timeoutMs: 5_000 }))).toEqual({ ran: false, failure: SENT_UNANSWERED });
-    expect(await reviewRovaraTest(input({ call: async () => { throw new Error("connection refused"); }, timeoutMs: 5_000 }))).toEqual({ ran: false, failure: "unavailable" });
-    expect(await reviewRovaraTest(input({ meter: async () => "unavailable" }))).toEqual({ ran: false, failure: "unavailable" });
+    expect(await reviewOne(input({ call: hangs, timeoutMs: 30 }))).toEqual({ ran: false, failure: SENT_UNANSWERED });
+    expect(await reviewOne(input({ call: async () => { throw new TierReviewNoRetry(); }, timeoutMs: 5_000 }))).toEqual({ ran: false, failure: SENT_UNANSWERED });
+    expect(await reviewOne(input({ call: async () => { throw new Error("connection refused"); }, timeoutMs: 5_000 }))).toEqual({ ran: false, failure: "unavailable" });
+    expect(await reviewOne(input({ meter: async () => "unavailable" }))).toEqual({ ran: false, failure: "unavailable" });
   });
 
   // Kills: a fenced JSON reply not being read (models fence), and a fenced reply with extra text being refused.
   it("a reply in a json fence reads", async () => {
-    expect(await reviewRovaraTest(input({}, `\`\`\`json\n${JSON.stringify({ ...PASS, conditions: [] })}\n\`\`\``))).toEqual({ ran: true, verdict: PASS });
+    expect(await reviewOne(input({}, `\`\`\`json\n${JSON.stringify(answered({ ...PASS, conditions: [] }))}\n\`\`\``))).toEqual({ ran: true, verdict: PASS });
   });
 
   // Kills: no model, nothing to read, or too much to read going to the model anyway.
   it("no model fits, no diff, no requirement or a diff too large to read is not checked and nothing is sent", async () => {
-    for (const over of [{ model: { ...MODEL, refused: "none fits" } }, { testDiff: "  " }, { requirement: "" }, { testDiff: "x".repeat(200_001) }]) {
+    for (const over of [{ model: { ...MODEL, refused: "none fits" } }, { testDiff: "  " }, { requirements: [{ id: "1", text: "" }] }, { testDiff: "x".repeat(200_001) }]) {
       const given = input(over);
-      expect((await reviewRovaraTest(given)).ran).toBe(false);
+      expect((await reviewOne(given)).ran).toBe(false);
       expect(given.calls).toHaveLength(0);
     }
   });

@@ -3,10 +3,10 @@
 // or it reads Not proven / Couldn't check with a note. A normal behaviour requirement is unaffected. Each case names the mutant it kills.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { reviewedFor, reviewedForPlan } from "../support/test-review-replies.js";
 import { PROOF_RULES_VERSION, PROVEN_BY_WORDS, PLAN_QUALITY_CODES, RUN_RECORD_WORDS, isProcessRequirement, isSuiteRunRequirement, isSuitePassRequirement, proofNote, requirementProofOf, runRecordProofOf, testRequirementProofOf, type PlanDocument } from "@agentx/contracts";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import type { TestReviewOutcome } from "../../packages/contracts/src/test-review-verdict.js";
-import { testReviewKey } from "../../packages/contracts/src/test-requirement-proof.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
 import { buildProofSummary } from "../../packages/broker/src/core/proof/proof-summary.js";
 import { testSourcesOf } from "../../packages/broker/src/core/build-step/test-review-run.js";
@@ -54,7 +54,7 @@ const packOf = (passed: number, checkId = SUITE.id) => ({ pack: { candidateDiges
 function parts(plan: PlanDocument, suite: SuiteRun, options: { evidence?: ProofContext["evidence"] | null; changed?: typeof files | null; suiteCheck?: typeof SUITE } = {}) {
   const patched = [{ path: "tests/test_mask.py", status: "added", patch: PATCH }];
   const evidence = options.evidence === null ? undefined : options.evidence ?? packOf(41, options.suiteCheck?.id);
-  const context: ProofContext = { plan, planOnly: true, testProof: proofOfTests, checkBaseRuns: { unit: "failed" }, testRules: { reviews: { [testReviewKey("unit")]: PASSED_REVIEW }, testSources: testSourcesOf(patched) }, ...(evidence === undefined ? {} : { evidence }) };
+  const context: ProofContext = { plan, planOnly: true, testProof: proofOfTests, checkBaseRuns: { unit: "failed" }, testRules: { reviews: reviewedForPlan("unit", plan, PASSED_REVIEW), testSources: testSourcesOf(patched) }, ...(evidence === undefined ? {} : { evidence }) };
   return proofParts(workflowOf(suite, options.suiteCheck), context, options.changed === null ? undefined : options.changed ?? files)!;
 }
 const rowOf = (built: ReturnType<typeof parts>, id: string) => built.table.rows.find((row) => row.claimId === id)!;
@@ -165,7 +165,7 @@ describe("the rule, on its own", () => {
   it("the test rule gives a process requirement no verdict, whatever tests are linked", () => {
     const input = {
       claims: [{ claimId: "2", text: PROCESS, visual: false, process: true }, { claimId: "1", text: BEHAVIOUR, visual: false }], checkProves: { unit: ["1", "2"] }, checkResults: [{ checkId: "unit", status: "PASS" as const }],
-      proofItems: [{ checkId: "unit", verdict: "proves_change" as const, reason: "assertion_failed_on_old" as const }], weakening: [], changedTests: [], changedSources: [], reviews: { [testReviewKey("unit")]: PASSED_REVIEW },
+      proofItems: [{ checkId: "unit", verdict: "proves_change" as const, reason: "assertion_failed_on_old" as const }], weakening: [], changedTests: [], changedSources: [], reviews: reviewedFor("unit", ["1", "2"], PASSED_REVIEW),
     };
     expect(testRequirementProofOf(input).map((verdict) => verdict.claimId)).toEqual(["1"]);
     expect(requirementProofOf({ tests: input, runs: [{ claimId: "2", suiteRun: true, runs: [] }] }).find((verdict) => verdict.claimId === "2")).toMatchObject({ kind: "run", result: "could_not_check" });

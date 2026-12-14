@@ -1,10 +1,11 @@
 // AI behaviour checks, the broker (PROMPT-CHECKS-DESIGN-1213 phases 1 and 2): the plan check, what a CHECKS dispatch carries, how the artifact joins the one proof rule and its notes, and how it is read back.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import { reviewedForPlan } from "../support/test-review-replies.js";
 import { PROMPT_CHECKS_ARTIFACT, promptCaseOutcomeOf, promptChecksDigestOf, proofLine, type PlanDocument, type PromptCheck, type PromptChecksArtifact, type PromptRunner } from "@agentx/contracts";
 import { WorkflowSnapshotSchema, createCandidateManifest, createWorkflowSnapshot, type WorkflowSnapshot } from "../../packages/contracts/src/task-workflow-node.js";
 import type { TestReviewOutcome } from "../../packages/contracts/src/test-review-verdict.js";
-import { testReviewKey, PROOF_RULES_VERSION } from "@agentx/contracts";
+import { PROOF_RULES_VERSION } from "@agentx/contracts";
 import { buildProofTable, promptCheckInputOf } from "../../packages/broker/src/core/proof/proof-table.js";
 import { buildProofSummary } from "../../packages/broker/src/core/proof/proof-summary.js";
 import { proofParts, type ProofContext } from "../../packages/broker/src/core/proof/proof-section.js";
@@ -79,7 +80,7 @@ describe("a prompt check that could not run never pulls a proven requirement dow
     const plan = planOf({ checks: { proposed: [SUITE], proves: { "proposed-1": ["1"] } }, claims: [{ id: "1", text: "The agent offers a refund when an order is late." }] });
     const patched = [{ path: "tests/test_new.py", status: "added", patch: "@@ -0,0 +1,2 @@\n+def test_new():\n+    assert thing() == 1" }];
     const testProof = { schemaVersion: 1, candidateDigest: CODE.digest, status: "checked", note: "completed", changedTests: { added: 1, changed: 0, deleted: 0 }, durationMs: 10, proofRules: PROOF_RULES_VERSION, items: [{ checkId: "readiness:0", label: SUITE.label, granularity: "check", verdict: "proves_change", reason: "assertion_failed_on_old" }] } as never;
-    const context: ProofContext = { plan, planOnly: true, testProof, checkBaseRuns: { "proposed-1": "failed" }, promptChecks: art, testRules: { reviews: { [testReviewKey("proposed-1")]: REVIEWED }, testSources: testSourcesOf(patched) } };
+    const context: ProofContext = { plan, planOnly: true, testProof, checkBaseRuns: { "proposed-1": "failed" }, promptChecks: art, testRules: { reviews: reviewedForPlan("proposed-1", plan, REVIEWED), testSources: testSourcesOf(patched) } };
     const files = { files: [{ repository: "app", path: "app/main.py", added: 4, removed: 0 }, { repository: "app", path: "tests/test_new.py", added: 5, removed: 0 }], complete: true };
     return proofParts(workflow(), context, files)!.table.rows;
   };

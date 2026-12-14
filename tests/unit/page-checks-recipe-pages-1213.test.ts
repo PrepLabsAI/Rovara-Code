@@ -176,6 +176,6 @@ describe("a requirement judged from pictures with no pictures is 'couldn't check
 
   it("a test that names the requirement is never turned into 'no pictures' (it is read as before)", () => {
     const named: ChangedTestSource = { path: "a.test.tsx", source: 'import { OrdersPage } from "./OrdersPage";\nit("x", () => { expect(screen.getByText("Export CSV")).toBeVisible(); });' };
-    expect(testRequirementProofOf(input({ noPictures: true, changedTests: [named], reviews: { c1: { ran: true, verdict: { checks: { pass: true, reason: "ok" }, failsForRightReason: { pass: true, reason: "ok" }, real: { pass: true, reason: "ok" } } } } }))[0]).toMatchObject({ result: "proven" });
+    expect(testRequirementProofOf(input({ noPictures: true, changedTests: [named], reviews: { "check:k1#claim:c1": { ran: true, verdict: { checks: { pass: true, reason: "ok" }, failsForRightReason: { pass: true, reason: "ok" }, real: { pass: true, reason: "ok" } } } } }))[0]).toMatchObject({ result: "proven" });
   });
 });
