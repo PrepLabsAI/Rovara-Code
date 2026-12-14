@@ -54,6 +54,13 @@ export const isEnvironmentSessionPath = (path: string, method: string): boolean 
   return match !== null && (match[2] === undefined ? method === "GET" || method === "POST" : match[2] === "stop" || match[2] === "skip" ? method === "POST" : method === "GET");
 };
 
+/** The run's services plan door (Get ready local AWS), or nothing for an install with no test environment. */
+function servicesPlanOf(flow: Pick<TaskFlowDeps, "testEnvironment">): Pick<EnvironmentSessionDeps, "testServices"> {
+  const environment = flow.testEnvironment;
+  if (environment?.getReadyServices === undefined) return {};
+  return { testServices: (project, definition, repos) => environment.getReadyServices!({ project, definition, repos }) };
+}
+
 /** The start, the stop and the skip are for the people who may save; a read is for any member. */
 const changesThings = (tail: string | undefined, method: string): boolean => tail === "stop" || tail === "skip" || (tail === undefined && method === "POST");
 
@@ -84,6 +91,8 @@ export async function routeHostedEnvironmentSession(input: HostedSessionInput): 
       earlier: async (requestId) => { const found = await flow.store.get(startIdempotencyKey(developerIdOf(input.principal), requestId)); return typeof found?.["taskId"] === "string" ? found["taskId"] : undefined; },
       heads: (name) => sessionHeads(input.session.repositories, companyId, name),
       image: input.session.image, sender: livePersonLabel(developerIdOf(input.principal)),
+      // GET READY LOCAL AWS: the services plan each repository's test check runs against, pinned now; absent when the install has no test environment.
+      ...servicesPlanOf(flow),
       stopperName: async (by) => input.wiring.displayName?.(by),
       starter: {
         async start(request) {

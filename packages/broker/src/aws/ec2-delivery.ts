@@ -1,4 +1,4 @@
-import { GROUNDING_CHECKS_FEATURE, machineLabelOfInstanceType, PLAN_DRY_RUN_FEATURE, PROVES_TESTS_FEATURE, SETUP_CARRY_OVER_FEATURE, SIGNED_IN_RUNNER_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, WORKER_INVOKE_AUTHORIZATION_SCHEME, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, AgentXError, errorStatus, modelSelectionFor, redactText, workerInvokeToken, workerInvokeTokenPayload, workflowPublicationContext, workflowPublicationContextDigest, type AgentXErrorCode, type Ec2RuntimeBinding, type WorkerInvocation, type MachineFallback } from "@agentx/contracts";
+import { GROUNDING_CHECKS_FEATURE, machineLabelOfInstanceType, PLAN_DRY_RUN_FEATURE, PROVES_TESTS_FEATURE, ENVIRONMENT_RUN_TEST_SERVICES_FEATURE, SETUP_CARRY_OVER_FEATURE, SIGNED_IN_RUNNER_FEATURE, SIGNED_IN_SIGN_UP_FEATURE, WORKER_INVOKE_AUTHORIZATION_SCHEME, WORKFLOW_PULL_REQUEST_UPDATE_WORKER_OUTDATED, AgentXError, errorStatus, modelSelectionFor, redactText, workerInvokeToken, workerInvokeTokenPayload, workflowPublicationContext, workflowPublicationContextDigest, type AgentXErrorCode, type Ec2RuntimeBinding, type WorkerInvocation, type MachineFallback } from "@agentx/contracts";
 import { asksForApplicationPlan, asksForCodeAnchors, asksForPlanQuality, asksForProvesTests, asksForSignedInChecks, asksForSignUpSetup, withoutApplicationPlanText, withoutCodeAnchorText, withoutPlanQualityText, withoutProvesTestsText, withoutSignedInChecksText, withoutSignUpSetupText } from "./broker-shared.js";
 import type { Ec2OutboxRecord } from "./lambda.js";
 import { withoutReviewBrowserEvidence, withoutReviewPicturesWhenLarge } from "./ec2-review-browser-evidence.js";
@@ -503,7 +503,20 @@ async function forWorkerFeatures(
       workspaceId: invocation.workspaceId,
     }));
   }
-  return withoutSetupCarryOver(sent, features, reason);
+  return withoutEnvironmentTestServices(withoutSetupCarryOver(sent, features, reason), features, reason);
+}
+
+/**
+ * GET READY LOCAL AWS: a Get ready run's services plan (`setupAgent.environmentRun.testServices`) goes only to a worker whose /ping lists "task.environmentRun.testServices.v1"; an older worker's strict payload would refuse the
+ * field, so it is sent the run without it and runs every check as it always did (the plan only adds a way to run a test check; dropping it changes no limit and no rule).
+ */
+export function withoutEnvironmentTestServices(invocation: WorkerInvocation, features: readonly string[], reason: string): WorkerInvocation {
+  const run = invocation.kind === "task" ? invocation.payload.setupAgent?.environmentRun : undefined;
+  if (invocation.kind !== "task" || run?.testServices === undefined || features.includes(ENVIRONMENT_RUN_TEST_SERVICES_FEATURE)) return invocation;
+  const { testServices: _testServices, ...environmentRun } = run;
+  void _testServices;
+  console.log(JSON.stringify({ component: "dispatcher", event: "dispatch.environment_test_services_omitted", reason, operationId: invocation.operationId, workspaceId: invocation.workspaceId }));
+  return { ...invocation, payload: { ...invocation.payload, setupAgent: { ...invocation.payload.setupAgent!, environmentRun } } };
 }
 
 /**

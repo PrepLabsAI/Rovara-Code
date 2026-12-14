@@ -11,7 +11,7 @@ import type { TestEnvDeps } from "./deps.js";
 import { fixtureDigestsOfPlan } from "./fixture-lookup.js";
 import { testEnvImplementPlanFor, testEnvPlanFor } from "./task-plan.js";
 import type { FixtureDrafting } from "./fixture-drafting.js";
-import { autoServicesItem, withAutoServices, type DetectAtStart } from "./auto-services.js";
+import { autoServicesItem, getReadyServicesOf, withAutoServices, type DetectAtStart } from "./auto-services.js";
 import { testEnvironmentForStart } from "./usable.js";
 import { TEST_SERVICES_UNAVAILABLE_WORDS } from "./test-services-switch.js";
 
@@ -106,6 +106,8 @@ export interface TaskTestEnvironment {
   forStart(input: { project: string; taskId: string; /** The project's stored definition: where its repositories sit, for the services the task's checks need (AUTO-SERVICES). */ definition?: { repositories: readonly unknown[] } }): Promise<{ pin?: TransactItem; environment?: TestEnvironmentBody; /** More items for the start's transaction: the services the task's checks start. */ extra?: TransactItem[] }>;
   /** `CHECKS` runs get the full plan (their first commands must be the environment's checks); `IMPLEMENT` gets only the dependency plan, and only when the environment has dependencies. A plan that cannot be built throws a fixed sentence (the caller blocks the step with it). */
   stepPlan(input: { project: string; taskId: string; mode: "IMPLEMENT" | "CHECKS"; readiness?: readonly ProjectCommand[] }): Promise<StepTestPlan | undefined>;
+  /** GET READY LOCAL AWS: per repository of the run, the Rovara local AWS plan its test check runs against (pinned now from the signed catalog), or undefined when no repository of the run needs it. Never throws. */
+  getReadyServices?(input: { project: string; definition: { repositories: readonly unknown[] }; repos: readonly string[] }): Promise<Array<{ repo: string; dependencies: TaskDependencyPlan[] }> | undefined>;
 }
 
 export function createTaskTestEnvironment(deps: TestEnvDeps, options: { orgId: OrgId; /** Reads the repositories' services at the start when the project's profile has none (a task that starts without setup). Only the broker holds a code host. */ detectAtStart?: DetectAtStart | undefined; /** Drafts fakes of the outside APIs the project calls (fixture-drafting.ts). Absent: nothing is drafted. A start waits for it at most `FIXTURE_START_WAIT_MS`, and it never fails a start. */ fixtureDrafting?: FixtureDrafting | undefined }): TaskTestEnvironment {
@@ -127,5 +129,6 @@ export function createTaskTestEnvironment(deps: TestEnvDeps, options: { orgId: O
       const plan = await withAutoServices(deps, { ...scope, mode: input.mode, ...(input.readiness === undefined ? {} : { readiness: input.readiness }) }, env, environmentPlan);
       return plan === undefined ? undefined : { plan, fixtureDigests: fixtureDigestsOfPlan(plan), requires: requiredFeaturesForTestPlan(plan) };
     },
+    getReadyServices: (input) => getReadyServicesOf(deps, options, { orgId: options.orgId, ...input }, env),
   };
 }

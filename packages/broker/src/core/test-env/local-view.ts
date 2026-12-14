@@ -122,7 +122,7 @@ function localAwsAvailableView(entry: CatalogEntry, services: readonly string[])
   const engine = entry.emulator?.engineVersion;
   const used = served.length === 0 ? "This project's files show no AWS services it serves." : `For this project: ${served.map(awsWord).join(", ")}.`;
   const left = notServed.length === 0 ? "" : ` Not served: ${notServed.map(awsWord).join(", ")}.`;
-  return { state: "available", ...(engine === undefined ? {} : { engine }), services: served, notServed, words: `Rovara local AWS${engine === undefined ? "" : ` (AWS Emulator ${engine})`} is available: a task's checks run against a local copy of AWS, with no AWS account. ${used}${left}` };
+  return { state: "available", ...(engine === undefined ? {} : { engine }), services: served, notServed, words: `Rovara local AWS${engine === undefined ? "" : ` (AWS Emulator ${engine})`} is available: Get ready and a task's checks run a test against a local copy of AWS, with no AWS account. ${used}${left}` };
 }
 
 /** Whether Rovara local AWS can be started on this install, and for which of the project's AWS services (see `LocalAwsView`). Never throws. */

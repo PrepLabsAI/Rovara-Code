@@ -215,6 +215,28 @@ describe("ec2-ebs delivery", () => {
       log.mockRestore();
     });
 
+    it("gives a Get ready run's local AWS plan only to a worker that lists it; an older worker is sent the run as it always was, and a run with none is sent untouched", async () => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const commits = [{ repository: "demo", commit: "e".repeat(40) }];
+      const environmentRun = { reason: "first", repos: [{ repo: "demo", startedFrom: "scan" }] };
+      const testServices = [{ repo: "demo", dependencies: [{ id: "aws-s3", name: "S3" }] }];
+      const setupAgent = { limits: { commands: 40, sameStepTries: 3, wallClockMin: 45, budgetCents: 400, hostAsks: 5 }, commits };
+      const record = taskRecord({ workflowMode: "SETUP_AGENT", setupAgent: { ...setupAgent, environmentRun: { ...environmentRun, testServices } } });
+      const base = ["task.workflowMode", "task.setupAgent.v1", "task.environmentRun.v1"];
+      const capable = delivery({ workerFeatures: async () => [...base, "task.environmentRun.testServices.v1"] });
+      expect(await capable.deliver(record, record.invocation)).toBe("DELIVERED");
+      expect(postedPayload(capable.post).setupAgent).toEqual({ ...setupAgent, environmentRun: { ...environmentRun, testServices } });
+      const older = delivery({ workerFeatures: async () => base });
+      expect(await older.deliver(record, record.invocation)).toBe("DELIVERED");
+      expect(postedPayload(older.post).setupAgent).toEqual({ ...setupAgent, environmentRun });
+      expect(log.mock.calls.map(([line]) => JSON.parse(String(line)) as unknown)).toContainEqual(expect.objectContaining({ event: "dispatch.environment_test_services_omitted", reason: "worker-lacks-feature", operationId: record.operationId }));
+      const first = taskRecord({ workflowMode: "SETUP_AGENT", setupAgent: { ...setupAgent, environmentRun } });
+      const plain = delivery({ workerFeatures: async () => base });
+      expect(await plain.deliver(first, first.invocation)).toBe("DELIVERED");
+      expect(postedPayload(plain.post).setupAgent).toEqual({ ...setupAgent, environmentRun });
+      log.mockRestore();
+    });
+
     it("gives the reviewer note only to a worker that lists it; an older worker still receives the candidate-bound review", async () => {
       const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
       const workflowBase = [{ repositoryId: "demo", baseCommitSha: "e".repeat(40) }];
