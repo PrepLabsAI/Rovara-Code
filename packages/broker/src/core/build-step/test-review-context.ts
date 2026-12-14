@@ -47,15 +47,20 @@ function joined(base: string, relative: string): string | undefined {
   return parts.length === 0 ? undefined : parts.join("/");
 }
 
-/** The paths a file names to import or read, each with the candidates to try in order (an import with no extension tries the usual ones). */
-export function referencedPathsOf(path: string, text: string): string[][] {
-  const directory = dirOf(path);
+/** Candidates for a relative import: the file itself when it names an extension, else the usual extensions and the folder's index. */
+function importCandidates(directory: string, text: string): string[][] {
   const found: string[][] = [];
   for (const match of text.matchAll(RELATIVE_IMPORT)) {
     const target = joined(directory, match[1]!);
     if (target === undefined) continue;
     found.push(/\.\w{1,5}$/u.test(target) ? [target] : [...SOURCE_EXTENSIONS.map((extension) => `${target}${extension}`), ...SOURCE_EXTENSIONS.slice(0, 2).map((extension) => `${target}/index${extension}`)]);
   }
+  return found;
+}
+
+/** Candidates for a Python relative import. */
+function pythonCandidates(directory: string, text: string): string[][] {
+  const found: string[][] = [];
   for (const match of text.matchAll(PYTHON_RELATIVE)) {
     let base = directory;
     for (let level = 1; level < match[1]!.length; level += 1) base = dirOf(base);
@@ -64,6 +69,12 @@ export function referencedPathsOf(path: string, text: string): string[][] {
     const target = joined(base, module);
     if (target !== undefined) found.push([`${target}.py`, `${target}/__init__.py`]);
   }
+  return found;
+}
+
+/** Candidates for a string literal that names a data file. */
+function dataCandidates(directory: string, text: string): string[][] {
+  const found: string[][] = [];
   for (const match of text.matchAll(DATA_LITERAL)) {
     const literal = match[1]!;
     if (/^[a-z]+:\/\//iu.test(literal)) continue;
@@ -72,23 +83,29 @@ export function referencedPathsOf(path: string, text: string): string[][] {
     const root = literal.startsWith(".") ? undefined : joined("", literal);
     found.push([...new Set([beside, root].filter((entry): entry is string => entry !== undefined))]);
   }
+  return found;
+}
+
+/** The paths a file names to import or read, each with the candidates to try in order (an import with no extension tries the usual ones). */
+export function referencedPathsOf(path: string, text: string): string[][] {
+  const directory = dirOf(path);
+  const found = [...importCandidates(directory, text), ...pythonCandidates(directory, text), ...dataCandidates(directory, text)];
   // A Python test runs with its folder's conftest.py (its fixtures).
   if (path.endsWith(".py")) found.push([joined(directory, "conftest.py") ?? "conftest.py"]);
   return found.filter((candidates) => candidates.length > 0);
 }
 
-/**
- * The context of the review: the whole changed test files and the files they import or read, bounded. Never throws. `tests`: the changed test files (repository and path); `read`: the host read at the head.
- */
-export async function reviewContextOf(tests: ReadonlyArray<{ repository?: string | undefined; path: string }>, read: HeadFileReader | undefined): Promise<ReviewContext> {
-  if (read === undefined || tests.length === 0) return EMPTY_REVIEW_CONTEXT;
-  const context: ReviewContext = { testFiles: [], readFiles: [] };
+type ContextFile = { repository?: string | undefined; path: string; text: string };
+
+/** The bounded reader of one pass: each file is asked once, and the file count, the characters and the host reads are all capped. */
+function boundedTaker(read: HeadFileReader): { take: (repository: string | undefined, path: string) => Promise<string | undefined>; seenBefore: (repository: string | undefined, path: string) => boolean } {
   const seen = new Set<string>();
+  const keyOf = (repository: string | undefined, path: string): string => `${repository ?? ""}\u0000${path}`;
   let budget = REVIEW_CONTEXT_MAX_CHARS;
   let files = 0;
   let reads = 0;
   const take = async (repository: string | undefined, path: string): Promise<string | undefined> => {
-    const key = `${repository ?? ""}\u0000${path}`;
+    const key = keyOf(repository, path);
     if (seen.has(key) || files >= REVIEW_CONTEXT_FILES_MAX || budget <= 0 || reads >= REVIEW_CONTEXT_READS_MAX) return undefined;
     seen.add(key);
     reads += 1;
@@ -100,29 +117,48 @@ export async function reviewContextOf(tests: ReadonlyArray<{ repository?: string
     files += 1;
     return kept;
   };
-  let frontier: Array<{ repository?: string | undefined; path: string; text: string }> = [];
+  return { take, seenBefore: (repository, path) => seen.has(keyOf(repository, path)) };
+}
+
+/** The first of a file's candidates the host gives (stopping at one already read), or undefined. */
+async function firstGiven(file: ContextFile, candidates: readonly string[], taker: ReturnType<typeof boundedTaker>): Promise<{ path: string; text: string } | undefined> {
+  for (const candidate of candidates) {
+    if (taker.seenBefore(file.repository, candidate)) return undefined;
+    const text = await taker.take(file.repository, candidate);
+    if (text !== undefined) return { path: candidate, text };
+  }
+  return undefined;
+}
+
+/** One level of the walk: what the files of the frontier import or read and the host gives; the files that can name more are the next frontier. */
+async function walkLevel(frontier: readonly ContextFile[], taker: ReturnType<typeof boundedTaker>, readFiles: ReviewContextFile[]): Promise<ContextFile[]> {
+  const next: ContextFile[] = [];
+  for (const file of frontier) {
+    for (const candidates of referencedPathsOf(file.path, file.text)) {
+      const given = await firstGiven(file, candidates, taker);
+      if (given === undefined) continue;
+      readFiles.push(given);
+      // A data file reads nothing further.
+      if (!DATA_EXTENSIONS.test(given.path)) next.push({ repository: file.repository, ...given });
+    }
+  }
+  return next;
+}
+
+/**
+ * The context of the review: the whole changed test files and the files they import or read, bounded. Never throws. `tests`: the changed test files (repository and path); `read`: the host read at the head.
+ */
+export async function reviewContextOf(tests: ReadonlyArray<{ repository?: string | undefined; path: string }>, read: HeadFileReader | undefined): Promise<ReviewContext> {
+  if (read === undefined || tests.length === 0) return EMPTY_REVIEW_CONTEXT;
+  const context: ReviewContext = { testFiles: [], readFiles: [] };
+  const taker = boundedTaker(read);
+  let frontier: ContextFile[] = [];
   for (const test of tests) {
-    const text = await take(test.repository, test.path);
+    const text = await taker.take(test.repository, test.path);
     if (text === undefined) continue;
     context.testFiles.push({ path: test.path, text });
     frontier.push({ repository: test.repository, path: test.path, text });
   }
-  for (let level = 0; level < CONTEXT_DEPTH && frontier.length > 0; level += 1) {
-    const next: typeof frontier = [];
-    for (const file of frontier) {
-      for (const candidates of referencedPathsOf(file.path, file.text)) {
-        for (const candidate of candidates) {
-          if (seen.has(`${file.repository ?? ""}\u0000${candidate}`)) break;
-          const text = await take(file.repository, candidate);
-          if (text === undefined) continue;
-          context.readFiles.push({ path: candidate, text });
-          // A data file reads nothing further.
-          if (!DATA_EXTENSIONS.test(candidate)) next.push({ repository: file.repository, path: candidate, text });
-          break;
-        }
-      }
-    }
-    frontier = next;
-  }
+  for (let level = 0; level < CONTEXT_DEPTH && frontier.length > 0; level += 1) frontier = await walkLevel(frontier, taker, context.readFiles);
   return context;
 }
