@@ -258,6 +258,33 @@ export async function stopCoreTaskAs(entry: CoreTaskEntry | undefined, caller: C
 }
 
 /**
+ * A typed Stop on a task that is not running (it waits for a plan, an answer or a review): there is nothing to cancel, so the stop closes the task, through the web's own close door
+ * (`POST /v1/dev/tasks/{id}/actions/task.close`: the confirm first, then the yes on that confirm's digest), as this caller; the registry judges who may close. `closed` only for the door's 200;
+ * `needs_web` when the close asks for a choice a chat cannot make (unpublished work to discard); any other refusal, an unreadable answer and a deployment without the door are `refused`.
+ */
+export async function closeCoreTaskAs(entry: CoreTaskEntry | undefined, caller: CoreEntryCaller, taskId: string): Promise<"closed" | "needs_web" | "refused"> {
+  if (entry === undefined || !TASK_ID.test(taskId)) return "refused";
+  const press = (body: Record<string, unknown>) => entry.route({ method: "POST", path: `/v1/dev/tasks/${taskId}/actions/task.close`, headers: {}, body: JSON.stringify({ requestId: randomUUID(), ...body }) }, caller);
+  const held = await press({});
+  const confirm = held === undefined || !isCoreSuccess(held) ? undefined : closeConfirmOf(held.body);
+  if (confirm === undefined) return "refused";
+  if (confirm.kind !== "confirm") return confirm.kind;
+  const done = await press({ confirmed: true, confirmDigest: confirm.digest });
+  if (done !== undefined && isCoreSuccess(done)) return "closed";
+  // The close turned out to need a choice after all (work written meanwhile): the web is where it is made.
+  return done !== undefined && done.statusCode === 409 ? "needs_web" : "refused";
+}
+
+/** What the close door's first answer says: closed at once (a door that asks nothing), a form a chat cannot fill (`needs_web`), the confirm to say yes to, or nothing readable. */
+function closeConfirmOf(body: string): { kind: "confirm"; digest: string } | { kind: "closed" | "needs_web" | "refused" } | undefined {
+  let confirm: { confirmDigest?: unknown; fields?: unknown; view?: unknown } | null;
+  try { confirm = JSON.parse(body) as typeof confirm; } catch { return undefined; }
+  if (confirm === null || typeof confirm !== "object") return undefined;
+  if (typeof confirm.confirmDigest !== "string") return { kind: confirm.view !== undefined ? "closed" : "refused" };
+  return Array.isArray(confirm.fields) && confirm.fields.length > 0 ? { kind: "needs_web" } : { kind: "confirm", digest: confirm.confirmDigest };
+}
+
+/**
  * The broker's signed-in caller as the core entry takes it. `amr` is how the person signed in, as the VERIFIED access token states it, set only by the broker's token sign-in; `clientId` is the
  * registered sign-in client whose token made the call (absent for the Rovara CLI).
  */

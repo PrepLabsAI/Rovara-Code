@@ -756,15 +756,27 @@ function notInACompanyCheck(documentClient: DynamoSender, signInTableName: strin
   return { notInACompany: async (caller) => await rows.absent?.(caller.developerId) === true };
 }
 
+/** The name a chat-started caller is given until the person's own name is read (the Slack and Linear paths know the person's id, not their name). */
+export const CHAT_CALLER_PLACEHOLDER_NAME = "Rovara member";
+
+/**
+ * RR1214: a task started from Slack said "Asked by Rovara member" because the Slack path names its caller with the placeholder. The person's own name (the sign-in table's row for their id, the one the web shows) replaces the placeholder or an empty name; a
+ * name the caller already carries (the web's) is kept, and a name that cannot be read leaves the placeholder, never failing the call.
+ */
+async function callerNameOf(caller: CoreEntryCaller, displayNameOf: ((personId: string) => Promise<string | undefined>) | undefined): Promise<string> {
+  if (displayNameOf === undefined || (caller.name.trim() !== "" && caller.name !== CHAT_CALLER_PLACEHOLDER_NAME)) return caller.name;
+  try { return (await displayNameOf(caller.developerId))?.trim() || caller.name; } catch { return caller.name; }
+}
+
 /**
  * The deployment's caller mapping (lane ID): the broker's signed-in developer -> the principal the core knows. The company and role come from the person's LIVE membership, read on every
  * call (never a token claim); the sign-in method and the client ride along only as the broker's sign-in set them from the verified token. No membership: undefined (the not-in-a-company refusal, #1612).
  */
-export function deployedCallerFromMembership(membershipOf: (personId: string) => Promise<{ companyId: OrgId; role: OrgRole } | undefined>): (caller: CoreEntryCaller) => Promise<DeployedCaller | undefined> {
+export function deployedCallerFromMembership(membershipOf: (personId: string) => Promise<{ companyId: OrgId; role: OrgRole } | undefined>, displayNameOf?: (personId: string) => Promise<string | undefined>): (caller: CoreEntryCaller) => Promise<DeployedCaller | undefined> {
   return async (caller) => {
     const membership = await membershipOf(caller.developerId);
     if (membership === undefined) return undefined;
-    const principal: Principal = { companyId: membership.companyId, personId: caller.developerId, displayName: caller.name, roles: [membership.role], provider: HOSTED_IDENTITY_PROVIDER };
+    const principal: Principal = { companyId: membership.companyId, personId: caller.developerId, displayName: await callerNameOf(caller, displayNameOf), roles: [membership.role], provider: HOSTED_IDENTITY_PROVIDER };
     return { principal, ...(caller.clientId === undefined ? {} : { client: caller.clientId }), ...(caller.amr === undefined ? {} : { amr: caller.amr }), ...(caller.webApp === true ? { webApp: true as const } : {}), ...(caller.slackUserId === undefined ? {} : { slackUserId: caller.slackUserId }) };
   };
 }
@@ -1691,7 +1703,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
         };
       },
     });
-    const deployedCallerOf = deployedCallerFromMembership(membershipOf);
+    const deployedCallerOf = deployedCallerFromMembership(membershipOf, displayNameOf);
     ownerStanding.read = async (caller, taskId) => {
       const deployed = await deployedCallerOf({ developerId: caller.developerId, sessionId: "", name: caller.name });
       if (deployed === undefined) return undefined;
@@ -1840,7 +1852,7 @@ export function createBrokerCoreRoot(inputs: BrokerCoreRootInputs): BrokerCoreRo
       return await stopWorkspaceAsAdministrator(flow, workspaceId, { id: administrator.id, companyOf: async () => (await membershipOf(administrator.id))?.companyId }, (project) => authorize(project, companyId));
     };
     const coreTasks = {
-      route: accessRetryRoute(entry, { caller: deployedCallerFromMembership(membershipOf), flowFor: async (companyId) => (await app.runtimeFor(companyId)).flow.deps }),
+      route: accessRetryRoute(entry, { caller: deployedCallerFromMembership(membershipOf, displayNameOf), flowFor: async (companyId) => (await app.runtimeFor(companyId)).flow.deps }),
       // L4-U5d: the chat thread's own methods are the entry's (this wrapper once dropped them, so a hosted start never remembered its thread and a later message had nowhere to go).
       ...(entry.recordThread === undefined ? {} : { recordThread: (caller: CoreEntryCaller, input: Parameters<NonNullable<CoreTaskEntry["recordThread"]>>[1]) => entry.recordThread!(caller, input) }),
       ...(entry.threadInput === undefined ? {} : { threadInput: (caller: CoreEntryCaller, input: Parameters<NonNullable<CoreTaskEntry["threadInput"]>>[1]) => entry.threadInput!(caller, input) }),

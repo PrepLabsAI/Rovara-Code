@@ -677,6 +677,13 @@ const LIST_ROWS_WITHOUT_DETAIL: ReadonlySet<DeveloperTaskStatus> = new Set<Devel
 export const taskDiffReader = (github: Pick<GitHubAppCredentialProvider, "getPullRequestFilesPage">): NonNullable<DeveloperTaskRouteDependencies["readPullRequestDiff"]> =>
   (repositoryUrl, number, page) => github.getPullRequestFilesPage(repositoryUrl, number, page, 30);
 
+/**
+ * RR1214-4: whether a closed or cancelled index row is really finished. The index row's status says the last RUN ended (a spending-limit stop cancels the run and leaves the task open, blocked and waiting on its owner), so a row is read from the
+ * record alone only when the task itself ended: closed, no workflow, or a workflow that completed. An open task keeps its full standing (Stopped, Needs you), never "Done: Closed".
+ */
+export const listRowIsFinished = (status: DeveloperTaskStatus, task: { workflow?: DeveloperTaskRecord["workflow"] | undefined; closedAt?: string | undefined }): boolean =>
+  LIST_ROWS_WITHOUT_DETAIL.has(status) && (task.closedAt !== undefined || task.workflow === undefined || task.workflow.state === "COMPLETE");
+
 /** The view of a closed or cancelled row: finished, the same for every reader, from the record alone (an answered task reads "answered", any other "closed"). */
 export const closedRowView = (task: Pick<DeveloperTaskRecord, "taskId" | "workflow">): TaskRowView =>
   ({ id: task.taskId, version: task.workflow?.revision ?? 0, ...doneViewCore(task.workflow?.outcome === "ANSWERED" ? "answered" : "closed") });
@@ -761,7 +768,7 @@ async function examineListedCoreRow(
   // The detail only from the task record itself (the caller's own, in their company), never from an index row alone. A closed or cancelled row carries no read detail, only its finished view, which the record
   // alone decides (W1211-02: without it the app could not list a closed task under Recently done).
   const own = query.detailed && task !== undefined && task.developerId === caller.developerId;
-  const detail = !own ? {} : LIST_ROWS_WITHOUT_DETAIL.has(current) ? { view: closedRowView(task) } : await listRowDetail(deps, caller, task, current, query.standing, query.money);
+  const detail = !own ? {} : listRowIsFinished(current, task) ? { view: closedRowView(task) } : await listRowDetail(deps, caller, task, current, query.standing, query.money);
   return { taskId: data.taskId, title: data.title, project: data.project, status: current, shared: data.shared, createdAt: data.createdAt, updatedAt: data === task ? lastActivityOf(row.updatedAt, task?.updatedAt) : row.updatedAt, ...detail };
 }
 

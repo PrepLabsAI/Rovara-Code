@@ -279,6 +279,11 @@ const UNVERIFIED_MEMBER_NOTICE = "I couldn't confirm that this message came from
 const THREAD_NOTE_NOT_SAVED = "I couldn't save this reply for the task. It may be closed, or it already has as many replies as I keep.";
 const NOTHING_RUNNING_NOTICE = "Nothing is running for this task right now.";
 const NOT_OWNER_STOP_NOTICE = "Only the person who started this task can stop it.";
+/** A typed stop on a task that was waiting (nothing was running): the task was closed, the same as Close on the Rovara page. The outcome is said now: no later message is promised. */
+export const STOP_CLOSED_NOTICE = "Stopped. This task was waiting for you, so nothing was running; I closed it and nothing more will run. Any pull request it opened stays on GitHub.";
+export const STOP_CLOSE_ON_WEB_NOTICE = "This task has work that was never published, so closing it needs your choice about that work. Open the task on the Rovara page and press Close task there.";
+/** RR1214-2: `quick`, `full` or `start` typed alone in a thread where no choice waits (Rovara answered it as a question, or the offer is gone): said out loud, never dropped. */
+export const NO_REQUEST_TO_START_NOTICE = "There's no request waiting to start in this thread: I answered it as a question. To turn it into a task, mention me with what you want and the path, for example `@Rovara full: add CSV export to the CLI` or `@Rovara quick: fix the login typo`.";
 const PATH_WITHOUT_REQUEST_NOTICE = "Add your request after it, for example `quick: fix the login typo`.";
 /**
  * Said when a Slack task would start, or a path be chosen, but this ingress cannot read task threads: a task
@@ -289,13 +294,13 @@ export const SLACK_CHANNEL_NOT_BOUND_NOTICE = "This channel isn't connected to a
 export const SLACK_TASK_THREADS_OFF_NOTICE = "Rovara can't run tasks from Slack threads here yet. Ask a Rovara admin to turn on Slack task threads.";
 
 /** NOT_OWNER: a Slack-started task's own thread, where only the task's owner may stop it. */
-export type StopOutcome = "CANCEL_REQUESTED" | "NOTHING_RUNNING" | "NOT_OWNER";
+export type StopOutcome = "CANCEL_REQUESTED" | "NOTHING_RUNNING" | "NOT_OWNER" | "CLOSED" | "CLOSE_ON_WEB";
 
 /** The stop command through the broker's `stop-task` event; any other answer throws. */
 export async function stopTaskThroughBroker(invoke: (event: Record<string, unknown>) => Promise<BrokerReply>, thread: SlackThread, userId: string): Promise<StopOutcome> {
   const reply = await invoke({ source: "agentx.slack-ingress", action: "stop-task", thread, userId });
   const body = asRecord(JSON.parse(reply.body ?? "{}"));
-  if (reply.statusCode !== 200 || (body.outcome !== "CANCEL_REQUESTED" && body.outcome !== "NOTHING_RUNNING" && body.outcome !== "NOT_OWNER")) {
+  if (reply.statusCode !== 200 || (body.outcome !== "CANCEL_REQUESTED" && body.outcome !== "NOTHING_RUNNING" && body.outcome !== "NOT_OWNER" && body.outcome !== "CLOSED" && body.outcome !== "CLOSE_ON_WEB")) {
     throw new Error("broker stop failed");
   }
   return body.outcome;
@@ -763,20 +768,19 @@ export function createSlackMentionRouter(dependencies: SlackRouterDependencies):
         return respond(200, { ok: true });
       }
       log("stop.requested", { eventId: mention.eventId, outcome });
-      if (outcome === "CANCEL_REQUESTED") {
-        await post(dependencies, log, thread, "Stopping the running task. I'll reply here once it has stopped.", "stop.notice_failed");
-        return respond(200, { ok: true });
-      }
-      if (outcome === "NOT_OWNER") {
-        await ephemeral(dependencies, log, thread, mention.userId, NOT_OWNER_STOP_NOTICE);
-        return respond(200, { ok: true });
-      }
       // Nothing is running: the request goes to the orchestrator like any other.
+      if (outcome !== "NOTHING_RUNNING") {
+        await tellStopOutcome(dependencies, log, mention, outcome);
+        return respond(200, { ok: true });
+      }
     }
     // Gap 3: in a thread with a Quick or Full question waiting, a loose `quick` or `full` answers it (Task 21: `answer` sends it to
     // the answer service; `start` is the card's own Start button). Anywhere else (an ordinary chat thread) such a reply is an ordinary request.
     const waitingReply = await replyToWaitingChoice(dependencies, log, mention, text);
     if (waitingReply !== undefined) return waitingReply;
+    // RR1214-2: a start word alone, in a thread that has nothing waiting for it, is no chat message: say how to start a task.
+    const startWord = await sayHowToStart(dependencies, log, mention, text);
+    if (startWord !== undefined) return startWord;
     let chatText = text;
     if (dependencies.startWorkflow) {
       const request = parseWorkflowStartRequest(text);
@@ -869,6 +873,18 @@ async function queueRequest(
 }
 
 /**
+ * What a typed stop is told, in the thread where the person can see it: a stop asked, a waiting task closed (said now, with its outcome: no later message is promised), a close that needs the web, or privately that it is not theirs to stop
+ * or that nothing was running. Every outcome is said; none is left silent.
+ */
+async function tellStopOutcome(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, outcome: StopOutcome): Promise<void> {
+  const { thread } = mention;
+  if (outcome === "CANCEL_REQUESTED") await post(dependencies, log, thread, "Stopping the running task. I'll reply here once it has stopped.", "stop.notice_failed");
+  else if (outcome === "CLOSED") await post(dependencies, log, thread, STOP_CLOSED_NOTICE, "stop.notice_failed");
+  else if (outcome === "CLOSE_ON_WEB") await post(dependencies, log, thread, STOP_CLOSE_ON_WEB_NOTICE, "stop.notice_failed");
+  else await ephemeral(dependencies, log, thread, mention.userId, outcome === "NOT_OWNER" ? NOT_OWNER_STOP_NOTICE : NOTHING_RUNNING_NOTICE);
+}
+
+/**
  * Gap 2: a claimed reply in a Slack-started task's own open thread. An @AgentX stop goes to the broker; any other
  * reply with text is saved as input for the task's next step. Expected refusals answer 200, so Slack never
  * retries them; only a save that could not be attempted answers 500, with the claim released.
@@ -898,11 +914,7 @@ async function workflowThreadReply(
         return respond(200, { ok: true });
       }
       log("stop.requested", { eventId, outcome });
-      if (outcome === "CANCEL_REQUESTED") {
-        await post(dependencies, log, thread, "Stopping the running task. I'll reply here once it has stopped.", "stop.notice_failed");
-      } else {
-        await ephemeral(dependencies, log, thread, mention.userId, outcome === "NOT_OWNER" ? NOT_OWNER_STOP_NOTICE : NOTHING_RUNNING_NOTICE);
-      }
+      await tellStopOutcome(dependencies, log, mention, outcome);
       return respond(200, { ok: true });
     }
     // Slack also delivers an @AgentX stop as a plain message; its app_mention copy is the one that stops.
@@ -1199,6 +1211,20 @@ async function startPathOfReply(dependencies: SlackRouterDependencies, log: Slac
   else if (pending.userId === userId) await post(dependencies, log, thread, choiceWordsNotice(pending), "workflow.choice_words_notice_failed");
   else await ephemeral(dependencies, log, thread, userId, workflowChoiceRefusal("not_requester"));
   return { response: respond(200, { ok: true }) };
+}
+
+/** RR1214-2: the answer to `quick`, `full` or `start` typed alone in a thread (nothing waits for it, so it starts nothing): how to start a task. Undefined for any other message. */
+async function sayHowToStart(dependencies: SlackRouterDependencies, log: SlackIngressLog, mention: SlackMention, text: string): Promise<HttpResponse | undefined> {
+  if (!mention.isThreadReply || !isBareStartWord(text)) return undefined;
+  log("workflow.start_word_without_request", { eventId: mention.eventId });
+  await post(dependencies, log, mention.thread, NO_REQUEST_TO_START_NOTICE, "workflow.choice_notice_failed");
+  return respond(200, { ok: true });
+}
+
+/** `quick`, `full` or `start` (and their loose forms) as the whole message: a word of a card, not a request. */
+function isBareStartWord(text: string): boolean {
+  const reply = parseWorkflowChoiceReply(text);
+  return reply !== undefined && reply !== "ANSWER";
 }
 
 /** Whether `text` is an unprefixed request: no `quick:`, `full:`, `workflow:` or `chat:` in front, so nothing in it asks for anything but itself. */

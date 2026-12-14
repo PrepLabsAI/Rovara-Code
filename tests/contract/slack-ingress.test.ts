@@ -11,6 +11,9 @@ import {
   stopTaskThroughBroker,
   SLACK_CHANNEL_NOT_BOUND_NOTICE,
   SLACK_TASK_THREADS_OFF_NOTICE,
+  NO_REQUEST_TO_START_NOTICE,
+  STOP_CLOSED_NOTICE,
+  STOP_CLOSE_ON_WEB_NOTICE,
   SlackWorkflowStartError,
   slackIngressSettings,
   validSignature,
@@ -39,7 +42,7 @@ function harness(options: {
   failCount?: number;
   failRelease?: number;
   failDecrement?: number;
-  stop?: { outcome?: "CANCEL_REQUESTED" | "NOTHING_RUNNING" | "NOT_OWNER"; throws?: boolean };
+  stop?: { outcome?: "CANCEL_REQUESTED" | "NOTHING_RUNNING" | "NOT_OWNER" | "CLOSED" | "CLOSE_ON_WEB"; throws?: boolean };
   workflowStart?: { throws?: boolean; errorCode?: string; /** The broker said the task waits in line, and why (with the holders). */ queue?: SlackQueuedNotice };
   workflowChoice?: { throws?: boolean; waiting?: boolean };
   workflowSelection?: { outcome?: WorkflowChoiceResult; throws?: boolean; errorCode?: string };
@@ -1104,6 +1107,39 @@ describe("the stop command (#126)", () => {
     expect(posts.map((post) => post.text)).toEqual(["Stopping the running task. I'll reply here once it has stopped."]);
   });
 
+  it("RR1214-3: a stop that closed a waiting task says so in the thread at once, and a close that needs the web says where", async () => {
+    const closed = harness({ stop: { outcome: "CLOSED" } });
+    await send(closed.handler, stopMention("stop"));
+    expect(closed.queue).toEqual([]);
+    expect(closed.posts.map((post) => post.text)).toEqual([STOP_CLOSED_NOTICE]);
+    expect(STOP_CLOSED_NOTICE).not.toContain("I'll reply here");
+    const onWeb = harness({ stop: { outcome: "CLOSE_ON_WEB" } });
+    await send(onWeb.handler, stopMention("stop", "EvStop00009"));
+    expect(onWeb.posts.map((post) => post.text)).toEqual([STOP_CLOSE_ON_WEB_NOTICE]);
+  });
+
+  it("RR1214-3: a stop in a task's own thread that closed the waiting task is answered there, never silent", async () => {
+    const threads = { "1695500000.000001": { mode: "continue" as const, taskId: "11111111-1111-4111-8111-111111111111", workflowThread: true as const } };
+    const h = harness({ shared: { threads }, threadNote: {}, stop: { outcome: "CLOSED" } });
+    await send(h.handler, signedEvent(mention({ eventId: "EvStopW001", event: { thread_ts: "1695500000.000001", ts: "1695500002.000001", text: `<@${bot}> stop` } })));
+    expect(h.stopCalls).toHaveLength(1);
+    expect(h.posts.map((post) => post.text)).toEqual([STOP_CLOSED_NOTICE]);
+  });
+
+  it("RR1214-2: quick, full or start alone in a thread where nothing waits is answered with how to start a task, never dropped or sent to chat", async () => {
+    for (const [index, word] of ["full", "quick", "start", "Full please"].entries()) {
+      const h = harness();
+      expect((await send(h.handler, signedEvent(mention({ eventId: `EvWord000${String(index)}`, event: { thread_ts: "1695500000.000001", ts: `1695500003.00000${String(index)}`, text: `<@${bot}> ${word}` } })))).status).toBe(200);
+      expect(h.posts.map((post) => post.text)).toEqual([NO_REQUEST_TO_START_NOTICE]);
+      expect(h.queue).toEqual([]);
+    }
+    // A real request that merely starts with the word is still a request.
+    const request = harness();
+    await send(request.handler, signedEvent(mention({ eventId: "EvWord0009", event: { thread_ts: "1695500000.000001", ts: "1695500003.000009", text: `<@${bot}> full export of the orders table please` } })));
+    expect(request.posts.map((post) => post.text)).not.toContain(NO_REQUEST_TO_START_NOTICE);
+    expect(request.queue).toHaveLength(1);
+  });
+
   it("passes the message to the orchestrator when nothing is running", async () => {
     const { handler, queue, posts, stopCalls } = harness({ stop: { outcome: "NOTHING_RUNNING" } });
     await send(handler, stopMention("cancel it"));
@@ -1243,13 +1279,13 @@ describe("starting a task from a Slack mention (gap 3)", () => {
     expect(workflowChoiceRefusal("not_requester")).toBe("Only the person who asked can choose.");
   });
 
-  it("leaves a path-like reply in a thread with no question waiting to the chat agent", async () => {
+  it("RR1214-2: a path-like reply in a thread with no question waiting starts nothing and is not sent to the chat agent: the thread is told how to start a task", async () => {
     const { handler, queue, posts, workflowSelections } = harness({ ...starting, pendingChoice: {} });
     await send(handler, threadReply("EvChatPath1", `<@${bot}> full please`));
     await send(handler, threadReply("EvChatPath2", `<@${bot}> let's do full`));
     expect(workflowSelections).toEqual([]);
-    expect(queue.map((entry) => entry.message.text)).toEqual(["full please", "let's do full"]);
-    expect(posts.map((post) => post.text)).not.toContain(SLACK_TASK_THREADS_OFF_NOTICE);
+    expect(queue).toEqual([]);
+    expect(posts.map((post) => post.text)).toEqual([NO_REQUEST_TO_START_NOTICE, NO_REQUEST_TO_START_NOTICE]);
   });
 
   it("asks for the request when a mention names only a path", async () => {
