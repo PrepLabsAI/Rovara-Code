@@ -9,7 +9,7 @@ import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep, type Transcr
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { CheckReportSchema, TEST_PROOF_ARTIFACT, TestProofSchema, type CheckReport, type ProjectCommand, type WorkerInvocation } from "../../packages/contracts/src/index.js";
+import { CheckReportSchema, PROOF_RULES_VERSION, TEST_PROOF_ARTIFACT, TestProofSchema, type CheckReport, type ProjectCommand, type WorkerInvocation } from "../../packages/contracts/src/index.js";
 import type { WorkerArtifact } from "../../packages/worker/src/artifacts.js";
 import type { WorkerEvent } from "../../packages/worker/src/events.js";
 import { createDefaultPiSessionAdapter, type PiSessionAdapter } from "../../packages/worker/src/pi-session.js";
@@ -119,7 +119,7 @@ describe("fail before, pass after in the build step", () => {
     expect(result.report).toMatchObject({ status: "verified", extraTry: "not_needed", newTests: { outcome: "proved", extraTurn: "not_needed" } });
     expect(result.progress.some((line) => line.includes("did not prove the change"))).toBe(false);
     // Beta 1211: the measurement is saved as test-proof.json, bound to the checked code, naming the check that failed on the original code, stamped with the proof rules.
-    expect(result.testProof).toMatchObject({ status: "checked", proofRules: 2, items: [expect.objectContaining({ checkId: "readiness:0", verdict: "proves_change" })] });
+    expect(result.testProof).toMatchObject({ status: "checked", proofRules: PROOF_RULES_VERSION, items: [expect.objectContaining({ checkId: "readiness:0", verdict: "proves_change" })] });
   }, 60_000);
 
   it("is the build step's only: another kind of coding run compares nothing and gives no turn", async () => {

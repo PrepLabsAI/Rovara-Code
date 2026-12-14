@@ -17,6 +17,7 @@ function populatedFake(): Required<CheckRunners> {
   return {
     kind: "sandbox",
     beginCheck: vi.fn(),
+    lastReport: vi.fn().mockReturnValue(RESULT),
     reportRoot: vi.fn(() => "/worker-owned/reports"),
     scopeRound: method(),
     scopeSetup: vi.fn(async (run: () => Promise<void>) => { await run(); }),

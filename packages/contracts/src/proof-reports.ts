@@ -40,8 +40,11 @@ export const REPORT_NONE_REASONS = [
 ] as const;
 export type ReportNoneReason = (typeof REPORT_NONE_REASONS)[number];
 
-/** The sides a command runs on in the clean round (design 1.2): the candidate; the original code with the change's test files laid over it; the original code as it was. */
-export const COMMAND_RUN_SIDES = ["head", "base_with_new_tests", "base_control"] as const;
+/**
+ * The sides a command runs on in the clean round (design 1.2): the candidate; the original code with the change's test files laid over it; the original code as it was; and (P3's build-file guard) the original code with the change's test files
+ * AND its build files laid over it.
+ */
+export const COMMAND_RUN_SIDES = ["head", "base_with_new_tests", "base_control", "base_with_head_build"] as const;
 export type CommandRunSide = (typeof COMMAND_RUN_SIDES)[number];
 
 /** The most tests one run's report keeps in the pack; the totals count all of them. A report with more than `TEST_REPORT_MAX_TESTS` tests (50 000) is not read at all. */

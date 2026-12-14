@@ -92,8 +92,8 @@ describe("TESTPROOF in the CHECKS run", () => {
     const proof = TestProofSchema.parse(JSON.parse(proofArtifact.content));
     expect(proof.candidateDigest).toBe(createCandidateManifest(run.result.workflowCheckCandidateRepositories!).digest);
     expect(proof.items).toEqual([expect.objectContaining({ verdict: "proves_change" })]);
-    // Two runs of the check: on the candidate, then on the original code with the new test kept; the workspace is the candidate again.
-    expect(run.calls).toHaveLength(2);
+    // Three runs of the check: on the candidate, on the original code with the new test kept, and (P3) the control, the original code as it was (its own tests pass, so the failure is the new test's); the workspace is the candidate again.
+    expect(run.calls).toHaveLength(3);
     expect(await readFile(join(rootPath, "app/src/bug.ts"), "utf8")).toBe("export const value = 2;\n");
   });
 
@@ -175,8 +175,9 @@ describe("candidate-only scripted reply proof wiring", () => {
       },
     };
     const run = await checksRun(root, { modelHelperRound, stopBeforeReading });
-    expect(starts).toBe(2);
-    expect(results).toHaveLength(2);
+    // The candidate's round, the original code with the new test, and (P3) the control: the facts kept are the candidate's alone.
+    expect(starts).toBe(3);
+    expect(results).toHaveLength(3);
     const bytes = run.artifacts.find((a) => a.name === "test-proof.json")!.content;
     const proof = TestProofWriteSchema.parse(JSON.parse(bytes));
     expect(proof.scriptedReplies).toEqual([{ checkId: "readiness:0", taskMade: 2, counted: 0 }]);

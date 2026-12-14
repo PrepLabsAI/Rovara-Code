@@ -152,7 +152,8 @@ describe("a correct test", () => {
     expect(run.notes).toEqual([]);
     expect(run.reports).toHaveLength(1);
     expect(run.reports[0]).toMatchObject({ status: "verified", extraTry: "not_needed", newTests: { outcome: "proved", extraTurn: "not_needed", unproven: [] } });
-    expect(run.calls).toHaveLength(2);
+    // The candidate, the original code with the new test, and (P3) the control: the original code as it was, whose own tests pass, so the failure is the new test's.
+    expect(run.calls).toHaveLength(3);
   });
 });
 

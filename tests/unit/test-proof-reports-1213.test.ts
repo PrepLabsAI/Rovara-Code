@@ -76,7 +76,8 @@ describe("TESTPROOF reads them per test", () => {
     };
     const proof = await runTestProof(options(made, cmd("go", ["test", "-json", "./..."]), runners, goEvents(true)));
     expect(proof.items.map((item) => [item.granularity, item.test, item.verdict, item.reason])).toEqual([
-      ["test", "pkg/auth/auth_test.go::TestRejectsBadLogin", "proves_change", "assertion_failed_on_old"],
+      // P3 (rules 3): the report says the test RAN on the original code and failed: `failed_on_old`, with no text read.
+      ["test", "pkg/auth/auth_test.go::TestRejectsBadLogin", "proves_change", "failed_on_old"],
       ["test", "pkg/auth/auth_test.go::TestStillLogsIn", "does_not_prove", "passed_on_old"],
     ]);
   });

@@ -1,0 +1,193 @@
+// ONE-PROOF-PATH-DESIGN-1213 step P3 (section 2.3): a language-free "fails without the change" rule. Pure: it reads no file and runs nothing; `test-proof.ts` runs the sides and hands their results here.
+//
+// Three runs of the same check, on the same kind of copy (the clean proof round's, or the in-place swap's):
+//   H  head code + head tests (it passed: only a passing check is compared).
+//   B  base code + the change's added or changed test files (and its test-support files: `isTestSupportPath`), unchanged bytes.
+//   C  the CONTROL: base code + base tests. Run only when B's answer needs it.
+// The change's own non-test files are the only difference between B and H; the change's test files are the only difference between B and C. So, per test (when the runner's own report names it on head) or per check:
+//   failed_on_old          the report shows the test RAN in B and failed (status failed or error). No text is read.
+//   needs_change_to_load   the test did not run in B (absent from B's report, or the runner wrote no report there while it wrote one on head, or the text reads as a build or load failure), B exited non-zero, and C exited 0: the
+//                          old code builds and its own tests pass, and only the change's non-test files make the new test load.
+//   old_code_does_not_build  as above but C's own report shows the old code's tests failing here, so B's failure says nothing about the change (couldn't check). A C that failed WITHOUT running a test (a command that names
+//                          the change's new test file, which the old code does not have; a suite with no test yet; a build that does not start) says nothing either way: the reading is then the older one, never a credit.
+//   passed_on_old          the test ran in B and passed.
+// BUILD-FILE GUARD: when the change edited a build or dependency file (`isBuildFile`: the stack table's manifests, lockfiles and steering files, version pins, and the test runners' and compilers' own settings), a load failure in B could
+// be the test library the change added, not the feature. Then one more side, BH (base source + the change's test AND build files), decides: it fails to load too -> needs_change_to_load; it passes -> passed_on_old; the test runs and
+// fails -> failed_on_old. BH that could not run never credits.
+// TEXT ONLY AS A FALLBACK: a check with no report on either side keeps the output reading (`failureVerdict`): an assertion or a missing name the change added proves only when C passed too (an old suite that already failed is no proof),
+// a load failure becomes needs_change_to_load only with C, and a failure the text cannot tell stays unrecognized (a flaky old test in B must never read as proof). When C could not run, the reading is exactly today's.
+// NEVER A FALSE PROVEN: every reading here is only "fails without the change"; a requirement is Proven only when the independent reviewer also passes the test (`contracts/test-requirement-proof.ts` T6). Guards here: a report that
+// disagrees with its exit code, that is the very bytes head wrote, or that is cut short is no report (the caller's `SideTests`); a failing test OUTSIDE the change's test files in B (a flake, or a stop at the first failure before the new
+// test ran) keeps an absent new test from reading needs_change_to_load; a skipped or missing test never proves. Review 1213: a side that holds exactly head's
+// files (no code file changed: B when no build file changed either, BH when one did) never credits, since its failure can only be a flake or the environment (`sourceChanged`).
+import { STACK_ROWS } from "@agentx/stacks";
+import type { CheckOutcome, TestProofReason, TestProofVerdict, TestResultStatus } from "@agentx/contracts";
+
+export interface Reading { verdict: TestProofVerdict; reason: TestProofReason }
+
+const reading = (verdict: TestProofVerdict, reason: TestProofReason): Reading => ({ verdict, reason });
+export const FAILED_ON_OLD = reading("proves_change", "failed_on_old");
+export const NEEDS_CHANGE_TO_LOAD = reading("proves_change", "needs_change_to_load");
+export const OLD_CODE_DOES_NOT_BUILD = reading("could_not_run_on_old", "old_code_does_not_build");
+export const PASSED_ON_OLD = reading("does_not_prove", "passed_on_old");
+export const TEST_MISSING_ON_OLD = reading("could_not_run_on_old", "test_missing_on_old");
+export const LOAD_FAILURE_ON_OLD = reading("could_not_run_on_old", "load_failure_on_old");
+export const UNRECOGNIZED_ON_OLD = reading("could_not_run_on_old", "unrecognized_failure_on_old");
+
+/** What one side's run says about each test, from the runner's own report. */
+export type SideTests =
+  /** A report of this run (agreeing with its exit code, not the bytes head wrote): each test's status; `complete` when no test was cut; `failedOutside` when a test outside the change's test files FAILED (an assertion that ran). */
+  | { kind: "read"; statuses: ReadonlyMap<string, TestResultStatus>; complete: boolean; failedOutside: boolean }
+  /** The runner wrote a report on head and none here: it stopped before any test ran (a build or load failure). */
+  | { kind: "not_written" }
+  /** No report to read. */
+  | { kind: "none" };
+
+/** One side's run of one check: how it ended, today's reading of it from its output (`classifyEntry`), and what its report says. */
+export interface SideRun { after: CheckOutcome; exitCode: number | null | undefined; text: Reading; tests: SideTests }
+
+export interface CheckFacts {
+  base: SideRun;
+  /** The tests of the change's test files that PASSED on head, by id, from head's own report (which agreed with head's exit code). Undefined: head named none. */
+  newTests: readonly string[] | undefined;
+  /** The change edited a build or dependency file (`isBuildFile`). */
+  buildChanged: boolean;
+  /**
+   * The change edited a file that is neither a test, test support nor a build file (its code). Without one, B (or BH, when a build file changed) holds exactly head's files: a failure there that head did not have is a flake or the
+   * environment, never the change, so it never reads "fails without the change" (review 1213 P3).
+   */
+  sourceChanged: boolean;
+  /** C, when it ran; `ranAndFailed`: its own report shows a test of the old code failing or erroring (C's failure is then the old suite's, not "nothing to run"). */
+  control?: (Pick<SideRun, "after" | "exitCode"> & { ranAndFailed?: boolean }) | undefined;
+  /** BH, when it ran. */
+  headBuild?: SideRun | undefined;
+}
+
+type CheckClass = { kind: "settled"; reading: Reading } | { kind: "load" | "new_code" | "assertion" | "unclear" };
+const settled = (value: Reading): { kind: "settled"; reading: Reading } => ({ kind: "settled", reading: value });
+const failedWithExit = (run: Pick<SideRun, "after" | "exitCode">): boolean => run.after === "failed" && run.exitCode !== null && run.exitCode !== undefined;
+
+/** The whole check's class in one side: settled by how it ended (passed, timed out, not run), else what its failure reads as. A runner that reported on head and wrote nothing here did not get to run a test: a load failure. */
+function checkClassOf(run: SideRun, headReported: boolean): CheckClass {
+  if (!failedWithExit(run)) return settled(run.text);
+  if (headReported && run.tests.kind === "not_written") return { kind: "load" };
+  if (run.text.reason === "new_code_missing_on_old") return { kind: "new_code" };
+  if (run.text.reason === "load_failure_on_old") return { kind: "load" };
+  if (run.text.reason === "assertion_failed_on_old") return { kind: "assertion" };
+  return { kind: "unclear" };
+}
+
+/** One test's class in one side, from the side's report: settled when the report says what happened to it, `load` when it did not run while the side failed (and nothing else failed that could explain it). */
+function testClassOf(run: SideRun, id: string): { kind: "settled"; reading: Reading } | { kind: "load" } {
+  if (run.after !== "passed" && !failedWithExit(run)) return settled(run.text);
+  const tests = run.tests;
+  if (tests.kind === "not_written") return run.after === "failed" ? { kind: "load" } : settled(TEST_MISSING_ON_OLD);
+  if (tests.kind === "none") return settled(run.after === "passed" ? PASSED_ON_OLD : UNRECOGNIZED_ON_OLD);
+  const status = tests.statuses.get(id);
+  if (status === "failed" || status === "error") return settled(FAILED_ON_OLD);
+  if (status === "passed") return settled(PASSED_ON_OLD);
+  if (status === "skipped" || !tests.complete || run.after === "passed") return settled(TEST_MISSING_ON_OLD);
+  return tests.failedOutside ? settled(UNRECOGNIZED_ON_OLD) : { kind: "load" };
+}
+
+/** Whether the check is read per test: head's report named the change's tests, and B left a report to read them in (or wrote none where head did). */
+export const perTestMode = (facts: CheckFacts): boolean => facts.newTests !== undefined && facts.newTests.length > 0 && facts.base.tests.kind !== "none";
+
+const loadClass = (facts: CheckFacts): boolean => (perTestMode(facts)
+  ? facts.newTests!.some((id) => testClassOf(facts.base, id).kind === "load")
+  : ["load", "new_code"].includes(checkClassOf(facts.base, facts.newTests !== undefined).kind));
+
+/** Whether C must run: B failed in a way only C can tell (a test that did not load, or, with no report, any failure the text reads). */
+export function needsControl(facts: CheckFacts): boolean {
+  if (perTestMode(facts)) return loadClass(facts);
+  return ["load", "new_code", "assertion"].includes(checkClassOf(facts.base, facts.newTests !== undefined).kind);
+}
+
+type ControlState = "passed" | "failed" | "unknown";
+const controlOf = (facts: CheckFacts): ControlState => (facts.control === undefined ? "unknown" : facts.control.after === "passed" ? "passed" : failedWithExit(facts.control) && facts.control.ranAndFailed === true ? "failed" : "unknown");
+
+/** A reading from a side that holds exactly head's files (no change to the code; BH, or B when no build file changed either): its failure is not the change's, so a credit there is only "could not tell". */
+const sameAsHead = (value: Reading): Reading => (value.verdict === "proves_change" ? UNRECOGNIZED_ON_OLD : value);
+/** B holds exactly head's files: nothing but the test and support files (laid over) and no build or code file changed. */
+const baseIsHead = (facts: CheckFacts): boolean => !facts.sourceChanged && !facts.buildChanged;
+
+/** Whether BH must run: a build file changed, C passed, and B's answer is a load failure (BH tells the change's code from its build files). */
+export const needsHeadBuild = (facts: CheckFacts): boolean => facts.buildChanged && controlOf(facts) === "passed" && loadClass(facts);
+
+/** The whole check's reading (also what stands for its tests when there are too many to list). */
+export function decideCheck(facts: CheckFacts): Reading {
+  const value = checkReading(facts);
+  return baseIsHead(facts) ? sameAsHead(value) : value;
+}
+
+function checkReading(facts: CheckFacts): Reading {
+  const headReported = facts.newTests !== undefined;
+  const base = checkClassOf(facts.base, headReported);
+  if (base.kind === "settled") return base.reading;
+  if (base.kind === "unclear") return facts.base.text;
+  const control = controlOf(facts);
+  // C could not run (time, a fault): today's reading, never a better one.
+  if (control === "unknown") return facts.base.text;
+  if (control === "failed") return OLD_CODE_DOES_NOT_BUILD;
+  if (base.kind === "assertion") return facts.base.text;
+  if (!facts.buildChanged) return base.kind === "load" ? NEEDS_CHANGE_TO_LOAD : facts.base.text;
+  const fromHeadBuild = headBuildCheck(facts.headBuild, headReported);
+  return facts.sourceChanged ? fromHeadBuild : sameAsHead(fromHeadBuild);
+}
+
+/** BH's reading of the whole check: it decides once a build file changed. BH that did not run never credits. */
+function headBuildCheck(run: SideRun | undefined, headReported: boolean): Reading {
+  if (run === undefined) return LOAD_FAILURE_ON_OLD;
+  const cls = checkClassOf(run, headReported);
+  if (cls.kind === "settled") return cls.reading;
+  return cls.kind === "load" ? NEEDS_CHANGE_TO_LOAD : run.text;
+}
+
+/** One new test's reading (per-test mode only). */
+export function decideTest(facts: CheckFacts, id: string): Reading {
+  const value = testReading(facts, id);
+  return baseIsHead(facts) ? sameAsHead(value) : value;
+}
+
+function testReading(facts: CheckFacts, id: string): Reading {
+  const base = testClassOf(facts.base, id);
+  if (base.kind === "settled") return base.reading;
+  const control = controlOf(facts);
+  if (control === "unknown") return TEST_MISSING_ON_OLD;
+  if (control === "failed") return OLD_CODE_DOES_NOT_BUILD;
+  if (!facts.buildChanged) return NEEDS_CHANGE_TO_LOAD;
+  const run = facts.headBuild;
+  if (run === undefined) return TEST_MISSING_ON_OLD;
+  const cls = run.tests.kind === "none" ? undefined : testClassOf(run, id);
+  const fromHeadBuild = cls === undefined ? headBuildWithoutReport(run) : cls.kind === "settled" ? cls.reading : NEEDS_CHANGE_TO_LOAD;
+  return facts.sourceChanged ? fromHeadBuild : sameAsHead(fromHeadBuild);
+}
+
+/** BH with no report for a test: it passed (so did the test), or it failed to load again; any other failure cannot be tied to this test. */
+function headBuildWithoutReport(run: SideRun): Reading {
+  const cls = checkClassOf(run, true);
+  if (cls.kind === "settled") return cls.reading;
+  return cls.kind === "load" || cls.kind === "new_code" ? NEEDS_CHANGE_TO_LOAD : UNRECOGNIZED_ON_OLD;
+}
+
+// ---- which changed files are build files, and which are test support
+
+const STACK_BUILD_FILES: readonly string[] = [...new Set(STACK_ROWS.flatMap((row) => [
+  ...row.detect.lockfiles, ...row.detect.getReadyLockfiles, ...row.detect.manifests, ...row.detect.steering, ...(row.detect.markers?.files ?? []), ...row.tools.versionFiles, ...row.tools.pinKeyFiles,
+]))];
+const STACK_BUILD_PATTERNS: readonly RegExp[] = STACK_ROWS.flatMap((row) => row.detect.markers?.topLevelPatterns ?? []);
+/** The settings a test's loading depends on that are no stack row's file yet: compilers, bundlers and test runners. */
+const RUNNER_SETTINGS = /^(?:tsconfig(?:\.[\w-]+)?\.json|jsconfig\.json|(?:vite|vitest|jest|babel|webpack|rollup|esbuild|swc|karma|playwright)\.(?:config|workspace)\.(?:[cm]?[jt]s|json)|karma\.conf\.[cm]?js|\.mocharc(?:\.[\w]+)?|\.babelrc(?:\.[cm]?js|\.json)?|\.swcrc|pytest\.ini|tox\.ini|noxfile\.py|Makefile|CMakeLists\.txt|build\.sbt|Directory\.Build\.(?:props|targets)|global\.json|nuget\.config)$/u;
+
+/** Whether a changed path is a build or dependency file of any ecosystem (the build-file guard; a superset is only one more run). */
+export function isBuildFile(path: string): boolean {
+  const name = path.split("/").at(-1) ?? "";
+  return STACK_BUILD_FILES.some((file) => (file.includes("/") ? path === file || path.endsWith(`/${file}`) : name === file)) || STACK_BUILD_PATTERNS.some((pattern) => pattern.test(name)) || RUNNER_SETTINGS.test(name);
+}
+
+/**
+ * Test support the change's tests may need that is not on the test-path list: pytest's `conftest.py`, mock and fixture folders, test utilities and the runners' setup files. Laid over the original code with the test files (B and BH),
+ * so a new test never reads "fails without the change" only because a helper it imports is missing there. Laying more of the change over B can only make B pass more often: never a credit it would not otherwise get.
+ */
+const TEST_SUPPORT = /(?:^|\/)(?:conftest\.py$|__mocks__\/|__fixtures__\/|fixtures\/|testdata\/|testing\/|test[-_]?utils?\/|test[-_]?helpers?\/|test[-_]?support\/|(?:setupTests|jest\.setup|vitest\.setup)\.[cm]?[jt]sx?$)/u;
+export const isTestSupportPath = (path: string): boolean => TEST_SUPPORT.test(path);

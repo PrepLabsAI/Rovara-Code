@@ -30,6 +30,10 @@ export interface OriginalCodeRepository {
    * added or changed is shown as the agent left it, and one the agent deleted stays deleted. Absent or empty: the whole original tree, as before.
    */
   overlay?: readonly string[];
+  /**
+   * ONE-PROOF-PATH P3: the overlay also holds the change's build files (the build-file guard's run). Only a label for what the clean proof round records (`base_with_head_build`); the in-place swap shows the overlay the same way.
+   */
+  withHeadBuild?: true;
 }
 
 export interface OriginalCode {

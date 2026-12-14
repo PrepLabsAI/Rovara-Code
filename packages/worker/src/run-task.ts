@@ -1992,7 +1992,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     // original code's run left that git ignores (build output, caches) are not removed and can remain for the stages after this one.
     if (status === "verified" && plan.source === "project" && !stop.signal.aborted) {
       const testProof = await runTestProofStep({ plan, round: round.entries, runners, repositories, candidateBefore, rootPath: canonicalRoot, signal: stop.signal,
-        budgetMs: roundBudgetMs - roundSpentMs - evidenceSpentMs, events, originalCode: proofOriginalCode });
+        budgetMs: roundBudgetMs - roundSpentMs - evidenceSpentMs, events, originalCode: proofOriginalCode, headReports: proof.reports() });
       // Read only when the proof ran, and deliberately fail-closed: a read failure here fails the task rather than reporting a candidate nobody confirmed.
       // The after-snapshot is read after the proof run too: whatever it left behind in the candidate is then seen by the broker as drift.
       const afterProof = await readCandidateRepositories(repositories);
@@ -2797,6 +2797,8 @@ async function runTestProofStep(input: {
   plan: CheckPlan; round: Parameters<typeof runTestProof>[0]["newEntries"]; runners: CheckRunners; repositories: readonly CandidateRepositoryInput[];
   candidateBefore: ReadonlyArray<CandidateRepository>; rootPath: string; signal: AbortSignal; budgetMs: number; events: EventBatcher;
   originalCode?: Parameters<typeof runTestProof>[0]["originalCode"] | undefined;
+  /** P3: the clean round's structured reports on the candidate (`proof-round.ts` `reports()`). */
+  headReports?: Parameters<typeof runTestProof>[0]["headReports"];
 }): Promise<Awaited<ReturnType<typeof runTestProof>> | undefined> {
   try {
     // Every repository is passed on: one without a start commit makes the proof "not checked" rather than showing the original code in only some of them.
@@ -2807,7 +2809,7 @@ async function runTestProofStep(input: {
     // Bound to the candidate the checks ran on (the broker rejects a round whose candidate moved while it ran).
     const proof = await runTestProof({ plan: input.plan, newEntries: input.round, runners: input.runners, repositories: proofRepositories,
       candidateDigest: createCandidateManifest(input.candidateBefore).digest, rootPath: input.rootPath, signal: input.signal, budgetMs: input.budgetMs,
-      ...(input.originalCode === undefined ? {} : { originalCode: input.originalCode }) });
+      ...(input.originalCode === undefined ? {} : { originalCode: input.originalCode }), ...(input.headReports === undefined ? {} : { headReports: input.headReports }) });
     if (proof.status === "no_changed_tests") {
       await input.events.append("progress", { message: "Rovara found no new or changed tests, so nothing was checked against the original code." });
     } else if (proof.status === "checked") {
