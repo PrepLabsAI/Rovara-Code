@@ -387,6 +387,24 @@ describe("a run stopped for money says which limit, wherever the task is read", 
     expect(after).not.toHaveProperty("blockReason");
   });
 
+  it("AI-ALLOWANCE 1214: a run the gateway refused at the used-up Rovara AI allowance pauses the step with its work kept, and Continue (the step's retry) runs it again once the company's own key is connected", async () => {
+    const { h } = world();
+    const run = await runningPlan(h);
+    const words = budgetExhaustedWords("rovara_allowance");
+    await h.flow.recordResult({ workspaceId: run.workspaceId, operationId: run.operationId, fence: run.fence, status: "FAILED", error: words, stop: { limit: "rovara_allowance" } });
+    const view = await h.flow.get(h.owner, run.taskId);
+    // Paused, not failed or closed: the step is blocked with the stop beside its words, and the task stays open.
+    expect(view.workflow).toMatchObject({ state: "BLOCKED", blockReason: words, stop: { limit: "rovara_allowance" } });
+    expect(view.closedAt).toBeUndefined();
+    expect(view.operations.find((operation) => operation.id === run.operationId)).toMatchObject({ stopLimit: "rovara_allowance" });
+    // The company connects its own key (the gateway then resolves the company's source on the next call); the owner presses Continue: the step runs again and nothing of the stop is left.
+    await services.createSessionActionsService(h.deps).retryBlockedStep(run.taskId, view.workflow!.revision);
+    await run.drain();
+    const retried = (await h.flow.get(h.owner, run.taskId)).workflow!;
+    expect(retried.state).toBe("RUNNING");
+    expect(retried).not.toHaveProperty("stop");
+  });
+
   it("the cancel of a spend stop carries the limit's words to a worker that lists the feature, and to no other; a person's Stop carries none", async () => {
     const withFeature = world({ features: [...FEATURES, CANCEL_REASON_FEATURE] });
     const first = await runningPlan(withFeature.h);

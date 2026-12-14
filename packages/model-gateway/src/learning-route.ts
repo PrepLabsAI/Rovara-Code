@@ -1,4 +1,5 @@
 import type { CatalogEndpointModel } from "./endpoint-source.js";
+import { ROVARA_AI_ALLOWANCE_USED_MESSAGE } from "./rovara-ai-stop.js";
 // The learning call class (DEC 226): lessons' learning calls (the reflector, the curator's judge, the outcome judge) on the
 // company's selected source: its connected provider account, or company-billed Rovara AI (DEC 254zzz312).
 //
@@ -99,7 +100,7 @@ export interface CompanyKeyFlavor {
   readonly clientBasePath?: boolean;
 }
 /** The default refusal words per meter row (unused in practice: `capRefusal` answers every permanent cap refusal). */
-const prefixOf = (text: string): Readonly<Record<MeterItem, string>> => ({ task: text, person: text, project: text, company: text, upkeep: text });
+const prefixOf = (text: string): Readonly<Record<MeterItem, string>> => ({ task: text, person: text, project: text, company: text, upkeep: text, allowance: ROVARA_AI_ALLOWANCE_USED_MESSAGE });
 export const LEARNING_FLAVOR: CompanyKeyFlavor = Object.freeze({ purpose: "learning", pathPrefix: LEARNING_PATH_PREFIX, paused: (reason: RoutePauseReason) => learningPaused((ANSWERS_ONLY_PAUSE_REASONS as readonly string[]).includes(reason) ? "no_provider" : reason as LearningPauseReason) });
 
 /** The company's lessons switch. `true` only when it is on; a read that fails throws (the call answers 503). */

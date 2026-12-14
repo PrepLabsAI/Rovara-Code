@@ -1,10 +1,11 @@
 import type { Caps, CapsScope, CapsSource } from "./caps.js";
-import { GATEWAY_COMPANY_BUDGET_FIELDS, GATEWAY_COMPANY_BUDGET_MAX, GATEWAY_COMPANY_LEARNING_BUDGET_FIELD, GATEWAY_COMPANY_LESSONS_GATE, GATEWAY_COMPANY_SETTINGS, GATEWAY_COMPANY_SPEND_LIMITS, GATEWAY_COMPANY_TASK_DEFAULT_FIELD } from "./deploy.js";
+import { GATEWAY_COMPANY_ROVARA_AI_ALLOWANCE, GATEWAY_COMPANY_BUDGET_FIELDS, GATEWAY_COMPANY_BUDGET_MAX, GATEWAY_COMPANY_LEARNING_BUDGET_FIELD, GATEWAY_COMPANY_LESSONS_GATE, GATEWAY_COMPANY_SETTINGS, GATEWAY_COMPANY_SPEND_LIMITS, GATEWAY_COMPANY_TASK_DEFAULT_FIELD } from "./deploy.js";
 import type { Dynamo, Item } from "./dynamo.js";
 import type { LessonsSwitch } from "./learning-route.js";
 import { COMPANY, PERSON, PROJECT, record, whole } from "./model-gateway-token.js";
 import type { AnswersLimits } from "./answers-route.js";
 import type { UpkeepLimits } from "./upkeep-cap.js";
+import type { RovaraAllowanceReader } from "./rovara-ai-stop.js";
 
 /**
  * The caps a call is held to, read from the Cloud company backend's budgets (deploy.ts GATEWAY_COMPANY_SETTINGS): the company's
@@ -164,4 +165,25 @@ export class CompanyLessonsSwitch implements LessonsSwitch {
     const gates = record(record(item.settings)?.featureGates);
     return gates !== undefined && Object.hasOwn(gates, GATEWAY_COMPANY_LESSONS_GATE) && gates[GATEWAY_COMPANY_LESSONS_GATE] === true;
   }
+}
+
+/**
+ * AI-ALLOWANCE 1214: the company's one-time Rovara AI allowance from Cloud's Companies table (deploy.ts GATEWAY_COMPANY_ROVARA_AI_ALLOWANCE), strongly consistent so an operator's change applies to the very next call.
+ * No item: undefined (no allowance). An item that is not exactly this company's, or whose amount is not whole micro-dollars up to the backend's ceiling, or whose version is not a whole number from 1: null (the call is refused).
+ * A failed read throws (the call is refused).
+ */
+export class CompanyRovaraAllowance implements RovaraAllowanceReader {
+  constructor(private readonly db: Dynamo, private readonly table: string) {}
+  async allowanceFor(cid: string, signal?: AbortSignal): Promise<number | null | undefined> {
+    if (typeof cid !== "string" || !COMPANY.test(cid)) return null;
+    const item = await this.db.get(this.table, { pk: `${GATEWAY_COMPANY_ROVARA_AI_ALLOWANCE.partitionPrefix}${cid}`, sk: GATEWAY_COMPANY_ROVARA_AI_ALLOWANCE.sortKey }, { consistent: true, ...(signal === undefined ? {} : { signal }) });
+    return allowanceOfItem(item, cid);
+  }
+}
+/** A stored allowance item as micro-dollars: undefined for no item, null for one that does not read (Cloud's company-store.ts validRovaraAllowance holds the same rule). */
+export function allowanceOfItem(item: Item | undefined, cid: string): number | null | undefined {
+  if (item === undefined) return undefined;
+  const amount = item.allowanceUsdMicros;
+  if (item.companyId !== cid || !whole(amount) || amount > GATEWAY_COMPANY_BUDGET_MAX || !whole(item.version) || item.version < 1) return null;
+  return amount;
 }

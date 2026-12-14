@@ -233,6 +233,12 @@ export const GATEWAY_COMPANY_SETTINGS = { partitionPrefix: "COMPANY#", sortKey: 
  */
 export const GATEWAY_COMPANY_AGENT_AI = { partitionPrefix: "COMPANY#", sortKey: "AGENT_AI" } as const;
 /**
+ * AI-ALLOWANCE 1214: the company's ONE-TIME Rovara AI allowance in the Cloud company backend's Companies table: `COMPANY#<org_…>` / `ROVARA_AI_ALLOWANCE`, `{ companyId, allowanceUsdMicros, version, updatedAt, updatedBy }`.
+ * Cloud writes it when a company is created (the install's default) and only Rovara's operator tool changes it (no app route writes it). No item: the company has no allowance (every company made before it).
+ * The gateway reads it with the same GetItem grant as the settings item (COMPANY# leading keys).
+ */
+export const GATEWAY_COMPANY_ROVARA_AI_ALLOWANCE = { partitionPrefix: "COMPANY#", sortKey: "ROVARA_AI_ALLOWANCE" } as const;
+/**
  * The company's spending-limit OVERRIDES (lead 3 row B1, DEC 254t b) in the same Companies table: one item per override, `COMPANY#<org_…>` /
  * `<sortPrefix><id>`, each `{ companyId, kind, id, monthlyUsdMicros, version, updatedAt, updatedBy }`. Written by Cloud's spend-limits-routes.ts
  * (company admins, audited), read by the gateway (company-caps.ts): no item is the company default (`settings.budgets`);

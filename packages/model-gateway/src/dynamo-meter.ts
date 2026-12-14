@@ -10,7 +10,7 @@ import { CALL_HARD_CEILING_MS } from "./provider.js";
 import { TransactionRefused, type Dynamo, type Expr, type Item, type Plain, type TransactAction } from "./dynamo.js";
 import type { EndedTaskRecorder, EndedTasks } from "./ended.js";
 import { binding, check, latchCap, latches, type CapFailure } from "./limits.js";
-import { checkRunReceipt, fitMicrosFor, RUN_CALLS_MAX, runKeyPrefix, splitNames, splitRowRange, splitRowSk, startedBeforeIndex, SWEEP_AFTER_MAX_MS, validLine, validReserveParts, validReserveShape, validRunScope } from "./meter.js";
+import { ALLOWANCE_ROW_PARTS, checkRunReceipt, correctionCapOf, fitMicrosFor, RUN_CALLS_MAX, runKeyPrefix, splitNames, splitRowRange, splitRowSk, startedBeforeIndex, SWEEP_AFTER_MAX_MS, validLine, validReserveParts, validReserveShape, validRunScope } from "./meter.js";
 import type { BillLine, Fit, SplitItem, CorrectionInput, CorrectionResult, EstimatedCall, EstimatedSettlement, ExpiryInput, Meter, MeterItem, MeterRow, MeterScope, Reservation, ReserveInput, ReserveResult, RunChargesRead, RunScope } from "./meter.js";
 import { COMPANY, PERSON, PROJECT, TASK, TASK_TOKEN_SECONDS, record, whole } from "./model-gateway-token.js";
 import type { PendingPage } from "./pending-page.js";
@@ -82,7 +82,7 @@ function validScope(value: unknown): value is MeterScope {
   const s = record(value);
   return s !== undefined && typeof s.iss === "string" && s.iss.length > 0 && s.iss.length <= 2048 && typeof s.cid === "string" && COMPANY.test(s.cid) && typeof s.pid === "string" && PROJECT.test(s.pid) && typeof s.tid === "string" && TASK.test(s.tid) && (s.per === undefined || (typeof s.per === "string" && PERSON.test(s.per)));
 }
-function targetsFor(scope: MeterScope, caps: Caps, month: string, combined = false): Target[] {
+function targetsFor(scope: MeterScope, caps: Caps, month: string, combined = false, partnered = combined): Target[] {
   const sk = (...parts: string[]) => `ROW#${JSON.stringify(parts)}`;
   const withCap = (target: Target, cap: number | undefined): Target => cap === undefined ? target : { ...target, cap };
   return [
@@ -94,6 +94,8 @@ function targetsFor(scope: MeterScope, caps: Caps, month: string, combined = fal
     withCap({ sk: sk("company", month), item: "company" }, caps.companyMonth),
     // The agent meter's own company row key, in the agent meter table.
     ...(combined ? [withCap({ sk: sk("company", month), item: "company", combined: true }, caps.combinedCompanyMonth)] : []),
+    // AI-ALLOWANCE 1214: the company's one-time Rovara AI allowance row (no month), always in the agent meter table (`partnered`: this meter combines with it), so every route's Rovara AI calls draw down one row.
+    ...(caps.rovaraAllowance === undefined ? [] : [withCap({ sk: sk(...ALLOWANCE_ROW_PARTS), item: "allowance", ...(partnered ? { combined: true as const } : {}) }, caps.rovaraAllowance)]),
   ];
 }
 const scopeFields = (scope: MeterScope): Item => ({ iss: scope.iss, cid: scope.cid, pid: scope.pid, tid: scope.tid, ...(scope.per === undefined ? {} : { per: scope.per }) });
@@ -104,14 +106,16 @@ const isSplit = (t: Target): boolean => t.item === "source" || t.item === "step"
  * revises, corrects and sweeps the money rows (only the counters then miss that call, and the report's `other` holds it).
  */
 const storedTargets = (targets: readonly Target[]): Item => { const split = targets.filter(isSplit); return { targets: targetsPlain(targets.filter((t) => !isSplit(t))), ...(split.length === 0 ? {} : { split: targetsPlain(split) }) }; };
+/** The rows a combined meter's hold may keep in the agent meter's table: its company row and the one-time Rovara AI allowance row. */
+const PARTNER_ROWS: ReadonlySet<string> = new Set(["company", "allowance"]);
 /** `combined`: whether this meter combines; a stored combined target on a meter that does not is unreadable (fail closed). */
 function readTargets(value: unknown, combined = false): Target[] | undefined {
-  if (!Array.isArray(value) || value.length < 3 || value.length > (combined ? 7 : 6)) return undefined;
+  if (!Array.isArray(value) || value.length < 3 || value.length > (combined ? 8 : 7)) return undefined;
   const targets: Target[] = [];
   for (const entry of value) {
     const t = record(entry);
-    if (t === undefined || typeof t.sk !== "string" || !t.sk.startsWith("ROW#") || !["task", "person", "project", "upkeep", "company"].includes(t.item as string) || (t.cap !== undefined && !whole(t.cap))) return undefined;
-    if (t.combined !== undefined && (t.combined !== true || !combined || t.item !== "company")) return undefined;
+    if (t === undefined || typeof t.sk !== "string" || !t.sk.startsWith("ROW#") || !["task", "person", "project", "upkeep", "company", "allowance"].includes(t.item as string) || (t.cap !== undefined && !whole(t.cap))) return undefined;
+    if (t.combined !== undefined && (t.combined !== true || !combined || !PARTNER_ROWS.has(t.item as string))) return undefined;
     targets.push({ sk: t.sk, item: t.item as Target["item"], ...(t.cap === undefined ? {} : { cap: t.cap }), ...(t.combined === true ? { combined: true as const } : {}) });
   }
   return targets;
@@ -365,7 +369,7 @@ export class DynamoMeter implements Meter {
     }
     const pk = companyPartition(scope.iss, scope.cid);
     const month = this.#month();
-    const items = targetsFor(scope, caps, month, this.combinedCompanyRow);
+    const items = targetsFor(scope, caps, month, this.combinedCompanyRow, this.combinedCompany);
     // Existing ROW/task kind with a reserved key tuple, no monthly suffix or TTL.
     if (input.charge?.receipt.model.provider === "openrouter") items.push({ sk: `ROW#${JSON.stringify(openRouterRowParts(input.routeClass, scope.pid, input.charge.receipt.source.id))}`, item: "task" });
     items.push(...splitTargets(input, month));
@@ -833,11 +837,10 @@ export class DynamoMeter implements Meter {
           if (stored[i] === undefined || row.company !== call.cid || ![row.spentMicros + deltaMicros, row.committed + deltaMicros, row.estimatedMicros + estimatedDelta].every((value) => whole(value) && value < MAX) || row.estimatedMicros + estimatedDelta > row.spentMicros + deltaMicros) return { status: "busy" };
           rows.push(row);
         }
-        const capFor: Partial<Record<MeterItem | SplitItem, number | undefined>> = { task: input.caps.task, person: input.caps.personMonth, project: input.caps.projectMonth, upkeep: input.caps.upkeepMonth, company: input.caps.companyMonth };
         capExceeded = false;
         const actions: TransactAction[] = targets.map((target, i): TransactAction => {
           const row = rows[i]!; const spentMicros = row.spentMicros + deltaMicros; // The upkeep row's cap is not in the corrections' caps (they carry no origin): the one stored with the hold applies.
-          const cap = target.combined === true ? input.caps.combinedCompanyMonth : target.item === "upkeep" ? capFor.upkeep ?? target.cap : capFor[target.item];
+          const cap = correctionCapOf(target, input.caps);
           if (deltaMicros > 0 && cap !== undefined && row.committed + deltaMicros > cap) capExceeded = true;
           // A spend-first call's correction moves the money but never the latch (see meter.ts `correct`).
           const latchedAt = latchCap(itemFit, cap);
@@ -946,10 +949,10 @@ export class DynamoMeter implements Meter {
     return { spentMicros: company.spentMicros, estimatedMicros: company.estimatedMicros, sources: await figures("source"), steps: await figures("step") };
   }
 
-  async read(scope: MeterScope, options?: { upkeep?: true }): Promise<readonly MeterRow[]> {
+  async read(scope: MeterScope, options?: { upkeep?: true; allowance?: true }): Promise<readonly MeterRow[]> {
     if (!validScope(scope)) throw new Error("meter unavailable");
     const pk = companyPartition(scope.iss, scope.cid);
-    const targets = targetsFor(scope, { task: 0, projectMonth: 0, ...(options?.upkeep === true ? { upkeepMonth: 0 } : {}) }, this.#month());
+    const targets = targetsFor(scope, { task: 0, projectMonth: 0, ...(options?.upkeep === true ? { upkeepMonth: 0 } : {}), ...(options?.allowance === true ? { rovaraAllowance: 0 } : {}) }, this.#month(), false, this.combinedCompany);
     const stored = await this.#rows(pk, targets);
     return targets.map((target, i) => rowOf(stored[i], target, scope.cid));
   }

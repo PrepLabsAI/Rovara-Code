@@ -23,3 +23,15 @@ export class InstallRovaraAi {
     return enabled;
   }
 }
+
+/**
+ * AI-ALLOWANCE 1214: the words of a refusal at the company's one-time Rovara AI allowance row (meter.ts MeterItem "allowance"; 422 `budget_exceeded`, `error.limit` "allowance"). The same sentence is
+ * `ROVARA_AI_ALLOWANCE_USED_MESSAGE` in @agentx/contracts (this package imports none; a test keeps the two equal). Nothing was sent: the task pauses with its work kept.
+ */
+export const ROVARA_AI_ALLOWANCE_USED_MESSAGE = "Your company has used its Rovara AI allowance. Your work is kept; connect your own AI key to continue.";
+
+/** AI-ALLOWANCE 1214: the company's one-time Rovara AI allowance, as the gateway reads it before a call billed to the company by Rovara. */
+export interface RovaraAllowanceReader {
+  /** Micro-dollars; undefined when the company has no allowance record (no allowance: every company made before it); null when the record does not read (the call is refused). Throws when the read fails. */
+  allowanceFor(cid: string, signal?: AbortSignal): Promise<number | null | undefined>;
+}

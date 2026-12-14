@@ -7,6 +7,12 @@ import type { TaskViewAction } from "./task-view-action.js";
 import { ROVARA_AI_PAUSED_MESSAGE } from "./model-sources.js";
 import { RUN_PRICE_REFUSED_MESSAGE, RUN_PRICE_ROSE_MESSAGE } from "./run-price-rose.js";
 
+/** AI-ALLOWANCE 1214: the `reason` of the AI_NOT_SET_UP stop a task paused at the company's used-up one-time Rovara AI allowance carries (the stop limit `rovara_allowance`). */
+export const ROVARA_ALLOWANCE_REASON = "allowance_used";
+/** Its cause: the work is kept, and the company's own AI key continues it. */
+export const ROVARA_AI_ALLOWANCE_CAUSE = "Your company has used its Rovara AI allowance. The work so far is kept. A company admin can connect your own AI key in Admin, Models and spending; then choose Continue.";
+/** The label of the link to the place a company AI key is connected. */
+export const CONNECT_OWN_AI_LABEL = "Connect your own AI";
 /** What a row does: a button the task's action door handles, or a move that is someone's and has no button here (`whose`: shown as waiting on them, not pressable). A fix that lives on a page this contract cannot name (limits, AI choice, GitHub, network, CI) is the second kind: the cause says where. */
 type RowAction = { id: string; label: string } | { whose: StopFixer };
 type Row = { fixer: StopFixer; action: RowAction; cause: (params: StopParams, extras: StopExtras) => string; /** The fixer and action of one state of the code, where a state of it is fixed another way (a price that moved is retried by the person, not raised by the owner). */ shape?: (params: StopParams) => { fixer: StopFixer; action: RowAction } | undefined };
@@ -71,9 +77,9 @@ export const STOP_TABLE: Record<StopCode, Row> = {
   },
   AI_NOT_SET_UP: {
     fixer: "owner", action: { whose: "owner" },
-    cause: (p) => (param(p, "reason") === "paused" ? ROVARA_AI_PAUSED_MESSAGE : "Your company has not chosen how Rovara pays for AI yet. The company owner can choose in Admin, AI and spending."),
-    // A paused install is nobody's setup to finish: the person tries again later.
-    shape: (p) => (param(p, "reason") === "paused" ? { fixer: "rovara", action: button("step.retry", "Try again") } : undefined),
+    cause: (p) => (param(p, "reason") === "paused" ? ROVARA_AI_PAUSED_MESSAGE : param(p, "reason") === ROVARA_ALLOWANCE_REASON ? ROVARA_AI_ALLOWANCE_CAUSE : "Your company has not chosen how Rovara pays for AI yet. The company owner can choose in Admin, AI and spending."),
+    // A paused install is nobody's setup to finish: the person tries again later. A used-up Rovara AI allowance is a company admin's to fix (connect the company's own AI key); the task's owner then presses Continue.
+    shape: (p) => (param(p, "reason") === "paused" ? { fixer: "rovara", action: button("step.retry", "Try again") } : param(p, "reason") === ROVARA_ALLOWANCE_REASON ? { fixer: "admin", action: { whose: "admin" } } : undefined),
   },
   MODEL_UNAVAILABLE: {
     fixer: "rovara", action: button("step.retry", "Retry now"),
@@ -122,10 +128,12 @@ const FIX_PATH: Record<FixPage, (links: StopLinkFacts) => string | undefined> = 
   ai_spending: () => "/app/admin/ai-spending",
 };
 /** The link that fixes a stop, for a reader who can fix it: its label and address. Undefined for a code whose fix is not on another page. */
-export function stopFixLinkOf(code: StopCode, links: StopLinkFacts): { label: string; href: string } | undefined {
+export function stopFixLinkOf(code: StopCode, links: StopLinkFacts, params: StopParams = {}): { label: string; href: string } | undefined {
   const fix = FIX_PAGE[code];
   const href = fix === undefined ? undefined : FIX_PATH[fix.page](links);
-  return fix === undefined || href === undefined ? undefined : { label: fix.label, href };
+  // A used-up Rovara AI allowance is fixed by connecting the company's own AI: the link says so.
+  const label = code === "AI_NOT_SET_UP" && param(params, "reason") === ROVARA_ALLOWANCE_REASON ? CONNECT_OWN_AI_LABEL : fix?.label;
+  return fix === undefined || href === undefined || label === undefined ? undefined : { label, href };
 }
 /** "See what failed" (a failed install): the project's setup page, where the run and its result are read. Undefined when the project is not known. */
 export const INSTALL_FAILED_LINK_LABEL = "See what failed";

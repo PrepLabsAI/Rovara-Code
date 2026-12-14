@@ -8,7 +8,7 @@ import http, { type IncomingMessage, type Server, type ServerResponse } from "no
 import type { AddressInfo } from "node:net";
 import { credentialsFromEnvironment, type CredentialSource } from "./aws.js";
 import type { CapsSource } from "./caps.js";
-import { CompanyAnswersLimits, CompanyBudgetCaps, CompanyLessonsSwitch, CompanyUpkeepLimits, StaticBudgetCaps, type StaticBudgetCapsConfig } from "./company-caps.js";
+import { CompanyAnswersLimits, CompanyBudgetCaps, CompanyRovaraAllowance, CompanyLessonsSwitch, CompanyUpkeepLimits, StaticBudgetCaps, type StaticBudgetCapsConfig } from "./company-caps.js";
 import type { UpkeepLimits } from "./upkeep-cap.js";
 import { createLearningRoutes, type LearningKeySource, type LearningRouteOptions, type LessonsSwitch } from "./learning-route.js";
 import { createAnswersRoutes, type AnswersLimits } from "./answers-route.js";
@@ -693,7 +693,7 @@ export async function startServe(config: ServeConfig, deps: ServeDependencies = 
   const reachableDenied: { hook?: ModelDenied | undefined } = {};
   const handlerDeps: GatewayDependencies = {
     catalog: catalogLive, modelUse: new DynamoModelUse(db, config.tables.prices, now),
-    ...(standalone ? {} : { rovaraAiSetting: new InstallRovaraAi(db, config.tables.companies!, now) }),
+    ...(standalone ? {} : { rovaraAiSetting: new InstallRovaraAi(db, config.tables.companies!, now), rovaraAllowance: new CompanyRovaraAllowance(db, config.tables.companies!) }),
     // Only the route's admitted, revision-bound source can produce a receipt. Older adapters
     // without that evidence keep legacy provisional settlement; nothing is inferred from a token.
     chargeReceipts: { source: (_claims, _model, resolved) => resolved },

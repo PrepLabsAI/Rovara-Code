@@ -313,6 +313,51 @@ describe("agent route: Rovara's AI (DEC 240)", () => {
   });
 });
 
+describe("AI-ALLOWANCE 1214: the one-time Rovara AI allowance at the gateway", () => {
+  const allowance = (amounts: Map<string, number>) => ({ allowanceFor: async (cid: string) => amounts.get(cid) });
+  const allowanceRow = async (meter: InMemoryMeter, cid = cidA) => (await meter.read({ ...scope, cid }, { allowance: true })).find((row) => row.item === "allowance");
+
+  it("a Rovara-billed call of a company with an allowance draws it down, and once it is used up the next call is refused before anything is held or sent", async () => {
+    const g = gateway({ rovara: { exempt: new Set() }, overrides: { rovaraAllowance: allowance(new Map([[cidA, 1]])) } });
+    g.choices.saved.set(cidA, "rovara");
+    const sink = await call(g.deps);
+    expect(sink.status).toBe(422);
+    expect(error(sink)).toEqual({ type: "budget_exceeded", message: "Your company has used its Rovara AI allowance. Your work is kept; connect your own AI key to continue.", limit: "allowance" });
+    expect(g.bedrockSent).toEqual([]);
+    expect(g.meter.billedCalls(claims.iss, cidA)).toEqual([]);
+  });
+
+  it("within the allowance the call is served and the allowance row counts it", async () => {
+    const g = gateway({ rovara: { exempt: new Set() }, overrides: { rovaraAllowance: allowance(new Map([[cidA, 50_000_000]])) } });
+    g.choices.saved.set(cidA, "rovara");
+    expect((await call(g.deps)).status).toBe(200);
+    expect((await allowanceRow(g.meter))!.spentMicros).toBeGreaterThan(0);
+  });
+
+  it("a company with no allowance record (one made before it) is unaffected; another company's allowance never applies to it", async () => {
+    const g = gateway({ rovara: { exempt: new Set() }, overrides: { rovaraAllowance: allowance(new Map([[cidB, 1]])) } });
+    g.choices.saved.set(cidA, "rovara");
+    expect((await call(g.deps)).status).toBe(200);
+    expect(await allowanceRow(g.meter)).toMatchObject({ committed: 0 });
+  });
+
+  it("the company's OWN key is never held to the allowance: after connecting it, the same company's calls go on", async () => {
+    const g = gateway({ rovara: { exempt: new Set() }, overrides: { rovaraAllowance: allowance(new Map([[cidA, 1]])) } });
+    g.choices.saved.set(cidA, "anthropic_key");
+    expect((await call(g.deps)).status).toBe(200);
+    expect(g.keySent).toHaveLength(1);
+    expect(await allowanceRow(g.meter)).toMatchObject({ committed: 0 });
+  });
+
+  it("an allowance that cannot be read refuses the Rovara-billed call with the fixed 503 (fail closed), holding and sending nothing", async () => {
+    const g = gateway({ rovara: { exempt: new Set() }, overrides: { rovaraAllowance: { allowanceFor: async () => { throw new Error("store down"); } } } });
+    g.choices.saved.set(cidA, "rovara");
+    const sink = await call(g.deps);
+    expect(sink.status).toBe(503);
+    expect(g.bedrockSent).toEqual([]);
+  });
+});
+
 describe("Rovara's AI settings", () => {
   it("models: in-geography Claude models and profiles only; global routing and other geographies refused", () => {
     expect([...parseRovaraAiModels("claude-sonnet-5-5=us.anthropic.claude-sonnet-5-5, claude-haiku-4-5=us.anthropic.claude-haiku-4-5-20251001-v1:0", "us-west-2")]).toEqual([["claude-sonnet-5-5", "us.anthropic.claude-sonnet-5-5"], ["claude-haiku-4-5", "us.anthropic.claude-haiku-4-5-20251001-v1:0"]]);
