@@ -15,6 +15,8 @@ import { HOSTED_IDENTITY_PROVIDER, createHostedIdentity } from "../../packages/b
 import { createHostedApprovers, approvalProofKeyOf } from "../../packages/broker/src/core-host/hosted-approvers.js";
 import { hostedChatApproval, hostedDecisionService, type DeployedPeople } from "../../packages/broker/src/core-host/deployed-decisions.js";
 import { createTaskActionRoutes, relinkedBefore } from "../../packages/broker/src/core-host/task-action-routes.js";
+import { withTicketChannels } from "../../packages/broker/src/core-host/ticket-threads.js";
+import { pressFromTicketComment } from "../../packages/broker/src/core/sources/ticket-press.js";
 import { chatPressToken } from "../../packages/broker/src/core-host/hosted-chat-approval.js";
 import { hostedTaskAccess } from "../../packages/broker/src/aws/core-engine-root.js";
 import { hostedSlackThreads } from "../../packages/broker/src/aws/slack-thread-channel.js";
@@ -100,7 +102,7 @@ const buttonsOf = (post: { blocks?: Array<Record<string, unknown>> } | undefined
  * The company's world, wired as the broker wires it: ORG has dev-a (the task's own person; Slack OWNER is linked to them), dev-b (a member who owns nothing here; PEER is linked to them), and dev-gone (their membership ended; LEFT is
  * linked to them); company OTHER has dev-x (OTHERCO, in TEAM_B). STRANGER is linked to nobody. The task waits on a plan of the given kind, and its card has been posted to its thread.
  */
-async function world(options: { kind?: Kind; post?: boolean; withChat?: boolean; taskOwner?: NonNullable<Parameters<typeof createHostedApprovers>[0]["taskOwner"]> } = {}) {
+async function world(options: { kind?: Kind; post?: boolean; withChat?: boolean; tickets?: Parameters<typeof hostedChatApproval>[3]; taskOwner?: NonNullable<Parameters<typeof createHostedApprovers>[0]["taskOwner"]> } = {}) {
   const kind = options.kind ?? "medium";
   const fake = createFakeWorld({ without: ["approvers", "identity"] });
   const memberships = new Map<string, { companyId: OrgId; role: OrgRole }>([["dev-a", { companyId: ORG, role: "member" }], ["dev-b", { companyId: ORG, role: "member" }], ["dev-gone", { companyId: ORG, role: "member" }], ["dev-x", { companyId: OTHER, role: "owner" }]]);
@@ -118,7 +120,7 @@ async function world(options: { kind?: Kind; post?: boolean; withChat?: boolean;
   });
   const approvers = (): ReturnType<typeof createHostedApprovers> => createHostedApprovers({
     store: fake.store, identity, key: PROOF_KEY, now: () => new Date(fake.clock.now),
-    ...(options.withChat === false ? {} : { chat: hostedChatApproval(threads, people, PROOF_KEY) }),
+    ...(options.withChat === false ? {} : { chat: hostedChatApproval(threads, people, PROOF_KEY, options.tickets) }),
     ...(options.taskOwner === undefined ? {} : { taskOwner: options.taskOwner }),
   });
   fake.modules.push(coreAdapter({ point: "identity", name: HOSTED_IDENTITY_PROVIDER, owner: "fake", create: () => identity }));
@@ -420,8 +422,8 @@ describe("the plan decided through the task action registry", () => {
     kind: "approve_plan" as const, path: "quick" as const, files: ["src/health.ts"], claims: 0, untestedClaims: 0, subjectId: "plan-1", taskId: "", project: "payments", title: "Add a health endpoint", createdAt: "2026-11-15T10:00:00.000Z",
     openPath: "/app/tasks/x", contentVersion: "v1", ...(kind === "high" ? {} : {}),
   }];
-  async function registryWorld(kind: Kind = "medium", peopleOver?: Record<string, unknown>, taskOwner?: NonNullable<Parameters<typeof createHostedApprovers>[0]["taskOwner"]>) {
-    const w = await world({ kind, post: false, ...(taskOwner === undefined ? {} : { taskOwner }) });
+  async function registryWorld(kind: Kind = "medium", peopleOver?: Record<string, unknown>, taskOwner?: NonNullable<Parameters<typeof createHostedApprovers>[0]["taskOwner"]>, tickets?: Parameters<typeof hostedChatApproval>[3]) {
+    const w = await world({ kind, post: false, ...(taskOwner === undefined ? {} : { taskOwner }), ...(tickets === undefined ? {} : { tickets }) });
     const stored = (await w.fake.store.get(taskKey(w.task.taskId)))!;
     const workflow = stored["workflow"] as unknown as WorkflowSnapshot;
     const digest = workflow.artifacts.at(-1)!.sha256;
@@ -438,7 +440,7 @@ describe("the plan decided through the task action registry", () => {
       companyOf: async (caller) => w.memberships.get(caller.principal.personId), now: () => w.fake.clock.now,
       mount: async () => ({ runtime: w.runtime, wiring: wiring as never }),
       // The gate is built from the runtime the registry hands it (its audit stamped with the surface), as the deployed root builds it.
-      chat: { threads: w.threads, proofKey: PROOF_KEY, gateFor: (runtime, companyId) => hostedDecisionService({ deps: runtime.flow.deps, registry: w.registry, companyId: companyId, now: () => new Date(w.fake.clock.now) }).gate },
+      chat: { threads: tickets === undefined ? w.threads : withTicketChannels(w.threads, tickets)!, proofKey: PROOF_KEY, gateFor: (runtime, companyId) => hostedDecisionService({ deps: runtime.flow.deps, registry: w.registry, companyId: companyId, now: () => new Date(w.fake.clock.now) }).gate },
     });
     const caller = (personId: string) => ({ principal: principalOf(personId) });
     const as = (userId: string, personId: string) => ({ conversation: CONVERSATION, actor: ACTOR(userId), personId });
@@ -459,6 +461,51 @@ describe("the plan decided through the task action registry", () => {
     const again = await press(as(OWNER, "dev-a"), "plan.approve");
     expect(["replayed", "refused"]).toContain((again as { result: { status: string } }).result.status);
     expect((await workflowOf()).decisions).toHaveLength(1);
+  });
+
+  // The offers a press from a chat or a ticket comment reads (`taskActions(caller, task, place)`): a plan's moves exist only on the chat's plan host. Typed `approve` in a Linear comment was answered "That is not available now: the
+  // task has moved on." for a plan that was waiting (beta 2026-12-14): the list was the web's own, built with no plan host, so it held no Approve to press.
+  it("the offers for a chat or ticket press hold the plan's own moves; the bare list does not, and an unlinked account is offered nothing", async () => {
+    const { w, routes, caller } = await registryWorld("medium");
+    const ids = async (place?: { conversation: ConversationRef; actor: ActorRef }) => (await routes.taskActions(caller("dev-a"), w.task.taskId, place))?.map((offer) => offer.id) ?? [];
+    expect(await ids()).not.toContain("plan.approve");
+    const asked = await ids({ conversation: CONVERSATION, actor: ACTOR(OWNER) });
+    expect(asked).toEqual(expect.arrayContaining(["plan.approve", "plan.request-changes", "plan.reject"]));
+    expect(await routes.taskActions(caller("dev-a"), w.task.taskId, { conversation: CONVERSATION, actor: ACTOR(STRANGER) })).toBeUndefined();
+    expect(await routes.taskActions(caller("dev-a"), w.task.taskId, { conversation: { ...CONVERSATION, tenant: TEAM_B }, actor: ACTOR(OWNER, TEAM_B) })).toBeUndefined();
+  });
+
+  const LINEAR = { companyOf: async (tenant: string) => (tenant === "acme" ? ORG : undefined), personOf: async (_company: OrgId, userId: string) => (userId === "lin_owner" ? { personId: "dev-a" } : userId === "lin_peer" ? { personId: "dev-b" } : undefined) };
+  async function ticketWorld() {
+    const registry = await registryWorld("medium", undefined, undefined, { linear: LINEAR });
+    const place = (accountId: string) => ({ conversation: { channel: "linear", tenant: "acme", space: "UAT", thread: "UAT-14" }, actor: { channel: "linear", tenant: "acme", userId: accountId } });
+    const door = (personId: string) => ({
+      taskActions: (_c: unknown, taskId: string, where?: unknown) => registry.routes.taskActions(registry.caller(personId), taskId, where as never),
+      taskAction: (_c: unknown, press: unknown) => registry.routes.taskAction(registry.caller(personId), press as never),
+    });
+    const comment = (text: string, accountId: string, personId: string, commentId: string) => pressFromTicketComment(door(personId) as never, {
+      connector: "linear", tenant: "acme", accountId, taskId: registry.w.task.taskId, ticket: { key: "UAT-14", container: "UAT" }, commentId, text,
+      caller: { developerId: personId, sessionId: "ticket-linear", name: personId }, taskUrl: "https://app.example/app/sessions/ses_x",
+    });
+    return { ...registry, comment };
+  }
+
+  it("a typed `approve` in a ticket comment approves the waiting plan, as the chat's method for that ticket channel, and the same comment again is the same decision", async () => {
+    const { w, comment, workflowOf } = await ticketWorld();
+    const said = await comment("approve", "lin_owner", "dev-a", "c1");
+    expect(said, JSON.stringify(said)).toMatchObject({ outcome: "started" });
+    expect((await workflowOf()).decisions.map((entry) => entry.decision)).toEqual(["APPROVE"]);
+    expect(w.fake.audit.some((event) => String(event.action).startsWith("decision.") && JSON.stringify(event.details ?? {}).includes("chat-linear"))).toBe(true);
+    expect(await comment("approve", "lin_owner", "dev-a", "c1")).toMatchObject({ outcome: expect.stringMatching(/started|replayed|refused/u) });
+    expect((await workflowOf()).decisions).toHaveLength(1);
+  });
+
+  it("a typed `approve` by a colleague who owns nothing here, or `changes:` with its words, is told plainly and decides only what the owner rule allows", async () => {
+    const { comment, workflowOf } = await ticketWorld();
+    expect(await comment("approve", "lin_peer", "dev-b", "c2")).toMatchObject({ outcome: "refused" });
+    expect((await workflowOf()).decisions).toEqual([]);
+    expect(await comment("changes: use the shared client", "lin_owner", "dev-a", "c3")).toMatchObject({ outcome: expect.stringMatching(/done|started/u) });
+    expect((await workflowOf()).decisions.map((entry) => entry.decision)).toEqual(["REQUEST_CHANGES"]);
   });
 
   it("the task's CURRENT owner decides from the chat, not only its starter: a person the owner rule names an owner now (a successor, a co-owner) approves, recorded as them (TASK-TAKEOVER PR A)", async () => {

@@ -422,12 +422,21 @@ export function createTaskActionRoutes(options: TaskActionRoutesOptions) {
 
   return {
     /** What one task offers this person now (the registry's `actionsFor`), or undefined when the deployment does not serve the registry for this person's company. */
-    async taskActions(deployed: DeployedCaller, taskId: string): Promise<ActionOffer[] | undefined> {
+    async taskActions(deployed: DeployedCaller, taskId: string, presser?: ChatPresser): Promise<ActionOffer[] | undefined> {
       const membership = await membershipOf(deployed);
       if (membership === undefined) return undefined;
       const target = await options.mount(membership.companyId);
       const task = await readTask(target.runtime.flow.deps, taskId);
       if (task === undefined || task.companyId !== membership.companyId) return undefined;
+      // A press from a chat or a ticket comment asks for the offers it will press: a plan's Approve, Ask for changes and Reject exist only where the surface has a plan host (the chat's own, which decides by the chat's method), so the
+      // offers are read with the chat's plan host, as the press itself is (never the bare list: it has no plan move at all, and "approve" typed in a ticket was answered "not available" for a plan that was waiting).
+      if (presser !== undefined && options.chat !== undefined) {
+        const standing = await chatStanding(options.chat, membership.companyId, deployed, presser);
+        if ("reason" in standing) return undefined;
+        const plan = planHostFor({ runtime: target.runtime, wiring: target.wiring, chat: options.chat, presser, fence: standing.fence });
+        const env = envOf(target, membership, target.runtime.flow.deps, plan);
+        return env === undefined ? [] : (await taskStandingFor({ ...env, chat: true }, callerOf(deployed, membership.role), task, {}))?.standing.actions ?? [];
+      }
       // F2-B: the offers are the standing's own `actions` (the same call, not a copy); a person with no standing is offered nothing.
       const served = await standingOf(target, membership, deployed, task);
       return served === undefined ? (envOf(target, membership, target.runtime.flow.deps, undefined) === undefined ? undefined : []) : served.standing.actions;
