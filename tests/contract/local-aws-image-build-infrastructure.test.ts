@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { describe, expect, it } from "vitest";
@@ -149,6 +151,54 @@ describe("the build's scan check", () => {
     expect(postBuild).toContain("MEDIUM=");
     expect(postBuild).toContain("CRITICAL findings: it must not be used");
     expect(postBuild).not.toMatch(/\$high.*exit 1/iu);
+  });
+
+  // The counts step run for real, against a stand-in `aws` that prints what the ECR query would: ECR gives NO severity counts (empty or null) for a COMPLETE scan with ZERO findings, and that is a clean image.
+  const runCountsStep = (answer: string, exitCode = 0): { status: number | null; stdout: string; stderr: string } => {
+    const spec = YAML.parse(LOCAL_AWS_IMAGE_BUILDSPEC) as { phases: { post_build: { commands: string[] } } };
+    const script = spec.phases.post_build.commands.join("\n");
+    const start = script.indexOf('counts="$(aws ecr');
+    expect(start).toBeGreaterThan(-1);
+    const step = script.slice(start);
+    const dir = mkdtempSync(join(tmpdir(), "scan-step-"));
+    try {
+      writeFileSync(join(dir, "aws"), `#!/bin/sh\nprintf '%s' "$FAKE_SCAN_ANSWER"\nexit ${exitCode}\n`);
+      chmodSync(join(dir, "aws"), 0o755);
+      const result = spawnSync("bash", ["-euo", "pipefail", "-c", step], {
+        encoding: "utf8",
+        env: { PATH: `${dir}:${process.env.PATH ?? ""}`, FAKE_SCAN_ANSWER: answer, MIRROR_REPOSITORY: "repo", AMD64_DIGEST: `sha256:${"a".repeat(64)}`, PLATFORM: "linux/amd64" },
+      });
+      return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+
+  it.each([["empty output", ""], ["null", "null"], ["a bare newline", "\n"], ["an empty object", "{}"]])("passes a COMPLETE scan with ZERO findings (the severity counts are %s) as clean", (_name, answer) => {
+    const result = runCountsStep(answer);
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("CRITICAL=0 HIGH=0 MEDIUM=0 LOW=0");
+  });
+
+  it("prints HIGH and below and passes when there is no CRITICAL finding", () => {
+    const result = runCountsStep('{"HIGH": 2, "LOW": 5}');
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("CRITICAL=0 HIGH=2 MEDIUM=0 LOW=5");
+  });
+
+  it("fails the build on a CRITICAL finding", () => {
+    const result = runCountsStep('{"CRITICAL": 1, "HIGH": 2}');
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("1 CRITICAL findings: it must not be used");
+  });
+
+  it.each([["a garbled answer", "<html>not json"], ["a JSON string", '"oops"'], ["a JSON list", "[1]"], ["a non-numeric CRITICAL count", '{"CRITICAL": "many"}']])("never passes %s as clean: it prints the answer and fails", (_name, answer) => {
+    const result = runCountsStep(answer);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/not a set of severity counts|is not a number/u);
+  });
+
+  it("fails the build when the scan read itself fails", () => {
+    expect(runCountsStep("", 255).status).not.toBe(0);
   });
 
   it("is a parseable buildspec whose post_build commands are valid bash", () => {

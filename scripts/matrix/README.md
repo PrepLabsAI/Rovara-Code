@@ -31,6 +31,7 @@ Exit code: 0 ok, 1 gate not pass (only with `--require-pass`), 2 could not start
 | `pair.ts` | the (Code sha, Cloud sha) pair, pinned at start and re-read at the end |
 | `run.ts` | the command |
 | `manual.ts` | the same scoring, record, gate and scoreboard for results a person entered by hand (see "Running by hand"); the API driver above is the optional extra |
+| `scorecard.ts` | the per-release scorecard (ONE-PROOF-PATH-DESIGN-1213 step P0): reads a result file of the hand-run shape (`proofWords`, `oracle`, `outcome`, `minutes` per cell) plus the hidden oracle's results and prints, per cell and in total, finished without rescue, fully Proven when correct, false Proven (a hard gate, must be 0) and minutes to ready-to-merge. `npx tsx scripts/matrix/scorecard.ts <result.json> [--oracle <file.json>] [--json] [--require-rate 0.85]`; exit 1 on a false Proven |
 | `matrix-config.example.json` | an example config: the nine fixture projects that exist on beta, by the names beta gave them, and the eight breadth projects that do not exist yet |
 
 ```

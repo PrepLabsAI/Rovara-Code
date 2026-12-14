@@ -241,7 +241,7 @@
     "packages/broker/src/core/pr-commands/comment-checks.ts": 4,
     "packages/broker/src/core/proof/agent-replies.ts": 7,
     "packages/broker/src/core/proof/browser-evidence-upload.ts": 2,
-    "packages/broker/src/core/proof/changed-files.ts": 84,
+    "packages/broker/src/core/proof/changed-files.ts": 79,
     "packages/broker/src/core/proof/dependency-evidence.ts": 24,
     "packages/broker/src/core/proof/dependency-lines.ts": 17,
     "packages/broker/src/core/proof/device-evidence-store.ts": 1,

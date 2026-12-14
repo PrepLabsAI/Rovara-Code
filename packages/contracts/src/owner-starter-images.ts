@@ -58,7 +58,7 @@ for (const image of OWNER_STARTER_IMAGES) OwnerListEntrySchema.parse({ reference
 // To switch it on, in EVERY stage at once (beta and production share this constant): build the image (EMULATOR-IMAGE-BETA-1213.md), run `npx tsx scripts/local-aws-image.ts pin <index digest>` (64 lower-case hex
 // characters, no `sha256:`), have the change reviewed (this file is a guard file), copy the image by digest into the other account's repository (scripts/test-services-mirror.ts `--from-registry`) before the release that
 // carries it (the release refuses while a starter copy is missing).
-export const HOSTED_AWS_EMULATOR_DIGEST: string | undefined = undefined;
+export const HOSTED_AWS_EMULATOR_DIGEST: string | undefined = "36fcf79e9ff76935a21716a9f533942f66b248b35d3ff28df3a796404016a84e";
 
 /** The emulator as a starter image, or undefined while it has no digest. `digest` is for tests; the release's own is `HOSTED_AWS_EMULATOR_DIGEST`. */
 export function hostedAwsEmulatorImage(digest: string | undefined = HOSTED_AWS_EMULATOR_DIGEST): OwnerStarterImage | undefined {

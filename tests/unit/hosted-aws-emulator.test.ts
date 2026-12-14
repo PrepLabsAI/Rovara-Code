@@ -1,6 +1,6 @@
 // Rovara local AWS on Code's AWS deployment: the emulator image as a hosted STARTER image, copied into the install's registry like a database, planned from the hosted catalog for a project that uses S3, DynamoDB or SQS,
 // started by the worker from the copy that arrived, and its variables. Plus the checks' half of "never block a step on a service Rovara could not start": a check that fails for want of one reads "couldn't run" with the reason.
-// The shipped state has NO digest for the image yet (it is inert), so the tests that need it use a test digest through the same functions a release uses.
+// The shipped state PINS the beta-built image's digest (HOSTED_AWS_EMULATOR_DIGEST, 2026-12-13); the tests that need a digest of their own use a test digest through the same functions a release uses.
 import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,12 +35,19 @@ const WORKER_IMAGE = `${REGISTRY}/w@sha256:${"a".repeat(64)}`;
 const OPERATION = "66666666-6666-4666-8666-666666666666";
 
 describe("the emulator is a hosted starter image, and inert until its image has a digest", () => {
-  it("ships with NO digest: the hosted list is the five databases, so nothing is copied, pulled or planned, and an AWS service is 'not available yet'", () => {
-    expect(HOSTED_AWS_EMULATOR_DIGEST).toBeUndefined();
-    expect(hostedStarterImages()).toHaveLength(OWNER_STARTER_IMAGES.length);
-    expect(hostedStarterEntries().some((entry) => entry.family === "local-aws")).toBe(false);
-    expect(ownerCatalogOf(hostedStarterEntries())!.entries.some((entry) => entry.backing === "emulated")).toBe(false);
-    expect(mirrorPlan(REGISTRY, "staging")).toHaveLength(OWNER_STARTER_IMAGES.length);
+  it("ships WITH the beta-built image's digest: the hosted list is the five databases and the emulator, so it is copied, pulled and planned, and an AWS service is offered", () => {
+    expect(HOSTED_AWS_EMULATOR_DIGEST).toBe("36fcf79e9ff76935a21716a9f533942f66b248b35d3ff28df3a796404016a84e");
+    expect(hostedStarterImages()).toHaveLength(OWNER_STARTER_IMAGES.length + 1);
+    expect(hostedStarterEntries().filter((entry) => entry.family === "local-aws")).toEqual([{ reference: `private.rovara.invalid/svc/rovara-local-aws@sha256:${HOSTED_AWS_EMULATOR_DIGEST}`, family: "local-aws", version: AWS_EMULATOR_ENGINE_VERSION }]);
+    expect(ownerCatalogOf(hostedStarterEntries())!.entries.some((entry) => entry.backing === "emulated")).toBe(true);
+    expect(mirrorPlan(REGISTRY, "staging")).toHaveLength(OWNER_STARTER_IMAGES.length + 1);
+  });
+
+  it("the five databases alone (a list made without a digest) hold no emulator: nothing is copied, pulled or planned for it", () => {
+    const databases = OWNER_STARTER_IMAGES.map((image) => ({ reference: image.reference, family: image.family, version: image.version }));
+    expect(databases.some((entry) => entry.family === "local-aws")).toBe(false);
+    expect(ownerCatalogOf(databases)!.entries.some((entry) => entry.backing === "emulated")).toBe(false);
+    expect(mirrorPlan(REGISTRY, "staging", undefined, OWNER_STARTER_IMAGES)).toHaveLength(OWNER_STARTER_IMAGES.length);
   });
 
   it("with a digest it is one more starter: a digest-pinned reference in the install's registry, named like the databases, one amd64 image of the table's engine", () => {
@@ -104,12 +111,13 @@ describe("the emulator is a hosted starter image, and inert until its image has 
       return `${step.digest}\n`;
     });
     expect(verifyMirror(steps, registry("nothing-is-missing")).ok).toBe(true);
-    // The pending digest is why the SHIPPED release is unaffected today (it checks five copies); once pinned, a release refuses until the emulator's copy is made, and says which.
+    // With the digest pinned, a release refuses until the emulator's copy is made, and says which.
     const missing = verifyMirror(steps, registry("rovara-local-aws"));
     expect(missing.ok).toBe(false);
     expect(missing.lines.filter((line) => line.startsWith("FAIL"))).toHaveLength(1);
     expect(missing.lines.find((line) => line.startsWith("FAIL"))).toContain("rovara-local-aws");
-    expect(() => assertMirrorPresent(REGISTRY, "production", registry("nothing-is-missing"))).not.toThrow();
+    // The registry above answers for the test digest's copy, so the shipped list's own emulator copy is, to it, missing: the release's check names it.
+    expect(() => assertMirrorPresent(REGISTRY, "production", registry("nothing-is-missing"))).toThrow(/FAIL .*rovara-local-aws/u);
   });
 
   it("the emulator has NO public source: its copy step names none unless the registry it was built in is given, and then it is that registry's repository of the same name and digest", () => {
@@ -129,12 +137,17 @@ describe("the emulator is a hosted starter image, and inert until its image has 
   it("the copy script can copy and check one starter alone (`--only`), for an image added after the others were copied", () => {
     const quiet = (argv: string[]): number => { const log = console.log; const error = console.error; console.log = () => undefined; console.error = () => undefined; try { return mainMirror(argv); } finally { console.log = log; console.error = error; } };
     expect(quiet(["--registry", REGISTRY, "--env", "beta", "--only", "postgres"])).toBe(0);
-    expect(quiet(["--registry", REGISTRY, "--env", "beta", "--only", "rovara-local-aws"])).toBe(2);
+    // Alone, the emulator has no public source: the plan names none unless the registry it was built in is given.
+    expect(quiet(["--registry", REGISTRY, "--env", "beta", "--only", "rovara-local-aws"])).toBe(0);
+    expect(quiet(["--registry", REGISTRY, "--env", "beta", "--only", "rovara-local-aws", "--copy"])).toBe(2);
+    expect(quiet(["--registry", REGISTRY, "--env", "beta", "--only", "no-such-image"])).toBe(2);
   });
 
   it("the worker image's CLI lists it among the copies (refs) and in the owner list of the copies that arrived (list)", () => {
-    // The CLI reads the compiled-in list, which has no digest yet: still the five. The entries it would print once pinned are the ones `mirroredStarterEntries` makes (above).
-    expect(testServicesMirrorOutput(["refs", REGISTRY, "beta"])!.trim().split("\n")).toHaveLength(OWNER_STARTER_IMAGES.length);
+    // The CLI reads the compiled-in list, which now holds the pinned emulator: six, the last one the emulator's copy. They are the ones `mirroredStarterEntries` makes (above).
+    const refs = testServicesMirrorOutput(["refs", REGISTRY, "beta"])!.trim().split("\n");
+    expect(refs).toHaveLength(OWNER_STARTER_IMAGES.length + 1);
+    expect(refs.at(-1)).toBe(`${REGISTRY}/agentx-beta--test-services/rovara-local-aws-1/rovara-local-aws@sha256:${HOSTED_AWS_EMULATOR_DIGEST}`);
   });
 });
 
@@ -194,8 +207,8 @@ describe("the broker plans S3, DynamoDB and SQS from the hosted catalog", () => 
     expect(new Set(planned.dependencies.map((plan) => `${plan.catalogId}|${plan.repository}|${plan.digest}`))).toEqual(new Set([`local-aws@1|svc/local-aws|${DIGEST}`]));
   });
 
-  it("without the digest (what ships today) the same plan is refused as 'not available yet'", async () => {
-    const catalog = (await hostedServiceCatalog({})!())!;
+  it("from a list without the emulator (the databases alone) the same plan is refused as 'not available yet'", async () => {
+    const catalog = (await hostedServiceCatalog({}, OWNER_STARTER_IMAGES.map((image) => ({ reference: image.reference, family: image.family, version: image.version })))!())!;
     const planned = taskDependencyPlansOf({ body: body([aws("s3", { connect: { env: [], hostAliases: ["aws"] } })]), catalog, edition: "public" });
     expect(planned).toEqual({ ok: false, reason: "not_available_yet" });
   });

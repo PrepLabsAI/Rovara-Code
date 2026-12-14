@@ -47,6 +47,8 @@ export interface ChangedFileEntry {
   removed?: number | undefined;
   /** A test file the change deletes, or only takes lines out of (Plan 6 Task 16): what a fix that hides a failure by removing its test looks like. */
   testsRemoved?: true | undefined;
+  /** Fable 1213B P1-1: a test file the change deletes, or moves out of the test paths (a narrower fact than `testsRemoved`, which also marks a test file that loses more lines than it gains). */
+  testFileDeleted?: true | undefined;
   /** A test file in which a line the change adds skips a test (`.skip(`, `xit(`, `@Disabled`, `t.Skip(`, `pytest.mark.skip`, ...). */
   testsSkipped?: true | undefined;
   /** Plan-checked test changes: the tests a test file's diff takes out (names read from the removed test definitions, not put back by an added one); at most 20. A removal inside a file that also gains lines shows here, test ids or not. */

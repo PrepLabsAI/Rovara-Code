@@ -127,7 +127,7 @@ describe("the worker role's ECR image read is scoped (L4-IAM)", () => {
     }
   });
 
-  it("every image the worker boot pulls is covered by an ARN the role reads: worker, sandbox, executor, the staging build, the five starter copies", () => {
+  it("every image the worker boot pulls is covered by an ARN the role reads: worker, sandbox, executor, the staging build, the six starter copies (the five databases and the emulator)", () => {
     // EcrImageAccess and TestServiceImageRead alone must cover every image, so dropping the pull-through statement's read later cannot break a boot.
     const arns = readableRepositories(staging.filter((statement) => statement.Sid !== "EcrPullThroughCache"));
     const target = { account: ACCOUNT, region: REGION, prefix: environmentPullThroughPrefix("staging") };
@@ -141,7 +141,7 @@ describe("the worker role's ECR image read is scoped (L4-IAM)", () => {
       `${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/agentx-staging/executor@sha256:${d("d")}`,
       ...mirroredStarterEntries(`${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com`, "staging").map((entry) => entry.reference),
     ];
-    expect(references).toHaveLength(10);
+    expect(references).toHaveLength(11);
     for (const reference of references) expect(covered(arns, reference), reference).toBe(true);
   });
 

@@ -10,7 +10,7 @@ import { ASSERTION_FAILED_WORDS, buildProofSummary, type ProofAssertionInput, ty
 import { pictureCoversOf, proofPicturesOf } from "./proof-pictures.js";
 import type { ChangedFilesRead } from "./pull-request-body.js";
 import { boundEvidence, evidenceLines, type ProofEvidenceContext } from "./evidence-lines.js";
-import { allAlreadyFailing, signedInInputOf, buildProofTable, changedTestFilesOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput, type ProofTestRules, pageCheckInputOf, promptCheckInputOf } from "./proof-table.js";
+import { allAlreadyFailing, signedInInputOf, buildProofTable, changedTestFilesOf, testsWeakenedOf, notChangingCounts, proofReasonLines, MOCK_PROOF_PREFIX, testProofQualifier, type ProofCheckResult, type ProofEvidence, type ProofResult, type ProofRow, type ProofScenarioRow, type ProofTable, type ProofTableInput, type ProofTestRules, pageCheckInputOf, promptCheckInputOf } from "./proof-table.js";
 
 /**
  * What the Proof section reads about design review, already resolved by the design-review code (port lane L9: `designProofLine` and `designLinksByClaim` over the approved design). `line` is the one
@@ -267,13 +267,15 @@ function pushReasonLines(lines: string[], table: ProofTable, workflow: WorkflowS
 }
 
 /**
- * FALSE PROVEN 1213: what the run-record rule needs to show a process requirement by the project's whole-suite run: the change's complete file list (a change to how the suite runs is never shown by it) and the tests each check's per-test
- * report shows passed, from the evidence pack for this very code (a run with no test in its report is never shown by it). Each is absent when it is not known, and the rule then reads Couldn't check.
+ * FALSE PROVEN 1213: what the run-record rule needs to show a process or suite-pass requirement by the project's whole-suite run: the change's complete file list (a change to how the suite runs is never shown by it), the tests each check's
+ * per-test report shows passed, from the evidence pack for this very code (a run with no test in its report is never shown by it), and the test files the change deletes or skips (Fable 1213B P1-1: a weakened suite is never shown by it). Each is absent when it is not known, and the rule then reads Couldn't check.
  */
-function runRecordFactsOf(workflow: WorkflowSnapshot, proof: ProofContext | undefined, changedFiles: ChangedFilesRead | undefined): Pick<ProofTableInput, "changeFileList" | "suiteTestsPassed"> {
+function runRecordFactsOf(workflow: WorkflowSnapshot, proof: ProofContext | undefined, changedFiles: ChangedFilesRead | undefined): Pick<ProofTableInput, "changeFileList" | "suiteTestsPassed" | "weakenedTestFiles"> {
   const pack = boundEvidence(proof?.evidence, workflow.candidate?.digest);
   const passed = new Map((pack?.checks ?? []).flatMap((check) => (check.tests === undefined ? [] : [[check.checkId, check.tests.passed] as const])));
-  return { ...(changedFiles?.complete === true ? { changeFileList: changedFiles.files.flatMap((file) => [file.path, ...(file.renamedFrom === undefined ? [] : [file.renamedFrom])].map((path) => ({ repository: file.repository, path }))) } : {}), ...(passed.size === 0 ? {} : { suiteTestsPassed: passed }) };
+  // Fable 1213B P1-1: the test files the change deletes or skips, read even from an incomplete list (a weakening it shows is a weakening).
+  const weakened = testsWeakenedOf(changedFiles?.files);
+  return { ...(weakened.length === 0 ? {} : { weakenedTestFiles: weakened }), ...(changedFiles?.complete === true ? { changeFileList: changedFiles.files.flatMap((file) => [file.path, ...(file.renamedFrom === undefined ? [] : [file.renamedFrom])].map((path) => ({ repository: file.repository, path }))) } : {}), ...(passed.size === 0 ? {} : { suiteTestsPassed: passed }) };
 }
 
 /** The proof table of an approved plan: the one read of the workflow's checks, scenarios and kept evidence that the description's section and the drawers both use. */

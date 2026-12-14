@@ -128,6 +128,22 @@ describe("shown by the run: the record shows the whole suite ran and passed", ()
     expect(requirementOf(built, "1")).toMatchObject({ status: "proven", provenBy: "test" });
   });
 
+  // Fable 1213B P0-1 and P1-1, through the real wiring (proof-section reads the host's file list): the same clean run after the change DELETED a failing test file, or added a skip, is not proven; "All tests pass" reads the same rule.
+  it("the suite passed after the change deleted or skipped tests: not proven, for the process line and for 'All tests pass'", () => {
+    const plan = planOf([BEHAVIOUR, PROCESS, "All tests pass."], { unit: ["1", "2"] });
+    expect(rowOf(parts(plan, "PASS"), "3").ruleVerdict?.reason).toBe("run_passed");
+    const deleted = { files: [...files.files, { repository: "fx-needs-secret", path: "tests/test_orders.py", added: 0, removed: 30, testsRemoved: true as const, testFileDeleted: true as const }], complete: true };
+    const skipped = { files: [...files.files, { repository: "fx-needs-secret", path: "tests/test_billing.py", added: 1, removed: 0, testsSkipped: true as const }], complete: true };
+    for (const changed of [deleted, skipped]) {
+      const built = parts(plan, "PASS", { changed });
+      for (const id of ["2", "3"]) {
+        expect(rowOf(built, id).result).not.toBe("proven");
+        expect(rowOf(built, id).ruleVerdict).toMatchObject({ result: "checked_not_proven", reason: "run_suite_weakened" });
+        expect(requirementOf(built, id).status).not.toBe("proven");
+      }
+    }
+  });
+
   // Kills: a unit test that names a test file counted as "the whole suite".
   it("a run of one test file is not the whole suite: with only the unit test planned, nothing shows the process", () => {
     const plan = planOf([PROCESS], { unit: ["1"] }, { alsoRun: [] });
