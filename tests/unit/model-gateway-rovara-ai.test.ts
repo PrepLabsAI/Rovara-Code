@@ -349,6 +349,18 @@ describe("AI-ALLOWANCE 1214: the one-time Rovara AI allowance at the gateway", (
     expect(await allowanceRow(g.meter)).toMatchObject({ committed: 0 });
   });
 
+  it("connect a key, then Continue: the call that paused at the used-up allowance runs on the company's own key, and there is no second pause", async () => {
+    const g = gateway({ rovara: { exempt: new Set() }, overrides: { rovaraAllowance: allowance(new Map([[cidA, 1]])) } });
+    g.choices.saved.set(cidA, "rovara");
+    expect((await call(g.deps)).status).toBe(422);
+    // Cloud makes the newly connected key "AI for your agents" (agent-ai-adopt.ts); the gateway reads the choice on every call.
+    g.choices.saved.set(cidA, "anthropic_key");
+    for (let turn = 0; turn < 3; turn += 1) expect((await call(g.deps)).status).toBe(200);
+    expect(g.keySent).toHaveLength(3);
+    expect(g.bedrockSent).toEqual([]);
+    expect(await allowanceRow(g.meter)).toMatchObject({ committed: 0 });
+  });
+
   it("an allowance that cannot be read refuses the Rovara-billed call with the fixed 503 (fail closed), holding and sending nothing", async () => {
     const g = gateway({ rovara: { exempt: new Set() }, overrides: { rovaraAllowance: { allowanceFor: async () => { throw new Error("store down"); } } } });
     g.choices.saved.set(cidA, "rovara");
