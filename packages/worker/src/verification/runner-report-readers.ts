@@ -20,6 +20,18 @@ const digestOf = (parts: readonly (string | Buffer)[]): string => { const hash =
 /** The format hint each report kind is parsed with: a hint that is not the file's format reads as no report (`parseReportParts` never falls through to another format when a hint names one). */
 export const HINT_OF: Record<string, ReportFormatHint> = { junit: "junit", "vitest-json": "json", "jest-json": "json", trx: "trx" };
 
+/** One example of RSpec's JSON as a test, or undefined when it is not shaped like one. */
+function rspecExample(example: unknown): ReportedTest | undefined {
+  if (typeof example !== "object" || example === null) return undefined;
+  const { full_description: name, file_path: file, status, exception } = example as { full_description?: unknown; file_path?: unknown; status?: unknown; exception?: { message?: unknown } };
+  if (typeof name !== "string" || (status !== "passed" && status !== "failed" && status !== "pending")) return undefined;
+  const message = status === "failed" && typeof exception?.message === "string" ? failureTextOf(exception.message) : undefined;
+  return {
+    ...(typeof file === "string" && file !== "" ? { file: file.replace(/^\.\//u, "") } : {}), name: testText(name),
+    status: status === "pending" ? "skipped" : status, ...(message === undefined ? {} : { failureText: message }),
+  };
+}
+
 /** RSpec's `--format json`: `examples[]` with `full_description`, `file_path`, `status` (`passed`, `failed`, `pending`) and, outside the examples, `summary.errors_outside_of_examples_count` (a spec file that did not load). */
 export function parseRspecJson(text: string): ParsedTestReport | undefined {
   if (text.length === 0 || Buffer.byteLength(text, "utf8") > TEST_REPORT_MAX_BYTES) return undefined;
@@ -30,14 +42,9 @@ export function parseRspecJson(text: string): ParsedTestReport | undefined {
   if (!Array.isArray(examples) || typeof summary !== "object" || summary === null || examples.length > TEST_REPORT_MAX_TESTS) return undefined;
   const tests: ReportedTest[] = [];
   for (const example of examples as unknown[]) {
-    if (typeof example !== "object" || example === null) return undefined;
-    const { full_description: name, file_path: file, status, exception } = example as { full_description?: unknown; file_path?: unknown; status?: unknown; exception?: { message?: unknown } };
-    if (typeof name !== "string" || (status !== "passed" && status !== "failed" && status !== "pending")) return undefined;
-    const message = typeof exception?.message === "string" ? failureTextOf(exception.message) : undefined;
-    tests.push({
-      ...(typeof file === "string" && file !== "" ? { file: file.replace(/^\.\//u, "") } : {}), name: testText(name),
-      status: status === "pending" ? "skipped" : status, ...(message === undefined || status !== "failed" ? {} : { failureText: message }),
-    });
+    const test = rspecExample(example);
+    if (test === undefined) return undefined;
+    tests.push(test);
   }
   const outside = (summary as { errors_outside_of_examples_count?: unknown }).errors_outside_of_examples_count;
   if (typeof outside === "number" && outside > 0) tests.push({ name: "errors outside of examples", status: "errored" });
@@ -58,25 +65,30 @@ export async function readReportFileOf(nonceDir: string, file: string, kind: str
   return report === undefined ? none("unreadable") : { ok: true, report, digest: digestOf([read.text]) };
 }
 
-/** Every report file in `nonceDir` (dotnet: one `.trx` per test project). One file that cannot be read makes the whole report unread: a missing project's tests must not read as "all passed". */
-export async function readReportFolderOf(nonceDir: string, kind: string, extension: string, realRoot: string): Promise<Read> {
+/** The names of the files in `folder` that end with `extension`, sorted; undefined when the folder cannot be listed or holds too many. */
+async function namesIn(folder: string, extension: string): Promise<string[] | undefined> {
   const names: string[] = [];
   try {
-    const handle = await opendir(nonceDir);
-    for await (const entry of handle) {
-      if (names.length >= REPORT_FOLDER_MAX_FILES) return none("unreadable");
+    for await (const entry of await opendir(folder)) {
+      if (names.length >= REPORT_FOLDER_MAX_FILES) return undefined;
       if (entry.name.endsWith(extension)) names.push(entry.name);
     }
-  } catch { return none("missing"); }
+  } catch { return undefined; }
+  return names.sort();
+}
+
+/** Every report file in `nonceDir` (dotnet: one `.trx` per test project). One file that cannot be read makes the whole report unread: a missing project's tests must not read as "all passed". */
+export async function readReportFolderOf(nonceDir: string, kind: string, extension: string, realRoot: string): Promise<Read> {
+  const names = await namesIn(nonceDir, extension);
+  if (names === undefined) return none("unreadable");
   if (names.length === 0) return none("missing");
-  names.sort();
   const tests: ReportedTest[] = [];
   const bytes: string[] = [];
   let total = 0;
   for (const name of names) {
-    const entry = await lstat(join(nonceDir, name)).catch(() => undefined);
-    if (entry === undefined || !entry.isFile()) return none("unreadable");
-    const read = await readReportFile(join(nonceDir, name), { remaining: Math.min(TEST_REPORT_MAX_BYTES, REPORT_FOLDER_MAX_TOTAL_BYTES - total), realRoot });
+    const path = join(nonceDir, name);
+    if (!(await lstat(path).catch(() => undefined))?.isFile()) return none("unreadable");
+    const read = await readReportFile(path, { remaining: Math.min(TEST_REPORT_MAX_BYTES, REPORT_FOLDER_MAX_TOTAL_BYTES - total), realRoot });
     if (typeof read === "string") return none("unreadable");
     total += read.size;
     const report = parseOf(kind, read.text);
@@ -121,25 +133,39 @@ const SKIP = new Set(["node_modules", ".git", ".gradle", ".idea", ".hg", "src", 
 const WALK_DEPTH_MAX = 6;
 const WALK_ENTRIES_MAX = 20_000;
 
+const isDirectory = async (path: string): Promise<boolean> => (await lstat(path).catch(() => undefined))?.isDirectory() === true;
+
+/** Gradle: `build/test-results/<task>`, one folder per test task. */
+async function gradleFolders(build: string): Promise<string[]> {
+  const results = join(build, "test-results");
+  if (!(await isDirectory(results))) return [];
+  const tasks = await readdir(results, { withFileTypes: true }).catch(() => []);
+  return tasks.filter((task) => task.isDirectory()).map((task) => join(results, task.name));
+}
+
+/** Maven: `target/surefire-reports` (unit tests) and `target/failsafe-reports` (integration tests). */
+async function mavenFolders(target: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const name of ["surefire-reports", "failsafe-reports"]) if (await isDirectory(join(target, name))) found.push(join(target, name));
+  return found;
+}
+
+const BUILD_OUTPUT = { gradle: { directory: "build", foldersIn: gradleFolders }, maven: { directory: "target", foldersIn: mavenFolders } } as const;
+
 /** The folders a build tool's test task writes JUnit files to, below `from` (the check's own directory): `<module>/build/test-results/<task>` (Gradle) and `<module>/target/surefire-reports`, `failsafe-reports` (Maven). A bounded walk that follows no link. */
 export async function reportFoldersOf(from: string, tool: "gradle" | "maven"): Promise<string[]> {
+  const { directory: outputName, foldersIn } = BUILD_OUTPUT[tool];
   const found: string[] = [];
   let entries = 0;
-  const isDir = async (path: string): Promise<boolean> => (await lstat(path).catch(() => undefined))?.isDirectory() === true;
   async function walk(directory: string, depth: number): Promise<void> {
-    let children;
-    try { children = await readdir(directory, { withFileTypes: true }); } catch { return; }
+    const children = await readdir(directory, { withFileTypes: true }).catch(() => []);
     for (const child of children) {
       entries += 1;
       if (entries > WALK_ENTRIES_MAX) return;
       if (!child.isDirectory() || SKIP.has(child.name)) continue;
       const path = join(directory, child.name);
-      if (tool === "gradle" && child.name === "build") {
-        const results = join(path, "test-results");
-        if (await isDir(results)) for (const task of await readdir(results, { withFileTypes: true }).catch(() => [])) if (task.isDirectory()) found.push(join(results, task.name));
-      } else if (tool === "maven" && child.name === "target") {
-        for (const name of ["surefire-reports", "failsafe-reports"]) if (await isDir(join(path, name))) found.push(join(path, name));
-      } else if (depth < WALK_DEPTH_MAX && child.name !== "build" && child.name !== "target") await walk(path, depth + 1);
+      if (child.name === outputName) found.push(...await foldersIn(path));
+      else if (depth < WALK_DEPTH_MAX && child.name !== "build" && child.name !== "target") await walk(path, depth + 1);
     }
   }
   await walk(from, 0);
