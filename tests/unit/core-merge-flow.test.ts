@@ -131,6 +131,31 @@ describe("merge tracking", () => {
     expect(observed).toBe(3);
   });
 
+  it("web 2026-12-14: a row whose time ran out in the routine merge observation, after its tracking read finished, is not a failed pass: it keeps its answer and its recheck, and the observation runs next pass", async () => {
+    const world = await mergeWorld();
+    await world.store.put({ item: { pk: "WORKFLOW_MERGE_RECOVERY", sk: `TASK#${TASK_ID}`, entityType: "RECOVERY" } });
+    const controller = new AbortController();
+    const spent: MergeReadBudget = { signal: controller.signal, beforeRequest: () => undefined };
+    // The tracking read finishes; then the slice ends (the "Rovara" Check's write took the rest) and the observation's first request is refused.
+    const cut = { ...world.tracking, observeMerge: async () => { controller.abort(); throw Object.assign(new Error("phase ended"), { name: "AbortError" }); } };
+    const result = await reconcileTrackingTask(cut, TASK_ID, spent);
+    expect(result.kind).toBe("OBSERVED");
+    expect((await readMergeTracking(world.store, TASK_ID, ORG))).toHaveLength(1);
+    // Not moved: the observation is still due on the next pass.
+    expect((await world.store.get({ pk: "WORKFLOW_MERGE_RECOVERY", sk: `TASK#${TASK_ID}` }))!["mergeObservedAt"]).toBeUndefined();
+    let observed = 0;
+    await reconcileTrackingTask({ ...world.tracking, observeMerge: async () => { observed += 1; return { kind: "OBSERVED" as const }; } }, TASK_ID, budget());
+    expect(observed).toBe(1);
+    // Any other failure of the observation is still a retry (once it is due again), and so is a cut-off observation of a pull request that is no longer open (the merge must be recorded).
+    world.now.value += 6 * 60_000;
+    const broken = await reconcileTrackingTask({ ...world.tracking, observeMerge: async () => { throw new Error("boom"); } }, TASK_ID, budget());
+    expect(broken).toMatchObject({ kind: "RETRY", scope: "task" });
+    world.prs[0]!.model.update(String(world.prs[0]!.number), { state: "closed" });
+    const closed = new AbortController();
+    const closedCut = { ...world.tracking, observeMerge: async () => { closed.abort(); throw Object.assign(new Error("phase ended"), { name: "AbortError" }); } };
+    expect(await reconcileTrackingTask(closedCut, TASK_ID, { signal: closed.signal, beforeRequest: () => undefined })).toMatchObject({ kind: "RETRY" });
+  });
+
   it("commits a decider's workflow, steps, dispatch row and milestones with the tracking item in one transaction, and the store's expiry attribute reaches the decider", async () => {
     const world = await mergeWorld();
     const task = await world.task();

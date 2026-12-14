@@ -79,6 +79,15 @@ async function verifiedSecret(input: GithubWebhookRouteInput, body: string, sign
   return renewed !== secret && verifyGithubWebhookSignature(body, signature, renewed) ? { secret: renewed } : "invalid";
 }
 
+/** The id of the GitHub App a delivery was sent to: GitHub's `X-GitHub-Hook-Installation-Target-ID` when `X-GitHub-Hook-Installation-Target-Type` is `integration` (an App's own webhook). Undefined otherwise. */
+export function ownAppIdOf(headers: Record<string, string | undefined>): number | undefined {
+  if (headers["x-github-hook-installation-target-type"] !== "integration") return undefined;
+  const id = headers["x-github-hook-installation-target-id"];
+  if (id === undefined || !/^[1-9][0-9]{0,15}$/u.test(id)) return undefined;
+  const value = Number(id);
+  return Number.isSafeInteger(value) ? value : undefined;
+}
+
 async function dispatch(input: GithubWebhookRouteInput, body: string, headers: Record<string, string | undefined>, secret: string): Promise<GithubWebhookRouteAnswer> {
   const event = headers["x-github-event"]!;
   const deliveryId = headers["x-github-delivery"]!;
@@ -88,7 +97,8 @@ async function dispatch(input: GithubWebhookRouteInput, body: string, headers: R
     return { status: 200, body: { delivery: result.status, deliveryId: result.deliveryId } };
   }
   if (input.core === undefined || !isGithubCoreEvent(event)) return { status: 202, body: { delivery: "IGNORED" } };
-  const outcome = await receiveCoreGithubWebhook({ ...input.core, rawBody: body, eventName: event, deliveryId, now: input.now, log: input.log });
+  const ownAppId = ownAppIdOf(headers);
+  const outcome = await receiveCoreGithubWebhook({ ...input.core, rawBody: body, eventName: event, deliveryId, now: input.now, log: input.log, ...(ownAppId === undefined ? {} : { ownAppId }) });
   switch (outcome.kind) {
     case "ignored": return { status: 202, body: { delivery: "IGNORED" } };
     case "throttled": return { status: 202, body: { delivery: "THROTTLED" } };

@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { IMPLICIT_COMPANY_ID, INDEX_EXPIRY_ATTRIBUTE, prHeadKey, projectRevisionKey } from "@agentx/contracts";
 import { adaptHttpApiEvent } from "../../packages/broker/src/aws/lambda.js";
-import { handleGithubWebhookRoute, GITHUB_WEBHOOK_MAX_BYTES } from "../../packages/broker/src/aws/github-webhook-route.js";
+import { handleGithubWebhookRoute, ownAppIdOf, GITHUB_WEBHOOK_MAX_BYTES } from "../../packages/broker/src/aws/github-webhook-route.js";
 import { GITHUB_DELIVERY_TTL_SECONDS, GITHUB_WEBHOOK_PER_MINUTE, ROVARA_MENTION_NAMES, hintTrackingRow, liveMentionNames, resetGithubWebhookWindows } from "../../packages/broker/src/aws/github-core-webhooks.js";
 import type { ReviewCommentEvent, ReviewRequestResult } from "../../packages/broker/src/core/sources/github-review-request.js";
 import { GithubInstallationBindings } from "../../packages/broker/src/aws/github-credentials.js";
@@ -461,6 +461,30 @@ describe("the mapping is exact and never crosses a company", () => {
     expect(await w.post("check_suite", checkSuite("completed", "e".repeat(40)))).toMatchObject({ status: 202 });
     expect(w.snapshot()).toBe(before);
     expect(w.logs.at(-1)).toMatchObject({ reason: "no_head" });
+  });
+
+  it("web 2026-12-14: Rovara's own \"Rovara\" Check completing (a check run or suite of the App the delivery was sent to) wakes nothing and reads nothing; another App's check still wakes", async () => {
+    const w = await world();
+    const app = { "x-github-hook-installation-target-type": "integration", "x-github-hook-installation-target-id": "4242" };
+    const before = w.snapshot();
+    const sent = w.sentSince().length;
+    expect(await w.post("check_run", { action: "completed", installation: { id: 77 }, repository: { id: 42, full_name: "example/demo" }, check_run: { head_sha: SHA, name: "Rovara", app: { id: 4242 } } }, { headers: app })).toMatchObject({ status: 202, body: { delivery: "IGNORED" } });
+    expect(w.logs.at(-1)).toMatchObject({ reason: "own_check" });
+    expect(await w.post("check_suite", checkSuite("completed", SHA, { check_suite: { head_sha: SHA, app: { id: 4242 } } }), { headers: app })).toMatchObject({ status: 202, body: { delivery: "IGNORED" } });
+    expect(w.logs.at(-1)).toMatchObject({ reason: "own_check" });
+    expect(w.snapshot()).toBe(before);
+    expect(w.sentSince().length).toBe(sent);
+    // The customer's CI (GitHub Actions) on the same head wakes the row as before; so does any check when the delivery names no App (no header, or not an App's hook).
+    expect(await w.post("check_run", { action: "completed", installation: { id: 77 }, repository: { id: 42, full_name: "example/demo" }, check_run: { head_sha: SHA, name: "test", app: { id: 15368 } } }, { headers: app })).toMatchObject({ status: 200, body: { delivery: "ACCEPTED" } });
+    expect(w.row()).toMatchObject({ lastHintKind: "checks" });
+    expect(await w.post("check_suite", checkSuite("completed", SHA, { check_suite: { head_sha: SHA, app: { id: 4242 } } }), { headers: { "x-github-hook-installation-target-type": "repository", "x-github-hook-installation-target-id": "4242" } })).toMatchObject({ status: 200 });
+  });
+
+  it("reads the App id only from an App's hook headers, and only a plain positive number", () => {
+    expect(ownAppIdOf({ "x-github-hook-installation-target-type": "integration", "x-github-hook-installation-target-id": "4242" })).toBe(4242);
+    expect(ownAppIdOf({ "x-github-hook-installation-target-type": "repository", "x-github-hook-installation-target-id": "4242" })).toBeUndefined();
+    expect(ownAppIdOf({ "x-github-hook-installation-target-type": "integration" })).toBeUndefined();
+    for (const id of ["0", "-1", "12a", "1e3", "99999999999999999"]) expect(ownAppIdOf({ "x-github-hook-installation-target-type": "integration", "x-github-hook-installation-target-id": id })).toBeUndefined();
   });
 
   it("a check event is resolved only through the delivering company's own head index", async () => {
