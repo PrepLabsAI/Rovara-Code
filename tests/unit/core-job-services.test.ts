@@ -380,15 +380,17 @@ it("150 open pull requests with task records of beta's size (about 40 KB): owner
   const logs: Record<string, unknown>[] = [];
   const services = createBrokerCoreServices({ companyId: ORG, flow: w.h.flow, registry: w.registry, ciMode: async () => "their_ci_fix" as const, repository: w.world.host.repository, people: w.people, now: () => new Date(w.clock.ms), log: (entry) => logs.push(entry) });
   const report = await withSharedMergeRecovery(() => services["merge-tracking"].pass({ budgetMs: 20_000 }));
-  // Two rows a pass (a 20 s pass, 6 s a row), both read and settled: no read and no settle ran out of the pass's allowance. (The copies share the real task's pull request, so their own reads answer "not this task's"
-  // and count as failed passes: a failure of the copy, never of the allowance.)
-  expect(report).toMatchObject({ attempted: 2 });
+  // Two planned rows a pass (a 20 s pass, 6 s a row), and the rows past them while the reads window and the store allowance have room (this clock does not move while a row reads, so up to SWEEP_MAX_ROWS): every one
+  // read and settled, and no read and no settle ran out of the pass's allowance. (The copies share the real task's pull request, so their own reads answer "not this task's" and count as failed passes: a failure of the copy,
+  // never of the allowance.)
+  const attempted = (report as { attempted: number }).attempted;
+  expect(attempted).toBeGreaterThanOrEqual(2);
   expect(logs.filter((entry) => entry["event"] === "sweep.allowance_spent" || entry["event"] === "sweep.claim_failed" || entry["event"] === "sweep.settle_failed" || entry["reason"] === "pass_allowance" || entry["error"] === "PassBudgetExhausted")).toEqual([]);
   // The real task's row was never read before (fresh): it was read first and settled.
   expect(await w.h.store.get(recoveryRowKey(TASK_ID))).toMatchObject({ attempts: 0, lastAttemptAt: w.clock.ms });
-  expect(logs.find((entry) => entry["event"] === "sweep.pass")).toMatchObject({ slots: 2, attempted: 2 });
-  // Only the two rows read had their task records read; the other 148 cost a mark each.
-  expect(new Set(recordReads).size).toBe(2);
+  expect(logs.find((entry) => entry["event"] === "sweep.pass")).toMatchObject({ slots: 2, attempted });
+  // Only the rows read had their task records read; the others cost a mark each.
+  expect(new Set(recordReads).size).toBe(attempted);
 });
 
 it("REVIEW: a shared index where another company holds 900 due rows ahead of this company's one: each pass reads at most DUE_SCAN_MAX rows of it, never runs out of its allowance, and reaches this company's row", async () => {
