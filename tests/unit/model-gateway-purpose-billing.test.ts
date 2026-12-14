@@ -260,12 +260,12 @@ it("AI-ALLOWANCE 1214: an Ask or lessons call stopped by the used-up Rovara AI a
   const g = await world(false, 1_000_000_000, false, 1);
   const asked = await g.send(paths[0]);
   expect(asked.status).toBe(422);
-  expect(JSON.parse(asked.text()).error).toEqual({ type: "answers_paused", message: ANSWERS_PAUSE_MESSAGES.allowance_used });
+  expect((JSON.parse(asked.text()) as { error: unknown }).error).toEqual({ type: "answers_paused", message: ANSWERS_PAUSE_MESSAGES.allowance_used });
   expect(asked.headers[ANSWERS_PAUSE_HEADER]).toBe("allowance_used");
   expect(ANSWERS_PAUSE_MESSAGES.allowance_used).toContain("Rovara AI allowance used");
   const learned = await g.send(paths[1]);
   expect(learned.status).toBe(422);
-  expect(JSON.parse(learned.text()).error).toEqual({ type: "lessons_paused", message: LEARNING_PAUSE_MESSAGES.allowance_used });
+  expect((JSON.parse(learned.text()) as { error: unknown }).error).toEqual({ type: "lessons_paused", message: LEARNING_PAUSE_MESSAGES.allowance_used });
   expect(learned.headers[LEARNING_PAUSE_HEADER]).toBe("allowance_used");
   expect(g.counts().sent).toBe(0);
 });
