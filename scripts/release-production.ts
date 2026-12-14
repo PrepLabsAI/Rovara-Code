@@ -116,6 +116,7 @@ export const WORKER_IMAGE_INPUTS = [
   "packages/model-runtime",
   "packages/verifier",
   "upstream/e2e-0.20.0.tgz",
+  "packages/stacks",
   "packages/worker",
   "packages/cli/package.json",
   "packages/orchestrator/package.json",
@@ -126,7 +127,6 @@ export const WORKER_IMAGE_INPUTS = [
   "packages/slack-service/package.json",
   "packages/aws-adapters/package.json",
   "packages/testing/package.json",
-  "packages/stacks/package.json",
   "infra/package.json",
 ] as const;
 

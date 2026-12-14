@@ -122,12 +122,22 @@ describe("table 6: the report flags, and what today's readers make of them", () 
     expect(applied.env?.["PYTEST_ADDOPTS"]).toContain(proofEnvironment("/work", undefined, () => false)["PYTEST_ADDOPTS"]!);
     expect(applied.args).toEqual(["-q"]);
   });
-  it("the other runners' flags are the design's first cut (no reader of today asks for them yet)", () => {
-    expect(apply("dotnet-test", "dotnet test").args).toEqual(["test", "--logger", `trx;LogFileName=${nonce}/r.trx`]);
+  it("the other runners' flags (P2): dotnet gets one trx per project in a folder of Rovara's, PHPUnit a JUnit log, RSpec a JSON file beside a console formatter; nextest's waits for T5", () => {
+    expect(apply("dotnet-test", "dotnet test").args).toEqual(["test", "--logger", "trx", "--results-directory", nonce]);
+    expect(apply("dotnet-test", "dotnet test -- RunConfiguration.X=1").args).toEqual(["test", "--logger", "trx", "--results-directory", nonce, "--", "RunConfiguration.X=1"]);
     expect(apply("phpunit", "phpunit").args).toEqual(["--log-junit", `${nonce}/r.xml`]);
-    expect(apply("rspec", "rspec").args).toEqual(["--format", "json", "--out", `${nonce}/r.json`]);
+    expect(apply("rspec", "rspec").args).toEqual(["--format", "progress", "--format", "json", "--out", `${nonce}/r.json`]);
+    expect(apply("rspec", "rspec --format documentation").args).toEqual(["--format", "documentation", "--format", "json", "--out", `${nonce}/r.json`]);
     expect(apply("nextest", "cargo nextest run").args).toEqual(["nextest", "run", "--profile", "rovara"]);
     expect(runnerOf("cargo-test").report).toBeUndefined();
+  });
+  it("go test: `-json` goes right after `test` (not at args[0], not after -args)", () => {
+    expect(apply("go-test", "go -C svc test ./...").args).toEqual(["-C", "svc", "test", "-json", "./..."]);
+    expect(apply("go-test", "go test ./... -args -v").args).toEqual(["test", "-json", "./...", "-args", "-v"]);
+  });
+  it("pytest keeps a PYTEST_ADDOPTS the command sets itself, and adds only the report to it", () => {
+    const own = runnerOf("pytest").report!.apply({ executable: "pytest", args: [], env: { PYTEST_ADDOPTS: "-x" } }, nonce);
+    expect(own.env?.["PYTEST_ADDOPTS"]).toBe(`-x --junitxml=${nonce}/report.xml`);
   });
   it("every row has a runner with a structured report (cargo's is nextest, which waits for T5)", () => {
     const limited = STACK_ROWS.filter((row) => limitsOf(row).includes("no per-test report: proof per check")).map((row) => row.id);

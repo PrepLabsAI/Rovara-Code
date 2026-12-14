@@ -114,6 +114,13 @@ export interface ReportRow {
   /** The command with the flag added (`nonceDir` is the fresh folder the report lands in). A folder or stdout report leaves the command as it is. */
   readonly apply: (command: CommandLike, nonceDir: string) => CommandLike;
   readonly read: ReportReaderId;
+  /** The one file the flag makes the runner write, named inside `nonceDir`. Absent: every report file in `nonceDir` is read (dotnet writes one `.trx` per test project), or the report is a folder or stdout (`how`). */
+  readonly file?: string;
+  /**
+   * Whether Rovara's flag may be added to THIS command (P2). False when the command already names its own report (a customer's `--junitxml`, `--reporter=json`, `--results-directory`), when the flag would not reach the runner (an npm
+   * script that is not just the runner), or when the runner cannot take it yet. The command then runs exactly as it is, and the pack says why there is no Rovara report. Absent: always.
+   */
+  readonly allows?: (command: CommandLike, side: SideFiles) => Promise<boolean>;
 }
 
 export interface FallbackWords {

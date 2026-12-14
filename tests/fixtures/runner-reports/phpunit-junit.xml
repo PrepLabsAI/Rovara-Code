@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="Unit" tests="3" assertions="2" errors="0" failures="1" skipped="1" time="0.012">
+    <testsuite name="Tests\CalcTest" file="/work/project/tests/CalcTest.php" tests="3" assertions="2" errors="0" failures="1" skipped="1" time="0.012">
+      <testcase name="testAdd" file="/work/project/tests/CalcTest.php" line="10" class="Tests\CalcTest" classname="Tests.CalcTest" assertions="1" time="0.004"/>
+      <testcase name="testSub" file="/work/project/tests/CalcTest.php" line="15" class="Tests\CalcTest" classname="Tests.CalcTest" assertions="1" time="0.003">
+        <failure type="PHPUnit\Framework\ExpectationFailedException">Tests\CalcTest::testSub
+Failed asserting that 1 matches expected 2.
+
+/work/project/tests/CalcTest.php:17</failure>
+      </testcase>
+      <testcase name="testLater" file="/work/project/tests/CalcTest.php" line="22" class="Tests\CalcTest" classname="Tests.CalcTest" assertions="0" time="0.000">
+        <skipped/>
+      </testcase>
+    </testsuite>
+  </testsuite>
+</testsuites>

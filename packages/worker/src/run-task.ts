@@ -2052,7 +2052,7 @@ async function runChecksStage(stage: ChecksStageContext): Promise<TaskInvocation
     candidateAfter = await runPromptChecksStep({ payload: invocation.payload.promptChecks, host: dependencies.promptChecksHost, status, repositories, candidateBefore, candidateAfter, sandboxName: sandbox?.name, remainingMs: roundBudgetMs - (Date.now() - roundStarted), signal: stop.signal, artifactSink: dependencies.artifactSink, events });
     // ONE-PROOF-PATH P1: the pack's ledger of the checks this run was sent (beside the files above, which stay for one release).
     await saveProofPackV3(checksRunFacts({ candidateDigest: createCandidateManifest(candidateBefore).digest, entries: round.entries, stopped: stop.signal.aborted, browserSaved, payload: invocation.payload,
-      signedInRunners: [dependencies.signedInUnitRunner, dependencies.signedInRunnerFor] }), { sink: dependencies.artifactSink, progress: (message) => events.append("progress", { message }) });
+      signedInRunners: [dependencies.signedInUnitRunner, dependencies.signedInRunnerFor], commandRuns: proof.reports() }), { sink: dependencies.artifactSink, progress: (message) => events.append("progress", { message }) });
     await events.append("result", {
       status: "SUCCEEDED", conversationId: invocation.payload.conversationId, workflowMode: "CHECKS", checks: compact,
       workflowCandidateRepositories: candidateBefore,

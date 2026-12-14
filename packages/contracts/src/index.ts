@@ -278,6 +278,7 @@ export * from "./proof-notes.js";
 export * from "./requirement-proof-rule.js";
 export * from "./run-record-proof.js";
 export * from "./proof-ledger.js";
+export * from "./proof-reports.js";
 export * from "./rovara-check.js";
 // TE-B5a: the one table of who may decide what (task owner, maintainer, admin).
 export * from "./real-model-check.js";
