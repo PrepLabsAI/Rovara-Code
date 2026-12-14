@@ -278,6 +278,12 @@ function loginBypassMarks(text: string): Map<string, LoginBypassKind[]> {
 }
 const loginBypassOf = (marks: ReadonlyMap<string, LoginBypassKind[]>, path: string): { loginBypass?: LoginBypassKind[] } => (marks.has(path) ? { loginBypass: marks.get(path)! } : {});
 
+/** A test file the change deletes or moves out of the test paths (`gone`: `testFileDeleted`, Fable 1213B P1-1), or one that loses more lines than it gains: `testsRemoved` (Plan 6 Task 16). */
+function markRemovedTests(file: ChangedFileEntry, gone: boolean): void {
+  if (gone) file.testFileDeleted = true;
+  if (gone || (file.removed ?? 0) > (file.added ?? 0)) file.testsRemoved = true;
+}
+
 /**
  * The files of a `workspace.diff` artifact: per repository a `## <name>` section with `### status` and `### diff`. Lines are counted only inside hunks. A file has no count when the diff gave no hunk for it
  * (a new file that Git does not track yet, a binary patch, a mode or name change alone). `complete` is false when the diff says it is cut, when its base is gone, or when it names as many files as are kept.
@@ -360,7 +366,7 @@ export function parseChangedFiles(text: string): { files: ChangedFileEntry[]; co
     if (!isTestPath(file.path) && (apiRoute.has(file) || (API_SCHEMA_PATH.test(file.path.toLowerCase()) && ((file.added ?? 0) + (file.removed ?? 0) > 0)))) file.apiShapeChanged = true;
     const wasTest = file.renamedFrom !== undefined && isTestPath(file.renamedFrom);
     if (!isTestPath(file.path) && !wasTest) continue;
-    if (deleted.has(file) || (wasTest && !isTestPath(file.path)) || (file.removed ?? 0) > (file.added ?? 0)) file.testsRemoved = true;
+    markRemovedTests(file, deleted.has(file) || (wasTest && !isTestPath(file.path)));
     if (skipped.has(file)) file.testsSkipped = true;
     markRemovedOnlyImports(file, removedOther);
     applyRemovedTestNames(file, definitions.get(file));
