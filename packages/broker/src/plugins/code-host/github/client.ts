@@ -1089,8 +1089,11 @@ export class GitHubAppCredentialProvider {
       behindBy = count;
     }
     // Workflow files: a refusal reads as "there may be some", which only delays reading "no CI". They matter only while the head has no checks at all (`headDefinesChecks`), so a sweep does not ask when it has some; the answer
-    // for a commit cannot change, so it is kept by commit.
-    const headHasWorkflowFiles = sweep && !checksUnavailable && checks.length > 0 ? true : await provider.workflowFilesAt(repository, root, details.headCommit, token);
+    // for a commit cannot change, so it is kept by commit. A check named "Rovara" is no sign of CI: it may be Rovara's own Check, which the first read of a new pull request posts and the core then leaves out
+    // (`withoutOwnRovaraCheck`). Counted here, every later read of a no-CI pull request said "the head defines checks", so its CI read `pending` with no end and it never left "checking whether there is CI" (beta 2026-12-14:
+    // three no-CI pull requests stuck 36+ minutes; the first read asked for the workflow files and got a 404, the reads after the Check was posted did not ask).
+    const otherChecks = checks.some((check) => check.name !== ROVARA_CHECK_NAME);
+    const headHasWorkflowFiles = sweep && !checksUnavailable && otherChecks ? true : await provider.workflowFilesAt(repository, root, details.headCommit, token);
     const base = valueOf(baseOutcome) as { requiredChecks: RequiredCheck[]; checksUnavailable: boolean };
     if (base.checksUnavailable) checksUnavailable = true;
     const requiredChecks = base.requiredChecks;
